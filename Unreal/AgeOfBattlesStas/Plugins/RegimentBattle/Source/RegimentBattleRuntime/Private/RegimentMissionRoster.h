@@ -10,7 +10,7 @@ THIRD_PARTY_INCLUDES_END
 
 inline constexpr int32 MissionRegimentsPerTeam = 6;
 inline constexpr int32 MissionRegimentCount = 2 * MissionRegimentsPerTeam;
-inline constexpr int32 MissionMaxRegimentsPerTeam = 12;
+inline constexpr int32 MissionMaxRegimentsPerTeam = 18;
 inline constexpr int32 MissionRosterCapacity = 2 * MissionMaxRegimentsPerTeam;
 inline constexpr int32 MissionGroupsPerTeam = 3;
 inline constexpr int32 MissionDefaultRegimentsPerGroup = MissionRegimentsPerTeam / MissionGroupsPerTeam;
@@ -39,6 +39,7 @@ struct FMissionRosterEntry
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
     int32 PlatformCount = 0;
     int32 FormationFiles = 0;
+    bool bStartInWedge = false;
     std::optional<float> StartX;
     std::optional<float> StartY;
     ERegimentMountClass MountedClass = ERegimentMountClass::FactionDefault;
@@ -87,7 +88,7 @@ struct FMissionRosterEntry
     }
 };
 
-// The second block adds slots without renumbering either side in legacy presets.
+// Each block adds slots without renumbering either side in earlier blocks.
 constexpr int32 MissionTeam(int32 Index) { return Index % MissionRegimentCount / MissionRegimentsPerTeam; }
 constexpr int32 MissionTeamSlot(int32 Index)
 {
@@ -110,9 +111,9 @@ struct FMissionRoster : TStaticArray<FMissionRosterEntry, MissionRosterCapacity>
 
 inline int32 MissionRosterExtent(const FMissionRoster& Roster)
 {
-    for (int32 Index = MissionRegimentCount; Index < MissionRosterCapacity; ++Index)
+    for (int32 Index = MissionRosterCapacity - 1; Index >= MissionRegimentCount; --Index)
         if (Roster[Index].bEnabled)
-            return MissionRosterCapacity;
+            return (Index / MissionRegimentCount + 1) * MissionRegimentCount;
     return MissionRegimentCount;
 }
 
@@ -120,9 +121,9 @@ inline int32 MissionSavedRosterExtent(const FMissionRoster& Roster)
 {
     FMissionRosterEntry Unused;
     Unused.bEnabled = false;
-    for (int32 Index = MissionRegimentCount; Index < MissionRosterCapacity; ++Index)
+    for (int32 Index = MissionRosterCapacity - 1; Index >= MissionRegimentCount; --Index)
         if (Roster[Index] != Unused)
-            return MissionRosterCapacity;
+            return (Index / MissionRegimentCount + 1) * MissionRegimentCount;
     return MissionRegimentCount;
 }
 
@@ -139,9 +140,9 @@ inline battle::Vec3 MissionStartingPosition(int32 Index, const FMissionRosterEnt
     const int32 Slot = Index % MissionRegimentsPerTeam;
     const float Side = MissionTeam(Index) == 0 ? -1.f : 1.f;
     const float DepthScale = Field.HalfWidth() / battle::MarchHalfWidth;
-    const bool bAdditional = Index >= MissionRegimentCount;
-    const float DefaultX = Side * (39.f + 13.f * (Slot % MissionDefaultRegimentsPerGroup) + (bAdditional ? 9.f : 0.f)) * DepthScale;
-    const float DefaultY = battle::MarchCrossings[Slot / MissionDefaultRegimentsPerGroup].y + (bAdditional ? 10.f : 0.f);
+    const int32 Block = Index / MissionRegimentCount;
+    const float DefaultX = Side * (39.f + 13.f * (Slot % MissionDefaultRegimentsPerGroup) + 9.f * Block) * DepthScale;
+    const float DefaultY = battle::MarchCrossings[Slot / MissionDefaultRegimentsPerGroup].y + 10.f * Block;
     return {Entry.StartX.value_or(DefaultX), Entry.StartY.value_or(DefaultY), 0.f};
 }
 

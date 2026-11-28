@@ -124,4 +124,56 @@ bool FRegimentFormationDrillTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPeipusOpeningTest, "RegimentBattle.Eras.PeipusOpening",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPeipusOpeningTest::RunTest(const FString&)
+{
+    const FGuid PeipusId(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8);
+    constexpr battle::RegimentId Wing{MissionRegimentsPerTeam + 4};
+    constexpr battle::RegimentId Knights{MissionRegimentsPerTeam + 1};
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The built-in Peipus mission loads"),
+            RegimentMissionPresets::LoadBuiltIn(PeipusId, Preset)) ||
+        !TestTrue(TEXT("Peipus starts directly on the historical field"), Preset.StartsInBattle()))
+        return false;
+    const auto Opening = MakeMissionOpening(Preset);
+    const auto Vanguards = std::ranges::find(Opening, Knights, &battle::MarchRegiment::id);
+    if (!TestTrue(TEXT("The knight vanguard is authored in a wedge before deployment"),
+            Vanguards != Opening.end() && Vanguards->formation.shape == battle::FormationShape::Wedge))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The authored tactical battle deploys"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    const auto* Centre = battle::FindRegiment(World, Knights);
+    const auto* Flank = battle::FindRegiment(World, Wing);
+    if (!TestTrue(TEXT("The two knight regiments deploy"), Centre && Flank) ||
+        !TestTrue(TEXT("The main knight wedge exists on the first simulation tick"),
+            Centre->formation.shape == battle::FormationShape::Wedge && !Centre->slots.empty()))
+        return false;
+    TestTrue(TEXT("The wing reserve retains its own formation"), Flank->formation.shape == battle::FormationShape::Rectangle);
+    const auto Forward = battle::Forward(Centre->pose.yaw);
+    const float Tip = battle::Dot(Centre->slots.front().position - Centre->pose.position, Forward);
+    TestEqual(TEXT("The vanguard has exactly one rider at the apex"),
+        int32(std::ranges::count_if(Centre->slots, [&](const auto& Slot)
+        {
+            return FMath::IsNearlyEqual(battle::Dot(Slot.position - Centre->pose.position, Forward), Tip, .01f);
+        })), 1);
+    const auto Initial = Centre->pose.position;
+    const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    float Advance = 0.f;
+    while (World.tick < 120 && Advance < 1.f)
+    {
+        if (!TestTrue(TEXT("The mission steps its actual opening orders"), bool(battle::Step(World, {}, {}, Navigation))))
+            return false;
+        if (!TestTrue(TEXT("The vanguard keeps the wedge while the opening orders take effect"),
+                Centre->formation.shape == battle::FormationShape::Wedge))
+            return false;
+        Advance = battle::Dot(Centre->pose.position - Initial, Forward);
+    }
+    TestTrue(TEXT("The vanguard advances in its wedge"), Advance >= 1.f);
+    return !HasAnyErrors();
+}
 #endif

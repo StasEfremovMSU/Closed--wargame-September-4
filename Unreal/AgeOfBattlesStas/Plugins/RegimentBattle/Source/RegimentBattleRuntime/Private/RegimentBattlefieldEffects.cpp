@@ -32,10 +32,10 @@ constexpr int32 DustBegin = CannonBegin + FEffects::CannonLimit;
 constexpr double DustFadeStartCm = 3200.0;
 constexpr double DustRangeCm = 5200.0;
 constexpr uint64 CavalrySampleTicks = 6;
-constexpr uint64 TacticalSmokeTicks = 44; // Combat records the 45-tick cloud before advancing World.tick.
+// The translucent tail persists after the dense tactical smoke has dispersed.
 constexpr FEffectProfile Profiles[]{
-    {0, CannonBegin, TacticalSmokeTicks, 13.0, 158.f, 54.f, FLinearColor(.92f, .92f, .90f, .77f), 38.f},
-    {CannonBegin, DustBegin, TacticalSmokeTicks, 22.0, 290.f, 171.f, FLinearColor(.99f, .985f, .96f, 1.f), 95.f},
+    {0, CannonBegin, 102, 27.0, 158.f, 54.f, FLinearColor(.92f, .92f, .90f, .77f), 96.f},
+    {CannonBegin, DustBegin, 162, 42.0, 290.f, 171.f, FLinearColor(.99f, .985f, .96f, 1.f), 228.f},
     {DustBegin, FEffects::MaxPuffs, 23, 0.0, 270.f, 77.f, FLinearColor(.63f, .48f, .33f, .46f), 90.f}
 };
 
@@ -248,8 +248,11 @@ void FRegimentBattlefieldEffects::Collect(const battle::World& World, const FVec
             const FVector Center = Burst.Location + Age * (Burst.Travel + FVector(0, 0, Profile.Rise));
             const double CameraDistanceSquared = FVector::DistSquared(Center, View.Location);
             const bool bDust = Kind == ERegimentEffectKind::Dust;
+            const float HalfWidth = Profile.HalfWidth *
+                (bDust ? 1.f : 1.f + .58f * float(FMath::SmoothStep(0.0, .85, Age)));
+            const float HalfHeight = Profile.HalfHeight * (bDust ? 1.f : 1.f + .72f * float(Age));
             if (CameraDistanceSquared >= FMath::Square(bDust ? DustRangeCm : 100000.0) ||
-                (View.Frustum && !View.Frustum->IntersectSphere(Center, Profile.HalfWidth)))
+                (View.Frustum && !View.Frustum->IntersectSphere(Center, HalfWidth)))
                 continue;
             if (View.Observer.IsSet() && EffectsObscured(World, EffectsPosition(View.Observer.GetValue(), Origin),
                 EffectsPosition(Burst.Location, Origin), World.tick + uint64(PostBattleTicks), !bDust))
@@ -261,12 +264,25 @@ void FRegimentBattlefieldEffects::Collect(const battle::World& World, const FVec
             else
             {
                 const double Pulse = FMath::Square(1.0 - FMath::Clamp(AgeTicks / Profile.DenseTicks, 0.0, 1.0));
-                const double Residue = 1.0 - FMath::SmoothStep(.65, 1.0, Age);
-                Tint.A *= float(.77 * Pulse + .23 * Residue);
+                const double Residue = 1.0 - FMath::SmoothStep(.14, 1.0, Age);
+                Tint.A *= float(.58 * Pulse + .42 * Residue);
             }
-            Sprites.Add({Slot, Kind, Center, Profile.HalfWidth, Profile.HalfHeight, Tint});
+            Sprites.Add({Slot, Kind, Center, HalfWidth, HalfHeight, Tint});
         }
     }
+}
+
+bool FRegimentBattlefieldEffects::HasActivePuffs(uint64 Tick, double PostBattleTicks) const
+{
+    for (const auto& Profile : Profiles)
+        for (int32 Slot = Profile.FirstSlot; Slot < Profile.EndSlot; ++Slot)
+        {
+            const auto& Burst = Bursts[Slot];
+            if (Burst.bActive && Tick >= Burst.Born &&
+                double(Tick - Burst.Born) + PostBattleTicks < double(Profile.Lifetime))
+                return true;
+        }
+    return false;
 }
 
 void FRegimentBattlefieldEffects::Reset()

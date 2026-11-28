@@ -1819,7 +1819,7 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
                 return FText::Format(OfficerState(Field).bFirstPerson
                     ? LOCTEXT("CameraFromEyes", "{0} · 1-е лицо")
                     : LOCTEXT("CameraOverShoulder", "{0} · От плеча"), Key);
-            }), LOCTEXT("SwitchOfficerView", "Переключить вид от первого лица и вид от плеча"),
+            }), LOCTEXT("SwitchOfficerView", "Переключить вид от первого лица и вид от плеча. В виде от плеча колесо отдаляет камеру до общего плана."),
                 146.f, FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]
                 {
                     if (auto* Battle = Field.Get())

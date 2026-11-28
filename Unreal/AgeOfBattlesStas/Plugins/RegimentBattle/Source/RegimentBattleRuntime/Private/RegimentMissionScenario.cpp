@@ -27,8 +27,8 @@ battle::Vec3 RallyStation(int32 Index, int32 Team, battle::FormationFootprint Si
     const int32 Position = Index % MissionRegimentsPerTeam;
     const int32 Rank = Position % MissionDefaultRegimentsPerGroup;
     const auto& Crossing = battle::MarchCrossings[Position / MissionDefaultRegimentsPerGroup];
-    // The second block uses a different station along the same lane.
-    const float RearInset = (Rank == 0 ? 21.f : 8.f) + (Index >= MissionRegimentCount ? 26.f : 0.f);
+    // Each block uses a different station along the same lane.
+    const float RearInset = (Rank == 0 ? 21.f : 8.f) + 26.f * (Index / MissionRegimentCount);
     const float RearLimit = FMath::Max(0.f, std::floor(Field.HalfWidth() - std::hypot(Size.width_m, Size.depth_m) * .5f));
     const float SideLimit = FMath::Max(0.f, std::floor(Field.HalfHeight() - std::max(Size.width_m, Size.depth_m) * .5f));
     const float LateralOffset = Crossing.half_width + (Crossing.ford ? 4.f : 2.f);
@@ -267,7 +267,9 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     const int32 Columns = Entry.FormationFiles > 0 ? FMath::Min(Entry.FormationFiles, Count) : DefaultColumns;
     battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? 1.2f : Spacing,
         Entry.bCavalry ? .32f : FigureRadius};
-    if (Infantry && Infantry->bLooseOrder)
+    if (Entry.bCavalry && Entry.bStartInWedge)
+        Formation.shape = battle::FormationShape::Wedge;
+    else if (Infantry && Infantry->bLooseOrder)
         battle::OpenSkirmishSpacing(Formation);
     else if (bLinearInfantry && !Entry.bCavalry && Entry.FormationFiles == 0)
     {
@@ -300,10 +302,7 @@ bool IncludesArmyStaff(const FMissionPreset& Preset, const FRegimentEraDefinitio
 
 battle::FormationFootprint FormationSize(battle::FormationSpec Formation, int32 Count)
 {
-    const uint32 Columns = FMath::Min(Formation.columns, uint32(Count));
-    const uint32 Rows = (uint32(Count) + Columns - 1) / Columns;
-    return {(Columns - 1) * Formation.spacing_m + 2.f * Formation.body_radius_m,
-            (Rows - 1) * Formation.spacing_m + 2.f * Formation.body_radius_m};
+    return battle::Footprint(Formation, uint32(Count));
 }
 }
 

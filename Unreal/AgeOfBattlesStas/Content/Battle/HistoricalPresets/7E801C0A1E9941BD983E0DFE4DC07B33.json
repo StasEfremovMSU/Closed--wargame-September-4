@@ -18,7 +18,7 @@
     "required_regiments": 1,
     "crossing_team": 0
   },
-  "briefing": "18 июня 1815 года союзная армия Веллингтона заняла гребень Мон-Сен-Жан. В игровом эпизоде французская колонна идёт к гребню от центра. Стрелковые линии на крыльях и артиллерия прикрывают её подход, а британские мушкетёры обороняют гребень в двух эшелонах. Угумон, Ла-Э-Сент и Папелотт перекрывают отдельные подступы. Французам нужно вытеснить защитников и удержать гребень 20 секунд подряд. На гребне должна оставаться хотя бы половина исходного состава одного французского полка в строю. Защитник в строю сбрасывает отсчёт. Участок 790 × 535 м и состав 5 000 игровых фигур условны. Подход прусской армии не разыгрывается.\n\nВ игровом порядке боя 12 подразделений у первой стороны и 12 у второй. Батальоны начинают несколькими линиями. Фланги поля оставлены для манёвра.",
+  "briefing": "18 июня 1815 года союзная армия Веллингтона заняла гребень Мон-Сен-Жан. В игровом эпизоде французская колонна идёт к гребню от центра. Стрелковые линии на крыльях и артиллерия прикрывают её подход, а британские мушкетёры обороняют гребень в двух эшелонах. Угумон, Ла-Э-Сент и Папелотт перекрывают отдельные подступы. Французам нужно вытеснить защитников и удержать гребень 20 секунд подряд. На гребне должна оставаться хотя бы половина исходного состава одного французского полка в строю. Защитник в строю сбрасывает отсчёт. Участок 790 × 535 м и состав 7 500 игровых фигур условны. Подход прусской армии не разыгрывается.\n\nВ игровом порядке боя 18 подразделений у первой стороны и 18 у второй. Батальоны начинают несколькими линиями. Фланги поля оставлены для манёвра.",
   "sources": [
     "https://www.nationalarchives.gov.uk/education/resources/significant-events/battle-of-waterloo-1815/",
     "https://collection.nam.ac.uk/detail.php?acc=1990-08-68-1",
@@ -316,12 +316,154 @@
       "mounted": 0,
       "platform": "field_gun",
       "platform_count": 3
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -145,
+      "start_y": -105,
+      "swords": 2,
+      "archers": 9,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "fusiliers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -156,
+      "start_y": 5,
+      "swords": 4,
+      "archers": 7,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "old_guard"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -140,
+      "start_y": 123,
+      "swords": 0,
+      "archers": 11,
+      "spearmen": 0,
+      "mounted": 0,
+      "ranged_class": "musket"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -119,
+      "start_y": -15,
+      "swords": 11,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -180,
+      "start_y": 128,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 10,
+      "mounted_class": "heavy"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -170,
+      "start_y": 83,
+      "swords": 1,
+      "archers": 10,
+      "spearmen": 1,
+      "mounted": 0,
+      "ranged_class": "musket"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 166,
+      "start_y": -103,
+      "swords": 2,
+      "archers": 8,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "british_light"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 167,
+      "start_y": 7,
+      "swords": 0,
+      "archers": 11,
+      "spearmen": 0,
+      "mounted": 0,
+      "ranged_class": "musket"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 165,
+      "start_y": 125,
+      "swords": 2,
+      "archers": 8,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "highlanders"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 194,
+      "start_y": 42,
+      "swords": 10,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 196,
+      "start_y": -129,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 10,
+      "mounted_class": "heavy"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 201,
+      "start_y": 103,
+      "swords": 2,
+      "archers": 9,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "highlanders"
     }
   ],
   "field": {
     "width_m": 790,
     "height_m": 535
   },
-  "figure_target": 5000,
+  "figure_target": 7500,
   "adaptive_battle": true
 }

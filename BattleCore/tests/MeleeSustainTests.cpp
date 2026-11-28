@@ -2,6 +2,7 @@
 #include "TestSupport.h"
 #include "battle/Formation.h"
 #include "doctest.h"
+#include <array>
 
 using namespace battle;
 
@@ -33,6 +34,48 @@ void PullOpponentAway(World &world) {
         unit.pose.position.x += 12.f;
         unit.slot.position.x += 12.f;
     }
+}
+
+World ContactRows(float stagger, bool mounted, bool muskets = false) {
+    auto scenario = test::Duel(14);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.sustained_melee = true;
+    for (auto &regiment : scenario.regiments) {
+        regiment.pose.position.x = regiment.team ? 1.15f : -1.15f;
+        regiment.formation = {7, 1.10f, .23f};
+    }
+    scenario.regiments.front().formation.slot_stagger = stagger;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.weapon.damage = 0.f;
+        if (muskets)
+            unit.health = 200.f; // Fixed bayonet damage would otherwise end the test immediately.
+        if (mounted && unit.regiment.value == 1) {
+            unit.troop = UnitTroop::Mounted;
+            unit.cavalry = CavalryClass::Light;
+            unit.weapon.range = 1.8f;
+            unit.speed = 5.f;
+        }
+        if (muskets && unit.regiment.value == 1) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Musket;
+            unit.ammunition = 10;
+            unit.weapon.range = 26.f;
+        }
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order attack;
+    attack.recipient = {1};
+    attack.type = OrderType::Attack;
+    attack.target_regiment = {2};
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    Order hold;
+    hold.type = OrderType::HoldLine;
+    hold.recipient = {2};
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    return std::move(world);
 }
 }
 
@@ -108,4 +151,54 @@ TEST_CASE("combat.brief_formation_contact_does_not_exhaust_the_regiment") {
     REQUIRE(Step(world, {}, {}, nav));
     CHECK(regiment.fatigue == 0.f);
     CHECK_FALSE(IsRecoveringFromMelee(world, regiment));
+}
+
+TEST_CASE("combat.ordinary_rear_files_press_gaps_after_contact_while_drilled_files_hold") {
+    const auto files_pressing = [](float stagger, bool muskets) {
+        auto world = ContactRows(stagger, false, muskets);
+        std::array<float, 5> start{}, lateral{};
+        for (size_t file = 0; file < start.size(); ++file)
+            start[file] = FindUnit(world, {9 + file})->pose.position.y;
+        FlatNavigationService nav;
+        for (unsigned tick = 0; tick < 140; ++tick) {
+            REQUIRE(Step(world, {}, {}, nav));
+            for (size_t file = 0; file < start.size(); ++file) {
+                const float travel = std::abs(FindUnit(world, {9 + file})->pose.position.y - start[file]);
+                if (tick == 15)
+                    CHECK(travel < .20f);
+                lateral[file] = std::max(lateral[file], travel);
+            }
+        }
+        REQUIRE(world.regiments.front().melee_engaged);
+        CAPTURE(stagger);
+        CAPTURE(muskets);
+        return std::ranges::count_if(lateral, [](float travel) { return travel > .25f; });
+    };
+    CHECK(files_pressing(.37f, false) >= 2);
+    CHECK(files_pressing(0.f, false) == 0);
+    CHECK(files_pressing(0.f, true) >= 1);
+}
+
+TEST_CASE("combat.engaged_cavalry_circulates_past_the_initial_horse_files") {
+    auto world = ContactRows(.88f, true);
+    auto replay = world;
+    const auto &support = *FindUnit(world, {10});
+    const auto start = support.pose.position;
+    float lateral = 0.f;
+    float closest = Distance(start, world.regiments.back().pose.position);
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 95; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(replay, {}, {}, nav));
+        lateral = std::max(lateral, std::abs(support.pose.position.y - start.y));
+        closest = std::min(closest, Distance(support.pose.position, world.regiments.back().pose.position));
+        for (const auto &other : world.units)
+            if (other.id != support.id)
+                CHECK(Distance(support.pose.position, other.pose.position) >= .46f - .005f);
+    }
+    CAPTURE(lateral);
+    CAPTURE(closest);
+    CHECK(lateral > .58f);
+    CHECK(closest < Distance(start, world.regiments.back().pose.position) - .65f);
+    CHECK(StateHash(world) == StateHash(replay));
 }

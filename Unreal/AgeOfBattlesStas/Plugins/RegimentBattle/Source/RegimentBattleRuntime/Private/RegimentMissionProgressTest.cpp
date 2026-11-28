@@ -132,6 +132,35 @@ bool FRegimentReserveObjectiveTest::RunTest(const FString&)
     TestTrue(TEXT("Report records the issued and delivered times"),
         Progress.Report().ToString().Contains(TEXT("2.0")) && Progress.Report().ToString().Contains(TEXT("3.0")));
     TestTrue(TEXT("Winning exercise records first contact"), Reserve->melee_engaged);
+
+    auto Late = CreateAuthoredWorld(Preset);
+    if (!TestTrue(TEXT("Late-release exercise deploys in BattleCore"), bool(Late)))
+        return false;
+    auto& LateWorld = Late.value;
+    FRegimentMissionProgress LateProgress(Preset, LateWorld);
+    const auto StepLate = [&]
+    {
+        if (!battle::Step(LateWorld, {}, {}, Navigation))
+            return false;
+        LateProgress.Update(LateWorld);
+        return true;
+    };
+    while (LateWorld.tick < 100 && LateWorld.outcome == battle::BattleOutcome::Running)
+        if (!TestTrue(TEXT("The late variant advances with the reserve held"), StepLate()))
+            return false;
+    if (!TestTrue(TEXT("Release is still available five seconds into the exercise"),
+        LateProgress.CanReleaseReserve(LateWorld)))
+        return false;
+    LateProgress.ReleaseReserve(LateWorld);
+    while (LateWorld.outcome == battle::BattleOutcome::Running && LateWorld.tick <= 1200)
+        if (!TestTrue(TEXT("The late reserve advances to its fight"), StepLate()))
+            return false;
+    const auto* LateReserve = battle::FindRegiment(LateWorld, {2});
+    TestTrue(TEXT("The late reserve reaches melee before the mission deadline"),
+        LateReserve && LateReserve->melee_engaged);
+    TestTrue(TEXT("Late release ends the exercise"), LateWorld.outcome == battle::BattleOutcome::Victory);
+    TestEqual(TEXT("A late release fails once the vanguard has lost more than half its strength"),
+        LateWorld.winner_team, 1);
     return true;
 }
 

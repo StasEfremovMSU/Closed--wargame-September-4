@@ -19,7 +19,7 @@
     "required_regiments": 1,
     "crossing_team": 0
   },
-  "briefing": "26 августа (7 сентября) 1812 года у Бородина одним из главных опорных пунктов русской армии была батарея Раевского на Курганной высоте. Французские войска несколько раз шли на укрепление. Севернее этого участка проходит Колоча, которая ограничивает обход.\n\nФранцузским полкам нужно занять высоту и держать её 20 секунд подряд. Отсчёт идёт, пока там в строю остаётся хотя бы половина исходного состава одного синего полка и нет боеспособных оранжевых частей. Русским дан рубеж для обороны с возможностью контратаки. Русская батарея начинает бой в редуте, французские полевые орудия прикрывают подход пехоты. Ров перед валом гасит натиск, а с тыла есть проход. Чтобы занять площадку, направьте туда подходящий по ширине полк приказом «Занять укрытие». Источник замысла — «Сто великих битв».\n\nИгровой участок 820 × 535 м вмещает 5 000 фигур. Численность и расстояния сжаты под масштаб поля.\n\nВ игровом порядке боя 12 подразделений у первой стороны и 12 у второй. Батальоны начинают несколькими линиями. Фланги поля оставлены для манёвра.",
+  "briefing": "26 августа (7 сентября) 1812 года у Бородина одним из главных опорных пунктов русской армии была батарея Раевского на Курганной высоте. Французские войска несколько раз шли на укрепление. Севернее этого участка проходит Колоча, которая ограничивает обход.\n\nФранцузским полкам нужно занять высоту и держать её 20 секунд подряд. Отсчёт идёт, пока там в строю остаётся хотя бы половина исходного состава одного синего полка и нет боеспособных оранжевых частей. Русским дан рубеж для обороны с возможностью контратаки. Русская батарея начинает бой в редуте, французские полевые орудия прикрывают подход пехоты. Ров перед валом гасит натиск, а с тыла есть проход. Чтобы занять площадку, направьте туда подходящий по ширине полк приказом «Занять укрытие». Источник замысла — «Сто великих битв».\n\nИгровой участок 820 × 535 м вмещает 7 500 фигур. Численность и расстояния сжаты под масштаб поля.\n\nВ игровом порядке боя 18 подразделений у первой стороны и 18 у второй. Батальоны начинают несколькими линиями. Фланги поля оставлены для манёвра.",
   "sources": [
     "https://www.prlib.ru/item/732431",
     "https://www.prlib.ru/history/619518",
@@ -328,11 +328,163 @@
       "archers": 0,
       "spearmen": 0,
       "mounted": 13
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -180,
+      "start_y": -49,
+      "formation_files": 9,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 12
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -151,
+      "start_y": -128,
+      "formation_files": 15,
+      "swords": 2,
+      "archers": 9,
+      "spearmen": 3,
+      "mounted": 0,
+      "infantry_profile": "fusiliers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -155,
+      "start_y": 70,
+      "formation_files": 16,
+      "swords": 3,
+      "archers": 10,
+      "spearmen": 3,
+      "mounted": 0,
+      "infantry_profile": "chasseurs"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -163,
+      "start_y": -20,
+      "formation_files": 10,
+      "swords": 9,
+      "archers": 0,
+      "spearmen": 10,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -128,
+      "start_y": -38,
+      "formation_files": 10,
+      "swords": 0,
+      "archers": 14,
+      "spearmen": 3,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -187,
+      "start_y": 104,
+      "formation_files": 16,
+      "swords": 2,
+      "archers": 10,
+      "spearmen": 3,
+      "mounted": 0,
+      "infantry_profile": "chasseurs"
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 179,
+      "start_y": -52,
+      "formation_files": 9,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 12
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 132,
+      "start_y": -130,
+      "formation_files": 15,
+      "swords": 2,
+      "archers": 10,
+      "spearmen": 4,
+      "mounted": 0,
+      "infantry_profile": "russian_grenadiers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 139,
+      "start_y": 72,
+      "formation_files": 15,
+      "swords": 3,
+      "archers": 10,
+      "spearmen": 4,
+      "mounted": 0,
+      "infantry_profile": "russian_jaegers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 138,
+      "start_y": -12,
+      "formation_files": 11,
+      "swords": 4,
+      "archers": 8,
+      "spearmen": 6,
+      "mounted": 0,
+      "infantry_profile": "russian_line"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 164,
+      "start_y": 30,
+      "formation_files": 11,
+      "swords": 4,
+      "archers": 7,
+      "spearmen": 6,
+      "mounted": 0,
+      "infantry_profile": "russian_line"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 179,
+      "start_y": 91,
+      "formation_files": 15,
+      "swords": 2,
+      "archers": 9,
+      "spearmen": 4,
+      "mounted": 0,
+      "infantry_profile": "russian_jaegers"
     }
   ],
   "field": {
     "width_m": 820,
     "height_m": 535
   },
-  "figure_target": 5000
+  "figure_target": 7500
 }

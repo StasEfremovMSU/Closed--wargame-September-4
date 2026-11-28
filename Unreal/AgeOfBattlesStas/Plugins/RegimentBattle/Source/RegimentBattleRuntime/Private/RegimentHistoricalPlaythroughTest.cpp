@@ -75,7 +75,7 @@ bool RunHistoricalPlaythrough(FAutomationTestBase& Test, const FHistoricalPlayth
     const auto* Observed = battle::FindRegiment(World, Case.ObservedRegiment);
     if (!Test.TestNotNull(TEXT("The objective regiment deploys"), Observed) ||
         !Test.TestTrue(TEXT("Full-size battle starts with a live objective and command hierarchy"),
-            World.outcome == battle::BattleOutcome::Running && World.units.size() == 5000 &&
+            World.outcome == battle::BattleOutcome::Running && World.units.size() == size_t(Preset.FigureTarget) &&
             World.scenario.objective.has_value() && World.command_state.has_value()))
         return false;
 

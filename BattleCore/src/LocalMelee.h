@@ -51,8 +51,15 @@ class LocalMelee {
     const UnitState *AdvanceLead(UnitState &, const RegimentState &, const Pose &lane,
                      const std::optional<OpposingFront> &, float dt,
                      float looseness = 0.f, float wing = 0.f) const;
+    bool AdvanceGap(UnitState &, const UnitState &lead, const RegimentState &, float dt,
+                    float looseness) const;
     void AdvanceSupport(UnitState &, const UnitState &lead, const RegimentState &, float edge,
-                        float dt) const;
+                        float dt, float looseness = 0.f) const;
+    struct MountedContact {
+        Vec3 centre, forward, right;
+        float front_depth, half_width, body_radius;
+    };
+    void AdvanceMounted(UnitState &, const RegimentState &, const MountedContact &, float dt) const;
     void QueueRankShove(const UnitState &, const UnitState &support, const UnitState &,
                         const RegimentState &, Vec3 forward, float dt) const;
     struct Shove {

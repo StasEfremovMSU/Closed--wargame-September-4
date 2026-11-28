@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Math/Rotator.h"
 #include "Math/UnrealMathUtility.h"
 #include "Math/Vector.h"
 
@@ -13,6 +14,17 @@ inline FVector Eyes(const FVector& Footing, bool bMounted)
 inline double Pitch(double Angle, bool bFirstPerson)
 {
     return bFirstPerson ? FMath::Clamp(Angle, -74.0, 74.0) : FMath::Clamp(Angle, -63.0, 24.0);
+}
+
+inline FRotator MouseLook(double Yaw, double CurrentPitch, double X, double Y, double Sensitivity, bool bFirstPerson)
+{
+    return FRotator(Pitch(CurrentPitch + Y * .28 * Sensitivity, bFirstPerson),
+        FMath::UnwindDegrees(Yaw + X * .33 * Sensitivity), 0.0);
+}
+
+inline double ZoomDistance(double Distance, double WheelSteps)
+{
+    return FMath::Clamp(Distance * FMath::Pow(.78, FMath::Clamp(WheelSteps, -10.0, 10.0)), 230.0, 3200.0);
 }
 
 inline float FieldOfView(bool bFirstPerson)

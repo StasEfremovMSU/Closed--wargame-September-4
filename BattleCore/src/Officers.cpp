@@ -286,9 +286,10 @@ Vec3 AttackPosition(Vec3 from, Vec3 target, float range) {
 }
 
 bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationService &navigation,
-                               Perception &perception, Decision &decision, bool active_order) {
+                               Perception &perception, Decision &decision, bool active_order,
+                               bool free_to_halt) {
     if (r.formation.shape != FormationShape::Rectangle || !UsesLinearInfantry(w, r) || r.panic ||
-        (!IsHolding(decision.action) && !IsAttacking(decision.action)))
+        (!IsHolding(decision.action) && !IsAttacking(decision.action) && !free_to_halt))
         return false;
 
     size_t muskets = 0;
@@ -300,6 +301,28 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
             continue;
         ++muskets;
         range = std::max(range, unit.weapon.range * .6f);
+    }
+    if (free_to_halt) {
+        if (!IsLinearFiringLine(r) || r.disordered || r.melee_engaged)
+            return false;
+        const auto march = decision.point - r.pose.position;
+        const auto forward = Forward(r.pose.yaw);
+        const auto target = std::ranges::find_if(perception.enemies, [&](const Contact &contact) {
+            const auto delta = contact.position - r.pose.position;
+            const auto &enemy = *FindRegiment(w, contact.id);
+            return contact.distance <= range && Dot(march, delta) > 0.f &&
+                   Dot(forward, delta) >= .70710678f * contact.distance &&
+                   !enemy.panic && (!enemy.melee_engaged || w.scenario.rules.risky_volley) &&
+                   !EvaluateTerrainShot(r.pose.position, contact.position, w.scenario.obstacles).blocked;
+        });
+        if (target == perception.enemies.end())
+            return false;
+        // Keep the march order so it can resume once the threat clears.
+        decision.action = OrderType::HoldLine;
+        decision.target = target->id;
+        decision.point = r.pose.position;
+        decision.reason = "halt the advancing line to fire";
+        return true;
     }
     const bool attacking = decision.action == OrderType::Attack;
     const bool direct = active_order && r.order->player_direct;
@@ -768,7 +791,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             r.decision_tick = w.tick + 10;
             continue;
         }
-        const bool line_fire = ApplyLinearInfantryTactics(w, r, nav, p, d, active);
+        const bool free_to_halt = active && d.action == OrderType::MoveTo && !resolved.player_direct &&
+                                  !resolved.move_columns && !flank && !positional_support;
+        const bool line_fire = ApplyLinearInfantryTactics(w, r, nav, p, d, active, free_to_halt);
+        const bool halted_for_fire = line_fire && d.action == OrderType::HoldLine;
         const bool fixed_battery = std::ranges::any_of(r.units, [&](UnitId id) {
             return FindUnit(w, id)->platform == BattlePlatform::Ballista;
         });
@@ -791,7 +817,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             }
         } else if (fixed_battery && !IsHolding(d.action) && Distance(r.pose.position, d.point) >= .01f) {
             d.path.status = Status::NoPath;
-        } else if (IsHolding(d.action) && !r.melee_engaged) {
+        } else if (IsHolding(d.action) && !r.melee_engaged && !halted_for_fire) {
             const auto prescribed = active ? resolved.facing : standing_position ? r.order->facing
                                                                                 : std::nullopt;
             const bool assigned_guard = task && (task->action == command::TaskKind::HoldArea ||

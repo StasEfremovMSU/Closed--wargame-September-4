@@ -2,8 +2,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/SkeletalMesh.h"
+#include "RegimentAncientFigures.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureRig.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFigureRigTest, "RegimentBattle.Figures",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -52,7 +54,86 @@ bool FRegimentFigureRigTest::RunTest(const FString& Parameters)
             SeatedPelvis.Equals(Horse.TransformPosition(FVector(0, 0, 140)), .01));
 
         const int32 StockHead = Skeleton.FindBoneIndex(TEXT("spine_006"));
-        TestTrue(TEXT("Every dressed body mesh has a separately hideable stock head"), Rig.HasStockHead());
+        if (!TestTrue(TEXT("Every dressed body mesh has a separately hideable stock head"), Rig.HasStockHead()))
+            return false;
+        const auto* Render = Mesh->GetResourceForRendering();
+        if (TestTrue(TEXT("The dressed body has render geometry"), Render && Render->LODRenderData.Num() > 0))
+        {
+            const auto& Lod = Render->LODRenderData[0];
+            const auto& Positions = Lod.StaticVertexBuffers.PositionVertexBuffer;
+            const auto* Weights = Lod.GetSkinWeightVertexBuffer();
+            float Ground = TNumericLimits<float>::Max();
+            float Crown = -Ground;
+            for (uint32 Vertex = 0; Vertex < Positions.GetNumVertices(); ++Vertex)
+            {
+                const float Z = Positions.VertexPosition(Vertex).Z;
+                Ground = FMath::Min(Ground, Z);
+                Crown = FMath::Max(Crown, Z);
+            }
+            const float HeadStart = FMath::Lerp(Ground, Crown, .88f);
+            const auto ComponentPose = [&Skeleton](TConstArrayView<FTransform> Bones)
+            {
+                TArray<FTransform> Component;
+                Component.Reserve(Bones.Num());
+                for (int32 Bone = 0; Bone < Bones.Num(); ++Bone)
+                {
+                    const int32 Parent = Skeleton.GetParentIndex(Bone);
+                    Component.Add(Parent == INDEX_NONE ? Bones[Bone] : Bones[Bone] * Component[Parent]);
+                }
+                return Component;
+            };
+            const auto Bind = ComponentPose(Skeleton.GetRefBonePose());
+            using FPosedMatrices = TArray<FMatrix>;
+            const TPair<float, bool> Poses[] = {{0.f, false}, {.55f, false}, {0.f, true}};
+            constexpr int32 MotionCount = 2 * UE_ARRAY_COUNT(Poses);
+            TArray<FPosedMatrices, TInlineAllocator<MotionCount>> MotionSkin;
+            TArray<FVector, TInlineAllocator<MotionCount>> HeadPivots;
+            for (const bool bMounted : {false, true})
+                for (const auto& [Phase, bParrying] : Poses)
+                {
+                    TArray<FTransform> Local;
+                    FRegimentFigureMotion Motion;
+                    Motion.bMounted = bMounted;
+                    Motion.bParrying = bParrying;
+                    Motion.bArcher = bArcher;
+                    Motion.AttackPhase = Phase;
+                    Motion.bHideStockHead = true;
+                    Rig.Evaluate(Motion, Local);
+                    const auto Posed = ComponentPose(Local);
+                    HeadPivots.Add(Posed[StockHead].GetLocation());
+                    auto& Matrices = MotionSkin.AddDefaulted_GetRef();
+                    for (int32 Bone = 0; Bone < Posed.Num(); ++Bone)
+                        Matrices.Add(Bind[Bone].ToInverseMatrixWithScale() * Posed[Bone].ToMatrixWithScale());
+                }
+            uint32 HeadVertices = 0;
+            double Residual = 0.0;
+            for (const auto& Section : Lod.RenderSections)
+                for (uint32 Vertex = Section.BaseVertexIndex; Vertex < Section.BaseVertexIndex + Section.NumVertices; ++Vertex)
+                {
+                    const FVector Position(Positions.VertexPosition(Vertex));
+                    if (Position.Z < HeadStart)
+                        continue;
+                    ++HeadVertices;
+                    FVector Posed[MotionCount]{};
+                    double TotalWeight = 0.0;
+                    for (uint32 Influence = 0; Influence < Weights->GetMaxBoneInfluences(); ++Influence)
+                    {
+                        const auto Weight = Weights->GetBoneWeight(Vertex, Influence);
+                        if (!Weight)
+                            continue;
+                        const int32 Bone = Section.BoneMap[Weights->GetBoneIndex(Vertex, Influence)];
+                        TotalWeight += Weight;
+                        for (int32 State = 0; State < MotionSkin.Num(); ++State)
+                            Posed[State] += FVector(MotionSkin[State][Bone].TransformPosition(Position)) * Weight;
+                    }
+                    if (TotalWeight > 0.0)
+                        for (int32 State = 0; State < MotionSkin.Num(); ++State)
+                            Residual = FMath::Max(Residual, FVector::Distance(Posed[State] / TotalWeight, HeadPivots[State]));
+                }
+            TestTrue(FString::Printf(TEXT("%s has weighted head geometry to replace"), Name), HeadVertices > 0);
+            TestTrue(FString::Printf(TEXT("%s stock crown collapses within 3 cm throughout combat poses (%.2f cm)"),
+                Name, Residual), Residual < 3.0);
+        }
         FRegimentFigureAnchors Stock, Replacement;
         TArray<FTransform> Visible, Hidden;
         Rig.Evaluate({}, Visible, &Stock);
@@ -187,6 +268,60 @@ bool FRegimentAnimatedEquipmentTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSarissaRanksTest, "RegimentBattle.Graphics.SarissaRanks",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSarissaRanksTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Swordsman"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    TArray<FTransform> Pose;
+    FRegimentFigureMotion Motion;
+    Motion.bPolearm = true;
+    const auto Grip = [&](ERegimentSarissaRank Rank)
+    {
+        Motion.SarissaRank = Rank;
+        return Rig.Evaluate(Motion, Pose);
+    };
+    using R = ERegimentSarissaRank;
+    const auto Front = Grip(R::Front);
+    const auto Second = Grip(R::Second);
+    const auto Third = Grip(R::Third);
+    const auto Carry = Grip(R::Carry);
+    const auto Forward = Rig.GetMeshForward();
+    TestTrue(TEXT("All three engaged ranks aim forward even between attack animations"),
+        (Front.GetRotation().GetAxisZ() | Forward) > .95 &&
+        (Second.GetRotation().GetAxisZ() | Forward) > .95 &&
+        (Third.GetRotation().GetAxisZ() | Forward) > .95);
+    TestTrue(TEXT("The second and third ranks raise their hands above the rank ahead"),
+        Second.GetLocation().Z - Front.GetLocation().Z > 20.0 &&
+        Third.GetLocation().Z - Second.GetLocation().Z > 7.0);
+    TestTrue(TEXT("The shafts rise by rank and the reserve rank carries its sarissa upright"),
+        Front.GetRotation().GetAxisZ().Z < Second.GetRotation().GetAxisZ().Z &&
+        Second.GetRotation().GetAxisZ().Z < Third.GetRotation().GetAxisZ().Z &&
+        Carry.GetRotation().GetAxisZ().Z > .9);
+    Motion.AttackPhase = .5f;
+    const auto Strike = Grip(R::Second);
+    TestTrue(TEXT("The second rank thrusts along its raised sarissa while staying aimed forward"),
+        ((Strike.GetLocation() - Second.GetLocation()) | Forward) > 6.0 &&
+        Strike.GetRotation().Equals(Second.GetRotation(), .001));
+    for (const auto Rank : {R::Front, R::Second, R::Third, R::Carry})
+    {
+        const auto Proxy = BuildRegimentHistoricalProxy(ERegimentHistoricalFigure::Sarissa, Rank);
+        const FVector GripCenter = RegimentSarissaProxyShoulder + RegimentSarissaStance(Rank).HandOffset;
+        TestTrue(TEXT("The distant pike grip is attached to the hand of a matching rank silhouette"),
+            Proxy.Parts.ContainsByPredicate([&](const auto& Part)
+            {
+                return Part.Material == ERegimentAncientMaterial::Skin &&
+                    Part.Transform.GetLocation().Equals(GripCenter, .01);
+            }));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRiderBootPoseTest, "RegimentBattle.Graphics.RiderBootPose",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -194,14 +329,14 @@ bool FRegimentRiderBootPoseTest::RunTest(const FString&)
 {
     const FVector Hip(0, 11, 126);
     const FVector Ankle(11, 32, 63);
-    const auto Leg = SolveRegimentRiderLeg(Hip, Ankle, 39, 38, FVector::ForwardVector);
-    TestTrue(TEXT("A reachable stirrup is met by the ankle"), Leg.Ankle.Equals(Ankle, .01));
+    const auto Leg = SolveRegimentLimb(Hip, Ankle, 39, 38, FVector::ForwardVector);
+    TestTrue(TEXT("A reachable stirrup is met by the ankle"), Leg.End.Equals(Ankle, .01));
     TestTrue(TEXT("The knee leads the ankle while preserving the upper and lower segments"),
-        Leg.Knee.X > Ankle.X && FMath::IsNearlyEqual(FVector::Dist(Hip, Leg.Knee), 39.0, .01) &&
-        FMath::IsNearlyEqual(FVector::Dist(Leg.Knee, Leg.Ankle), 38.0, .01));
-    const auto Extended = SolveRegimentRiderLeg(Hip, {12, 35, -20}, 39, 38, FVector::ForwardVector);
+        Leg.Joint.X > Ankle.X && FMath::IsNearlyEqual(FVector::Dist(Hip, Leg.Joint), 39.0, .01) &&
+        FMath::IsNearlyEqual(FVector::Dist(Leg.Joint, Leg.End), 38.0, .01));
+    const auto Extended = SolveRegimentLimb(Hip, {12, 35, -20}, 39, 38, FVector::ForwardVector);
     TestTrue(TEXT("An unreachable stirrup keeps the leg inside the maximum reach"),
-        FVector::Dist(Hip, Extended.Ankle) < 77.0 && !Extended.Knee.ContainsNaN());
+        FVector::Dist(Hip, Extended.End) < 77.0 && !Extended.Joint.ContainsNaN());
     return !HasAnyErrors();
 }
 

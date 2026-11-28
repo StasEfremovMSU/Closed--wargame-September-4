@@ -22,6 +22,27 @@ if ($Legacy -and ($FixtureDirectory -or $ComparePresentation)) {
     throw 'Legacy packages cannot load an external fixture or toggle the new presentation change.'
 }
 $fixtures = if ($FixtureDirectory) { (Resolve-Path -LiteralPath $FixtureDirectory).Path }
+$fixtureNames = @{
+    Cannae = 'BD8E7423CDA541E0AD6DAF78D4C9F547.json'
+    Cannae10k = '39FA5E9A273F4DCEB950627BFA9D8921.json'
+    Waterloo = '7E801C0A1E9941BD983E0DFE4DC07B33.json'
+}
+$figureBudgets = @{}
+foreach ($scenario in $Workload) {
+    $figureBudgets[$scenario] = if ($fixtures) {
+        $fixture = Get-Content -LiteralPath (Join-Path $fixtures $fixtureNames[$scenario]) -Raw | ConvertFrom-Json
+        if ($fixture.figure_target -le 0) {
+            throw "$scenario fixture needs a positive figure_target."
+        }
+        [int]$fixture.figure_target
+    } elseif ($scenario -eq 'Cannae10k') {
+        10000
+    } elseif ($Legacy) {
+        5000
+    } else {
+        7500
+    }
+}
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 if (Test-Path -LiteralPath $outputPath) {
     throw "Choose a new output directory. $outputPath already exists."
@@ -65,7 +86,7 @@ function Test-SampledWindow($Window) {
 $signatures = @{}
 $rows = foreach ($iteration in 1..$Repeats) {
     foreach ($scenario in $Workload) {
-        $expectedUnits = if ($scenario -eq 'Cannae10k') { 10000 } else { 5000 }
+        $expectedUnits = $figureBudgets[$scenario]
         $versions = if ($ComparePresentation) { @('previous', 'current') } else { @('current') }
         foreach ($presentation in $versions) {
             foreach ($camera in @('overview', 'officer')) {

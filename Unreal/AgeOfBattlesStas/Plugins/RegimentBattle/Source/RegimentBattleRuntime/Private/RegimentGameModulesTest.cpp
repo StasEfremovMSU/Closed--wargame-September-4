@@ -228,7 +228,8 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         FMissionPreset Startup;
         if (!TestTrue(Module.Id + TEXT(" opens through the game menu"), RegimentGameModules::OpenPlayable(Module.Id, Startup)))
             continue;
-        TestEqual(Module.Id + TEXT(" opens at the standard scale"), Startup.FigureTarget, MissionStandardFigureTarget);
+        TestTrue(Module.Id + TEXT(" opens at an authored historical scale"),
+            Startup.FigureTarget > 0 && Startup.FigureTarget <= 7500);
         const auto Items = RegimentGameModules::PlayablePresets(Module.Id, Directory);
         int32 ModuleHistoricalCount = 0;
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
@@ -253,7 +254,9 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
             TestTrue(Item.Name + TEXT(" opens at authored positions"), Preset.StartsInBattle());
             const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget);
             const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
-            TestEqual(Item.Name + TEXT(" deploys the whole roster"), int32(Scenario.units.size()), MissionStandardFigureTarget);
+            TestTrue(Item.Name + TEXT(" declares a playable historical scale"),
+                Preset.FigureTarget > 0 && Preset.FigureTarget <= 7500);
+            TestEqual(Item.Name + TEXT(" deploys its authored figure budget"), int32(Scenario.units.size()), Preset.FigureTarget);
             const int32 EnabledRegiments = Algo::CountIf(Preset.Roster, [](const auto& Entry) { return Entry.bEnabled; });
             TestEqual(Item.Name + TEXT(" deploys every enabled regiment"), int32(Scenario.regiments.size()), EnabledRegiments);
             if (Preset.Objective.Goal != EMissionGoal::Eliminate)
@@ -302,11 +305,11 @@ bool FRegimentNapoleonicTacticsTest::RunTest(const FString&)
         const auto Origin = Attackers.pose;
         if (Id == Waterloo)
         {
-            TestEqual(TEXT("Waterloo has twelve formations per side"), int32(World.regiments.size()), 24);
+            TestEqual(TEXT("Waterloo has eighteen formations per side"), int32(World.regiments.size()), 36);
             TestTrue(TEXT("Crest orders stay at ground-level coordinates"),
                 Scenario.objective && Scenario.objective->center.x > 50.f &&
                 Scenario.objective->center.z == 0.f);
-            TestEqual(TEXT("Waterloo has 5,000 figures"), int32(World.units.size()), MissionStandardFigureTarget);
+            TestEqual(TEXT("Waterloo has 7,500 figures"), int32(World.units.size()), 7500);
             TestFalse(TEXT("French central assault starts in column"), battle::IsLinearFiringLine(Attackers));
             TestTrue(TEXT("French flank starts in line"), battle::IsLinearFiringLine(*battle::FindRegiment(World, {2})));
             const auto& BritishFront = *battle::FindRegiment(World, {MissionRegimentsPerTeam + 1});

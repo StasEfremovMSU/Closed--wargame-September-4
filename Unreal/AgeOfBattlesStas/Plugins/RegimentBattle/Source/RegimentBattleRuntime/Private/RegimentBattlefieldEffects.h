@@ -40,6 +40,7 @@ public:
     void ObserveStep(const battle::World& World, const FVector& Origin, battle::MarchTerrain Terrain, const FVector& Camera);
     void Collect(const battle::World& World, const FVector& Origin, const FRegimentEffectView& View,
         TArray<FRegimentEffectSprite>& Sprites, double PostBattleTicks = 0.0) const;
+    bool HasActivePuffs(uint64 Tick, double PostBattleTicks) const;
     void Reset();
 
 private:
