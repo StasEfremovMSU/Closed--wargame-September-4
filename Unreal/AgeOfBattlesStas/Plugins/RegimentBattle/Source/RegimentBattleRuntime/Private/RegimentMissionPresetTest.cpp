@@ -723,7 +723,7 @@ bool FRegimentHistoricalMissionsTest::RunTest(const FString& Parameters)
         const TCHAR* Orange;
         int32 RegimentCount;
     } Cases[] = {
-        {FGuid(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547), TEXT("ancient"), TEXT("rome"), TEXT("carthage"), 11},
+        {FGuid(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547), TEXT("ancient"), TEXT("rome"), TEXT("carthage"), 35},
         {FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8), TEXT("high_medieval"), TEXT("rus"), TEXT("livonian_order"), 8}
     };
     TSet<battle::MarchTerrain> Terrains;
@@ -1080,14 +1080,14 @@ bool FExpandedBattalionPresetTest::RunTest(const FString&)
         Preset.Field.width_m * Preset.Field.height_m >= 560 * 380 * 19 / 10);
     const auto Opening = MakeMissionOpening(Preset);
     const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
-    TestEqual(TEXT("Waterloo has 24 independent battalions and batteries"), int32(Scenario.regiments.size()), 24);
-    TestEqual(TEXT("The total stays at five thousand figures"), int32(Scenario.units.size()), 5000);
+    TestEqual(TEXT("Waterloo has 36 independent battalions and batteries"), int32(Scenario.regiments.size()), 36);
+    TestEqual(TEXT("Waterloo deploys 7,500 figures"), int32(Scenario.units.size()), 7500);
     const auto World = battle::CreateWorld(Scenario, 42);
     if (!TestTrue(TEXT("The expanded command tree is valid"), bool(World)))
         return false;
     for (int32 Team = 0; Team < 2; ++Team)
     {
-        const auto LastBattalion = battle::RegimentId{uint64(MissionRosterIndex(Team, 11) + 1)};
+        const auto LastBattalion = battle::RegimentId{uint64(MissionRosterIndex(Team, 17) + 1)};
         const auto* Found = battle::FindRegiment(World.value, LastBattalion);
         if (TestNotNull(TEXT("The last battalion is present"), Found))
             TestEqual(TEXT("Expanded battalions retain the correct team"), Found->team, Team);
@@ -1102,14 +1102,15 @@ bool FExpandedBattalionPresetTest::RunTest(const FString&)
     FGuid Copy;
     FText Error;
     Preset.Name = TEXT("Expanded Waterloo copy");
-    if (!TestTrue(TEXT("Saves all twenty-four slots"), RegimentMissionPresets::SaveCopy(Folder.Path, Preset, Copy, Error)) ||
+    if (!TestTrue(TEXT("Saves all thirty-six slots"), RegimentMissionPresets::SaveCopy(Folder.Path, Preset, Copy, Error)) ||
         !TestTrue(TEXT("Loads the expanded copy"), RegimentMissionPresets::Load(Folder.Path, Copy, Preset, Error)))
     {
         AddError(Error.ToString());
         return false;
     }
-    TestEqual(TEXT("Records the enabled reserve slots"), MissionRosterExtent(Preset.Roster), 24);
-    const auto ExtraStart = Preset.Roster[MissionRegimentCount].StartX;
+    TestEqual(TEXT("Records all three roster blocks"), MissionRosterExtent(Preset.Roster), 36);
+    const int32 ExtraSlot = MissionRosterIndex(1, 17);
+    const auto ExtraStart = Preset.Roster[ExtraSlot].StartX;
     for (int32 Slot = MissionRegimentCount; Slot < MissionRosterCapacity; ++Slot)
         Preset.Roster[Slot].bEnabled = false;
     if (TestTrue(TEXT("Can suspend all extra battalions"), RegimentMissionPresets::Save(Folder.Path, Copy, Preset, Error)) &&
@@ -1117,7 +1118,7 @@ bool FExpandedBattalionPresetTest::RunTest(const FString&)
     {
         TestEqual(TEXT("Suspended extra battalions stay disabled"), MissionRosterExtent(Preset.Roster), MissionRegimentCount);
         TestTrue(TEXT("Suspended battalions keep their authored positions"),
-            ExtraStart && Preset.Roster[MissionRegimentCount].StartX == ExtraStart);
+            ExtraStart && Preset.Roster[ExtraSlot].StartX == ExtraStart);
     }
     return !HasAnyErrors();
 }

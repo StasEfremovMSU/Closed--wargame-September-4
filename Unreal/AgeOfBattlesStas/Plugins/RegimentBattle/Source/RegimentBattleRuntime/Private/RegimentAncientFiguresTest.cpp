@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentAncientFigures.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentFallenPresentation.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "StaticMeshResources.h"
@@ -163,17 +164,33 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
             Style == H::GothicPlate || Style == H::LateKnight;
         const auto Dress = BuildRegimentHistoricalDress(Style);
         const auto Proxy = BuildRegimentHistoricalProxy(Style);
+        const auto Fallen = BuildRegimentFallenBody(Style);
         const auto* Head = Proxy.Parts.FindByPredicate([](const FRegimentAncientPart& Piece)
         {
             return Piece.Material == ERegimentAncientMaterial::Skin && Piece.Transform.GetScale3D().Z == 27.0;
         });
-        if (!TestNotNull(TEXT("The historical proxy has a head"), Head))
-            continue;
-        const FVector Offset(0, 0, Head->Transform.GetLocation().Z - 144.0);
+        const auto Headwear = RegimentHistoricalDressSegment(Dress, ERegimentFigureAnchor::Head);
+        TestFalse(FString::Printf(TEXT("Historical headwear %d is explicitly attached to the head"), Index),
+            Headwear.Parts.IsEmpty());
+        TestTrue(FString::Printf(TEXT("Historical proxy %d includes a living face only when its helmet is open"), Index),
+            (Head != nullptr) == !bVisoredHelm);
+        const bool bFallenHasFace = Fallen.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)
+        {
+            return Piece.Material == ERegimentAncientMaterial::Hide && Piece.Transform.GetScale3D().Z == 27.0 &&
+                Piece.Transform.GetLocation().Z == 144.0;
+        });
+        TestEqual(FString::Printf(TEXT("Fallen historical style %d keeps the helmet's face policy"), Index),
+            bFallenHasFace, !bVisoredHelm);
+        const bool bMounted = Proxy.Count(ERegimentAncientFeature::Horse) > 0;
+        const FVector Offset(bMounted ? RegimentHistoricalRiderTack(Style).Seat.X : 0.0, 0,
+            bMounted ? RegimentHistoricalSeatOffset(Style) : 0.0);
         TestEqual(FString::Printf(TEXT("Historical dress %d respects the visor policy"), Index),
             BlocksEye(Dress, FVector::ZeroVector), bVisoredHelm);
         TestEqual(FString::Printf(TEXT("Historical proxy %d matches the dress eye clearance at its own height"), Index),
             BlocksEye(Proxy, Offset), bVisoredHelm);
+        TestEqual(FString::Printf(TEXT("Fallen historical style %d keeps the face opening of its helmet"), Index),
+            BlocksEye(RegimentHistoricalDressSegment(Fallen, ERegimentFigureAnchor::Head), FVector::ZeroVector),
+            bVisoredHelm);
     }
     for (int32 Index = 1; Index < int32(V::Count); ++Index)
     {
@@ -195,6 +212,10 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
     const auto Covered = BuildRegimentCostumeFace(true);
     TestTrue(TEXT("Only open costumes gain the visible sculpted face and both eyes"), Exposed.Parts.Num() > 10 &&
         Covered.Parts.Num() == 1 && Covered.Bounds.Max.Z < 150.0);
+    const auto LivingFallback = BuildRegimentFallenBody(H::None);
+    const auto UndeadFallback = BuildRegimentFallenBody(H::None, true);
+    TestEqual(TEXT("The fallen skull replaces the living face; its body retains the neck"),
+        LivingFallback.Parts.Num() - UndeadFallback.Parts.Num(), Exposed.Parts.Num() - Covered.Parts.Num());
     return !HasAnyErrors();
 }
 
@@ -214,6 +235,26 @@ bool FRegimentCostumeSegmentsTest::RunTest(const FString&)
     TestTrue(TEXT("The leg plates are mounted on both thighs"),
         !RegimentHistoricalDressSegment(Samurai, A::LeftThigh).Parts.IsEmpty() &&
         !RegimentHistoricalDressSegment(Samurai, A::RightThigh).Parts.IsEmpty());
+    for (const H Rider : {H::SengokuCavalry, H::LivonianKnight, H::NapoleonicCuirassier})
+    {
+        const auto Standing = BuildRegimentHistoricalDress(Rider);
+        const auto Mounted = BuildRegimentHistoricalProxy(Rider);
+        const auto Fallen = BuildRegimentFallenBody(Rider);
+        for (const A Side : {A::LeftThigh, A::RightThigh})
+        {
+            const auto UprightPart = RegimentHistoricalDressSegment(Standing, Side);
+            const auto MountedPart = RegimentHistoricalDressSegment(Mounted, Side);
+            const auto FallenPart = RegimentHistoricalDressSegment(Fallen, Side);
+            const FString Label = FString::Printf(TEXT("Armored rider %d, thigh %d"), int32(Rider), int32(Side));
+            if (!TestTrue(Label + TEXT(" has a leg plate in all three silhouettes"),
+                !UprightPart.Parts.IsEmpty() && !MountedPart.Parts.IsEmpty() && !FallenPart.Parts.IsEmpty()))
+                continue;
+            TestFalse(Label + TEXT(" rotates with the distant rider's bent leg"),
+                UprightPart.Parts[0].Transform.GetRotation().Equals(MountedPart.Parts[0].Transform.GetRotation(), .01));
+            TestTrue(Label + TEXT(" aligns with the fallen rider's extended leg"),
+                UprightPart.Parts[0].Transform.Equals(FallenPart.Parts[0].Transform, .01));
+        }
+    }
     TestEqual(TEXT("The adjutant kit carries one dispatch satchel"), BuildRegimentAdjutantKit().Count(F::DispatchSatchel), 1);
     return !HasAnyErrors();
 }

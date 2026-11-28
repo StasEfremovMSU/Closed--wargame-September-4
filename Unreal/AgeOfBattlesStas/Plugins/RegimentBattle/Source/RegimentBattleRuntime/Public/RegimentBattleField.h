@@ -63,7 +63,11 @@ constexpr uint8 RegimentSpecialFormationBit(ERegimentPlayerOrder Order)
     }
 }
 
-enum class ERegimentFieldLineKind : uint8 { Route, Blocked, Front, Fire, FireBlocked, FireFriendly, FireMelee, FireRisk };
+enum class ERegimentFieldLineKind : uint8
+{
+    Route, Blocked, Front, Fire, FireBlocked, FireFriendly, FireMelee, FireRisk,
+    Pending, Heading, BlockedFront, BlockedHeading, Conflict
+};
 
 struct FRegimentFieldLine
 {

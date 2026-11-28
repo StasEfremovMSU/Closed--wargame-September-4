@@ -16,7 +16,17 @@ bool FRegimentScaleTest::RunTest(const FString& Parameters)
         return false;
     auto Opening = MakeMissionOpening(Preset);
     auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
-    TestEqual(TEXT("The historical preset uses the standard scale"), int32(Scenario.units.size()), MissionStandardFigureTarget);
+    TestEqual(TEXT("Cannae has 7,500 figures"), int32(Scenario.units.size()), 7500);
+    TestEqual(TEXT("Cannae expands to 35 independent regiments"), int32(Scenario.regiments.size()), 35);
+    FMissionPreset Small;
+    const FGuid Patay(0x3C6B98A8, 0x48E1574F, 0xB7B55AAC, 0x7B34E809);
+    if (TestTrue(TEXT("Patay loads as a smaller action"), RegimentMissionPresets::LoadBuiltIn(Patay, Small)))
+    {
+        const auto SmallOpening = MakeMissionOpening(Small);
+        const auto SmallBattle = BuildPresetBattle(Small, SmallOpening, EMissionDeployment::AuthoredStart);
+        TestEqual(TEXT("Patay has 1,500 figures"), int32(SmallBattle.units.size()), 1500);
+        TestTrue(TEXT("Patay deploys at its own scale"), bool(battle::CreateWorld(SmallBattle, 42)));
+    }
     TestTrue(TEXT("The historical preset uses the large-battle profile"), Scenario.rules.adaptive_battle);
 
     if (!TestTrue(TEXT("The large battle is a built-in mission"), RegimentMissionPresets::LoadBuiltIn(Large, Preset)))

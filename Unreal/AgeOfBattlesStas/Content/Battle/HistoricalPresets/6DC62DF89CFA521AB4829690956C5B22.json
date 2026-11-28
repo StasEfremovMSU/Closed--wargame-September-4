@@ -25,7 +25,7 @@
       "group": 2
     }
   },
-  "briefing": "16 октября 1813 года, в первый день Битвы народов, к югу от Лейпцига армия Наполеона сражалась с Богемской армией Шварценберга. Одним из центров боя стало поле между Вахау и Либертвольквицем, где действовала французская артиллерия.\n\nВы командуете французами. Проведите два пехотных батальона второй группы к отмеченному участку за линией коалиции. Прикройте их огнём батареи и удержите конницей дальний фланг.\n\nФранцузы занимают пологий гребень к северу от коалиции. Поперечная дорога связывает окраины Вахау на западе и Либертвольквица на востоке, а южные подступы пересекают полосы пашни. Деревенские ограды и рельеф переданы схематично. Русский состав представляет силы коалиции в этом секторе. Отмеченный рубеж и численность выбраны для игры. Игровой участок 820 × 535 м, 5 000 фигур.\n\nВ игровом порядке боя 12 подразделений у первой стороны и 12 у второй. Батальоны начинают несколькими линиями. Фланги поля оставлены для манёвра.",
+  "briefing": "16 октября 1813 года, в первый день Битвы народов, к югу от Лейпцига армия Наполеона сражалась с Богемской армией Шварценберга. Одним из центров боя стало поле между Вахау и Либертвольквицем, где действовала французская артиллерия.\n\nВы командуете французами. Проведите два пехотных батальона второй группы к отмеченному участку за линией коалиции. Прикройте их огнём батареи и удержите конницей дальний фланг.\n\nФранцузы занимают пологий гребень к северу от коалиции. Поперечная дорога связывает окраины Вахау на западе и Либертвольквица на востоке, а южные подступы пересекают полосы пашни. Деревенские ограды и рельеф переданы схематично. Русский состав представляет силы коалиции в этом секторе. Отмеченный рубеж и численность выбраны для игры. Игровой участок 820 × 535 м, 7 500 фигур.\n\nВ игровом порядке боя 18 подразделений у первой стороны и 18 у второй. Батальоны начинают несколькими линиями. Фланги поля оставлены для манёвра.",
   "sources": [
     "https://www.napoleon.org/en/history-of-the-two-empires/timelines/1813-and-the-lead-up-to-the-battle-of-leipzig",
     "https://www.markkleeberg.de/freizeit-und-tourismus/sehenswertes/denkmale-und-gedenksteine/wachtberg-denkmal",
@@ -339,11 +339,166 @@
       "mounted": 0,
       "platform": "field_gun",
       "platform_count": 2
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -139,
+      "start_y": -117,
+      "formation_files": 16,
+      "swords": 7,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "young_guard"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -144,
+      "start_y": -25,
+      "formation_files": 9,
+      "swords": 0,
+      "archers": 20,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -171,
+      "start_y": -70,
+      "formation_files": 16,
+      "swords": 7,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "young_guard"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -146,
+      "start_y": 111,
+      "formation_files": 15,
+      "swords": 7,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "fusiliers"
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -183,
+      "start_y": 139,
+      "formation_files": 9,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 19,
+      "mounted_class": "heavy"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -175,
+      "start_y": 66,
+      "formation_files": 15,
+      "swords": 8,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "fusiliers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 124,
+      "start_y": -85,
+      "formation_files": 16,
+      "swords": 7,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "russian_line"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 161,
+      "start_y": 8,
+      "formation_files": 16,
+      "swords": 8,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "russian_grenadiers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 149,
+      "start_y": -54,
+      "formation_files": 16,
+      "swords": 8,
+      "archers": 10,
+      "spearmen": 3,
+      "mounted": 0,
+      "infantry_profile": "russian_line"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 146,
+      "start_y": 103,
+      "formation_files": 15,
+      "swords": 7,
+      "archers": 10,
+      "spearmen": 2,
+      "mounted": 0,
+      "infantry_profile": "russian_jaegers"
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 187,
+      "start_y": 122,
+      "formation_files": 9,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 20,
+      "mounted_class": "heavy"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 179,
+      "start_y": 73,
+      "formation_files": 15,
+      "swords": 8,
+      "archers": 10,
+      "spearmen": 3,
+      "mounted": 0,
+      "infantry_profile": "russian_jaegers"
     }
   ],
   "field": {
     "width_m": 820,
     "height_m": 535
   },
-  "figure_target": 5000
+  "figure_target": 7500
 }

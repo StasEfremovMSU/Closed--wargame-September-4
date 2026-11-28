@@ -20,6 +20,10 @@ public:
     void Update(AActor& Owner, const FVector& Origin, const battle::World& World, const FRegimentEffectView& View,
         double PostBattleTicks);
     bool HasVisiblePuffs() const { return !Sprites.IsEmpty(); }
+    bool HasActivePuffs(uint64 Tick, double PostBattleTicks) const
+    {
+        return Effects.HasActivePuffs(Tick, PostBattleTicks);
+    }
     void Clear();
 
 private:
@@ -28,6 +32,7 @@ private:
         TWeakObjectPtr<UMaterialBillboardComponent> Billboard;
         TWeakObjectPtr<UMaterialInstanceDynamic> Material;
         FLinearColor Tint = FLinearColor::Transparent;
+        FVector2f Extent = FVector2f::ZeroVector;
         bool bVisible = false;
     };
 

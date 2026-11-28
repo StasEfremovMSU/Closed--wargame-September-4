@@ -60,6 +60,17 @@ void FRegimentSmokePresentation::Update(AActor& Owner, const FVector& Origin, co
         auto& Puff = Pool[Sprite.Slot];
         auto* Billboard = Puff.Billboard.Get();
         auto* Material = Puff.Material.Get();
+        // Updating Elements rebuilds the scene proxy. Grow in small steps while tint and position stay smooth.
+        const FVector2f Extent(FMath::RoundToFloat(Sprite.HalfWidth / 22.f) * 22.f,
+            FMath::RoundToFloat(Sprite.HalfHeight / 14.f) * 14.f);
+        const auto SetExtent = [&](UMaterialBillboardComponent& Component)
+        {
+            FMaterialSpriteElement Element;
+            Element.Material = Material;
+            Element.BaseSizeX = Extent.X;
+            Element.BaseSizeY = Extent.Y;
+            Component.SetElements({Element});
+        };
         if (!Billboard || !Material)
         {
             Billboard = NewObject<UMaterialBillboardComponent>(&Owner, NAME_None, RF_Transient);
@@ -73,14 +84,15 @@ void FRegimentSmokePresentation::Update(AActor& Owner, const FVector& Origin, co
             Billboard->SetAbsolute(true, true, true);
             Owner.AddInstanceComponent(Billboard);
             Billboard->SetupAttachment(Owner.GetRootComponent());
-            FMaterialSpriteElement Element;
-            Element.Material = Material;
-            Element.BaseSizeX = Sprite.HalfWidth;
-            Element.BaseSizeY = Sprite.HalfHeight;
-            Billboard->SetElements({Element});
+            SetExtent(*Billboard);
             Billboard->SetVisibility(false);
             Billboard->RegisterComponent();
-            Puff = {Billboard, Material};
+            Puff = {Billboard, Material, FLinearColor::Transparent, Extent};
+        }
+        else if (Puff.Extent != Extent)
+        {
+            SetExtent(*Billboard);
+            Puff.Extent = Extent;
         }
         if (Puff.Tint != Sprite.Tint)
         {

@@ -17,6 +17,7 @@ enum class ERegimentFallenEquipment : uint8
 };
 inline constexpr double RegimentFallenPikeModelLength = 242.0;
 
+FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style, bool bFallbackFaceCovered);
 FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentFallenMount(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentFallenEquipment(ERegimentFallenEquipment Equipment);

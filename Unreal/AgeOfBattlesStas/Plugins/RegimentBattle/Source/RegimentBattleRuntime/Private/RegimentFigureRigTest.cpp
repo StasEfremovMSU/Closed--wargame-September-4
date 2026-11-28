@@ -5,6 +5,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureRig.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFigureRigTest, "RegimentBattle.Figures",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -53,7 +54,86 @@ bool FRegimentFigureRigTest::RunTest(const FString& Parameters)
             SeatedPelvis.Equals(Horse.TransformPosition(FVector(0, 0, 140)), .01));
 
         const int32 StockHead = Skeleton.FindBoneIndex(TEXT("spine_006"));
-        TestTrue(TEXT("Every dressed body mesh has a separately hideable stock head"), Rig.HasStockHead());
+        if (!TestTrue(TEXT("Every dressed body mesh has a separately hideable stock head"), Rig.HasStockHead()))
+            return false;
+        const auto* Render = Mesh->GetResourceForRendering();
+        if (TestTrue(TEXT("The dressed body has render geometry"), Render && Render->LODRenderData.Num() > 0))
+        {
+            const auto& Lod = Render->LODRenderData[0];
+            const auto& Positions = Lod.StaticVertexBuffers.PositionVertexBuffer;
+            const auto* Weights = Lod.GetSkinWeightVertexBuffer();
+            float Ground = TNumericLimits<float>::Max();
+            float Crown = -Ground;
+            for (uint32 Vertex = 0; Vertex < Positions.GetNumVertices(); ++Vertex)
+            {
+                const float Z = Positions.VertexPosition(Vertex).Z;
+                Ground = FMath::Min(Ground, Z);
+                Crown = FMath::Max(Crown, Z);
+            }
+            const float HeadStart = FMath::Lerp(Ground, Crown, .88f);
+            const auto ComponentPose = [&Skeleton](TConstArrayView<FTransform> Bones)
+            {
+                TArray<FTransform> Component;
+                Component.Reserve(Bones.Num());
+                for (int32 Bone = 0; Bone < Bones.Num(); ++Bone)
+                {
+                    const int32 Parent = Skeleton.GetParentIndex(Bone);
+                    Component.Add(Parent == INDEX_NONE ? Bones[Bone] : Bones[Bone] * Component[Parent]);
+                }
+                return Component;
+            };
+            const auto Bind = ComponentPose(Skeleton.GetRefBonePose());
+            using FPosedMatrices = TArray<FMatrix>;
+            const TPair<float, bool> Poses[] = {{0.f, false}, {.55f, false}, {0.f, true}};
+            constexpr int32 MotionCount = 2 * UE_ARRAY_COUNT(Poses);
+            TArray<FPosedMatrices, TInlineAllocator<MotionCount>> MotionSkin;
+            TArray<FVector, TInlineAllocator<MotionCount>> HeadPivots;
+            for (const bool bMounted : {false, true})
+                for (const auto& [Phase, bParrying] : Poses)
+                {
+                    TArray<FTransform> Local;
+                    FRegimentFigureMotion Motion;
+                    Motion.bMounted = bMounted;
+                    Motion.bParrying = bParrying;
+                    Motion.bArcher = bArcher;
+                    Motion.AttackPhase = Phase;
+                    Motion.bHideStockHead = true;
+                    Rig.Evaluate(Motion, Local);
+                    const auto Posed = ComponentPose(Local);
+                    HeadPivots.Add(Posed[StockHead].GetLocation());
+                    auto& Matrices = MotionSkin.AddDefaulted_GetRef();
+                    for (int32 Bone = 0; Bone < Posed.Num(); ++Bone)
+                        Matrices.Add(Bind[Bone].ToInverseMatrixWithScale() * Posed[Bone].ToMatrixWithScale());
+                }
+            uint32 HeadVertices = 0;
+            double Residual = 0.0;
+            for (const auto& Section : Lod.RenderSections)
+                for (uint32 Vertex = Section.BaseVertexIndex; Vertex < Section.BaseVertexIndex + Section.NumVertices; ++Vertex)
+                {
+                    const FVector Position(Positions.VertexPosition(Vertex));
+                    if (Position.Z < HeadStart)
+                        continue;
+                    ++HeadVertices;
+                    FVector Posed[MotionCount]{};
+                    double TotalWeight = 0.0;
+                    for (uint32 Influence = 0; Influence < Weights->GetMaxBoneInfluences(); ++Influence)
+                    {
+                        const auto Weight = Weights->GetBoneWeight(Vertex, Influence);
+                        if (!Weight)
+                            continue;
+                        const int32 Bone = Section.BoneMap[Weights->GetBoneIndex(Vertex, Influence)];
+                        TotalWeight += Weight;
+                        for (int32 State = 0; State < MotionSkin.Num(); ++State)
+                            Posed[State] += FVector(MotionSkin[State][Bone].TransformPosition(Position)) * Weight;
+                    }
+                    if (TotalWeight > 0.0)
+                        for (int32 State = 0; State < MotionSkin.Num(); ++State)
+                            Residual = FMath::Max(Residual, FVector::Distance(Posed[State] / TotalWeight, HeadPivots[State]));
+                }
+            TestTrue(FString::Printf(TEXT("%s has weighted head geometry to replace"), Name), HeadVertices > 0);
+            TestTrue(FString::Printf(TEXT("%s stock crown collapses within 3 cm throughout combat poses (%.2f cm)"),
+                Name, Residual), Residual < 3.0);
+        }
         FRegimentFigureAnchors Stock, Replacement;
         TArray<FTransform> Visible, Hidden;
         Rig.Evaluate({}, Visible, &Stock);

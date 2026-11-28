@@ -102,7 +102,7 @@ bool FRegimentCannaeFormationTest::RunTest(const FString&)
         Center->pose.position.x + 22.f < Wing->pose.position.x);
     TestTrue(TEXT("The Roman cavalry occupies a separate flank lane"),
         FMath::Abs(Horse->pose.position.y - Lead->pose.position.y) > 50.f);
-    TestEqual(TEXT("Keeps the historical-scale figure budget"), int32(World.units.size()), 5000);
+    TestEqual(TEXT("Keeps the expanded Cannae figure budget"), int32(World.units.size()), 7500);
 
     const auto Enter = [&World](battle::RegimentState& Regiment, float LateralOffset)
     {
@@ -133,7 +133,11 @@ bool FRegimentCannaeFormationTest::RunTest(const FString&)
     TestTrue(TEXT("Two formed Roman center regiments through the zone win"),
         World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
 
-    Preset.Objective.RequiredRegiments = 4;
+    int32 Eligible = 0;
+    for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
+        if (IsMissionBreakthroughInfantry(Index, Preset.Roster[Index], Preset.Objective.Breakthrough->Group))
+            ++Eligible;
+    Preset.Objective.RequiredRegiments = Eligible + 1;
     FText Error;
     TestFalse(TEXT("Reject impossible breakthrough count"), RegimentMissionPresets::Validate(Preset, Error));
     TestTrue(TEXT("The error names the breakthrough count field"),

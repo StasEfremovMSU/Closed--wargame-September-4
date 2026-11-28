@@ -71,6 +71,7 @@ bool FRegimentBlackPowderPresentationTest::RunTest(const FString&)
     TestTrue(TEXT("Artillery is larger and denser"), Cannon->HalfWidth > Musket->HalfWidth &&
         Cannon->HalfHeight > Musket->HalfHeight && Cannon->Tint.A > Musket->Tint.A);
     TestTrue(TEXT("Infantry smoke is shallow across the front"), Musket->HalfHeight < Musket->HalfWidth * .5f);
+    const float InitialMusketWidth = Musket->HalfWidth;
     TestEqual(TEXT("Presentation does not create tactical smoke"), World.smoke.size(), size_t(0));
 
     FRegimentEffectView OfficerView = View;
@@ -83,10 +84,22 @@ bool FRegimentBlackPowderPresentationTest::RunTest(const FString&)
 
     World.tick += 33;
     Effects.Collect(World, FVector::ZeroVector, View, Sprites);
-    TestTrue(TEXT("The brief dense smoke gives way to faint tactical residue"), !Sprites.IsEmpty() &&
-        !Sprites.ContainsByPredicate([](const auto& Sprite) { return Sprite.Tint.A >= .2f; }));
-    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 12.0);
-    TestTrue(TEXT("The post-battle clock can finish dissipating a cloud"), Sprites.IsEmpty());
+    TestTrue(TEXT("Musket smoke visibly expands as the volley dissipates"), Sprites.ContainsByPredicate(
+        [InitialMusketWidth](const auto& Sprite) {
+            return Sprite.Kind == ERegimentEffectKind::Musket && Sprite.HalfWidth > InitialMusketWidth && Sprite.Tint.A > .22f;
+        }));
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 43.0);
+    TestEqual(TEXT("Musket and cannon clouds are still present after almost four seconds"), Sprites.Num(), 3);
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 80.0);
+    TestTrue(TEXT("Cannon smoke outlasts musket smoke and continues to thin"),
+        Sprites.Num() == 1 && Sprites[0].Kind == ERegimentEffectKind::Cannon &&
+        Sprites[0].Tint.A < .42f && Sprites[0].Tint.A > .065f);
+    Effects.Collect(World, FVector::ZeroVector, OfficerView, Sprites, 80.0);
+    TestTrue(TEXT("An occluded effect continues to age after the battle"),
+        Sprites.IsEmpty() && Effects.HasActivePuffs(World.tick, 80.0));
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 140.0);
+    TestTrue(TEXT("The post-battle clock can finish dissipating a cloud"),
+        Sprites.IsEmpty() && !Effects.HasActivePuffs(World.tick, 140.0));
     return !HasAnyErrors();
 }
 

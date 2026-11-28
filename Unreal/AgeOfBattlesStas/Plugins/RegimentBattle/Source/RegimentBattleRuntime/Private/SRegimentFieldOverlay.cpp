@@ -20,15 +20,44 @@ FLinearColor LineColor(ERegimentFieldLineKind Kind)
 {
     switch (Kind)
     {
-    case ERegimentFieldLineKind::Blocked: return FLinearColor(FColor::FromHex(TEXT("FF9579")));
-    case ERegimentFieldLineKind::Front: return FLinearColor(FColor::FromHex(TEXT("EFC469")));
+    case ERegimentFieldLineKind::Blocked:
+    case ERegimentFieldLineKind::BlockedFront:
+    case ERegimentFieldLineKind::BlockedHeading:
+    case ERegimentFieldLineKind::Conflict: return FLinearColor(FColor::FromHex(TEXT("FF9579")));
+    case ERegimentFieldLineKind::Front:
+    case ERegimentFieldLineKind::Heading: return FLinearColor(FColor::FromHex(TEXT("FFDA8F")));
+    case ERegimentFieldLineKind::Pending: return FLinearColor(FColor::FromHex(TEXT("BDD3EE")));
     case ERegimentFieldLineKind::Fire: return FLinearColor(FColor::FromHex(TEXT("F6D698")));
     case ERegimentFieldLineKind::FireFriendly: return FLinearColor(FColor::FromHex(TEXT("52B6FF")));
     case ERegimentFieldLineKind::FireMelee: return FLinearColor(FColor::FromHex(TEXT("D493FF")));
     case ERegimentFieldLineKind::FireRisk: return FLinearColor(FColor::FromHex(TEXT("FFAA59")));
     case ERegimentFieldLineKind::FireBlocked: return FLinearColor(FColor::FromHex(TEXT("CA7771")));
-    default: return FLinearColor(FColor::FromHex(TEXT("91DFC4")));
+    default: return FLinearColor(FColor::FromHex(TEXT("7AE5D6")));
     }
+}
+
+bool ClipFieldLine(FVector2D Start, FVector2D End, FVector2D Size, double& Begin, double& Finish)
+{
+    const FVector2D Delta = End - Start;
+    for (int32 Axis = 0; Axis < 2; ++Axis)
+    {
+        const double At = Axis == 0 ? Start.X : Start.Y;
+        const double Change = Axis == 0 ? Delta.X : Delta.Y;
+        const double Extent = Axis == 0 ? Size.X : Size.Y;
+        if (FMath::IsNearlyZero(Change))
+        {
+            if (At < 0.0 || At > Extent)
+                return false;
+            continue;
+        }
+        const double Near = -At / Change;
+        const double Far = (Extent - At) / Change;
+        Begin = FMath::Max(Begin, FMath::Min(Near, Far));
+        Finish = FMath::Min(Finish, FMath::Max(Near, Far));
+        if (Begin >= Finish)
+            return false;
+    }
+    return true;
 }
 }
 
@@ -56,26 +85,97 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     Controller->GetViewportSize(Width, Height);
     if (Width <= 0 || Height <= 0)
         return Layer;
-    const FVector2D Scale = Geometry.GetLocalSize() / FVector2D(Width, Height);
+    const FVector2D Size = Geometry.GetLocalSize();
+    const FVector2D Scale = Size / FVector2D(Width, Height);
+    FVector Eye;
+    FRotator ViewRotation;
+    Controller->GetPlayerViewPoint(Eye, ViewRotation);
+    const FVector ViewDirection = ViewRotation.Vector();
+    constexpr double NearDepth = 12.0;
+    const auto Stroke = [&](const TArray<FVector2D>& Points, const FLinearColor& Tint, float Thickness)
+    {
+        FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Points,
+            ESlateDrawEffect::None, FLinearColor(.008f, .017f, .022f, .84f), true, Thickness + 2.5f);
+        FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), Points,
+            ESlateDrawEffect::None, Tint, true, Thickness);
+    };
 
     for (const auto& Segment : Segments)
     {
+        FVector FromWorld = Segment.From;
+        FVector ToWorld = Segment.To;
+        const double FromDepth = FVector::DotProduct(FromWorld - Eye, ViewDirection);
+        const double ToDepth = FVector::DotProduct(ToWorld - Eye, ViewDirection);
+        if (FromDepth < NearDepth && ToDepth < NearDepth)
+            continue;
+        if (FromDepth < NearDepth)
+            FromWorld = FMath::Lerp(FromWorld, ToWorld, (NearDepth - FromDepth) / (ToDepth - FromDepth));
+        else if (ToDepth < NearDepth)
+            ToWorld = FMath::Lerp(ToWorld, FromWorld, (NearDepth - ToDepth) / (FromDepth - ToDepth));
         FVector2D From, To;
-        if (!Controller->ProjectWorldLocationToScreen(Segment.From, From, true) ||
-            !Controller->ProjectWorldLocationToScreen(Segment.To, To, true))
+        if (!Controller->ProjectWorldLocationToScreen(FromWorld, From, true) ||
+            !Controller->ProjectWorldLocationToScreen(ToWorld, To, true))
             continue;
         From *= Scale;
         To *= Scale;
         // A route can start on its first waypoint. Slate's antialiased batch needs a visible segment.
         if (From.ContainsNaN() || To.ContainsNaN() || From.Equals(To, .05))
             continue;
-        const TArray<FVector2D> Points{From, To};
-        FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Points,
-            ESlateDrawEffect::None, FLinearColor(0.02f, 0.02f, 0.01f, .8f), true, 4.f);
-        FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), Points,
-            ESlateDrawEffect::None, LineColor(Segment.Kind), true, 2.f);
+        double Begin = 0.0;
+        double Finish = 1.0;
+        if (!ClipFieldLine(From, To, Size, Begin, Finish))
+            continue;
+        const auto Delta = To - From;
+        const double Length = Delta.Size();
+        const FVector2D Direction = Delta / Length;
+        const FVector2D Normal(-Direction.Y, Direction.X);
+        const auto VisibleFrom = From + Delta * Begin;
+        const auto VisibleTo = From + Delta * Finish;
+        if (VisibleFrom.Equals(VisibleTo, .05))
+            continue;
+        const auto Kind = Segment.Kind;
+        const auto Tint = LineColor(Kind);
+        using Line = ERegimentFieldLineKind;
+        if (Kind == Line::Blocked || Kind == Line::Pending)
+        {
+            const double First = Begin * Length;
+            const double Last = Finish * Length;
+            const double Period = FMath::Max(17.0, (Last - First) / 28.0);
+            const double Dash = Period * (Kind == Line::Blocked ? .46 : .65);
+            for (double Offset = FMath::FloorToDouble(First / Period) * Period; Offset < Last; Offset += Period)
+            {
+                const double Start = FMath::Max(First, Offset);
+                const double End = FMath::Min(Last, Offset + Dash);
+                if (End - Start >= 1.0)
+                    Stroke({From + Direction * Start, From + Direction * End}, Tint, 2.f);
+            }
+            continue;
+        }
+
+        const bool bFront = Kind == Line::Front || Kind == Line::BlockedFront;
+        const bool bHeading = Kind == Line::Heading || Kind == Line::BlockedHeading;
+        Stroke({VisibleFrom, VisibleTo}, Tint, bFront ? 3.5f : bHeading || Kind == Line::Conflict ? 2.8f : 2.2f);
+        if (bFront && Length > 8.0)
+        {
+            const auto Cap = Normal * FMath::Min(6.5, Length * .3);
+            if (Begin == 0.0 && FromDepth >= NearDepth)
+                Stroke({From - Cap, From + Cap}, Tint, 2.8f);
+            if (Finish == 1.0 && ToDepth >= NearDepth)
+                Stroke({To - Cap, To + Cap}, Tint, 2.8f);
+        }
+        else if (bHeading && Finish == 1.0 && ToDepth >= NearDepth && Length >= 7.0)
+        {
+            const double Wing = FMath::Min(13.0, Length * .48);
+            const auto Root = To - Direction * Wing;
+            Stroke({Root + Normal * (Wing * .65), To, Root - Normal * (Wing * .65)}, Tint, 2.8f);
+        }
+        else if (Kind == Line::Route && (VisibleTo - VisibleFrom).SizeSquared() > FMath::Square(88.0))
+        {
+            const auto Tip = FMath::Lerp(VisibleFrom, VisibleTo, .58);
+            const auto Root = Tip - Direction * 8.0;
+            Stroke({Root + Normal * 4.0, Tip, Root - Normal * 4.0}, Tint, 1.8f);
+        }
     }
-    const FVector2D Size = Geometry.GetLocalSize();
     const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     TArray<FBox2D, TInlineAllocator<12>> Used;

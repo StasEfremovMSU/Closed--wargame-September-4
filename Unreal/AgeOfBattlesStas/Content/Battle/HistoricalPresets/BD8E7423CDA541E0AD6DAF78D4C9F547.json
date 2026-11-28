@@ -1,5 +1,5 @@
 {
-  "schema_version": 4,
+  "schema_version": 6,
   "name": "Канны, 216 до н. э.",
   "terrain": "Cannae",
   "era": {
@@ -24,7 +24,7 @@
       "group": 2
     }
   },
-  "briefing": "Полибий описывает глубокий римский строй и выдвинутый центр армии Ганнибала. В этом игровом эпизоде римская пехота идёт тремя эшелонами. Карфаген прикрывает центр пехотой, а на обоих крыльях держит копейщиков и более многочисленную конницу. Вдоль одного крыла показано русло Ауфида. Риму нужно вывести два пехотных полка 2-й группы на рубеж за карфагенским центром (94 м к оранжевым от середины поля) за 150 секунд. Каждый полк должен сохранить в зоне хотя бы половину исходного состава в строю. Конница прикрывает крылья, пока пехота идёт к цели. Карфаген выигрывает, если остановит прорыв. Участок 735 × 480 м, расстановка и состав 5 000 игровых фигур условны.",
+  "briefing": "Полибий описывает глубокий римский строй и выдвинутый центр армии Ганнибала. В этом игровом эпизоде римская пехота идёт тремя эшелонами. Карфаген прикрывает центр пехотой, а на обоих крыльях держит копейщиков и более многочисленную конницу. Вдоль одного крыла показано русло Ауфида. Риму нужно вывести два пехотных полка 2-й группы на рубеж за карфагенским центром (94 м к оранжевым от середины поля) за 150 секунд. Каждый полк должен сохранить в зоне хотя бы половину исходного состава в строю. Конница прикрывает крылья, пока пехота идёт к цели. Карфаген выигрывает, если остановит прорыв. Участок 735 × 480 м, расстановка и состав 7 500 игровых фигур условны.\n\nПолибий даёт порядок величин для целых армий: около 80 тысяч римской пехоты и около 40 тысяч карфагенской, кроме конницы. В игре эти силы представлены несколькими десятками отдельных полков. В бой вступают 17 подразделений первой стороны и 18 второй.",
   "sources": [
     "https://penelope.uchicago.edu/Thayer/E/Roman/Texts/Polybius/3%2A.html#113"
   ],
@@ -39,7 +39,7 @@
       "archers": 4,
       "spearmen": 9,
       "mounted": 0,
-      "formation_files": 17,
+      "formation_files": 11,
       "infantry_profile": "legionaries"
     },
     {
@@ -52,7 +52,7 @@
       "archers": 3,
       "spearmen": 13,
       "mounted": 0,
-      "formation_files": 18,
+      "formation_files": 11,
       "infantry_profile": "legionaries"
     },
     {
@@ -65,7 +65,7 @@
       "archers": 2,
       "spearmen": 14,
       "mounted": 0,
-      "formation_files": 19,
+      "formation_files": 11,
       "infantry_profile": "legionaries"
     },
     {
@@ -168,12 +168,306 @@
       "archers": 0,
       "spearmen": 0,
       "mounted": 22
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -45,
+      "start_y": -26,
+      "swords": 41,
+      "archers": 4,
+      "spearmen": 9,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -45,
+      "start_y": 26,
+      "swords": 41,
+      "archers": 4,
+      "spearmen": 9,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -100,
+      "start_y": -34,
+      "swords": 37,
+      "archers": 3,
+      "spearmen": 13,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -100,
+      "start_y": 24,
+      "swords": 37,
+      "archers": 3,
+      "spearmen": 13,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -155,
+      "start_y": -22,
+      "swords": 35,
+      "archers": 2,
+      "spearmen": 14,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -155,
+      "start_y": 35,
+      "swords": 35,
+      "archers": 2,
+      "spearmen": 14,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 6,
+      "start_y": -29,
+      "swords": 37,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 27
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 6,
+      "start_y": 29,
+      "swords": 37,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 27
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 33,
+      "start_y": -29,
+      "swords": 30,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 24
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 35,
+      "start_y": 34,
+      "swords": 30,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 24
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 87,
+      "start_y": -48,
+      "swords": 1,
+      "archers": 18,
+      "spearmen": 20,
+      "mounted": 0,
+      "formation_files": 22
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 87,
+      "start_y": 48,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 39,
+      "mounted": 0,
+      "formation_files": 22
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -125,
+      "start_y": -50,
+      "swords": 37,
+      "archers": 3,
+      "spearmen": 13,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -125,
+      "start_y": 53,
+      "swords": 37,
+      "archers": 3,
+      "spearmen": 13,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -184,
+      "start_y": -28,
+      "swords": 35,
+      "archers": 2,
+      "spearmen": 14,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -184,
+      "start_y": 40,
+      "swords": 35,
+      "archers": 2,
+      "spearmen": 14,
+      "mounted": 0,
+      "formation_files": 11,
+      "infantry_profile": "legionaries"
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -93,
+      "start_y": -104,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 15
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -99,
+      "start_y": 105,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 16
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 114,
+      "start_y": -45,
+      "swords": 1,
+      "archers": 18,
+      "spearmen": 20,
+      "mounted": 0,
+      "formation_files": 22
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 115,
+      "start_y": 48,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 39,
+      "mounted": 0,
+      "formation_files": 22
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 66,
+      "start_y": -10,
+      "swords": 30,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 24
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 66,
+      "start_y": 17,
+      "swords": 30,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 24
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 76,
+      "start_y": -102,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 26
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 76,
+      "start_y": 102,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 22
     }
   ],
   "field": {
     "width_m": 735,
     "height_m": 480
   },
-  "figure_target": 5000,
+  "figure_target": 7500,
   "adaptive_battle": true
 }

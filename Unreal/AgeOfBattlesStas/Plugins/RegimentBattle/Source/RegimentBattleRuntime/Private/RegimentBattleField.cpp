@@ -810,7 +810,7 @@ void AddTrainingTarget(FInstanceBatch& Batch, const FTransform& Transform)
 }
 
 void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const battle::UnitState& Unit,
-    ECommandFigure Command, bool bBakedBody, bool bHandProp, bool bMusket,
+    ECommandFigure Command, bool bBakedBody, bool bCostumeHead, bool bHandProp, bool bMusket,
     double PikeLength, double FigureScale, double RiderHeight, const FRegimentRiderTack& Tack, double MountScale,
     bool bRefreshedPolearm, ERegimentSarissaRank SarissaRank,
     const FRegimentEraTroop* MountedProfile, const FLinearColor& TeamColor,
@@ -841,7 +841,8 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
         const double TorsoHeight = bMounted ? 75.0 : 111.0;
         const double TorsoCenter = bMounted ? 92.0 : 74.0;
         Part({RiderX, 0, TorsoCenter * Stature + Height}, {37, 48, TorsoHeight * Stature}, Uniform, Cloth);
-        Part({RiderX, 0, 145 * Stature + Height}, FVector(29, 29, 35) * Stature, Appearance.Skin, Hide);
+        if (!bCostumeHead)
+            Part({RiderX, 0, 145 * Stature + Height}, FVector(29, 29, 35) * Stature, Appearance.Skin, Hide);
     }
     if (bMounted && !bBakedBody)
     {
@@ -1315,6 +1316,7 @@ struct FRegimentBattleSession
     TMap<uint64, FFallenFigure> Fallen;
     FRegimentFallenProxies FallenProxies[2];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FallenBodies;
+    FAncientMeshBatch FallenCoveredFallback;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FallenMounts;
     TMap<ERegimentFallenEquipment, FAncientMeshBatch> FallenEquipment;
     TMap<ERegimentAncientShield, FAncientMeshBatch> FallenShields;
@@ -2005,9 +2007,11 @@ struct FRegimentBattleSession
             const auto Visual = Faction ? Faction->Visual : ERegimentEraVisual::Classic;
             const double EraScale = RegimentEraFigureScale(Visual);
             const FVector BodyScale(EraScale * FigureStature(Command));
-            auto& BodyMesh = FallenBodies.FindOrAdd(Dress);
+            const bool bCoveredFallback = Dress == ERegimentHistoricalFigure::None &&
+                RegimentHeadgearCoversFace(Dress, Visual);
+            auto& BodyMesh = bCoveredFallback ? FallenCoveredFallback : FallenBodies.FindOrAdd(Dress);
             if (!BodyMesh.Mesh)
-                BodyMesh.Create(Owner, BuildRegimentFallenBody(Dress), Material, true);
+                BodyMesh.Create(Owner, BuildRegimentFallenBody(Dress, bCoveredFallback), Material, true);
             if (!BodyMesh.Mesh)
                 return;
             const auto* Hat = Dress == ERegimentHistoricalFigure::None ? EraHeadgear.Find(Visual) : nullptr;
@@ -2644,7 +2648,7 @@ bool ARegimentBattleField::StartBattle()
         Session->StoneVisuals = AddSphericalProjectile(FColor(117, 122, 128));
     if (!Session->AdjutantUnits.IsEmpty())
         Session->AdjutantKit.Create(*this, BuildRegimentAdjutantKit(), BaseMaterial);
-    if ((!Session->HistoricalDress.IsEmpty() || !Session->EraHeadgear.IsEmpty()) && FigurePartMaterial.IsValid())
+    if (!Session->HistoricalDress.IsEmpty() || !Session->EraHeadgear.IsEmpty())
         for (int32 Covered = 0; Covered < 2; ++Covered)
             Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
     if (ProjectileSphere && bArcane)
@@ -3512,7 +3516,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             for (float Sign : {-1.f, 1.f})
             {
                 const battle::Vec3 Arm{.7f, Sign * .7f, 0.f};
-                Session->FieldLines.Add({GroundAt(P - Arm), GroundAt(P + Arm), ERegimentFieldLineKind::Blocked});
+                Session->FieldLines.Add({GroundAt(P - Arm), GroundAt(P + Arm), ERegimentFieldLineKind::Conflict});
             }
         }
     };
@@ -3588,18 +3592,22 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                     battle::OrderType::MoveTo, Session->Pace, Session->PendingCommands);
                 auto Previous = Route.Start.position;
                 MarkConflict(Route);
+                const auto RouteKind = Route.bReachable ? ERegimentFieldLineKind::Route : ERegimentFieldLineKind::Blocked;
                 if (Route.bReachable || Route.TrafficConflict)
                     for (const auto& Waypoint : Route.Path)
                     {
                         Session->FieldLines.Add({GroundAt(Previous), GroundAt(Waypoint.position),
-                            ERegimentFieldLineKind::Route});
+                            RouteKind});
                         Previous = Waypoint.position;
                     }
                 Session->FieldLines.Add({GroundAt(Previous), GroundAt(Point),
-                    Route.bReachable ? ERegimentFieldLineKind::Route : ERegimentFieldLineKind::Blocked});
+                    RouteKind});
                 const auto Side = Front * (Size.width_m * .5f);
                 Session->FieldLines.Add({GroundAt(Point - Side), GroundAt(Point + Side),
-                    Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::Blocked});
+                    Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
+                Session->FieldLines.Add({GroundAt(Point),
+                    GroundAt(Point + battle::Forward(Route.Goal.yaw) * 2.f),
+                    Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
                 if (bRelease)
                 {
                     ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, Routes, battle::OrderType::MoveTo,
@@ -3637,25 +3645,26 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         {
             auto Previous = Route.Start.position;
             MarkConflict(Route);
+            const auto RouteKind = Route.bReachable ? ERegimentFieldLineKind::Route : ERegimentFieldLineKind::Blocked;
             if (Route.bReachable || Route.TrafficConflict)
                 for (const auto& Waypoint : Route.Path)
                 {
                     Session->FieldLines.Add({GroundAt(Previous), GroundAt(Waypoint.position),
-                        ERegimentFieldLineKind::Route});
+                        RouteKind});
                     Previous = Waypoint.position;
                 }
             Session->FieldLines.Add({GroundAt(Previous), GroundAt(Route.Goal.position),
-                Route.bReachable ? ERegimentFieldLineKind::Route : ERegimentFieldLineKind::Blocked});
+                RouteKind});
             const auto* Member = battle::FindRegiment(World, Route.Id);
             const float Width = Route.Columns ? float(*Route.Columns - 1) * Member->formation.spacing_m +
                 2.f * Member->formation.body_radius_m :
                 battle::Footprint(*Member).width_m;
             const auto Side = battle::Right(Route.Goal.yaw) * (Width * .5f);
             Session->FieldLines.Add({GroundAt(Route.Goal.position - Side), GroundAt(Route.Goal.position + Side),
-                Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::Blocked});
+                Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
             Session->FieldLines.Add({GroundAt(Route.Goal.position),
                 GroundAt(Route.Goal.position + battle::Forward(Route.Goal.yaw) * 2.f),
-                Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::Blocked});
+                Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
         }
         if (bRelease)
         {
@@ -3676,11 +3685,17 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         Session->FieldLines.Add({GroundAt(Previous), GroundAt(Point), ERegimentFieldLineKind::Route});
         Previous = Point;
     }
+    const battle::Order* Pending = nullptr;
+    for (const auto& Order : World.pending_orders)
+        if (Order.recipient == Regiment->id && Order.player_direct && Order.status == battle::OrderStatus::Pending &&
+            (!Pending || Pending->id < Order.id))
+            Pending = &Order;
     for (const auto& Envelope : Session->PendingCommands)
         if (const auto& Command = Envelope.command; Command.kind == battle::CommandKind::IssueOrder &&
-            Command.regiment == Regiment->id && (Command.order.type == battle::OrderType::MoveTo ||
-                Command.order.type == battle::OrderType::FallBack))
-            Session->FieldLines.Add({GroundAt(Previous), GroundAt(Command.order.point), ERegimentFieldLineKind::Front});
+            Command.order.recipient == Regiment->id && Command.order.priority == battle::PlayerOrderPriority)
+            Pending = &Command.order;
+    if (Pending && (Pending->type == battle::OrderType::MoveTo || Pending->type == battle::OrderType::FallBack))
+        Session->FieldLines.Add({GroundAt(Regiment->pose.position), GroundAt(Pending->point), ERegimentFieldLineKind::Pending});
     if (Session->bFireSector)
     {
         if (Session->SectorTick != World.tick || Session->SectorRegiment != Regiment->id)
@@ -4811,14 +4826,16 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         FPlatformMisc::RequestExitWithStatus(false, bValid ? 0 : 1);
         return;
     }
-    if (Simulation.outcome != battle::BattleOutcome::Running &&
-        (Session->HasFallen() || !GetBattleNotices().IsEmpty()) && !IsBattlePaused())
+    const bool bBattleEnded = Simulation.outcome != battle::BattleOutcome::Running;
+    const bool bLingeringEffects = bBattleEnded &&
+        (Session->Smoke.HasActivePuffs(Simulation.tick, Session->PostBattleTicks) || Session->Smoke.HasVisiblePuffs());
+    if (bBattleEnded && (Session->HasFallen() || !GetBattleNotices().IsEmpty() || bLingeringEffects) && !IsBattlePaused())
     {
         const auto Speed = GetBattleSpeed();
         const double Rate = Speed == ERegimentBattleSpeed::Half ? 0.5 : Speed == ERegimentBattleSpeed::Double ? 2.0 : 1.0;
         Session->PostBattleTicks += Rate * DeltaSeconds / FRegimentBattlePlayback::StepSeconds;
         Session->Notices.Expire(GetBattleNoticeTick());
-        if (Session->Smoke.HasVisiblePuffs())
+        if (bLingeringEffects)
             if (const auto* Controller = GetWorld()->GetFirstPlayerController())
                 Session->PresentEffects(*this, GetBattleOrigin(), PlayerPresentationCamera(Controller, true), OfficerCamera.IsValid());
         if (!bSimulationFrame && !bCameraFrame && Session->HasFallen())
@@ -5168,9 +5185,12 @@ bool ARegimentBattleField::PresentFrame()
         auto* HistoricalDress = Session->HistoricalDress.Find(Dress);
         if (HistoricalDress && !HistoricalDress->Segments[int32(ERegimentFigureAnchor::Torso)].Mesh)
             HistoricalDress = nullptr;
-        auto* Headgear = HistoricalDress ? nullptr : Session->EraHeadgear.Find(Visual);
-        const bool bAuthoredHeadgear = HistoricalDress || (Headgear && Headgear->Mesh);
-        const auto Costume = HistoricalDress ? Dress : ERegimentHistoricalFigure::None;
+        auto* EraHat = Session->EraHeadgear.Find(Visual);
+        const bool bHistoricalHeadgear = HistoricalDress &&
+            HistoricalDress->Segments[int32(ERegimentFigureAnchor::Head)].Mesh;
+        auto* Headgear = bHistoricalHeadgear ? nullptr : EraHat;
+        const bool bAuthoredHeadgear = bHistoricalHeadgear || (Headgear && Headgear->Mesh);
+        const auto Costume = bHistoricalHeadgear ? Dress : ERegimentHistoricalFigure::None;
         auto* CostumeFace = bAuthoredHeadgear ? &Session->CostumeFaces[RegimentHeadgearCoversFace(Costume, Visual)] : nullptr;
         auto* Tack = bMounted ? Session->HistoricalTack.Find(Dress) : nullptr;
         const auto HandWeapon = HistoricalHandProp(Session->bAncient, Dress, Unit);
@@ -5228,6 +5248,10 @@ bool ARegimentBattleField::PresentFrame()
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
                 ? Session->HistoricalProxies.Find(Dress) : &Session->SarissaProxies[int32(SarissaRank) - 1];
             const bool bBakedBody = HistoricalProxy && HistoricalProxy->Mesh;
+            auto* ProxyHat = !bBakedBody && EraHat && EraHat->Mesh ? EraHat : nullptr;
+            const bool bCoveredProxy = RegimentHeadgearCoversFace(ERegimentHistoricalFigure::None, Visual);
+            auto* ProxyFace = ProxyHat ? &Session->CostumeFaces[bCoveredProxy] : nullptr;
+            const bool bShowProxyFace = ProxyFace && ProxyFace->Mesh;
             if (bBakedBody)
             {
                 auto& Batch = HistoricalProxy->Batches[Side];
@@ -5238,15 +5262,22 @@ bool ARegimentBattleField::PresentFrame()
             const bool bShowHandProp = bHandProp && !Unit.dagger_drawn && (!bPilum || Unit.ammunition_remaining > 0);
             const bool bShowSengokuWeapon = bSengokuWeapon && !Unit.dagger_drawn;
             AddProxyFigure(Session->ProxyBatches[Side], Transform, Unit, CommandFigure,
-                bBakedBody, bShowHandProp || bShowSengokuWeapon, bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
+                bBakedBody, bShowProxyFace || (ProxyHat && bCoveredProxy),
+                bShowHandProp || bShowSengokuWeapon, bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
                 Session->bAncient || Dress >= ERegimentHistoricalFigure::Egyptian, SarissaRank, MountedProfile,
                 ProxyColors[Side], View.Appearance);
-            if (Headgear || bAdjutant)
+            if (ProxyHat || bAdjutant)
             {
                 const FVector ProxyFeet = Transform.TransformPositionNoScale(FVector(
                     bMounted ? MountedTack.Seat.X * MountScale : 0.0, 0, RiderHeight));
                 const FTransform ProxyDress(Rotation, ProxyFeet, FVector(EraScale * FigureStature(CommandFigure)));
-                AddOutfitPart(Headgear, RegimentEraHeadgearPose(ProxyDress));
+                AddOutfitPart(ProxyHat, RegimentEraHeadgearPose(ProxyDress));
+                if (bShowProxyFace)
+                {
+                    AddOutfitPart(ProxyFace, ProxyDress);
+                    if (ProxyFace->CoatSlot != INDEX_NONE && FigurePartMaterial.IsValid())
+                        ProxyFace->Batches[Side].AddPartData(View.Appearance.Skin, ERegimentFigureSurface::Leather);
+                }
                 if (bAdjutant)
                     AddOutfitPart(&Session->AdjutantKit, ProxyDress);
             }

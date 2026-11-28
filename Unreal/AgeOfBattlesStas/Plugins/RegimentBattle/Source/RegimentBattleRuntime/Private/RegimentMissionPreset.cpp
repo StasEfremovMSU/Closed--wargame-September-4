@@ -306,6 +306,11 @@ bool ReadRosterEntry(const TSharedPtr<FJsonValue>& Value, int32 Version, FMissio
     Field = TEXT("formation_files");
     if (Object->HasField(Field) && !ReadWholeNumber(*Object, Field, MissionMaxFormationFiles, Entry.FormationFiles))
         return false;
+    Field = TEXT("starting_wedge");
+    if (Object->HasField(Field) &&
+        (!Object->HasTypedField<EJson::Boolean>(Field) || !Object->TryGetBoolField(Field, Entry.bStartInWedge) ||
+         (Entry.bStartInWedge && !Entry.bCavalry)))
+        return false;
     Field = TEXT("start_x");
     if (!ReadOptionalCoordinate(*Object, Field, MaxMissionField.HalfWidth() - MissionStartInset, Entry.StartX))
         return false;
@@ -602,7 +607,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
             continue;
 
         bHasEnabledPlatform |= Entry.Platform != battle::BattlePlatform::None;
-        bHasFormationOverride |= Entry.FormationFiles > 0;
+        bHasFormationOverride |= Entry.FormationFiles > 0 || (Entry.bCavalry && Entry.bStartInWedge);
         ++EnabledPerTeam[Team];
         if (Team == 0)
             ++BlueGroups[MissionGroup(Index, Entry) - 1];
@@ -903,11 +908,18 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
         return false;
     }
     FString Terrain;
-    const int32 RosterSize = Version == ExpandedRosterSchemaVersion ? MissionRosterCapacity : MissionRegimentCount;
     const TArray<TSharedPtr<FJsonValue>>* Entries;
     if (!ReadPresetName(*Object, Loaded.Name) || !Object->HasTypedField<EJson::String>(TEXT("terrain")) ||
-        !Object->TryGetStringField(TEXT("terrain"), Terrain) || !Object->TryGetArrayField(TEXT("regiments"), Entries) ||
-        Entries->Num() != RosterSize)
+        !Object->TryGetStringField(TEXT("terrain"), Terrain) || !Object->TryGetArrayField(TEXT("regiments"), Entries))
+    {
+        OutError = LOCTEXT("IncompleteRosterPreset", "Проверьте название, карту и количество полков в файле миссии.");
+        return false;
+    }
+    const int32 RosterSize = Entries->Num();
+    const bool bValidRosterSize = Version == ExpandedRosterSchemaVersion
+        ? RosterSize > MissionRegimentCount && RosterSize <= MissionRosterCapacity && RosterSize % MissionRegimentCount == 0
+        : RosterSize == MissionRegimentCount;
+    if (!bValidRosterSize)
     {
         OutError = LOCTEXT("IncompleteRosterPreset", "Проверьте название, карту и количество полков в файле миссии.");
         return false;
@@ -1003,6 +1015,8 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         Object->SetNumberField(TEXT("group"), MissionGroup(Index, Entry));
         if (Entry.FormationFiles > 0)
             Object->SetNumberField(TEXT("formation_files"), Entry.FormationFiles);
+        if (Entry.bCavalry && Entry.bStartInWedge)
+            Object->SetBoolField(TEXT("starting_wedge"), true);
         if (Entry.StartX)
             Object->SetNumberField(TEXT("start_x"), *Entry.StartX);
         if (Entry.StartY)
@@ -1042,7 +1056,7 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         Version = ProfilePresetSchemaVersion;
     if (bHasPlatforms)
         Version = PlatformPresetSchemaVersion;
-    if (RosterSize == MissionRosterCapacity)
+    if (RosterSize > MissionRegimentCount)
         Version = ExpandedRosterSchemaVersion;
     Root->SetNumberField(TEXT("schema_version"), Version);
     Root->SetStringField(TEXT("name"), Name);
