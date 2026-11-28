@@ -790,8 +790,8 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
     {
         float X = 0.f, Y = 0.f;
         Controller->GetInputMouseDelta(X, Y);
-        Rotation.Yaw = FMath::UnwindDegrees(Rotation.Yaw + X * .18f);
-        Rotation.Pitch = FMath::Clamp(Rotation.Pitch + Y * .18f, -88.0, 65.0);
+        Rotation.Yaw = FMath::UnwindDegrees(Rotation.Yaw + X * .28f);
+        Rotation.Pitch = FMath::Clamp(Rotation.Pitch + Y * .26f, -88.0, 65.0);
     }
     const auto Axis = [Controller](FKey Positive, FKey Negative)
     {

@@ -26,20 +26,31 @@ FTransform RegimentHistoricalDressPose(const FTransform& FigureTransform, double
     return FTransform(Rotation, Feet, FVector(FigureHeight / RegimentFigureReferenceHeight));
 }
 
-FRegimentRiderLeg SolveRegimentRiderLeg(FVector Hip, FVector Target, double Upper, double Lower, FVector Forward)
+FRegimentLimbPose SolveRegimentLimb(FVector Start, FVector Target, double Upper, double Lower, FVector BendDirection)
 {
-    const FVector Change = Target - Hip;
+    const FVector Change = Target - Start;
     const FVector Axis = Change.GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, -FVector::UpVector);
     const double Distance = FMath::Clamp(Change.Size(), FMath::Abs(Upper - Lower) + .001, Upper + Lower - .001);
-    const double KneeAlong = (Upper * Upper - Lower * Lower + Distance * Distance) / (2.0 * Distance);
-    const double KneeOut = FMath::Sqrt(FMath::Max(0.0, Upper * Upper - KneeAlong * KneeAlong));
-    FVector Bend = FVector::VectorPlaneProject(Forward, Axis).GetSafeNormal();
+    const double JointAlong = (Upper * Upper - Lower * Lower + Distance * Distance) / (2.0 * Distance);
+    const double JointOut = FMath::Sqrt(FMath::Max(0.0, Upper * Upper - JointAlong * JointAlong));
+    FVector Bend = FVector::VectorPlaneProject(BendDirection, Axis).GetSafeNormal();
     if (Bend.IsNearlyZero())
     {
         FVector Other;
         Axis.FindBestAxisVectors(Bend, Other);
     }
-    return {Hip + Axis * KneeAlong + Bend * KneeOut, Hip + Axis * Distance};
+    return {Start + Axis * JointAlong + Bend * JointOut, Start + Axis * Distance};
+}
+
+FRegimentSarissaStance RegimentSarissaStance(ERegimentSarissaRank Rank)
+{
+    switch (Rank)
+    {
+    case ERegimentSarissaRank::Front: return {{22.0, 3.0, -23.0}, 3.0};
+    case ERegimentSarissaRank::Second: return {{22.0, 3.0, 12.0}, 12.0};
+    case ERegimentSarissaRank::Third: return {{22.0, 3.0, 28.0}, 16.0};
+    default: return {{17.0, 3.0, -24.0}, 76.0};
+    }
 }
 
 FRegimentFigureRig::FRegimentFigureRig(const FReferenceSkeleton& Skeleton)
@@ -166,10 +177,10 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
             const auto Fit = [&](EJoint Thigh, EJoint Shin, ERegimentFigureAnchor Anchor, FVector Ankle)
             {
                 const FVector Hip = RestSpace[AnchorBones[int32(Anchor)]].GetLocation();
-                const auto Leg = SolveRegimentRiderLeg(Hip, Ankle, BoneLength[Thigh], BoneLength[Shin],
+                const auto Leg = SolveRegimentLimb(Hip, Ankle, BoneLength[Thigh], BoneLength[Shin],
                     Motion.MountedBoots->FootTurn.RotateVector(Forward));
-                Directions[Thigh] = Leg.Knee - Hip;
-                Directions[Shin] = Leg.Ankle - Leg.Knee;
+                Directions[Thigh] = Leg.Joint - Hip;
+                Directions[Shin] = Leg.End - Leg.Joint;
             };
             Fit(LeftThigh, LeftShin, ERegimentFigureAnchor::LeftThigh, Motion.MountedBoots->Left);
             Fit(RightThigh, RightShin, ERegimentFigureAnchor::RightThigh, Motion.MountedBoots->Right);
@@ -231,6 +242,21 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         Directions[RightForearm] = Forward * .23 - Right * .43 + Up * .79;
     }
 
+    const bool bSarissa = Motion.bPolearm && !Motion.bParrying && Motion.SarissaRank != ERegimentSarissaRank::None;
+    FVector SarissaAxis = FVector::ZeroVector;
+    if (bSarissa)
+    {
+        const auto Stance = RegimentSarissaStance(Motion.SarissaRank);
+        const FVector Direction = FRotator(Stance.Pitch, 0.0, 0.0).Vector();
+        SarissaAxis = Forward * Direction.X + Up * Direction.Z;
+        const auto Shoulder = RestSpace[AnchorBones[int32(ERegimentFigureAnchor::RightShoulder)]].GetLocation();
+        const FVector Hand = Shoulder + Forward * Stance.HandOffset.X + Right * Stance.HandOffset.Y +
+            Up * Stance.HandOffset.Z + SarissaAxis * (13.0 * Attack - 6.0 * Motion.Windup);
+        const auto Arm = SolveRegimentLimb(Shoulder, Hand, BoneLength[RightArm], BoneLength[RightForearm], -Up);
+        Directions[RightArm] = Arm.Joint - Shoulder;
+        Directions[RightForearm] = Arm.End - Arm.Joint;
+    }
+
     TArray<FTransform, TInlineAllocator<48>> MeshPose;
     MeshPose.SetNumUninitialized(BindPose.Num());
     for (int32 Bone = 0; Bone < BindPose.Num(); ++Bone)
@@ -270,7 +296,8 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
 
     if (Motion.bPolearm)
     {
-        const FVector Shaft = FMath::Lerp(Up + Forward * .27, Forward + Up * .08, Attack).GetSafeNormal();
+        const FVector Shaft = bSarissa ? SarissaAxis
+            : FMath::Lerp(Up + Forward * .27, Forward + Up * .08, Attack).GetSafeNormal();
         return FTransform(FQuat::FindBetweenNormals(Up, Shaft), MeshPose[RightHand].GetLocation());
     }
 

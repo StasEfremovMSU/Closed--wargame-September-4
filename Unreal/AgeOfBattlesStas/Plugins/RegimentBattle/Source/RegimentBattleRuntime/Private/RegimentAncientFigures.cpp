@@ -1,4 +1,5 @@
 #include "RegimentAncientFigures.h"
+#include "RegimentFallenPresentation.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFieldGunFigure.h"
@@ -1591,7 +1592,8 @@ FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure St
     return Model;
 }
 
-FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style)
+static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, bool bDismounted,
+    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None)
 {
     using S = ERegimentHistoricalFigure;
     const bool bSengoku = IsSengokuFigure(Style);
@@ -1601,7 +1603,7 @@ FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure St
     if (Model.Parts.IsEmpty())
         return Model;
     Model.bSimplified = true;
-    const bool bMounted = IsHistoricalRider(Style);
+    const bool bMounted = !bDismounted && IsHistoricalRider(Style);
     const auto Tack = RegimentHistoricalRiderTack(Style);
     const double RideHeight = bMounted ? RegimentHistoricalSeatOffset(Style) : 0.0;
     const double RiderX = bMounted ? Tack.Seat.X : 0.0;
@@ -1632,18 +1634,29 @@ FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure St
     Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight}, {27, 26, 27});
     for (double Side : {-1., 1.})
     {
-        Part(Model, P::BeveledBlock, Coat, {9 + RiderX, Side * 26, 110 + RideHeight}, {22, 14, 35}, FRotator(-22, 0, 0));
-        Part(Model, P::BeveledBlock, M::Skin, {19 + RiderX, Side * 29, 93 + RideHeight}, {13, 13, 17});
+        if (Style == S::Sarissa && Side > 0.0 && Sarissa != ERegimentSarissaRank::None)
+        {
+            const auto Arm = SolveRegimentLimb(RegimentSarissaProxyShoulder,
+                RegimentSarissaProxyShoulder + RegimentSarissaStance(Sarissa).HandOffset, 29.0, 25.0, -FVector::UpVector);
+            Bar(Model, Coat, RegimentSarissaProxyShoulder, Arm.Joint, 14.0, P::BeveledBlock);
+            Bar(Model, Coat, Arm.Joint, Arm.End, 12.0, P::BeveledBlock);
+            Part(Model, P::BeveledBlock, M::Skin, Arm.End, {13, 13, 15});
+        }
+        else
+        {
+            Part(Model, P::BeveledBlock, Coat, {9 + RiderX, Side * 26, 110 + RideHeight}, {22, 14, 35}, FRotator(-22, 0, 0));
+            Part(Model, P::BeveledBlock, M::Skin, {19 + RiderX, Side * 29, 93 + RideHeight}, {13, 13, 17});
+        }
         if (bMounted)
         {
             const FVector Hip = Tack.Seat + FVector(0, Side * 13, 0);
             FVector Ankle = Tack.RightAnkle;
             Ankle.Y *= Side;
-            const auto Leg = SolveRegimentRiderLeg(Hip, Ankle, 39, 38, FVector::ForwardVector);
-            Bar(Model, Trousers, Hip, Leg.Knee, 17, P::BeveledBlock);
+            const auto Leg = SolveRegimentLimb(Hip, Ankle, 39, 38, FVector::ForwardVector);
+            Bar(Model, Trousers, Hip, Leg.Joint, 17, P::BeveledBlock);
             const M Foot = Style == S::Numidian ? M::Skin : M::Dark;
-            Bar(Model, Foot, Leg.Knee, Leg.Ankle, 14, P::BeveledBlock);
-            Part(Model, P::BeveledBlock, Foot, Leg.Ankle + FVector(4, 0, -4), {23, 16, 12});
+            Bar(Model, Foot, Leg.Joint, Leg.End, 14, P::BeveledBlock);
+            Part(Model, P::BeveledBlock, Foot, Leg.End + FVector(4, 0, -4), {23, 16, 12});
         }
         else
         {
@@ -1653,6 +1666,115 @@ FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure St
                 {bMounted ? 13.0 : 3.0, Side * (bMounted ? 25.0 : 12.0), (bMounted ? 25.0 : 15.0) + RideHeight},
                 {22, 17, bKilt ? 30.0 : 27.0});
         }
+    }
+    return Model;
+}
+
+FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style, ERegimentSarissaRank Sarissa)
+{
+    return HistoricalProxy(Style, false, Sarissa);
+}
+
+FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style)
+{
+    auto Model = HistoricalProxy(Style, true);
+    if (Model.Parts.IsEmpty())
+    {
+        Model = BuildRegimentCostumeFace(false);
+        Part(Model, P::BeveledBlock, M::Paint, {0, 0, 101}, {33, 46, 53}, FRotator(-3, 0, 0));
+        Part(Model, P::BeveledBlock, M::Leather, {1, 0, 78}, {37, 46, 8});
+        for (double Side : {-1.0, 1.0})
+        {
+            const FVector Elbow(-5, Side * 31, 93);
+            const FVector Wrist(12, Side * 39, 75 + Side * 5);
+            Bar(Model, M::Paint, {2, Side * 22, 123}, Elbow, 18, P::BeveledBlock);
+            Bar(Model, M::Paint, Elbow, Wrist, 14, P::BeveledBlock);
+            Part(Model, P::Ellipsoid, M::Hide, Wrist, {14, 13, 15});
+            const FVector Knee(8 * Side, Side * 15, 40);
+            const FVector Ankle(-4 * Side, Side * 16, 12);
+            Bar(Model, M::Paint, {0, Side * 11, 75}, Knee, 19, P::BeveledBlock);
+            Bar(Model, M::Dark, Knee, Ankle, 15, P::BeveledBlock);
+            Part(Model, P::BeveledBlock, M::Leather, Ankle + FVector(6, 0, -4), {24, 16, 15});
+        }
+    }
+    for (auto& Piece : Model.Parts)
+        if (Piece.Material == M::Skin)
+            Piece.Material = M::Hide;
+    Model.bSimplified = true;
+    return Model;
+}
+
+FRegimentAncientFigure BuildRegimentFallenMount(ERegimentHistoricalFigure Style)
+{
+    auto Model = BuildRegimentHistoricalMount(Style);
+    if (Model.Parts.IsEmpty())
+    {
+        Model = BuildRegimentHistoricalTack(Style);
+        FRegimentAncientFigure HorseBody;
+        Horse(HorseBody, FVector::ZeroVector, M::Hide, 6, false);
+        AppendScaledParts(Model, HorseBody, FVector(.72, 1, .89));
+    }
+    Model.bSimplified = true;
+    return Model;
+}
+
+FRegimentAncientFigure BuildRegimentFallenEquipment(ERegimentFallenEquipment Equipment)
+{
+    using E = ERegimentFallenEquipment;
+    using W = battle::RangedWeapon;
+    if (Equipment == E::Bow)
+        return BuildRegimentLooseWeapon(W::Bow);
+    if (Equipment == E::Javelin)
+        return BuildRegimentLooseWeapon(W::Javelin);
+    if (Equipment == E::Sling)
+        return BuildRegimentLooseWeapon(W::Sling);
+    FRegimentAncientFigure Model;
+    Model.bSimplified = true;
+    switch (Equipment)
+    {
+    case E::Blade: case E::Dagger:
+    {
+        const double Blade = Equipment == E::Dagger ? 28.0 : 62.0;
+        Part(Model, P::Disc, M::Leather, {0, 0, -10}, {8, 8, 18});
+        Part(Model, P::BeveledBlock, M::Bronze, {0, 0, 0}, {19, 6, 5});
+        Part(Model, P::BeveledBlock, M::Iron, {0, 0, Blade * .48}, {9, 4, Blade * .93});
+        Part(Model, P::Taper, M::Iron, {0, 0, Blade}, {9, 4, 11});
+        break;
+    }
+    case E::Polearm:
+        Part(Model, P::Disc, M::Wood, {0, 0, 2}, {5.5, 5.5, RegimentFallenPikeModelLength - 18.0});
+        Part(Model, P::Taper, M::Iron, {0, 0, 122.5}, {12, 8, 17.5});
+        break;
+    case E::Crossbow:
+        Part(Model, P::BeveledBlock, M::Wood, {0, 0, 5}, {9, 10, 92});
+        for (double Side : {-1.0, 1.0})
+        {
+            Bar(Model, M::Iron, {0, 0, 35}, {0, Side * 31, 18}, 5.0);
+            Bar(Model, M::Linen, {0, Side * 31, 18}, {0, 0, 13}, 1.8);
+        }
+        break;
+    case E::Musket:
+        Part(Model, P::BeveledBlock, M::Wood, {0, 0, -11}, {8, 13, 102});
+        Part(Model, P::Disc, M::Iron, {4, 0, 30}, {5.0, 5.0, 89});
+        Part(Model, P::BeveledBlock, M::Wood, {0, 0, -56}, {12, 17, 27}, FRotator(5, 0, 0));
+        break;
+    case E::Staff:
+        Part(Model, P::Disc, M::Wood, {0, 0, 0}, {7, 7, 146});
+        Part(Model, P::Ellipsoid, M::Paint, {0, 0, 73}, {23, 22, 25});
+        break;
+    case E::Standard:
+        Part(Model, P::Disc, M::Wood, {0, 0, 0}, {5.5, 5.5, 173});
+        Part(Model, P::BeveledBlock, M::Paint, {0, 27, 58}, {3.5, 55, 53}, FRotator(0, 0, -12));
+        Part(Model, P::BeveledBlock, M::Bronze, {0, 27, 32}, {4, 55, 5}, FRotator(0, 0, -12));
+        Part(Model, P::Taper, M::Bronze, {0, 0, 90}, {13, 13, 20});
+        break;
+    case E::Drum:
+        Part(Model, P::Disc, M::Paint, FVector::ZeroVector, {44, 44, 27});
+        for (double Z : {-14.0, 14.0})
+            Part(Model, P::Disc, M::Linen, {0, 0, Z}, {46, 46, 4});
+        break;
+    default:
+        break;
     }
     return Model;
 }

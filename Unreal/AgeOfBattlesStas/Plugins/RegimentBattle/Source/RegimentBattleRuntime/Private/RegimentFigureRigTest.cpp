@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/SkeletalMesh.h"
+#include "RegimentAncientFigures.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureRig.h"
 
@@ -187,6 +188,60 @@ bool FRegimentAnimatedEquipmentTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSarissaRanksTest, "RegimentBattle.Graphics.SarissaRanks",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSarissaRanksTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Swordsman"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    TArray<FTransform> Pose;
+    FRegimentFigureMotion Motion;
+    Motion.bPolearm = true;
+    const auto Grip = [&](ERegimentSarissaRank Rank)
+    {
+        Motion.SarissaRank = Rank;
+        return Rig.Evaluate(Motion, Pose);
+    };
+    using R = ERegimentSarissaRank;
+    const auto Front = Grip(R::Front);
+    const auto Second = Grip(R::Second);
+    const auto Third = Grip(R::Third);
+    const auto Carry = Grip(R::Carry);
+    const auto Forward = Rig.GetMeshForward();
+    TestTrue(TEXT("All three engaged ranks aim forward even between attack animations"),
+        (Front.GetRotation().GetAxisZ() | Forward) > .95 &&
+        (Second.GetRotation().GetAxisZ() | Forward) > .95 &&
+        (Third.GetRotation().GetAxisZ() | Forward) > .95);
+    TestTrue(TEXT("The second and third ranks raise their hands above the rank ahead"),
+        Second.GetLocation().Z - Front.GetLocation().Z > 20.0 &&
+        Third.GetLocation().Z - Second.GetLocation().Z > 7.0);
+    TestTrue(TEXT("The shafts rise by rank and the reserve rank carries its sarissa upright"),
+        Front.GetRotation().GetAxisZ().Z < Second.GetRotation().GetAxisZ().Z &&
+        Second.GetRotation().GetAxisZ().Z < Third.GetRotation().GetAxisZ().Z &&
+        Carry.GetRotation().GetAxisZ().Z > .9);
+    Motion.AttackPhase = .5f;
+    const auto Strike = Grip(R::Second);
+    TestTrue(TEXT("The second rank thrusts along its raised sarissa while staying aimed forward"),
+        ((Strike.GetLocation() - Second.GetLocation()) | Forward) > 6.0 &&
+        Strike.GetRotation().Equals(Second.GetRotation(), .001));
+    for (const auto Rank : {R::Front, R::Second, R::Third, R::Carry})
+    {
+        const auto Proxy = BuildRegimentHistoricalProxy(ERegimentHistoricalFigure::Sarissa, Rank);
+        const FVector GripCenter = RegimentSarissaProxyShoulder + RegimentSarissaStance(Rank).HandOffset;
+        TestTrue(TEXT("The distant pike grip is attached to the hand of a matching rank silhouette"),
+            Proxy.Parts.ContainsByPredicate([&](const auto& Part)
+            {
+                return Part.Material == ERegimentAncientMaterial::Skin &&
+                    Part.Transform.GetLocation().Equals(GripCenter, .01);
+            }));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRiderBootPoseTest, "RegimentBattle.Graphics.RiderBootPose",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -194,14 +249,14 @@ bool FRegimentRiderBootPoseTest::RunTest(const FString&)
 {
     const FVector Hip(0, 11, 126);
     const FVector Ankle(11, 32, 63);
-    const auto Leg = SolveRegimentRiderLeg(Hip, Ankle, 39, 38, FVector::ForwardVector);
-    TestTrue(TEXT("A reachable stirrup is met by the ankle"), Leg.Ankle.Equals(Ankle, .01));
+    const auto Leg = SolveRegimentLimb(Hip, Ankle, 39, 38, FVector::ForwardVector);
+    TestTrue(TEXT("A reachable stirrup is met by the ankle"), Leg.End.Equals(Ankle, .01));
     TestTrue(TEXT("The knee leads the ankle while preserving the upper and lower segments"),
-        Leg.Knee.X > Ankle.X && FMath::IsNearlyEqual(FVector::Dist(Hip, Leg.Knee), 39.0, .01) &&
-        FMath::IsNearlyEqual(FVector::Dist(Leg.Knee, Leg.Ankle), 38.0, .01));
-    const auto Extended = SolveRegimentRiderLeg(Hip, {12, 35, -20}, 39, 38, FVector::ForwardVector);
+        Leg.Joint.X > Ankle.X && FMath::IsNearlyEqual(FVector::Dist(Hip, Leg.Joint), 39.0, .01) &&
+        FMath::IsNearlyEqual(FVector::Dist(Leg.Joint, Leg.End), 38.0, .01));
+    const auto Extended = SolveRegimentLimb(Hip, {12, 35, -20}, 39, 38, FVector::ForwardVector);
     TestTrue(TEXT("An unreachable stirrup keeps the leg inside the maximum reach"),
-        FVector::Dist(Hip, Extended.Ankle) < 77.0 && !Extended.Knee.ContainsNaN());
+        FVector::Dist(Hip, Extended.End) < 77.0 && !Extended.Joint.ContainsNaN());
     return !HasAnyErrors();
 }
 

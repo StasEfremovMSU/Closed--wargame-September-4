@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentFigureLod.h"
 #include "RegimentFallenPresentation.h"
+#include "RegimentAncientFigures.h"
 #include "RegimentInstanceUpdates.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFigureLodBudgetTest, "RegimentBattle.Presentation.FigureBudget",
@@ -68,7 +69,9 @@ bool FRegimentFallenRetentionTest::RunTest(const FString&)
     FRegimentFallenProxies Fallen;
     TestFalse(TEXT("Empty pool never updates the mesh"), Fallen.TakeChanges(0.0));
     const FVector Hit(400, 22, 10);
-    Fallen.Add(Hit, 30.0, false, 10);
+    FRegimentFallenProxy Infantry{Hit};
+    Infantry.Pieces.Add({nullptr, FTransform(Hit), FLinearColor::Red});
+    Fallen.Add(MoveTemp(Infantry), 10);
     TestTrue(TEXT("Adding a body submits presentation once"), Fallen.TakeChanges(10.0));
     if (TestFalse(TEXT("Eight-second lifetime keeps the corpse at seven seconds"), Fallen.TakeChanges(150.0)))
         TestEqual(TEXT("Body is still at the corresponding casualty position"), Fallen.GetBodies().First().Location, Hit);
@@ -76,11 +79,51 @@ bool FRegimentFallenRetentionTest::RunTest(const FString&)
     TestTrue(TEXT("Expired bodies free render slots"), Fallen.GetBodies().IsEmpty());
 
     for (int32 Index = 0; Index <= FRegimentFallenProxies::MaxBodies; ++Index)
-        Fallen.Add(FVector(Index, 0, 0), 0.0, true, 180);
+    {
+        FRegimentFallenProxy Cavalry{FVector(Index, 0, 0)};
+        Cavalry.Pieces.Add({nullptr, FTransform(Cavalry.Location), FLinearColor::Red});
+        Cavalry.Pieces.Add({nullptr, FTransform(Cavalry.Location + FVector(0, -85, 0)), FLinearColor::Green});
+        Fallen.Add(MoveTemp(Cavalry), 180);
+    }
     TestEqual(TEXT("Burst has a fixed upper bound"), Fallen.GetBodies().Num(), FRegimentFallenProxies::MaxBodies);
     TestEqual(TEXT("Burst replaces the oldest body"), Fallen.GetBodies().First().Location.X, 1.0);
-    TestTrue(TEXT("Mounted bodies retain their presentation type"), Fallen.GetBodies().First().bMounted);
+    TestEqual(TEXT("The corpse retains its matching separately placed mount"), Fallen.GetBodies().First().Pieces.Num(), 2);
+    TestEqual(TEXT("Retained parts keep their colors"), Fallen.GetBodies().First().Pieces[1].Tint, FLinearColor::Green);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFallenSilhouetteTest, "RegimentBattle.Presentation.FallenSilhouettes",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFallenSilhouetteTest::RunTest(const FString&)
+{
+    using H = ERegimentHistoricalFigure;
+    using F = ERegimentAncientFeature;
+    using M = ERegimentAncientMaterial;
+    const auto Default = BuildRegimentFallenBody(H::None);
+    TestTrue(TEXT("A fallback casualty has a head, hands and separate articulated limbs"),
+        Default.Parts.Num() >= 10 && Default.Parts.ContainsByPredicate([](const auto& Part)
+        {
+            return Part.Material == M::Hide;
+        }));
+    const auto Samurai = BuildRegimentFallenBody(H::SengokuCavalry);
+    TestTrue(TEXT("A dismounted samurai keeps the kabuto, armor and skirt details"),
+        Samurai.Count(F::Kabuto) == 1 && Samurai.Count(F::Sode) == 2 && Samurai.Count(F::Lamellar) >= 2);
+    TestEqual(TEXT("The rider and horse can fall independently"), Samurai.Count(F::Horse), 0);
+    const auto Horse = BuildRegimentFallenMount(H::SengokuCavalry);
+    TestEqual(TEXT("A fallen historical mount keeps its horse silhouette"), Horse.Count(F::Horse), 1);
+    const auto Pikeman = BuildRegimentFallenBody(H::Sarissa);
+    const auto Pike = BuildRegimentFallenEquipment(ERegimentFallenEquipment::Polearm);
+    TestTrue(TEXT("The dropped pike has a long shaft and distinguishable point"),
+        Pike.Bounds.GetSize().Z > 220 && Pike.Parts.Num() >= 2);
+    const FVector Grade(2100, -380, 128);
+    const auto Pose = RegimentGroundedFallenPose(Pikeman.Bounds, Grade,
+        FQuat(FVector::RightVector, FMath::DegreesToRadians(88.0)), FVector(1.0));
+    const FBox Settled = Pikeman.Bounds.TransformBy(Pose);
+    TestTrue(TEXT("A casualty lies horizontally at the casualty's terrain level"),
+        FMath::IsNearlyEqual(Settled.Min.Z, Grade.Z + 2.0, .01) &&
+        Settled.GetSize().X > Settled.GetSize().Z * 2.0);
+    return !HasAnyErrors();
 }
 
 #endif

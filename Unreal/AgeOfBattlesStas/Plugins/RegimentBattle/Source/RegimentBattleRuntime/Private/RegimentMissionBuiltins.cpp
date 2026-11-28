@@ -75,7 +75,7 @@ FMissionPreset ReservePreset()
         "пока у передового полка осталось не меньше половины состава. Нажатие отдаёт приказ с задержкой доставки.").ToString();
     EmptyRoster(Preset);
     Place(Preset, 0, {14, 4, 8}, -11.f, 0.f);
-    Place(Preset, 1, {12, 0, 4}, -22.f, 9.f);
+    Place(Preset, 1, {12, 0, 4}, -16.f, 9.f);
     Place(Preset, MissionRegimentsPerTeam, {33, 0, 8}, 12.f, 0.f);
     return Preset;
 }

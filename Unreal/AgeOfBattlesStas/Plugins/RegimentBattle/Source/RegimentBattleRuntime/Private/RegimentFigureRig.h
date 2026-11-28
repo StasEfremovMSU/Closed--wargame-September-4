@@ -25,13 +25,13 @@ struct FRegimentRiderTack
     FVector RightAnkle{11.0, 32.0, 62.0};
 };
 
-struct FRegimentRiderLeg
+struct FRegimentLimbPose
 {
-    FVector Knee;
-    FVector Ankle;
+    FVector Joint;
+    FVector End;
 };
 
-FRegimentRiderLeg SolveRegimentRiderLeg(FVector Hip, FVector Target, double Upper, double Lower, FVector Forward);
+FRegimentLimbPose SolveRegimentLimb(FVector Start, FVector Target, double Upper, double Lower, FVector BendDirection);
 
 struct FRegimentMountedBoots
 {
@@ -39,6 +39,17 @@ struct FRegimentMountedBoots
     FVector Right;
     FQuat FootTurn;
 };
+
+enum class ERegimentSarissaRank : uint8 { None, Front, Second, Third, Carry };
+
+struct FRegimentSarissaStance
+{
+    FVector HandOffset;
+    double Pitch;
+};
+
+inline const FVector RegimentSarissaProxyShoulder(4.0, 25.0, 121.0);
+FRegimentSarissaStance RegimentSarissaStance(ERegimentSarissaRank Rank);
 
 struct FRegimentFigureMotion
 {
@@ -54,6 +65,7 @@ struct FRegimentFigureMotion
     TOptional<FRegimentMountedBoots> MountedBoots;
     bool bCourier = false;
     bool bHideStockHead = false;
+    ERegimentSarissaRank SarissaRank = ERegimentSarissaRank::None;
 };
 
 class FRegimentFigureRig

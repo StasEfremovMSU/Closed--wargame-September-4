@@ -22,6 +22,14 @@ float ContactLooseness(const RegimentState &regiment, Tick now) {
         ? std::min(1.f, float(duration - SustainedContactTicks) / 80.f) : 0.f;
 }
 
+float FileLooseness(const UnitState &unit, const RegimentState &regiment, float contact_looseness) {
+    if (regiment.formation.slot_stagger > 0.f)
+        return contact_looseness;
+    // A drilled gunpowder line may lose alignment in prolonged bayonet contact.
+    // Hoplite, phalanx and legion files keep their existing lane behavior.
+    return UsesGunpowder(unit.ranged_weapon) ? std::max(0.f, contact_looseness - .50f) : 0.f;
+}
+
 Vec3 Ground(Vec3 p) {
     return {p.x, p.y, 0};
 }
@@ -431,10 +439,14 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
         if (j == i)
             continue;
         const auto &other = world_.units[j];
-        if (regiment && regiment->panic && (other.regiment != u.regiment || yield_rout) &&
-            Team(other) == regiment->team &&
-            other.control != ControlMode::PlayerControlled && other.platform == BattlePlatform::None)
-            continue;
+        if (regiment && regiment->panic && Team(other) == regiment->team &&
+            other.control != ControlMode::PlayerControlled && other.platform == BattlePlatform::None) {
+            const auto *other_regiment = unit_regiments_[j];
+            const bool separate_line = other.regiment != u.regiment &&
+                (!regiment->individual_routing || !other_regiment || !other_regiment->individual_routing);
+            if (separate_line || yield_rout)
+                continue;
+        }
         const Vec3 gap = Ground(from - start_[j]);
         const Vec3 relative = travel - Ground(other.pose.position - start_[j]);
         const float relative_squared = Dot(relative, relative);
@@ -832,22 +844,63 @@ const UnitState *LocalMelee::AdvanceLead(
         const bool adjacent_lane = !holding_line &&
             std::abs(Dot(target->pose.position - lane.position, right)) >
                 std::max(.55f, .75f * r.formation.spacing_m);
+        const float file_looseness = holding_line ? 0.f : FileLooseness(u, r, looseness);
         const float half_lane = ((adjacent_lane ? 1.45f : .42f) +
-                                 (holding_line ? .18f : .65f) * looseness) * r.formation.spacing_m;
+                                 (holding_line ? .18f : .65f) * looseness + .5f * file_looseness) *
+                                r.formation.spacing_m;
         const float depth = std::clamp(Dot(goal - lane.position, forward), -reach, reach);
         const float lateral = std::clamp(Dot(goal - lane.position, right), -half_lane, half_lane);
         MoveTowards(u, lane.position + forward * depth + right * lateral, u.speed * dt,
-                    adjacent_lane ? dt : 0.f, !holding_line);
+                    adjacent_lane || file_looseness > 0.f ? dt : 0.f, !holding_line);
     }
     Face(u, target->pose.position);
     return target;
 }
 
+bool LocalMelee::AdvanceGap(UnitState &u, const UnitState &lead, const RegimentState &r,
+                            float dt, float looseness) const {
+    const auto forward = Forward(r.pose.yaw);
+    const auto right = Right(r.pose.yaw);
+    const float spacing = r.formation.spacing_m;
+    const float clearance = std::max(.47f * spacing, BodyRadius(u) + BodyRadius(lead) + .055f);
+    const float across = Dot(u.pose.position - lead.pose.position, right);
+    const bool committed = u.bypassing && std::abs(across) > .16f * spacing;
+    const float side = committed ? (across < 0.f ? -1.f : 1.f)
+                                 : ((u.id.value & 1u) ? -1.f : 1.f);
+    const auto heading = u.contact_travel;
+    const auto step_around = [&](float shoulder) {
+        // Pass beside the shoulder first, then press forward through the opening.
+        const float corner = std::clamp(across * shoulder / clearance, 0.f, 1.f);
+        const auto goal = lead.pose.position + right * (clearance * shoulder) +
+                          forward * (std::lerp(-.42f, .48f, corner) * spacing);
+        const float leash = spacing * (1.6f + 1.45f * looseness);
+        if (Distance(lead.slot.position, goal) > leash)
+            return false;
+        return MoveTowards(u, goal, u.speed * .78f * dt, dt, true);
+    };
+    if (step_around(side)) {
+        u.bypassing = true;
+        return true;
+    }
+    u.contact_travel = heading;
+    if (!committed && step_around(-side)) {
+        u.bypassing = true;
+        return true;
+    }
+    u.contact_travel = heading;
+    return committed;
+}
+
 void LocalMelee::AdvanceSupport(UnitState &u, const UnitState &lead, const RegimentState &r,
-                                float edge, float dt) const {
+                                float edge, float dt, float looseness) const {
     if (HoldForWindup(u))
         return;
-    if (const auto *target = StrikeTarget(u, r.team)) {
+    const auto *target = StrikeTarget(u, r.team);
+    const bool room_to_press = !target ||
+        Distance(u.pose.position, target->pose.position) > BodyRadius(u) + BodyRadius(*target) + .18f;
+    if (looseness > 0.f && room_to_press && AdvanceGap(u, lead, r, dt, looseness))
+        return;
+    if (target) {
         Face(u, target->pose.position);
         return;
     }
@@ -882,18 +935,72 @@ void LocalMelee::AdvanceSupport(UnitState &u, const UnitState &lead, const Regim
         MoveTowards(u, queue, step, dt, space_ahead > .45f * r.formation.spacing_m);
 }
 
+void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const MountedContact &contact, float dt) const {
+    if (HoldForWindup(u))
+        return;
+    const auto *target = StrikeTarget(u, r.team);
+    if (target && Distance(u.pose.position, target->pose.position) <= FightingDistance(u, *target) + .05f) {
+        Face(u, target->pose.position);
+        return;
+    }
+    const float spacing = r.formation.spacing_m;
+    const float clearance = BodyRadius(u) + contact.body_radius + .24f;
+    const float lane = Dot(u.slot.position - contact.centre, contact.right);
+    const float side = std::abs(lane) > .20f * spacing ? (lane < 0.f ? -1.f : 1.f)
+                                                       : ((u.id.value & 1u) ? -1.f : 1.f);
+    // Central files take a neighboring opening toward the fight; outer files
+    // bend around the shoulder. Both keep a stable side relative to their slot.
+    const float turn = std::abs(lane) > .72f * contact.half_width ? side : -side;
+    const float shoulder = std::clamp(lane + turn * std::max(.85f * spacing, clearance),
+                                     -contact.half_width - clearance, contact.half_width + clearance);
+    auto goal = contact.centre + contact.right * shoulder -
+                contact.forward * (contact.front_depth + clearance);
+    const float leash = std::clamp(4.f * spacing, 3.f, 6.f);
+    const auto offset = Ground(goal - u.slot.position);
+    const float distance = Length(offset);
+    goal = u.slot.position + offset * (distance > leash ? leash / distance : 1.f);
+    if (!MoveTowards(u, goal, u.speed * .72f * dt, dt, true) && target)
+        Face(u, target->pose.position);
+}
+
 void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt) const {
     if (HasOutwardRanks(r.formation.shape))
         return;
     const size_t columns = std::min<size_t>(r.formation.columns, r.slots.size());
     if (!HoldsContact(r) || columns == 0)
         return;
+    const bool holding_line = r.ai_action == OrderType::HoldLine || r.ai_action == OrderType::Brace || r.braced;
+    std::optional<MountedContact> mounted_contact;
+    if (!holding_line && w.scenario.rules.sustained_melee && ContactDuration(r, w.tick) >= 12) {
+        const auto *opponent = FindRegiment(w, opponents_[&r - w.regiments.data()]);
+        if (opponent) {
+            const auto offset = Ground(opponent->pose.position - r.pose.position);
+            const float distance = Length(offset);
+            const auto axis = distance > .01f ? offset * (1.f / distance) : Forward(r.pose.yaw);
+            const Vec3 lateral{-axis.y, axis.x, 0.f};
+            const auto footprint = Footprint(*opponent);
+            const auto facing = Forward(opponent->pose.yaw);
+            const auto broadside = Right(opponent->pose.yaw);
+            const auto half_extent = [&](Vec3 direction) {
+                return .5f * (std::abs(Dot(direction, facing)) * footprint.depth_m +
+                              std::abs(Dot(direction, broadside)) * footprint.width_m);
+            };
+            mounted_contact = MountedContact{opponent->pose.position, axis, lateral,
+                half_extent(axis), half_extent(lateral), opponent->formation.body_radius_m};
+        }
+    }
+    const auto mounted = [&](UnitState &unit) {
+        if (!mounted_contact || unit.troop != UnitTroop::Mounted || unit.platform != BattlePlatform::None)
+            return false;
+        AdvanceMounted(unit, r, *mounted_contact, dt);
+        return true;
+    };
     if (r.formation.shape == FormationShape::Wedge) {
         // Let the sloping edge files complete contact before any rear-rank refill.
         for (const auto id : r.units) {
             auto &unit = *FindUnit(w, id);
             if (unit.alive && unit.control == ControlMode::FormationControlled &&
-                !unit.skirmisher && !unit.skirmisher_returning &&
+                !unit.skirmisher && !unit.skirmisher_returning && !mounted(unit) &&
                 IsFormationFrontRank(r, unit))
                 AdvanceLead(unit, r, unit.slot, std::nullopt, dt);
         }
@@ -911,7 +1018,8 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt) const {
     }
     const bool drives = w.scenario.rules.regiment_tactics && IsAttacking(r.ai_action) &&
                         !r.disordered && !r.braced && r.cavalry_phase == CavalryPhase::None;
-    const auto forward = drives ? Forward(r.pose.yaw) : Vec3{};
+    const auto forward = Forward(r.pose.yaw);
+    const auto right = Right(r.pose.yaw);
     for (size_t column = 0; column < columns; ++column) {
         UnitState *ahead = nullptr;
         const UnitState *pressure_target = nullptr;
@@ -919,7 +1027,7 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt) const {
             auto *unit = by_slot[index];
             if (!unit)
                 continue;
-            if (IsSiegeEngine(unit->platform))
+            if (IsSiegeEngine(unit->platform) || mounted(*unit))
                 continue;
             if (!ahead) {
                 const float wing = columns <= 1 || looseness == 0.f ? 0.f
@@ -935,7 +1043,19 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt) const {
                     r.ai_action != OrderType::Brace)
                     edge = columns == 1 ? (unit->id.value % 2 ? -1.f : 1.f)
                                        : column == 0 ? -1.f : column + 1 == columns ? 1.f : 0.f;
-                AdvanceSupport(*unit, *ahead, r, edge, dt);
+                float press = 0.f;
+                const float file_looseness = FileLooseness(*unit, r, looseness);
+                if (first_support && edge == 0.f && !holding_line && file_looseness > .15f && opposing_front) {
+                    const float depth = Dot(ahead->pose.position, forward);
+                    const float lateral = Dot(ahead->pose.position, right);
+                    const float margin = r.formation.spacing_m;
+                    if (depth >= opposing_front->near_depth - 2.f * margin &&
+                        depth <= opposing_front->far_depth + margin &&
+                        lateral >= opposing_front->min_lateral - margin &&
+                        lateral <= opposing_front->max_lateral + margin)
+                        press = file_looseness;
+                }
+                AdvanceSupport(*unit, *ahead, r, edge, dt, press);
                 if (pressure_target) {
                     QueueRankShove(*ahead, *unit, *pressure_target, r, forward, dt);
                     pressure_target = nullptr;

@@ -99,7 +99,8 @@ FRegimentAncientFigure RegimentHistoricalDressSegment(const FRegimentAncientFigu
 FRegimentAncientFigure BuildRegimentAdjutantKit();
 bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual);
 FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered);
-FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style);
+FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style,
+    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None);
 FRegimentAncientFigure BuildRegimentHistoricalTack(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentLooseWeapon(battle::RangedWeapon Weapon);

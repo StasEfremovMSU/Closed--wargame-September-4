@@ -22,6 +22,21 @@ bool FRegimentOfficerViewTest::RunTest(const FString&)
     TestEqual(TEXT("Shoulder camera retains its safe upper angle"), RegimentOfficerView::Pitch(65, false), 24.0);
     TestTrue(TEXT("First person keeps greater peripheral awareness"),
         RegimentOfficerView::FieldOfView(true) > RegimentOfficerView::FieldOfView(false));
+    const auto Look = RegimentOfficerView::MouseLook(0.0, 0.0, 100.0, 100.0, 1.0, true);
+    TestTrue(TEXT("Default mouse movement comfortably turns both axes"), Look.Yaw >= 30.0 && Look.Pitch >= 25.0);
+    TestEqual(TEXT("The selected sensitivity still scales the view"),
+        RegimentOfficerView::MouseLook(0.0, 0.0, 100.0, 100.0, .5, true).Yaw, Look.Yaw * .5);
+    TestEqual(TEXT("The third-person look angle stays inside its bounds"),
+        RegimentOfficerView::MouseLook(178.0, 23.0, 100.0, 100.0, 1.0, false).Pitch, 24.0);
+    double Distance = 365.0;
+    for (int32 Step = 0; Step < 9; ++Step)
+        Distance = RegimentOfficerView::ZoomDistance(Distance, -1.0);
+    TestTrue(TEXT("Nine scroll steps reach a view more than 30 meters back from the officer"), Distance >= 3000.0);
+    const double MidDistance = RegimentOfficerView::ZoomDistance(365.0, -3.0);
+    TestTrue(TEXT("Opposite scrolling restores distance away from the clamps"),
+        FMath::IsNearlyEqual(RegimentOfficerView::ZoomDistance(MidDistance, 3.0), 365.0));
+    TestEqual(TEXT("Zoom still stops short of the officer model"),
+        RegimentOfficerView::ZoomDistance(MidDistance, 100.0), 230.0);
     return !HasAnyErrors();
 }
 

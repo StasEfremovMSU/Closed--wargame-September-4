@@ -359,6 +359,79 @@ TEST_CASE("combat.waiting_for_orders_preserves_an_assault_column") {
     CHECK(world.regiments.front().formation.columns == 3);
 }
 
+TEST_CASE("combat.a_marching_musket_line_stops_to_fire_when_its_advance_meets_an_enemy") {
+    auto scenario = test::Duel(12);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.adaptive_battle = scenario.rules.linear_infantry = true;
+    scenario.regiments[0].pose.position.x = -30.f;
+    scenario.regiments[1].pose.position.x = 15.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.health = 1000.f;
+        if (unit.regiment.value == 1) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Musket;
+            unit.ammunition = 30;
+            unit.weapon.range = 42.f;
+        }
+    }
+    Order advance;
+    advance.recipient = {1};
+    advance.type = OrderType::MoveTo;
+    advance.point = {10, 0, 0};
+    bool projectile_barrier = false;
+    SUBCASE("An autonomous advance fires before reaching the enemy") {
+        advance.player_direct = false;
+    }
+    SUBCASE("A direct move keeps marching until the assigned position") {
+        advance.player_direct = true;
+    }
+    SUBCASE("A projectile barrier covering the enemy keeps the line moving") {
+        projectile_barrier = true;
+        scenario.obstacles.push_back({11.f, -40.f, 12.f, 40.f, true});
+    }
+    auto world = CreateBattle(scenario);
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::Hold;
+    hold.point = scenario.regiments[1].pose.position;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    REQUIRE(SubmitOrder(world, advance) == Status::Ok);
+
+    const FlatNavigationService navigation;
+    auto &regiment = world.regiments.front();
+    bool fired = false;
+    for (int i = 0; i < 380 && !fired && regiment.pose.position.x < 0.f; ++i) {
+        const auto result = Step(world, {}, {}, navigation);
+        REQUIRE(result);
+        fired = std::ranges::any_of(result.value.events, [](const auto &event) {
+            return event.kind == EventKind::AttackLaunched && event.projectile &&
+                   event.regiment == RegimentId{1};
+        });
+    }
+    if (advance.player_direct || projectile_barrier) {
+        CHECK_FALSE(fired);
+        CHECK(regiment.pose.position.x >= 0.f);
+    } else {
+        REQUIRE(fired);
+        CHECK(regiment.pose.position.x < 0.f);
+        CHECK(regiment.waypoint >= regiment.route.size());
+        REQUIRE(regiment.order);
+        CHECK(regiment.order->type == OrderType::MoveTo);
+        CHECK(regiment.order->status == OrderStatus::Active);
+
+        const auto firing_position = regiment.pose.position;
+        Order fall_back = hold;
+        fall_back.type = OrderType::MoveTo;
+        fall_back.player_direct = true;
+        fall_back.point = {90, 0, 0};
+        REQUIRE(SubmitOrder(world, fall_back) == Status::Ok);
+        for (int i = 0; i < 360 && regiment.pose.position.x <= firing_position.x + 1.f; ++i)
+            REQUIRE(Step(world, {}, {}, navigation));
+        CHECK(regiment.pose.position.x > firing_position.x + 1.f);
+    }
+}
+
 TEST_CASE("combat.linear_officers_lead_a_bayonet_column_into_a_firing_line") {
     auto scenario = test::Duel(12);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;

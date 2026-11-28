@@ -1,9 +1,11 @@
 #include "TestSupport.h"
 #include "../src/RegimentDiscipline.h"
+#include "../src/Routing.h"
 #include "battle/Formation.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
 #include <array>
+#include <limits>
 
 using namespace battle;
 
@@ -108,9 +110,16 @@ TEST_CASE("combat.large_rout_flows_through_a_gate_and_allied_ranks") {
     scenario.rules.calm_ticks = 1;
     scenario.rules.rally_safe_radius_m = 8.f;
     scenario.field_bounds = TerrainFieldBounds{20.f, 30.f};
+    bool rally = false;
+    float wall_back = -2.f;
+    float wall_front = 1.f;
+    SUBCASE("flee the battlefield through a deep passage") {}
+    SUBCASE("rally beyond a deep passage") { rally = true; }
+    SUBCASE("flee through a thin gate between route samples") { wall_back = -.8f; wall_front = -.7f; }
+    SUBCASE("rally beyond a thin gate between route samples") { rally = true; wall_back = -.8f; wall_front = -.7f; }
     // Only the northern boundary can be reached from this courtyard. Its gate
     // is wider than one fighter and narrower than even the smallest side of the regiment.
-    scenario.obstacles = {{-20.f, -2.f, -.9f, 1.f}, {.9f, -2.f, 20.f, 1.f},
+    scenario.obstacles = {{-20.f, wall_back, -.9f, wall_front}, {.9f, wall_back, 20.f, wall_front},
                           {-20.f, -30.f, -13.f, -1.f}, {13.f, -30.f, 20.f, -1.f},
                           {-20.f, -30.f, 20.f, -22.f}};
     const auto add_regiment = [&](uint64_t id, int team, unsigned count, unsigned files, Vec3 at, float speed) {
@@ -140,9 +149,7 @@ TEST_CASE("combat.large_rout_flows_through_a_gate_and_allied_ranks") {
     auto &world = created.value;
     auto &runners = world.regiments.front();
     runners.panic = true;
-    bool rally = false;
-    SUBCASE("flee the battlefield") { runners.cannot_rally = true; }
-    SUBCASE("reach an active and safe rally point") { rally = true; }
+    runners.cannot_rally = !rally;
     runners.rout_direction = {0, 1, 0};
     const GridNavigationService navigation(scenario.obstacles, 1.f, 41, 61, {-20, -30, 0});
     if (rally) {
@@ -158,6 +165,7 @@ TEST_CASE("combat.large_rout_flows_through_a_gate_and_allied_ranks") {
     std::optional<uint64_t> restored_next_hash;
     bool exited_in_sequence = false;
     bool entered_wall = false;
+    bool widened_after_gate = false;
     std::optional<Pose> rally_center;
     std::array<Vec3, RunnerCount> previous{};
     for (unsigned i = 0; i < RunnerCount; ++i)
@@ -171,13 +179,21 @@ TEST_CASE("combat.large_rout_flows_through_a_gate_and_allied_ranks") {
             restored_next_hash.reset();
         }
         passed = 0;
+        float left = 0.f, right = 0.f;
+        unsigned in_open_field = 0;
         for (unsigned i = 0; i < RunnerCount; ++i) {
             const auto now = world.units[i].pose.position;
             passed += now.y > 4.f;
-            entered_wall |= now.y > -2.249f && now.y < 1.249f && std::abs(now.x) > .651f;
+            if (now.y > 5.f && now.y < 12.f) {
+                ++in_open_field;
+                left = std::min(left, now.x);
+                right = std::max(right, now.x);
+            }
+            entered_wall |= now.y > wall_back - .249f && now.y < wall_front + .249f && std::abs(now.x) > .651f;
             max_step = std::max(max_step, Distance(now, previous[i]));
             previous[i] = now;
         }
+        widened_after_gate |= in_open_field >= 30 && right - left >= 5.f;
         exited_in_sequence |= passed < RunnerCount && runners.units.size() < RunnerCount;
         const bool underway = rally ? passed >= RunnerCount / 4 : runners.units.size() < RunnerCount;
         if (!checked_snapshot && underway && passed < RunnerCount) {
@@ -191,6 +207,7 @@ TEST_CASE("combat.large_rout_flows_through_a_gate_and_allied_ranks") {
     }
     CHECK(checked_snapshot);
     CHECK(passed == RunnerCount);
+    CHECK(widened_after_gate);
     if (rally) {
         CHECK_FALSE(runners.panic);
         CHECK(runners.units.size() == RunnerCount);
@@ -213,4 +230,108 @@ TEST_CASE("combat.large_rout_flows_through_a_gate_and_allied_ranks") {
     CHECK_FALSE(world.regiments[1].panic);
     CHECK(world.regiments[1].units.size() == 12);
     CHECK(Restore(Capture(world)));
+}
+
+TEST_CASE("combat.a_disordered_rout_uses_the_open_ground_across_its_frontage") {
+    constexpr unsigned RunnerCount = 320;
+    auto scenario = test::Duel(RunnerCount);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.individual_rout = true;
+    scenario.field_bounds = TerrainFieldBounds{35.f, 80.f};
+    scenario.regiments[0].formation = {20, .85f, .25f};
+    scenario.regiments[0].pose = {{0, -24, 0}, Pi / 2};
+    scenario.regiments[0].speed = 4.f;
+    scenario.regiments[1].formation.columns = 1;
+    scenario.regiments[1].pose.position = {28, -55, 0};
+    scenario.regiments[1].speed = 0.f;
+    bool adjacent_routs = false;
+    SUBCASE("one wide regiment") {}
+    SUBCASE("two fleeing formations converge across the same open field") {
+        adjacent_routs = true;
+        scenario.regiments[0].formation.columns = 16;
+        scenario.regiments[0].pose.position.x = -8.f;
+        auto wing = scenario.regiments[0];
+        wing.id = {3};
+        wing.pose.position.x = 8.f;
+        scenario.regiments.push_back(wing);
+    }
+    scenario.units.resize(RunnerCount + 1);
+    for (unsigned i = 0; i < scenario.units.size(); ++i) {
+        auto &unit = scenario.units[i];
+        if (adjacent_routs && i >= RunnerCount / 2 && i < RunnerCount)
+            unit.regiment = {3};
+        const auto &formation = scenario.regiments[unit.regiment.value - 1];
+        unit.pose = formation.pose;
+        unit.speed = formation.speed;
+        unit.weapon.damage = 0.f;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const std::array path{Pose{{0, 79.75f, 0}, Pi / 2}};
+    for (auto &regiment : world.regiments)
+        if (regiment.team == 0) {
+            regiment.panic = regiment.cannot_rally = regiment.individual_routing = true;
+            regiment.rout_direction = {0, 1, 0};
+            regiment.route = RoutWaypoints(regiment.pose.position, path);
+        }
+    const GridNavigationService navigation({}, 1.f, 71, 161, {-35, -80, 0});
+    for (unsigned tick = 0; tick < (adjacent_routs ? 180u : 120u); ++tick)
+        REQUIRE(Step(world, {}, {}, navigation));
+
+    std::array<float, RunnerCount> lateral{};
+    float nearest_squared = std::numeric_limits<float>::infinity();
+    for (unsigned i = 0; i < RunnerCount; ++i) {
+        const auto &position = world.units[i].pose.position;
+        lateral[i] = position.x;
+        for (unsigned j = i + 1; j < RunnerCount; ++j) {
+            const auto separation = world.units[j].pose.position - position;
+            nearest_squared = std::min(nearest_squared, Dot(separation, separation));
+        }
+    }
+    std::ranges::sort(lateral);
+    CHECK(world.regiments.front().pose.position.y > -12.f);
+    if (adjacent_routs)
+        CHECK(world.regiments.back().pose.position.y > -12.f);
+    CHECK(lateral[9 * RunnerCount / 10] - lateral[RunnerCount / 10] > 8.f);
+    CHECK(nearest_squared >= .47f * .47f);
+}
+
+TEST_CASE("combat.mounted_rout_respects_steep_shoulders_without_stalling") {
+    constexpr unsigned Riders = 120;
+    auto scenario = test::Duel(Riders);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.individual_rout = true;
+    scenario.field_bounds = TerrainFieldBounds{24.f, 40.f};
+    scenario.hill = TerrainHill{10.f, 8.f, 12.f, .30f};
+    scenario.regiments[0].formation = {15, .9f, .28f};
+    scenario.regiments[0].pose = {{-10.5f, -18.f, 0}, Pi / 2};
+    scenario.regiments[0].speed = 5.f;
+    scenario.regiments[1].formation.columns = 1;
+    scenario.regiments[1].pose.position = {19.f, -34.f, 0};
+    scenario.regiments[1].speed = 0.f;
+    scenario.units.resize(Riders + 1);
+    for (auto &unit : scenario.units) {
+        const auto &regiment = scenario.regiments[unit.regiment.value - 1];
+        unit.pose = regiment.pose;
+        unit.speed = regiment.speed;
+        unit.weapon.damage = 0.f;
+        if (regiment.team == 0)
+            unit.troop = UnitTroop::Mounted;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &rout = world.regiments.front();
+    rout.panic = rout.cannot_rally = rout.individual_routing = true;
+    rout.rout_direction = {0, 1, 0};
+    const std::array path{Pose{{-10.5f, 39.72f, 0}, Pi / 2}};
+    rout.route = RoutWaypoints(rout.pose.position, path);
+    CHECK(HillSegmentPassable(*scenario.hill, {-10.5f, -8, 0}, {-10.5f, 8, 0}, UnitTroop::Mounted));
+    CHECK_FALSE(HillSegmentPassable(*scenario.hill, {-10.5f, 0, 0}, {-7.5f, 0, 0}, UnitTroop::Mounted));
+    const GridNavigationService navigation({}, 1.f, 49, 81, {-24, -40, 0});
+    for (unsigned tick = 0; tick < 340 && !rout.units.empty(); ++tick)
+        REQUIRE(Step(world, {}, {}, navigation));
+    CHECK(rout.units.empty());
+    const auto escaped = std::ranges::count_if(std::span(world.units).first(Riders),
+        [](const auto &rider) { return rider.pose.position.y > 39.5f; });
+    CHECK(escaped == Riders);
 }
