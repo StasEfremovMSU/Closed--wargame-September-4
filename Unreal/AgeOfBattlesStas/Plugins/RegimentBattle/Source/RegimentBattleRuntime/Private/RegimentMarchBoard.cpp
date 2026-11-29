@@ -14,6 +14,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/LocalFogVolumeComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -22,6 +23,7 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/Level.h"
+#include "Engine/LocalFogVolume.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
@@ -1471,19 +1473,27 @@ struct FRegimentDaylight
     TWeakObjectPtr<ADirectionalLight> SpawnedSun;
     TWeakObjectPtr<ASkyLight> SpawnedSky;
     TWeakObjectPtr<AExponentialHeightFog> Haze;
+    TWeakObjectPtr<AActor> BoardOwner;
+    TWeakObjectPtr<ALocalFogVolume> ValleyMist[3];
     TWeakObjectPtr<UStaticMeshComponent> SkyDome;
+    TStrongObjectPtr<UMaterialInterface> OriginalLightFunction;
     const FRegimentSkyProfile* ActiveSkyProfile = nullptr;
+    FVector BoardOrigin = FVector::ZeroVector;
     FRotator OriginalSunRotation = FRotator::ZeroRotator;
     EComponentMobility::Type OriginalSunMobility = EComponentMobility::Movable;
     bool bOriginalSkyRealTime = false;
     float OriginalSunIntensity = 0.f;
     float OriginalSunTemperature = 6500.f;
     float OriginalSunAngle = 0.f;
+    float OriginalLightFunctionFade = 0.f;
+    float OriginalLightFunctionBrightness = 1.f;
     float OriginalSkyIntensity = 0.f;
     bool bOriginalUseTemperature = false;
 
     void Initialize(UWorld& World, AActor& Owner, const FVector& Origin)
     {
+        BoardOwner = &Owner;
+        BoardOrigin = Origin;
         // Only the stock battlefield calls this. Reuse its active lights across different level revisions.
         for (TActorIterator<ADirectionalLight> It(&World); It; ++It)
         {
@@ -1496,6 +1506,9 @@ struct FRegimentDaylight
             OriginalSunIntensity = Light->Intensity;
             OriginalSunRotation = Light->GetComponentRotation();
             OriginalSunMobility = Light->Mobility;
+            OriginalLightFunction.Reset(Light->LightFunctionMaterial.Get());
+            OriginalLightFunctionFade = Light->LightFunctionFadeDistance;
+            OriginalLightFunctionBrightness = Light->DisabledBrightness;
             // A registered Stationary light keeps its authored angle in a play world.
             Light->SetMobility(EComponentMobility::Movable);
             OriginalSunTemperature = Light->Temperature;
@@ -1515,6 +1528,8 @@ struct FRegimentDaylight
                 Light->SetAtmosphereSunLight(true);
                 StockSun = Light;
                 OriginalSunRotation = Light->GetComponentRotation();
+                OriginalLightFunctionFade = Light->LightFunctionFadeDistance;
+                OriginalLightFunctionBrightness = Light->DisabledBrightness;
                 SpawnedSun = Sun;
             }
         }
@@ -1568,6 +1583,73 @@ struct FRegimentDaylight
         SkyDome = Dome;
     }
 
+    void ClearValleyMist()
+    {
+        for (auto& Patch : ValleyMist)
+        {
+            if (auto* Fog = Patch.Get())
+                Fog->Destroy();
+            Patch.Reset();
+        }
+    }
+
+    void PlaceValleyMist(battle::MarchField Field)
+    {
+        AActor* Owner = BoardOwner.Get();
+        UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+        if (!World)
+            return;
+
+        // The open basin follows the east-west road. Uniform volumes fit between
+        // the ridges, with height falloff concentrating the mist near the valley floor.
+        const double Radius = FMath::Min(Field.HalfHeight() * .41, Field.HalfWidth() * .38) * Cm;
+        FActorSpawnParameters Spawn;
+        Spawn.Owner = Owner;
+        Spawn.ObjectFlags |= RF_Transient;
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(ValleyMist); ++Index)
+        {
+            const FVector Location = BoardOrigin + FVector((Index - 1) * Field.HalfWidth() * .42 * Cm, 0, 0);
+            const FVector Scale(Radius / ULocalFogVolumeComponent::GetBaseVolumeSize());
+            ALocalFogVolume* Fog = ValleyMist[Index].Get();
+            if (!Fog)
+            {
+                Fog = World->SpawnActor<ALocalFogVolume>(Location, FRotator::ZeroRotator, Spawn);
+                if (!Fog)
+                    continue;
+                auto* Layer = Fog->GetComponent();
+                // Unreal combines radial and height coverage. Low density in both
+                // gives soft edges without a curtain through the center of the pass.
+                Layer->SetRadialFogExtinction(.04f);
+                Layer->SetHeightFogExtinction(.053f);
+                Layer->SetHeightFogFalloff(1350.f);
+                Layer->SetFogAlbedo(FLinearColor(.66f, .75f, .80f));
+                Layer->SetFogPhaseG(.05f);
+                Layer->SetFogStartDistance(1800.f);
+                ValleyMist[Index] = Fog;
+            }
+            Fog->SetActorTransform(FTransform(FQuat::Identity, Location, Scale));
+        }
+    }
+
+    void ApplySunProjection(UDirectionalLightComponent& Light, battle::MarchTerrain Terrain)
+    {
+        auto* Projection = Terrain == battle::MarchTerrain::Wachau ?
+            LoadObject<UMaterialInterface>(nullptr,
+                TEXT("/Game/Battle/Materials/Terrain/M_RegimentCloudShadow.M_RegimentCloudShadow")) : nullptr;
+        if (Projection)
+        {
+            Light.SetLightFunctionMaterial(Projection);
+            Light.SetLightFunctionFadeDistance(750000.f);
+            Light.SetLightFunctionDisabledBrightness(1.f);
+        }
+        else
+        {
+            Light.SetLightFunctionMaterial(OriginalLightFunction.Get());
+            Light.SetLightFunctionFadeDistance(OriginalLightFunctionFade);
+            Light.SetLightFunctionDisabledBrightness(OriginalLightFunctionBrightness);
+        }
+    }
+
     void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field)
     {
         const bool bCold = HasWinterSurroundings(Terrain);
@@ -1583,7 +1665,13 @@ struct FRegimentDaylight
             Light->SetUseTemperature(true);
             Light->SetIntensity(SkyProfile.DirectIntensity);
             Light->SetLightSourceAngle(SkyProfile.SourceAngle);
+            if (ActiveSkyProfile != &SkyProfile)
+                ApplySunProjection(*Light, Terrain);
         }
+        if (Terrain == battle::MarchTerrain::Sekigahara)
+            PlaceValleyMist(Field);
+        else
+            ClearValleyMist();
         if (USkyLightComponent* Light = StockSky.Get())
             Light->SetIntensity(SkyProfile.AmbientIntensity);
         if (ActiveSkyProfile != &SkyProfile)
@@ -1622,6 +1710,7 @@ struct FRegimentDaylight
 
     ~FRegimentDaylight()
     {
+        ClearValleyMist();
         const bool bHadDome = SkyDome.IsValid();
         if (auto* Dome = SkyDome.Get())
             Dome->DestroyComponent();
@@ -1646,6 +1735,9 @@ struct FRegimentDaylight
             Light->SetTemperature(OriginalSunTemperature);
             Light->SetIntensity(OriginalSunIntensity);
             Light->SetLightSourceAngle(OriginalSunAngle);
+            Light->SetLightFunctionMaterial(OriginalLightFunction.Get());
+            Light->SetLightFunctionFadeDistance(OriginalLightFunctionFade);
+            Light->SetLightFunctionDisabledBrightness(OriginalLightFunctionBrightness);
             Light->SetMobility(OriginalSunMobility);
         }
     }
@@ -2863,15 +2955,39 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
         if (const auto* Fog = Daylight.Haze.Get())
             TestTrue(TEXT("The mist begins beyond the officer's immediate foreground"),
                 Fog->GetComponent()->StartDistance > 20000.f);
+        {
+            int32 FogCount = 0;
+            for (TActorIterator<ALocalFogVolume> It(World); It; ++It)
+            {
+                const auto* Layer = It->FindComponentByClass<ULocalFogVolumeComponent>();
+                TestTrue(TEXT("Mist is softly bounded near the valley floor"), Layer &&
+                    Layer->RadialFogExtinction > 0.f && Layer->HeightFogExtinction > 0.f &&
+                    Layer->HeightFogFalloff >= 1000.f && It->GetActorLocation().Z < 300.0 &&
+                    FMath::Abs(It->GetActorLocation().Y) < 100.0);
+                ++FogCount;
+            }
+            TestTrue(TEXT("Sekigahara creates a bounded local valley mist"), FogCount > 0 && FogCount <= 3);
+            Daylight.UseProfile(battle::MarchTerrain::Sekigahara, {780, 520});
+            int32 RepeatedFogCount = 0;
+            for (TActorIterator<ALocalFogVolume> It(World); It; ++It)
+                ++RepeatedFogCount;
+            TestEqual(TEXT("Reapplying the daylight profile does not duplicate fog"), RepeatedFogCount, FogCount);
+        }
+        Daylight.UseProfile(battle::MarchTerrain::Wachau, {780, 520});
+        TestFalse(TEXT("Switching maps removes the local fog"), bool(TActorIterator<ALocalFogVolume>(World)));
+        TestNotNull(TEXT("Wachau projects cloud shadows from its sun"), Light->LightFunctionMaterial.Get());
+        Daylight.UseProfile(battle::MarchTerrain::Narva, {700, 480});
+        TestNull(TEXT("The cloud projection does not leak to other battlefields"), Light->LightFunctionMaterial.Get());
         if (SkyMaterial)
         {
-            Daylight.UseProfile(battle::MarchTerrain::Narva, {700, 480});
             FLinearColor WinterHorizon;
             TestTrue(TEXT("The winter sky has a bluer horizon than the amber sky"),
                 SkyMaterial->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Horizon")), WinterHorizon) &&
                 WinterHorizon.B > AmberHorizon.B && WinterHorizon.R < AmberHorizon.R);
         }
+        Daylight.UseProfile(battle::MarchTerrain::Wachau, {780, 520});
     }
+    TestNull(TEXT("Leaving the battlefield restores the authored light function"), Light->LightFunctionMaterial.Get());
     TestEqual(TEXT("Leaving the battlefield restores the authored sunlight"), Light->Intensity, 2.f);
     TestTrue(TEXT("Leaving the battlefield restores the original sun angle"),
         Light->GetComponentRotation().Equals(FRotator(-35, 150, 0), .01));
