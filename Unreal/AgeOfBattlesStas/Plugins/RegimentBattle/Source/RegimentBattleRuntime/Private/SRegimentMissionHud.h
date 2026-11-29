@@ -10,6 +10,7 @@ class SEditableTextBox;
 class SButton;
 class SSearchBox;
 class SVerticalBox;
+class SWidgetSwitcher;
 class UWorld;
 struct FRegimentEraFaction;
 
@@ -32,6 +33,7 @@ public:
     SLATE_END_ARGS()
 
     void Construct(const FArguments& InArgs);
+    FReply OnKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent) override;
     void ShowModuleMenu();
     void ShowCampaignMenu();
     void ShowTutorialMenu();
@@ -67,11 +69,16 @@ private:
     enum class EScenarioFilter : uint8 { All, Historical, Saved };
 
     TSharedRef<SWidget> MakeModulePanel();
+    TSharedRef<SWidget> MakeBattleLibrary();
+    void ShowBattleLibrary();
+    FReply BackToMainMenu();
     TSharedRef<SWidget> MakeCampaignPanel();
     TSharedRef<SWidget> MakeCampaignBriefing();
     FReply PreviewCampaignStage(int32 Campaign, int32 Mission);
     FReply LaunchCampaignStage();
     TSharedRef<SWidget> MakeTutorialPanel();
+    FReply SelectTutorial(int32 Index);
+    FReply LaunchTutorial();
     FText CampaignStageStatus(int32 Campaign, int32 Stage) const;
     FText GetCampaignNotice() const;
     TSharedRef<SWidget> MakeSetupPanel();
@@ -137,13 +144,20 @@ private:
     TOptional<FMissionAuthoringPreview> ScenarioBriefingMap;
     TOptional<FMissionPreset> CampaignPreview;
     TOptional<FMissionAuthoringPreview> CampaignBriefingMap;
-    int32 CampaignIndex = INDEX_NONE;
+    int32 CampaignIndex = 0;
+    int32 TutorialIndex = 0;
     int32 CampaignMission = INDEX_NONE;
     TOptional<FMissionAuthoringPreview> DeploymentPreview;
     TSharedPtr<SWidget> DeploymentMap;
     FText DeploymentReport;
     FGuid PreviewId;
     TSharedPtr<SButton> FirstModuleButton;
+    TSharedPtr<SButton> FirstEraButton;
+    TSharedPtr<SButton> FirstCampaignButton;
+    TSharedPtr<SButton> FirstLessonButton;
+    TSharedPtr<SButton> CampaignLaunchButton;
+    TSharedPtr<SWidgetSwitcher> CampaignScreen;
+    TArray<TSharedRef<SButton>> SetupStepButtons;
     TSharedPtr<SEditableTextBox> PresetName;
     TSharedPtr<SVerticalBox> BriefingSources;
     TSharedPtr<SVerticalBox> CampaignSources;
@@ -158,6 +172,7 @@ private:
     ESetupStep SetupStep = ESetupStep::Scenario;
     EMissionHudStage Stage = EMissionHudStage::Modules;
     uint64 SelectedRegiment = 0;
+    bool bBrowsingEras = false;
     bool bCanResume = false;
     bool bTravelColumn = true;
     int32 MarchDeploymentSeconds = 0;

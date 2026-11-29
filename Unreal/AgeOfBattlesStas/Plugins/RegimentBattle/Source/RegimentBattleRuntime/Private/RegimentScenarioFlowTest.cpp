@@ -4,6 +4,7 @@
 #include "Layout/Children.h"
 #include "RegimentGameModules.h"
 #include "RegimentHistoricalCampaign.h"
+#include "RegimentMissionTutorial.h"
 #include "SRegimentMissionHud.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Text/STextBlock.h"
@@ -49,6 +50,27 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     const auto TerrainSelector = Hud->MakeTerrainSelector();
     Hud->SlatePrepass(1.f);
     TestTrue(TEXT("The main menu offers an exit action"), HasCaption(Hud, TEXT("Выйти")));
+    TestTrue(TEXT("Individual battles have their own entry on the home screen"),
+        HasCaption(Hud, TEXT("Исторические битвы"), true));
+    TestFalse(TEXT("The home screen leaves era selection to the battle library"),
+        HasCaption(Hud, TEXT("Античность"), true));
+    Hud->ShowBattleLibrary();
+    Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("The battle library exposes the historical eras"), HasCaption(Hud, TEXT("Античность"), true));
+    Hud->BackToMainMenu();
+    TArray<ERegimentTutorial> TutorialLaunches;
+    Hud->OnStartTutorial = [&TutorialLaunches](ERegimentTutorial Id) { TutorialLaunches.Add(Id); };
+    Hud->ShowTutorialMenu();
+    Hud->SelectTutorial(2);
+    Hud->SlatePrepass(1.f);
+    TestEqual(TEXT("Selecting a lesson never launches it"), TutorialLaunches.Num(), 0);
+    TestTrue(TEXT("The selected lesson shows its instructions alongside the launch action"),
+        HasCaption(Hud, RegimentMissionTutorial::Lessons()[2].Description.ToString(), true) &&
+        HasCaption(Hud, TEXT("Начать урок"), true));
+    Hud->LaunchTutorial();
+    TestTrue(TEXT("The launch action starts the selected lesson"),
+        TutorialLaunches.Num() == 1 && TutorialLaunches[0] == ERegimentTutorial::Artillery);
+    Hud->BackToMainMenu();
     Hud->SetModuleContext(TEXT("sengoku"), Draft);
     Hud->SlatePrepass(1.f);
     TerrainSelector->SlatePrepass(1.f);

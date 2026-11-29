@@ -11,9 +11,11 @@
 #include "Brushes/SlateColorBrush.h"
 #include "Brushes/SlateDynamicImageBrush.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
+#include "Fonts/CompositeFont.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HAL/PlatformProcess.h"
+#include "InputCoreTypes.h"
 #include "Misc/Char.h"
 #include "Misc/Paths.h"
 #include "Styling/CoreStyle.h"
@@ -53,7 +55,6 @@ const FLinearColor AtlasAccent = FLinearColor(FColor::FromHex(TEXT("C6DAF6")));
 const FLinearColor AtlasSurface = FLinearColor(FColor::FromHex(TEXT("1B2A3B")));
 const FLinearColor AtlasSelected = FLinearColor(FColor::FromHex(TEXT("38546D")));
 const FLinearColor CampaignTint(FColor::FromHex(TEXT("573A2A")));
-const FLinearColor TrainingTint(FColor::FromHex(TEXT("214841")));
 const FLinearColor TrainingAccent(FColor::FromHex(TEXT("B6E8D7")));
 const FSlateRoundedBoxBrush CampaignPlate(CampaignTint, 9.f, FLinearColor(FColor::FromHex(TEXT("876547"))), 1.f);
 const FSlateRoundedBoxBrush Panel(FLinearColor(FColor::FromHex(TEXT("121B24F0"))), 12.f, Edge, 1.f);
@@ -85,7 +86,6 @@ TSharedRef<SWidget> MakeBackground(const TCHAR* Filename, TAttribute<EVisibility
             SNew(SImage).Image(BackgroundArt(Filename))
         ];
 }
-const FSlateColorBrush ModuleRule(Edge);
 
 constexpr float EnabledWidth = 44.f;
 constexpr float NameWidth = 114.f;
@@ -132,29 +132,6 @@ const FEditableTextBoxStyle& PresetNameStyle()
         .SetForegroundColor(FSlateColor(Ink))
         .SetFocusedForegroundColor(FSlateColor(Ink));
     return Style;
-}
-
-const FButtonStyle& ModuleButtonStyle()
-{
-    static const FButtonStyle Style = FButtonStyle(ControlStyle())
-        .SetNormal(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("202D38E3"))), 10.f, Edge, 1.f))
-        .SetHovered(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("344653F2"))), 10.f, Brass, 1.f))
-        .SetPressed(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("2E3842"))), 10.f, Brass, 1.f));
-    return Style;
-}
-
-const FButtonStyle& ModeButtonStyle(bool bCampaign)
-{
-    const auto MakeStyle = [](const FLinearColor& Base, const FLinearColor& Accent)
-    {
-        return FButtonStyle(ControlStyle())
-            .SetNormal(FSlateRoundedBoxBrush(Base, 10.f, FMath::Lerp(Base, Accent, .38f), 1.f))
-            .SetHovered(FSlateRoundedBoxBrush(FMath::Lerp(Base, Accent, .17f), 10.f, Accent, 1.f))
-            .SetPressed(FSlateRoundedBoxBrush(Base * .85f, 10.f, Accent, 1.f));
-    };
-    static const FButtonStyle Campaign = MakeStyle(CampaignTint, Brass);
-    static const FButtonStyle Training = MakeStyle(TrainingTint, TrainingAccent);
-    return bCampaign ? Campaign : Training;
 }
 
 const FButtonStyle& AtlasRowStyle()
@@ -549,6 +526,132 @@ TSharedRef<SWidget> MakeColumnHeading(TAttribute<FText> Label, float Width, EHor
 }
 }
 
+namespace MainMenuSlate
+{
+using namespace MissionHudSlate;
+
+const FLinearColor Gold(FColor::FromHex(TEXT("EBC181")));
+const FLinearColor DarkInk(FColor::FromHex(TEXT("211810")));
+const FLinearColor Paper(FColor::FromHex(TEXT("F6F0E3")));
+const FLinearColor Silver(FColor::FromHex(TEXT("B9C9D3")));
+const FLinearColor Steel(FColor::FromHex(TEXT("26394A")));
+const FLinearColor ActiveSteel(FColor::FromHex(TEXT("3D596B")));
+const FLinearColor Teal(FColor::FromHex(TEXT("294741")));
+const FSlateRoundedBoxBrush Shell(FLinearColor(FColor::FromHex(TEXT("111C25F6"))), 7.f,
+    FLinearColor(FColor::FromHex(TEXT("465867"))), 1.f);
+const FSlateRoundedBoxBrush Section(FLinearColor(FColor::FromHex(TEXT("1C2B36"))), 5.f);
+const FSlateRoundedBoxBrush LockedStage(FLinearColor(FColor::FromHex(TEXT("192632"))), 4.f);
+const FSlateColorBrush Divider(FLinearColor(FColor::FromHex(TEXT("536D7C"))));
+const FSlateColorBrush GoldRule(Gold);
+
+FSlateFontInfo TitleFont(float Size)
+{
+    static const FString FontPath = FPaths::ConvertRelativePathToFull(
+        FPaths::ProjectContentDir() / TEXT("Battle/UI/OldStandard-Bold.ttf"));
+    static const TSharedPtr<const FCompositeFont> Font = FPaths::FileExists(FontPath)
+        ? MakeShared<FCompositeFont>(FName(TEXT("Bold")), FontPath, EFontHinting::Default, EFontLoadingPolicy::LazyLoad)
+        : TSharedPtr<const FCompositeFont>();
+    return Font ? FSlateFontInfo(Font, Size, FName(TEXT("Bold"))) : FCoreStyle::GetDefaultFontStyle("Bold", Size);
+}
+
+TSharedRef<STextBlock> Heading(TAttribute<FText> Text, float Size, FSlateColor Color = FSlateColor(Paper))
+{
+    return SNew(STextBlock).Text(Text).Font(TitleFont(Size)).ColorAndOpacity(Color).AutoWrapText(true);
+}
+
+TSharedRef<STextBlock> Body(TAttribute<FText> Text, int32 Size = 18, FSlateColor Color = FSlateColor(Silver))
+{
+    return SNew(STextBlock).Text(Text).ColorAndOpacity(Color).AutoWrapText(true)
+        .Font(FCoreStyle::GetDefaultFontStyle("Regular", Size));
+}
+
+TSharedRef<SWidget> Rule(const FSlateBrush& Brush = Divider)
+{
+    return SNew(SBox).HeightOverride(1.f)
+    [SNew(SImage).Image(&Brush).Visibility(EVisibility::HitTestInvisible)];
+}
+
+const FButtonStyle& RowStyle()
+{
+    static const FButtonStyle Style = FButtonStyle(ControlStyle())
+        .SetNormal(FSlateRoundedBoxBrush(FLinearColor::White, 4.f))
+        .SetHovered(FSlateRoundedBoxBrush(FLinearColor::White, 4.f, Gold, 1.f))
+        .SetPressed(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("DEE4E7"))), 4.f, Gold, 1.f))
+        .SetDisabled(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("BECBDC"))), 4.f));
+    return Style;
+}
+
+const FButtonStyle& PrimaryStyle()
+{
+    static const FButtonStyle Style = FButtonStyle(ControlStyle())
+        .SetNormal(FSlateRoundedBoxBrush(Gold, 4.f))
+        .SetHovered(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("FFE0AF"))), 4.f))
+        .SetPressed(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("D5A769"))), 4.f));
+    return Style;
+}
+
+TSharedRef<SButton> Action(TAttribute<FText> Text, FOnClicked OnClick, bool bPrimary = false)
+{
+    return SNew(SButton)
+        .ButtonStyle(bPrimary ? &PrimaryStyle() : &RowStyle())
+        .ButtonColorAndOpacity(bPrimary ? FLinearColor::White : Steel)
+        .IsFocusable(true).ContentPadding(FMargin(16, 9))
+        .HAlign(HAlign_Center).VAlign(VAlign_Center)
+        .OnClicked(OnClick)
+        [MakeText(Text, 16, FSlateColor(bPrimary ? DarkInk : Paper), true)];
+}
+
+TSharedRef<SButton> Entry(FText Title, FText Description, const FLinearColor& Background,
+    FOnClicked OnClick, bool bFeatured = false)
+{
+    const FSlateColor Label(bFeatured ? DarkInk : Paper);
+    return SNew(SButton)
+        .ButtonStyle(bFeatured ? &PrimaryStyle() : &RowStyle())
+        .ButtonColorAndOpacity(Background)
+        .IsFocusable(true).HAlign(HAlign_Fill).ContentPadding(FMargin(17.f, 10.f))
+        .OnClicked(OnClick)
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
+            [MakeText(Title, 21, Label, true)]
+            + SVerticalBox::Slot().AutoHeight()
+            [Body(Description, 15, FSlateColor(bFeatured ? DarkInk : Silver))]
+        ];
+}
+
+TSharedRef<SWidget> Page(const FText& Title, const FText& Subtitle,
+    const TSharedRef<SWidget>& Content, FOnClicked Back, const FSlateColor& Accent)
+{
+    return SNew(SBox).WidthOverride(1120.f).HeightOverride(655.f)
+    [
+        SNew(SBorder).BorderImage(&Shell).Padding(FMargin(28.f, 22.f))
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                [Heading(Title, 46.f, Accent)]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                [Action(LOCTEXT("BackHome", "Главное меню"), Back)]
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 16)
+            [Body(Subtitle)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 19)
+            [Rule()]
+            + SVerticalBox::Slot().FillHeight(1.f)
+            [Content]
+        ]
+    ];
+}
+
+void Focus(const TSharedPtr<SButton>& Button)
+{
+    if (Button && FSlateApplication::IsInitialized())
+        FSlateApplication::Get().SetKeyboardFocus(Button, EFocusCause::SetDirectly);
+}
+}
+
 void SRegimentMissionHud::Construct(const FArguments& InArgs)
 {
     World = InArgs._World;
@@ -568,14 +671,15 @@ void SRegimentMissionHud::Construct(const FArguments& InArgs)
         [
             MissionHudSlate::MakeBackground(TEXT("Battlefront.png"), TAttribute<EVisibility>::CreateLambda([this]
             {
-                return Stage == EMissionHudStage::Modules ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                return Stage == EMissionHudStage::Modules && !bBrowsingEras ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
             }))
         ]
         + SOverlay::Slot()
         [
             MissionHudSlate::MakeBackground(TEXT("CampaignTable.png"), TAttribute<EVisibility>::CreateLambda([this]
             {
-                return Stage == EMissionHudStage::Setup || Stage == EMissionHudStage::Campaigns || Stage == EMissionHudStage::Tutorials
+                return Stage == EMissionHudStage::Setup || Stage == EMissionHudStage::Campaigns || Stage == EMissionHudStage::Tutorials ||
+                    (Stage == EMissionHudStage::Modules && bBrowsingEras)
                     ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
             }))
         ]
@@ -584,10 +688,10 @@ void SRegimentMissionHud::Construct(const FArguments& InArgs)
             SNew(SBorder)
             .Visibility_Lambda([this]
             {
-                return Stage == EMissionHudStage::Modules ? EVisibility::Visible : EVisibility::Collapsed;
+                return Stage == EMissionHudStage::Modules && !bBrowsingEras ? EVisibility::Visible : EVisibility::Collapsed;
             })
             .BorderImage(&MissionHudSlate::ModuleBackdrop)
-            .Padding(FMargin(52.f, 24.f))
+            .Padding(FMargin(68.f, 24.f))
             [
                 SNew(SScaleBox)
                 .HAlign(HAlign_Left)
@@ -597,6 +701,21 @@ void SRegimentMissionHud::Construct(const FArguments& InArgs)
                 [
                     MakeModulePanel()
                 ]
+            ]
+        ]
+        + SOverlay::Slot()
+        [
+            SNew(SBorder)
+            .Visibility_Lambda([this]
+            {
+                return Stage == EMissionHudStage::Modules && bBrowsingEras
+                    ? EVisibility::Visible : EVisibility::Collapsed;
+            })
+            .BorderImage(&MissionHudSlate::SetupBackdrop)
+            .Padding(FMargin(22.f))
+            [
+                SNew(SScaleBox).Stretch(EStretch::ScaleToFit).StretchDirection(EStretchDirection::DownOnly)
+                [MakeBattleLibrary()]
             ]
         ]
         + SOverlay::Slot()
@@ -675,9 +794,46 @@ void SRegimentMissionHud::Construct(const FArguments& InArgs)
 
 void SRegimentMissionHud::ShowModuleMenu()
 {
+    bBrowsingEras = false;
     SetStatus(EMissionHudStage::Modules, 0);
-    if (FirstModuleButton && FSlateApplication::IsInitialized())
-        FSlateApplication::Get().SetKeyboardFocus(FirstModuleButton, EFocusCause::SetDirectly);
+    MainMenuSlate::Focus(FirstModuleButton);
+}
+
+void SRegimentMissionHud::ShowBattleLibrary()
+{
+    bBrowsingEras = true;
+    SetStatus(EMissionHudStage::Modules, 0);
+    MainMenuSlate::Focus(FirstEraButton);
+}
+
+FReply SRegimentMissionHud::BackToMainMenu()
+{
+    RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Back);
+    ShowModuleMenu();
+    return FReply::Handled();
+}
+
+FReply SRegimentMissionHud::OnKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent)
+{
+    if (KeyEvent.GetKey() != EKeys::Escape || KeyEvent.IsRepeat())
+        return SCompoundWidget::OnKeyDown(Geometry, KeyEvent);
+    if (Stage == EMissionHudStage::Campaigns && CampaignPreview)
+    {
+        RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Back);
+        ShowCampaignMenu();
+        return FReply::Handled();
+    }
+    if (Stage == EMissionHudStage::Campaigns || Stage == EMissionHudStage::Tutorials ||
+        (Stage == EMissionHudStage::Modules && bBrowsingEras))
+        return BackToMainMenu();
+    if (Stage == EMissionHudStage::Setup)
+    {
+        if (SetupStep == ESetupStep::Scenario)
+            return ReturnToModules();
+        SetSetupStep(static_cast<ESetupStep>(static_cast<int32>(SetupStep) - 1));
+        return FReply::Handled().SetUserFocus(SetupStepButtons[static_cast<int32>(SetupStep)], EFocusCause::SetDirectly);
+    }
+    return SCompoundWidget::OnKeyDown(Geometry, KeyEvent);
 }
 
 void SRegimentMissionHud::ShowCampaignMenu()
@@ -685,13 +841,16 @@ void SRegimentMissionHud::ShowCampaignMenu()
     CampaignNotice = FText::GetEmpty();
     CampaignBriefingMap.Reset();
     CampaignPreview.Reset();
+    CampaignScreen->SetActiveWidgetIndex(0);
     SetStatus(EMissionHudStage::Campaigns, 0);
+    MainMenuSlate::Focus(FirstCampaignButton);
 }
 
 void SRegimentMissionHud::ShowTutorialMenu()
 {
     TutorialNotice = FText::GetEmpty();
     SetStatus(EMissionHudStage::Tutorials, 0);
+    MainMenuSlate::Focus(FirstLessonButton);
 }
 
 void SRegimentMissionHud::SetModuleContext(const FString& Id, const FMissionPreset& Preset)
@@ -742,9 +901,10 @@ FReply SRegimentMissionHud::SwitchScenarioEra(FString Id)
 FReply SRegimentMissionHud::ReturnToModules()
 {
     RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Back);
+    const bool bReturnToEras = !ModuleId.IsEmpty();
     RememberDraftAndShowModules();
-    if (Stage == EMissionHudStage::Modules && FirstModuleButton)
-        return FReply::Handled().SetUserFocus(FirstModuleButton.ToSharedRef(), EFocusCause::SetDirectly);
+    if (Stage == EMissionHudStage::Modules && bReturnToEras)
+        ShowBattleLibrary();
     return FReply::Handled();
 }
 
@@ -1224,20 +1384,18 @@ FReply SRegimentMissionHud::AdvanceSetup()
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeSetupSteps()
 {
-    using namespace MissionHudSlate;
+    using namespace MainMenuSlate;
     const auto Steps = SNew(SHorizontalBox);
     const auto AddStep = [this, &Steps](ESetupStep Step, FText Name)
     {
         FText Label = FText::Format(LOCTEXT("StepNumberAndName", "{0}. {1}"), static_cast<int32>(Step) + 1, Name);
-        Steps->AddSlot().FillWidth(1.f).Padding(0, 0, 6, 0)
-        [
-            SNew(SButton)
-            .ButtonStyle(&ControlStyle())
-            .ContentPadding(FMargin(12, 10))
+        const auto Button = SNew(SButton)
+            .ButtonStyle(&RowStyle())
+            .ContentPadding(FMargin(12, 11))
             .HAlign(HAlign_Left)
             .ButtonColorAndOpacity_Lambda([this, Step]
             {
-                return FSlateColor(SetupStep == Step ? SelectedTint : ControlTint);
+                return FSlateColor(SetupStep == Step ? Gold : Steel);
             })
             .IsEnabled_Lambda([this, Step] { return !ScenarioPreview || Step == ESetupStep::Scenario; })
             .OnClicked_Lambda([this, Step]
@@ -1247,8 +1405,15 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupSteps()
                 SetSetupStep(Step);
                 return FReply::Handled();
             })
-            [MakeText(Label, 16, FSlateColor(Ink), true)]
-        ];
+            [
+                SNew(STextBlock).Text(Label).Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+                .ColorAndOpacity_Lambda([this, Step]
+                {
+                    return FSlateColor(SetupStep == Step ? DarkInk : Paper);
+                })
+            ];
+        SetupStepButtons.Add(Button);
+        Steps->AddSlot().FillWidth(1.f).Padding(0, 0, 6, 0)[Button];
     };
     AddStep(ESetupStep::Scenario, LOCTEXT("ScenarioStep", "Сценарий"));
     AddStep(ESetupStep::Battlefield, LOCTEXT("BattlefieldStep", "Карта и цель"));
@@ -1625,7 +1790,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioEras()
             : Module.Id == TEXT("sengoku") ? LOCTEXT("AtlasSengoku", "Сэнгоку") : Module.Name;
         AddEra(Module.Id, Label, Module.bAvailable);
     }
-    AddEra(FString(), RegimentGameModules::Name(FStringView()), true);
+    AddEra(FString(), LOCTEXT("PracticeEntrance", "Своя битва"), true);
     return SNew(SScrollBox) + SScrollBox::Slot().Padding(0, 0, 8, 0)[Rail];
 }
 
@@ -1911,245 +2076,259 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterTable(int32 FirstIndex)
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
 {
-    using namespace MissionHudSlate;
-    const auto Available = SNew(SVerticalBox);
-    const auto Development = SNew(SVerticalBox);
-    TSharedPtr<SHorizontalBox> AvailableRow;
-    TSharedPtr<SHorizontalBox> DevelopmentRow;
-    int32 AvailableCount = 0;
-    int32 DevelopmentCount = 0;
-    for (const FRegimentGameModule& Module : RegimentGameModules::List())
-    {
-        if (!Module.bAvailable)
+    using namespace MainMenuSlate;
+    FirstModuleButton = Entry(LOCTEXT("CampaignEntrance", "Кампании"),
+        LOCTEXT("CampaignModeHint", "Последовательные битвы с сохранением прогресса"),
+        FLinearColor::White, FOnClicked::CreateLambda([this]
         {
-            if (DevelopmentCount % 2 == 0)
-            {
-                DevelopmentRow = SNew(SHorizontalBox);
-                Development->AddSlot().AutoHeight().Padding(0, 0, 0, 8)[DevelopmentRow.ToSharedRef()];
-            }
-            DevelopmentRow->AddSlot().FillWidth(1.f).Padding(0, 0, 18, 0)
-            [MakeText(Module.Name, 18, FSlateColor(Muted))];
-            ++DevelopmentCount;
-            continue;
-        }
+            RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
+            ShowCampaignMenu();
+            return FReply::Handled();
+        }), true);
 
-        if (AvailableCount % 2 == 0)
-        {
-            AvailableRow = SNew(SHorizontalBox);
-            Available->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[AvailableRow.ToSharedRef()];
-        }
-        const FText Factions = FText::Format(LOCTEXT("ModuleFactionCount", "Фракции · {0}"), Module.FactionCount);
-        const auto Button = SNew(SButton)
-            .ButtonStyle(&ModuleButtonStyle())
-            .ContentPadding(FMargin(15.f, 11.f))
-            .HAlign(HAlign_Fill)
-            .IsFocusable(true)
-            .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, Module.Id))
-            [
-                SNew(SVerticalBox)
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
-                [
-                    SNew(STextBlock)
-                    .Visibility(EVisibility::HitTestInvisible)
-                    .Text(Module.Name)
-                    .ColorAndOpacity(FSlateColor(Ink))
-                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
-                    .AutoWrapText(true)
-                ]
-                + SVerticalBox::Slot().AutoHeight()
-                [MakeText(Factions, 13, FSlateColor(Muted))]
-            ];
-        AvailableRow->AddSlot().FillWidth(1.f).Padding(0, 0, 10, 0)[Button];
-        if (!FirstModuleButton)
-            FirstModuleButton = Button;
-        ++AvailableCount;
-    }
-    const auto Mode = [this](bool bCampaign, FText Title, FText Description)
-    {
-        const FLinearColor& Accent = bCampaign ? Brass : TrainingAccent;
-        return SNew(SButton).ButtonStyle(&ModeButtonStyle(bCampaign))
-            .HAlign(HAlign_Fill).ContentPadding(FMargin(15.f, 12.f))
-            .OnClicked_Lambda([this, bCampaign]
-            {
-                if (bCampaign)
-                    ShowCampaignMenu();
-                else
-                    ShowTutorialMenu();
-                return FReply::Handled();
-            })
-            [
-                SNew(SVerticalBox)
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-                [MakeText(Title, 18, FSlateColor(Accent), true)]
-                + SVerticalBox::Slot().AutoHeight()
-                [MakeText(Description, 13, FSlateColor(Ink))]
-            ];
-    };
-    const auto MainModes = SNew(SHorizontalBox)
-        + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 10, 0)
-        [Mode(true, LOCTEXT("CampaignEntrance", "Исторические кампании"),
-            LOCTEXT("CampaignModeHint", "Победы открывают новые битвы"))]
-        + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 10, 0)
-        [Mode(false, LOCTEXT("TutorialEntrance", "Обучение"),
-            LOCTEXT("TrainingModeHint", "Управление офицером и войсками"))];
-    if (AvailableCount == 0)
-        Available->AddSlot().AutoHeight()[MakeText(LOCTEXT("ModulesUnavailable", "Игровые модули пока недоступны."),
-            17, FSlateColor(Muted))];
-
-    TSharedPtr<SButton> Practice;
-    const auto MenuActions = SNew(SHorizontalBox)
-        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 17, 0)
+    return SNew(SBox).WidthOverride(520.f)
+    [
+        SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 13)
         [
-            SAssignNew(Practice, SButton)
-            .ButtonStyle(&ControlStyle())
-            .ButtonColorAndOpacity(FSlateColor(ControlTint))
-            .ContentPadding(FMargin(20.f, 10.f))
-            .IsFocusable(true)
-            .ToolTipText(LOCTEXT("PracticeSummary", "Своя битва и Стерлингский мост"))
-            .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, FString()))
-            [MakeText(RegimentGameModules::Name(FStringView()), 18, FSlateColor(Ink), true)]
+            SNew(STextBlock)
+            .Text(LOCTEXT("GameTitle", "Эпоха битв"))
+            .ColorAndOpacity(Paper).Font(TitleFont(76.f))
+            .ShadowOffset(FVector2D(0, 2))
+            .ShadowColorAndOpacity(FLinearColor(0, 0, 0, .55f))
         ]
-        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(10, 0, 0, 0)
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(1, 0, 0, 25)
         [
-            MakeControl(LOCTEXT("GameStatistics", "Статистика"),
-                LOCTEXT("GameStatisticsHelp", "Посмотреть итоги всех завершённых боёв"),
-                140.f, 40.f, FSlateColor(ControlTint), FOnClicked::CreateLambda([this]
+            SNew(SBox).WidthOverride(62.f).HAlign(HAlign_Fill)
+            [Rule(GoldRule)]
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
+        [FirstModuleButton.ToSharedRef()]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
+        [
+            Entry(LOCTEXT("HistoricalBattlesEntrance", "Исторические битвы"),
+                LOCTEXT("HistoricalBattlesHint", "Выберите эпоху и отдельное сражение"),
+                Steel, FOnClicked::CreateLambda([this]
+                {
+                    RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
+                    ShowBattleLibrary();
+                    return FReply::Handled();
+                }))
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
+        [
+            Entry(LOCTEXT("TutorialEntrance", "Обучение"),
+                LOCTEXT("TrainingModeHint", "Четыре урока от полкового офицера до генерала"),
+                Teal, FOnClicked::CreateLambda([this]
+                {
+                    RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
+                    ShowTutorialMenu();
+                    return FReply::Handled();
+                }))
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 25)
+        [
+            Entry(LOCTEXT("PracticeEntrance", "Своя битва"),
+                LOCTEXT("PracticeSummary", "Настройте карту, армии и расстановку"),
+                Steel, FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, FString()))
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)
+        [Rule()]
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 7, 0)
+            [
+                Action(LOCTEXT("GameStatistics", "Статистика"), FOnClicked::CreateLambda([this]
                 {
                     if (OnShowStatistics)
                         OnShowStatistics();
                     return FReply::Handled();
-                }), true)
-        ]
-        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(10, 0, 0, 0)
-        [
-            SNew(SBox).HeightOverride(40.f)
-            [RegimentAudioSettings::MakeSettingsButton(World, &ControlStyle(), ControlTint)]
-        ]
-        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)
-        [
-            MakeControl(LOCTEXT("QuitGame", "Выйти"), LOCTEXT("QuitGameHelp", "Закрыть игру"),
-                112.f, 40.f, FSlateColor(ControlTint),
-                FOnClicked::CreateLambda([this]
+                }))
+            ]
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 7, 0)
+            [RegimentAudioSettings::MakeSettingsButton(World, &RowStyle(), Steel)]
+            + SHorizontalBox::Slot().AutoWidth()
+            [
+                Action(LOCTEXT("QuitGame", "Выйти"), FOnClicked::CreateLambda([this]
                 {
                     if (OnQuit)
                         OnQuit();
                     return FReply::Handled();
-                }), true)
-        ];
-    if (!FirstModuleButton)
-        FirstModuleButton = Practice;
-
-    const auto Rule = []()
-    {
-        return SNew(SBox).HeightOverride(1.f)[SNew(SBorder).BorderImage(&ModuleRule).Padding(FMargin(0))];
-    };
-    return SNew(SBox).WidthOverride(630.f)
-    [
-        SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-        [
-            SNew(STextBlock)
-            .Text(LOCTEXT("GameTitle", "Эпоха битв"))
-            .ColorAndOpacity(Ink)
-            .Font(FCoreStyle::GetDefaultFontStyle("Bold", 56))
-            .ShadowOffset(FVector2D(0, 2))
-            .ShadowColorAndOpacity(FLinearColor(0, 0, 0, .48f))
+                }))
+            ]
         ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 18)
-        [MainModes]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
-        [MakeText(LOCTEXT("ModuleMenuTitle", "Отдельные сражения"), 19, FSlateColor(Brass), true)]
-        + SVerticalBox::Slot().AutoHeight()
-        [Available]
-        + SVerticalBox::Slot().AutoHeight()
-        [
-            SNew(SVerticalBox)
-            .Visibility(DevelopmentCount == 0 ? EVisibility::Collapsed : EVisibility::Visible)
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 14)
-            [Rule()]
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
-            [MakeText(LOCTEXT("ModulesInDevelopment", "В разработке"), 16, FSlateColor(Brass), true)]
-            + SVerticalBox::Slot().AutoHeight()
-            [Development]
-        ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 12)
-        [Rule()]
-        + SVerticalBox::Slot().AutoHeight()
-        [MenuActions]
     ];
+}
+
+TSharedRef<SWidget> SRegimentMissionHud::MakeBattleLibrary()
+{
+    using namespace MainMenuSlate;
+    const auto EraRows = SNew(SVerticalBox);
+    for (const FRegimentGameModule& Module : RegimentGameModules::List())
+    {
+        const auto Button = SNew(SButton)
+            .ButtonStyle(&RowStyle()).ButtonColorAndOpacity(Steel)
+            .ContentPadding(FMargin(16.f, 10.f)).HAlign(HAlign_Fill)
+            .IsFocusable(true).IsEnabled(Module.bAvailable)
+            .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectModule, Module.Id))
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 12, 0)
+                [
+                    SNew(STextBlock).Text(Module.Name).AutoWrapText(true).ColorAndOpacity(Paper)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
+                ]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                [
+                    Body(Module.bAvailable
+                        ? FText::Format(LOCTEXT("ModuleFactions", "Фракций: {0}"), Module.FactionCount)
+                        : LOCTEXT("ModuleInDevelopment", "В разработке"), 15)
+                ]
+            ];
+        EraRows->AddSlot().AutoHeight().Padding(0, 0, 0, 7)[Button];
+        if (!FirstEraButton && Module.bAvailable)
+            FirstEraButton = Button;
+    }
+
+    const auto Content = SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.15f).Padding(0, 0, 24, 0)
+        [
+            SNew(SScrollBox)
+            + SScrollBox::Slot().Padding(0, 0, 9, 0)[EraRows]
+        ]
+        + SHorizontalBox::Slot().FillWidth(.85f)
+        [
+            SNew(SBorder).BorderImage(&Section).Padding(1.f)
+            [
+                SNew(SScaleBox).Stretch(EStretch::ScaleToFill).Clipping(EWidgetClipping::ClipToBounds)
+                [SNew(SImage).Image(BackgroundArt(TEXT("Battlefront.png")))]
+            ]
+        ];
+    return Page(LOCTEXT("BattleLibraryTitle", "Исторические битвы"),
+        LOCTEXT("BattleLibrarySubtitle", "Выберите эпоху, чтобы открыть её сражения и сохранённые сценарии."),
+        Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(Gold));
 }
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeTutorialPanel()
 {
-    using namespace MissionHudSlate;
+    using namespace MainMenuSlate;
+    const auto Lessons = RegimentMissionTutorial::Lessons();
     const auto Entries = SNew(SVerticalBox);
-    int32 Number = 0;
-    for (const auto& Lesson : RegimentMissionTutorial::Lessons())
+    for (int32 Index = 0; Index < Lessons.Num(); ++Index)
     {
-        Entries->AddSlot().AutoHeight().Padding(0, 0, 0, 9)
+        const auto Button = SNew(SButton)
+            .ButtonStyle(&RowStyle())
+            .ButtonColorAndOpacity_Lambda([this, Index] { return FSlateColor(
+                TutorialIndex == Index ? Teal : Steel); })
+            .IsFocusable(true).HAlign(HAlign_Fill).ContentPadding(FMargin(17.f, 14.f))
+            .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::SelectTutorial, Index))
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 15, 0)
+                [MakeText(FText::AsNumber(Index + 1), 19, FSlateColor(TrainingAccent), true)]
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                [MakeText(Lessons[Index].Name, 19, FSlateColor(Paper), true)]
+            ];
+        Entries->AddSlot().AutoHeight().Padding(0, 0, 0, 8)[Button];
+        if (!FirstLessonButton)
+            FirstLessonButton = Button;
+    }
+
+    const auto Content = SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(.78f).Padding(0, 0, 23, 0)
         [
-            SNew(SButton)
-            .ButtonStyle(&ModuleButtonStyle())
-            .HAlign(HAlign_Fill)
-            .ContentPadding(FMargin(16.f, 10.f))
-            .OnClicked_Lambda([this, Id = Lesson.Id]
-            {
-                TutorialNotice = FText::GetEmpty();
-                if (OnStartTutorial)
-                    OnStartTutorial(Id);
-                RegimentAudioSettings::PlayMenuSound(World, TutorialNotice.IsEmpty()
-                    ? RegimentAudioSettings::EMenuSound::Confirm : RegimentAudioSettings::EMenuSound::Error);
-                return FReply::Handled();
-            })
+            SNew(SScrollBox)
+            + SScrollBox::Slot().Padding(0, 0, 8, 0)[Entries]
+        ]
+        + SHorizontalBox::Slot().FillWidth(1.22f)
+        [
+            SNew(SBorder).BorderImage(&Section).Padding(FMargin(26.f, 23.f))
             [
                 SNew(SVerticalBox)
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)
-                [MakeText(FText::Format(LOCTEXT("TutorialNumber", "{0}. {1}"), ++Number, Lesson.Name),
-                    19, FSlateColor(Ink), true)]
-                + SVerticalBox::Slot().AutoHeight()
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 13)
                 [
-                    SNew(STextBlock)
-                    .Text(Lesson.Description).AutoWrapText(true)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 15)).ColorAndOpacity(Muted)
+                    Heading(TAttribute<FText>::CreateLambda([this, Lessons]
+                    {
+                        return Lessons.IsValidIndex(TutorialIndex) ? Lessons[TutorialIndex].Name : FText::GetEmpty();
+                    }), 38.f)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 15)
+                [
+                    Body(TAttribute<FText>::CreateLambda([this, Lessons]
+                    {
+                        return Lessons.IsValidIndex(TutorialIndex) ? Lessons[TutorialIndex].Description : FText::GetEmpty();
+                    }), 20)
+                ]
+                + SVerticalBox::Slot().FillHeight(1.f)
+                [
+                    SNew(SScrollBox)
+                    + SScrollBox::Slot().Padding(0, 9, 8, 0)
+                    [
+                        Body(TAttribute<FText>::CreateLambda([this, Lessons]
+                        {
+                            if (!Lessons.IsValidIndex(TutorialIndex))
+                                return FText::GetEmpty();
+                            switch (Lessons[TutorialIndex].Id)
+                            {
+                            case ERegimentTutorial::Infantry:
+                                return LOCTEXT("InfantryLessonOutline", "Повести полк за собой\nПровести колонну через мост\nРазвернуть линию для стрельбы\nАтаковать и отвести полк");
+                            case ERegimentTutorial::Cavalry:
+                                return LOCTEXT("CavalryLessonOutline", "Выбрать офицера на карте\nАтаковать с фланга и с тыла\nОтвести конницу\nРазвернуть резерв для стрельбы");
+                            case ERegimentTutorial::Artillery:
+                                return LOCTEXT("ArtilleryLessonOutline", "Занять место у орудия\nНавести пушку и поразить дальнюю цель");
+                            case ERegimentTutorial::Command:
+                                return LOCTEXT("CommandLessonOutline", "Принять командование группой и армией\nОткрыть панели приказов\nПередать приказы подчинённым");
+                            default:
+                                return FText::GetEmpty();
+                            }
+                        }), 17)
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 12)
+                [
+                    Body(TAttribute<FText>::CreateLambda([this] { return TutorialNotice; }), 16, FSlateColor(Orange))
+                ]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
+                [
+                    Action(LOCTEXT("StartLesson", "Начать урок"),
+                        FOnClicked::CreateSP(this, &SRegimentMissionHud::LaunchTutorial), true)
                 ]
             ]
         ];
-    }
 
-    return SNew(SBox).WidthOverride(670.f)
-    [
-        SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 18)
-        [MakeText(LOCTEXT("TutorialMenu", "Обучение"), 34, FSlateColor(TrainingAccent), true)]
-        + SVerticalBox::Slot().AutoHeight()
-        [Entries]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 8)
-        [
-            SNew(STextBlock)
-            .Visibility_Lambda([this] { return TutorialNotice.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
-            .Text_Lambda([this] { return TutorialNotice; })
-            .ColorAndOpacity(Orange)
-        ]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 6, 0, 0)
-        [
-            MakeControl(LOCTEXT("TutorialBack", "В главное меню"), LOCTEXT("TutorialBackHelp", "Вернуться к выбору режимов"),
-                180.f, 42.f, FSlateColor(ControlTint), FOnClicked::CreateLambda([this]
-                {
-                    RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Back);
-                    ShowModuleMenu();
-                    return FReply::Handled();
-                }), true)
-        ]
-    ];
+    return Page(LOCTEXT("TutorialMenu", "Обучение"),
+        LOCTEXT("TutorialSubtitle", "Выберите урок и посмотрите, какие действия в нём отрабатываются."),
+        Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(TrainingAccent));
+}
+
+FReply SRegimentMissionHud::SelectTutorial(int32 Index)
+{
+    TutorialIndex = Index;
+    TutorialNotice = FText::GetEmpty();
+    RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
+    return FReply::Handled();
+}
+
+FReply SRegimentMissionHud::LaunchTutorial()
+{
+    const auto Lessons = RegimentMissionTutorial::Lessons();
+    TutorialNotice = FText::GetEmpty();
+    if (Stage != EMissionHudStage::Tutorials || !Lessons.IsValidIndex(TutorialIndex) || !OnStartTutorial)
+        return FReply::Handled();
+    OnStartTutorial(Lessons[TutorialIndex].Id);
+    RegimentAudioSettings::PlayMenuSound(World, TutorialNotice.IsEmpty()
+        ? RegimentAudioSettings::EMenuSound::Confirm : RegimentAudioSettings::EMenuSound::Error);
+    return FReply::Handled();
 }
 
 FText SRegimentMissionHud::CampaignStageStatus(int32 Campaign, int32 Mission) const
 {
     if (OnCampaignComplete && OnCampaignComplete(Campaign, Mission))
-        return LOCTEXT("CampaignReplay", "Победа · повторить");
+        return LOCTEXT("CampaignReplay", "Пройдено");
     if (OnCampaignUnlocked && OnCampaignUnlocked(Campaign, Mission))
         return LOCTEXT("CampaignAvailable", "Доступно");
-    return LOCTEXT("CampaignLocked", "Закрыто");
+    return LOCTEXT("CampaignLocked", "Требуется победа");
 }
 
 FText SRegimentMissionHud::GetCampaignNotice() const
@@ -2163,75 +2342,135 @@ FText SRegimentMissionHud::GetCampaignNotice() const
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignPanel()
 {
-    using namespace MissionHudSlate;
+    using namespace MainMenuSlate;
     const auto& Routes = RegimentHistoricalCampaign::Catalog();
-    const auto Columns = SNew(SHorizontalBox);
+    const auto RouteList = SNew(SVerticalBox);
+    const auto StageLists = SNew(SWidgetSwitcher)
+        .WidgetIndex_Lambda([this] { return CampaignIndex; });
+
     for (int32 Campaign = 0; Campaign < Routes.Num(); ++Campaign)
     {
         const auto& Route = Routes[Campaign];
-        const auto Column = SNew(SVerticalBox)
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+        const auto RouteButton = SNew(SButton)
+            .ButtonStyle(&RowStyle())
+            .ButtonColorAndOpacity_Lambda([this, Campaign] { return FSlateColor(
+                CampaignIndex == Campaign ? ActiveSteel : Steel); })
+            .IsFocusable(true).HAlign(HAlign_Fill).ContentPadding(FMargin(16.f, 12.f))
+            .OnClicked_Lambda([this, Campaign]
+            {
+                CampaignIndex = Campaign;
+                CampaignNotice = FText::GetEmpty();
+                RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Click);
+                return FReply::Handled();
+            })
             [
-                SNew(SBox).MinDesiredHeight(52.f).VAlign(VAlign_Top)
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
                 [
-                    SNew(STextBlock).Text(Route.Title).WrapTextAt(295.f)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 21)).ColorAndOpacity(FSlateColor(Ink))
+                    SNew(STextBlock).Text(Route.Title).AutoWrapText(true).ColorAndOpacity(Paper)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 19))
                 ]
-            ]
-            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)
-            [
-                SNew(SBox).MinDesiredHeight(52.f).VAlign(VAlign_Top)
+                + SVerticalBox::Slot().AutoHeight()
                 [
-                    SNew(STextBlock).Text(Route.Description).WrapTextAt(295.f)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 15)).ColorAndOpacity(FSlateColor(Muted))
+                    Body(TAttribute<FText>::CreateLambda([this, Campaign, Count = Route.Stages.Num()]
+                    {
+                        int32 Completed = 0;
+                        if (OnCampaignComplete)
+                            for (int32 StageIndex = 0; StageIndex < Count; ++StageIndex)
+                                Completed += OnCampaignComplete(Campaign, StageIndex) ? 1 : 0;
+                        return FText::Format(LOCTEXT("CampaignProgress", "Пройдено {0} из {1}"), Completed, Count);
+                    }), 15)
                 ]
             ];
+        if (!FirstCampaignButton)
+            FirstCampaignButton = RouteButton;
+        RouteList->AddSlot().AutoHeight().Padding(0, 0, 0, 8)[RouteButton];
+
+        const auto Stages = SNew(SVerticalBox);
         for (int32 Mission = 0; Mission < Route.Stages.Num(); ++Mission)
         {
-            Column->AddSlot().AutoHeight().Padding(0, 0, 0, 8)
+            const auto StageContent = [this, Campaign, Mission, &Route](bool bLocked)
+            {
+                return SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
+                    [
+                        SNew(SBox).WidthOverride(25.f)
+                        [MakeText(FText::AsNumber(Mission + 1), 16, FSlateColor(bLocked ? Silver : Gold), true)]
+                    ]
+                    + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+                    [
+                        SNew(STextBlock).Text(Route.Stages[Mission].Label).AutoWrapText(true)
+                        .ColorAndOpacity(bLocked ? Silver : Paper)
+                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", 17))
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                    [
+                        Body(TAttribute<FText>::CreateLambda([this, Campaign, Mission]
+                            { return CampaignStageStatus(Campaign, Mission); }), 14)
+                    ];
+            };
+            Stages->AddSlot().AutoHeight().Padding(0, 0, 0, 6)
             [
-                SNew(SButton)
-                .ButtonStyle(&ModuleButtonStyle())
-                .ContentPadding(FMargin(11.f, 7.f))
-                .HAlign(HAlign_Fill)
-                .IsEnabled_Lambda([this, Campaign, Mission]
-                { return OnCampaignUnlocked && OnCampaignUnlocked(Campaign, Mission); })
-                .OnClicked_Lambda([this, Campaign, Mission]
-                {
-                    return PreviewCampaignStage(Campaign, Mission);
-                })
+                SNew(SWidgetSwitcher)
+                .WidgetIndex_Lambda([this, Campaign, Mission]
+                    { return OnCampaignUnlocked && OnCampaignUnlocked(Campaign, Mission) ? 0 : 1; })
+                + SWidgetSwitcher::Slot()
                 [
-                    SNew(SVerticalBox)
-                    + SVerticalBox::Slot().AutoHeight()
-                    [MakeText(Route.Stages[Mission].Label, 17, FSlateColor(Ink), true)]
-                    + SVerticalBox::Slot().AutoHeight()
-                    [MakeText(TAttribute<FText>::CreateLambda([this, Campaign, Mission]
-                    { return CampaignStageStatus(Campaign, Mission); }), 13, FSlateColor(Muted))]
+                    SNew(SButton)
+                    .ButtonStyle(&RowStyle()).ButtonColorAndOpacity(Steel)
+                    .ContentPadding(FMargin(12.f, 9.f)).HAlign(HAlign_Fill).IsFocusable(true)
+                    .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::PreviewCampaignStage, Campaign, Mission))
+                    [StageContent(false)]
+                ]
+                + SWidgetSwitcher::Slot()
+                [
+                    SNew(SBorder).BorderImage(&LockedStage).Padding(FMargin(12.f, 9.f))
+                    .Visibility(EVisibility::HitTestInvisible)
+                    [StageContent(true)]
                 ]
             ];
         }
-        Columns->AddSlot().FillWidth(1.f).Padding(0, 0, 16, 0)[Column];
-    }
-    const auto List = SNew(SBox).WidthOverride(1010.f)
-    [
-        SNew(SVerticalBox)
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 16)
-        [MakeText(LOCTEXT("CampaignTitle", "Исторические кампании"), 35, FSlateColor(Brass), true)]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 20)
-        [MakeText(LOCTEXT("CampaignRule", "Победа открывает следующую битву. Пройденные битвы можно повторить."),
-            17, FSlateColor(Muted))]
-        + SVerticalBox::Slot().AutoHeight()[Columns]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 8)
-        [MakeText(TAttribute<FText>::CreateLambda([this] { return GetCampaignNotice(); }), 15, FSlateColor(Brass))]
-        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+        StageLists->AddSlot()
         [
-            MakeControl(LOCTEXT("CampaignBack", "В атлас"), FText::GetEmpty(), 120.f, 40.f, FSlateColor(ControlTint),
-                FOnClicked::CreateLambda([this] { ShowModuleMenu(); return FReply::Handled(); }), true)
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+            [Heading(Route.Title, 34.f)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 16)
+            [Body(Route.Description, 16)]
+            + SVerticalBox::Slot().FillHeight(1.f)
+            [
+                SNew(SScrollBox)
+                + SScrollBox::Slot().Padding(0, 0, 10, 0)[Stages]
+            ]
+        ];
+    }
+
+    const auto Content = SNew(SVerticalBox)
+        + SVerticalBox::Slot().FillHeight(1.f)
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(.7f).Padding(0, 0, 22, 0)
+            [
+                SNew(SScrollBox)
+                + SScrollBox::Slot().Padding(0, 0, 8, 0)[RouteList]
+            ]
+            + SHorizontalBox::Slot().FillWidth(1.3f)
+            [
+                SNew(SBorder).BorderImage(&Section).Padding(FMargin(20.f, 15.f))[StageLists]
+            ]
         ]
-    ];
-    return SNew(SWidgetSwitcher)
-        .WidgetIndex_Lambda([this] { return CampaignPreview ? 1 : 0; })
-        + SWidgetSwitcher::Slot()[List]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+        [
+            Body(TAttribute<FText>::CreateLambda([this] { return GetCampaignNotice(); }), 16, FSlateColor(Gold))
+        ];
+
+    return SAssignNew(CampaignScreen, SWidgetSwitcher)
+        + SWidgetSwitcher::Slot()
+        [
+            Page(LOCTEXT("CampaignTitle", "Кампании"),
+                LOCTEXT("CampaignRule", "Победа открывает следующую битву. Пройденные этапы можно повторить."),
+                Content, FOnClicked::CreateSP(this, &SRegimentMissionHud::BackToMainMenu), FSlateColor(Gold))
+        ]
         + SWidgetSwitcher::Slot()[MakeCampaignBriefing()];
 }
 
@@ -2254,7 +2493,9 @@ FReply SRegimentMissionHud::PreviewCampaignStage(int32 Campaign, int32 Mission)
     CampaignBriefingMap = BuildMissionAuthoringPreview(Preview, Error);
     CampaignPreview = MoveTemp(Preview);
     FillBriefingSources(CampaignSources, CampaignPreview->Sources);
-    Invalidate(EInvalidateWidgetReason::Layout);
+    CampaignScreen->SetActiveWidgetIndex(1);
+    if (CampaignLaunchButton)
+        return FReply::Handled().SetUserFocus(CampaignLaunchButton.ToSharedRef(), EFocusCause::SetDirectly);
     return FReply::Handled();
 }
 
@@ -2267,18 +2508,19 @@ FReply SRegimentMissionHud::LaunchCampaignStage()
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignBriefing()
 {
-    using namespace MissionHudSlate;
-    return SNew(SBox).WidthOverride(1020.f).HeightOverride(600.f)
+    using namespace MainMenuSlate;
+    return SNew(SBox).WidthOverride(1120.f).HeightOverride(655.f)
     [
-        SNew(SBorder).BorderImage(&Panel).Padding(FMargin(22, 18))
+        SNew(SBorder).BorderImage(&Shell).Padding(FMargin(28, 22))
         [
             SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)
             [
-                SNew(STextBlock)
-                .Text_Lambda([this] { return CampaignPreview ? FText::FromString(CampaignPreview->Name) : FText::GetEmpty(); })
-                .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 31)).AutoWrapText(true)
+                Heading(TAttribute<FText>::CreateLambda([this]
+                    { return CampaignPreview ? FText::FromString(CampaignPreview->Name) : FText::GetEmpty(); }), 34.f)
             ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)
+            [Rule()]
             + SVerticalBox::Slot().FillHeight(1.f)
             [
                 SNew(SHorizontalBox)
@@ -2312,18 +2554,19 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignBriefing()
                 SNew(SHorizontalBox)
                 + SHorizontalBox::Slot().AutoWidth()
                 [
-                    MakeControl(LOCTEXT("BackToCampaignStages", "К этапам"), FText::GetEmpty(),
-                        133.f, 42.f, FSlateColor(ControlTint), FOnClicked::CreateLambda([this]
+                    Action(LOCTEXT("BackToCampaignStages", "К этапам"), FOnClicked::CreateLambda([this]
                         {
+                            RegimentAudioSettings::PlayMenuSound(World, RegimentAudioSettings::EMenuSound::Back);
                             ShowCampaignMenu();
                             return FReply::Handled();
-                        }), true)
+                        }))
                 ]
                 + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right)
                 [
-                    MakeControl(LOCTEXT("StartCampaignBattle", "Начать бой"), FText::GetEmpty(),
-                        177.f, 42.f, FSlateColor(SelectedTint),
-                        FOnClicked::CreateSP(this, &SRegimentMissionHud::LaunchCampaignStage), true)
+                    SAssignNew(CampaignLaunchButton, SButton)
+                    .ButtonStyle(&PrimaryStyle()).ContentPadding(FMargin(23, 11))
+                    .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::LaunchCampaignStage))
+                    [MakeText(LOCTEXT("StartCampaignBattle", "Начать бой"), 17, FSlateColor(DarkInk), true)]
                 ]
             ]
         ]
@@ -2332,7 +2575,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignBriefing()
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
 {
-    using namespace MissionHudSlate;
+    using namespace MainMenuSlate;
     const auto TwoTeams = [](const TSharedRef<SWidget>& BlueTable, const TSharedRef<SWidget>& OrangeTable)
     {
         return SNew(SHorizontalBox)
@@ -2345,12 +2588,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
     {
         return SNew(SScrollBox) + SScrollBox::Slot().Padding(0, 0, 12, 0)[Content];
     };
-    static const FButtonStyle PrimaryStyle = FButtonStyle(ControlStyle())
-        .SetNormal(FSlateRoundedBoxBrush(Brass, 8.f))
-        .SetHovered(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("FFDBA8"))), 8.f))
-        .SetPressed(FSlateRoundedBoxBrush(FLinearColor(FColor::FromHex(TEXT("D4A96F"))), 8.f));
     return SNew(SBorder)
-        .BorderImage(&Panel)
+        .BorderImage(&Shell)
         .Padding(FMargin(24, 20))
         [
             SNew(SBox).WidthOverride(EditorWidth)
@@ -2361,14 +2600,19 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                     SNew(SHorizontalBox)
                     + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                     [
-                        MakeText(TAttribute<FText>::CreateLambda([this]
+                        Heading(TAttribute<FText>::CreateLambda([this]
                         {
-                            return RegimentGameModules::Name(FStringView(ModuleId));
-                        }), 28, FSlateColor(Brass), true)
+                            return ModuleId.IsEmpty() ? LOCTEXT("PracticeSetup", "Своя битва")
+                                : RegimentGameModules::Name(FStringView(ModuleId));
+                        }), 37.f, FSlateColor(Gold))
                     ]
                     + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(24, 0, 20, 0)
                     [
                         SNew(STextBlock)
+                        .Visibility_Lambda([this]
+                        {
+                            return SetupStep == ESetupStep::Scenario ? EVisibility::Hidden : EVisibility::Visible;
+                        })
                         .Text_Lambda([this] { return FText::FromString(Draft.Name); })
                         .Justification(ETextJustify::Right)
                         .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
@@ -2377,9 +2621,11 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                     ]
                     + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                     [
-                        MakeControl(LOCTEXT("ReturnToModules", "К эпохам"), LOCTEXT("ReturnToModulesHelp", "Вернуться к выбору эпохи"),
-                            126.f, 38.f, FSlateColor(ControlTint),
-                            FOnClicked::CreateSP(this, &SRegimentMissionHud::ReturnToModules), true)
+                        Action(TAttribute<FText>::CreateLambda([this]
+                        {
+                            return ModuleId.IsEmpty() ? LOCTEXT("BackHome", "Главное меню")
+                                : LOCTEXT("ReturnToModules", "К эпохам");
+                        }), FOnClicked::CreateSP(this, &SRegimentMissionHud::ReturnToModules))
                     ]
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 20)
@@ -2466,7 +2712,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                         SNew(SBox).WidthOverride(245.f).HeightOverride(46.f)
                         [
                             SNew(SButton)
-                            .ButtonStyle(&PrimaryStyle)
+                            .ButtonStyle(&PrimaryStyle())
                             .HAlign(HAlign_Center)
                             .VAlign(VAlign_Center)
                             .OnClicked(FOnClicked::CreateSP(this, &SRegimentMissionHud::AdvanceSetup))
