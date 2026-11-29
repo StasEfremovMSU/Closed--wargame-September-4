@@ -2,9 +2,7 @@
 
 #include "CoreMinimal.h"
 
-THIRD_PARTY_INCLUDES_START
-#include "battle/MarchMission.h"
-THIRD_PARTY_INCLUDES_END
+#include "RegimentLandscapePresentation.h"
 
 class UMaterialInterface;
 class UStaticMesh;
@@ -12,6 +10,7 @@ class UStaticMesh;
 inline constexpr int32 RegimentGrassCullDistanceCm = 4000;
 
 TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, battle::MarchField Field,
-    const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas);
+    const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas,
+    TConstArrayView<FRegimentScenicTrack> ScenicTracks = {});
 
 UStaticMesh* MakeRegimentGrassMesh(UObject& Owner, UMaterialInterface& Material);

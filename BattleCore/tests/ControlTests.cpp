@@ -383,6 +383,429 @@ TEST_CASE("control.only_assigned_officers_can_start_regiment_follow") {
         [](const auto &e) { return e.kind == EventKind::CommandRejected; }));
 }
 
+TEST_CASE("control.rear_rank_command_moves_the_ranks_ahead_and_halts_on_release") {
+    auto created = CreateWorld(OfficerDuel(), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = *FindRegiment(world, {1});
+    const FlatNavigationService nav;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-14, 0, 0}, 0}, world.tick) == Status::Ok);
+    auto follow = Follow({1}, {1});
+    follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    for (int i = 0; i < 180; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto &officer = *FindUnit(world, {1});
+    REQUIRE(regiment.pose.position.x > officer.pose.position.x + .5f);
+    CHECK(std::abs(regiment.pose.position.y - officer.pose.position.y) < .25f);
+
+    Command move;
+    move.kind = CommandKind::MoveControlledUnit;
+    move.unit = {1};
+    move.velocity = {4, 0, 0};
+    move.rear_rank_march = true;
+    const auto start = regiment.pose.position;
+    REQUIRE(ApplyControlCommand(world, move) == Status::Ok);
+    for (int i = 0; i < 60; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(regiment.pose.position.x > start.x + 2.f);
+    CHECK(regiment.pose.position.x > officer.pose.position.x + .5f);
+    CHECK(IsRearRankMarching(world, regiment));
+    const test::TempDir dir;
+    const auto snapshot_path = dir.path / "rear-rank.json";
+    REQUIRE(io::SaveSnapshot(snapshot_path, Capture(world)));
+    auto saved = io::LoadSnapshot(snapshot_path);
+    REQUIRE(saved);
+    auto resumed = Restore(saved.value);
+    REQUIRE(resumed);
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    auto invalid = saved.value;
+    FindRegiment(invalid.state, {1})->follow_position = RegimentFollowPosition::BehindOfficer;
+    CHECK_FALSE(Restore(invalid));
+    invalid = saved.value;
+    FindUnit(invalid.state, {2})->rear_rank_march = true;
+    CHECK_FALSE(Restore(invalid));
+    for (int i = 0; i < 10; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(resumed.value, {}, {}, nav));
+    }
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    move.velocity = {};
+    move.rear_rank_march = false;
+    const auto halt = regiment.pose;
+    REQUIRE(ApplyControlCommand(world, move) == Status::Ok);
+    for (int i = 0; i < 20; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(regiment.pose == halt);
+
+    REQUIRE(ApplyControlCommand(world, Follow({1}, {1})) == Status::Ok);
+    for (int i = 0; i < 220; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(regiment.pose.position.x < officer.pose.position.x - 1.f);
+}
+
+TEST_CASE("control.rear_rank_command_wheels_without_forward_motion_and_staff_keep_the_command_row") {
+    auto scenario = test::Duel(9);
+    scenario.rules.local_player_signals = scenario.rules.local_melee = true;
+    scenario.regiments[0].formation = {3, 1.1f, .25f};
+    scenario.regiments[1].pose.position.x = 70.f;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.officers = {{{10}, {1}, 2}, {{11}, {2}, 3}, {{12}, {3}, 4}};
+    auto &hierarchy = scenario.command_setup.emplace().hierarchy;
+    command::CommandNode group;
+    group.id = {1};
+    group.level = command::Level::Group;
+    group.children = {{2}};
+    command::CommandNode leaf;
+    leaf.id = {2};
+    leaf.parent = group.id;
+    leaf.level = command::Level::Regiment;
+    leaf.regiment = {1};
+    leaf.commander = {10};
+    hierarchy.nodes = {group, leaf};
+    command::OfficerProfile profile;
+    profile.officer = {10};
+    hierarchy.officers.push_back(profile);
+    hierarchy.support = {{{11}, {2}, command::SupportDuty::StandardBearer},
+                         {{12}, {2}, command::SupportDuty::Musician}};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &regiment = *FindRegiment(world, {1});
+    const FlatNavigationService nav;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-15, 0, 0}, 0}, world.tick) == Status::Ok);
+    auto follow = Follow({1}, {1});
+    follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    for (int i = 0; i < 190; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(ReadyRearRankRegiment(world) == &regiment);
+    const auto center = regiment.pose.position;
+    REQUIRE(ApplyControlCommand(world, Face({1}, Pi * .5f)) == Status::Ok);
+    for (int i = 0; i < 170; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(regiment.pose.position == center);
+    CHECK(regiment.pose.yaw == doctest::Approx(Pi * .5f));
+    CHECK_FALSE(IsRearRankMarching(world, regiment));
+    REQUIRE(ReadyRearRankRegiment(world) == &regiment);
+    const auto *officer = FindUnit(world, {1});
+    const auto side = Right(regiment.pose.yaw);
+    const auto forward = Forward(regiment.pose.yaw);
+    for (const auto id : {UnitId{2}, UnitId{3}}) {
+        const auto offset = FindUnit(world, id)->pose.position - officer->pose.position;
+        CHECK(std::abs(Dot(offset, forward)) < .35f);
+        CHECK(Dot(offset, side) * (id == UnitId{2} ? 1.f : -1.f) > .65f);
+    }
+}
+
+TEST_CASE("control.rear_rank_can_approach_a_wall_without_entering_it") {
+    auto scenario = OfficerDuel();
+    scenario.obstacles = {{-8.65f, -12.f, -8.f, 12.f, true}};
+    const GridNavigationService nav(scenario.obstacles, 1.f, 81, 25, {-40, -12, 0});
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &regiment = *FindRegiment(world, {1});
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, RearRankCommandPost(regiment), world.tick) == Status::Ok);
+    auto follow = Follow({1}, {1});
+    follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    Command move;
+    move.kind = CommandKind::MoveControlledUnit;
+    move.unit = {1};
+    move.velocity = {1, 0, 0};
+    move.rear_rank_march = true;
+    REQUIRE(ApplyControlCommand(world, move) == Status::Ok);
+    const auto start = regiment.pose.position;
+    auto repeated = world;
+    for (int i = 0; i < 90; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(repeated, {}, {}, nav));
+    }
+    CHECK(regiment.pose.position.x > start.x + .85f);
+    CHECK(regiment.pose.position.x + Footprint(regiment).depth_m * .5f <= -8.65f);
+    CHECK(regiment.pose.position.y == start.y);
+    CHECK(StateHash(world) == StateHash(repeated));
+}
+
+TEST_CASE("control.local_signal_rejects_orders_to_own_regiment_out_of_reach") {
+    auto scenario = OfficerDuel();
+    scenario.rules.local_player_signals = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-50, 0, 0}, 0}, world.tick) == Status::Ok);
+
+    Command order;
+    order.kind = CommandKind::IssueOrder;
+    order.unit = {1};
+    order.order = {.issuer = {10}, .recipient = {1}, .type = OrderType::Hold,
+                   .priority = PlayerOrderPriority, .delivery_tick = 10};
+    const std::array input{CommandEnvelope{world.tick, 1, order},
+                           CommandEnvelope{world.tick, 2, Follow({1}, {1})}};
+    REQUIRE(Step(world, input, {}, FlatNavigationService{}));
+    CHECK(world.pending_orders.empty());
+    CHECK_FALSE(FindRegiment(world, {1})->following_officer);
+    CHECK(std::ranges::count_if(world.events, [](const BattleEvent &event) {
+        return event.kind == EventKind::CommandRejected && event.source == UnitId{1} &&
+            event.regiment == RegimentId{1} &&
+            event.reason == LocalSignalRejectionReason(LocalSignalStatus::OutOfRange);
+    }) == 2);
+}
+
+TEST_CASE("control.local_signal_staff_extend_reach_only_while_alive_and_near_the_sender") {
+    auto scenario = OfficerDuel();
+    scenario.rules.local_player_signals = true;
+    scenario.officers.front().lead_dist = 12.f;
+    scenario.officers.push_back({{11}, {2}, 3});
+    scenario.officers.push_back({{12}, {3}, 4});
+    auto target = scenario.regiments.front();
+    target.id = {3};
+    target.pose.position.x = -43.f;
+    scenario.regiments.push_back(target);
+    UnitSpec receiver;
+    receiver.id = {9};
+    receiver.regiment = target.id;
+    receiver.pose = target.pose;
+    scenario.units.push_back(receiver);
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-10, 0, 0}, 0}, world.tick) == Status::Ok);
+    FindUnit(world, {9})->pose.position = {-26, 0, 0};
+    FindUnit(world, {2})->pose.position = {-10, 1, 0};
+    FindUnit(world, {3})->pose.position = {-10, 4, 0};
+    const auto strong = AssessLocalSignal(world, {1}, target.id);
+    CHECK(strong.status == LocalSignalStatus::Ready);
+    CHECK(strong.temporary_command);
+    CHECK(strong.receiver == UnitId{9});
+    CHECK(strong.sampled_units == 1);
+    CHECK(strong.distance_m == doctest::Approx(16.f));
+    CHECK(strong.base_range_m == doctest::Approx(12.f));
+    CHECK(strong.range_m == doctest::Approx(21.f));
+    CHECK(strong.standard_bearer == UnitId{2});
+    CHECK(strong.musician == UnitId{3});
+
+    FindUnit(world, {3})->pose.position.y = 4.01f;
+    const auto visible_only = AssessLocalSignal(world, {1}, target.id);
+    CHECK(visible_only.status == LocalSignalStatus::OutOfRange);
+    CHECK_FALSE(visible_only.musician);
+    CHECK(visible_only.range_m == doctest::Approx(15.f));
+    FindUnit(world, {2})->alive = false;
+    const auto unassisted = AssessLocalSignal(world, {1}, target.id);
+    CHECK(unassisted.status == LocalSignalStatus::OutOfRange);
+    CHECK_FALSE(unassisted.standard_bearer);
+    CHECK(unassisted.range_m == doctest::Approx(12.f));
+}
+
+TEST_CASE("control.local_signal_cannot_take_over_another_officer_or_the_enemy") {
+    auto scenario = OfficerDuel();
+    scenario.rules.local_player_signals = true;
+    auto other = scenario.regiments.front();
+    other.id = {3};
+    other.pose.position.x = -16.f;
+    scenario.regiments.push_back(other);
+    UnitSpec captain;
+    captain.id = {9};
+    captain.regiment = other.id;
+    captain.pose = other.pose;
+    scenario.units.push_back(captain);
+    scenario.officers.push_back({{30}, captain.id, 2});
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    CHECK_FALSE(CanTemporarilyCommandRegiment(world, {1}, other.id));
+    CHECK(AssessLocalSignal(world, {1}, other.id).status == LocalSignalStatus::OutsideCommand);
+    CHECK(AssessLocalSignal(world, {1}, {2}).status == LocalSignalStatus::EnemyRegiment);
+
+    Command reform;
+    reform.kind = CommandKind::ReformRegiment;
+    reform.unit = {1};
+    reform.regiment = other.id;
+    reform.formation = {1, 2.f, .25f};
+    Command spoofed;
+    spoofed.kind = CommandKind::IssueOrder;
+    spoofed.order = {.issuer = {30}, .recipient = other.id, .type = OrderType::Hold,
+                     .priority = PlayerOrderPriority, .delivery_tick = 10};
+    const std::array input{CommandEnvelope{world.tick, 1, reform},
+                           CommandEnvelope{world.tick, 2, spoofed}};
+    REQUIRE(Step(world, input, {}, FlatNavigationService{}));
+    CHECK(FindRegiment(world, other.id)->formation == other.formation);
+    CHECK(world.pending_orders.empty());
+    CHECK(std::ranges::count(world.events, EventKind::CommandRejected, &BattleEvent::kind) == 2);
+}
+
+TEST_CASE("control.local_signal_escorts_do_not_make_their_own_regiment_reachable") {
+    auto scenario = test::Duel(4);
+    scenario.rules.local_player_signals = true;
+    scenario.officers = {{{10}, {1}, 2, 0.f, 0.f, 0.f, 12.f},
+                         {{11}, {2}, 3}, {{12}, {3}, 4}};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-38, 0, 0}, 0}, world.tick) == Status::Ok);
+    FindUnit(world, {2})->pose.position = {-38, 1, 0};
+    FindUnit(world, {3})->pose.position = {-38, -1, 0};
+    const auto signal = AssessLocalSignal(world, {1}, {1});
+    CHECK(signal.status == LocalSignalStatus::OutOfRange);
+    CHECK(signal.receiver == UnitId{4});
+    CHECK(signal.sampled_units == 1);
+    CHECK(signal.distance_m > 25.f);
+    CHECK(signal.range_m == doctest::Approx(21.f));
+}
+
+TEST_CASE("control.player_reforms_cannot_overlap_after_another_queued_reform") {
+    auto scenario = test::Duel(6);
+    scenario.rules.local_player_signals = true;
+    scenario.officers.push_back({{10}, {1}, 2});
+    scenario.regiments.front().formation.columns = 2;
+    auto neighbor = scenario.regiments.front();
+    neighbor.id = {3};
+    neighbor.pose.position.y = 6.f;
+    scenario.regiments.push_back(neighbor);
+    for (uint64_t id = 20; id < 26; ++id) {
+        auto soldier = scenario.units.front();
+        soldier.id = {id};
+        soldier.regiment = neighbor.id;
+        soldier.pose = neighbor.pose;
+        scenario.units.push_back(soldier);
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+
+    Command widen_first;
+    widen_first.kind = CommandKind::ReformRegiment;
+    widen_first.unit = {1};
+    widen_first.regiment = {1};
+    widen_first.formation = {4, 2.f, .3f};
+    auto widen_neighbor = widen_first;
+    widen_neighbor.regiment = neighbor.id;
+    CHECK(CanReformRegimentHere(world, *FindRegiment(world, {1}), widen_first.formation));
+    CHECK(CanReformRegimentHere(world, *FindRegiment(world, neighbor.id), widen_neighbor.formation));
+    const std::array input{CommandEnvelope{world.tick, 1, widen_first},
+                           CommandEnvelope{world.tick, 2, widen_neighbor}};
+    REQUIRE(Step(world, input, {}, FlatNavigationService{}));
+    CHECK(FindRegiment(world, {1})->formation.columns == 4);
+    CHECK(FindRegiment(world, neighbor.id)->formation.columns == 2);
+    CHECK(std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+        return event.kind == EventKind::CommandRejected && event.source == UnitId{1} &&
+            event.regiment == neighbor.id && event.reason == PlayerReformBlockedReason;
+    }));
+}
+
+TEST_CASE("control.player_reforms_respect_field_edges_and_regiment_phase") {
+    auto scenario = test::Duel(6);
+    scenario.rules.local_player_signals = scenario.rules.regiment_tactics = true;
+    scenario.officers.push_back({{10}, {1}, 2});
+    scenario.regiments.front().formation.columns = 2;
+    bool melee = false;
+    bool panic = false;
+    SUBCASE("projected column would extend across a field edge") {
+        scenario.field_bounds = TerrainFieldBounds{12.5f, 12.f};
+    }
+    SUBCASE("deployment is still in progress") {
+        scenario.regiments.front().deployment_ticks = 10;
+    }
+    SUBCASE("the regiment is in melee") { melee = true; }
+    SUBCASE("the regiment is panicking") { panic = true; }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    auto &regiment = *FindRegiment(world, {1});
+    regiment.melee_engaged = melee;
+    regiment.panic = panic;
+    const auto before = regiment.formation;
+    Command narrow;
+    narrow.kind = CommandKind::ReformRegiment;
+    narrow.unit = {1};
+    narrow.regiment = {1};
+    narrow.formation = {1, 2.f, .3f};
+    const CommandEnvelope input{world.tick, 1, narrow};
+    REQUIRE(Step(world, std::span{&input, 1}, {}, FlatNavigationService{}));
+    CHECK(regiment.formation == before);
+    CHECK(std::ranges::any_of(world.events, [](const BattleEvent &event) {
+        return event.kind == EventKind::CommandRejected && event.source == UnitId{1} &&
+            event.regiment == RegimentId{1} && event.reason == PlayerReformBlockedReason;
+    }));
+}
+
+TEST_CASE("control.local_signal_keeps_follow_on_rejection_and_releases_it_on_acceptance") {
+    auto scenario = OfficerDuel();
+    scenario.rules.local_player_signals = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, Follow({1}, {1})) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-50, 0, 0}, 0}, world.tick) == Status::Ok);
+    Command order;
+    order.kind = CommandKind::IssueOrder;
+    order.unit = {1};
+    order.order = {.issuer = {10}, .recipient = {1}, .type = OrderType::Hold,
+                   .priority = PlayerOrderPriority, .delivery_tick = 10};
+    const CommandEnvelope denied{world.tick, 1, order};
+    REQUIRE(Step(world, std::span{&denied, 1}, {}, FlatNavigationService{}));
+    REQUIRE(FindRegiment(world, {1})->following_officer == UnitId{1});
+    REQUIRE(SetExternalPose(world, {1}, {{-10, 0, 0}, 0}, world.tick) == Status::Ok);
+    const CommandEnvelope accepted{world.tick, 2, order};
+    REQUIRE(Step(world, std::span{&accepted, 1}, {}, FlatNavigationService{}));
+    CHECK_FALSE(FindRegiment(world, {1})->following_officer);
+    REQUIRE(world.pending_orders.size() == 1);
+    CHECK(world.pending_orders.front().player_direct);
+    const auto accepted_id = world.pending_orders.front().id;
+    REQUIRE(ReleaseControl(world, {1}) == Status::Ok);
+    while (world.tick <= order.order.delivery_tick)
+        REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    const auto &delivered = FindRegiment(world, {1})->order;
+    REQUIRE(delivered);
+    CHECK(delivered->id == accepted_id);
+    CHECK(delivered->player_direct);
+}
+
+TEST_CASE("control.nearby_officer_can_lead_an_orphan_regiment") {
+    auto scenario = OfficerDuel();
+    scenario.rules.local_player_signals = true;
+    auto orphan = scenario.regiments.front();
+    orphan.id = {3};
+    orphan.pose.position.x = -16.f;
+    scenario.regiments.push_back(orphan);
+    auto soldier = scenario.units[1];
+    soldier.id = {9};
+    soldier.regiment = orphan.id;
+    soldier.pose = orphan.pose;
+    scenario.units.push_back(soldier);
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    CHECK_FALSE(CanCommandRegiment(world, {1}, orphan.id));
+    REQUIRE(ApplyControlCommand(world, Follow({1}, orphan.id)) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, {{-45, 0, 0}, 0}, world.tick) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    REQUIRE(FindRegiment(world, orphan.id)->following_officer == UnitId{1});
+    const test::TempDir dir;
+    const auto path = dir.path / "local-signal.snapshot.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    auto snapshot = io::LoadSnapshot(path);
+    REQUIRE(snapshot);
+    auto resumed = Restore(snapshot.value);
+    REQUIRE(resumed);
+    CHECK(resumed.value.scenario.rules.local_player_signals);
+    REQUIRE(ApplyControlCommand(resumed.value, Follow({1}, orphan.id, false)) == Status::Ok);
+    CHECK_FALSE(FindRegiment(resumed.value, orphan.id)->following_officer);
+}
+
 TEST_CASE("control.regiment_follow_does_not_pull_out_of_melee") {
     auto scenario = test::Duel(2);
     scenario.officers.push_back({{10}, {1}, 2});

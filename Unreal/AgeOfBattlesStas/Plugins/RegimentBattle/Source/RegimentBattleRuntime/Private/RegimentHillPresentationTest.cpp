@@ -92,6 +92,56 @@ bool FRegimentRedoubtSurfaceTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRedoubtParapetTest, "RegimentBattle.Presentation.RedoubtParapet",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRedoubtParapetTest::RunTest(const FString&)
+{
+    using T = battle::TerrainFeature;
+    using G = ERegimentGroundMaterial;
+    const battle::Obstacle Areas[] = {
+        {-10.f, -14.f, -4.f, -6.f, true, T::RedoubtFrontBank},
+        {-10.f, 6.f, -4.f, 14.f, true, T::RedoubtFrontBank},
+        {-15.f, -14.f, -6.f, 14.f, false, T::RedoubtRamp},
+        {-6.f, -14.f, 12.f, -12.f, true, T::RedoubtBank},
+        {-6.f, 12.f, 12.f, 14.f, true, T::RedoubtBank},
+        {-6.f, -12.f, 12.f, 12.f, false, T::RedoubtInterior}
+    };
+    const auto Mesh = BuildRegimentGroundMesh(nullptr, 3800.0, 2600.0, Areas);
+    bool Shoulder[2] = {};
+    bool bOpenRear = false, bFiringLane = false, bCutDitch = false;
+    for (const auto Id : Mesh.VertexIndicesItr())
+    {
+        const auto V = Mesh.GetVertex(Id);
+        if (V.X > -1000 && V.X < -600)
+        {
+            if (FMath::Abs(V.Y) < 600)
+            {
+                bFiringLane = true;
+                TestTrue(TEXT("The central approach has only the low ramp"), V.Z <= 52.1);
+            }
+            else if (FMath::Abs(V.Y) > 600 && FMath::Abs(V.Y) < 1200)
+                Shoulder[V.Y > 0] |= V.Z > 175.0;
+        }
+        if (V.X < -1000 && FMath::Abs(V.Y) < 600)
+            bCutDitch |= V.Z < -30.0;
+        if (V.X >= 1200.0 && FMath::Abs(V.Y) < 600)
+            bOpenRear |= FMath::IsNearlyZero(V.Z);
+    }
+    TestTrue(TEXT("Both shot-blocking shoulders rise to the parapet crest"), Shoulder[0] && Shoulder[1]);
+    TestTrue(TEXT("The trench, wide central firing lane and level rear access remain distinct"),
+        bCutDitch && bFiringLane && bOpenRear);
+    bool bCrownMaterial = false;
+    for (const int32 Id : Mesh.TriangleIndicesItr())
+        if (Mesh.Attributes()->GetMaterialID()->GetValue(Id) == int32(G::BankTurf))
+        {
+            const auto Triangle = Mesh.GetTriangle(Id);
+            bCrownMaterial |= Mesh.GetVertex(Triangle.A).X < -600.0;
+        }
+    TestTrue(TEXT("The frontal crest uses the existing earthwork turf material"), bCrownMaterial);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRoadSurfaceTest, "RegimentBattle.Presentation.RoadSurface",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

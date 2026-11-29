@@ -62,6 +62,8 @@ Result<World> Restore(const Snapshot &s) {
             uint8_t(u.control) > uint8_t(ControlMode::Dead) ||
             ((u.control == ControlMode::Dead) == u.alive) || !Finite(u.slot) ||
             !Finite(u.desired_velocity) || !Finite(u.contact_travel) ||
+            (u.rear_rank_march && (!u.alive || u.control != ControlMode::PlayerControlled ||
+                                  u.id != w.controlled || Length(u.desired_velocity) <= .01f)) ||
             (u.rout_waypoint && !w.scenario.rules.individual_rout) ||
             !std::isfinite(u.jump_base_z) || !std::isfinite(u.parry_yaw) ||
             u.jump_started_tick > w.tick || (!u.jump_started_tick && u.jump_base_z != 0.f) ||
@@ -72,6 +74,7 @@ Result<World> Restore(const Snapshot &s) {
             (u.parry_ready_tick && !u.alive) ||
             u.ammunition_remaining > initial->ammunition ||
             (u.ranged_ready_tick && !u.ranged_attack) ||
+            (u.field_gun_deploy_until && u.field_gun_class != FieldGunClass::Light) ||
             ((u.dagger_drawn || u.skirmisher || u.skirmisher_returning) && (!u.archer || !u.alive)) ||
             (u.skirmisher && u.skirmisher_returning))
             return bad("invalid runtime unit");
@@ -96,6 +99,9 @@ Result<World> Restore(const Snapshot &s) {
         if (r.initial_count < r.units.size() || r.waypoint > r.route.size() ||
             r.panic_loss_count > r.initial_count || r.last_damage_tick > w.tick ||
             r.last_hostile_shot_tick > w.tick || !std::isfinite(r.artillery_pressure) ||
+            (r.ranged_gap_since && (r.ranged_gap_since > w.tick ||
+             !w.scenario.rules.close_ranged_casualty_gaps || !w.scenario.rules.regiment_tactics ||
+             r.units.empty() || r.units.size() >= r.slots.size())) ||
             r.artillery_pressure < 0.f || r.artillery_pressure > 1.f ||
             !normalized(r.morale) || !normalized(r.cohesion) || !normalized(r.fatigue) ||
             (r.retreat_waypoint && !Finite(*r.retreat_waypoint)) ||
@@ -197,6 +203,8 @@ Result<World> Restore(const Snapshot &s) {
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
              e.command.rank_priority > RankPriority::MeleeFront) ||
+            (e.command.kind == CommandKind::SetRegimentFollowing &&
+             e.command.follow_position > RegimentFollowPosition::RearRank) ||
             !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order))
             return bad("invalid queued command");
@@ -228,16 +236,22 @@ Result<World> Restore(const Snapshot &s) {
         if (!command_valid)
             return {command_valid.status, {}, command_valid.diagnostics};
     }
-    bool following = false;
+    const RegimentState *following = nullptr;
     for (const auto &r : w.regiments) {
+        if (r.follow_position > RegimentFollowPosition::RearRank ||
+            (r.follow_position == RegimentFollowPosition::RearRank && !r.following_officer))
+            return bad("invalid regiment follow position");
         if (!r.following_officer && !r.follow_replan_tick)
             continue;
         if (following || r.units.empty() || !r.following_officer ||
             r.following_officer != w.controlled ||
-            !CanCommandRegiment(w, r.following_officer, r.id))
+            !CanContinueRegimentFollow(w, r.following_officer, r.id))
             return bad("invalid regiment follow ownership");
-        following = true;
+        following = &r;
     }
+    if (const auto *officer = FindUnit(w, w.controlled); officer && officer->rear_rank_march &&
+        (!following || following->follow_position != RegimentFollowPosition::RearRank))
+        return bad("rear march intent without rear command");
     return {Status::Ok, std::move(w), {}};
 }
 namespace {
@@ -334,6 +348,10 @@ struct Hash {
             n(c.skirmishers_enabled);
         if (c.kind == CommandKind::SetRegimentFollowing)
             n(c.follow_enabled);
+        if (c.kind == CommandKind::SetRegimentFollowing && c.follow_position == RegimentFollowPosition::RearRank)
+            text("rear rank follow");
+        if (c.kind == CommandKind::MoveControlledUnit && c.rear_rank_march)
+            text("rear rank march");
         if (c.kind == CommandKind::SetRankPriority)
             n(uint8_t(c.rank_priority));
         if (c.kind == CommandKind::SetStationaryThreatFacing)
@@ -365,6 +383,10 @@ struct Hash {
         if (u.platform != BattlePlatform::None) {
             text("battle platform");
             n(uint8_t(u.platform));
+        }
+        if (u.field_gun_class != FieldGunClass::Heavy) {
+            text("field gun class");
+            n(uint8_t(u.field_gun_class));
         }
         n(uint64_t(u.legacy_id));
         weapon(u.weapon);
@@ -407,6 +429,8 @@ uint64_t StateHash(const World &w) {
         h.n(u.slot_index);
         h.n(u.ready_tick);
         h.vec(u.desired_velocity);
+        if (u.rear_rank_march)
+            h.text("rear rank march");
         h.n(u.attack_target.value);
         if (u.jump_started_tick || u.parry_ready_tick) {
             h.text("personal actions");
@@ -421,6 +445,10 @@ uint64_t StateHash(const World &w) {
         if (u.ranged_ready_tick) {
             h.text("secondary javelin cooldown");
             h.n(u.ranged_ready_tick);
+        }
+        if (u.field_gun_deploy_until) {
+            h.text("field gun deployment");
+            h.n(u.field_gun_deploy_until);
         }
         if (u.rout_waypoint) {
             h.text("rout_waypoint");
@@ -496,6 +524,10 @@ uint64_t StateHash(const World &w) {
             h.text("last_hostile_shot_tick");
             h.n(r.last_hostile_shot_tick);
         }
+        if (r.ranged_gap_since) {
+            h.text("ranged_gap_since");
+            h.n(r.ranged_gap_since);
+        }
         h.n(r.panic_loss_count);
         h.n(r.decision_tick);
         h.n(r.decision_until);
@@ -510,6 +542,8 @@ uint64_t StateHash(const World &w) {
             h.text("regiment follow");
             h.n(r.following_officer.value);
             h.n(r.follow_replan_tick);
+            if (r.follow_position == RegimentFollowPosition::RearRank)
+                h.text("rear rank follow");
         }
         if (r.melee_engaged || r.skirmishers_enabled) {
             h.text("regiment engagement");
@@ -636,6 +670,10 @@ uint64_t StateHash(const World &w) {
         h.text("sustained_melee");
     if (rules.controlled_arrow_aim)
         h.text("controlled_arrow_aim");
+    if (rules.local_player_signals)
+        h.text("local_player_signals");
+    if (rules.close_ranged_casualty_gaps)
+        h.text("close_ranged_casualty_gaps");
     if (rules.individual_rout)
         h.text("individual_rout");
     if (rules.stationary_threat_facing) {

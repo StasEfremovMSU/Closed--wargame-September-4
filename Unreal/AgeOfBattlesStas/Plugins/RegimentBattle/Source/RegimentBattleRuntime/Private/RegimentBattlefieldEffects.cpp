@@ -34,8 +34,8 @@ constexpr double DustRangeCm = 5200.0;
 constexpr uint64 CavalrySampleTicks = 6;
 // The translucent tail persists after the dense tactical smoke has dispersed.
 constexpr FEffectProfile Profiles[]{
-    {0, CannonBegin, 102, 27.0, 158.f, 54.f, FLinearColor(.92f, .92f, .90f, .77f), 96.f},
-    {CannonBegin, DustBegin, 162, 42.0, 290.f, 171.f, FLinearColor(.99f, .985f, .96f, 1.f), 228.f},
+    {0, CannonBegin, 153, 40.5, 158.f, 54.f, FLinearColor(.92f, .92f, .90f, .77f), 96.f},
+    {CannonBegin, DustBegin, 243, 63.0, 290.f, 171.f, FLinearColor(.99f, .985f, .96f, 1.f), 228.f},
     {DustBegin, FEffects::MaxPuffs, 23, 0.0, 270.f, 77.f, FLinearColor(.63f, .48f, .33f, .46f), 90.f}
 };
 
@@ -76,6 +76,7 @@ bool EffectsObscured(const battle::World& World, battle::Vec3 Eye, battle::Vec3 
         case Feature::Hedge:
         case Feature::Forest:
         case Feature::RedoubtBank:
+        case Feature::RedoubtFrontBank:
             if (!battle::command::HasLineOfSight(Eye, Source, std::span{&Area, 1}))
                 return true;
             break;

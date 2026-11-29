@@ -466,6 +466,7 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
     Scenario.rules.mixed_rank_tactics = bRegimentTactics;
     Scenario.rules.sustained_melee = bRegimentTactics;
     Scenario.rules.formed_fire_on_skirmishers = true;
+    Scenario.rules.close_ranged_casualty_gaps = Scenario.rules.regiment_tactics;
     Scenario.rules.meeting_engagement = bRegimentTactics;
     Scenario.rules.individual_rout = bRegimentTactics;
     Scenario.rules.controlled_arrow_aim = true;
@@ -858,14 +859,20 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             const auto& Troop = Troops.Infantry ? Troops.Infantry->Troop : Troops.Platform ? *Troops.Platform
                 : Role == ERegimentEraRole::Mounted ? *Troops.Mounted
                 : Role == ERegimentEraRole::Archers ? *Troops.Ranged : Faction.Troops[int32(Role)];
-            if (Troops.Platform)
+            const bool bLightFieldGun = Entry.Platform == battle::BattlePlatform::FieldGun &&
+                Entry.FieldGunClass == battle::FieldGunClass::Light;
+            if (bLightFieldGun)
+                Regiment.speed = battle::SiegeTravelLimit(Entry.Platform, Entry.FieldGunClass);
+            else if (Troops.Platform)
                 Regiment.speed = Troop.Speed;
             else if (Entry.bCavalry)
                 Regiment.speed = Troop.Speed * (5.2f / 6.4f);
             else if (Troops.Infantry)
                 Regiment.speed = Troop.Speed;
+            const FString TroopName = bLightFieldGun
+                ? NSLOCTEXT("RegimentMission", "HorseArtillery", "Конная батарея").ToString() : Troop.Name;
             Regiment.name = TCHAR_TO_UTF8(*FString::Printf(TEXT("%s · %s %d"),
-                *Faction.Name, *Troop.Name, MissionTeamSlot(Slot) + 1));
+                *Faction.Name, *TroopName, MissionTeamSlot(Slot) + 1));
             for (auto& Node : Scenario.command_setup->hierarchy.nodes)
                 if (Node.regiment == Regiment.id)
                     Node.name = Regiment.name;
@@ -891,6 +898,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             if (bPlatform)
             {
                 Unit.platform = Preset.Roster[Slot].Platform;
+                Unit.field_gun_class = Preset.Roster[Slot].FieldGunClass;
                 const bool bEngine = battle::IsSiegeEngine(Unit.platform);
                 Unit.troop = bEngine ? battle::UnitTroop::Infantry : battle::UnitTroop::Mounted;
                 Unit.archer = bEngine || Troops.Platform->RangedWeapon != battle::RangedWeapon::None;
@@ -914,6 +922,18 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
+            if (Unit.platform == battle::BattlePlatform::FieldGun)
+            {
+                if (Unit.field_gun_class == battle::FieldGunClass::Light)
+                {
+                    Unit.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "LightFieldGun", "6-фунтовая конная пушка").ToString());
+                    Unit.speed = battle::SiegeTravelLimit(Unit.platform, Unit.field_gun_class);
+                    Unit.weapon.damage *= .75f;
+                    Unit.weapon.range *= .80f;
+                }
+                else
+                    Unit.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "HeavyFieldGun", "12-фунтовая пушка").ToString());
+            }
             if (Infantry && Infantry->Pilum)
             {
                 Unit.ranged_weapon = Infantry->Pilum->RangedWeapon;
@@ -972,6 +992,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Regiment.formation.slot_stagger = bAncientDrill || bLinearDrill ? 0.f : .37f;
         }
     Scenario.rules.formed_fire_on_skirmishers = true;
+    Scenario.rules.close_ranged_casualty_gaps = Preset.bRegimentTactics;
     Scenario.rules.individual_rout = Preset.bRegimentTactics && Preset.Tutorial == ERegimentTutorial::None;
     // Historical deployments and linear-infantry battles already stage their opening contact.
     const bool bAuthoredHistoricalOpening = Preset.StartsInBattle() && Preset.HistoricalIdentity.IsValid();

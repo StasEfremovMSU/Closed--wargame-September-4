@@ -80,7 +80,7 @@
       "base_accuracy": 0.53,
       "description": "Русская линейная пехота с кремнёвыми фузеями и штыками.",
       "ranged_weapon": "musket",
-      "ammunition": 7
+      "ammunition": 11
     },
     "carolean_musketeers": {
       "name": "Каролинские мушкетёры",
@@ -95,7 +95,7 @@
       "base_accuracy": 0.55,
       "description": "Шведская пехота с кремнёвыми мушкетами. Сильный залп на ближней дистанции и штыковой бой.",
       "ranged_weapon": "musket",
-      "ammunition": 6
+      "ammunition": 10
     },
     "saxon_musketeers": {
       "name": "Саксонские мушкетёры",
@@ -110,7 +110,7 @@
       "base_accuracy": 0.54,
       "description": "Линейная пехота курфюршества с кремнёвыми ружьями и штыками.",
       "ranged_weapon": "musket",
-      "ammunition": 7
+      "ammunition": 11
     },
     "danish_musketeers": {
       "name": "Датские мушкетёры",
@@ -125,7 +125,7 @@
       "base_accuracy": 0.56,
       "description": "Пехота датско-норвежской короны с кремнёвыми мушкетами и штыками.",
       "ranged_weapon": "musket",
-      "ammunition": 7
+      "ammunition": 11
     },
     "crown_musketeers": {
       "name": "Мушкетёры коронной пехоты",
@@ -140,7 +140,7 @@
       "base_accuracy": 0.52,
       "description": "Коронная пехота Речи Посполитой с кремнёвыми ружьями и штыками.",
       "ranged_weapon": "musket",
-      "ammunition": 7
+      "ammunition": 11
     },
     "foot_dragoons": {
       "name": "Спешенные драгуны",

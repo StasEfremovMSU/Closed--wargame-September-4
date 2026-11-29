@@ -16,7 +16,7 @@ Vec3 TerrainFieldInset(const TerrainFieldBounds &, float yaw, float half_depth, 
 
 enum class TerrainFeature : uint8_t {
     Barrier, StoneWall, Hedge, River, Bridge, Ford, Forest, Marsh, PloughedField, Road,
-    RedoubtRamp, RedoubtBank, RedoubtInterior
+    RedoubtRamp, RedoubtBank, RedoubtInterior, RedoubtFrontBank
 };
 
 struct TerrainShot {

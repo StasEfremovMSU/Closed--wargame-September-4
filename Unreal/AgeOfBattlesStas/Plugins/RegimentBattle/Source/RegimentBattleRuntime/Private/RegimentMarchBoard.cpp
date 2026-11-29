@@ -1,6 +1,7 @@
 #include "RegimentMarchBoard.h"
 #include "RegimentGrassPresentation.h"
 #include "RegimentHillPresentation.h"
+#include "RegimentLandscapePresentation.h"
 #include "RegimentMissionRoster.h"
 #include "RegimentWallPresentation.h"
 
@@ -45,7 +46,59 @@ constexpr double DefaultViewDistance = 21100.0;
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
 constexpr double CrossingHalfWidth = 100.0 * battle::MarchCrossings[0].half_width;
 
-enum class EShape : uint8 { Box, Cylinder, Cone, Sphere, Count };
+struct FRegimentSurveyRecipe
+{
+    battle::MarchTerrain Terrain;
+    const TCHAR* MaterialPath;
+    bool bProvidesGrassDetail;
+};
+
+constexpr FRegimentSurveyRecipe SurveyRecipes[] = {
+    {battle::MarchTerrain::Borodino,
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentSurvey.M_RegimentSurvey"), true}
+};
+
+const FRegimentSurveyRecipe* FindGroundSurveyRecipe(battle::MarchTerrain Terrain)
+{
+    for (const auto& Recipe : SurveyRecipes)
+        if (Recipe.Terrain == Terrain)
+            return &Recipe;
+    return nullptr;
+}
+
+constexpr int32 SurveyFieldMaterialSlot = int32(ERegimentGroundMaterial::Limestone) + 1;
+
+bool UsesSurveyGroundSlot(int32 Slot)
+{
+    using G = ERegimentGroundMaterial;
+    return Slot == int32(G::Meadow) || Slot == int32(G::Crest) || Slot == int32(G::Wood) || Slot == SurveyFieldMaterialSlot;
+}
+
+void MarkScenicFieldsForSurvey(UE::Geometry::FDynamicMesh3& Mesh, std::span<const battle::Obstacle> Areas)
+{
+    using F = battle::TerrainFeature;
+    auto* Materials = Mesh.Attributes()->GetMaterialID();
+    for (const int32 Face : Mesh.TriangleIndicesItr())
+    {
+        if (Materials->GetValue(Face) != int32(ERegimentGroundMaterial::Field))
+            continue;
+        const auto Triangle = Mesh.GetTriangle(Face);
+        const auto Center = (Mesh.GetVertex(Triangle.A) + Mesh.GetVertex(Triangle.B) + Mesh.GetVertex(Triangle.C)) /
+            (3.0 * Cm);
+        // Cultivated plots and packed redoubt floors share the original Field slot.
+        for (const auto& Area : Areas)
+        {
+            if ((Area.feature != F::PloughedField && Area.feature != F::RedoubtInterior) ||
+                Center.X < Area.min_x || Center.X > Area.max_x || Center.Y < Area.min_y || Center.Y > Area.max_y)
+                continue;
+            if (Area.feature == F::PloughedField)
+                Materials->SetValue(Face, SurveyFieldMaterialSlot);
+            break;
+        }
+    }
+}
+
+enum class EShape : uint8 { Box, Cylinder, Cone, Sphere, Canopy, Count };
 
 enum class EBoardColor : uint8
 {
@@ -77,7 +130,7 @@ constexpr uint32 BoardColors[] =
     0x89724A, 0x958974, 0x715941, 0x967551, 0x9A8E5C, 0x9F9273, 0xA39B89, 0x847D70
 };
 
-static_assert(UE_ARRAY_COUNT(ShapePaths) == int32(EShape::Count));
+static_assert(UE_ARRAY_COUNT(ShapePaths) == int32(EShape::Canopy));
 static_assert(UE_ARRAY_COUNT(BoardColors) == int32(EBoardColor::Count));
 
 struct FShapeBatch
@@ -85,6 +138,7 @@ struct FShapeBatch
     EShape Shape;
     EBoardColor Color;
     TArray<FTransform> Instances;
+    bool bCastShadow = true;
 };
 
 struct FBoardVisual
@@ -132,14 +186,14 @@ struct FRegimentVisual
 };
 
 void AddShape(TArray<FShapeBatch>& Batches, EShape Shape, EBoardColor Color, const FVector& Position,
-    const FVector& Size, const FRotator& Rotation = FRotator::ZeroRotator)
+    const FVector& Size, const FRotator& Rotation = FRotator::ZeroRotator, bool bCastShadow = true)
 {
-    FShapeBatch* Batch = Batches.FindByPredicate([Shape, Color](const FShapeBatch& Candidate)
+    FShapeBatch* Batch = Batches.FindByPredicate([Shape, Color, bCastShadow](const FShapeBatch& Candidate)
     {
-        return Candidate.Shape == Shape && Candidate.Color == Color;
+        return Candidate.Shape == Shape && Candidate.Color == Color && Candidate.bCastShadow == bCastShadow;
     });
     if (!Batch)
-        Batch = &Batches.Add_GetRef({ Shape, Color, {} });
+        Batch = &Batches.Add_GetRef({Shape, Color, {}, bCastShadow});
 
     Batch->Instances.Emplace(Rotation, Position, Size / 100.0);
 }
@@ -192,7 +246,7 @@ void AddFord(TArray<FShapeBatch>& Batches)
 }
 
 void AddTree(TArray<FShapeBatch>& Batches, FRandomStream& Random, const FVector& Ground,
-    double Height, bool bConifer, bool bLayered)
+    double Height, bool bConifer, bool bLayered, bool bFaceted = false)
 {
     const double Crown = Height * Random.FRandRange(.52f, .76f);
     const FRotator Lean(Random.FRandRange(-8.f, 8.f), Random.FRandRange(0.f, 360.f),
@@ -205,7 +259,8 @@ void AddTree(TArray<FShapeBatch>& Batches, FRandomStream& Random, const FVector&
     if (bLayered)
         AddShape(Batches, EShape::Cone, EBoardColor::PineShade, Raised(.48),
             {Crown, Crown * .84, .62 * Height}, Lean);
-    AddShape(Batches, bConifer ? EShape::Cone : EShape::Sphere, Color, Raised(bLayered ? .74 : .69),
+    const EShape CrownShape = bConifer ? EShape::Cone : bFaceted ? EShape::Canopy : EShape::Sphere;
+    AddShape(Batches, CrownShape, Color, Raised(bLayered ? .74 : .69),
         {Crown * (bLayered ? .78 : 1.0), Crown * Random.FRandRange(.72f, .94f), .64 * Height}, Lean);
 }
 
@@ -393,7 +448,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     using T = battle::TerrainFeature;
     TArray<FShapeBatch> Batches;
     const auto Hill = battle::MarchHill(Terrain, Field);
-    const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+    const auto Areas = RegimentVisualTerrainAreas(Terrain, Field);
+    const bool bBorodino = Terrain == battle::MarchTerrain::Borodino;
     const double Width = Cm * Field.width_m, Depth = Cm * Field.height_m;
     // The backing slab sits below the lowest possible depression in the detailed profiles.
     const double Basement = Hill && Hill->relief >= battle::TerrainRelief::HistoricalFirst
@@ -416,17 +472,25 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         {
         case T::Forest:
         {
-            const int32 Count = FMath::Clamp(FMath::RoundToInt(SizeX * SizeY / 610000.0), 3, 80);
+            const double AreaPerTree = bBorodino ? 1760000.0 : 610000.0;
+            const bool bBatteryCopse = bBorodino && X > 0.0 && X < Width * .09 && FMath::Abs(Y) < Depth * .12;
+            const int32 Count = bBatteryCopse ? 3
+                : FMath::Clamp(FMath::RoundToInt(SizeX * SizeY / AreaPerTree), 3, bBorodino ? 34 : 80);
+            const FVector2D ClearingTrees[] = {{-.32, -.23}, {.25, -.19}, {.02, .30}};
             for (int32 Index = 0; Index < Count; ++Index)
             {
-                const double Tx = X + SizeX * Random.FRandRange(-.46f, .46f);
-                const double Ty = Y + SizeY * Random.FRandRange(-.46f, .46f);
+                const FVector2D Offset = bBatteryCopse ? ClearingTrees[Index]
+                    : FVector2D(Random.FRandRange(-.46f, .46f), Random.FRandRange(-.46f, .46f));
+                const double Tx = X + SizeX * Offset.X;
+                const double Ty = Y + SizeY * Offset.Y;
                 const double Tz = Ground(Tx, Ty);
                 const bool bConifer = Terrain == battle::MarchTerrain::Sekigahara ||
                     Terrain == battle::MarchTerrain::Nagashino || Terrain == battle::MarchTerrain::Kawanakajima ||
-                    Terrain == battle::MarchTerrain::Mikatagahara || Terrain == battle::MarchTerrain::Okehazama;
-                AddTree(Batches, Random, {Tx, Ty, Tz}, Random.FRandRange(310.f, 690.f), bConifer,
-                    bConifer && Index % 3 == 0);
+                    Terrain == battle::MarchTerrain::Mikatagahara || Terrain == battle::MarchTerrain::Okehazama ||
+                    (bBorodino && Index % 5 == 4);
+                const double Height = Random.FRandRange(bBatteryCopse ? 490.f : 310.f, bBorodino ? 650.f : 690.f);
+                AddTree(Batches, Random, {Tx, Ty, Tz}, Height,
+                    bConifer, bConifer && (bBorodino || Index % 3 == 0), bBorodino);
             }
             break;
         }
@@ -448,6 +512,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         }
         case T::PloughedField:
         {
+            if (bBorodino)
+                break;
             const double RowSpacing = FMath::Max(420.0, SizeY / 18.0);
             constexpr int32 LengthSegments = 6;
             const double Segment = SizeX * .92 / LengthSegments;
@@ -461,7 +527,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
                     const double Base = Ground(AlongX, AlongY);
                     const double Rise = Ground(AlongX + Segment * .5, AlongY) - Ground(AlongX - Segment * .5, AlongY);
                     AddShape(Batches, EShape::Box, Tint, {AlongX, AlongY, Base + 4.0},
-                        {Segment * .96, 42.0, 3.0}, FRotator(FMath::RadiansToDegrees(std::atan2(Rise, Segment)), 0, 0));
+                        {Segment * .96, 42.0, 3.0},
+                        FRotator(FMath::RadiansToDegrees(std::atan2(Rise, Segment)), 0, 0));
                 }
             }
             break;
@@ -599,12 +666,22 @@ UE::Geometry::FDynamicMesh3 MakeThermopylaeOutcrops(const battle::TerrainHill& H
     return Mesh;
 }
 
+struct FBoardSurfaceMaterials
+{
+    UMaterialInterface* Ground = nullptr;
+    UMaterialInterface* Soil = nullptr;
+    UMaterialInterface* River = nullptr;
+    bool bExterior = false;
+};
+
 struct FSurroundingLandscape
 {
     UE::Geometry::FDynamicMesh3 Ground;
     TArray<EBoardColor> Materials;
     TArray<FShapeBatch> Groves;
     TArray<FShapeBatch> Landmarks;
+    TArray<FShapeBatch> Village;
+    UE::Geometry::FDynamicMesh3 VillageRoads;
 };
 
 constexpr double LandscapeReach = 280000.0;
@@ -634,6 +711,189 @@ bool HasWinterSurroundings(battle::MarchTerrain Terrain)
 {
     return Terrain == battle::MarchTerrain::Narva || Terrain == battle::MarchTerrain::Peipus ||
         Terrain == battle::MarchTerrain::Fraustadt;
+}
+
+FVector2D BorodinoVillageCenter(FVector2D HalfExtent)
+{
+    return {-HalfExtent.X * .61, -HalfExtent.Y - 2470.0};
+}
+
+template <typename FSurfaceHeight>
+void MakeBorodinoVillage(FSurroundingLandscape& Landscape, FVector2D HalfExtent, FSurfaceHeight HeightAt)
+{
+    using B = EBoardColor;
+    auto& Batches = Landscape.Village;
+    const FVector2D Center = BorodinoVillageCenter(HalfExtent);
+    const auto Building = [&](FVector2D Plan, double Yaw, FVector Size, B Walls, B Roof, double StreetSide, bool bChurch)
+    {
+        const double Length = Size.X;
+        const double Width = Size.Y;
+        const double WallTop = Size.Z;
+        FVector Position(Center + Plan, 0.0);
+        const FQuat Rotation = FRotator(0, Yaw, 0).Quaternion();
+        const auto XY = [&](double X, double Y)
+        {
+            const FVector Point = Position + Rotation.RotateVector({X, Y, 0.0});
+            return FVector2D(Point.X, Point.Y);
+        };
+        double Lowest = HeightAt(XY(0, 0));
+        double Highest = Lowest;
+        for (const double X : {-Length * .5 - 12., Length * .5 + 12.})
+            for (const double Y : {-Width * .5 - 12., Width * .5 + 12.})
+            {
+                const double Height = HeightAt(XY(X, Y));
+                Lowest = FMath::Min(Lowest, Height);
+                Highest = FMath::Max(Highest, Height);
+            }
+        Position.Z = Highest + (bChurch ? 38.0 : 22.0);
+        const auto Box = [&](B Color, FVector Local, FVector Dimensions, double Roll = 0.0)
+        {
+            AddShape(Batches, EShape::Box, Color, Position + Rotation.RotateVector(Local), Dimensions,
+                FRotator(0, Yaw, Roll));
+        };
+        const double Foundation = Position.Z - Lowest + 20.0;
+        Box(B::WallStone, {0, 0, -.5 * Foundation}, {Length + 24, Width + 24, Foundation});
+        Box(Walls, {0, 0, .5 * WallTop}, Size);
+
+        const double Pitch = FMath::DegreesToRadians(bChurch ? 37.0 : 33.0);
+        const double Slope = FMath::Tan(Pitch);
+        const double Ridge = WallTop + .5 * Width * Slope;
+        const double Run = .5 * Width + (bChurch ? 38.0 : 28.0);
+        for (const double Side : {-1.0, 1.0})
+        {
+            Box(Roof, {0, Side * Run * .5, Ridge - Run * Slope * .5},
+                {Length + 58, Run / FMath::Cos(Pitch) + 5, 21}, Side * FMath::RadiansToDegrees(Pitch));
+            for (int32 Course = 0; Course < 6; ++Course)
+            {
+                const double Step = (Ridge - WallTop) / 6.0;
+                Box(Walls, {Side * (.5 * Length - 9), 0, WallTop + (Course + .5) * Step},
+                    {18, Width * (1.0 - (Course + .25) / 6.0), Step + 2.0});
+            }
+        }
+        Box(Roof, {0, 0, Ridge + 2.0}, {Length + 62, 30, 19});
+
+        // A door and trim give each house an identifiable side facing its lane.
+        const double Front = StreetSide * (.5 * Width + 2.0);
+        Box(B::Timber, {-.10 * Length, Front, 68}, {61, 9, 136});
+        if (WallTop < 190.0)
+            return;
+        for (const double Offset : {-.32, .25})
+        {
+            const double Window = bChurch ? 113.0 : 72.0;
+            Box(bChurch ? B::WallPale : B::Ivory, {Offset * Length, Front, .57 * WallTop}, {63, 10, Window + 16});
+            Box(B::Timber, {Offset * Length, Front + StreetSide * 6.0, .57 * WallTop}, {49, 6, Window});
+        }
+        if (bChurch)
+        {
+            const double TowerX = -.35 * Length;
+            Box(B::Ivory, {TowerX, 0, 380}, {272, 270, 760});
+            Box(B::WallPale, {TowerX, 0, 611}, {294, 291, 24});
+            Box(B::WallPale, {TowerX, 0, 756}, {305, 299, 37});
+            for (const double Side : {-1.0, 1.0})
+            {
+                Box(B::Timber, {TowerX, Side * 138, 680}, {61, 9, 101});
+                Box(B::Timber, {TowerX + Side * 138, 0, 680}, {9, 61, 101});
+            }
+            AddShape(Batches, EShape::Cone, B::Bridge, Position + Rotation.RotateVector({TowerX, 0, 878}),
+                {351, 351, 248}, FRotator(0, Yaw, 0));
+            Box(B::Brass, {TowerX, 0, 1023}, {15, 15, 93});
+            Box(B::Brass, {TowerX, 0, 1035}, {70, 13, 13});
+        }
+        else
+        {
+            Box(B::WallPale, {.29 * Length, -.17 * Width, Ridge - 7}, {55, 48, 119});
+            Box(B::Timber, {.29 * Length, -.17 * Width, Ridge + 51}, {67, 60, 14});
+            if (Walls == B::Plank)
+                for (double Course = 27.0; Course < WallTop - 10.0; Course += 36.0)
+                    Box(B::Bridge, {0, -Front, Course}, {Length - 9, 7, 4});
+        }
+    };
+
+    struct FHouse
+    {
+        FVector2D Plan;
+        double Yaw;
+        FVector Size;
+        B Walls;
+        B Roof;
+    };
+    const FHouse Houses[] = {
+        {{-3200, 650}, 4, {530, 323, 217}, B::Plank,    B::Bridge},
+        {{-2110, 700}, -3, {468, 311, 201}, B::WallCap, B::Orange},
+        {{-1050, 665}, -5, {590, 357, 241}, B::WallPale, B::Bridge},
+        {{  335, 720}, 7, {430, 302, 212}, B::Plank,    B::Orange},
+        {{ 1610, 779}, 10, {510, 383, 238}, B::WallCap, B::Bridge},
+        {{ 2820, 680}, -4, {571, 334, 240}, B::WallPale, B::Orange},
+        {{-2725,-700}, 6, {611, 369, 248}, B::WallPale, B::Orange},
+        {{-1510,-885}, -4, {515, 318, 211}, B::Plank,   B::Bridge},
+        {{ 1290,-845}, -8, {545, 385, 228}, B::WallCap, B::Orange},
+        {{ 2600,-717}, 2, {419, 322, 204}, B::Plank,    B::Bridge}
+    };
+    for (const auto& House : Houses)
+        Building(House.Plan, House.Yaw, House.Size, House.Walls, House.Roof, -FMath::Sign(House.Plan.Y), false);
+    Building({525,-1410}, 3, {971, 487, 418}, B::Ivory, B::Bridge, 1, true);
+    Building({-2120, -1370}, 88, {284, 245, 154}, B::Plank, B::Bridge, 1, false);
+    Building({2180, 1380}, -12, {299, 217, 147}, B::Plank, B::Bridge, -1, false);
+
+    const auto Fence = [&](FVector2D Start, FVector2D End)
+    {
+        Start += Center;
+        End += Center;
+        const FVector2D Step = End - Start;
+        const int32 Posts = FMath::CeilToInt(Step.Size() / 175.0) + 1;
+        for (int32 Index = 0; Index < Posts; ++Index)
+        {
+            const auto Point = Start + Step * (double(Index) / (Posts - 1));
+            const FVector Foot(Point, HeightAt(Point));
+            AddBox(Batches, EBoardColor::Timber, Foot + FVector(0, 0, 47), {15, 15, 105});
+            if (Index + 1 == Posts)
+                continue;
+            const auto Next = Point + Step / (Posts - 1);
+            const FVector Span = FVector(Next, HeightAt(Next)) - Foot;
+            for (const double Rail : {42., 77.})
+                AddShape(Batches, EShape::Box, EBoardColor::Bridge, Foot + Span * .5 + FVector(0, 0, Rail),
+                    {Span.Size() + 18., 11, 12}, Span.Rotation());
+        }
+    };
+    Fence({-3560, 510}, {-3560, 1380});
+    Fence({-3560, 1380}, {-2550, 1410});
+    Fence({-3170,-1035}, {-3170,-1510});
+    Fence({-3170,-1510}, {-2370,-1540});
+    Fence({1560, 1280}, {1830, 1550});
+    Fence({1830, 1550}, {2910, 1490});
+
+    TArray<FRegimentScenicTrack> Tracks;
+    const auto Lane = [&](TConstArrayView<FVector2D> Knots, double Width)
+    {
+        auto& Track = Tracks.Add_GetRef({{}, Width});
+        for (int32 Index = 0; Index + 1 < Knots.Num(); ++Index)
+        {
+            const int32 Segments = FMath::CeilToInt(FVector2D::Distance(Knots[Index], Knots[Index + 1]) / 260.0);
+            for (int32 Step = 0; Step < Segments; ++Step)
+                Track.Stations.Add(Center + FMath::Lerp(Knots[Index], Knots[Index + 1], double(Step) / Segments));
+        }
+        Track.Stations.Add(Center + Knots.Last());
+    };
+    const FVector2D MainLane[] = {{-4130,-240}, {-2890,0}, {-1030,0}, {1050,0}, {2570,115}, {3820,340}};
+    const FVector2D ChurchLane[] = {{-500,-2080}, {-335,-1340}, {-360,-830}, {-380,-187}};
+    Lane(MainLane, 207.0);
+    Lane(ChurchLane, 148.0);
+    auto& Road = Landscape.VillageRoads;
+    Road = BuildRegimentScenicTrackMesh(nullptr, Tracks);
+    auto* Normals = Road.Attributes()->PrimaryNormals();
+    const int32 MainVertexCount = Road.VertexCount() * Tracks[0].Stations.Num() /
+        (Tracks[0].Stations.Num() + Tracks[1].Stations.Num());
+    for (const int32 Id : Road.VertexIndicesItr())
+    {
+        FVector Vertex = Road.GetVertex(Id);
+        const FVector2D Point(Vertex.X, Vertex.Y);
+        // Lift the branch a fraction where the two ribbons meet.
+        Vertex.Z += HeightAt(Point) + (Id < MainVertexCount ? 0.0 : .5);
+        Road.SetVertex(Id, Vertex);
+        const double SlopeX = (HeightAt(Point + FVector2D(25, 0)) - HeightAt(Point - FVector2D(25, 0))) / 50.0;
+        const double SlopeY = (HeightAt(Point + FVector2D(0, 25)) - HeightAt(Point - FVector2D(0, 25))) / 50.0;
+        Normals->SetElement(Id, FVector3f(FVector(-SlopeX, -SlopeY, 1.0).GetSafeNormal()));
+    }
 }
 
 template <typename FSurfaceHeight>
@@ -698,7 +958,7 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 }
 
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
-    const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas)
+    const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -830,6 +1090,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Distance = ExteriorDistance(Point);
         if (IsWater(Point))
             return EBoardColor::DeepWater;
+        if (bSurveyGround)
+            return EBoardColor::Meadow;
         if (bThermopylae && Point.Y > HalfExtent.Y && CliffWeight(Point) > .6)
         {
             const double Up = Point.Y - HalfExtent.Y;
@@ -865,16 +1127,32 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 const double Height = GroundHeight(Point);
                 Vertices[Row * XAxis.Num() + Column] = Mesh.AppendVertex(FVector(Point.X, Point.Y, Height));
                 UVs->AppendElement(FVector2f(float(Point.X / 1000.0), float(Point.Y / 1000.0)));
+                if (bSurveyGround)
+                    Normals->AppendElement(FVector3f::UpVector);
             }
         }
+    TArray<FVector> SmoothNormals;
+    if (bSurveyGround)
+        SmoothNormals.SetNumZeroed(Mesh.VertexCount());
     const auto AddTriangle = [&](int32 A, int32 B, int32 C, int32 Material)
     {
         const int32 Triangle = Mesh.AppendTriangle(A, C, B);
         const FVector P = Mesh.GetVertex(A);
-        const FVector3f Normal(FVector::CrossProduct(Mesh.GetVertex(B) - P, Mesh.GetVertex(C) - P).GetSafeNormal());
+        const FVector Normal = FVector::CrossProduct(Mesh.GetVertex(B) - P, Mesh.GetVertex(C) - P);
         UVs->SetTriangle(Triangle, FIndex3i(A, C, B));
-        Normals->SetTriangle(Triangle, FIndex3i(
-            Normals->AppendElement(Normal), Normals->AppendElement(Normal), Normals->AppendElement(Normal)));
+        if (bSurveyGround)
+        {
+            SmoothNormals[A] += Normal;
+            SmoothNormals[B] += Normal;
+            SmoothNormals[C] += Normal;
+            Normals->SetTriangle(Triangle, FIndex3i(A, C, B));
+        }
+        else
+        {
+            const FVector3f Flat(Normal.GetSafeNormal());
+            Normals->SetTriangle(Triangle, FIndex3i(
+                Normals->AppendElement(Flat), Normals->AppendElement(Flat), Normals->AppendElement(Flat)));
+        }
         MaterialIds->SetValue(Triangle, Material);
     };
     for (int32 Row = 0; Row + 1 < YAxis.Num(); ++Row)
@@ -890,6 +1168,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             AddTriangle(Vertices[Lower], Vertices[Upper + 1], Vertices[Upper], Material);
         }
 
+    if (bSurveyGround)
+        for (const int32 Id : Mesh.VertexIndicesItr())
+            Normals->SetElement(Id, FVector3f(SmoothNormals[Id].GetSafeNormal()));
+
     const auto RenderedHeight = [&](const FVector2D& Point)
     {
         const int32 Column = Algo::UpperBound(XAxis, Point.X) - 1;
@@ -904,6 +1186,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         return A + (B - A) * FMath::Min(U, V) + (Side - A) * FMath::Abs(U - V);
     };
     Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
+    const bool bVillage = Terrain == T::Borodino;
+    const FVector2D VillageCenter = BorodinoVillageCenter(HalfExtent);
+    if (bVillage)
+        MakeBorodinoVillage(Result, HalfExtent, RenderedHeight);
 
     const bool bConifers = bSnow || Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Kawanakajima;
     const int32 NumberOfGroves = bDry ? 12 : 20;
@@ -919,6 +1205,9 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             const FVector2D Point = Center + FVector2D(Random.FRandRange(-1700.f, 1700.f),
                 Random.FRandRange(-1350.f, 1350.f));
             const double Distance = ExteriorDistance(Point);
+            const auto VillageOffset = Point - VillageCenter;
+            if (bVillage && FMath::Abs(VillageOffset.X) < 4550.0 && FMath::Abs(VillageOffset.Y) < 2450.0)
+                continue;
             if (Distance < 2200.0 || IsWater(Point) || (bSnow && CellColor(Point) == EBoardColor::Ice))
                 continue;
             const double Height = Random.FRandRange(410.f, 830.f);
@@ -926,7 +1215,15 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             const double Root = RenderedHeight(Point);
             const EBoardColor Color = bSnow ? EBoardColor::WinterTrees :
                 Distance > 21000.0 ? EBoardColor::DistantTrees : (Tree % 3 == 0 ? EBoardColor::PineLight : EBoardColor::Pine);
-            AddShape(Result.Groves, bConifers ? EShape::Cone : EShape::Sphere, Color,
+            const auto CrownShape = bConifers || (Terrain == T::Borodino && Tree == 4) ? EShape::Cone
+                : Terrain == T::Borodino ? EShape::Canopy : EShape::Sphere;
+            if (Terrain == T::Borodino && Distance < 19000.0)
+            {
+                AddTree(Result.Groves, Random, {Point.X, Point.Y, Root}, Height, CrownShape == EShape::Cone,
+                    CrownShape == EShape::Cone, true);
+                continue;
+            }
+            AddShape(Result.Groves, CrownShape, Color,
                 {Point.X, Point.Y, Root + Height * .34}, {Crown, Crown * Random.FRandRange(.70f, 1.0f), Height * 1.04},
                 FRotator(Random.FRandRange(-9.f, 9.f), Random.FRandRange(0.f, 360.f), Random.FRandRange(-7.f, 7.f)));
         }
@@ -981,6 +1278,11 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
     static constexpr FRegimentSkyProfile Amber{
         {.11f, .16f, .43f}, {.98f, .48f, .28f}, {.30f, .25f, .43f}, {1.04f, .68f, .48f},
         {.82f, .39f, .12f}, {.37f, .82f, .33f, .83f}, -18.f, 4750.f, 180.f };
+    static constexpr FRegimentSkyProfile Harvest{
+        {.12f, .24f, .49f}, {.59f, .65f, .73f}, {.42f, .45f, .55f}, {.94f, .96f, 1.04f},
+        {.41f, .26f, .13f}, {.33f, .81f, .51f, .68f}, -31.f, 5250.f };
+    if (Terrain == T::Borodino)
+        return Harvest;
     if (HasWinterSurroundings(Terrain))
         return Winter;
     if (Terrain == T::Waterloo || Terrain == T::Pavia || Terrain == T::Kawanakajima)
@@ -1104,7 +1406,8 @@ struct FRegimentDaylight
             Light->SetTemperature(SkyProfile.Temperature);
             Light->SetUseTemperature(true);
             Light->SetIntensity(bCold ? 7.2f : bDry ? 8.5f : 8.f);
-            Light->SetLightSourceAngle(bCold ? 1.8f : bDry ? 1.1f : 1.4f);
+            Light->SetLightSourceAngle(Terrain == battle::MarchTerrain::Borodino ? 2.25f :
+                bCold ? 1.8f : bDry ? 1.1f : 1.4f);
         }
         if (USkyLightComponent* Light = StockSky.Get())
             Light->SetIntensity(bCold ? 1.50f : bDry ? 1.24f : 1.38f);
@@ -1218,6 +1521,27 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
         default: break;
         }
     }
+    else if (Terrain == T::Borodino)
+    {
+        switch (Color)
+        {
+        case B::Meadow: return 0x9B9464;
+        case B::Lawn: return 0x89865E;
+        case B::DryGrass: return 0xAEA16D;
+        case B::Bank: return 0x93896A;
+        case B::Harvest: return 0xC3A675;
+        case B::Stubble: return 0x9D835B;
+        case B::Dust: return 0xB89B71;
+        case B::Rut: return 0xAA8B63;
+        case B::DistantGrass: return 0x8E916F;
+        case B::DistantField: return 0xB1A07B;
+        case B::PineShade: return 0x3F4B34;
+        case B::Pine: return 0x555E3B;
+        case B::PineLight: return 0x69754A;
+        case B::DistantTrees: return 0x56604C;
+        default: break;
+        }
+    }
     else if (Terrain == T::Waterloo)
     {
         switch (Color)
@@ -1267,9 +1591,63 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
             return LinearColor(0x987E4C);
         if (Terrain == battle::MarchTerrain::Waterloo)
             return LinearColor(0x8A8462);
+        if (Terrain == battle::MarchTerrain::Borodino)
+        {
+            if (Color == B::Lawn)
+                return LinearColor(0x82774E);
+            if (Color == B::Harvest)
+                return LinearColor(0xBE9A62);
+            return LinearColor(0xA08B56);
+        }
         return LinearColor(0x9A9160);
     }
     return FMath::Lerp(Base, LinearColor(0x766244), .24f);
+}
+
+void AddRedoubtRevetments(TArray<FShapeBatch>& Batches, battle::MarchField Field)
+{
+    const auto Terrain = battle::MarchTerrain::Borodino;
+    const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+    const auto Hill = battle::MarchHill(Terrain, Field);
+    using Feature = battle::TerrainFeature;
+    using B = EBoardColor;
+    const auto Interior = std::ranges::find(Areas, Feature::RedoubtInterior, &battle::Obstacle::feature);
+    if (Interior == Areas.end())
+        return;
+    const double CenterY = .5 * Cm * (Interior->min_y + Interior->max_y);
+    for (const auto& Area : Areas)
+    {
+        const bool bFront = Area.feature == Feature::RedoubtFrontBank;
+        if (!bFront && Area.feature != Feature::RedoubtBank)
+            continue;
+        const FVector2D Low(Cm * Area.min_x, Cm * Area.min_y);
+        const FVector2D High(Cm * Area.max_x, Cm * Area.max_y);
+        const bool bSouth = .5 * (Low.Y + High.Y) < CenterY;
+        const double AlongStart = bFront ? Low.Y : Low.X;
+        const double AlongEnd = bFront ? High.Y : High.X;
+        const double Across = bFront ? FMath::Lerp(Low.X, High.X, .72) :
+            FMath::Lerp(Low.Y, High.Y, bSouth ? .76 : .24);
+        const auto At = [&](double Along)
+        {
+            const double X = bFront ? Across : Along;
+            const double Y = bFront ? Along : Across;
+            const double Height = Hill ? Cm * battle::HillHeight(*Hill, {float(X / Cm), float(Y / Cm)}) : 0.0;
+            return FVector(X, Y, Height + RegimentEarthworkHeightCm(Area, X, Y));
+        };
+        constexpr double PostPitch = 254.0;
+        for (double Along = AlongStart + 90.0; Along + PostPitch + 90.0 < AlongEnd; Along += PostPitch)
+        {
+            const FVector Start = At(Along);
+            const FVector End = At(Along + PostPitch);
+            const FVector Mid = .5 * (Start + End);
+            const FRotator Rotation = (End - Start).Rotation();
+            const FVector Beam(PostPitch + 12.0, 32.0, 24.0);
+            AddShape(Batches, EShape::Box, B::Timber, Mid + FVector(0, 0, 12.0), Beam, Rotation, false);
+            AddShape(Batches, EShape::Box, B::Bridge, Mid + FVector(0, 0, 37.0), Beam, Rotation, false);
+            AddShape(Batches, EShape::Box, B::Timber, Start + FVector(0, 0, 25.0), {24.0, 30.0, 86.0},
+                FRotator(0.0, bFront ? 12.0 : -9.0, 0.0), false);
+        }
+    }
 }
 
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field)
@@ -1280,7 +1658,12 @@ TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField
         return MakeRiverTerrain(Terrain, Field);
 
     if (battle::MarchUsesDetailedTerrain(Terrain))
-        return MakeDetailedTerrain(Terrain, Field);
+    {
+        auto Batches = MakeDetailedTerrain(Terrain, Field);
+        if (Terrain == battle::MarchTerrain::Borodino)
+            AddRedoubtRevetments(Batches, Field);
+        return Batches;
+    }
 
     TArray<FShapeBatch> Batches;
     const double BoardHalfWidth = Cm * Field.HalfWidth();
@@ -1395,6 +1778,10 @@ struct FRegimentMarchBoard::FScene
 
         UMaterialInterface* Basic = LoadObject<UMaterialInterface>(nullptr,
             TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+        if (Basic)
+            Shapes[int32(EShape::Canopy)].Reset(MakeRegimentFacetedCanopy(InOwner, *Basic));
+        if (!Shapes[int32(EShape::Canopy)])
+            Shapes[int32(EShape::Canopy)].Reset(Shapes[int32(EShape::Sphere)].Get());
         UMaterialInterface* Ground = LoadObject<UMaterialInterface>(nullptr,
             TEXT("/Game/Battle/Materials/Terrain/M_RegimentTerrain.M_RegimentTerrain"));
         UMaterialInterface* Water = LoadObject<UMaterialInterface>(nullptr,
@@ -1447,6 +1834,7 @@ struct FRegimentMarchBoard::FScene
         ClearMarkers();
         RoutePreview.Destroy();
         Exterior.Destroy();
+        Village.Destroy();
         Terrain.Destroy();
         if (ACameraActor* Camera = OverviewCamera.Get())
             Camera->Destroy();
@@ -1478,11 +1866,10 @@ struct FRegimentMarchBoard::FScene
             Component->SetMobility(EComponentMobility::Movable);
             Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Component->SetCanEverAffectNavigation(false);
-            if (bBackground)
-            {
+            if (bBackground || !Batch.bCastShadow)
                 ConfigureLandscapePrimitive(*Component);
+            if (bBackground)
                 Component->SetCullDistances(0, 85000);
-            }
             Component->SetStaticMesh(Mesh);
             if (UMaterialInterface* Material = Colors[int32(Batch.Color)].Get())
                 Component->SetMaterial(0, Material);
@@ -1495,7 +1882,7 @@ struct FRegimentMarchBoard::FScene
         return Visual;
     }
 
-    void SetExterior(USceneComponent& Parent, FSurroundingLandscape Landscape)
+    void SetExterior(USceneComponent& Parent, FSurroundingLandscape Landscape, UMaterialInterface* SurveyGround = nullptr)
     {
         for (auto& Batch : Landscape.Landmarks)
         {
@@ -1510,7 +1897,15 @@ struct FRegimentMarchBoard::FScene
         }
         Exterior = CreateVisual(&Parent, Landscape.Groves, true);
         if (USceneComponent* Root = Exterior.Root.Get())
-            AddSurface(*Root, Exterior, MoveTemp(Landscape.Ground), Landscape.Materials, true);
+            AddSurface(*Root, Exterior, MoveTemp(Landscape.Ground), Landscape.Materials, true,
+                {.Ground = SurveyGround, .bExterior = true});
+        if (!Landscape.Village.IsEmpty())
+        {
+            Village = CreateVisual(&Parent, Landscape.Village);
+            constexpr EBoardColor LaneMaterials[] = {EBoardColor::Dust, EBoardColor::Rut, EBoardColor::DryGrass};
+            if (USceneComponent* Root = Village.Root.Get())
+                AddSurface(*Root, Village, MoveTemp(Landscape.VillageRoads), LaneMaterials, true);
+        }
     }
 
     void UpdateTerrainPalette(battle::MarchTerrain Choice, const battle::MarchField& Field) const
@@ -1531,7 +1926,10 @@ struct FRegimentMarchBoard::FScene
             {
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
                 Material->SetVectorParameterValue(TEXT("EarthTone"), EarthTone(Color, Choice, BaseColor));
-                Material->SetScalarParameterValue(TEXT("PatternScale"), bLongBattlefield ? .00022f : .00070f);
+                const float Pattern = Choice == battle::MarchTerrain::Borodino
+                    ? (Color == EBoardColor::Meadow || Color == EBoardColor::Lawn ? .00032f : .00066f)
+                    : bLongBattlefield ? .00022f : .00070f;
+                Material->SetScalarParameterValue(TEXT("PatternScale"), Pattern);
             }
             else if (IsRiverColor(Color))
             {
@@ -1548,7 +1946,8 @@ struct FRegimentMarchBoard::FScene
     }
 
     void AddSurface(USceneComponent& Parent, FBoardVisual& Visual,
-        UE::Geometry::FDynamicMesh3 Mesh, TConstArrayView<EBoardColor> Materials, bool bBackground = false) const
+        UE::Geometry::FDynamicMesh3 Mesh, TConstArrayView<EBoardColor> Materials, bool bBackground = false,
+        const FBoardSurfaceMaterials& Survey = {}) const
     {
         AActor* Actor = Owner.Get();
         if (!Actor || Mesh.TriangleCount() == 0)
@@ -1560,7 +1959,16 @@ struct FRegimentMarchBoard::FScene
         if (bBackground)
             ConfigureLandscapePrimitive(*Component);
         for (int32 Index = 0; Index < Materials.Num(); ++Index)
-            Component->SetMaterial(Index, Colors[int32(Materials[Index])].Get());
+        {
+            UMaterialInterface* Material = Colors[int32(Materials[Index])].Get();
+            if (Survey.Ground && (Survey.bExterior ? IsGroundColor(Materials[Index]) : UsesSurveyGroundSlot(Index)))
+                Material = Survey.Ground;
+            else if (Survey.Soil && Index == int32(ERegimentGroundMaterial::Field))
+                Material = Survey.Soil;
+            else if (Survey.River && Index == int32(ERegimentGroundMaterial::Water))
+                Material = Survey.River;
+            Component->SetMaterial(Index, Material);
+        }
         Component->SetMesh(MoveTemp(Mesh));
         Actor->AddInstanceComponent(Component);
         Component->SetupAttachment(&Parent);
@@ -1569,39 +1977,53 @@ struct FRegimentMarchBoard::FScene
     }
 
     void AddGrass(USceneComponent& Parent, battle::MarchTerrain Choice, const battle::MarchField& Field,
-        const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas)
+        const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas,
+        TConstArrayView<FRegimentScenicTrack> ScenicTracks)
     {
         AActor* Actor = Owner.Get();
         UStaticMesh* Mesh = GrassMesh.Get();
         if (!Actor || !Mesh)
             return;
-        const TArray<FTransform> Instances = BuildRegimentGrassTransforms(Choice, Field, Hill, Areas);
-        if (Instances.IsEmpty())
-            return;
 
-        auto* Component = NewObject<UHierarchicalInstancedStaticMeshComponent>(Actor, NAME_None, RF_Transient);
-        Component->SetMobility(EComponentMobility::Movable);
-        ConfigureLandscapePrimitive(*Component);
-        Component->SetGenerateOverlapEvents(false);
-        Component->SetCullDistances(0, RegimentGrassCullDistanceCm);
-        Component->SetStaticMesh(Mesh);
-        if (auto* Material = UMaterialInstanceDynamic::Create(Mesh->GetMaterial(0), Component))
+        const TArray<FTransform> Instances = BuildRegimentGrassTransforms(Choice, Field, Hill, Areas, ScenicTracks);
+        const auto AddGrassLayer = [&](const TArray<FTransform>& Layer, FLinearColor Tint, int32 CullDistance)
         {
-            const bool bDry = HasDrySurroundings(Choice);
-            const EBoardColor Floor = Choice == battle::MarchTerrain::Cannae ? EBoardColor::Plain : EBoardColor::Meadow;
-            const FLinearColor Ground = LinearColor(TerrainColor(Floor, Choice));
-            Material->SetVectorParameterValue(TEXT("Color"),
-                FMath::Lerp(Ground, LinearColor(bDry ? 0x827342 : 0x526641), .63f));
-            Material->SetScalarParameterValue(TEXT("Roughness"), .94f);
-            Component->SetMaterial(0, Material);
+            if (Layer.IsEmpty())
+                return;
+            auto* Component = NewObject<UHierarchicalInstancedStaticMeshComponent>(Actor, NAME_None, RF_Transient);
+            Component->SetMobility(EComponentMobility::Movable);
+            ConfigureLandscapePrimitive(*Component);
+            Component->SetGenerateOverlapEvents(false);
+            Component->SetCullDistances(0, CullDistance);
+            Component->SetStaticMesh(Mesh);
+            if (auto* Material = UMaterialInstanceDynamic::Create(Mesh->GetMaterial(0), Component))
+            {
+                Material->SetVectorParameterValue(TEXT("Color"), Tint);
+                Material->SetScalarParameterValue(TEXT("Roughness"), .94f);
+                Component->SetMaterial(0, Material);
+            }
+            Actor->AddInstanceComponent(Component);
+            Component->SetupAttachment(&Parent);
+            Component->bAutoRebuildTreeOnInstanceChanges = false;
+            Component->AddInstances(Layer, false, false, false);
+            Component->BuildTreeIfOutdated(false, false);
+            Component->RegisterComponent();
+            Terrain.Meshes.Add(Component);
+        };
+
+        const EBoardColor Floor = Choice == battle::MarchTerrain::Cannae ? EBoardColor::Plain : EBoardColor::Meadow;
+        const FLinearColor Ground = LinearColor(TerrainColor(Floor, Choice));
+        if (Choice == battle::MarchTerrain::Borodino)
+        {
+            TArray<FTransform> Short, Tall;
+            for (const auto& Instance : Instances)
+                (Instance.GetScale3D().Z < .6 ? Short : Tall).Add(Instance);
+            AddGrassLayer(Short, FMath::Lerp(Ground, LinearColor(0xAF9C67), .70f), 2950);
+            AddGrassLayer(Tall, FMath::Lerp(Ground, LinearColor(0x626946), .67f), RegimentGrassCullDistanceCm);
+            return;
         }
-        Actor->AddInstanceComponent(Component);
-        Component->SetupAttachment(&Parent);
-        Component->bAutoRebuildTreeOnInstanceChanges = false;
-        Component->AddInstances(Instances, false, false, false);
-        Component->BuildTreeIfOutdated(false, false);
-        Component->RegisterComponent();
-        Terrain.Meshes.Add(Component);
+        AddGrassLayer(Instances, FMath::Lerp(Ground, LinearColor(HasDrySurroundings(Choice) ? 0x827342 : 0x526641),
+            .63f), RegimentGrassCullDistanceCm);
     }
 
     void AddMarkerLabel(FBoardVisual& Visual, uint64 Id, float Height, float OffsetY, FColor Color) const
@@ -1640,6 +2062,7 @@ struct FRegimentMarchBoard::FScene
         ClearMarkers();
         RoutePreview.Destroy();
         Exterior.Destroy();
+        Village.Destroy();
         Terrain.Destroy();
         ActiveTerrain = Choice;
         ActiveField = Field;
@@ -1662,18 +2085,93 @@ struct FRegimentMarchBoard::FScene
             Root->SetWorldScale3D(FVector::OneVector);
             using B = EBoardColor;
             using T = battle::MarchTerrain;
-            auto Areas = battle::MarchTerrainAreas(Choice, Field);
+            auto Areas = RegimentVisualTerrainAreas(Choice, Field);
+            const auto* SurveyRecipe = FindGroundSurveyRecipe(Choice);
+            UMaterialInstanceDynamic* SurveyGround = nullptr;
+            UMaterialInstanceDynamic* SurveySoil = nullptr;
+            UMaterialInstanceDynamic* SurveyRiver = nullptr;
+            bool bSurveyPanorama = false;
+            if (SurveyRecipe)
+            {
+                auto* Base = LoadObject<UMaterialInterface>(nullptr, SurveyRecipe->MaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+                if (Base)
+                {
+                    float RiverSurfaceDefault = 0.f;
+                    bSurveyPanorama = Base->GetScalarParameterValue(
+                        FMaterialParameterInfo(TEXT("RiverSurface")), RiverSurfaceDefault);
+                    const FName RiverParameterNames[] = {FName(TEXT("RiverRectA")), FName(TEXT("RiverRectB")),
+                        FName(TEXT("RiverRectC"))};
+                    TArray<FLinearColor, TInlineAllocator<UE_ARRAY_COUNT(RiverParameterNames)>> RiverRects;
+                    for (const auto& Area : Areas)
+                        if (Area.feature == battle::TerrainFeature::River)
+                            RiverRects.Emplace(float(Area.min_x * Cm), float(Area.min_y * Cm),
+                                float(Area.max_x * Cm), float(Area.max_y * Cm));
+                    const bool bSurveyShore = bSurveyPanorama && RiverRects.Num() == UE_ARRAY_COUNT(RiverParameterNames);
+                    const auto MakeSurface = [&](float Soil, bool bRiver = false)
+                    {
+                        auto* Material = UMaterialInstanceDynamic::Create(Base, Actor);
+                        if (!Material)
+                            return Material;
+                        Material->SetVectorParameterValue(TEXT("BoardOrigin"),
+                            FLinearColor(float(BoardOrigin.X), float(BoardOrigin.Y), float(BoardOrigin.Z), 1.f));
+                        Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
+                            FLinearColor(float(Cm * Field.width_m), float(Cm * Field.height_m), 0.f, 0.f));
+                        Material->SetScalarParameterValue(TEXT("PackedSoil"), Soil);
+                        if (bSurveyShore)
+                        {
+                            Material->SetScalarParameterValue(TEXT("ShoreEnabled"), 1.f);
+                            Material->SetScalarParameterValue(TEXT("RiverSurface"), bRiver ? 1.f : 0.f);
+                            for (int32 Index = 0; Index < RiverRects.Num(); ++Index)
+                                Material->SetVectorParameterValue(RiverParameterNames[Index], RiverRects[Index]);
+                            if (bRiver)
+                            {
+                                Material->SetScalarParameterValue(TEXT("Roughness"), .39f);
+                                Material->SetScalarParameterValue(TEXT("Specular"), .25f);
+                            }
+                        }
+                        return Material;
+                    };
+                    SurveyGround = MakeSurface(0.f);
+                    SurveySoil = MakeSurface(1.f);
+                    if (bSurveyShore)
+                        SurveyRiver = MakeSurface(0.f, true);
+                }
+            }
             if (Hill || battle::MarchUsesDetailedTerrain(Choice) || Choice == T::OpenField || Choice == T::Cannae)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
                     Choice == T::Thermopylae);
                 if (bStockMap)
-                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas));
+                {
+                    auto* SurveyExterior = bSurveyPanorama ? SurveyGround : nullptr;
+                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas, SurveyExterior != nullptr),
+                        SurveyExterior);
+                }
                 const B GroundMaterials[] = {Choice == T::Cannae ? B::Plain : B::Meadow,
                     B::Stubble, B::Dust, B::Harvest, B::Lawn, B::DeepWater, B::Ford, B::Bank,
                     B::Ditch, B::EarthBank, B::BankTurf, B::Scree, B::Limestone};
-                static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(ERegimentGroundMaterial::Limestone) + 1);
-                AddSurface(*Root, Terrain, MoveTemp(Mesh), GroundMaterials);
+                static_assert(UE_ARRAY_COUNT(GroundMaterials) == SurveyFieldMaterialSlot);
+                static_assert(SurveyFieldMaterialSlot == RegimentBorodinoFirstGroundTone);
+                if (SurveyGround)
+                {
+                    MarkScenicFieldsForSurvey(Mesh, Areas);
+                    TArray<B> SurveyMaterials;
+                    SurveyMaterials.Append(GroundMaterials, UE_ARRAY_COUNT(GroundMaterials));
+                    SurveyMaterials.Add(B::Meadow);
+                    AddSurface(*Root, Terrain, MoveTemp(Mesh), SurveyMaterials, Choice == T::Borodino,
+                        {.Ground = SurveyGround, .Soil = SurveySoil, .River = SurveyRiver});
+                }
+                else if (Choice == T::Borodino)
+                {
+                    ApplyRegimentBorodinoGroundPattern(Mesh, Areas);
+                    TArray<B> BorodinoMaterials;
+                    BorodinoMaterials.Append(GroundMaterials, UE_ARRAY_COUNT(GroundMaterials));
+                    const B Tones[] = {B::Lawn, B::DryGrass, B::Stubble, B::Harvest};
+                    BorodinoMaterials.Append(Tones, UE_ARRAY_COUNT(Tones));
+                    AddSurface(*Root, Terrain, MoveTemp(Mesh), BorodinoMaterials, true);
+                }
+                else
+                    AddSurface(*Root, Terrain, MoveTemp(Mesh), GroundMaterials);
                 if (Choice == T::Thermopylae && Hill)
                 {
                     constexpr B RockMaterials[] = {B::Scree, B::Limestone, B::RockSeam};
@@ -1716,7 +2214,16 @@ struct FRegimentMarchBoard::FScene
             constexpr B RoadMaterials[] = {B::Dust, B::Rut};
             AddSurface(*Root, Terrain,
                 BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas), RoadMaterials, true);
-            AddGrass(*Root, Choice, Field, Hill ? &*Hill : nullptr, Areas);
+            const auto Tracks = Choice == T::Borodino ? BuildRegimentBorodinoTracks(Field)
+                : TArray<FRegimentScenicTrack>{};
+            if (!Tracks.IsEmpty())
+            {
+                constexpr B TrackMaterials[] = {B::Dust, B::Rut, B::DryGrass};
+                AddSurface(*Root, Terrain, BuildRegimentScenicTrackMesh(Hill ? &*Hill : nullptr, Tracks),
+                    TrackMaterials, true);
+            }
+            if (!SurveyGround || !SurveyRecipe->bProvidesGrassDetail)
+                AddGrass(*Root, Choice, Field, Hill ? &*Hill : nullptr, Areas, Tracks);
         }
     }
 
@@ -1846,6 +2353,7 @@ struct FRegimentMarchBoard::FScene
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
     FBoardVisual Terrain;
     FBoardVisual Exterior;
+    FBoardVisual Village;
     FRegimentDaylight Daylight;
     bool bStockMap = false;
     FBoardVisual RoutePreview;
@@ -1888,6 +2396,49 @@ ACameraActor* FRegimentMarchBoard::GetOverviewCamera() const
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBorodinoSurveyGroundTest, "RegimentBattle.Presentation.BorodinoSurveyGround",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentBorodinoSurveyGroundTest::RunTest(const FString&)
+{
+    using G = ERegimentGroundMaterial;
+    using T = battle::MarchTerrain;
+    using F = battle::TerrainFeature;
+    TestNotNull(TEXT("Borodino opts into the authored ground recipe"), FindGroundSurveyRecipe(T::Borodino));
+    TestTrue(TEXT("The palette is still used on a map without authored ground"), FindGroundSurveyRecipe(T::Waterloo) == nullptr);
+    TestTrue(TEXT("The authored material continues under scenic vegetation"), UsesSurveyGroundSlot(int32(G::Meadow)) &&
+        UsesSurveyGroundSlot(int32(G::Crest)) && UsesSurveyGroundSlot(int32(G::Wood)));
+    TestFalse(TEXT("Native redoubt floors and surface materials keep their own materials"),
+        UsesSurveyGroundSlot(int32(G::Field)) || UsesSurveyGroundSlot(int32(G::EarthBank)) ||
+        UsesSurveyGroundSlot(int32(G::Road)) || UsesSurveyGroundSlot(int32(G::Water)));
+
+    UE::Geometry::FDynamicMesh3 Mesh;
+    Mesh.EnableAttributes();
+    Mesh.Attributes()->EnableMaterialID();
+    auto* Materials = Mesh.Attributes()->GetMaterialID();
+    const auto Triangle = [&](double X, G Material)
+    {
+        const int32 A = Mesh.AppendVertex(FVector(X, 0, 0));
+        const int32 B = Mesh.AppendVertex(FVector(X + 30, 0, 0));
+        const int32 C = Mesh.AppendVertex(FVector(X, 30, 0));
+        const int32 Face = Mesh.AppendTriangle(A, B, C);
+        Materials->SetValue(Face, int32(Material));
+        return Face;
+    };
+    const int32 Redoubt = Triangle(0, G::Field);
+    const int32 Crop = Triangle(300, G::Field);
+    const int32 Water = Triangle(400, G::Water);
+    const battle::Obstacle Areas[] = {
+        {-1.f, -1.f, 1.f, 1.f, false, F::RedoubtInterior},
+        {-1.f, -1.f, 6.f, 1.f, false, F::PloughedField}
+    };
+    MarkScenicFieldsForSurvey(Mesh, Areas);
+    TestEqual(TEXT("Authoring the field preserves the native redoubt floor"), Materials->GetValue(Redoubt), int32(G::Field));
+    TestEqual(TEXT("The scenic crop uses the authored texture"), Materials->GetValue(Crop), SurveyFieldMaterialSlot);
+    TestEqual(TEXT("The authored field cannot overwrite water"), Materials->GetValue(Water), int32(G::Water));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattlefieldDaylightTest, "RegimentBattle.Presentation.BattlefieldDaylight",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -2127,5 +2678,42 @@ bool FRegimentWaterlooRoofTest::RunTest(const FString&)
         TestTrue(TEXT("The two planes meet without a gap"), LeftRidge.Y >= RightRidge.Y);
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBorodinoVillageTest, "RegimentBattle.Presentation.BorodinoVillage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentBorodinoVillageTest::RunTest(const FString&)
+{
+    const FVector2D Field(41000.0, 26750.0);
+    const auto Slope = [](FVector2D Point) { return .18 * Point.X + .06 * Point.Y; };
+    FSurroundingLandscape Landscape;
+    MakeBorodinoVillage(Landscape, Field, Slope);
+    const auto* Foundations = Landscape.Village.FindByPredicate([](const FShapeBatch& Batch)
+    {
+        return Batch.Shape == EShape::Box && Batch.Color == EBoardColor::WallStone;
+    });
+    if (!TestNotNull(TEXT("The village has masonry footings"), Foundations))
+        return false;
+    TestEqual(TEXT("Ten dwellings, two service sheds, and the church have grounded foundations"),
+        Foundations->Instances.Num(), 13);
+    for (const auto& Foundation : Foundations->Instances)
+        for (const double X : {-50.0, 50.0})
+            for (const double Y : {-50.0, 50.0})
+            {
+                const auto Bottom = Foundation.TransformPosition({X, Y, -50.0});
+                TestTrue(TEXT("Settlement footings stay outside playable terrain"), Bottom.Y < -Field.Y);
+                TestTrue(TEXT("Every corner of a masonry footing is embedded in the slope"),
+                    Bottom.Z < Slope(FVector2D(Bottom.X, Bottom.Y)));
+            }
+    TestTrue(TEXT("The village uses a bounded number of shape batches"), Landscape.Village.Num() <= 11);
+    TestTrue(TEXT("Both lanes are baked into one exterior surface"), Landscape.VillageRoads.TriangleCount() > 100);
+    for (const int32 Id : Landscape.VillageRoads.VertexIndicesItr())
+    {
+        const FVector Vertex = Landscape.VillageRoads.GetVertex(Id);
+        TestTrue(TEXT("The exterior lane follows the same ground sample as the houses"),
+            FMath::IsNearlyEqual(Vertex.Z - Slope(FVector2D(Vertex.X, Vertex.Y)), RegimentScenicRoadLiftCm, .51));
+    }
+    return !HasAnyErrors();
 }
 #endif

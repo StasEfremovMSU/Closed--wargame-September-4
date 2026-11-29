@@ -1,14 +1,34 @@
 #pragma once
 #include "World.h"
+#include <string_view>
 namespace battle {
 class NavigationService;
 bool CanCommandRegiment(const World &, UnitId, RegimentId);
+bool CanTemporarilyCommandRegiment(const World &, UnitId, RegimentId);
+
+enum class LocalSignalStatus : uint8_t {
+    Ready, NoOfficer, NoRegiment, EnemyRegiment, OutsideCommand, OutOfRange
+};
+struct LocalSignalAssessment {
+    LocalSignalStatus status{LocalSignalStatus::NoOfficer};
+    bool temporary_command{};
+    float base_range_m{}, range_m{}, distance_m{};
+    UnitId receiver{}, standard_bearer{}, musician{};
+    size_t sampled_units{};
+};
+
+LocalSignalAssessment AssessLocalSignal(const World &, UnitId, RegimentId);
+std::string_view LocalSignalRejectionReason(LocalSignalStatus);
+bool CanContinueRegimentFollow(const World &, UnitId, RegimentId);
 Status AcquireControl(World &, UnitId);
 Status ReleaseControl(World &, UnitId);
 Status SetExternalPose(World &, UnitId, Pose, Tick);
 Status ApplyControlCommand(World &, const Command &);
 void ClearRegimentFollowing(World &, UnitId);
 bool UpdateRegimentFollowing(World &, RegimentState &, const NavigationService &);
+bool IsRearRankMarching(const World &, const RegimentState &);
+const RegimentState *ReadyRearRankRegiment(const World &);
+Pose RearRankCommandPost(const RegimentState &);
 void ClearPersonalActions(UnitState &);
-void AdvanceControlled(World &, float dt_seconds);
+void AdvanceControlled(World &, float dt_seconds, const RegimentState *rear_rank = nullptr);
 } // namespace battle

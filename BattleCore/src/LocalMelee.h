@@ -1,8 +1,21 @@
 #pragma once
 #include "battle/Spatial.h"
 #include "battle/World.h"
+#include <algorithm>
 
 namespace battle {
+struct RegimentEscort {
+    const UnitState *member{};
+    const UnitState *leader{};
+    float side{}, row{};
+};
+
+inline const RegimentEscort *FindRegimentEscort(std::span<const RegimentEscort> escorts, UnitId member) {
+    const auto found = std::ranges::lower_bound(escorts, member, {},
+        [](const RegimentEscort &escort) { return escort.member->id; });
+    return found != escorts.end() && found->member->id == member ? &*found : nullptr;
+}
+
 class LocalMelee {
   public:
     LocalMelee(const World &, float dt);
@@ -12,7 +25,9 @@ class LocalMelee {
     bool RangedTargetAllowed(const UnitState &, bool skirmisher_shooter) const;
     void Refresh(World &);
     void AdvanceSkirmisher(UnitState &, const RegimentState &, float dt) const;
-    void AdvanceLine(World &, const RegimentState &, float dt) const;
+    void AdvanceLine(World &, const RegimentState &, float dt,
+                     std::span<const RegimentEscort> escorts = {}) const;
+    void AdvanceEscort(UnitState &, Pose station, float speed, float dt) const;
     bool HoldForWindup(UnitState &) const;
     bool CanYieldForOfficer(const RegimentState &) const;
     Vec3 OfficerClearanceGoal(const UnitState &, const RegimentState &) const;
@@ -29,7 +44,7 @@ class LocalMelee {
     bool ClearMove(const UnitState &, Vec3 destination) const;
     bool ClearMove(const UnitState &, Vec3 destination, std::span<const size_t> neighbors,
                    const UnitState **blocker = nullptr, bool yield_rout = false) const;
-    std::optional<Vec3> BypassStaff(const UnitState &, const UnitState &staff, Vec3 from,
+    std::optional<Vec3> BypassAlliedBody(const UnitState &, const UnitState &blocker, Vec3 from,
                                     Vec3 travel, float speed, float dt) const;
     bool ClearStrike(const UnitState &, const UnitState &, std::span<const size_t>) const;
     bool MoveTowards(UnitState &, Vec3 goal, float step, float turn_dt = 0.f,

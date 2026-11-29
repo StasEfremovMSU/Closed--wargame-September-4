@@ -71,10 +71,12 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
         const FGuid Historic(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547);
         const FGuid Large(0x39FA5E9A, 0x273F4DCE, 0xB950627B, 0xFA9D8921);
         const FGuid Waterloo(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33);
+        const FGuid Borodino(0x36FE71C7, 0x5AFD565A, 0xBB6E7B4A, 0x60281750);
         const FGuid Sekigahara(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD);
         const FGuid Id = Workload.Equals(TEXT("Cannae10k"), ESearchCase::IgnoreCase) ? Large
             : Workload.Equals(TEXT("Cannae"), ESearchCase::IgnoreCase) ? Historic
             : Workload.Equals(TEXT("Waterloo"), ESearchCase::IgnoreCase) ? Waterloo
+            : Workload.Equals(TEXT("Borodino"), ESearchCase::IgnoreCase) ? Borodino
             : Workload.Equals(TEXT("Sekigahara"), ESearchCase::IgnoreCase) ? Sekigahara
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};
         FMissionPreset Benchmark;
@@ -751,8 +753,30 @@ void FRegimentMissionRuntime::BeginTactical()
         CameraOffset = FVector(0, -2700, 1570);
         Pitch = -29.5;
     }
+    FRotator Rotation(Pitch, 90, 0);
+    if (Preset.Terrain == battle::MarchTerrain::Borodino && Preset.StartsInBattle())
+    {
+        const auto Areas = battle::MarchTerrainAreas(Preset.Terrain, Preset.Field);
+        const auto Interior = std::ranges::find(Areas, battle::TerrainFeature::RedoubtInterior, &battle::Obstacle::feature);
+        if (Interior != Areas.end())
+        {
+            Focus = PointOnBoard({.5f * (Interior->min_x + Interior->max_x),
+                .5f * (Interior->min_y + Interior->max_y)}, Origin, Preset);
+            const double Span = FMath::Max(3400.0, 100.0 * (Interior->max_y - Interior->min_y));
+            CameraScale = 1.0;
+            CameraOffset = FVector(.64, -1.50, .91) * Span;
+            Rotation = (-CameraOffset).Rotation();
+        }
+        if (FParse::Param(FCommandLine::Get(), TEXT("RegimentSurveyPanorama")))
+        {
+            Focus = Origin;
+            CameraScale = 1.0;
+            CameraOffset = FVector(35.0 * Preset.Field.HalfWidth(), 25.0 * Preset.Field.HalfHeight(), 6500.0);
+            Rotation = FRotator(-15, -151, 0);
+        }
+    }
     auto* Camera = Owner.GetWorld()->SpawnActor<ACameraActor>(
-        Focus + CameraOffset * CameraScale, FRotator(Pitch, 90, 0));
+        Focus + CameraOffset * CameraScale, Rotation);
     if (!Camera)
         return;
     TacticalCamera = Camera;

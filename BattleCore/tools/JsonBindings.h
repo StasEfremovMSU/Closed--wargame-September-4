@@ -47,9 +47,13 @@ inline void to_json(nlohmann::json &j, BattlePlatform value) { j = uint8_t(value
 inline void from_json(const nlohmann::json &j, BattlePlatform &value) {
     value = BattlePlatform(ReadJsonUnsigned(j, uint8_t(BattlePlatform::FieldGun), "invalid BattlePlatform value"));
 }
+inline void to_json(nlohmann::json &j, FieldGunClass value) { j = uint8_t(value); }
+inline void from_json(const nlohmann::json &j, FieldGunClass &value) {
+    value = FieldGunClass(ReadJsonUnsigned(j, uint8_t(FieldGunClass::Light), "invalid FieldGunClass value"));
+}
 inline void to_json(nlohmann::json &j, TerrainFeature value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, TerrainFeature &value) {
-    value = TerrainFeature(ReadJsonUnsigned(j, uint8_t(TerrainFeature::RedoubtInterior), "invalid TerrainFeature value"));
+    value = TerrainFeature(ReadJsonUnsigned(j, uint8_t(TerrainFeature::RedoubtFrontBank), "invalid TerrainFeature value"));
 }
 template <class T> void to_json(nlohmann::json &j, const Id<T> &v) {
     j = v.value;
@@ -95,6 +99,8 @@ inline void to_json(nlohmann::json &j, const UnitSpec &u) {
         j["ammunition"] = u.ammunition;
     if (u.platform != BattlePlatform::None)
         j["platform"] = u.platform;
+    if (u.field_gun_class != FieldGunClass::Heavy)
+        j["field_gun_class"] = u.field_gun_class;
     if (u.ranged_attack)
         j["ranged_attack"] = *u.ranged_attack;
 }
@@ -117,6 +123,7 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     u.cavalry = j.value("cavalry", defaults.cavalry);
     u.ranged_weapon = j.value("ranged_weapon", defaults.ranged_weapon);
     u.platform = j.value("platform", defaults.platform);
+    u.field_gun_class = j.value("field_gun_class", defaults.field_gun_class);
     u.ranged_attack.reset();
     if (const auto attack = j.find("ranged_attack"); attack != j.end())
         u.ranged_attack = attack->get<WeaponSpec>();
@@ -173,6 +180,10 @@ inline void to_json(nlohmann::json &j, const Rules &r) {
         j["stationary_threat_facing"] = *r.stationary_threat_facing;
     if (r.meeting_engagement)
         j["meeting_engagement"] = true;
+    if (r.local_player_signals)
+        j["local_player_signals"] = true;
+    if (r.close_ranged_casualty_gaps)
+        j["close_ranged_casualty_gaps"] = true;
 }
 inline void from_json(const nlohmann::json &j, Rules &r) {
     const Rules defaults;
@@ -193,6 +204,8 @@ inline void from_json(const nlohmann::json &j, Rules &r) {
     r.stationary_threat_facing = j.contains("stationary_threat_facing")
         ? std::optional(j.at("stationary_threat_facing").get<bool>()) : std::nullopt;
     r.meeting_engagement = j.value("meeting_engagement", defaults.meeting_engagement);
+    r.local_player_signals = j.value("local_player_signals", defaults.local_player_signals);
+    r.close_ranged_casualty_gaps = j.value("close_ranged_casualty_gaps", defaults.close_ranged_casualty_gaps);
     r.ranged_cohorts = defaults.ranged_cohorts;
     if (!j.contains("ranged_cohorts"))
         return;
@@ -319,6 +332,10 @@ inline void to_json(nlohmann::json &j, const Command &c) {
          {"command_task", c.command_task}, {"skirmishers_enabled", c.skirmishers_enabled}};
     if (c.kind == CommandKind::SetRegimentFollowing)
         j["follow_enabled"] = c.follow_enabled;
+    if (c.kind == CommandKind::SetRegimentFollowing && c.follow_position == RegimentFollowPosition::RearRank)
+        j["follow_position"] = c.follow_position;
+    if (c.kind == CommandKind::MoveControlledUnit && c.rear_rank_march)
+        j["rear_rank_march"] = true;
     if (c.kind == CommandKind::SetRankPriority)
         j["rank_priority"] = c.rank_priority;
     if (c.kind == CommandKind::SetStationaryThreatFacing)
@@ -339,6 +356,8 @@ inline void from_json(const nlohmann::json &j, Command &c) {
     c.skirmishers_enabled = j.value("skirmishers_enabled", defaults.skirmishers_enabled);
     c.follow_enabled = c.kind == CommandKind::SetRegimentFollowing &&
                        j.at("follow_enabled").get<bool>();
+    c.follow_position = j.value("follow_position", defaults.follow_position);
+    c.rear_rank_march = j.value("rear_rank_march", false);
     c.rank_priority = c.kind == CommandKind::SetRankPriority
         ? j.at("rank_priority").get<RankPriority>() : defaults.rank_priority;
     c.stationary_threat_facing = c.kind == CommandKind::SetStationaryThreatFacing
@@ -356,6 +375,8 @@ inline void to_json(nlohmann::json &j, const UnitState &u) {
     j["slot_index"] = u.slot_index;
     j["ready_tick"] = u.ready_tick;
     j["desired_velocity"] = u.desired_velocity;
+    if (u.rear_rank_march)
+        j["rear_rank_march"] = true;
     j["attack_target"] = u.attack_target;
     j["dagger_drawn"] = u.dagger_drawn;
     j["skirmisher"] = u.skirmisher;
@@ -376,6 +397,8 @@ inline void to_json(nlohmann::json &j, const UnitState &u) {
         j["ammunition_remaining"] = u.ammunition_remaining;
     if (u.ranged_ready_tick)
         j["ranged_ready_tick"] = u.ranged_ready_tick;
+    if (u.field_gun_deploy_until)
+        j["field_gun_deploy_until"] = u.field_gun_deploy_until;
     if (u.rout_waypoint)
         j["rout_waypoint"] = u.rout_waypoint;
 }
@@ -388,6 +411,7 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     u.slot_index = j.value("slot_index", defaults.slot_index);
     u.ready_tick = j.value("ready_tick", defaults.ready_tick);
     u.desired_velocity = j.value("desired_velocity", defaults.desired_velocity);
+    u.rear_rank_march = j.value("rear_rank_march", false);
     u.attack_target = j.value("attack_target", defaults.attack_target);
     u.dagger_drawn = j.value("dagger_drawn", defaults.dagger_drawn);
     u.skirmisher = j.value("skirmisher", defaults.skirmisher);
@@ -402,6 +426,7 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     u.parry_yaw = j.value("parry_yaw", defaults.parry_yaw);
     u.ammunition_remaining = defaults.ammunition_remaining;
     u.ranged_ready_tick = j.value("ranged_ready_tick", defaults.ranged_ready_tick);
+    u.field_gun_deploy_until = j.value("field_gun_deploy_until", defaults.field_gun_deploy_until);
     u.rout_waypoint = j.value("rout_waypoint", defaults.rout_waypoint);
     if (const auto count = j.find("ammunition_remaining"); count != j.end())
         u.ammunition_remaining = uint32_t(ReadJsonUnsigned(*count, std::numeric_limits<uint32_t>::max(),
@@ -463,6 +488,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
     if (r.following_officer) {
         j["following_officer"] = r.following_officer;
         j["follow_replan_tick"] = r.follow_replan_tick;
+        if (r.follow_position == RegimentFollowPosition::RearRank)
+            j["follow_position"] = r.follow_position;
     }
     if (r.cavalry_phase != CavalryPhase::None)
         j["cavalry_phase"] = uint8_t(r.cavalry_phase);
@@ -488,6 +515,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["melee_contact_since"] = r.melee_contact_since;
     if (r.melee_recovery_until)
         j["melee_recovery_until"] = r.melee_recovery_until;
+    if (r.ranged_gap_since)
+        j["ranged_gap_since"] = r.ranged_gap_since;
     if (r.braced)
         j["braced"] = r.braced;
     if (r.discipline_window_count)
@@ -555,6 +584,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.disordered = j.value("disordered", false);
     r.following_officer = j.value("following_officer", UnitId{});
     r.follow_replan_tick = j.value("follow_replan_tick", Tick{});
+    r.follow_position = j.value("follow_position", RegimentFollowPosition::BehindOfficer);
     r.cavalry_phase = CavalryPhase::None;
     if (const auto phase = j.find("cavalry_phase"); phase != j.end())
         r.cavalry_phase = CavalryPhase(ReadJsonUnsigned(*phase, uint8_t(CavalryPhase::Reform),
@@ -570,6 +600,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.contact_end_tick = j.value("contact_end_tick", Tick{});
     r.melee_contact_since = j.value("melee_contact_since", Tick{});
     r.melee_recovery_until = j.value("melee_recovery_until", Tick{});
+    r.ranged_gap_since = j.value("ranged_gap_since", Tick{});
     r.braced = j.value("braced", false);
     r.discipline_window_count = j.value("discipline_window_count", uint64_t{});
     r.discipline_window_until = j.value("discipline_window_until", Tick{});

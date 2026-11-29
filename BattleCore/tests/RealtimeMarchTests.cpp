@@ -1,3 +1,4 @@
+#include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "TestSupport.h"
@@ -279,4 +280,152 @@ TEST_CASE("formation.march_fatigue_costs_speed_and_recovers_at_a_halt") {
     for (int tick = 0; tick < 20; ++tick)
         AdvanceFormations(tired.value, .05f);
     CHECK(regiment.fatigue < .7f);
+}
+
+TEST_CASE("formation.regiment_staff_physically_accompany_their_officer") {
+    auto scenario = test::Duel(4);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.local_player_signals = true;
+    scenario.regiments[0].formation = {2, 1.1f, .25f};
+    scenario.regiments[1].pose.position.x = 45.f;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.officers = {{{1}, {1}, 2}, {{2}, {2}, 1}, {{3}, {3}, 3}, {{4}, {4}, 4}};
+    auto &setup = scenario.command_setup.emplace();
+    command::CommandNode group;
+    group.id = {2};
+    group.level = command::Level::Group;
+    group.commander = {2};
+    group.children = {{1}};
+    setup.hierarchy.nodes.push_back(group);
+    command::CommandNode leaf;
+    leaf.id = {1};
+    leaf.parent = group.id;
+    leaf.level = command::Level::Regiment;
+    leaf.regiment = {1};
+    leaf.commander = {1};
+    setup.hierarchy.nodes.push_back(leaf);
+    command::OfficerProfile profile;
+    profile.officer = group.commander;
+    setup.hierarchy.officers.push_back(profile);
+    profile.officer = leaf.commander;
+    setup.hierarchy.officers.push_back(profile);
+    setup.hierarchy.support = {{{3}, leaf.id, command::SupportDuty::StandardBearer},
+                               {{4}, leaf.id, command::SupportDuty::Musician}};
+
+    auto created = CreateWorld(scenario, 17);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, UnitId{1}) == Status::Ok);
+    const auto &commander = *FindUnit(world, {1});
+    const auto &standard = *FindUnit(world, {3});
+    const auto &musician = *FindUnit(world, {4});
+    auto &regiment = world.regiments.front();
+    const auto standard_slot = standard.slot_index;
+    const auto musician_slot = musician.slot_index;
+    const auto start = commander.pose.position;
+    Order stand;
+    stand.type = OrderType::Hold;
+    stand.recipient = regiment.id;
+    stand.point = regiment.pose.position;
+    stand.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(world, stand) == Status::Ok);
+    Command move;
+    move.kind = CommandKind::MoveControlledUnit;
+    move.unit = commander.id;
+    move.velocity = {0.f, 1.3f, 0.f};
+    REQUIRE(ApplyControlCommand(world, move) == Status::Ok);
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 160; ++tick) {
+        const auto previous_standard = standard.pose.position;
+        const auto previous_musician = musician.pose.position;
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(Distance(standard.pose.position, previous_standard) < .16f);
+        CHECK(Distance(musician.pose.position, previous_musician) < .16f);
+    }
+    REQUIRE(Distance(commander.pose.position, start) > 6.f);
+    const auto right = Right(commander.pose.yaw);
+    CHECK(Distance(standard.pose.position, commander.pose.position) < 2.2f);
+    CHECK(Distance(musician.pose.position, commander.pose.position) < 2.2f);
+    CHECK(Dot(standard.pose.position - commander.pose.position, right) > .65f);
+    CHECK(Dot(musician.pose.position - commander.pose.position, right) < -.65f);
+    CHECK(standard.slot_index == standard_slot);
+    CHECK(musician.slot_index == musician_slot);
+    CHECK(standard.slot == regiment.slots[standard_slot]);
+    CHECK(musician.slot == regiment.slots[musician_slot]);
+
+    for (bool fleeing : {false, true}) {
+        auto interrupted = world;
+        auto &retreating = interrupted.regiments.front();
+        if (fleeing) {
+            retreating.panic = true;
+            retreating.ai_action = OrderType::Withdraw;
+        } else {
+            FindUnit(interrupted, commander.id)->alive = false;
+            interrupted.controlled = {};
+            std::erase(retreating.units, commander.id);
+        }
+        auto ordinary = interrupted;
+        ordinary.scenario.rules.local_player_signals = false;
+        for (unsigned tick = 0; tick < 160; ++tick) {
+            AdvanceFormations(interrupted, .05f);
+            AdvanceFormations(ordinary, .05f);
+        }
+        CAPTURE(fleeing);
+        for (const auto escort : {standard.id, musician.id}) {
+            const auto &member = *FindUnit(interrupted, escort);
+            CHECK(member.pose == FindUnit(ordinary, escort)->pose);
+            CHECK(Distance(member.pose.position, member.slot.position) < 2.f);
+        }
+    }
+
+    auto initial_legacy = scenario;
+    initial_legacy.rules.local_player_signals = false;
+    auto legacy = CreateWorld(initial_legacy, 17);
+    REQUIRE(legacy);
+    auto &legacy_world = legacy.value;
+    REQUIRE(AcquireControl(legacy_world, UnitId{1}) == Status::Ok);
+    REQUIRE(SubmitOrder(legacy_world, stand) == Status::Ok);
+    REQUIRE(ApplyControlCommand(legacy_world, move) == Status::Ok);
+    for (unsigned tick = 0; tick < 160; ++tick)
+        REQUIRE(Step(legacy_world, {}, {}, nav));
+    const auto &legacy_officer = *FindUnit(legacy_world, commander.id);
+    for (const auto escort : {standard.id, musician.id}) {
+        const auto &member = *FindUnit(legacy_world, escort);
+        CHECK(Distance(member.pose.position, legacy_officer.pose.position) > 6.f);
+    }
+
+    auto cavalry = scenario;
+    auto &mounted_regiment = cavalry.regiments.front();
+    mounted_regiment.formation = {1, 1.2f, .32f};
+    mounted_regiment.speed = 5.2f;
+    cavalry.regiments.back().pose.position.x = 160.f;
+    for (auto &unit : cavalry.units) {
+        unit.pose = cavalry.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment == mounted_regiment.id) {
+            unit.troop = UnitTroop::Mounted;
+            unit.speed = 6.4f;
+        }
+    }
+    auto running = CreateWorld(cavalry, 17);
+    REQUIRE(running);
+    auto &runners = running.value.regiments.front();
+    const auto mounted_start = runners.pose.position;
+    Order run;
+    run.type = OrderType::MoveTo;
+    run.recipient = runners.id;
+    run.status = OrderStatus::Active;
+    run.pace = MovementPace::Run;
+    run.point = mounted_start + Vec3{80.f, 0.f, 0.f};
+    runners.order = run;
+    runners.ai_action = run.type;
+    runners.route = {{run.point, runners.pose.yaw}};
+    for (unsigned tick = 0; tick < 160; ++tick)
+        AdvanceFormations(running.value, .05f);
+    REQUIRE(Distance(runners.pose.position, mounted_start) > 50.f);
+    const auto &mounted_officer = *FindUnit(running.value, UnitId{1});
+    for (const auto escort : {standard.id, musician.id}) {
+        const auto &member = *FindUnit(running.value, escort);
+        CHECK(Distance(member.pose.position, mounted_officer.pose.position) < 2.2f);
+    }
 }

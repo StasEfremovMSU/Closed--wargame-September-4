@@ -18,6 +18,8 @@ enum class ERegimentGroundMaterial : int32
     Meadow, Crest, Road, Field, Wood, Water, Ford, Marsh, Ditch, EarthBank, BankTurf, Scree, Limestone
 };
 
+double RegimentEarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm);
+
 UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* Hill, double HalfWidthCm,
     double HalfDepthCm, std::span<const battle::Obstacle> Areas, bool bCoastalEscarpment = false);
 

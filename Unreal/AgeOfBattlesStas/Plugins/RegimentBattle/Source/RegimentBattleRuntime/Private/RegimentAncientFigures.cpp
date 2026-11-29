@@ -333,47 +333,65 @@ void FieldGunCrew(FRegimentAncientFigure& Model, FVector Feet, double Yaw, bool 
     }
 }
 
-FRegimentAncientFigure FieldGun()
+void FieldGunWheel(FRegimentAncientFigure& Model, const FVector& Wheel, double Side, double Radius)
+{
+    const double Scale = Radius / 65.0;
+    Bar(Model, M::Iron, Wheel - FVector(0, 5, 0), Wheel + FVector(0, 5, 0), 2 * Radius, P::Ring, F::WheelRim);
+    Bar(Model, M::Wood, Wheel - FVector(0, 7, 0), Wheel + FVector(0, 7, 0), 122 * Scale, P::Ring);
+    Bar(Model, M::Wood, Wheel - FVector(0, 12, 0), Wheel + FVector(0, 12, 0), 30, P::Disc);
+    Bar(Model, M::Bronze, Wheel + FVector(0, Side * 12, 0), Wheel + FVector(0, Side * 19, 0), 17, P::Disc);
+    for (int32 Spoke = 0; Spoke < 12; ++Spoke)
+    {
+        const double Angle = (Spoke + .5) * (2.0 * UE_DOUBLE_PI / 12.0);
+        const FVector Radial(FMath::Cos(Angle), 0.0, FMath::Sin(Angle));
+        Bar(Model, M::Wood, Wheel + Radial * 11, Wheel + Radial * (57 * Scale), 6, P::Block, F::WheelSpoke);
+    }
+}
+
+void FieldGunBarrel(FRegimentAncientFigure& Model, bool bLight, double HeightOffset)
+{
+    const FVector Breech(bLight ? -47 : -67, 0, 89 + HeightOffset);
+    const FVector Muzzle = RegimentFieldGun::MuzzleOffset() + FVector(0, 0, HeightOffset);
+    const FVector Axis = (Muzzle - Breech).GetSafeNormal();
+    const auto AlongBarrel = [&](double FromMuzzle) { return Muzzle - Axis * FromMuzzle; };
+    const double Caliber = bLight ? .77 : 1.;
+    Bar(Model, M::Bronze, AlongBarrel(18), Breech, 37 * Caliber, P::Frustum);
+    Bar(Model, M::Bronze, Breech - Axis * 13, Breech + Axis * 20, 43 * Caliber, P::Disc);
+    Part(Model, P::Ellipsoid, M::Bronze, Breech - Axis * 19, FVector(19, 21, 21) * Caliber);
+    Bar(Model, M::Iron, AlongBarrel(127), AlongBarrel(117), 40 * Caliber, P::Disc);
+    Bar(Model, M::Bronze, AlongBarrel(62), AlongBarrel(54), 34 * Caliber, P::Disc);
+    Bar(Model, M::Iron, AlongBarrel(20), AlongBarrel(7), 37 * Caliber, P::Ring);
+    Bar(Model, M::Bronze, AlongBarrel(8), Muzzle, 42 * Caliber, P::Ring, F::MuzzleLip);
+    Bar(Model, M::Dark, AlongBarrel(18), AlongBarrel(16), 31 * Caliber, P::Disc);
+
+}
+
+void FieldGunStationCrew(FRegimentAncientFigure& Model)
+{
+    FieldGunCrew(Model, {44, -100, 0}, 78, true);
+    FieldGunCrew(Model, {-62, 102, 0}, -75, false);
+}
+
+FRegimentAncientFigure FieldGun(bool bLight = false, bool bLimbered = false)
 {
     FRegimentAncientFigure Model;
     constexpr double WheelX = 12.0;
-    constexpr double AxleHeight = 65.0;
+    const double AxleHeight = bLight ? 56.0 : 65.0;
+    const double HalfTrack = bLight ? 58.0 : 64.0;
     for (const double Side : {-1.0, 1.0})
     {
-        const FVector Wheel(WheelX, Side * 64, AxleHeight);
-        Bar(Model, M::Iron, Wheel - FVector(0, 5, 0), Wheel + FVector(0, 5, 0), 130, P::Ring, F::WheelRim);
-        Bar(Model, M::Wood, Wheel - FVector(0, 7, 0), Wheel + FVector(0, 7, 0), 122, P::Ring);
-        Bar(Model, M::Wood, Wheel - FVector(0, 12, 0), Wheel + FVector(0, 12, 0), 30, P::Disc);
-        Bar(Model, M::Bronze, Wheel + FVector(0, Side * 12, 0), Wheel + FVector(0, Side * 19, 0), 17, P::Disc);
-        for (int32 Spoke = 0; Spoke < 12; ++Spoke)
-        {
-            const double Angle = (Spoke + .5) * (2.0 * UE_DOUBLE_PI / 12.0);
-            const FVector Radial(FMath::Cos(Angle), 0.0, FMath::Sin(Angle));
-            Bar(Model, M::Wood, Wheel + Radial * 11, Wheel + Radial * 57, 6, P::Block, F::WheelSpoke);
-        }
+        FieldGunWheel(Model, {WheelX, Side * HalfTrack, AxleHeight}, Side, AxleHeight);
         Bar(Model, M::Wood, {-165, Side * 10, 13}, {53, Side * 34, 77}, 19, P::BeveledBlock);
         Part(Model, P::BeveledBlock, M::Wood, {18, Side * 32, 71}, {93, 22, 39}, FRotator(6, 0, 0));
         Part(Model, P::Block, M::Iron, {23, Side * 39, 75}, {34, 6, 21});
     }
-    Bar(Model, M::Iron, {WheelX, -71, AxleHeight}, {WheelX, 71, AxleHeight}, 17, P::Disc);
+    Bar(Model, M::Iron, {WheelX, -HalfTrack - 7, AxleHeight}, {WheelX, HalfTrack + 7, AxleHeight}, 17, P::Disc);
     Part(Model, P::BeveledBlock, M::Iron, {-164, 0, 8}, {30, 42, 15});
     Part(Model, P::BeveledBlock, M::Wood, {-55, 0, 45}, {48, 57, 25}, FRotator(12, 0, 0));
-
-    const FVector Breech(-67, 0, 89);
-    const FVector Muzzle = RegimentFieldGun::MuzzleOffset();
-    const FVector Axis = (Muzzle - Breech).GetSafeNormal();
-    const auto AlongBarrel = [&](double FromMuzzle) { return Muzzle - Axis * FromMuzzle; };
-    Bar(Model, M::Bronze, AlongBarrel(18), Breech, 37, P::Frustum);
-    Bar(Model, M::Bronze, Breech - Axis * 13, Breech + Axis * 20, 43, P::Disc);
-    Part(Model, P::Ellipsoid, M::Bronze, Breech - Axis * 19, {19, 21, 21});
-    Bar(Model, M::Iron, AlongBarrel(127), AlongBarrel(117), 40, P::Disc);
-    Bar(Model, M::Bronze, AlongBarrel(62), AlongBarrel(54), 34, P::Disc);
-    Bar(Model, M::Iron, AlongBarrel(20), AlongBarrel(7), 37, P::Ring);
-    Bar(Model, M::Bronze, AlongBarrel(8), Muzzle, 42, P::Ring, F::MuzzleLip);
-    Bar(Model, M::Dark, AlongBarrel(18), AlongBarrel(16), 31, P::Disc);
-
-    FieldGunCrew(Model, {44, -100, 0}, 78, true);
-    FieldGunCrew(Model, {-62, 102, 0}, -75, false);
+    FieldGunBarrel(Model, bLight, 0.);
+    if (bLimbered)
+        return Model;
+    FieldGunStationCrew(Model);
     Part(Model, P::BeveledBlock, M::Wood, {-123, -96, 14}, {40, 44, 28});
     Part(Model, P::Block, M::Iron, {-123, -96, 28.5}, {41, 45, 4});
     Part(Model, P::Block, M::Bronze, {-102, -96, 19}, {3, 10, 9});
@@ -493,6 +511,150 @@ FRegimentAncientFigure BuildRegimentAncientPlatform(battle::BattlePlatform Platf
     case battle::BattlePlatform::FieldGun: return FieldGun();
     default: return {};
     }
+}
+
+bool RegimentFieldGun::HasTrain(battle::BattlePlatform Platform, FStringView Era)
+{
+    return Platform == battle::BattlePlatform::FieldGun && Era.Equals(TEXT("napoleonic"));
+}
+
+bool RegimentFieldGun::StagesTrainBehindSlot(uint32 Slot, uint32 Columns, uint32 SlotCount)
+{
+    return Slot >= SlotCount - FMath::Min(Columns, SlotCount);
+}
+
+FTransform RegimentFieldGun::TrainPose(ETrainVehicle Vehicle, const FVector& GunGround, const FQuat& Facing)
+{
+    // Leave the rear command row clear even where the team pitches downhill.
+    constexpr double LimberSetback = 775.0;
+    constexpr double CaissonSpacing = 375.0;
+    const double RearDistance = Vehicle == ETrainVehicle::Limber ? LimberSetback : LimberSetback + CaissonSpacing;
+    return FTransform(Facing, GunGround - Facing.GetAxisX() * RearDistance);
+}
+
+FRegimentAncientFigure RegimentFieldGun::BuildTrainVehicle(ETrainVehicle Vehicle)
+{
+    FRegimentAncientFigure Model;
+    Model.bSimplified = true;
+    const bool bCaisson = Vehicle == ETrainVehicle::Caisson;
+    constexpr double AxleHeight = 55.0;
+    const auto AddAxle = [&](double X)
+    {
+        Bar(Model, M::Iron, {X, -69, AxleHeight}, {X, 69, AxleHeight}, 11, P::Disc);
+        for (const double Side : {-1.0, 1.0})
+        {
+            const FVector Wheel(X, Side * 66, AxleHeight);
+            Bar(Model, M::Iron, Wheel - FVector(0, 5, 0), Wheel + FVector(0, 5, 0), 110, P::Ring, F::WheelRim);
+            Bar(Model, M::Wood, Wheel - FVector(0, 7, 0), Wheel + FVector(0, 7, 0), 101, P::Ring);
+            Bar(Model, M::Wood, Wheel - FVector(0, 12, 0), Wheel + FVector(0, 12, 0), 25, P::Disc);
+            for (int32 Spoke = 0; Spoke < 8; ++Spoke)
+            {
+                const double Angle = double(Spoke) * (UE_DOUBLE_PI * .25);
+                const FVector Radial(FMath::Cos(Angle), 0, FMath::Sin(Angle));
+                Bar(Model, M::Wood, Wheel + Radial * 9.0, Wheel + Radial * 48.0, 5, P::Block, F::WheelSpoke);
+            }
+        }
+    };
+
+    AddAxle(0.0);
+    if (bCaisson)
+    {
+        // The leading axle carries the drawbar. The iron-bound wooden chest sits over the rear axle.
+        AddAxle(-135.0);
+        Part(Model, P::BeveledBlock, M::Wood, {-80, 0, 54}, {169, 74, 15});
+        Part(Model, P::BeveledBlock, M::Paint, {-111, 0, 85}, {128, 96, 48});
+        Part(Model, P::BeveledBlock, M::Wood, {-111, 0, 112}, {135, 104, 12});
+        for (const double X : {-157.0, -113.0, -66.0})
+        {
+            Part(Model, P::Block, M::Iron, {X, 0, 119}, {7, 99, 3});
+            for (const double Side : {-1.0, 1.0})
+                Part(Model, P::Block, M::Iron, {X, Side * 49, 86}, {7, 4, 46});
+        }
+        Part(Model, P::Block, M::Bronze, {-177, 0, 99}, {4, 17, 11});
+    }
+    else
+    {
+        // A low tool chest leaves the single axle, cross-tree and towing eye visible.
+        Part(Model, P::BeveledBlock, M::Paint, {-7, 0, 61}, {73, 90, 16});
+        Part(Model, P::BeveledBlock, M::Wood, {2, 0, 79}, {39, 76, 24});
+        Part(Model, P::Block, M::Iron, {2, 0, 92}, {43, 80, 4});
+        Bar(Model, M::Wood, {-74, 0, 51}, {-8, 0, 60}, 13, P::BeveledBlock);
+        Bar(Model, M::Iron, {-78, 0, 48}, {-78, 0, 55}, 21, P::Ring);
+    }
+
+    Bar(Model, M::Wood, {11, 0, 56}, {169, 0, 105}, 10, P::BeveledBlock);
+    Bar(Model, M::Wood, {149, -57, 100}, {149, 57, 100}, 8, P::BeveledBlock);
+    // The miniature uses a single pair in each lane to retain the artillery team silhouette.
+    for (const double Side : {-1.0, 1.0})
+    {
+        const double Y = Side * 39.0;
+        Horse(Model, {TrainHorseCenterCm, Y, 0}, Side < 0 ? M::Leather : M::Hide, Side * 5);
+        for (const double Trace : {-1.0, 1.0})
+            Bar(Model, M::Dark, {125, Y + Trace * 13, 96}, {199, Y + Trace * 20, 118}, 4, P::BeveledBlock);
+    }
+    return Model;
+}
+
+FRegimentAncientFigure RegimentFieldGun::BuildLightGun(bool bLimbered)
+{
+    auto Gun = FieldGun(true, bLimbered);
+    if (!bLimbered)
+        return Gun;
+
+    auto Team = BuildTrainVehicle(ETrainVehicle::Limber);
+    // The reversed gun trail rises to the limber's towing eye. Both axles still sit at road level.
+    const FTransform TowPose = CarriagePose(1.);
+    for (auto& Piece : Gun.Parts)
+    {
+        Piece.Transform *= TowPose;
+        Team.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Piece.Transform);
+        Team.Parts.Add(MoveTemp(Piece));
+    }
+    return Team;
+}
+
+FRegimentAncientFigure RegimentFieldGun::BuildLightGunCarriage()
+{
+    auto Model = FieldGun(true, true);
+    Model.bSimplified = true;
+    return Model;
+}
+
+FRegimentAncientFigure RegimentFieldGun::BuildLightGunCrew()
+{
+    FRegimentAncientFigure Model;
+    Model.bSimplified = true;
+    FieldGunStationCrew(Model);
+    return Model;
+}
+
+FRegimentAncientFigure RegimentFieldGun::BuildWreckPart(EWreckPart Piece)
+{
+    FRegimentAncientFigure Model;
+    Model.bSimplified = true;
+    switch (Piece)
+    {
+    case EWreckPart::LeftWheel:
+    case EWreckPart::RightWheel:
+        FieldGunWheel(Model, FVector::ZeroVector, Piece == EWreckPart::LeftWheel ? -1. : 1., 65.);
+        break;
+    case EWreckPart::Barrel:
+        FieldGunBarrel(Model, false, -89.0);
+        break;
+    case EWreckPart::Carriage:
+        Bar(Model, M::Iron, {12, -61, 55}, {12, 63, 59}, 17, P::Disc);
+        Bar(Model, M::Wood, {57, -32, 79}, {-66, -27, 18}, 23, P::BeveledBlock);
+        Bar(Model, M::Wood, {52, 33, 81}, {-47, 34, 43}, 24, P::BeveledBlock);
+        Bar(Model, M::Wood, {-61, 46, 34}, {-168, 68, 9}, 21, P::BeveledBlock);
+        Bar(Model, M::Wood, {-85, -46, 11}, {-176, -32, 9}, 19, P::BeveledBlock);
+        Bar(Model, M::Iron, {-36, -32, 51}, {-38, 34, 48}, 12, P::Disc);
+        Part(Model, P::BeveledBlock, M::Iron, {-175, -32, 9}, {28, 33, 15}, FRotator(6, -11, 0));
+        Part(Model, P::Block, M::Wood, {-89, 21, 8}, {42, 18, 11}, FRotator(9, 37, 2));
+        break;
+    default:
+        break;
+    }
+    return Model;
 }
 
 ERegimentAncientShield RegimentAncientShieldStyle(FStringView Faction)
@@ -1472,7 +1634,7 @@ FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered)
 {
     FRegimentAncientFigure Model;
     // The Hide slot is recolored per soldier. Keep eyes and hair in separate, opaque sections.
-    Part(Model, P::BeveledBlock, M::Hide, {0, 0, 127}, {19, 19, 22});
+    Part(Model, P::BeveledBlock, M::Hide, {0, 0, 122}, {24, 23, 31});
     if (bCovered)
         return Model;
     Part(Model, P::BeveledBlock, M::Hide, {2, 0, 145}, {30, 27, 30});
@@ -1635,9 +1797,8 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     const M Trousers = bSengoku || bRefreshed ? M::Dark : bBareLegs ? M::Skin
         : Style >= S::Fusilier ? M::Linen : M::Paint;
     Part(Model, P::BeveledBlock, Coat, {RiderX, 0, 89 + RideHeight}, {32, 43, 64});
-    if (RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic))
-        Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 127 + RideHeight}, {19, 19, 22});
-    else
+    Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 123 + RideHeight}, {24, 23, 30});
+    if (!RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic))
         Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight}, {27, 26, 27});
     for (double Side : {-1., 1.})
     {
@@ -1789,11 +1950,6 @@ FRegimentAncientFigure BuildRegimentFallenEquipment(ERegimentFallenEquipment Equ
         Part(Model, P::BeveledBlock, M::Paint, {0, 27, 58}, {3.5, 55, 53}, FRotator(0, 0, -12));
         Part(Model, P::BeveledBlock, M::Bronze, {0, 27, 32}, {4, 55, 5}, FRotator(0, 0, -12));
         Part(Model, P::Taper, M::Bronze, {0, 0, 90}, {13, 13, 20});
-        break;
-    case E::Drum:
-        Part(Model, P::Disc, M::Paint, FVector::ZeroVector, {44, 44, 27});
-        for (double Z : {-14.0, 14.0})
-            Part(Model, P::Disc, M::Linen, {0, 0, Z}, {46, 46, 4});
         break;
     default:
         break;

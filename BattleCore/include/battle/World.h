@@ -9,6 +9,7 @@ struct UnitState : UnitSpec {
     uint32_t slot_index{};
     Tick ready_tick{};
     Vec3 desired_velocity{};
+    bool rear_rank_march{};
     UnitId attack_target{};
     bool dagger_drawn{}, skirmisher{}, skirmisher_returning{}, bypassing{};
     Tick dagger_ready_tick{};
@@ -20,6 +21,7 @@ struct UnitState : UnitSpec {
     float parry_yaw{};
     Tick ranged_ready_tick{};
     uint32_t rout_waypoint{};
+    Tick field_gun_deploy_until{};
 };
 enum class CavalryPhase : uint8_t { None, Approach, Impact, Reform };
 struct MarchLane {
@@ -45,6 +47,7 @@ struct RegimentState : RegimentSpec {
     bool panic{};
     Tick calm_counter{}, last_damage_tick{};
     Tick last_hostile_shot_tick{};
+    Tick ranged_gap_since{};
     uint64_t panic_loss_count{};
     Tick decision_tick{}, decision_until{};
     OrderType ai_action{OrderType::Hold};
@@ -56,6 +59,7 @@ struct RegimentState : RegimentSpec {
     RankPriority rank_priority{RankPriority::Automatic};
     RankPriority rank_layout{RankPriority::Automatic};
     UnitId following_officer{};
+    RegimentFollowPosition follow_position{RegimentFollowPosition::BehindOfficer};
     Tick follow_replan_tick{}; // Nonzero while follow owns the regiment's route.
     CavalryPhase cavalry_phase{CavalryPhase::None};
     RegimentId cavalry_target{}, pursuit_target{}, melee_opponent{};

@@ -266,6 +266,16 @@ bool ReadRosterEntry(const TSharedPtr<FJsonValue>& Value, int32 Version, FMissio
     else
         return false;
 
+    Field = TEXT("field_gun_class");
+    if (Object->HasField(Field))
+    {
+        FString Class;
+        if (Entry.Platform != battle::BattlePlatform::FieldGun ||
+            !Object->TryGetStringField(Field, Class) || (Class != TEXT("heavy") && Class != TEXT("light")))
+            return false;
+        Entry.FieldGunClass = Class == TEXT("light") ? battle::FieldGunClass::Light : battle::FieldGunClass::Heavy;
+    }
+
     if (Entry.Platform == battle::BattlePlatform::None &&
         (Object->HasField(TEXT("platform")) || Object->HasField(TEXT("platform_count"))))
     {
@@ -526,6 +536,13 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         const FMissionRosterEntry& Entry = Preset.Roster[Index];
         const int32 Team = MissionTeam(Index);
         const auto* Faction = Factions[Team];
+        if (Entry.FieldGunClass > battle::FieldGunClass::Light ||
+            (Entry.FieldGunClass != battle::FieldGunClass::Heavy && Entry.Platform != battle::BattlePlatform::FieldGun))
+        {
+            OutError = RosterFieldError(Index, TEXT("field_gun_class"),
+                LOCTEXT("InvalidFieldGunClass", "Класс орудия задаётся только для полевой артиллерии."));
+            return false;
+        }
         if (Entry.Platform != battle::BattlePlatform::None)
         {
             if (!Faction || !RegimentEraCatalog::PlatformTroop(*Faction, Entry.Platform))
@@ -998,6 +1015,8 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
             Object->SetStringField(TEXT("type"), TEXT("Platform"));
             Object->SetStringField(TEXT("platform"), RegimentEraCatalog::PlatformIds[int32(Entry.Platform)]);
             Object->SetNumberField(TEXT("platform_count"), Entry.PlatformCount);
+            if (Entry.FieldGunClass == battle::FieldGunClass::Light)
+                Object->SetStringField(TEXT("field_gun_class"), TEXT("light"));
             bHasPlatforms = true;
         }
         else

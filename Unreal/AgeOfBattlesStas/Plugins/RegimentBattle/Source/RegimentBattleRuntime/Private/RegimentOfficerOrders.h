@@ -7,6 +7,7 @@
 #include <span>
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Control.h"
 #include "battle/Navigation.h"
 #include "battle/World.h"
 THIRD_PARTY_INCLUDES_END
@@ -21,6 +22,15 @@ struct FFormationContext
     FStringView Era;
     FStringView Faction;
 };
+
+struct FIncomingOrder
+{
+    battle::command::NodeId Sender;
+    battle::command::TaskKind Action;
+    battle::command::DeliveryChannel Channel;
+};
+
+std::optional<FIncomingOrder> IncomingOrder(const battle::World&, battle::UnitId Receiver);
 
 uint8 SpecialFormations(const battle::World&, const battle::RegimentState&, FFormationContext);
 ERegimentPlayerOrder FormationOrder(battle::FormationShape);
@@ -68,7 +78,10 @@ FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battl
 battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId);
 battle::UnitId PendingOfficer(const battle::World&, std::span<const battle::CommandEnvelope>);
 std::vector<battle::RegimentId> HoldRecipients(const battle::World&, battle::RegimentId Selected, bool bWing);
+bool CanSelectRegiment(const battle::World&, battle::UnitId Officer, battle::RegimentId Regiment);
 std::vector<battle::RegimentId> Regiments(const battle::World& World, battle::UnitId Officer);
+FText LocalSignalBlocker(battle::LocalSignalStatus);
+FText LocalSignalText(const battle::LocalSignalAssessment&);
 FText QueueOrder(const battle::World& World, const battle::NavigationService& Navigation,
     battle::RegimentId Regiment, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
     std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext = {});

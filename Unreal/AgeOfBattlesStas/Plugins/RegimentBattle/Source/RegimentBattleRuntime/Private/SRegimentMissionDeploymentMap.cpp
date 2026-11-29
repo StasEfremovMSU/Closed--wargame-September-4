@@ -24,7 +24,7 @@ FLinearColor TerrainColor(battle::TerrainFeature Feature)
         case Forest: return {0.11f, 0.28f, 0.19f};
         case Marsh: return {0.18f, 0.31f, 0.29f};
         case RedoubtRamp: return {0.34f, 0.23f, 0.15f};
-        case RedoubtBank: return {0.52f, 0.36f, 0.21f};
+        case RedoubtBank: case RedoubtFrontBank: return {0.52f, 0.36f, 0.21f};
         case RedoubtInterior: return {0.44f, 0.31f, 0.18f};
         default: return {0.49f, 0.48f, 0.46f};
     }

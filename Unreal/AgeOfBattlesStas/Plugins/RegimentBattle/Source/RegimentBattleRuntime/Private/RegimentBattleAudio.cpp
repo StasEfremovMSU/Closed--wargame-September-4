@@ -11,6 +11,8 @@
 #include "RegimentAudioSettings.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
+#include "Sound/SoundWaveProcedural.h"
+#include "Math/RandomStream.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -34,6 +36,8 @@ struct FRange
 
 constexpr FRange Ranges[] = {{240.f, 2200.f}, {650.f, 9400.f}, {1450.f, 32000.f}, {320.f, 3200.f}};
 
+enum class ESignalTone : uint8 { None, Kettle, Cornu, Aulos, Fife, Conch, Carnyx, Zurna };
+
 struct FCue
 {
     const TCHAR* Name;
@@ -44,6 +48,7 @@ struct FCue
     double Separation;
     ERange Range;
     const TCHAR* Assets[3];
+    ESignalTone Tone = ESignalTone::None;
 };
 
 // Cooldowns use the simulation clock at 20 Hz. The voice budget also applies at accelerated playback.
@@ -99,7 +104,14 @@ constexpr FCue Cues[] = {
     {TEXT("horse_walk"), EBus::Combat, .32f, 32, 2, 850., Field,
         {TEXT("Movement/Horse_Walk_Short")}},
     {TEXT("horse_gallop"), EBus::Combat, .42f, 28, 2, 950., Field,
-        {TEXT("Movement/Horse_Gallop_Short")}}
+        {TEXT("Movement/Horse_Gallop_Short")}},
+    {TEXT("kettle_signal"), EBus::Commands, .50f, 40, 2, 1400., Field, {}, ESignalTone::Kettle},
+    {TEXT("cornu_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Cornu},
+    {TEXT("aulos_signal"), EBus::Commands, .44f, 40, 2, 1400., Field, {}, ESignalTone::Aulos},
+    {TEXT("fife_signal"), EBus::Commands, .40f, 40, 2, 1400., Field, {}, ESignalTone::Fife},
+    {TEXT("conch_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Conch},
+    {TEXT("carnyx_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Carnyx},
+    {TEXT("zurna_signal"), EBus::Commands, .42f, 40, 2, 1400., Field, {}, ESignalTone::Zurna}
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -112,6 +124,95 @@ USoundWave* LoadWave(const TCHAR* Relative)
 {
     const FString Asset = FString::Printf(TEXT("/Game/Battle/Audio/%s.%s"), Relative, *FPaths::GetCleanFilename(FString(Relative)));
     return LoadObject<USoundWave>(nullptr, *Asset);
+}
+
+constexpr int32 SignalSampleRate = 24000;
+constexpr float SignalDuration = .9f;
+
+struct FWindTone
+{
+    float Frequency;
+    float Octave;
+    float Third;
+    float Buzz;
+    float Flutter;
+};
+
+FWindTone WindTone(ESignalTone Tone)
+{
+    switch (Tone)
+    {
+    case ESignalTone::Cornu: return {158.f, .30f, .23f, .14f, .30f};
+    case ESignalTone::Aulos: return {414.f, .17f, .36f, .21f, .50f};
+    case ESignalTone::Fife: return {785.f, .12f, .035f, .02f, .16f};
+    case ESignalTone::Conch: return {210.f, .21f, .055f, .04f, .95f};
+    case ESignalTone::Carnyx: return {127.f, .45f, .28f, .22f, 1.40f};
+    default: return {545.f, .40f, .29f, .26f, .60f}; // Zurna
+    }
+}
+
+TArray<int16> GenerateSignal(ESignalTone Tone)
+{
+    TArray<int16> Samples;
+    if (Tone == ESignalTone::None)
+        return Samples;
+
+    Samples.SetNumUninitialized(FMath::RoundToInt(SignalSampleRate * SignalDuration));
+    FRandomStream Breath(704);
+    const FWindTone Timbre = WindTone(Tone);
+    constexpr float Turn = 2.f * UE_PI;
+    constexpr float NoteStart[] = {0.f, .22f, .47f};
+    for (int32 Sample = 0; Sample < Samples.Num(); ++Sample)
+    {
+        const float Time = float(Sample) / SignalSampleRate;
+        float Value = 0.f;
+        if (Tone == ESignalTone::Kettle)
+        {
+            for (int32 Beat = 0; Beat < UE_ARRAY_COUNT(NoteStart); ++Beat)
+            {
+                const float Age = Time - NoteStart[Beat];
+                if (Age < 0.f)
+                    continue;
+                const float Phase = Turn * Age * (Beat == 1 ? 132.f : 96.f);
+                const float Attack = FMath::Min(Age * 450.f, 1.f);
+                Value += Attack * (.62f * FMath::Sin(Phase) * FMath::Exp(-11.f * Age) +
+                    .22f * FMath::Sin(Phase * 1.58f) * FMath::Exp(-21.f * Age) +
+                    Breath.FRandRange(-.24f, .24f) * FMath::Exp(-65.f * Age));
+            }
+        }
+        else
+        {
+            const bool bSustained = Tone == ESignalTone::Conch || Tone == ESignalTone::Carnyx;
+            const int32 Note = bSustained ? 0 : Time >= NoteStart[2] ? 2 : Time >= NoteStart[1] ? 1 : 0;
+            const float Age = Time - NoteStart[Note];
+            const float Length = bSustained ? .79f : Note == 2 ? .31f : .17f;
+            const float Interval = Tone == ESignalTone::Fife || Tone == ESignalTone::Aulos ||
+                Tone == ESignalTone::Zurna ? 1.20f : 1.50f;
+            const float Frequency = Timbre.Frequency * (Note == 1 ? Interval : 1.f);
+            const float Phase = Turn * Age * Frequency + Timbre.Flutter * FMath::Sin(Turn * 4.6f * Age);
+            const float Attack = FMath::Clamp(Age / (bSustained ? .11f : .028f), 0.f, 1.f);
+            const float Release = FMath::Clamp((Length - Age) / (bSustained ? .17f : .045f), 0.f, 1.f);
+            const float TwinReed = Tone == ESignalTone::Aulos ? .18f * FMath::Sin(Phase * 1.032f) : 0.f;
+            Value = Attack * Release * (.60f * FMath::Sin(Phase) + Timbre.Octave * FMath::Sin(2.f * Phase) +
+                Timbre.Third * FMath::Sin(3.f * Phase) + Timbre.Buzz * FMath::Sin(5.f * Phase) + TwinReed +
+                Breath.FRandRange(-.07f, .07f));
+        }
+        const float Tail = FMath::Clamp((SignalDuration - Time) * 30.f, 0.f, 1.f);
+        Samples[Sample] = int16(FMath::RoundToInt(FMath::Clamp(Value * Tail * .66f, -.93f, .93f) * 32767.f));
+    }
+    return Samples;
+}
+
+USoundWaveProcedural* CreateSignalWave(UWorld& World, ESignalTone Tone)
+{
+    const auto Data = GenerateSignal(Tone);
+    auto* Wave = NewObject<USoundWaveProcedural>(&World);
+    Wave->SetSampleRate(SignalSampleRate);
+    Wave->NumChannels = 1;
+    Wave->Duration = float(Data.Num()) / SignalSampleRate;
+    Wave->bLooping = false;
+    Wave->QueueAudio(reinterpret_cast<const uint8*>(Data.GetData()), Data.Num() * int32(sizeof(int16)));
+    return Wave;
 }
 
 bool ShouldProbe()
@@ -178,7 +279,7 @@ USoundAttenuation* FRegimentBattleAudio::GetAttenuation(UWorld& World, int32 Ran
 }
 
 void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source,
-    uint64 Tick, bool bPersonal)
+    uint64 Tick, bool bPersonal, bool bUseCooldown)
 {
     if (bPaused || !CanPlay(World))
         return;
@@ -190,7 +291,7 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
         return;
     auto& History = LastPlayed[Index];
     const auto* Previous = History.Find(Source);
-    if (Previous && Tick >= Previous->Tick && Tick - Previous->Tick < Cue.Cooldown)
+    if (bUseCooldown && Previous && Tick >= Previous->Tick && Tick - Previous->Tick < Cue.Cooldown)
         return;
 
     FVector Listener;
@@ -202,7 +303,8 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
 
     Preload(World);
     const auto& Variants = Samples[Index];
-    if (Variants.IsEmpty())
+    const bool bGenerated = Cue.Tone != ESignalTone::None;
+    if (Variants.IsEmpty() && !bGenerated)
         return;
 
     Voices.RemoveAll([](const FVoice& Voice) { return !Voice.Component.IsValid() || !Voice.Component->IsPlaying(); });
@@ -261,8 +363,9 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
     }
 
     const uint32 Choice = HashCombineFast(GetTypeHash(Source), GetTypeHash(Tick));
-    const int32 Variant = Previous ? (Previous->Variant + 1) % Variants.Num() : int32(Choice % Variants.Num());
-    USoundWave* Wave = Variants[Variant].Get();
+    const int32 VariantCount = bGenerated ? 1 : Variants.Num();
+    const int32 Variant = Previous ? (Previous->Variant + 1) % VariantCount : int32(Choice % VariantCount);
+    USoundWave* Wave = bGenerated ? CreateSignalWave(World, Cue.Tone) : Variants[Variant].Get();
     const float Pitch = Cue.Bus == EBus::Commands ? 1.f : .97f + float((Choice >> 8) % 7) * .01f;
     const float Gain = Cue.Gain * (bPersonal ? 1.08f : 1.f);
     auto* Audio = UGameplayStatics::SpawnSoundAtLocation(&World, Wave, Position, FRotator::ZeroRotator,
@@ -270,6 +373,8 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
     if (!Audio)
         return;
 
+    if (bGenerated)
+        Audio->StopDelayed(Wave->Duration + .10f);
     History.Add(Source, {Tick, Variant});
     Voices.Add({Audio, Sound, Position, Gain, Gain * BusGain, bPriority});
     if (ShouldProbe())
@@ -371,6 +476,35 @@ bool FRegimentBattleAudioCatalogTest::RunTest(const FString&)
     for (const TCHAR* Path : LoopAssets)
         if (const USoundWave* Wave = LoadWave(Path); TestNotNull(Path, Wave))
             TestTrue(FString(Path) + TEXT(" has enough material for a background loop"), Wave->GetDuration() > 8.f);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGeneratedSignalTest, "RegimentAudio.GeneratedInstrumentSignals",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentGeneratedSignalTest::RunTest(const FString&)
+{
+    TArray<TArray<int16>> Signals;
+    for (const FCue& Cue : Cues)
+    {
+        if (Cue.Tone == ESignalTone::None)
+            continue;
+        TestTrue(TEXT("Generated instruments use normal spatial command voices"),
+            Cue.Bus == EBus::Commands && Cue.VoiceLimit <= 2 && Cue.Cooldown > 0);
+        auto PCM = GenerateSignal(Cue.Tone);
+        TestEqual(TEXT("Every generated cue lasts nine tenths of a second"), PCM.Num(), 21600);
+        if (PCM.IsEmpty())
+            continue;
+        int32 Peak = 0;
+        for (int16 Value : PCM)
+            Peak = FMath::Max(Peak, FMath::Abs(int32(Value)));
+        TestTrue(TEXT("The wave is audible and below saturation"), Peak > 3000 && Peak < 32767);
+        TestEqual(TEXT("The sound starts without a click"), PCM[0], int16(0));
+        TestTrue(TEXT("The sound ends close to zero"), FMath::Abs(int32(PCM.Last())) < 20);
+        TestFalse(TEXT("Different instrument tones generate different waves"), Signals.Contains(PCM));
+        Signals.Add(MoveTemp(PCM));
+    }
+    TestEqual(TEXT("Every generated instrument variant has a playable wave"), Signals.Num(), 7);
     return !HasAnyErrors();
 }
 #endif

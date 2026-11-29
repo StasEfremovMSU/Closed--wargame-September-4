@@ -63,6 +63,20 @@ constexpr float FieldGunCanisterRange = 28.f;
 constexpr float SiegeArcCosine = .70710678f;
 constexpr float InfantryArcCosine = .5735764f;
 
+ManualFieldGunStatus FieldGunTargetGeometry(const UnitState &gun, const UnitState &target) {
+    const auto delta = Ground(target.pose.position) - Ground(gun.pose.position);
+    const float distance = Length(delta);
+    if (!(distance <= gun.weapon.range))
+        return ManualFieldGunStatus::OutOfRange;
+    if (!(Dot(Forward(gun.pose.yaw), delta) >= distance * SiegeArcCosine))
+        return ManualFieldGunStatus::OutsideSector;
+    return ManualFieldGunStatus::Ready;
+}
+
+Tick ProjectileFlightTicks(float distance, float speed, bool canister) {
+    return canister ? 1 : Tick(std::max(1.0, std::ceil(double(distance) / speed / .05)));
+}
+
 std::vector<Obstacle> ProjectileCover(const World &world) {
     std::vector<Obstacle> cover;
     for (const auto &obstacle : world.scenario.obstacles)
@@ -562,6 +576,105 @@ class TacticalArchery {
 };
 } // namespace
 
+ManualFieldGunAim AssessManualFieldGun(const World &world, UnitId officer_id, UnitId target_id) {
+    using Status = ManualFieldGunStatus;
+    ManualFieldGunAim result;
+    const auto *officer = FindUnit(world, officer_id);
+    const auto *battery = officer ? FindRegiment(world, officer->regiment) : nullptr;
+    if (!battery || world.controlled != officer_id || officer->platform != BattlePlatform::None ||
+        !CanCommandRegiment(world, officer_id, battery->id))
+        return result;
+
+    const auto *target = FindUnit(world, target_id);
+    if (target && (!target->alive || UnitTeam(world, *target) == battery->team))
+        target = nullptr;
+    const UnitState *nearest = nullptr, *within_reach = nullptr, *ready = nullptr;
+    const UnitState *reloading = nullptr, *deploying = nullptr, *firing = nullptr;
+    std::optional<LocalMelee> contact;
+    const auto distance = [&](const UnitState &gun) {
+        return Distance(officer->pose.position, gun.pose.position);
+    };
+    const auto closer = [&](const UnitState &gun, const UnitState *current) {
+        return !current || std::pair{distance(gun), gun.id} < std::pair{distance(*current), current->id};
+    };
+    for (const auto id : battery->units) {
+        const auto *gun = FindUnit(world, id);
+        if (!gun || !gun->alive || gun->platform != BattlePlatform::FieldGun)
+            continue;
+        if (closer(*gun, nearest))
+            nearest = gun;
+        if (distance(*gun) > FieldGunOfficerReachM)
+            continue;
+        if (closer(*gun, within_reach))
+            within_reach = gun;
+        if (!gun->ammunition_remaining)
+            continue;
+        if (!FieldGunCanFireWhenStationary(world, *gun)) {
+            if (closer(*gun, deploying))
+                deploying = gun;
+            continue;
+        }
+        if (gun->ready_tick > world.tick) {
+            if (!reloading || gun->ready_tick < reloading->ready_tick ||
+                (gun->ready_tick == reloading->ready_tick && closer(*gun, reloading)))
+                reloading = gun;
+            continue;
+        }
+        if (!CanFireFromRank(world, *gun, battery))
+            continue;
+        if (closer(*gun, ready))
+            ready = gun;
+        if (!target || FieldGunTargetGeometry(*gun, *target) != Status::Ready || !closer(*gun, firing))
+            continue;
+        if (world.scenario.rules.local_melee) {
+            if (!contact)
+                contact.emplace(world, 0.f);
+            if (!contact->CanAcquire(*gun) || contact->DaggerDrawn(*gun))
+                continue;
+        }
+        firing = gun;
+    }
+    const auto *gun = firing ? firing : ready ? ready : reloading ? reloading
+                             : deploying ? deploying : within_reach ? within_reach : nearest;
+    if (!gun)
+        return result;
+    result.gun = gun->id;
+    result.range_m = gun->weapon.range;
+    result.ammunition = gun->ammunition_remaining;
+    result.ready_tick = gun->ready_tick;
+    if (!within_reach)
+        result.status = Status::Distant;
+    else if (battery->panic || IsDeploying(world, *battery))
+        result.status = Status::Unavailable;
+    else if (!ready)
+        result.status = reloading ? Status::Reloading : deploying ? Status::Deploying
+                                  : gun->ammunition_remaining ? Status::Unavailable : Status::Empty;
+    else if (!target)
+        result.status = Status::NoTarget;
+    else {
+        result.target = target->id;
+        result.point = target->pose.position;
+        result.distance_m = Distance(gun->pose.position, result.point);
+        result.status = FieldGunTargetGeometry(*gun, *target);
+        if (result.status == Status::Ready && result.distance_m > result.range_m)
+            result.status = Status::OutOfRange;
+        if (result.status == Status::Ready) {
+            if (!contact)
+                contact.emplace(world, 0.f);
+            const auto cover = ProjectileCover(world);
+            TacticalArchery archery(world, *contact, cover);
+            if (!firing || !archery.PickManualGun(*gun, *target, battery->team).target)
+                result.status = Status::Blocked;
+            else {
+                result.canister = result.distance_m <= FieldGunCanisterRange;
+                result.travel_ticks = ProjectileFlightTicks(result.distance_m, gun->weapon.projectile_speed_mps,
+                                                            result.canister);
+            }
+        }
+    }
+    return result;
+}
+
 std::vector<FireSectorSegment> SampleFireSector(const World &world, const RegimentState &regiment,
                                                 unsigned rays_per_side, unsigned samples) {
     if (regiment.panic || IsDeploying(world, regiment) || samples == 0)
@@ -791,6 +904,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const bool dagger = contact ? contact->DaggerDrawn(u) : assault && u.archer;
         if (siege && (dagger || std::ranges::binary_search(moving_siege, u.id)))
             continue;
+        if (u.platform == BattlePlatform::FieldGun && !FieldGunCanFireWhenStationary(w, u))
+            continue;
         if (assault && u.archer && !dagger)
             continue;
         const bool alternate_ready = alternate_available && !assault;
@@ -802,10 +917,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         if (battery && u.regiment == battery && u.platform == BattlePlatform::FieldGun) {
             if (manual_target && projectile) {
                 const float officer_distance = Distance(officer->pose.position, u.pose.position);
-                const auto target_delta = Ground(manual_target->pose.position) - Ground(u.pose.position);
-                const float target_distance = Length(target_delta);
-                if (officer_distance <= closest_gun && target_distance <= u.weapon.range &&
-                    Dot(Forward(u.pose.yaw), target_delta) >= target_distance * SiegeArcCosine &&
+                if (officer_distance <= closest_gun &&
+                    FieldGunTargetGeometry(u, *manual_target) == ManualFieldGunStatus::Ready &&
                     (!manual_shooter || officer_distance < closest_gun)) {
                     closest_gun = officer_distance;
                     manual_shooter = Shooter{i, r, r->team, true, true};
@@ -968,10 +1081,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             target->control == ControlMode::PlayerControlled && !charge
             ? std::max(weapon.windup_ticks, OfficerStrikeWindup) : weapon.windup_ticks;
         // Canister resolves on the same simulation step, with the firing geometry from launch.
-        const Tick duration = canister ? 1 :
-            e.projectile ? Tick(std::max(
-                               1.0, std::ceil(double(distance) / weapon.projectile_speed_mps / .05)))
-                         : melee_windup;
+        const Tick duration = e.projectile ? ProjectileFlightTicks(distance, weapon.projectile_speed_mps, canister)
+                                           : melee_windup;
         e.due_tick = w.tick + duration;
         const std::string_view ranged_reason = canister ? FieldGunCanisterReason :
             field_gun ? FieldGunRoundShotReason : aim.contested ? "risky volley" :
@@ -1243,6 +1354,13 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 std::erase(r->units, u->id);
                 if (!tactics)
                     close_ranks.insert(r->id);
+                if (r->units.empty())
+                    r->ranged_gap_since = 0;
+                else if (tactics && w.scenario.rules.close_ranged_casualty_gaps &&
+                         d.projectile && !r->ranged_gap_since && !r->loose_skirmish &&
+                         r->formation.shape == FormationShape::Rectangle &&
+                         u->troop == UnitTroop::Infantry && u->platform == BattlePlatform::None)
+                    r->ranged_gap_since = w.tick + 1;
                 if (r->units.empty() && r->following_officer)
                     ClearRegimentFollowing(w, r->following_officer);
             }

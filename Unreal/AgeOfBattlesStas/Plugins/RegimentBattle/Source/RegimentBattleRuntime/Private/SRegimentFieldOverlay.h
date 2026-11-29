@@ -15,6 +15,9 @@ public:
     void Construct(const FArguments& Args);
 
 private:
+    FReply OnMouseButtonDown(const FGeometry&, const FPointerEvent&) override;
+    FReply OnMouseButtonDoubleClick(const FGeometry&, const FPointerEvent&) override;
+    FReply SelectMarker(const FGeometry&, const FPointerEvent&, bool bFollowCamera);
     int32 OnPaint(const FPaintArgs&, const FGeometry&, const FSlateRect&, FSlateWindowElementList&, int32,
         const FWidgetStyle&, bool) const override;
     FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
@@ -22,4 +25,10 @@ private:
     TWeakObjectPtr<AActor> Owner;
     TFunction<TConstArrayView<FRegimentFieldLine>()> Lines;
     TFunction<TConstArrayView<FRegimentFieldCard>()> Cards;
+    struct FMarkerHit
+    {
+        uint64 Id;
+        FBox2D Bounds;
+    };
+    mutable TArray<FMarkerHit, TInlineAllocator<16>> MarkerHits;
 };

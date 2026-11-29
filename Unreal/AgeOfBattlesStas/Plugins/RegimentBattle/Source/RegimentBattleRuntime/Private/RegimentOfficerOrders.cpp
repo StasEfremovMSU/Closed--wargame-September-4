@@ -66,9 +66,11 @@ const battle::Command* MostRecentCommand(const std::vector<battle::CommandEnvelo
     return Packet == Pending.rend() ? nullptr : &Packet->command;
 }
 
-bool WillFollow(const battle::World& World, const battle::RegimentState& Regiment, battle::UnitId Officer,
-    const std::vector<battle::CommandEnvelope>& Pending)
+std::optional<battle::RegimentFollowPosition> IntendedFollow(const battle::World& World,
+    const battle::RegimentState& Regiment, battle::UnitId Officer, std::span<const battle::CommandEnvelope> Pending)
 {
+    if (!Officer)
+        return std::nullopt;
     // Enabling follow on another regiment also stops this one.
     const auto Packet = std::find_if(Pending.rbegin(), Pending.rend(), [&](const auto& Entry)
     {
@@ -76,8 +78,9 @@ bool WillFollow(const battle::World& World, const battle::RegimentState& Regimen
             Entry.command.unit == Officer && (Entry.command.regiment == Regiment.id || Entry.command.follow_enabled);
     });
     if (Packet != Pending.rend())
-        return Packet->command.regiment == Regiment.id && Packet->command.follow_enabled;
-    return Regiment.following_officer == Officer;
+        return Packet->command.regiment == Regiment.id && Packet->command.follow_enabled
+            ? std::optional(Packet->command.follow_position) : std::nullopt;
+    return Regiment.following_officer == Officer ? std::optional(Regiment.follow_position) : std::nullopt;
 }
 
 float DistanceToFormation(battle::Vec3 Point, const battle::RegimentState& Regiment)
@@ -127,30 +130,6 @@ const battle::RegimentState* VisibleEnemy(const battle::World& World, const batt
         }
     }
     return Pointed ? Pointed : Nearest;
-}
-
-bool CanReformHere(const battle::World& World, const battle::RegimentState& Regiment, battle::FormationSpec Formation)
-{
-    battle::RegimentState Candidate;
-    Candidate.id = Regiment.id;
-    Candidate.pose = Regiment.pose;
-    Candidate.formation = Formation;
-    for (auto Id : Regiment.units)
-        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive)
-            Candidate.units.push_back(Id);
-
-    // Keep the exact current heading. Pathfinding may round it while looking for a route.
-    const auto Size = battle::Footprint(Candidate);
-    for (const auto& Box : World.scenario.obstacles)
-    {
-        if (!battle::TerrainBlocksMovement(Box))
-            continue;
-        const battle::Pose Obstacle{{(Box.min_x + Box.max_x) * .5f, (Box.min_y + Box.max_y) * .5f, 0.f}, 0.f};
-        if (battle::RectanglesOverlap(Candidate.pose, Size, Obstacle,
-                {Box.max_y - Box.min_y, Box.max_x - Box.min_x}))
-            return false;
-    }
-    return battle::FormationRouteSegmentClear(World, Candidate, Candidate.pose);
 }
 
 bool IsDirectPlayerOrder(const battle::Order& Order)
@@ -232,8 +211,10 @@ FText PendingRegimentAction(const battle::Command& Command, battle::UnitId Offic
         return Command.skirmishers_enabled ? LOCTEXT("OrderSkirmisherAction", "Выслать застрельщиков")
                                           : LOCTEXT("OrderRecallAction", "Отозвать застрельщиков");
     case battle::CommandKind::SetRegimentFollowing:
-        return Command.follow_enabled ? LOCTEXT("OrderFollowAction", "За мной")
-                                      : LOCTEXT("OrderStopFollowAction", "Прекратить следование");
+        if (!Command.follow_enabled)
+            return LOCTEXT("OrderStopFollowAction", "Прекратить следование");
+        return Command.follow_position == battle::RegimentFollowPosition::RearRank
+            ? LOCTEXT("OrderFollowRearAction", "Командовать из задней шеренги") : LOCTEXT("OrderFollowAction", "За мной");
     default: return {};
     }
 }
@@ -366,14 +347,31 @@ FText QueueScopedAttack(const battle::World& World, const battle::NavigationServ
         return LOCTEXT("ScopedAttackNeedsHigherOfficer", "Этот приказ доступен командиру группы или армии.");
     const auto Orders = battle::command::PlanScopedAttacks(World, Navigation, World.controlled, Excluded);
     if (Orders.empty())
+    {
+        if (World.scenario.rules.local_player_signals)
+        {
+            auto Recipients = Regiments(World, World.controlled);
+            std::erase_if(Recipients, [&](auto Id)
+            {
+                return !battle::CanCommandRegiment(World, World.controlled, Id) ||
+                    std::ranges::find(Excluded, Id) != Excluded.end();
+            });
+            if (!Recipients.empty() && std::ranges::all_of(Recipients, [&](auto Id)
+                {
+                    return !CourierAddress(World, Id) &&
+                        battle::AssessLocalSignal(World, World.controlled, Id).status == battle::LocalSignalStatus::OutOfRange;
+                }))
+                return LOCTEXT("ScopedAttackOutOfRange", "Полки слишком далеко для прямого приказа. Подойдите ближе.");
+        }
         return LOCTEXT("ScopedAttackNoTarget", "Подчинённые части не могут достичь ни одного известного противника.");
+    }
     int32 Groups = 0;
     int32 Regiments = 0;
     for (const auto& Order : Orders)
     {
-        if (Order.kind == battle::CommandKind::IssueOrder)
+        if (!World.scenario.rules.local_player_signals && Order.kind == battle::CommandKind::IssueOrder)
             if (const auto* Recipient = battle::FindRegiment(World, Order.order.recipient);
-                Recipient && WillFollow(World, *Recipient, World.controlled, Pending))
+                Recipient && IntendedFollow(World, *Recipient, World.controlled, Pending))
             {
                 battle::Command Release;
                 Release.kind = battle::CommandKind::SetRegimentFollowing;
@@ -415,11 +413,51 @@ const battle::Order* FPlayerOrderJournal::Latest(battle::RegimentId Regiment, ba
     return ByRecipient ? ByRecipient->Find(Regiment.value) : nullptr;
 }
 
+std::optional<FIncomingOrder> IncomingOrder(const battle::World& World, battle::UnitId Receiver)
+{
+    const auto* Officer = OfficerRecord(World, Receiver);
+    if (!World.command_state || !Officer)
+        return {};
+    const auto& Command = *World.command_state;
+    const auto Node = std::ranges::find(Command.hierarchy.nodes, Officer->id, &battle::command::CommandNode::commander);
+    if (Node == Command.hierarchy.nodes.end() || !Node->parent)
+        return {};
+    const auto Runtime = std::ranges::find_if(Command.nodes, [&](const auto& Candidate) { return Candidate.node == Node->id; });
+    if (Runtime == Command.nodes.end())
+        return {};
+
+    using namespace battle::command;
+    const CommandTask* Latest = nullptr;
+    for (const auto& Task : Runtime->orders)
+    {
+        if (!Task.received_tick || *Task.received_tick > World.tick ||
+            World.tick - *Task.received_tick > 5 * FRegimentBattlePlayback::StepsPerSecond ||
+            Task.issuer != Node->parent || Task.status == TaskStatus::Cancelled || Task.status == TaskStatus::Failed)
+            continue;
+        if (!Latest || std::pair(*Task.received_tick, Task.id) > std::pair(*Latest->received_tick, Latest->id))
+            Latest = &Task;
+    }
+    if (!Latest)
+        return {};
+    const auto Message = std::ranges::find_if(Command.communications.messages, [&](const auto& Entry)
+    {
+        const auto* Task = std::get_if<CommandTask>(&Entry.payload);
+        return Entry.recipient == Node->id && Entry.sender == Latest->issuer && Task && Task->id == Latest->id;
+    });
+    if (Message != Command.communications.messages.end() && Message->status != DeliveryStatus::Delivered)
+        return {};
+    const auto Channel = Message == Command.communications.messages.end() ? DeliveryChannel::Signal : Message->channel;
+    return FIncomingOrder{Latest->issuer, Latest->action, Channel};
+}
+
 FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battle::RegimentState& Regiment,
     std::span<const battle::CommandEnvelope> Pending, bool bPaused, const FPlayerOrderJournal* Journal)
 {
     FRegimentOrderPresentation Result;
     const auto* Record = OfficerRecord(World, World.controlled);
+    if (const auto Follow = IntendedFollow(World, Regiment, World.controlled, Pending))
+        Result.FollowMode = *Follow == battle::RegimentFollowPosition::RearRank
+            ? ERegimentFollowMode::OfficerAtRear : ERegimentFollowMode::OfficerInFront;
     const bool bDeploying = battle::IsDeploying(World, Regiment);
     Result.bCanSetRanks = battle::SupportsRankPriority(World, Regiment);
     Result.RankOrder = RankOrder(Regiment.rank_priority);
@@ -460,6 +498,8 @@ FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battl
         for (const auto& Order : World.pending_orders)
             Newest(Order);
     }
+    else if (!Record && Result.Delivery == Delivery::None && Regiment.order)
+        Latest = &*Regiment.order;
     const auto* Previous = Journal && Record && Result.Delivery == Delivery::None
         ? Journal->Latest(Regiment.id, Record->id) : nullptr;
     const bool bDisappeared = Previous && (!Latest || Previous->id.value > Latest->id.value);
@@ -545,7 +585,8 @@ FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battl
     else if (bFollowing)
     {
         Result.Follow = ERegimentFollowStatus::Active;
-        Result.Activity = LOCTEXT("ActivityFollow", "Следует за вами");
+        Result.Activity = Regiment.follow_position == battle::RegimentFollowPosition::RearRank
+            ? LOCTEXT("ActivityRearFollow", "Командование из задней шеренги") : LOCTEXT("ActivityFollow", "Следует за вами");
     }
     else
     {
@@ -620,6 +661,12 @@ battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId)
     return {};
 }
 
+bool CanSelectRegiment(const battle::World& World, battle::UnitId Officer, battle::RegimentId Regiment)
+{
+    return battle::CanCommandRegiment(World, Officer, Regiment) ||
+        (World.scenario.rules.local_player_signals && battle::CanTemporarilyCommandRegiment(World, Officer, Regiment));
+}
+
 std::vector<battle::RegimentId> Regiments(const battle::World& World, battle::UnitId Officer)
 {
     std::vector<battle::RegimentId> Result;
@@ -627,7 +674,7 @@ std::vector<battle::RegimentId> Regiments(const battle::World& World, battle::Un
         return Result;
     for (const auto& Regiment : World.regiments)
         if (Regiment.team == 0 && HasLivingUnit(World, Regiment) &&
-            battle::CanCommandRegiment(World, Officer, Regiment.id))
+            CanSelectRegiment(World, Officer, Regiment.id))
             Result.push_back(Regiment.id);
     return Result;
 }
@@ -645,6 +692,7 @@ std::vector<battle::RegimentId> HoldRecipients(const battle::World& World, battl
     if (Leader == Nodes.end() || Leader->level == Level::Regiment || (bWing && Leader->level != Level::Army))
         return {};
     auto Owned = Regiments(World, World.controlled);
+    std::erase_if(Owned, [&](auto Id) { return !battle::CanCommandRegiment(World, World.controlled, Id); });
     if (!bWing)
         return Owned;
     if (std::ranges::find(Owned, Selected) == Owned.end())
@@ -735,6 +783,35 @@ uint8 SpecialFormations(const battle::World& World, const battle::RegimentState&
     return Mask;
 }
 
+FText LocalSignalBlocker(battle::LocalSignalStatus Status)
+{
+    switch (Status)
+    {
+    case battle::LocalSignalStatus::Ready:
+        return {};
+    case battle::LocalSignalStatus::OutOfRange:
+        return LOCTEXT("LocalSignalTooFar", "Слишком далеко от полка. Подойдите ближе для прямого приказа.");
+    case battle::LocalSignalStatus::NoOfficer:
+        return LOCTEXT("NeedControlledOfficer", "Возьмите управление офицером.");
+    case battle::LocalSignalStatus::NoRegiment:
+        return LOCTEXT("NeedLivingRegiment", "Выберите полк, в котором остались бойцы.");
+    case battle::LocalSignalStatus::EnemyRegiment:
+    case battle::LocalSignalStatus::OutsideCommand:
+        return LOCTEXT("RegimentOutsideCommand", "Этот полк не подчиняется выбранному офицеру.");
+    }
+    return {};
+}
+
+FText LocalSignalText(const battle::LocalSignalAssessment& Signal)
+{
+    if (Signal.status != battle::LocalSignalStatus::Ready && Signal.status != battle::LocalSignalStatus::OutOfRange)
+        return LocalSignalBlocker(Signal.status);
+    FNumberFormattingOptions Metres;
+    Metres.SetMaximumFractionalDigits(1);
+    return FText::Format(LOCTEXT("LocalSignalDistance", "До полка {0} м · радиус {1} м"),
+        FText::AsNumber(Signal.distance_m, &Metres), FText::AsNumber(Signal.range_m, &Metres));
+}
+
 FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     battle::RegimentId RegimentId, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
     std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext)
@@ -748,8 +825,20 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     const auto* Regiment = battle::FindRegiment(World, RegimentId);
     if (!Regiment || !HasLivingUnit(World, *Regiment))
         return LOCTEXT("NeedLivingRegiment", "Выберите полк, в котором остались бойцы.");
-    if (Regiment->team != 0 || !battle::CanCommandRegiment(World, Officer->id, RegimentId))
+    if (Regiment->team != 0 || !CanSelectRegiment(World, Officer->id, RegimentId))
         return LOCTEXT("RegimentOutsideCommand", "Этот полк не подчиняется выбранному офицеру.");
+
+    const auto Follow = IntendedFollow(World, *Regiment, Officer->id, Pending);
+    const auto RequestedFollow = Order == ERegimentPlayerOrder::FollowRearRank
+        ? battle::RegimentFollowPosition::RearRank : battle::RegimentFollowPosition::BehindOfficer;
+    const bool bStopFollow = (Order == ERegimentPlayerOrder::Follow || Order == ERegimentPlayerOrder::FollowRearRank) &&
+        Follow == RequestedFollow;
+    if (World.scenario.rules.local_player_signals && !bStopFollow)
+    {
+        const auto Blocker = LocalSignalBlocker(battle::AssessLocalSignal(World, Officer->id, RegimentId).status);
+        if (!Blocker.IsEmpty())
+            return Blocker;
+    }
 
     if (Cursor && !battle::Finite(*Cursor))
         Cursor.reset();
@@ -760,14 +849,14 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         Command.regiment = RegimentId;
         Pending.push_back({World.tick, NextSequence++, Command});
     };
-    const auto SetFollow = [&](bool bEnable)
+    const auto SetFollow = [&](bool bEnable, battle::RegimentFollowPosition Position = battle::RegimentFollowPosition::BehindOfficer)
     {
         battle::Command Command;
         Command.kind = battle::CommandKind::SetRegimentFollowing;
         Command.follow_enabled = bEnable;
+        Command.follow_position = Position;
         Queue(Command);
     };
-    const bool bFollowing = WillFollow(World, *Regiment, Officer->id, Pending);
     const bool bDeploying = battle::IsDeploying(World, *Regiment);
 
     switch (Order)
@@ -788,6 +877,8 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     }
     case ERegimentPlayerOrder::Line:
     case ERegimentPlayerOrder::Column:
+    case ERegimentPlayerOrder::NarrowFrontage:
+    case ERegimentPlayerOrder::WidenFrontage:
     case ERegimentPlayerOrder::Wedge:
     case ERegimentPlayerOrder::Square:
     case ERegimentPlayerOrder::Testudo:
@@ -800,52 +891,84 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         if (bDeploying)
             return LOCTEXT("ReformDuringDeployment", "Дождитесь окончания развёртывания.");
 
-        const auto Authored = std::ranges::find(World.scenario.regiments, RegimentId, &battle::RegimentSpec::id);
-        if (Authored == World.scenario.regiments.end())
-            return LOCTEXT("NoAuthoredFormation", "Для этого полка не задан строй.");
-        using ShapeType = battle::FormationShape;
-        const auto Shape = Order == ERegimentPlayerOrder::Wedge ? ShapeType::Wedge
-            : Order == ERegimentPlayerOrder::Square ? ShapeType::Square
-            : Order == ERegimentPlayerOrder::Testudo ? ShapeType::Testudo
-            : Order == ERegimentPlayerOrder::Circle ? ShapeType::Circle : ShapeType::Rectangle;
-        const auto Special = RegimentSpecialFormationBit(Order);
-        if (Special && !(SpecialFormations(World, *Regiment, FormationContext) & Special))
-            return LOCTEXT("FormationNotAvailable", "Этот строй недоступен выбранному полку.");
-        const bool bLine = Order == ERegimentPlayerOrder::Line;
-        auto Formation = Order == ERegimentPlayerOrder::Column
-            ? battle::TravelColumnFormation(Authored->formation) : Authored->formation;
         const auto Living = std::ranges::count_if(Regiment->units, [&](battle::UnitId Id)
         {
             const auto* Unit = battle::FindUnit(World, Id);
             return Unit && Unit->alive;
         });
-        Formation.columns = std::min(Formation.columns, uint32(Living));
-        if (Shape == ShapeType::Testudo)
-            Formation.columns = uint32(FMath::CeilToInt(FMath::Sqrt(double(Living))));
-        if (!Special && battle::UsesLinearInfantry(World, *Regiment))
-            Formation = battle::LinearInfantryFormation(Authored->formation, uint32(Living), bLine);
-        Formation.shape = Shape;
         const auto* PendingReform = MostRecentCommand(Pending, World.tick, RegimentId, battle::CommandKind::ReformRegiment);
-        if (Formation == (PendingReform ? PendingReform->formation : Regiment->formation))
+        const auto& Current = PendingReform ? PendingReform->formation : Regiment->formation;
+        using ShapeType = battle::FormationShape;
+        const auto Special = RegimentSpecialFormationBit(Order);
+        const bool bLine = Order == ERegimentPlayerOrder::Line;
+        const bool bWiden = Order == ERegimentPlayerOrder::WidenFrontage;
+        const bool bAdjustFrontage = bWiden || Order == ERegimentPlayerOrder::NarrowFrontage;
+        auto Formation = Current;
+        if (bAdjustFrontage)
+        {
+            if (Current.shape != ShapeType::Rectangle)
+                return LOCTEXT("FrontageRequiresRectangle", "Для изменения ширины сначала постройте полк в линию или колонну.");
+            if (std::ranges::any_of(Regiment->units, [&](battle::UnitId Id)
+                {
+                    const auto* Unit = battle::FindUnit(World, Id);
+                    return Unit && battle::IsSiegeEngine(Unit->platform);
+                }))
+                return LOCTEXT("ArtilleryFixedFrontage", "Орудия батареи стоят в один ряд.");
+
+            const uint32 MaxFiles = uint32(Living);
+            const uint32 Files = FMath::Clamp(Current.columns, 1u, MaxFiles);
+            if (bWiden && Files == MaxFiles)
+                return LOCTEXT("FrontageAtMaximum", "Каждый боец уже занимает место в первой шеренге.");
+            if (!bWiden && Files == 1)
+                return LOCTEXT("FrontageAtMinimum", "Полк уже выстроен по одному.");
+            Formation.columns = bWiden ? Files + 1 : Files - 1;
+        }
+        else
+        {
+            const auto Authored = std::ranges::find(World.scenario.regiments, RegimentId, &battle::RegimentSpec::id);
+            if (Authored == World.scenario.regiments.end())
+                return LOCTEXT("NoAuthoredFormation", "Для этого полка не задан строй.");
+            if (Special && !(SpecialFormations(World, *Regiment, FormationContext) & Special))
+                return LOCTEXT("FormationNotAvailable", "Этот строй недоступен выбранному полку.");
+            const auto Shape = Order == ERegimentPlayerOrder::Wedge ? ShapeType::Wedge
+                : Order == ERegimentPlayerOrder::Square ? ShapeType::Square
+                : Order == ERegimentPlayerOrder::Testudo ? ShapeType::Testudo
+                : Order == ERegimentPlayerOrder::Circle ? ShapeType::Circle : ShapeType::Rectangle;
+            Formation = Order == ERegimentPlayerOrder::Column
+                ? battle::TravelColumnFormation(Authored->formation) : Authored->formation;
+            Formation.columns = std::min(Formation.columns, uint32(Living));
+            if (Shape == ShapeType::Testudo)
+                Formation.columns = uint32(FMath::CeilToInt(FMath::Sqrt(double(Living))));
+            if (!Special && battle::UsesLinearInfantry(World, *Regiment))
+                Formation = battle::LinearInfantryFormation(Authored->formation, uint32(Living), bLine);
+            Formation.shape = Shape;
+        }
+        if (Formation == Current)
             return LOCTEXT("FormationAlreadySet", "Этот строй уже выбран.");
-        if (!CanReformHere(World, *Regiment, Formation))
+        if (!battle::CanReformRegimentHere(World, *Regiment, Formation))
             return LOCTEXT("FormationObstructed", "Здесь недостаточно места для выбранного строя.");
 
         battle::Command Command;
         Command.kind = battle::CommandKind::ReformRegiment;
         Command.formation = Formation;
         Queue(Command);
+        if (bAdjustFrontage)
+            return FText::Format(LOCTEXT("FrontageOrdered", "Позиций по фронту — {0}."), FText::AsNumber(Formation.columns));
         if (Special)
-            return FText::Format(LOCTEXT("SpecialFormationOrdered", "Новый строй — {0}."), FormationName(Shape));
+            return FText::Format(LOCTEXT("SpecialFormationOrdered", "Новый строй — {0}."), FormationName(Formation.shape));
         return bLine ? LOCTEXT("LineOrdered", "Приказано развернуться в линию.")
                      : LOCTEXT("ColumnOrdered", "Приказано построиться в колонну.");
     }
     case ERegimentPlayerOrder::Follow:
-        if (!bFollowing && (Regiment->panic || Regiment->melee_engaged || bDeploying))
+    case ERegimentPlayerOrder::FollowRearRank:
+        if (!bStopFollow && (Regiment->panic || Regiment->melee_engaged || bDeploying))
             return FormationOrderBlocker(World, *Regiment);
-        SetFollow(!bFollowing);
-        return bFollowing ? LOCTEXT("FollowStopped", "Следование отменено.")
-                          : LOCTEXT("FollowStarted", "Приказано следовать за офицером.");
+        SetFollow(!bStopFollow, RequestedFollow);
+        if (bStopFollow)
+            return LOCTEXT("FollowStopped", "Следование отменено.");
+        return Order == ERegimentPlayerOrder::FollowRearRank
+            ? LOCTEXT("FollowRearStarted", "Полк займёт строй перед вами. Нажмите клавишу движения вперёд, чтобы начать марш.")
+            : LOCTEXT("FollowStarted", "Приказано следовать за офицером.");
 
     case ERegimentPlayerOrder::Skirmishers:
     {
@@ -855,7 +978,9 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         const bool bEnabled = PendingScreen ? PendingScreen->skirmishers_enabled : Regiment->skirmishers_enabled;
         if (!bEnabled)
         {
-            if (Regiment->panic || bDeploying || Regiment->melee_engaged || !battle::Commander(World, RegimentId))
+            if (!battle::Commander(World, RegimentId))
+                return LOCTEXT("SkirmishersNeedCaptain", "Для выдвижения застрельщиков нужен командир полка.");
+            if (Regiment->panic || bDeploying || Regiment->melee_engaged)
                 return LOCTEXT("SkirmishersUnavailable", "Полк сейчас не может выдвинуть застрельщиков.");
             if (!std::ranges::any_of(Regiment->units, [&](battle::UnitId Id)
                 {
@@ -925,7 +1050,7 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
             Order == ERegimentPlayerOrder::HoldLine ? battle::OrderType::HoldLine : battle::OrderType::Hold;
         Direct.point = Regiment->pose.position;
     }
-    if (bFollowing)
+    if (Follow && !World.scenario.rules.local_player_signals)
         SetFollow(false);
     Queue(Command);
     return {};
@@ -937,6 +1062,7 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
     const auto* Anchor = battle::FindRegiment(World, Reference);
     const auto Owned = Regiments(World, World.controlled);
     if (!Anchor || std::ranges::find(Owned, Reference) == Owned.end() ||
+        (bGroup && !battle::CanCommandRegiment(World, World.controlled, Reference)) ||
         !battle::Finite(Begin) || (End && !battle::Finite(*End)))
         return {};
 
@@ -969,7 +1095,8 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
     const auto Translation = Destination.position - Anchor->pose.position;
     for (auto Id : Owned)
     {
-        if (Id != Reference && (!bGroup || !Group || Parent(Id) != Group))
+        if (Id != Reference && (!bGroup || !Group || Parent(Id) != Group ||
+            !battle::CanCommandRegiment(World, World.controlled, Id)))
             continue;
         Members.push_back(Id);
         const auto* Regiment = battle::FindRegiment(World, Id);
@@ -1204,6 +1331,14 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
     battle::MovementPace Pace, std::vector<battle::CommandEnvelope>& Pending, uint64& Sequence,
     const battle::NavigationService& Navigation)
 {
+    if (World.scenario.rules.local_player_signals)
+        for (const auto& Route : Routes)
+        {
+            const auto Blocker = LocalSignalBlocker(battle::AssessLocalSignal(World, World.controlled, Route.Id).status);
+            if (!Blocker.IsEmpty())
+                return Blocker;
+        }
+
     std::vector<FManeuverRoute> Checked(Routes.begin(), Routes.end());
     CheckManeuverConflicts(World, Navigation, Checked, Type, Pace, Pending);
     const FManeuverConflict* First = nullptr;
@@ -1238,7 +1373,8 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
     const uint64 ManeuverGroup = Routes.size() > 1 ? Sequence + 1 : 0;
     for (const auto& Route : Routes)
     {
-        if (const auto* Regiment = battle::FindRegiment(World, Route.Id); WillFollow(World, *Regiment, Officer->id, Pending))
+        if (const auto* Regiment = battle::FindRegiment(World, Route.Id);
+            !World.scenario.rules.local_player_signals && IntendedFollow(World, *Regiment, Officer->id, Pending))
         {
             battle::Command Release;
             Release.kind = battle::CommandKind::SetRegimentFollowing;

@@ -5,6 +5,7 @@
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Input/Events.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "Styling/CoreStyle.h"
@@ -15,6 +16,8 @@ namespace
 {
 const FSlateRoundedBoxBrush Flag(FLinearColor(.018f, .024f, .022f, .92f), 4.f,
     FLinearColor(.35f, .38f, .34f), 1.f);
+const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(.019f, .031f, .051f, .97f), 5.f,
+    FLinearColor(FColor::FromHex(TEXT("EAC483"))), 1.5f);
 
 FLinearColor LineColor(ERegimentFieldLineKind Kind)
 {
@@ -32,6 +35,8 @@ FLinearColor LineColor(ERegimentFieldLineKind Kind)
     case ERegimentFieldLineKind::FireMelee: return FLinearColor(FColor::FromHex(TEXT("D493FF")));
     case ERegimentFieldLineKind::FireRisk: return FLinearColor(FColor::FromHex(TEXT("FFAA59")));
     case ERegimentFieldLineKind::FireBlocked: return FLinearColor(FColor::FromHex(TEXT("CA7771")));
+    case ERegimentFieldLineKind::ArtillerySector: return FLinearColor(.97f, .70f, .28f, .62f);
+    case ERegimentFieldLineKind::ArtilleryForecast: return FLinearColor(1.f, .82f, .43f);
     default: return FLinearColor(FColor::FromHex(TEXT("7AE5D6")));
     }
 }
@@ -66,20 +71,50 @@ void SRegimentFieldOverlay::Construct(const FArguments& Args)
     Owner = Args._Owner;
     Lines = Args._Lines;
     Cards = Args._Cards;
-    SetVisibility(EVisibility::HitTestInvisible);
+    SetVisibility(TAttribute<EVisibility>::CreateLambda([Weak = Owner]
+    {
+        const auto* Battle = Cast<ARegimentBattleField>(Weak.Get());
+        return Battle && Battle->CanSelectBattleMarker() ? EVisibility::Visible : EVisibility::HitTestInvisible;
+    }));
     ForceVolatile(true);
+}
+
+FReply SRegimentFieldOverlay::OnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+    return SelectMarker(Geometry, Event, false);
+}
+
+FReply SRegimentFieldOverlay::OnMouseButtonDoubleClick(const FGeometry& Geometry, const FPointerEvent& Event)
+{
+    return SelectMarker(Geometry, Event, true);
+}
+
+FReply SRegimentFieldOverlay::SelectMarker(const FGeometry& Geometry, const FPointerEvent& Event, bool bFollowCamera)
+{
+    auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
+    if (!Battle || !Battle->CanSelectBattleMarker() || Event.GetEffectingButton() != EKeys::LeftMouseButton)
+        return FReply::Unhandled();
+    const auto Point = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition());
+    const auto* Hit = MarkerHits.FindByPredicate([Point](const auto& Marker) { return Marker.Bounds.IsInside(Point); });
+    if (!Hit)
+        return FReply::Unhandled();
+    Battle->SelectRegimentCard(Hit->Id, bFollowCamera);
+    return FReply::Handled();
 }
 
 int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
     FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const
 {
+    MarkerHits.Reset();
     const auto* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
     const auto* Controller = World ? World->GetFirstPlayerController() : nullptr;
     if (!Controller)
         return Layer;
     const auto Segments = Lines ? Lines() : TConstArrayView<FRegimentFieldLine>();
+    const auto* Field = Cast<ARegimentBattleField>(Owner.Get());
+    const auto Artillery = Field ? Field->GetArtilleryLines() : TConstArrayView<FRegimentFieldLine>();
     const auto Units = Cards ? Cards() : TConstArrayView<FRegimentFieldCard>();
-    if (Segments.IsEmpty() && Units.IsEmpty())
+    if (Segments.IsEmpty() && Artillery.IsEmpty() && Units.IsEmpty())
         return Layer;
     int32 Width = 0, Height = 0;
     Controller->GetViewportSize(Width, Height);
@@ -92,6 +127,60 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     Controller->GetPlayerViewPoint(Eye, ViewRotation);
     const FVector ViewDirection = ViewRotation.Vector();
     constexpr double NearDepth = 12.0;
+    const auto Sector = Field ? Field->GetArtillerySector() : TConstArrayView<FVector>();
+    if (Sector.Num() >= 3)
+    {
+        TArray<FSlateVertex> Vertices;
+        TArray<SlateIndex> Indices;
+        Vertices.Reserve(4 * (Sector.Num() - 2));
+        Indices.Reserve(6 * (Sector.Num() - 2));
+        const auto Depth = [&](const FVector& Point) { return FVector::DotProduct(Point - Eye, ViewDirection) - NearDepth; };
+        const auto Transform = Geometry.GetAccumulatedRenderTransform();
+        for (int32 Index = 2; Index < Sector.Num(); ++Index)
+        {
+            const FVector Triangle[] = {Sector[0], Sector[Index - 1], Sector[Index]};
+            TArray<FVector, TInlineAllocator<4>> Clipped;
+            FVector Previous = Triangle[2];
+            double PrevDepth = Depth(Previous);
+            for (const FVector& Point : Triangle)
+            {
+                const double CurrentDepth = Depth(Point);
+                if ((PrevDepth < 0.0) != (CurrentDepth < 0.0))
+                    Clipped.Add(FMath::Lerp(Previous, Point, PrevDepth / (PrevDepth - CurrentDepth)));
+                if (CurrentDepth >= 0.0)
+                    Clipped.Add(Point);
+                Previous = Point;
+                PrevDepth = CurrentDepth;
+            }
+            if (Clipped.Num() < 3)
+                continue;
+            TArray<FVector2D, TInlineAllocator<4>> Projected;
+            for (const auto& Point : Clipped)
+            {
+                FVector2D Pixel;
+                if (Controller->ProjectWorldLocationToScreen(Point, Pixel, true) && !Pixel.ContainsNaN())
+                    Projected.Add(Pixel * Scale);
+            }
+            if (Projected.Num() != Clipped.Num())
+                continue;
+            const SlateIndex First = SlateIndex(Vertices.Num());
+            for (const FVector2D& Pixel : Projected)
+                Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(Transform, FVector2f(Pixel),
+                    FVector2f(.5f, .5f), FVector2f::ZeroVector, FColor(247, 180, 68, 44)));
+            for (int32 Corner = 2; Corner < Projected.Num(); ++Corner)
+            {
+                Indices.Add(First);
+                Indices.Add(SlateIndex(First + Corner - 1));
+                Indices.Add(SlateIndex(First + Corner));
+            }
+        }
+        if (!Indices.IsEmpty())
+        {
+            const auto* Brush = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
+            const auto Resource = FSlateApplication::Get().GetRenderer()->GetResourceHandle(*Brush);
+            FSlateDrawElement::MakeCustomVerts(Elements, Layer, Resource, Vertices, Indices, nullptr, 0, 0);
+        }
+    }
     const auto Stroke = [&](const TArray<FVector2D>& Points, const FLinearColor& Tint, float Thickness)
     {
         FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), Points,
@@ -100,8 +189,9 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             ESlateDrawEffect::None, Tint, true, Thickness);
     };
 
-    for (const auto& Segment : Segments)
+    for (int32 Index = 0; Index < Segments.Num() + Artillery.Num(); ++Index)
     {
+        const auto& Segment = Index < Segments.Num() ? Segments[Index] : Artillery[Index - Segments.Num()];
         FVector FromWorld = Segment.From;
         FVector ToWorld = Segment.To;
         const double FromDepth = FVector::DotProduct(FromWorld - Eye, ViewDirection);
@@ -136,6 +226,29 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
         const auto Kind = Segment.Kind;
         const auto Tint = LineColor(Kind);
         using Line = ERegimentFieldLineKind;
+        if (Kind == Line::ArtillerySector || Kind == Line::ArtilleryForecast)
+        {
+            const auto Trace = [&](FVector2D Start, FVector2D End, float Width)
+            {
+                FSlateDrawElement::MakeLines(Elements, Layer + 1, Geometry.ToPaintGeometry(), {Start, End},
+                    ESlateDrawEffect::None, Tint, true, Width);
+            };
+            if (Kind == Line::ArtillerySector)
+                Trace(VisibleFrom, VisibleTo, 1.15f);
+            else
+            {
+                const double First = Begin * Length;
+                const double Last = Finish * Length;
+                const double Period = FMath::Max(7.0, (Last - First) / 45.0);
+                for (double Offset = FMath::CeilToDouble(First / Period) * Period; Offset < Last; Offset += Period)
+                {
+                    const double End = FMath::Min(Last, Offset + 3.0);
+                    if (End - Offset >= .7)
+                        Trace(From + Direction * Offset, From + Direction * End, 1.55f);
+                }
+            }
+            continue;
+        }
         if (Kind == Line::Blocked || Kind == Line::Pending)
         {
             const double First = Begin * Length;
@@ -177,10 +290,12 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
         }
     }
     const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
+    const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 12);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     TArray<FBox2D, TInlineAllocator<12>> Used;
     const auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
-    const uint64 Focus = Battle ? Battle->GetCameraRegiment() : 0;
+    const uint64 Focus = Battle ? Battle->GetSelectedRegimentCard() : 0;
+    const bool bCanSelect = Battle && Battle->CanSelectBattleMarker();
     const auto* Followed = Units.FindByPredicate([Focus](const auto& Card) { return Card.Id == Focus; });
     for (int32 Index = Followed ? -1 : 0; Index < Units.Num(); ++Index)
     {
@@ -197,16 +312,19 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             : Card.bDisordered ? LOCTEXT("FlagBroken", "Строй нарушен")
             : Card.bContact ? LOCTEXT("FlagContact", "Контакт") : LOCTEXT("FlagReady", "В строю");
         const bool bFocused = Card.Id == Focus;
-        const auto Symbol = bFocused
-            ? FText::Format(LOCTEXT("FocusedFlagRegiment", "{0} · {1}"), Card.Name, State)
-            : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
+        const auto Symbol = bFocused ? Card.Name : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
+        const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
         const FVector2D TextSize = Measure->Measure(Symbol, Font);
-        const FVector2D FlagSize = TextSize + FVector2D(16, 8);
-        const FVector2D At = Point - FVector2D(FlagSize.X * .5, FlagSize.Y + 12);
+        const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;
+        const FVector2D FlagSize(FMath::Max(TextSize.X, DetailSize.X) + 16, TextSize.Y + DetailSize.Y + (bFocused ? 11 : 8));
+        const FVector2D At(FMath::Clamp(Point.X - FlagSize.X * .5, 3.0, FMath::Max(3.0, Size.X - FlagSize.X - 3.0)),
+            Point.Y - FlagSize.Y - 12);
         const FBox2D Bounds(At - FVector2D(3, 3), At + FlagSize + FVector2D(3, 3));
         if (Used.ContainsByPredicate([&Bounds](const auto& Other) { return Other.Intersect(Bounds); }))
             continue;
         Used.Add(Bounds);
+        if (bCanSelect)
+            MarkerHits.Add({Card.Id, Bounds});
         const FLinearColor Tint = bFocused ? FLinearColor(FColor::FromHex(TEXT("EEF4FF"))) :
             Card.bDisordered ? FLinearColor(FColor::FromHex(TEXT("FFAF92"))) :
             Card.bContact ? FLinearColor(FColor::FromHex(TEXT("F4D49A"))) :
@@ -214,11 +332,16 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
         FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
             TArray<FVector2D>{At + FVector2D(4, FlagSize.Y), At + FVector2D(4, FlagSize.Y + 12)},
             ESlateDrawEffect::None, Tint, true, 1.f);
+        const auto& Brush = bFocused ? SelectedFlag : Flag;
         FSlateDrawElement::MakeBox(Elements, Layer + 2, Geometry.ToPaintGeometry(FlagSize, FSlateLayoutTransform(At)),
-            &Flag, ESlateDrawEffect::None, Flag.GetTint(FWidgetStyle()));
+            &Brush, ESlateDrawEffect::None, Brush.GetTint(FWidgetStyle()));
         FSlateDrawElement::MakeText(Elements, Layer + 3,
             Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(At + FVector2D(8, 4))),
             Symbol, Font, ESlateDrawEffect::None, Tint);
+        if (bFocused)
+            FSlateDrawElement::MakeText(Elements, Layer + 3,
+                Geometry.ToPaintGeometry(DetailSize, FSlateLayoutTransform(At + FVector2D(8, 6 + TextSize.Y))),
+                Detail, StatusFont, ESlateDrawEffect::None, FLinearColor(FColor::FromHex(TEXT("BCD1E8"))));
     }
     return Layer + 3;
 }

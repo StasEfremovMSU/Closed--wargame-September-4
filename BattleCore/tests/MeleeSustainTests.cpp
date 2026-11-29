@@ -179,6 +179,71 @@ TEST_CASE("combat.ordinary_rear_files_press_gaps_after_contact_while_drilled_fil
     CHECK(files_pressing(0.f, true) >= 1);
 }
 
+TEST_CASE("combat.displaced_cavalry_closes_the_gap_to_actual_riders") {
+    bool blocked = false;
+    SUBCASE("open ground") {}
+    SUBCASE("wall between the mounted files") { blocked = true; }
+
+    auto scenario = test::Duel(7);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.sustained_melee = scenario.rules.adaptive_battle = true;
+    for (auto &regiment : scenario.regiments) {
+        regiment.formation = {7, 1.20f, .32f};
+        regiment.pose.position = regiment.team ? Vec3{.75f, .55f, 0.f} : Vec3{-.75f, 0.f, 0.f};
+    }
+    for (auto &unit : scenario.units) {
+        const auto &regiment = scenario.regiments[unit.regiment.value - 1];
+        unit.pose = regiment.pose;
+        unit.troop = UnitTroop::Mounted;
+        unit.cavalry = CavalryClass::Heavy;
+        unit.speed = regiment.team ? 6.15f : 6.05f;
+        unit.health = 250.f;
+        unit.weapon.range = 2.35f;
+        unit.weapon.damage = 2.f;
+        unit.weapon.windup_ticks = 4;
+    }
+    if (blocked)
+        scenario.obstacles.push_back({-.12f, -10.f, .12f, 10.f, true, TerrainFeature::Barrier});
+
+    auto created = CreateWorld(scenario, 5);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.tick = 20;
+    const auto initial_pose = world.regiments.front().pose;
+    for (auto &regiment : world.regiments) {
+        regiment.melee_contact_since = 1;
+        regiment.melee_engaged = true;
+    }
+    for (auto &unit : world.units)
+        unit.pose.position.x += unit.regiment.value == 1 ? -.72f : .72f;
+
+    FlatNavigationService navigation;
+    bool hit[2] = {};
+    int contact_ticks = 0;
+    for (int tick = 0; tick < 80; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        contact_ticks += world.regiments.front().melee_engaged && world.regiments.back().melee_engaged;
+        for (const auto &event : world.events) {
+            if (event.kind == EventKind::Hit && !event.projectile)
+                hit[event.source.value <= 7 ? 0 : 1] = true;
+        }
+        for (size_t i = 0; i < world.units.size(); ++i)
+            for (size_t j = 0; j < i; ++j)
+                CHECK(Distance(world.units[i].pose.position, world.units[j].pose.position) >= .638f);
+    }
+    CAPTURE(contact_ticks);
+    if (blocked) {
+        CHECK(contact_ticks == 0);
+        CHECK_FALSE(hit[0]);
+        CHECK_FALSE(hit[1]);
+    } else {
+        CHECK(contact_ticks > 60);
+        CHECK(hit[0]);
+        CHECK(hit[1]);
+        CHECK(world.regiments.front().pose == initial_pose);
+    }
+}
+
 TEST_CASE("combat.engaged_cavalry_circulates_past_the_initial_horse_files") {
     auto world = ContactRows(.88f, true);
     auto replay = world;

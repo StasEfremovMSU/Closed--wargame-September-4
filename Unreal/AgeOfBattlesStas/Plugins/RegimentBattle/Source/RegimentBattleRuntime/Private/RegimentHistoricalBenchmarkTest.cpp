@@ -210,6 +210,37 @@ bool FRegimentWaterlooBenchmarkTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalRangedGapClosureTest, "RegimentBattle.HistoricalBenchmark.RangedGapClosure",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalRangedGapClosureTest::RunTest(const FString&)
+{
+    const struct
+    {
+        FGuid Id;
+        const TCHAR* Name;
+    } Battles[]{{WaterlooId, TEXT("Waterloo")}, {BorodinoId, TEXT("Borodino")}};
+
+    for (const auto& Battle : Battles)
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(FString::Printf(TEXT("%s loads from the historical catalogue"), Battle.Name),
+            RegimentMissionPresets::LoadBuiltIn(Battle.Id, Preset)))
+            continue;
+
+        const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        TestTrue(FString::Printf(TEXT("%s applies the Napoleonic era rules"), Battle.Name), Scenario.rules.linear_infantry);
+        TestTrue(FString::Printf(TEXT("%s closes gaps after ranged casualties"), Battle.Name),
+            Scenario.rules.close_ranged_casualty_gaps);
+
+        Preset.bRegimentTactics = false;
+        const auto TacticsOff = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        TestFalse(FString::Printf(TEXT("%s leaves ranged casualty gaps open with tactics disabled"), Battle.Name),
+            TacticsOff.rules.close_ranged_casualty_gaps);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBorodinoRedoubtTest, "RegimentBattle.HistoricalBenchmark.BorodinoRedoubt",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -241,10 +272,45 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
         {
             ++Guns;
             TestTrue(TEXT("Each cannon starts inside the battery earthworks"), InRedoubt(Unit->pose.position));
+            TestTrue(TEXT("Raevsky's battery has heavy 12-pounder guns"),
+                Unit->field_gun_class == battle::FieldGunClass::Heavy);
             TestTrue(TEXT("Gun positions are aligned along the frontage"),
                 FMath::IsNearlyEqual(Unit->pose.position.x, Battery->pose.position.x, .002f));
+            const auto Forward = battle::Forward(Unit->pose.yaw);
+            TestTrue(TEXT("The gun starts facing the French approach"),
+                Forward.x < -.9f);
+            TestFalse(TEXT("Every gun has a clear firing lane through the centre of the parapet"),
+                battle::EvaluateTerrainShot(Unit->pose.position, Unit->pose.position + Forward * 36.f,
+                    World.scenario.obstacles).blocked);
         }
     TestEqual(TEXT("Raevsky's battery keeps its five field guns"), Guns, 5);
+    int32 FrenchLightGuns = 0;
+    int32 FrenchHeavyGuns = 0;
+    for (const auto& Unit : World.units)
+        if (Unit.platform == battle::BattlePlatform::FieldGun && battle::UnitTeam(World, Unit) != Battery->team)
+            ++(Unit.field_gun_class == battle::FieldGunClass::Light ? FrenchLightGuns : FrenchHeavyGuns);
+    TestEqual(TEXT("The French forward battery deploys two light guns"), FrenchLightGuns, 2);
+    TestEqual(TEXT("The French rear battery retains two heavy guns"), FrenchHeavyGuns, 2);
+
+    const auto* Support = battle::FindRegiment(World, {7});
+    if (!TestTrue(TEXT("Russian line infantry starts with the battery"), Support && Support->team == Battery->team))
+        return false;
+    int32 InsideSupport = 0;
+    for (const auto Id : Support->units)
+        if (const auto* Unit = battle::FindUnit(World, Id); Unit && InRedoubt(Unit->pose.position))
+            ++InsideSupport;
+    TestTrue(TEXT("Most supporting infantry occupies the rear bay of the redoubt"),
+        Support->pose.position.x > Battery->pose.position.x + 20.f && InsideSupport * 4 >= int32(Support->units.size()) * 3);
+
+    const auto* Center = battle::FindRegiment(World, {1});
+    const auto* North = battle::FindRegiment(World, {2});
+    const auto* South = battle::FindRegiment(World, {3});
+    if (!TestTrue(TEXT("The French opening has three infantry commands"), Center && North && South))
+        return false;
+    TestTrue(TEXT("French infantry starts on three distinct approaches"),
+        Center->pose.position.x < Inside->min_x && Center->pose.position.x > -60.f &&
+        Center->pose.position.y > Inside->min_y && Center->pose.position.y < Inside->max_y &&
+        North->pose.position.y < Inside->min_y && South->pose.position.y > Inside->max_y);
     return !HasAnyErrors();
 }
 

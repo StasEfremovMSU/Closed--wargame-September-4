@@ -1,5 +1,7 @@
+#include "../src/LocalMelee.h"
 #include "TestSupport.h"
 #include "battle/Combat.h"
+#include "battle/Formation.h"
 #include "battle/Simulation.h"
 #include "doctest.h"
 using namespace battle;
@@ -212,6 +214,75 @@ TEST_CASE("combat.contact_column_advances_into_an_open_diagonal") {
     }
     CHECK(world.regiments.front().pose == anchor);
     CHECK(FindUnit(world, {2})->pose.position.x > initial.x + .42f);
+}
+
+TEST_CASE("combat.idle_files_answer_sparse_flank_and_rear_contact") {
+    bool rear = false;
+    OrderType order = OrderType::Hold;
+    SUBCASE("flank") {}
+    SUBCASE("rear") { rear = true; }
+    SUBCASE("hold the line") { order = OrderType::HoldLine; }
+    SUBCASE("brace") { order = OrderType::Brace; }
+
+    Scenario scenario;
+    scenario.rules.local_melee = true;
+    scenario.regiments.resize(2);
+    auto &defender = scenario.regiments[0];
+    defender.id = {1};
+    defender.formation = {2, 1.1f, .25f};
+    auto &attacker = scenario.regiments[1];
+    attacker.id = {2};
+    attacker.team = 1;
+    attacker.formation = {1, 1.1f, .25f};
+    attacker.pose = rear ? Pose{{-3.4f, .55f, 0.f}, 0.f}
+                         : Pose{{.55f, 2.30f, 0.f}, -Pi / 2};
+    const auto slots = BuildFormationSlots(defender.formation, defender.pose, 8);
+    for (const auto &slot : slots) {
+        UnitSpec unit;
+        unit.id = {scenario.units.size() + 1};
+        unit.regiment = defender.id;
+        unit.pose = slot;
+        unit.weapon.range = 1.4f;
+        unit.speed = 2.5f;
+        scenario.units.push_back(unit);
+    }
+    UnitSpec enemy;
+    enemy.id = {9};
+    enemy.regiment = attacker.id;
+    enemy.pose = attacker.pose;
+    enemy.weapon.range = 1.4f;
+    scenario.units.push_back(enemy);
+
+    auto result = CreateWorld(scenario, 25);
+    REQUIRE(result);
+    auto &world = result.value;
+    auto &line = world.regiments.front();
+    line.ai_action = order;
+    const auto anchor = line.pose;
+    auto &edge = *FindUnit(world, {rear ? 8u : 4u});
+    auto &neighbor = *FindUnit(world, {rear ? 7u : 6u});
+    const auto initial_edge = edge.pose.position;
+    const auto initial_neighbor = neighbor.pose.position;
+    const auto threat = enemy.pose.position;
+    const LocalMelee initial_contact(world, .05f);
+    REQUIRE(initial_contact.Engaged(line));
+    CHECK(initial_contact.StrikeTarget(edge, line.team) == nullptr);
+
+    for (int tick = 0; tick < 16; ++tick) {
+        const LocalMelee contact(world, .05f);
+        contact.AdvanceLine(world, line, .05f);
+        for (size_t i = 0; i < world.units.size(); ++i)
+            for (size_t j = 0; j < i; ++j)
+                CHECK(Distance(world.units[i].pose.position, world.units[j].pose.position) >= .498f);
+    }
+    CHECK(line.pose == anchor);
+    if (order == OrderType::Hold) {
+        CHECK(Distance(edge.pose.position, threat) < Distance(initial_edge, threat) - .25f);
+        CHECK(Distance(neighbor.pose.position, threat) < Distance(initial_neighbor, threat) - .15f);
+    } else {
+        CHECK(edge.pose.position.y == doctest::Approx(initial_edge.y));
+        CHECK(neighbor.pose.position.y == doctest::Approx(initial_neighbor.y));
+    }
 }
 
 TEST_CASE("combat.separated_line_reassigns_crossed_slots") {
