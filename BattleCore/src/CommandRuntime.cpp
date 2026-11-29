@@ -1013,11 +1013,14 @@ std::vector<Command> PlanScopedAttacks(const World &world, const NavigationServi
     for (const auto id : OwnedRegiments(state.hierarchy, scope->id)) {
         if (addressed_by_courier.contains(id) || !eligible(id))
             continue;
+        if (world.scenario.rules.local_player_signals &&
+            AssessLocalSignal(world, officer, id).status != LocalSignalStatus::Ready)
+            continue;
         const auto &regiment = *FindRegiment(world, id);
         const auto *contact = nearest(regiment);
         if (!contact)
             continue;
-        if (regiment.following_officer == officer) {
+        if (!world.scenario.rules.local_player_signals && regiment.following_officer == officer) {
             Command release;
             release.kind = CommandKind::SetRegimentFollowing;
             release.unit = officer;

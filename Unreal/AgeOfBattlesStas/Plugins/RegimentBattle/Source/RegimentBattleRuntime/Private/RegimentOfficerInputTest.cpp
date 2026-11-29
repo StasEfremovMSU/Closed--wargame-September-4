@@ -52,6 +52,29 @@ bool FRegimentOfficerInputTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRearMarchCueTest, "RegimentBattle.Presentation.RearMarchCue",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRearMarchCueTest::RunTest(const FString&)
+{
+    FRegimentRearMarchCue Cue;
+    const FVector2f Forward(1.f, 0.f);
+    TestFalse(TEXT("Waiting in the command rank is silent"), Cue.Observe(1, {0.f, 0.f}, Forward, false, false));
+    TestFalse(TEXT("Holding advance while the regiment straightens does not sound the cue"),
+        Cue.Observe(1, {0.f, .2f}, Forward, true, false));
+    TestFalse(TEXT("A blocked advance remains silent"), Cue.Observe(1, {0.f, .2f}, Forward, true, true));
+    TestTrue(TEXT("The first real step forward plays the cue"), Cue.Observe(1, {.1f, .2f}, Forward, true, true));
+    TestFalse(TEXT("Holding the command does not repeat it"), Cue.Observe(1, {.2f, .2f}, Forward, true, true));
+    TestFalse(TEXT("A temporary interruption in the same press does not rearm the cue"),
+        Cue.Observe(1, {.2f, .2f}, Forward, true, false));
+    TestFalse(TEXT("Resuming the same advance is silent"), Cue.Observe(1, {.3f, .2f}, Forward, true, true));
+    TestFalse(TEXT("Releasing advance rearms the cue without playing"), Cue.Observe(1, {.3f, .2f}, Forward, false, false));
+    TestTrue(TEXT("A second confirmed advance plays the cue"), Cue.Observe(1, {.4f, .2f}, Forward, true, true));
+    TestFalse(TEXT("Transfer to another regiment does not treat its distant center as movement"),
+        Cue.Observe(2, {100.f, 20.f}, Forward, true, true));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerViewMotionTest, "RegimentBattle.Presentation.OfficerViewMotion",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

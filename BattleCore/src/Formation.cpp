@@ -1,8 +1,10 @@
 #include "battle/Formation.h"
+#include "battle/Control.h"
 #include "CavalryTuning.h"
 #include "LocalMelee.h"
 #include "Routing.h"
 #include "battle/Officers.h"
+#include "battle/command/Services.h"
 #include <array>
 #include <limits>
 #include <map>
@@ -45,7 +47,7 @@ float PaceMultiplier(const World &world, const RegimentState &regiment) {
 float RankRefillSpeed(const UnitState &unit, float pace, float fatigue_factor, bool disordered,
                       float pressure_factor) {
     const float paced_speed = unit.speed * pace;
-    return (IsSiegeEngine(unit.platform) ? std::min(SiegeTravelLimit(unit.platform), paced_speed)
+    return (IsSiegeEngine(unit.platform) ? std::min(SiegeTravelLimit(unit.platform, unit.field_gun_class), paced_speed)
                                         : paced_speed) *
            fatigue_factor * (disordered ? .82f : 1.f) * pressure_factor;
 }
@@ -438,12 +440,23 @@ float SweepLimit(Pose a, Pose end, FormationFootprint af, Pose b, FormationFootp
     if (af.width_m <= 0 || af.depth_m <= 0 || bf.width_m <= 0 || bf.depth_m <= 0)
         return 1;
     auto ax = Forward(a.yaw), ay = Right(a.yaw), bx = Forward(b.yaw), by = Right(b.yaw);
-    bool rotating = std::abs(Angle(end.yaw - a.yaw)) > 0.00001f;
+    const float turn = std::abs(Angle(end.yaw - a.yaw));
+    const bool rotating = turn > .00001f;
+    const auto ex = rotating ? Forward(end.yaw) : ax;
+    const auto ey = rotating ? Right(end.yaw) : ay;
+    const float radius_cap = rotating ? std::hypot(af.width_m, af.depth_m) * .5f : 0.f;
+    const float inverse_cosine = rotating ? 1.f / std::max(.001f, std::cos(.5f * turn)) : 1.f;
+    const std::array axes{ax, ay, bx, by, ex, ey};
+    const auto projected = [&](Vec3 axis, Vec3 forward, Vec3 right) {
+        return .5f * (std::abs(Dot(axis, forward)) * af.depth_m + std::abs(Dot(axis, right)) * af.width_m);
+    };
     float enter = -1e30f, leave = 1e30f;
-    for (auto axis : {ax, ay, bx, by}) {
-        float ra = rotating ? std::hypot(af.width_m, af.depth_m) * .5f
-                            : std::abs(Dot(axis, ax)) * af.depth_m * .5f +
-                                  std::abs(Dot(axis, ay)) * af.width_m * .5f;
+    for (const auto axis : std::span(axes).first(rotating ? 6 : 4)) {
+        float ra = std::abs(Dot(axis, ax)) * af.depth_m * .5f + std::abs(Dot(axis, ay)) * af.width_m * .5f;
+        // If a corner reaches its maximum projection between the endpoints, the closer endpoint
+        // lies within half the turn of that maximum. This bounds the swept rectangle on each axis.
+        if (rotating)
+            ra = std::min(radius_cap, std::max(ra, projected(axis, ex, ey)) * inverse_cosine);
         float rb =
             std::abs(Dot(axis, bx)) * bf.depth_m * .5f + std::abs(Dot(axis, by)) * bf.width_m * .5f;
         float radius = ra + rb;
@@ -712,10 +725,67 @@ void CompleteDeployments(World &w) {
     }
 }
 
+namespace {
+bool ValidReformShape(FormationSpec s) {
+    return s.columns && std::isfinite(s.spacing_m) && s.spacing_m > 0 &&
+           std::isfinite(s.body_radius_m) && s.body_radius_m > 0 &&
+           s.shape <= FormationShape::Circle && ValidSlotStagger(s.slot_stagger);
+}
+
+FormationSpec EffectiveReform(const World &w, const RegimentState &r, FormationSpec s) {
+    if (IsArtilleryBattery(w, r)) {
+        // A battery uses one rank even when the order was generated for infantry.
+        // Keep each gun's clearance from the authored battery layout.
+        s.columns = std::max(1u, uint32_t(std::ranges::count_if(r.units, [&](UnitId member) {
+            const auto *unit = FindUnit(w, member);
+            return unit && unit->alive;
+        })));
+        s.spacing_m = r.formation.spacing_m;
+        s.body_radius_m = r.formation.body_radius_m;
+        s.slot_stagger = 0.f;
+    }
+    if (r.loose_skirmish && !IsDeploying(w, r))
+        OpenSkirmishSpacing(s);
+    return s;
+}
+} // namespace
+
+bool CanReformRegimentHere(const World &w, const RegimentState &r, FormationSpec formation) {
+    if (!ValidReformShape(formation))
+        return false;
+    RegimentState candidate;
+    candidate.id = r.id;
+    candidate.pose = r.pose;
+    candidate.formation = EffectiveReform(w, r, formation);
+    for (auto id : r.units)
+        if (const auto *unit = FindUnit(w, id); unit && unit->alive)
+            candidate.units.push_back(id);
+    if (candidate.units.empty())
+        return false;
+
+    const auto size = Footprint(candidate);
+    if (const auto &field = w.scenario.field_bounds) {
+        const auto forward = Forward(r.pose.yaw);
+        const auto right = Right(r.pose.yaw);
+        const float x_extent = .5f * (std::abs(forward.x) * size.depth_m + std::abs(right.x) * size.width_m);
+        const float y_extent = .5f * (std::abs(forward.y) * size.depth_m + std::abs(right.y) * size.width_m);
+        if (std::abs(r.pose.position.x) + x_extent > field->half_width_m ||
+            std::abs(r.pose.position.y) + y_extent > field->half_height_m)
+            return false;
+    }
+    for (const auto &area : w.scenario.obstacles) {
+        if (!TerrainBlocksMovement(area))
+            continue;
+        const Pose obstacle{{(area.min_x + area.max_x) * .5f, (area.min_y + area.max_y) * .5f, 0.f}, 0.f};
+        if (RectanglesOverlap(candidate.pose, size, obstacle,
+                              {area.max_y - area.min_y, area.max_x - area.min_x}))
+            return false;
+    }
+    return FormationRouteSegmentClear(w, candidate, candidate.pose);
+}
+
 Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
-    if (!s.columns || !std::isfinite(s.spacing_m) || s.spacing_m <= 0 ||
-        !std::isfinite(s.body_radius_m) || s.body_radius_m <= 0 || s.shape > FormationShape::Circle ||
-        !ValidSlotStagger(s.slot_stagger))
+    if (!ValidReformShape(s))
         return Status::InvalidInput;
     auto *r = FindRegiment(w, id);
     if (!r)
@@ -725,20 +795,7 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
             return unit.regiment == r->id && !CanUseFormationShape(s.shape, unit);
         })))
         return Status::InvalidInput;
-    const bool battery = IsArtilleryBattery(w, *r);
-    if (battery) {
-        // A battery uses one rank even when the order was generated for infantry.
-        // Keep each gun's clearance from the authored battery layout.
-        s.columns = std::max(1u, uint32_t(std::ranges::count_if(r->units, [&](UnitId member) {
-            const auto *unit = FindUnit(w, member);
-            return unit && unit->alive;
-        })));
-        s.spacing_m = r->formation.spacing_m;
-        s.body_radius_m = r->formation.body_radius_m;
-        s.slot_stagger = 0.f;
-    }
-    if (r->loose_skirmish && !IsDeploying(w, *r))
-        OpenSkirmishSpacing(s);
+    s = EffectiveReform(w, *r, s);
     if (IsDeploying(w, *r) && (s.columns > r->formation.columns ||
                               s.spacing_m != r->formation.spacing_m ||
                               s.body_radius_m != r->formation.body_radius_m ||
@@ -797,6 +854,7 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
         u->slot_index = uint32_t(i);
         u->slot = r->slots[i];
     }
+    r->ranged_gap_since = 0;
     return Status::Ok;
 }
 float UnitTerrainLimit(const World &w, Vec3 start, Vec3 destination, float radius) {
@@ -862,7 +920,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
         if (!u->skirmisher && u->control != ControlMode::PlayerControlled) {
             speed = std::min(speed, u->speed);
             if (IsSiegeEngine(u->platform))
-                engine_limit = std::min(engine_limit, SiegeTravelLimit(u->platform));
+                engine_limit = std::min(engine_limit, SiegeTravelLimit(u->platform, u->field_gun_class));
         }
     }
     speed = std::min(speed * pace, engine_limit);
@@ -879,7 +937,14 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
     return speed * (1.f - .35f * r.fatigue) * (r.disordered ? .70f : 1.f);
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r) {
-    return FormationSpeedAtPace(w, r, PaceMultiplier(w, r));
+    const float speed = FormationSpeedAtPace(w, r, PaceMultiplier(w, r));
+    if (r.follow_position == RegimentFollowPosition::RearRank)
+        if (const auto *officer = FindUnit(w, r.following_officer); officer && officer->alive) {
+            const float sustainable = std::min(speed, .85f * officer->speed);
+            return officer->rear_rank_march ? std::min(sustainable, Length(officer->desired_velocity))
+                                           : sustainable;
+        }
+    return speed;
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r, OrderType type, MovementPace pace) {
     return FormationSpeedAtPace(w, r, type == OrderType::FallBack ? .5f : OrderedPaceMultiplier(pace));
@@ -1098,6 +1163,84 @@ void FinishMarchDetour(RegimentState &regiment, const MarchLane &lane) {
             break;
     }
 }
+std::vector<RegimentEscort> RegimentEscorts(const World &w) {
+    if (!w.command_state)
+        return {};
+    const auto &hierarchy = w.command_state->hierarchy;
+    const auto *rear_rank = ReadyRearRankRegiment(w);
+    if (!w.scenario.rules.local_player_signals && !rear_rank)
+        return {};
+    const auto officer = [&](OfficerId id) -> const OfficerSpec * {
+        const auto found = std::ranges::lower_bound(w.officers, id, {}, &OfficerSpec::id);
+        return found != w.officers.end() && found->id == id ? &*found : nullptr;
+    };
+    std::vector<RegimentEscort> escorts;
+    for (const auto &assignment : hierarchy.support) {
+        const bool standard = assignment.duty == command::SupportDuty::StandardBearer;
+        if (!standard && assignment.duty != command::SupportDuty::Musician)
+            continue;
+        const auto *leaf = command::FindNode(hierarchy, assignment.command);
+        const auto *staff = officer(assignment.officer);
+        if (!leaf || leaf->level != command::Level::Regiment || !staff ||
+            staff->role != (standard ? 3u : 4u) ||
+            (!w.scenario.rules.local_player_signals && leaf->regiment != rear_rank->id))
+            continue;
+        const auto *leader = officer(leaf->commander);
+        const auto *commander = rear_rank && rear_rank->id == leaf->regiment
+            ? FindUnit(w, rear_rank->following_officer) : (leader ? FindUnit(w, leader->unit) : nullptr);
+        const auto *member = FindUnit(w, staff->unit);
+        if (!commander || !commander->alive ||
+            (commander->regiment != leaf->regiment && (!rear_rank || rear_rank->id != leaf->regiment)) ||
+            !member || !member->alive || member->regiment != leaf->regiment ||
+            member->control != ControlMode::FormationControlled || member->skirmisher ||
+            member->skirmisher_returning)
+            continue;
+        escorts.push_back({member, commander, standard ? 1.f : -1.f, 0.f});
+    }
+    std::ranges::sort(escorts, {}, [](const auto &escort) {
+        return std::pair{escort.member->regiment, escort.member->id};
+    });
+    const auto repeated = std::ranges::unique(escorts, {}, &RegimentEscort::member);
+    escorts.erase(repeated.begin(), repeated.end());
+    std::array<unsigned, 2> rows{};
+    RegimentId previous;
+    for (auto &escort : escorts) {
+        if (escort.member->regiment != previous) {
+            previous = escort.member->regiment;
+            rows = {};
+        }
+        escort.row = float(rows[escort.side > 0.f]++);
+    }
+    return escorts;
+}
+
+Pose EscortStation(const World &w, const RegimentState &r, const UnitState &member,
+                   const RegimentEscort &escort) {
+    const auto &leader = *escort.leader;
+    const float radius = r.formation.body_radius_m;
+    const float aside = std::max(1.15f, 2.f * radius + .35f);
+    // Nearby posts are usable only on the designated side of the leader.
+    if (leader.control == ControlMode::FormationControlled && escort.row == 0.f &&
+        Dot(member.slot.position - leader.pose.position, Right(leader.pose.yaw)) * escort.side > radius &&
+        Distance(leader.pose.position, member.slot.position) <= aside + .65f)
+        return member.slot;
+    auto station = leader.pose;
+    if (r.follow_position == RegimentFollowPosition::RearRank && r.following_officer == leader.id) {
+        station.yaw = r.pose.yaw;
+        station.position = station.position + Right(station.yaw) * (escort.side * aside) -
+                           Forward(station.yaw) * (escort.row * (2.f * radius + .55f));
+    } else
+        station.position = station.position + Right(station.yaw) * (escort.side * aside) -
+                           Forward(station.yaw) * (.65f + escort.row * (2.f * radius + .55f));
+    station.position.z = member.slot.position.z;
+    if (const auto &bounds = w.scenario.field_bounds) {
+        const float x = std::max(0.f, bounds->half_width_m - radius);
+        const float y = std::max(0.f, bounds->half_height_m - radius);
+        station.position.x = std::clamp(station.position.x, -x, x);
+        station.position.y = std::clamp(station.position.y, -y, y);
+    }
+    return station;
+}
 } // namespace
 
 void AdvanceFormations(World &w, float dt) {
@@ -1114,6 +1257,7 @@ void AdvanceFormations(World &w, float dt) {
     }
 }
 void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
+    const auto escort_assignments = RegimentEscorts(w);
     std::vector<size_t> order(w.regiments.size());
     std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
@@ -1190,8 +1334,14 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool ordered_retreat = IsWithdrawing(r.ai_action);
         const bool withdrawing = ordered_retreat || evading;
         const bool locked = !deploying && contact && contact->Engaged(r) && !r.panic && !withdrawing;
+        std::span<const RegimentEscort> escorts;
+        if (!escort_assignments.empty() && !deploying && !withdrawing && !r.panic) {
+            const auto assigned = std::ranges::equal_range(escort_assignments, r.id, {},
+                [](const auto &escort) { return escort.member->regiment; });
+            escorts = {assigned.begin(), assigned.end()};
+        }
         if (locked)
-            contact->AdvanceLine(w, r, dt);
+            contact->AdvanceLine(w, r, dt, escorts);
         const bool contact_just_ended = r.separate_since && r.separate_since == w.tick &&
                                        !r.panic && !withdrawing;
         // Tactical casualties leave unoccupied slots until the formation actually reforms.
@@ -1201,8 +1351,33 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             formation.columns = std::min(formation.columns, uint32_t(r.units.size()));
             ReformRegiment(w, r.id, formation);
         }
+        if (r.ranged_gap_since && w.scenario.rules.close_ranged_casualty_gaps &&
+            !r.panic && !deploying && !withdrawing && !r.melee_engaged &&
+            (!contact || !contact->Engaged(r)) && !IsRecoveringFromMelee(w, r)) {
+            // Give survivors a moment to react and group closely spaced casualties into one reflow.
+            constexpr Tick CloseAfterTicks = 32;
+            constexpr Tick RetryAfterTicks = 10;
+            const auto elapsed = w.tick - std::min(w.tick, r.ranged_gap_since);
+            if (elapsed >= CloseAfterTicks && (elapsed - CloseAfterTicks) % RetryAfterTicks == 0) {
+                auto formation = r.formation;
+                formation.columns = std::min(formation.columns, uint32_t(r.units.size()));
+                if (CanReformRegimentHere(w, r, formation)) {
+                    // The new footprint fits inside the old one, so the existing detour remains valid.
+                    auto march_lane = std::move(r.march_lane);
+                    ReformRegiment(w, r.id, formation);
+                    r.march_lane = std::move(march_lane);
+                }
+            }
+        }
         if (!contact || !ordered_retreat)
             r.retreat_waypoint.reset();
+        if (r.ai_action == OrderType::MoveTo && !shared_step[index] &&
+            (!r.march_lane || r.march_lane->detour.empty())) {
+            while (r.waypoint < r.route.size() && r.route[r.waypoint] == r.pose) {
+                ++r.waypoint;
+                r.march_lane.reset();
+            }
+        }
         const bool has_waypoint = r.waypoint < r.route.size();
         const bool can_detour = has_waypoint && r.ai_action == OrderType::MoveTo &&
                                 !deploying && !locked && !r.panic && !shared_step[index];
@@ -1251,6 +1426,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             float movement_budget = speed * dt;
             float wheel_radius = 0.f;
             float rank_budget = movement_budget;
+            if (r.follow_position == RegimentFollowPosition::RearRank) {
+                const float post_radius = Distance(r.pose.position, RearRankCommandPost(r).position);
+                turn_limit = std::min(turn_limit, movement_budget / post_radius);
+            }
             if (regiment_tactics && !r.panic && speed > 0.f && requested_turn != 0.f) {
                 const auto footprint = Footprint(r);
                 wheel_radius = std::hypot(footprint.width_m * .5f - r.formation.body_radius_m,
@@ -1410,14 +1589,24 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 contact->AdvanceSkirmisher(*u, r, dt);
                 continue;
             }
-            if (locked && (!HasOutwardRanks(r.formation.shape) || IsAtFormationPost(r, *u)))
+            const auto *escort = FindRegimentEscort(escorts, id);
+            if (locked && !escort &&
+                (!HasOutwardRanks(r.formation.shape) || IsAtFormationPost(r, *u)))
                 continue;
             if (contact && contact->HoldForWindup(*u))
                 continue;
             const auto from = u->pose.position;
-            const auto goal = yield_for_officer ? contact->OfficerClearanceGoal(*u, r) : u->slot.position;
+            const auto station = escort ? EscortStation(w, r, *u, *escort) : u->slot;
             float refill_speed = RankRefillSpeed(*u, pace, fatigue_factor, disordered,
                                                 1.f - .35f * r.artillery_pressure);
+            if (escort && station != u->slot && contact) {
+                const float escort_speed = escort->leader->control == ControlMode::PlayerControlled
+                    ? u->speed * 1.1f * fatigue_factor : refill_speed;
+                contact->AdvanceEscort(*u, station, escort_speed, dt);
+                continue;
+            }
+            const auto goal = yield_for_officer && !escort ? contact->OfficerClearanceGoal(*u, r)
+                                                         : station.position;
             if (locked)
                 refill_speed *= .65f;
             // A unit already in place has no terrain segment to traverse. Preserve the

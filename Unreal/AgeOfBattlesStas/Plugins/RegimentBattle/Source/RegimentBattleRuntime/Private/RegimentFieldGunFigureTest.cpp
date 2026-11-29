@@ -78,4 +78,136 @@ bool FRegimentFieldGunFigureTest::RunTest(const FString&)
         RegimentFieldGun::RecoilAt(3.0) > 0.0 && RegimentFieldGun::RecoilAt(10.0) == 0.0);
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldGunTrainTest,
+    "RegimentBattle.Presentation.FieldGunTrain",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFieldGunTrainTest::RunTest(const FString&)
+{
+    using F = ERegimentAncientFeature;
+    using P = battle::BattlePlatform;
+    using namespace RegimentFieldGun;
+    TestTrue(TEXT("Napoleonic field guns receive a train"), HasTrain(P::FieldGun, TEXT("napoleonic")));
+    TestFalse(TEXT("Ancient siege engines never receive an artillery train"), HasTrain(P::Catapult, TEXT("ancient")) ||
+        HasTrain(P::Ballista, TEXT("ancient")));
+    TestFalse(TEXT("Napoleonic infantry never receive an artillery train"), HasTrain(P::None, TEXT("napoleonic")));
+    TestTrue(TEXT("Every gun in the authored single-rank battery has room for a train"),
+        StagesTrainBehindSlot(0, 4, 4) && StagesTrainBehindSlot(3, 4, 4));
+    TestTrue(TEXT("A legacy deeper battery stages trains only behind the last gun in each file"),
+        !StagesTrainBehindSlot(0, 3, 4) && StagesTrainBehindSlot(1, 3, 4) && StagesTrainBehindSlot(3, 3, 4));
+
+    const auto Limber = BuildTrainVehicle(ETrainVehicle::Limber);
+    const auto Caisson = BuildTrainVehicle(ETrainVehicle::Caisson);
+    if (!TestTrue(TEXT("Each vehicle has visible paired draft horses"), Limber.Count(F::Horse) == 2 && Caisson.Count(F::Horse) == 2))
+        return false;
+    TestEqual(TEXT("The limber has one pair of spoked wheels"), Limber.Count(F::WheelRim), 2);
+    TestEqual(TEXT("The caisson has its own rear axle behind the front wheels"), Caisson.Count(F::WheelRim), 4);
+    TestTrue(TEXT("The box-bodied caisson is longer than the limber"), Caisson.Bounds.GetSize().X > Limber.Bounds.GetSize().X + 80.0);
+
+    const auto Gun = BuildRegimentAncientPlatform(P::FieldGun);
+    const auto LightGun = BuildLightGun(false);
+    const auto LimberedGun = BuildLightGun(true);
+    TestEqual(TEXT("A deployed light gun has its firing crew"), LightGun.Count(F::EngineCrew), 2);
+    TestEqual(TEXT("The limbered gun shows a paired draft team"), LimberedGun.Count(F::Horse), 2);
+    TestEqual(TEXT("The limbered gun has wheels on both carriages"), LimberedGun.Count(F::WheelRim), 4);
+    TestEqual(TEXT("Moving light guns do not show a second stationary crew"), LimberedGun.Count(F::EngineCrew), 0);
+    const auto* LightLip = LightGun.Parts.FindByPredicate([](const auto& Part) { return Part.Feature == F::MuzzleLip; });
+    const auto* HeavyLip = Gun.Parts.FindByPredicate([](const auto& Part) { return Part.Feature == F::MuzzleLip; });
+    if (TestNotNull(TEXT("The light gun has its own muzzle ring"), LightLip) &&
+        TestNotNull(TEXT("The heavy gun has its muzzle ring"), HeavyLip))
+    {
+        TestTrue(TEXT("The light piece has a narrower bore"), LightLip->Transform.GetScale3D().X < HeavyLip->Transform.GetScale3D().X);
+        TestTrue(TEXT("The light piece uses the same shot origin"), LightLip->Transform.TransformPosition(
+            FVector(0, 0, .5)).Equals(MuzzleOffset(), .01));
+    }
+    TestTrue(TEXT("The limbered piece fits the battery's width"), LimberedGun.Bounds.GetSize().Y < 280.0);
+    TestTrue(TEXT("The gun carriage extends behind the limber"), LimberedGun.Bounds.Min.X < Limber.Bounds.Min.X - 175.0);
+    const FVector Start(230, -90, 18);
+    const FTransform GunPose(FRotator(0, 63, 0), Start);
+    const auto LimberPose = TrainPose(ETrainVehicle::Limber, Start, GunPose.GetRotation());
+    const auto CaissonPose = TrainPose(ETrainVehicle::Caisson, Start, GunPose.GetRotation());
+    const auto LimberLocal = Limber.Bounds.TransformBy(LimberPose.GetRelativeTransform(GunPose));
+    const auto CaissonLocal = Caisson.Bounds.TransformBy(CaissonPose.GetRelativeTransform(GunPose));
+    TestTrue(TEXT("Horse teams stay clear of neighboring gun files"), LimberLocal.GetSize().Y < 280.0 &&
+        CaissonLocal.GetSize().Y < 280.0);
+    TestTrue(TEXT("The limber is clear of the gun even at full recoil"), LimberLocal.Max.X + 25.0 <
+        Gun.Bounds.Min.X - MaxRecoilCm);
+    TestTrue(TEXT("The caisson has its own space behind the limber"), CaissonLocal.Max.X + 25.0 < LimberLocal.Min.X);
+    // Authored batteries have a 1.7 m body radius and one rank. Their command row is 3.7 m behind the guns.
+    // Reserve another 85 cm for the post tolerance and the clearance around the officer and staff models.
+    constexpr double RearCommandClearance = 455.0;
+    for (const auto Vehicle : {ETrainVehicle::Limber, ETrainVehicle::Caisson})
+    {
+        const auto& Model = Vehicle == ETrainVehicle::Limber ? Limber : Caisson;
+        auto Local = TrainPose(Vehicle, Start, GunPose.GetRotation()).GetRelativeTransform(GunPose);
+        for (const double Pitch : {-20.0, 0.0, 20.0})
+        {
+            Local.SetRotation(FRotator(Pitch, 0, 0).Quaternion());
+            TestTrue(TEXT("Wagon and horse geometry clears the rear command row on level or sloped ground"),
+                Model.Bounds.TransformBy(Local).Max.X < -RearCommandClearance);
+        }
+    }
+    TestTrue(TEXT("Both vehicles face the same way as the gun"), LimberPose.GetRotation().Equals(GunPose.GetRotation()) &&
+        CaissonPose.GetRotation().Equals(GunPose.GetRotation()));
+    const FVector Step(44, 93, 6);
+    TestTrue(TEXT("The support train follows a moving battery without changing its offset"),
+        TrainPose(ETrainVehicle::Caisson, Start + Step, GunPose.GetRotation()).GetTranslation().Equals(
+            CaissonPose.GetTranslation() + Step, .01));
+
+    auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    for (const auto* Figure : {&Limber, &Caisson, &LightGun, &LimberedGun})
+    {
+        int32 Paint = INDEX_NONE;
+        const auto* Mesh = MakeRegimentAncientMesh(*GetTransientPackage(), *Figure, Material, Paint);
+        if (!TestNotNull(TEXT("Each train vehicle bakes into one instanced mesh"), Mesh) ||
+            !TestTrue(TEXT("The wagon retains a team paint section and its render data"),
+                Mesh->GetStaticMaterials().IsValidIndex(Paint) && Mesh->GetRenderData() &&
+                Mesh->GetRenderData()->LODResources.IsValidIndex(0)))
+            continue;
+        const auto& Sections = Mesh->GetRenderData()->LODResources[0].Sections;
+        uint32 Triangles = 0;
+        for (const auto& Section : Sections)
+            Triangles += Section.NumTriangles;
+        TestTrue(TEXT("The wagon and its paired horses have a bounded triangle and material count"),
+            Triangles > 0 && Triangles <= 3500 && Sections.Num() <= 8);
+    }
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldGunTransitionsTest,
+    "RegimentBattle.Presentation.FieldGunTransitions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFieldGunTransitionsTest::RunTest(const FString&)
+{
+    using namespace RegimentFieldGun;
+    using F = ERegimentAncientFeature;
+    const double Started = AdvanceCoupling(0., true, 1.);
+    const double Towed = AdvanceCoupling(Started, true, 20.);
+    const double Unhooking = AdvanceCoupling(Towed, false, 8.);
+    TestTrue(TEXT("The first movement tick starts a gradual hookup"), Started > 0 && Started < .15);
+    TestTrue(TEXT("A sustained move couples the limber"), Towed == 1.0);
+    TestTrue(TEXT("Stopping gradually unhooks the carriage"), Unhooking < Towed && Unhooking > 0.);
+    TestEqual(TEXT("The gun is aimed again before it may fire"), AdvanceCoupling(Towed, false, 41.), 0.);
+    TestTrue(TEXT("The limber starts behind the firing position"), LimberPose(0.).GetTranslation().X < -750.0);
+    TestTrue(TEXT("The limber closes on the carriage"), LimberPose(1.).GetTranslation().IsNearlyZero());
+    TestTrue(TEXT("The completed tow reverses the carriage into the hitch"), CarriagePose(1.).
+        TransformPosition(FVector(-164, 0, 8)).Equals(FVector(-89, 0, 47), 18.0));
+    TestTrue(TEXT("Deployment restores the original shot origin"), CarriagePose(0.).Equals(FTransform::Identity));
+
+    const auto Wheel = BuildWreckPart(EWreckPart::LeftWheel);
+    const auto Barrel = BuildWreckPart(EWreckPart::Barrel);
+    TestTrue(TEXT("The loose wheel is baked independently"), Wheel.Count(F::WheelRim) == 1 &&
+        Wheel.Count(F::MuzzleLip) == 0);
+    TestTrue(TEXT("The detached barrel retains its bore"), Barrel.Count(F::MuzzleLip) == 1 &&
+        Barrel.Count(F::WheelRim) == 0);
+    const auto Left = WreckPose(EWreckPart::LeftWheel, WreckSettleTicks, 1.);
+    const auto Right = WreckPose(EWreckPart::RightWheel, WreckSettleTicks, 1.);
+    TestTrue(TEXT("Loose wheels settle on separate sides"), Left.GetTranslation().Y < -95.0 &&
+        Right.GetTranslation().Y > 95.0);
+    TestTrue(TEXT("Detached barrel changes orientation and location"), !WreckPose(EWreckPart::Barrel, 0., 1.).
+        Equals(WreckPose(EWreckPart::Barrel, WreckSettleTicks, 1.), .1));
+    TestTrue(TEXT("Wreck pieces stop changing and persist"), Left.Equals(WreckPose(EWreckPart::LeftWheel, 1000., 1.)));
+    return !HasAnyErrors();
+}
 #endif

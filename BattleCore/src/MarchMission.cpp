@@ -652,9 +652,15 @@ void AppendHistoricalAreas(std::vector<Obstacle> &areas, MarchTerrain terrain, M
         add(-1.f, -.99f, -.35f, -.74f, T::River);
         add(-.35f, -.99f, .27f, -.65f, T::River);
         add(.27f, -.99f, .82f, -.58f, T::River);
-        redoubt(-.015f, .105f, -.15f, .15f);
-        redoubt(-.125f, -.045f, -.40f, -.24f);
-        redoubt(-.125f, -.045f, .24f, .40f);
+        // Heavy shoulders protect the battery while the broad centre keeps the
+        // firing and approach lanes open. The east end remains a rear entrance.
+        add(-.048f, -.15f, -.025f, -.066f, T::RedoubtFrontBank, true);
+        add(-.048f, .066f, -.025f, .15f, T::RedoubtFrontBank, true);
+        redoubt(-.035f, .120f, -.15f, .15f);
+        // The detached works leave room for each French wing to advance
+        // beside the main redoubt without squeezing through the gun lane.
+        redoubt(-.125f, -.045f, -.49f, -.34f);
+        redoubt(-.125f, -.045f, .34f, .49f);
         add(-.88f, .27f, .73f, .29f, T::Road);
         add(.52f, .65f, .98f, .99f, T::Forest);
         break;

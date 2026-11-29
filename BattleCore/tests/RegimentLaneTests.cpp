@@ -5,6 +5,146 @@
 
 using namespace battle;
 
+TEST_CASE("navigation.a_reached_waypoint_does_not_interrupt_an_allied_traffic_recovery") {
+    auto scenario = test::Duel(6);
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {};
+    scenario.regiments[1].pose = {{1.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[1].team = 0;
+    for (auto &regiment : scenario.regiments)
+        regiment.formation = {2, 1.f, .25f};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &marching = world.regiments.front();
+    auto &intersecting = world.regiments.back();
+    REQUIRE(RectanglesOverlap(marching.pose, Footprint(marching), intersecting.pose, Footprint(intersecting)));
+    const auto start = marching.pose;
+    const Pose finish{{10.f, 0.f, 0.f}, 0.f};
+    marching.ai_action = OrderType::MoveTo;
+    marching.route = {start, finish};
+    AdvanceFormations(world, .05f);
+    CHECK(marching.waypoint == 1u);
+    CHECK(marching.pose == start);
+    REQUIRE(marching.march_lane);
+    CHECK(marching.march_lane->stalled_seconds > 0.f);
+
+    intersecting.pose.position.y = 12.f;
+    for (unsigned tick = 0; tick < 210; ++tick)
+        AdvanceFormations(world, .05f);
+    CHECK(marching.pose == finish);
+    CHECK(marching.waypoint == marching.route.size());
+}
+
+TEST_CASE("navigation.a_cut_off_soldier_rejoins_around_an_allied_column") {
+    bool walled = false;
+    SUBCASE("the soldier can rejoin") {}
+    SUBCASE("a continuous wall still blocks the soldier") { walled = true; }
+    auto scenario = test::Duel(3);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.local_melee = true;
+    scenario.rules.adaptive_battle = true;
+    scenario.field_bounds = TerrainFieldBounds{12.f, 8.f};
+    auto &column = scenario.regiments.front();
+    column.pose = {{-4.f, 0.f, 0.f}, 0.f};
+    column.formation = {3, 1.2f, .25f};
+    column.speed = 1.6f;
+    auto &home = scenario.regiments.back();
+    home.team = column.team;
+    home.pose = {{8.f, 0.f, 0.f}, 0.f};
+    home.formation = {1, 1.2f, .25f};
+    scenario.units.resize(4);
+    for (size_t i = 0; i < 3; ++i)
+        scenario.units[i].pose = column.pose;
+    auto &lost = scenario.units.back();
+    lost.pose = {{-4.6f, 0.f, 0.f}, 0.f};
+    lost.speed = 4.f;
+    if (walled)
+        scenario.obstacles.push_back({6.25f, -8.f, 6.5f, 8.f, true});
+
+    auto created = CreateWorld(scenario, 21);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    const auto &marching = world.regiments.front();
+    const auto *straggler = FindUnit(world, lost.id);
+    REQUIRE(straggler);
+    Order move;
+    move.recipient = marching.id;
+    move.type = OrderType::MoveTo;
+    move.point = {5.f, 0.f, 0.f};
+    move.player_direct = true;
+    REQUIRE(SubmitOrder(world, move) == Status::Ok);
+    bool sidestepped = false;
+    for (int i = 0; i < 300; ++i) {
+        const auto before = straggler->pose.position;
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(Distance(before, straggler->pose.position) < .205f);
+        for (auto id : marching.units)
+            CHECK(Distance(FindUnit(world, id)->pose.position, straggler->pose.position) >= .499f);
+        CHECK_FALSE(RectanglesOverlap(marching.pose, Footprint(marching),
+                                     world.regiments.back().pose, Footprint(world.regiments.back())));
+        sidestepped |= std::abs(straggler->pose.position.y) > .25f;
+        if (walled)
+            CHECK(straggler->pose.position.x <= 6.001f);
+    }
+    REQUIRE(marching.order);
+    CHECK(marching.order->status == OrderStatus::Completed);
+    CHECK(Distance(marching.pose.position, move.point) < .01f);
+    CHECK(sidestepped);
+    if (!walled)
+        CHECK(Distance(straggler->pose.position, straggler->slot.position) < .06f);
+}
+
+TEST_CASE("navigation.a_wide_battalion_can_wheel_before_a_following_battalion") {
+    auto scenario = test::Duel(60);
+    scenario.rules.regiment_tactics = true;
+    const Pose front{};
+    const Pose rear{{-6.f, 0.f, 0.f}, 0.f};
+    const Pose gentle_turn{front.position, .10f};
+    const Pose crossing_turn{front.position, .45f};
+    const FormationFootprint footprint{29.5f, 1.5f};
+    CHECK(SweepLimit(front, gentle_turn, footprint, rear, footprint) == 1.f);
+    CHECK(SweepLimit(front, crossing_turn, footprint, rear, footprint) == 0.f);
+
+    scenario.regiments[0].pose = front;
+    scenario.regiments[1].pose = rear;
+    scenario.regiments[1].team = 0;
+    for (auto &regiment : scenario.regiments) {
+        regiment.formation = {30, 1.f, .25f};
+        regiment.speed = 3.f;
+    }
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 4);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService navigation;
+    for (const auto id : {RegimentId{1}, RegimentId{2}}) {
+        Order march;
+        march.recipient = id;
+        march.type = OrderType::MoveTo;
+        march.point = id.value == 1 ? Vec3{18.f, 1.8f, 0.f} : Vec3{10.f, 0.f, 0.f};
+        if (id.value == 1)
+            march.facing = gentle_turn.yaw;
+        march.player_direct = true;
+        REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    }
+    for (int tick = 0; tick < 400; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        const auto &lead = world.regiments.front();
+        const auto &following = world.regiments.back();
+        REQUIRE_FALSE(RectanglesOverlap(lead.pose, Footprint(lead), following.pose, Footprint(following)));
+    }
+    for (const auto &regiment : world.regiments) {
+        REQUIRE(regiment.order);
+        CHECK(regiment.order->status == OrderStatus::Completed);
+        CHECK(Distance(regiment.pose.position, regiment.order->point) < .01f);
+    }
+}
+
 TEST_CASE("navigation.two_formations_clear_a_pass_and_rejoin_after_a_blocked_exit") {
     Scenario scenario;
     scenario.rules.local_melee = true;
@@ -131,7 +271,10 @@ TEST_CASE("navigation.a_temporarily_blocked_turn_keeps_the_ordered_lane") {
         world.units.back().pose.position.x = x;
     };
 
-    place_ally(1.61f);
+    const auto size = Footprint(marching);
+    const float just_outside = .5f * (size.depth_m * std::abs(std::cos(turning.yaw)) +
+        size.width_m * std::abs(std::sin(turning.yaw)) + Footprint(world.regiments[1]).depth_m);
+    place_ally(just_outside + .002f);
     for (int tick = 0; tick < 13; ++tick)
         REQUIRE(Step(world, {}, {}, navigation));
     CHECK(marching.route == route);
@@ -146,6 +289,84 @@ TEST_CASE("navigation.a_temporarily_blocked_turn_keeps_the_ordered_lane") {
     CHECK(Distance(marching.pose.position, move.point) < .01f);
     CHECK(marching.pose.yaw == doctest::Approx(*move.facing));
     CHECK(marching.order->status == OrderStatus::Completed);
+}
+
+TEST_CASE("navigation.a_stalled_wheel_reaches_its_goal_after_stepping_into_a_turn_pocket") {
+    bool occupied_goal = false;
+    SUBCASE("there is space to recover and finish the march") {}
+    SUBCASE("an occupied goal keeps the original route and command") { occupied_goal = true; }
+    auto scenario = test::Duel(249);
+    scenario.rules.regiment_tactics = true;
+    scenario.field_bounds = TerrainFieldBounds{160.f, 160.f};
+    scenario.regiments[0].pose = {{0.f, 0.f, 0.f}, 2.9815974f};
+    scenario.regiments[1].pose = {{5.583565f, -24.f, 0.f}, Pi};
+    scenario.regiments[1].team = scenario.regiments[0].team;
+    for (auto &regiment : scenario.regiments)
+        regiment.formation = {64, 1.1f, .25f};
+    const Pose ordered_goal{{.65f, -107.3f, 0.f}, Pi / 2.f};
+    if (occupied_goal) {
+        RegimentSpec blocker;
+        blocker.id = {3};
+        blocker.pose = ordered_goal;
+        scenario.regiments.push_back(blocker);
+        UnitSpec unit;
+        unit.id = {scenario.units.size() + 1};
+        unit.name = "occupying ally";
+        unit.regiment = blocker.id;
+        scenario.units.push_back(unit);
+    }
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 21);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &line = world.regiments.front();
+    const auto &ally = world.regiments.back();
+    const Pose blocked_wheel{line.pose.position, ordered_goal.yaw};
+    const auto start = line.pose;
+    const GridNavigationService nav({}, 3.f, 101, 101, {-150.f, -150.f, 0.f});
+    REQUIRE_FALSE(RectanglesOverlap(line.pose, Footprint(line), ally.pose, Footprint(ally)));
+    REQUIRE_FALSE(FormationRouteSegmentClear(world, line, blocked_wheel));
+
+    Order order;
+    order.id = {1};
+    order.recipient = line.id;
+    order.type = OrderType::MoveTo;
+    order.status = OrderStatus::Active;
+    order.point = ordered_goal.position;
+    line.order = order;
+    line.ai_action = OrderType::MoveTo;
+    line.route = {blocked_wheel, ordered_goal};
+    line.march_lane = MarchLane{.waypoint = blocked_wheel, .goal = ordered_goal, .order = order.id,
+        .stalled_seconds = MarchLane::StallSeconds, .detour = {},
+        .recovery_attempts = MarchLane::MaxAttempts};
+
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(line.order->status == OrderStatus::Active);
+    REQUIRE(line.route.size() >= 2);
+    if (occupied_goal) {
+        CHECK(line.route.front() == blocked_wheel);
+        CHECK(line.route.back() == ordered_goal);
+        CHECK(line.decision_tick >= world.tick + 50);
+        for (int i = 0; i < 80; ++i)
+            REQUIRE(Step(world, {}, {}, nav));
+        CHECK(line.pose == start);
+        CHECK(line.order->status == OrderStatus::Active);
+        CHECK(line.order->id == order.id);
+        return;
+    }
+    CHECK(line.route.front().position != start.position);
+    CHECK(line.route.front().yaw == start.yaw);
+    CHECK(line.route.back() == ordered_goal);
+    // Several wheels of a nearly 70 m line run at the pace of the outer file.
+    for (int i = 4800; i > 0 && line.order->status == OrderStatus::Active; --i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE_FALSE(RectanglesOverlap(line.pose, Footprint(line), ally.pose, Footprint(ally)));
+    }
+    CHECK(line.order->status == OrderStatus::Completed);
+    CHECK(Distance(line.pose.position, ordered_goal.position) < .01f);
+    CHECK(line.order->point == order.point);
+    CHECK(line.order->facing == order.facing);
 }
 
 TEST_CASE("navigation.a_player_march_reaches_the_enemy_that_enters_its_destination") {

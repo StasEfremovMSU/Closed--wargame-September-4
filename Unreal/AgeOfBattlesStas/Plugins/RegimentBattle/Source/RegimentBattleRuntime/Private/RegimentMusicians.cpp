@@ -1,0 +1,307 @@
+#include "RegimentMusicians.h"
+
+#include "RegimentAncientFigures.h"
+#include "RegimentBattleAudio.h"
+#include "Math/RotationMatrix.h"
+
+#define LOCTEXT_NAMESPACE "RegimentMusicians"
+
+namespace
+{
+using E = ERegimentInstrument;
+using P = ERegimentAncientPrimitive;
+using M = ERegimentAncientMaterial;
+
+void Add(FRegimentAncientFigure& Figure, P Shape, M Material, FVector At, FVector Size, FRotator Rotation = FRotator::ZeroRotator)
+{
+    const FTransform Pose(Rotation, At, Size);
+    Figure.Parts.Add({Shape, Material, Pose, ERegimentAncientFeature::None});
+    Figure.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Pose);
+}
+
+void Tube(FRegimentAncientFigure& Figure, FVector From, FVector To, double Diameter, M Material,
+    P Shape = P::Disc)
+{
+    Add(Figure, Shape, Material, (From + To) * .5, {Diameter, Diameter, FVector::Distance(From, To)},
+        FRotationMatrix::MakeFromZ(To - From).Rotator());
+}
+
+void Bell(FRegimentAncientFigure& Figure, FVector Start, FVector End, double Diameter, M Material)
+{
+    const FVector Axis = (End - Start).GetSafeNormal();
+    const auto Rotation = FRotationMatrix::MakeFromZ(Axis).Rotator();
+    Tube(Figure, Start, End, Diameter, Material, P::Frustum);
+    Add(Figure, P::Ring, Material, End + Axis, {Diameter * 1.03, Diameter * 1.03, 3.0}, Rotation);
+    Add(Figure, P::Disc, M::Dark, End - Axis * 1.2, {Diameter * .84, Diameter * .84, .75}, Rotation);
+}
+
+void Drum(FRegimentAncientFigure& Figure)
+{
+    Add(Figure, P::Disc, M::Paint, FVector::ZeroVector, {46, 46, 32});
+    for (double Height : {-17., 17.})
+    {
+        Add(Figure, P::Disc, M::Wood, {0, 0, Height}, {49, 49, 4.0});
+        Add(Figure, P::Disc, M::Linen, {0, 0, Height * 1.13}, {44.5, 44.5, 1.8});
+    }
+    for (int32 Index = 0; Index < 6; ++Index)
+    {
+        const double Angle = Index * UE_DOUBLE_PI / 3.;
+        const FVector Upper(FMath::Cos(Angle) * 23.9, FMath::Sin(Angle) * 23.9, 15.);
+        const FVector Lower(FMath::Cos(Angle + UE_DOUBLE_PI / 6.) * 23.9,
+            FMath::Sin(Angle + UE_DOUBLE_PI / 6.) * 23.9, -15.);
+        const FVector Next(FMath::Cos(Angle + UE_DOUBLE_PI / 3.) * 23.9,
+            FMath::Sin(Angle + UE_DOUBLE_PI / 3.) * 23.9, 15.);
+        Tube(Figure, Upper, Lower, 1.9, M::Linen);
+        Tube(Figure, Lower, Next, 1.9, M::Linen);
+    }
+    Tube(Figure, {-16, -14, 20}, {16, 13, 23}, 2.2, M::Wood);
+    Tube(Figure, {-12, 15, 20}, {14, -14, 25}, 2.2, M::Wood);
+}
+
+void Kettles(FRegimentAncientFigure& Figure)
+{
+    // The bowls hang on opposite sides of the withers. A raised yoke clears the neck.
+    constexpr double RackHeight = 32.;
+    constexpr double RackHalfWidth = 24.;
+    for (double Side : {-1., 1.})
+    {
+        const double Span = Side < 0. ? 38. : 32.;
+        const double Center = Side * 45.;
+        Add(Figure, P::Ellipsoid, M::Bronze, {0, Center, -5}, {Span, Span, 34.});
+        Add(Figure, P::Disc, M::Linen, {0, Center, 8}, {Span, Span, 3.});
+        Add(Figure, P::Ring, M::Leather, {0, Center, 7}, {Span + 2., Span + 2., 4.});
+        Tube(Figure, {-15, Center + Side, 11}, {15, Center - Side * 3., 13}, 2.3, M::Wood);
+        Tube(Figure, {-8, Center, 7}, {-8, Side * RackHalfWidth, RackHeight}, 4, M::Leather, P::Block);
+    }
+    Tube(Figure, {-8, -RackHalfWidth, RackHeight}, {-8, RackHalfWidth, RackHeight}, 4, M::Leather, P::Block);
+}
+
+void Shell(FRegimentAncientFigure& Figure, bool bJapanese)
+{
+    const M Body = bJapanese ? M::Ivory : M::Linen;
+    const M Cord = bJapanese ? M::Paint : M::Bronze;
+    Add(Figure, P::Ellipsoid, Body, {7, 0, 0}, {31, 20, 20});
+    Add(Figure, P::Ellipsoid, Body, {24, 0, 2}, {23, 16, 16});
+    Add(Figure, P::Ellipsoid, Body, {34, 0, 4}, {14, 10, 10});
+    Add(Figure, P::Taper, Body, {40, 0, 5}, {11, 10, 14}, FRotator(90, 0, 0));
+    for (int32 Index = 0; Index < 4; ++Index)
+    {
+        const double Diameter = 21. - 3.3 * Index;
+        Add(Figure, P::Ring, bJapanese ? M::Leather : M::Ochre, {8. + 7.3 * Index, 0, 1.2 * Index},
+            {Diameter, Diameter, 1.85}, FRotator(90, 0, 0));
+    }
+    Tube(Figure, {-16, 0, 0}, {-5, 0, 0}, 7., bJapanese ? M::Wood : M::Bronze, P::Frustum);
+    Tube(Figure, {-6, -7, -5}, {31, -4, -2}, 2.9, Cord);
+    Tube(Figure, {-6, 7, -5}, {31, 4, -2}, 2.9, Cord);
+}
+}
+
+ERegimentInstrument RegimentMusicians::Instrument(FStringView Era, FStringView Faction, bool bMounted)
+{
+    if (Era.Equals(TEXT("ancient")))
+    {
+        if (Faction.Equals(TEXT("rome")))
+            return bMounted ? E::StraightTrumpet : E::RomanCornu;
+        if (Faction.Equals(TEXT("sparta")) || Faction.Equals(TEXT("greece")))
+            return bMounted ? E::StraightTrumpet : E::Aulos;
+        if (Faction.Equals(TEXT("gauls")))
+            return bMounted ? E::Horn : E::Carnyx;
+        if (Faction.Equals(TEXT("egypt")))
+            return E::StraightTrumpet;
+        if (Faction.Equals(TEXT("porus")))
+            return bMounted ? E::KettleDrums : E::WarConch;
+        if (Faction.Equals(TEXT("parthians")))
+            return E::KettleDrums;
+        return bMounted ? E::StraightTrumpet : E::Horn;
+    }
+    if (Era.Equals(TEXT("sengoku")))
+        return E::Horagai;
+    if (Faction.Equals(TEXT("ottomans")))
+        return bMounted ? E::KettleDrums : E::Zurna;
+    if (Era.Equals(TEXT("high_medieval")))
+    {
+        if (Faction.Equals(TEXT("mongols")) || Faction.Equals(TEXT("golden_horde")))
+            return bMounted ? E::KettleDrums : E::Drum;
+        if (Faction.Equals(TEXT("saracens")))
+            return bMounted ? E::KettleDrums : E::Horn;
+        if (Faction.Equals(TEXT("byzantium")))
+            return E::StraightTrumpet;
+        if (Faction.Equals(TEXT("rus")) || Faction.Equals(TEXT("anglo_saxons")))
+            return E::Horn;
+        return bMounted ? E::Trumpet : E::Horn;
+    }
+    if (Era.Equals(TEXT("late_medieval")) && Faction.Equals(TEXT("swiss")))
+        return bMounted ? E::Trumpet : E::Fife;
+    if (Era.Equals(TEXT("renaissance")))
+    {
+        if (Faction.Equals(TEXT("cossacks")))
+            return bMounted ? E::KettleDrums : E::Drum;
+        if (Faction.Equals(TEXT("german_principalities")))
+            return bMounted ? E::Trumpet : E::Fife;
+    }
+    if (Era.Equals(TEXT("napoleonic")) && Faction.Equals(TEXT("britain")))
+        return bMounted ? E::Trumpet : E::Fife;
+    if (Era.Equals(TEXT("fantasy")))
+    {
+        if (Faction.Equals(TEXT("elves")))
+            return bMounted ? E::Horn : E::Fife;
+        if (Faction.Equals(TEXT("orcs")) || Faction.Equals(TEXT("giants")))
+            return E::KettleDrums;
+        if (Faction.Equals(TEXT("beastmen")) || Faction.Equals(TEXT("undead")))
+            return E::Horn;
+    }
+    return bMounted ? E::Trumpet : E::Drum;
+}
+
+ERegimentSound RegimentMusicians::Signal(E Instrument)
+{
+    switch (Instrument)
+    {
+    case E::KettleDrums: return ERegimentSound::KettleSignal;
+    case E::Horn: return ERegimentSound::AttackSignal;
+    case E::Trumpet: case E::StraightTrumpet: return ERegimentSound::Rally;
+    case E::RomanCornu: return ERegimentSound::CornuSignal;
+    case E::Aulos: return ERegimentSound::AulosSignal;
+    case E::Fife: return ERegimentSound::FifeSignal;
+    case E::Horagai: case E::WarConch: return ERegimentSound::ConchSignal;
+    case E::Carnyx: return ERegimentSound::CarnyxSignal;
+    case E::Zurna: return ERegimentSound::ZurnaSignal;
+    default: return ERegimentSound::RegimentSignal;
+    }
+}
+
+FText RegimentMusicians::RoleName(E Instrument)
+{
+    switch (Instrument)
+    {
+    case E::Drum: return LOCTEXT("Drummer", "Барабанщик");
+    case E::KettleDrums: return LOCTEXT("Kettledrummer", "Литаврист");
+    case E::Horn: return LOCTEXT("HornPlayer", "Горнист");
+    case E::Trumpet: case E::StraightTrumpet: return LOCTEXT("Trumpeter", "Трубач");
+    case E::RomanCornu: return LOCTEXT("CornuPlayer", "Горнист с корну");
+    case E::Aulos: return LOCTEXT("AulosPlayer", "Музыкант с авлосом");
+    case E::Fife: return LOCTEXT("Fifer", "Флейтист");
+    case E::Horagai: return LOCTEXT("HoragaiPlayer", "Музыкант с хорагаем");
+    case E::Carnyx: return LOCTEXT("CarnyxPlayer", "Трубач с карниксом");
+    case E::Zurna: return LOCTEXT("ZurnaPlayer", "Музыкант с зурной");
+    case E::WarConch: return LOCTEXT("ConchPlayer", "Музыкант с боевой раковиной");
+    default: return LOCTEXT("Musician", "Музыкант");
+    }
+}
+
+FRegimentAncientFigure RegimentMusicians::Build(E Instrument)
+{
+    FRegimentAncientFigure Figure;
+    switch (Instrument)
+    {
+    case E::Drum:
+        Drum(Figure);
+        break;
+    case E::KettleDrums:
+        Kettles(Figure);
+        break;
+    case E::Horn:
+        Tube(Figure, {-23, 0, -5}, {-10, 0, -8}, 6.5, M::Ivory);
+        Tube(Figure, {-11, 0, -8}, {4, 0, -5}, 11., M::Ivory);
+        Tube(Figure, {2, 0, -5}, {15, 0, 0}, 16., M::Ivory);
+        Bell(Figure, {13, 0, 0}, {28, 0, 12}, 25., M::Ivory);
+        Add(Figure, P::Ring, M::Bronze, {-20, 0, -6}, {8.5, 8.5, 3.}, FRotator(90, 0, 0));
+        break;
+    case E::Trumpet:
+        Tube(Figure, {-37, 0, 0}, {19, 0, 0}, 4.7, M::Bronze);
+        Tube(Figure, {-42, 0, 0}, {-36, 0, 0}, 8., M::Bronze, P::Frustum);
+        Tube(Figure, {-25, 0, 0}, {-25, 0, -13}, 2.4, M::Bronze);
+        Tube(Figure, {-25, 0, -13}, {14, 0, -13}, 3.3, M::Bronze);
+        Tube(Figure, {14, 0, -13}, {19, 0, 0}, 3.2, M::Bronze);
+        Tube(Figure, {16, 0, 0}, {31, 0, 0}, 10., M::Bronze, P::Frustum);
+        Bell(Figure, {29, 0, 0}, {43, 0, 0}, 19., M::Bronze);
+        break;
+    case E::StraightTrumpet:
+        Tube(Figure, {-36, 0, 0}, {-31, 0, 0}, 7.4, M::Ivory, P::Frustum);
+        Tube(Figure, {-33, 0, 0}, {13, 0, 0}, 4.5, M::Bronze);
+        Tube(Figure, {12, 0, 0}, {25, 0, 0}, 8.8, M::Bronze, P::Frustum);
+        Bell(Figure, {24, 0, 0}, {37, 0, 0}, 17.5, M::Bronze);
+        break;
+    case E::RomanCornu:
+    {
+        const auto RimPoint = [](int32 Index)
+        {
+            const double Angle = FMath::DegreesToRadians(36. + 29. * Index);
+            return FVector(FMath::Cos(Angle) * 37., 0, FMath::Sin(Angle) * 38.);
+        };
+        for (int32 Index = 0; Index < 9; ++Index)
+            Tube(Figure, RimPoint(Index), RimPoint(Index + 1), 5.0 + Index * .32, M::Bronze);
+        Tube(Figure, {-30, 0, -21}, {27, 0, 22}, 4.4, M::Wood);
+        Tube(Figure, {31, 0, 24}, {40, 0, 20}, 7.5, M::Bronze);
+        Bell(Figure, RimPoint(9), RimPoint(9) + FVector(22., 0, 5.), 20., M::Bronze);
+        break;
+    }
+    case E::Aulos:
+        for (double Side : {-1., 1.})
+        {
+            const FVector Tip(-23., Side * 3., 2.);
+            const FVector End(22., Side * 13., -3.);
+            Tube(Figure, Tip, End, 4.5, M::Wood);
+            Tube(Figure, Tip - FVector(5., 0, 0), Tip + FVector(4., 0, 0), 5.3, M::Ivory);
+            for (int32 Index = 0; Index < 4; ++Index)
+                Add(Figure, P::Disc, M::Dark, FMath::Lerp(Tip, End, .36 + .14 * Index) + FVector(0, 0, 2.25),
+                    {1.75, 1.75, .45});
+            Tube(Figure, End - FVector(3., 0, 0), End + FVector(1., 0, 0), 5.7, M::Bronze);
+        }
+        break;
+    case E::Fife:
+        Tube(Figure, {-25, 0, 0}, {25, 0, 0}, 4., M::Wood);
+        for (double X : {-22., 22.})
+            Tube(Figure, {X - 2., 0, 0}, {X + 2., 0, 0}, 5.1, M::Bronze);
+        for (double X : {-17., -3., 1., 5., 9., 13., 17.})
+            Add(Figure, P::Disc, M::Dark, {X, 0, 2.1}, {1.7, 1.7, .45});
+        break;
+    case E::Horagai: case E::WarConch:
+        Shell(Figure, Instrument == E::Horagai);
+        if (Instrument == E::WarConch)
+            Add(Figure, P::Ring, M::Bronze, {10, 0, 0}, {27., 27., 5.}, FRotator(90, 0, 0));
+        break;
+    case E::Carnyx:
+        Tube(Figure, {-11, 0, -64}, {0, 0, -58}, 5.5, M::Bronze);
+        Tube(Figure, {0, 0, -59}, {0, 0, 73}, 5.3, M::Bronze);
+        Tube(Figure, {0, 0, 69}, {16, 0, 79}, 14., M::Bronze);
+        Add(Figure, P::Ellipsoid, M::Bronze, {17, 0, 79}, {30., 18., 21.});
+        Add(Figure, P::BeveledBlock, M::Bronze, {30, 0, 76}, {21., 13., 9.});
+        Add(Figure, P::Disc, M::Dark, {38, 0, 77}, {8., 7., 2.}, FRotator(90, 0, 0));
+        for (double Side : {-1., 1.})
+        {
+            Add(Figure, P::Taper, M::Bronze, {9, Side * 6., 94}, {7., 5., 17.}, FRotator(-18, 0, 0));
+            Add(Figure, P::Ellipsoid, M::Ivory, {22, Side * 8.4, 84}, {4., 2., 3.});
+        }
+        break;
+    case E::Zurna:
+        Tube(Figure, {-26, 0, 0}, {-17, 0, 0}, 3.4, M::Bronze);
+        Tube(Figure, {-17, 0, 0}, {11, 0, 0}, 6.1, M::Wood);
+        for (int32 Index = 0; Index < 5; ++Index)
+            Add(Figure, P::Disc, M::Dark, {-12. + Index * 4.5, 0, 3.15}, {2., 2., .55});
+        Bell(Figure, {10, 0, 0}, {27, 0, 0}, 15., M::Wood);
+        break;
+    default:
+        break;
+    }
+    return Figure;
+}
+
+FTransform RegimentMusicians::Carry(E Instrument, bool bMounted)
+{
+    switch (Instrument)
+    {
+    case E::Drum: return FTransform(FRotator(9, 0, 0), FVector(31, -8, 95));
+    case E::KettleDrums: return FTransform(FRotator(5, 0, 0), FVector(bMounted ? 54 : 35, 0, bMounted ? 78 : 91));
+    case E::RomanCornu: return FTransform(FRotator(0, -79, -8), FVector(21, -15, 113));
+    case E::Carnyx: return FTransform(FRotator(-10, -7, 0), FVector(21, 29, 127));
+    case E::Fife: return FTransform(FRotator(-8, 75, 0), FVector(25, 5, 126));
+    case E::Aulos: case E::Zurna:
+        return FTransform(FRotator(-34, -6, 8), FVector(33, 5, 126));
+    case E::Horagai: case E::WarConch:
+        return FTransform(FRotator(-22, -13, 0), FVector(27, bMounted ? -26 : -19, 111));
+    default: return FTransform(FRotator(-24, 48, 0), FVector(40, 13, bMounted ? 114 : 119));
+    }
+}
+
+#undef LOCTEXT_NAMESPACE

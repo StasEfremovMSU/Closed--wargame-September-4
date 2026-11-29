@@ -5,7 +5,83 @@
 #include "RegimentOfficerOrders.h"
 #include "battle/Control.h"
 #include "battle/Simulation.h"
+#include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIncomingOrderTest, "RegimentBattle.OfficerOrders.ReceivedDispatch",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentIncomingOrderTest::RunTest(const FString&)
+{
+    using namespace battle::command;
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The mission has superior and subordinate commands"), bool(Created) && Created.value.command_state.has_value()))
+        return false;
+    auto& World = Created.value;
+    auto& Command = *World.command_state;
+    const auto Recipient = std::ranges::find_if(Command.hierarchy.nodes, [](const auto& Node)
+    {
+        return Node.team == 0 && Node.level == Level::Group;
+    });
+    if (Recipient == Command.hierarchy.nodes.end())
+        return false;
+    const auto Officer = RegimentOfficerOrders::FindOfficer(World, Recipient->id.value);
+    auto Runtime = std::ranges::find_if(Command.nodes, [&](const auto& Node) { return Node.node == Recipient->id; });
+    if (!Officer || Runtime == Command.nodes.end())
+        return false;
+
+    World.tick = 40;
+    CommandTask Task;
+    Task.id = {5000};
+    Task.issuer = Recipient->parent;
+    Task.recipient = Recipient->id;
+    Task.action = TaskKind::Defend;
+    Task.status = TaskStatus::Active;
+    Task.received_tick = World.tick;
+    Runtime->orders.push_back(Task);
+    MessageEnvelope Dispatch;
+    Dispatch.id = {5001};
+    Dispatch.sender = Task.issuer;
+    Dispatch.recipient = Task.recipient;
+    Dispatch.payload = Task;
+    Dispatch.channel = DeliveryChannel::Courier;
+    Dispatch.status = DeliveryStatus::InTransit;
+    Command.communications.messages.push_back(Dispatch);
+    TestFalse(TEXT("A dispatch en route must not appear as a received order"),
+        RegimentOfficerOrders::IncomingOrder(World, Officer).has_value());
+    Command.communications.messages.back().status = DeliveryStatus::Delivered;
+    const auto Arrived = RegimentOfficerOrders::IncomingOrder(World, Officer);
+    TestTrue(TEXT("The receiver sees the exact sender, action and courier channel"),
+        Arrived && Arrived->Sender == Task.issuer && Arrived->Action == TaskKind::Defend &&
+        Arrived->Channel == DeliveryChannel::Courier);
+    Command.communications.messages.back().channel = DeliveryChannel::Signal;
+    const auto Signal = RegimentOfficerOrders::IncomingOrder(World, Officer);
+    TestTrue(TEXT("A direct signal identifies its own channel"), Signal && Signal->Channel == DeliveryChannel::Signal);
+
+    const auto Child = std::ranges::find_if(Command.hierarchy.nodes, [&](const auto& Node)
+    {
+        return Node.parent == Recipient->id && Node.level == Level::Regiment;
+    });
+    if (!TestTrue(TEXT("The group has a regiment to command"), Child != Command.hierarchy.nodes.end()))
+        return false;
+    const auto ChildOfficer = RegimentOfficerOrders::FindOfficer(World, Child->id.value);
+    CommandTask Direct;
+    Direct.issuer = Recipient->id;
+    Direct.recipient = Child->id;
+    Direct.action = TaskKind::Defend;
+    if (!TestTrue(TEXT("Group command arrives directly"), SubmitTask(World, Direct).status == StubStatus::Ready))
+        return false;
+    const auto DirectlyReceived = RegimentOfficerOrders::IncomingOrder(World, ChildOfficer);
+    TestTrue(TEXT("Direct group commands appear without a communication envelope"), DirectlyReceived &&
+        DirectlyReceived->Sender == Direct.issuer && DirectlyReceived->Action == Direct.action &&
+        DirectlyReceived->Channel == DeliveryChannel::Signal);
+    World.tick += 110;
+    TestFalse(TEXT("Old deliveries expire from the alert"), RegimentOfficerOrders::IncomingOrder(World, Officer).has_value());
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCommandScopeTest, "RegimentBattle.OfficerCommandScope",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -177,6 +253,66 @@ bool FRegimentCommandScopeTest::RunTest(const FString&)
     const auto Retry = RegimentOfficerOrders::DescribeOrder(StaffWorld, RegimentInTransit, Commands, true);
     TestTrue(TEXT("A newer direct order takes precedence over the previous courier dispatch"),
         !Retry.bCourier && Retry.Delivery == ERegimentOrderDelivery::Paused && !Retry.Recipient.EqualTo(Traveling.Recipient));
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLocalSignalTest, "RegimentBattle.OfficerLocalSignal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentLocalSignalTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    Scenario.rules.local_player_signals = true;
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("Mission creates a hierarchy for local orders"), bool(Created) && Created.value.command_state.has_value()))
+        return false;
+    auto& World = Created.value;
+    const auto& Nodes = World.command_state->hierarchy.nodes;
+    const auto First = std::ranges::find(Nodes, battle::RegimentId{1}, &battle::command::CommandNode::regiment);
+    const auto Second = std::ranges::find(Nodes, battle::RegimentId{2}, &battle::command::CommandNode::regiment);
+    if (!TestTrue(TEXT("Two friendly command posts exist"), First != Nodes.end() && Second != Nodes.end()))
+        return false;
+    const auto Captain = RegimentOfficerOrders::FindOfficer(World, First->id.value);
+    const auto SecondCaptain = RegimentOfficerOrders::FindOfficer(World, Second->id.value);
+    if (!TestTrue(TEXT("The captain can be possessed"),
+        bool(Captain) && bool(SecondCaptain) && battle::AcquireControl(World, Captain) == battle::Status::Ok))
+        return false;
+    auto* Officer = battle::FindUnit(World, Captain);
+    auto* OrphanCaptain = battle::FindUnit(World, SecondCaptain);
+    TestFalse(TEXT("The neighboring officer retains his own regiment"),
+        RegimentOfficerOrders::CanSelectRegiment(World, Captain, {2}));
+    OrphanCaptain->alive = false;
+    Officer->pose.position.x += 200.f;
+    TestTrue(TEXT("A vacant friendly regiment stays selectable across the battlefield"),
+        RegimentOfficerOrders::CanSelectRegiment(World, Captain, {2}));
+    const auto Signal = battle::AssessLocalSignal(World, Captain, {2});
+    if (!TestTrue(TEXT("The core supplies the actual distance and temporary eligibility"),
+        Signal.temporary_command && Signal.distance_m > Signal.range_m && bool(Signal.receiver)))
+        return false;
+    const battle::FlatNavigationService Navigation;
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    const FText TooFar = RegimentOfficerOrders::QueueOrder(World, Navigation, {2}, ERegimentPlayerOrder::Hold,
+        {}, Pending, Sequence);
+    TestTrue(TEXT("An out-of-range order shows a corrective message without entering the queue"),
+        TooFar.EqualTo(RegimentOfficerOrders::LocalSignalBlocker(battle::LocalSignalStatus::OutOfRange)) && Pending.empty());
+    const RegimentOfficerOrders::FManeuverRoute Route{.Id = {2}};
+    TestTrue(TEXT("Map orders use the same rejection before checking the route"),
+        RegimentOfficerOrders::QueueManeuver(World, {&Route, 1}, battle::OrderType::MoveTo,
+            battle::MovementPace::March, Pending, Sequence, Navigation).EqualTo(TooFar) && Pending.empty());
+
+    Officer->pose.position = battle::FindUnit(World, Signal.receiver)->pose.position;
+    RegimentOfficerOrders::QueueOrder(World, Navigation, {2}, ERegimentPlayerOrder::Hold,
+        {}, Pending, Sequence);
+    TestTrue(TEXT("Approaching lets the officer command the vacant regiment"),
+        Pending.size() == 1 && Pending.front().command.order.recipient == battle::RegimentId{2});
+    if (!TestTrue(TEXT("The direct order reaches BattleCore"), bool(battle::Step(World, Pending, {}, Navigation))))
+        return false;
+    TestTrue(TEXT("BattleCore accepted the order as a direct player command"), std::ranges::any_of(World.pending_orders,
+        [&](const auto& Order) { return Order.issuer == First->commander && Order.recipient == battle::RegimentId{2} && Order.player_direct; }));
     return !HasAnyErrors();
 }
 #endif

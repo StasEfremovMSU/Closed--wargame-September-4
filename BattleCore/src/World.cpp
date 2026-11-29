@@ -63,7 +63,9 @@ Result<Scenario> ValidateScenario(Scenario s) {
             uint8_t(u.ranged_weapon) > uint8_t(RangedWeapon::Arcane) ||
             ((u.ranged_weapon != RangedWeapon::None || u.ammunition != 0) && !u.archer &&
              !u.ranged_attack) ||
-            uint8_t(u.platform) > uint8_t(BattlePlatform::FieldGun))
+            uint8_t(u.platform) > uint8_t(BattlePlatform::FieldGun) ||
+            u.field_gun_class > FieldGunClass::Light ||
+            (u.field_gun_class != FieldGunClass::Heavy && u.platform != BattlePlatform::FieldGun))
             return bad("invalid unit troop profile");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
             u.ranged_weapon != RangedWeapon::Javelin || !u.ammunition || !ValidWeapon(*u.ranged_attack)))
@@ -84,7 +86,7 @@ Result<Scenario> ValidateScenario(Scenario s) {
             u.ammunition = u.ammunition ? std::min(u.ammunition, stock) : stock;
             u.weapon.range = std::min(u.weapon.range, field_gun ? 220.f : catapult ? 40.f : 30.f);
             u.weapon.cooldown_ticks = std::max(u.weapon.cooldown_ticks, field_gun ? Tick{160} : catapult ? Tick{80} : Tick{60});
-            u.speed = std::min(u.speed, SiegeTravelLimit(u.platform));
+            u.speed = std::min(u.speed, SiegeTravelLimit(u.platform, u.field_gun_class));
         }
         if (u.regiment && u.cavalry != CavalryClass::None)
             classified_cavalry_regiments.insert(u.regiment.value);
@@ -117,7 +119,7 @@ Result<Scenario> ValidateScenario(Scenario s) {
     for (auto o : s.obstacles)
         if (!std::isfinite(o.min_x) || !std::isfinite(o.min_y) || !std::isfinite(o.max_x) ||
             !std::isfinite(o.max_y) || o.min_x >= o.max_x || o.min_y >= o.max_y ||
-            uint8_t(o.feature) > uint8_t(TerrainFeature::RedoubtInterior))
+            uint8_t(o.feature) > uint8_t(TerrainFeature::RedoubtFrontBank))
             return bad("invalid obstacle");
     const auto &r = s.rules;
     if (r.ranged_cohorts == 0 || r.ranged_cohorts > 64)

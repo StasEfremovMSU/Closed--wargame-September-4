@@ -610,6 +610,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             if (!t || t->units.empty()) {
                 r.ai_target = {};
                 r.route.clear();
+                r.waypoint = 0;
                 r.ai_action = OrderType::Hold;
                 emergency = true;
                 if (r.order && IsAttacking(r.order->type))
@@ -619,6 +620,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick) {
             r.order->status = OrderStatus::Cancelled;
             r.route.clear();
+            r.waypoint = 0;
             emergency = true;
         }
         const bool active_order = r.order && r.order->status == OrderStatus::Active;
@@ -661,6 +663,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             }
             r.order->status = fits ? OrderStatus::Completed : OrderStatus::Failed;
             r.route.clear();
+            r.waypoint = 0;
             if (!fits)
                 Emit(w, EventKind::CommandRejected, r.id, "requested frontage would not fit at destination");
         }
@@ -942,6 +945,19 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 // and tried local detours, route around live formations or report the failed move.
                 existing_route = false;
                 d.path = FindFormationRoute(nav, w, r, {d.point, r.route.back().yaw});
+                if (d.path.status == Status::NoPath &&
+                    Distance(r.pose.position, lane->waypoint.position) <= .01f) {
+                    const float turn = std::remainder(lane->waypoint.yaw - r.pose.yaw, 2.f * Pi);
+                    const Pose probe{r.pose.position, r.pose.yaw + std::clamp(.5f * turn, -.02f, .02f)};
+                    if (std::abs(turn) >= .01f && CanContinueFormationMarch(w, r, probe) &&
+                        !FormationRouteSegmentClear(w, r, probe)) {
+                        // The ally can leave before the next replan. Keep the route available
+                        // for the movement sweep to resume as soon as the wheel is clear.
+                        constexpr Tick RetryWheelTicks = 60;
+                        r.decision_tick = std::min(w.tick, UINT64_MAX - RetryWheelTicks) + RetryWheelTicks;
+                        continue;
+                    }
+                }
                 d.reason = d.path.status == Status::Ok ? "reroute around occupied formations"
                                                        : "assigned movement route blocked by formations";
             } else if (!existing_route) {

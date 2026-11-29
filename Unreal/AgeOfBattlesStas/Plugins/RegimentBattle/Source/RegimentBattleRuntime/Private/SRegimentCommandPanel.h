@@ -10,6 +10,7 @@ class SRegimentCommandPanel final : public SCompoundWidget
 public:
     SLATE_BEGIN_ARGS(SRegimentCommandPanel) {}
         SLATE_ARGUMENT(ARegimentBattleField*, Field)
+        SLATE_ARGUMENT(float, RightInset)
     SLATE_END_ARGS()
 
     void Construct(const FArguments& InArgs);

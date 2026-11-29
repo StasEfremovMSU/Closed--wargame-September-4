@@ -53,6 +53,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
              e.command.rank_priority > RankPriority::MeleeFront) ||
+            (e.command.kind == CommandKind::SetRegimentFollowing &&
+             e.command.follow_position > RegimentFollowPosition::RearRank) ||
             (e.command.kind == CommandKind::IssueCommandTask &&
              !command::ValidTaskRequest(e.command.command_task)) ||
             (e.command.kind == CommandKind::ExternalPoseSample && e.command.sample_tick != e.tick))
@@ -81,22 +83,68 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     });
     std::vector<CommandEnvelope> future;
     std::optional<Command> field_gun_shot;
+    const bool local_signals = w.scenario.rules.local_player_signals;
+    const auto reject_signal = [&](LocalSignalStatus status, UnitId source, RegimentId regiment) {
+        if (status == LocalSignalStatus::Ready)
+            return false;
+        w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::CommandRejected, source,
+                            {}, regiment, 0, std::string(LocalSignalRejectionReason(status))});
+        return true;
+    };
     for (const auto &e : w.commands) {
         if (e.tick > w.tick) {
             future.push_back(e);
             continue;
         }
         Status status = Status::NotFound;
-        if (e.command.kind == CommandKind::IssueOrder) {
-            auto order = e.command.order;
+        const auto &packet = e.command;
+        const bool regiment_instruction = packet.kind == CommandKind::ReformRegiment ||
+            packet.kind == CommandKind::SetSkirmishers || packet.kind == CommandKind::SetRankPriority;
+        if (local_signals && packet.unit && regiment_instruction &&
+            reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                          packet.unit, packet.regiment))
+            continue;
+        if (packet.kind == CommandKind::IssueOrder) {
+            auto order = packet.order;
+            const bool personal = local_signals &&
+                (packet.unit || order.priority == PlayerOrderPriority || order.player_direct);
+            UnitId source = packet.unit;
             order.player_direct = false;
-            if (order.priority == PlayerOrderPriority && w.controlled) {
+            if (personal || (order.priority == PlayerOrderPriority && w.controlled)) {
                 const auto issuer = std::ranges::find(w.officers, order.issuer, &OfficerSpec::id);
-                order.player_direct = issuer != w.officers.end() && issuer->unit == w.controlled &&
-                                      CanCommandRegiment(w, w.controlled, order.recipient);
+                if (personal) {
+                    if (!source && issuer != w.officers.end())
+                        source = issuer->unit;
+                    const auto signal = issuer != w.officers.end() && issuer->unit == source
+                        ? AssessLocalSignal(w, source, order.recipient).status : LocalSignalStatus::NoOfficer;
+                    if (reject_signal(signal, source, order.recipient))
+                        continue;
+                    order.player_direct = true;
+                } else
+                    order.player_direct = issuer != w.officers.end() && issuer->unit == w.controlled &&
+                                          CanCommandRegiment(w, w.controlled, order.recipient);
             }
             status = SubmitOrder(w, order);
+            if (personal && status == Status::Ok) {
+                const auto *recipient = FindRegiment(w, order.recipient);
+                if (recipient->following_officer == source) {
+                    Command stop;
+                    stop.kind = CommandKind::SetRegimentFollowing;
+                    stop.unit = source;
+                    stop.regiment = order.recipient;
+                    ApplyControlCommand(w, stop);
+                }
+            }
         } else if (e.command.kind == CommandKind::ReformRegiment) {
+            if (local_signals && packet.unit) {
+                const auto &regiment = *FindRegiment(w, packet.regiment);
+                if (regiment.panic || regiment.melee_engaged || IsDeploying(w, regiment) ||
+                    !CanReformRegimentHere(w, regiment, packet.formation)) {
+                    w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::CommandRejected,
+                                        packet.unit, {}, packet.regiment, 0, std::string(PlayerReformBlockedReason)});
+                    continue;
+                }
+            }
             status = ReformRegiment(w, e.command.regiment, e.command.formation);
             if (status == Status::Ok) {
                 auto &regiment = *FindRegiment(w, e.command.regiment);
@@ -128,8 +176,14 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 field_gun_shot = e.command;
                 status = Status::Ok;
             }
-        } else
+        } else {
             status = ApplyControlCommand(w, e.command);
+            if (local_signals && status != Status::Ok &&
+                packet.kind == CommandKind::SetRegimentFollowing && packet.follow_enabled &&
+                reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                              packet.unit, packet.regiment))
+                continue;
+        }
         if (status != Status::Ok)
             w.events.push_back({EventId{w.next_event_id++},
                                 w.tick,
@@ -154,10 +208,11 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         UpdateSkirmishers(w);
         contact.emplace(w, .05f);
     }
+    const auto *rear_rank = ReadyRearRankRegiment(w);
     AdvanceFormations(w, .05f, contact ? &*contact : nullptr);
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
-    AdvanceControlled(w, .05f);
+    AdvanceControlled(w, .05f, rear_rank);
     if (contact) {
         if (controlled && controlled->alive) {
             const Vec3 destination = controlled->pose.position;
@@ -170,9 +225,17 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     }
     mark(&StepProfile::movement_ms);
     std::vector<UnitId> moving_siege;
-    for (const auto &[id, pose] : siege_before_movement)
-        if (FindUnit(w, id)->pose != pose)
+    for (const auto &[id, pose] : siege_before_movement) {
+        auto &unit = *FindUnit(w, id);
+        if (unit.pose != pose) {
             moving_siege.push_back(id);
+            if (unit.field_gun_class == FieldGunClass::Light && unit.pose.position != pose.position)
+                unit.field_gun_deploy_until = std::min(w.tick, UINT64_MAX - LightFieldGunDeployTicks) +
+                    LightFieldGunDeployTicks;
+        } else if (unit.field_gun_deploy_until <= w.tick) {
+            unit.field_gun_deploy_until = 0;
+        }
+    }
     std::vector<BattleEvent> attacks;
     BuildCombatEvents(w, attacks, &w.neighbor_checks, contact ? &*contact : nullptr, moving_siege,
                       field_gun_shot ? &*field_gun_shot : nullptr);

@@ -1,7 +1,9 @@
 #pragma once
 #include "Navigation.h"
 #include "World.h"
+#include <string_view>
 namespace battle {
+inline constexpr std::string_view PlayerReformBlockedReason = "player reform blocked";
 struct FormationTranslation {
     std::vector<RegimentId> members;
     Vec3 delta{};
@@ -42,6 +44,7 @@ void InitializeFormations(World &);
 bool IsDeploying(const World &, const RegimentState &);
 bool IsRecoveringFromMelee(const World &, const RegimentState &);
 void CompleteDeployments(World &);
+bool CanReformRegimentHere(const World &, const RegimentState &, FormationSpec);
 Status ReformRegiment(World &, RegimentId, FormationSpec);
 bool SupportsRankPriority(const World &, const RegimentState &);
 Status SetRegimentRankPriority(World &, RegimentId, RankPriority);

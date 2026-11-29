@@ -9,6 +9,52 @@ constexpr Tick JumpDurationTicks = 12;
 constexpr float JumpHeightM = .78f;
 constexpr Tick ParryWindowTicks = 6;
 constexpr Tick ParryCooldownTicks = 13;
+constexpr float DefaultSignalRangeM = 18.f;
+constexpr float SignalStaffDistanceM = 4.f;
+
+const OfficerSpec *CommandingOfficer(const World &w, UnitId unit) {
+    const auto record = std::ranges::find(w.officers, unit, &OfficerSpec::unit);
+    return record != w.officers.end() && (record->role == 1 || record->role == 2) ? &*record : nullptr;
+}
+
+float GroundDistanceSquared(Vec3 a, Vec3 b) {
+    const auto delta = a - b;
+    return delta.x * delta.x + delta.y * delta.y;
+}
+
+void FindLocalSignalStaff(const World &w, const UnitState &sender, LocalSignalAssessment &signal) {
+    float nearest_standard = SignalStaffDistanceM * SignalStaffDistanceM;
+    float nearest_music = nearest_standard;
+    const auto team = UnitTeam(w, sender);
+    const auto consider = [&](const OfficerSpec &record, uint32_t role) {
+        if (record.role != role)
+            return;
+        const auto *unit = FindUnit(w, record.unit);
+        if (!unit || !unit->alive || UnitTeam(w, *unit) != team)
+            return;
+        const auto distance = GroundDistanceSquared(sender.pose.position, unit->pose.position);
+        auto &nearest = role == 3 ? nearest_standard : nearest_music;
+        auto &staff = role == 3 ? signal.standard_bearer : signal.musician;
+        if (distance < nearest || (distance == nearest && (!staff || unit->id < staff))) {
+            nearest = distance;
+            staff = unit->id;
+        }
+    };
+    if (!w.command_state) {
+        for (const auto &record : w.officers)
+            if (record.role == 3 || record.role == 4)
+                consider(record, record.role);
+        return;
+    }
+    for (const auto &staff : w.command_state->hierarchy.support) {
+        const bool standard = staff.duty == command::SupportDuty::StandardBearer;
+        if (!standard && staff.duty != command::SupportDuty::Musician)
+            continue;
+        const auto record = std::ranges::lower_bound(w.officers, staff.officer, {}, &OfficerSpec::id);
+        if (record != w.officers.end() && record->id == staff.officer)
+            consider(*record, standard ? 3 : 4);
+    }
+}
 
 void ClearJump(UnitState &u) {
     if (u.jump_started_tick)
@@ -39,10 +85,17 @@ void ClearFollowRoute(RegimentState &r) {
     r.retreat_waypoint.reset();
 }
 
-void StopFollowing(RegimentState &r) {
+void StopFollowing(World &w, RegimentState &r) {
     if (r.follow_replan_tick)
         ClearFollowRoute(r);
+    if (r.follow_position == RegimentFollowPosition::RearRank) {
+        if (auto *officer = FindUnit(w, r.following_officer)) {
+            officer->rear_rank_march = false;
+            officer->desired_velocity = {};
+        }
+    }
     r.following_officer = {};
+    r.follow_position = RegimentFollowPosition::BehindOfficer;
     r.follow_replan_tick = 0;
     r.decision_tick = 0;
     r.decision_until = 0;
@@ -54,8 +107,8 @@ bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
     const auto *r = FindRegiment(w, regiment);
     if (!u || !u->alive || !r || UnitTeam(w, *u) != r->team)
         return false;
-    const auto officer = std::ranges::find(w.officers, unit, &OfficerSpec::unit);
-    if (officer == w.officers.end() || (officer->role != 1 && officer->role != 2))
+    const auto *officer = CommandingOfficer(w, unit);
+    if (!officer)
         return false;
     if (u->regiment == regiment)
         return true;
@@ -73,12 +126,171 @@ bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
     return false;
 }
 
+bool CanTemporarilyCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
+    const auto *sender = FindUnit(w, unit);
+    const auto *target = FindRegiment(w, regiment);
+    if (!sender || !sender->alive || !target || target->units.empty() ||
+        UnitTeam(w, *sender) != target->team || !CommandingOfficer(w, unit) ||
+        CanCommandRegiment(w, unit, regiment))
+        return false;
+    // Treat a living regimental successor as present even before the hierarchy
+    // installs them at the next command update.
+    return std::ranges::none_of(w.officers, [&](const OfficerSpec &record) {
+        if (record.role != 1 && record.role != 2)
+            return false;
+        const auto *resident = FindUnit(w, record.unit);
+        return resident && resident->alive && resident->regiment == regiment;
+    });
+}
+
+LocalSignalAssessment AssessLocalSignal(const World &w, UnitId unit, RegimentId regiment) {
+    LocalSignalAssessment signal;
+    const auto *sender = FindUnit(w, unit);
+    const auto *officer = CommandingOfficer(w, unit);
+    if (!sender || !sender->alive || w.controlled != unit ||
+        sender->control != ControlMode::PlayerControlled || !officer)
+        return signal;
+    const auto *target = FindRegiment(w, regiment);
+    if (!target || target->units.empty()) {
+        signal.status = LocalSignalStatus::NoRegiment;
+        return signal;
+    }
+    if (UnitTeam(w, *sender) != target->team) {
+        signal.status = LocalSignalStatus::EnemyRegiment;
+        return signal;
+    }
+
+    const bool assigned = CanCommandRegiment(w, unit, regiment);
+    signal.temporary_command = !assigned && CanTemporarilyCommandRegiment(w, unit, regiment);
+    if (!assigned && !signal.temporary_command) {
+        signal.status = LocalSignalStatus::OutsideCommand;
+        return signal;
+    }
+    signal.base_range_m = officer->lead_dist > 0.f ? officer->lead_dist : DefaultSignalRangeM;
+    FindLocalSignalStaff(w, *sender, signal);
+    signal.range_m = signal.base_range_m *
+        (1.f + (signal.standard_bearer ? .25f : 0.f) + (signal.musician ? .50f : 0.f));
+
+    // The officer's signal crew can travel beside them while the regiment
+    // stays behind. They extend the signal toward the ranks as transmitters.
+    std::vector<UnitId> signal_staff;
+    for (const auto &record : w.officers) {
+        if (record.role != 3 && record.role != 4)
+            continue;
+        const auto *staff = FindUnit(w, record.unit);
+        if (staff && staff->regiment == regiment)
+            signal_staff.push_back(staff->id);
+    }
+    float nearest = std::numeric_limits<float>::infinity();
+    for (const auto id : target->units) {
+        if (id == unit || std::ranges::find(signal_staff, id) != signal_staff.end())
+            continue;
+        const auto *receiver = FindUnit(w, id);
+        if (!receiver || !receiver->alive)
+            continue;
+        ++signal.sampled_units;
+        const float distance = GroundDistanceSquared(sender->pose.position, receiver->pose.position);
+        if (distance < nearest || (distance == nearest && (!signal.receiver || id < signal.receiver))) {
+            nearest = distance;
+            signal.receiver = id;
+        }
+    }
+    if (!signal.receiver) {
+        signal.status = LocalSignalStatus::NoRegiment;
+        return signal;
+    }
+    signal.distance_m = std::sqrt(nearest);
+    signal.status = signal.distance_m <= signal.range_m ? LocalSignalStatus::Ready : LocalSignalStatus::OutOfRange;
+    return signal;
+}
+
+std::string_view LocalSignalRejectionReason(LocalSignalStatus status) {
+    switch (status) {
+    case LocalSignalStatus::NoOfficer: return "local signal: no controlled officer";
+    case LocalSignalStatus::NoRegiment: return "local signal: no receiving soldiers";
+    case LocalSignalStatus::EnemyRegiment: return "local signal: enemy regiment";
+    case LocalSignalStatus::OutsideCommand: return "local signal: outside officer's command";
+    case LocalSignalStatus::OutOfRange: return "local signal: out of range";
+    case LocalSignalStatus::Ready: return {};
+    }
+    return {};
+}
+
+bool CanContinueRegimentFollow(const World &w, UnitId officer, RegimentId regiment) {
+    return CanCommandRegiment(w, officer, regiment) ||
+        (w.scenario.rules.local_player_signals && CanTemporarilyCommandRegiment(w, officer, regiment));
+}
+
 void ClearRegimentFollowing(World &w, UnitId officer) {
     if (!officer)
         return;
     for (auto &r : w.regiments)
         if (r.following_officer == officer)
-            StopFollowing(r);
+            StopFollowing(w, r);
+}
+
+Pose RearRankCommandPost(const RegimentState &r) {
+    const float inset = std::max(.25f, r.formation.body_radius_m) + .30f;
+    return {r.pose.position - Forward(r.pose.yaw) * (Footprint(r).depth_m * .5f + inset), r.pose.yaw};
+}
+
+namespace {
+bool RearRankReady(const World &w, const RegimentState &r) {
+    if (!r.following_officer || r.follow_position != RegimentFollowPosition::RearRank ||
+        r.following_officer != w.controlled || r.panic || r.melee_engaged || IsDeploying(w, r))
+        return false;
+    const auto *officer = FindUnit(w, r.following_officer);
+    return officer && officer->alive &&
+        GroundDistanceSquared(officer->pose.position, RearRankCommandPost(r).position) < .36f * .36f;
+}
+
+void UpdateRearRankRoute(World &w, RegimentState &r, const UnitState &officer,
+                         const NavigationService &nav) {
+    constexpr Tick Interval = 5;
+    const bool ready = RearRankReady(w, r);
+    const bool advancing = ready && officer.rear_rank_march && Length(officer.desired_velocity) > .01f;
+    const float facing = advancing ? std::atan2(officer.desired_velocity.y, officer.desired_velocity.x)
+                                   : officer.pose.yaw;
+    if (ready && !advancing &&
+        std::abs(std::remainder(facing - r.pose.yaw, 2 * Pi)) < .002f) {
+        ClearFollowRoute(r);
+        r.follow_replan_tick = w.tick ? w.tick : 1;
+        return;
+    }
+    const auto forward = Forward(facing);
+    const auto post = RearRankCommandPost(r);
+    const auto point = ready ? r.pose.position + forward * (advancing ? 3.f : 0.f)
+                             : officer.pose.position + forward * Length(r.pose.position - post.position);
+    const Pose goal{{point.x, point.y, r.pose.position.z}, facing};
+    const bool route_remaining = r.waypoint < r.route.size();
+    // A released key takes precedence over a previously planned forward route.
+    const bool route_advancing = route_remaining &&
+        GroundDistanceSquared(r.route.back().position, r.pose.position) > .01f;
+    const bool braking = ready && !advancing && route_advancing;
+    if (!braking && w.tick < r.follow_replan_tick)
+        return;
+    r.follow_replan_tick = std::min(w.tick, std::numeric_limits<Tick>::max() - Interval) + Interval;
+    auto route = FindFormationRoute(nav, w, r, goal, true);
+    if (advancing) {
+        // Grid navigation rejects an obstructed endpoint even when part of the
+        // straight advance is still clear. Try shorter goals along that bearing.
+        for (float reach = 1.5f; route.status != Status::Ok && reach >= .1875f; reach *= .5f)
+            route = FindFormationRoute(nav, w, r, {r.pose.position + forward * reach, facing}, true);
+    }
+    r.route = route.status == Status::Ok ? std::move(route.waypoints) : std::vector<Pose>{};
+    r.waypoint = 0;
+}
+} // namespace
+
+bool IsRearRankMarching(const World &w, const RegimentState &r) {
+    const auto *officer = FindUnit(w, r.following_officer);
+    return officer && officer->rear_rank_march && Length(officer->desired_velocity) > .01f &&
+           RearRankReady(w, r);
+}
+
+const RegimentState *ReadyRearRankRegiment(const World &w) {
+    const auto regiment = std::ranges::find_if(w.regiments, [&](const auto &r) { return RearRankReady(w, r); });
+    return regiment != w.regiments.end() ? &*regiment : nullptr;
 }
 
 bool UpdateRegimentFollowing(World &w, RegimentState &r, const NavigationService &nav) {
@@ -87,8 +299,8 @@ bool UpdateRegimentFollowing(World &w, RegimentState &r, const NavigationService
     const auto *leader = FindUnit(w, r.following_officer);
     if (r.units.empty() || w.controlled != r.following_officer || !leader ||
         leader->control != ControlMode::PlayerControlled ||
-        !CanCommandRegiment(w, r.following_officer, r.id)) {
-        StopFollowing(r);
+        !CanContinueRegimentFollow(w, r.following_officer, r.id)) {
+        StopFollowing(w, r);
         return false;
     }
 
@@ -108,6 +320,10 @@ bool UpdateRegimentFollowing(World &w, RegimentState &r, const NavigationService
     r.ai_target = {};
     if (r.melee_engaged) {
         r.follow_replan_tick = 0;
+        return true;
+    }
+    if (r.follow_position == RegimentFollowPosition::RearRank) {
+        UpdateRearRankRoute(w, r, *leader, nav);
         return true;
     }
     if (w.tick < r.follow_replan_tick)
@@ -155,6 +371,7 @@ Status ReleaseControl(World &w, UnitId id) {
     if (!u->regiment)
         u->slot = u->pose;
     u->desired_velocity = {};
+    u->rear_rank_march = false;
     u->attack_target = {};
     ClearRegimentFollowing(w, id);
     w.controlled = {};
@@ -171,6 +388,7 @@ Status AcquireControl(World &w, UnitId id) {
         ReleaseControl(w, w.controlled);
     u->control = ControlMode::PlayerControlled;
     u->desired_velocity = {};
+    u->rear_rank_march = false;
     u->attack_target = {};
     w.controlled = id;
     Changed(w, id, "player acquired control");
@@ -190,6 +408,7 @@ Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
     EndParry(*u);
     u->pose = pose;
     u->desired_velocity = {};
+    u->rear_rank_march = false;
     return Status::Ok;
 }
 Status ApplyControlCommand(World &w, const Command &c) {
@@ -209,19 +428,36 @@ Status ApplyControlCommand(World &w, const Command &c) {
             return Status::InvalidInput;
         u->pose.yaw = std::remainder(c.pose.yaw, 2 * Pi);
         u->desired_velocity = {};
+        u->rear_rank_march = false;
         return Status::Ok;
     }
     if (c.kind == CommandKind::SetRegimentFollowing) {
+        if (c.follow_position > RegimentFollowPosition::RearRank)
+            return Status::InvalidInput;
         auto *r = FindRegiment(w, c.regiment);
         if (!r || r->units.empty())
             return Status::NotFound;
-        if (!CanCommandRegiment(w, c.unit, r->id))
+        if (r->following_officer == c.unit && w.scenario.rules.local_player_signals &&
+            (!c.follow_enabled || r->follow_position == c.follow_position)) {
+            if (!c.follow_enabled)
+                StopFollowing(w, *r);
+            return Status::Ok;
+        }
+        const bool authorized = w.scenario.rules.local_player_signals && c.follow_enabled
+            ? AssessLocalSignal(w, c.unit, r->id).status == LocalSignalStatus::Ready
+            : CanCommandRegiment(w, c.unit, r->id);
+        if (!authorized)
             return Status::Conflict;
-        if (c.follow_enabled && r->following_officer != c.unit) {
+        if (c.follow_enabled && (r->following_officer != c.unit || r->follow_position != c.follow_position)) {
             ClearRegimentFollowing(w, c.unit);
             r->following_officer = c.unit;
+            r->follow_position = c.follow_position;
+            if (r->follow_position == RegimentFollowPosition::RearRank) {
+                u->rear_rank_march = false;
+                u->desired_velocity = {};
+            }
         } else if (!c.follow_enabled && r->following_officer == c.unit)
-            StopFollowing(*r);
+            StopFollowing(w, *r);
         return Status::Ok;
     }
     if (c.kind == CommandKind::JumpControlledUnit) {
@@ -247,6 +483,10 @@ Status ApplyControlCommand(World &w, const Command &c) {
     if (c.kind == CommandKind::MoveControlledUnit) {
         float n = Length(c.velocity);
         u->desired_velocity = n > u->speed ? c.velocity * (u->speed / n) : c.velocity;
+        u->rear_rank_march = c.rear_rank_march && Length(u->desired_velocity) > .01f &&
+            std::ranges::any_of(w.regiments, [&](const auto &r) {
+            return r.following_officer == u->id && r.follow_position == RegimentFollowPosition::RearRank;
+        });
         return Status::Ok;
     }
     if (c.kind == CommandKind::AttackControlledUnit) {
@@ -263,18 +503,26 @@ Status ApplyControlCommand(World &w, const Command &c) {
     }
     return Status::InvalidInput;
 }
-void AdvanceControlled(World &w, float dt) {
+void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank) {
     auto *u = FindUnit(w, w.controlled);
     if (!u || !u->alive || u->platform == BattlePlatform::Ballista)
         return;
     Pose next = u->pose;
-    next.position = next.position + u->desired_velocity * dt;
-    const float speed = Length(u->desired_velocity);
+    Vec3 velocity = u->desired_velocity;
+    if (rear_rank) {
+        auto offset = RearRankCommandPost(*rear_rank).position - u->pose.position;
+        offset.z = 0.f;
+        const float gap = Length(offset);
+        velocity = gap > .00001f && dt > 0.f ? offset * (std::min(gap / dt, u->speed) / gap) : Vec3{};
+    } else if (u->rear_rank_march)
+        velocity = {};
+    next.position = next.position + velocity * dt;
+    const float speed = Length(velocity);
     const float terrain_speed = w.scenario.hill
         ? HillUphillSpeedMultiplier(*w.scenario.hill, u->pose.position, next.position, u->troop, speed)
         : TerrainSpeedMultiplier(u->pose.position, next.position, w.scenario.obstacles, u->troop, speed);
     next.position = u->pose.position + (next.position - u->pose.position) * terrain_speed;
-    if (speed > 0.00001f)
+    if (rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f)
         next.yaw = std::atan2(u->desired_velocity.y, u->desired_velocity.x);
     if (u->parry_until && w.tick + 1 >= u->parry_until)
         EndParry(*u);

@@ -216,6 +216,7 @@ void RemoveRoutedRegiment(World &world, RegimentState &regiment, const char *rea
         LeaveBattlefield(world, id);
     regiment.units.clear();
     regiment.slots.clear();
+    regiment.ranged_gap_since = 0;
     regiment.order.reset();
     regiment.pursuit_target = {};
     regiment.individual_routing = regiment.rout_to_rally = false;

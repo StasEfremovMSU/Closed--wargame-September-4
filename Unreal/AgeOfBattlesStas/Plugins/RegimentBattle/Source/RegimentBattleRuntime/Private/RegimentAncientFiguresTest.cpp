@@ -212,6 +212,16 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
     const auto Covered = BuildRegimentCostumeFace(true);
     TestTrue(TEXT("Only open costumes gain the visible sculpted face and both eyes"), Exposed.Parts.Num() > 10 &&
         Covered.Parts.Num() == 1 && Covered.Bounds.Max.Z < 150.0);
+    TestTrue(TEXT("The animated face includes a collar overlap below the shoulders"), Exposed.Bounds.Min.Z < 112.0);
+    const auto Fusilier = BuildRegimentHistoricalProxy(H::Fusilier);
+    TestTrue(TEXT("The distant Napoleonic figure connects its chest to its head"), Fusilier.Parts.ContainsByPredicate(
+        [](const auto& Part)
+        {
+            const auto Place = Part.Transform.GetTranslation();
+            const auto Size = Part.Transform.GetScale3D();
+            return FMath::Abs(Place.Y) < 1.0 && Place.Z > 115.0 && Place.Z < 128.0 &&
+                Place.Z - .5 * Size.Z < 121.0 && Place.Z + .5 * Size.Z > 131.0;
+        }));
     const auto LivingFallback = BuildRegimentFallenBody(H::None);
     const auto UndeadFallback = BuildRegimentFallenBody(H::None, true);
     TestEqual(TEXT("The fallen skull replaces the living face; its body retains the neck"),

@@ -30,13 +30,16 @@ constexpr bool UsesGunpowder(RangedWeapon weapon) {
     return weapon == RangedWeapon::Gunpowder || weapon == RangedWeapon::Musket;
 }
 enum class BattlePlatform : uint8_t { None, IndianElephant, AfricanElephant, ScythedChariot, Catapult, Ballista, FieldGun };
+enum class FieldGunClass : uint8_t { Heavy, Light };
 constexpr bool IsSiegeEngine(BattlePlatform platform) {
     return platform == BattlePlatform::Catapult || platform == BattlePlatform::Ballista ||
            platform == BattlePlatform::FieldGun;
 }
-constexpr float SiegeTravelLimit(BattlePlatform platform) {
+constexpr float SiegeTravelLimit(BattlePlatform platform, FieldGunClass field_gun = FieldGunClass::Heavy) {
     if (platform == BattlePlatform::Ballista)
         return 0.f;
+    if (platform == BattlePlatform::FieldGun && field_gun == FieldGunClass::Light)
+        return 2.4f;
     return platform == BattlePlatform::Catapult ? 1.f : 1.1f;
 }
 constexpr bool IsElephant(BattlePlatform platform) {
@@ -59,6 +62,7 @@ struct UnitSpec {
     RangedWeapon ranged_weapon{};
     uint32_t ammunition{}; // A zero starting stock preserves unlimited fire in legacy scenarios.
     BattlePlatform platform{};
+    FieldGunClass field_gun_class{};
     std::optional<WeaponSpec> ranged_attack{}; // A finite javelin stock carried alongside a melee weapon.
 };
 struct RegimentSpec {
@@ -106,6 +110,8 @@ struct Rules {
     std::optional<bool> stationary_threat_facing;
     bool meeting_engagement{};
     bool formed_fire_on_skirmishers{};
+    bool local_player_signals{};
+    bool close_ranged_casualty_gaps{};
 };
 struct ScenarioObjective {
     bool operator==(const ScenarioObjective &) const = default;

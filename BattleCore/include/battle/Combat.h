@@ -7,6 +7,24 @@ inline constexpr std::string_view FieldGunRoundShotReason = "field gun round sho
 inline constexpr std::string_view FieldGunRejectedReason = "field gun unavailable or target blocked";
 inline constexpr std::string_view OfficerArrowDodgeReason = "officer moved clear of arrow";
 inline constexpr float FieldGunOfficerReachM = 14.f;
+inline constexpr float FieldGunSectorHalfAngle = Pi * .25f;
+enum class ManualFieldGunStatus : uint8_t {
+    NoBattery, Distant, Empty, Reloading, Deploying, Unavailable, NoTarget, OutsideSector, OutOfRange, Blocked, Ready
+};
+struct ManualFieldGunAim {
+    ManualFieldGunStatus status{ManualFieldGunStatus::NoBattery};
+    UnitId gun{}, target{};
+    Vec3 point{};
+    float distance_m{}, range_m{};
+    Tick ready_tick{}, travel_ticks{};
+    uint32_t ammunition{};
+    bool canister{};
+};
+inline constexpr Tick LightFieldGunDeployTicks = 42;
+inline bool FieldGunCanFireWhenStationary(const World &world, const UnitState &gun) {
+    return gun.field_gun_deploy_until <= world.tick;
+}
+ManualFieldGunAim AssessManualFieldGun(const World &, UnitId officer, UnitId target = {});
 enum class FireLaneMask : uint8_t { Clear, Cover, Terrain, Friendly, Melee, Risky };
 struct FireSectorSegment {
     Vec3 from, to;

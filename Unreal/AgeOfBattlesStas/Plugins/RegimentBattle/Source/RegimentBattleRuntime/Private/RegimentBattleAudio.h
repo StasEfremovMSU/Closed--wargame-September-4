@@ -15,6 +15,7 @@ enum class ERegimentSound : uint8
     AttackSignal, Rally, Retreat, RegimentSignal, ChargeShout,
     GrassWalk, GrassRun, GravelWalk, GravelRun, MudWalk, MudRun, Gear,
     March, HorseWalk, HorseGallop,
+    KettleSignal, CornuSignal, AulosSignal, FifeSignal, ConchSignal, CarnyxSignal, ZurnaSignal,
     Count
 };
 
@@ -27,7 +28,7 @@ public:
     bool CanPlay(UWorld& World) const;
     void Preload(UWorld& World);
     void Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
-        bool bPersonal = false);
+        bool bPersonal = false, bool bUseCooldown = true);
     void SetPaused(bool bPaused);
     void UpdateAmbience(UWorld& World, const TOptional<FVector>& Water, const TOptional<FVector>& Melee, bool bGunpowder);
 

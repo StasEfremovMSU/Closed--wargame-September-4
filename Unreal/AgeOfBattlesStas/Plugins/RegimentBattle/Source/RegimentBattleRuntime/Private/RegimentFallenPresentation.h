@@ -13,7 +13,7 @@ inline constexpr uint64 RegimentFallenLifetimeTicks = 160;
 
 enum class ERegimentFallenEquipment : uint8
 {
-    Blade, Dagger, Polearm, Bow, Crossbow, Musket, Staff, Javelin, Sling, Standard, Drum
+    Blade, Dagger, Polearm, Bow, Crossbow, Musket, Staff, Javelin, Sling, Standard
 };
 inline constexpr double RegimentFallenPikeModelLength = 242.0;
 

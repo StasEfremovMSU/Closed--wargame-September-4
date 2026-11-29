@@ -310,7 +310,7 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
         SNew(SOverlay)
         .Visibility(EVisibility::SelfHitTestInvisible)
         + SOverlay::Slot()[Markers]
-        + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 60, 18, 0)
+        + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 60, InArgs._RightInset, 0)
         [
             SNew(SBox).WidthOverride(326.f)
             [

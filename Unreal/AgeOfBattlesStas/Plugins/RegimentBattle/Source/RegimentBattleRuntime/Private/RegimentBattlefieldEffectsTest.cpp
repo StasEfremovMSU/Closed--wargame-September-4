@@ -82,24 +82,24 @@ bool FRegimentBlackPowderPresentationTest::RunTest(const FString&)
     Effects.Collect(World, FVector::ZeroVector, View, Sprites);
     TestEqual(TEXT("An elevated view can see the same front"), Sprites.Num(), 3);
 
-    World.tick += 33;
+    World.tick += 50;
     Effects.Collect(World, FVector::ZeroVector, View, Sprites);
     TestTrue(TEXT("Musket smoke visibly expands as the volley dissipates"), Sprites.ContainsByPredicate(
         [InitialMusketWidth](const auto& Sprite) {
             return Sprite.Kind == ERegimentEffectKind::Musket && Sprite.HalfWidth > InitialMusketWidth && Sprite.Tint.A > .22f;
         }));
-    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 43.0);
-    TestEqual(TEXT("Musket and cannon clouds are still present after almost four seconds"), Sprites.Num(), 3);
-    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 80.0);
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 95.0);
+    TestEqual(TEXT("Both clouds still linger after seven seconds"), Sprites.Num(), 3);
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 125.0);
     TestTrue(TEXT("Cannon smoke outlasts musket smoke and continues to thin"),
         Sprites.Num() == 1 && Sprites[0].Kind == ERegimentEffectKind::Cannon &&
         Sprites[0].Tint.A < .42f && Sprites[0].Tint.A > .065f);
-    Effects.Collect(World, FVector::ZeroVector, OfficerView, Sprites, 80.0);
+    Effects.Collect(World, FVector::ZeroVector, OfficerView, Sprites, 125.0);
     TestTrue(TEXT("An occluded effect continues to age after the battle"),
-        Sprites.IsEmpty() && Effects.HasActivePuffs(World.tick, 80.0));
-    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 140.0);
+        Sprites.IsEmpty() && Effects.HasActivePuffs(World.tick, 125.0));
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 201.0);
     TestTrue(TEXT("The post-battle clock can finish dissipating a cloud"),
-        Sprites.IsEmpty() && !Effects.HasActivePuffs(World.tick, 140.0));
+        Sprites.IsEmpty() && !Effects.HasActivePuffs(World.tick, 201.0));
     return !HasAnyErrors();
 }
 

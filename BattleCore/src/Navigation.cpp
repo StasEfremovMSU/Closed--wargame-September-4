@@ -321,6 +321,82 @@ PathResult FindSupportRoute(const NavigationService &navigation, const World &wo
     return route;
 }
 
+namespace {
+PathResult FindTurnPocket(const NavigationService &navigation, const World &world,
+                          const RegimentState &moving, PathRequest request) {
+    const auto &lane = moving.march_lane;
+    if (!world.scenario.rules.regiment_tactics || moving.panic || !moving.order ||
+        moving.order->type != OrderType::MoveTo || moving.order->status != OrderStatus::Active ||
+        !lane || lane->order != moving.order->id || !lane->detour.empty() ||
+        moving.waypoint >= moving.route.size() || moving.route[moving.waypoint] != lane->waypoint ||
+        lane->recovery_attempts != MarchLane::MaxAttempts ||
+        lane->stalled_seconds < MarchLane::StallSeconds)
+        return {Status::NoPath, {}};
+
+    const auto start = moving.pose;
+    const float turn = std::remainder(lane->waypoint.yaw - start.yaw, 2.f * Pi);
+    if (Distance(start.position, lane->waypoint.position) > .01f || std::abs(turn) < .01f)
+        return {Status::NoPath, {}};
+    const Pose next_turn{start.position, start.yaw + std::clamp(turn, -.02f, .02f)};
+    const auto ally = std::ranges::find_if(world.regiments, [&](const auto &other) {
+        return other.id != moving.id && other.team == moving.team && !other.units.empty() &&
+               SweepLimit(start, next_turn, request.footprint, other.pose, Footprint(other)) < .99999f;
+    });
+    if (ally == world.regiments.end() || !ClearTerrain(start, next_turn, request.footprint, world))
+        return {Status::NoPath, {}};
+
+    const auto clear = [&](Pose from, Pose to) {
+        if (const auto &bounds = world.scenario.field_bounds) {
+            const auto inset = TerrainFieldInset(*bounds, to.yaw, request.footprint.depth_m * .5f,
+                                                 request.footprint.width_m * .5f);
+            if (std::abs(to.position.x) > inset.x || std::abs(to.position.y) > inset.y)
+                return false;
+        }
+        return (!request.segment_clear || request.segment_clear(from, to)) &&
+               ClearTerrain(from, to, request.footprint, world) &&
+               ClearFormationBlocks(from, to, request.footprint, request.occupied);
+    };
+    const Pose arrival{request.goal, request.arrival_yaw.value_or(start.yaw)};
+    if (!clear(arrival, arrival))
+        return {Status::NoPath, {}};
+
+    const auto gap = start.position - ally->pose.position;
+    auto normal = Forward(ally->pose.yaw);
+    auto tangent = Right(ally->pose.yaw);
+    normal = normal * (Dot(normal, gap) < 0.f ? -1.f : 1.f);
+    tangent = tangent * (Dot(tangent, gap) < 0.f ? -1.f : 1.f);
+    int searches = 0;
+    for (float reach : {2.f, 4.f, 8.f, 16.f})
+        for (const auto direction : {normal, tangent}) {
+            const Pose pocket{start.position + direction * reach, start.yaw};
+            if (!clear(start, pocket))
+                continue;
+            if (searches++ == 4)
+                return {Status::NoPath, {}};
+            request.start = pocket;
+            auto route = navigation.FindPath(request);
+            if (route.status != Status::Ok || route.waypoints.empty() ||
+                route.waypoints.back() != arrival)
+                continue;
+            auto from = pocket;
+            bool valid = true;
+            for (const auto waypoint : route.waypoints) {
+                if (!clear(from, waypoint)) {
+                    valid = false;
+                    break;
+                }
+                from = waypoint;
+            }
+            if (!valid)
+                continue;
+            if (route.waypoints.front() != pocket)
+                route.waypoints.insert(route.waypoints.begin(), pocket);
+            return route;
+        }
+    return {Status::NoPath, {}};
+}
+} // namespace
+
 PathResult FindFormationRoute(const NavigationService &navigation, const World &world,
                               const RegimentState &moving, Pose goal, bool preserve_facing) {
     const auto occupied = FormationBlocks(world, moving.id);
@@ -330,8 +406,11 @@ PathResult FindFormationRoute(const NavigationService &navigation, const World &
     const bool face_travel = world.scenario.rules.regiment_tactics && !preserve_facing &&
         (moving.panic || (lead && lead->troop == UnitTroop::Mounted));
     // Infantry can keep the swept orientation of a narrow column while its figures turn to walk.
-    auto route = navigation.FindPath({moving.pose, goal.position, footprint, goal.yaw, occupied,
-                                      true, preserve_facing, slope, face_travel});
+    const PathRequest request{moving.pose, goal.position, footprint, goal.yaw, occupied,
+                              true, preserve_facing, slope, face_travel};
+    auto route = navigation.FindPath(request);
+    if (route.status == Status::NoPath && !preserve_facing && !face_travel)
+        route = FindTurnPocket(navigation, world, moving, request);
     if (route.status != Status::Ok)
         return route;
     auto from = moving.pose;
@@ -490,11 +569,48 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     sh = (sh % 4 + 4) % 4;
     auto start = point(sx, sy, sh);
     Pose initial_turn{r.start.position, start.yaw};
+    auto grid_approach = r.start;
     std::array<Pose, 3> initial_leg{};
     if (face_travel) {
-        initial_leg = TravelLeg(r.start, start.position, start.yaw);
-        if (!TravelLegClear(r.start, initial_leg, traversable) || !traversable(start, start))
-            return fail();
+        const auto enter_grid = [&](Pose approach) {
+            const auto [x, y] = cell(approach.position);
+            if (x < 0 || y < 0 || x >= int(width_) || y >= int(height_))
+                return false;
+            const auto entry = point(x, y, sh);
+            const auto leg = TravelLeg(approach, entry.position, entry.yaw);
+            if (!TravelLegClear(approach, leg, traversable) || !traversable(entry, entry))
+                return false;
+            sx = x;
+            sy = y;
+            start = entry;
+            grid_approach = approach;
+            initial_leg = leg;
+            return true;
+        };
+        if (!enter_grid(r.start)) {
+            // A tight deployment can allow forward motion but block the wheel to the nearest cell.
+            // Use the existing heading to clear its neighbor before asking for another turn.
+            const auto forward = Forward(r.start.yaw);
+            bool entered = false;
+            for (const float cells : {1.f, 2.f, 4.f, 8.f}) {
+                const Pose staging{r.start.position + forward * (cells * cell_m_), r.start.yaw};
+                if (!traversable(r.start, staging))
+                    break;
+                auto from_staging = r;
+                from_staging.start = staging;
+                auto direct = DirectPath(from_staging, traversable);
+                if (direct.status == Status::Ok) {
+                    direct.waypoints.insert(direct.waypoints.begin(), staging);
+                    return direct;
+                }
+                if (enter_grid(staging)) {
+                    entered = true;
+                    break;
+                }
+            }
+            if (!entered)
+                return fail();
+        }
     } else if (!traversable(r.start, initial_turn) || !traversable(initial_turn, start)) {
         return fail();
     }
@@ -582,7 +698,9 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     std::reverse(reverse.begin(), reverse.end());
     if (face_travel) {
         std::vector<Pose> route;
-        AppendTravelLeg(route, r.start, initial_leg);
+        if (grid_approach != r.start)
+            route.push_back(grid_approach);
+        AppendTravelLeg(route, grid_approach, initial_leg);
         route.insert(route.end(), reverse.begin() + 1, reverse.end());
         AppendTravelLeg(route, reverse.back(), TravelLeg(reverse.back(), r.goal, r.arrival_yaw));
         if (route.empty())

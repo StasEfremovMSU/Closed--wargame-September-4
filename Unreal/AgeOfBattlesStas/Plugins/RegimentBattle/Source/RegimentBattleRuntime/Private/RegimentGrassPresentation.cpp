@@ -34,7 +34,8 @@ struct FBlade
 }
 
 TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, battle::MarchField Field,
-    const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas)
+    const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas,
+    TConstArrayView<FRegimentScenicTrack> ScenicTracks)
 {
     using T = battle::MarchTerrain;
     if (Terrain == T::Peipus || Terrain == T::Narva)
@@ -45,9 +46,12 @@ TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, ba
     if (HalfWidth <= 0.0 || HalfDepth <= 0.0)
         return {};
 
-    const double Spacing = FMath::Max(MinSpacingCm, FMath::Sqrt(4.0 * HalfWidth * HalfDepth / MaxClumps));
-    const int32 Columns = FMath::Clamp(FMath::FloorToInt(2.0 * HalfWidth / Spacing), 1, MaxClumps);
-    const int32 Rows = FMath::Clamp(FMath::FloorToInt(2.0 * HalfDepth / Spacing), 1, MaxClumps / Columns);
+    const bool bBorodino = Terrain == T::Borodino;
+    const int32 Budget = bBorodino ? 2300 : MaxClumps;
+    const double MinimumSpacing = bBorodino ? 510.0 : MinSpacingCm;
+    const double Spacing = FMath::Max(MinimumSpacing, FMath::Sqrt(4.0 * HalfWidth * HalfDepth / Budget));
+    const int32 Columns = FMath::Clamp(FMath::FloorToInt(2.0 * HalfWidth / Spacing), 1, Budget);
+    const int32 Rows = FMath::Clamp(FMath::FloorToInt(2.0 * HalfDepth / Spacing), 1, Budget / Columns);
     const double CellWidth = 2.0 * HalfWidth / Columns;
     const double CellDepth = 2.0 * HalfDepth / Rows;
     FRandomStream Random(354682);
@@ -61,8 +65,17 @@ TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, ba
             const double Y = -HalfDepth + (Row + Random.FRandRange(.08f, .92f)) * CellDepth;
             const FRotator Turn(0, Random.FRandRange(0.f, 360.f), 0);
             const float Spread = Random.FRandRange(.74f, 1.15f);
-            const float Height = Random.FRandRange(.62f, 1.19f);
-            if (!ClearOfFieldFeatures(X, Y, Areas))
+            float Height = Random.FRandRange(.62f, 1.19f);
+            if (bBorodino)
+            {
+                const float Patch = FMath::PerlinNoise2D(FVector2D(X / 1900.0, Y / 2300.0));
+                const bool bTallerGrass = Patch > .06f;
+                if (Random.FRand() > (bTallerGrass ? .79f : .31f))
+                    continue;
+                Height = bTallerGrass ? Random.FRandRange(.69f, 1.09f) : Random.FRandRange(.43f, .57f);
+            }
+            if (!ClearOfFieldFeatures(X, Y, Areas) ||
+                (!ScenicTracks.IsEmpty() && RegimentNearScenicTrack(FVector2D(X, Y), ScenicTracks, EdgeClearanceCm)))
                 continue;
 
             const double Ground = Hill ? 100.0 * battle::HillHeight(*Hill, {float(X / 100), float(Y / 100), 0.f}) : 0.0;

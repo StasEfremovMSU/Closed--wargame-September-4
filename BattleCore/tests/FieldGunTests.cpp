@@ -11,7 +11,8 @@ using namespace battle;
 
 namespace {
 World GunFixture(float distance, unsigned troops, unsigned columns = 0,
-                 UnitTroop troop = UnitTroop::Infantry, float health = 10.f) {
+                 UnitTroop troop = UnitTroop::Infantry, float health = 10.f,
+                 FieldGunClass gun_class = FieldGunClass::Heavy) {
     auto scenario = test::Duel();
     scenario.rules.regiment_tactics = true;
     scenario.rules.local_melee = true;
@@ -20,6 +21,7 @@ World GunFixture(float distance, unsigned troops, unsigned columns = 0,
     scenario.regiments[1].formation = {columns ? columns : troops, 1.4f, .3f};
     auto &gun = scenario.units[0];
     gun.platform = BattlePlatform::FieldGun;
+    gun.field_gun_class = gun_class;
     gun.archer = true;
     gun.weapon = {26.f, 210.f, 160, 1, 84.f, 1.f};
     gun.pose = scenario.regiments[0].pose;
@@ -56,6 +58,50 @@ int HitCount(const World &world, EventId shot) {
     }));
 }
 } // namespace
+
+TEST_CASE("combat.light_field_gun_moves_faster_and_must_deploy_before_firing") {
+    auto heavy = GunFixture(130.f, 1);
+    auto light = GunFixture(130.f, 1, 1, UnitTroop::Infantry, 1000.f, FieldGunClass::Light);
+    auto &battery = light.regiments.front();
+    const auto *gun = FindUnit(light, {1});
+    REQUIRE(gun);
+    CHECK(FormationTravelSpeed(light, battery) > FormationTravelSpeed(heavy, heavy.regiments.front()) * 1.5f);
+    CHECK(FieldGunCanFireWhenStationary(light, *gun));
+    Order move;
+    move.recipient = battery.id;
+    move.type = OrderType::MoveTo;
+    move.point = {.5f, 0, 0};
+    REQUIRE(SubmitOrder(light, move) == Status::Ok);
+    const FlatNavigationService nav;
+    for (int tick = 0; tick < 18; ++tick) {
+        REQUIRE(Step(light, {}, {}, nav));
+        CHECK(std::ranges::none_of(light.events, [](const auto& event) {
+            return event.kind == EventKind::AttackLaunched && event.source == UnitId{1};
+        }));
+    }
+    REQUIRE(gun->pose.position.x > .4f);
+    CHECK_FALSE(FieldGunCanFireWhenStationary(light, *gun));
+    CHECK(gun->field_gun_deploy_until > light.tick);
+    test::TempDir directory;
+    const auto path = directory.path / "light-field-gun.json";
+    const auto saved = io::SaveSnapshot(path, Capture(light));
+    INFO((saved.diagnostics.empty() ? std::string{} : saved.diagnostics.front().message));
+    REQUIRE(saved);
+    const auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    CHECK(StateHash(light) == StateHash(loaded.value.state));
+    const auto* restored_gun = FindUnit(loaded.value.state, gun->id);
+    REQUIRE(restored_gun);
+    CHECK(restored_gun->field_gun_class == FieldGunClass::Light);
+    CHECK(restored_gun->field_gun_deploy_until == gun->field_gun_deploy_until);
+    const auto deadline = gun->field_gun_deploy_until;
+    while (light.tick <= deadline)
+        REQUIRE(Step(light, {}, {}, nav));
+    CHECK(FieldGunCanFireWhenStationary(light, *gun));
+    CHECK(std::ranges::any_of(light.events, [](const auto& event) {
+        return event.kind == EventKind::AttackLaunched && event.source == UnitId{1};
+    }));
+}
 
 TEST_CASE("formation.artillery_keeps_all_guns_on_one_frontage") {
     auto scenario = test::Duel();
@@ -171,15 +217,24 @@ TEST_CASE("combat.possessed_battery_fires_one_round_only_on_the_officer_command"
     fire.kind = CommandKind::FireFieldGun;
     fire.unit = officer.id;
     fire.target = {2};
+    const auto forecast = AssessManualFieldGun(world, officer.id, fire.target);
+    REQUIRE(forecast.status == ManualFieldGunStatus::Ready);
+    CHECK(forecast.gun == UnitId{1});
+    CHECK(forecast.target == fire.target);
+    CHECK(forecast.point == FindUnit(world, fire.target)->pose.position);
+    CHECK_FALSE(forecast.canister);
+    CHECK(forecast.travel_ticks == 29);
     const CommandEnvelope packet{world.tick, 120, fire};
     REQUIRE(Step(world, std::span{&packet, 1u}, {}, navigation));
     CHECK(FindUnit(world, {1})->ammunition_remaining == 9);
+    CHECK(AssessManualFieldGun(world, officer.id, fire.target).status == ManualFieldGunStatus::Reloading);
     const auto shot = std::ranges::find_if(world.events, [](const auto &event) {
         return event.kind == EventKind::AttackLaunched && event.source == UnitId{1};
     });
     REQUIRE(shot != world.events.end());
     CHECK(shot->reason == FieldGunRoundShotReason);
     CHECK(shot->target == fire.target);
+    CHECK(shot->due_tick - shot->tick == forecast.travel_ticks);
 
     const CommandEnvelope during_reload{world.tick, 121, fire};
     REQUIRE(Step(world, std::span{&during_reload, 1u}, {}, navigation));
@@ -187,6 +242,47 @@ TEST_CASE("combat.possessed_battery_fires_one_round_only_on_the_officer_command"
     CHECK(std::ranges::none_of(world.events, [](const auto &event) {
         return event.kind == EventKind::AttackLaunched && event.source == UnitId{1};
     }));
+}
+
+TEST_CASE("combat.field_gun_forecast_distinguishes_invalid_lanes_and_nearby_charge") {
+    auto scenario = GunFixture(85.f, 1).scenario;
+    UnitSpec officer;
+    officer.id = {90};
+    officer.regiment = {1};
+    scenario.units.push_back(officer);
+    scenario.officers.push_back({{1}, officer.id, 2});
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    REQUIRE(SetExternalPose(world, officer.id, {{0, -4.f, 0}, 0}, world.tick) == Status::Ok);
+    using Aim = ManualFieldGunStatus;
+    CHECK(AssessManualFieldGun(world, officer.id).status == Aim::NoTarget);
+    const auto *gun = FindUnit(world, {1});
+    REQUIRE(gun);
+    auto *target = FindUnit(world, {2});
+    REQUIRE(target);
+    auto inspect = [&] { return AssessManualFieldGun(world, officer.id, target->id); };
+    target->pose.position = gun->pose.position + Vec3{0, 50.f, 0};
+    CHECK(inspect().status == Aim::OutsideSector);
+    target->pose.position = gun->pose.position + Vec3{240.f, 0, 0};
+    CHECK(inspect().status == Aim::OutOfRange);
+    target->pose.position = gun->pose.position + Vec3{18.f, 0, 0};
+    world.scenario.obstacles.push_back({5.f, -6.f, 6.f, 6.f, true});
+    CHECK(inspect().status == Aim::Blocked);
+    world.scenario.obstacles.clear();
+    const auto canister = inspect();
+    CHECK(canister.status == Aim::Ready);
+    CHECK(canister.canister);
+    CHECK(canister.travel_ticks == 1);
+    auto *mobile = FindUnit(world, {1});
+    mobile->field_gun_class = FieldGunClass::Light;
+    mobile->field_gun_deploy_until = world.tick + 20;
+    CHECK(inspect().status == Aim::Deploying);
+    mobile->ammunition_remaining = 0;
+    CHECK(inspect().status == Aim::Empty);
+    REQUIRE(SetExternalPose(world, officer.id, {{-30, -4.f, 0}, 0}, world.tick) == Status::Ok);
+    CHECK(inspect().status == Aim::Distant);
 }
 
 TEST_CASE("combat.field_gun_canister_cannot_hit_secondary_targets_behind_cover") {
@@ -425,4 +521,132 @@ TEST_CASE("combat.field_gun_aimed_at_a_back_rank_still_hits_the_front_rank_first
     CHECK(HitCount(world, shot.id) == 4);
     CHECK_FALSE(FindUnit(world, {2})->alive);
     CHECK(FindUnit(world, {6})->alive);
+}
+
+TEST_CASE("formation.infantry_closes_artillery_gaps_at_a_march_without_teleporting") {
+    auto world = GunFixture(100.f, 35, 7);
+    world.scenario.rules.close_ranged_casualty_gaps = true;
+    auto &line = world.regiments[1];
+    const auto saved_formation = line.formation;
+    const auto shot = LaunchGun(world);
+    ResolveGun(world, shot);
+    ++world.tick;
+    REQUIRE(HitCount(world, shot.id) == 4);
+    REQUIRE(line.units.size() == 31);
+    REQUIRE(line.slots.size() == 35);
+    const auto missing_in_front = std::ranges::none_of(line.units, [&](UnitId id) {
+        return FindUnit(world, id)->slot_index == 3;
+    });
+    REQUIRE(missing_in_front);
+
+    line.ai_action = OrderType::MoveTo;
+    line.route = {{{line.pose.position.x, line.pose.position.y + 40.f, 0}, Pi}};
+    const auto destination = line.route.front();
+    const auto advance = [&] {
+        AdvanceFormations(world, .05f);
+        ++world.tick;
+    };
+    for (int i = 0; i < 20; ++i)
+        advance();
+    CHECK(line.slots.size() == 35);
+
+    bool closed = false;
+    for (int i = 0; i < 50 && !closed; ++i) {
+        std::vector<Vec3> positions;
+        for (auto id : line.units)
+            positions.push_back(FindUnit(world, id)->pose.position);
+        advance();
+        closed = line.slots.size() == line.units.size();
+        if (closed)
+            for (size_t j = 0; j < positions.size(); ++j)
+                CHECK(Distance(positions[j], FindUnit(world, line.units[j])->pose.position) < .5f);
+    }
+    REQUIRE(closed);
+    CHECK(line.formation == saved_formation);
+    CHECK(line.ai_action == OrderType::MoveTo);
+    REQUIRE(line.route.size() == 1);
+    CHECK(line.route.front() == destination);
+    std::vector<uint32_t> occupied;
+    for (auto id : line.units)
+        occupied.push_back(FindUnit(world, id)->slot_index);
+    std::ranges::sort(occupied);
+    for (size_t i = 0; i < occupied.size(); ++i)
+        CHECK(occupied[i] == i);
+
+    for (int i = 0; i < 100; ++i)
+        advance();
+    const auto lateral = Right(line.pose.yaw);
+    for (auto id : line.units) {
+        const auto &unit = *FindUnit(world, id);
+        if (unit.slot_index < line.formation.columns)
+            CHECK(std::abs(Dot(unit.pose.position - unit.slot.position, lateral)) <
+                  line.formation.spacing_m * .5f);
+    }
+    for (int i = 0; i < 320; ++i)
+        advance();
+    for (auto id : line.units) {
+        const auto &unit = *FindUnit(world, id);
+        if (unit.slot_index < line.formation.columns)
+            CHECK(Distance(unit.pose.position, unit.slot.position) < .5f);
+    }
+}
+
+TEST_CASE("formation.repeated_artillery_shots_coalesce_and_resume_after_panic") {
+    auto world = GunFixture(100.f, 35, 7);
+    world.scenario.rules.close_ranged_casualty_gaps = true;
+    const auto first = LaunchGun(world);
+    ResolveGun(world, first);
+    ++world.tick;
+    const auto first_gap = world.regiments[1].ranged_gap_since;
+    REQUIRE(first_gap == world.tick);
+
+    auto &gun = *FindUnit(world, {1});
+    gun.pose.position.y = 1.4f;
+    gun.ready_tick = world.tick;
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    REQUIRE(launches.size() == 1);
+    REQUIRE(launches.front().reason == FieldGunRoundShotReason);
+    // Exercise repeated successful impacts independently of the accuracy roll.
+    launches.front().hit = true;
+    const auto second = launches.front();
+    CommitCombatEvents(world, launches);
+    ResolveGun(world, second);
+    ++world.tick;
+    REQUIRE(HitCount(world, second.id) == 4);
+    auto &line = world.regiments[1];
+    REQUIRE(line.units.size() == 27);
+    REQUIRE(line.ranged_gap_since == first_gap);
+    REQUIRE(line.slots.size() == 35);
+
+    // The direct impact fixture skips the intermediate smoke-expiry steps.
+    std::erase_if(world.smoke, [&](const auto &cloud) { return cloud.expires_tick < world.tick; });
+    test::TempDir directory;
+    const auto path = directory.path / "artillery-gaps.json";
+    const auto saved = io::SaveSnapshot(path, Capture(world));
+    INFO((saved.diagnostics.empty() ? std::string{} : saved.diagnostics.front().message));
+    REQUIRE(saved);
+    const auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    auto restored = loaded.value.state;
+    CHECK(StateHash(restored) == StateHash(world));
+    REQUIRE(restored.regiments[1].ranged_gap_since == first_gap);
+
+    for (auto *replay : {&world, &restored}) {
+        auto &survivors = replay->regiments[1];
+        survivors.panic = true;
+        for (int i = 0; i < 40; ++i) {
+            AdvanceFormations(*replay, .05f);
+            ++replay->tick;
+        }
+        CHECK(survivors.slots.size() == 35);
+        survivors.panic = false;
+        for (int i = 0; i < 10; ++i) {
+            AdvanceFormations(*replay, .05f);
+            ++replay->tick;
+        }
+        CHECK(survivors.slots.size() == 27);
+        CHECK(survivors.ranged_gap_since == 0);
+    }
+    CHECK(StateHash(restored) == StateHash(world));
 }

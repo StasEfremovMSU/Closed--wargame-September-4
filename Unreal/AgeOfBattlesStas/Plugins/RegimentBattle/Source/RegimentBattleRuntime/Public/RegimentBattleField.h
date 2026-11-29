@@ -43,7 +43,7 @@ enum class ERegimentPlayerOrder : uint8
     Line, Column, Hold, Attack, Withdraw, Skirmishers, Follow, NextRegiment, Release,
     Maneuver, GroupManeuver, Pace, HoldLine, Brace, Pursue, Cover, FireSector, CommandHold, WingHold,
     Wedge, Square, Testudo, Circle,
-    RankAuto, RankRanged, RankMelee, CommandAttackNearest, MeleeAssault
+    RankAuto, RankRanged, RankMelee, CommandAttackNearest, MeleeAssault, NarrowFrontage, WidenFrontage, FollowRearRank
 };
 
 constexpr bool IsRegimentRankOrder(ERegimentPlayerOrder Order)
@@ -66,7 +66,7 @@ constexpr uint8 RegimentSpecialFormationBit(ERegimentPlayerOrder Order)
 enum class ERegimentFieldLineKind : uint8
 {
     Route, Blocked, Front, Fire, FireBlocked, FireFriendly, FireMelee, FireRisk,
-    Pending, Heading, BlockedFront, BlockedHeading, Conflict
+    Pending, Heading, BlockedFront, BlockedHeading, Conflict, ArtillerySector, ArtilleryForecast
 };
 
 struct FRegimentFieldLine
@@ -82,6 +82,7 @@ struct FRegimentFieldCard
     uint64 Command = 0;
     FText Name;
     FText Activity;
+    FText OrderWarning;
     FText FlagState;
     FVector Location = FVector::ZeroVector;
     int32 Living = 0;
@@ -91,12 +92,16 @@ struct FRegimentFieldCard
     int32 Ammo = 0;
     bool bCanEnterOfficer = false;
     bool bInCommand = false;
+    bool bTemporaryCommand = false;
     bool bFiniteAmmo = false;
+    bool bArtillery = false;
+    bool bMounted = false;
     bool bDisordered = false;
     bool bContact = false;
 };
 
 enum class ERegimentFollowStatus : uint8 { Off, Active, Melee, Panic, Deploying };
+enum class ERegimentFollowMode : uint8 { None, OfficerInFront, OfficerAtRear };
 enum class ERegimentOrderDelivery : uint8
 {
     None, Queued, InTransit, Paused, Executing, Complete, Unapplied, AwaitingCourier, Delivered, Blocked
@@ -105,6 +110,7 @@ enum class ERegimentOrderDelivery : uint8
 struct FRegimentOrderPresentation
 {
     ERegimentFollowStatus Follow = ERegimentFollowStatus::Off;
+    ERegimentFollowMode FollowMode = ERegimentFollowMode::None;
     ERegimentOrderDelivery Delivery = ERegimentOrderDelivery::None;
     uint64 OrderId = 0;
     bool bCourier = false;
@@ -144,9 +150,19 @@ struct FRegimentOfficerHudState
     FText Officer;
     FText CommandTitle;
     FText CommandScope;
+    FText SignalStatus;
+    FText SignalWarning;
+    FText SignalSupport;
+    FText IncomingOrderAction;
+    FText IncomingOrderSender;
+    bool bTemporaryCommand = false;
     FText ProfileEffects;
     FText TacticalSkill;
     FText FieldGunStatus;
+    FText FieldGunName;
+    FText FieldGunDetails;
+    TOptional<FVector> FieldGunAimPoint;
+    bool bFieldGunNearby = false;
     FText RankIcon;
     TWeakObjectPtr<class UTexture2D> Portrait;
     int32 CommandTier = 1;
@@ -219,9 +235,12 @@ public:
     const FRegimentBattleHudState& GetHudState() const { return HudState; }
     TConstArrayView<FRegimentBattleNotice> GetBattleNotices() const;
     TConstArrayView<FRegimentFieldLine> GetFieldLines() const;
+    TConstArrayView<FRegimentFieldLine> GetArtilleryLines() const;
+    TConstArrayView<FVector> GetArtillerySector() const;
     TConstArrayView<FRegimentFieldCard> GetRegimentCards() const;
-    uint64 GetSelectedRegimentCard() const { return SelectedOfficerRegiment; }
-    void SelectRegimentCard(uint64 Id);
+    uint64 GetSelectedRegimentCard() const;
+    bool CanSelectBattleMarker() const;
+    void SelectRegimentCard(uint64 Id, bool bFollowCamera = false);
     uint64 GetCameraRegiment() const;
     void StopFollowingRegiment();
     void EnterRegimentCardOfficer(uint64 Id);
@@ -325,6 +344,7 @@ private:
     bool CanDirectControlOfficer() const;
     void ClearOfficerDirectInput();
     void QueueOfficerActions(float AimYaw, bool bDirect);
+    void UpdateArtilleryAim(float DeltaSeconds, const ACameraActor& Camera);
     int32 CountFigures() const;
     int32 CountValidEntities() const;
     int32 CountMatchingPoses() const;

@@ -1,6 +1,29 @@
 #pragma once
 
 #include "Math/UnrealMathUtility.h"
+#include "Math/Vector2D.h"
+
+struct FRegimentRearMarchCue
+{
+    bool Observe(uint64 Regiment, FVector2f Position, FVector2f Heading, bool bAdvanceHeld, bool bMarching)
+    {
+        const bool bSameRegiment = Regiment && Regiment == LastRegiment;
+        const FVector2f Travel = bSameRegiment ? Position - LastPosition : FVector2f::ZeroVector;
+        LastPosition = Position;
+        LastRegiment = Regiment;
+        if (!bSameRegiment || !bAdvanceHeld)
+            bPlayed = false;
+        if (!bAdvanceHeld || !bMarching || bPlayed || FVector2f::DotProduct(Travel, Heading) <= .001f)
+            return false;
+        bPlayed = true;
+        return true;
+    }
+
+private:
+    FVector2f LastPosition = FVector2f::ZeroVector;
+    uint64 LastRegiment = 0;
+    bool bPlayed = false;
+};
 
 struct FRegimentOfficerInput
 {

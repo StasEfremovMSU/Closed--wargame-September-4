@@ -2,11 +2,13 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentBattleField.h"
+#include "RegimentMissionScenario.h"
 #include "RegimentOfficerOrders.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/Officers.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -54,6 +56,79 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrderPresentationTest, "Regimen
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentManeuverOrderTest, "RegimentBattle.ManeuverOrder",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentWaterlooCuirassierManeuverTest,
+    "RegimentBattle.ManeuverOrder.WaterlooCuirassiers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentWaterlooCuirassierManeuverTest::RunTest(const FString&)
+{
+    const FGuid WaterlooId(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33);
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Load Waterloo"), RegimentMissionPresets::LoadBuiltIn(WaterlooId, Preset)))
+        return false;
+    const auto Opening = MakeMissionOpening(Preset);
+    auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    Scenario.rules.local_player_signals = true;
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("Deploy Waterloo"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    const auto TryManeuver = [&](battle::World State, battle::RegimentId Cuirassiers, battle::Vec3 Goal)
+    {
+        const auto* Regiment = battle::FindRegiment(State, Cuirassiers);
+        const auto Officer = std::ranges::find(State.officers, battle::Commander(State, Cuirassiers),
+            &battle::OfficerSpec::id);
+        if (!TestTrue(TEXT("Possess the French cuirassier commander"), Regiment && Officer != State.officers.end() &&
+            battle::AcquireControl(State, Officer->unit) == battle::Status::Ok))
+            return;
+        const auto Start = Regiment->pose;
+        const auto Routes = RegimentOfficerOrders::PreviewManeuver(State, Navigation, Cuirassiers, Goal, {}, false);
+        if (!TestTrue(FString::Printf(TEXT("Regiment %llu at tick %llu: plot a maneuver from (%.2f, %.2f) yaw %.2f to the open flank"),
+            static_cast<unsigned long long>(Cuirassiers.value), static_cast<unsigned long long>(State.tick),
+            Start.position.x, Start.position.y, Start.yaw),
+            Routes.size() == 1 && Routes.front().bReachable))
+            return;
+
+        std::vector<battle::CommandEnvelope> Pending;
+        uint64 Sequence = 1;
+        const auto Notice = RegimentOfficerOrders::QueueManeuver(State, Routes, battle::OrderType::MoveTo,
+            battle::MovementPace::Walk, Pending, Sequence, Navigation);
+        if (!TestEqual(FString::Printf(TEXT("The plotted move is queued. Notice: %s"), *Notice.ToString()),
+            Pending.size(), size_t(1)))
+            return;
+        bool bOverlap = false;
+        for (int32 Tick = 0; Tick < 700 && battle::Distance(Regiment->pose.position, Goal) > .15f; ++Tick)
+        {
+            if (!battle::Step(State, Pending, {}, Navigation))
+            {
+                AddError(TEXT("The simulation rejected the plotted maneuver"));
+                return;
+            }
+            Pending.clear();
+            bOverlap |= std::ranges::any_of(State.regiments, [&](const auto& Ally)
+            {
+                return Ally.id != Cuirassiers && Ally.team == Regiment->team && !Ally.units.empty() &&
+                    battle::RectanglesOverlap(Regiment->pose, battle::Footprint(*Regiment), Ally.pose, battle::Footprint(Ally));
+            });
+        }
+        TestFalse(TEXT("The moving cuirassiers do not cross an allied formation"), bOverlap);
+        TestTrue(FString::Printf(TEXT("The cuirassiers reach the commanded point. Actual position (%.2f, %.2f)"),
+            Regiment->pose.position.x, Regiment->pose.position.y), battle::Distance(Regiment->pose.position, Goal) <= .15f);
+    };
+    TryManeuver(World, {5}, {-83.f, 171.f, 0.f});
+    TryManeuver(World, {17}, {-118.f, 194.f, 0.f});
+    for (int32 Tick = 0; Tick < 200; ++Tick)
+        if (!battle::Step(World, {}, {}, Navigation))
+        {
+            AddError(TEXT("Could not advance Waterloo to the tenth second"));
+            return false;
+        }
+    TryManeuver(World, {5}, {-83.f, 171.f, 0.f});
+    TryManeuver(std::move(World), {17}, {-118.f, 194.f, 0.f});
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpecialFormationsTest, "RegimentBattle.SpecialFormations",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -117,6 +192,124 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
     Check(Order::Testudo, FormationShape::Rectangle, {TEXT("ancient"), TEXT("rome")}, UnitTroop::Spearman);
     Check(Order::Circle, FormationShape::Circle, {TEXT("high_medieval"), TEXT("rus")}, UnitTroop::Spearman);
     Check(Order::Circle, FormationShape::Rectangle, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFrontageOrdersTest, "RegimentBattle.OfficerOrders.Frontage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFrontageOrdersTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    using Order = ERegimentPlayerOrder;
+    const battle::RegimentId Friendly{1};
+    const battle::UnitId Officer{10};
+    const battle::FlatNavigationService Navigation;
+    auto Scenario = MakeOfficerOrderWorld().scenario;
+    Scenario.rules.linear_infantry = true;
+    Scenario.regiments[0].formation.columns = 3;
+    Scenario.regiments[0].skirmisher_count = 0;
+    for (auto& Regiment : Scenario.regiments)
+        if (Regiment.team != 0)
+            Regiment.pose.position.x = 100.f;
+    for (uint64 Index = 0; Index < 6; ++Index)
+    {
+        auto Unit = Scenario.units.front();
+        Unit.id = {100 + Index};
+        Scenario.units.push_back(Unit);
+    }
+    for (auto& Unit : Scenario.units)
+        if (const auto Match = std::ranges::find(Scenario.regiments, Unit.regiment, &battle::RegimentSpec::id);
+            Match != Scenario.regiments.end() && Match->team != 0)
+            Unit.pose = Match->pose;
+
+    auto World = battle::CreateWorld(Scenario, 42).value;
+    if (!TestTrue(TEXT("Fixture possesses its officer"), battle::AcquireControl(World, Officer) == battle::Status::Ok))
+        return false;
+
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    QueueOrder(World, Navigation, {2}, Order::WidenFrontage, {}, Pending, Sequence);
+    TestTrue(TEXT("An enemy regiment cannot be reformed"), Pending.empty());
+    QueueOrder(World, Navigation, Friendly, Order::WidenFrontage, {}, Pending, Sequence);
+    QueueOrder(World, Navigation, Friendly, Order::WidenFrontage, {}, Pending, Sequence);
+    QueueOrder(World, Navigation, Friendly, Order::NarrowFrontage, {}, Pending, Sequence);
+    if (!TestEqual(TEXT("Each permitted change queues a reform"), Pending.size(), size_t(3)))
+        return false;
+
+    auto Expected = Scenario.regiments[0].formation;
+    Expected.columns = 4;
+    const auto& First = Pending.front().command;
+    TestTrue(TEXT("The first reform carries the officer, unit, and preserved formation geometry"),
+        First.kind == battle::CommandKind::ReformRegiment && First.unit == Officer &&
+        First.regiment == Friendly && First.formation == Expected);
+    TestEqual(TEXT("Widening again uses the queued frontage"), Pending[1].command.formation.columns, uint32(5));
+    TestTrue(TEXT("Narrowing uses the most recent queued frontage"), Pending.back().command.formation == Expected);
+    if (!TestTrue(TEXT("The reform commands execute"), bool(battle::Step(World, Pending, {}, Navigation))))
+        return false;
+    const auto* Regiment = battle::FindRegiment(World, Friendly);
+    if (!TestNotNull(TEXT("The regiment survives the reforms"), Regiment))
+        return false;
+    TestTrue(TEXT("The resulting frontage survives the infantry AI update"),
+        Regiment->formation == Expected && Regiment->manual_frontage);
+    TestTrue(TEXT("The reform keeps the regiment center and heading"), Regiment->pose == Scenario.regiments[0].pose);
+
+    Scenario.obstacles.push_back({-1.f, 2.7f, 1.f, 4.f, true});
+    World = battle::CreateWorld(Scenario, 42).value;
+    if (!TestTrue(TEXT("The obstructed fixture possesses its officer"), battle::AcquireControl(World, Officer) == battle::Status::Ok))
+        return false;
+    Pending.clear();
+    QueueOrder(World, Navigation, Friendly, Order::WidenFrontage, {}, Pending, Sequence);
+    TestTrue(TEXT("Widening respects an impassable obstacle beside the current formation"), Pending.empty());
+    QueueOrder(World, Navigation, Friendly, Order::NarrowFrontage, {}, Pending, Sequence);
+    QueueOrder(World, Navigation, Friendly, Order::NarrowFrontage, {}, Pending, Sequence);
+    QueueOrder(World, Navigation, Friendly, Order::NarrowFrontage, {}, Pending, Sequence);
+    if (TestEqual(TEXT("Narrowing can fit but stops at one file"), Pending.size(), size_t(2)))
+        TestEqual(TEXT("One file is the minimum frontage"), Pending.back().command.formation.columns, uint32(1));
+    World.scenario.field_bounds = battle::TerrainFieldBounds{3.f, 120.f};
+    Pending.clear();
+    QueueOrder(World, Navigation, Friendly, Order::NarrowFrontage, {}, Pending, Sequence);
+    TestTrue(TEXT("Narrowing cannot extend the column past the edge of the field"), Pending.empty());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRearRankOrderTest, "RegimentBattle.OfficerOrders.RearRank",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRearRankOrderTest::RunTest(const FString&)
+{
+    auto World = MakeOfficerOrderWorld();
+    const battle::FlatNavigationService Navigation;
+    const battle::UnitId Captain{10};
+    const battle::RegimentId Regiment{1};
+    if (!TestTrue(TEXT("Captain can be possessed"), battle::AcquireControl(World, Captain) == battle::Status::Ok))
+        return false;
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    const auto Queue = [&](ERegimentPlayerOrder Order)
+    {
+        RegimentOfficerOrders::QueueOrder(World, Navigation, Regiment, Order, {}, Pending, Sequence);
+    };
+
+    Queue(ERegimentPlayerOrder::FollowRearRank);
+    if (!TestEqual(TEXT("Rear command is available from the same order queue"), Pending.size(), size_t(1)))
+        return false;
+    TestTrue(TEXT("Rear command explicitly requests the rear rank"),
+        Pending.back().command.kind == battle::CommandKind::SetRegimentFollowing && Pending.back().command.follow_enabled &&
+        Pending.back().command.follow_position == battle::RegimentFollowPosition::RearRank);
+    TestTrue(TEXT("A queued change highlights the rear-rank mode immediately"), RegimentOfficerOrders::DescribeOrder(
+        World, *battle::FindRegiment(World, Regiment), Pending, true).FollowMode == ERegimentFollowMode::OfficerAtRear);
+
+    Queue(ERegimentPlayerOrder::Follow);
+    if (!TestEqual(TEXT("Selecting ordinary follow switches the queued mode"), Pending.size(), size_t(2)))
+        return false;
+    TestTrue(TEXT("Ordinary follow keeps the officers in front"),
+        Pending.back().command.follow_enabled &&
+        Pending.back().command.follow_position == battle::RegimentFollowPosition::BehindOfficer);
+    Queue(ERegimentPlayerOrder::Follow);
+    if (!TestEqual(TEXT("Repeating the current mode queues its stop"), Pending.size(), size_t(3)))
+        return false;
+    TestFalse(TEXT("The stop packet disables following"), Pending.back().command.follow_enabled);
     return !HasAnyErrors();
 }
 
@@ -270,6 +463,13 @@ bool FRegimentOfficerOrderPresentationTest::RunTest(const FString&)
     const auto WaitingForPassage = DescribeOrder(World, Regiment, Pending, false);
     TestTrue(TEXT("Ongoing movement reports a documented route stall"),
         WaitingForPassage.Delivery == ERegimentOrderDelivery::Blocked && !WaitingForPassage.OrderDetail.IsEmpty());
+    const auto Controlled = World.controlled;
+    World.controlled = {};
+    const auto Overview = DescribeOrder(World, Regiment, {}, false);
+    TestTrue(TEXT("The map overview still reports the current regiment's blocked order"),
+        Overview.Delivery == ERegimentOrderDelivery::Blocked && Overview.OrderId == Regiment.order->id.value &&
+        Overview.OrderDetail.EqualTo(WaitingForPassage.OrderDetail));
+    World.controlled = Controlled;
     Regiment.march_lane->order = {};
     TestTrue(TEXT("A previous order's stalled lane does not affect a new order"),
         DescribeOrder(World, Regiment, Pending, false).Delivery == ERegimentOrderDelivery::Executing);

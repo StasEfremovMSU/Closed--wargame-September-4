@@ -37,6 +37,7 @@ struct FMissionRosterEntry
     bool bEnabled = true;
     int32 Group = 0;
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
+    battle::FieldGunClass FieldGunClass = battle::FieldGunClass::Heavy;
     int32 PlatformCount = 0;
     int32 FormationFiles = 0;
     bool bStartInWedge = false;
@@ -55,6 +56,8 @@ struct FMissionRosterEntry
     FMissionRosterEntry Clamped() const
     {
         auto Entry = *this;
+        if (Entry.Platform != battle::BattlePlatform::FieldGun)
+            Entry.FieldGunClass = battle::FieldGunClass::Heavy;
         if (int32(Platform) > 0 && int32(Platform) < MissionPlatformTypeCount)
         {
             Entry.Swords = Entry.Archers = Entry.Spearmen = Entry.Mounted = 0;

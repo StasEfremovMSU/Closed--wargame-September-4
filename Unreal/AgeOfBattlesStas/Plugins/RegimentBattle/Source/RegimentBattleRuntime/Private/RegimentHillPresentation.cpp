@@ -23,11 +23,22 @@ constexpr FEarthworkKnot RampProfile[] = {
 constexpr FEarthworkKnot BankProfile[] = {
     {0.0, 0.0}, {.28, 155.0}, {.42, 172.0}, {.58, 172.0}, {.73, 150.0}, {1.0, 0.0}
 };
+constexpr FEarthworkKnot FrontBankProfile[] = {
+    {0.0, 0.0}, {.19, 102.0}, {.38, 189.0}, {.55, 184.0}, {.72, 117.0}, {1.0, 0.0}
+};
 
 TConstArrayView<FEarthworkKnot> EarthworkProfile(TFeature Feature)
 {
-    return Feature == TFeature::RedoubtRamp ? TConstArrayView<FEarthworkKnot>(RampProfile)
-        : TConstArrayView<FEarthworkKnot>(BankProfile);
+    if (Feature == TFeature::RedoubtRamp)
+        return RampProfile;
+    if (Feature == TFeature::RedoubtFrontBank)
+        return FrontBankProfile;
+    return BankProfile;
+}
+
+bool EarthworkProfileAlongX(TFeature Feature)
+{
+    return Feature != TFeature::RedoubtBank;
 }
 
 double ProfileHeight(TConstArrayView<FEarthworkKnot> Profile, double Along)
@@ -44,7 +55,8 @@ double ProfileHeight(TConstArrayView<FEarthworkKnot> Profile, double Along)
 
 bool IsEarthwork(const battle::Obstacle& Area)
 {
-    return Area.feature == TFeature::RedoubtRamp || Area.feature == TFeature::RedoubtBank;
+    return Area.feature == TFeature::RedoubtRamp || Area.feature == TFeature::RedoubtBank ||
+        Area.feature == TFeature::RedoubtFrontBank;
 }
 
 double HillHeightCm(const battle::TerrainHill* Hill, double Xcm, double Ycm)
@@ -59,9 +71,9 @@ double EarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
     if (Xcm <= MinX || Xcm >= MaxX || Ycm <= MinY || Ycm >= MaxY)
         return 0.0;
     const double X = (Xcm - MinX) / (MaxX - MinX), Y = (Ycm - MinY) / (MaxY - MinY);
-    const bool bRamp = Area.feature == TFeature::RedoubtRamp;
-    const double Along = bRamp ? X : Y;
-    const double End = bRamp ? Y : X;
+    const bool bAlongX = EarthworkProfileAlongX(Area.feature);
+    const double Along = bAlongX ? X : Y;
+    const double End = bAlongX ? Y : X;
     return ProfileHeight(EarthworkProfile(Area.feature), Along) *
         FMath::Min(1.0, FMath::Min(End, 1.0 - End) * 12.5);
 }
@@ -86,7 +98,7 @@ TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSp
         Coordinates.Add(High);
         if (IsEarthwork(Area))
         {
-            if (bUseX == (Area.feature == TFeature::RedoubtRamp))
+            if (bUseX == EarthworkProfileAlongX(Area.feature))
                 for (const auto& Step : EarthworkProfile(Area.feature))
                     Coordinates.Add(FMath::Lerp(Low, High, Step.Along));
             else
@@ -112,6 +124,11 @@ int32 TerrainMaterial(double Xcm, double Ycm, std::span<const battle::Obstacle> 
         {
         case TFeature::RedoubtRamp:
             return int32(X < FMath::Lerp(Area.min_x, Area.max_x, .49f) ? G::Ditch : G::EarthBank);
+        case TFeature::RedoubtFrontBank:
+        {
+            const double Across = (X - Area.min_x) / (Area.max_x - Area.min_x);
+            return int32(Across >= .38 && Across <= .55 ? G::BankTurf : G::EarthBank);
+        }
         case TFeature::RedoubtBank:
         {
             const double Across = (Y - Area.min_y) / (Area.max_y - Area.min_y);
@@ -128,6 +145,11 @@ int32 TerrainMaterial(double Xcm, double Ycm, std::span<const battle::Obstacle> 
     }
     return int32(G::Meadow);
 }
+}
+
+double RegimentEarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
+{
+    return EarthworkHeightCm(Area, Xcm, Ycm);
 }
 
 UE::Geometry::FDynamicMesh3 BuildRegimentHillMesh(const battle::TerrainHill& Hill, double HalfWidthCm,

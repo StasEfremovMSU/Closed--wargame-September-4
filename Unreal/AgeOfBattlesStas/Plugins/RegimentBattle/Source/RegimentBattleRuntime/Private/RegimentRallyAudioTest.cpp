@@ -7,6 +7,7 @@
 #include "RegimentBattleAudio.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
+#include "Sound/SoundWaveProcedural.h"
 #include "UObject/UObjectIterator.h"
 
 namespace
@@ -61,6 +62,43 @@ bool FRegimentSpatialRallyAudioTest::RunTest(const FString&)
     }
     AddError(TEXT("No playing audio component at the commanded rally point."));
     return false;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpatialInstrumentTest, "RegimentAudio.SpatialInstrumentPlayback",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSpatialInstrumentTest::RunTest(const FString&)
+{
+    UWorld* PlayWorld = FindPlayingWorld();
+    if (!TestNotNull(TEXT("Run in a playing map with an audio device"), PlayWorld))
+        return false;
+    FVector Listener;
+    FRotator Facing;
+    PlayWorld->GetFirstPlayerController()->GetPlayerViewPoint(Listener, Facing);
+    const FVector Side = Facing.Quaternion().GetRightVector() * 900.f;
+    const FVector Positions[] = {Listener - Side, Listener + Side};
+    auto Audio = MakeShared<FRegimentBattleAudio>();
+    Audio->Play(*PlayWorld, ERegimentSound::FifeSignal, Positions[0], 7390, 128);
+    Audio->Play(*PlayWorld, ERegimentSound::FifeSignal, Positions[1], 7391, 128);
+
+    const USoundWaveProcedural* Waves[2]{};
+    for (TObjectIterator<UAudioComponent> Voice; Voice; ++Voice)
+    {
+        if (Voice->GetWorld() != PlayWorld || !Voice->IsPlaying())
+            continue;
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Positions); ++Index)
+            if (Voice->GetComponentLocation().Equals(Positions[Index], .1))
+            {
+                Waves[Index] = Cast<USoundWaveProcedural>(Voice->GetSound());
+                const auto* Settings = Voice->GetAttenuationSettingsToApply();
+                TestTrue(TEXT("The instrument plays at its musician's location"), Settings && Settings->bSpatialize);
+            }
+    }
+
+    TestTrue(TEXT("Simultaneous musicians have independent wave buffers"),
+        Waves[0] && Waves[1] && Waves[0] != Waves[1]);
+    ADD_LATENT_AUTOMATION_COMMAND(FWaitForRegimentSignal(Audio, 1.1));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattleAudioMixTest, "RegimentAudio.CombatMix",

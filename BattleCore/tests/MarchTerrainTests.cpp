@@ -29,6 +29,35 @@ TEST_CASE("terrain.borodino_redoubt_slows_a_frontal_assault_and_protects_its_int
     CHECK_FALSE(TerrainCoverPosition(*emplacement, {interior, 0.f}, 2.f, 40.f));
 }
 
+TEST_CASE("terrain.borodino_redoubt_shields_both_shoulders_but_keeps_wide_approaches") {
+    using namespace battle;
+    const MarchField field{820, 535};
+    const auto areas = MarchTerrainAreas(MarchTerrain::Borodino, field);
+    const auto interior = std::ranges::find_if(areas, [](const Obstacle &area) {
+        return area.feature == TerrainFeature::RedoubtInterior && area.min_y < 0.f && area.max_y > 0.f;
+    });
+    REQUIRE(interior != areas.end());
+    const float shoulder = .8f * interior->max_y;
+    for (float side : {-1.f, 1.f}) {
+        const Vec3 outside{interior->min_x - 7.f, side * shoulder, 0};
+        const Vec3 inside{interior->min_x + 7.f, side * shoulder, 0};
+        CHECK(EvaluateTerrainShot(outside, inside, areas).blocked);
+        CHECK(EvaluateTerrainShot(inside, outside, areas).blocked);
+    }
+    CHECK_FALSE(EvaluateTerrainShot({-32, 0, 0}, {0, 0, 0}, areas).blocked);
+
+    const GridNavigationService navigation(areas);
+    for (const float lane : {0.f, -59.f, 59.f}) {
+        INFO("Approach lane ", lane);
+        const FormationFootprint column{lane == 0.f ? 19.f : 31.f, 10.f};
+        const Pose approach{{-50, lane, 0}, 0};
+        const Vec3 goal{16, lane, 0};
+        REQUIRE(navigation.CanTraverse(approach, {goal, 0}, column));
+    }
+    const Pose rear{{57, 0, 0}, Pi};
+    CHECK(navigation.CanTraverse(rear, {{24, 0, 0}, Pi}, {30.f, 10.f}));
+}
+
 TEST_CASE("march.artillery_stays_in_line") {
     using namespace battle;
     MarchRegiment reg;
