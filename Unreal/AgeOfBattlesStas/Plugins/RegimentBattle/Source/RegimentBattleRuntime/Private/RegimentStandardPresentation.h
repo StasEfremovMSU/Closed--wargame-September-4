@@ -4,7 +4,7 @@
 
 struct FRegimentAncientFigure;
 
-enum class ERegimentFieldStandard : uint8 { Generic, Russian, French };
+enum class ERegimentFieldStandard : uint8 { Generic, Russian, French, Livonian };
 
 inline constexpr double RegimentStandardClothWidth = 114.0;
 inline constexpr double RegimentStandardClothHeight = 88.0;

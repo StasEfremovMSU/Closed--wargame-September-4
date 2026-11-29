@@ -5,6 +5,7 @@
 #include "ReplayIo.h"
 #include "ScenarioJson.h"
 #include "SvgExport.h"
+#include "battle/MarchMission.h"
 #include "battle/Simulation.h"
 #include <charconv>
 #include <fstream>
@@ -35,11 +36,45 @@ template <class T> bool Report(const Result<T> &r) {
         std::cerr << d.source << ":" << d.line << ": " << d.message << "\n";
     return bool(r);
 }
+
+nlohmann::json SurveyLayout(MarchTerrain terrain, MarchField field) {
+    using F = TerrainFeature;
+    nlohmann::json zones = nlohmann::json::object();
+    for (const auto &area : MarchTerrainAreas(terrain, field)) {
+        const char *layer = nullptr;
+        switch (area.feature) {
+        case F::Forest: layer = "forest"; break;
+        case F::Marsh: layer = "marsh"; break;
+        case F::PloughedField: layer = "cultivated"; break;
+        case F::River:
+        case F::Ford:
+        case F::Bridge: layer = "water"; break;
+        case F::Road: layer = "road"; break;
+        default: break;
+        }
+        if (layer)
+            zones[layer].push_back({area.min_x / field.HalfWidth(), area.min_y / field.HalfHeight(),
+                                    area.max_x / field.HalfWidth(), area.max_y / field.HalfHeight()});
+    }
+    constexpr int Columns = 97, Rows = 65;
+    nlohmann::json elevations = nlohmann::json::array();
+    const auto relief = MarchHill(terrain, field);
+    for (int row = 0; row < Rows; ++row) {
+        auto &samples = elevations.emplace_back(nlohmann::json::array());
+        const float y = (2.f * row / (Rows - 1) - 1.f) * field.HalfHeight();
+        for (int column = 0; column < Columns; ++column) {
+            const float x = (2.f * column / (Columns - 1) - 1.f) * field.HalfWidth();
+            samples.push_back(relief ? HillHeight(*relief, {x, y, 0.f}) : 0.f);
+        }
+    }
+    return {{"field_m", {field.width_m, field.height_m}}, {"zones", zones}, {"elevation_m", elevations},
+            {"fixed_crossings", MarchHasWaterCrossings(terrain)}};
+}
 } // namespace
 int main(int argc, char **argv) {
     try {
         if (argc < 2) {
-            std::cout << "battle_cli import-legacy|run|replay|trace-replay; --scenario FILE --ticks N --seed N "
+            std::cout << "battle_cli import-legacy|run|replay|trace-replay|survey-layout; --scenario FILE --ticks N --seed N "
                          "--out DIR\n";
             return 2;
         }
@@ -55,6 +90,15 @@ int main(int argc, char **argv) {
                 throw std::invalid_argument("missing " + key);
             return args.at(key);
         };
+        if (mode == "survey-layout") {
+            const auto terrain = MarchTerrain(Counter(required("--terrain"), uint64_t(MarchTerrain::Okehazama)));
+            const int width = int(Counter(required("--width"), 100000));
+            const int height = int(Counter(required("--height"), 100000));
+            if (width < 1 || height < 1)
+                throw std::invalid_argument("survey-layout needs positive field dimensions");
+            std::cout << SurveyLayout(terrain, {width, height}).dump() << '\n';
+            return 0;
+        }
         std::map<std::string, uint64_t> counters;
         for (auto key : {"--ticks", "--seed", "--capture-every", "--warmup", "--workers",
                          "--repetitions", "--ranged-cohorts"})

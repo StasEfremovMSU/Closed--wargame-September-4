@@ -13,7 +13,8 @@ bool FRegimentFigureLodBudgetTest::RunTest(const FString& Parameters)
 {
     TArray<FRegimentLodCandidate> Candidates;
     for (uint64 Id = 1; Id <= 10000; ++Id)
-        Candidates.Add({Id, double(Id), false, Id == 10000});
+        Candidates.Add({Id, double(Id), false, Id == 10000
+            ? ERegimentLodPriority::Controlled : ERegimentLodPriority::Troop});
     TSet<uint64> Rich;
     SelectRegimentRichFigures(Candidates, 160, 12, Rich);
     TestEqual(TEXT("A busy frame queues only the configured promotions"), Rich.Num(), 12);
@@ -27,9 +28,25 @@ bool FRegimentFigureLodBudgetTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Existing meshes and promotions share one bounded budget"), Rich.Num(), 160);
     TestFalse(TEXT("The farthest retained figure yields to the controlled one"), Rich.Contains(160));
 
-    Candidates = {{1, 100.0, false, false}, {2, 106.0, true, false}};
+    Candidates = {{1, 100.0, false}, {2, 106.0, true}};
     SelectRegimentRichFigures(Candidates, 1, 1, Rich);
     TestTrue(TEXT("A marginally closer new figure does not displace a retained mesh"), Rich.Contains(2));
+
+    Candidates = {
+        {1, 10.0, true}, {2, 5000.0, false, ERegimentLodPriority::Rank},
+        {3, 20000.0, false, ERegimentLodPriority::Command},
+        {4, 40000.0, false, ERegimentLodPriority::Escort},
+        {5, 60000.0, false, ERegimentLodPriority::Controlled}};
+    SelectRegimentRichFigures(Candidates, 4, 3, Rich);
+    TestTrue(TEXT("Selected officer, escort and commanding officer get the first promotions"),
+        Rich.Contains(3) && Rich.Contains(4) && Rich.Contains(5));
+    TestTrue(TEXT("The retained troop fills the remaining budget on this frame"), Rich.Contains(1));
+    SelectRegimentRichFigures(Candidates, 4, 4, Rich);
+    TestTrue(TEXT("Visible staff can take a slot even beyond closer retained infantry"),
+        Rich.Contains(2) && !Rich.Contains(1));
+    TestTrue(TEXT("Command figures remain eligible beyond the infantry range"),
+        RegimentRichFigureDistance(10000, ERegimentLodPriority::Command) >
+        RegimentRichFigureDistance(10000, ERegimentLodPriority::Troop));
     return true;
 }
 

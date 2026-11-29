@@ -68,10 +68,19 @@ void FrenchCloth(FRegimentAncientFigure& Flag)
         Put(Flag, M::Bronze, {Center, 0, Side * 27.5}, {16, 1.72, 1.7});
     }
 }
+
+void LivonianCloth(FRegimentAncientFigure& Flag)
+{
+    Put(Flag, M::Ivory, {Center, 0, 0}, {W, 1.05, H});
+    Put(Flag, M::Scarlet, {Center, 0, 0}, {W - 5.6, 1.42, 9});
+    Put(Flag, M::Scarlet, {Center, 0, 0}, {8, 1.45, H - 7.2});
+}
 }
 
 ERegimentFieldStandard RegimentFieldStandard(FStringView Era, FStringView Faction)
 {
+    if (Era.Equals(TEXT("high_medieval")) && Faction.Equals(TEXT("livonian_order")))
+        return ERegimentFieldStandard::Livonian;
     if (Era.Equals(TEXT("napoleonic")))
     {
         if (Faction.Equals(TEXT("russia")))
@@ -90,8 +99,10 @@ FRegimentAncientFigure BuildRegimentFieldStandard(ERegimentFieldStandard Style, 
         RussianCloth(Flag);
     else if (Style == ERegimentFieldStandard::French)
         FrenchCloth(Flag);
+    else if (Style == ERegimentFieldStandard::Livonian)
+        LivonianCloth(Flag);
     else
-        return Flag;
+        Put(Flag, M::Paint, {Center, 0, 0}, {W, 1.05, H});
     Edge(Flag);
     if (bWithPole)
     {

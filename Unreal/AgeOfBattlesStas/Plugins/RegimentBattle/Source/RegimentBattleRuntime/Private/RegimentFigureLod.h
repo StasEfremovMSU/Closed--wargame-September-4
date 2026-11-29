@@ -5,9 +5,17 @@
 
 inline constexpr int32 RichFigureLimit = 160;
 
-inline double RegimentRichFigureDistance(int32 FigureCount)
+enum class ERegimentLodPriority : uint8
 {
-    return FigureCount <= RichFigureLimit ? 19200.0 : 7350.0;
+    Troop, Rank, Command, Escort, Controlled
+};
+
+inline double RegimentRichFigureDistance(int32 FigureCount, ERegimentLodPriority Priority = ERegimentLodPriority::Troop)
+{
+    const double Distance = FigureCount <= RichFigureLimit ? 19200.0 : 7350.0;
+    if (Priority >= ERegimentLodPriority::Command)
+        return Distance * 2.0;
+    return Priority == ERegimentLodPriority::Rank ? Distance * 1.25 : Distance;
 }
 
 struct FRegimentLodCandidate
@@ -15,7 +23,7 @@ struct FRegimentLodCandidate
     uint64 Id;
     double DistanceSquared;
     bool bAlreadyRich;
-    bool bControlled;
+    ERegimentLodPriority Priority = ERegimentLodPriority::Troop;
 };
 
 inline void SelectRegimentRichFigures(TArray<FRegimentLodCandidate>& Candidates, int32 Limit, int32 Promotions,
@@ -24,8 +32,8 @@ inline void SelectRegimentRichFigures(TArray<FRegimentLodCandidate>& Candidates,
     Selected.Reset();
     Candidates.Sort([](const FRegimentLodCandidate& Left, const FRegimentLodCandidate& Right)
     {
-        if (Left.bControlled != Right.bControlled)
-            return Left.bControlled;
+        if (Left.Priority != Right.Priority)
+            return Left.Priority > Right.Priority;
         const double LeftRank = Left.DistanceSquared * (Left.bAlreadyRich ? .82 : 1.0);
         const double RightRank = Right.DistanceSquared * (Right.bAlreadyRich ? .82 : 1.0);
         return LeftRank == RightRank ? Left.Id < Right.Id : LeftRank < RightRank;

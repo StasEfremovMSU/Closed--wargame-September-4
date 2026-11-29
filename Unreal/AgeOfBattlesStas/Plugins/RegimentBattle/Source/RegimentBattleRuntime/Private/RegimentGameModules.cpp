@@ -12,18 +12,33 @@ struct FModuleDefinition
     const TCHAR* Id;
     FText Name;
     FGuid OpeningBattle;
+    FGuid DelistedBattle;
 };
 
 TConstArrayView<FModuleDefinition> ModuleDefinitions()
 {
     static const FModuleDefinition Definitions[] = {
-        {TEXT("ancient"), LOCTEXT("Ancient", "Античность"), FGuid(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547)},
-        {TEXT("high_medieval"), LOCTEXT("HighMedieval", "Классическое средневековье"), FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8)},
-        {TEXT("late_medieval"), LOCTEXT("LateMedieval", "Позднее средневековье"), FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9)},
-        {TEXT("renaissance"), LOCTEXT("Renaissance", "Возрождение и раннее Новое время"), FGuid(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60)},
-        {TEXT("sengoku"), LOCTEXT("Sengoku", "Япония эпохи Сэнгоку"), FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD)},
-        {TEXT("great_northern_war"), LOCTEXT("GreatNorthernWar", "Северная война"), FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84)},
-        {TEXT("napoleonic"), LOCTEXT("Napoleonic", "Наполеоновские войны"), FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33)},
+        {TEXT("ancient"), LOCTEXT("Ancient", "Античность"),
+            FGuid(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547),
+            FGuid(0x03BAE43F, 0x906A4969, 0xAD2D5FE8, 0x5C976925)}, // Zama
+        {TEXT("high_medieval"), LOCTEXT("HighMedieval", "Классическое средневековье"),
+            FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8),
+            FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45)}, // Hastings: Norman attack
+        {TEXT("late_medieval"), LOCTEXT("LateMedieval", "Позднее средневековье"),
+            FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9),
+            FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859)}, // Bosworth
+        {TEXT("renaissance"), LOCTEXT("Renaissance", "Возрождение и раннее Новое время"),
+            FGuid(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60),
+            FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B)}, // Lutzen
+        {TEXT("sengoku"), LOCTEXT("Sengoku", "Япония эпохи Сэнгоку"),
+            FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD),
+            FGuid(0x6D7EE258, 0x07D4514B, 0x8F6C6E69, 0xA2C87431)}, // Mikatagahara
+        {TEXT("great_northern_war"), LOCTEXT("GreatNorthernWar", "Северная война"),
+            FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84),
+            FGuid(0x2DB8DD75, 0x30105076, 0x9300FF90, 0x6C1C84DE)}, // Kliszow
+        {TEXT("napoleonic"), LOCTEXT("Napoleonic", "Наполеоновские войны"),
+            FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33),
+            FGuid(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58)}, // Jena
     };
     return Definitions;
 }
@@ -110,10 +125,14 @@ TArray<FMissionPresetListItem> RegimentGameModules::Presets(FStringView Id, cons
 TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView Id, const FString& Directory)
 {
     auto Items = Presets(Id, Directory);
-    Items.RemoveAll([Id](const FMissionPresetListItem& Item)
+    const auto* Module = FindModule(Id);
+    Items.RemoveAll([Id, Module](const FMissionPresetListItem& Item)
     {
-        return Item.bBuiltIn && !Item.bHistorical && !Item.bPlayableExercise &&
-            !(Id.IsEmpty() && !Item.Id.IsValid());
+        if (!Item.bBuiltIn)
+            return false;
+        if (Item.bHistorical)
+            return Module && Item.Id == Module->DelistedBattle;
+        return !Item.bPlayableExercise && !(Id.IsEmpty() && !Item.Id.IsValid());
     });
     for (auto& Item : Items)
         if (Item.bBuiltIn && !Item.Id.IsValid())

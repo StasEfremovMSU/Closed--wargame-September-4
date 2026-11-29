@@ -84,10 +84,15 @@ struct FMissionRosterEntry
         return Entry;
     }
 
+    int32 CommandStaffCount() const
+    {
+        return MissionCommandStaffCount - (battle::IsSiegeEngine(Platform) ? 1 : 0);
+    }
+
     int32 Total() const
     {
         const auto Entry = Clamped();
-        return MissionCommandStaffCount + Entry.Swords + Entry.Archers + Entry.Spearmen + Entry.Mounted + Entry.PlatformCount;
+        return Entry.CommandStaffCount() + Entry.Swords + Entry.Archers + Entry.Spearmen + Entry.Mounted + Entry.PlatformCount;
     }
 };
 

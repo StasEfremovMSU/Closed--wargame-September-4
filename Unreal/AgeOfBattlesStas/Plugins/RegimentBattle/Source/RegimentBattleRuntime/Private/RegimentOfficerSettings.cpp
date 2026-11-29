@@ -99,6 +99,7 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
         SetMouse(Multiplier);
     File.GetBool(Section, TEXT("FirstPerson"), bFirstPerson);
     File.GetBool(Section, TEXT("StationaryThreatFacing"), bStationaryThreatFacing);
+    File.GetBool(Section, TEXT("ShowContextHints"), bShowContextHints);
 }
 
 void FRegimentOfficerSettings::Save(const FString& Filename) const
@@ -110,6 +111,7 @@ void FRegimentOfficerSettings::Save(const FString& Filename) const
     File.SetFloat(Section, TEXT("MouseSensitivity"), MouseMultiplier);
     File.SetBool(Section, TEXT("FirstPerson"), bFirstPerson);
     File.SetBool(Section, TEXT("StationaryThreatFacing"), bStationaryThreatFacing);
+    File.SetBool(Section, TEXT("ShowContextHints"), bShowContextHints);
     File.Write(Filename, false);
 }
 

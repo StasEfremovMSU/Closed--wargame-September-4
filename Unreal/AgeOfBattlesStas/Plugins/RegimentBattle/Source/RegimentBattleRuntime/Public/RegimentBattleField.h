@@ -9,6 +9,7 @@
 
 class ACameraActor;
 class APlayerController;
+class FRegimentMarchBoard;
 class SWidget;
 class UInstancedStaticMeshComponent;
 class ULocalPlayer;
@@ -128,6 +129,8 @@ enum class ERegimentOfficerCombatCue : uint8
     None, Hit, Armour, Miss, Blocked, Parried, ArrowDodged, Wounded
 };
 
+enum class ERegimentContextHint : uint8 { None, Maneuver, Enemy, OutsideSignal };
+
 struct FRegimentOfficerHudState
 {
     bool bActive = false;
@@ -141,6 +144,7 @@ struct FRegimentOfficerHudState
     bool bParryActive = false;
     bool bIncomingArrow = false;
     ERegimentOfficerCombatCue CombatCue = ERegimentOfficerCombatCue::None;
+    ERegimentContextHint ContextHint = ERegimentContextHint::None;
     FText CombatText;
     TOptional<FVector> AimPoint;
     TOptional<FVector> ImpactPoint;
@@ -211,6 +215,10 @@ struct FRegimentBattleSessionDeleter
 struct FRegimentMissionDeleter
 {
     void operator()(FRegimentMissionRuntime* Mission) const;
+};
+struct FRegimentMarchBoardDeleter
+{
+    void operator()(FRegimentMarchBoard* Board) const;
 };
 
 USTRUCT()
@@ -352,6 +360,7 @@ private:
 
     TUniquePtr<FRegimentBattleSession, FRegimentBattleSessionDeleter> Session;
     TUniquePtr<FRegimentMissionRuntime, FRegimentMissionDeleter> Mission;
+    TUniquePtr<FRegimentMarchBoard, FRegimentMarchBoardDeleter> StandaloneBoard;
     TOptional<uint64> PresentedTick;
     FRegimentBattleHudState HudState;
     FRegimentOfficerHudState OfficerHudState;

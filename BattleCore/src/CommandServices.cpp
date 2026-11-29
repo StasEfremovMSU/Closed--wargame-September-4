@@ -99,7 +99,7 @@ StubResult<HierarchyValidation> ValidateHierarchy(const CommandHierarchy &h, con
         }
         if (o->role == ArmyStaffOfficerRole) {
             if (n->level != Level::Army || u->regiment || u->troop != UnitTroop::Mounted ||
-                (a.duty != SupportDuty::Adjutant && a.duty != SupportDuty::Bodyguard) ||
+                !IsArmyStaffDuty(a.duty) ||
                 !army_staff.insert(a.officer).second)
                 issue("Invalid army staff assignment.");
         } else if (!u->regiment || a.duty == SupportDuty::Bodyguard) {

@@ -5,6 +5,7 @@
 #include "RegimentHillPresentation.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/MarchMission.h"
 #include "battle/Scenario.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -131,14 +132,24 @@ bool FRegimentRedoubtParapetTest::RunTest(const FString&)
     TestTrue(TEXT("Both shot-blocking shoulders rise to the parapet crest"), Shoulder[0] && Shoulder[1]);
     TestTrue(TEXT("The trench, wide central firing lane and level rear access remain distinct"),
         bCutDitch && bFiringLane && bOpenRear);
-    bool bCrownMaterial = false;
+    bool bCrownMaterial = false, bTestedInterior = false, bContinuousInterior = true;
     for (const int32 Id : Mesh.TriangleIndicesItr())
-        if (Mesh.Attributes()->GetMaterialID()->GetValue(Id) == int32(G::BankTurf))
-        {
-            const auto Triangle = Mesh.GetTriangle(Id);
+    {
+        const auto Triangle = Mesh.GetTriangle(Id);
+        const int32 Material = Mesh.Attributes()->GetMaterialID()->GetValue(Id);
+        if (Material == int32(G::BankTurf))
             bCrownMaterial |= Mesh.GetVertex(Triangle.A).X < -600.0;
+        const auto Center = (Mesh.GetVertex(Triangle.A) + Mesh.GetVertex(Triangle.B) +
+            Mesh.GetVertex(Triangle.C)) / 3.0;
+        if (Center.X > 0.0 && Center.X < 1000.0 && FMath::Abs(Center.Y) < 800.0)
+        {
+            bTestedInterior = true;
+            bContinuousInterior &= Material == int32(G::Meadow);
         }
+    }
     TestTrue(TEXT("The frontal crest uses the existing earthwork turf material"), bCrownMaterial);
+    TestTrue(TEXT("The redoubt floor uses the surrounding ground instead of a solid rectangular fill"),
+        bTestedInterior && bContinuousInterior);
     return !HasAnyErrors();
 }
 
@@ -154,17 +165,81 @@ bool FRegimentRoadSurfaceTest::RunTest(const FString&)
     const auto Bounds = Mesh.GetBounds();
     TestTrue(TEXT("Irregular shoulders fit inside the field and the road corridor"),
         Bounds.Min.X >= -11000.0 && Bounds.Max.X <= 11000.0 && Bounds.Min.Y >= -211.0 && Bounds.Max.Y <= 211.0);
-    int32 TrackSides[2] = {};
     const auto* Materials = Mesh.Attributes()->GetMaterialID();
     for (const int32 Id : Mesh.TriangleIndicesItr())
-        if (Materials->GetValue(Id) == 1)
-        {
-            const auto Triangle = Mesh.GetTriangle(Id);
-            const double Across = Mesh.GetVertex(Triangle.A).Y + Mesh.GetVertex(Triangle.B).Y + Mesh.GetVertex(Triangle.C).Y;
-            ++TrackSides[Across > 0.0 ? 1 : 0];
-        }
-    TestTrue(TEXT("Both parallel wheel tracks share the rut material and span the road"),
-        TrackSides[0] > 70 && TrackSides[1] == TrackSides[0]);
-    return true;
+        if (Materials->GetValue(Id) != 0)
+            return TestTrue(TEXT("The lane uses one continuous surface without parallel color strips"), false);
+    return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentWachauRoadJoinTest, "RegimentBattle.Presentation.WachauRoadJoin",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentWachauRoadJoinTest::RunTest(const FString&)
+{
+    const battle::MarchField Field{840, 540};
+    const auto Areas = battle::MarchTerrainAreas(battle::MarchTerrain::Wachau, Field);
+    const double HalfX = 100.0 * Field.HalfWidth(), HalfY = 100.0 * Field.HalfHeight();
+    const auto Mesh = BuildRegimentRoadMesh(nullptr, HalfX, HalfY, Areas);
+    TSet<int32> Seen;
+    TArray<int32> Pending;
+    for (const int32 Id : Mesh.VertexIndicesItr())
+    {
+        const auto Point = Mesh.GetVertex(Id);
+        if (Point.Y < -HalfY + 1.0)
+        {
+            Seen.Add(Id);
+            Pending.Add(Id);
+        }
+    }
+    while (!Pending.IsEmpty())
+    {
+        const int32 Vertex = Pending.Pop(EAllowShrinking::No);
+        if (Mesh.GetVertex(Vertex).Y > HalfY - 1.0)
+            return true;
+        for (const int32 Next : Mesh.VtxVerticesItr(Vertex))
+            if (!Seen.Contains(Next))
+            {
+                Seen.Add(Next);
+                Pending.Add(Next);
+            }
+    }
+    return TestTrue(TEXT("The north-south ridge road stays connected through both authored joins"), false);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAlesiaEarthworksTest, "RegimentBattle.Presentation.AlesiaEarthworks",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAlesiaEarthworksTest::RunTest(const FString&)
+{
+    const battle::Obstacle Berm{-8.0f, -110.f, 8.0f, 110.f, true, battle::TerrainFeature::RedoubtBank};
+    const auto Height = [&Berm](double Xcm, double Ycm) { return RegimentEarthworkHeightCm(Berm, Xcm, Ycm); };
+    TestTrue(TEXT("The narrow Roman rampart is raised along its length"),
+        Height(0.0, -7000.0) > 140.0 && Height(0.0, 0.0) > 140.0 && Height(0.0, 7000.0) > 140.0);
+    TestTrue(TEXT("The rampart slopes to ground across its width"),
+        Height(-780.0, 0.0) < 60.0 && Height(780.0, 0.0) < 60.0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRoundedWaterTest, "RegimentBattle.Presentation.RoundedWater",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRoundedWaterTest::RunTest(const FString&)
+{
+    const battle::Obstacle River{-37.f, -23.f, 31.f, 18.f, false, battle::TerrainFeature::River};
+    const auto Mesh = BuildRegimentGroundMesh(nullptr, 8500.0, 7600.0, {&River, 1});
+    const FVector Corner(3100.0, 1800.0, 0.0);
+    const auto* Materials = Mesh.Attributes()->GetMaterialID();
+    double Closest = TNumericLimits<double>::Max();
+    for (const int32 Id : Mesh.TriangleIndicesItr())
+        if (Materials->GetValue(Id) == int32(ERegimentGroundMaterial::Water))
+        {
+            const auto Face = Mesh.GetTriangle(Id);
+            for (const int32 Vertex : {Face.A, Face.B, Face.C})
+                Closest = FMath::Min(Closest, FVector::Distance(Mesh.GetVertex(Vertex), Corner));
+        }
+    TestTrue(TEXT("The visible bank rounds the tactical rectangle's corner"), Closest > 70.0 && Closest < 350.0);
+    return !HasAnyErrors();
+}
+
 #endif

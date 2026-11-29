@@ -19,13 +19,14 @@ enum class ERegimentAncientPrimitive : uint8 { Block, BeveledBlock, Ellipsoid, D
 enum class ERegimentAncientMaterial : uint8
 {
     Paint, Bronze, Wood, Leather, Ivory, Hide, Dark, Skin, Iron, Linen, Scarlet, Green, Navy, Tartan,
-    TartanStripe, Ochre, GreyWool, Wicker, Count
+    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, Count
 };
 enum class ERegimentAncientFeature : uint8
 {
     None, Driver, TowerCrew, EngineCrew, Ear, Tusk, Horse, Scythe, ThrowingArm, BowArm,
     Quiver, Greatcoat, Kilt, SlingPouch, Kabuto, Jingasa, Sode, Lamellar, Sashimono, Matchlock,
-    WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel
+    WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel, CrewSpear, Reins, BreastStrap,
+    TorsionBundle, Winch, LaunchPoint
 };
 enum class ERegimentAncientShield : uint8
 {
@@ -47,7 +48,7 @@ enum class ERegimentHistoricalFigure : uint8
     PikeAndShot, PikeAndShotMissile, EasternEarlyModern, WingedHussar, EarlyModernHorse,
     NorthernInfantry, NorthernHorse, NapoleonicCentral, NapoleonicPolish, NapoleonicAustrian,
     NapoleonicIberian, NapoleonicHussar, NapoleonicCuirassier, NapoleonicLancer,
-    LivonianKnight, CossackRider, RenaissanceCuirassier, NorthernCuirassier
+    LivonianKnight, CossackRider, RenaissanceCuirassier, NorthernCuirassier, LivonianRetainer
 };
 
 struct FRegimentAncientPart
@@ -70,6 +71,7 @@ struct FRegimentAncientFigure
 
 // Geometry is in centimeters with +X forward. Paint is a swap-in faction material.
 FRegimentAncientFigure BuildRegimentAncientPlatform(battle::BattlePlatform Platform);
+FVector RegimentAncientLaunchSocket(battle::BattlePlatform Platform);
 FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield);
 inline constexpr double RegimentEraHeadgearAnchorHeight = 156.0;
 inline FTransform RegimentEraHeadgearPose(const FTransform& Dress)
@@ -86,6 +88,8 @@ ERegimentAncientShield RegimentPaintedShieldStyle(ERegimentAncientShield Shield,
 ERegimentHistoricalFigure RegimentHistoricalProfile(FStringView Profile);
 ERegimentHistoricalFigure RegimentHistoricalStyle(ERegimentHistoricalFigure Profile, FStringView Faction,
     const battle::UnitSpec& Unit, FStringView Era);
+ERegimentHistoricalFigure RegimentHistoricalOfficerStyle(FStringView Faction, const battle::UnitSpec& Unit,
+    FStringView Era, bool bArmoured);
 ERegimentHistoricalFigure RegimentSengokuStyle(const battle::UnitSpec& Unit);
 TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFigure Style);
 TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFigure Style, ERegimentEraShield FactionShield);
@@ -97,6 +101,7 @@ FRegimentRiderTack RegimentHistoricalRiderTack(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure RegimentHistoricalDressSegment(const FRegimentAncientFigure& Dress, ERegimentFigureAnchor Anchor);
 FRegimentAncientFigure BuildRegimentAdjutantKit();
+FRegimentAncientFigure BuildRegimentLeaderKit(bool bGeneral);
 bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual);
 FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered);
 FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style,

@@ -1,6 +1,7 @@
 #include "ArmyStaff.h"
 #include "CommandBrainCommon.h"
 #include "LocalMelee.h"
+#include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "battle/command/Services.h"
 
@@ -53,7 +54,7 @@ Vec3 StaffHome(const World &world, Pose commander, SupportDuty duty, size_t inde
     return BoundStaffPosition(world, commander.position);
 }
 
-bool Ride(World &world, UnitState &rider, Vec3 goal, const NavigationService &navigation) {
+bool Ride(World &world, UnitState &rider, Vec3 goal, const NavigationService &navigation, bool face_motion = true) {
     goal = BoundStaffPosition(world, goal);
     const Vec3 from = rider.pose.position;
     if (Clear(world, from, goal)) {
@@ -88,9 +89,90 @@ bool Ride(World &world, UnitState &rider, Vec3 goal, const NavigationService &na
         travel = travel * HillUphillSpeedMultiplier(*world.scenario.hill, from, from + travel,
                                                      rider.troop, rider.speed);
     rider.pose.position = from + travel;
-    const auto turn = std::remainder(std::atan2(delta.y, delta.x) - rider.pose.yaw, 2 * Pi);
-    rider.pose.yaw += std::clamp(turn, -4.f * dt, 4.f * dt);
+    if (face_motion) {
+        const auto turn = std::remainder(std::atan2(delta.y, delta.x) - rider.pose.yaw, 2 * Pi);
+        rider.pose.yaw += std::clamp(turn, -4.f * dt, 4.f * dt);
+    }
     return true;
+}
+
+float HeadquartersClearance(const World &world, int32_t team, Vec3 from, Vec3 to) {
+    float clearance = std::numeric_limits<float>::infinity();
+    const auto travel = to - from;
+    const auto distance_squared = Dot(travel, travel);
+    for (const auto &enemy : world.regiments) {
+        if (enemy.team == team || enemy.units.empty() || enemy.panic)
+            continue;
+        const auto offset = enemy.pose.position - from;
+        const float along = distance_squared > .001f
+            ? std::clamp(Dot(offset, travel) / distance_squared, 0.f, 1.f) : 0.f;
+        const auto nearest = travel * along - offset;
+        const auto size = Footprint(enemy);
+        const float depth = std::max(0.f, std::abs(Dot(nearest, Forward(enemy.pose.yaw))) - .5f * size.depth_m);
+        const float side = std::max(0.f, std::abs(Dot(nearest, Right(enemy.pose.yaw))) - .5f * size.width_m);
+        clearance = std::min(clearance, std::hypot(depth, side));
+    }
+    return clearance;
+}
+
+void AdvanceArmyCommanders(World &world, const NavigationService &navigation) {
+    if (!world.scenario.rules.regiment_tactics)
+        return;
+    const auto &hierarchy = world.command_state->hierarchy;
+    for (const auto &army : hierarchy.nodes) {
+        if (army.level != Level::Army)
+            continue;
+        const auto *officer = Officer(world, army.commander);
+        auto *general = officer ? FindUnit(world, officer->unit) : nullptr;
+        if (!general || !general->alive || general->regiment ||
+            general->control == ControlMode::PlayerControlled)
+            continue;
+        const auto deployment = std::ranges::lower_bound(world.scenario.units, general->id, {}, &UnitSpec::id);
+        if (deployment == world.scenario.units.end() || deployment->id != general->id)
+            continue;
+        const auto forward = Forward(deployment->pose.yaw);
+        const float turn = std::remainder(deployment->pose.yaw - general->pose.yaw, 2 * Pi);
+        general->pose.yaw += std::clamp(turn, -.2f, .2f);
+        if (world.tick % 10 == army.id.value % 10 || world.tick == 0) {
+            const auto right = Right(deployment->pose.yaw);
+            float depth = std::numeric_limits<float>::max(), flank = 0.f;
+            size_t count = 0;
+            for (auto id : OwnedRegiments(hierarchy, army.id)) {
+                const auto *line = FindRegiment(world, id);
+                if (!line || line->units.empty() || line->panic)
+                    continue;
+                const auto size = Footprint(*line);
+                const float extent = .5f * (std::abs(Dot(forward, Forward(line->pose.yaw))) * size.depth_m +
+                    std::abs(Dot(forward, Right(line->pose.yaw))) * size.width_m);
+                depth = std::min(depth, Dot(line->pose.position, forward) - extent);
+                flank += Dot(line->pose.position, right);
+                ++count;
+            }
+            if (count == 0) {
+                general->slot.position = general->pose.position;
+                continue;
+            }
+            const auto post = forward * (depth - 10.f) + right * (flank / float(count));
+            const auto from = general->pose.position;
+            constexpr float MinimumSeparation = 7.f;
+            const float current = HeadquartersClearance(world, army.team, from, from);
+            // If cavalry swings behind the front, try a shoulder post or move
+            // farther to the rear. A headquarters already threatened may escape.
+            bool moving_to_post = false;
+            for (auto option : {post, post + right * 10.f, post - right * 10.f, post - forward * 10.f}) {
+                option = BoundStaffPosition(world, option);
+                if (HeadquartersClearance(world, army.team, from, option) + .01f < std::min(current, MinimumSeparation) ||
+                    (current < MinimumSeparation && HeadquartersClearance(world, army.team, option, option) <= current))
+                    continue;
+                if ((moving_to_post = Ride(world, *general, option, navigation, false)))
+                    break;
+            }
+            if (!moving_to_post)
+                general->slot.position = from;
+        } else if (Distance(general->pose.position, general->slot.position) > .35f) {
+            Ride(world, *general, general->slot.position, navigation, false);
+        }
+    }
 }
 
 struct StaffRider {
@@ -134,7 +216,7 @@ bool IsArmyStaffTarget(const World &world, const UnitState &unit) {
     if (!world.command_state || unit.regiment)
         return false;
     return std::ranges::any_of(world.command_state->hierarchy.support, [&](const auto &staff) {
-        if (staff.duty != SupportDuty::Adjutant && staff.duty != SupportDuty::Bodyguard)
+        if (!IsArmyStaffDuty(staff.duty))
             return false;
         const auto *officer = StaffOfficer(world, staff);
         return officer && (officer->unit == unit.id || Commander(world, staff.command) == &unit);
@@ -144,6 +226,11 @@ bool IsArmyStaffTarget(const World &world, const UnitState &unit) {
 Pose ArmyStaffStation(Pose commander, SupportDuty duty, size_t index) {
     const float side = index % 2 == 0 ? -1.f : 1.f;
     const float row = float(index / 2);
+    if (duty == SupportDuty::StandardBearer) {
+        commander.position = commander.position - Forward(commander.yaw) * 1.3f +
+                             Right(commander.yaw) * 2.1f;
+        return commander;
+    }
     const float ahead = duty == SupportDuty::Bodyguard ? 1.6f - row * 2.6f : -2.5f - row * 1.8f;
     const float aside = duty == SupportDuty::Bodyguard ? side * 1.3f : side * 1.2f;
     commander.position = commander.position + Forward(commander.yaw) * ahead + Right(commander.yaw) * aside;
@@ -151,11 +238,11 @@ Pose ArmyStaffStation(Pose commander, SupportDuty duty, size_t index) {
 }
 
 void AdvanceArmyStaff(World &world, const NavigationService &navigation) {
+    AdvanceArmyCommanders(world, navigation);
     auto &state = *world.command_state;
     std::vector<StaffRider> riders;
     for (const auto &assignment : state.hierarchy.support) {
-        const auto *record = (assignment.duty == SupportDuty::Adjutant || assignment.duty == SupportDuty::Bodyguard)
-                                 ? StaffOfficer(world, assignment) : nullptr;
+        const auto *record = IsArmyStaffDuty(assignment.duty) ? StaffOfficer(world, assignment) : nullptr;
         auto *unit = record ? FindUnit(world, record->unit) : nullptr;
         if (!unit || !unit->alive || unit->control == ControlMode::PlayerControlled)
             continue;

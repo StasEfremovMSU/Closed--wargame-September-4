@@ -49,7 +49,7 @@ inline bool IsMissionBreakthroughInfantry(int32 Slot, const FMissionRosterEntry&
 {
     return MissionTeam(Slot) == 0 && Entry.bEnabled && !Entry.bCavalry &&
         Entry.Platform == battle::BattlePlatform::None && MissionGroup(Slot, Entry) == Group &&
-        Entry.Total() > MissionCommandStaffCount;
+        Entry.Total() > Entry.CommandStaffCount();
 }
 
 struct FMissionEraSelection

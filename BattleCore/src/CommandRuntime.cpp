@@ -860,21 +860,26 @@ void AssignMeetingInitiative(const World &world, const CommandHierarchy &hierarc
         return;
 
     std::array<std::optional<size_t>, 2> assigned;
+    std::array<bool, 2> guarding{};
     for (size_t side = 0; side < armies.size(); ++side) {
         for (size_t i = 0; i < missions.size(); ++i) {
             const auto &mission = missions[i];
             if (mission.recipient != armies[side]->id)
                 continue;
-            if (assigned[side] || !detail::IsAutomaticAreaAttack(mission) ||
-                mission.not_before_tick || mission.expiry_tick || mission.duration_ticks ||
-                !ValidTaskRequest(mission))
+            if (assigned[side] || !ValidTaskRequest(mission))
+                return;
+            guarding[side] = mission.action == TaskKind::Defend || mission.action == TaskKind::HoldArea;
+            if (!guarding[side] && (!detail::IsAutomaticAreaAttack(mission) ||
+                mission.not_before_tick || mission.expiry_tick || mission.duration_ticks))
                 return;
             assigned[side] = i;
         }
     }
+    if (guarding[0] && guarding[1])
+        return;
     // Honor a single opening assault. For equal missions, team and command IDs break the tie.
     const auto rank = [&](size_t side) {
-        return std::tuple(!assigned[side], armies[side]->team, armies[side]->id);
+        return std::tuple(guarding[side], !assigned[side], armies[side]->team, armies[side]->id);
     };
     const size_t attacker = rank(0) < rank(1) ? 0u : 1u;
     const size_t defender = 1 - attacker;
@@ -904,6 +909,8 @@ void AssignMeetingInitiative(const World &world, const CommandHierarchy &hierarc
         attack.authority.may_pursue = true;
         missions.push_back(std::move(attack));
     }
+    if (guarding[defender])
+        return;
     CommandTask hold = assigned[defender] ? missions[*assigned[defender]] : CommandTask{};
     hold.recipient = armies[defender]->id;
     hold.action = TaskKind::HoldArea;
@@ -1572,6 +1579,13 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             decision = PartBrain{}.Think(context);
             break;
         case Level::Group: {
+            // The generated defense in a meeting engagement holds the deployment.
+            // A separately authored objective can still ask the group to occupy a post.
+            context.meeting_engagement = world.scenario.rules.meeting_engagement && !world.scenario.objective &&
+                context.parent_level == Level::Army && world.scenario.command_setup &&
+                std::ranges::none_of(world.scenario.command_setup->missions, [&](const CommandTask &mission) {
+                    return mission.recipient == node.parent && !detail::IsAutomaticAreaAttack(mission);
+                });
             const auto regiment_of = [&](NodeId id) -> const RegimentState * {
                 const auto *child = FindNode(state.hierarchy, id);
                 return child ? FindRegiment(world, child->regiment) : nullptr;

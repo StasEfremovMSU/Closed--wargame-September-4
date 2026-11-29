@@ -132,6 +132,62 @@ bool ReceivedPlayerOrder(const World &world, c::NodeId node) {
 }
 } // namespace
 
+TEST_CASE("runtime.staff_ai_general_follows_the_army_from_behind") {
+    auto scenario = StaffBattle();
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    for (auto &unit : scenario.units)
+        if (unit.id == UnitId{20})
+            unit.speed = 6.f;
+    scenario.regiments[1].pose.position.x = 54.f;
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    auto created = CreateWorld(scenario, 9);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &general = *FindUnit(world, {20});
+    auto march = Order{};
+    march.recipient = {1};
+    march.type = OrderType::MoveTo;
+    march.point = {20.f, 0.f, 0.f};
+    march.player_direct = true;
+    march.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    march.recipient = {3};
+    march.point.y = 7.f;
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::HoldLine;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    FlatNavigationService nav;
+    for (int tick = 0; tick < 360; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.regiments.front().pose.position.x > 18.f);
+    CHECK(general.pose.position.x > 0.f);
+    CHECK(general.pose.position.x < world.regiments.front().pose.position.x - 7.f);
+}
+
+TEST_CASE("runtime.staff_standard_rides_with_headquarters") {
+    auto scenario = StaffBattle(false);
+    UnitSpec standard = scenario.units[3];
+    standard.id = {23};
+    standard.speed = 7.f;
+    standard.pose.position = {-21.f, 2.f, 0.f};
+    scenario.units.push_back(standard);
+    scenario.officers.push_back({{23}, {23}, c::ArmyStaffOfficerRole});
+    scenario.command_setup->hierarchy.support.push_back({{23}, {1}, c::SupportDuty::StandardBearer});
+    auto created = CreateWorld(scenario, 9);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &general = *FindUnit(world, {20});
+    general.pose.position.x -= 5.f;
+    FlatNavigationService nav;
+    for (int tick = 0; tick < 40; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto &bearer = *FindUnit(world, {23});
+    CHECK(Distance(bearer.pose.position, general.pose.position) < 4.f);
+    CHECK(bearer.pose.position.x < -23.f);
+}
+
 TEST_CASE("runtime.staff_orders_reach_only_the_selected_group_when_the_rider_arrives") {
     auto created = CreateWorld(StaffBattle(), 17);
     REQUIRE(created.status == Status::Ok);

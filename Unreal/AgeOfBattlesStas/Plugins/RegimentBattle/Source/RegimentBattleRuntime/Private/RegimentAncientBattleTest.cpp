@@ -78,7 +78,23 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
                 }
             }
             TestEqual(TEXT("Scaling preserves each specialist count"), EngineCount, 2);
-            TestEqual(TEXT("Platform detachments retain the regiment's command staff"), StaffCount, MissionCommandStaffCount);
+            const bool bArtillery = battle::IsSiegeEngine(Platforms[Index]);
+            TestEqual(TEXT("Artillery retains its commander and musician, and other platforms retain all three"),
+                StaffCount, bArtillery ? 2 : MissionCommandStaffCount);
+            if (bArtillery)
+            {
+                using namespace battle::command;
+                const auto& Support = Scenario.command_setup->hierarchy.support;
+                const auto HasDuty = [&](SupportDuty Duty)
+                {
+                    return std::ranges::any_of(Support, [&](const auto& Assignment)
+                    {
+                        return Assignment.command.value == RegimentId.value && Assignment.duty == Duty;
+                    });
+                };
+                TestTrue(TEXT("Artillery has a musician"), HasDuty(SupportDuty::Musician));
+                TestFalse(TEXT("Artillery has no standard bearer"), HasDuty(SupportDuty::StandardBearer));
+            }
         }
 
         const auto World = battle::CreateWorld(Scenario, 42);

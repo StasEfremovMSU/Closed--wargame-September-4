@@ -93,7 +93,8 @@ float DistanceToFormation(battle::Vec3 Point, const battle::RegimentState& Regim
 }
 
 const battle::RegimentState* VisibleEnemy(const battle::World& World, const battle::UnitState& Officer,
-    battle::OfficerId OfficerId, std::optional<battle::Vec3> Cursor, bool bFleeingOnly = false)
+    battle::OfficerId OfficerId, std::optional<battle::Vec3> Cursor, bool bFleeingOnly = false,
+    std::optional<battle::Vec3> Facing = std::nullopt)
 {
     float SightRadius = DefaultSightRadius;
     if (World.command_state)
@@ -106,7 +107,10 @@ const battle::RegimentState* VisibleEnemy(const battle::World& World, const batt
     float PointedDistance = CursorRegimentReach;
     for (const auto& Candidate : World.regiments)
     {
-        const float Distance = battle::Distance(Officer.pose.position, Candidate.pose.position);
+        const auto Offset = Candidate.pose.position - Officer.pose.position;
+        const float Distance = battle::Length(Offset);
+        if (Facing && battle::Dot(Offset, *Facing) < .65f * Distance)
+            continue;
         if (Candidate.team == 0 || (bFleeingOnly && !Candidate.panic) || Distance > SightRadius || !HasLivingUnit(World, Candidate) ||
             battle::SmokeObscures(World, Officer.pose.position, Candidate.pose.position) ||
             (World.scenario.hill && !battle::HillHasLineOfSight(*World.scenario.hill, Officer.pose.position, Candidate.pose.position)) ||
@@ -388,6 +392,12 @@ FText QueueScopedAttack(const battle::World& World, const battle::NavigationServ
     if (!Regiments)
         return FText::Format(LOCTEXT("ScopedAttackGroups", "Приказ атаковать подготовлен для групп: {0}"), Groups);
     return FText::Format(LOCTEXT("ScopedAttackMixed", "Приказ атаковать подготовлен для групп: {0}, полков: {1}"), Groups, Regiments);
+}
+
+bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward)
+{
+    const auto* Record = OfficerRecord(World, Officer.id);
+    return Record && VisibleEnemy(World, Officer, Record->id, std::nullopt, false, Forward);
 }
 
 void FPlayerOrderJournal::Observe(const battle::World& World)

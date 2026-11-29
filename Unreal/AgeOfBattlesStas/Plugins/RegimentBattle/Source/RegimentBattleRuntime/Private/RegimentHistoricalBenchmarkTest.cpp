@@ -286,9 +286,13 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
     TestEqual(TEXT("Raevsky's battery keeps its five field guns"), Guns, 5);
     int32 FrenchLightGuns = 0;
     int32 FrenchHeavyGuns = 0;
+    TSet<uint64> FrenchGunRegiments;
     for (const auto& Unit : World.units)
         if (Unit.platform == battle::BattlePlatform::FieldGun && battle::UnitTeam(World, Unit) != Battery->team)
+        {
             ++(Unit.field_gun_class == battle::FieldGunClass::Light ? FrenchLightGuns : FrenchHeavyGuns);
+            FrenchGunRegiments.Add(Unit.regiment.value);
+        }
     TestEqual(TEXT("The French forward battery deploys two light guns"), FrenchLightGuns, 2);
     TestEqual(TEXT("The French rear battery retains two heavy guns"), FrenchHeavyGuns, 2);
 
@@ -308,9 +312,38 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The French opening has three infantry commands"), Center && North && South))
         return false;
     TestTrue(TEXT("French infantry starts on three distinct approaches"),
-        Center->pose.position.x < Inside->min_x && Center->pose.position.x > -60.f &&
+        Center->pose.position.x < Inside->min_x &&
         Center->pose.position.y > Inside->min_y && Center->pose.position.y < Inside->max_y &&
         North->pose.position.y < Inside->min_y && South->pose.position.y > Inside->max_y);
+
+    float WesternmostInfantry = TNumericLimits<float>::Max();
+    float EasternmostGun = -TNumericLimits<float>::Max();
+    float ClosestMusketMargin = TNumericLimits<float>::Max();
+    for (const auto& Unit : World.units)
+    {
+        if (Unit.regiment.value == 0 || battle::UnitTeam(World, Unit) == Battery->team)
+            continue;
+        if (Unit.platform == battle::BattlePlatform::FieldGun)
+            EasternmostGun = FMath::Max(EasternmostGun, Unit.pose.position.x);
+        if (Unit.platform == battle::BattlePlatform::None && Unit.troop != battle::UnitTroop::Mounted &&
+            !FrenchGunRegiments.Contains(Unit.regiment.value))
+            WesternmostInfantry = FMath::Min(WesternmostInfantry, Unit.pose.position.x);
+        for (const auto& Defender : World.units)
+        {
+            if (Defender.ranged_weapon != battle::RangedWeapon::Musket ||
+                battle::UnitTeam(World, Defender) != Battery->team)
+                continue;
+            const auto Delta = Unit.pose.position - Defender.pose.position;
+            const float Distance = FMath::Sqrt(Delta.x * Delta.x + Delta.y * Delta.y);
+            const float Range = Unit.ranged_weapon == battle::RangedWeapon::Musket
+                ? FMath::Max(Unit.weapon.range, Defender.weapon.range) : Defender.weapon.range;
+            ClosestMusketMargin = FMath::Min(ClosestMusketMargin, Distance - Range);
+        }
+    }
+    TestTrue(TEXT("All French guns start behind the rear edge of the infantry"),
+        EasternmostGun < WesternmostInfantry);
+    TestTrue(TEXT("The whole French opening is outside musket range at the actual soldier positions"),
+        ClosestMusketMargin > 5.f && ClosestMusketMargin < 200.f);
     return !HasAnyErrors();
 }
 

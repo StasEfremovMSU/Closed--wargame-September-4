@@ -81,6 +81,32 @@ TEST_CASE("army_fsm.defend_reserve_release_and_safe_empty") {
     CHECK(c::ArmyBrain{}.Think({}).status == c::StubStatus::InvalidInput);
 }
 
+TEST_CASE("army_fsm.a_meeting_defender_keeps_its_assigned_sector_posts") {
+    test::UpperBrainFixture f(c::Level::Army);
+    for (auto &child : f.children)
+        child.level = c::Level::Group;
+    auto &hold = f.tasks.front();
+    hold.action = c::TaskKind::HoldArea;
+    hold.intent = {};
+    hold.intent.objective_position = {16.f, 0.f, 0.f};
+    auto context = f.Context();
+    context.meeting_engagement = true;
+    const auto ordered = c::ArmyBrain{}.Think(context);
+    REQUIRE(ordered.value);
+    f.memory = *ordered.value->next_memory;
+    f.situation.own.pose.position = {12.f, 10.f, 0.f};
+    f.statuses.front().width_m = 6.f;
+    context = f.Context(100);
+    context.meeting_engagement = true;
+    context.previous_subordinate_tasks = ordered.value->subordinate_tasks;
+    const auto reassessed = c::ArmyBrain{}.Think(context);
+    REQUIRE(reassessed.value);
+    CHECK(reassessed.value->subordinate_tasks[0].intent.objective_position ==
+          ordered.value->subordinate_tasks[0].intent.objective_position);
+    CHECK(reassessed.value->subordinate_tasks[1].intent.objective_position ==
+          ordered.value->subordinate_tasks[1].intent.objective_position);
+}
+
 TEST_CASE("army_fsm.a_wing_request_sends_reserve_to_its_own_sector") {
     test::UpperBrainFixture f(c::Level::Army);
     f.children[0].sector_role = c::SectorRole::Center;
@@ -267,6 +293,30 @@ TEST_CASE("army_fsm.a_blocked_search_holds_by_the_formation_instead_of_the_offic
     const auto next = c::ArmyBrain{}.Think(context);
     REQUIRE(next.value);
     CHECK(next.value->subordinate_tasks.front().intent.objective_position == formation);
+}
+
+TEST_CASE("army_fsm.a_large_meeting_formation_stages_short_of_an_occupied_checkpoint") {
+    test::UpperBrainFixture f(c::Level::Army);
+    f.situation.contacts.clear();
+    for (auto &child : f.children) {
+        child.level = c::Level::Group;
+        child.commander = {child.id.value};
+    }
+    auto &mission = f.tasks.front();
+    mission.intent.target_regiment = {};
+    mission.intent.objective_position = {24.f, 0.f, 0.f};
+    mission.authority.may_pursue = mission.authority.may_change_target = true;
+    f.statuses[0].formation_center = Vec3{-35.f, 0.f, 0.f};
+    auto context = f.Context();
+    context.meeting_engagement = true;
+    context.can_stage = [&](c::NodeId node, Vec3 goal) {
+        return node == f.children.front().id && goal == Vec3{-12.f, 0.f, 0.f};
+    };
+    const auto result = c::ArmyBrain{}.Think(context);
+    REQUIRE(result.value);
+    const auto &order = result.value->subordinate_tasks.front();
+    CHECK(order.action == c::TaskKind::MoveToArea);
+    CHECK(order.intent.objective_position.x == -12.f);
 }
 
 TEST_CASE("army_fsm.waiting_wing_takes_support_when_a_route_opens") {

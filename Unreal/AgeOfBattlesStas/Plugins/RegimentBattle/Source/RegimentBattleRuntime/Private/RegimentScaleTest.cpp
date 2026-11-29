@@ -38,14 +38,23 @@ bool FRegimentScaleTest::RunTest(const FString& Parameters)
     Opening = MakeMissionOpening(Preset);
     Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
     TestEqual(TEXT("The simulation contains ten thousand figures, including the staff"), int32(Scenario.units.size()), 10000);
-    TestEqual(TEXT("The command staff includes two mounted escorts and courier pools"),
-        int32(Scenario.officers.size()), 51);
     const auto& Staff = Scenario.command_setup->hierarchy.support;
     using battle::command::SupportDuty;
-    TestEqual(TEXT("Two adjutants are assigned per army"), int32(std::ranges::count(Staff, SupportDuty::Adjutant,
-        &battle::command::SupportAssignment::duty)), 4);
-    TestEqual(TEXT("Three bodyguards are assigned per army"), int32(std::ranges::count(Staff, SupportDuty::Bodyguard,
-        &battle::command::SupportAssignment::duty)), 6);
+    for (const auto& Army : Scenario.command_setup->hierarchy.nodes)
+    {
+        if (Army.level != battle::command::Level::Army)
+            continue;
+        const auto CountDuty = [&](SupportDuty Duty)
+        {
+            return int32(std::ranges::count_if(Staff, [&](const auto& Assignment)
+            {
+                return Assignment.command == Army.id && Assignment.duty == Duty;
+            }));
+        };
+        TestEqual(TEXT("Four adjutants are assigned per army"), CountDuty(SupportDuty::Adjutant), 4);
+        TestEqual(TEXT("Four bodyguards are assigned per army"), CountDuty(SupportDuty::Bodyguard), 4);
+        TestEqual(TEXT("One standard bearer rides with each army headquarters"), CountDuty(SupportDuty::StandardBearer), 1);
+    }
     TestEqual(TEXT("Keeps the 11 separately commanded regiments"), int32(Scenario.regiments.size()), 11);
     TestTrue(TEXT("Uses the adaptive simulation profile"), Scenario.rules.adaptive_battle);
     auto World = battle::CreateWorld(Scenario, 42);

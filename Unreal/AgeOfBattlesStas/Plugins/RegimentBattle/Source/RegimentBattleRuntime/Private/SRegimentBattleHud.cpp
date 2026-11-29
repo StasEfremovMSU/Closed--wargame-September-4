@@ -2099,6 +2099,69 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
         ];
 }
 
+TSharedRef<SWidget> MakeContextHint(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    return SNew(SBox).WidthOverride(248.f)
+        .Visibility_Lambda([Field]
+        {
+            return Field.IsValid() && RegimentOfficerSettings().ShowContextHints() &&
+                !OfficerState(Field).bPlanning && OfficerState(Field).ContextHint != ERegimentContextHint::None
+                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+        })
+        [
+            SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(12, 10))
+            .Visibility(EVisibility::SelfHitTestInvisible)
+            [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text(LOCTEXT("ContextHintTitle", "ПОДСКАЗКА")).ColorAndOpacity(Brass)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 10)).Visibility(EVisibility::HitTestInvisible)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 8)
+                [
+                    SNew(STextBlock).AutoWrapText(true).ColorAndOpacity(Ink)
+                    .Text_Lambda([Field]
+                    {
+                        const auto& Officer = OfficerState(Field);
+                        switch (Officer.ContextHint)
+                        {
+                        case ERegimentContextHint::Maneuver:
+                            return LOCTEXT("ContextHintManeuver", "Полк стоит. Нажмите M, затем укажите новую позицию на земле.");
+                        case ERegimentContextHint::Enemy:
+                            return LOCTEXT("ContextHintEnemy", "Впереди противник. Нажмите 4 для атаки врукопашную или Tab, чтобы открыть приказы.");
+                        case ERegimentContextHint::OutsideSignal:
+                            return Officer.SignalWarning;
+                        default:
+                            return FText::GetEmpty();
+                        }
+                    })
+                ]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+                [
+                    MakeControl(LOCTEXT("DismissContextHints", "Больше не показывать"),
+                        LOCTEXT("DismissContextHintsHelp", "Подсказки можно вернуть в настройках."), 188.f,
+                        FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([]
+                        {
+                            RegimentOfficerSettings().SetShowContextHints(false);
+                            SaveRegimentOfficerSettings();
+                            return FReply::Handled();
+                        }))
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+                [
+                    SNew(STextBlock).Text(LOCTEXT("ContextHintCursor", "Tab открывает курсор"))
+                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 11)).ColorAndOpacity(Muted)
+                    .Visibility_Lambda([Field]
+                    {
+                        return Field.IsValid() && !Field->OfficerCommandsOpen()
+                            ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                    })
+                ]
+            ]
+        ];
+}
+
 class SRegimentMissionMarker final : public SLeafWidget
 {
 public:
@@ -2378,6 +2441,8 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                 MakeBattleRegimentRoster(Field, false)
             ]
         ]
+        + SOverlay::Slot().VAlign(VAlign_Center).HAlign(HAlign_Left).Padding(18, 0, 0, 0)
+        [MakeContextHint(Field)]
         + SOverlay::Slot().Padding(TAttribute<FMargin>::CreateLambda([Field]
         {
             return FMargin(18, 0, ShowTacticalDock(Field) ? TacticalDockWidth + 24.f : 18.f, 0);

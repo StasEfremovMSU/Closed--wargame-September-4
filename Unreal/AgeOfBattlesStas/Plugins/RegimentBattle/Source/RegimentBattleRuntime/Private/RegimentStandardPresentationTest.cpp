@@ -20,6 +20,8 @@ bool FRegimentNapoleonicStandardTest::RunTest(const FString&)
         RegimentFieldStandard(TEXT("napoleonic"), TEXT("france")) == E::French);
     TestTrue(TEXT("Earlier French factions keep their existing standards"),
         RegimentFieldStandard(TEXT("renaissance"), TEXT("france")) == E::Generic);
+    TestTrue(TEXT("Livonian standard uses the order's own paint scheme"),
+        RegimentFieldStandard(TEXT("high_medieval"), TEXT("livonian_order")) == E::Livonian);
 
     auto* Basic = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     if (!TestNotNull(TEXT("The stock figure materials are available"), Basic))
@@ -49,6 +51,10 @@ bool FRegimentNapoleonicStandardTest::RunTest(const FString&)
             Lod.Sections.Num() >= 3 && Lod.Sections.Num() <= 7 && Lod.GetNumTriangles() < 1500);
         TestEqual(TEXT("Team color fallback cannot wash out the historical pattern"), PaintSlot, INDEX_NONE);
     }
+    const auto Generic = BuildRegimentFieldStandard(E::Generic);
+    TestTrue(TEXT("Standard bearers in other factions carry a full cloth painted in their own colors"),
+        Generic.Bounds.GetSize().X >= RegimentStandardClothWidth &&
+        Generic.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Paint; }));
     return !HasAnyErrors();
 }
 #endif

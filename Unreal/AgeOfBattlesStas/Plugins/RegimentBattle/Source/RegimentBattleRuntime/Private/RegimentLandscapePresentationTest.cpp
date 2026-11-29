@@ -66,7 +66,7 @@ bool FRegimentBorodinoLandscapeTest::RunTest(const FString&)
     const auto Roads = BuildRegimentScenicTrackMesh(&*Hill, Tracks);
     TestTrue(TEXT("Both tracks render an economical continuous ground ribbon"),
         Roads.TriangleCount() >= 120 && Roads.TriangleCount() < 1800 && Roads.IsCompact());
-    TestTrue(TEXT("Road surfaces have darker wheel ruts and a separate shoulder"),
+    TestTrue(TEXT("Road surfaces have a continuous textured material"),
         Roads.HasAttributes() && Roads.Attributes()->GetMaterialID() != nullptr);
     double MinHeight = TNumericLimits<double>::Max(), MaxHeight = -MinHeight;
     for (const int32 Id : Roads.VertexIndicesItr())

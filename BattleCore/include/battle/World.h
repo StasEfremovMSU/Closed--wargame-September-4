@@ -28,12 +28,14 @@ struct MarchLane {
     static constexpr float StallSeconds = .6f;
     static constexpr uint8_t MaxAttempts = 2;
     static constexpr size_t MaxDetourPoints = 3;
+    static constexpr size_t YieldDetourPoints = 4;
     Pose waypoint{}, goal{};
     OrderId order{};
     float stalled_seconds{};
     std::vector<Vec3> detour;
     size_t next{};
     uint8_t recovery_attempts{};
+    RegimentId yield_to{};
 };
 struct RegimentState : RegimentSpec {
     std::vector<UnitId> units;

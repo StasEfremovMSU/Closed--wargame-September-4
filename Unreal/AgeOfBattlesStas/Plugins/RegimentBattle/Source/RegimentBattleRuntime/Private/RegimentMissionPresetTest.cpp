@@ -949,6 +949,8 @@ bool FRegimentAncientSpecialistPresetTest::RunTest(const FString&)
     TestTrue(TEXT("Keeps the platform"), Loaded.Roster[1].Platform == IndianElephant);
     TestEqual(TEXT("Keeps the platform count"), Loaded.Roster[1].PlatformCount, 6);
     TestEqual(TEXT("Keeps both support staff and platforms in the total"), Loaded.Roster[1].Total(), 9);
+    TestEqual(TEXT("Artillery roster includes one commander and one musician"),
+        Loaded.Roster[3].Total(), Loaded.Roster[3].PlatformCount + 2);
 
     Loaded.Roster[1].PlatformCount = 7;
     TestFalse(TEXT("Rejects an oversized platform detachment"), RegimentMissionPresets::Validate(Loaded, Error));

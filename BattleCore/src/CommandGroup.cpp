@@ -575,6 +575,9 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
                 }
                 support_goals.push_back(goal);
             }
+        } else if (c.meeting_engagement && state == FsmState::Holding && action == TaskKind::HoldArea &&
+                   p.task && p.task->priority < PlayerOrderPriority && p.task->authority == AuthorityLimits{}) {
+            goal = previous && previous->action == kind ? previous->intent.objective_position : s.pose.position;
         } else {
             kind = state == FsmState::Deploying ? TaskKind::MoveToArea : action;
             float lateral = offset + s.width_m * .5f + 1;

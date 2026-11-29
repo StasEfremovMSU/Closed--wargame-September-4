@@ -755,6 +755,21 @@ const FRegimentEraTroop* RegimentEraCatalog::RangedTroop(const FRegimentEraFacti
     return Variant.IsSet() ? &Variant.GetValue() : int32(Default.RangedWeapon) == Index ? &Default : nullptr;
 }
 
+FRegimentEraTroop RegimentEraCatalog::FieldGunProfile(const FRegimentEraTroop& Base, battle::FieldGunClass Class)
+{
+    FRegimentEraTroop Profile = Base;
+    if (Class == battle::FieldGunClass::Light)
+    {
+        Profile.Name = NSLOCTEXT("RegimentMission", "LightFieldGun", "6-фунтовая конная пушка").ToString();
+        Profile.Speed = battle::SiegeTravelLimit(battle::BattlePlatform::FieldGun, Class);
+        Profile.Weapon.damage *= .75f;
+        Profile.Weapon.range *= .80f;
+    }
+    else
+        Profile.Name = NSLOCTEXT("RegimentMission", "HeavyFieldGun", "12-фунтовая пушка").ToString();
+    return Profile;
+}
+
 const FRegimentEraTroop* RegimentEraCatalog::PlatformTroop(const FRegimentEraFaction& Faction,
     battle::BattlePlatform Platform)
 {

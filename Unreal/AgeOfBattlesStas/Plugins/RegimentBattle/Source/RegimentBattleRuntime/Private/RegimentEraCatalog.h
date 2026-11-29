@@ -98,5 +98,6 @@ const FRegimentEraFaction* FindFaction(const FRegimentEraDefinition& Era, FStrin
 const FRegimentEraTroop* MountedTroop(const FRegimentEraFaction& Faction, ERegimentMountClass Class);
 const FRegimentEraTroop* RangedTroop(const FRegimentEraFaction& Faction, ERegimentRangedClass Class);
 const FRegimentEraTroop* PlatformTroop(const FRegimentEraFaction& Faction, battle::BattlePlatform Platform);
+FRegimentEraTroop FieldGunProfile(const FRegimentEraTroop& Base, battle::FieldGunClass Class);
 bool Parse(FStringView Json, FRegimentEraDefinition& Out, FText& Error);
 }

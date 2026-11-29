@@ -65,29 +65,105 @@ void FitHeadgear(FRegimentAncientFigure& Model, int32 FirstPart, double EyeHeigh
         Model.Bounds += PrimitiveBounds.TransformBy(Piece.Transform);
 }
 
-void Soldier(FRegimentAncientFigure& Model, FVector Feet, double Yaw, F Role, bool bSeated = false)
+enum class EAncientCrewDress { Indian, Punic, Persian, Hellenistic };
+enum class EAncientCrewTask { Guide, Driver, Archer, Spearman, Operator, Loader };
+
+void Soldier(FRegimentAncientFigure& Model, FVector At, double Yaw, F Role,
+    EAncientCrewDress Dress, EAncientCrewTask Task)
 {
-    const FTransform Pose(FRotator(0, Yaw, 0), Feet);
-    const double Seat = bSeated ? 0 : 61;
-    const auto Body = [&](P Shape, M Surface, FVector Position, FVector Size, double Pitch = 0,
-        F Feature = F::None)
+    using D = EAncientCrewDress;
+    using T = EAncientCrewTask;
+    const FTransform Pose(FRotator(0, Yaw, 0), At);
+    const bool bMounted = Task == T::Guide;
+    const bool bPersian = Dress == D::Persian;
+    const bool bIndian = Dress == D::Indian;
+    const bool bBow = Task == T::Archer;
+    const bool bSpear = Task == T::Spearman;
+    const bool bArmoured = bBow || bSpear || Task == T::Operator;
+    const double Seat = bMounted ? 0.0 : 62.0;
+    const auto Body = [&](P Shape, M Surface, FVector Position, FVector Size,
+        FRotator Turn = FRotator::ZeroRotator, F Feature = F::None)
     {
-        Part(Model, Shape, Surface, Pose.TransformPositionNoScale(Position), Size, FRotator(Pitch, Yaw, 0),
-            Feature);
+        Part(Model, Shape, Surface, Pose.TransformPositionNoScale(Position),
+            Size, (Pose.GetRotation() * Turn.Quaternion()).Rotator(), Feature);
     };
+    const auto Segment = [&](M Surface, FVector From, FVector To, double Width,
+        P Shape = P::BeveledBlock, F Feature = F::None)
+    {
+        Bar(Model, Surface, Pose.TransformPositionNoScale(From), Pose.TransformPositionNoScale(To), Width, Shape, Feature);
+    };
+    const double Lean = Task == T::Loader ? 12 : Task == T::Driver ? 6 : 0;
+    const M Leg = bIndian && !bArmoured ? M::Skin : bPersian ? M::Linen : M::Leather;
     for (double Side : {-1.0, 1.0})
     {
-        Body(P::BeveledBlock, M::Leather, {bSeated ? 11.0 : 0.0, Side * 11, Seat * .5},
-            {16, 15, bSeated ? 40.0 : 63.0}, bSeated ? 27 : -4);
-        Body(P::BeveledBlock, M::Paint, {11, Side * 25, Seat + 38}, {20, 14, 47}, -33);
-        Body(P::Ellipsoid, M::Skin, {32, Side * 25, Seat + 30}, {15, 13, 13});
+        const FVector Hip(-5, Side * 13, Seat + 2);
+        const FVector Knee(bMounted ? 22 : (Side < 0 ? 13 : -7), Side * (bMounted ? 28 : 16), Seat - 26);
+        const FVector Foot(bMounted ? 10 : (Side < 0 ? 19 : -14), Side * (bMounted ? 35 : 18), Seat - 56);
+        Segment(Leg, Hip, Knee, 17);
+        Segment(Leg, Knee, Foot, 12);
+        Body(P::BeveledBlock, M::Leather, Foot + FVector(4, 0, -1), {24, 13, 10});
+
+        const FVector Shoulder(Lean, Side * 24, Seat + 59);
+        const FVector Elbow(Lean + (Side < 0 && bBow ? 40 : 13), Side * 33, Seat + 36);
+        const FVector Hand(bBow && Side < 0 ? 59 : bSpear && Side > 0 ? 35 : Task == T::Driver ? 45 : Lean + 28,
+            Side * (Task == T::Driver ? 14 : 31), Seat + (bBow && Side < 0 ? 53 : bSpear && Side > 0 ? 64 : 43));
+        Segment(M::Paint, Shoulder, Elbow, 15);
+        Segment(bPersian ? M::Linen : M::Skin, Elbow, Hand, 11);
+        Body(P::BeveledBlock, M::Skin, Hand, {12, 12, 13});
     }
-    Body(P::BeveledBlock, M::Paint, {0, 0, Seat + 33}, {31, 45, 62}, -5);
-    Body(P::Block, M::Leather, {0, 0, Seat + 10}, {33, 45, 8});
-    Body(P::Ellipsoid, M::Skin, {4, 0, Seat + 78}, {27, 24, 29}, 0, Role);
-    Body(P::Ellipsoid, M::Bronze, {-2, 0, Seat + 94}, {30, 28, 19});
-    if (!bSeated)
-        Body(P::BeveledBlock, M::Paint, {-4, 0, Seat + 105}, {25, 12, 13});
+    const double BodyPitch = -Lean;
+    const M Tunic = bIndian ? M::Linen : M::Paint;
+    Body(P::Frustum, Tunic, {0, 0, Seat - 7}, {39, 46, 33}, FRotator(180, 0, 0));
+    Body(P::BeveledBlock, Tunic, {Lean * .55, 0, Seat + 34}, {33, 45, 64}, FRotator(BodyPitch, 0, 0));
+    if (bArmoured)
+    {
+        Body(P::BeveledBlock, bIndian || bPersian ? M::Leather : M::Bronze,
+            {Lean + 11, 0, Seat + 39}, {22, 45, 45}, FRotator(BodyPitch, 0, 0));
+        for (double Z : {24.0, 36.0, 48.0})
+            Body(P::BeveledBlock, bIndian ? M::Paint : M::Bronze,
+                {22 + Lean, 0, Seat + Z}, {7, 41, 4}, FRotator(BodyPitch, 0, 0));
+    }
+    Body(P::BeveledBlock, M::Leather, {0, 0, Seat + 11}, {39, 47, 9});
+    Body(P::Disc, M::Bronze, {20, 0, Seat + 12}, {9, 9, 3}, FRotator(90, 0, 0));
+    Body(P::BeveledBlock, M::Skin, {Lean, 0, Seat + 67}, {21, 23, 24});
+    Body(P::Ellipsoid, M::Skin, {6 + Lean, 0, Seat + 81}, {29, 25, 33}, FRotator::ZeroRotator, Role);
+    Body(P::BeveledBlock, M::Skin, {21 + Lean, 0, Seat + 83}, {9, 8, 11});
+    if (bPersian || bIndian)
+    {
+        Body(P::Ellipsoid, bPersian ? M::Paint : M::Linen, {2 + Lean, 0, Seat + 96}, {34, 35, 25},
+            FRotator(-12, 0, 0));
+        Body(P::Disc, bPersian ? M::Ochre : M::Paint, {4 + Lean, 0, Seat + 92}, {36, 36, 7},
+            FRotator(-10, 0, 0));
+        Body(P::BeveledBlock, M::Dark, {15 + Lean, 0, Seat + 69}, {18, 19, bPersian ? 15.0 : 7.0});
+        if (bPersian)
+            Body(P::BeveledBlock, M::Paint, {-8 + Lean, 0, Seat + 83}, {15, 32, 36}, FRotator(-12, 0, 0));
+    }
+    else
+    {
+        Body(P::Ellipsoid, M::Bronze, {2 + Lean, 0, Seat + 94}, {33, 34, 26});
+        Body(P::Disc, M::Bronze, {5 + Lean, 0, Seat + 90}, {38, 36, 5});
+        for (double Side : {-1., 1.})
+            Body(P::BeveledBlock, M::Bronze, {1 + Lean, Side * 13, Seat + 79}, {21, 6, 19}, FRotator(-13, 0, 0));
+        if (bSpear || Task == T::Operator)
+            Body(P::Ellipsoid, M::Scarlet, {-2 + Lean, 0, Seat + 109}, {40, 9, 18}, FRotator(-16, 0, 0));
+    }
+    if (bBow)
+    {
+        const FVector Grip(59, -31, Seat + 53);
+        const FVector Limbs[] = {Grip + FVector(-11, 0, -41), Grip + FVector(1, 0, -28), Grip,
+            Grip + FVector(1, 0, 28), Grip + FVector(-11, 0, 41)};
+        for (int32 Index = 1; Index < UE_ARRAY_COUNT(Limbs); ++Index)
+            Segment(M::Wood, Limbs[Index - 1], Limbs[Index], Index == 1 || Index == 4 ? 3 : 5, P::Disc);
+        Segment(M::Hemp, Limbs[0], Limbs[4], 1.2, P::Disc);
+        Segment(M::Leather, {-20, 3, Seat + 15}, {-28, 23, Seat + 76}, 17, P::Disc, F::Quiver);
+        for (double Y : {19., 24., 29.})
+            Segment(M::Linen, {-28, Y, Seat + 68}, {-31, Y + 2, Seat + 88}, 3, P::Disc);
+    }
+    if (bSpear)
+    {
+        Segment(M::Wood, {7, 31, Seat + 7}, {55, 31, Seat + 102}, 5, P::Disc);
+        Segment(M::Iron, {55, 31, Seat + 102}, {65, 31, Seat + 121}, 10, P::Taper, F::CrewSpear);
+    }
 }
 
 FRegimentAncientFigure Elephant(bool bAfrican)
@@ -154,11 +230,10 @@ FRegimentAncientFigure Elephant(bool bAfrican)
         Part(Model, P::Block, M::Paint, {-34 * Size + Side * 67, 0, Deck + 30}, {10, 113, 47});
         Part(Model, P::Block, M::Bronze, {-34 * Size + Side * 67, 0, Deck + 56}, {12, 116, 8});
     }
-    Soldier(Model, {74 * Size, 0, 246 * Size}, 0, F::Driver, true);
-    Soldier(Model, {-63 * Size, -23, Deck + 10}, -25, F::TowerCrew);
-    Soldier(Model, {-11 * Size, 22, Deck + 10}, 22, F::TowerCrew);
-    Bar(Model, M::Wood, {-17 * Size, 46, Deck + 105}, {24 * Size, 54, Deck + 151}, 6, P::Disc);
-    Bar(Model, M::Iron, {24 * Size, 54, Deck + 151}, {39 * Size, 58, Deck + 170}, 8, P::Taper);
+    const auto CrewDress = bAfrican ? EAncientCrewDress::Punic : EAncientCrewDress::Indian;
+    Soldier(Model, {74 * Size, 0, 246 * Size}, 0, F::Driver, CrewDress, EAncientCrewTask::Guide);
+    Soldier(Model, {-63 * Size, -23, Deck + 10}, -23, F::TowerCrew, CrewDress, EAncientCrewTask::Archer);
+    Soldier(Model, {-11 * Size, 22, Deck + 10}, 15, F::TowerCrew, CrewDress, EAncientCrewTask::Spearman);
     return Model;
 }
 
@@ -197,18 +272,46 @@ FRegimentAncientFigure Chariot()
 {
     FRegimentAncientFigure Model;
     const double HorseY[] = {-99, -33, 33, 99};
+    const M Coats[] = {M::Chestnut, M::Bay, M::Dapple, M::Bay};
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(HorseY); ++Index)
     {
         const double X = Index == 0 || Index == 3 ? 176 : 189;
         const double Y = HorseY[Index];
-        Horse(Model, {X, Y, 0}, Index == 0 || Index == 3 ? M::Leather : M::Hide, Index % 2 ? 20 : -24);
-        Bar(Model, M::Leather, {-59, Y * .30, 165}, {X + 87, Y, 157}, 4, P::Disc);
+        const FVector HorseAt(X, Y, 0);
+        const M Coat = Coats[Index];
+        Horse(Model, HorseAt, Coat, Index % 2 ? 17 : -19, false);
+        Part(Model, P::Ellipsoid, Coat, HorseAt + FVector(-50, 0, 98), {60, 50, 57});
+        Part(Model, P::Ellipsoid, Coat, HorseAt + FVector(38, 0, 92), {54, 52, 63}, FRotator(-10, 0, 0));
+        Part(Model, P::BeveledBlock, Coat, HorseAt + FVector(64, 0, 145), {26, 32, 39}, FRotator(-27, 0, 0));
+        Part(Model, P::Ellipsoid, M::Dark, HorseAt + FVector(98, 0, 152), {24, 27, 16}, FRotator(-14, 0, 0));
+        Part(Model, P::BeveledBlock, M::Leather, HorseAt + FVector(50, 0, 110), {10, 54, 36},
+            FRotator(14, 0, 0), F::BreastStrap);
+        Part(Model, P::BeveledBlock, M::Ochre, HorseAt + FVector(56, 0, 111), {5, 56, 9}, FRotator(14, 0, 0));
+        Part(Model, P::BeveledBlock, M::Leather, HorseAt + FVector(88, 0, 155), {10, 33, 25},
+            FRotator(-22, 0, 0));
+        const FVector Grip(-33, Index < 2 ? -1.0 : 27.0, 180);
+        for (double Side : {-1., 1.})
+        {
+            const FVector Bit = HorseAt + FVector(91, Side * 17, 150);
+            const FVector Bridle = HorseAt + FVector(67, Side * 14, 176);
+            Bar(Model, M::Leather, Bit, Bridle, 3, P::Disc);
+            Bar(Model, M::Leather, Bridle, HorseAt + FVector(57, Side * 15, 160), 4, P::Disc);
+            Part(Model, P::Disc, M::Bronze, Bit, {8, 8, 4}, FRotator(0, 0, 90));
+            Bar(Model, M::Leather, Grip + FVector(0, Side * 3, 0), Bit, 2.6, P::Disc, F::Reins);
+            Bar(Model, M::Leather, HorseAt + FVector(48, Side * 25, 110),
+                {-53, Y * .42 + Side * 8, 86}, 3.3, P::Disc);
+        }
     }
-    Bar(Model, M::Wood, {-140, 0, 69}, {216, 0, 98}, 15, P::BeveledBlock);
-    Bar(Model, M::Bronze, {201, -114, 98}, {201, 114, 98}, 12, P::Disc);
+    Bar(Model, M::Wood, {-140, 0, 69}, {219, 0, 101}, 15, P::BeveledBlock);
+    Bar(Model, M::Wood, {202, -116, 99}, {202, 116, 99}, 12, P::BeveledBlock);
     Part(Model, P::BeveledBlock, M::Wood, {-110, 0, 65}, {123, 117, 22});
-    Part(Model, P::BeveledBlock, M::Paint, {-54, 0, 101}, {18, 107, 64});
-    Part(Model, P::Block, M::Bronze, {-54, 0, 134}, {19, 111, 8});
+    Part(Model, P::BeveledBlock, M::Paint, {-54, 0, 105}, {14, 107, 64});
+    Part(Model, P::BeveledBlock, M::Bronze, {-54, 0, 136}, {19, 111, 7});
+    for (double Y : {-32., 0., 32.})
+    {
+        Part(Model, P::Disc, M::Bronze, {-44, Y, 106}, {22, 22, 4}, FRotator(90, 0, 0));
+        Part(Model, P::Disc, M::Dark, {-41, Y, 106}, {11, 11, 3}, FRotator(90, 0, 0));
+    }
     for (double Side : {-1.0, 1.0})
     {
         Part(Model, P::Block, M::Paint, {-112, Side * 53, 82}, {118, 11, 22});
@@ -218,71 +321,111 @@ FRegimentAncientFigure Chariot()
             Part(Model, P::BeveledBlock, M::Paint, {X, Side * 53, 105}, {9, 11, 54});
 
         const FVector Hub(-114, Side * 68, 57);
-        constexpr int32 Spokes = 12;
+        Part(Model, P::Ring, M::Wood, Hub, {105, 105, 13}, FRotator(0, 0, 90), F::WheelRim);
+        Part(Model, P::Ring, M::Bronze, Hub + FVector(0, Side * 7, 0), {108, 108, 4}, FRotator(0, 0, 90));
+        constexpr int32 Spokes = 6;
         for (int32 Index = 0; Index < Spokes; ++Index)
         {
-            const auto Rim = [&](int32 Segment)
-            {
-                const double Angle = Segment * (2 * PI / Spokes);
-                return Hub + FVector(FMath::Cos(Angle) * 49, 0, FMath::Sin(Angle) * 49);
-            };
-            Bar(Model, M::Bronze, Rim(Index), Rim(Index + 1), 10);
-            if (Index % 2 == 0)
-                Bar(Model, M::Wood, Hub, Rim(Index), 7);
+            const double Angle = Index * (2 * PI / Spokes);
+            Bar(Model, M::Wood, Hub, Hub + FVector(FMath::Cos(Angle) * 49, 0, FMath::Sin(Angle) * 49),
+                8, P::BeveledBlock, F::WheelSpoke);
         }
         Bar(Model, M::Iron, Hub - FVector(0, Side * 8, 0), Hub + FVector(0, Side * 26, 0), 24, P::Disc);
         const FVector Bend = Hub + FVector(14, Side * 47, 5);
         Bar(Model, M::Iron, Hub + FVector(0, Side * 19, 0), Bend, 16, P::BeveledBlock);
         Bar(Model, M::Iron, Bend, Hub + FVector(42, Side * 78, 9), 17, P::Taper, F::Scythe);
     }
-    Soldier(Model, {-78, 13, 75}, 0, F::Driver);
-    Soldier(Model, {-140, -17, 75}, -24, F::EngineCrew);
-    Bar(Model, M::Wood, {-146, -44, 154}, {-102, -46, 232}, 6, P::Disc);
-    Bar(Model, M::Iron, {-102, -46, 232}, {-92, -47, 255}, 10, P::Taper);
+    Soldier(Model, {-78, 13, 75}, 0, F::Driver, EAncientCrewDress::Persian, EAncientCrewTask::Driver);
+    Soldier(Model, {-138, -15, 75}, -43, F::EngineCrew, EAncientCrewDress::Persian, EAncientCrewTask::Archer);
     return Model;
 }
 
 FRegimentAncientFigure Engine(bool bBallista)
 {
     FRegimentAncientFigure Model;
+    const auto Platform = bBallista ? battle::BattlePlatform::Ballista : battle::BattlePlatform::Catapult;
+    const FVector Socket = RegimentAncientLaunchSocket(Platform);
+    const double DeckHeight = bBallista ? 79. : 45.;
+    const double Width = bBallista ? 48. : 54.;
     for (double Side : {-1.0, 1.0})
     {
-        Part(Model, P::BeveledBlock, M::Wood, {0, Side * 44, 13}, {194, 24, 23});
-        Bar(Model, M::Wood, {-79, Side * 44, 19}, {-18, Side * 38, bBallista ? 73.0 : 111.0}, 14);
-        Bar(Model, M::Wood, {64, Side * 44, 19}, {16, Side * 36, bBallista ? 73.0 : 111.0}, 16);
-        const FVector Axel(bBallista ? 28.0 : -9.0, Side * 41, bBallista ? 76.0 : 103.0);
-        Bar(Model, M::Bronze, Axel - FVector(0, 13, 0), Axel + FVector(0, 13, 0), 28, P::Disc);
-        Part(Model, P::Block, M::Iron, {63, Side * 44, 25}, {19, 27, 9});
+        const double Y = Side * Width;
+        Part(Model, P::BeveledBlock, M::Wood, {0, Y, 12}, {237, 23, 23});
+        Part(Model, P::BeveledBlock, M::Wood, {-11, Y, DeckHeight}, {202, 19, 19});
+        Bar(Model, M::Wood, {-81, Y, 22}, {-36, Y, DeckHeight + 3}, 16, P::BeveledBlock);
+        Bar(Model, M::Wood, {80, Y, 22}, {36, Y, DeckHeight + 3}, 17, P::BeveledBlock);
+        for (double X : {-82., 75.})
+        {
+            Part(Model, P::BeveledBlock, M::Iron, {X, Y, 23}, {13, 26, 9});
+            Part(Model, P::Disc, M::Bronze, {X, Y + Side * 14, 13}, {7, 7, 4}, FRotator(0, 0, 90));
+        }
     }
-    for (double X : {-72.0, 61.0})
-        Part(Model, P::BeveledBlock, M::Wood, {X, 0, 26}, {24, 106, 22});
+    for (double X : {-85., 58., 97.})
+        Part(Model, P::BeveledBlock, M::Wood, {X, 0, 26}, {24, Width * 2 + 27, 20});
+    const FVector Drum(bBallista ? -84. : -93., 0, DeckHeight + 10);
+    Bar(Model, M::Iron, Drum - FVector(0, Width + 12, 0), Drum + FVector(0, Width + 12, 0), 8, P::Disc);
+    Bar(Model, M::Wood, Drum - FVector(0, 29, 0), Drum + FVector(0, 29, 0), 31, P::Disc, F::Winch);
+    Bar(Model, M::Hemp, Drum - FVector(0, 12, 0), Drum + FVector(0, 12, 0), 34, P::Disc);
+    for (double Side : {-1., 1.})
+    {
+        const auto Handle = Drum + FVector(-13, Side * (Width + 14), 16);
+        Bar(Model, M::Iron, Drum + FVector(0, Side * (Width + 12), 0), Handle, 6, P::Disc);
+        Bar(Model, M::Wood, Handle, Handle + FVector(0, Side * 16, 0), 8, P::Disc);
+    }
     if (bBallista)
     {
-        Part(Model, P::BeveledBlock, M::Wood, {22, 0, 83}, {193, 23, 19}, FRotator(10, 0, 0));
+        const FVector Nock(-71, 0, 96);
+        for (double Side : {-1., 1.})
+            Bar(Model, M::Wood, Nock + FVector(-21, Side * 10, -10), Socket + FVector(-11, Side * 10, -6),
+                13, P::BeveledBlock);
+        Part(Model, P::BeveledBlock, M::Wood, {42, 0, 76}, {36, 153, 17});
+        Part(Model, P::BeveledBlock, M::Wood, {42, 0, 123}, {37, 156, 15});
         for (double Side : {-1.0, 1.0})
         {
-            const FVector Joint(43, Side * 42, 97);
-            const FVector Elbow(19, Side * 82, 101);
-            const FVector Tip(-29, Side * 106, 96);
-            Bar(Model, M::Wood, Joint, Elbow, 18, P::BeveledBlock, F::BowArm);
-            Bar(Model, M::Wood, Elbow, Tip, 14, P::BeveledBlock);
-            Bar(Model, M::Ivory, Tip, {-50, 0, 99}, 4, P::Disc);
+            const FVector Joint(41, Side * 49, 98);
+            const FVector Elbow(28, Side * 101, 102);
+            const FVector Tip(-28, Side * 134, 99);
+            Part(Model, P::BeveledBlock, M::Wood, {42, Side * 75, 101}, {34, 13, 59});
+            Bar(Model, M::Hemp, Joint - FVector(0, 0, 24), Joint + FVector(0, 0, 34), 26, P::Disc, F::TorsionBundle);
+            for (double Z : {76., 125.})
+                Part(Model, P::Disc, M::Bronze, {42, Side * 49, Z}, {38, 38, 7});
+            Bar(Model, M::Wood, Joint, Elbow, 16, P::BeveledBlock, F::BowArm);
+            Bar(Model, M::Wood, Elbow, Tip, 12, P::BeveledBlock);
+            Bar(Model, M::Hemp, Tip, Nock, 3.2, P::Disc);
         }
-        Bar(Model, M::Leather, {-46, 0, 87}, {111, 0, 111}, 6, P::Disc);
-        Bar(Model, M::Iron, {107, 0, 110}, {131, 0, 114}, 13, P::Taper);
+        Bar(Model, M::Wood, Nock, Socket - FVector(4, 0, 0), 5, P::Disc);
+        Part(Model, P::Taper, M::Iron, Socket, {12, 11, 20}, FRotator(-90, 0, 0), F::LaunchPoint);
+        for (double Side : {-1., 1.})
+            Bar(Model, M::Scarlet, Nock + FVector(3, 0, 2), Nock + FVector(21, Side * 8, 3), 3, P::BeveledBlock);
     }
     else
     {
-        Bar(Model, M::Wood, {-30, 0, 40}, {45, 0, 207}, 20, P::BeveledBlock, F::ThrowingArm);
-        Part(Model, P::BeveledBlock, M::Iron, {46, 0, 207}, {45, 40, 19}, FRotator(12, 0, 0));
-        Part(Model, P::Ellipsoid, M::Hide, {49, 0, 221}, {33, 34, 28});
-        Part(Model, P::BeveledBlock, M::Wood, {20, 0, 122}, {23, 100, 19});
-        Bar(Model, M::Ivory, {-31, 0, 47}, {-70, 0, 89}, 5, P::Disc);
-        for (double Y : {-110.0, -79.0})
-            Part(Model, P::Ellipsoid, M::Hide, {55, Y, 17}, {31, 30, 33});
+        for (double Side : {-1., 1.})
+        {
+            const FVector Upright(32, Side * Width, 149);
+            Bar(Model, M::Wood, {68, Side * Width, 22}, Upright, 22, P::BeveledBlock);
+            Bar(Model, M::Wood, {-69, Side * Width, 22}, Upright, 19, P::BeveledBlock);
+            Part(Model, P::BeveledBlock, M::Iron, Upright, {26, 26, 18});
+            const FVector Plate(-13, Side * (Width + 8), 54);
+            Part(Model, P::Disc, M::Iron, Plate, {38, 38, 7}, FRotator(0, 0, 90));
+            Part(Model, P::Disc, M::Bronze, Plate + FVector(0, Side * 5, 0), {22, 22, 6}, FRotator(0, 0, 90));
+        }
+        Bar(Model, M::Hemp, {-13, -Width, 54}, {-13, Width, 54}, 32, P::Disc, F::TorsionBundle);
+        for (double Y : {-36., -25., 25., 36.})
+            Part(Model, P::Disc, M::Leather, {-13, Y, 54}, {33, 33, 3}, FRotator(0, 0, 90));
+        Part(Model, P::BeveledBlock, M::Wood, {30, 0, 150}, {26, Width * 2 + 34, 23});
+        Part(Model, P::BeveledBlock, M::Leather, {17, 0, 151}, {16, 39, 24});
+        const FVector Cup = Socket - FVector(0, 0, 16);
+        Bar(Model, M::Wood, {-27, 0, 32}, Cup, 20, P::BeveledBlock, F::ThrowingArm);
+        Bar(Model, M::Iron, {-3, 0, 92}, {55, 0, 211}, 9, P::BeveledBlock);
+        Part(Model, P::Ellipsoid, M::Iron, Cup, {43, 37, 15}, FRotator(12, 0, 0));
+        Part(Model, P::Ellipsoid, M::Hide, Socket, {30, 29, 27}, FRotator(5, 21, 0), F::LaunchPoint);
+        Bar(Model, M::Hemp, Drum + FVector(0, 0, 15), {-26, 0, 43}, 5, P::Disc);
+        for (double Y : {-108., -82.})
+            Part(Model, P::Ellipsoid, M::Hide, {56, Y, 13}, {26, 25, 26});
     }
-    Soldier(Model, {-82, -81, 0}, 60, F::EngineCrew);
-    Soldier(Model, {-51, 90, 0}, -58, F::EngineCrew);
+    Soldier(Model, {-127, -79, 0}, 38, F::EngineCrew, EAncientCrewDress::Hellenistic, EAncientCrewTask::Operator);
+    Soldier(Model, {57, 95, 0}, -96, F::EngineCrew, EAncientCrewDress::Hellenistic, EAncientCrewTask::Loader);
     return Model;
 }
 
@@ -497,6 +640,15 @@ FAncientPrimitiveMesh Primitive(P Shape, bool bSimplified)
 int32 FRegimentAncientFigure::Count(ERegimentAncientFeature Feature) const
 {
     return Algo::CountIf(Parts, [Feature](const FRegimentAncientPart& Part) { return Part.Feature == Feature; });
+}
+
+FVector RegimentAncientLaunchSocket(battle::BattlePlatform Platform)
+{
+    if (Platform == battle::BattlePlatform::Catapult)
+        return FVector(70, 0, 231);
+    if (Platform == battle::BattlePlatform::Ballista)
+        return FVector(153, 0, 110);
+    return FVector::ZeroVector;
 }
 
 FRegimentAncientFigure BuildRegimentAncientPlatform(battle::BattlePlatform Platform)
@@ -956,6 +1108,16 @@ ERegimentHistoricalFigure RegimentSengokuStyle(const battle::UnitSpec& Unit)
     return Unit.troop == T::Spearman ? S::SengokuAshigaru : S::SengokuSamurai;
 }
 
+ERegimentHistoricalFigure RegimentHistoricalOfficerStyle(FStringView Faction, const battle::UnitSpec& Unit,
+    FStringView Era, bool bArmoured)
+{
+    using S = ERegimentHistoricalFigure;
+    if (Era == TEXT("high_medieval") && Faction == TEXT("livonian_order") &&
+        Unit.troop == battle::UnitTroop::Mounted)
+        return bArmoured ? S::LivonianKnight : S::LivonianRetainer;
+    return RegimentHistoricalStyle(S::None, Faction, Unit, Era);
+}
+
 TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFigure Style)
 {
     using S = ERegimentHistoricalFigure;
@@ -1040,7 +1202,7 @@ bool IsHistoricalRider(HistoricalFigure Style)
     case S::MedievalKnight: case S::LivonianKnight: case S::MedievalSteppeHorse: case S::LateKnight:
     case S::WingedHussar: case S::EarlyModernHorse: case S::NorthernHorse:
     case S::NapoleonicHussar: case S::NapoleonicCuirassier: case S::NapoleonicLancer: case S::CossackRider:
-    case S::RenaissanceCuirassier: case S::NorthernCuirassier:
+    case S::RenaissanceCuirassier: case S::NorthernCuirassier: case S::LivonianRetainer:
         return true;
     default:
         return false;
@@ -1061,6 +1223,7 @@ TOptional<FHistoricalMountProportions> HistoricalMountProportions(HistoricalFigu
     switch (Style)
     {
     case S::LivonianKnight: return FHistoricalMountProportions{{.88, 1.22, 1.14}};
+    case S::LivonianRetainer: return FHistoricalMountProportions{{.72, .97, .99}};
     case S::RenaissanceCuirassier: case S::NorthernCuirassier: case S::NapoleonicCuirassier:
         return FHistoricalMountProportions{{.82, 1.10, 1.09}};
     case S::CossackRider: return FHistoricalMountProportions{{.71, .90, .93}};
@@ -1126,6 +1289,7 @@ FFieldOutfit FieldOutfit(HistoricalFigure Style)
     case S::EasternMail: return {H::Conical, C::Lamellar, M::Bronze};
     case S::SteppeMedieval: case S::MedievalSteppeHorse: return {H::Fur, C::Lamellar, M::Leather};
     case S::MedievalKnight: case S::LivonianKnight: return {H::GreatHelm, C::Mail, M::Iron};
+    case S::LivonianRetainer: return {H::Conical, C::Tunic, M::GreyWool};
     case S::GothicPlate: case S::LateKnight: return {H::Sallet, C::Plate, M::Iron};
     case S::MedievalBowman: case S::PaviseInfantry: return {H::Felt, C::Tunic, M::Linen};
     case S::SwissPike: return {H::Sallet, C::Tunic, M::Scarlet};
@@ -1614,12 +1778,34 @@ FRegimentAncientFigure RegimentHistoricalDressSegment(const FRegimentAncientFigu
 FRegimentAncientFigure BuildRegimentAdjutantKit()
 {
     FRegimentAncientFigure Model;
-    Bar(Model, M::Leather, {22, -19, 129}, {23, 18, 87}, 6.0);
-    Part(Model, P::BeveledBlock, M::Leather, {4, 24, 84}, {27, 14, 31}, FRotator(5, -11, 0), F::DispatchSatchel);
-    Part(Model, P::BeveledBlock, M::Ochre, {5, 31, 90}, {26, 5, 14}, FRotator(5, -11, 0));
-    Part(Model, P::Disc, M::Bronze, {13, 34, 88}, {8, 8, 2.5}, FRotator(0, 0, 90));
-    Bar(Model, M::Linen, {-5, 24, 99}, {16, 24, 102}, 9.0, P::Disc);
-    Bar(Model, M::Scarlet, {3, 24, 100}, {8, 24, 101}, 10.0, P::Disc);
+    Bar(Model, M::Leather, {-18, -24, 131}, {5, 38, 86}, 7.0);
+    Bar(Model, M::Ochre, {28, -24, 131}, {11, 42, 86}, 8.0, P::BeveledBlock);
+    Part(Model, P::BeveledBlock, M::Leather, {-2, 33, 89}, {35, 21, 37}, FRotator(5, -11, 0), F::DispatchSatchel);
+    Part(Model, P::BeveledBlock, M::Ochre, {0, 44, 99}, {34, 6, 15}, FRotator(5, -11, 0));
+    Part(Model, P::Disc, M::Bronze, {10, 48, 96}, {9, 9, 3}, FRotator(0, 0, 90));
+    Bar(Model, M::Linen, {-19, 36, 99}, {16, 34, 113}, 12.0, P::Disc);
+    Bar(Model, M::Scarlet, {-3, 35, 105}, {5, 35, 109}, 12.5, P::Disc);
+    Part(Model, P::BeveledBlock, M::GreyWool, {-26, 1, 107}, {19, 33, 22}, FRotator(-10, 0, 10));
+    return Model;
+}
+
+FRegimentAncientFigure BuildRegimentLeaderKit(bool bGeneral)
+{
+    FRegimentAncientFigure Model;
+    const M Binding = bGeneral ? M::Bronze : M::Ochre;
+    Part(Model, P::BeveledBlock, M::Paint, {-22, 0, 118},
+        bGeneral ? FVector(19, 60, 28) : FVector(15, 50, 20), FRotator(-15, 0, 0));
+    for (double Side : {-1., 1.})
+    {
+        const FVector Shoulder(-10, Side * (bGeneral ? 29.0 : 23.0), 130);
+        Part(Model, P::BeveledBlock, M::Paint, Shoulder,
+            bGeneral ? FVector(40, 19, 13) : FVector(30, 12, 8), FRotator(-4, 0, Side * 21));
+        Bar(Model, Binding, Shoulder + FVector(0, 0, -5), {26, Side * 11, 117}, 4.0, P::Disc);
+    }
+    Part(Model, P::Disc, Binding, {27, 0, 118}, {bGeneral ? 15. : 9., bGeneral ? 15. : 9., 4},
+        FRotator(90, 0, 0));
+    if (bGeneral)
+        Part(Model, P::BeveledBlock, M::Paint, {-28, 0, 92}, {15, 53, 46}, FRotator(-14, 0, 0));
     return Model;
 }
 
@@ -2169,7 +2355,8 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
         FColor(86, 48, 37), FColor(238, 220, 174), FColor(103, 111, 121), FColor(41, 39, 40),
         FColor(192, 137, 97), FColor(159, 169, 178), FColor(209, 201, 176), FColor(176, 42, 37), FColor(42, 91, 55),
         FColor(37, 51, 95), FColor(44, 77, 78), FColor(119, 53, 42), FColor(189, 121, 56),
-        FColor(109, 106, 98), FColor(177, 130, 72)};
+        FColor(109, 106, 98), FColor(177, 130, 72), FColor(110, 62, 34), FColor(143, 72, 38),
+        FColor(162, 153, 138), FColor(159, 130, 84)};
     static_assert(UE_ARRAY_COUNT(Colors) == int32(M::Count));
     for (const auto& Part : Figure.Parts)
     {

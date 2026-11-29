@@ -775,6 +775,15 @@ void FRegimentMissionRuntime::BeginTactical()
             Rotation = FRotator(-15, -151, 0);
         }
     }
+    else if (Preset.Terrain == battle::MarchTerrain::Sekigahara &&
+        FParse::Param(FCommandLine::Get(), TEXT("RegimentSurveyPanorama")))
+    {
+        const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field);
+        const FVector Position = Focus + CameraOffset * CameraScale;
+        CameraOffset = RegimentCameraZoomTarget(Position, Focus, -5.0, Origin, Preset.Field, Hill) - Focus;
+        CameraScale = 1.0;
+        Rotation = (-CameraOffset).Rotation();
+    }
     auto* Camera = Owner.GetWorld()->SpawnActor<ACameraActor>(
         Focus + CameraOffset * CameraScale, Rotation);
     if (!Camera)

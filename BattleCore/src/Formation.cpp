@@ -958,39 +958,96 @@ bool PreserveFallbackFacing(const World &world, const RegimentState &regiment, V
 }
 
 namespace {
+float HalfExtent(Pose pose, FormationFootprint size, Vec3 axis) {
+    return .5f * (std::abs(Dot(Forward(pose.yaw), axis)) * size.depth_m +
+                  std::abs(Dot(Right(pose.yaw), axis)) * size.width_m);
+}
+
+bool SeparatesOverlappingAlly(Pose start, Pose end, FormationFootprint size,
+                             Pose ally, FormationFootprint other_size) {
+    // Fixed orientation makes the four separating-axis projections linear over the step.
+    // Move outward on a least-penetrating axis, without closing on any of the others.
+    if (start.yaw != end.yaw)
+        return false;
+    float least = std::numeric_limits<float>::max();
+    float outward_at_least = 0.f;
+    for (const Vec3 axis : {Forward(start.yaw), Right(start.yaw), Forward(ally.yaw), Right(ally.yaw)}) {
+        const float offset = Dot(start.position - ally.position, axis);
+        const float travel = Dot(end.position - start.position, axis);
+        if (offset * travel < -1e-7f)
+            return false;
+        const float penetration = HalfExtent(start, size, axis) + HalfExtent(ally, other_size, axis) -
+                                  std::abs(offset);
+        if (penetration <= .00001f)
+            return false;
+        if (penetration < least) {
+            least = penetration;
+            outward_at_least = std::abs(travel);
+        } else if (penetration == least) {
+            outward_at_least = std::max(outward_at_least, std::abs(travel));
+        }
+    }
+    return outward_at_least > .00001f;
+}
+
+bool ActiveMarch(const RegimentState &r) {
+    return r.ai_action == OrderType::MoveTo && r.order && r.order->type == OrderType::MoveTo &&
+           r.order->status == OrderStatus::Active && r.waypoint < r.route.size() && !r.panic;
+}
+
+bool ManuallyLedMarch(const World &world, const RegimentState &r) {
+    const auto *controlled = world.controlled ? FindUnit(world, world.controlled) : nullptr;
+    return r.following_officer || (controlled && controlled->regiment == r.id);
+}
+
 float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, Pose destination,
-                           FormationFootprint footprint) {
+                           FormationFootprint footprint, const RegimentState **blocker = nullptr) {
     float fraction = 1.f;
-    for (const auto &other : w.regiments)
+    for (const auto &other : w.regiments) {
         if (other.id != r.id && !other.units.empty() &&
-            (!r.panic || !w.scenario.rules.regiment_tactics || other.team != r.team))
-            fraction = std::min(fraction, SweepLimit(start, destination, footprint,
-                                                   other.pose, Footprint(other)));
+            (!r.panic || !w.scenario.rules.regiment_tactics || other.team != r.team)) {
+            const auto size = Footprint(other);
+            const float limited = SweepLimit(start, destination, footprint, other.pose, size);
+            if (limited == 0.f && other.team == r.team && ActiveMarch(r) &&
+                SeparatesOverlappingAlly(start, destination, footprint, other.pose, size))
+                continue;
+            if (limited < fraction || (blocker && limited == 0.f && other.team != r.team)) {
+                fraction = limited;
+                if (blocker)
+                    *blocker = &other;
+            }
+        }
+    }
     for (const auto &box : w.scenario.obstacles) {
         if (TerrainIsCrossing(box) &&
             !TerrainAreaOverlaps(box, start, footprint.depth_m * .5f, footprint.width_m * .5f) &&
             TerrainAreaOverlaps(box, destination, footprint.depth_m * .5f, footprint.width_m * .5f)) {
-            const bool occupied = std::ranges::any_of(w.regiments, [&](const auto &other) {
+            const auto occupied = std::ranges::find_if(w.regiments, [&](const auto &other) {
                 const auto size = Footprint(other);
                 return other.id != r.id && !other.units.empty() &&
                     TerrainAreaOverlaps(box, other.pose, size.depth_m * .5f, size.width_m * .5f);
             });
-            if (occupied)
-                return 0.f;
+            if (occupied != w.regiments.end()) {
+                if (!blocker)
+                    return 0.f;
+                if (fraction > 0.f || !*blocker)
+                    *blocker = &*occupied;
+                fraction = 0.f;
+            }
         }
         if (!TerrainBlocksMovement(box))
             continue;
         const Pose obstacle{{(box.min_x + box.max_x) * .5f, (box.min_y + box.max_y) * .5f,
                              start.position.z}, 0};
         const FormationFootprint size{box.max_y - box.min_y, box.max_x - box.min_x};
-        fraction = std::min(fraction, SweepLimit(start, destination, footprint, obstacle, size));
+        const auto limited = SweepLimit(start, destination, footprint, obstacle, size);
+        if (limited <= fraction) {
+            fraction = limited;
+            if (blocker)
+                *blocker = nullptr;
+        }
     }
     return fraction;
-}
-
-float HalfExtent(Pose pose, FormationFootprint size, Vec3 axis) {
-    return .5f * (std::abs(Dot(Forward(pose.yaw), axis)) * size.depth_m +
-                  std::abs(Dot(Right(pose.yaw), axis)) * size.width_m);
 }
 
 Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment) {
@@ -1064,6 +1121,97 @@ void AdvanceLooseSkirmish(World &world, RegimentState &regiment, UnitTroop troop
 }
 
 constexpr size_t MaxMarchLookahead = 32;
+
+bool ClearMarchStep(const World &world, const RegimentState &r, Pose from, Pose to,
+                    UnitTroop troop, FormationFootprint size) {
+    if (const auto &bounds = world.scenario.field_bounds) {
+        const auto inset = TerrainFieldInset(*bounds, to.yaw, size.depth_m * .5f, size.width_m * .5f);
+        if (std::abs(to.position.x) > inset.x || std::abs(to.position.y) > inset.y)
+            return false;
+    }
+    // A long shoulder probe may span a whole bridge, even when both endpoints are on land.
+    for (const auto &area : world.scenario.obstacles) {
+        if (!TerrainIsCrossing(area) || TerrainAreaOverlaps(area, from, size.depth_m * .5f, size.width_m * .5f))
+            continue;
+        const Pose center{{(area.min_x + area.max_x) * .5f, (area.min_y + area.max_y) * .5f, 0.f}, 0.f};
+        if (SweepLimit(from, to, size, center, {area.max_y - area.min_y, area.max_x - area.min_x}) >= .99999f)
+            continue;
+        for (const auto &other : world.regiments) {
+            if (other.id == r.id || other.units.empty())
+                continue;
+            const auto occupied = Footprint(other);
+            if (TerrainAreaOverlaps(area, other.pose, occupied.depth_m * .5f, occupied.width_m * .5f))
+                return false;
+        }
+    }
+    return (!world.scenario.hill || HillSegmentPassable(*world.scenario.hill, from.position, to.position, troop)) &&
+           FormationMotionLimit(world, r, from, to, size) >= .99999f;
+}
+
+bool MarchNeedsRoom(const RegimentState &marching, Pose space, FormationFootprint size) {
+    const auto formation = Footprint(marching);
+    Pose from = marching.pose;
+    const size_t count = std::min(marching.route.size() - marching.waypoint, MaxMarchLookahead);
+    for (size_t i = 0; i < count; ++i) {
+        const Pose to = marching.route[marching.waypoint + i];
+        if (SweepLimit(from, to, formation, space, size) < .99999f)
+            return true;
+        from = to;
+    }
+    return false;
+}
+
+bool HasMarchPriority(const World &world, const RegimentState &a, const RegimentState &b) {
+    const auto as = Footprint(a), bs = Footprint(b);
+    for (const auto &area : world.scenario.obstacles) {
+        if (!TerrainIsCrossing(area))
+            continue;
+        const bool a_inside = TerrainAreaOverlaps(area, a.pose, .5f * as.depth_m, .5f * as.width_m);
+        const bool b_inside = TerrainAreaOverlaps(area, b.pose, .5f * bs.depth_m, .5f * bs.width_m);
+        if (a_inside != b_inside)
+            return a_inside;
+    }
+    if (a.order->priority != b.order->priority)
+        return a.order->priority > b.order->priority;
+    if (ManuallyLedMarch(world, b))
+        return false;
+    return a.id < b.id;
+}
+
+std::vector<Vec3> FindYieldPocket(const World &world, const RegimentState &r,
+                                  const RegimentState &owner, UnitTroop troop, FormationFootprint size) {
+    auto travel = r.pose.position - owner.pose.position;
+    const size_t count = std::min(owner.route.size() - owner.waypoint, MaxMarchLookahead);
+    for (size_t i = 0; i < count; ++i) {
+        const auto ahead = owner.route[owner.waypoint + i].position - owner.pose.position;
+        if (std::hypot(ahead.x, ahead.y) > .01f) {
+            travel = ahead;
+            break;
+        }
+    }
+    const float distance = std::hypot(travel.x, travel.y);
+    const Vec3 forward = distance > .01f ? Vec3{travel.x / distance, travel.y / distance, 0.f}
+                                         : Forward(owner.pose.yaw);
+    const Vec3 side{-forward.y, forward.x, 0.f};
+    const auto owner_size = Footprint(owner);
+    const float reach = HalfExtent(r.pose, size, side) + HalfExtent(owner.pose, owner_size, side) + .3f;
+    const float offset = Dot(r.pose.position - owner.pose.position, side);
+    const float near = offset >= 0.f ? 1.f : -1.f;
+    const float back = 2.f * HalfExtent(r.pose, size, forward) + .3f;
+    for (const float retreat : {0.f, back, 2.f * back}) {
+        const Pose shoulder{r.pose.position + forward * retreat, r.pose.yaw};
+        if (retreat && !ClearMarchStep(world, r, r.pose, shoulder, troop, size))
+            continue;
+        for (const float sign : {near, -near}) {
+            const Pose pocket{shoulder.position + side * (sign * reach - offset), r.pose.yaw};
+            if (!MarchNeedsRoom(owner, pocket, size) &&
+                ClearMarchStep(world, r, shoulder, pocket, troop, size))
+                return {shoulder.position, pocket.position, shoulder.position, r.pose.position};
+        }
+    }
+    return {};
+}
+
 bool SameMarchLine(Pose pose, Pose lane, Vec3 side) {
     return std::abs(Angle(pose.yaw - lane.yaw)) < .0001f &&
            std::abs(Dot(pose.position - lane.position, side)) < .002f;
@@ -1129,14 +1277,7 @@ std::vector<Vec3> FindMarchDetour(const World &w, const RegimentState &regiment,
         Pose from = start;
         const bool clear = std::ranges::all_of(points, [&](Vec3 point) {
             const Pose to{point, start.yaw};
-            if (const auto &bounds = w.scenario.field_bounds) {
-                const auto inset = TerrainFieldInset(*bounds, to.yaw, footprint.depth_m * .5f,
-                                                     footprint.width_m * .5f);
-                if (std::abs(point.x) > inset.x || std::abs(point.y) > inset.y)
-                    return false;
-            }
-            if ((w.scenario.hill && !HillSegmentPassable(*w.scenario.hill, from.position, point, troop)) ||
-                FormationMotionLimit(w, regiment, from, to, footprint) < .99999f)
+            if (!ClearMarchStep(w, regiment, from, to, troop, footprint))
                 return false;
             from = to;
             return true;
@@ -1333,7 +1474,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool evading = escape != Vec3{};
         const bool ordered_retreat = IsWithdrawing(r.ai_action);
         const bool withdrawing = ordered_retreat || evading;
-        const bool locked = !deploying && contact && contact->Engaged(r) && !r.panic && !withdrawing;
+        const bool closing_gap = !deploying && contact && !r.panic && !withdrawing &&
+            !contact->Engaged(r) && !r.following_officer && !r.march_lane && r.waypoint >= r.route.size() &&
+            !IsRecoveringFromMelee(w, r) && contact->CanCloseAssaultGap(r);
+        const bool locked = !deploying && contact && (contact->Engaged(r) || closing_gap) && !r.panic && !withdrawing;
         std::span<const RegimentEscort> escorts;
         if (!escort_assignments.empty() && !deploying && !withdrawing && !r.panic) {
             const auto assigned = std::ranges::equal_range(escort_assignments, r.id, {},
@@ -1341,7 +1485,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             escorts = {assigned.begin(), assigned.end()};
         }
         if (locked)
-            contact->AdvanceLine(w, r, dt, escorts);
+            contact->AdvanceLine(w, r, dt, escorts, closing_gap);
         const bool contact_just_ended = r.separate_since && r.separate_since == w.tick &&
                                        !r.panic && !withdrawing;
         // Tactical casualties leave unoccupied slots until the formation actually reforms.
@@ -1383,9 +1527,17 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                                 !deploying && !locked && !r.panic && !shared_step[index];
         const OrderId route_order = r.order && r.order->status == OrderStatus::Active ? r.order->id : OrderId{};
         if (r.march_lane && (!can_detour || r.march_lane->order != route_order ||
+            (r.march_lane->yield_to && !r.march_lane->detour.empty() && ManuallyLedMarch(w, r)) ||
             r.march_lane->waypoint != r.route[r.waypoint] || r.march_lane->goal != r.route.back()))
             r.march_lane.reset();
         const bool can_back_out = contact && ordered_retreat && (has_waypoint || contact->Engaged(r));
+        bool waiting_in_pocket = false;
+        if (r.march_lane && r.march_lane->yield_to && r.march_lane->next == 2) {
+            const auto &lane = *r.march_lane;
+            const auto *owner = FindRegiment(w, lane.yield_to);
+            if (owner && ActiveMarch(*owner))
+                waiting_in_pocket = MarchNeedsRoom(*owner, {lane.detour.back(), r.pose.yaw}, Footprint(r));
+        }
         bool reassembling = IsRecoveringFromMelee(w, r);
         if (regiment_tactics && !withdrawing && !r.panic && !r.pursuit_target && r.separate_since) {
             constexpr Tick SeparationReformTicks = 12;
@@ -1407,7 +1559,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         }
         if (evading) {
             AdvanceLooseSkirmish(w, r, troop, escape, dt);
-        } else if (!shared_step[index] && (!deploying || r.panic) && !locked &&
+        } else if (!waiting_in_pocket && !shared_step[index] && (!deploying || r.panic) && !locked &&
             !reassembling && (r.retreat_waypoint || has_waypoint || can_back_out)) {
             Pose next = r.pose;
             const bool detouring = r.march_lane && r.march_lane->next < r.march_lane->detour.size();
@@ -1466,7 +1618,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const auto sweep = [&](Pose destination) {
                 return FormationMotionLimit(w, r, r.pose, destination, footprint);
             };
-            const float fraction = r.retreat_waypoint || has_waypoint ? sweep(next) : 0.f;
+            const RegimentState *blocker = nullptr;
+            const float fraction = r.retreat_waypoint || has_waypoint
+                ? FormationMotionLimit(w, r, r.pose, next, footprint, can_detour ? &blocker : nullptr) : 0.f;
             if (regiment_tactics && w.scenario.rules.individual_rout && r.panic && has_waypoint &&
                 next != r.pose && fraction < .001f) {
                 r.individual_routing = true;
@@ -1482,11 +1636,33 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 auto &lane = *r.march_lane;
                 lane.stalled_seconds = std::min(MarchLane::StallSeconds, lane.stalled_seconds + dt);
                 if (lane.stalled_seconds >= MarchLane::StallSeconds) {
-                    if (detouring) {
+                    if (!detouring && blocker && blocker->team == r.team &&
+                        ActiveMarch(r) && ActiveMarch(*blocker)) {
+                        const bool new_blocker = lane.yield_to != blocker->id;
+                        const bool retry = new_blocker || w.tick % 40 == r.id.value % 40;
+                        if (retry) {
+                            const auto &other_lane = blocker->march_lane;
+                            const bool already_yielding = other_lane && other_lane->yield_to == r.id &&
+                                                          !other_lane->detour.empty();
+                            if (!ManuallyLedMarch(w, r) && !already_yielding && !HasMarchPriority(w, r, *blocker) &&
+                                MarchNeedsRoom(*blocker, r.pose, footprint))
+                                lane.detour = FindYieldPocket(w, r, *blocker, troop, footprint);
+                            lane.yield_to = blocker->id;
+                            lane.recovery_attempts = 0;
+                            if (new_blocker || !lane.detour.empty()) {
+                                const auto reason = lane.detour.empty() ? "waiting for allied regiment "
+                                                                        : "yielding march lane to regiment ";
+                                w.events.push_back({{w.next_event_id++}, w.tick + 1, EventKind::DecisionTrace,
+                                    {}, {}, r.id, 0.f, reason + std::to_string(blocker->id.value)});
+                            }
+                        }
+                    } else if (detouring) {
                         lane.detour.clear();
                         lane.next = 0;
+                        lane.yield_to = {};
                         lane.stalled_seconds = 0.f;
                     } else if (lane.recovery_attempts < MarchLane::MaxAttempts) {
+                        lane.yield_to = {};
                         if (next.yaw == r.pose.yaw && next.position != r.pose.position)
                             lane.detour = FindMarchDetour(w, r, next, r.route[r.waypoint], troop, footprint);
                         ++lane.recovery_attempts;
@@ -1514,7 +1690,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 } else if (arrived && detouring) {
                     auto &lane = *r.march_lane;
                     if (++lane.next == lane.detour.size()) {
-                        FinishMarchDetour(r, lane);
+                        if (!lane.yield_to)
+                            FinishMarchDetour(r, lane);
                         r.march_lane.reset();
                     }
                 } else if (arrived) {

@@ -267,3 +267,89 @@ TEST_CASE("combat.engaged_cavalry_circulates_past_the_initial_horse_files") {
     CHECK(closest < Distance(start, world.regiments.back().pose.position) - .65f);
     CHECK(StateHash(world) == StateHash(replay));
 }
+
+TEST_CASE("combat.an_attacking_wedge_feeds_its_interior_ranks_into_contact") {
+    auto scenario = test::Duel(28);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.sustained_melee = true;
+    scenario.regiments.front().formation = {7, 1.1f, .23f, FormationShape::Wedge};
+    scenario.regiments.front().pose.position.x = -3.55f;
+    scenario.regiments.back().formation = {14, 1.1f, .23f};
+    scenario.regiments.back().pose.position.x = 1.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.health = 200.f;
+        unit.weapon.damage = 1.f;
+        unit.weapon.range = 1.2f;
+        if (unit.regiment == RegimentId{1})
+            unit.troop = UnitTroop::Mounted;
+    }
+    auto created = CreateWorld(scenario, 5);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order order;
+    order.type = OrderType::MeleeAssault;
+    order.recipient = {1};
+    order.target_regiment = {2};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    order.type = OrderType::HoldLine;
+    order.recipient = {2};
+    order.target_regiment = {};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+
+    std::array<float, 4> furthest{};
+    const std::array<UnitId, 4> interior{{{8}, {13}, {18}, {24}}};
+    for (const auto id : interior)
+        REQUIRE_FALSE(IsFormationFrontRank(world.regiments.front(), *FindUnit(world, id)));
+    FlatNavigationService navigation;
+    for (int tick = 0; tick < 160; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        for (size_t i = 0; i < interior.size(); ++i) {
+            const auto unit = FindUnit(world, interior[i]);
+            furthest[i] = std::max(furthest[i], unit->pose.position.x - unit->slot.position.x);
+        }
+    }
+    REQUIRE(world.regiments.front().melee_engaged);
+    for (float progress : furthest)
+        CHECK(progress > .30f);
+}
+
+TEST_CASE("combat.melee_assault_closes_beyond_a_recessed_defending_front") {
+    auto scenario = test::Duel(5);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.sustained_melee = true;
+    scenario.regiments.front().pose.position.x = -8.f;
+    scenario.regiments.back().pose.position.x = 0.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.weapon.range = 1.1f;
+        unit.weapon.damage = 1.f;
+        unit.health = 100.f;
+        if (unit.regiment == RegimentId{2})
+            unit.speed = .001f;
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    for (auto &unit : world.units)
+        if (unit.regiment == RegimentId{2})
+            unit.pose.position.x += 2.5f;
+    Order order;
+    order.type = OrderType::MeleeAssault;
+    order.recipient = {1};
+    order.target_regiment = {2};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    order.type = OrderType::HoldLine;
+    order.recipient = {2};
+    order.target_regiment = {};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+
+    FlatNavigationService navigation;
+    bool struck = false;
+    for (int tick = 0; tick < 150 && !struck; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        for (const auto &event : world.events)
+            struck |= event.kind == EventKind::Hit && event.source.value <= 5;
+    }
+    CAPTURE(world.regiments.front().pose.position.x);
+    CAPTURE(FindUnit(world, {3})->pose.position.x);
+    CHECK(struck);
+}

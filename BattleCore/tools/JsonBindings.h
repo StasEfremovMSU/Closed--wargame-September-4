@@ -436,6 +436,8 @@ inline void to_json(nlohmann::json &j, const MarchLane &lane) {
     j = {{"waypoint", lane.waypoint}, {"goal", lane.goal}, {"order", lane.order},
          {"stalled_seconds", lane.stalled_seconds}, {"detour", lane.detour}, {"next", lane.next},
          {"recovery_attempts", lane.recovery_attempts}};
+    if (lane.yield_to)
+        j["yield_to"] = lane.yield_to;
 }
 inline void from_json(const nlohmann::json &j, MarchLane &lane) {
     j.at("waypoint").get_to(lane.waypoint);
@@ -443,13 +445,14 @@ inline void from_json(const nlohmann::json &j, MarchLane &lane) {
     j.at("order").get_to(lane.order);
     j.at("stalled_seconds").get_to(lane.stalled_seconds);
     const auto &detour = j.at("detour");
-    if (!detour.is_array() || detour.size() > MarchLane::MaxDetourPoints)
+    if (!detour.is_array() || detour.size() > MarchLane::YieldDetourPoints)
         throw std::invalid_argument("invalid march detour");
     detour.get_to(lane.detour);
-    lane.next = size_t(ReadJsonUnsigned(j.at("next"), MarchLane::MaxDetourPoints,
+    lane.next = size_t(ReadJsonUnsigned(j.at("next"), MarchLane::YieldDetourPoints,
                                         "invalid march detour point index"));
     lane.recovery_attempts = uint8_t(ReadJsonUnsigned(j.at("recovery_attempts"), MarchLane::MaxAttempts,
                                                        "invalid march recovery attempt count"));
+    lane.yield_to = j.value("yield_to", RegimentId{});
 }
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);

@@ -24,6 +24,8 @@ public:
     void SetFirstPerson(bool bEnabled) { bFirstPerson = bEnabled; }
     bool StationaryThreatFacing() const { return bStationaryThreatFacing; }
     void SetStationaryThreatFacing(bool bEnabled) { bStationaryThreatFacing = bEnabled; }
+    bool ShowContextHints() const { return bShowContextHints; }
+    void SetShowContextHints(bool bEnabled) { bShowContextHints = bEnabled; }
     static FText ActionLabel(ERegimentOfficerInputAction Action);
     void Load(const FString& Filename);
     void Save(const FString& Filename) const;
@@ -33,6 +35,7 @@ private:
     float MouseMultiplier = 1.f;
     bool bFirstPerson = true;
     bool bStationaryThreatFacing = true;
+    bool bShowContextHints = true;
 };
 
 FRegimentOfficerSettings& RegimentOfficerSettings();

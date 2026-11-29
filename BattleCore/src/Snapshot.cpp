@@ -135,9 +135,15 @@ Result<World> Restore(const Snapshot &s) {
                 return bad("invalid route pose");
         if (r.march_lane) {
             const auto &lane = *r.march_lane;
+            if (lane.yield_to) {
+                const auto *ally = FindRegiment(w, lane.yield_to);
+                if (!ally || ally->id == r.id || ally->team != r.team)
+                    return bad("invalid allied march blocker");
+            }
             if (!Finite(lane.waypoint) || !Finite(lane.goal) ||
                 !(lane.stalled_seconds >= 0.f && lane.stalled_seconds <= MarchLane::StallSeconds) ||
-                (!lane.detour.empty() && lane.detour.size() != MarchLane::MaxDetourPoints) ||
+                (!lane.detour.empty() && lane.detour.size() !=
+                    (lane.yield_to ? MarchLane::YieldDetourPoints : MarchLane::MaxDetourPoints)) ||
                 (lane.detour.empty() ? lane.next != 0 : lane.next >= lane.detour.size()) ||
                 lane.recovery_attempts > MarchLane::MaxAttempts)
                 return bad("invalid march lane");
@@ -504,6 +510,10 @@ uint64_t StateHash(const World &w) {
                 h.vec(point);
             h.n(lane.next);
             h.n(lane.recovery_attempts);
+            if (lane.yield_to) {
+                h.text("yield to ally");
+                h.n(lane.yield_to.value);
+            }
         }
         if (r.retreat_waypoint) {
             h.text("retreat waypoint");

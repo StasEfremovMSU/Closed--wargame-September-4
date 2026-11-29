@@ -41,14 +41,33 @@ double SurfaceZ(const battle::TerrainHill* Hill, FVector2D Point)
 std::vector<battle::Obstacle> RegimentVisualTerrainAreas(battle::MarchTerrain Terrain, battle::MarchField Field)
 {
     auto Areas = battle::MarchTerrainAreas(Terrain, Field);
-    if (Terrain != battle::MarchTerrain::Borodino)
-        return Areas;
     using F = battle::TerrainFeature;
     const auto Plot = [&](float MinX, float MinY, float MaxX, float MaxY, F Feature)
     {
         Areas.push_back({MinX * Field.HalfWidth(), MinY * Field.HalfHeight(),
             MaxX * Field.HalfWidth(), MaxY * Field.HalfHeight(), false, Feature});
     };
+    if (Terrain == battle::MarchTerrain::Alesia)
+    {
+        // The game treats the ditch as difficult ground. Render its cut through the soil.
+        for (auto& Area : Areas)
+            if (Area.feature == F::Marsh)
+                Area.feature = F::RedoubtRamp;
+        Plot(.48f, -.97f, .74f, -.79f, F::Forest);
+        Plot(.62f, .84f, .96f, .99f, F::Forest);
+        Plot(.80f, -.39f, .99f, -.18f, F::Forest);
+        Plot(-.91f, .70f, -.62f, .89f, F::Forest);
+        return Areas;
+    }
+    if (Terrain == battle::MarchTerrain::Wachau)
+    {
+        Plot(-.96f, -.69f, -.79f, -.41f, F::Forest);
+        Plot(.72f, -.94f, .94f, -.77f, F::Forest);
+        Plot(.62f, .79f, .90f, .97f, F::Forest);
+        return Areas;
+    }
+    if (Terrain != battle::MarchTerrain::Borodino)
+        return Areas;
     Plot(-.94f, -.27f, -.67f, -.045f, F::PloughedField);
     Plot(-.57f, .38f, -.30f, .64f, F::PloughedField);
     Plot(.30f, -.21f, .47f, .09f, F::PloughedField);
@@ -57,6 +76,8 @@ std::vector<battle::Obstacle> RegimentVisualTerrainAreas(battle::MarchTerrain Te
     Plot(-.05f, .190f, .22f, .258f, F::PloughedField);
     Plot(.155f, -.121f, .289f, -.037f, F::PloughedField);
     Plot(-.86f, -.43f, -.72f, -.36f, F::Forest);
+    Plot(-.91f, .59f, -.78f, .70f, F::Forest);
+    Plot(.64f, -.52f, .88f, -.37f, F::Forest);
     Plot(.126f, -.146f, .140f, -.114f, F::Forest);
     Plot(.116f, .136f, .147f, .185f, F::Forest);
     return Areas;
@@ -151,7 +172,7 @@ UE::Geometry::FDynamicMesh3 BuildRegimentScenicTrackMesh(const battle::TerrainHi
     auto* UVs = Mesh.Attributes()->PrimaryUV();
     auto* Normals = Mesh.Attributes()->PrimaryNormals();
     auto* Materials = Mesh.Attributes()->GetMaterialID();
-    constexpr double Across[] = {-1., -.72, -.48, -.28, .28, .48, .72, 1.};
+    constexpr double Across[] = {-1., 0., 1.};
     constexpr int32 BandCount = UE_ARRAY_COUNT(Across);
     for (const auto& Track : Tracks)
     {
@@ -189,9 +210,8 @@ UE::Geometry::FDynamicMesh3 BuildRegimentScenicTrackMesh(const battle::TerrainHi
             {
                 const int32 A = First + Index * BandCount + Band;
                 const int32 B = A + BandCount;
-                const int32 Material = Band == 0 || Band == 6 ? 2 : Band == 2 || Band == 4 ? 1 : 0;
-                AddTriangle(A, B + 1, B, Material);
-                AddTriangle(A, A + 1, B + 1, Material);
+                AddTriangle(A, B + 1, B, 0);
+                AddTriangle(A, A + 1, B + 1, 0);
             }
     }
     return Mesh;

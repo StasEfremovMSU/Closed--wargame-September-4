@@ -15,9 +15,9 @@ constexpr float FigureRadius = .25f;
 constexpr float Spacing = 1.1f;
 constexpr int32 TeamCount = MissionRegimentCount / MissionRegimentsPerTeam;
 constexpr int32 GroupCount = TeamCount * MissionGroupsPerTeam;
-constexpr int32 ArmyBodyguards = 3;
-constexpr int32 ArmyAdjutants = 2;
-constexpr int32 ArmyStaffCount = ArmyBodyguards + ArmyAdjutants;
+constexpr int32 ArmyBodyguards = 4;
+constexpr int32 ArmyAdjutants = 4;
+constexpr int32 ArmyStaffCount = ArmyBodyguards + ArmyAdjutants + 1;
 constexpr uint64 MinimumUnitIdStride = 128;
 
 static_assert(MissionGroupsPerTeam == battle::MarchCrossings.size());
@@ -186,7 +186,7 @@ FMissionStrength CountMissionStrength(const FMissionRoster& Roster, bool bArmySt
         const auto Resolved = Entry.Clamped();
         Count.Platforms += Resolved.PlatformCount;
         Count.Troops += TroopCount(Resolved) - Resolved.PlatformCount;
-        Count.Staff += MissionCommandStaffCount;
+        Count.Staff += Resolved.CommandStaffCount();
         const int32 Team = MissionTeam(Index);
         Teams[Team] = true;
         Groups[Team * MissionGroupsPerTeam + MissionGroup(Index, Entry) - 1] = true;
@@ -256,12 +256,12 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     case BattlePlatform::ScythedChariot: return {2, 5.2f, 2.45f};
     case BattlePlatform::Catapult:
     case BattlePlatform::Ballista:
-        return {uint32(Entry.PlatformCount + MissionCommandStaffCount), 3.1f, 1.4f};
+        return {uint32(Entry.PlatformCount + Entry.CommandStaffCount()), 3.1f, 1.4f};
     case BattlePlatform::FieldGun:
-        return {uint32(Entry.PlatformCount + MissionCommandStaffCount), 3.8f, 1.7f};
+        return {uint32(Entry.PlatformCount + Entry.CommandStaffCount()), 3.8f, 1.7f};
     default: break;
     }
-    const int32 Count = TroopCount(Entry) + MissionCommandStaffCount;
+    const int32 Count = TroopCount(Entry) + Entry.CommandStaffCount();
     const int32 SquareColumns = FMath::RoundToInt(FMath::Sqrt(float(Count)));
     const int32 DefaultColumns = Count <= MissionMaxRegiment ? FMath::Clamp(SquareColumns, 3, 7) : SquareColumns;
     const int32 Columns = Entry.FormationFiles > 0 ? FMath::Min(Entry.FormationFiles, Count) : DefaultColumns;
@@ -339,7 +339,7 @@ TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
             continue;
         const auto* Infantry = FindInfantryProfile(MissionTeam(Index) == 0 ? Blue : Orange, Entry);
         const auto Size = FormationSize(MissionFormation(Entry, bLinearInfantry, Infantry),
-            TroopCount(Entry) + MissionCommandStaffCount);
+            TroopCount(Entry) + Entry.CommandStaffCount());
         if (Size.depth_m > Preset.Field.width_m || Size.width_m > Preset.Field.height_m)
             return Index;
         if (!Preset.StartsInBattle())
@@ -384,7 +384,7 @@ std::vector<battle::MarchRegiment> MakeOpening(const FMissionRoster& Roster, bat
             battle::Vec3{WaypointX, Lane->y, 0.f}});
         const auto* Infantry = Index < int32(InfantryProfiles.size()) ? InfantryProfiles[Index] : nullptr;
         Regiments.back().formation = MissionFormation(ResolvedRoster[Index], false, Infantry);
-        Regiments.back().figure_count = TroopCount(ResolvedRoster[Index]) + MissionCommandStaffCount;
+        Regiments.back().figure_count = TroopCount(ResolvedRoster[Index]) + ResolvedRoster[Index].CommandStaffCount();
         Regiments.back().troop = Entry.bCavalry ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
         Regiments.back().fixed_frontage = battle::IsSiegeEngine(Entry.Platform);
         if (Regiments.back().fixed_frontage)
@@ -494,7 +494,9 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         if (!Company)
             continue;
         const auto& Entry = ResolvedRoster[Index];
-        const int32 Count = TroopCount(Entry) + MissionCommandStaffCount;
+        const int32 StaffCount = Entry.CommandStaffCount();
+        const bool bHasStandard = !battle::IsSiegeEngine(Entry.Platform);
+        const int32 Count = TroopCount(Entry) + StaffCount;
         const bool bMountedRegiment = Entry.bCavalry;
         const int32 GroupIndex = Company->team * MissionGroupsPerTeam + MissionGroup(Index, Entry) - 1;
         GroupHasCavalry[GroupIndex] |= bMountedRegiment;
@@ -555,7 +557,7 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
                        : bSpearman ? battle::UnitTroop::Spearman : battle::UnitTroop::Infantry;
             Unit.health = bMounted ? 24.f : 18.f;
             Unit.speed = bMounted ? 6.4f : 4.f;
-            Unit.archer = Slot >= StaffStart + MissionCommandStaffCount;
+            Unit.archer = Slot >= StaffStart + StaffCount;
             Unit.weapon.damage = Unit.archer ? 2.f : bMounted ? 3.4f : bSpearman ? 2.8f : 3.f;
             Unit.weapon.range = Unit.archer ? 16.f : bSpearman ? 2.65f : bMounted ? 2.15f : 1.65f;
             if (bSpearman)
@@ -569,9 +571,12 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         const uint64 StaffId = uint64(Index * MissionCommandStaffCount + 1);
         const Command::NodeId LeafId{Regiment.id.value};
         Scenario.officers.push_back({{StaffId}, {Base + uint64(StaffStart + 1)}, 2, 1.f, .7f, .6f, 12.f});
-        Scenario.officers.push_back({{StaffId + 1}, {Base + uint64(StaffStart + 2)}, 3, 1.f, 0.f, 0.f, 12.f});
-        Scenario.officers.push_back({{StaffId + 2}, {Base + uint64(StaffStart + 3)}, 4, 0.f, 0.f, 1.f, 12.f});
-        Setup.hierarchy.support.push_back({{StaffId + 1}, LeafId, Command::SupportDuty::StandardBearer});
+        if (bHasStandard)
+        {
+            Scenario.officers.push_back({{StaffId + 1}, {Base + uint64(StaffStart + 2)}, 3, 1.f, 0.f, 0.f, 12.f});
+            Setup.hierarchy.support.push_back({{StaffId + 1}, LeafId, Command::SupportDuty::StandardBearer});
+        }
+        Scenario.officers.push_back({{StaffId + 2}, {Base + uint64(StaffStart + StaffCount)}, 4, 0.f, 0.f, 1.f, 12.f});
         Setup.hierarchy.support.push_back({{StaffId + 2}, LeafId, Command::SupportDuty::Musician});
         Setup.hierarchy.officers.push_back(CommanderProfile({StaffId}));
 
@@ -694,17 +699,20 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
             for (int32 Index = 0; Index < ArmyStaffCount; ++Index)
             {
                 const bool bBodyguard = Index < ArmyBodyguards;
-                const auto Duty = bBodyguard ? Command::SupportDuty::Bodyguard : Command::SupportDuty::Adjutant;
+                const bool bStandard = Index == ArmyStaffCount - 1;
+                const auto Duty = bBodyguard ? Command::SupportDuty::Bodyguard :
+                    bStandard ? Command::SupportDuty::StandardBearer : Command::SupportDuty::Adjutant;
                 const int32 DutyIndex = bBodyguard ? Index : Index - ArmyBodyguards;
                 const uint64 Offset = uint64(GroupCount + TeamCount + Team * ArmyStaffCount + Index + 1);
                 const battle::OfficerId StaffOfficer{RegimentSlots * MissionCommandStaffCount + Offset};
                 auto Staff = General;
                 Staff.id = {RegimentSlots * UnitIdStride + Offset};
-                Staff.name = TCHAR_TO_UTF8(bBodyguard ? TEXT("Телохранитель") : TEXT("Адъютант"));
+                Staff.name = TCHAR_TO_UTF8(bBodyguard ? TEXT("Телохранитель") :
+                    bStandard ? TEXT("Штабной знаменосец") : TEXT("Адъютант"));
                 Staff.health = bBodyguard ? 18.f : 14.f;
-                Staff.speed = bBodyguard ? 7.2f : 8.5f;
+                Staff.speed = bBodyguard || bStandard ? 7.2f : 8.5f;
                 Staff.weapon.damage = bBodyguard ? 2.f : 0.f;
-                const auto Station = Command::ArmyStaffStation(General.pose, Duty, size_t(DutyIndex));
+                const auto Station = Command::ArmyStaffStation(General.pose, Duty, bStandard ? 0u : size_t(DutyIndex));
                 Staff.pose = FindDeployment(Station, GeneralSize, Navigation, Deployed, Terrain, Field).value_or(Station);
                 Scenario.units.push_back(Staff);
                 Deployed.push_back({Staff.pose, GeneralSize});
@@ -910,7 +918,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                     ? battle::UnitTroop::Spearman : battle::UnitTroop::Infantry;
             }
             const auto Role = Unit.troop == battle::UnitTroop::Spearman ? ERegimentEraRole::Spearmen : ERegimentEraRole::Swords;
-            const auto& Troop = Infantry ? Infantry->Troop : bPlatform ? *Troops.Platform : Unit.troop == battle::UnitTroop::Mounted ? *Troops.Mounted
+            TOptional<FRegimentEraTroop> FieldGun;
+            if (bPlatform && Unit.platform == battle::BattlePlatform::FieldGun)
+                FieldGun = RegimentEraCatalog::FieldGunProfile(*Troops.Platform, Unit.field_gun_class);
+            const auto& Troop = FieldGun ? FieldGun.GetValue() : Infantry ? Infantry->Troop :
+                bPlatform ? *Troops.Platform : Unit.troop == battle::UnitTroop::Mounted ? *Troops.Mounted
                 : Unit.archer ? *Troops.Ranged : Troops.Faction->Troops[int32(Role)];
             Unit.cavalry = Troop.Cavalry;
             if (bStaff)
@@ -922,18 +934,6 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
-            if (Unit.platform == battle::BattlePlatform::FieldGun)
-            {
-                if (Unit.field_gun_class == battle::FieldGunClass::Light)
-                {
-                    Unit.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "LightFieldGun", "6-фунтовая конная пушка").ToString());
-                    Unit.speed = battle::SiegeTravelLimit(Unit.platform, Unit.field_gun_class);
-                    Unit.weapon.damage *= .75f;
-                    Unit.weapon.range *= .80f;
-                }
-                else
-                    Unit.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "HeavyFieldGun", "12-фунтовая пушка").ToString());
-            }
             if (Infantry && Infantry->Pilum)
             {
                 Unit.ranged_weapon = Infantry->Pilum->RangedWeapon;
@@ -994,7 +994,6 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     Scenario.rules.formed_fire_on_skirmishers = true;
     Scenario.rules.close_ranged_casualty_gaps = Preset.bRegimentTactics;
     Scenario.rules.individual_rout = Preset.bRegimentTactics && Preset.Tutorial == ERegimentTutorial::None;
-    // Historical deployments and linear-infantry battles already stage their opening contact.
     const bool bAuthoredHistoricalOpening = Preset.StartsInBattle() && Preset.HistoricalIdentity.IsValid();
     Scenario.rules.meeting_engagement = Preset.bRegimentTactics && !bAuthoredHistoricalOpening &&
         !Scenario.rules.linear_infantry && Preset.Objective.Goal == EMissionGoal::Eliminate &&

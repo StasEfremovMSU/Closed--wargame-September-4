@@ -7,6 +7,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionScenario.h"
 #include "battle/Formation.h"
 #include "battle/Simulation.h"
@@ -14,6 +15,8 @@
 namespace
 {
 const FGuid Cannae(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547);
+const FGuid Zama(0x03BAE43F, 0x906A4969, 0xAD2D5FE8, 0x5C976925);
+const FGuid Jena(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58);
 const FGuid AncientPlatforms(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
 const FGuid Peipus(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8);
 const FGuid Stirling(0x0C79AE21, 0xF7BC42D8, 0x91DE32A5, 0x598C19E9);
@@ -84,7 +87,10 @@ bool FRegimentGameModuleScopeTest::RunTest(const FString& Parameters)
     {
         FMissionPreset Draft;
         FGuid Saved;
-        if (!TestTrue(TEXT("Opens scope to make a saved copy"), RegimentGameModules::Open(Scope, Draft)))
+        const bool bOpened = Scope.Equals(Ancient)
+            ? RegimentMissionPresets::LoadBuiltIn(Zama, Draft)
+            : RegimentGameModules::Open(Scope, Draft);
+        if (!TestTrue(TEXT("Opens a preset to make a saved copy"), bOpened))
             return false;
         Draft.Name = FString(TEXT("Saved copy ")) + FString(Scope) + TEXT(" generic-compatible");
         if (!TestTrue(TEXT("Saves a scoped copy"), RegimentMissionPresets::SaveCopy(Directory, Draft, Saved, Error)))
@@ -133,7 +139,9 @@ bool FRegimentGameModuleScopeTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("Shared built-ins keep their read-only identity"), Adapted.EditableCopyId.IsValid());
     }
 
-    const auto* AncientCopy = Find(AncientMissions, Saves.Ids[1]);
+    const auto PlayableAncient = RegimentGameModules::PlayablePresets(Ancient, Directory);
+    const auto* AncientCopy = Find(PlayableAncient, Saves.Ids[1]);
+    TestNotNull(TEXT("A saved copy of a delisted battle remains visible"), AncientCopy);
     const auto* AncientHistory = Find(AncientMissions, Cannae);
     if (!AncientCopy || !AncientHistory)
         return false;
@@ -222,19 +230,51 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPlayableHistoryTest, "RegimentBattle.G
 bool FRegimentPlayableHistoryTest::RunTest(const FString&)
 {
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("PlayableHistoryTest");
-    TSet<FGuid> HistoricalIds;
-    for (const auto& Module : RegimentGameModules::List())
+    const struct
     {
+        const TCHAR* EraId;
+        int32 MenuCount;
+        FGuid Delisted;
+        FGuid Opening;
+    } Cases[] = {
+        {TEXT("ancient"), 8, Zama, Cannae},
+        {TEXT("high_medieval"), 5, FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45), Peipus},
+        {TEXT("late_medieval"), 6, FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859),
+            FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9)},
+        {TEXT("renaissance"), 4, FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B),
+            FGuid(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60)},
+        {TEXT("sengoku"), 4, FGuid(0x6D7EE258, 0x07D4514B, 0x8F6C6E69, 0xA2C87431),
+            FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD)},
+        {TEXT("great_northern_war"), 4, FGuid(0x2DB8DD75, 0x30105076, 0x9300FF90, 0x6C1C84DE),
+            FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84)},
+        {TEXT("napoleonic"), 5, Jena, FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33)},
+    };
+    TSet<FGuid> HistoricalIds;
+    for (const auto& Case : Cases)
+    {
+        const FString EraId(Case.EraId);
         FMissionPreset Startup;
-        if (!TestTrue(Module.Id + TEXT(" opens through the game menu"), RegimentGameModules::OpenPlayable(Module.Id, Startup)))
+        if (!TestTrue(EraId + TEXT(" opens through the game menu"), RegimentGameModules::OpenPlayable(EraId, Startup)))
             continue;
-        TestTrue(Module.Id + TEXT(" opens at an authored historical scale"),
+        TestEqual(EraId + TEXT(" opens its usual battle"), Startup.HistoricalIdentity, Case.Opening);
+        TestTrue(EraId + TEXT(" opens at an authored historical scale"),
             Startup.FigureTarget > 0 && Startup.FigureTarget <= 7500);
-        const auto Items = RegimentGameModules::PlayablePresets(Module.Id, Directory);
+        const auto Items = RegimentGameModules::PlayablePresets(EraId, Directory);
+        TestNull(EraId + TEXT(" delists the selected battle"), Algo::FindBy(Items, Case.Delisted, &FMissionPresetListItem::Id));
+
+        const auto LegacyItems = RegimentGameModules::Presets(EraId, Directory);
+        const auto* LegacyItem = Algo::FindBy(LegacyItems, Case.Delisted, &FMissionPresetListItem::Id);
+        TestTrue(EraId + TEXT(" keeps the historical entry in the underlying catalog"),
+            LegacyItem && LegacyItem->bBuiltIn && LegacyItem->bHistorical);
+        FMissionPreset Legacy;
+        TestTrue(EraId + TEXT(" can load the delisted battle by ID"),
+            RegimentMissionPresets::LoadBuiltIn(Case.Delisted, Legacy));
+        TestEqual(EraId + TEXT(" keeps the delisted battle's historical identity"), Legacy.HistoricalIdentity, Case.Delisted);
+
         int32 ModuleHistoricalCount = 0;
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
-        TestEqual(Module.Id + TEXT(" shows the siege practice only in Antiquity"),
-            Range && !Range->bHistorical, Module.Id == TEXT("ancient"));
+        TestEqual(EraId + TEXT(" shows the siege practice only in Antiquity"),
+            Range && !Range->bHistorical, EraId == TEXT("ancient"));
         for (const auto& Item : Items)
         {
             if (!Item.bBuiltIn || Item.Id == AncientPlatforms)
@@ -247,7 +287,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
             FText Error;
             FMissionPreset Preset;
             if (!TestTrue(Item.Name + TEXT(" loads from the menu"),
-                    RegimentGameModules::LoadPlayable(Module.Id, Directory, Item, Preset, Error)))
+                    RegimentGameModules::LoadPlayable(EraId, Directory, Item, Preset, Error)))
                 continue;
             TestTrue(Item.Name + TEXT(" has an authored briefing and sources"),
                 !Preset.Briefing.IsEmpty() && !Preset.Sources.IsEmpty());
@@ -263,8 +303,20 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
                 TestTrue(Item.Name + TEXT(" has a tactical objective"), Scenario.objective.has_value());
             TestTrue(Item.Name + TEXT(" starts with valid forces"), bool(battle::CreateWorld(Scenario, 42)));
         }
-        TestTrue(Module.Id + TEXT(" offers at least five historical battles"), ModuleHistoricalCount >= 5);
+        TestEqual(EraId + TEXT(" lists the expected number of historical battles"), ModuleHistoricalCount, Case.MenuCount);
     }
+
+    bool bJenaInCampaign = false;
+    for (const auto& Campaign : RegimentHistoricalCampaign::Catalog())
+        for (const auto& Stage : Campaign.Stages)
+        {
+            if (Stage.MissionId == Jena)
+                bJenaInCampaign = true;
+            else
+                TestTrue(Stage.Label.ToString() + TEXT(" remains listed for individual play"),
+                    HistoricalIds.Contains(Stage.MissionId));
+        }
+    TestTrue(TEXT("Jena is still available through the campaign"), bJenaInCampaign);
 
     const auto Custom = RegimentGameModules::PlayablePresets(FStringView{}, Directory);
     TestEqual(TEXT("The generic module keeps a custom battle and Stirling"), Custom.Num(), 2);

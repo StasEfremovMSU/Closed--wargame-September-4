@@ -514,6 +514,14 @@ bool FRegimentOfficerOrdersTest::RunTest(const FString& Parameters)
         FindOfficer(World, 0).value, uint64(10));
     TestEqual(TEXT("Only the officer's own living regiment is selectable"), Regiments(World, {10}).size(), size_t(1));
     TestTrue(TEXT("The enemy officer has no player regiment selection"), Regiments(World, {20}).empty());
+    if (const auto* Officer = battle::FindUnit(World, {10}))
+    {
+        TestTrue(TEXT("The hint detects a valid enemy ahead"), SeesEnemyAhead(World, *Officer, {1.f, 0.f, 0.f}));
+        TestFalse(TEXT("The hint ignores enemies behind the camera"), SeesEnemyAhead(World, *Officer, {-1.f, 0.f, 0.f}));
+        World.smoke.push_back({{4.f, 0.f, 0.f}, 3.f, 10});
+        TestFalse(TEXT("The hint shares command visibility through smoke"), SeesEnemyAhead(World, *Officer, {1.f, 0.f, 0.f}));
+        World.smoke.clear();
+    }
 
     const battle::FlatNavigationService Navigation;
     std::vector<battle::CommandEnvelope> Pending;

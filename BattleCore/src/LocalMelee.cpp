@@ -10,6 +10,7 @@ namespace {
 constexpr float PlatformMeleeMargin = .25f;
 constexpr float PlatformContactMargin = .5f;
 constexpr float ContactSpacingMargin = .55f;
+constexpr float AssaultGapReach = 4.5f;
 constexpr Tick SustainedContactTicks = 30;
 
 Tick ContactDuration(const RegimentState &regiment, Tick now) {
@@ -483,19 +484,26 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     const auto *regiment = Regiment(u);
     if (!regiment || Team(blocker) != regiment->team)
         return std::nullopt;
+    const bool same_formation = blocker.regiment == u.regiment;
     if (const auto *other = Regiment(blocker)) {
-        if (!world_.scenario.rules.regiment_tactics || other == regiment ||
+        const auto blocker_travel = Ground(blocker.slot.position - blocker.pose.position);
+        const auto march = Ground(travel);
+        const bool crossing_posts = Dot(blocker_travel, march) <
+            -.2f * Length(blocker_travel) * Length(march);
+        if (!world_.scenario.rules.regiment_tactics ||
             blocker.control == ControlMode::PlayerControlled || blocker.platform != BattlePlatform::None ||
             u.platform != BattlePlatform::None || !HoldsContact(*regiment) || !HoldsContact(*other) ||
             regiment->melee_engaged || other->melee_engaged ||
-            (!SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other)))
+            (!same_formation && !SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other)) ||
+            (same_formation && (!crossing_posts || Length(blocker_travel) < .10f ||
+                                (passing_officer_ && passing_officer_->regiment == u.regiment))))
             return std::nullopt;
     }
     const auto separation = Ground(from - blocker.pose.position);
     const float length = Length(separation);
     const float clearance = BodyRadius(u) + BodyRadius(blocker) + .04f;
     // An occupied slot cannot be reached by circling. Keep it assigned and wait for clearance.
-    if (length < .001f || Length(Ground(u.slot.position - blocker.pose.position)) < clearance)
+    if (length < .001f || (!same_formation && Length(Ground(u.slot.position - blocker.pose.position)) < clearance))
         return std::nullopt;
     const float distance = Length(Ground(travel));
     const auto direction = Ground(travel) * (1.f / distance);
@@ -746,6 +754,39 @@ const UnitState *LocalMelee::EnemyAhead(const UnitState &u, const RegimentState 
     return nearest;
 }
 
+bool LocalMelee::CanCloseAssaultGap(const RegimentState &r) const {
+    if (!world_.scenario.rules.regiment_tactics || !IsAttacking(r.ai_action) || !r.ai_target ||
+        r.disordered || r.braced || HasOutwardRanks(r.formation.shape) || r.formation.shape == FormationShape::Testudo)
+        return false;
+    // Range orders and firing lines retain their chosen distance from the target.
+    if (r.ai_action != OrderType::MeleeAssault &&
+        ((UsesLinearInfantry(world_, r) && IsLinearFiringLine(r)) ||
+         std::ranges::none_of(r.units, [&](UnitId id) {
+            const auto *unit = FindUnit(world_, id);
+            return unit && !unit->archer && !IsSiegeEngine(unit->platform);
+        })))
+        return false;
+    const auto size = Footprint(r);
+    const auto forward = Forward(r.pose.yaw);
+    const auto right = Right(r.pose.yaw);
+    const auto centre = r.pose.position + forward * (.5f * size.depth_m);
+    const float width = .5f * size.width_m;
+    Neighbors(centre, std::hypot(width + r.formation.spacing_m, AssaultGapReach), r.team);
+    return std::ranges::any_of(nearby_, [&](size_t index) {
+        const auto &unit = world_.units[index];
+        if (unit.regiment != r.ai_target || unit.skirmisher || unit.skirmisher_returning)
+            return false;
+        const auto offset = unit.pose.position - centre;
+        const float depth = Dot(offset, forward);
+        const float flank = Dot(offset, right);
+        if (depth < -.5f * size.depth_m || depth > AssaultGapReach ||
+            std::abs(flank) > width + r.formation.spacing_m)
+            return false;
+        const auto front = centre + right * std::clamp(flank, -width, width);
+        return UnitTerrainLimit(world_, front, unit.pose.position, .002f) >= 1.f;
+    });
+}
+
 std::optional<LocalMelee::OpposingFront>
 LocalMelee::FindOpposingFront(const RegimentState &r, size_t columns) const {
     const auto forward = Forward(r.pose.yaw);
@@ -828,7 +869,7 @@ bool LocalMelee::AdvanceWing(UnitState &u, const RegimentState &r, const Pose &l
 
 const UnitState *LocalMelee::AdvanceLead(
     UnitState &u, const RegimentState &r, const Pose &lane,
-    const std::optional<OpposingFront> &front, float dt, float looseness, float wing) const {
+    const std::optional<OpposingFront> &front, float dt, float looseness, float wing, bool closing_gap) const {
     if (HoldForWindup(u))
         return WindupTarget(u);
     const auto *in_lane = EnemyAhead(u, r, lane);
@@ -858,7 +899,7 @@ const UnitState *LocalMelee::AdvanceLead(
         const auto right = Right(lane.yaw);
         const auto goal = target->pose.position - offset * (desired / distance);
         const float reach = holding_line ? r.formation.spacing_m * .25f :
-                            std::max(3.f * r.formation.spacing_m, 2.5f);
+            std::max(3.f * r.formation.spacing_m, closing_gap ? AssaultGapReach : 2.5f);
         // Keep the broader approach once that opponent enters weapon range.
         // Returning to the old lane at that point would reopen the same gap.
         const bool adjacent_lane = !holding_line &&
@@ -1014,7 +1055,7 @@ void LocalMelee::AdvanceEscort(UnitState &member, Pose station, float speed, flo
 }
 
 void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
-                             std::span<const RegimentEscort> escorts) const {
+                             std::span<const RegimentEscort> escorts, bool closing_gap) const {
     if (HasOutwardRanks(r.formation.shape))
         return;
     const size_t columns = std::min<size_t>(r.formation.columns, r.slots.size());
@@ -1044,20 +1085,6 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
         AdvanceMounted(unit, r, *mounted_contact, dt);
         return true;
     };
-    if (r.formation.shape == FormationShape::Wedge) {
-        // Let the sloping edge files complete contact before any rear-rank refill.
-        for (const auto id : r.units) {
-            auto &unit = *FindUnit(w, id);
-            if (unit.alive && unit.control == ControlMode::FormationControlled &&
-                !unit.skirmisher && !unit.skirmisher_returning && !FindRegimentEscort(escorts, unit.id) && !mounted(unit) &&
-                IsFormationFrontRank(r, unit))
-                AdvanceLead(unit, r, unit.slot, std::nullopt, dt);
-        }
-        return;
-    }
-    const auto opposing_front = FindOpposingFront(r, columns);
-    const float looseness = r.formation.shape == FormationShape::Rectangle
-        ? ContactLooseness(r, w.tick) : 0.f;
     std::vector<UnitState *> by_slot(r.slots.size());
     for (auto id : r.units) {
         auto *unit = FindUnit(w, id);
@@ -1066,6 +1093,39 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
             unit->slot_index < by_slot.size())
             by_slot[unit->slot_index] = unit;
     }
+    if (r.formation.shape == FormationShape::Wedge) {
+        const float looseness = ContactLooseness(r, w.tick);
+        // Interior riders have two files immediately ahead of them. Follow the
+        // one with the clearer track, or take its place if both posts are empty.
+        for (size_t row = 1, first = 0; first < by_slot.size(); first += row++) {
+            const auto width = std::min(row, by_slot.size() - first);
+            for (size_t file = 0; file < width; ++file) {
+                auto *unit = by_slot[first + file];
+                if (!unit)
+                    continue;
+                if (file == 0 || file + 1 == width) {
+                    if (!mounted(*unit))
+                        AdvanceLead(*unit, r, unit->slot, std::nullopt, dt, looseness, 0.f, closing_gap);
+                } else if (!holding_line && (closing_gap || ContactDuration(r, w.tick) >= 12)) {
+                    const auto previous = first - (row - 1);
+                    const auto *left = by_slot[previous + file - 1];
+                    const auto *right = by_slot[previous + file];
+                    const auto *lead = left && right
+                        ? (Distance(left->pose.position, unit->pose.position) < Distance(right->pose.position, unit->pose.position)
+                            ? left : right)
+                        : left ? left : right;
+                    if (lead)
+                        AdvanceSupport(*unit, *lead, r, 0.f, dt, looseness);
+                    else
+                        AdvanceLead(*unit, r, unit->slot, std::nullopt, dt, looseness, 0.f, closing_gap);
+                }
+            }
+        }
+        return;
+    }
+    const auto opposing_front = FindOpposingFront(r, columns);
+    const float looseness = r.formation.shape == FormationShape::Rectangle
+        ? ContactLooseness(r, w.tick) : 0.f;
     const bool drives = w.scenario.rules.regiment_tactics && IsAttacking(r.ai_action) &&
                         !r.disordered && !r.braced && r.cavalry_phase == CavalryPhase::None;
     const auto forward = Forward(r.pose.yaw);
@@ -1155,7 +1215,7 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
             if (!ahead) {
                 const float wing = columns <= 1 || looseness == 0.f ? 0.f
                     : column == 0 ? -1.f : column + 1 == columns ? 1.f : 0.f;
-                const auto *target = AdvanceLead(*unit, r, r.slots[column], opposing_front, dt, looseness, wing);
+                const auto *target = AdvanceLead(*unit, r, r.slots[column], opposing_front, dt, looseness, wing, closing_gap);
                 if (drives)
                     pressure_target = target;
             } else {
@@ -1168,7 +1228,9 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
                                        : column == 0 ? -1.f : column + 1 == columns ? 1.f : 0.f;
                 float press = 0.f;
                 const float file_looseness = FileLooseness(*unit, r, looseness);
-                if (first_support && edge == 0.f && !holding_line && file_looseness > .15f && opposing_front) {
+                const bool ranks_have_opened = looseness >= .75f && ahead->bypassing;
+                if (edge == 0.f && !holding_line && file_looseness > .15f && opposing_front &&
+                    (first_support || ranks_have_opened)) {
                     const float depth = Dot(ahead->pose.position, forward);
                     const float lateral = Dot(ahead->pose.position, right);
                     const float margin = r.formation.spacing_m;

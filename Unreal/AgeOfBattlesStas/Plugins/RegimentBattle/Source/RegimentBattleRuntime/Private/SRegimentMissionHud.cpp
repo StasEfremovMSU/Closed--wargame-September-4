@@ -23,6 +23,8 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
+#include "RegimentBattlePlayback.h"
+#include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Input/SSearchBox.h"
@@ -2619,6 +2621,19 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                         .Font(FCoreStyle::GetDefaultFontStyle("Regular", 17))
                         .ColorAndOpacity(Muted)
                     ]
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 9, 0)
+                    [
+                        SNew(SComboButton)
+                        .Visibility_Lambda([this]
+                        {
+                            return RegimentEraCatalog::Find(ModuleId) ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                        .ButtonStyle(&RowStyle()).ButtonColorAndOpacity(Steel)
+                        .ContentPadding(FMargin(12, 7))
+                        .OnGetMenuContent(this, &SRegimentMissionHud::MakeEraTroopCatalogue)
+                        .ButtonContent()
+                        [MakeText(LOCTEXT("EraTroops", "Войска эпохи"), 15, FSlateColor(Paper), true)]
+                    ]
                     + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                     [
                         Action(TAttribute<FText>::CreateLambda([this]
@@ -2736,6 +2751,109 @@ const FRegimentEraFaction* SRegimentMissionHud::RosterFaction(int32 Index) const
         FStringView(MissionTeam(Index) == 0 ? Draft.Era.BlueFaction : Draft.Era.OrangeFaction));
 }
 
+namespace
+{
+FText TroopParameters(const FRegimentEraTroop& Troop)
+{
+    auto Parameters = FText::Format(LOCTEXT("TroopBaseStats",
+        "Здоровье {0}  ·  Броня {1}  ·  Скорость {2} м/с\nУрон {3}  ·  Дальность {4} м  ·  Интервал {5} с"),
+        FText::AsNumber(Troop.Health), FText::AsNumber(Troop.Armour), FText::AsNumber(Troop.Speed),
+        FText::AsNumber(Troop.Weapon.damage), FText::AsNumber(Troop.Weapon.range),
+        FText::AsNumber(double(Troop.Weapon.cooldown_ticks) * FRegimentBattlePlayback::StepSeconds));
+    if (Troop.Ammunition)
+        Parameters = FText::Format(LOCTEXT("TroopAmmoStat", "{0}  ·  Боезапас {1}"), Parameters, Troop.Ammunition);
+    if (Troop.MountedJavelin)
+        Parameters = FText::Format(LOCTEXT("MountedJavelinStats", "{0}\nМетательные дротики {1}  ·  Дальность {2} м"),
+            Parameters, Troop.MountedJavelin->Stock, FText::AsNumber(Troop.MountedJavelin->Weapon.range));
+    return Parameters;
+}
+
+FText DescribeTroop(const FRegimentEraTroop& Troop)
+{
+    return Troop.Description.IsEmpty() ? TroopParameters(Troop)
+        : FText::Format(LOCTEXT("TroopDescriptionAndStats", "{0}\n{1}"), FText::FromString(Troop.Description), TroopParameters(Troop));
+}
+
+FText DescribeInfantry(const FRegimentEraInfantryProfile& Infantry)
+{
+    auto Details = DescribeTroop(Infantry.Troop);
+    if (Infantry.Pilum)
+        Details = FText::Format(LOCTEXT("PilumStats", "{0}\nПилумы {1}  ·  Дальность {2} м"),
+            Details, Infantry.Pilum->Ammunition, FText::AsNumber(Infantry.Pilum->Weapon.range));
+    if (Infantry.bLooseOrder)
+        Details = FText::Format(LOCTEXT("LooseOrderStats", "{0}\nРассыпной строй"), Details);
+    return Details;
+}
+}
+
+TSharedRef<SWidget> SRegimentMissionHud::MakeEraTroopCatalogue()
+{
+    using namespace MainMenuSlate;
+    const auto* Era = RegimentEraCatalog::Find(ModuleId);
+    if (!Era)
+        return SNullWidget::NullWidget;
+    auto List = SNew(SScrollBox);
+    for (const auto& Faction : Era->Factions)
+    {
+        auto Cards = SNew(SVerticalBox);
+        TSet<FString> Names;
+        const auto AddTroop = [&Cards, &Names](const FRegimentEraTroop& Troop, FText Details = FText::GetEmpty())
+        {
+            if (!Troop.Name.IsEmpty() && !Names.Contains(Troop.Name))
+            {
+                Names.Add(Troop.Name);
+                Cards->AddSlot().AutoHeight().Padding(12, 8)
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)
+                    [MakeText(FText::FromString(Troop.Name), 16, FSlateColor(Paper), true)]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(STextBlock).Text(Details.IsEmpty() ? DescribeTroop(Troop) : MoveTemp(Details))
+                        .AutoWrapText(true).ColorAndOpacity(Muted)
+                    ]
+                ];
+            }
+        };
+        TArray<FString> InfantryIds;
+        Faction.InfantryProfiles.GetKeys(InfantryIds);
+        InfantryIds.Sort();
+        for (const auto& Id : InfantryIds)
+        {
+            const auto& Infantry = Faction.InfantryProfiles.FindChecked(Id);
+            AddTroop(Infantry.Troop, DescribeInfantry(Infantry));
+        }
+        for (const auto& Troop : Faction.Troops)
+            AddTroop(Troop);
+        const auto AddVariants = [&AddTroop](const auto& Variants)
+        {
+            for (const auto& Troop : Variants)
+                if (Troop && Troop->Platform == battle::BattlePlatform::FieldGun)
+                {
+                    AddTroop(RegimentEraCatalog::FieldGunProfile(*Troop, battle::FieldGunClass::Light));
+                    AddTroop(RegimentEraCatalog::FieldGunProfile(*Troop, battle::FieldGunClass::Heavy));
+                }
+                else if (Troop)
+                    AddTroop(Troop.GetValue());
+        };
+        AddVariants(Faction.MountVariants);
+        AddVariants(Faction.RangedVariants);
+        AddVariants(Faction.Platforms);
+
+        List->AddSlot().Padding(0, 0, 8, 6)
+        [
+            SNew(SExpandableArea)
+            .InitiallyCollapsed(Faction.Id != Draft.Era.BlueFaction)
+            .HeaderContent()
+            [MakeText(FText::FromString(Faction.Name), 17, FSlateColor(Gold), true)]
+            .BodyContent()
+            [Cards]
+        ];
+    }
+    return SNew(SBorder).BorderImage(&Shell).Padding(14)
+        [SNew(SBox).WidthOverride(540.f).HeightOverride(440.f)[List]];
+}
+
 TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
 {
     FMenuBuilder Menu(true, nullptr);
@@ -2750,7 +2868,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
         const bool bDefault = uint8(Choice) == 0;
         const FText Name = bDefault ? FText::Format(LOCTEXT("DefaultTroopProfile", "По фракции · {0}"),
             FText::FromString(Profile->Name)) : FText::FromString(Profile->Name);
-        Menu.AddMenuEntry(Name, FText::FromString(Profile->Description), FSlateIcon(),
+        Menu.AddMenuEntry(Name, DescribeTroop(*Profile), FSlateIcon(),
             FUIAction(FExecuteAction::CreateLambda([this, &Field, Choice]
             {
                 Field = Choice;
@@ -2800,7 +2918,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
             {
                 const auto& Profile = Faction->InfantryProfiles.FindChecked(Id);
                 AddInfantry(Id, FText::FromString(Profile.Troop.Name),
-                    FText::FromString(Profile.Troop.Description));
+                    DescribeInfantry(Profile));
             }
             Menu.EndSection();
         }
@@ -2813,7 +2931,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
                 continue;
             const FText Name = Type == 0 ? FText::Format(LOCTEXT("DefaultRangedProfile", "По фракции · {0}"),
                 FText::FromString(Profile->Name)) : FText::FromString(Profile->Name);
-            Menu.AddMenuEntry(Name, FText::FromString(Profile->Description), FSlateIcon(),
+            Menu.AddMenuEntry(Name, DescribeTroop(*Profile), FSlateIcon(),
                 FUIAction(FExecuteAction::CreateLambda([this, &Row, Choice]
                 {
                     Row.InfantryProfile.Reset();
@@ -2834,7 +2952,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
             const auto Platform = static_cast<battle::BattlePlatform>(Type);
             if (const auto* Profile = RegimentEraCatalog::PlatformTroop(*Faction, Platform))
             {
-                Menu.AddMenuEntry(FText::FromString(Profile->Name), FText::FromString(Profile->Description),
+                Menu.AddMenuEntry(FText::FromString(Profile->Name), DescribeTroop(*Profile),
                     FSlateIcon(), FUIAction(FExecuteAction::CreateLambda([this, &Row, Platform]
                     {
                         Row.Platform = Platform;

@@ -381,8 +381,9 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                     return true;
                 };
                 bool staged = false;
+                const float furthest_setback = meeting_probe ? 60.f : 24.f;
                 if (!replace_stalled_probe)
-                    for (const auto setback : {0.f, 12.f, 24.f})
+                    for (float setback = 0.f; setback <= furthest_setback; setback += 12.f)
                         if ((staged = try_probe(checkpoint - search_forward * setback)))
                             break;
                 if (meeting_probe && !staged) {
@@ -476,6 +477,9 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                 sector_offset = frontage * .5f + 4;
             goal = option.destination + Right(yaw) * sector_offset;
         }
+        if (c.meeting_engagement && state == FsmState::Holding && child_action == TaskKind::HoldArea)
+            if (const auto *old = previous_assignment(child->id); old && old->action == child_action)
+                goal = old->intent.objective_position;
         auto task = ChildTask(c, p, *child, child_action, goal, target_id);
         if (child_action == TaskKind::Support && supported)
             task.intent.target_command = supported->id;

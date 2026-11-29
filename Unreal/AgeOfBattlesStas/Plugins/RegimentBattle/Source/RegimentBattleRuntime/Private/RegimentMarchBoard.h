@@ -34,8 +34,9 @@ class FRegimentMarchBoard
 public:
     static constexpr double TokenLengthCm = 568.0;
     static constexpr double TokenWidthCm = 398.0;
-    FRegimentMarchBoard(AActor& Owner, const FVector& Origin);
+    FRegimentMarchBoard(AActor& Owner, const FVector& Origin, bool bWithOverviewCamera = true);
     ~FRegimentMarchBoard();
+    static TUniquePtr<FRegimentMarchBoard> CreateStandalone(AActor& Owner, const FVector& Origin);
 
     void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field);
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);

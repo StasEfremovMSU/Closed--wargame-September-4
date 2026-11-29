@@ -41,6 +41,7 @@
 #include "RegimentFieldFeedback.h"
 #include "RegimentBattleAudio.h"
 #include "RegimentSmokePresentation.h"
+#include "RegimentMarchBoard.h"
 #include "RegimentMissionRuntime.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionProgress.h"
@@ -60,6 +61,7 @@
 #include "Engine/Texture2D.h"
 #include "RegimentTacticalKnowledge.h"
 #include "RegimentOfficerSettings.h"
+#include "RegimentContextHints.h"
 #include "RegimentOfficerView.h"
 #include "RegimentPerfCapture.h"
 #include "SceneView.h"
@@ -203,8 +205,16 @@ enum ERegimentFigureRole : uint8
 
 enum class ECommandFigure : uint8
 {
-    None, Commander, Officer, Standard, Musician, General, Count
+    None, Commander, Officer, Standard, Musician, General, Adjutant, Bodyguard, Count
 };
+
+ERegimentLodPriority FigurePriority(ECommandFigure Command)
+{
+    if (Command == ECommandFigure::General || Command == ECommandFigure::Commander ||
+        Command == ECommandFigure::Officer)
+        return ERegimentLodPriority::Command;
+    return Command == ECommandFigure::None ? ERegimentLodPriority::Troop : ERegimentLodPriority::Rank;
+}
 
 FText DecisionState(battle::command::FsmState State)
 {
@@ -817,8 +827,11 @@ struct FInstanceBatch
     }
 };
 
-double FigureStature(ECommandFigure Command)
+double FigureStature(ECommandFigure Command, ERegimentHistoricalFigure Dress)
 {
+    // Historical proxy riders have a fixed saddle and limb fit shared by both representations.
+    if (Dress != ERegimentHistoricalFigure::None)
+        return 1.0;
     const double Height = Command == ECommandFigure::General ? 198.0
         : Command == ECommandFigure::Commander ? 181.0 : RegimentFigureReferenceHeight;
     return Height / RegimentFigureReferenceHeight;
@@ -863,7 +876,7 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
     double PikeLength, double FigureScale, double RiderHeight, const FRegimentRiderTack& Tack, double MountScale,
     bool bRefreshedPolearm, ERegimentSarissaRank SarissaRank,
     const FRegimentEraTroop* MountedProfile, const FLinearColor& TeamColor,
-    const FRegimentFigureAppearance& Appearance, bool bPatternedStandard)
+    const FRegimentFigureAppearance& Appearance, bool bPatternedStandard, double Stature)
 {
     const auto Part = [&](FVector Position, FVector Size, const FLinearColor& Color,
         ERegimentFigureSurface Surface, double Pitch = 0.0)
@@ -882,7 +895,6 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
     const FLinearColor Steel(.24f, .26f, .28f);
     const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
     const double Height = RiderHeight / FigureScale;
-    const double Stature = FigureStature(Command);
     const double MountRelativeScale = MountScale / FigureScale;
     const double RiderX = bMounted ? Tack.Seat.X * MountRelativeScale : 0.0;
     if (!bBakedBody)
@@ -927,9 +939,7 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
             Part({-10, 41, 189 + Height}, {14, 66, 50}, TeamColor, Cloth);
         }
     }
-    else if (Command == ECommandFigure::General)
-        Part({-10, 38, 189 * Stature + Height}, {14, 66, 50}, TeamColor, Cloth);
-    else if (Command == ECommandFigure::Musician || bHandProp)
+    else if (Command == ECommandFigure::Musician || Command == ECommandFigure::Adjutant || bHandProp)
         return;
     else if (Command == ECommandFigure::None && (bMusket || battle::UsesGunpowder(Unit.ranged_weapon)) && !Unit.dagger_drawn)
     {
@@ -962,7 +972,7 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
     }
     else if (Unit.archer && !Unit.dagger_drawn)
         Part({25, 28, 94 + Height}, {14, 19, 83}, Timber, Wood, -29.0);
-    else if (!bMounted || Command == ECommandFigure::None)
+    else
         Part({31, 26, 68 + Height}, Unit.dagger_drawn ? FVector(33, 9, 11) : FVector(61, 14, 17), Steel, Metal, 29.0);
 }
 
@@ -1189,6 +1199,10 @@ UInstancedStaticMeshComponent* NewMount(AActor& Owner, USceneComponent& Parent,
 
 struct FRegimentBattleSession
 {
+    FRegimentHintMotion ContextHintMotion;
+    uint64 ContextHintSampleTick = 0;
+    bool bHintSeesEnemy = false;
+
     explicit FRegimentBattleSession(battle::World&& InWorld, bool bInCampaign, battle::MarchField Field)
         : Simulation(std::move(InWorld)), bCampaign(bInCampaign)
     {
@@ -1229,12 +1243,21 @@ struct FRegimentBattleSession
         }
         if (Simulation.command_state)
             for (const auto& Assignment : Simulation.command_state->hierarchy.support)
-                if (Assignment.duty == battle::command::SupportDuty::Adjutant)
+            {
+                using Duty = battle::command::SupportDuty;
+                ECommandFigure Figure;
+                switch (Assignment.duty)
                 {
-                    const auto Staff = std::ranges::find(Simulation.officers, Assignment.officer, &battle::OfficerSpec::id);
-                    if (Staff != Simulation.officers.end())
-                        AdjutantUnits.Add(Staff->unit.value);
+                case Duty::Adjutant: Figure = ECommandFigure::Adjutant; break;
+                case Duty::Bodyguard: Figure = ECommandFigure::Bodyguard; break;
+                case Duty::StandardBearer: Figure = ECommandFigure::Standard; break;
+                case Duty::Musician: Figure = ECommandFigure::Musician; break;
+                default: continue;
                 }
+                const auto Staff = std::ranges::find(Simulation.officers, Assignment.officer, &battle::OfficerSpec::id);
+                if (Staff != Simulation.officers.end())
+                    OfficerUnits.Add(Staff->unit.value, Figure);
+            }
         TMap<uint64, int32> MountedBalance;
         for (const auto& Unit : Simulation.units)
             if (Unit.regiment && !OfficerUnits.Contains(Unit.id.value) && !battle::IsSiegeEngine(Unit.platform) &&
@@ -1359,8 +1382,8 @@ struct FRegimentBattleSession
     TMap<ERegimentEraVisual, FAncientMeshBatch> EraHeadgear;
     TArray<ERegimentHistoricalFigure> HistoricalFigures;
     TMap<ERegimentHistoricalFigure, FHistoricalOutfitBatch> HistoricalDress;
-    TSet<uint64> AdjutantUnits;
     FAncientMeshBatch AdjutantKit;
+    FAncientMeshBatch CommandKits[2];
     FAncientMeshBatch CostumeFaces[2];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> HistoricalProxies;
     FAncientMeshBatch SarissaProxies[int32(ERegimentSarissaRank::Carry)];
@@ -1439,8 +1462,9 @@ struct FRegimentBattleSession
             return;
         for (const auto& Staff : Hierarchy.support)
         {
-            if (Staff.command != Army->id || (Staff.duty != battle::command::SupportDuty::Bodyguard &&
-                Staff.duty != battle::command::SupportDuty::Adjutant))
+            using Duty = battle::command::SupportDuty;
+            if (Staff.command != Army->id ||
+                (Staff.duty != Duty::Bodyguard && Staff.duty != Duty::Adjutant && Staff.duty != Duty::StandardBearer))
                 continue;
             const auto Rider = std::ranges::find(Simulation.officers, Staff.officer, &battle::OfficerSpec::id);
             if (Rider != Simulation.officers.end())
@@ -1458,6 +1482,15 @@ struct FRegimentBattleSession
     ECommandFigure CommandFigure(battle::UnitId Unit) const
     {
         return OfficerUnits.FindRef(Unit.value);
+    }
+
+    FAncientMeshBatch* CommandKit(ECommandFigure Command)
+    {
+        if (Command == ECommandFigure::Adjutant)
+            return &AdjutantKit;
+        if (FigurePriority(Command) == ERegimentLodPriority::Command)
+            return &CommandKits[Command == ECommandFigure::General];
+        return nullptr;
     }
 
     ERegimentInstrument MusicianInstrument(const battle::UnitState& Unit, int32 Side) const
@@ -1827,15 +1860,12 @@ struct FRegimentBattleSession
                     const auto* View = Units.Find(Event.source.value);
                     FVector Start = SourcePos + FVector(0, 0, 116);
                     double ForwardOffset = 55.0;
-                    if (Source->platform == battle::BattlePlatform::Catapult)
+                    if (Source->platform == battle::BattlePlatform::Catapult ||
+                        Source->platform == battle::BattlePlatform::Ballista)
                     {
-                        Start.Z = SourcePos.Z + 221.0;
-                        ForwardOffset = 49.0;
-                    }
-                    else if (Source->platform == battle::BattlePlatform::Ballista)
-                    {
-                        Start.Z = SourcePos.Z + 114.0;
-                        ForwardOffset = 125.0;
+                        const FQuat Facing(FVector::UpVector, Source->pose.yaw);
+                        Start = SourcePos + Facing.RotateVector(RegimentAncientLaunchSocket(Source->platform));
+                        ForwardOffset = 0.0;
                     }
                     else if (Source->platform == battle::BattlePlatform::FieldGun)
                     {
@@ -2257,7 +2287,7 @@ struct FRegimentBattleSession
             const auto* Faction = Factions[Side];
             const auto Visual = Faction ? Faction->Visual : ERegimentEraVisual::Classic;
             const double EraScale = RegimentEraFigureScale(Visual);
-            const FVector BodyScale(EraScale * FigureStature(Command));
+            const FVector BodyScale(EraScale * FigureStature(Command, Dress));
             const bool bCoveredFallback = Dress == ERegimentHistoricalFigure::None &&
                 RegimentHeadgearCoversFace(Dress, Visual);
             auto& BodyMesh = bCoveredFallback ? FallenCoveredFallback : FallenBodies.FindOrAdd(Dress);
@@ -2275,9 +2305,9 @@ struct FRegimentBattleSession
                 FQuat(Axis, FMath::DegreesToRadians(88.0)) * Facing, BodyScale);
             Place(&BodyMesh, Posed, Former.Appearance.Skin);
             Place(Hat, HatLocal * Posed);
-            if (AdjutantUnits.Contains(Unit.id.value))
-                Place(&AdjutantKit, Posed);
-            if (Visual == ERegimentEraVisual::Sengoku && Dress != ERegimentHistoricalFigure::None && Unit.id.value % 6 == 0)
+            Place(CommandKit(Command), Posed);
+            if (Command == ECommandFigure::None && Visual == ERegimentEraVisual::Sengoku &&
+                Dress != ERegimentHistoricalFigure::None && Unit.id.value % 6 == 0)
                 Place(&SengokuBanners[RegimentSengokuBannerVariant(Unit.id.value)], Posed);
 
             if (bMounted)
@@ -2320,6 +2350,8 @@ struct FRegimentBattleSession
 
             const auto Drop = [&](E Equipment, FVector Offset, double Yaw = 13.0, double LengthScale = 1.0)
             {
+                if (Command == ECommandFigure::Adjutant)
+                    return;
                 auto& Mesh = FallenEquipment.FindOrAdd(Equipment);
                 if (!Mesh.Mesh)
                     Mesh.Create(Owner, BuildRegimentFallenEquipment(Equipment), Material);
@@ -2337,7 +2369,7 @@ struct FRegimentBattleSession
             {
                 auto& Flag = FallenFieldStandards[Side];
                 const auto Style = StandardStyles[Side];
-                if (!Flag.Mesh && Style != ERegimentFieldStandard::Generic)
+                if (!Flag.Mesh)
                     Flag.Create(Owner, BuildRegimentFieldStandard(Style, true), Material);
                 if (Flag.Mesh)
                     Grounded(&Flag, GroundAt(Grip), Facing * FRotator(0, -33, 88).Quaternion(), FVector(EraScale));
@@ -2346,7 +2378,7 @@ struct FRegimentBattleSession
             }
             else if (Former.bLastDaggerDrawn)
                 Drop(E::Dagger, Grip);
-            else if (SengokuWeapon && SengokuWeapon->Mesh)
+            else if (Command == ECommandFigure::None && SengokuWeapon && SengokuWeapon->Mesh)
             {
                 const double Pitch = Dress == ERegimentHistoricalFigure::SengokuArquebusier ? 0.0 : -89.0;
                 Grounded(SengokuWeapon, GroundAt(Grip), Facing * FRotator(Pitch, 13, 0).Quaternion(), FVector(EraScale));
@@ -2370,8 +2402,6 @@ struct FRegimentBattleSession
             }
             else
                 Drop(E::Blade, Grip);
-            if (Command == ECommandFigure::General)
-                Drop(E::Standard, {7, GearSide + 35.0, 0}, -25);
         }
         if (!Body.Pieces.IsEmpty())
             FallenProxies[Side].Add(MoveTemp(Body), Simulation.tick);
@@ -2615,6 +2645,11 @@ void FRegimentMissionDeleter::operator()(FRegimentMissionRuntime* InMission) con
     delete InMission;
 }
 
+void FRegimentMarchBoardDeleter::operator()(FRegimentMarchBoard* Board) const
+{
+    delete Board;
+}
+
 ARegimentBattleField::ARegimentBattleField()
 {
     PrimaryActorTick.bCanEverTick = true;
@@ -2695,7 +2730,10 @@ void ARegimentBattleField::BeginPlay()
     if (WeaponMaterial)
         ArrowVisuals->SetMaterial(0, WeaponMaterial);
     if (bSmokeRun || FParse::Param(FCommandLine::Get(), TEXT("RegimentFieldOnly")))
+    {
+        StandaloneBoard.Reset(FRegimentMarchBoard::CreateStandalone(*this, GetActorLocation()).Release());
         StartBattle();
+    }
     else
         Mission.Reset(new FRegimentMissionRuntime(*this,
             FParse::Param(FCommandLine::Get(), TEXT("RegimentMissionSmoke"))));
@@ -2817,8 +2855,7 @@ bool ARegimentBattleField::StartBattle()
                     (Team == 0 ? HudState.BlueFaction : HudState.OrangeFaction) = FText::FromString(Faction->Name);
                     const auto StandardStyle = RegimentFieldStandard(EraId, Faction->Id);
                     Session->StandardStyles[Team] = StandardStyle;
-                    if (StandardStyle != ERegimentFieldStandard::Generic)
-                        Session->FieldStandards[Team].Create(*this, BuildRegimentFieldStandard(StandardStyle), BaseMaterial);
+                    Session->FieldStandards[Team].Create(*this, BuildRegimentFieldStandard(StandardStyle), BaseMaterial);
                     if (BaseMaterial)
                     {
                         auto* Paint = UMaterialInstanceDynamic::Create(BaseMaterial, this);
@@ -2873,14 +2910,22 @@ bool ARegimentBattleField::StartBattle()
         }
         bArcane |= Unit.ranged_weapon == battle::RangedWeapon::Arcane;
         auto Dress = ERegimentHistoricalFigure::None;
-        if (const auto* Faction = Session->Factions[Side]; Faction &&
-            Unit.platform == battle::BattlePlatform::None && Session->CommandFigure(Unit.id) == ECommandFigure::None)
+        const auto Command = Session->CommandFigure(Unit.id);
+        if (auto* Kit = Session->CommandKit(Command); Kit && !Kit->Mesh && Session->bCampaign)
+            Kit->Create(*this, Command == ECommandFigure::Adjutant ? BuildRegimentAdjutantKit() :
+                BuildRegimentLeaderKit(Command == ECommandFigure::General), BaseMaterial);
+        if (const auto* Faction = Session->Factions[Side]; Faction && Unit.platform == battle::BattlePlatform::None)
         {
             const auto Profile = Unit.regiment && Unit.regiment.value <= MissionRosterCapacity
                 ? HistoricalProfiles[Unit.regiment.value - 1] : ERegimentHistoricalFigure::None;
             const bool bSengoku = Faction->Visual == ERegimentEraVisual::Sengoku;
-            Dress = bSengoku ? RegimentSengokuStyle(Unit)
-                : RegimentHistoricalStyle(Profile, Faction->Id, Unit, EraId);
+            if (bSengoku)
+                Dress = RegimentSengokuStyle(Unit);
+            else if (Command == ECommandFigure::None)
+                Dress = RegimentHistoricalStyle(Profile, Faction->Id, Unit, EraId);
+            else
+                Dress = RegimentHistoricalOfficerStyle(Faction->Id, Unit, EraId,
+                    FigurePriority(Command) == ERegimentLodPriority::Command || Command == ECommandFigure::Bodyguard);
             const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
             if (Dress != ERegimentHistoricalFigure::None && !Session->HistoricalDress.Contains(Dress))
             {
@@ -2909,14 +2954,15 @@ bool ARegimentBattleField::StartBattle()
                         Session->SengokuWeapons.Add(Dress).Create(*this, Weapon, BaseMaterial);
                 }
             }
-            if (!Unit.archer)
+            if (Command == ECommandFigure::None && !Unit.archer)
             {
                 const auto Shield = Session->ShieldStyle(Side, Dress, bMounted, Unit.id.value);
                 if (Shield && !Session->AncientShields.Contains(*Shield))
                     Session->AncientShields.Add(*Shield).Create(*this, BuildRegimentAncientShield(*Shield), BaseMaterial);
             }
             const auto HandProp = HistoricalHandProp(Session->bAncient, Dress, Unit);
-            if (HandProp != battle::RangedWeapon::None && !Session->LooseWeapons.Contains(HandProp))
+            if (Command == ECommandFigure::None && HandProp != battle::RangedWeapon::None &&
+                !Session->LooseWeapons.Contains(HandProp))
                 Session->LooseWeapons.Add(HandProp).Create(*this, BuildRegimentLooseWeapon(HandProp), BaseMaterial);
         }
         Session->HistoricalFigures.Add(Dress);
@@ -2939,8 +2985,6 @@ bool ARegimentBattleField::StartBattle()
     if (ProjectileSphere && (Session->Platforms.Contains(battle::BattlePlatform::Catapult) ||
         Session->Platforms.Contains(battle::BattlePlatform::FieldGun)))
         Session->StoneVisuals = AddSphericalProjectile(FColor(117, 122, 128));
-    if (!Session->AdjutantUnits.IsEmpty())
-        Session->AdjutantKit.Create(*this, BuildRegimentAdjutantKit(), BaseMaterial);
     if (!Session->HistoricalDress.IsEmpty() || !Session->EraHeadgear.IsEmpty())
         for (int32 Covered = 0; Covered < 2; ++Covered)
             Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
@@ -4655,6 +4699,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->PlotOrder.Reset();
         OfficerHudState.bPlanning = false;
         OfficerHudState.bActive = OfficerHudState.bCanCommand = OfficerHudState.bAdditionalRegiments = false;
+        OfficerHudState.ContextHint = ERegimentContextHint::None;
+        Session->ContextHintMotion.Reset();
+        Session->ContextHintSampleTick = 0;
+        Session->bHintSeesEnemy = false;
         OfficerHudState.bParryActive = false;
         OfficerHudState.HealthFraction.Reset();
         OfficerHudState.FieldGunStatus = FText::GetEmpty();
@@ -4789,6 +4837,35 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         ? RegimentOfficerOrders::DescribeOrder(World, *Regiment, Session->PendingCommands, IsBattlePaused(),
             &Session->PlayerOrderJournal)
         : FRegimentOrderPresentation{};
+    OfficerHudState.ContextHint = ERegimentContextHint::None;
+    const bool bCanSuggest = Regiment && RegimentOfficerSettings().ShowContextHints() &&
+        OfficerHudState.CommandTier == 1 && !OfficerHudState.bPlanning && !Regiment->panic &&
+        !Regiment->melee_engaged && !Regiment->following_officer && !IsSelectedArtillery(World, Regiment) &&
+        (!Mission || Mission->GetPreset().Tutorial == ERegimentTutorial::None) &&
+        (!Regiment->order || (!battle::IsAttacking(Regiment->order->type) && !battle::IsWithdrawing(Regiment->order->type)));
+    if (!bCanSuggest || bNewOfficer)
+    {
+        Session->ContextHintMotion.Reset();
+        Session->ContextHintSampleTick = 0;
+        Session->bHintSeesEnemy = false;
+    }
+    if (bCanSuggest)
+    {
+        const bool bIdle = Session->ContextHintMotion.IsStationary(SelectedOfficerRegiment,
+            {Regiment->pose.position.x, Regiment->pose.position.y}, World.tick * FRegimentBattlePlayback::StepSeconds);
+        if (!IsBattlePaused() && (bNewOfficer || World.tick >= Session->ContextHintSampleTick))
+        {
+            Session->ContextHintSampleTick = World.tick + 10;
+            const FVector Facing = FRotator(0.0, OfficerCameraYaw, 0.0).Vector();
+            Session->bHintSeesEnemy = RegimentOfficerOrders::SeesEnemyAhead(World, *Unit,
+                {float(Facing.X), float(Facing.Y), 0.f});
+        }
+        if (bIdle || Session->bHintSeesEnemy)
+        {
+            OfficerHudState.ContextHint = !OfficerHudState.SignalWarning.IsEmpty() ? ERegimentContextHint::OutsideSignal
+                : Session->bHintSeesEnemy ? ERegimentContextHint::Enemy : ERegimentContextHint::Maneuver;
+        }
+    }
     OfficerHudState.Regiment = Regiment ? RegimentName(*Regiment) : LOCTEXT("NoSubordinateRegiment", "Нет боеспособных полков");
     OfficerHudState.RegimentCondition = Regiment ? FText::Format(LOCTEXT("OfficerRegimentCondition",
         "{0}/{1} в строю  ·  Дух {2}  ·  Усталость {3}"), int32(Regiment->units.size()), int32(Regiment->initial_count),
@@ -5444,6 +5521,8 @@ bool ARegimentBattleField::PresentFrame()
         for (auto& Segment : Entry.Value.Segments)
             Segment.Reset();
     Session->AdjutantKit.Reset();
+    for (auto& Kit : Session->CommandKits)
+        Kit.Reset();
     for (auto& Face : Session->CostumeFaces)
         Face.Reset();
     for (auto& Entry : Session->HistoricalProxies)
@@ -5477,7 +5556,7 @@ bool ARegimentBattleField::PresentFrame()
         const bool bOfficerView = Officer && Officer->alive &&
             (Session->IsScriptedPerf() ? Session->PerfCamera.IsValid() : OfficerCamera.IsValid());
         const FVector DetailOrigin = bOfficerView ? Session->WorldLocation(Officer->pose.position, Origin) : Camera.Location;
-        const double NearDistance = RegimentRichFigureDistance(int32(Simulation.units.size()));
+        const int32 FigureCount = int32(Simulation.units.size());
         for (int32 Index = 0; Index < int32(Simulation.units.size()); ++Index)
         {
             const auto& Unit = Simulation.units[Index];
@@ -5499,20 +5578,26 @@ bool ARegimentBattleField::PresentFrame()
                     Ground + Facing.RotateVector(Bounds.Origin), Bounds.SphereRadius + RecoilPadding);
                 continue;
             }
-            const FVector Center = Ground + FVector(0, 0, 105);
+            const auto Command = Session->CommandFigure(Unit.id);
+            const bool bTall = Unit.troop == battle::UnitTroop::Mounted || Command == ECommandFigure::Standard;
+            const FVector Center = Ground + FVector(0, 0, bTall ? 150.0 : 105.0);
             const auto* Previous = Session->Units.Find(Unit.id.value);
             const bool bAlreadyRich = Previous && Previous->Figure.IsValid();
-            if (!bControlled && !Camera.Sees(Center, bAlreadyRich ? 300.f : 225.f))
+            const float Radius = (bAlreadyRich ? 300.f : 225.f) + (bTall ? 30.f : 0.f);
+            if (!bControlled && !Camera.Sees(Center, Radius))
                 continue;
 
             Session->VisibleUnits[Index] = true;
             const double DistanceSquared = bOfficerView ? FVector::DistSquaredXY(Center, DetailOrigin)
                 : FVector::DistSquared(Center, DetailOrigin);
-            const double Limit = bAlreadyRich ? NearDistance * 1.19 : NearDistance;
             const bool bCloseEscort = bOfficerView && DistanceSquared < FMath::Square(2200.0) &&
                 Session->OfficerMotion.Contains(Unit.id.value);
-            if (bControlled || bCloseEscort || DistanceSquared <= FMath::Square(Limit))
-                Session->LodCandidates.Add({Unit.id.value, DistanceSquared, bAlreadyRich, bControlled || bCloseEscort});
+            const auto Priority = bControlled ? ERegimentLodPriority::Controlled : bCloseEscort
+                ? ERegimentLodPriority::Escort : FigurePriority(Command);
+            const double NearDistance = RegimentRichFigureDistance(FigureCount, Priority);
+            const double Limit = bAlreadyRich ? NearDistance * 1.19 : NearDistance;
+            if (Priority >= ERegimentLodPriority::Escort || DistanceSquared <= FMath::Square(Limit))
+                Session->LodCandidates.Add({Unit.id.value, DistanceSquared, bAlreadyRich, Priority});
         }
         SelectRegimentRichFigures(Session->LodCandidates, RichFigureLimit, RichPromotionsPerFrame, Session->RichUnitIds);
         Session->bRichPromotionPending = false;
@@ -5709,14 +5794,16 @@ bool ARegimentBattleField::PresentFrame()
         const auto Visual = EraFaction ? EraFaction->Visual : ERegimentEraVisual::Classic;
         const double EraScale = RegimentEraFigureScale(Visual);
         const auto Dress = Session->HistoricalFigures[Index];
+        const double Stature = FigureStature(CommandFigure, Dress);
         const auto* HistoricalMount = bMounted ? Session->HistoricalMounts.Find(Dress) : nullptr;
         const bool bHistoricalMount = HistoricalMount && HistoricalMount->Mesh;
         const auto MountedTack = RegimentHistoricalRiderTack(Dress);
         const double MountScale = bHistoricalMount ? EraScale : 1.0;
         const double ProxyPelvisHeight = Dress == ERegimentHistoricalFigure::None ? 53.0 : 65.0;
         const double RiderHeight = bMounted ?
-            MountedTack.Seat.Z * MountScale - ProxyPelvisHeight * EraScale * FigureStature(CommandFigure) : 0.0;
-        const bool bAdjutant = Session->AdjutantUnits.Contains(Id);
+            MountedTack.Seat.Z * MountScale - ProxyPelvisHeight * EraScale * Stature : 0.0;
+        const bool bAdjutant = CommandFigure == ECommandFigure::Adjutant;
+        auto* CommandKit = Session->CommandKit(CommandFigure);
         auto* HistoricalDress = Session->HistoricalDress.Find(Dress);
         if (HistoricalDress && !HistoricalDress->Segments[int32(ERegimentFigureAnchor::Torso)].Mesh)
             HistoricalDress = nullptr;
@@ -5734,10 +5821,11 @@ bool ARegimentBattleField::PresentFrame()
         const bool bPilum = bHandProp && Unit.ranged_attack && HandWeapon == battle::RangedWeapon::Javelin;
         const bool bHeldLoose = bHandProp && !bPilum && HandWeapon != battle::RangedWeapon::Bow;
         auto* SengokuWeapon = Session->SengokuWeapons.Find(Dress);
-        const bool bSengokuWeapon = SengokuWeapon && SengokuWeapon->Mesh;
+        const bool bSengokuWeapon = CommandFigure == ECommandFigure::None && SengokuWeapon && SengokuWeapon->Mesh;
         const bool bSengokuYumi = bSengokuWeapon && Dress == ERegimentHistoricalFigure::SengokuArcher;
         const bool bSengokuGun = bSengokuWeapon && Dress == ERegimentHistoricalFigure::SengokuArquebusier;
-        auto* Sashimono = Visual == ERegimentEraVisual::Sengoku && HistoricalDress && Unit.id.value % 6 == 0
+        auto* Sashimono = CommandFigure == ECommandFigure::None &&
+            Visual == ERegimentEraVisual::Sengoku && HistoricalDress && Unit.id.value % 6 == 0
             ? &Session->SengokuBanners[RegimentSengokuBannerVariant(Unit.id.value)] : nullptr;
         const auto AddOutfitPart = [Side](FAncientMeshBatch* Part, const FTransform& Pose)
         {
@@ -5800,7 +5888,7 @@ bool ARegimentBattleField::PresentFrame()
                 bBakedBody, bShowProxyFace || (ProxyHat && bCoveredProxy),
                 bShowHandProp || bShowSengokuWeapon, bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
                 Session->bAncient || Dress >= ERegimentHistoricalFigure::Egyptian, SarissaRank, MountedProfile,
-                ProxyColors[Side], View.Appearance, bPatternedStandard);
+                ProxyColors[Side], View.Appearance, bPatternedStandard, Stature);
             if (bPatternedStandard)
             {
                 const FVector Hoist(-10 * EraScale, 8 * EraScale, RiderHeight + 210 * EraScale);
@@ -5811,11 +5899,11 @@ bool ARegimentBattleField::PresentFrame()
                 AddOutfitPart(&FieldStandard, FTransform(Rotation * Across * Flutter,
                     Transform.TransformPositionNoScale(Hoist), FVector(EraScale)));
             }
-            if (ProxyHat || bAdjutant)
+            if (ProxyHat || CommandKit)
             {
                 const FVector ProxyFeet = Transform.TransformPositionNoScale(FVector(
                     bMounted ? MountedTack.Seat.X * MountScale : 0.0, 0, RiderHeight));
-                const FTransform ProxyDress(Rotation, ProxyFeet, FVector(EraScale * FigureStature(CommandFigure)));
+                const FTransform ProxyDress(Rotation, ProxyFeet, FVector(EraScale * Stature));
                 AddOutfitPart(ProxyHat, RegimentEraHeadgearPose(ProxyDress));
                 if (bShowProxyFace)
                 {
@@ -5823,13 +5911,12 @@ bool ARegimentBattleField::PresentFrame()
                     if (ProxyFace->CoatSlot != INDEX_NONE && FigurePartMaterial.IsValid())
                         ProxyFace->Batches[Side].AddPartData(View.Appearance.Skin, ERegimentFigureSurface::Leather);
                 }
-                if (bAdjutant)
-                    AddOutfitPart(&Session->AdjutantKit, ProxyDress);
+                AddOutfitPart(CommandKit, ProxyDress);
             }
             if (InstrumentModel && InstrumentModel->Mesh)
             {
                 const auto Carry = RegimentMusicians::Carry(Instrument, bMounted);
-                const double Scale = EraScale * FigureStature(CommandFigure);
+                const double Scale = EraScale * Stature;
                 const FVector Feet(bMounted ? MountedTack.Seat.X * MountScale : 0.0, 0.0, RiderHeight);
                 AddOutfitPart(InstrumentModel, FTransform(Rotation * Carry.GetRotation(),
                     Transform.TransformPositionNoScale(Feet + Carry.GetLocation() * Scale), FVector(Scale)));
@@ -5869,10 +5956,13 @@ bool ARegimentBattleField::PresentFrame()
             continue;
         }
         const ERegimentFigureRole UnitRole = Session->FigureRole(Unit);
-        const bool bDagger = Unit.dagger_drawn;
-        const bool bGunpowder = bMusket || (Unit.archer && battle::UsesGunpowder(Unit.ranged_weapon));
-        const bool bArcane = Unit.archer && Unit.ranged_weapon == battle::RangedWeapon::Arcane;
-        const double Height = EraScale * FigureStature(CommandFigure) * RegimentFigureReferenceHeight;
+        const bool bDagger = Unit.dagger_drawn && CommandFigure != ECommandFigure::Standard &&
+            CommandFigure != ECommandFigure::Musician && !bAdjutant;
+        const bool bGunpowder = bMusket || (CommandFigure == ECommandFigure::None && Unit.archer &&
+            battle::UsesGunpowder(Unit.ranged_weapon));
+        const bool bArcane = CommandFigure == ECommandFigure::None && Unit.archer &&
+            Unit.ranged_weapon == battle::RangedWeapon::Arcane;
+        const double Height = EraScale * Stature * RegimentFigureReferenceHeight;
         const bool bPolearm = !bHeldLoose && CommandFigure == ECommandFigure::None && StaffCylinder && SpearPoint &&
             RegimentShowsPolearm(Unit, bMusket, MountedProfile);
         auto& Rig = Session->Rigs[UnitRole];
@@ -5997,7 +6087,7 @@ bool ARegimentBattleField::PresentFrame()
                         View.Weapon = NewFigureProp(*this, *Figure, *HandProp->Mesh, nullptr);
                         View.Weapon->SetVisibility(!bDagger);
                     }
-                    else if (Unit.archer && ArcherWeapon)
+                    else if (CommandFigure == ECommandFigure::None && Unit.archer && ArcherWeapon)
                     {
                         auto* Bow = NewFigureComponent<USkeletalMeshComponent>(*this, *Figure);
                         Bow->SetSkeletalMeshAsset(ArcherWeapon);
@@ -6012,7 +6102,11 @@ bool ARegimentBattleField::PresentFrame()
                     {
                         View.Weapon = NewFigureProp(*this, *Figure, *StaffCylinder, WoodProp);
                         if (bPatternedStandard)
+                        {
                             View.Insignia = NewFigureProp(*this, *Figure, *FieldStandard.Mesh, nullptr);
+                            if (FieldStandard.PaintSlot != INDEX_NONE && BannerMaterial)
+                                View.Insignia->SetMaterial(FieldStandard.PaintSlot, BannerMaterial);
+                        }
                         else
                             View.Insignia = NewFigureProp(*this, *Figure, *StaffBlock, BannerMaterial);
                     }
@@ -6031,25 +6125,14 @@ bool ARegimentBattleField::PresentFrame()
                         View.Weapon = NewFigureProp(*this, *Figure, *StaffCylinder, WoodProp);
                         View.Insignia = NewFigureProp(*this, *Figure, *SpearPoint, SteelProp);
                     }
-                    else if (auto* Sword = UnitRole == Captain ? CaptainWeapon.Get()
-                             : UnitRole == Swordsman ? SwordsmanWeapon.Get() : nullptr)
+                    else if (!bAdjutant)
                     {
-                        View.Weapon = NewFigureProp(*this, *Figure, *Sword, WeaponMaterial);
+                        if (auto* Sword = UnitRole == Captain ? CaptainWeapon.Get()
+                                         : UnitRole == Swordsman ? SwordsmanWeapon.Get() : nullptr)
+                            View.Weapon = NewFigureProp(*this, *Figure, *Sword, WeaponMaterial);
                     }
                     if (bPilum && !bPolearm)
                         View.Insignia = NewFigureProp(*this, *Figure, *HandProp->Mesh, nullptr);
-                    if (CommandFigure == ECommandFigure::General && StaffBlock)
-                    {
-                        auto* Insignia = NewFigureProp(*this, *Figure, *StaffBlock, BannerMaterial);
-                        const FVector Forward = Rig->GetMeshForward();
-                        const FVector Across = FVector::CrossProduct(FVector::UpVector, Forward);
-                        const auto BannerRotation = FRotationMatrix::MakeFromXZ(Across,
-                            FVector::UpVector).ToQuat();
-                        Insignia->SetRelativeTransform(FTransform(BannerRotation,
-                            (-Forward * 45.0 + FVector(0, 0, 192.0)) / View.MeshScale,
-                            FVector(.055, .62, .65) / View.MeshScale));
-                        View.Insignia = Insignia;
-                    }
                 }
             }
         }
@@ -6208,7 +6291,7 @@ bool ARegimentBattleField::PresentFrame()
                 else if (CommandFigure == ECommandFigure::Musician && View.Weapon.IsValid())
                 {
                     const auto Carry = RegimentMusicians::Carry(Instrument, bMounted);
-                    const double Scale = EraScale * FigureStature(CommandFigure) / View.MeshScale;
+                    const double Scale = EraScale * Stature / View.MeshScale;
                     const FQuat MeshAxes(FVector::UpVector, Rig->GetMeshForwardYaw());
                     View.Weapon->SetRelativeTransform(FTransform(MeshAxes * Carry.GetRotation(),
                         MeshAxes.RotateVector(Carry.GetLocation() * Scale), FVector(Scale)));
@@ -6338,8 +6421,7 @@ bool ARegimentBattleField::PresentFrame()
             }
             PresentPart(Headgear, RegimentEraHeadgearPose(HeadPose), FigurePose);
             PresentPart(Sashimono, Dressed, FigurePose);
-            if (bAdjutant)
-                PresentPart(&Session->AdjutantKit, Dressed, FigurePose);
+            PresentPart(CommandKit, Dressed, FigurePose);
             if (Horse && !bHistoricalMount && Tack)
             {
                 const auto MountPose = bInterpolated ? Motion->Mount : Horse->GetComponentTransform();
@@ -6398,13 +6480,15 @@ bool ARegimentBattleField::PresentFrame()
             FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
             FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get());
     for (auto& Flag : Session->FieldStandards)
-        Flag.Present(*this, *GetRootComponent(), nullptr, nullptr);
+        Flag.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->EraHeadgear)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->HistoricalDress)
         for (auto& Segment : Entry.Value.Segments)
             Segment.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->AdjutantKit.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    for (auto& Kit : Session->CommandKits)
+        Kit.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Face : Session->CostumeFaces)
         Face.Present(*this, *GetRootComponent(), nullptr, nullptr, FigurePartMaterial.Get());
     for (auto& Entry : Session->HistoricalProxies)
@@ -6598,6 +6682,8 @@ void ARegimentBattleField::ClearBattle()
             for (const auto& Segment : Entry.Value.Segments)
                 Segment.Destroy();
         Session->AdjutantKit.Destroy();
+        for (const auto& Kit : Session->CommandKits)
+            Kit.Destroy();
         for (const auto& Face : Session->CostumeFaces)
             Face.Destroy();
         for (const auto& Entry : Session->HistoricalProxies)
@@ -6634,6 +6720,7 @@ void ARegimentBattleField::EndPlay(const EEndPlayReason::Type Reason)
     RemoveHud();
     ClearBattle();
     Mission.Reset();
+    StandaloneBoard.Reset();
     Super::EndPlay(Reason);
 }
 

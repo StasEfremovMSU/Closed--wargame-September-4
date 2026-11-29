@@ -36,9 +36,11 @@ TConstArrayView<FEarthworkKnot> EarthworkProfile(TFeature Feature)
     return BankProfile;
 }
 
-bool EarthworkProfileAlongX(TFeature Feature)
+bool EarthworkProfileAlongX(const battle::Obstacle& Area)
 {
-    return Feature != TFeature::RedoubtBank;
+    // The shoulders of a redoubt run along X. A free-standing rampart can run along either axis.
+    return Area.feature != TFeature::RedoubtBank ||
+        Area.max_x - Area.min_x < Area.max_y - Area.min_y;
 }
 
 double ProfileHeight(TConstArrayView<FEarthworkKnot> Profile, double Along)
@@ -71,14 +73,17 @@ double EarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
     if (Xcm <= MinX || Xcm >= MaxX || Ycm <= MinY || Ycm >= MaxY)
         return 0.0;
     const double X = (Xcm - MinX) / (MaxX - MinX), Y = (Ycm - MinY) / (MaxY - MinY);
-    const bool bAlongX = EarthworkProfileAlongX(Area.feature);
+    const bool bAlongX = EarthworkProfileAlongX(Area);
     const double Along = bAlongX ? X : Y;
     const double End = bAlongX ? Y : X;
-    return ProfileHeight(EarthworkProfile(Area.feature), Along) *
-        FMath::Min(1.0, FMath::Min(End, 1.0 - End) * 12.5);
+    const double Taper = FMath::SmoothStep(0.0, .08, FMath::Min(End, 1.0 - End));
+    const double CrossSection = .54 + .46 * Taper;
+    const double Across = FMath::Clamp(.5 + (Along - .5) / CrossSection, 0.0, 1.0);
+    const double Height = Area.feature == TFeature::RedoubtBank && bAlongX ? 1.30 : 1.0;
+    return ProfileHeight(EarthworkProfile(Area.feature), Across) * Taper * Height;
 }
 TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSpacingCm,
-    std::span<const battle::Obstacle> Areas, bool bUseX)
+    std::span<const battle::Obstacle> Areas, bool bUseX, bool bRoundBanks)
 {
     const double SampleExtent = FMath::Min(HalfExtent, HillRadius);
     const int32 HalfCells = FMath::Max(1, FMath::CeilToInt(SampleExtent / SampleSpacingCm));
@@ -96,9 +101,21 @@ TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSp
         const double High = FMath::Clamp((bUseX ? Area.max_x : Area.max_y) * 100.0, -HalfExtent, HalfExtent);
         Coordinates.Add(Low);
         Coordinates.Add(High);
+        if (bRoundBanks && Area.feature == TFeature::River)
+        {
+            // Supply enough shore vertices for the bend while keeping the navigable areas rectangular.
+            const double CornerSpan = FMath::Clamp(.16 * FMath::Min(100.0 * (Area.max_x - Area.min_x),
+                100.0 * (Area.max_y - Area.min_y)), 140.0, 950.0);
+            for (const double Offset : {.5 * CornerSpan, CornerSpan})
+                if (High - Low > 2.0 * Offset)
+                {
+                    Coordinates.Add(Low + Offset);
+                    Coordinates.Add(High - Offset);
+                }
+        }
         if (IsEarthwork(Area))
         {
-            if (bUseX == EarthworkProfileAlongX(Area.feature))
+            if (bUseX == EarthworkProfileAlongX(Area))
                 for (const auto& Step : EarthworkProfile(Area.feature))
                     Coordinates.Add(FMath::Lerp(Low, High, Step.Along));
             else
@@ -111,6 +128,35 @@ TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSp
         if (FMath::IsNearlyEqual(Coordinates[Index], Coordinates[Index - 1], .01))
             Coordinates.RemoveAt(Index, 1, EAllowShrinking::No);
     return Coordinates;
+}
+
+FVector2D BendWaterBanks(FVector2D Point, FVector2D HalfExtent,
+    TConstArrayView<const battle::Obstacle*> Rivers)
+{
+    FVector2D Bends = FVector2D::ZeroVector;
+    for (const auto* River : Rivers)
+    {
+        const FVector2D Low(100.0 * River->min_x, 100.0 * River->min_y);
+        const FVector2D High(100.0 * River->max_x, 100.0 * River->max_y);
+        const FVector2D HalfSize = (High - Low) * .5;
+        const FVector2D FromCenter = Point - (High + Low) * .5;
+        const FVector2D Edge(FMath::Abs(FromCenter.X) - HalfSize.X, FMath::Abs(FromCenter.Y) - HalfSize.Y);
+        const double Span = FMath::Clamp(.32 * FMath::Min(HalfSize.X, HalfSize.Y), 140.0, 950.0);
+        if (Edge.X > 2.0 * Span || Edge.Y > 2.0 * Span)
+            continue;
+        const double EndX = 1.0 - FMath::SmoothStep(0.0, 1.75 * Span, FMath::Abs(Edge.X));
+        const double EndY = 1.0 - FMath::SmoothStep(0.0, 1.75 * Span, FMath::Abs(Edge.Y));
+        const double Corner = -.26 * Span * EndX * EndY;
+        const double BankX = .13 * Span * EndX * (1.0 - FMath::SmoothStep(0.0, Span, Edge.Y)) *
+            FMath::Sin(Point.Y / 1820.0 + Point.X / 3490.0);
+        const double BankY = .13 * Span * EndY * (1.0 - FMath::SmoothStep(0.0, Span, Edge.X)) *
+            FMath::Sin(Point.X / 2190.0 - Point.Y / 5210.0);
+        Bends.X += FMath::Sign(FromCenter.X) * (BankX + Corner);
+        Bends.Y += FMath::Sign(FromCenter.Y) * (BankY + Corner);
+    }
+    // The surrounding landscape stitches to these exact positions at the board perimeter.
+    const double Rim = FMath::Min(HalfExtent.X - FMath::Abs(Point.X), HalfExtent.Y - FMath::Abs(Point.Y));
+    return Point + Bends * FMath::SmoothStep(0.0, 2300.0, Rim);
 }
 
 int32 TerrainMaterial(double Xcm, double Ycm, std::span<const battle::Obstacle> Areas)
@@ -131,11 +177,12 @@ int32 TerrainMaterial(double Xcm, double Ycm, std::span<const battle::Obstacle> 
         }
         case TFeature::RedoubtBank:
         {
-            const double Across = (Y - Area.min_y) / (Area.max_y - Area.min_y);
+            const double Across = EarthworkProfileAlongX(Area) ?
+                (X - Area.min_x) / (Area.max_x - Area.min_x) : (Y - Area.min_y) / (Area.max_y - Area.min_y);
             return int32(Across > .28 && Across < .72 ? G::BankTurf : G::EarthBank);
         }
         case battle::TerrainFeature::PloughedField: return int32(ERegimentGroundMaterial::Field);
-        case battle::TerrainFeature::RedoubtInterior: return int32(ERegimentGroundMaterial::Field);
+        case battle::TerrainFeature::RedoubtInterior: return int32(ERegimentGroundMaterial::Meadow);
         case battle::TerrainFeature::Forest: return int32(ERegimentGroundMaterial::Wood);
         case battle::TerrainFeature::River: return int32(ERegimentGroundMaterial::Water);
         case battle::TerrainFeature::Ford: return int32(ERegimentGroundMaterial::Ford);
@@ -172,16 +219,21 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
     const double RadiusY = Hill ? Hill->radius_y_m * 100.0 : HalfDepthCm;
     const double MinimumSpacing = Hill && Hill->relief == battle::TerrainRelief::CentralHill ? 90.0 : 380.0;
     const double Spacing = Hill ? FMath::Max(MinimumSpacing, FMath::Max(RadiusX, RadiusY) / 65.0) : 3000.0;
-    const TArray<double> X = TerrainAxis(HalfWidthCm, RadiusX, Spacing, Areas, true);
-    const TArray<double> Y = TerrainAxis(HalfDepthCm, RadiusY, Spacing, Areas, false);
+    const TArray<double> X = TerrainAxis(HalfWidthCm, RadiusX, Spacing, Areas, true, !bCoastalEscarpment);
+    const TArray<double> Y = TerrainAxis(HalfDepthCm, RadiusY, Spacing, Areas, false, !bCoastalEscarpment);
     auto* UVs = Mesh.Attributes()->PrimaryUV();
     auto* Normals = Mesh.Attributes()->PrimaryNormals();
     TArray<int32> VertexUvs;
     TArray<int32> VertexNormals;
     TArray<const battle::Obstacle*> Earthworks;
+    TArray<const battle::Obstacle*> Rivers;
     for (const auto& Area : Areas)
+    {
         if (IsEarthwork(Area))
             Earthworks.Add(&Area);
+        if (Area.feature == TFeature::River && !bCoastalEscarpment)
+            Rivers.Add(&Area);
+    }
     const auto Height = [&](double Xcm, double Ycm)
     {
         double HeightCm = HillHeightCm(Hill, Xcm, Ycm);
@@ -210,7 +262,10 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
     };
     for (const double Ycm : Y)
         for (const double Xcm : X)
-            AddVertex(Xcm, Ycm);
+        {
+            const FVector2D Site = BendWaterBanks({Xcm, Ycm}, {HalfWidthCm, HalfDepthCm}, Rivers);
+            AddVertex(Site.X, Site.Y);
+        }
     for (int32 Row = 0; Row + 1 < Y.Num(); ++Row)
         for (int32 Column = 0; Column + 1 < X.Num(); ++Column)
         {
@@ -278,8 +333,15 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
     Mesh.Attributes()->EnableMaterialID();
     auto* Normals = Mesh.Attributes()->PrimaryNormals();
     auto* UVs = Mesh.Attributes()->PrimaryUV();
-    constexpr double Strips[] = {-.98, -.62, -.47, -.27, .27, .47, .62, .98};
-    int32 RoadIndex = 0;
+    struct FRoadSegment
+    {
+        double Start;
+        double End;
+        double Center;
+        double HalfWidth;
+        bool bAlongX;
+    };
+    TArray<FRoadSegment> Segments;
     for (const auto& Road : Areas)
     {
         if (Road.feature != TFeature::Road)
@@ -291,49 +353,93 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
         const FVector2D Size = Max - Min;
         if (Size.X <= 0.0 || Size.Y <= 0.0)
             continue;
-
         const bool bAlongX = Size.X >= Size.Y;
-        const double Length = bAlongX ? Size.X : Size.Y;
-        const double HalfWidth = (bAlongX ? Size.Y : Size.X) * .5;
-        const int32 Sections = FMath::Clamp(FMath::CeilToInt(Length / 220.0), 2, 420);
-        const double Lift = 9.0 + 4.0 * RoadIndex++;
-        const int32 First = Mesh.VertexCount();
+        Segments.Add({bAlongX ? Min.X : Min.Y, bAlongX ? Max.X : Max.Y,
+            bAlongX ? (Min.Y + Max.Y) * .5 : (Min.X + Max.X) * .5,
+            (bAlongX ? Size.Y : Size.X) * .5, bAlongX});
+    }
+    Segments.Sort([](const FRoadSegment& A, const FRoadSegment& B) { return A.Start < B.Start; });
+    const auto AddVertex = [&](double X, double Y, double Lift)
+    {
+        const double DzDx = (HillHeightCm(Hill, X + 20.0, Y) - HillHeightCm(Hill, X - 20.0, Y)) / 40.0;
+        const double DzDy = (HillHeightCm(Hill, X, Y + 20.0) - HillHeightCm(Hill, X, Y - 20.0)) / 40.0;
+        UVs->AppendElement(FVector2f(float(X / 1000.0), float(Y / 1000.0)));
+        Normals->AppendElement(FVector3f(FVector(-DzDx, -DzDy, 1.0).GetSafeNormal()));
+        return Mesh.AppendVertex(FVector(X, Y, HillHeightCm(Hill, X, Y) + Lift));
+    };
+    const auto AddFace = [&](int32 A, int32 B, int32 C, bool bAlongX)
+    {
+        if (bAlongX)
+            Swap(B, C);
+        const int32 Id = Mesh.AppendTriangle(A, B, C);
+        Mesh.Attributes()->GetMaterialID()->SetValue(Id, 0);
+        Normals->SetTriangle(Id, {A, B, C});
+        UVs->SetTriangle(Id, {A, B, C});
+    };
+    while (!Segments.IsEmpty())
+    {
+        TArray<FRoadSegment, TInlineAllocator<6>> Route{Segments[0]};
+        Segments.RemoveAt(0, 1, EAllowShrinking::No);
+        while (true)
+        {
+            const auto& Current = Route.Last();
+            const int32 Next = Segments.IndexOfByPredicate([&Current](const FRoadSegment& Candidate)
+            {
+                return Candidate.bAlongX == Current.bAlongX &&
+                    FMath::IsNearlyEqual(Candidate.Start, Current.End, 2.0) &&
+                    FMath::Abs(Candidate.Center - Current.Center) <= Candidate.HalfWidth + Current.HalfWidth + 2.0;
+            });
+            if (Next == INDEX_NONE)
+                break;
+            Route.Add(Segments[Next]);
+            Segments.RemoveAt(Next, 1, EAllowShrinking::No);
+        }
+        const bool bAlongX = Route[0].bAlongX;
+        const double Start = Route[0].Start, End = Route.Last().End;
+        const int32 Sections = FMath::Clamp(FMath::CeilToInt((End - Start) / 220.0), 2, 480);
+        const double CrossLimit = bAlongX ? HalfDepthCm : HalfWidthCm;
+        const double AlongLimit = bAlongX ? HalfWidthCm : HalfDepthCm;
+        const double Lift = bAlongX ? 19.0 : 14.0;
+        int32 Part = 0;
         for (int32 Section = 0; Section <= Sections; ++Section)
         {
-            const double T = double(Section) / Sections;
-            const double Along = T * Length;
-            const double Drift = .085 * FMath::Sin(Along * .0057) + .045 * FMath::Sin(Along * .012);
-            const double Shoulder = .86 + .065 * FMath::Sin(Along * .009 + RoadIndex);
-            for (const double Strip : Strips)
+            const double Along = FMath::Lerp(Start, End, double(Section) / Sections);
+            const auto JoinBlend = [](const FRoadSegment& A, const FRoadSegment& B)
             {
-                const double Across = HalfWidth * (1.0 + FMath::Clamp(Drift + Shoulder * Strip, -1.0, 1.0));
-                const double X = Min.X + (bAlongX ? Along : Across);
-                const double Y = Min.Y + (bAlongX ? Across : Along);
-                Mesh.AppendVertex(FVector(X, Y, HillHeightCm(Hill, X, Y) + Lift));
-                UVs->AppendElement(FVector2f(float(X / 1000.0), float(Y / 1000.0)));
-                const double DzDx = (HillHeightCm(Hill, X + 20.0, Y) - HillHeightCm(Hill, X - 20.0, Y)) / 40.0;
-                const double DzDy = (HillHeightCm(Hill, X, Y + 20.0) - HillHeightCm(Hill, X, Y - 20.0)) / 40.0;
-                Normals->AppendElement(FVector3f(FVector(-DzDx, -DzDy, 1.0).GetSafeNormal()));
+                return FMath::Min(4600.0, .33 * FMath::Min(A.End - A.Start, B.End - B.Start));
+            };
+            while (Part + 1 < Route.Num() && Along > Route[Part].End + JoinBlend(Route[Part], Route[Part + 1]))
+                ++Part;
+            const auto& Here = Route[Part];
+            double Center = Here.Center;
+            double HalfWidth = Here.HalfWidth;
+            if (Part + 1 < Route.Num())
+            {
+                const auto& Next = Route[Part + 1];
+                const double Blend = JoinBlend(Here, Next);
+                const double T = FMath::SmoothStep(Here.End - Blend, Here.End + Blend, Along);
+                Center = FMath::Lerp(Center, Next.Center, T);
+                HalfWidth = FMath::Lerp(HalfWidth, Next.HalfWidth, T);
+            }
+            // Footprints encode the navigation benefit. The visible dirt is a single narrower lane.
+            const double Width = FMath::Min(HalfWidth * .76, 280.0);
+            const double Drift = FMath::Min(220.0, .65 * (HalfWidth - Width));
+            const double Meander = Drift * (.72 * FMath::Sin(Along / 4060.0) + .28 * FMath::Sin(Along / 1790.0));
+            const double StartBlend = Start <= -AlongLimit + 1.0 ? 1.0 : FMath::SmoothStep(0.0, 1100.0, Along - Start);
+            const double EndBlend = End >= AlongLimit - 1.0 ? 1.0 : FMath::SmoothStep(0.0, 1100.0, End - Along);
+            const double Cap = .18 + .82 * FMath::Min(StartBlend, EndBlend);
+            const double Edge = Width * (.955 + .035 * FMath::Sin(Along / 1270.0)) * Cap;
+            for (double Side : {-1.0, 1.0})
+            {
+                const double Across = FMath::Clamp(Center + Meander + Side * Edge, -CrossLimit, CrossLimit);
+                const int32 Last = AddVertex(bAlongX ? Along : Across, bAlongX ? Across : Along, Lift);
+                if (Section > 0 && Side > 0.0)
+                {
+                    AddFace(Last - 3, Last - 1, Last, bAlongX);
+                    AddFace(Last - 3, Last, Last - 2, bAlongX);
+                }
             }
         }
-        const auto Triangle = [&](int32 A, int32 B, int32 C, int32 Material)
-        {
-            if (bAlongX)
-                Swap(B, C);
-            const int32 Id = Mesh.AppendTriangle(A, B, C);
-            Mesh.Attributes()->GetMaterialID()->SetValue(Id, Material);
-            Normals->SetTriangle(Id, FIndex3i(A, B, C));
-            UVs->SetTriangle(Id, FIndex3i(A, B, C));
-        };
-        for (int32 Section = 0; Section < Sections; ++Section)
-            for (int32 Strip = 0; Strip + 1 < UE_ARRAY_COUNT(Strips); ++Strip)
-            {
-                const int32 A = First + Section * UE_ARRAY_COUNT(Strips) + Strip;
-                const int32 B = A + UE_ARRAY_COUNT(Strips);
-                const int32 Material = Strip == 2 || Strip == 4 ? 1 : 0;
-                Triangle(A, B, B + 1, Material);
-                Triangle(A, B + 1, A + 1, Material);
-            }
     }
     return Mesh;
 }

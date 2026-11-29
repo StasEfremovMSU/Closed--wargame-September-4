@@ -20,13 +20,14 @@ class LocalMelee {
   public:
     LocalMelee(const World &, float dt);
     bool Engaged(const RegimentState &) const;
+    bool CanCloseAssaultGap(const RegimentState &) const;
     bool DaggerDrawn(const UnitState &) const;
     bool CanAcquire(const UnitState &) const;
     bool RangedTargetAllowed(const UnitState &, bool skirmisher_shooter) const;
     void Refresh(World &);
     void AdvanceSkirmisher(UnitState &, const RegimentState &, float dt) const;
     void AdvanceLine(World &, const RegimentState &, float dt,
-                     std::span<const RegimentEscort> escorts = {}) const;
+                     std::span<const RegimentEscort> escorts = {}, bool closing_gap = false) const;
     void AdvanceEscort(UnitState &, Pose station, float speed, float dt) const;
     bool HoldForWindup(UnitState &) const;
     bool CanYieldForOfficer(const RegimentState &) const;
@@ -65,7 +66,7 @@ class LocalMelee {
                      const OpposingFront &, float dt, float looseness, float wing) const;
     const UnitState *AdvanceLead(UnitState &, const RegimentState &, const Pose &lane,
                      const std::optional<OpposingFront> &, float dt,
-                     float looseness = 0.f, float wing = 0.f) const;
+                     float looseness = 0.f, float wing = 0.f, bool closing_gap = false) const;
     bool AdvanceGap(UnitState &, const UnitState &lead, const RegimentState &, float dt,
                     float looseness) const;
     void AdvanceSupport(UnitState &, const UnitState &lead, const RegimentState &, float edge,

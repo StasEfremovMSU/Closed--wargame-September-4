@@ -104,8 +104,7 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("invalid officer reference");
         if (o.role == command::ArmyStaffOfficerRole &&
             (!s.command_setup || std::ranges::none_of(s.command_setup->hierarchy.support, [&](const auto &staff) {
-                return staff.officer == o.id && (staff.duty == command::SupportDuty::Adjutant ||
-                                                 staff.duty == command::SupportDuty::Bodyguard);
+                return staff.officer == o.id && command::IsArmyStaffDuty(staff.duty);
             })))
             return bad("independent army staff require a support assignment");
     }

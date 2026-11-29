@@ -34,6 +34,10 @@ enum class SectorRole : uint8_t {
 };
 enum class SupportDuty : uint8_t { Deputy, Adjutant, StandardBearer, Musician, Bodyguard };
 inline constexpr uint32_t ArmyStaffOfficerRole = 5;
+constexpr bool IsArmyStaffDuty(SupportDuty duty) {
+    return duty == SupportDuty::Adjutant || duty == SupportDuty::Bodyguard ||
+           duty == SupportDuty::StandardBearer;
+}
 
 enum class StubStatus : uint8_t { NotImplemented, Ready, InvalidInput };
 // No implicit success conversion. Inactive code must never manufacture a payload.

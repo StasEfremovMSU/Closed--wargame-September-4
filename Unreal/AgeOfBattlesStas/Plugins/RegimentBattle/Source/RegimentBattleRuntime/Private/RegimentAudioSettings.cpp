@@ -1,4 +1,5 @@
 #include "RegimentAudioSettings.h"
+#include "RegimentOfficerSettings.h"
 
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/AudioComponent.h"
@@ -9,6 +10,7 @@
 #include "Styling/CoreStyle.h"
 #include "UObject/SoftObjectPtr.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSlider.h"
 #include "Widgets/Layout/SBox.h"
@@ -170,6 +172,21 @@ TSharedRef<SWidget> MakeVolumeMenu(TWeakObjectPtr<UWorld> World, const FButtonSt
                     .Font(FCoreStyle::GetDefaultFontStyle("Regular", 14)).ColorAndOpacity(Ink)
                 ]
             ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 0)
+            [
+                SNew(SCheckBox)
+                .IsChecked_Lambda([]
+                {
+                    return RegimentOfficerSettings().ShowContextHints() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+                })
+                .OnCheckStateChanged_Lambda([World](ECheckBoxState Check)
+                {
+                    RegimentOfficerSettings().SetShowContextHints(Check == ECheckBoxState::Checked);
+                    SaveRegimentOfficerSettings();
+                    PlayMenuSound(World, EMenuSound::Click);
+                })
+                [SNew(STextBlock).Text(LOCTEXT("ContextHintSetting", "Подсказки в бою")).ColorAndOpacity(Ink)]
+            ]
         ];
 }
 }
@@ -259,7 +276,7 @@ TSharedRef<SWidget> MakeSettingsButton(TWeakObjectPtr<UWorld> World, const FButt
         .ForegroundColor(FSlateColor(Private::Ink))
         .ContentPadding(FMargin(9, 5))
         .MenuPlacement(bOpenAbove ? MenuPlacement_AboveAnchor : MenuPlacement_ComboBox)
-        .ToolTipText(LOCTEXT("AudioSettingsHelp", "Настроить громкость звука"))
+        .ToolTipText(LOCTEXT("AudioSettingsHelp", "Настроить звук и подсказки"))
         .OnMenuOpenChanged_Lambda([World](bool bOpen)
         {
             if (bOpen)

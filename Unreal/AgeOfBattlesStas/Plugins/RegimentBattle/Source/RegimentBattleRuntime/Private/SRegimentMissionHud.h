@@ -102,6 +102,7 @@ private:
     TSharedRef<SWidget> MakeRosterTable(int32 FirstIndex);
     TSharedRef<SWidget> MakeRosterRow(int32 RegimentIndex);
     TSharedRef<SWidget> MakeRosterProfileMenu(int32 RegimentIndex);
+    TSharedRef<SWidget> MakeEraTroopCatalogue();
     const FRegimentEraFaction* RosterFaction(int32 RegimentIndex) const;
     TSharedRef<SWidget> MakeDeploymentTable(int32 FirstIndex);
     TSharedRef<SWidget> MakeDeploymentRow(int32 RegimentIndex);

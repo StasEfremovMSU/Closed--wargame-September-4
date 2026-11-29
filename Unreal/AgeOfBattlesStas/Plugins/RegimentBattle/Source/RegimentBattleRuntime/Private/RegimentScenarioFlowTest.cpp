@@ -78,6 +78,10 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestTrue(TEXT("Setup starts at scenario selection"), Hud->SetupStep == EStep::Scenario);
     TestTrue(TEXT("Scenario names are shown on the setup screen"), HasCaption(Hud, TEXT("Готовые сценарии")));
     TestTrue(TEXT("The catalogue has a visible era rail"), HasCaption(Hud, TEXT("Эпохи")));
+    TestTrue(TEXT("Setup exposes the era troop catalogue"), HasCaption(Hud, TEXT("Войска эпохи"), true));
+    const auto Troops = Hud->MakeEraTroopCatalogue();
+    TestTrue(TEXT("Sengoku catalogue includes the named yari profile"),
+        HasCaption(Troops, TEXT("Асигару с яри")));
     TestTrue(TEXT("An already constructed terrain list shows the current era's maps"),
         HasCaption(TerrainSelector, TEXT("Каванакадзима"), true));
     TestFalse(TEXT("The terrain list hides another era's additional maps"),
@@ -177,6 +181,9 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->SwitchScenarioEra(TEXT("napoleonic"));
     TerrainSelector->SlatePrepass(1.f);
     TestEqual(TEXT("The atlas rail switches to the chosen era"), Hud->ModuleId, FString(TEXT("napoleonic")));
+    const auto Artillery = Hud->MakeEraTroopCatalogue();
+    TestTrue(TEXT("Light and heavy field guns have actual separate catalogue rows"),
+        HasCaption(Artillery, TEXT("6-фунтовая конная пушка")) && HasCaption(Artillery, TEXT("12-фунтовая пушка")));
     TestTrue(TEXT("Era switches archive the former draft before loading"), Archived.IsSet() &&
         Archived->Era.Id == TEXT("sengoku") && !Archived->bDirectDeployment);
     TestTrue(TEXT("The switched catalogue exposes the new era's opening battle"),

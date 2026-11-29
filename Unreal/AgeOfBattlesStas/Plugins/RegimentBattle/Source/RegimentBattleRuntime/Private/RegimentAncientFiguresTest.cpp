@@ -26,12 +26,17 @@ bool FRegimentAncientPlatformFigureTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Two soldiers are visible in each tower"), Elephant->Count(F::TowerCrew), 2);
         TestEqual(TEXT("Elephant has ears and tusks on both sides"), Elephant->Count(F::Ear) + Elephant->Count(F::Tusk), 4);
         TestTrue(TEXT("Both soldiers have room above the elephant body"), Elephant->Bounds.Max.Z > 400.0);
+        TestEqual(TEXT("One archer in each tower carries a quiver"), Elephant->Count(F::Quiver), 1);
+        TestEqual(TEXT("The other tower soldier carries a visible spear"), Elephant->Count(F::CrewSpear), 1);
     }
     TestTrue(TEXT("African elephant is larger"), African.Bounds.GetSize().X > Indian.Bounds.GetSize().X + 40.0);
     TestTrue(TEXT("African ears extend the silhouette"), African.Bounds.GetSize().Y > Indian.Bounds.GetSize().Y + 25.0);
 
     const auto Chariot = BuildRegimentAncientPlatform(BattlePlatform::ScythedChariot);
     TestEqual(TEXT("Four horses form the team"), Chariot.Count(F::Horse), 4);
+    TestEqual(TEXT("The driver has a separate pair of reins for each horse"), Chariot.Count(F::Reins), 8);
+    TestEqual(TEXT("Each horse has its own breast harness"), Chariot.Count(F::BreastStrap), 4);
+    TestEqual(TEXT("The chariot carries one bowman"), Chariot.Count(F::Quiver), 1);
     TestEqual(TEXT("One blade projects beyond each wheel"), Chariot.Count(F::Scythe), 2);
     TestEqual(TEXT("Driver and guard are visible"), Chariot.Count(F::Driver) + Chariot.Count(F::EngineCrew), 2);
     TestTrue(TEXT("The chariot fits within the formation cell"), Chariot.Bounds.GetSize().X <= 500.0);
@@ -52,8 +57,45 @@ bool FRegimentAncientPlatformFigureTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Catapult crew has two visible soldiers"), Catapult.Count(F::EngineCrew), 2);
     TestEqual(TEXT("Ballista crew has two visible soldiers"), Ballista.Count(F::EngineCrew), 2);
     TestTrue(TEXT("Catapult silhouette stands higher than the ballista"), Catapult.Bounds.Max.Z > Ballista.Bounds.Max.Z + 20.0);
+    TestEqual(TEXT("The catapult has a single throwing-arm torsion bundle"), Catapult.Count(F::TorsionBundle), 1);
+    TestEqual(TEXT("The ballista has a separate torsion bundle for each bow arm"), Ballista.Count(F::TorsionBundle), 2);
+    TestEqual(TEXT("Each engine has a distinct winch drum"), Catapult.Count(F::Winch) + Ballista.Count(F::Winch), 2);
+    for (const auto Platform : {BattlePlatform::Catapult, BattlePlatform::Ballista})
+    {
+        const auto Socket = RegimentAncientLaunchSocket(Platform);
+        const auto& Figure = Platform == BattlePlatform::Catapult ? Catapult : Ballista;
+        const auto* Projectile = Figure.Parts.FindByPredicate([](const auto& Piece) { return Piece.Feature == F::LaunchPoint; });
+        if (TestNotNull(TEXT("The visible loaded projectile marks the engine launch point"), Projectile))
+            TestTrue(TEXT("The projectile effect starts at the loaded projectile"),
+                Socket.Equals(Projectile->Transform.GetLocation(), .01));
+    }
     TestTrue(TEXT("Ordinary units use their existing models"), BuildRegimentAncientPlatform(BattlePlatform::None).Parts.IsEmpty());
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalCommandFigureTest, "RegimentBattle.Presentation.HistoricalCommandFigures",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalCommandFigureTest::RunTest(const FString&)
+{
+    using H = ERegimentHistoricalFigure;
+    using F = ERegimentAncientFeature;
+    battle::UnitSpec Rider;
+    Rider.troop = battle::UnitTroop::Mounted;
+    const auto Knight = RegimentHistoricalOfficerStyle(TEXT("livonian_order"), Rider, TEXT("high_medieval"), true);
+    const auto Retainer = RegimentHistoricalOfficerStyle(TEXT("livonian_order"), Rider, TEXT("high_medieval"), false);
+    TestTrue(TEXT("An independent Livonian commander receives order armor without requiring a roster cavalry class"),
+        Knight == H::LivonianKnight);
+    TestTrue(TEXT("Livonian couriers and bearers ride a lighter retainer kit"), Retainer == H::LivonianRetainer);
+    TestTrue(TEXT("Both kits preserve their mounted silhouettes at proxy distance"),
+        BuildRegimentHistoricalProxy(Knight).Count(F::Horse) == 1 &&
+        BuildRegimentHistoricalProxy(Retainer).Count(F::Horse) == 1);
+    TestTrue(TEXT("The commander's fitted mount is larger than the courier's"),
+        BuildRegimentHistoricalMount(Knight).Bounds.GetSize().Z > BuildRegimentHistoricalMount(Retainer).Bounds.GetSize().Z);
+    TestEqual(TEXT("A courier visibly carries a dispatch case"), BuildRegimentAdjutantKit().Count(F::DispatchSatchel), 1);
+    TestTrue(TEXT("The army commander wears a broader mantle with its own clasp"),
+        BuildRegimentLeaderKit(true).Bounds.GetSize().Y > BuildRegimentLeaderKit(false).Bounds.GetSize().Y);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAncientMeshBakeTest, "RegimentBattle.Presentation.AncientPlatformMeshBake",
@@ -157,7 +199,7 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
         }
         return false;
     };
-    for (int32 Index = int32(H::Legionary); Index <= int32(H::NorthernCuirassier); ++Index)
+    for (int32 Index = int32(H::Legionary); Index <= int32(H::LivonianRetainer); ++Index)
     {
         const auto Style = H(Index);
         const bool bVisoredHelm = Style == H::MedievalKnight || Style == H::LivonianKnight ||

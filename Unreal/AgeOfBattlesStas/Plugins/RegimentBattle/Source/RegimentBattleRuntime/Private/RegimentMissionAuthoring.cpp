@@ -66,7 +66,7 @@ void FindDeploymentDiagnostics(FMissionAuthoringPreview& Preview, const FMission
                 PositionText(Position), PositionText(Spawn.Actual.position),
                 FText::AsNumber(FMath::RoundToInt(FMath::RadiansToDegrees(Spawn.Actual.yaw)))));
         }
-        if (Entry.Total() == MissionCommandStaffCount)
+        if (Entry.Total() == Entry.CommandStaffCount())
             AddDiagnostic(Preview, EMissionAuthoringIssue::EmptyFormation, Spawn.Slot,
                 LOCTEXT("EmptyFormation", "Полк состоит только из командного состава."));
     }

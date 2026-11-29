@@ -100,6 +100,23 @@ TEST_CASE("runtime.meeting_attacker_probes_past_a_checkpoint_without_contact") {
     CHECK(contact);
 }
 
+TEST_CASE("runtime.meeting_an_assigned_defender_leaves_initiative_to_its_opponent") {
+    auto scenario = MeetingArmies(-22.f, 22.f);
+    auto hold = Search({1}, -22.f);
+    hold.action = c::TaskKind::Defend;
+    scenario.command_setup->missions = {hold};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    FlatNavigationService nav;
+    for (unsigned i = 0; i < 700 && !world.regiments.back().melee_engaged; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CAPTURE(world.regiments.back().pose.position.x);
+    CHECK(world.regiments.front().pose.position.x == doctest::Approx(-22.f));
+    CHECK(world.regiments.back().pose.position.x < -10.f);
+    CHECK(world.regiments.back().melee_engaged);
+}
+
 TEST_CASE("runtime.meeting_initiative_yields_to_player_army_orders") {
     auto created = CreateWorld(MeetingArmies(-24.f, 24.f), 42);
     REQUIRE(created);

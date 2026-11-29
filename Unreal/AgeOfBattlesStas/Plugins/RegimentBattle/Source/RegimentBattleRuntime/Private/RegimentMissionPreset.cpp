@@ -656,7 +656,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
     }
 
     const bool bHasTroops = std::ranges::any_of(Preset.Roster, [](const auto& Entry)
-        { return Entry.bEnabled && Entry.Total() > MissionCommandStaffCount; });
+        { return Entry.bEnabled && Entry.Total() > Entry.CommandStaffCount(); });
     const int32 BaseFigures = MissionFigureCount(Preset.Roster);
     if (Preset.FigureTarget < 0 || Preset.FigureTarget > MissionMaxFigureTarget ||
         (Preset.FigureTarget > 0 && (!bHasTroops || Preset.FigureTarget < BaseFigures)))
@@ -669,7 +669,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         !std::ranges::any_of(Preset.Roster, [](const auto& Entry)
         {
             return Entry.bEnabled && Entry.Platform == battle::BattlePlatform::None &&
-                Entry.Total() > MissionCommandStaffCount;
+                Entry.Total() > Entry.CommandStaffCount();
         }))
     {
         OutError = LOCTEXT("ScalingNeedsOrdinaryTroops", "Для увеличения числа фигур добавьте пехоту или конницу.");

@@ -86,4 +86,5 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService& Na
     battle::RegimentId Regiment, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
     std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext = {});
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw);
+bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward);
 }
