@@ -9,10 +9,46 @@ MATERIALS = "/Game/Battle/Materials"
 PALETTE = "/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Texture"
 TEAM_TINT = "TeamTint"
 TEAM_TINT_STRENGTH = "TeamTintStrength"
-FIGURE_GRAPH_VERSION = "[Regiment Figure Surfaces 1]"
-PARTS_GRAPH_VERSION = "[Regiment Part Surfaces 1]"
+FIGURE_GRAPH_VERSION = "[Regiment Figure Surfaces 2]"
+PARTS_GRAPH_VERSION = "[Regiment Part Surfaces 2]"
 SKELETAL = unreal.MaterialUsage.MATUSAGE_SKELETAL_MESH
 INSTANCED = unreal.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES
+
+FIGURE_SHADER = """
+// LOWPO's existing 16x16 palette. Identify the authored swatches by UV so color
+// compression, lighting and team colors cannot turn armor or straps into skin.
+float2 cell = floor(frac(UV) * 16.0);
+float x = cell.x;
+float y = cell.y;
+bool skin = x == 13 && y == 3 && IsFigure > 0.5;
+bool leather = (x == 13 && y >= 10 && y <= 14) || (x == 14 && y == 12);
+bool metal = y == 15 && x >= 6 && x <= 9;
+bool wood = IsFigure < 0.5 && ((x == 13 && y == 7) || (x == 12 && y == 13));
+bool eye = x == 15 && y == 15 && IsFigure > 0.5;
+float3 Point = (World - Origin) * .72;
+float Detail = 1.0 - smoothstep(.22, .9, length(fwidth(Point)));
+float Wear = smoothstep(.78, .985, sin(dot(Point, float3(1.2, .23, .13)) + cos(Point.z * .42))) * Detail;
+SurfaceRoughness = skin ? .68 : metal ? .38 + Wear * .14 : wood ? .81 : leather ? .76 : .94;
+SurfaceMetallic = metal ? .55 : 0.0;
+float teamWeight = metal ? Strength * 0.65 : leather ? Strength * 0.24 : Strength;
+float scale = IsFigure < 0.5 ? 1.0 : leather ? Shades.y : Shades.x;
+float3 color = lerp(Palette, Tint, teamWeight) * scale;
+color *= metal ? 1.06 + Wear * .12 : wood ? .94 + Wear * .16 : 1.0;
+return skin ? Skin : eye ? Palette : color;
+"""
+
+PARTS_SHADER = """
+// Cloth, leather/hide, wood, and steel share one set of instance batches.
+float3 Point = (World - Origin) * .76;
+float Detail = 1.0 - smoothstep(.22, .9, length(fwidth(Point)));
+float Graining = sin(dot(Point, float3(.13, .15, 1.06)) + .45 * cos(Point.x * .15));
+float Marks = smoothstep(.49, .97, Graining) * Detail;
+bool Steel = Profile > 2.5;
+bool Wood = Profile >= 1.5 && !Steel;
+SurfaceRoughness = Profile < .5 ? .94 : Profile < 1.5 ? .75 : Wood ? .83 : .38 + .14 * Marks;
+SurfaceMetallic = Steel ? .56 : 0.0;
+return Color * (Steel ? 1.05 + .15 * Marks : Wood ? .94 + .17 * Marks : 1.0);
+"""
 
 assets = unreal.get_editor_subsystem(unreal.EditorAssetSubsystem)
 asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -92,6 +128,12 @@ def surface_expression(material, version, inputs, code):
     connect_property(node, "SurfaceMetallic", unreal.MaterialProperty.MP_METALLIC)
 
 
+def surface_position(material):
+    world = editor.create_material_expression(material, unreal.MaterialExpressionWorldPosition, -600, 800)
+    origin = editor.create_material_expression(material, unreal.MaterialExpressionObjectPositionWS, -600, 980)
+    return (("World", world, "XYZ"), ("Origin", origin, ""))
+
+
 def create_figure_graph(material, palette):
     material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
@@ -111,24 +153,7 @@ def create_figure_graph(material, palette):
     surface_expression(material, FIGURE_GRAPH_VERSION, (
         ("Palette", texture, "RGB"), ("UV", uv, ""), ("Tint", tint, "RGB"), ("Strength", strength, ""),
         ("Skin", skin, "RGB"), ("IsFigure", skin, "A"), ("Shades", shades, "RGB"),
-    ), """
-// LOWPO's existing 16x16 palette. Identify the authored swatches by UV so color
-// compression, lighting and team colors cannot turn armor or straps into skin.
-float2 cell = floor(frac(UV) * 16.0);
-float x = cell.x;
-float y = cell.y;
-bool skin = x == 13 && y == 3 && IsFigure > 0.5;
-bool leather = (x == 13 && y >= 10 && y <= 14) || (x == 14 && y == 12);
-bool metal = y == 15 && x >= 6 && x <= 9;
-bool wood = IsFigure < 0.5 && ((x == 13 && y == 7) || (x == 12 && y == 13));
-bool eye = x == 15 && y == 15 && IsFigure > 0.5;
-SurfaceRoughness = skin ? 0.68 : metal ? 0.57 : wood ? 0.79 : leather ? 0.74 : 0.91;
-SurfaceMetallic = metal ? 0.30 : 0.0;
-float teamWeight = metal ? Strength * 0.65 : leather ? Strength * 0.24 : Strength;
-float scale = IsFigure < 0.5 ? 1.0 : leather ? Shades.y : Shades.x;
-float3 color = lerp(Palette, Tint, teamWeight) * scale;
-return skin ? Skin : eye ? Palette : color;
-""")
+    ) + surface_position(material), FIGURE_SHADER)
 
 
 def create_parts_graph(material):
@@ -144,22 +169,39 @@ def create_parts_graph(material):
     connect(profile, "", instance_profile, "DefaultValue")
     surface_expression(material, PARTS_GRAPH_VERSION, (
         ("Color", instance_color, ""), ("Profile", instance_profile, ""),
-    ), """
-// Cloth, leather/hide, wood, and steel share one set of instance batches.
-SurfaceRoughness = Profile < 0.5 ? 0.91 : Profile < 1.5 ? 0.74 : Profile < 2.5 ? 0.79 : 0.61;
-SurfaceMetallic = Profile > 2.5 ? 0.27 : 0.0;
-return Color;
-""")
+    ) + surface_position(material), PARTS_SHADER)
 
+
+def update_surface(material, version, code, build, created):
+    if created:
+        build(material)
+        return True
+    node = editor.get_material_property_input_node(material, unreal.MaterialProperty.MP_BASE_COLOR)
+    if not isinstance(node, unreal.MaterialExpressionCustom):
+        raise RuntimeError(f"Missing the figure surface expression on {material.get_path_name()}")
+    if node.get_editor_property("description") == version:
+        return False
+    position = surface_position(material)
+    inputs = list(node.get_editor_property("inputs"))
+    for name, _, _ in position:
+        entry = unreal.CustomInput()
+        entry.set_editor_property("input_name", name)
+        inputs.append(entry)
+    node.set_editor_property("inputs", inputs)
+    for name, source, output in position:
+        connect(source, output, node, name)
+    node.set_editor_property("code", code)
+    node.set_editor_property("description", version)
+    return True
 
 def prepare_master(palette):
     material, created = load_or_create_material("M_RegimentFigureSurfaces", unreal.Material, unreal.MaterialFactoryNew())
-    if created:
-        create_figure_graph(material, palette)
+    changed = update_surface(material, FIGURE_GRAPH_VERSION, FIGURE_SHADER,
+                             lambda target: create_figure_graph(target, palette), created)
 
     enabled_skeletal = enable_usage(material, SKELETAL)
     enabled_instanced = enable_usage(material, INSTANCED)
-    if created or enabled_skeletal or enabled_instanced:
+    if changed or enabled_skeletal or enabled_instanced:
         editor.recompile_material(material)
         save_asset(material)
     return material
@@ -167,10 +209,9 @@ def prepare_master(palette):
 
 def prepare_parts():
     material, created = load_or_create_material("M_RegimentFigureParts", unreal.Material, unreal.MaterialFactoryNew())
-    if created:
-        create_parts_graph(material)
+    changed = update_surface(material, PARTS_GRAPH_VERSION, PARTS_SHADER, create_parts_graph, created)
     enabled_instanced = enable_usage(material, INSTANCED)
-    if created or enabled_instanced:
+    if changed or enabled_instanced:
         editor.recompile_material(material)
         save_asset(material)
 

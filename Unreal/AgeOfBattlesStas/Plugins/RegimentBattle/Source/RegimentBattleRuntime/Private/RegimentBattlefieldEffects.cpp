@@ -29,14 +29,18 @@ struct FEffectProfile
 using FEffects = FRegimentBattlefieldEffects;
 constexpr int32 CannonBegin = FEffects::MusketLimit;
 constexpr int32 DustBegin = CannonBegin + FEffects::CannonLimit;
-constexpr double DustFadeStartCm = 3200.0;
-constexpr double DustRangeCm = 5200.0;
+constexpr int32 ImpactBegin = DustBegin + FEffects::DustLimit;
+constexpr double OverviewDistanceCm = 12500.0;
+constexpr double DustFadeStartCm = 8000.0;
+constexpr double DustRangeCm = 17500.0;
+constexpr double ImpactRangeCm = 14200.0;
 constexpr uint64 CavalrySampleTicks = 6;
 // The translucent tail persists after the dense tactical smoke has dispersed.
 constexpr FEffectProfile Profiles[]{
     {0, CannonBegin, 153, 40.5, 158.f, 54.f, FLinearColor(.92f, .92f, .90f, .77f), 96.f},
     {CannonBegin, DustBegin, 243, 63.0, 290.f, 171.f, FLinearColor(.99f, .985f, .96f, 1.f), 228.f},
-    {DustBegin, FEffects::MaxPuffs, 23, 0.0, 270.f, 77.f, FLinearColor(.63f, .48f, .33f, .46f), 90.f}
+    {DustBegin, ImpactBegin, 34, 0.0, 304.f, 84.f, FLinearColor(.67f, .53f, .38f, .51f), 93.f},
+    {ImpactBegin, FEffects::MaxPuffs, 24, 0.0, 76.f, 87.f, FLinearColor(.57f, .41f, .28f, .85f), 126.f}
 };
 
 battle::Vec3 EffectsPosition(const FVector& Position, const FVector& Origin)
@@ -111,17 +115,29 @@ void FRegimentBattlefieldEffects::AddBurst(ERegimentEffectKind Kind, FBurst Burs
     double ReplacementDistanceSquared = -1.0;
     for (int32 Slot = Profile.FirstSlot; Slot < Profile.EndSlot; ++Slot)
     {
-        const auto& Existing = Bursts[Slot];
-        if (!Existing.bActive || Burst.Born - Existing.Born >= Profile.Lifetime)
+        auto& Existing = Bursts[Slot];
+        if (!Existing.bActive || (Burst.Born >= Existing.Born && Burst.Born - Existing.Born >= Profile.Lifetime))
         {
             if (Available == INDEX_NONE)
                 Available = Slot;
             continue;
         }
-        // Several muskets in the same small section can fire during one volley.
-        if (Kind == ERegimentEffectKind::Musket && Existing.Regiment == Burst.Regiment &&
-            Burst.Born - Existing.Born <= 3 && FVector::DistSquared2D(Existing.Location, Burst.Location) < FMath::Square(175.0))
-            return;
+        const bool bGunSmoke = Kind == ERegimentEffectKind::Musket || Kind == ERegimentEffectKind::Cannon;
+        if (bGunSmoke && Existing.Regiment == Burst.Regiment && Burst.Born - Existing.Born <= 5)
+        {
+            const double Separation = FVector::DistSquared2D(Existing.Location, Burst.Location);
+            if (FVector::DistSquared(Camera, Burst.Location) > FMath::Square(OverviewDistanceCm) &&
+                Separation < FMath::Square(2700.0))
+            {
+                // Keep the volley timestamp and distribute the visible cloud across the battery or formation.
+                const double Width = FMath::Sqrt(Separation);
+                Existing.Spread = FMath::Min(1550.f, FMath::Max(Existing.Spread + float(.25 * Width), float(.65 * Width)));
+                Existing.Location = FMath::Lerp(Existing.Location, Burst.Location, .25);
+                return;
+            }
+            if (Kind == ERegimentEffectKind::Musket && Burst.Born - Existing.Born <= 3 && Separation < FMath::Square(175.0))
+                return;
+        }
         const double DistanceSquared = FVector::DistSquared(Existing.Location, Camera);
         if (Existing.Born < Bursts[Replacement].Born ||
             (Existing.Born == Bursts[Replacement].Born && DistanceSquared > ReplacementDistanceSquared))
@@ -185,7 +201,9 @@ void FRegimentBattlefieldEffects::ObserveCavalry(const battle::World& World, con
         const battle::Vec3 Trail = Regiment.pose.position + Right * NearSide
             - Direction * FMath::Max(1.f, Formation.depth_m * .46f);
         const FVector Ground = RegimentTerrainLocation(Trail, Origin, Hill);
-        if (FVector::DistSquared(Ground, Camera) >= FMath::Square(DustRangeCm) ||
+        const double DistanceSquared = FVector::DistSquared(Ground, Camera);
+        if (DistanceSquared >= FMath::Square(DustRangeCm) ||
+            (DistanceSquared > FMath::Square(DustFadeStartCm) && (World.tick / CavalrySampleTicks + Regiment.id.value) % 3 != 0) ||
             !DustGround(World, Terrain, Regiment.pose.position) || !DustGround(World, Terrain, Trail))
             continue;
 
@@ -229,6 +247,24 @@ void FRegimentBattlefieldEffects::ObserveStep(const battle::World& World, const 
     ObserveCavalry(World, Origin, Terrain, Camera);
 }
 
+void FRegimentBattlefieldEffects::ObserveGroundStrike(const battle::World& World, const FVector& Origin,
+    const FVector& Camera, const FVector& Endpoint, const FVector& Direction, uint64 Arrival)
+{
+    if (FVector::DistSquared(Endpoint, Camera) >= FMath::Square(ImpactRangeCm))
+        return;
+    auto Point = EffectsPosition(Endpoint, Origin);
+    Point.z = 0.f;
+    for (const auto& Area : World.scenario.obstacles)
+        if ((Area.feature == battle::TerrainFeature::River || Area.feature == battle::TerrainFeature::Ford ||
+             Area.feature == battle::TerrainFeature::Bridge) &&
+            Point.x >= Area.min_x && Point.x <= Area.max_x && Point.y >= Area.min_y && Point.y <= Area.max_y)
+            return;
+    const auto* Hill = World.scenario.hill ? &*World.scenario.hill : nullptr;
+    const FVector Ground = RegimentTerrainLocation(Point, Origin, Hill);
+    AddBurst(ERegimentEffectKind::Impact, {Ground + FVector(0, 0, 38), Direction.GetSafeNormal2D() * 135.0,
+        Arrival, 0, true}, Camera);
+}
+
 void FRegimentBattlefieldEffects::Collect(const battle::World& World, const FVector& Origin, const FRegimentEffectView& View,
     TArray<FRegimentEffectSprite>& Sprites, double PostBattleTicks) const
 {
@@ -240,28 +276,32 @@ void FRegimentBattlefieldEffects::Collect(const battle::World& World, const FVec
         for (int32 Slot = Profile.FirstSlot; Slot < Profile.EndSlot; ++Slot)
         {
             const auto& Burst = Bursts[Slot];
-            if (!Burst.bActive || World.tick < Burst.Born)
+            if (!Burst.bActive)
                 continue;
-            const double AgeTicks = double(World.tick - Burst.Born) + PostBattleTicks;
-            if (AgeTicks >= double(Profile.Lifetime))
+            const double AgeTicks = double(World.tick) - double(Burst.Born) + PostBattleTicks;
+            if (AgeTicks < 0.0 || AgeTicks >= double(Profile.Lifetime))
                 continue;
             const double Age = AgeTicks / double(Profile.Lifetime);
             const FVector Center = Burst.Location + Age * (Burst.Travel + FVector(0, 0, Profile.Rise));
             const double CameraDistanceSquared = FVector::DistSquared(Center, View.Location);
             const bool bDust = Kind == ERegimentEffectKind::Dust;
-            const float HalfWidth = Profile.HalfWidth *
-                (bDust ? 1.f : 1.f + .58f * float(FMath::SmoothStep(0.0, .85, Age)));
-            const float HalfHeight = Profile.HalfHeight * (bDust ? 1.f : 1.f + .72f * float(Age));
-            if (CameraDistanceSquared >= FMath::Square(bDust ? DustRangeCm : 100000.0) ||
+            const bool bImpact = Kind == ERegimentEffectKind::Impact;
+            const bool bGunSmoke = !bDust && !bImpact;
+            const float HalfWidth = (Profile.HalfWidth + Burst.Spread) *
+                (1.f + (bDust ? .52f : bImpact ? .95f : .58f) * float(FMath::SmoothStep(0.0, .85, Age)));
+            const float HalfHeight = Profile.HalfHeight * (1.f + (bDust ? .3f : .72f) * float(Age));
+            if (CameraDistanceSquared >= FMath::Square(bDust ? DustRangeCm : bImpact ? ImpactRangeCm : 100000.0) ||
                 (View.Frustum && !View.Frustum->IntersectSphere(Center, HalfWidth)))
                 continue;
             if (View.Observer.IsSet() && EffectsObscured(World, EffectsPosition(View.Observer.GetValue(), Origin),
-                EffectsPosition(Burst.Location, Origin), World.tick + uint64(PostBattleTicks), !bDust))
+                EffectsPosition(Burst.Location, Origin), World.tick + uint64(PostBattleTicks), bGunSmoke))
                 continue;
             FLinearColor Tint = Profile.Tint;
             if (bDust)
                 Tint.A *= float(FMath::Square(1.0 - Age) *
                     (1.0 - FMath::SmoothStep(DustFadeStartCm, DustRangeCm, FMath::Sqrt(CameraDistanceSquared))));
+            else if (bImpact)
+                Tint.A *= float(FMath::Square(1.0 - Age));
             else
             {
                 const double Pulse = FMath::Square(1.0 - FMath::Clamp(AgeTicks / Profile.DenseTicks, 0.0, 1.0));
@@ -279,8 +319,7 @@ bool FRegimentBattlefieldEffects::HasActivePuffs(uint64 Tick, double PostBattleT
         for (int32 Slot = Profile.FirstSlot; Slot < Profile.EndSlot; ++Slot)
         {
             const auto& Burst = Bursts[Slot];
-            if (Burst.bActive && Tick >= Burst.Born &&
-                double(Tick - Burst.Born) + PostBattleTicks < double(Profile.Lifetime))
+            if (Burst.bActive && double(Tick) - double(Burst.Born) + PostBattleTicks < double(Profile.Lifetime))
                 return true;
         }
     return false;

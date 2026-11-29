@@ -31,6 +31,32 @@ float Exposed = saturate(Broad * 0.74
 return lerp(Color, EarthTone, Exposed) * (0.93 + 0.14 * Broad);
 """
 
+ROAD_SURFACE = """
+float2 P = World.xy - Origin.xy;
+float Across = abs(UV.x * 2.0 - 1.0);
+float Patch = .53 * sin(P.x * .0087 + P.y * .0067)
+            + .31 * sin(P.y * .017 - P.x * .011)
+            + .16 * sin(P.x * .035 + P.y * .027);
+float BrokenEdge = Across + Patch * .105;
+float Shoulder = smoothstep(.58, .97, BrokenEdge);
+float RutOffset = (Across - .40 - Patch * .03) * 12.0;
+float Rut = exp(-RutOffset * RutOffset);
+float Center = 1.0 - smoothstep(.06, .23, Across);
+float2 Grains = P / 6.0;
+float Grain = (sin(Grains.x + sin(Grains.y)) * cos(Grains.y * 1.22));
+Grain *= 1.0 - smoothstep(.28, 1.25, length(fwidth(Grains)));
+float3 Dirt = Soil * (.96 + .095 * Patch + .065 * Grain - .15 * Rut);
+float3 Color = lerp(Dirt, Verge * (.89 + .14 * Patch), max(Shoulder, Center * .24));
+return float4(Color, 1.0 - smoothstep(.84, 1.03, BrokenEdge));
+"""
+
+ROAD_NORMAL = """
+float2 P = (World.xy - Origin.xy) / 6.0;
+float Detail = 1.0 - smoothstep(.24, 1.15, length(fwidth(P)));
+float2 Bump = .13 * Detail * float2(cos(P.x + .51 * P.y), sin(P.y - .28 * P.x));
+return normalize(float3(Bump, 1.0));
+"""
+
 RIVER_SURFACE = """
 float2 Across = float2(-FlowDirection.y, FlowDirection.x);
 float2 P = World.xy - Origin.xy;
@@ -96,6 +122,32 @@ def ground(material):
     connect(scalar(material, "Specular", .18, 920), unreal.MaterialProperty.MP_SPECULAR)
 
 
+def road(material):
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+    world = expression(material, unreal.MaterialExpressionWorldPosition, -620, 0)
+    origin = vector(material, "BoardOrigin", (0., 0., 0.), 270)
+    value = custom(material, ROAD_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4, [
+        ("World", world, "XYZ"),
+        ("UV", expression(material, unreal.MaterialExpressionTextureCoordinate, -620, 150), ""),
+        ("Origin", origin, "RGB"),
+        ("Soil", vector(material, "RoadSoil", (.29, .24, .16), 410), "RGB"),
+        ("Verge", vector(material, "RoadVerge", (.22, .26, .13), 550), "RGB"),
+    ])
+    rgb = expression(material, unreal.MaterialExpressionComponentMask, 0, -25, r=True, g=True, b=True, a=False)
+    alpha = expression(material, unreal.MaterialExpressionComponentMask, 0, 175, r=False, g=False, b=False, a=True)
+    for mask in (rgb, alpha):
+        if not EDITOR.connect_material_expressions(value, "", mask, ""):
+            raise RuntimeError("Could not connect the road color and shoulder mask")
+    connect(rgb, unreal.MaterialProperty.MP_BASE_COLOR)
+    connect(alpha, unreal.MaterialProperty.MP_OPACITY_MASK)
+    normal = custom(material, ROAD_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [
+        ("World", world, "XYZ"), ("Origin", origin, "RGB"),
+    ])
+    connect(normal, unreal.MaterialProperty.MP_NORMAL)
+    connect(scalar(material, "Roughness", .91, 730), unreal.MaterialProperty.MP_ROUGHNESS)
+    connect(scalar(material, "Specular", .13, 830), unreal.MaterialProperty.MP_SPECULAR)
+
+
 def river(material):
     value = custom(material, RIVER_SURFACE, unreal.CustomMaterialOutputType.CMOT_FLOAT4, [
         ("World", expression(material, unreal.MaterialExpressionWorldPosition, -620, 0), "XYZ"),
@@ -143,9 +195,10 @@ def prepare(name, build, base_color_code=None):
     EDITOR.recompile_material(material)
     if not ASSETS.save_loaded_asset(material):
         raise RuntimeError(f"Could not save {path}")
-    unreal.log(f"Prepared opaque battlefield material {path}")
+    unreal.log(f"Prepared battlefield material {path}")
 
 
 if __name__ == "__main__":
     prepare("M_RegimentTerrain", ground, GROUND_COLOR)
     prepare("M_RegimentRiver", river)
+    prepare("M_RegimentRoad", road)

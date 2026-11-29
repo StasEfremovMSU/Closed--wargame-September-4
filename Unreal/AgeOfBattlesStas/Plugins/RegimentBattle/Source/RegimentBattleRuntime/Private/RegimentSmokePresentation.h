@@ -17,6 +17,11 @@ public:
     {
         Effects.ObserveStep(World, Origin, Terrain, Camera);
     }
+    void ObserveGroundStrike(const battle::World& World, const FVector& Origin, const FVector& Camera,
+        const FVector& Endpoint, const FVector& Direction, uint64 Arrival)
+    {
+        Effects.ObserveGroundStrike(World, Origin, Camera, Endpoint, Direction, Arrival);
+    }
     void Update(AActor& Owner, const FVector& Origin, const battle::World& World, const FRegimentEffectView& View,
         double PostBattleTicks);
     bool HasVisiblePuffs() const { return !Sprites.IsEmpty(); }
@@ -41,5 +46,6 @@ private:
     TStaticArray<FPuff, FRegimentBattlefieldEffects::MaxPuffs> Pool;
     TStrongObjectPtr<UMaterialInterface> BaseMaterial;
     TStrongObjectPtr<UTexture2D> Texture;
+    TStrongObjectPtr<UTexture2D> GroundStrikeTexture;
     bool bTriedResources = false;
 };

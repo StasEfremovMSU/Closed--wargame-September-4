@@ -7,7 +7,7 @@
 
 namespace
 {
-UTexture2D* MakeSmokeTexture()
+UTexture2D* MakeEffectTexture(bool bGroundStrike)
 {
     constexpr int32 Size = 64;
     TArray<FColor> Pixels;
@@ -17,8 +17,17 @@ UTexture2D* MakeSmokeTexture()
         {
             const FVector2D Point(2.0 * (X + .5) / Size - 1.0, 2.0 * (Y + .5) / Size - 1.0);
             const double Grain = FMath::PerlinNoise2D(Point * 3.75 + FVector2D(24.1, 63.7));
-            const double Envelope = FMath::Max(0.0, 1.0 - Point.SizeSquared());
-            const double Opacity = FMath::Clamp(Envelope * Envelope * (.64 + .48 * Grain), 0.0, 1.0);
+            double Envelope = FMath::Max(0.0, 1.0 - Point.SizeSquared());
+            if (bGroundStrike)
+            {
+                const double Height = .5 * (1.0 - Point.Y);
+                const double Width = .88 - .59 * Height;
+                const double Cross = (Point.X + .13 * Height + .10 * Grain) / Width;
+                Envelope = FMath::Max(0.0, 1.0 - Cross * Cross) *
+                    FMath::SmoothStep(.03, .24, Height) * (1.0 - FMath::SmoothStep(.40, .98, Height));
+            }
+            const double Opacity = FMath::Clamp(Envelope * Envelope *
+                (bGroundStrike ? .79 + .62 * Grain : .64 + .48 * Grain), 0.0, 1.0);
             const uint8 Shade = uint8(FMath::Clamp(223.0 + 22.0 * Grain, 0.0, 255.0));
             Pixels[Y * Size + X] = FColor(Shade, Shade, Shade, uint8(FMath::RoundToInt(255.0 * Opacity)));
         }
@@ -48,12 +57,15 @@ void FRegimentSmokePresentation::Update(AActor& Owner, const FVector& Origin, co
         BaseMaterial.Reset(LoadObject<UMaterialInterface>(nullptr,
             TEXT("/Engine/EngineMaterials/Widget3DPassThrough_Translucent.Widget3DPassThrough_Translucent")));
         if (BaseMaterial.IsValid())
-            Texture.Reset(MakeSmokeTexture());
+        {
+            Texture.Reset(MakeEffectTexture(false));
+            GroundStrikeTexture.Reset(MakeEffectTexture(true));
+        }
     }
     if (!BaseMaterial.IsValid() || !Texture.IsValid())
         return;
 
-    TBitArray<TInlineAllocator<2>> Visible(false, FRegimentBattlefieldEffects::MaxPuffs);
+    TBitArray<TInlineAllocator<3>> Visible(false, FRegimentBattlefieldEffects::MaxPuffs);
     for (const auto& Sprite : Sprites)
     {
         Visible[Sprite.Slot] = true;
@@ -75,7 +87,8 @@ void FRegimentSmokePresentation::Update(AActor& Owner, const FVector& Origin, co
         {
             Billboard = NewObject<UMaterialBillboardComponent>(&Owner, NAME_None, RF_Transient);
             Material = UMaterialInstanceDynamic::Create(BaseMaterial.Get(), Billboard);
-            Material->SetTextureParameterValue(TEXT("SlateUI"), Texture.Get());
+            Material->SetTextureParameterValue(TEXT("SlateUI"),
+                Sprite.Kind == ERegimentEffectKind::Impact && GroundStrikeTexture ? GroundStrikeTexture.Get() : Texture.Get());
             Material->SetScalarParameterValue(TEXT("OpacityFromTexture"), 1.0f);
             Billboard->SetMobility(EComponentMobility::Movable);
             Billboard->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -127,6 +140,7 @@ void FRegimentSmokePresentation::Clear()
     Effects.Reset();
     Sprites.Reset();
     Texture.Reset();
+    GroundStrikeTexture.Reset();
     BaseMaterial.Reset();
     bTriedResources = false;
 }

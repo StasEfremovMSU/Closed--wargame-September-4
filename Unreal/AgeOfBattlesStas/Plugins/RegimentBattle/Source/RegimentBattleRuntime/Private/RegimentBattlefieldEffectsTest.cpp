@@ -100,6 +100,15 @@ bool FRegimentBlackPowderPresentationTest::RunTest(const FString&)
     Effects.Collect(World, FVector::ZeroVector, View, Sprites, 201.0);
     TestTrue(TEXT("The post-battle clock can finish dissipating a cloud"),
         Sprites.IsEmpty() && !Effects.HasActivePuffs(World.tick, 201.0));
+
+    Effects.Reset();
+    World.scenario.obstacles.clear();
+    World.events.pop_back(); // Three muskets in one volley of one regiment.
+    const FRegimentEffectView Overview{FVector(0, 0, 22000)};
+    Effects.ObserveStep(World, FVector::ZeroVector, Terrain, Overview.Location);
+    Effects.Collect(World, FVector::ZeroVector, Overview, Sprites);
+    TestTrue(TEXT("A distant volley shares one wider regimental cloud"),
+        Sprites.Num() == 1 && Sprites[0].HalfWidth > InitialMusketWidth + 150.f);
     return !HasAnyErrors();
 }
 
@@ -111,7 +120,7 @@ bool FRegimentCavalryDustPresentationTest::RunTest(const FString&)
     constexpr auto Terrain = battle::MarchTerrain::OpenField;
     const FVector Origin = FVector::ZeroVector;
     const FRegimentEffectView Near{FVector(0, 0, 280)};
-    const FRegimentEffectView Far{FVector(6000, 0, 280)};
+    const FRegimentEffectView Far{FVector(21500, 0, 280)};
     battle::World World;
     battle::RegimentState Cavalry;
     Cavalry.id = {1};
@@ -180,6 +189,39 @@ bool FRegimentCavalryDustPresentationTest::RunTest(const FString&)
     Effects.ObserveStep(World, Origin, Terrain, Near.Location);
     Effects.Collect(World, Origin, Near, Sprites);
     TestTrue(TEXT("Massed cavalry shares a strict, small trail budget"), Sprites.Num() > 0 && Sprites.Num() <= 12);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGroundStrikeTest, "RegimentBattle.Effects.GroundStrike",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentGroundStrikeTest::RunTest(const FString&)
+{
+    battle::World World;
+    World.tick = 40;
+    const FRegimentEffectView View{FVector(-400, 0, 170)};
+    FRegimentBattlefieldEffects Effects;
+    TArray<FRegimentEffectSprite> Sprites;
+    Effects.ObserveGroundStrike(World, FVector::ZeroVector, View.Location, {0, 0, 102},
+        FVector::ForwardVector, World.tick + 1);
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites);
+    TestTrue(TEXT("A strike waits for the presentation clock to reach the endpoint"), Sprites.IsEmpty());
+    TestTrue(TEXT("A pending strike keeps the post-battle effects clock active"), Effects.HasActivePuffs(World.tick, 0.0));
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites, 1.0);
+    TestEqual(TEXT("A strike scheduled on the final tick can appear after the simulation stops"), Sprites.Num(), 1);
+    ++World.tick;
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites);
+    TestTrue(TEXT("The round shot has a small ground-level strike at the flight endpoint"),
+        Sprites.Num() == 1 && Sprites[0].Kind == ERegimentEffectKind::Impact && Sprites[0].Center.Z < 55.);
+    ++World.tick;
+    World.scenario.obstacles.push_back({-3.f, -3.f, 3.f, 3.f, true, battle::TerrainFeature::River});
+    Effects.ObserveGroundStrike(World, FVector::ZeroVector, View.Location, FVector::ZeroVector,
+        FVector::ForwardVector, World.tick);
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites);
+    TestEqual(TEXT("A shot into the water creates no soil sprite"), Sprites.Num(), 1);
+    World.tick += 30;
+    Effects.Collect(World, FVector::ZeroVector, View, Sprites);
+    TestTrue(TEXT("The strike dissipates within a brief window"), Sprites.IsEmpty());
     return !HasAnyErrors();
 }
 #endif

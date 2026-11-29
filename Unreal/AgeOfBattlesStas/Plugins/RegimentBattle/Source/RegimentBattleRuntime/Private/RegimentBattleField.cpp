@@ -1361,6 +1361,7 @@ struct FRegimentBattleSession
     TWeakObjectPtr<UInstancedStaticMeshComponent> ProxyMeshes[2];
     FInstanceBatch ProxyBatches[2];
     TStrongObjectPtr<UMaterialInstanceDynamic> FigureWood;
+    TStrongObjectPtr<UMaterialInstanceDynamic> ShieldPaint[2];
     TStrongObjectPtr<UMaterialInstanceDynamic> FigureSteel;
     FInstanceBatch ArrowBatch;
     FInstanceBatch StoneBatch;
@@ -1733,11 +1734,24 @@ struct FRegimentBattleSession
         return Target ? battle::AssessManualFieldGun(Simulation, Simulation.controlled, Target) : Aim;
     }
 
-    void RecordCombatEvents(UWorld& World, const FVector& Origin)
+    void RecordCombatEvents(UWorld& World, const FVector& Origin, const FVector& CameraLocation)
     {
         Notices.Expire(Simulation.tick);
         for (const auto& Event : Simulation.events)
         {
+            if (Event.kind == battle::EventKind::Miss && Event.projectile && Event.cause)
+                if (const auto* Source = battle::FindUnit(Simulation, Event.source);
+                    Source && Source->platform == battle::BattlePlatform::FieldGun)
+                    if (auto* Flight = Arrows.FindByPredicate([&](const FArrowFlight& Shot)
+                        { return Shot.Launch == Event.cause; }))
+                    {
+                        // A shot can miss after launch. Resolve the last flight pose at the ground.
+                        Flight->End.Z = TerrainZAt(Flight->End, Origin) + 12.f;
+                        // The projectile presentation trails the simulation by up to one tick.
+                        const uint64 Arrival = FMath::Max(Simulation.tick, Flight->EndTick) + 1;
+                        Smoke.ObserveGroundStrike(Simulation, Origin, CameraLocation,
+                            Flight->End, Flight->GroundDirection, Arrival);
+                    }
             if (Simulation.scenario.rules.regiment_tactics && Event.kind == battle::EventKind::Hit &&
                 Event.amount > 0.f && Event.regiment)
                 if (const auto* Source = battle::FindUnit(Simulation, Event.source))
@@ -2861,6 +2875,13 @@ bool ARegimentBattleField::StartBattle()
                         auto* Paint = UMaterialInstanceDynamic::Create(BaseMaterial, this);
                         Paint->SetVectorParameterValue(TEXT("Color"), Faction->Heraldry);
                         FactionMaterials[Team] = Paint;
+                    }
+                    if (FigurePartMaterial.IsValid())
+                    {
+                        auto* Paint = UMaterialInstanceDynamic::Create(FigurePartMaterial.Get(), this);
+                        Paint->SetVectorParameterValue(TEXT("PartColor"), Faction->Heraldry);
+                        Paint->SetScalarParameterValue(TEXT("PartSurface"), float(ERegimentFigureSurface::Wood));
+                        Session->ShieldPaint[Team].Reset(Paint);
                     }
                     if (Faction->Visual != ERegimentEraVisual::Classic && !Session->EraHeadgear.Contains(Faction->Visual))
                         Session->EraHeadgear.Add(Faction->Visual).Create(*this,
@@ -5272,13 +5293,14 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 Session->bSmokeDeployed = Screen->bSkirmishersEnabled && Screen->Skirmishers > 0;
         }
         const FVector Origin = GetBattleOrigin();
+        FVector CameraLocation = Origin;
         if (const auto* Controller = GetWorld()->GetFirstPlayerController())
         {
-            const FVector CameraLocation = PlayerPresentationCamera(Controller, false).Location;
+            CameraLocation = PlayerPresentationCamera(Controller, false).Location;
             Session->Smoke.ObserveStep(Simulation, Origin,
                 Mission ? Mission->GetPreset().Terrain : battle::MarchTerrain::StoneWalls, CameraLocation);
         }
-        Session->RecordCombatEvents(*GetWorld(), Origin);
+        Session->RecordCombatEvents(*GetWorld(), Origin, CameraLocation);
         UpdateOfficerCombatEvents();
         if (!bSmokeRun && !(Mission && Mission->bSmoke))
             Session->PlayBattleSounds(*GetWorld(), Origin, RearRankBeforeStep);
@@ -6042,8 +6064,9 @@ bool ARegimentBattleField::PresentFrame()
                         if (PaintedShield && PaintedShield->Mesh)
                         {
                             auto* Shield = NewFigureProp(*this, *Figure, *PaintedShield->Mesh, nullptr);
-                            if (PaintedShield->PaintSlot != INDEX_NONE && Heraldry)
-                                Shield->SetMaterial(PaintedShield->PaintSlot, Heraldry);
+                            auto* Paint = Session->ShieldPaint[Team] ? Session->ShieldPaint[Team].Get() : Heraldry;
+                            if (PaintedShield->PaintSlot != INDEX_NONE && Paint)
+                                Shield->SetMaterial(PaintedShield->PaintSlot, Paint);
                             Shield->SetCastShadow(false);
                             Shield->SetRelativeTransform(FTransform(
                                 FRotationMatrix::MakeFromXZ(Forward, FVector::UpVector).ToQuat(),
@@ -6474,7 +6497,9 @@ bool ARegimentBattleField::PresentFrame()
     Session->LightGunCarriage.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->LightGunCrew.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->AncientShields)
-        Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+        Entry.Value.Present(*this, *GetRootComponent(),
+            Session->ShieldPaint[0] ? Session->ShieldPaint[0].Get() : FactionMaterials[0].Get(),
+            Session->ShieldPaint[1] ? Session->ShieldPaint[1].Get() : FactionMaterials[1].Get());
     for (auto& Entry : Session->Instruments)
         Entry.Value.Present(*this, *GetRootComponent(),
             FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),

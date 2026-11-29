@@ -177,6 +177,7 @@ UE::Geometry::FDynamicMesh3 BuildRegimentScenicTrackMesh(const battle::TerrainHi
     for (const auto& Track : Tracks)
     {
         const int32 First = Mesh.VertexCount();
+        double Distance = 0.0;
         for (int32 Index = 0; Index < Track.Stations.Num(); ++Index)
         {
             const auto Center = Track.Stations[Index];
@@ -185,12 +186,13 @@ UE::Geometry::FDynamicMesh3 BuildRegimentScenicTrackMesh(const battle::TerrainHi
             const auto Tangent = (After - Before).GetSafeNormal();
             const FVector2D Side(-Tangent.Y, Tangent.X);
             const double Width = Track.HalfWidthCm * (.95 + .037 * FMath::Sin(double(Index) * .43));
+            Distance += (Center - Before).Size();
             for (const double Band : Across)
             {
                 const FVector2D Point = Center + Side * (Band * Width);
                 const double Z = SurfaceZ(Hill, Point);
                 Mesh.AppendVertex(FVector(Point.X, Point.Y, Z + RegimentScenicRoadLiftCm));
-                UVs->AppendElement(FVector2f(float(Point.X / 1000.0), float(Point.Y / 1000.0)));
+                UVs->AppendElement(FVector2f(float(.5 * (Band + 1.0)), float(Distance / 1000.0)));
                 const double SlopeX = (SurfaceZ(Hill, Point + FVector2D(20, 0)) -
                     SurfaceZ(Hill, Point - FVector2D(20, 0))) / 40.0;
                 const double SlopeY = (SurfaceZ(Hill, Point + FVector2D(0, 20)) -
