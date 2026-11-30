@@ -1422,6 +1422,7 @@ struct FRegimentSkyProfile
     float DirectIntensity = 8.f;
     float AmbientIntensity = 1.38f;
     float SourceAngle = 1.4f;
+    float CloudShadowStrength = .28f;
 };
 
 const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
@@ -1432,22 +1433,22 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
         {.31f, .22f, .11f}, {.42f, .86f, .44f, .53f}, -49.f, 6150.f };
     static constexpr FRegimentSkyProfile Dry{
         {.035f, .20f, .57f}, {.58f, .69f, .71f}, {.51f, .46f, .41f}, {1.04f, .96f, .79f},
-        {.48f, .29f, .10f}, {.49f, .72f, .12f, .37f}, -63.f, 5550.f, 0.f, 8.5f, 1.24f, 1.1f };
+        {.48f, .29f, .10f}, {.49f, .72f, .12f, .37f}, -63.f, 5550.f, 0.f, 8.5f, 1.24f, 1.1f, .23f };
     static constexpr FRegimentSkyProfile Winter{
         {.16f, .24f, .36f}, {.49f, .57f, .67f}, {.28f, .35f, .48f}, {.76f, .82f, .91f},
-        {.15f, .17f, .22f}, {.26f, .94f, .68f, .46f}, -32.f, 7200.f, 0.f, 7.2f, 1.50f, 1.8f };
+        {.15f, .17f, .22f}, {.26f, .94f, .68f, .46f}, -32.f, 7200.f, 0.f, 7.2f, 1.50f, 1.8f, .24f };
     static constexpr FRegimentSkyProfile Amber{
         {.11f, .16f, .43f}, {.98f, .48f, .28f}, {.30f, .25f, .43f}, {1.04f, .68f, .48f},
         {.82f, .39f, .12f}, {.37f, .82f, .33f, .83f}, -18.f, 4750.f, 180.f };
     static constexpr FRegimentSkyProfile Harvest{
         {.12f, .24f, .49f}, {.59f, .65f, .73f}, {.42f, .45f, .55f}, {.94f, .96f, 1.04f},
-        {.49f, .29f, .13f}, {.33f, .81f, .51f, .68f}, -26.f, 5100.f, 23.f, 8.1f, 1.70f, 2.4f };
+        {.49f, .29f, .13f}, {.33f, .81f, .51f, .68f}, -26.f, 5100.f, 23.f, 8.1f, 1.70f, 2.4f, .27f };
     static constexpr FRegimentSkyProfile Valley{
         {.21f, .34f, .49f}, {.57f, .69f, .73f}, {.42f, .52f, .62f}, {.86f, .92f, .96f},
-        {.21f, .21f, .17f}, {.29f, .90f, .37f, .76f}, -54.f, 6750.f, -17.f, 5.7f, 1.95f, 3.7f };
+        {.21f, .21f, .17f}, {.29f, .90f, .37f, .76f}, -54.f, 6750.f, -17.f, 5.7f, 1.95f, 3.7f, .22f };
     static constexpr FRegimentSkyProfile Wachau{
         {.085f, .22f, .46f}, {.58f, .65f, .74f}, {.42f, .47f, .53f}, {.94f, .94f, .91f},
-        {.40f, .28f, .16f}, {.40f, .83f, .28f, .60f}, -39.f, 5800.f, 29.f, 7.6f, 1.60f, 1.9f };
+        {.40f, .28f, .16f}, {.40f, .83f, .28f, .60f}, -39.f, 5800.f, 29.f, 7.6f, 1.60f, 1.9f, .32f };
     static constexpr FRegimentSkyProfile Alesia{
         {.09f, .26f, .53f}, {.48f, .67f, .77f}, {.40f, .49f, .57f}, {.92f, .96f, 1.f},
         {.34f, .28f, .16f}, {.37f, .90f, .33f, .62f}, -42.f, 6050.f, -28.f, 7.65f, 1.66f, 1.75f };
@@ -1477,6 +1478,7 @@ struct FRegimentDaylight
     TWeakObjectPtr<ALocalFogVolume> ValleyMist[3];
     TWeakObjectPtr<UStaticMeshComponent> SkyDome;
     TStrongObjectPtr<UMaterialInterface> OriginalLightFunction;
+    TStrongObjectPtr<UMaterialInstanceDynamic> CloudProjection;
     const FRegimentSkyProfile* ActiveSkyProfile = nullptr;
     FVector BoardOrigin = FVector::ZeroVector;
     FRotator OriginalSunRotation = FRotator::ZeroRotator;
@@ -1631,23 +1633,20 @@ struct FRegimentDaylight
         }
     }
 
-    void ApplySunProjection(UDirectionalLightComponent& Light, battle::MarchTerrain Terrain)
+    void ApplySunProjection(UDirectionalLightComponent& Light, float Strength)
     {
-        auto* Projection = Terrain == battle::MarchTerrain::Wachau ?
-            LoadObject<UMaterialInterface>(nullptr,
-                TEXT("/Game/Battle/Materials/Terrain/M_RegimentCloudShadow.M_RegimentCloudShadow")) : nullptr;
-        if (Projection)
+        if (!CloudProjection.IsValid())
         {
-            Light.SetLightFunctionMaterial(Projection);
+            auto* Material = LoadObject<UMaterialInterface>(nullptr,
+                TEXT("/Game/Battle/Materials/Terrain/M_RegimentCloudShadow.M_RegimentCloudShadow"));
+            if (!Material)
+                return;
+            CloudProjection.Reset(UMaterialInstanceDynamic::Create(Material, &Light));
             Light.SetLightFunctionFadeDistance(750000.f);
             Light.SetLightFunctionDisabledBrightness(1.f);
         }
-        else
-        {
-            Light.SetLightFunctionMaterial(OriginalLightFunction.Get());
-            Light.SetLightFunctionFadeDistance(OriginalLightFunctionFade);
-            Light.SetLightFunctionDisabledBrightness(OriginalLightFunctionBrightness);
-        }
+        CloudProjection->SetScalarParameterValue(TEXT("CloudShadowStrength"), Strength);
+        Light.SetLightFunctionMaterial(CloudProjection.Get());
     }
 
     void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field)
@@ -1666,7 +1665,7 @@ struct FRegimentDaylight
             Light->SetIntensity(SkyProfile.DirectIntensity);
             Light->SetLightSourceAngle(SkyProfile.SourceAngle);
             if (ActiveSkyProfile != &SkyProfile)
-                ApplySunProjection(*Light, Terrain);
+                ApplySunProjection(*Light, SkyProfile.CloudShadowStrength);
         }
         if (Terrain == battle::MarchTerrain::Sekigahara)
             PlaceValleyMist(Field);
@@ -2914,6 +2913,8 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
     Light->SetMobility(EComponentMobility::Movable);
     Light->SetAtmosphereSunLight(true);
     Light->SetIntensity(2.f);
+    Light->SetLightFunctionFadeDistance(123000.f);
+    Light->SetLightFunctionDisabledBrightness(.79f);
     AuthoredSun->SetActorRotation(FRotator(-35, 150, 0));
     Light->SetMobility(EComponentMobility::Stationary);
     {
@@ -2975,9 +2976,28 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
         }
         Daylight.UseProfile(battle::MarchTerrain::Wachau, {780, 520});
         TestFalse(TEXT("Switching maps removes the local fog"), bool(TActorIterator<ALocalFogVolume>(World)));
-        TestNotNull(TEXT("Wachau projects cloud shadows from its sun"), Light->LightFunctionMaterial.Get());
-        Daylight.UseProfile(battle::MarchTerrain::Narva, {700, 480});
-        TestNull(TEXT("The cloud projection does not leak to other battlefields"), Light->LightFunctionMaterial.Get());
+        auto* Projection = Light->LightFunctionMaterial.Get();
+        const FMaterialParameterInfo StrengthParameter(TEXT("CloudShadowStrength"));
+        float DefaultStrength = 0.f;
+        TestTrue(TEXT("The light function material defines cloud shadow strength"), Projection &&
+            Projection->GetScalarParameterDefaultValue(StrengthParameter, DefaultStrength) &&
+            FMath::IsNearlyEqual(DefaultStrength, .28f));
+        float WachauStrength = 0.f;
+        TestTrue(TEXT("Wachau has a stronger cloud shadow"), Projection &&
+            Projection->GetScalarParameterValue(StrengthParameter, WachauStrength) &&
+            FMath::IsNearlyEqual(WachauStrength, .32f));
+        using T = battle::MarchTerrain;
+        const TPair<T, float> ShadowProfiles[] = {{T::River, .28f}, {T::Thermopylae, .23f}, {T::Waterloo, .28f},
+            {T::Borodino, .27f}, {T::Nagashino, .22f}, {T::Alesia, .28f}, {T::Narva, .24f}};
+        for (const auto& [Terrain, ExpectedStrength] : ShadowProfiles)
+        {
+            Daylight.UseProfile(Terrain, {780, 520});
+            auto* Material = Light->LightFunctionMaterial.Get();
+            float Strength = 0.f;
+            TestTrue(FString::Printf(TEXT("%s projects clouds with its own daylight settings"),
+                RegimentMissionPresets::TerrainKey(Terrain)), Material && Material == Projection &&
+                Material->GetScalarParameterValue(StrengthParameter, Strength) && FMath::IsNearlyEqual(Strength, ExpectedStrength));
+        }
         if (SkyMaterial)
         {
             FLinearColor WinterHorizon;
@@ -2988,6 +3008,9 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
         Daylight.UseProfile(battle::MarchTerrain::Wachau, {780, 520});
     }
     TestNull(TEXT("Leaving the battlefield restores the authored light function"), Light->LightFunctionMaterial.Get());
+    TestEqual(TEXT("Leaving the battlefield restores the authored light function fade distance"),
+        Light->LightFunctionFadeDistance, 123000.f);
+    TestEqual(TEXT("Leaving the battlefield restores the authored light function brightness"), Light->DisabledBrightness, .79f);
     TestEqual(TEXT("Leaving the battlefield restores the authored sunlight"), Light->Intensity, 2.f);
     TestTrue(TEXT("Leaving the battlefield restores the original sun angle"),
         Light->GetComponentRotation().Equals(FRotator(-35, 150, 0), .01));

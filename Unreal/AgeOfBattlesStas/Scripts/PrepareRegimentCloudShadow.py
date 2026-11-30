@@ -1,4 +1,4 @@
-"""Generate the moving cloud shade projected by the sun over Wachau."""
+"""Generate the moving cloud shade shared by the battlefield daylight profiles."""
 
 from pathlib import Path
 import sys
@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import unreal
 
-from PrepareRegimentTerrainMaterials import ASSETS, EDITOR, TOOLS, connect, custom, expression
+from PrepareRegimentTerrainMaterials import ASSETS, EDITOR, TOOLS, connect, custom, expression, scalar
 
 
 DIRECTORY = "/Game/Battle/Materials/Terrain"
@@ -15,11 +15,13 @@ NAME = "M_RegimentCloudShadow"
 CLOUD_MASK = "/Engine/EngineSky/T_Sky_Clouds_M"
 
 SHADE = """
-// World-space UVs keep the cloud shadow in place as the camera moves.
-float2 UV = World.xy / 46000.0 - Seconds * float2(0.0074, 0.0034);
-float Body = Texture2DSampleLevel(CloudMask, CloudMaskSampler, UV, 2.0).r;
+// Mirror interior UVs so the sky texture's opposite borders never meet.
+float2 P = float2(dot(World.xy, float2(0.978, 0.208)), dot(World.xy, float2(-0.208, 0.978)));
+float2 UV = P / 46000.0 - Seconds * float2(0.0074, 0.0034);
+float2 MirroredUV = abs(frac(UV * 0.5) * 2.0 - 1.0);
+float Body = Texture2DSampleLevel(CloudMask, CloudMaskSampler, lerp(0.03, 0.97, MirroredUV), 2.0).r;
 float Coverage = smoothstep(0.07, 0.42, Body);
-return 1.0 - 0.13 * Coverage;
+return 1.0 - saturate(Strength) * Coverage;
 """
 
 
@@ -31,6 +33,14 @@ def prepare():
         node = EDITOR.get_material_property_input_node(material, output)
         if not isinstance(node, unreal.MaterialExpressionCustom):
             raise RuntimeError(f"Expected a cloud shade expression in {path}")
+        inputs = list(node.get_editor_property("inputs"))
+        if not any(str(pin.get_editor_property("input_name")) == "Strength" for pin in inputs):
+            strength_pin = unreal.CustomInput()
+            strength_pin.set_editor_property("input_name", "Strength")
+            node.set_editor_property("inputs", inputs + [strength_pin])
+            strength = scalar(material, "CloudShadowStrength", .28, 380)
+            if not EDITOR.connect_material_expressions(strength, "", node, "Strength"):
+                raise RuntimeError(f"Could not connect cloud shadow strength in {path}")
         node.set_editor_property("code", SHADE)
     else:
         material = TOOLS.create_asset(NAME, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
@@ -47,6 +57,7 @@ def prepare():
             ("World", expression(material, unreal.MaterialExpressionWorldPosition, -620, 0), "XYZ"),
             ("CloudMask", mask, ""),
             ("Seconds", expression(material, unreal.MaterialExpressionTime, -620, 250, ignore_pause=True), ""),
+            ("Strength", scalar(material, "CloudShadowStrength", .28, 380), ""),
         ])
         connect(node, output)
 
