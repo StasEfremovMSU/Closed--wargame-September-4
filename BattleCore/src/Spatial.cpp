@@ -64,16 +64,17 @@ std::optional<NearestEnemy> SpatialIndex::FindNearestEnemy(Vec3 p, float radius,
     auto visit = [&](int64_t x, int64_t y) {
         if (x < x0 || x > x1 || y < y0 || y > y1)
             return;
+        const auto cell = cells_.find(Key(x, y));
+        if (cell == cells_.end())
+            return;
         double minx = double(x) * cell_m_, maxx = double(x + 1) * cell_m_,
                miny = double(y) * cell_m_, maxy = double(y + 1) * cell_m_;
         Vec3 bound{lower(std::max(minx - double(p.x), double(p.x) - maxx)),
                    lower(std::max(miny - double(p.y), double(p.y) - maxy)), 0};
         if (Length(bound) > best)
             return;
-        auto cell = cells_.find(Key(x, y));
-        if (cell != cells_.end())
-            for (auto i : cell->second)
-                consider(all_[i]);
+        for (auto i : cell->second)
+            consider(all_[i]);
     };
     int64_t last = std::max({cx - x0, x1 - cx, cy - y0, y1 - cy});
     for (int64_t ring = 0; ring <= last; ++ring) {
