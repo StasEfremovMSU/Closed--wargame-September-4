@@ -426,13 +426,16 @@ Vec3 LocalMelee::OfficerClearanceGoal(const UnitState &u, const RegimentState &r
     return slot + side * (choice < 0.f ? -shift : shift);
 }
 
-void LocalMelee::Neighbors(Vec3 p, float range, std::optional<int32_t> excluded_team) const {
+void LocalMelee::Neighbors(Vec3 p, float range, std::optional<int32_t> excluded_team, bool ordered) const {
     if (!unindexed_.empty()) {
         index_.Rebuild(unindexed_);
         unindexed_.clear();
     }
-    // World unit storage is sorted by ID, so payload indices keep the same tie order.
-    index_.QueryRadiusPayloadsInto(Ground(p), range + max_step_ + shove_margin_, nearby_, excluded_team);
+    const float search_radius = range + max_step_ + shove_margin_;
+    if (!ordered && !excluded_team)
+        index_.QueryRadiusPayloadsUnorderedInto(Ground(p), search_radius, nearby_);
+    else
+        index_.QueryRadiusPayloadsInto(Ground(p), search_radius, nearby_, excluded_team);
 }
 
 bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination) const {
@@ -449,8 +452,9 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
     const Vec3 travel = Ground(destination - from);
     const auto *regiment = world_.scenario.rules.regiment_tactics && world_.scenario.rules.individual_rout
         ? Regiment(u) : nullptr;
+    size_t first_blocker = world_.units.size();
     for (auto j : neighbors) {
-        if (j == i)
+        if (j == i || j >= first_blocker)
             continue;
         const auto &other = world_.units[j];
         if (regiment && regiment->panic && Team(other) == regiment->team &&
@@ -471,12 +475,16 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
         const float radius = radii_[i] + radii_[j];
         // Imported layouts can already overlap. A move may increase their clearance.
         if (Dot(nearest, nearest) + 1e-6f < std::min(radius * radius, Dot(gap, gap))) {
-            if (blocker)
-                *blocker = &other;
-            return false;
+            if (!blocker)
+                return false;
+            // Unit storage is ID-sorted. Preserve the original blocker for bypass decisions.
+            first_blocker = j;
         }
     }
-    return true;
+    if (first_blocker == world_.units.size())
+        return true;
+    *blocker = &world_.units[first_blocker];
+    return false;
 }
 
 std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitState &blocker, Vec3 from,
@@ -559,7 +567,7 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     const auto travel = destination - from;
     const float distance = Length(Ground(travel));
     const bool can_bypass = march_speed > 0.f && dt > 0.f && distance > .001f;
-    Neighbors(from, distance + radii_[UnitIndex(u)] + max_radius_);
+    Neighbors(from, distance + radii_[UnitIndex(u)] + max_radius_, {}, false);
     const UnitState *blocker = nullptr;
     if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout))
         return destination;
