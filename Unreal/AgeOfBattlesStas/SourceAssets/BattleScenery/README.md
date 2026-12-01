@@ -32,3 +32,5 @@ FBX ссылаются на цветовые карты и нормали по �
 ## Окружение в игре
 
 Кадры из Windows Shipping после подключения набора показывают [редут в Бородине](Previews/Gameplay-Borodino-redoubt.jpg), [Полтаву с высоты](Previews/Gameplay-Poltava-overview.jpg) и Ватерлоо [из строя](Previews/Gameplay-Waterloo-officer.jpg) и [сверху](Previews/Gameplay-Waterloo-overview.jpg). Во всех четырёх случаях использованы исторические расстановки, сразу после развёртывания.
+
+Два крупных плана сняты свободной камерой на игровом поле в Unreal. На [Стерлингском мосту](Previews/Stirling-bridge-detail.jpg) видны въезды и стыки настила. На [ферме Ватерлоо](Previews/Waterloo-farm-detail.jpg) можно рассмотреть черепицу и цоколь со стороны склона.
