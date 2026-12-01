@@ -120,16 +120,20 @@ FText StrikeDirection(battle::AttackAspect Aspect)
     }
 }
 
-std::optional<battle::command::GroupPolicy> RequestedGroupPolicy(std::string& LoadedWeights)
+std::optional<battle::command::GroupPolicy> RequestedGroupPolicy(const FString& EraId, std::string& LoadedWeights)
 {
     FString Filename;
     const TCHAR* CommandLine = FCommandLine::Get();
     const bool bExplicitPolicy = FParse::Value(CommandLine, TEXT("RegimentGroupPolicy="), Filename);
     if (!bExplicitPolicy)
     {
-        if (!FParse::Param(CommandLine, TEXT("RegimentExperimentalGroupAI")))
+        const bool bExperimentalAI = FParse::Param(CommandLine, TEXT("RegimentExperimentalGroupAI"));
+        const TCHAR* Weights = RegimentGroupPolicy::WeightsForEra(EraId, bExperimentalAI);
+        if (!Weights)
             return std::nullopt;
-        Filename = FPaths::ProjectContentDir() / TEXT("Battle/GroupPolicies/ExperimentalV3.bmlp");
+        Filename = FPaths::ProjectContentDir() / TEXT("Battle/GroupPolicies") / Weights;
+        if (!bExperimentalAI && !FPaths::FileExists(Filename))
+            return std::nullopt;
     }
 
     FString Contents;
@@ -2801,7 +2805,7 @@ bool ARegimentBattleField::StartBattle()
         Mission->BeginBattleReport(Session->Perf || bSmokeRun || Mission->bSmoke ? nullptr : &Session->Simulation);
     std::string PolicyWeights;
     if (bCampaign)
-        Session->GroupPolicy = RequestedGroupPolicy(PolicyWeights);
+        Session->GroupPolicy = RequestedGroupPolicy(Mission->GetPreset().Era.Id, PolicyWeights);
     const auto Options = RegimentGroupPolicy::SimulationOptions(Session->GroupPolicy ? &*Session->GroupPolicy : nullptr);
     Session->Trace.Configure(Session->TraceGrid, std::move(PolicyWeights), Options.group_order_commitment);
     if (bCampaign)

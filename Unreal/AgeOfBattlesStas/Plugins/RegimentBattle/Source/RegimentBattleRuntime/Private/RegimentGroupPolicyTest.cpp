@@ -101,6 +101,24 @@ std::optional<Command::GroupPolicy> MakeSupportPolicy(uint32 Schema, size_t Inpu
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentEraPolicyTest, "RegimentBattle.Officers.EraPolicy",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentEraPolicyTest::RunTest(const FString&)
+{
+    for (const TCHAR* Era : {TEXT("great_northern_war"), TEXT("napoleonic")})
+        for (bool bExperimental : {false, true})
+            TestEqual(Era, FString(RegimentGroupPolicy::WeightsForEra(Era, bExperimental)),
+                FString(TEXT("FirearmsV3.bmlp")));
+    for (const TCHAR* Era : {TEXT("ancient"), TEXT("high_medieval"), TEXT("late_medieval")})
+    {
+        TestTrue(Era, RegimentGroupPolicy::WeightsForEra(Era, false) == nullptr);
+        TestEqual(Era, FString(RegimentGroupPolicy::WeightsForEra(Era, true)),
+            FString(TEXT("ExperimentalV3.bmlp")));
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGroupPolicyTest, "RegimentBattle.Officers.GroupPolicy",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

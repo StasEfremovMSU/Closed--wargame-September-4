@@ -3,7 +3,10 @@
 #include "battle/Snapshot.h"
 #include "battle/command/GroupPolicy.h"
 
+#include "json.hpp"
+
 #include <atomic>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -28,7 +31,7 @@ constexpr Tick InterventionTicks = 48;
 constexpr unsigned SamplesPerEpisode = 3;
 constexpr Tick SampleSpacing = 35;
 
-enum class Doctrine { Prototype, Ancient, Napoleonic };
+enum class Doctrine { Prototype, Ancient, Napoleonic, GreatNorthernWar };
 
 struct Family {
     std::string_view name;
@@ -37,6 +40,7 @@ struct Family {
     bool second_enemy{}, ranged{};
     Doctrine doctrine{};
     std::optional<TerrainHill> hill{};
+    std::optional<Rules> preset_rules{};
 };
 const std::array TrainFamilies{
     Family{"open_duel", {{-3, 0, 0}, 0}, {{4, 0, 0}, Pi}, {{-5, 8, 0}, 0}, {}, {}, false, false},
@@ -261,8 +265,7 @@ const std::array FourthRoundHoldout{
 };
 
 Family BattlefieldSector(std::string_view name, MarchTerrain terrain, Doctrine doctrine,
-                         Vec3 lead, Vec3 primary, Vec3 wing, Vec3 alternate) {
-    constexpr MarchField field{320, 210};
+                         Vec3 lead, Vec3 primary, Vec3 wing, Vec3 alternate, MarchField field = {320, 210}) {
     return {name, {lead, 0.f}, {primary, Pi}, {wing, 0.f}, {alternate, Pi},
             MarchTerrainAreas(terrain, field), true, true, doctrine, MarchHill(terrain, field)};
 }
@@ -295,6 +298,78 @@ const std::array FifthRoundHoldout{
         {-20, -4, 0}, {14, -2, 0}, {-20, 14, 0}, {16, 17, 0}),
 };
 
+// These are compact group-officer exercises on the same terrain geometries used by the game.
+struct FirearmsMap {
+    std::string_view name;
+    MarchTerrain terrain;
+    std::string_view era, split;
+    unsigned train_multiplier = 1;
+};
+
+constexpr std::array FirearmsMaps{
+    FirearmsMap{"Lesnaya", MarchTerrain::Lesnaya, "great_northern_war", "train", 4},
+    FirearmsMap{"Poltava", MarchTerrain::Poltava, "great_northern_war", "train", 4},
+    FirearmsMap{"Fraustadt", MarchTerrain::Fraustadt, "great_northern_war", "train", 4},
+    FirearmsMap{"Waterloo", MarchTerrain::Waterloo, "napoleonic", "train", 3},
+    FirearmsMap{"Borodino", MarchTerrain::Borodino, "napoleonic", "train", 3},
+    FirearmsMap{"Wachau", MarchTerrain::Wachau, "napoleonic", "train", 3},
+    FirearmsMap{"Jena", MarchTerrain::Jena, "napoleonic", "train", 3},
+    FirearmsMap{"Kliszow", MarchTerrain::Kliszow, "great_northern_war", "validation"},
+    FirearmsMap{"Marengo", MarchTerrain::Marengo, "napoleonic", "validation"},
+    FirearmsMap{"Narva", MarchTerrain::Narva, "great_northern_war", "holdout"},
+    FirearmsMap{"Austerlitz", MarchTerrain::Austerlitz, "napoleonic", "holdout"},
+};
+
+Rules FirearmsRules(const std::filesystem::path &directory, std::string_view era,
+                    const nlohmann::json &preset) {
+    const auto module = era == "great_northern_war" ? "06_great_northern_war" : "07_napoleonic";
+    std::ifstream input(directory.parent_path() / "eras" / module / "module.json");
+    const auto data = nlohmann::json::parse(input);
+    if (data.at("id").get<std::string>() != era)
+        throw std::runtime_error("Mismatched firearms era module.");
+    const auto &source = data.at("rules");
+    Rules rules;
+    rules.local_melee = source.at("local_melee").get<bool>();
+    rules.regiment_tactics = preset.at("regiment_tactics").get<bool>();
+    rules.linear_infantry = rules.regiment_tactics && source.value("linear_infantry", false);
+    rules.panic_fraction = source.at("panic_fraction").get<float>();
+    rules.ranged_cohorts = source.at("ranged_cohorts").get<unsigned>();
+    rules.risky_volley = preset.at("risky_volley").get<bool>();
+    rules.adaptive_battle = preset.at("adaptive_battle").get<bool>();
+    return rules;
+}
+
+std::vector<Family> LoadFirearmsFamilies(const std::filesystem::path &directory) {
+    std::map<std::string, std::pair<MarchField, Rules>, std::less<>> fields;
+    for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().extension() != ".json")
+            continue;
+        std::ifstream input(entry.path());
+        const auto preset = nlohmann::json::parse(input);
+        const auto era = preset.at("era").at("id").get<std::string>();
+        if (era != "great_northern_war" && era != "napoleonic")
+            continue;
+        const auto name = preset.at("terrain").get<std::string>();
+        const auto found = std::ranges::find(FirearmsMaps, name, &FirearmsMap::name);
+        const auto &field = preset.at("field");
+        const MarchField dimensions{field.at("width_m").get<int>(), field.at("height_m").get<int>()};
+        if (found == FirearmsMaps.end() || found->era != era || dimensions.width_m <= 0 ||
+            dimensions.height_m <= 0 || !fields.emplace(name, std::pair{dimensions, FirearmsRules(directory, era, preset)}).second)
+            throw std::runtime_error("Invalid firearms map preset: " + name);
+    }
+    std::vector<Family> result;
+    for (const auto &map : FirearmsMaps) {
+        const auto field = fields.find(map.name);
+        if (field == fields.end())
+            throw std::runtime_error("Missing firearms map: " + std::string(map.name));
+        const auto doctrine = map.era == "great_northern_war" ? Doctrine::GreatNorthernWar : Doctrine::Napoleonic;
+        result.push_back(BattlefieldSector(map.name, map.terrain, doctrine, {-17, -3, 0},
+            {14, -2, 0}, {-21, 12, 0}, {15, 15, 0}, field->second.first));
+        result.back().preset_rules = field->second.second;
+    }
+    return result;
+}
+
 struct Job {
     const Family *family;
     uint64_t seed;
@@ -312,9 +387,11 @@ Scenario Setup(const Job &job) {
     scenario.hill = family.hill;
     scenario.rules.local_melee = true;
     const bool historical = family.doctrine != Doctrine::Prototype;
-    const bool napoleonic = family.doctrine == Doctrine::Napoleonic;
+    const bool muskets = family.doctrine == Doctrine::Napoleonic || family.doctrine == Doctrine::GreatNorthernWar;
     scenario.rules.regiment_tactics = historical;
-    scenario.rules.linear_infantry = napoleonic;
+    scenario.rules.linear_infantry = family.doctrine == Doctrine::Napoleonic;
+    if (family.preset_rules)
+        scenario.rules = *family.preset_rules;
     auto add = [&](RegimentId id, int team, Pose pose, unsigned min_count, bool ranged) {
         pose.position.x += float(int(draw(9)) - 4) * .15f;
         pose.position.y += float(int(draw(9)) - 4) * .15f;
@@ -327,7 +404,7 @@ Scenario Setup(const Job &job) {
         regiment.speed = 3.2f;
         scenario.regiments.push_back(regiment);
         const unsigned count = min_count + draw(8);
-        if (napoleonic && ranged)
+        if (scenario.rules.linear_infantry && ranged)
             scenario.regiments.back().formation.columns = (count + 1) / 2;
         const float damage = float(4 + draw(8));
         for (unsigned i = 1; i <= count; ++i) {
@@ -346,16 +423,16 @@ Scenario Setup(const Job &job) {
                 const auto dedicated_marksman = ranged && i > 1 && i % 5 != 0;
                 const auto mixed_marksman = !ranged && i % 5 == (job.seed % 3) + 1;
                 unit.archer = !initial_staff && (dedicated_marksman || mixed_marksman);
-                unit.health = (napoleonic ? 20.f : 22.f) + float(draw(3));
+                unit.health = (muskets ? 20.f : 22.f) + float(draw(3));
                 unit.speed = 3.8f;
-                unit.armour = napoleonic ? 0.f : .65f;
-                unit.weapon = napoleonic ? WeaponSpec{3.9f, 1.97f, 21, 4, 20.f, .8f}
+                unit.armour = muskets ? 0.f : .65f;
+                unit.weapon = muskets ? WeaponSpec{3.9f, 1.97f, 21, 4, 20.f, .8f}
                                          : WeaponSpec{3.4f, 1.65f, 20, 3, 20.f, .8f};
                 if (unit.archer) {
-                    unit.ranged_weapon = napoleonic ? RangedWeapon::Musket : RangedWeapon::Bow;
+                    unit.ranged_weapon = muskets ? RangedWeapon::Musket : RangedWeapon::Bow;
                     unit.armour = 0.f;
-                    unit.ammunition = napoleonic ? 8 : 12;
-                    unit.weapon = napoleonic ? WeaponSpec{12.3f, 81.f, 302, 10, 408.f, .56f}
+                    unit.ammunition = muskets ? 8 : 12;
+                    unit.weapon = muskets ? WeaponSpec{12.3f, 81.f, 302, 10, 408.f, .56f}
                                              : WeaponSpec{3.1f, 25.f, 26, 3, 30.f, .78f};
                 }
             }
@@ -951,6 +1028,31 @@ bool IsCommitmentModel(const c::GroupPolicy &model) {
 int main(int argc, char **argv) {
     try {
         const auto mode = argc > 1 ? std::string_view(argv[1]) : "";
+        const bool firearms_mode = mode == "list-firearms-v3" || mode == "collect-firearms-v3" ||
+            mode == "validate-firearms-v3" || mode == "evaluate-firearms-v3";
+        std::vector<Family> firearms_families;
+        if (firearms_mode) {
+            if (argc < 3)
+                throw std::invalid_argument("Firearms modes require the HistoricalPresets directory as the last argument.");
+            firearms_families = LoadFirearmsFamilies(argv[--argc]);
+        }
+        if (mode == "list-firearms-v3" && argc == 2) {
+            std::cout << "family,era,split,multiplier,linear_infantry,panic_fraction\n";
+            for (size_t i = 0; i < FirearmsMaps.size(); ++i) {
+                const auto &map = FirearmsMaps[i];
+                const auto scenario = Setup({&firearms_families[i], 1, map.split});
+                if (!CreateWorld(scenario, 1))
+                    throw std::runtime_error("Invalid firearms scenario: " + std::string(map.name));
+                std::cout << map.name << ',' << map.era << ',' << map.split << ','
+                          << map.train_multiplier << ',' << scenario.rules.linear_infantry << ','
+                          << scenario.rules.panic_fraction << '\n';
+            }
+            return 0;
+        }
+        const bool firearms_collect = mode == "collect-firearms-v3";
+        const bool firearms_validate = mode == "validate-firearms-v3";
+        const bool firearms_holdout = mode == "evaluate-firearms-v3";
+        const bool firearms = firearms_collect || firearms_validate || firearms_holdout;
         const bool collect_third_round = mode == "collect-historical-v3";
         const bool validate_third_round = mode == "validate-historical-v3";
         const bool evaluate_third_round = mode == "evaluate-historical-v3";
@@ -961,12 +1063,12 @@ int main(int argc, char **argv) {
         const bool collect_fourth_round = mode == "collect-historical-v4";
         const bool validate_fourth_round = mode == "validate-historical-v4";
         const bool evaluate_fourth_round = mode == "evaluate-historical-v4";
-        const bool commitment_round = collect_third_round || validate_third_round || evaluate_third_round ||
+        const bool commitment_round = firearms || collect_third_round || validate_third_round || evaluate_third_round ||
                                       collect_fourth_round || validate_fourth_round || evaluate_fourth_round || fifth_round;
         const bool validate_second_round = mode == "validate-historical-v2";
         const bool second_round = validate_second_round || mode == "collect-historical-v2" ||
                                   mode == "evaluate-historical-v2";
-        const bool evaluate = validate_fifth_round || evaluate_fifth_round || validate_third_round || evaluate_third_round ||
+        const bool evaluate = firearms_validate || firearms_holdout || validate_fifth_round || evaluate_fifth_round || validate_third_round || evaluate_third_round ||
                               validate_fourth_round || evaluate_fourth_round ||
                               mode == "evaluate" || mode == "evaluate-historical" ||
                               mode == "evaluate-historical-v2" || validate_second_round;
@@ -985,7 +1087,8 @@ int main(int argc, char **argv) {
                          "model_file\n"
                       << "Use collect-historical and evaluate-historical for the historical pilot.\n"
                       << "Use collect-historical-vN, validate-historical-vN, or evaluate-historical-vN "
-                         "for historical rounds 2 to 5. Round 5 accepts --seed-block=N.\n";
+                         "for historical rounds 2 to 5. Round 5 accepts --seed-block=N.\n"
+                      << "Firearms V3: list, collect, validate or evaluate-firearms-v3; append the HistoricalPresets directory.\n";
             return 2;
         }
         auto parse_count = [](const char *arg, unsigned max) {
@@ -1019,7 +1122,19 @@ int main(int argc, char **argv) {
                     jobs.push_back({&families[family], offset + start_seed + family * 1000 + seed,
                                     split.empty() ? (seed % 5 == 4 ? "validation" : "train") : split});
         };
-        if (validate_fifth_round)
+        if (firearms) {
+            for (size_t i = 0; i < FirearmsMaps.size(); ++i) {
+                const auto &map = FirearmsMaps[i];
+                const bool selected = firearms_collect ? map.split != "holdout"
+                    : map.split == (firearms_validate ? "validation" : "holdout");
+                if (!selected)
+                    continue;
+                // Disjoint seeds for data collection, paired validation and final evaluation.
+                const uint64_t base = (firearms_collect ? 10000000ULL : 20000000ULL) + i * 10000;
+                for (unsigned j = 0; j < seeds * map.train_multiplier; ++j)
+                    jobs.push_back({&firearms_families[i], base + j, map.split});
+            }
+        } else if (validate_fifth_round)
             add_families(FifthRoundValidation, 500000, "validation");
         else if (evaluate_fifth_round)
             add_families(FifthRoundHoldout, 700000, "holdout");

@@ -6,6 +6,13 @@ THIRD_PARTY_INCLUDES_END
 
 namespace RegimentGroupPolicy
 {
+inline const TCHAR* WeightsForEra(const FString& EraId, bool bExperimentalAI)
+{
+    if (EraId == TEXT("great_northern_war") || EraId == TEXT("napoleonic"))
+        return TEXT("FirearmsV3.bmlp");
+    return bExperimentalAI ? TEXT("ExperimentalV3.bmlp") : nullptr;
+}
+
 inline battle::SimulationOptions SimulationOptions(const battle::command::GroupPolicy* Policy)
 {
     battle::SimulationOptions Options;
