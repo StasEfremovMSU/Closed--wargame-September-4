@@ -564,6 +564,11 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
         (Controller.IsInputKeyDown(EKeys::LeftShift) || Controller.IsInputKeyDown(EKeys::RightShift));
     const int32 AnchorIndex = int32(Selected - 1);
     const int32 Group = MissionGroup(AnchorIndex, Preset.Roster[AnchorIndex]);
+    // Reserve each member's post in the same order used to draw and commit this gesture.
+    std::optional<battle::MarchMission> RedoubtGroup;
+    const bool bRedoubtGroup = bGroup && March->IsRedoubtAt(Goal);
+    if (bRedoubtGroup)
+        RedoubtGroup.emplace(*March);
     TArray<TPair<battle::RegimentId, battle::Vec3>, TInlineAllocator<MissionMaxRegimentsPerTeam>> Orders;
     TArray<FMarchBoardRouteSegment, TInlineAllocator<MissionMaxRegimentsPerTeam * 3>> Preview;
     bool bClear = true;
@@ -574,9 +579,16 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
         const int32 Index = int32(Regiment.id.value - 1);
         if (Regiment.id.value != Selected && (!bGroup || MissionGroup(Index, Preset.Roster[Index]) != Group))
             continue;
-        const auto Destination = Goal + (Regiment.pose.position - Anchor->pose.position);
-        const auto Route = bCrossingOrder ? March->PreviewCrossing(Regiment.id, Destination)
-                                          : March->PreviewWaypoint(Regiment.id, Destination);
+        const auto Destination = RedoubtGroup ? Goal : Goal + (Regiment.pose.position - Anchor->pose.position);
+        std::optional<std::vector<battle::Pose>> Route;
+        if (RedoubtGroup)
+        {
+            if (RedoubtGroup->SetWaypoint(Regiment.id, Goal))
+                Route = RedoubtGroup->Regiments()[&Regiment - Regiments.data()].route;
+        }
+        else
+            Route = bCrossingOrder ? March->PreviewCrossing(Regiment.id, Destination)
+                                   : March->PreviewWaypoint(Regiment.id, Destination);
         auto Previous = PointOnBoard(Regiment.pose.position, Origin, Preset);
         if (!Route)
         {
@@ -611,8 +623,11 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
                 : NSLOCTEXT("RegimentMission", "MarchRouteBlocked", "Строй не проходит к указанной точке."));
         return;
     }
+    if (RedoubtGroup)
+        March = std::move(RedoubtGroup);
     for (const auto& Order : Orders)
-        if (bCrossingOrder ? March->QueueCrossing(Order.Key, Order.Value) : March->SetWaypoint(Order.Key, Order.Value))
+        if (bRedoubtGroup || (bCrossingOrder ? March->QueueCrossing(Order.Key, Order.Value)
+                                            : March->SetWaypoint(Order.Key, Order.Value)))
             PlayerOrders.Add(Order.Key.value);
     if (Hud)
         Hud->SetMarchNotice(FText::GetEmpty());

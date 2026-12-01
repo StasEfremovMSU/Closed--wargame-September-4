@@ -58,6 +58,18 @@ class GridNavigationService : public NavigationService {
 };
 struct World;
 struct RegimentState;
+const Obstacle *RedoubtInteriorAt(std::span<const Obstacle>, Vec3);
+FormationFootprint RedoubtStationFootprint(const RegimentState &, std::optional<uint32_t> columns = {});
+void AddRedoubtApproachBarriers(std::span<const Obstacle>, Vec3 start, Vec3 goal,
+                               std::vector<FormationBlock> &blocks);
+std::optional<Pose> FindRedoubtStation(const Obstacle &, Vec3 desired, FormationFootprint,
+                                       std::span<const FormationBlock> occupied = {},
+                                       std::span<const Obstacle> terrain = {});
+std::vector<Pose> FreeRedoubtStations(const Obstacle &, Vec3 desired, FormationFootprint,
+                                      std::span<const FormationBlock> occupied, std::span<const Obstacle> terrain);
+PathResult FindRedoubtRoute(const NavigationService &, const World &, const RegimentState &, const Obstacle &,
+                            Vec3 desired, std::span<const FormationBlock> reserved = {},
+                            std::optional<uint32_t> arrival_columns = {});
 PathResult FindFlankRoute(const NavigationService &, const World &, const RegimentState &, Pose goal,
                           RegimentId target);
 PathResult FindAttackRoute(const NavigationService &, const World &, const RegimentState &,

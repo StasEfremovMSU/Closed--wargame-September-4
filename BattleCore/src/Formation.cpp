@@ -857,6 +857,27 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
     r->ranged_gap_since = 0;
     return Status::Ok;
 }
+
+void CloseCasualtyGaps(World &w, RegimentState &r, bool preserve_march_lane) {
+    // Moving a surviving gun off its post would interrupt its firing cycle.
+    if (std::ranges::any_of(r.units, [&](UnitId id) {
+            return FindUnit(w, id)->platform == BattlePlatform::FieldGun;
+        })) {
+        r.ranged_gap_since = 0;
+        return;
+    }
+    auto formation = r.formation;
+    formation.columns = std::min(formation.columns, uint32_t(r.units.size()));
+    if (!preserve_march_lane) {
+        ReformRegiment(w, r.id, formation);
+    } else if (CanReformRegimentHere(w, r, formation)) {
+        // The smaller footprint still fits the existing detour.
+        auto march_lane = std::move(r.march_lane);
+        ReformRegiment(w, r.id, formation);
+        r.march_lane = std::move(march_lane);
+    }
+}
+
 float UnitTerrainLimit(const World &w, Vec3 start, Vec3 destination, float radius) {
     const float left = std::min(start.x, destination.x) - radius;
     const float right = std::max(start.x, destination.x) + radius;
@@ -1490,11 +1511,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                                        !r.panic && !withdrawing;
         // Tactical casualties leave unoccupied slots until the formation actually reforms.
         const bool close_legacy_ranks = !regiment_tactics && r.slots.size() != r.units.size();
-        if (contact && !locked && (close_legacy_ranks || contact_just_ended)) {
-            auto formation = r.formation;
-            formation.columns = std::min(formation.columns, uint32_t(r.units.size()));
-            ReformRegiment(w, r.id, formation);
-        }
+        if (contact && !locked && (close_legacy_ranks || contact_just_ended))
+            CloseCasualtyGaps(w, r);
         if (r.ranged_gap_since && w.scenario.rules.close_ranged_casualty_gaps &&
             !r.panic && !deploying && !withdrawing && !r.melee_engaged &&
             (!contact || !contact->Engaged(r)) && !IsRecoveringFromMelee(w, r)) {
@@ -1502,16 +1520,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             constexpr Tick CloseAfterTicks = 32;
             constexpr Tick RetryAfterTicks = 10;
             const auto elapsed = w.tick - std::min(w.tick, r.ranged_gap_since);
-            if (elapsed >= CloseAfterTicks && (elapsed - CloseAfterTicks) % RetryAfterTicks == 0) {
-                auto formation = r.formation;
-                formation.columns = std::min(formation.columns, uint32_t(r.units.size()));
-                if (CanReformRegimentHere(w, r, formation)) {
-                    // The new footprint fits inside the old one, so the existing detour remains valid.
-                    auto march_lane = std::move(r.march_lane);
-                    ReformRegiment(w, r.id, formation);
-                    r.march_lane = std::move(march_lane);
-                }
-            }
+            if (elapsed >= CloseAfterTicks && (elapsed - CloseAfterTicks) % RetryAfterTicks == 0)
+                CloseCasualtyGaps(w, r, true);
         }
         if (!contact || !ordered_retreat)
             r.retreat_waypoint.reset();

@@ -230,16 +230,8 @@ std::optional<Pose> TerrainCoverPosition(const Obstacle &area, Pose desired, flo
         !std::isfinite(half_width) || half_depth <= 0.f || half_width <= 0.f)
         return std::nullopt;
 
-    if (area.feature == TerrainFeature::RedoubtInterior) {
-        constexpr float clearance = .25f;
-        const float min_x = area.min_x + half_depth + clearance;
-        const float max_x = area.max_x - half_depth - clearance;
-        const float min_y = area.min_y + half_width + clearance;
-        const float max_y = area.max_y - half_width - clearance;
-        if (min_x > max_x || min_y > max_y)
-            return std::nullopt;
-        return Pose{{min_x, std::clamp(desired.position.y, min_y, max_y), desired.position.z}, Pi};
-    }
+    if (area.feature == TerrainFeature::RedoubtInterior)
+        return FindRedoubtStation(area, desired.position, {2.f * half_width, 2.f * half_depth});
     if (!IsCover(area))
         return std::nullopt;
 

@@ -397,9 +397,173 @@ PathResult FindTurnPocket(const NavigationService &navigation, const World &worl
 }
 } // namespace
 
+const Obstacle *RedoubtInteriorAt(std::span<const Obstacle> terrain, Vec3 point) {
+    for (const auto &area : terrain)
+        if (area.feature == TerrainFeature::RedoubtInterior &&
+            point.x >= area.min_x && point.x <= area.max_x &&
+            point.y >= area.min_y && point.y <= area.max_y)
+            return &area;
+    return nullptr;
+}
+
+std::vector<Pose> FreeRedoubtStations(const Obstacle &area, Vec3 desired, FormationFootprint size,
+                                      std::span<const FormationBlock> occupied, std::span<const Obstacle> terrain) {
+    if (area.feature != TerrainFeature::RedoubtInterior || !Finite(desired) ||
+        !std::isfinite(size.width_m) || !std::isfinite(size.depth_m) ||
+        size.width_m <= 0.f || size.depth_m <= 0.f)
+        return {};
+    // At most three lines of three posts. Each cell has room for the formation and a clearance margin.
+    const float depth = area.max_x - area.min_x, width = area.max_y - area.min_y;
+    constexpr float clearance = .5f;
+    if (!std::isfinite(depth) || !std::isfinite(width) ||
+        !(depth >= size.depth_m + clearance && width >= size.width_m + clearance))
+        return {};
+    const int rows = int(std::min(3.f, depth / (size.depth_m + clearance)));
+    const int files = int(std::min(3.f, width / (size.width_m + clearance)));
+    std::vector<Pose> stations;
+    stations.reserve(rows * files);
+    for (int row = 0; row < rows; ++row)
+        for (int file = 0; file < files; ++file) {
+            const Pose pose{{area.min_x + depth * ((row + .5f) / rows),
+                             area.min_y + width * ((file + .5f) / files), desired.z}, Pi};
+            if (std::ranges::any_of(terrain, [&](const auto &obstacle) {
+                    return TerrainBlocksMovement(obstacle) &&
+                        TerrainAreaOverlaps(obstacle, pose, size.depth_m * .5f, size.width_m * .5f);
+                })) continue;
+            if (std::ranges::any_of(occupied, [&](const auto &other) {
+                    return RectanglesOverlap(pose, {size.width_m + clearance, size.depth_m + clearance},
+                                             other.pose, other.footprint);
+                })) continue;
+            stations.push_back(pose);
+        }
+    std::stable_sort(stations.begin(), stations.end(), [&](Pose a, Pose b) {
+        return Distance(a.position, desired) < Distance(b.position, desired);
+    });
+    return stations;
+}
+
+std::optional<Pose> FindRedoubtStation(const Obstacle &area, Vec3 desired, FormationFootprint size,
+                                       std::span<const FormationBlock> occupied, std::span<const Obstacle> terrain) {
+    const auto stations = FreeRedoubtStations(area, desired, size, occupied, terrain);
+    return stations.empty() ? std::nullopt : std::optional{stations.front()};
+}
+
+FormationFootprint RedoubtStationFootprint(const RegimentState &regiment, std::optional<uint32_t> columns) {
+    const auto travelling = Footprint(regiment);
+    if (!columns || regiment.units.empty()) return travelling;
+    auto formation = regiment.formation;
+    formation.shape = FormationShape::Rectangle;
+    formation.columns = std::min(*columns, uint32_t(regiment.units.size()));
+    const auto deployed = Footprint(formation, uint32_t(regiment.units.size()));
+    return {std::max(travelling.width_m, deployed.width_m), std::max(travelling.depth_m, deployed.depth_m)};
+}
+
+namespace {
+// U-shaped works have a continuous approach ramp across the front and an open rear.
+// Other authored enclosures use the gaps in their actual collision geometry.
+std::optional<FormationBlock> RedoubtFront(const Obstacle *interior, std::span<const Obstacle> terrain) {
+    if (!interior) return std::nullopt;
+    for (const auto &ramp : terrain) {
+        if (ramp.feature != TerrainFeature::RedoubtRamp || ramp.min_y > interior->min_y ||
+            ramp.max_y < interior->max_y) continue;
+        const bool low = std::abs(ramp.max_x - interior->min_x) < .001f;
+        const bool high = std::abs(ramp.min_x - interior->max_x) < .001f;
+        if (low || high)
+            return FormationBlock{{{low ? interior->min_x : interior->max_x,
+                                    .5f * (interior->min_y + interior->max_y), 0.f}, 0.f},
+                                  {interior->max_y - interior->min_y, .01f}};
+    }
+    return std::nullopt;
+}
+} // namespace
+
+void AddRedoubtApproachBarriers(std::span<const Obstacle> terrain, Vec3 start, Vec3 goal,
+                               std::vector<FormationBlock> &blocks) {
+    const auto *source = RedoubtInteriorAt(terrain, start);
+    const auto *destination = RedoubtInteriorAt(terrain, goal);
+    if (source == destination) return;
+    for (const auto *area : {source, destination})
+        if (const auto front = RedoubtFront(area, terrain))
+            blocks.push_back(*front);
+}
+
+namespace {
+PathResult FirstReachableStation(const NavigationService &navigation, const World &world,
+                                 const RegimentState &moving, const Obstacle &area, Vec3 desired,
+                                 std::span<const FormationBlock> occupied, std::optional<uint32_t> arrival_columns) {
+    const auto stations = FreeRedoubtStations(area, desired, RedoubtStationFootprint(moving, arrival_columns),
+                                              occupied, world.scenario.obstacles);
+    for (const auto station : stations) {
+        auto path = FindFormationRoute(navigation, world, moving, station);
+        if (path.status != Status::Ok || path.waypoints.empty() ||
+            Distance(path.waypoints.back().position, station.position) > .001f ||
+            std::abs(std::remainder(path.waypoints.back().yaw - station.yaw, 2.f * Pi)) > .001f) continue;
+        if (arrival_columns) {
+            RegimentState deployed;
+            deployed.id = moving.id;
+            deployed.pose = station;
+            deployed.formation = moving.formation;
+            deployed.formation.shape = FormationShape::Rectangle;
+            deployed.formation.columns = std::min(*arrival_columns, uint32_t(moving.units.size()));
+            deployed.units = moving.units;
+            if (FindFormationRoute(navigation, world, deployed, station).status != Status::Ok ||
+                !FormationRouteSegmentClear(world, deployed, station)) continue;
+        }
+        return path;
+    }
+    return {Status::NoPath, {}};
+}
+} // namespace
+
+PathResult FindRedoubtRoute(const NavigationService &navigation, const World &world, const RegimentState &moving,
+                            const Obstacle &area, Vec3 desired, std::span<const FormationBlock> reserved,
+                            std::optional<uint32_t> arrival_columns) {
+    std::vector<std::optional<Order>> assignments;
+    assignments.reserve(world.regiments.size());
+    for (const auto &regiment : world.regiments)
+        assignments.push_back(regiment.order && regiment.order->status == OrderStatus::Active ? regiment.order
+                                                                                               : std::nullopt);
+    const auto occupied_for = [&](const RegimentState &regiment) {
+        auto occupied = FormationBlocks(world, regiment.id);
+        for (size_t i = 0; i < assignments.size(); ++i) {
+            const auto &other = world.regiments[i];
+            const auto &order = assignments[i];
+            if (other.id != regiment.id && !other.units.empty() && order && order->type == OrderType::MoveTo &&
+                RedoubtInteriorAt(std::span{&area, 1}, order->point))
+                occupied.push_back({{order->point, order->facing.value_or(Pi)}, RedoubtStationFootprint(other, order->move_columns)});
+        }
+        return occupied;
+    };
+    // Project the courier queue in delivery order so a second preview sees the post the first order can reach.
+    auto pending = world.pending_orders;
+    std::ranges::sort(pending, [](const Order &a, const Order &b) {
+        return std::tie(a.delivery_tick, a.id) < std::tie(b.delivery_tick, b.id);
+    });
+    for (auto &order : pending) {
+        const auto *recipient = FindRegiment(world, order.recipient);
+        const auto delivery = std::max(world.tick, order.delivery_tick);
+        if (!recipient || recipient->units.empty() || (order.expiry_tick && order.expiry_tick <= delivery)) continue;
+        auto &assignment = assignments[recipient - world.regiments.data()];
+        if (assignment && assignment->priority > order.priority &&
+            (!assignment->expiry_tick || assignment->expiry_tick > delivery)) continue;
+        if (order.player_direct && order.type == OrderType::MoveTo && RedoubtInteriorAt(std::span{&area, 1}, order.point)) {
+            auto path = FirstReachableStation(navigation, world, *recipient, area, order.point,
+                                              occupied_for(*recipient), order.move_columns);
+            if (path.status != Status::Ok) continue;
+            order.point = path.waypoints.back().position;
+            order.facing = path.waypoints.back().yaw;
+        }
+        assignment = order;
+    }
+    auto occupied = occupied_for(moving);
+    occupied.insert(occupied.end(), reserved.begin(), reserved.end());
+    return FirstReachableStation(navigation, world, moving, area, desired, occupied, arrival_columns);
+}
+
 PathResult FindFormationRoute(const NavigationService &navigation, const World &world,
                               const RegimentState &moving, Pose goal, bool preserve_facing) {
-    const auto occupied = FormationBlocks(world, moving.id);
+    auto occupied = FormationBlocks(world, moving.id);
+    AddRedoubtApproachBarriers(world.scenario.obstacles, moving.pose.position, goal.position, occupied);
     const auto footprint = Footprint(moving);
     const auto slope = HillConstraint(world, moving);
     const auto *lead = moving.units.empty() ? nullptr : FindUnit(world, moving.units.front());

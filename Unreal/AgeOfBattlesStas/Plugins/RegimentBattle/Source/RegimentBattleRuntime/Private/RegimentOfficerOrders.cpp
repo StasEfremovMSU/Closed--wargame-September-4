@@ -143,6 +143,16 @@ bool IsDirectPlayerOrder(const battle::Order& Order)
     return Order.issuer && Order.priority == battle::PlayerOrderPriority && Order.delivery_tick > Order.created_tick;
 }
 
+FText ScheduledMoveDetail(const battle::Order& Order, battle::Tick Now)
+{
+    constexpr auto Rate = FRegimentBattlePlayback::StepsPerSecond;
+    if (Order.type != battle::OrderType::MoveTo || Order.delivery_tick <= Now ||
+        Order.delivery_tick <= Order.created_tick || Order.delivery_tick - Order.created_tick <= Rate)
+        return {};
+    return FText::Format(LOCTEXT("ManeuverWaitingTime", "Начало движения через {0} с"),
+        FText::AsNumber(1 + (Order.delivery_tick - Now - 1) / Rate));
+}
+
 FText FormationOrderBlocker(const battle::World& World, const battle::RegimentState& Regiment)
 {
     if (Regiment.panic)
@@ -487,6 +497,8 @@ FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battl
             if (!Result.Action.IsEmpty())
             {
                 Result.Delivery = bPaused ? Delivery::Paused : Delivery::Queued;
+                if (Command.kind == battle::CommandKind::IssueOrder)
+                    Result.OrderDetail = ScheduledMoveDetail(Command.order, World.tick);
                 if (Command.kind == battle::CommandKind::SetRankPriority)
                     Result.RankOrder = RankOrder(Command.rank_priority);
                 break;
@@ -527,7 +539,10 @@ FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battl
         Result.OrderId = Latest->id.value;
         Result.Action = OrderAction(Latest->type);
         if (!bDisappeared && Latest->status == OrderStatus::Pending)
+        {
             Result.Delivery = bPaused ? Delivery::Paused : Delivery::InTransit;
+            Result.OrderDetail = ScheduledMoveDetail(*Latest, World.tick);
+        }
         else if (Latest->status == OrderStatus::Completed)
             Result.Delivery = Delivery::Complete;
         else if (!bDisappeared && Latest->status == OrderStatus::Active)
@@ -1067,7 +1082,8 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
 }
 
 std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const battle::NavigationService& Navigation,
-    battle::RegimentId Reference, battle::Vec3 Begin, std::optional<battle::Vec3> End, bool bGroup, bool bPreserveFacing)
+    battle::RegimentId Reference, battle::Vec3 Begin, std::optional<battle::Vec3> End, bool bGroup, bool bPreserveFacing,
+    std::span<const battle::CommandEnvelope> Pending)
 {
     const auto* Anchor = battle::FindRegiment(World, Reference);
     const auto Owned = Regiments(World, World.controlled);
@@ -1091,6 +1107,25 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         }
     }
 
+    const auto* Redoubt = bPreserveFacing ? nullptr :
+        battle::RedoubtInteriorAt(World.scenario.obstacles, Destination.position);
+    std::vector<battle::FormationBlock> Stations;
+    if (Redoubt)
+    {
+        std::map<battle::RegimentId, const battle::Order*> Latest;
+        for (const auto& Envelope : Pending)
+            if (Envelope.command.kind == battle::CommandKind::IssueOrder)
+                Latest[Envelope.command.order.recipient] = &Envelope.command.order;
+        for (const auto& [Id, Order] : Latest)
+        {
+            const auto* Other = battle::FindRegiment(World, Id);
+            if (Other && Id != Reference && Order->type == battle::OrderType::MoveTo &&
+                battle::RedoubtInteriorAt(World.scenario.obstacles, Order->point) == Redoubt)
+                Stations.push_back({{Order->point, Order->facing.value_or(Other->pose.yaw)},
+                    battle::RedoubtStationFootprint(*Other, Order->move_columns)});
+        }
+    }
+
     const auto Parent = [&](battle::RegimentId Id) -> battle::command::NodeId
     {
         if (!World.command_state)
@@ -1100,6 +1135,12 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         return Node == Nodes.end() ? battle::command::NodeId{} : Node->parent;
     };
     const auto Group = Parent(Reference);
+    const bool bSeparateRoutes = Redoubt || (bGroup && std::ranges::any_of(Owned, [&](const auto Id)
+    {
+        const auto* Member = battle::FindRegiment(World, Id);
+        return (Id == Reference || (Group && Parent(Id) == Group && battle::CanCommandRegiment(World, World.controlled, Id))) &&
+            Member && battle::RedoubtInteriorAt(World.scenario.obstacles, Member->pose.position);
+    }));
     std::vector<FManeuverRoute> Routes;
     std::vector<battle::RegimentId> Members;
     const auto Translation = Destination.position - Anchor->pose.position;
@@ -1110,8 +1151,9 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
             continue;
         Members.push_back(Id);
         const auto* Regiment = battle::FindRegiment(World, Id);
-        const battle::Pose Goal{Regiment->pose.position + Translation, bGroup ? Regiment->pose.yaw : Destination.yaw};
+        battle::Pose Goal{Regiment->pose.position + Translation, bGroup ? Regiment->pose.yaw : Destination.yaw};
         auto& Route = Routes.emplace_back(FManeuverRoute{Id, Regiment->pose, Goal, {}, {}, false});
+        Route.bIndependentRoute = bSeparateRoutes;
         if (!bGroup && Width >= 1.f)
         {
             const auto Slots = (Width - 2.f * Regiment->formation.body_radius_m) / Regiment->formation.spacing_m;
@@ -1121,7 +1163,7 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         }
         if (Regiment->panic || Regiment->melee_engaged || battle::IsDeploying(World, *Regiment))
             continue;
-        if (bGroup)
+        if (bGroup && !bSeparateRoutes)
         {
             Route.bReachable = true;
             Route.Path = {Goal};
@@ -1129,9 +1171,14 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
         }
         const bool bShortWithdrawal = bPreserveFacing &&
             battle::PreserveFallbackFacing(World, *Regiment, Goal.position);
-        auto Path = battle::FindFormationRoute(Navigation, World, *Regiment, Goal, bShortWithdrawal);
-        if (Path.status != battle::Status::Ok)
+        Route.bRedoubtStation = Redoubt != nullptr;
+        auto Path = Redoubt ? battle::FindRedoubtRoute(Navigation, World, *Regiment, *Redoubt,
+            Destination.position, Stations, Route.Columns) :
+            battle::FindFormationRoute(Navigation, World, *Regiment, Goal, bShortWithdrawal);
+        if (Path.status != battle::Status::Ok || Path.waypoints.empty())
             continue;
+        if (Redoubt)
+            Route.Goal = Goal = Path.waypoints.back();
         battle::RegimentState AtGoal;
         AtGoal.id = Regiment->id;
         AtGoal.pose = Goal;
@@ -1142,15 +1189,17 @@ std::vector<FManeuverRoute> PreviewManeuver(const battle::World& World, const ba
             AtGoal.formation.shape = battle::FormationShape::Rectangle;
         }
         AtGoal.units = Regiment->units;
-        if (Route.Columns && (battle::FindFormationRoute(Navigation, World, AtGoal, Goal).status != battle::Status::Ok ||
+        if (!Redoubt && Route.Columns && (battle::FindFormationRoute(Navigation, World, AtGoal, Goal).status != battle::Status::Ok ||
             !battle::FormationRouteSegmentClear(World, AtGoal, Goal)))
             continue;
         Route.Path = std::move(Path.waypoints);
         Route.bReachable = true;
+        if (Redoubt)
+            Stations.push_back({Goal, battle::RedoubtStationFootprint(*Regiment, Route.Columns)});
     }
-    if (bGroup && Members.size() == 1)
-        return PreviewManeuver(World, Navigation, Reference, Begin, {}, false, bPreserveFacing);
-    if (bGroup && !Members.empty())
+    if (bGroup && !bSeparateRoutes && Members.size() == 1)
+        return PreviewManeuver(World, Navigation, Reference, Begin, {}, false, bPreserveFacing, Pending);
+    if (bGroup && !bSeparateRoutes && !Members.empty())
     {
         const auto Shared = battle::FindFormationGroupRoute(Navigation, World, Members, Translation);
         for (auto& Route : Routes)
@@ -1268,16 +1317,11 @@ std::vector<FTimePath> TimePaths(const battle::World& World, std::span<const FMa
         }
     return Paths;
 }
-}
+using FReservedPath = std::pair<battle::RegimentId, FTimePath>;
 
-void CheckManeuverConflicts(const battle::World& World, const battle::NavigationService& Navigation,
-    std::span<FManeuverRoute> Routes, battle::OrderType Type, battle::MovementPace Pace,
-    std::span<const battle::CommandEnvelope> Pending)
+std::vector<FReservedPath> PendingManeuverPaths(const battle::World& World, const battle::NavigationService& Navigation,
+    std::span<const FManeuverRoute> Routes, std::span<const battle::CommandEnvelope> Pending)
 {
-    if (Routes.empty() || (Pending.empty() && World.pending_orders.empty()) ||
-        std::ranges::any_of(Routes, [&](const auto& R) { return !R.bReachable ||
-            R.Path.size() != Routes.front().Path.size() || !ValidPlottedRoute(World, R); }))
-        return;
     std::map<battle::RegimentId, const battle::Order*> Latest;
     const auto Remember = [&](const battle::Order& Order)
     {
@@ -1297,9 +1341,7 @@ void CheckManeuverConflicts(const battle::World& World, const battle::Navigation
         if (Order->type == battle::OrderType::MoveTo || Order->type == battle::OrderType::FallBack)
             Groups[{Order->issuer, Order->delivery_tick, Order->maneuver_group,
                 Order->maneuver_group ? battle::RegimentId{} : Id}].push_back(Id);
-    if (Groups.empty())
-        return;
-    const auto Candidate = TimePaths(World, Routes, Type, Pace, 1.f);
+    std::vector<FReservedPath> Reserved;
     for (const auto& [Key, Members] : Groups)
     {
         const auto& First = *Latest.at(Members.front());
@@ -1322,17 +1364,101 @@ void CheckManeuverConflicts(const battle::World& World, const battle::Navigation
                     R.Path.push_back({P.position + (Regiment.pose.position - Lead.pose.position), Regiment.pose.yaw});
         }
         const auto DelayTicks = First.delivery_tick - std::min(First.delivery_tick, World.tick);
-        const auto Occupied = TimePaths(World, Other, First.type, First.pace,
+        auto Occupied = TimePaths(World, Other, First.type, First.pace,
             float(DelayTicks) / FRegimentBattlePlayback::StepsPerSecond);
+        for (size_t J = 0; J < Occupied.size(); ++J)
+            Reserved.emplace_back(Members[J], std::move(Occupied[J]));
+    }
+    return Reserved;
+}
+
+std::optional<FManeuverConflict> FirstConflict(const FTimePath& Path, std::span<const FReservedPath> Reserved)
+{
+    std::optional<FManeuverConflict> First;
+    for (const auto& [Id, Other] : Reserved)
+        if (const auto Hit = battle::FirstFormationRouteConflict(Path, Other);
+            Hit && (!First || Hit->seconds < First->Seconds))
+            First = FManeuverConflict{Id, Hit->position, Hit->seconds};
+    return First;
+}
+}
+
+void CheckManeuverConflicts(const battle::World& World, const battle::NavigationService& Navigation,
+    std::span<FManeuverRoute> Routes, battle::OrderType Type, battle::MovementPace Pace,
+    std::span<const battle::CommandEnvelope> Pending)
+{
+    for (auto& Route : Routes)
+    {
+        Route.WaitTicks = 0;
+        if (Route.TrafficConflict)
+        {
+            Route.TrafficConflict.reset();
+            Route.bReachable = true;
+        }
+    }
+    if (Routes.empty())
+        return;
+    const bool bSeparate = Routes.size() > 1 && Routes.front().bIndependentRoute;
+    if ((!bSeparate && Pending.empty() && World.pending_orders.empty()) ||
+        std::ranges::any_of(Routes, [&](const auto& R) { return !R.bReachable ||
+            (!bSeparate && R.Path.size() != Routes.front().Path.size()) || !ValidPlottedRoute(World, R); }))
+        return;
+    auto Reserved = PendingManeuverPaths(World, Navigation, Routes, Pending);
+    if (!bSeparate)
+    {
+        if (Reserved.empty())
+            return;
+        const auto Paths = TimePaths(World, Routes, Type, Pace, 1.f);
         for (size_t I = 0; I < Routes.size(); ++I)
-            for (size_t J = 0; J < Occupied.size(); ++J)
+            if ((Routes[I].TrafficConflict = FirstConflict(Paths[I], Reserved)))
+                Routes[I].bReachable = false;
+        return;
+    }
+
+    std::vector<FTimePath> Paths;
+    for (auto& Route : Routes)
+        Paths.emplace_back(std::move(TimePaths(World, {&Route, 1}, Type, Pace, 1.f).front()));
+    const auto External = Reserved.size();
+    // Try both entrance orders: the formation nearest the gate may have to leave its post first.
+    for (bool bReverse : {false, true})
+    {
+        Reserved.resize(External);
+        for (size_t J = 0; J < Routes.size(); ++J)
+        {
+            const size_t I = bReverse ? Routes.size() - 1 - J : J;
+            auto& Route = Routes[I];
+            auto Path = Paths[I];
+            Route.WaitTicks = 0;
+            Route.bReachable = true;
+            const auto Permanent = std::ranges::any_of(Reserved, [&](const auto& Entry) {
+                const auto& End = Entry.second.back();
+                return battle::RectanglesOverlap(Path.back().pose, Path.back().footprint, End.pose, End.footprint);
+            });
+            // Keep the preview responsive even when nobody can clear the entrance.
+            constexpr unsigned MaxWaitSeconds = 60;
+            while ((Route.TrafficConflict = FirstConflict(Path, Reserved)))
             {
-                const auto Hit = battle::FirstFormationRouteConflict(Candidate[I], Occupied[J]);
-                if (Hit && (!Routes[I].TrafficConflict || Hit->seconds < Routes[I].TrafficConflict->Seconds))
+                if (Permanent || Route.WaitTicks >= MaxWaitSeconds * FRegimentBattlePlayback::StepsPerSecond)
                 {
-                    Routes[I].TrafficConflict = FManeuverConflict{Members[J], Hit->position, Hit->seconds};
-                    Routes[I].bReachable = false;
+                    Route.bReachable = false;
+                    break;
                 }
+                Route.WaitTicks += FRegimentBattlePlayback::StepsPerSecond;
+                for (size_t K = 1; K < Path.size(); ++K)
+                    Path[K].seconds += 1.f;
+            }
+            if (!Route.bReachable)
+                break;
+            Reserved.emplace_back(Route.Id, std::move(Path));
+        }
+        if (Reserved.size() == External + Routes.size())
+            return;
+        if (!bReverse)
+            for (auto& Route : Routes)
+            {
+                Route.bReachable = true;
+                Route.TrafficConflict.reset();
+                Route.WaitTicks = 0;
             }
     }
 }
@@ -1358,10 +1484,10 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
     if (First)
         return FText::Format(LOCTEXT("ManeuverTraffic", "Через {0} с путь займёт полк №{1}."),
             FMath::RoundToInt(First->Seconds), First->Other.value);
-    if (Routes.empty() || (Type != battle::OrderType::MoveTo && Type != battle::OrderType::FallBack) ||
+    if (Checked.empty() || (Type != battle::OrderType::MoveTo && Type != battle::OrderType::FallBack) ||
         (Routes.size() > 1 && Type != battle::OrderType::MoveTo) ||
-        std::ranges::any_of(Routes, [&](const auto& R) { return !R.bReachable ||
-            R.Path.size() != Routes.front().Path.size() || !ValidPlottedRoute(World, R); }))
+        std::ranges::any_of(Checked, [&](const auto& R) { return !R.bReachable ||
+            (!R.bIndependentRoute && R.Path.size() != Routes.front().Path.size()) || !ValidPlottedRoute(World, R); }))
     {
         for (const auto& Route : Routes)
             if (const auto* Regiment = battle::FindRegiment(World, Route.Id))
@@ -1370,6 +1496,8 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
                 if (!Reason.IsEmpty())
                     return FText::Format(LOCTEXT("ManeuverBlocker", "{0} · {1}"), RegimentName(*Regiment), Reason);
             }
+        if (std::ranges::any_of(Routes, [](const auto& R) { return R.bRedoubtStation && !R.bReachable; }))
+            return LOCTEXT("RedoubtUnavailable", "Для этого строя нет свободной доступной позиции в редуте.");
         return LOCTEXT("ManeuverBlocked", "Для выбранного строя нет прохода.");
     }
     const auto* Officer = LivingBlueUnit(World, World.controlled);
@@ -1380,8 +1508,8 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
     if (std::ranges::any_of(Routes, [&](const auto& Route) { return std::ranges::find(Owned, Route.Id) == Owned.end(); }))
         return LOCTEXT("RegimentOutsideCommand", "Этот полк не подчиняется выбранному офицеру.");
 
-    const uint64 ManeuverGroup = Routes.size() > 1 ? Sequence + 1 : 0;
-    for (const auto& Route : Routes)
+    const uint64 ManeuverGroup = Routes.size() > 1 && !Routes.front().bIndependentRoute ? Sequence + 1 : 0;
+    for (const auto& Route : Checked)
     {
         if (const auto* Regiment = battle::FindRegiment(World, Route.Id);
             !World.scenario.rules.local_player_signals && IntendedFollow(World, *Regiment, Officer->id, Pending))
@@ -1407,9 +1535,24 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
         Order.maneuver_group = ManeuverGroup;
         Order.priority = battle::PlayerOrderPriority;
         Order.created_tick = World.tick;
-        Order.delivery_tick = World.tick + FRegimentBattlePlayback::StepsPerSecond;
+        Order.delivery_tick = World.tick + FRegimentBattlePlayback::StepsPerSecond + Route.WaitTicks;
+        if (Route.WaitTicks)
+        {
+            // A regiment may already be marching. Hold its plotted start until its turn to enter.
+            auto Hold = Command;
+            Hold.order.type = battle::OrderType::Hold;
+            Hold.order.point = Route.Start.position;
+            Hold.order.facing = Route.Start.yaw;
+            Hold.order.delivery_tick = World.tick;
+            Hold.order.move_columns.reset();
+            Pending.push_back({World.tick, Sequence++, std::move(Hold)});
+        }
         Pending.push_back({World.tick, Sequence++, Command});
     }
+    const auto LastDeparture = std::ranges::max_element(Checked, {}, &FManeuverRoute::WaitTicks);
+    if (LastDeparture != Checked.end() && LastDeparture->WaitTicks)
+        return FText::Format(LOCTEXT("ManeuverQueuedInSequence", "Приказ передан. Последний полк подождёт перед началом движения ещё {0} с."),
+            FMath::CeilToInt(float(LastDeparture->WaitTicks) / FRegimentBattlePlayback::StepsPerSecond));
     return FText::Format(LOCTEXT("ManeuverQueued", "Манёвр передаётся. Полков {0}."), Routes.size());
 }
 

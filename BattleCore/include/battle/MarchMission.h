@@ -79,6 +79,7 @@ class MarchMission {
                           bool regiment_tactics = false, MarchField field = {});
     const std::vector<MarchRegiment> &Regiments() const;
     bool EnemyFound() const;
+    bool IsRedoubtAt(Vec3) const;
     const std::optional<MarchEncounter> &Encounter() const;
     std::optional<std::vector<Pose>> PreviewWaypoint(RegimentId, Vec3) const;
     bool SetWaypoint(RegimentId, Vec3);

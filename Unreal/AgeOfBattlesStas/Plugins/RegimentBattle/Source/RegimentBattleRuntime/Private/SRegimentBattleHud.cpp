@@ -965,7 +965,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Advanced, ERegimentPlayerOrder::Pursue, LOCTEXT("PursueKey", "9"),
         LOCTEXT("PursueButton", "Преследовать бегущих"), LOCTEXT("PursueHelp", "Продолжить бой с отступающим противником."));
     AddOrder(Advanced, ERegimentPlayerOrder::Cover, LOCTEXT("CoverKey", "B"),
-        LOCTEXT("CoverButton", "Занять укрытие"), LOCTEXT("CoverHelp", "Выберите редут, каменную стену или изгородь."));
+        LOCTEXT("CoverButton", "Занять укрытие"), LOCTEXT("CoverHelp", "Выберите свободную позицию в редуте или укрытие у стены или изгороди. Линия покажет, где встанет полк."));
     AddOrder(Advanced, ERegimentPlayerOrder::Pace, LOCTEXT("PaceKey", "T"), FText::GetEmpty(),
         LOCTEXT("PaceHelp", "Переключить шаг, марш или бег."));
 

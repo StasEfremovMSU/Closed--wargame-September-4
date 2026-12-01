@@ -356,6 +356,33 @@ bool FRegimentPendingOfficerPreviewTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRedoubtManeuverTest, "RegimentBattle.ManeuverOrder.RedoubtStation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRedoubtManeuverTest::RunTest(const FString&)
+{
+    auto World = MakeOfficerOrderWorld();
+    if (!TestTrue(TEXT("Officer takes command"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
+        return false;
+    World.scenario.obstacles.push_back({-24.f, -8.f, -10.f, 8.f, false, battle::TerrainFeature::RedoubtInterior});
+    const battle::FlatNavigationService Navigation;
+    const battle::Vec3 Cursor{-16.f, 1.25f, 0.f};
+    auto Routes = RegimentOfficerOrders::PreviewManeuver(World, Navigation, {1}, Cursor, {}, false);
+    if (!TestTrue(TEXT("The move preview reaches a station"), Routes.size() == 1 && Routes[0].bReachable))
+        return false;
+    const auto& Route = Routes[0];
+    TestTrue(TEXT("The preview snaps to the station"), battle::Distance(Route.Goal.position, Cursor) > .01f);
+    TestTrue(TEXT("The route ends on the displayed station"), !Route.Path.empty() &&
+        battle::Distance(Route.Path.back().position, Route.Goal.position) < .001f);
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    RegimentOfficerOrders::QueueManeuver(World, Routes, battle::OrderType::MoveTo, battle::MovementPace::Run,
+        Pending, Sequence, Navigation);
+    TestTrue(TEXT("The officer sends the previewed destination"), Pending.size() == 1 &&
+        Pending.front().command.order.point == Route.Goal.position);
+    return !HasAnyErrors();
+}
+
 bool FRegimentManeuverOrderTest::RunTest(const FString&)
 {
     using namespace RegimentOfficerOrders;
@@ -648,11 +675,70 @@ bool FRegimentOfficerFollowSelectionTest::RunTest(const FString& Parameters)
     const battle::FlatNavigationService Navigation;
     {
         auto PreviewWorld = World;
+        battle::FindRegiment(PreviewWorld, {1})->pose.position = {0, -6, 0};
+        battle::FindRegiment(PreviewWorld, {3})->pose.position = {0, 6, 0};
+        PreviewWorld.scenario.obstacles.push_back({-36, -14, -12, 14, false, battle::TerrainFeature::RedoubtInterior});
+        const battle::Vec3 Interior{-23, 0, 0};
+        const auto Routes = PreviewManeuver(PreviewWorld, Navigation, {1}, Interior, {}, true);
+        if (!TestTrue(TEXT("A group can preview two distinct posts"), Routes.size() == 2 &&
+            Routes[0].bReachable && Routes[1].bReachable && Routes[0].Goal.position != Routes[1].Goal.position))
+            return false;
+        std::vector<battle::CommandEnvelope> Commands;
+        uint64 Next = 10;
+        QueueManeuver(PreviewWorld, Routes, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+            Commands, Next, Navigation);
+        TestEqual(TEXT("Both regiments can follow their own paths to their posts"),
+            std::ranges::count_if(Commands, [](const auto& E) { return E.command.order.type == battle::OrderType::MoveTo &&
+                !E.command.order.maneuver_group; }), std::ptrdiff_t(2));
+        const auto First = PreviewManeuver(PreviewWorld, Navigation, {1}, Interior, {}, false);
+        Commands.clear();
+        QueueManeuver(PreviewWorld, First, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+            Commands, Next, Navigation);
+        const auto Second = PreviewManeuver(PreviewWorld, Navigation, {3}, Interior, {}, false, false, Commands);
+        TestTrue(TEXT("The preview reserves a post before the first order is transmitted"),
+            First.size() == 1 && Second.size() == 1 && First[0].bReachable && Second[0].bReachable &&
+            First[0].Goal.position != Second[0].Goal.position);
+    }
+    {
+        auto PreviewWorld = World;
         // The two independently plotted orders intersect halfway along each route.
         battle::FindRegiment(PreviewWorld, {1})->pose.position = {-5, 0, 0};
         battle::FindRegiment(PreviewWorld, {3})->pose.position = {0, -5, 0};
         auto Across = PreviewManeuver(PreviewWorld, Navigation, {1}, {5, 0, 0}, {}, false);
         auto Crossing = PreviewManeuver(PreviewWorld, Navigation, {3}, {0, 5, 0}, {}, false);
+        if (Across.empty() || Crossing.empty())
+            return false;
+        std::vector<FManeuverRoute> GroupRoutes{Across.front(), Crossing.front()};
+        for (auto& Route : GroupRoutes)
+            Route.bIndependentRoute = true;
+        std::vector<battle::CommandEnvelope> GroupOrders;
+        uint64 GroupSequence = 1;
+        CheckManeuverConflicts(PreviewWorld, Navigation, GroupRoutes, battle::OrderType::MoveTo,
+            battle::MovementPace::Walk, {});
+        QueueManeuver(PreviewWorld, GroupRoutes, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+            GroupOrders, GroupSequence, Navigation);
+        if (TestEqual(TEXT("One gesture queues two moves and the temporary hold"), GroupOrders.size(), size_t(3)))
+        {
+            const auto& Lead = GroupOrders[0].command.order;
+            const auto& Hold = GroupOrders[1].command.order;
+            const auto& Waiting = GroupOrders[2].command.order;
+            TestTrue(TEXT("The crossing member waits until the first footprint passes"),
+                Hold.type == battle::OrderType::Hold && Hold.delivery_tick == PreviewWorld.tick &&
+                Hold.recipient == Waiting.recipient && Hold.point == GroupRoutes[1].Start.position &&
+                Waiting.delivery_tick > Lead.delivery_tick && Waiting.delivery_tick - Lead.delivery_tick == GroupRoutes[1].WaitTicks);
+            TestTrue(TEXT("Both orders retain their assigned destinations"),
+                Lead.point == GroupRoutes[0].Goal.position && Waiting.point == GroupRoutes[1].Goal.position);
+        }
+        GroupRoutes[1].Goal = GroupRoutes[0].Goal;
+        GroupRoutes[1].Path.back() = GroupRoutes[1].Goal;
+        CheckManeuverConflicts(PreviewWorld, Navigation, GroupRoutes, battle::OrderType::MoveTo,
+            battle::MovementPace::Walk, {});
+        TestTrue(TEXT("A permanently occupied destination marks the group conflict"),
+            std::ranges::any_of(GroupRoutes, [](const auto& R) { return !R.bReachable && R.TrafficConflict; }));
+        GroupOrders.clear();
+        QueueManeuver(PreviewWorld, GroupRoutes, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+            GroupOrders, GroupSequence, Navigation);
+        TestTrue(TEXT("A blocked group does not submit a partial order"), GroupOrders.empty());
         std::vector<battle::CommandEnvelope> Commands;
         uint64 Next = 10;
         QueueManeuver(PreviewWorld, Across, battle::OrderType::MoveTo, battle::MovementPace::Walk,
