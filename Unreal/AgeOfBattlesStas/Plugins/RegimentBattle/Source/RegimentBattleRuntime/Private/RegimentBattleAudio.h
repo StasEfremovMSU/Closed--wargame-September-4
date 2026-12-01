@@ -7,6 +7,9 @@ class UAudioComponent;
 class USoundAttenuation;
 class USoundWave;
 class UWorld;
+struct FRegimentEraFaction;
+struct FMissionRosterEntry;
+namespace battle { struct UnitSpec; }
 
 enum class ERegimentSound : uint8
 {
@@ -16,8 +19,12 @@ enum class ERegimentSound : uint8
     GrassWalk, GrassRun, GravelWalk, GravelRun, MudWalk, MudRun, Gear,
     March, HorseWalk, HorseGallop,
     KettleSignal, CornuSignal, AulosSignal, FifeSignal, ConchSignal, CarnyxSignal, ZurnaSignal,
+    FlintlockMusket, BakerRifle, SixPounder, TwelvePounder,
     Count
 };
+
+bool RegimentUsesBakerRifles(const FRegimentEraFaction& Faction, const FMissionRosterEntry& Entry);
+ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerRifles);
 
 class FRegimentBattleAudio
 {

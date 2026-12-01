@@ -7,6 +7,7 @@
 #include "Math/Color.h"
 #include "Misc/Guid.h"
 #include "Misc/Optional.h"
+#include "UObject/NameTypes.h"
 #include "RegimentMissionRoster.h"
 
 enum class ERegimentEraRole : uint8 { Swords, Archers, Spearmen, Mounted, Count };
@@ -26,6 +27,7 @@ struct FRegimentMountedJavelin
 
 struct FRegimentEraTroop
 {
+    FName ArchetypeId;
     FString Name;
     FString Description;
     float Health = 1.f;

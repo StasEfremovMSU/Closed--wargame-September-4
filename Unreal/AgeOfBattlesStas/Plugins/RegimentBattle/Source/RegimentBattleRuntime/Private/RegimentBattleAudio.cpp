@@ -9,6 +9,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "RegimentAudioSettings.h"
+#include "RegimentEraCatalog.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
 #include "Sound/SoundWaveProcedural.h"
@@ -111,7 +112,15 @@ constexpr FCue Cues[] = {
     {TEXT("fife_signal"), EBus::Commands, .40f, 40, 2, 1400., Field, {}, ESignalTone::Fife},
     {TEXT("conch_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Conch},
     {TEXT("carnyx_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Carnyx},
-    {TEXT("zurna_signal"), EBus::Commands, .42f, 40, 2, 1400., Field, {}, ESignalTone::Zurna}
+    {TEXT("zurna_signal"), EBus::Commands, .42f, 40, 2, 1400., Field, {}, ESignalTone::Zurna},
+    {TEXT("flintlock"), EBus::Combat, .46f, 18, 3, 1050., Distant,
+        {TEXT("Combat/Flintlock_Musket_01"), TEXT("Combat/Flintlock_Musket_02")}},
+    {TEXT("baker_rifle"), EBus::Combat, .46f, 18, 3, 1050., Distant,
+        {TEXT("Combat/Baker_Rifle_01"), TEXT("Combat/Baker_Rifle_02")}},
+    {TEXT("six_pounder"), EBus::Combat, .62f, 21, 3, 1050., Distant,
+        {TEXT("Combat/Six_Pounder_01"), TEXT("Combat/Six_Pounder_02")}},
+    {TEXT("twelve_pounder"), EBus::Combat, .69f, 21, 3, 1050., Distant,
+        {TEXT("Combat/Twelve_Pounder_01"), TEXT("Combat/Twelve_Pounder_02")}}
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -220,6 +229,21 @@ bool ShouldProbe()
     static const bool bProbe = FParse::Param(FCommandLine::Get(), TEXT("RegimentAudioProbe"));
     return bProbe;
 }
+}
+
+bool RegimentUsesBakerRifles(const FRegimentEraFaction& Faction, const FMissionRosterEntry& Entry)
+{
+    const auto* Infantry = Faction.InfantryProfiles.Find(Entry.InfantryProfile);
+    const auto* Troop = Infantry ? &Infantry->Troop : RegimentEraCatalog::RangedTroop(Faction, Entry.RangedClass);
+    static const FName BakerRifles(TEXT("baker_rifles"));
+    return Troop && Troop->ArchetypeId == BakerRifles;
+}
+
+ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerRifles)
+{
+    if (Unit.platform == battle::BattlePlatform::FieldGun)
+        return Unit.field_gun_class == battle::FieldGunClass::Light ? ERegimentSound::SixPounder : ERegimentSound::TwelvePounder;
+    return bBakerRifles ? ERegimentSound::BakerRifle : ERegimentSound::FlintlockMusket;
 }
 
 FRegimentBattleAudio::FRegimentBattleAudio() = default;
@@ -460,6 +484,34 @@ void FRegimentBattleAudio::UpdateAmbience(UWorld& World, const TOptional<FVector
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNapoleonicShotsTest, "RegimentAudio.NapoleonicShots",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentNapoleonicShotsTest::RunTest(const FString&)
+{
+    TSet<FString> SamplesSeen;
+    for (const TCHAR* Name : {TEXT("flintlock"), TEXT("baker_rifle"), TEXT("six_pounder"), TEXT("twelve_pounder")})
+    {
+        int32 Variants = 0;
+        for (const FCue& Cue : Cues)
+            if (FCString::Strcmp(Cue.Name, Name) == 0)
+                for (const TCHAR* Path : Cue.Assets)
+                    if (Path)
+                    {
+                        TestFalse(FString(Path) + TEXT(" belongs to one weapon"), SamplesSeen.Contains(Path));
+                        SamplesSeen.Add(Path);
+                        if (const USoundWave* Wave = LoadWave(Path); TestNotNull(Path, Wave))
+                        {
+                            TestEqual(FString(Path) + TEXT(" is spatial mono"), Wave->NumChannels, 1);
+                            TestFalse(FString(Path) + TEXT(" is a single discharge"), Wave->bLooping);
+                            ++Variants;
+                        }
+                    }
+        TestTrue(FString(Name) + TEXT(" has at least two playable shot variants"), Variants >= 2);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattleAudioCatalogTest, "RegimentAudio.RecordedCatalog",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

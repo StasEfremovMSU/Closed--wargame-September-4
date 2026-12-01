@@ -1282,6 +1282,7 @@ struct FRegimentBattleSession
         return {EraId, Faction ? FStringView(Faction->Id) : FStringView()};
     }
     const FRegimentEraTroop* MountedProfiles[MissionRosterCapacity] = {};
+    bool BakerRifles[MissionRosterCapacity] = {};
     bool bAncient = false;
     TOptional<FRegimentBattleOpening> Opening;
     TUniquePtr<battle::NavigationService> Navigation;
@@ -2113,7 +2114,15 @@ struct FRegimentBattleSession
                     break;
                 }
                 if (Sound == ERegimentSound::Cannon || Sound == ERegimentSound::Musket)
+                {
                     LastGunpowderAudioTick = Event.tick;
+                    if (EraId == TEXT("napoleonic"))
+                    {
+                        const bool bRifle = Unit->regiment && Unit->regiment.value <= MissionRosterCapacity &&
+                            BakerRifles[Unit->regiment.value - 1];
+                        Sound = RegimentNapoleonicShot(*Unit, bRifle);
+                    }
+                }
                 break;
             case EventKind::Hit:
             {
@@ -2843,6 +2852,8 @@ bool ARegimentBattleField::StartBattle()
             for (int32 Slot = 0; Slot < MissionRosterCapacity; ++Slot)
             {
                 const auto* Faction = Session->Factions[MissionTeam(Slot)];
+                if (bNapoleonic && Faction)
+                    Session->BakerRifles[Slot] = RegimentUsesBakerRifles(*Faction, Roster[Slot]);
                 if (Faction && Roster[Slot].bCavalry)
                     Session->MountedProfiles[Slot] = RegimentEraCatalog::MountedTroop(*Faction, Roster[Slot].MountedClass);
                 if (Session->bAncient || bNapoleonic)

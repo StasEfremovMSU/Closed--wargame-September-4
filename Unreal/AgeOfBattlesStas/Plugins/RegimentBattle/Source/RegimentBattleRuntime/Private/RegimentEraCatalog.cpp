@@ -270,6 +270,7 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
         const FManifestObject Data{*Value->AsObject(), Path, Root.Error};
 
         FRegimentEraTroop Troop;
+        Troop.ArchetypeId = FName(*Id);
         if (!Data.DisplayText(TEXT("name"), Troop.Name, MaxNameLength) ||
             !Data.Float(TEXT("health"), 0.001, 10000, Troop.Health) ||
             !Data.Float(TEXT("speed"), 0, 50, Troop.Speed) ||

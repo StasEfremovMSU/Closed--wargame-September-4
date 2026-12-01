@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "RegimentBattleAudio.h"
+#include "RegimentEraCatalog.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
 #include "Sound/SoundWaveProcedural.h"
@@ -196,6 +197,64 @@ bool FRegimentRecordedCombatSeparationTest::RunTest(const FString&)
     TestTrue(TEXT("River is a positional ambience source"), bWater);
     TestTrue(TEXT("The melee bed is anchored to the active contact"), bMelee);
     TestFalse(TEXT("A battle with no shots plays no powder bed"), bPowder);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpatialNapoleonicShotsTest, "RegimentAudio.SpatialNapoleonicShots",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSpatialNapoleonicShotsTest::RunTest(const FString&)
+{
+    UWorld* World = FindPlayingWorld();
+    const auto* Era = RegimentEraCatalog::Find(TEXT("napoleonic"));
+    if (!TestNotNull(TEXT("Playing world"), World) || !TestNotNull(TEXT("Napoleonic module"), Era))
+        return false;
+    const auto* British = RegimentEraCatalog::FindFaction(*Era, TEXT("britain"));
+    if (!TestNotNull(TEXT("British roster"), British))
+        return false;
+    FMissionRosterEntry Entry;
+    Entry.RangedClass = ERegimentRangedClass::Musket;
+    TestTrue(TEXT("British specialist ranged option uses Baker rifles"), RegimentUsesBakerRifles(*British, Entry));
+    Entry.InfantryProfile = TEXT("british_line");
+    const bool bLineRifle = RegimentUsesBakerRifles(*British, Entry);
+    TestFalse(TEXT("Explicit line infantry overrides the specialist ranged option"), bLineRifle);
+    Entry.InfantryProfile = TEXT("british_light");
+    Entry.RangedClass = ERegimentRangedClass::FactionDefault;
+    const bool bLightRifle = RegimentUsesBakerRifles(*British, Entry);
+    TestTrue(TEXT("95th Rifles infantry profile uses Baker rifles"), bLightRifle);
+
+    battle::UnitSpec Infantry;
+    Infantry.ranged_weapon = battle::RangedWeapon::Musket;
+    battle::UnitSpec LightGun, HeavyGun;
+    LightGun.platform = HeavyGun.platform = battle::BattlePlatform::FieldGun;
+    LightGun.field_gun_class = battle::FieldGunClass::Light;
+    HeavyGun.field_gun_class = battle::FieldGunClass::Heavy;
+    const struct { ERegimentSound Cue; const TCHAR* Prefix; } Examples[] = {
+        {RegimentNapoleonicShot(Infantry, bLineRifle), TEXT("Flintlock_Musket_")},
+        {RegimentNapoleonicShot(Infantry, bLightRifle), TEXT("Baker_Rifle_")},
+        {RegimentNapoleonicShot(LightGun, false), TEXT("Six_Pounder_")},
+        {RegimentNapoleonicShot(HeavyGun, false), TEXT("Twelve_Pounder_")}
+    };
+    FVector Listener;
+    FRotator Facing;
+    World->GetFirstPlayerController()->GetPlayerViewPoint(Listener, Facing);
+    FRegimentBattleAudio Audio;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Examples); ++Index)
+    {
+        const auto& Example = Examples[Index];
+        const FVector Position = Listener + FVector(100. + Index * 30., 140., 0.);
+        Audio.Play(*World, Example.Cue, Position, 8920 + Index, 141);
+        bool bPlaying = false;
+        for (TObjectIterator<UAudioComponent> Voice; Voice; ++Voice)
+            if (Voice->GetWorld() == World && Voice->IsPlaying() && Voice->GetComponentLocation().Equals(Position, .1) &&
+                Voice->GetSound() && Voice->GetSound()->GetName().StartsWith(Example.Prefix))
+            {
+                const auto* Attenuation = Voice->GetAttenuationSettingsToApply();
+                bPlaying = Attenuation && Attenuation->bSpatialize && Attenuation->bAttenuate;
+                break;
+            }
+        TestTrue(FString(Example.Prefix) + TEXT(" plays at the firing unit"), bPlaying);
+    }
     return !HasAnyErrors();
 }
 
