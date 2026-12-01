@@ -1,4 +1,5 @@
-"""Check the launch contract without collecting episodes or fitting weights."""
+"""Check the launch contract with a small native collection and no weight fitting."""
+import csv
 import json
 import subprocess
 import sys
@@ -30,6 +31,28 @@ class FirearmsTest(unittest.TestCase):
             self.assertAlmostEqual(float(row["panic_fraction"]), 0.52 if northern else 0.5)
         for split, expected in (("train", 7), ("validation", 2), ("holdout", 2)):
             self.assertEqual(sum(r["split"] == split for r in rows), expected)
+
+    def test_all_collection_maps_supply_rows_and_blocks_preserve_calibration(self):
+        profile = runner.load_profile(TRAINER)
+        with tempfile.TemporaryDirectory() as tmp:
+            seeds = []
+            for block in (0, 1):
+                output = Path(tmp) / str(block)
+                args = [TRAINER, "collect-firearms-v3", output, "2", "4"]
+                if block:
+                    args.append(f"--seed-block={block}")
+                subprocess.run([*args, runner.CONTENT / "HistoricalPresets"], check=True)
+                path = output / "rollouts.csv"
+                runner.check_rollouts(path, profile)
+                with path.open(newline="") as stream:
+                    seeds.append({(r["split"], r["family"], r["seed"]) for r in csv.DictReader(stream)})
+            for split in ("train", "validation"):
+                old, new = ({key for key in group if key[0] == split} for group in seeds)
+                self.assertTrue(old and new)
+                if split == "train":
+                    self.assertTrue(old.isdisjoint(new))
+                else:
+                    self.assertEqual(old, new)
 
     def test_foreign_map_and_wrong_split_rejected_before_fit(self):
         profile = [{"family": "Poltava", "split": "train"}, {"family": "Marengo", "split": "validation"}]

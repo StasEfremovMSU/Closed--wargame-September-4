@@ -41,6 +41,7 @@ struct Family {
     Doctrine doctrine{};
     std::optional<TerrainHill> hill{};
     std::optional<Rules> preset_rules{};
+    Vec3 sector_center{};
 };
 const std::array TrainFamilies{
     Family{"open_duel", {{-3, 0, 0}, 0}, {{4, 0, 0}, Pi}, {{-5, 8, 0}, 0}, {}, {}, false, false},
@@ -365,7 +366,15 @@ std::vector<Family> LoadFirearmsFamilies(const std::filesystem::path &directory)
         const auto doctrine = map.era == "great_northern_war" ? Doctrine::GreatNorthernWar : Doctrine::Napoleonic;
         result.push_back(BattlefieldSector(map.name, map.terrain, doctrine, {-17, -3, 0},
             {14, -2, 0}, {-21, 12, 0}, {15, 15, 0}, field->second.first));
-        result.back().preset_rules = field->second.second;
+        auto &family = result.back();
+        family.preset_rules = field->second.second;
+        // The central exercise intersects the Poltava banks and the Kliszow marsh.
+        // Move the entire exercise, including its local navigation window, on these maps.
+        if (map.terrain == MarchTerrain::Poltava || map.terrain == MarchTerrain::Kliszow) {
+            family.sector_center.y = 36.f;
+            for (auto *pose : {&family.lead, &family.primary, &family.wing, &family.alternate})
+                pose->position = pose->position + family.sector_center;
+        }
     }
     return result;
 }
@@ -893,7 +902,7 @@ JobOutput SimulateCommitment(const Job &job, const c::GroupPolicy *model, bool e
     if (!created)
         throw std::runtime_error("BattleCore rejected scenario: " + std::string(job.family->name));
     const auto &initial = created.value;
-    const GridNavigationService grid(scenario.obstacles, 1.5f, 49, 49, {-36, -36, 0});
+    const GridNavigationService grid(scenario.obstacles, 1.5f, 49, 49, job.family->sector_center + Vec3{-36, -36, 0});
     const FlatNavigationService flat;
     const auto &nav = scenario.obstacles.empty() ? static_cast<const NavigationService &>(flat)
                                                  : static_cast<const NavigationService &>(grid);
@@ -1076,7 +1085,7 @@ int main(int argc, char **argv) {
                                 mode == "evaluate-historical";
         constexpr std::string_view BlockArgument = "--seed-block=";
         const std::string_view tail = argc > 5 ? argv[argc - 1] : "";
-        const bool has_block = fifth_round && tail.starts_with(BlockArgument);
+        const bool has_block = (fifth_round || firearms_collect) && tail.starts_with(BlockArgument);
         const char *block = has_block ? argv[--argc] + BlockArgument.size() : nullptr;
         const bool use_weights = evaluate ||
             ((collect_third_round || collect_fourth_round || collect_fifth_round) && argc == 6);
@@ -1101,6 +1110,9 @@ int main(int argc, char **argv) {
         const auto seeds = parse_count(argv[3], 500);
         const auto workers = parse_count(argv[4], 32);
         const uint64_t offset = fifth_round ? 1'000'000ULL * (block ? parse_count(block, 1000) : 1) : 0;
+        // A new collection block changes training episodes only; calibration stays paired.
+        const uint64_t firearms_offset = firearms_collect && block
+            ? 100'000'000ULL + 1'000'000ULL * parse_count(block, 1000) : 0;
         std::optional<c::GroupPolicy> model;
         if (use_weights) {
             std::ifstream weights(argv[5]);
@@ -1130,7 +1142,8 @@ int main(int argc, char **argv) {
                 if (!selected)
                     continue;
                 // Disjoint seeds for data collection, paired validation and final evaluation.
-                const uint64_t base = (firearms_collect ? 10000000ULL : 20000000ULL) + i * 10000;
+                const uint64_t base = (firearms_collect ? 10000000ULL : 20000000ULL) + i * 10000 +
+                    (map.split == "train" ? firearms_offset : 0);
                 for (unsigned j = 0; j < seeds * map.train_multiplier; ++j)
                     jobs.push_back({&firearms_families[i], base + j, map.split});
             }
