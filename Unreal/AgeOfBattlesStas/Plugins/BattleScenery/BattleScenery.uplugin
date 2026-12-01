@@ -1,0 +1,10 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.0",
+  "FriendlyName": "Age of Battles Scenery",
+  "Description": "Modular battlefield scenery and review levels.",
+  "Category": "Content",
+  "CanContainContent": true,
+  "EnabledByDefault": true
+}

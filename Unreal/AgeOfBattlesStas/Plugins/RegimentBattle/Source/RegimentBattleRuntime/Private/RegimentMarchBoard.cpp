@@ -1,4 +1,5 @@
 #include "RegimentMarchBoard.h"
+#include "RegimentFieldScenery.h"
 #include "RegimentGrassPresentation.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentLandscapePresentation.h"
@@ -261,7 +262,8 @@ void AddTree(TArray<FShapeBatch>& Batches, FRandomStream& Random, const FVector&
         {Crown * (bLayered ? .78 : 1.0), Crown * Random.FRandRange(.72f, .94f), .64 * Height}, Lean);
 }
 
-void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const battle::TerrainHill* Hill = nullptr)
+void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const battle::TerrainHill* Hill = nullptr,
+                 FRegimentFieldScenery* Scenery = nullptr)
 {
     const FVector2D Groves[] =
     {
@@ -280,12 +282,20 @@ void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const b
             const double Y = Grove.Y * VerticalScale + Random.FRandRange(-325.0f, 325.0f);
             const double Height = Random.FRandRange(235.0f, 550.0f);
             const double Ground = Hill ? Cm * battle::HillHeight(*Hill, {float(X / Cm), float(Y / Cm), 0.f}) : 0.0;
-            AddTree(Batches, Random, {X, Y, Ground}, Height, true, true);
+            if (Scenery)
+            {
+                if (Index % 3 == 0)
+                    Scenery->Place(Index == 0 ? TEXT("WoodEdgeSparse") : TEXT("WoodEdgeOpening"), {X, Y, Ground - 5.},
+                                   Random.FRandRange(-180.f, 180.f), FVector(Height / 500.));
+            }
+            else
+                AddTree(Batches, Random, {X, Y, Ground}, Height, true, true);
         }
     }
 }
 
-TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround)
+TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround,
+                                     FRegimentFieldScenery* Scenery)
 {
     TArray<FShapeBatch> Batches;
     const auto Crossings = battle::MarchCrossingsFor(Terrain);
@@ -343,18 +353,29 @@ TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::March
         if (NearCrossing(Y, 500.0))
             continue;
         const double Bank = Index % 2 == 0 ? -RiverHalfWidth : RiverHalfWidth;
+        if (Scenery && Index % 3 == 0 && !std::ranges::any_of(Crossings, [Y](const auto& O) {
+                return FMath::Abs(Y - Cm * O.y) < Cm * O.half_width + 320.;
+            }))
+        {
+            Scenery->Place(TEXT("Sedge"), {Bank, Y, -20.}, Index * 37.);
+            Scenery->Place(Index % 2 ? TEXT("Sandbar") : TEXT("Riverbank"), {Bank, Y, -35.}, Bank < 0 ? -90. : 90.,
+                           {1., .52, .62});
+            continue;
+        }
         AddShape(Batches, EShape::Sphere, EBoardColor::Stone, {Bank, Y, -13.0},
             {Shore.FRandRange(65.0f, 135.0f), Shore.FRandRange(45.0f, 118.0f), 55.0});
     }
 
     for (const auto& Opening : Crossings)
     {
-        if (Opening.ford)
+        if (Scenery)
+            Scenery->Crossing(Opening);
+        else if (Opening.ford)
             AddFord(Batches);
         else
             AddBridge(Batches, Opening.y * 100.0);
     }
-    AddWoodland(Batches, Field);
+    AddWoodland(Batches, Field, nullptr, Scenery);
     return Batches;
 }
 
@@ -379,7 +400,8 @@ void AddHedge(TArray<FShapeBatch>& Batches, const battle::Obstacle& Hedge)
     }
 }
 
-TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyLake)
+TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyLake,
+                                        FRegimentFieldScenery* Scenery)
 {
     TArray<FShapeBatch> Batches;
     const double BoardHalfWidth = Cm * Field.HalfWidth();
@@ -406,7 +428,12 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
         for (int32 Index = 0; Index < ShoreCount; ++Index)
         {
             const double X = Shore.FRandRange(-ShoreLimit, ShoreLimit);
-            if (Index % 3 == 0)
+            if (Scenery && Index % 7 == 0)
+            {
+                Scenery->Place(TEXT("Riverbank"), {X, BankY, -38.}, 180., {1.1, .58, .65});
+                Scenery->Place(TEXT("Sedge"), {X + 65., BankY - 42., -12.}, Index * 31.);
+            }
+            else if (Index % 3 == 0)
                 AddShape(Batches, EShape::Cone, EBoardColor::Reed, {X, BankY, 14.0}, {57.0, 42.0, 38.0});
         }
         return Batches;
@@ -445,7 +472,8 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
     return Batches;
 }
 
-TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::MarchField Field)
+TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::MarchField Field,
+                                        FRegimentFieldScenery* Scenery)
 {
     using T = battle::TerrainFeature;
     TArray<FShapeBatch> Batches;
@@ -471,6 +499,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         const double SizeX = Cm * (Area.max_x - Area.min_x);
         const double SizeY = Cm * (Area.max_y - Area.min_y);
         const double Z = Ground(X, Y);
+        if (Scenery && Scenery->TerrainArea(Terrain, Area, Areas, [&](const FVector2D& P) { return Ground(P.X, P.Y); }))
+            continue;
         switch (Area.feature)
         {
         case T::Forest:
@@ -495,6 +525,25 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
                 const double Tz = Ground(Tx, Ty);
                 const bool bConifer = bSengokuWood ? Index % 5 != 3 : bBorodino && Index % 5 == 4;
                 const double Height = Random.FRandRange(bBatteryCopse ? 490.f : 310.f, bBorodino ? 650.f : 690.f);
+                if (Scenery && !bSengokuWood && !bBatteryCopse && Terrain != Map::Narva && Terrain != Map::Fraustadt)
+                {
+                    if (Index % 3 == 0)
+                    {
+                        const bool AtEdge = FMath::Max(FMath::Abs(Sample.X), FMath::Abs(Sample.Y)) > .31;
+                        const FName Mesh = AtEdge ? (Index % 2 ? TEXT("WoodEdgeOpening") : TEXT("WoodEdgeSparse"))
+                                                  : TEXT("WoodEdgeDense");
+                        const bool Occupied = std::ranges::any_of(Areas, [&](const battle::Obstacle& Other) {
+                            return (Other.feature == T::Barrier || Other.feature == T::Road ||
+                                    Other.feature == T::River) &&
+                                   Tx >= Cm * Other.min_x - 320. && Tx <= Cm * Other.max_x + 320. &&
+                                   Ty >= Cm * Other.min_y - 320. && Ty <= Cm * Other.max_y + 320.;
+                        });
+                        if (!Occupied)
+                            Scenery->Place(Mesh, {Tx, Ty, Tz - 7.}, Random.FRandRange(-180.f, 180.f),
+                                           FVector(Height / 530.));
+                    }
+                    continue;
+                }
                 AddTree(Batches, Random, {Tx, Ty, Tz}, Height,
                     bConifer, bConifer && (bBorodino || Index % 3 == 0), true);
             }
@@ -755,6 +804,7 @@ struct FSurroundingLandscape
     TArray<EBoardColor> Materials;
     TArray<FShapeBatch> Groves;
     TArray<FShapeBatch> Landmarks;
+    FRegimentFieldScenery Scenery;
     TArray<FShapeBatch> Village;
     UE::Geometry::FDynamicMesh3 VillageRoads;
 };
@@ -1033,8 +1083,9 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 }
 
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
-    const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
-    bool bSurveyLake = false)
+                                               const UE::Geometry::FDynamicMesh3* Core,
+                                               std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
+                                               bool bSurveyLake = false, bool bFieldScenery = false)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -1274,7 +1325,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Side = Mesh.GetVertex(Vertices[U >= V ? Lower + 1 : Upper]).Z;
         return A + (B - A) * FMath::Min(U, V) + (Side - A) * FMath::Abs(U - V);
     };
-    Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
+    if (bFieldScenery)
+        Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
+    else
+        Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
     const bool bVillage = Terrain == T::Borodino;
     const FVector2D VillageCenter = BorodinoVillageCenter(HalfExtent);
     if (bVillage)
@@ -1313,6 +1367,14 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             const double Height = Random.FRandRange(410.f, 830.f);
             const double Crown = Height * Random.FRandRange(.53f, .72f);
             const double Root = RenderedHeight(Point);
+            if (bFieldScenery && !bSnow && !bConifers && Distance < 28000.)
+            {
+                if (Tree % 2 == 0)
+                    Result.Scenery.Place(Tree % 3 ? TEXT("WoodEdgeSparse") : TEXT("WoodEdgeDense"),
+                                         FVector(Point, Root - 10.), Angle * 180. / UE_DOUBLE_PI + 17. * Tree,
+                                         FVector(Height / 530.));
+                continue;
+            }
             const EBoardColor Color = bSnow ? EBoardColor::WinterTrees :
                 Distance > 21000.0 ? EBoardColor::DistantTrees : (Tree % 3 == 0 ? EBoardColor::PineLight : EBoardColor::Pine);
             const auto CrownShape = bConifers || (Terrain == T::Borodino && Tree == 4) ? EShape::Cone
@@ -1723,15 +1785,15 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
 }
 
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
-    bool bSurveyLake = false)
+                                bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr)
 {
     if (Terrain == battle::MarchTerrain::Cannae || Terrain == battle::MarchTerrain::Peipus)
-        return MakeHistoricTerrain(Terrain, Field, bSurveyLake);
+        return MakeHistoricTerrain(Terrain, Field, bSurveyLake, Scenery);
     if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge)
-        return MakeRiverTerrain(Terrain, Field, bSurveyGround);
+        return MakeRiverTerrain(Terrain, Field, bSurveyGround, Scenery);
 
     if (battle::MarchUsesDetailedTerrain(Terrain))
-        return MakeDetailedTerrain(Terrain, Field);
+        return MakeDetailedTerrain(Terrain, Field, Scenery);
 
     TArray<FShapeBatch> Batches;
     const double BoardHalfWidth = Cm * Field.HalfWidth();
@@ -1743,7 +1805,7 @@ TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField
     AddBox(Batches, EBoardColor::Rim, {0.0, 0.0, -378.0}, {Width + 95.0, Depth + 95.0, 50.0});
     if (const auto Hill = battle::MarchHill(Terrain, Field))
     {
-        AddWoodland(Batches, Field, &*Hill);
+        AddWoodland(Batches, Field, &*Hill, Scenery);
         return Batches;
     }
     if (bWalls)
@@ -1751,8 +1813,10 @@ TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField
 
     if (bWalls)
     {
-        for (const auto& Wall : battle::MarchObstacles(Terrain, Field))
-            if (Wall.feature == battle::TerrainFeature::Hedge)
+        const auto Walls = battle::MarchObstacles(Terrain, Field);
+        for (const auto& Wall : Walls)
+            if (Wall.feature == battle::TerrainFeature::Hedge &&
+                !(Scenery && Scenery->TerrainArea(Terrain, Wall, Walls, [](const FVector2D&) { return 0.; })))
                 AddHedge(Batches, Wall);
     }
     else if (!bSurveyGround)
@@ -1766,7 +1830,7 @@ TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField
                     {Side * 500.0, Y, .6}, {Width - 2000.0, 98.0, 2.0}, Side * 1.0);
             }
     }
-    AddWoodland(Batches, Field);
+    AddWoodland(Batches, Field, nullptr, Scenery);
     return Batches;
 }
 
@@ -1954,6 +2018,32 @@ struct FRegimentMarchBoard::FScene
         return Visual;
     }
 
+    void AddFieldScenery(USceneComponent& Parent, FBoardVisual& Visual, const FRegimentFieldScenery& Layout,
+                         bool bDistant = false) const
+    {
+        AActor* Actor = Parent.GetOwner();
+        for (const auto& Entry : Layout.Instances)
+        {
+            const FString Name = Entry.Key.ToString();
+            const FString Path = FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *Name);
+            UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path);
+            if (!ensureMsgf(Mesh, TEXT("Missing field scenery %s"), *Path))
+                continue;
+            auto* Component = NewObject<UInstancedStaticMeshComponent>(Actor, NAME_None, RF_Transient);
+            Component->SetMobility(EComponentMobility::Movable);
+            Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Component->SetCanEverAffectNavigation(false);
+            if (bDistant)
+                ConfigureLandscapePrimitive(*Component);
+            Component->SetStaticMesh(Mesh);
+            Actor->AddInstanceComponent(Component);
+            Component->SetupAttachment(&Parent);
+            Component->AddInstances(Entry.Value, false, false, false);
+            Component->RegisterComponent();
+            Visual.Meshes.Add(Component);
+        }
+    }
+
     void SetExterior(USceneComponent& Parent, FSurroundingLandscape Landscape, FBoardSurfaceMaterials Survey = {})
     {
         for (auto& Batch : Landscape.Landmarks)
@@ -1970,8 +2060,10 @@ struct FRegimentMarchBoard::FScene
         Exterior = CreateVisual(&Parent, Landscape.Groves, true);
         Survey.bExterior = true;
         if (USceneComponent* Root = Exterior.Root.Get())
-            AddSurface(*Root, Exterior, MoveTemp(Landscape.Ground), Landscape.Materials, true,
-                Survey);
+        {
+            AddFieldScenery(*Root, Exterior, Landscape.Scenery, true);
+            AddSurface(*Root, Exterior, MoveTemp(Landscape.Ground), Landscape.Materials, true, Survey);
+        }
         if (!Landscape.Village.IsEmpty())
         {
             Village = CreateVisual(&Parent, Landscape.Village);
@@ -2251,8 +2343,11 @@ struct FRegimentMarchBoard::FScene
         UpdateTerrainPalette(Choice, Field);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Survey = PrepareGround(Choice, Field, Areas, *Actor);
-        Terrain = CreateVisual(Actor->GetRootComponent(),
-            MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake), false, Survey);
+        FRegimentFieldScenery Scenery;
+        Terrain = CreateVisual(
+            Actor->GetRootComponent(),
+            MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake, bStockMap ? &Scenery : nullptr),
+            false, Survey);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         if (bStockMap)
@@ -2268,6 +2363,7 @@ struct FRegimentMarchBoard::FScene
             Root->SetAbsolute(true, true, true);
             Root->SetWorldLocationAndRotation(BoardOrigin, FRotator::ZeroRotator);
             Root->SetWorldScale3D(FVector::OneVector);
+            AddFieldScenery(*Root, Terrain, Scenery);
             using B = EBoardColor;
             using T = battle::MarchTerrain;
             if (Hill || battle::MarchUsesDetailedTerrain(Choice) || Choice == T::OpenField || Choice == T::Cannae)
@@ -2275,8 +2371,10 @@ struct FRegimentMarchBoard::FScene
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
                     Choice == T::Thermopylae);
                 if (bStockMap)
-                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
-                        Survey.Ground != nullptr), Survey);
+                    SetExterior(*Root,
+                                MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas, Survey.Ground != nullptr,
+                                                         false, true),
+                                Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
@@ -2309,8 +2407,10 @@ struct FRegimentMarchBoard::FScene
                 }
             }
             else if (bStockMap)
-                SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas,
-                    Survey.Ground != nullptr, Survey.bSurveyLake), Survey);
+                SetExterior(*Root,
+                            MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas, Survey.Ground != nullptr,
+                                                     Survey.bSurveyLake, true),
+                            Survey);
 
             if (Choice == T::StoneWalls || Choice == T::Thermopylae)
             {
@@ -2979,6 +3079,99 @@ bool FRegimentSekigaharaValleyTest::RunTest(const FString&)
         GroveInstances += Batch.Instances.Num();
     TestTrue(TEXT("The slopes have tree cover within the original exterior instance budget"),
         GroveInstances > 0 && GroveInstances <= 140);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSceneryKitTest, "RegimentBattle.Presentation.FieldScenery",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
+                                     EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSceneryKitTest::RunTest(const FString&)
+{
+    auto* Bridge =
+        LoadObject<UStaticMesh>(nullptr, TEXT("/BattleScenery/Meshes/BridgeSpan.BridgeSpan"), nullptr, LOAD_NoWarn);
+    if (!TestNotNull(TEXT("The battle bridge comes from the mounted field scenery kit"), Bridge))
+        return false;
+    using Map = battle::MarchTerrain;
+    FRegimentFieldScenery Crossing;
+    MakeTerrain(Map::StirlingBridge, {}, true, false, &Crossing);
+    const auto* Deck = Crossing.Instances.Find(TEXT("BridgeSpan"));
+    if (!TestNotNull(TEXT("The playable Stirling crossing uses the mesh deck"), Deck))
+        return false;
+    TestEqual(TEXT("One bridge spans the surveyed channel in three sections"), Deck->Num(), 3);
+    const auto Openings = battle::MarchCrossingsFor(Map::StirlingBridge);
+    for (const auto& Transform : *Deck)
+        TestEqual(TEXT("The visible deck follows the passable crossing"), Transform.GetLocation().Y,
+                  double(Openings[0].y) * 100.);
+    FRegimentFieldScenery Poltava;
+    MakeTerrain(Map::Poltava, {560, 380}, true, false, &Poltava);
+    TestTrue(TEXT("Poltava uses textured banks and recessed ditch liners"),
+             Poltava.Instances.Contains(TEXT("RedoubtStraight")) && Poltava.Instances.Contains(TEXT("Ditch")));
+    FRegimentFieldScenery Borodino;
+    MakeTerrain(Map::Borodino, {560, 380}, true, false, &Borodino);
+    const auto* Joints = Borodino.Instances.Find(TEXT("RedoubtCorner"));
+    if (!TestNotNull(TEXT("The two real front-bank junctions have corner pieces"), Joints))
+        return false;
+    TestEqual(TEXT("No corner closes an entrance or an isolated shoulder"), Joints->Num(), 2);
+    FRegimentFieldScenery Granicus;
+    MakeTerrain(Map::Granicus, {560, 380}, true, false, &Granicus);
+    TestTrue(TEXT("Historical fords receive shallow liners"), Granicus.Instances.Contains(TEXT("Ford")));
+    FRegimentFieldScenery Waterloo;
+    MakeTerrain(Map::Waterloo, {560, 380}, true, false, &Waterloo);
+    TestTrue(TEXT("The three farms have distinct assembled roofs"),
+             Waterloo.Instances.Contains(TEXT("RoofTile")) && Waterloo.Instances.Contains(TEXT("RoofHipped")) &&
+                 Waterloo.Instances.Contains(TEXT("RoofSlate")));
+    const auto* Bases = Waterloo.Instances.Find(TEXT("FarmPlinth"));
+    if (!TestNotNull(TEXT("Waterloo houses sit on fitted masonry"), Bases))
+        return false;
+    const auto Hill = battle::MarchHill(Map::Waterloo, {560, 380});
+    for (const FTransform& Base : *Bases)
+        for (const double X : {-305., 305.})
+            for (const double Y : {-217., 217.})
+            {
+                const FVector Top = Base.TransformPosition(FVector(X, Y, 0.));
+                const FVector Foot = Base.TransformPosition(FVector(X, Y, -100.));
+                const double Z = Cm * battle::HillHeight(*Hill, {float(Top.X / Cm), float(Top.Y / Cm), 0.f});
+                TestTrue(TEXT("Masonry spans the hillside at every corner"), Foot.Z <= Z && Top.Z >= Z);
+            }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSceneryCatalogTest, "RegimentBattle.Presentation.FieldSceneryCatalog",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
+                                     EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSceneryCatalogTest::RunTest(const FString&)
+{
+    TSet<FName> Used;
+    for (int32 Id = 0; Id <= int32(battle::MarchTerrain::Okehazama); ++Id)
+    {
+        const auto Choice = static_cast<battle::MarchTerrain>(Id);
+        const battle::MarchField Field{560, 380};
+        FRegimentFieldScenery Layout;
+        MakeTerrain(Choice, Field, true, Choice == battle::MarchTerrain::Peipus, &Layout);
+        Layout.Horizon(
+            Choice, {Field.HalfWidth() * Cm, Field.HalfHeight() * Cm}, [](const FVector2D&) { return 0.; },
+            [](const FVector2D&) { return false; });
+        for (const auto& Entry : Layout.Instances)
+            if (!Entry.Value.IsEmpty())
+                Used.Add(Entry.Key);
+    }
+    Used.Remove(TEXT("FarmPlinth"));
+    TestEqual(TEXT("All primary kit meshes have gameplay placement rules"), Used.Num(), 38);
+    for (const FName Key : Used)
+    {
+        const FString Name = Key.ToString();
+        const FString Path = FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *Name);
+        if (auto* Mesh = LoadObject<UStaticMesh>(nullptr, *Path))
+        {
+            for (const auto& Slot : Mesh->GetStaticMaterials())
+                TestTrue(*Name, Slot.MaterialInterface && Slot.MaterialInterface->CheckMaterialUsage_Concurrent(
+                                                              MATUSAGE_InstancedStaticMeshes));
+        }
+        else
+            AddError(Path);
+    }
     return !HasAnyErrors();
 }
 

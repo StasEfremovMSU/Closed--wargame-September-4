@@ -1,0 +1,22 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Templates/Function.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/MarchMission.h"
+THIRD_PARTY_INCLUDES_END
+
+// Locations and mesh pivots are in board-local centimetres; the simulation owns all collision.
+struct FRegimentFieldScenery
+{
+    using FHeight = TFunctionRef<double(const FVector2D&)>;
+    TMap<FName, TArray<FTransform>> Instances;
+
+    void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
+    void Crossing(const battle::MarchCrossing& Opening);
+    bool TerrainArea(battle::MarchTerrain Map, const battle::Obstacle& Area, std::span<const battle::Obstacle> Areas,
+                     FHeight Height);
+    void Horizon(battle::MarchTerrain Map, FVector2D Half, FHeight Height,
+                 TFunctionRef<bool(const FVector2D&)> IsWater);
+};

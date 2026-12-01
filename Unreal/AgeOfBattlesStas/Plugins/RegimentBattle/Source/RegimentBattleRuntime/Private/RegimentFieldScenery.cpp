@@ -1,0 +1,258 @@
+#include "RegimentFieldScenery.h"
+
+namespace
+{
+using Map = battle::MarchTerrain;
+using Feature = battle::TerrainFeature;
+
+void PlaceRun(FRegimentFieldScenery& Layout, FName Middle, FName Tip, FVector2D Center, bool AlongX, double Length,
+              double PartLength, FVector CrossScale, FRegimentFieldScenery::FHeight Height, double OffsetZ = 0.,
+              bool StartTip = true, bool EndTip = true)
+{
+    const int32 Count = FMath::Clamp(FMath::RoundToInt(Length / PartLength), 1, 150);
+    const double Span = Length / Count;
+    const FVector2D Direction = AlongX ? FVector2D(1, 0) : FVector2D(0, 1);
+    for (int32 I = 0; I < Count; ++I)
+    {
+        const bool Reverse = StartTip && I == 0 && Count > 1 && !Tip.IsNone();
+        const bool End = !Tip.IsNone() && (Reverse || (EndTip && I == Count - 1)) && Count >= 3;
+        const double ModelLength = End && Tip == TEXT("DitchEnd") ? 400. : PartLength;
+        const FVector2D P = Center + Direction * ((I + .5) * Span - .5 * Length);
+        const FVector2D Half = Direction * (.5 * Span);
+        const double A = Height(P - Half), B = Height(P + Half);
+        const FVector Axis(Direction, (B - A) / Span);
+        const FRotator Rotation = (End && Reverse ? -Axis : Axis).Rotation();
+        Layout.Instances.FindOrAdd(End ? Tip : Middle)
+            .Emplace(Rotation, FVector(P, (A + B) * .5 + OffsetZ),
+                     FVector(Span * Axis.Length() / ModelLength, CrossScale.Y, CrossScale.Z));
+    }
+}
+
+void Farm(FRegimentFieldScenery& Layout, FVector2D P, FVector2D Size, FRegimentFieldScenery::FHeight Height, bool Barn,
+          FName Roof)
+{
+    const double Yaw = Size.Y > Size.X ? 90. : 0.;
+    const double Long = FMath::Max(Size.X, Size.Y), Short = FMath::Min(Size.X, Size.Y);
+    const FVector ShellScale(Long / (Barn ? 800. : 620.), Short / (Barn ? 470. : 445.), 1.);
+    double Low = Height(P), High = Low;
+    for (double X : {-.5, 0., .5})
+        for (double Y : {-.5, 0., .5})
+        {
+            const double Sample = Height(P + FVector2D(X * Size.X, Y * Size.Y));
+            Low = FMath::Min(Low, Sample);
+            High = FMath::Max(High, Sample);
+        }
+    const double Z = High + 13.;
+    Layout.Place(TEXT("FarmPlinth"), FVector(P, Z), Yaw,
+                 {(Long + 10.) / 620., (Short + 10.) / 445., (Z - Low + 15.) / 100.});
+    Layout.Place(Barn ? TEXT("Barn") : TEXT("Farmhouse"), FVector(P, Z), Yaw, ShellScale);
+    // All three interchangeable roofs share the barn's deck; the house has a narrower shell.
+    Layout.Place(Roof, FVector(P, Z + (Barn ? 295. : 365.)), Yaw, {Long / 800., Short / 470., 1.});
+}
+} // namespace
+
+void FRegimentFieldScenery::Place(FName Mesh, const FVector& Position, double Yaw, FVector Scale)
+{
+    Instances.FindOrAdd(Mesh).Emplace(FRotator(0, Yaw, 0), Position, Scale);
+}
+
+void FRegimentFieldScenery::Crossing(const battle::MarchCrossing& Opening)
+{
+    const double Y = 100. * Opening.y, Width = 200. * Opening.half_width;
+    constexpr double Channel = 200. * battle::MarchRiverHalfWidth;
+    if (Opening.ford)
+    {
+        Place(TEXT("Ford"), {0, Y, -19.}, 90., {Width / 600., Channel / 550., .48});
+        return;
+    }
+    const double WidthScale = Width / 365.;
+    constexpr int32 Spans = 3;
+    constexpr double Span = Channel / Spans;
+    for (int32 I = 0; I < Spans; ++I)
+        Place(TEXT("BridgeSpan"), {(I + .5) * Span - Channel * .5, Y, 0.}, 0., {Span / 400., WidthScale, .53});
+    for (int32 I = 0; I <= Spans; ++I)
+        Place(TEXT("BridgeSupport"), {I * Span - Channel * .5, Y, -5.}, 0., {1., WidthScale, .67});
+    for (const double Side : {-1., 1.})
+        Place(TEXT("BridgeApproach"), {Side * (Channel * .5 + 145.), Y, 0.}, Side < 0 ? 0. : 180.,
+              {.725, Width / 380., .52});
+}
+
+bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
+                                        std::span<const battle::Obstacle> Areas, FHeight Height)
+{
+    const FVector2D Center((Area.min_x + Area.max_x) * 50., (Area.min_y + Area.max_y) * 50.);
+    const FVector2D Size((Area.max_x - Area.min_x) * 100., (Area.max_y - Area.min_y) * 100.);
+    const bool AlongX = Size.X >= Size.Y;
+    const double Long = FMath::Max(Size.X, Size.Y), Short = FMath::Min(Size.X, Size.Y);
+    if (Long <= 0. || Short <= 0.)
+        return false;
+    switch (Area.feature)
+    {
+    case Feature::RedoubtBank:
+    case Feature::RedoubtFrontBank:
+        // Alesia has its own timber palisade over the shaped bank.
+        if (MapId == Map::Alesia)
+            return false;
+        {
+            double First = (AlongX ? Center.X : Center.Y) - Long * .5, Last = First + Long;
+            bool StartTip = true, EndTip = true;
+            // Cut the two straight runs back to the sockets of an actual right-angle joint.
+            // Separate banks and open entrances never receive a corner.
+            for (const auto& Other : Areas)
+            {
+                if ((Area.feature == Feature::RedoubtFrontBank && Other.feature != Feature::RedoubtBank) ||
+                    (Area.feature == Feature::RedoubtBank && Other.feature != Feature::RedoubtFrontBank))
+                    continue;
+                const auto& Front = Area.feature == Feature::RedoubtFrontBank ? Area : Other;
+                const auto& Side = Area.feature == Feature::RedoubtBank ? Area : Other;
+                const FVector2D Joint(50. * (Front.min_x + Front.max_x), 50. * (Side.min_y + Side.max_y));
+                if (Side.max_x < Front.min_x || Side.min_x > Front.max_x || Side.max_y < Front.min_y ||
+                    Side.min_y > Front.max_y)
+                    continue;
+                const double Sx = 100. * (Front.max_x - Front.min_x) / 440.,
+                             Sy = 100. * (Side.max_y - Side.min_y) / 440.;
+                const int32 Dx = Joint.X < 50. * (Side.min_x + Side.max_x) ? 1 : -1;
+                const int32 Dy = Joint.Y < 50. * (Front.min_y + Front.max_y) ? 1 : -1;
+                const double Socket = AlongX ? Joint.X + Dx * 300. * Sx : Joint.Y + Dy * 300. * Sy;
+                if ((AlongX ? Dx : Dy) > 0)
+                {
+                    First = Socket;
+                    StartTip = false;
+                }
+                else
+                {
+                    Last = Socket;
+                    EndTip = false;
+                }
+                if (Area.feature == Feature::RedoubtFrontBank)
+                {
+                    const double Yaw = Dx > 0 ? (Dy > 0 ? 0. : 270.) : (Dy > 0 ? 90. : 180.);
+                    Place(TEXT("RedoubtCorner"), FVector(Joint, Height(Joint)), Yaw,
+                          Dx == Dy ? FVector(Sx, Sy, 1.3) : FVector(Sy, Sx, 1.3));
+                }
+            }
+            if (Last > First)
+            {
+                const FVector2D Mid =
+                    AlongX ? FVector2D((First + Last) * .5, Center.Y) : FVector2D(Center.X, (First + Last) * .5);
+                PlaceRun(*this, TEXT("RedoubtStraight"), TEXT("RedoubtEnd"), Mid, AlongX, Last - First, 600.,
+                         {1., Short / 440., Area.feature == Feature::RedoubtFrontBank || !AlongX ? 1.46 : 1.17}, Height,
+                         0., StartTip, EndTip);
+            }
+            return true;
+        }
+    case Feature::RedoubtRamp: {
+        // Only the forward, recessed portion of this native profile carries the ditch lining.
+        const FVector2D Cut(100. * Area.min_x + .255 * Size.X, Center.Y);
+        PlaceRun(*this, TEXT("Ditch"), TEXT("DitchEnd"), Cut, false, Size.Y, 600., {1., Size.X * .30 / 380., .48},
+                 Height, 3.);
+        return true;
+    }
+    case Feature::StoneWall:
+        if (MapId == Map::Thermopylae || MapId == Map::StoneWalls)
+            return false;
+        if (MapId == Map::Narva || MapId == Map::Borodino || MapId == Map::Poltava)
+            PlaceRun(*this, TEXT("RedoubtStraight"), TEXT("RedoubtEnd"), Center, AlongX, Long, 600.,
+                     {1., Short / 440., .95}, Height, -3.);
+        else
+            PlaceRun(*this, TEXT("ParkWall"), NAME_None, Center, AlongX, Long, 400., {1., Short / 54., 1.}, Height,
+                     -3.);
+        return true;
+    case Feature::Hedge: {
+        if (MapId == Map::Nagashino)
+            return false; // Preserve the distinctive timber palisades.
+        const bool ShortHedge = Long < 390.;
+        PlaceRun(*this, ShortHedge ? TEXT("HedgeShort") : TEXT("HedgeLong"), NAME_None, Center, AlongX, Long,
+                 ShortHedge ? 240. : 600., {1., FMath::Clamp(Short / 170., .65, 1.8), 1.}, Height, -3.);
+        return true;
+    }
+    case Feature::Barrier:
+        if (MapId == Map::Waterloo || MapId == Map::Pavia || MapId == Map::Wachau)
+        {
+            FName Roof = TEXT("RoofTile");
+            const bool Barn = MapId == Map::Waterloo && Center.Y > 0.;
+            if (Barn)
+                Roof = TEXT("RoofHipped");
+            else if (MapId == Map::Waterloo && FMath::Abs(Center.Y) < Size.Y * 3.)
+                Roof = TEXT("RoofSlate");
+            Farm(*this, Center, Size, Height, Barn, Roof);
+            return true;
+        }
+        break;
+    case Feature::Ford:
+        // Tile the surveyed opening across its frontage; each strip follows the relief.
+        PlaceRun(*this, TEXT("Ford"), NAME_None, Center, false, Size.Y, 600., {1., Size.X / 550., .22}, Height, 1.);
+        return true;
+    case Feature::Marsh: {
+        const int32 Count = FMath::Clamp(FMath::RoundToInt(Long / 760.), 2, 18);
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const double T = (I + .5) / Count - .5;
+            const double Drift = .25 * FMath::Sin(2.4 * I);
+            const FVector2D Point = Center + Size * FVector2D(AlongX ? T : Drift, AlongX ? Drift : T);
+            Place(TEXT("Sedge"), FVector(Point, Height(Point) - 5.), I * 71.);
+        }
+        return true;
+    }
+    default:
+        break;
+    }
+    return false;
+}
+
+void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
+                                    TFunctionRef<bool(const FVector2D&)> IsWater)
+{
+    const auto At = [&](FName Name, FVector2D Point, double Yaw, FVector Scale, double Embed = 0.) {
+        if (!IsWater(Point))
+            Place(Name, FVector(Point, Height(Point) - Embed), Yaw, Scale);
+    };
+    if (MapId == Map::River || MapId == Map::StirlingBridge || MapId == Map::Granicus)
+    {
+        const double Bank = 100. * battle::MarchRiverHalfWidth;
+        At(TEXT("RiverBluff"), {Bank + 195., Half.Y + 1050.}, 90., {1.7, .85, .85}, 58.);
+        At(TEXT("Sedge"), {Bank + 20., Half.Y + 1600.}, 35., FVector(1.));
+    }
+    if (MapId == Map::Waterloo)
+        At(TEXT("Church"), {-.43 * Half.X, Half.Y + 2550.}, 12., FVector(1.34));
+    if (MapId == Map::Narva)
+        At(TEXT("Watchtower"), {-Half.X - 2520., .36 * Half.Y}, 24., FVector(1.33));
+    if (MapId == Map::Breitenfeld || MapId == Map::Lutzen)
+        At(TEXT("Windmill"), {.38 * Half.X, Half.Y + 2650.}, -37., FVector(1.25));
+    if (MapId == Map::OpenField || MapId == Map::Thermopylae || MapId == Map::Issus || MapId == Map::Chaeronea)
+    {
+        const double Side = MapId == Map::Thermopylae || MapId == Map::Issus ? 1. : -1.;
+        const FVector2D Base(.31 * Half.X, Side * (Half.Y + 2450.));
+        At(TEXT("CliffLedge"), Base, 21., {1.8, 1.4, 1.35}, 55.);
+        At(TEXT("CliffCorner"), Base + FVector2D(770, 190), -13., {1.35, 1.3, 1.1}, 48.);
+        At(TEXT("Scree"), Base + FVector2D(-440, -170 * Side), 8., FVector(1.55), 8.);
+    }
+    if (MapId == Map::Peipus || MapId == Map::Fraustadt || MapId == Map::Narva)
+    {
+        for (int32 I = 0; I < 7; ++I)
+            At(TEXT("Snowbank"), {(.38 - .12 * I) * Half.X, -Half.Y - 730. - 90. * FMath::Cos(double(I))}, I * 9. - 27.,
+               {2.1, 1.5, 1.1}, 16.);
+        return;
+    }
+    if (MapId == Map::Pavia || MapId == Map::Waterloo || MapId == Map::Wachau)
+    {
+        // A gate and a broken garden wall belong outside the playable footprint.
+        const FVector2D P(.57 * Half.X, Half.Y + 1870.);
+        At(TEXT("CourtyardGate"), P, -4., FVector(1.));
+        At(TEXT("WallCorner"), P + FVector2D(-610., 0.), 0., FVector(1.));
+        At(TEXT("WallBreach"), P + FVector2D(445., 0.), 0., FVector(1.));
+        At(TEXT("GatePier"), P + FVector2D(825., 12.), 0., FVector(1.));
+        At(TEXT("TimberRail"), P + FVector2D(1030., 20.), 0., FVector(1.));
+        At(TEXT("HedgeLong"), P + FVector2D(-575., 500.), 80., FVector(1.));
+        At(TEXT("HedgeShort"), P + FVector2D(580., 660.), -15., FVector(1.));
+        const FVector2D House = P + FVector2D(75., 600.);
+        if (!IsWater(House))
+            Farm(*this, House, {670., 450.}, Height, false, TEXT("RoofTile"));
+    }
+    if (MapId == Map::Hastings || MapId == Map::Agincourt || MapId == Map::Grunwald || MapId == Map::Austerlitz ||
+        MapId == Map::Jena || MapId == Map::Poltava || MapId == Map::Kawanakajima || MapId == Map::Sekigahara)
+    {
+        At(TEXT("Ridge"), {-.37 * Half.X, Half.Y + 5900.}, 18., {3.1, 2.1, 1.7}, 145.);
+        At(TEXT("Saddle"), {-.37 * Half.X + 6900., Half.Y + 6750.}, -12., {2.6, 2., 1.5}, 125.);
+    }
+}

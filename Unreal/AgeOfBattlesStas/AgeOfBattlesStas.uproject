@@ -12,6 +12,10 @@
 	],
 	"Plugins": [
 		{
+			"Name": "BattleScenery",
+			"Enabled": true
+		},
+		{
 			"Name": "ModelingToolsEditorMode",
 			"Enabled": true,
 			"TargetAllowList": [
