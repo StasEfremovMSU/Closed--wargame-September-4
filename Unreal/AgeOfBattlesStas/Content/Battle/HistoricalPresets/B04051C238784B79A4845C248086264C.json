@@ -1,6 +1,7 @@
 {
   "schema_version": 6,
   "name": "Полигон · Ватерлоо · 40 полков",
+  "playable_exercise": true,
   "terrain": "Waterloo",
   "era": {
     "id": "napoleonic",

@@ -27,6 +27,8 @@ def load_profile(binary):
     catalog = {}
     for path in (CONTENT / "HistoricalPresets").glob("*.json"):
         preset = json.loads(path.read_bytes())
+        if preset.get("playable_exercise") is True:
+            continue
         era = preset["era"]["id"]
         if era in ERAS:
             catalog[preset["terrain"]] = era

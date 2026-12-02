@@ -1,6 +1,7 @@
 """Check the launch contract with a small native collection and no weight fitting."""
 import csv
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,25 @@ class FirearmsTest(unittest.TestCase):
             self.assertAlmostEqual(float(row["panic_fraction"]), 0.52 if northern else 0.5)
         for split, expected in (("train", 7), ("validation", 2), ("holdout", 2)):
             self.assertEqual(sum(r["split"] == split for r in rows), expected)
+
+    def test_playable_exercises_do_not_change_the_historical_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            content = Path(tmp)
+            presets = content / "HistoricalPresets"
+            shutil.copytree(runner.CONTENT / "HistoricalPresets", presets)
+            shutil.copytree(runner.CONTENT / "eras", content / "eras")
+            exercise_file = presets / "B04051C238784B79A4845C248086264C.json"
+            exercise = json.loads(exercise_file.read_bytes())
+            exercise_file.unlink()
+            with patch.object(runner, "CONTENT", content):
+                historical = runner.load_profile(TRAINER)
+                for terrain in ("Waterloo", "ExerciseTerrain"):
+                    with self.subTest(terrain=terrain):
+                        exercise_file.write_text(json.dumps(dict(exercise, terrain=terrain, playable_exercise=True)))
+                        self.assertEqual(runner.load_profile(TRAINER), historical)
+                exercise_file.write_text(json.dumps(dict(exercise, playable_exercise=False)))
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runner.load_profile(TRAINER)
 
     def test_all_collection_maps_supply_rows_and_blocks_preserve_calibration(self):
         profile = runner.load_profile(TRAINER)

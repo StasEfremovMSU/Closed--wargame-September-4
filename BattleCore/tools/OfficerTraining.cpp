@@ -347,6 +347,8 @@ std::vector<Family> LoadFirearmsFamilies(const std::filesystem::path &directory)
             continue;
         std::ifstream input(entry.path());
         const auto preset = nlohmann::json::parse(input);
+        if (preset.value("playable_exercise", false))
+            continue;
         const auto era = preset.at("era").at("id").get<std::string>();
         if (era != "great_northern_war" && era != "napoleonic")
             continue;
