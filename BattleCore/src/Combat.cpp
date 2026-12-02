@@ -1380,9 +1380,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         auto *r = FindRegiment(w, id);
         if (r->units.empty() || (contact && contact->Engaged(*r)))
             continue;
-        auto formation = r->formation;
-        formation.columns = std::min(formation.columns, uint32_t(r->units.size()));
-        ReformRegiment(w, id, formation);
+        CloseCasualtyGaps(w, *r);
     }
     std::set<int32_t> initial, alive;
     for (auto &r : w.regiments) {

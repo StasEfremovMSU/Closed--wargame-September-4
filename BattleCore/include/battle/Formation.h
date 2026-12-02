@@ -46,6 +46,7 @@ bool IsRecoveringFromMelee(const World &, const RegimentState &);
 void CompleteDeployments(World &);
 bool CanReformRegimentHere(const World &, const RegimentState &, FormationSpec);
 Status ReformRegiment(World &, RegimentId, FormationSpec);
+void CloseCasualtyGaps(World &, RegimentState &, bool preserve_march_lane = false);
 bool SupportsRankPriority(const World &, const RegimentState &);
 Status SetRegimentRankPriority(World &, RegimentId, RankPriority);
 void UpdateRegimentRankLayout(World &, RegimentState &, RankPriority automatic);

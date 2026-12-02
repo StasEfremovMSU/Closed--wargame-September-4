@@ -531,10 +531,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
     std::sort(w.pending_orders.begin(), w.pending_orders.end(), [](auto &a, auto &b) {
         return a.delivery_tick != b.delivery_tick ? a.delivery_tick < b.delivery_tick : a.id < b.id;
     });
-    std::vector<Order> future;
-    for (auto o : w.pending_orders) {
+    std::vector<Order> deliveries;
+    deliveries.swap(w.pending_orders);
+    for (auto o : deliveries) {
         if (o.delivery_tick > w.tick) {
-            future.push_back(o);
+            w.pending_orders.push_back(o);
             continue;
         }
         auto *r = FindRegiment(w, o.recipient);
@@ -549,6 +550,32 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             Emit(w, EventKind::CommandRejected, r->id, "lower priority order rejected");
             continue;
         }
+        if (o.player_direct && o.type == OrderType::MoveTo) {
+            if (const auto *area = RedoubtInteriorAt(w.scenario.obstacles, o.point)) {
+                auto route = FindRedoubtRoute(nav, w, *r, *area, o.point, {}, o.move_columns);
+                if (route.status != Status::Ok) {
+                    if (!r->order || r->order->status != OrderStatus::Active) {
+                        o.status = OrderStatus::Failed;
+                        r->order = o;
+                    }
+                    Emit(w, EventKind::CommandRejected, r->id, "no reachable redoubt station fits the regiment");
+                    continue;
+                }
+                o.point = route.waypoints.back().position;
+                o.facing = route.waypoints.back().yaw;
+                o.maneuver_group = 0;
+                if (!r->panic && !r->melee_engaged && !r->following_officer && !IsDeploying(w, *r)) {
+                    r->route = std::move(route.waypoints);
+                    r->waypoint = 0;
+                }
+            } else if (RedoubtInteriorAt(w.scenario.obstacles, r->pose.position)) {
+                o.maneuver_group = 0;
+                if (!o.facing) {
+                    const auto delta = o.point - r->pose.position;
+                    o.facing = std::atan2(delta.y, delta.x);
+                }
+            }
+        }
         o.status = OrderStatus::Active;
         r->order = o;
         if (o.type == OrderType::FallBack && !r->order->facing && PreserveFallbackFacing(w, *r, o.point))
@@ -559,7 +586,6 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         r->decision_until = 0;
         Emit(w, EventKind::OrderChanged, r->id, "order delivered");
     }
-    w.pending_orders = std::move(future);
     std::vector<bool> shared_maneuver(w.regiments.size());
     for (const auto &plan : ActiveFormationTranslations(w)) {
         const bool new_plan = std::ranges::any_of(plan.members, [&](RegimentId id) {

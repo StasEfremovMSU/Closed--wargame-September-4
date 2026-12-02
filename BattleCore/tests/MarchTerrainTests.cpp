@@ -4,6 +4,193 @@
 #include "TestSupport.h"
 #include "doctest.h"
 
+TEST_CASE("integration.redoubt_move_orders_reserve_distinct_stations_and_use_the_open_end") {
+    using namespace battle;
+    auto scenario = test::Duel(3);
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {{-10, -5, 0}, Pi};
+    scenario.regiments[1].pose = {{12, 6, 0}, Pi};
+    scenario.regiments[1].team = 0;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.obstacles = {{-6,-7,-4,7,false,TerrainFeature::RedoubtRamp},
+                          {-4,-8,4,-7,true,TerrainFeature::RedoubtBank},
+                          {-4,7,4,8,true,TerrainFeature::RedoubtBank},
+                          {-4,-7,4,7,false,TerrainFeature::RedoubtInterior}};
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created.status == Status::Ok);
+    auto &world = created.value;
+    const GridNavigationService grid(scenario.obstacles, .5f, 101, 101, {-25,-25,0});
+    const auto &first = world.regiments[0];
+    const auto &second = world.regiments[1];
+    const auto move = [&](RegimentId id, Vec3 point) {
+        Order order;
+        order.type = OrderType::MoveTo;
+        order.recipient = id;
+        order.point = point;
+        order.player_direct = true;
+        REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    };
+    move(first.id, {});
+    move(second.id, {});
+    REQUIRE(Step(world, {}, {}, grid));
+    REQUIRE(first.order);
+    REQUIRE(second.order);
+    CHECK_FALSE(RectanglesOverlap({first.order->point, Pi}, Footprint(first),
+                                  {second.order->point, Pi}, Footprint(second)));
+    const auto old_station = first.order->point;
+    bool passed_open_end = false;
+    for (int tick = 0; tick < 650; ++tick) {
+        REQUIRE(Step(world, {}, {}, grid));
+        if (first.pose.position.x >= 4.f)
+            passed_open_end = true;
+        if (first.pose.position.x > -4.f && first.pose.position.x < 4.f &&
+            std::abs(first.pose.position.y) < 7.f)
+            REQUIRE(passed_open_end);
+    }
+    CHECK(first.order->status == OrderStatus::Completed);
+    CHECK(second.order->status == OrderStatus::Completed);
+    CHECK(Distance(first.pose.position, old_station) < .02f);
+    CHECK(std::abs(first.pose.position.x) < 4.f);
+    CHECK(std::abs(second.pose.position.y) < 7.f);
+    move(first.id, {-12,-7,0});
+    passed_open_end = false;
+    for (int tick = 0; tick < 850; ++tick) {
+        REQUIRE(Step(world, {}, {}, grid));
+        if (first.pose.position.x >= 4.f)
+            passed_open_end = true;
+        if (first.pose.position.x < -4.f)
+            REQUIRE(passed_open_end);
+    }
+    REQUIRE(first.order->status == OrderStatus::Completed);
+    move(second.id, old_station);
+    for (int tick = 0; tick < 450; ++tick)
+        REQUIRE(Step(world, {}, {}, grid));
+    CHECK(second.order->status == OrderStatus::Completed);
+    CHECK(Distance(second.pose.position, old_station) < .02f);
+}
+
+TEST_CASE("integration.redoubt_move_uses_a_reachable_station_beyond_the_clicked_off_section") {
+    using namespace battle;
+    auto scenario = test::Duel(3);
+    scenario.regiments.resize(1);
+    scenario.units.resize(3);
+    scenario.regiments[0].pose = {{14,0,0},Pi};
+    for (auto &unit : scenario.units) unit.pose = scenario.regiments[0].pose;
+    scenario.obstacles = {{-9,-10,9,10,false,TerrainFeature::RedoubtInterior},
+                          {2,-26,3,26,true,TerrainFeature::Barrier}};
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created.status == Status::Ok);
+    auto &world = created.value;
+    const GridNavigationService grid(scenario.obstacles, 1, 51, 51, {-25,-25,0});
+    auto &regiment = world.regiments.front();
+    Order order;
+    order.type = OrderType::MoveTo;
+    order.recipient = regiment.id;
+    order.point = {-6,0,0};
+    order.player_direct = true;
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    for (int tick = 0; tick < 220; ++tick) REQUIRE(Step(world, {}, {}, grid));
+    REQUIRE(regiment.order);
+    CHECK(regiment.order->status == OrderStatus::Completed);
+    CHECK(regiment.pose.position.x > 3.f);
+    CHECK(regiment.pose.position.x < 9.f);
+}
+
+TEST_CASE("integration.march_board_skips_free_posts_cut_off_by_a_parked_regiment") {
+    using namespace battle;
+    MarchRegiment moving{{1}, 0, {{24,0,0},Pi}};
+    moving.formation = {3, 1.5f, .4f};
+    moving.figure_count = 3;
+    MarchRegiment parked{{2}, 0, {{5,0,0},Pi},Vec3{5,0,0}};
+    parked.formation = {10, 2.1f, .4f};
+    parked.figure_count = 10;
+    parked.fixed_frontage = true;
+    MarchMission march({moving, parked}, MarchTerrain::Borodino, true, {240,160});
+    REQUIRE(march.SetWaypoint(moving.id, {-2,0,0}));
+    REQUIRE(march.Regiments()[0].waypoint);
+    CHECK(march.Regiments()[0].waypoint->x > 5.f);
+    CHECK(march.Regiments()[0].waypoint->x < 14.4f);
+}
+
+TEST_CASE("navigation.redoubt_preview_reserves_the_reachable_post_of_a_pending_order") {
+    using namespace battle;
+    auto scenario = test::Duel(3);
+    scenario.regiments[0].pose = {{14,-4,0},Pi};
+    scenario.regiments[1].pose = {{14,4,0},Pi};
+    scenario.regiments[1].team = 0;
+    for (auto &unit : scenario.units) unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.obstacles = {{-9,-10,9,10,false,TerrainFeature::RedoubtInterior},
+                          {2,-26,3,26,true,TerrainFeature::Barrier}};
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created.status == Status::Ok);
+    auto &world = created.value;
+    const GridNavigationService grid(scenario.obstacles, 1, 51, 51, {-25,-25,0});
+    const auto &area = world.scenario.obstacles[0];
+    Order first;
+    first.type = OrderType::MoveTo;
+    first.recipient = world.regiments[0].id;
+    first.point = {-6,0,0};
+    first.player_direct = true;
+    REQUIRE(SubmitOrder(world, first) == Status::Ok);
+    const auto preview = FindRedoubtRoute(grid, world, world.regiments[1], area, first.point);
+    REQUIRE(preview.status == Status::Ok);
+    auto second = first;
+    second.recipient = world.regiments[1].id;
+    REQUIRE(SubmitOrder(world, second) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, grid));
+    REQUIRE(world.regiments[1].order);
+    CHECK(world.regiments[1].order->point == preview.waypoints.back().position);
+}
+
+TEST_CASE("navigation.redoubt_stations_exclude_solid_terrain_inside_an_enclosure") {
+    using namespace battle;
+    auto scenario = test::Duel(3);
+    scenario.obstacles = {{-8,-10,8,10,false,TerrainFeature::RedoubtInterior},
+                          {-2,-2,2,2,true,TerrainFeature::Barrier}};
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created.status == Status::Ok);
+    auto &world = created.value;
+    const auto &moving = world.regiments.front();
+    const auto &area = world.scenario.obstacles[0], &barrier = world.scenario.obstacles[1];
+    const GridNavigationService grid(world.scenario.obstacles, 1, 51, 51, {-25,-25,0});
+    const auto route = FindRedoubtRoute(grid, world, moving, area, {});
+    REQUIRE(route.status == Status::Ok);
+    REQUIRE_FALSE(route.waypoints.empty());
+    const auto size = Footprint(moving);
+    CHECK_FALSE(TerrainAreaOverlaps(barrier, route.waypoints.back(), size.depth_m / 2.f, size.width_m / 2.f));
+}
+
+TEST_CASE("integration.march_board_previews_and_reserves_borodino_stations") {
+    using namespace battle;
+    MarchRegiment first{{1}, 0, {{-16,-16,0},Pi}};
+    MarchRegiment second{{2}, 0, {{24,10,0},Pi}};
+    first.formation = second.formation = {3, 1.5f, .4f};
+    first.figure_count = second.figure_count = 3;
+    MarchMission march({first, second}, MarchTerrain::Borodino, true, {240,160});
+    const auto first_preview = march.PreviewWaypoint(first.id, {});
+    REQUIRE(first_preview);
+    REQUIRE_FALSE(first_preview->empty());
+    REQUIRE(march.SetWaypoint(first.id, {}));
+    const auto second_preview = march.PreviewWaypoint(second.id, {});
+    REQUIRE(second_preview);
+    REQUIRE_FALSE(second_preview->empty());
+    REQUIRE(march.SetWaypoint(second.id, {}));
+    const auto &a = march.Regiments()[0], &b = march.Regiments()[1];
+    REQUIRE(a.waypoint == first_preview->back().position);
+    REQUIRE(b.waypoint == second_preview->back().position);
+    CHECK(Distance(*a.waypoint, *b.waypoint) > 1.f);
+    bool passed_open_end = false;
+    for (int tick = 0; tick < 1400; ++tick) {
+        march.Step(.05f);
+        passed_open_end |= a.pose.position.x >= 14.4f;
+        if (a.pose.position.x > -4.2f && a.pose.position.x < 14.4f && std::abs(a.pose.position.y) < 10.f)
+            REQUIRE(passed_open_end);
+    }
+    CHECK(a.pose == first_preview->back());
+    CHECK(b.pose == second_preview->back());
+}
+
 TEST_CASE("terrain.borodino_redoubt_slows_a_frontal_assault_and_protects_its_interior") {
     using namespace battle;
     const auto areas = MarchTerrainAreas(MarchTerrain::Borodino, {580, 380});

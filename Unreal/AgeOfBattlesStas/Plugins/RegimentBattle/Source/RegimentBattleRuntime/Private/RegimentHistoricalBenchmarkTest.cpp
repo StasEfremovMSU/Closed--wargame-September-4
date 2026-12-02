@@ -349,6 +349,43 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
 
 #if WITH_EDITOR
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNapoleonicDeploymentsTest, "RegimentBattle.HistoricalBenchmark.NapoleonicDeployments",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentNapoleonicDeploymentsTest::RunTest(const FString&)
+{
+    // Each box is a sector of the playable episode, in metres in the native terrain frame.
+    const struct { FGuid Id; int32 Slot; float MinX, MaxX, MinY, MaxY; const TCHAR* Sector; } Cases[] = {
+        {FGuid(0x99B894D5, 0xBDAE4DEC, 0x91627D84, 0xD24FE7C9), 4, -170, -45, 28, 125, TEXT("Marengo: Kellermann on the French right")},
+        {FGuid(0x478F6CC7, 0x240352E4, 0xA8BA99FC, 0xF4DF769A), 7, -25, 55, 85, 180, TEXT("Pratzen: allied column descending south")},
+        {FGuid(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58), 6, 0, 42, -55, 15, TEXT("Jena: Tauentzien's outposts at the crest")},
+        {BorodinoId, 5, -235, -125, 125, 205, TEXT("Borodino: French cavalry set back on the southern approach")},
+        {FGuid(0x6DC62DF8, 0x9CFA521A, 0xB4829690, 0x956C5B22), 5, -165, -70, -50, 50, TEXT("Wachau: French batteries between the villages")},
+        {WaterlooId, 7, 0, 50, -200, -135, TEXT("Waterloo: Hougoumont outpost")},
+    };
+    for (const auto& Item : Cases)
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(Item.Sector, RegimentMissionPresets::LoadBuiltIn(Item.Id, Preset)))
+            continue;
+        FText Error;
+        const auto Preview = BuildMissionAuthoringPreview(Preset, Error);
+        if (!TestTrue(Preset.Name + TEXT(" creates a tactical world: ") + Error.ToString(),
+            Preview.IsSet() && Preview->bTactical))
+            continue;
+        int32 Enabled = 0;
+        for (const auto& Entry : Preset.Roster)
+            Enabled += Entry.bEnabled;
+        TestEqual(Preset.Name + TEXT(" deploys every enabled regiment"), Preview->Spawns.Num(), Enabled);
+        for (const auto& Issue : Preview->Diagnostics)
+            AddError(Preset.Name + TEXT(" ") + Issue.Message.ToString());
+        const auto* Spawn = Preview->Spawns.FindByPredicate([&](const auto& S) { return S.Slot == Item.Slot; });
+        TestTrue(Item.Sector, Spawn && Spawn->Actual.position.x >= Item.MinX && Spawn->Actual.position.x <= Item.MaxX &&
+            Spawn->Actual.position.y >= Item.MinY && Spawn->Actual.position.y <= Item.MaxY);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAuthoringPreviewTest, "RegimentBattle.HistoricalBenchmark.Preview",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

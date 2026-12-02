@@ -135,6 +135,56 @@ TEST_CASE("formation.artillery_keeps_all_guns_on_one_frontage") {
         CHECK(slot.position.x == doctest::Approx(battery->pose.position.x));
 }
 
+TEST_CASE("combat.surviving_field_guns_fire_on_schedule_from_their_original_posts") {
+    auto scenario = GunFixture(100.f, 1, 1, UnitTroop::Infantry, 1000.f, FieldGunClass::Light).scenario;
+    scenario.regiments[0].formation.spacing_m = 4.f;
+    for (uint64_t id : {3u, 4u}) {
+        auto gun = scenario.units.front();
+        gun.id = {id};
+        scenario.units.push_back(gun);
+    }
+
+    Tick ready = 1;
+    bool leaving_melee = false;
+    SUBCASE("legacy casualty closure") { scenario.rules.regiment_tactics = false; }
+    SUBCASE("tactical battery leaving melee") { leaving_melee = true; }
+    SUBCASE("delayed gap closure after a battery crew casualty") {
+        scenario.rules.close_ranged_casualty_gaps = true;
+        auto &crew = scenario.units[2];
+        crew.platform = BattlePlatform::None;
+        crew.field_gun_class = FieldGunClass::Heavy;
+        ready = 33;
+    }
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &battery = world.regiments.front();
+    const auto posts = battery.slots;
+    REQUIRE(posts.size() == 3);
+    const auto missing = battery.units[1];
+    REQUIRE(FindUnit(world, missing)->slot_index == 1);
+    battery.melee_engaged = leaving_melee;
+    for (auto id : battery.units)
+        FindUnit(world, id)->ready_tick = ready;
+    world.attacks.push_back({{world.next_event_id++}, {2}, missing, 1, 1000.f, true, 200.f, true});
+
+    const FlatNavigationService navigation;
+    REQUIRE(Step(world, {}, {}, navigation));
+    REQUIRE_FALSE(FindUnit(world, missing)->alive);
+    REQUIRE(battery.units.size() == 2);
+    while (world.tick <= ready)
+        REQUIRE(Step(world, {}, {}, navigation));
+    CHECK(battery.slots == posts);
+    for (size_t flank = 0; flank < 2; ++flank) {
+        const auto &gun = *FindUnit(world, battery.units[flank]);
+        CHECK(gun.slot_index == flank * 2);
+        CHECK(gun.pose == posts[flank * 2]);
+        CHECK(std::ranges::any_of(world.events, [&](const auto &event) {
+            return event.kind == EventKind::AttackLaunched && event.source == gun.id;
+        }));
+    }
+}
+
 TEST_CASE("combat.field_gun_can_hit_an_exposed_ranged_target_on_a_large_battlefield") {
     auto world = GunFixture(160.f, 1);
     world.scenario.rules.adaptive_battle = true;

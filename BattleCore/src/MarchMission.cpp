@@ -215,7 +215,8 @@ std::optional<std::vector<Pose>> PlanRoute(Vec3 start, Vec3 goal,
 
 std::optional<std::vector<Pose>> RouteFor(const MarchRegiment &regiment, Vec3 goal,
                                           MarchTerrain terrain, MarchField field,
-                                          bool regiment_tactics) {
+                                          bool regiment_tactics, std::optional<float> facing = {},
+                                          std::span<const FormationBlock> occupied = {}) {
     if (!Finite(goal))
         return std::nullopt;
     goal.z = 0;
@@ -227,7 +228,7 @@ std::optional<std::vector<Pose>> RouteFor(const MarchRegiment &regiment, Vec3 go
         const GridNavigationService grid(MarchObstacles(terrain, field), cell,
             uint32_t(std::ceil(field.width_m / cell)) + 1,
             uint32_t(std::ceil(field.height_m / cell)) + 1, {-field.HalfWidth(), -field.HalfHeight(), 0});
-        PathRequest request{regiment.pose, goal, size};
+        PathRequest request{regiment.pose, goal, size, facing, occupied};
         request.segment_clear = [&](Pose a, Pose b) {
             const auto bounds = TerrainFieldInset({field.HalfWidth(), field.HalfHeight()}, b.yaw,
                                                    .5f * size.depth_m, .5f * size.width_m);
@@ -783,6 +784,10 @@ bool MarchMission::EnemyFound() const {
     return enemy_found_;
 }
 
+bool MarchMission::IsRedoubtAt(Vec3 point) const {
+    return RedoubtInteriorAt(terrain_areas_, point) != nullptr;
+}
+
 const std::optional<MarchEncounter> &MarchMission::Encounter() const {
     return encounter_;
 }
@@ -791,16 +796,36 @@ std::optional<std::vector<Pose>> MarchMission::PreviewWaypoint(RegimentId id, Ve
     const auto regiment = std::ranges::find(regiments_, id, &MarchRegiment::id);
     if (encounter_ || regiment == regiments_.end() || regiment->team != PlayerTeam)
         return std::nullopt;
-    return RouteFor(*regiment, goal, terrain_, field_, regiment_tactics_);
+    const auto *destination = RedoubtInteriorAt(terrain_areas_, goal);
+    if (!destination && !RedoubtInteriorAt(terrain_areas_, regiment->pose.position))
+        return RouteFor(*regiment, goal, terrain_, field_, regiment_tactics_);
+    std::vector<FormationBlock> occupied;
+    for (const auto &other : regiments_)
+        if (other.id != id)
+            occupied.push_back({other.pose, MarchFootprint(other, regiment_tactics_)});
+    auto reserved = occupied;
+    AddRedoubtApproachBarriers(terrain_areas_, regiment->pose.position, goal, occupied);
+    if (destination) {
+        for (const auto &other : regiments_)
+            if (other.id != id && other.waypoint && RedoubtInteriorAt(terrain_areas_, *other.waypoint) == destination)
+                reserved.push_back({{*other.waypoint, other.route.empty() ? other.pose.yaw : other.route.back().yaw},
+                                    MarchFootprint(other, regiment_tactics_)});
+        for (const auto station : FreeRedoubtStations(*destination, goal, MarchFootprint(*regiment, regiment_tactics_),
+                                                      reserved, terrain_areas_))
+            if (auto route = RouteFor(*regiment, station.position, terrain_, field_, regiment_tactics_,
+                                      station.yaw, occupied)) return route;
+        return std::nullopt;
+    }
+    return RouteFor(*regiment, goal, terrain_, field_, regiment_tactics_, {}, occupied);
 }
 
 bool MarchMission::SetWaypoint(RegimentId id, Vec3 goal) {
-    if (encounter_)
-        return false;
+    auto route = PreviewWaypoint(id, goal);
+    if (!route) return false;
     const auto regiment = std::ranges::find(regiments_, id, &MarchRegiment::id);
-    if (regiment == regiments_.end() || regiment->team != PlayerTeam ||
-        !AssignRoute(*regiment, goal, terrain_, field_, regiment_tactics_))
-        return false;
+    regiment->waypoint = route->empty() ? regiment->pose.position : route->back().position;
+    regiment->route = std::move(*route);
+    regiment->next_waypoint = 0;
     regiment->crossing_order.reset();
     awaiting_order_ = false;
     return true;
@@ -959,8 +984,7 @@ bool MarchMission::SetPosture(RegimentId id, MarchPosture posture) {
                                        ? DeploymentDuration(*regiment)
                                        : 0.f;
     regiment->crossing_order.reset();
-    if (regiment->waypoint &&
-        !AssignRoute(*regiment, *regiment->waypoint, terrain_, field_, regiment_tactics_)) {
+    if (regiment->waypoint && !SetWaypoint(id, *regiment->waypoint)) {
         regiment->waypoint.reset();
         regiment->route.clear();
         regiment->next_waypoint = 0;

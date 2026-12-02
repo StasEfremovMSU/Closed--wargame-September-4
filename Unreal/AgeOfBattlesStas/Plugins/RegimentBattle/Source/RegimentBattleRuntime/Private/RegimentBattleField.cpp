@@ -3998,78 +3998,85 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                     Best = Distance;
                 }
             }
-            const auto Size = battle::Footprint(*Regiment);
-            const auto Position = Cover ? battle::TerrainCoverPosition(*Cover, {Point, Regiment->pose.yaw},
-                Size.depth_m * .5f, Size.width_m * .5f) : std::nullopt;
-            if (!Position)
+            if (Cover && Cover->feature == battle::TerrainFeature::RedoubtInterior)
             {
-                Session->FieldLines.Add({GroundAt(Regiment->pose.position), GroundAt(Point), ERegimentFieldLineKind::Blocked});
-                if (bRelease)
+                Point.x = FMath::Clamp(Point.x, Cover->min_x, Cover->max_x);
+                Point.y = FMath::Clamp(Point.y, Cover->min_y, Cover->max_y);
+            }
+            else
+            {
+                const auto Size = battle::Footprint(*Regiment);
+                const auto Position = Cover ? battle::TerrainCoverPosition(*Cover, {Point, Regiment->pose.yaw},
+                    Size.depth_m * .5f, Size.width_m * .5f) : std::nullopt;
+                if (!Position)
                 {
-                    Session->DragAnchor.Reset();
-                    ShowOfficerNotice(Cover && Cover->feature == battle::TerrainFeature::RedoubtInterior
-                        ? LOCTEXT("RedoubtTooSmall", "Полк не помещается в редуте. Сузьте строй или выберите меньший отряд.")
-                        : LOCTEXT("NoFortificationHere", "Выберите площадку редута, край стены или изгороди."));
+                    Session->FieldLines.Add({GroundAt(Regiment->pose.position), GroundAt(Point), ERegimentFieldLineKind::Blocked});
+                    if (bRelease)
+                    {
+                        Session->DragAnchor.Reset();
+                        ShowOfficerNotice(LOCTEXT("NoFortificationHere", "Выберите площадку редута, край стены или изгороди."));
+                    }
+                    if (bStart)
+                        Session->DragAnchor = Point;
+                    return;
+                }
+                Point = Position->position;
+                const auto Front = battle::Right(Position->yaw);
+                auto Routes = RegimentOfficerOrders::PreviewManeuver(World, *Session->Navigation,
+                    Regiment->id, Point, {}, false);
+                if (!Routes.empty())
+                {
+                    auto& Route = Routes.front();
+                    Route.Goal = *Position;
+                    auto Path = battle::FindFormationRoute(*Session->Navigation, World, *Regiment, *Position);
+                    Route.bReachable = !Regiment->panic && !Regiment->melee_engaged &&
+                        !battle::IsDeploying(World, *Regiment) && Path.status == battle::Status::Ok &&
+                        (!Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Regiment->id));
+                    Route.Path = MoveTemp(Path.waypoints);
+                    RegimentOfficerOrders::CheckManeuverConflicts(World, *Session->Navigation, Routes,
+                        battle::OrderType::MoveTo, Session->Pace, Session->PendingCommands);
+                    auto Previous = Route.Start.position;
+                    MarkConflict(Route);
+                    const auto RouteKind = Route.bReachable ? ERegimentFieldLineKind::Route : ERegimentFieldLineKind::Blocked;
+                    if (Route.bReachable || Route.TrafficConflict)
+                        for (const auto& Waypoint : Route.Path)
+                        {
+                            Session->FieldLines.Add({GroundAt(Previous), GroundAt(Waypoint.position),
+                                RouteKind});
+                            Previous = Waypoint.position;
+                        }
+                    Session->FieldLines.Add({GroundAt(Previous), GroundAt(Point),
+                        RouteKind});
+                    const auto Side = Front * (Size.width_m * .5f);
+                    Session->FieldLines.Add({GroundAt(Point - Side), GroundAt(Point + Side),
+                        Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
+                    Session->FieldLines.Add({GroundAt(Point),
+                        GroundAt(Point + battle::Forward(Route.Goal.yaw) * 2.f),
+                        Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
+                    if (bRelease)
+                    {
+                        ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, Routes, battle::OrderType::MoveTo,
+                            Session->Pace, Session->PendingCommands, Session->NextCommandSequence, *Session->Navigation));
+                        Session->DragAnchor.Reset();
+                        if (Route.bReachable)
+                            Session->PlotOrder.Reset();
+                    }
                 }
                 if (bStart)
                     Session->DragAnchor = Point;
+                OfficerHudState.bPlanning = Session->PlotOrder.IsSet();
                 return;
             }
-            Point = Position->position;
-            const auto Front = battle::Right(Position->yaw);
-            auto Routes = RegimentOfficerOrders::PreviewManeuver(World, *Session->Navigation,
-                Regiment->id, Point, {}, false);
-            if (!Routes.empty())
-            {
-                auto& Route = Routes.front();
-                Route.Goal = *Position;
-                auto Path = battle::FindFormationRoute(*Session->Navigation, World, *Regiment, *Position);
-                Route.bReachable = !Regiment->panic && !Regiment->melee_engaged &&
-                    !battle::IsDeploying(World, *Regiment) && Path.status == battle::Status::Ok &&
-                    (!Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Regiment->id));
-                Route.Path = MoveTemp(Path.waypoints);
-                RegimentOfficerOrders::CheckManeuverConflicts(World, *Session->Navigation, Routes,
-                    battle::OrderType::MoveTo, Session->Pace, Session->PendingCommands);
-                auto Previous = Route.Start.position;
-                MarkConflict(Route);
-                const auto RouteKind = Route.bReachable ? ERegimentFieldLineKind::Route : ERegimentFieldLineKind::Blocked;
-                if (Route.bReachable || Route.TrafficConflict)
-                    for (const auto& Waypoint : Route.Path)
-                    {
-                        Session->FieldLines.Add({GroundAt(Previous), GroundAt(Waypoint.position),
-                            RouteKind});
-                        Previous = Waypoint.position;
-                    }
-                Session->FieldLines.Add({GroundAt(Previous), GroundAt(Point),
-                    RouteKind});
-                const auto Side = Front * (Size.width_m * .5f);
-                Session->FieldLines.Add({GroundAt(Point - Side), GroundAt(Point + Side),
-                    Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
-                Session->FieldLines.Add({GroundAt(Point),
-                    GroundAt(Point + battle::Forward(Route.Goal.yaw) * 2.f),
-                    Route.bReachable ? ERegimentFieldLineKind::Heading : ERegimentFieldLineKind::BlockedHeading});
-                if (bRelease)
-                {
-                    ShowOfficerNotice(RegimentOfficerOrders::QueueManeuver(World, Routes, battle::OrderType::MoveTo,
-                        Session->Pace, Session->PendingCommands, Session->NextCommandSequence, *Session->Navigation));
-                    Session->DragAnchor.Reset();
-                    if (Route.bReachable)
-                        Session->PlotOrder.Reset();
-                }
-            }
-            if (bStart)
-                Session->DragAnchor = Point;
-            OfficerHudState.bPlanning = Session->PlotOrder.IsSet();
-            return;
         }
 
         if (bStart)
             Session->DragAnchor = Point;
         const auto Begin = Session->DragAnchor.Get(Point);
         auto Routes = RegimentOfficerOrders::PreviewManeuver(World, *Session->Navigation, Regiment->id,
-            Mode == ERegimentPlayerOrder::Withdraw ? Point : Begin,
-            Session->DragAnchor && Mode != ERegimentPlayerOrder::Withdraw ? std::optional{Point} : std::nullopt,
-            Mode == ERegimentPlayerOrder::GroupManeuver, Mode == ERegimentPlayerOrder::Withdraw);
+            Mode == ERegimentPlayerOrder::Withdraw || Mode == ERegimentPlayerOrder::Cover ? Point : Begin,
+            Session->DragAnchor && Mode != ERegimentPlayerOrder::Withdraw && Mode != ERegimentPlayerOrder::Cover
+                ? std::optional{Point} : std::nullopt,
+            Mode == ERegimentPlayerOrder::GroupManeuver, Mode == ERegimentPlayerOrder::Withdraw, Session->PendingCommands);
         if (Mode == ERegimentPlayerOrder::Withdraw)
             for (auto& Route : Routes)
                 if (battle::Dot(Route.Goal.position - Route.Start.position, battle::Forward(Route.Start.yaw)) >= 0.f)
@@ -4100,6 +4107,27 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 2.f * Member->formation.body_radius_m :
                 battle::Footprint(*Member).width_m;
             const auto Side = battle::Right(Route.Goal.yaw) * (Width * .5f);
+            if (Route.bRedoubtStation && Route.bReachable)
+            {
+                auto Form = Member->formation;
+                if (Route.Columns)
+                {
+                    Form.columns = *Route.Columns;
+                    Form.shape = battle::FormationShape::Rectangle;
+                }
+                const auto Foot = Route.Columns ? battle::Footprint(Form, uint32(Member->units.size())) :
+                    battle::Footprint(*Member);
+                const auto Depth = battle::Forward(Route.Goal.yaw) * (.5f * Foot.depth_m);
+                const auto A = Route.Goal.position + Depth, B = Route.Goal.position - Depth;
+                for (float Sign : {-1.f, 1.f})
+                {
+                    Session->FieldLines.Add({GroundAt(A + Side * Sign), GroundAt(B + Side * Sign),
+                        ERegimentFieldLineKind::Front});
+                    const auto Edge = Route.Goal.position + Depth * Sign;
+                    Session->FieldLines.Add({GroundAt(Edge - Side), GroundAt(Edge + Side),
+                        ERegimentFieldLineKind::Front});
+                }
+            }
             Session->FieldLines.Add({GroundAt(Route.Goal.position - Side), GroundAt(Route.Goal.position + Side),
                 Route.bReachable ? ERegimentFieldLineKind::Front : ERegimentFieldLineKind::BlockedFront});
             Session->FieldLines.Add({GroundAt(Route.Goal.position),
