@@ -26,7 +26,7 @@ Scenario LegionaryDuel() {
     return scenario;
 }
 
-World SkirmishDuel(bool loose, bool enemy_archers = false) {
+World SkirmishDuel(bool loose, bool enemy_archers = false, std::optional<Vec3> rear_threat = {}) {
     auto scenario = test::Duel(2);
     scenario.regiments[0].pose.position.x = 0.f;
     scenario.regiments[1].pose.position.x = 6.f;
@@ -43,6 +43,17 @@ World SkirmishDuel(bool loose, bool enemy_archers = false) {
             unit.ranged_weapon = RangedWeapon::Sling;
             unit.weapon.range = 18.f;
         }
+    }
+    if (rear_threat) {
+        auto enemy = scenario.regiments[1];
+        enemy.id = {3};
+        enemy.pose = {*rear_threat, 0.f};
+        scenario.regiments.push_back(enemy);
+        auto soldier = scenario.units.back();
+        soldier.id = {5};
+        soldier.regiment = enemy.id;
+        soldier.pose = enemy.pose;
+        scenario.units.push_back(soldier);
     }
     auto world = CreateWorld(scenario, 31);
     REQUIRE(world);
@@ -199,4 +210,22 @@ TEST_CASE("formation.ancient_loose_skirmishers_react_to_melee_orders_in_standalo
     auto restored = Restore(encoded.get<Snapshot>());
     REQUIRE(restored);
     CHECK(StateHash(restored.value) == StateHash(world));
+}
+
+TEST_CASE("formation.loose_skirmishers_do_not_retreat_into_an_enemy_behind_them") {
+    auto world = SkirmishDuel(true, false, Vec3{-4.f, 0.f, 0.f});
+    auto &skirmishers = *FindRegiment(world, {1});
+    AdvanceFormations(world, .05f);
+    CHECK(skirmishers.pose.position.x >= 0.f);
+}
+
+TEST_CASE("formation.loose_skirmishers_find_a_diagonal_escape_away_from_both_enemies") {
+    auto world = SkirmishDuel(true, false, Vec3{-4.f, 6.f, 0.f});
+    auto &skirmishers = *FindRegiment(world, {1});
+    const auto &rear = *FindRegiment(world, {3});
+    const float previous_distance = Distance(skirmishers.pose.position, rear.pose.position);
+    AdvanceFormations(world, .05f);
+    CHECK(skirmishers.pose.position.x < 0.f);
+    CHECK(skirmishers.pose.position.y < 0.f);
+    CHECK(Distance(skirmishers.pose.position, rear.pose.position) >= previous_distance);
 }

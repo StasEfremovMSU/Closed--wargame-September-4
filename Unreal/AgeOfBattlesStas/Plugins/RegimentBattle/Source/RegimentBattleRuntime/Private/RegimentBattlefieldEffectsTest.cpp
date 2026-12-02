@@ -112,6 +112,37 @@ bool FRegimentBlackPowderPresentationTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMusketMuzzleTest, "RegimentBattle.Effects.PosedMusketMuzzle",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMusketMuzzleTest::RunTest(const FString&)
+{
+    battle::World World;
+    World.tick = 2;
+    World.units = {EffectsShooter(1, -3.f), EffectsShooter(2, 3.f)};
+    World.events = {EffectsEvent(battle::EventKind::SmokeCreated, 1), EffectsEvent(battle::EventKind::SmokeCreated, 2)};
+    const FVector Origin = FVector::ZeroVector;
+    const FRegimentEffectView View{FVector(-500, 0, 160)};
+    const FVector Muzzle(81, -310, 110);
+    FRegimentBattlefieldEffects Effects;
+    TArray<FRegimentEffectSprite> Sprites;
+    Effects.ObserveStep(World, Origin, battle::MarchTerrain::OpenField, View.Location);
+    Effects.PlaceMusketMuzzle(1, World.tick + 1, Muzzle, FVector::RightVector);
+    Effects.Collect(World, Origin, View, Sprites);
+    const FVector Standing(70, 300, 147);
+    TestTrue(TEXT("A stale launch identity cannot move a burst"),
+        Sprites.ContainsByPredicate([&](const auto& Sprite) { return Sprite.Center.Equals(FVector(70, -300, 147), .01); }));
+
+    Effects.PlaceMusketMuzzle(1, World.tick, Muzzle, FVector::RightVector);
+    Effects.PlaceMusketMuzzle(1, World.tick, FVector(75, -306, 147), FVector::ForwardVector);
+    Effects.Collect(World, Origin, View, Sprites);
+    TestTrue(TEXT("The burst uses the posed muzzle exactly once"),
+        Sprites.ContainsByPredicate([&](const auto& Sprite) { return Sprite.Center.Equals(Muzzle, .01); }));
+    TestTrue(TEXT("The other shooter keeps the standing origin"),
+        Sprites.ContainsByPredicate([&](const auto& Sprite) { return Sprite.Center.Equals(Standing, .01); }));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCavalryDustPresentationTest, "RegimentBattle.Effects.CavalryDust",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

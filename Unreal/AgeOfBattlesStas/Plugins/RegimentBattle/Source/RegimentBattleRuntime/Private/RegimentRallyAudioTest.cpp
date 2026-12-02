@@ -162,7 +162,8 @@ bool FRegimentRecordedCombatSeparationTest::RunTest(const FString&)
         {ERegimentSound::Bow, TEXT("Bow_Release"), {350., -170., 0.}},
         {ERegimentSound::ArrowImpact, TEXT("Arrow_Target"), {-220., -210., 0.}},
         {ERegimentSound::Catapult, TEXT("Catapult_Release"), {-90., 520., 0.}},
-        {ERegimentSound::Ballista, TEXT("Ballista_Release"), {480., 490., 0.}}
+        {ERegimentSound::Ballista, TEXT("Ballista_Release"), {480., 490., 0.}},
+        {ERegimentSound::PhalanxImpact, TEXT("Phalanx_Impact"), {-550., -450., 90.}}
     };
     for (const auto& Example : Examples)
     {

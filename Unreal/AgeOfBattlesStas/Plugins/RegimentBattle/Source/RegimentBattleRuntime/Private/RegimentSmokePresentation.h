@@ -17,6 +17,10 @@ public:
     {
         Effects.ObserveStep(World, Origin, Terrain, Camera);
     }
+    void PlaceMusketMuzzle(uint64 Shooter, uint64 Born, const FVector& Muzzle, const FVector& Aim)
+    {
+        Effects.PlaceMusketMuzzle(Shooter, Born, Muzzle, Aim);
+    }
     void ObserveGroundStrike(const battle::World& World, const FVector& Origin, const FVector& Camera,
         const FVector& Endpoint, const FVector& Direction, uint64 Arrival)
     {

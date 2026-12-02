@@ -39,6 +39,7 @@ public:
     static constexpr int32 MaxPuffs = MusketLimit + CannonLimit + DustLimit + ImpactLimit;
 
     void ObserveStep(const battle::World& World, const FVector& Origin, battle::MarchTerrain Terrain, const FVector& Camera);
+    void PlaceMusketMuzzle(uint64 Shooter, uint64 Born, const FVector& Muzzle, const FVector& Aim);
     void ObserveGroundStrike(const battle::World& World, const FVector& Origin, const FVector& Camera,
         const FVector& Endpoint, const FVector& Direction, uint64 Arrival);
     void Collect(const battle::World& World, const FVector& Origin, const FRegimentEffectView& View,
@@ -55,6 +56,7 @@ private:
         uint64 Regiment = 0;
         bool bActive = false;
         float Spread = 0.f;
+        uint64 Shooter = 0;
     };
 
     void AddBurst(ERegimentEffectKind Kind, FBurst Burst, const FVector& Camera);

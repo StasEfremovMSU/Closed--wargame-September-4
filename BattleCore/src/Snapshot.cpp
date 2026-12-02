@@ -1,5 +1,7 @@
 #include "battle/Snapshot.h"
 #include "battle/Control.h"
+#include "ArmyStaff.h"
+#include "battle/command/Services.h"
 #include <bit>
 #include <map>
 #include <set>
@@ -28,17 +30,39 @@ Result<World> Restore(const Snapshot &s) {
     std::sort(w.regiments.begin(), w.regiments.end(), [](auto &a, auto &b) { return a.id < b.id; });
     if (w.units.size() != w.scenario.units.size() ||
         w.regiments.size() != w.scenario.regiments.size() ||
-        w.officers.size() != w.scenario.officers.size())
+        w.officers.size() < w.scenario.officers.size())
         return bad("snapshot roster differs from scenario");
     auto canonical = [](auto &a, auto &b) { return a.id < b.id; };
     std::sort(w.scenario.regiments.begin(), w.scenario.regiments.end(), canonical);
     std::sort(w.scenario.officers.begin(), w.scenario.officers.end(), canonical);
     std::sort(w.officers.begin(), w.officers.end(), canonical);
-    if (w.officers != w.scenario.officers)
+    if (!std::equal(w.scenario.officers.begin(), w.scenario.officers.end(), w.officers.begin()))
         return bad("officer definitions differ from scenario");
+    std::sort(w.scenario.units.begin(), w.scenario.units.end(), canonical);
+    std::map<UnitId, const RegimentState *> recruited;
+    for (size_t i = w.scenario.officers.size(); i < w.officers.size(); ++i) {
+        const auto &officer = w.officers[i];
+        if (!w.command_state || !w.scenario.command_setup ||
+            officer != OfficerSpec{officer.id, officer.unit, command::ArmyStaffOfficerRole})
+            return bad("invalid recruited officer definition");
+        const auto &hierarchy = w.command_state->hierarchy;
+        const auto staff = std::ranges::find(hierarchy.support, officer.id, &command::SupportAssignment::officer);
+        const auto *army = staff != hierarchy.support.end() && staff->duty == command::SupportDuty::Adjutant
+            ? command::FindNode(hierarchy, staff->command) : nullptr;
+        const auto original = std::ranges::lower_bound(w.scenario.units, officer.unit, {}, &UnitSpec::id);
+        const auto *source = original != w.scenario.units.end() && original->id == officer.unit &&
+                original->troop == UnitTroop::Mounted && original->platform == BattlePlatform::None
+            ? FindRegiment(w, original->regiment) : nullptr;
+        if (!army || army->level != command::Level::Army || !source || source->team != army->team)
+            return bad("recruited adjutant did not come from friendly cavalry");
+        const auto owned = command::OwnedRegiments(hierarchy, army->id);
+        if (std::ranges::find(owned, source->id) == owned.end() || !recruited.emplace(officer.unit, source).second)
+            return bad("invalid or duplicate army staff transfer");
+    }
     std::map<uint64_t, uint64_t> original_counts;
     for (const auto &unit : w.scenario.units)
-        ++original_counts[unit.regiment.value];
+        if (!recruited.contains(unit.id))
+            ++original_counts[unit.regiment.value];
     for (size_t i = 0; i < w.regiments.size(); ++i) {
         const auto &initial = w.scenario.regiments[i];
         RegimentSpec definition = w.regiments[i];
@@ -52,8 +76,8 @@ Result<World> Restore(const Snapshot &s) {
     runtime.units.clear();
     runtime.regiments.clear();
     runtime.officers = w.officers;
-    std::sort(w.scenario.units.begin(), w.scenario.units.end(),
-              [](auto &a, auto &b) { return a.id < b.id; });
+    if (!recruited.empty())
+        runtime.command_setup->hierarchy.support = w.command_state->hierarchy.support;
     for (const auto &u : w.units) {
         auto initial = std::lower_bound(w.scenario.units.begin(), w.scenario.units.end(), u.id,
                                         [](auto &v, UnitId id) { return v.id < id; });
@@ -62,6 +86,7 @@ Result<World> Restore(const Snapshot &s) {
             uint8_t(u.control) > uint8_t(ControlMode::Dead) ||
             ((u.control == ControlMode::Dead) == u.alive) || !Finite(u.slot) ||
             !Finite(u.desired_velocity) || !Finite(u.contact_travel) ||
+            u.melee_bypass_side < -1 || u.melee_bypass_side > 1 ||
             (u.rear_rank_march && (!u.alive || u.control != ControlMode::PlayerControlled ||
                                   u.id != w.controlled || Length(u.desired_velocity) <= .01f)) ||
             (u.rout_waypoint && !w.scenario.rules.individual_rout) ||
@@ -81,7 +106,13 @@ Result<World> Restore(const Snapshot &s) {
         UnitSpec definition = u;
         definition.pose = initial->pose;
         definition.health = initial->health;
-        if (definition != *initial)
+        UnitSpec expected = *initial;
+        if (const auto staff = recruited.find(u.id); staff != recruited.end()) {
+            expected.regiment = {};
+            expected.independent_team = staff->second->team;
+            expected.speed = command::RecruitedAdjutantSpeed(expected.speed);
+        }
+        if (definition != expected)
             return bad("unit definitions differ from scenario");
         UnitSpec spec = u;
         if (!u.alive)
@@ -104,6 +135,7 @@ Result<World> Restore(const Snapshot &s) {
              r.units.empty() || r.units.size() >= r.slots.size())) ||
             r.artillery_pressure < 0.f || r.artillery_pressure > 1.f ||
             !normalized(r.morale) || !normalized(r.cohesion) || !normalized(r.fatigue) ||
+            !normalized(r.march_launch_age) ||
             (r.retreat_waypoint && !Finite(*r.retreat_waypoint)) ||
             uint8_t(r.ai_action) > uint8_t(OrderType::MeleeAssault) ||
             r.rank_priority > RankPriority::MeleeFront || r.rank_layout > RankPriority::MeleeFront ||
@@ -133,6 +165,17 @@ Result<World> Restore(const Snapshot &s) {
         for (auto p : r.route)
             if (!Finite(p))
                 return bad("invalid route pose");
+        if (r.artillery_supply) {
+            const auto &cart = *r.artillery_supply;
+            if (!Finite(cart.pose) || !Finite(cart.destination) ||
+                cart.status > ArtillerySupplyStatus::Destroyed || cart.waypoint > cart.route.size() ||
+                (cart.status != ArtillerySupplyStatus::EnRoute && !cart.route.empty()) ||
+                std::ranges::any_of(cart.route, [](Vec3 point) { return !Finite(point); }) ||
+                std::ranges::none_of(w.scenario.units, [&](const auto &unit) {
+                    return unit.regiment == r.id && unit.platform == BattlePlatform::FieldGun;
+                }))
+                return bad("invalid artillery supply wagon");
+        }
         if (r.march_lane) {
             const auto &lane = *r.march_lane;
             if (lane.yield_to) {
@@ -204,7 +247,7 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetStationaryThreatFacing) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::RecruitArmyAdjutant) ||
             e.command.formation.shape > FormationShape::Circle ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
@@ -470,6 +513,11 @@ uint64_t StateHash(const World &w) {
             h.n(u.dagger_ready_tick);
             h.vec(u.contact_travel);
         }
+        if (u.melee_bypass_side || u.melee_bypass_retry_tick) {
+            h.text("melee bypass route");
+            h.n(uint64_t(u.melee_bypass_side + 1));
+            h.n(u.melee_bypass_retry_tick);
+        }
     }
     h.n(w.regiments.size());
     for (const auto &r : w.regiments) {
@@ -606,10 +654,26 @@ uint64_t StateHash(const World &w) {
             h.text("melee attack aspects");
             h.n(r.melee_attack_aspects);
         }
+        if (r.march_launch_age) {
+            h.text("march launch");
+            h.f(r.march_launch_age);
+        }
         if (r.melee_contact_since || r.melee_recovery_until) {
             h.text("sustained melee");
             h.n(r.melee_contact_since);
             h.n(r.melee_recovery_until);
+        }
+        if (r.artillery_supply) {
+            const auto &cart = *r.artillery_supply;
+            h.text("artillery supply");
+            h.pose(cart.pose);
+            h.n(uint8_t(cart.status));
+            h.vec(cart.destination);
+            h.n(cart.waypoint);
+            h.n(cart.replan_tick);
+            h.n(cart.route.size());
+            for (const auto point : cart.route)
+                h.vec(point);
         }
     }
     for (const auto &o : w.officers) {

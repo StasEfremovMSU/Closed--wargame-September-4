@@ -911,6 +911,61 @@ TEST_CASE("combat.full_regiment_skirmishers_advance_to_clear_firing_positions") 
     }
 }
 
+TEST_CASE("combat.skirmishers_reach_the_wings_during_a_march") {
+    auto scenario = test::Duel(24);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    auto &host = scenario.regiments[0];
+    host.formation = {6, 1.1f, .25f};
+    host.skirmisher_count = 3;
+    scenario.regiments[1].pose.position.x = 150.f;
+    scenario.officers = {{{1}, {1}, 2}};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.archer = unit.id.value >= 22 && unit.id.value <= 24;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    regiment.ai_action = OrderType::MoveTo;
+    regiment.order = Order{.type = OrderType::MoveTo, .status = OrderStatus::Active, .pace = MovementPace::March};
+    regiment.route = {{{60.f, 0.f, 0.f}, 0.f}};
+    for (int step = 0; step < 260; ++step)
+        AdvanceFormations(world, .05f);
+    REQUIRE(regiment.pose.position.x > 10.f);
+    REQUIRE(regiment.waypoint < regiment.route.size());
+    for (uint64_t id = 22; id <= 24; ++id) {
+        const auto &archer = *FindUnit(world, {id});
+        REQUIRE(archer.skirmisher);
+        const auto offset = archer.pose.position - regiment.pose.position;
+        CAPTURE(id);
+        CHECK(offset.x >= 0.f);
+        CHECK(std::abs(offset.y) > 3.25f);
+    }
+}
+
+TEST_CASE("combat.skirmishers_obey_the_steep_slope_speed_limit") {
+    auto scenario = test::Duel(2);
+    scenario.rules.local_melee = true;
+    scenario.hill = TerrainHill{};
+    scenario.regiments[0].pose = {{-1.7f, -25.f, 0.f}, -Pi * .5f};
+    scenario.regiments[0].formation = {1, 1.1f, .25f};
+    scenario.regiments[0].skirmisher_count = 1;
+    scenario.officers = {{{1}, {1}, 2}};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.units[1].archer = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &archer = *FindUnit(world, {2});
+    const Vec3 on_slope{0.f, -19.5f, 0.f};
+    archer.pose.position = on_slope;
+    AdvanceFormations(world, .05f);
+    REQUIRE(archer.skirmisher);
+    CHECK(Distance(archer.pose.position, on_slope) == doctest::Approx(.05f));
+}
+
 TEST_CASE("combat.stone_cover_blocks_archers_and_they_choose_a_visible_alternative") {
     auto scenario = test::Duel();
     scenario.rules.local_melee = true;

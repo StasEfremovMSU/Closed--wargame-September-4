@@ -28,6 +28,13 @@ void Part(FRegimentAncientFigure& Model, P Shape, M Surface, FVector Position, F
     Model.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Transform);
 }
 
+void AddClosedHelmetCoif(FRegimentAncientFigure& Model, FVector RiderOffset = FVector::ZeroVector)
+{
+    // The mail coif starts inside the breastplate and ends inside the lower shell.
+    // Use the same dimensions on the animated head and the baked figure.
+    Part(Model, P::BeveledBlock, M::GreyWool, RiderOffset + FVector(0, 0, 127), {30, 30, 44});
+}
+
 void Bar(FRegimentAncientFigure& Model, M Surface, FVector From, FVector To, double Thickness,
     P Shape = P::Block, F Feature = F::None)
 {
@@ -1390,7 +1397,8 @@ FRegimentAncientFigure RefreshedDress(HistoricalFigure Style, bool bSimplified)
             Add(P::Disc, Outfit.Trim, {0, 0, 185}, {36, 37, 5});
         Add(P::BeveledBlock, Outfit.Trim, {17, 0, 170}, {5, 12, 12});
     }
-    FitHeadgear(Model, 0, 150.0, RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic));
+    const bool bCovered = RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic);
+    FitHeadgear(Model, 0, 150.0, bCovered);
 
     const auto Coat = Outfit.Coat;
     const bool bCuirass = Coat == C::Cuirass;
@@ -1421,8 +1429,13 @@ FRegimentAncientFigure RefreshedDress(HistoricalFigure Style, bool bSimplified)
         for (double Z : {93., 108., 123.})
             Add(P::BeveledBlock, M::Dark, {23, 0, Z}, {6, 43, 3});
     if (bMail && !bSimplified)
+    {
+        // Closed helmets have a fitted coif; place the torso panels at shoulder height.
+        const double PanelHeight = bCovered ? 124.0 : 142.0;
+        const double PanelDepth = bCovered ? 18.0 : 28.0;
         for (double Y : {-16., 16.})
-            Add(P::BeveledBlock, M::GreyWool, {-9, Y, 142}, {28, 16, 28});
+            Add(P::BeveledBlock, M::GreyWool, {-9, Y, PanelHeight}, {28, 16, PanelDepth});
+    }
     if (bLong || bMail || bPlate)
         for (double Y : {-13., 13.})
         {
@@ -1819,10 +1832,13 @@ bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVis
 FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered)
 {
     FRegimentAncientFigure Model;
+    if (bCovered)
+    {
+        AddClosedHelmetCoif(Model);
+        return Model;
+    }
     // The Hide slot is recolored per soldier. Keep eyes and hair in separate, opaque sections.
     Part(Model, P::BeveledBlock, M::Hide, {0, 0, 122}, {24, 23, 31});
-    if (bCovered)
-        return Model;
     Part(Model, P::BeveledBlock, M::Hide, {2, 0, 145}, {30, 27, 30});
     Part(Model, P::BeveledBlock, M::Hide, {17, 0, 145}, {8, 6, 9}, FRotator(-11, 0, 0));
     Part(Model, P::BeveledBlock, M::Dark, {-10, 0, 150}, {11, 28, 23});
@@ -1983,9 +1999,13 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     const M Trousers = bSengoku || bRefreshed ? M::Dark : bBareLegs ? M::Skin
         : Style >= S::Fusilier ? M::Linen : M::Paint;
     Part(Model, P::BeveledBlock, Coat, {RiderX, 0, 89 + RideHeight}, {32, 43, 64});
-    Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 123 + RideHeight}, {24, 23, 30});
-    if (!RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic))
+    if (RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic))
+        AddClosedHelmetCoif(Model, {RiderX, 0, RideHeight});
+    else
+    {
+        Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 123 + RideHeight}, {24, 23, 30});
         Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight}, {27, 26, 27});
+    }
     for (double Side : {-1., 1.})
     {
         if (Style == S::Sarissa && Side > 0.0 && Sarissa != ERegimentSarissaRank::None)

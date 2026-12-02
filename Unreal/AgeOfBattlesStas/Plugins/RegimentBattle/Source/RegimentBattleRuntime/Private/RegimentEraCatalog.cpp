@@ -283,6 +283,9 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
         if (Data.Json.HasField(TEXT("bayonet_musket")) &&
             !Data.Boolean(TEXT("bayonet_musket"), Troop.bBayonetMusket))
             return false;
+        if (Data.Json.HasField(TEXT("kneeling_fire")) &&
+            !Data.Boolean(TEXT("kneeling_fire"), Troop.bKneelingFire))
+            return false;
         if (Data.Json.HasField(TEXT("platform")))
         {
             FString Platform;

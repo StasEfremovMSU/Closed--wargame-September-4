@@ -4,6 +4,7 @@
 #include "RegimentMissionPreset.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentFigureEquipment.h"
 #include "RegimentGameModules.h"
 #include "battle/Formation.h"
 #include "battle/Simulation.h"
@@ -537,6 +538,83 @@ bool FRegimentMissionPresetTroopProfilesTest::RunTest(const FString&)
         TestFalse(TEXT("Rejects a troop profile outside the faction's catalogue"), RegimentMissionPresets::Validate(Loaded, Error));
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLooseRangedPresetTest, "RegimentBattle.MissionPresets.LooseRangedInfantry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentLooseRangedPresetTest::RunTest(const FString&)
+{
+    const auto* Era = RegimentEraCatalog::Find(TEXT("high_medieval"));
+    FMissionPreset Preset;
+    if (!TestNotNull(TEXT("Medieval era"), Era) ||
+        !TestTrue(TEXT("Loads the medieval mission"), RegimentMissionPresets::LoadBuiltIn(Era->MissionId, Preset)))
+        return false;
+    auto& Bow = Preset.Roster[0];
+    Bow.Archers += Bow.Swords + Bow.Spearmen;
+    Bow.Swords = Bow.Spearmen = 0;
+    auto& Crossbow = Preset.Roster[MissionRegimentsPerTeam];
+    Crossbow.Archers += Crossbow.Swords + Crossbow.Spearmen;
+    Crossbow.Swords = Crossbow.Spearmen = 0;
+    Crossbow.RangedClass = ERegimentRangedClass::Crossbow;
+
+    const auto Opening = MakeMissionOpening(Preset);
+    const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    auto Result = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The custom ranged formations deploy"), bool(Result)))
+        return false;
+    const auto* Mixed = battle::FindRegiment(Result.value, {2});
+    if (!TestNotNull(TEXT("Mixed infantry regiment"), Mixed))
+        return false;
+    TestFalse(TEXT("Mixed melee and ranged ranks retain formed drill"), Mixed->loose_skirmish);
+    for (const auto& [Id, Weapon] : {std::pair{battle::RegimentId{1}, battle::RangedWeapon::Bow},
+        std::pair{battle::RegimentId{MissionRegimentsPerTeam + 1}, battle::RangedWeapon::Crossbow}})
+    {
+        const auto* Regiment = battle::FindRegiment(Result.value, Id);
+        if (!TestNotNull(TEXT("Dedicated ranged regiment"), Regiment))
+            continue;
+        const auto March = std::ranges::find(Opening, Id, &battle::MarchRegiment::id);
+        if (!TestTrue(TEXT("The regiment appears on the march board"), March != Opening.end()))
+            continue;
+        TestTrue(TEXT("The dedicated ranged formations use loose-order tactics"), Regiment->loose_skirmish);
+        TestTrue(TEXT("They deploy more widely in battle and on the march board"),
+            Regiment->formation.spacing_m > Mixed->formation.spacing_m &&
+            March->formation.spacing_m == Regiment->formation.spacing_m);
+        TestTrue(TEXT("Their projectiles retain the chosen weapon"), std::ranges::any_of(Result.value.units,
+            [Id, Weapon](const auto& Unit) { return Unit.regiment == Id && Unit.ranged_weapon == Weapon; }));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNapoleonicBayonetFireTest, "RegimentBattle.MissionPresets.NapoleonicBayonetFire",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentNapoleonicBayonetFireTest::RunTest(const FString&)
+{
+    const auto* Era = RegimentEraCatalog::Find(TEXT("napoleonic"));
+    FMissionPreset Preset;
+    if (!TestNotNull(TEXT("Napoleonic era"), Era) ||
+        !TestTrue(TEXT("Loads the Napoleonic mission"), RegimentMissionPresets::LoadBuiltIn(Era->MissionId, Preset)))
+        return false;
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    bool bSawBayonetInfantry = false;
+    for (const auto& Unit : Scenario.units)
+    {
+        if (!Unit.regiment || Unit.archer || std::ranges::find(Scenario.officers, Unit.id,
+            &battle::OfficerSpec::unit) != Scenario.officers.end())
+            continue;
+        const auto FactionId = MissionTeam(int32(Unit.regiment.value - 1)) == 0 ? Preset.Era.BlueFaction : Preset.Era.OrangeFaction;
+        const auto* Faction = RegimentEraCatalog::FindFaction(*Era, FactionId);
+        if (!RegimentShowsBayonetMusket(Unit, Faction))
+            continue;
+        bSawBayonetInfantry = true;
+        TestTrue(TEXT("Bayonet infantry receives a loaded musket alongside its melee weapon"),
+            Unit.ranged_weapon == battle::RangedWeapon::Musket && Unit.ammunition > 0 && Unit.ranged_attack &&
+            Unit.ranged_attack->range > Unit.weapon.range);
+    }
+    TestTrue(TEXT("The roster includes infantry with a bayonet kit"), bSawBayonetInfantry);
+    TestTrue(TEXT("BattleCore accepts the complete musket roster"), bool(battle::CreateWorld(Scenario, 42)));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionHistoricalCavalryTest, "RegimentBattle.MissionPresets.HistoricalCavalry",

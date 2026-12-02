@@ -1,6 +1,6 @@
 # Звуки Age of Battles
 
-В наборе 68 файлов WAV PCM, 48 кГц, 16 бит, импортированных как SoundWave в `/Game/Battle/Audio`. Позиционные эффекты и фон рукопашной в моно. Дальняя пороховая битва в стерео.
+В наборе 69 файлов WAV PCM, 48 кГц, 16 бит, импортированных как SoundWave в `/Game/Battle/Audio`. Позиционные эффекты и фон рукопашной в моно. Дальняя пороховая битва в стерео.
 
 ## Как использовать набор
 
@@ -44,6 +44,7 @@
 | [Officer_Hit_01](Combat/Officer_Hit_01.wav) | 0.325 с | Joseph Sardin · [Punch #3](https://bigsoundbank.com/punches-3-s0806.html) и Vehicle · [Fantasy Weapons and Apparel SFX Library](https://lpc.opengameart.org/content/fantasy-weapons-and-apparel-sfx-library) (`boots-leather-jump-03`, `quiver-leather-squeeze-05`) | Сведение исходных WAV |
 | [Officer_Parry_01](Combat/Officer_Parry_01.wav) | 0.645 с | Vehicle · [Fantasy Weapons and Apparel SFX Library](https://lpc.opengameart.org/content/fantasy-weapons-and-apparel-sfx-library) (`sword-knife-clash-04`) | Исходник WAV из ZIP |
 | [Cavalry_Impact_01](Combat/Cavalry_Impact_01.wav) | 0.433 с | Joseph Sardin · `Horse_Gallop_01`, `Wood_Resonance_02`, [Punch #3](https://bigsoundbank.com/punches-3-s0806.html) и Vehicle · [Fantasy Weapons and Apparel SFX Library](https://lpc.opengameart.org/content/fantasy-weapons-and-apparel-sfx-library) (`quiver-leather-squeeze-05`) | Сведение WAV |
+| [Phalanx_Impact_01](Combat/Phalanx_Impact_01.wav) | 0.540 с | Слои `Officer_Hit_01`, `Wood_Resonance_01/02`, `Steel_Clash_01/02` и `Officer_Parry_01` | Сведение WAV с понижением тона и разнесением ударов щитов и копий по времени |
 
 ### Катапульта и баллиста
 

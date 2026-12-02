@@ -3,6 +3,8 @@
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
+#include "ArmyStaff.h"
+#include "ArtillerySupply.h"
 #include "LocalMelee.h"
 #include "RegimentDiscipline.h"
 #include "FieldCombat.h"
@@ -48,7 +50,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::SetStationaryThreatFacing) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::RecruitArmyAdjutant) ||
             e.command.formation.shape > FormationShape::Circle ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
@@ -176,6 +178,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 field_gun_shot = e.command;
                 status = Status::Ok;
             }
+        } else if (e.command.kind == CommandKind::RecruitArmyAdjutant) {
+            status = command::RecruitArmyAdjutant(w, e.command.unit, nav);
         } else {
             status = ApplyControlCommand(w, e.command);
             if (local_signals && status != Status::Ok &&
@@ -192,7 +196,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                                 {},
                                 {},
                                 0,
-                                "unavailable or invalid command target"});
+                                e.command.kind == CommandKind::RecruitArmyAdjutant
+                                    ? std::string(command::ArmyAdjutantUnavailableReason)
+                                    : "unavailable or invalid command target"});
     }
     w.commands = std::move(future);
     if (!w.scenario.rules.regiment_tactics)
@@ -223,6 +229,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         contact->ApplyShoves(w);
         contact->Refresh(w);
     }
+    AdvanceArtillerySupply(w, nav);
     mark(&StepProfile::movement_ms);
     std::vector<UnitId> moving_siege;
     for (const auto &[id, pose] : siege_before_movement) {
@@ -241,6 +248,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                       field_gun_shot ? &*field_gun_shot : nullptr);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
+    CompleteArtillerySupply(w);
     if (field_gun_shot) {
         const auto *officer = FindUnit(w, field_gun_shot->unit);
         const auto fired = std::ranges::any_of(attacks, [&](const auto &event) {

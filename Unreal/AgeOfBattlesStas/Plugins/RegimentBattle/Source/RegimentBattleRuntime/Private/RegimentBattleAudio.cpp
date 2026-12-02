@@ -8,12 +8,14 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "RegimentAncientFigures.h"
 #include "RegimentAudioSettings.h"
 #include "RegimentEraCatalog.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
 #include "Sound/SoundWaveProcedural.h"
 #include "Math/RandomStream.h"
+#include "battle/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -120,7 +122,9 @@ constexpr FCue Cues[] = {
     {TEXT("six_pounder"), EBus::Combat, .62f, 21, 3, 1050., Distant,
         {TEXT("Combat/Six_Pounder_01"), TEXT("Combat/Six_Pounder_02")}},
     {TEXT("twelve_pounder"), EBus::Combat, .69f, 21, 3, 1050., Distant,
-        {TEXT("Combat/Twelve_Pounder_01"), TEXT("Combat/Twelve_Pounder_02")}}
+        {TEXT("Combat/Twelve_Pounder_01"), TEXT("Combat/Twelve_Pounder_02")}},
+    {TEXT("phalanx_impact"), EBus::Combat, .68f, 0, 2, 650., Distant,
+        {TEXT("Combat/Phalanx_Impact_01")}}
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -248,6 +252,66 @@ ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerR
 
 FRegimentBattleAudio::FRegimentBattleAudio() = default;
 
+void FRegimentPhalanxAudioContacts::Refresh(const battle::World& World)
+{
+    // Contact can flicker for a few steps as the front ranks adjust their spacing.
+    constexpr battle::Tick RearmAfterSeparation = 32;
+    for (auto Contact = LastContact.CreateIterator(); Contact; ++Contact)
+    {
+        const auto* A = battle::FindRegiment(World, {Contact.Key().Key});
+        const auto* B = battle::FindRegiment(World, {Contact.Key().Value});
+        if (A && B && A->melee_engaged && B->melee_engaged &&
+            (!World.scenario.rules.regiment_tactics || A->melee_opponent == B->id || B->melee_opponent == A->id))
+            Contact.Value() = World.tick;
+        else if (!A || !B || World.tick - Contact.Value() >= RearmAfterSeparation)
+            Contact.RemoveCurrent();
+    }
+}
+
+bool FRegimentPhalanxAudioContacts::ObserveHit(const battle::World& World, const battle::BattleEvent& Event,
+    const battle::UnitState& Attacker, const battle::UnitState& Defender,
+    ERegimentHistoricalFigure AttackerStyle, ERegimentHistoricalFigure DefenderStyle)
+{
+    using E = ERegimentHistoricalFigure;
+    const auto IsPhalanxFighter = [](const battle::UnitState& Unit, E Style)
+    {
+        return (Style == E::Hoplite || Style == E::Sarissa) && Unit.troop == battle::UnitTroop::Spearman &&
+            !Unit.archer && !Unit.skirmisher && !Unit.skirmisher_returning &&
+            (Unit.control == battle::ControlMode::FormationControlled || Unit.control == battle::ControlMode::Dead);
+    };
+    if (Event.kind != battle::EventKind::Hit || Event.projectile || Event.amount <= 0.f ||
+        Event.aspect != battle::AttackAspect::Front || !Attacker.regiment || !Defender.regiment ||
+        Attacker.regiment == Defender.regiment ||
+        !IsPhalanxFighter(Attacker, AttackerStyle) || !IsPhalanxFighter(Defender, DefenderStyle))
+        return false;
+
+    const auto IsFormed = [](const battle::RegimentState* Regiment)
+    {
+        return Regiment && Regiment->melee_engaged && !Regiment->panic && !Regiment->disordered &&
+            Regiment->formation.shape == battle::FormationShape::Rectangle && Regiment->formation.columns > 1;
+    };
+    const auto* A = battle::FindRegiment(World, Attacker.regiment);
+    const auto* B = battle::FindRegiment(World, Defender.regiment);
+    if (!IsFormed(A) || !IsFormed(B) || A->team == B->team)
+        return false;
+
+    const auto Direction = Defender.pose.position - Attacker.pose.position;
+    const auto ForwardA = battle::Forward(A->pose.yaw);
+    const auto ForwardB = battle::Forward(B->pose.yaw);
+    if (battle::Dot(ForwardA, ForwardB) > -.5f || battle::Dot(ForwardA, Direction) <= 0.f ||
+        battle::Dot(ForwardB, Direction) >= 0.f)
+        return false;
+
+    const TPair<uint64, uint64> Pair(FMath::Min(A->id.value, B->id.value), FMath::Max(A->id.value, B->id.value));
+    if (uint64* Previous = LastContact.Find(Pair))
+    {
+        *Previous = World.tick;
+        return false;
+    }
+    LastContact.Add(Pair, World.tick);
+    return true;
+}
+
 FRegimentBattleAudio::~FRegimentBattleAudio()
 {
     for (const FVoice& Voice : Voices)
@@ -333,7 +397,8 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
 
     Voices.RemoveAll([](const FVoice& Voice) { return !Voice.Component.IsValid() || !Voice.Component->IsPlaying(); });
     const bool bPriority = Cue.Bus == EBus::Commands || bPersonal ||
-        Sound == ERegimentSound::OfficerHit || Sound == ERegimentSound::OfficerParry;
+        Sound == ERegimentSound::OfficerHit || Sound == ERegimentSound::OfficerParry ||
+        Sound == ERegimentSound::PhalanxImpact;
     int32 CombatVoices = 0;
     int32 SameCueVoices = 0;
     int32 FurthestSame = INDEX_NONE;
@@ -509,6 +574,88 @@ bool FRegimentNapoleonicShotsTest::RunTest(const FString&)
                     }
         TestTrue(FString(Name) + TEXT(" has at least two playable shot variants"), Variants >= 2);
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPhalanxAudioContactTest, "RegimentAudio.PhalanxContacts",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPhalanxAudioContactTest::RunTest(const FString&)
+{
+    using E = ERegimentHistoricalFigure;
+    battle::World World;
+    World.scenario.rules.regiment_tactics = true;
+    World.regiments.resize(3);
+    auto& Left = World.regiments[0];
+    auto& Right = World.regiments[1];
+    auto& Second = World.regiments[2];
+    Left.id = {1};
+    Right.id = {2};
+    Second.id = {3};
+    Right.team = Second.team = 1;
+    Right.pose = {{5.f, 0.f, 0.f}, battle::Pi};
+    Second.pose = {{5.f, 1.f, 0.f}, battle::Pi};
+    Left.melee_engaged = Right.melee_engaged = Second.melee_engaged = true;
+    Left.melee_opponent = Right.id;
+    Right.melee_opponent = Second.melee_opponent = Left.id;
+
+    battle::UnitState A, B, C;
+    A.id = {1};
+    B.id = {2};
+    C.id = {3};
+    A.regiment = Left.id;
+    B.regiment = Right.id;
+    C.regiment = Second.id;
+    A.pose.position = {1.5f, 0.f, 0.f};
+    B.pose.position = {3.5f, 0.f, 0.f};
+    C.pose.position = {3.5f, 1.f, 0.f};
+    A.troop = B.troop = C.troop = battle::UnitTroop::Spearman;
+
+    FRegimentPhalanxAudioContacts Contacts;
+    const auto Hit = [&](const battle::UnitState& Source, const battle::UnitState& Target,
+                         E SourceStyle, E TargetStyle, bool bProjectile = false,
+                         battle::AttackAspect Aspect = battle::AttackAspect::Front)
+    {
+        battle::BattleEvent Event;
+        Event.kind = battle::EventKind::Hit;
+        Event.amount = .15f;
+        Event.tick = World.tick;
+        Event.source = Source.id;
+        Event.target = Target.id;
+        Event.projectile = bProjectile;
+        Event.aspect = Aspect;
+        return Contacts.ObserveHit(World, Event, Source, Target, SourceStyle, TargetStyle);
+    };
+
+    World.tick = 20;
+    TestFalse(TEXT("A javelin landing has no formation impact"), Hit(A, B, E::Hoplite, E::Sarissa, true));
+    TestFalse(TEXT("A flank hit has no head-on impact"),
+        Hit(A, B, E::Hoplite, E::Sarissa, false, battle::AttackAspect::Flank));
+    TestFalse(TEXT("A non-phalanx opponent has no shield wall impact"), Hit(A, B, E::Hoplite, E::Legionary));
+    A.skirmisher = true;
+    TestFalse(TEXT("A detached spearman cannot speak for the formation"), Hit(A, B, E::Hoplite, E::Sarissa));
+    A.skirmisher = false;
+    TestTrue(TEXT("The first frontal hit between the two formed ranks triggers the impact"), Hit(A, B, E::Hoplite, E::Sarissa));
+    TestFalse(TEXT("A simultaneous reply belongs to the same contact"), Hit(B, A, E::Sarissa, E::Hoplite));
+    TestTrue(TEXT("A different opposing formation has a separate contact"), Hit(A, C, E::Hoplite, E::Sarissa));
+
+    World.tick = 120;
+    Contacts.Refresh(World);
+    TestFalse(TEXT("Sustained contact does not replay the opening impact"), Hit(A, B, E::Hoplite, E::Sarissa));
+    Right.melee_engaged = false;
+    Contacts.Refresh(World);
+    World.tick = 121;
+    Right.melee_engaged = true;
+    Contacts.Refresh(World);
+    TestFalse(TEXT("A one-tick separation does not replay the impact"), Hit(A, B, E::Hoplite, E::Sarissa));
+
+    Right.melee_engaged = false;
+    World.tick = 122;
+    Contacts.Refresh(World);
+    World.tick = 170;
+    Contacts.Refresh(World);
+    Right.melee_engaged = true;
+    TestTrue(TEXT("A fresh charge after sustained separation can be heard"), Hit(A, B, E::Hoplite, E::Sarissa));
     return !HasAnyErrors();
 }
 

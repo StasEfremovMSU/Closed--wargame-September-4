@@ -245,7 +245,7 @@ FMissionRoster ResolveMissionRoster(const FMissionRoster& Roster, int32 FigureTa
 }
 
 battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bLinearInfantry = false,
-    const FRegimentEraInfantryProfile* Infantry = nullptr)
+    FRegimentMissionInfantry Infantry = {})
 {
     // Keep the full model clear of the adjacent rank, including its crew and harness.
     using battle::BattlePlatform;
@@ -269,30 +269,37 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
         Entry.bCavalry ? .32f : FigureRadius};
     if (Entry.bCavalry && Entry.bStartInWedge)
         Formation.shape = battle::FormationShape::Wedge;
-    else if (Infantry && Infantry->bLooseOrder)
+    else if (Infantry.bLooseOrder)
         battle::OpenSkirmishSpacing(Formation);
     else if (bLinearInfantry && !Entry.bCavalry && Entry.FormationFiles == 0)
     {
-        const bool bRangedMajority = Infantry ? Infantry->Role == ERegimentEraRole::Archers : Entry.Archers > Count / 2;
+        const bool bRangedMajority = Infantry.Profile ? Infantry.Profile->Role == ERegimentEraRole::Archers
+                                                       : Entry.Archers > Count / 2;
         return battle::LinearInfantryFormation(Formation, uint32(Count), bRangedMajority);
     }
     return Formation;
 }
 
-const FRegimentEraInfantryProfile* FindInfantryProfile(const FRegimentEraFaction* Faction, const FMissionRosterEntry& Entry)
+FRegimentMissionInfantry MissionInfantry(const FRegimentEraFaction* Faction, const FMissionRosterEntry& Entry)
 {
-    if (!Faction || Entry.InfantryProfile.IsEmpty() || Entry.bCavalry || Entry.Platform != battle::BattlePlatform::None)
-        return nullptr;
-    return Faction->InfantryProfiles.Find(Entry.InfantryProfile);
+    using battle::RangedWeapon;
+    if (!Faction || Entry.bCavalry || Entry.Platform != battle::BattlePlatform::None)
+        return {};
+    if (const auto* Profile = Faction->InfantryProfiles.Find(Entry.InfantryProfile))
+        return {Profile, Profile->bLooseOrder || (Profile->Role == ERegimentEraRole::Archers &&
+            (Profile->Troop.RangedWeapon == RangedWeapon::Bow || Profile->Troop.RangedWeapon == RangedWeapon::Crossbow))};
+    const bool bDedicatedRanged = Entry.Archers > 0 && Entry.Spearmen == 0 && Entry.Swords == 0;
+    const auto* Ranged = bDedicatedRanged ? RegimentEraCatalog::RangedTroop(*Faction, Entry.RangedClass) : nullptr;
+    return {nullptr, Ranged && (Ranged->RangedWeapon == RangedWeapon::Bow || Ranged->RangedWeapon == RangedWeapon::Crossbow)};
 }
 
-auto MissionInfantryProfiles(const FMissionRoster& Roster, const FRegimentEraFaction* Blue,
+auto MissionInfantrySetup(const FMissionRoster& Roster, const FRegimentEraFaction* Blue,
     const FRegimentEraFaction* Orange)
 {
-    std::array<const FRegimentEraInfantryProfile*, MissionRosterCapacity> Profiles{};
+    std::array<FRegimentMissionInfantry, MissionRosterCapacity> Setup{};
     for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
-        Profiles[Index] = FindInfantryProfile(MissionTeam(Index) == 0 ? Blue : Orange, Roster[Index]);
-    return Profiles;
+        Setup[Index] = MissionInfantry(MissionTeam(Index) == 0 ? Blue : Orange, Roster[Index]);
+    return Setup;
 }
 
 bool IncludesArmyStaff(const FMissionPreset& Preset, const FRegimentEraDefinition* Era)
@@ -337,7 +344,7 @@ TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
         const auto& Entry = Roster[Index];
         if (!Entry.bEnabled)
             continue;
-        const auto* Infantry = FindInfantryProfile(MissionTeam(Index) == 0 ? Blue : Orange, Entry);
+        const auto Infantry = MissionInfantry(MissionTeam(Index) == 0 ? Blue : Orange, Preset.Roster[Index]);
         const auto Size = FormationSize(MissionFormation(Entry, bLinearInfantry, Infantry),
             TroopCount(Entry) + Entry.CommandStaffCount());
         if (Size.depth_m > Preset.Field.width_m || Size.width_m > Preset.Field.height_m)
@@ -359,7 +366,7 @@ namespace
 {
 std::vector<battle::MarchRegiment> MakeOpening(const FMissionRoster& Roster, battle::MarchTerrain Terrain,
     battle::MarchField Field, int32 FigureTarget, bool bArmyStaff,
-    std::span<const FRegimentEraInfantryProfile* const> InfantryProfiles)
+    std::span<const FRegimentMissionInfantry> InfantrySetup)
 {
     const auto ResolvedRoster = ResolveMissionRoster(Roster, FigureTarget, bArmyStaff);
     std::vector<battle::MarchRegiment> Regiments;
@@ -382,7 +389,7 @@ std::vector<battle::MarchRegiment> MakeOpening(const FMissionRoster& Roster, bat
         Regiments.push_back({
             {uint64(Index + 1)}, Team, {Start, Team == 0 ? 0.f : battle::Pi},
             battle::Vec3{WaypointX, Lane->y, 0.f}});
-        const auto* Infantry = Index < int32(InfantryProfiles.size()) ? InfantryProfiles[Index] : nullptr;
+        const auto Infantry = Index < int32(InfantrySetup.size()) ? InfantrySetup[Index] : FRegimentMissionInfantry{};
         Regiments.back().formation = MissionFormation(ResolvedRoster[Index], false, Infantry);
         Regiments.back().figure_count = TroopCount(ResolvedRoster[Index]) + ResolvedRoster[Index].CommandStaffCount();
         Regiments.back().troop = Entry.bCavalry ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
@@ -427,7 +434,7 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
     const auto* Blue = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.BlueFaction) : nullptr;
     const auto* Orange = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.OrangeFaction) : nullptr;
     auto Opening = MakeOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget, IncludesArmyStaff(Preset, Era),
-        MissionInfantryProfiles(Preset.Roster, Blue, Orange));
+        MissionInfantrySetup(Preset.Roster, Blue, Orange));
     if (Preset.Objective.Goal == EMissionGoal::HillDefense)
     {
         double SumX[2] = {};
@@ -447,7 +454,7 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
 battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<const battle::MarchRegiment> March,
     battle::MarchTerrain Terrain, EMissionDeployment DeploymentMode, bool bRegimentTactics, battle::MarchField Field,
     int32 FigureTarget, bool bLinearInfantry, bool bArmyStaff,
-    std::span<const FRegimentEraInfantryProfile* const> InfantryProfiles, bool bReverseFacing)
+    std::span<const FRegimentMissionInfantry> InfantrySetup, bool bReverseFacing)
 {
     namespace Command = battle::command;
     const auto FacesEast = [bReverseFacing](int32 Team) { return (Team == 0) != bReverseFacing; };
@@ -519,8 +526,8 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         Regiment.name = TCHAR_TO_UTF8(*FString::Printf(TEXT("%s %d%s"),
             Company->team == 0 ? TEXT("Синий") : TEXT("Оранжевый"),
             MissionTeamSlot(Index) + 1, bMountedRegiment ? TEXT(" · конный") : TEXT("")));
-        const auto* Infantry = Index < int32(InfantryProfiles.size()) ? InfantryProfiles[Index] : nullptr;
-        Regiment.loose_skirmish = Infantry && Infantry->bLooseOrder;
+        const auto Infantry = Index < int32(InfantrySetup.size()) ? InfantrySetup[Index] : FRegimentMissionInfantry{};
+        Regiment.loose_skirmish = Infantry.bLooseOrder;
         Regiment.formation = MissionFormation(Entry, bLinearInfantry, Infantry);
         const auto Size = FormationSize(Regiment.formation, Count);
         auto DeploymentSize = Size;
@@ -540,8 +547,9 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         Regiment.pose = FindDeployment(Anchor, DeploymentSize, Navigation, Deployed, Terrain, Field).value_or(Anchor);
         Regiment.rally_point = RallyStation(Index, Regiment.team, Size, Field);
         Regiment.speed = bMountedRegiment ? 5.2f : 3.f;
-        const int32 ScreenCandidates = Infantry ? (Infantry->bDetachesSkirmishers ? Count - StaffCount : 0)
-                                                : Entry.Archers;
+        const int32 ScreenCandidates = Infantry.bLooseOrder ? 0
+            : Infantry.Profile ? (Infantry.Profile->bDetachesSkirmishers ? Count - StaffCount : 0)
+                               : Entry.Archers;
         Regiment.skirmisher_count = uint32(FMath::Min(3, ScreenCandidates / 2));
         Scenario.regiments.push_back(Regiment);
         Deployed.push_back({Regiment.pose, DeploymentSize});
@@ -764,13 +772,13 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 return {};
     }
 
-    const auto InfantryProfiles = MissionInfantryProfiles(Preset.Roster, Factions[0], Factions[1]);
+    const auto InfantrySetup = MissionInfantrySetup(Preset.Roster, Factions[0], Factions[1]);
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
     const bool bReverseFacing = bDefendingCrest && BlueLead != Opening.end() && battle::Forward(BlueLead->pose.yaw).x < 0.f;
     auto Scenario = BuildMissionBattle(Preset.Roster, Opening, Preset.Terrain, Deployment,
         Preset.bRegimentTactics, Preset.Field, Preset.FigureTarget,
-        Preset.bRegimentTactics && Era && Era->Rules.linear_infantry, IncludesArmyStaff(Preset, Era), InfantryProfiles, bReverseFacing);
+        Preset.bRegimentTactics && Era && Era->Rules.linear_infantry, IncludesArmyStaff(Preset, Era), InfantrySetup, bReverseFacing);
     if (Preset.Objective.Goal == EMissionGoal::Eliminate && Scenario.command_setup)
     {
         // This is a terrain checkpoint. Enemy identity and position come from contact reports in battle.
@@ -854,7 +862,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Troops = {&Faction, RegimentEraCatalog::MountedTroop(Faction, Entry.MountedClass),
                 RegimentEraCatalog::RangedTroop(Faction, Entry.RangedClass),
                 RegimentEraCatalog::PlatformTroop(Faction, Entry.Platform),
-                InfantryProfiles[Slot]};
+                InfantrySetup[Slot].Profile};
             if (!Troops.Mounted || !Troops.Ranged)
                 return {};
             if (!Entry.InfantryProfile.IsEmpty() && !Troops.Infantry)
@@ -938,6 +946,16 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
+            if (!Unit.archer && Troop.bBayonetMusket && Era->Id == TEXT("napoleonic"))
+            {
+                const auto& Musket = Troops.Faction->Troops[int32(ERegimentEraRole::Archers)];
+                if (Musket.RangedWeapon == battle::RangedWeapon::Musket && Musket.Ammunition > 0)
+                {
+                    Unit.ranged_weapon = Musket.RangedWeapon;
+                    Unit.ammunition = Musket.Ammunition;
+                    Unit.ranged_attack = Musket.Weapon;
+                }
+            }
             if (Infantry && Infantry->Pilum)
             {
                 Unit.ranged_weapon = Infantry->Pilum->RangedWeapon;

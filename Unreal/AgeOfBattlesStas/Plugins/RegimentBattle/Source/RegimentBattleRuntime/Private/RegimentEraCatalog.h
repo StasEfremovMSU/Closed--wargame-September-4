@@ -39,6 +39,7 @@ struct FRegimentEraTroop
     battle::RangedWeapon RangedWeapon = battle::RangedWeapon::None;
     uint32 Ammunition = 0;
     bool bBayonetMusket = false;
+    bool bKneelingFire = false;
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
     TOptional<FRegimentMountedJavelin> MountedJavelin;
 };

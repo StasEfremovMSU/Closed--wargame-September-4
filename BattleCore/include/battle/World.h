@@ -22,8 +22,22 @@ struct UnitState : UnitSpec {
     Tick ranged_ready_tick{};
     uint32_t rout_waypoint{};
     Tick field_gun_deploy_until{};
+    Tick melee_bypass_retry_tick{};
+    int8_t melee_bypass_side{};
 };
 enum class CavalryPhase : uint8_t { None, Approach, Impact, Reform };
+enum class ArtillerySupplyStatus : uint8_t { EnRoute, Delivered, Destroyed };
+struct ArtillerySupply {
+    Pose pose{};
+    ArtillerySupplyStatus status{};
+    std::vector<Vec3> route;
+    size_t waypoint{};
+    Tick replan_tick{};
+    Vec3 destination{};
+};
+inline constexpr std::string_view ArtillerySupplyDispatched = "artillery supply dispatched";
+inline constexpr std::string_view ArtillerySupplyDelivered = "artillery supply delivered";
+inline constexpr std::string_view ArtillerySupplyDestroyed = "artillery supply destroyed";
 struct MarchLane {
     static constexpr float StallSeconds = .6f;
     static constexpr uint8_t MaxAttempts = 2;
@@ -69,6 +83,7 @@ struct RegimentState : RegimentSpec {
     Tick cavalry_phase_until{}, brace_ready_tick{}, pursuit_check_tick{}, separate_since{};
     Tick contact_end_tick{};
     Tick melee_contact_since{}, melee_recovery_until{};
+    float march_launch_age{};
     bool braced{};
     uint64_t discipline_window_count{};
     Tick discipline_window_until{};
@@ -78,6 +93,7 @@ struct RegimentState : RegimentSpec {
     Vec3 rout_direction{};
     bool individual_routing{}, rout_to_rally{};
     Tick rout_progress_tick{};
+    std::optional<ArtillerySupply> artillery_supply;
 };
 struct SmokeCloud {
     Vec3 center{};

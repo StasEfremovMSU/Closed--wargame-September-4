@@ -1071,17 +1071,26 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
     return fraction;
 }
 
-Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment) {
+bool ClearMarchStep(const World &, const RegimentState &, Pose from, Pose to,
+                    UnitTroop, FormationFootprint);
+
+Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment, UnitTroop troop, float dt) {
     if (!regiment.loose_skirmish || regiment.panic || regiment.disordered ||
         regiment.following_officer || IsDeploying(world, regiment) || IsWithdrawing(regiment.ai_action) ||
         (regiment.order && regiment.order->status == OrderStatus::Active && regiment.order->player_direct))
         return {};
 
     const auto footprint = Footprint(regiment);
+    constexpr float ThreatGap = 7.f;
+    const auto gap_to = [&](const RegimentState &enemy, Vec3 away, float distance) {
+        return distance - HalfExtent(enemy.pose, Footprint(enemy), away) -
+               HalfExtent(regiment.pose, footprint, away);
+    };
     Vec3 escape{};
-    float nearest_gap = 7.f;
+    float nearest_gap = ThreatGap;
     for (const auto &enemy : world.regiments) {
-        if (enemy.team == regiment.team || enemy.units.empty() || enemy.loose_skirmish ||
+        const bool assault = enemy.ai_action == OrderType::MeleeAssault && enemy.ai_target == regiment.id;
+        if (enemy.team == regiment.team || enemy.units.empty() || (enemy.loose_skirmish && !assault) ||
             enemy.panic || enemy.disordered || IsWithdrawing(enemy.ai_action) || IsDeploying(world, enemy))
             continue;
         auto away = regiment.pose.position - enemy.pose.position;
@@ -1090,8 +1099,7 @@ Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment) {
         if (distance < .001f)
             continue;
         away = away * (1.f / distance);
-        const float gap = distance - HalfExtent(enemy.pose, Footprint(enemy), away) -
-                          HalfExtent(regiment.pose, footprint, away);
+        const float gap = gap_to(enemy, away, distance);
         if (gap >= nearest_gap || Dot(Forward(enemy.pose.yaw), away) < .5f)
             continue;
 
@@ -1110,35 +1118,41 @@ Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment) {
         const size_t melee = size_t(std::ranges::count_if(enemy.units, [&](UnitId id) {
             const auto *unit = FindUnit(world, id);
             return unit && unit->alive && unit->control != ControlMode::PlayerControlled &&
-                   ((!unit->archer && !IsSiegeEngine(unit->platform)) || IsElephant(unit->platform));
+                   !IsSiegeEngine(unit->platform) && (assault || !unit->archer || IsElephant(unit->platform));
         }));
         if (melee <= enemy.units.size() / 2 || FormationTravelSpeed(world, enemy) <= 0.f)
             continue;
         escape = away;
         nearest_gap = gap;
     }
-    return escape;
-}
-
-void AdvanceLooseSkirmish(World &world, RegimentState &regiment, UnitTroop troop, Vec3 escape, float dt) {
+    if (escape == Vec3{})
+        return {};
     const float speed = FormationTravelSpeed(world, regiment);
     const auto origin = regiment.pose.position;
-    const auto endpoint = origin + escape * (speed * dt);
-    const auto footprint = Footprint(regiment);
-    const float hill = world.scenario.hill
-        ? HillUphillSpeedMultiplier(*world.scenario.hill, origin, endpoint, troop, speed) : 1.f;
-    const float terrain = TerrainSpeedMultiplier(origin, endpoint, world.scenario.obstacles, troop, speed);
-    Pose target{origin + (endpoint - origin) * (hill * terrain), regiment.pose.yaw};
-    if (const auto &bounds = world.scenario.field_bounds) {
-        const auto inset = TerrainFieldInset(*bounds, target.yaw, footprint.depth_m * .5f,
-                                             footprint.width_m * .5f);
-        const float limit_x = std::max(inset.x, std::abs(origin.x));
-        const float limit_y = std::max(inset.y, std::abs(origin.y));
-        target.position.x = std::clamp(target.position.x, -limit_x, limit_x);
-        target.position.y = std::clamp(target.position.y, -limit_y, limit_y);
+    const Vec3 lateral{-escape.y, escape.x, 0.f};
+    constexpr float Diagonal = .70710678f;
+    for (const auto direction : {escape, (escape + lateral) * Diagonal, (escape - lateral) * Diagonal,
+                                 lateral, lateral * -1.f}) {
+        const auto endpoint = origin + direction * (speed * dt);
+        const float hill = world.scenario.hill
+            ? HillUphillSpeedMultiplier(*world.scenario.hill, origin, endpoint, troop, speed) : 1.f;
+        const float terrain = TerrainSpeedMultiplier(origin, endpoint, world.scenario.obstacles, troop, speed);
+        const auto step = (endpoint - origin) * (hill * terrain);
+        const bool draws_closer = std::ranges::any_of(world.regiments, [&](const RegimentState &enemy) {
+            if (enemy.team == regiment.team || enemy.units.empty() || enemy.panic)
+                return false;
+            const Vec3 from_enemy{origin.x - enemy.pose.position.x, origin.y - enemy.pose.position.y, 0.f};
+            if (Dot(step, from_enemy) >= 0.f)
+                return false;
+            const float distance = Length(from_enemy);
+            return gap_to(enemy, from_enemy * (1.f / distance), distance) <= ThreatGap;
+        });
+        if (!draws_closer && step != Vec3{} && ClearMarchStep(world, regiment, regiment.pose,
+            {origin + step, regiment.pose.yaw}, troop, footprint))
+            return step;
     }
-    const float fraction = FormationMotionLimit(world, regiment, regiment.pose, target, footprint);
-    regiment.pose.position = origin + (target.position - origin) * fraction;
+    // Let the usual contact and melee handling take over when no escape step is safe.
+    return {};
 }
 
 constexpr size_t MaxMarchLookahead = 32;
@@ -1487,18 +1501,22 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const auto troop = lead.troop;
         const float fatigue_factor = regiment_tactics ? 1.f - .35f * r.fatigue : 1.f;
         const Pose previous = shared_step[index].value_or(r.pose);
-        const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r) : Vec3{};
+        const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r, troop, dt) : Vec3{};
         if (regiment_tactics && w.scenario.rules.individual_rout && r.panic && r.individual_routing) {
+            r.march_launch_age = 0.f;
             AdvanceIndividualRout(w, r, dt, contact);
             continue;
         }
         const bool evading = escape != Vec3{};
         const bool ordered_retreat = IsWithdrawing(r.ai_action);
         const bool withdrawing = ordered_retreat || evading;
-        const bool closing_gap = !deploying && contact && !r.panic && !withdrawing &&
+        const bool chariot = regiment_tactics && lead.platform == BattlePlatform::ScythedChariot;
+        const bool driving_past = chariot && IsAttacking(r.ai_action) && r.waypoint < r.route.size();
+        const bool closing_gap = !chariot && !deploying && contact && !r.panic && !withdrawing &&
             !contact->Engaged(r) && !r.following_officer && !r.march_lane && r.waypoint >= r.route.size() &&
             !IsRecoveringFromMelee(w, r) && contact->CanCloseAssaultGap(r);
-        const bool locked = !deploying && contact && (contact->Engaged(r) || closing_gap) && !r.panic && !withdrawing;
+        const bool locked = !driving_past && !deploying && contact &&
+            (contact->Engaged(r) || closing_gap) && !r.panic && !withdrawing;
         std::span<const RegimentEscort> escorts;
         if (!escort_assignments.empty() && !deploying && !withdrawing && !r.panic) {
             const auto assigned = std::ranges::equal_range(escort_assignments, r.id, {},
@@ -1568,9 +1586,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             }
         }
         if (evading) {
-            AdvanceLooseSkirmish(w, r, troop, escape, dt);
+            r.pose.position = r.pose.position + escape;
         } else if (!waiting_in_pocket && !shared_step[index] && (!deploying || r.panic) && !locked &&
-            !reassembling && (r.retreat_waypoint || has_waypoint || can_back_out)) {
+            (!reassembling || driving_past) && (r.retreat_waypoint || has_waypoint || can_back_out)) {
             Pose next = r.pose;
             const bool detouring = r.march_lane && r.march_lane->next < r.march_lane->detour.size();
             const auto target = r.retreat_waypoint ? Pose{*r.retreat_waypoint, r.pose.yaw}
@@ -1634,6 +1652,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             if (regiment_tactics && w.scenario.rules.individual_rout && r.panic && has_waypoint &&
                 next != r.pose && fraction < .001f) {
                 r.individual_routing = true;
+                r.march_launch_age = 0.f;
                 r.route.clear();
                 r.waypoint = 0;
                 r.decision_tick = 0;
@@ -1758,6 +1777,25 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             !locked && !r.panic && !deploying && !withdrawing &&
             r.waypoint >= r.route.size() && !r.following_officer)
             AssignCoverGuardSlots(w, r);
+        constexpr float LaunchWindow = .60f;
+        const float launch_before = r.march_launch_age;
+        const auto translation = r.pose.position - previous.position;
+        const float march_distance = Length(translation);
+        const bool stage_movement = regiment_tactics && r.units.size() > 1 && !r.panic &&
+            !withdrawing && !deploying && !locked && dt > 0.f;
+        const bool wheeling_ranks = std::abs(Angle(r.pose.yaw - previous.yaw)) > .0001f;
+        const bool moving_ranks = stage_movement && !wheeling_ranks && march_distance > .0001f;
+        // A wheel moves the ranks as a block. A short pause retains the launch progress.
+        r.march_launch_age = !stage_movement ? 0.f :
+            moving_ranks || wheeling_ranks ? std::min(LaunchWindow, launch_before + dt) :
+            std::max(0.f, launch_before - 1.15f * dt);
+        const auto march_axis = moving_ranks ? translation * (1.f / march_distance) : Vec3{};
+        const bool launching = moving_ranks && launch_before < LaunchWindow;
+        float leading_edge = 0.f;
+        if (launching)
+            for (const auto &post : r.slots)
+                leading_edge = std::max(leading_edge, Dot(post.position - r.pose.position, march_axis));
+
         const float pace = PaceMultiplier(w, r);
         const bool guard_stance = regiment_tactics && IsHolding(r.ai_action) && !r.panic &&
                                   !r.following_officer && r.pose.position == previous.position;
@@ -1814,7 +1852,26 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 Dot(to_goal, Forward(u->slot.yaw)) < -.001f;
             if (close_guard_step)
                 refill_speed *= .5f;
-            Vec3 destination = Towards(from, goal, refill_speed * dt);
+            float move_time = dt;
+            if (moving_ranks && !escort && !yield_for_officer && u->control == ControlMode::FormationControlled &&
+                !IsSiegeEngine(u->platform)) {
+                const float spacing = r.formation.spacing_m;
+                if (launching) {
+                    const float depth = leading_edge - Dot(u->slot.position - r.pose.position, march_axis);
+                    const float rank = std::clamp(depth / spacing, 0.f, 5.f);
+                    const float file_delay = .0125f * float((u->id.value * 5u) % 7u);
+                    const float delay = .085f * rank + file_delay;
+                    move_time = std::clamp(launch_before + dt - delay, 0.f, dt);
+                    if (move_time == 0.f)
+                        continue;
+                }
+                const float lag = Dot(to_goal, march_axis);
+                // Close the distance opened by the signal while staying in the same file.
+                if (lag > march_distance + .03f &&
+                    goal_gap_squared - lag * lag < .12f * spacing * spacing)
+                    refill_speed *= 1.f + .18f * std::clamp((lag - march_distance) / spacing, 0.f, 1.f);
+            }
+            Vec3 destination = Towards(from, goal, refill_speed * move_time);
             if (w.scenario.hill) {
                 destination = from + (destination - from) *
                     HillUphillSpeedMultiplier(*w.scenario.hill, from, destination, u->troop, refill_speed);
@@ -1828,7 +1885,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 destination = u->pose.position + (destination - u->pose.position) * fraction;
             const float bypass_speed = !r.panic && !withdrawing && !deploying &&
                 !IsSiegeEngine(u->platform) ? refill_speed : 0.f;
-            u->pose.position = contact ? contact->Constrain(*u, destination, bypass_speed, dt) : destination;
+            u->pose.position = contact ? contact->Constrain(*u, destination, bypass_speed, move_time) : destination;
             const bool face_motion = regiment_tactics && (r.panic || (!back_step && !close_guard_step &&
                 (advance < -.001f || u->troop == UnitTroop::Mounted || goal_gap_squared > 1.f)));
             const auto moved = u->pose.position - from;

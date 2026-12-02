@@ -95,6 +95,7 @@ struct FOfficerSwingVisual
 {
     uint64 StartTick;
     uint64 WindupTicks;
+    ERegimentStrikeVariant Variant;
 
     double Age(uint64 Tick, double Alpha) const
     {
@@ -200,6 +201,7 @@ constexpr uint64 SmokeAdvanceTick = 100;
 constexpr uint64 SmokeEndTick = 600;
 constexpr double CentimetersPerMeter = 100.0;
 constexpr double AttackPoseTicks = 10.0;
+constexpr double MusketMuzzleCm = 74.0;
 constexpr double HitPoseTicks = 10.0;
 constexpr double CollapseTicks = 7.0;
 constexpr double ArrowScale = 0.72;
@@ -521,6 +523,7 @@ struct FUnitView : FFigureComponents
     bool bPoseWasMoving = false;
     bool bDagger = false;
     bool bLastDaggerDrawn = false;
+    bool bKneelingCarry = false;
     bool bRoofShield = false;
     ERegimentSarissaRank SarissaRank = ERegimentSarissaRank::None;
     bool bPlatformVisible = false;
@@ -533,7 +536,7 @@ struct FUnitView : FFigureComponents
         static_cast<FFigureComponents&>(*this) = {};
         Anchors.Reset();
         OutfitPose.Reset();
-        bPoseInitialized = bPoseWasMoving = bDagger = bRoofShield = false;
+        bPoseInitialized = bPoseWasMoving = bDagger = bRoofShield = bKneelingCarry = false;
     }
 
     double HitWeight(uint64 Tick) const
@@ -596,6 +599,7 @@ struct FAttackVisual
     FVector Target;
     bool bProjectile;
     uint64 TelegraphImpactTick = 0;
+    ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
 };
 
 struct FMeleeSmoke
@@ -1289,6 +1293,7 @@ struct FRegimentBattleSession
     }
     const FRegimentEraTroop* MountedProfiles[MissionRosterCapacity] = {};
     bool BakerRifles[MissionRosterCapacity] = {};
+    bool bKneelingFireProfiles[MissionRosterCapacity] = {};
     bool bAncient = false;
     TOptional<FRegimentBattleOpening> Opening;
     TUniquePtr<battle::NavigationService> Navigation;
@@ -1328,6 +1333,7 @@ struct FRegimentBattleSession
     uint32 OfficerStepCount = 0;
     double NextAmbientUpdate = 0.0;
     TSet<uint64> AudibleMeleeContacts;
+    FRegimentPhalanxAudioContacts PhalanxAudioContacts;
     TOptional<battle::Tick> LastMeleeAudioTick;
     TOptional<battle::Tick> LastGunpowderAudioTick;
     FRegimentSmokePresentation Smoke;
@@ -1355,6 +1361,7 @@ struct FRegimentBattleSession
     bool bLoggedGroupPolicyOverride = false;
     uint64 NextCommandSequence = 1;
     TOptional<battle::Tick> LastDecisionPresentation;
+    TOptional<battle::Tick> LastAdjutantStatus;
     bool bCampaign = false;
     uint64 SmokeSkirmisherNode = 0;
     TSet<uint64> SmokeFlankGroups;
@@ -1568,6 +1575,42 @@ struct FRegimentBattleSession
         return Platforms.Find(Unit.platform);
     }
 
+    void StageTrainVehicle(FAncientMeshBatch& Vehicle, FTransform Pose, const FVector& Origin,
+        int32 Side, const FPresentationCamera* Camera)
+    {
+        auto Axle = Pose.GetLocation();
+        Axle.Z = TerrainZAt(Axle, Origin);
+        Pose.SetTranslation(Axle);
+        const auto Rotation = Pose.GetRotation();
+        const auto Forward = Rotation.GetAxisX();
+        const double Reach = RegimentFieldGun::TrainHorseCenterCm * Pose.GetScale3D().X;
+        const double TeamHeight = TerrainZAt(Axle + Forward * Reach, Origin);
+        const double Grade = FMath::Clamp((TeamHeight - Axle.Z) / Reach, -.35, .35);
+        Pose.SetRotation(FRotationMatrix::MakeFromXY(Forward + FVector(0, 0, Grade), Rotation.GetAxisY()).ToQuat());
+        const auto Bounds = Vehicle.Mesh->GetBounds();
+        const double Radius = Bounds.SphereRadius * Pose.GetScale3D().GetMax();
+        if (!Camera || Camera->Sees(Pose.TransformPosition(Bounds.Origin), Radius))
+            Vehicle.Batches[Side].Transforms.Add(Pose);
+    }
+
+    void StageSupplyWagons(const FVector& Origin, const FPresentationCamera* Camera)
+    {
+        using Supply = battle::ArtillerySupplyStatus;
+        auto& Caisson = FieldGunTrain[int32(RegimentFieldGun::ETrainVehicle::Caisson)];
+        if (!Caisson.Mesh)
+            return;
+        for (const auto& Battery : Simulation.regiments)
+        {
+            if (!Battery.artillery_supply || Battery.artillery_supply->status == Supply::Delivered)
+                continue;
+            const auto& Cart = *Battery.artillery_supply;
+            const bool bWreck = Cart.status == Supply::Destroyed;
+            const FRotator Rotation(0., FMath::RadiansToDegrees(double(Cart.pose.yaw)), bWreck ? -66. : 0.);
+            StageTrainVehicle(Caisson, FTransform(Rotation, WorldLocation(Cart.pose.position, Origin), FVector(.72)),
+                Origin, Battery.team == 0 ? 0 : 1, Camera);
+        }
+    }
+
     void StageFieldGunTrain(const battle::UnitState& Gun, const FTransform& GunPose, const FVector& Origin,
         int32 Side, double Coupling, const FPresentationCamera* Camera)
     {
@@ -1586,19 +1629,9 @@ struct FRegimentBattleSession
                 continue;
             const bool bLightLimber = ETrainVehicle(Index) == ETrainVehicle::Limber &&
                 Gun.field_gun_class == battle::FieldGunClass::Light;
-            FTransform Pose = bLightLimber ? LimberPose(Coupling) * GunPose
+            const FTransform Pose = bLightLimber ? LimberPose(Coupling) * GunPose
                 : TrainPose(ETrainVehicle(Index), GunPose.GetLocation(), Facing);
-            auto Axle = Pose.GetLocation();
-            Axle.Z = TerrainZAt(Axle, Origin);
-            Pose.SetTranslation(Axle);
-            const auto Forward = Pose.GetRotation().GetAxisX();
-            const double TeamHeight = TerrainZAt(Axle + Forward * TrainHorseCenterCm, Origin);
-            const double Grade = FMath::Clamp((TeamHeight - Axle.Z) / TrainHorseCenterCm, -.35, .35);
-            Pose.SetRotation(FRotationMatrix::MakeFromXY(Forward + FVector(0, 0, Grade),
-                Pose.GetRotation().GetAxisY()).ToQuat());
-            const auto Bounds = Vehicle.Mesh->GetBounds();
-            if (!Camera || Camera->Sees(Pose.TransformPosition(Bounds.Origin), Bounds.SphereRadius))
-                Vehicle.Batches[Side].Transforms.Add(Pose);
+            StageTrainVehicle(Vehicle, Pose, Origin, Side, Camera);
         }
     }
 
@@ -1746,6 +1779,18 @@ struct FRegimentBattleSession
         Notices.Expire(Simulation.tick);
         for (const auto& Event : Simulation.events)
         {
+            if (Event.kind == battle::EventKind::DecisionTrace && Event.reason == battle::ArtillerySupplyDestroyed)
+                if (const auto* Battery = battle::FindRegiment(Simulation, Event.regiment); Battery && Battery->artillery_supply)
+                {
+                    FVector Impact = WorldLocation(Battery->artillery_supply->pose.position, Origin) + FVector(0, 0, 46.);
+                    auto Direction = FVector::ForwardVector;
+                    if (auto* Flight = Arrows.FindByPredicate([&](const FArrowFlight& Shot) { return Shot.Launch == Event.cause; }))
+                    {
+                        Flight->End = Impact;
+                        Direction = Flight->GroundDirection;
+                    }
+                    Smoke.ObserveGroundStrike(Simulation, Origin, CameraLocation, Impact, Direction, Simulation.tick + 1);
+                }
             if (Event.kind == battle::EventKind::Miss && Event.projectile && Event.cause)
                 if (const auto* Source = battle::FindUnit(Simulation, Event.source);
                     Source && Source->platform == battle::BattlePlatform::FieldGun)
@@ -1860,7 +1905,7 @@ struct FRegimentBattleSession
             const bool bTelegraph = !Event.projectile && Event.target == Simulation.controlled &&
                 !Event.reason.starts_with("cavalry impact") && Event.due_tick > Event.tick;
             Attacks.Add(Event.source.value, { Event.tick, Event.target, TargetPos, Event.projectile,
-                bTelegraph ? Event.due_tick : 0 });
+                bTelegraph ? Event.due_tick : 0, RegimentStrikeVariant(Event.id.value) });
             if (Event.projectile)
             {
                 const auto* Source = battle::FindUnit(Simulation, Event.source);
@@ -2101,6 +2146,8 @@ struct FRegimentBattleSession
     {
         if (!Audio.CanPlay(World))
             return;
+        if (bAncient)
+            PhalanxAudioContacts.Refresh(Simulation);
         using battle::EventKind;
         for (const auto& Event : Simulation.events)
         {
@@ -2163,6 +2210,15 @@ struct FRegimentBattleSession
                 else
                 {
                     LastMeleeAudioTick = Event.tick;
+                    if (bAncient && Attacker && Unit && PhalanxAudioContacts.ObserveHit(Simulation, Event, *Attacker, *Unit,
+                        HistoricalFigures[int32(Attacker - Simulation.units.data())],
+                        HistoricalFigures[int32(Unit - Simulation.units.data())]))
+                    {
+                        Audio.Play(World, ERegimentSound::PhalanxImpact,
+                            WorldLocation(Unit->pose.position, Origin) + FVector(0, 0, 90),
+                            Attacker->regiment.value, Event.tick);
+                        continue;
+                    }
                     Sound = Attacker && battle::IsElephant(Attacker->platform) ? ERegimentSound::ElephantImpact
                         : bPersonal ? (Event.amount > 0.f ? ERegimentSound::OfficerHit : ERegimentSound::OfficerParry)
                                     : ERegimentSound::Steel;
@@ -2878,6 +2934,12 @@ bool ARegimentBattleField::StartBattle()
                     Session->MountedProfiles[Slot] = RegimentEraCatalog::MountedTroop(*Faction, Roster[Slot].MountedClass);
                 if (Session->bAncient || bNapoleonic)
                     HistoricalProfiles[Slot] = RegimentHistoricalProfile(Roster[Slot].InfantryProfile);
+                if (Faction && bNapoleonic)
+                {
+                    const auto* Infantry = Faction->InfantryProfiles.Find(Roster[Slot].InfantryProfile);
+                    const auto* Ranged = Infantry ? &Infantry->Troop : RegimentEraCatalog::RangedTroop(*Faction, Roster[Slot].RangedClass);
+                    Session->bKneelingFireProfiles[Slot] = Ranged && Ranged->bKneelingFire;
+                }
             }
             for (int32 Team = 0; Team < 2; ++Team)
             {
@@ -2922,6 +2984,12 @@ bool ARegimentBattleField::StartBattle()
         }
     }
     bool bArcane = false;
+    if (Session->bCampaign && Session->Simulation.command_state &&
+        std::ranges::any_of(Session->Simulation.command_state->hierarchy.nodes, [](const auto& Node)
+        {
+            return Node.level == battle::command::Level::Army;
+        }))
+        Session->AdjutantKit.Create(*this, BuildRegimentAdjutantKit(), BaseMaterial);
     Session->HistoricalFigures.Reserve(int32(Session->Simulation.units.size()));
     for (const auto& Unit : Session->Simulation.units)
     {
@@ -2934,6 +3002,11 @@ bool ARegimentBattleField::StartBattle()
                 for (int32 Index = 0; Index < UE_ARRAY_COUNT(Session->FieldGunTrain); ++Index)
                     Session->FieldGunTrain[Index].Create(*this,
                         RegimentFieldGun::BuildTrainVehicle(RegimentFieldGun::ETrainVehicle(Index)), BaseMaterial);
+            else if (Unit.platform == battle::BattlePlatform::FieldGun)
+            {
+                constexpr auto Caisson = RegimentFieldGun::ETrainVehicle::Caisson;
+                Session->FieldGunTrain[int32(Caisson)].Create(*this, RegimentFieldGun::BuildTrainVehicle(Caisson), BaseMaterial);
+            }
         }
         if (Unit.field_gun_class == battle::FieldGunClass::Light && !Session->LightGunCarriage.Mesh)
         {
@@ -3552,6 +3625,32 @@ void ARegimentBattleField::ShowOfficerNotice(FText Notice)
 {
     OfficerHudState.Notice = MoveTemp(Notice);
     OfficerNoticeSeconds = OfficerHudState.Notice.IsEmpty() ? 0.f : 4.f;
+}
+
+void ARegimentBattleField::RequestArmyAdjutant()
+{
+    if (!Session || !Session->Simulation.controlled)
+        return;
+    const auto& World = Session->Simulation;
+    if (World.outcome != battle::BattleOutcome::Running ||
+        std::ranges::any_of(Session->PendingCommands, [](const auto& Entry)
+        {
+            return ChangesControlledUnit(Entry) || Entry.command.kind == battle::CommandKind::RecruitArmyAdjutant;
+        }))
+        return;
+    const auto Staff = battle::command::InspectArmyAdjutants(World, World.controlled);
+    if (!Staff || !Staff->donor)
+    {
+        ShowOfficerNotice(LOCTEXT("AdjutantNoDonor", "Рядом нет доступного кавалерийского полка."));
+        return;
+    }
+    battle::Command Command;
+    Command.kind = battle::CommandKind::RecruitArmyAdjutant;
+    Command.unit = World.controlled;
+    Session->QueueCommand(Command);
+    OfficerHudState.bCanRequestAdjutant = false;
+    ShowOfficerNotice(IsBattlePaused() ? LOCTEXT("AdjutantRequestPaused", "Запрос адъютанта выполнится при продолжении боя.")
+        : LOCTEXT("AdjutantRequestQueued", "Запрошен всадник для штаба."));
 }
 
 void ARegimentBattleField::SetStationaryThreatFacing(bool bEnabled)
@@ -4525,7 +4624,10 @@ void ARegimentBattleField::RestoreOfficerCamera()
 
 void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double Swing)
 {
-    auto* Sword = CaptainWeapon ? CaptainWeapon.Get() : SwordsmanWeapon.Get();
+    const auto* Officer = battle::FindUnit(Session->Simulation, Session->Simulation.controlled);
+    const bool bDagger = Officer && Officer->dagger_drawn;
+    auto* Sword = bDagger && SwordsmanWeapon ? SwordsmanWeapon.Get()
+        : CaptainWeapon ? CaptainWeapon.Get() : SwordsmanWeapon.Get();
     if (!Sword)
         return;
     if (!OfficerViewBlade.IsValid())
@@ -4535,6 +4637,8 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
         OfficerViewBlade = Blade;
     }
     auto* Blade = OfficerViewBlade.Get();
+    if (Blade->GetStaticMesh() != Sword)
+        Blade->SetStaticMesh(Sword);
     const auto Bounds = Sword->GetBounds();
     const int32 Longest = Bounds.BoxExtent.GetAbsMax() == Bounds.BoxExtent.Z ? 2
         : Bounds.BoxExtent.X >= Bounds.BoxExtent.Y ? 0 : 1;
@@ -4542,12 +4646,18 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
     MeshAxis[Longest] = 1.0;
     const FVector Rest(.12, -.24, .96);
     const FVector Guard(.11, -.96, .26);
-    const FVector Attack(.45, -1.0, .15);
+    const auto Variant = Session->OfficerSwing ? Session->OfficerSwing->Variant : ERegimentStrikeVariant::First;
+    static const FVector BladeDirections[] = {{.45, -1.0, .15}, {.66, -.05, -.74}, {.47, .83, .43}};
+    static const FVector DaggerDirections[] = {{1.0, -.17, .08}, {.65, .02, -.76}, {.78, -.42, .47}};
+    static const FVector BladeTravel[] = {{12, -38, 17}, {15, -12, 38}, {13, 14, 24}};
+    static const FVector DaggerTravel[] = {{19, -17, 7}, {11, -7, 26}, {13, -32, 12}};
+    const int32 Index = int32(Variant);
+    const FVector Attack = (bDagger ? DaggerDirections : BladeDirections)[Index];
+    const FVector Travel = (bDagger ? DaggerTravel : BladeTravel)[Index];
     const FVector Direction = FMath::Lerp(FMath::Lerp(Rest, Attack, Swing), Guard, OfficerGuardAlpha).GetSafeNormal();
     const FQuat Rotation = FQuat::FindBetweenNormals(MeshAxis, Direction);
-    const double Scale = 56.0 / FMath::Max(1.0, 2.0 * Bounds.BoxExtent[Longest]);
-    const FVector Center = FMath::Lerp(FVector(56 + 12 * Swing, 33 - 38 * Swing, -29 + 17 * Swing),
-        FVector(54, 8, -14), OfficerGuardAlpha);
+    const double Scale = (bDagger ? 27.0 : 56.0) / FMath::Max(1.0, 2.0 * Bounds.BoxExtent[Longest]);
+    const FVector Center = FMath::Lerp(FVector(56, 33, -29) + Travel * Swing, FVector(54, 8, -14), OfficerGuardAlpha);
     Blade->SetRelativeTransform(FTransform(Rotation, Center - Rotation.RotateVector(Bounds.Origin * Scale), FVector(Scale)));
     Blade->SetVisibility(true);
 }
@@ -4586,7 +4696,7 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
                 bLaunched = true;
                 if (!Event.projectile)
                     Session->OfficerSwing = FOfficerSwingVisual{Event.tick,
-                        FMath::Max<battle::Tick>(1, Event.due_tick - Event.tick)};
+                        FMath::Max<battle::Tick>(1, Event.due_tick - Event.tick), RegimentStrikeVariant(Event.id.value)};
             }
             break;
         case battle::EventKind::Hit:
@@ -4616,7 +4726,8 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
     }
     if (Windup && !bLaunched)
     {
-        Session->OfficerSwing = FOfficerSwingVisual{World.tick - 1, Windup};
+        Session->OfficerSwing = FOfficerSwingVisual{World.tick - 1, Windup,
+            RegimentStrikeVariant((World.tick - 1) ^ World.controlled.value)};
         if (Cue == ECue::None)
             Cue = ECue::Miss;
     }
@@ -4692,6 +4803,17 @@ void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraA
             OfficerHudState.FieldGunDetails = FText::Format(
                 LOCTEXT("FieldGunDetails", "Заряды {0} · дальность {1} м"),
                 FText::AsNumber(Aim.ammunition), FText::AsNumber(FMath::RoundToInt(Aim.range_m)));
+            if (const auto* Battery = battle::FindRegiment(World, Gun->regiment); Battery && Battery->artillery_supply)
+            {
+                using Supply = battle::ArtillerySupplyStatus;
+                const auto State = Battery->artillery_supply->status;
+                const FText SupplyText = State == Supply::EnRoute ? LOCTEXT("FieldGunSupplyEnRoute", "Повозка с зарядами в пути")
+                    : State == Supply::Destroyed ? LOCTEXT("FieldGunSupplyLost", "Повозка с зарядами уничтожена")
+                    : FText::GetEmpty();
+                if (!SupplyText.IsEmpty())
+                    OfficerHudState.FieldGunDetails = FText::Format(LOCTEXT("FieldGunWithSupply", "{0} · {1}"),
+                        OfficerHudState.FieldGunDetails, SupplyText);
+            }
             if (OfficerHudState.bFieldGunNearby)
             {
                 if (Aim.target)
@@ -4863,6 +4985,25 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     OfficerHudState.CommandTier = Entry ? Entry->CommandTier : 1;
     OfficerHudState.CommandTitle = OfficerHudState.CommandTier == 3 ? LOCTEXT("ArmyOrders", "Приказы армии")
         : OfficerHudState.CommandTier == 2 ? LOCTEXT("GroupOrders", "Приказы группе") : LOCTEXT("RegimentOrders", "Приказы полку");
+    if (bNewOfficer || !Session->LastAdjutantStatus.IsSet() ||
+        World.tick - *Session->LastAdjutantStatus >= 10)
+    {
+        Session->LastAdjutantStatus = World.tick;
+        OfficerHudState.AdjutantStatus = OfficerHudState.AdjutantDonor = FText::GetEmpty();
+        OfficerHudState.bCanRequestAdjutant = false;
+        if (OfficerHudState.CommandTier == 3)
+            if (const auto Staff = battle::command::InspectArmyAdjutants(World, Unit->id))
+            {
+                OfficerHudState.AdjutantStatus = FText::Format(LOCTEXT("ArmyStaffStatus",
+                    "Готовы {0} · С приказом {1} · К штабу {2}\nВыбыли {3} · Из кавалерии {4}"),
+                    Staff->ready, Staff->delivering, Staff->coming_to_staff, Staff->lost, Staff->recruited);
+                const auto* Donor = battle::FindRegiment(World, Staff->donor);
+                OfficerHudState.AdjutantDonor = Donor
+                    ? FText::Format(LOCTEXT("AdjutantDonor", "Пополнение · {0}"), RegimentName(*Donor))
+                    : LOCTEXT("AdjutantNoAvailableDonor", "Пополнение · нет доступного кавалерийского полка");
+                OfficerHudState.bCanRequestAdjutant = Donor && World.outcome == battle::BattleOutcome::Running;
+            }
+    }
     const auto Regiments = RegimentOfficerOrders::Regiments(World, Unit->id);
     if (std::ranges::find(Regiments, battle::RegimentId{SelectedOfficerRegiment}) == Regiments.end())
     {
@@ -5258,6 +5399,17 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->bLoggedGroupPolicyOverride = LogGroupPolicyOverride(Simulation, Session->GroupPolicy->FeatureSchema());
         for (const auto& Event : Simulation.events)
         {
+            if (Event.kind == battle::EventKind::DecisionTrace && Event.reason == battle::command::ArmyAdjutantRecruitedReason)
+            {
+                Session->OfficerUnits.Add(Event.target.value, ECommandFigure::Adjutant);
+                if (Event.source == Simulation.controlled)
+                {
+                    Session->OfficerMotion.FindOrAdd(Event.target.value);
+                    Session->LastAdjutantStatus.Reset();
+                    if (const auto* Donor = battle::FindRegiment(Simulation, Event.regiment))
+                        ShowOfficerNotice(FText::Format(LOCTEXT("AdjutantEnRoute", "Новый адъютант едет к штабу · {0}"), RegimentName(*Donor)));
+                }
+            }
             if (Event.kind != battle::EventKind::CommandRejected || Event.source != Simulation.controlled)
                 continue;
             const auto RejectRegimentOrder = [&](const FText& Reason)
@@ -5266,7 +5418,12 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 ShowOfficerNotice(Regiment ? FText::Format(LOCTEXT("NamedRegimentOrderRejection", "{0}\n{1}"),
                     RegimentName(*Regiment), Reason) : Reason);
             };
-            if (Event.reason == battle::FieldGunRejectedReason)
+            if (Event.reason == battle::command::ArmyAdjutantUnavailableReason)
+            {
+                Session->LastAdjutantStatus.Reset();
+                ShowOfficerNotice(LOCTEXT("AdjutantRequestRejected", "Не удалось выделить всадника с доступным путём к штабу."));
+            }
+            else if (Event.reason == battle::FieldGunRejectedReason)
                 ShowOfficerNotice(LOCTEXT("FieldGunBlocked", "Огонь невозможен · проверьте сектор, препятствия и положение орудия"));
             else if (Event.reason == battle::PlayerReformBlockedReason)
                 RejectRegimentOrder(LOCTEXT("LateReformBlocker", "Перестроение отменено. Полк уже не может занять этот строй."));
@@ -5560,7 +5717,8 @@ bool ARegimentBattleField::PresentFrame()
     const uint64 DisplayTick = Session->GetDisplayTick();
     const bool bSimulationFrame = !PresentedTick.IsSet() || PresentedTick.GetValue() != DisplayTick;
     const bool bMassOriginChanged = Origin != Session->LastMassOrigin;
-    const double FrameSeconds = (DisplayTick - PresentedTick.Get(DisplayTick)) * FRegimentBattlePlayback::StepSeconds;
+    const uint64 FrameTicks = DisplayTick - PresentedTick.Get(DisplayTick);
+    const double FrameSeconds = FrameTicks * FRegimentBattlePlayback::StepSeconds;
     const bool bAllRich = Simulation.units.size() <= 500 &&
         (bSmokeRun || (Mission && Mission->bSmoke) || Session->bPerfFullDetail);
     const bool bCacheLocations = !bAllRich && !Session->bPerfBaselinePresentation;
@@ -6229,7 +6387,17 @@ bool ARegimentBattleField::PresentFrame()
                 View.bRoofShield = bRoofShield;
             }
             const auto* Attack = Session->Attacks.Find(Id);
-            const bool bRecentAttack = Attack && Simulation.tick - Attack->StartTick < AttackPoseTicks;
+            const bool bLightInfantry = Unit.archer && Unit.regiment && Unit.regiment.value <= MissionRosterCapacity &&
+                Session->bKneelingFireProfiles[Unit.regiment.value - 1];
+            const bool bKneelingCarry = bMusket && !bMounted && !bDagger && !Unit.skirmisher_returning &&
+                Unit.ranged_weapon == battle::RangedWeapon::Musket && Session->EraId == TEXT("napoleonic") &&
+                (bLightInfantry || Unit.skirmisher);
+            const bool bKneelingShot = bKneelingCarry && Attack && Attack->bProjectile;
+            constexpr double KneelingShotTicks = 14.0;
+            const double WindupTicks = Attack && Attack->TelegraphImpactTick
+                ? double(Attack->TelegraphImpactTick - Attack->StartTick) : 0.0;
+            const double AttackDuration = WindupTicks > 0.0 ? WindupTicks + 5.0 : bKneelingShot ? KneelingShotTicks : AttackPoseTicks;
+            const bool bRecentAttack = Attack && Simulation.tick - Attack->StartTick < AttackDuration;
             const bool bShowPilum = bPilum && !bPolearm && (bRecentAttack ? Attack->bProjectile : Unit.ammunition_remaining > 0);
             bool bWeaponChanged = bDagger != View.bDagger;
             if (auto* Pilum = bPilum && !bPolearm ? View.Insignia.Get() : nullptr;
@@ -6264,39 +6432,68 @@ bool ARegimentBattleField::PresentFrame()
 
             float AttackPhase = 0.f;
             float Windup = 0.f;
+            float KneelingMusket = 0.f;
+            float MusketRecoil = 0.f;
+            ERegimentStrikeWeapon StrikeWeapon = ERegimentStrikeWeapon::None;
+            ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
             double DesiredFacing = FMath::RadiansToDegrees(double(Unit.pose.yaw));
             const bool bBow = Unit.archer && !bDagger;
+            const bool bGunStrike = !bDagger && (bGunpowder || bSengokuGun);
+            const auto MeleeWeapon = [&]
+            {
+                using W = ERegimentStrikeWeapon;
+                if (bDagger)
+                    return W::Dagger;
+                if (bGunStrike)
+                    return W::Bayonet;
+                if (bPolearm)
+                    return !bMounted && BasePikeLength >= 300.0 ? W::Pike : W::Spear;
+                if (bHeldLoose && HandWeapon == battle::RangedWeapon::Javelin)
+                    return W::Spear;
+                return W::Blade;
+            };
             const auto* Regiment = battle::FindRegiment(Simulation, Unit.regiment);
-            if (Attack && !(Regiment && Regiment->panic) && Attack->bProjectile == (bBow || bShowPilum) &&
+            if (bRecentAttack && !(Regiment && Regiment->panic) &&
+                (Attack->bProjectile ? (bBow || bShowPilum || bKneelingShot) : (!bBow || bGunStrike)) &&
                 Simulation.outcome == battle::BattleOutcome::Running)
             {
                 const double Age = double(Simulation.tick - Attack->StartTick);
-                const double WindupTicks = Attack->TelegraphImpactTick
-                    ? double(Attack->TelegraphImpactTick - Attack->StartTick) : 0.0;
-                const double Duration = WindupTicks > 0.0 ? WindupTicks + 5.0 : AttackPoseTicks;
-                if (Age < Duration)
+                if (!Attack->bProjectile)
                 {
-                    if (Age < WindupTicks)
-                        Windup = float(FMath::SmoothStep(0.0, WindupTicks * .76, Age));
-                    else
-                        AttackPhase = WindupTicks > 0.0 ? .5f + float((Age - WindupTicks) * .1)
-                            : float(Age / Duration);
-                    const auto* Target = battle::FindUnit(Simulation, Attack->TargetId);
-                    const FVector AimPosition = Target ? Session->WorldLocation(Target->pose.position, Origin)
-                                                       : Attack->Target;
-                    const FVector Aim = (AimPosition - Location).GetSafeNormal2D();
-                    if (!Aim.IsNearlyZero())
-                        DesiredFacing = FMath::RadiansToDegrees(FMath::Atan2(Aim.Y, Aim.X));
+                    StrikeWeapon = MeleeWeapon();
+                    StrikeVariant = Attack->StrikeVariant;
                 }
+                if (bKneelingShot && !bAirborne && !bParrying)
+                {
+                    // Releases arrive on the current simulation step, with age one when first presented.
+                    const double Settle = FMath::SmoothStep(-1.0, 2.0, Age);
+                    const double Rise = FMath::SmoothStep(5.0, KneelingShotTicks, Age);
+                    KneelingMusket = float(Settle * (1.0 - Rise));
+                    MusketRecoil = float(1.0 - FMath::SmoothStep(1.0, 5.0, Age));
+                }
+                else if (Age < WindupTicks)
+                    Windup = float(FMath::SmoothStep(0.0, WindupTicks * .76, Age));
+                else
+                    AttackPhase = WindupTicks > 0.0 ? .5f + float((Age - WindupTicks) * .1) : float(Age / AttackDuration);
+                const auto* Target = battle::FindUnit(Simulation, Attack->TargetId);
+                const FVector AimPosition = Target ? Session->WorldLocation(Target->pose.position, Origin)
+                                                   : Attack->Target;
+                const FVector Aim = (AimPosition - Location).GetSafeNormal2D();
+                if (!Aim.IsNearlyZero())
+                    DesiredFacing = FMath::RadiansToDegrees(FMath::Atan2(Aim.Y, Aim.X));
             }
-            if (bControlled && AttackPhase == 0.f && Session->OfficerSwing)
+            if (bControlled && AttackPhase == 0.f && Windup == 0.f && KneelingMusket == 0.f && Session->OfficerSwing)
             {
                 const auto& Swing = *Session->OfficerSwing;
                 const double Age = Swing.Age(Simulation.tick, 1.0);
                 const double Duration = Swing.Windup() + .24;
-                AttackPhase = Age < Duration ? float(Age / Duration) : 0.f;
-                if (AttackPhase > 0.f)
+                if (Age > 0.0 && Age < Duration)
+                {
+                    StrikeWeapon = MeleeWeapon();
+                    StrikeVariant = Swing.Variant;
+                    AttackPhase = float(Age / Duration);
                     DesiredFacing = OfficerCameraYaw;
+                }
             }
             if (bParrying)
                 DesiredFacing = FMath::RadiansToDegrees(double(Unit.parry_yaw));
@@ -6327,21 +6524,29 @@ bool ARegimentBattleField::PresentFrame()
             Figure->SetWorldTransform(FigureTransform);
             if (Motion)
                 Motion->Sample(FigureTransform, HorseTransform, bNewRich);
-            const bool bPoseIsMoving = Gait > 0.f || AttackPhase > 0.f || Windup > 0.f || bAirborne || bParrying ||
+            const bool bPoseIsMoving = Gait > 0.f || AttackPhase > 0.f || Windup > 0.f || KneelingMusket > 0.f || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0);
             if ((bPoseIsMoving || View.bPoseWasMoving || !View.bPoseInitialized || bWeaponChanged ||
+                bKneelingCarry != View.bKneelingCarry ||
                 SarissaRank != View.SarissaRank) &&
                 Rig->IsValid() && Figure->BoneSpaceTransforms.Num() > 0)
             {
-                const bool bThrust = bPolearm || (bMusket && !bDagger && !bBow) || (bSengokuGun && !bDagger) ||
+                const bool bGunSwing = StrikeWeapon == ERegimentStrikeWeapon::Bayonet && !bParrying &&
+                    (AttackPhase > 0.f || Windup > 0.f);
+                const bool bThrust = bPolearm || bKneelingCarry || (bMusket && !bDagger && !bBow) || (bSengokuGun && !bDagger) ||
                     (!bDagger && bHeldLoose && HandWeapon == battle::RangedWeapon::Javelin) || bShowPilum;
-                FRegimentFigureMotion Pose{ View.StridePhase, Gait, AttackPhase, bBow && !bHeldLoose && !bSengokuGun,
+                const bool bBowPose = bBow && !bHeldLoose && !bSengokuGun && !bGunSwing && !bKneelingCarry;
+                FRegimentFigureMotion Pose{ View.StridePhase, Gait, AttackPhase, bBowPose,
                     bMounted, bThrust, bAirborne, bParrying, Windup };
                 if (bMounted && View.Mount.IsValid())
                     Pose.MountedBoots = Rig->MountedBoots(HorseTransform, FigureTransform, MountedTack.RightAnkle);
                 Pose.bCourier = bAdjutant;
                 Pose.bHideStockHead = CostumeFace && CostumeFace->Mesh;
                 Pose.SarissaRank = SarissaRank;
+                Pose.StrikeWeapon = StrikeWeapon;
+                Pose.StrikeVariant = StrikeVariant;
+                Pose.KneelingMusket = KneelingMusket;
+                Pose.MusketRecoil = MusketRecoil;
                 if (!View.Anchors && (HistoricalDress || View.Shield.IsValid() || Pose.bHideStockHead))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
                 auto Grip = Rig->Evaluate(Pose, Figure->BoneSpaceTransforms, View.Anchors.Get());
@@ -6380,18 +6585,27 @@ bool ARegimentBattleField::PresentFrame()
                     if (bSengokuGun || bSengokuYumi)
                     {
                         const auto Up = bSengokuYumi ? Grip.GetRotation().GetAxisZ() : FVector::UpVector;
-                        Grip.SetRotation(FRotationMatrix::MakeFromXZ(Rig->GetMeshForward(), Up).ToQuat());
+                        const auto Forward = bGunSwing ? Grip.GetRotation().GetAxisZ() : Rig->GetMeshForward();
+                        Grip.SetRotation(FRotationMatrix::MakeFromXZ(Forward, Up).ToQuat());
                     }
                     Grip.SetScale3D(FVector(EraScale / View.MeshScale));
                     View.Weapon->SetRelativeTransform(Grip);
                 }
                 else if (bGunpowder && !bDagger && View.Weapon.IsValid())
                 {
-                    const auto Forward = Rig->GetMeshForward();
+                    const auto Forward = bGunSwing || KneelingMusket > 0.f ? Grip.GetRotation().GetAxisZ() : Rig->GetMeshForward();
                     const auto GunRotation = FRotationMatrix::MakeFromXZ(Forward, FVector::UpVector).ToQuat();
                     if (bMusket)
+                    {
                         View.Weapon->SetRelativeTransform(FTransform(GunRotation, Grip.GetLocation(),
                             FVector(1.0 / View.MeshScale)));
+                        if (KneelingMusket > 0.f && bKneelingShot && Simulation.tick - Attack->StartTick <= FrameTicks)
+                        {
+                            const FTransform& Gun = View.Weapon->GetComponentTransform();
+                            Session->Smoke.PlaceMusketMuzzle(Id, Attack->StartTick + 1,
+                                Gun.TransformPosition(FVector(MusketMuzzleCm, 0, 0)), Gun.GetRotation().GetAxisX());
+                        }
+                    }
                     else
                         View.Weapon->SetRelativeTransform(FTransform(GunRotation,
                             Grip.GetLocation() + Forward * 30.0 / View.MeshScale,
@@ -6429,6 +6643,7 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 View.bPoseInitialized = true;
                 View.bPoseWasMoving = bPoseIsMoving;
+                View.bKneelingCarry = bKneelingCarry;
                 View.SarissaRank = SarissaRank;
             }
             if (auto* Shield = View.Shield.Get(); Shield && View.Anchors && !View.bRoofShield)
@@ -6476,7 +6691,7 @@ bool ARegimentBattleField::PresentFrame()
                     if (!Segment.Mesh)
                         continue;
                     FTransform Posed = Dressed;
-                    if (View.Anchors && Anchor != int32(ERegimentFigureAnchor::Torso))
+                    if (View.Anchors)
                         Posed = (Dressed.GetRelativeTransform(FigurePose) * View.Anchors->At(ERegimentFigureAnchor(Anchor))) * FigurePose;
                     PresentPart(&Segment, Posed, FigurePose);
                 }
@@ -6537,6 +6752,7 @@ bool ARegimentBattleField::PresentFrame()
         }
     for (auto& Entry : Session->Platforms)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    Session->StageSupplyWagons(Origin, bAllRich ? nullptr : &Session->LastPresentationCamera);
     for (auto& Vehicle : Session->FieldGunTrain)
         Vehicle.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->LightGunCarriage.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);

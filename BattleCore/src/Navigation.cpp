@@ -181,6 +181,11 @@ PathResult DirectPath(const PathRequest &request, const auto &traversable) {
         return {Status::Ok, {arrival}};
     return {Status::Ok, {approach, arrival}};
 }
+
+float FlankStagingDistance(FormationFootprint size) {
+    const float turn_padding = (std::hypot(size.width_m, size.depth_m) - size.depth_m) * .5f;
+    return 2.2f + turn_padding;
+}
 } // namespace
 
 PathResult FindFlankRoute(const NavigationService &navigation, const World &world,
@@ -200,8 +205,7 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
         return {Status::Ok, {goal}};
 
     // Finish the turn beyond the melee reach, then enter contact head-on from the side.
-    const float turn_padding = (std::hypot(size.width_m, size.depth_m) - size.depth_m) * .5f;
-    const Pose staging{goal.position - forward * (2.2f + turn_padding), goal.yaw};
+    const Pose staging{goal.position - forward * FlankStagingDistance(size), goal.yaw};
     if (!clear(staging, goal))
         return {Status::NoPath, {}};
     const auto padded = FormationBlocks(world, moving.id, target);
@@ -246,16 +250,47 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
     const auto enemy_size = Footprint(*enemy);
     const auto moving_size = Footprint(moving);
     const auto offset = moving.pose.position - observed_enemy.position;
+    if (world.scenario.rules.regiment_tactics && !moving.units.empty() &&
+        FindUnit(world, moving.units.front())->platform == BattlePlatform::ScythedChariot) {
+        const auto forward = Forward(observed_enemy.yaw);
+        const auto right = Right(observed_enemy.yaw);
+        const auto occupied = FormationBlocks(world, moving.id);
+        const auto slope = HillConstraint(world, moving);
+        const float side = Dot(offset, right) < 0.f ? -1.f : 1.f;
+        const float heading = Dot(offset, forward) >= 0.f ? -1.f : 1.f;
+        for (const float bank : {side, -side}) {
+            const auto travel = forward * heading;
+            const auto lane = observed_enemy.position + right * bank *
+                (.5f * (enemy_size.width_m + moving_size.width_m) + .16f);
+            const float edge = .5f * (enemy_size.depth_m + moving_size.depth_m);
+            const float yaw = std::atan2(travel.y, travel.x);
+            const Pose entry{lane - travel * (edge + 6.5f), yaw};
+            const Pose exit{lane + travel * (edge + 4.f), yaw};
+            if ((slope && !slope(entry, exit)) ||
+                !ClearTerrain(entry, exit, moving_size, world) ||
+                !ClearFormationBlocks(entry, exit, moving_size, occupied) ||
+                TerrainForbidsCharge(entry.position, exit.position, world.scenario.obstacles, true))
+                continue;
+            auto route = navigation.FindPath({moving.pose, entry.position, moving_size, yaw,
+                                               occupied, true, false, slope, true});
+            if (route.status == Status::Ok) {
+                route.waypoints.push_back(exit);
+                return route;
+            }
+        }
+        return {Status::NoPath, {}};
+    }
     std::array<float, 4> sides{0.f, Pi / 2, Pi, -Pi / 2};
     std::stable_sort(sides.begin(), sides.end(), [&](float a, float b) {
         return Dot(offset, Forward(a)) > Dot(offset, Forward(b));
     });
     for (const float away : sides) {
         const auto normal = Forward(away);
-        const float enemy_radius = .5f *
-            (std::abs(Dot(normal, Forward(observed_enemy.yaw))) * enemy_size.depth_m +
-             std::abs(Dot(normal, Right(observed_enemy.yaw))) * enemy_size.width_m);
-        const float separation = enemy_radius + .5f * moving_size.depth_m + .4f;
+        const auto enemy_extent = [&](Vec3 axis) {
+            return .5f * (std::abs(Dot(axis, Forward(observed_enemy.yaw))) * enemy_size.depth_m +
+                          std::abs(Dot(axis, Right(observed_enemy.yaw))) * enemy_size.width_m);
+        };
+        const float separation = enemy_extent(normal) + .5f * moving_size.depth_m + .4f;
         const Pose approach{observed_enemy.position + normal * separation, away + Pi};
         if (away == sides.front()) {
             const Pose straight{approach.position, moving.pose.yaw};
@@ -269,6 +304,25 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
             // The relief unit can take the short lane as soon as its ally yields it.
             if (ally_yielding)
                 return {Status::NoPath, {}};
+
+            const float distance = Dot(offset, normal);
+            if (distance <= separation + FlankStagingDistance(moving_size) &&
+                UsesLinearInfantry(world, moving) && !IsLinearFiringLine(moving)) {
+                // A column already inside the staging distance can dress along the front it reached.
+                // Keep its lane when it fits opposite the target and advance only as far as contact.
+                const auto lateral = Right(away);
+                const float lane_limit = std::max(0.f, enemy_extent(lateral) - .5f * moving_size.width_m);
+                const float lane = std::clamp(Dot(offset, lateral), -lane_limit, lane_limit);
+                const Pose contact{observed_enemy.position + normal * std::min(distance, separation) +
+                                       lateral * lane,
+                                   std::remainder(approach.yaw, 2 * Pi)};
+                auto direct = FindFormationRoute(navigation, world, moving, contact, true);
+                if (direct.status == Status::Ok &&
+                    std::ranges::all_of(direct.waypoints, [&](Pose point) {
+                        return point.position == moving.pose.position || point.position == contact.position;
+                    }))
+                    return direct;
+            }
         }
         auto route = FindFlankRoute(navigation, world, moving, approach, enemy_id);
         if (route.status == Status::Ok)

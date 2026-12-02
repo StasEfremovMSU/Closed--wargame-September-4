@@ -255,6 +255,29 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
     TestTrue(TEXT("Only open costumes gain the visible sculpted face and both eyes"), Exposed.Parts.Num() > 10 &&
         Covered.Parts.Num() == 1 && Covered.Bounds.Max.Z < 150.0);
     TestTrue(TEXT("The animated face includes a collar overlap below the shoulders"), Exposed.Bounds.Min.Z < 112.0);
+    TestTrue(TEXT("A closed helm's mail coif overlaps the shoulders and reaches inside the visor"),
+        Covered.Bounds.Min.Z < 112.0 && Covered.Bounds.Max.Z > 145.0);
+    for (const auto Style : {H::LivonianKnight, H::MedievalKnight, H::GothicPlate, H::LateKnight})
+    {
+        const auto Torso = RegimentHistoricalDressSegment(BuildRegimentHistoricalDress(Style), ERegimentFigureAnchor::Torso);
+        TestTrue(FString::Printf(TEXT("Closed helmet %d leaves its sides clear of torso-anchored plates"), int32(Style)),
+            Torso.Bounds.Max.Z < 140.0);
+        const auto Proxy = BuildRegimentHistoricalProxy(Style);
+        const auto Tack = RegimentHistoricalRiderTack(Style);
+        const double Seat = RegimentHistoricalSeatOffset(Style);
+        TestTrue(FString::Printf(TEXT("Closed helmet %d stays joined to the torso in the distant figure"), int32(Style)),
+            Proxy.Parts.ContainsByPredicate([&](const auto& Piece)
+            {
+                const auto At = Piece.Transform.GetTranslation();
+                const auto Half = Piece.Transform.GetScale3D() * .5;
+                const bool bFootCollar = FMath::Abs(At.X) < 1.0 && At.Z - Half.Z < 112.0 &&
+                    At.Z + Half.Z > 145.0;
+                const bool bMountedCollar = FMath::Abs(At.X - Tack.Seat.X) < 1.0 &&
+                    At.Z - Half.Z - Seat < 112.0 && At.Z + Half.Z - Seat > 145.0;
+                return FMath::Abs(At.Y) < 1.0 && Half.Z > 20.0 && Half.Y < 18.0 &&
+                    (bFootCollar || bMountedCollar);
+            }));
+    }
     const auto Fusilier = BuildRegimentHistoricalProxy(H::Fusilier);
     TestTrue(TEXT("The distant Napoleonic figure connects its chest to its head"), Fusilier.Parts.ContainsByPredicate(
         [](const auto& Part)

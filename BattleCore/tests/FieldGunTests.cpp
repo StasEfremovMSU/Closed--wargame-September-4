@@ -59,6 +59,92 @@ int HitCount(const World &world, EventId shot) {
 }
 } // namespace
 
+TEST_CASE("combat.a_caisson_delivers_field_gun_ammunition_only_if_it_survives") {
+    bool destroy_cart = false;
+    bool round_shot = false;
+    bool blocked_rear = false;
+    bool standard_rules = false;
+    SUBCASE("a complete delivery") {}
+    SUBCASE("round shot hits the cart in transit") { destroy_cart = round_shot = true; }
+    SUBCASE("a detached raider reaches the cart") { destroy_cart = true; }
+    SUBCASE("blocked rear calls for an unload point on the shoulder") { blocked_rear = true; }
+    SUBCASE("field gun without regiment tactics") { standard_rules = true; }
+    auto scenario = GunFixture(240.f, 1, 1, UnitTroop::Infantry, 1000.f).scenario;
+    if (blocked_rear)
+        scenario.obstacles.push_back({-4.f, -.8f, -2.8f, .8f, true});
+    if (standard_rules)
+        scenario.rules.regiment_tactics = false;
+    if (round_shot) {
+        scenario.regiments[1].pose = {{-90.f, 0.f, 0.f}, 0.f};
+        auto &enemy = scenario.units[1];
+        enemy.pose = scenario.regiments[1].pose;
+        enemy.archer = true;
+        enemy.platform = BattlePlatform::FieldGun;
+    }
+    auto made = CreateWorld(scenario, 31);
+    REQUIRE(made);
+    auto &world = made.value;
+    auto &gun = *FindUnit(world, {1});
+    gun.ammunition_remaining = 0;
+    FindUnit(world, {2})->ready_tick = 10000;
+    const auto trace = [&](std::string_view reason) {
+        return std::ranges::any_of(world.events, [&](const auto &event) { return event.reason == reason; });
+    };
+    FlatNavigationService nav;
+    bool departed = false;
+    for (int tick = 0; tick < 25 && !departed; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        departed = trace("artillery supply dispatched");
+    }
+    REQUIRE(departed);
+    CHECK(gun.ammunition_remaining == 0);
+    auto &battery = *FindRegiment(world, {1});
+    REQUIRE(battery.artillery_supply);
+    CHECK(battery.artillery_supply->status == ArtillerySupplyStatus::EnRoute);
+    CHECK(battery.artillery_supply->pose.position.x < battery.pose.position.x - 6.f);
+    const Tick dispatch_tick = world.tick;
+    test::TempDir directory;
+    auto path = directory.path / "caisson.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    CHECK(StateHash(loaded.value.state) == StateHash(world));
+    if (round_shot) {
+        const auto id = EventId{world.next_event_id++};
+        world.last_launch_id = id.value;
+        PendingAttack hit{id, {2}, {1}, world.tick + 1, 26.f, true, 210.f, true};
+        hit.round_shot = RoundShotTrajectory{FindUnit(world, {2})->pose.position, gun.pose.position};
+        world.attacks.push_back(hit);
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(trace("artillery supply destroyed"));
+    } else if (destroy_cart) {
+        FindUnit(world, {2})->pose.position = battery.artillery_supply->pose.position + Vec3{0.f, 1.f, 0.f};
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(trace("artillery supply destroyed"));
+    }
+    bool arrived = false;
+    for (unsigned tick = 0; tick < 650 && !arrived; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK_FALSE(trace("artillery supply dispatched"));
+        arrived = trace("artillery supply delivered");
+    }
+    CHECK(arrived == !destroy_cart);
+    CHECK(gun.ammunition_remaining == (destroy_cart ? 0u : gun.ammunition));
+    if (destroy_cart) {
+        CHECK(battery.artillery_supply->status == ArtillerySupplyStatus::Destroyed);
+    } else {
+        CHECK(world.tick - dispatch_tick > 100);
+        CHECK(battery.artillery_supply->status == ArtillerySupplyStatus::Delivered);
+        gun.ammunition_remaining = 0;
+        bool departed_again = false;
+        for (int tick = 0; tick < 25 && !departed_again; ++tick) {
+            REQUIRE(Step(world, {}, {}, nav));
+            departed_again = trace(ArtillerySupplyDispatched);
+        }
+        CHECK(departed_again);
+    }
+}
+
 TEST_CASE("combat.light_field_gun_moves_faster_and_must_deploy_before_firing") {
     auto heavy = GunFixture(130.f, 1);
     auto light = GunFixture(130.f, 1, 1, UnitTroop::Infantry, 1000.f, FieldGunClass::Light);

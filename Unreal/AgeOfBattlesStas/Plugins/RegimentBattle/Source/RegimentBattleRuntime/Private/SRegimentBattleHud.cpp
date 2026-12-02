@@ -1116,6 +1116,47 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         .ConsumeMouseWheel(EConsumeMouseWheel::Always)
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
+                            SNew(SVerticalBox)
+                            .Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).AdjutantStatus.IsEmpty()
+                                    ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+                            })
+                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                            [
+                                SNew(STextBlock).Text(LOCTEXT("AdjutantHeading", "Адъютанты"))
+                                .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                            ]
+                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                            [
+                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantStatus; })
+                                .ColorAndOpacity(Ink).AutoWrapText(true)
+                            ]
+                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                            [
+                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantDonor; })
+                                .ColorAndOpacity(Muted).AutoWrapText(true)
+                            ]
+                            + SVerticalBox::Slot().AutoHeight()
+                            [
+                                SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+                                .ButtonColorAndOpacity(FSlateColor(OfficerControlTint))
+                                .ContentPadding(FMargin(9, 6))
+                                .IsEnabled_Lambda([Field] { return OfficerState(Field).bCanRequestAdjutant; })
+                                .ToolTipText(LOCTEXT("RequestAdjutantHelp",
+                                    "Один всадник покинет ближайший доступный полк и доберётся до штаба. Он ездит медленнее штатного адъютанта."))
+                                .OnClicked_Lambda([Field]
+                                {
+                                    if (auto* Battle = Field.Get()) Battle->RequestArmyAdjutant();
+                                    return FReply::Handled();
+                                })
+                                [
+                                    SNew(STextBlock).Text(LOCTEXT("RequestAdjutant", "Запросить адъютанта")).ColorAndOpacity(Ink)
+                                ]
+                            ]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 8)
+                        [
                             SNew(SBox)
                             .Visibility_Lambda([Field]
                             {

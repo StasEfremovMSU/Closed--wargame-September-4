@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/SkeletalMesh.h"
 #include "RegimentAncientFigures.h"
+#include "RegimentEraCatalog.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureRig.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -308,6 +309,14 @@ bool FRegimentSarissaRanksTest::RunTest(const FString&)
     TestTrue(TEXT("The second rank thrusts along its raised sarissa while staying aimed forward"),
         ((Strike.GetLocation() - Second.GetLocation()) | Forward) > 6.0 &&
         Strike.GetRotation().Equals(Second.GetRotation(), .001));
+    Motion.StrikeWeapon = ERegimentStrikeWeapon::Pike;
+    Motion.StrikeVariant = ERegimentStrikeVariant::Second;
+    const auto SecondHigh = Grip(R::Second);
+    Motion.StrikeVariant = ERegimentStrikeVariant::Third;
+    const auto ThirdLow = Grip(R::Third);
+    TestTrue(TEXT("The third rank's low thrust stays above the second rank's high thrust"),
+        ThirdLow.GetLocation().Z > SecondHigh.GetLocation().Z &&
+        ThirdLow.GetRotation().GetAxisZ().Z > SecondHigh.GetRotation().GetAxisZ().Z);
     for (const auto Rank : {R::Front, R::Second, R::Third, R::Carry})
     {
         const auto Proxy = BuildRegimentHistoricalProxy(ERegimentHistoricalFigure::Sarissa, Rank);
@@ -361,5 +370,167 @@ bool FRegimentFigureMotionVariationTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Nearby standards keep moving when the bearer stands"),
         !Nearby.Equals(RegimentStandardFlutter(3.5, 4.f, 100.0)));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMeleeStrikeVariationTest, "RegimentBattle.Graphics.MeleeStrikeVariation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMeleeStrikeVariationTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Swordsman"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    if (!TestTrue(TEXT("Swordsman rig is valid"), Rig.IsValid()))
+        return false;
+
+    TSet<ERegimentStrikeVariant> Selected;
+    for (uint64 AttackId = 30; AttackId < 60; ++AttackId)
+    {
+        const auto Variant = RegimentStrikeVariant(AttackId);
+        Selected.Add(Variant);
+        TestTrue(TEXT("Replaying an attack selects the same variant"), Variant == RegimentStrikeVariant(AttackId));
+    }
+    TestEqual(TEXT("An attack sequence can use every variant"), Selected.Num(), 3);
+
+    using W = ERegimentStrikeWeapon;
+    using R = ERegimentSarissaRank;
+    struct FWeaponCase
+    {
+        const TCHAR* Name;
+        W Weapon;
+        R Rank;
+    };
+    const FWeaponCase Cases[] = {
+        {TEXT("Sword"), W::Blade, R::None}, {TEXT("Dagger"), W::Dagger, R::None},
+        {TEXT("Spear"), W::Spear, R::None}, {TEXT("Pike"), W::Pike, R::None},
+        {TEXT("Second-rank sarissa"), W::Pike, R::Second}, {TEXT("Bayonet"), W::Bayonet, R::None},
+    };
+    for (const auto& Weapon : Cases)
+    {
+        FRegimentFigureMotion Motion;
+        Motion.StrikeWeapon = Weapon.Weapon;
+        Motion.bPolearm = Weapon.Weapon == W::Spear || Weapon.Weapon == W::Pike || Weapon.Weapon == W::Bayonet;
+        Motion.SarissaRank = Weapon.Rank;
+        TArray<FTransform> Local;
+        const FTransform Rest = Rig.Evaluate(Motion, Local);
+        FTransform Grips[3];
+        FQuat Shoulders[3];
+        for (int32 Variant = 0; Variant < UE_ARRAY_COUNT(Grips); ++Variant)
+        {
+            Motion.StrikeVariant = ERegimentStrikeVariant(Variant);
+            Motion.AttackPhase = 0.f;
+            TestTrue(FString::Printf(TEXT("%s shares one rest pose"), Weapon.Name), Rig.Evaluate(Motion, Local).Equals(Rest, .001));
+            Motion.AttackPhase = .5f;
+            FRegimentFigureAnchors Anchors;
+            Grips[Variant] = Rig.Evaluate(Motion, Local, &Anchors);
+            Shoulders[Variant] = Anchors.At(ERegimentFigureAnchor::RightShoulder).GetRotation();
+            if (Weapon.Rank != R::None)
+                TestTrue(TEXT("An engaged sarissa points down its own file during the strike"),
+                    (Grips[Variant].GetRotation().GetAxisZ() | Rig.GetMeshForward()) > .9);
+            for (int32 Previous = 0; Previous < Variant; ++Previous)
+            {
+                const double HandDifference = FVector::Dist(Grips[Variant].GetLocation(), Grips[Previous].GetLocation());
+                const double AxisDifference = Grips[Variant].GetRotation().AngularDistance(Grips[Previous].GetRotation());
+                TestTrue(FString::Printf(TEXT("%s strikes %d and %d have distinct weapon poses"), Weapon.Name, Previous, Variant),
+                    HandDifference > 5.0 || AxisDifference > .12);
+                TestTrue(FString::Printf(TEXT("%s strikes %d and %d move the arm differently"), Weapon.Name, Previous, Variant),
+                    Shoulders[Variant].AngularDistance(Shoulders[Previous]) > .07);
+            }
+        }
+    }
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentKneelingMusketTest, "RegimentBattle.Graphics.KneelingMusket",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentKneelingMusketTest::RunTest(const FString&)
+{
+    for (const TCHAR* Name : {TEXT("Mercenary_Archer"), TEXT("Mercenary_Swordsman")})
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/%s.%s"), Name, Name);
+        const auto* Mesh = LoadObject<USkeletalMesh>(nullptr, *Path);
+        if (!TestNotNull(Name, Mesh))
+            return false;
+        const auto& Skeleton = Mesh->GetRefSkeleton();
+        const FRegimentFigureRig Rig(Skeleton);
+        if (!TestTrue(TEXT("Shooter rig is valid"), Rig.IsValid()))
+            return false;
+
+        const auto At = [&](const TArray<FTransform>& Pose, const TCHAR* BoneName)
+        {
+            int32 Bone = Skeleton.FindBoneIndex(BoneName);
+            FTransform Result = Pose[Bone];
+            while (Bone != 0)
+            {
+                Bone = Skeleton.GetParentIndex(Bone);
+                Result *= Pose[Bone];
+            }
+            return Result.GetLocation();
+        };
+        const FVector Forward = Rig.GetMeshForward();
+        TArray<FTransform> Idle;
+        TArray<FTransform> Firing;
+        FRegimentFigureMotion Motion;
+        Motion.bArcher = FStringView(Name) == TEXT("Mercenary_Archer");
+        Rig.Evaluate(Motion, Idle);
+        Motion.KneelingMusket = 1.f;
+        const auto Grip = Rig.Evaluate(Motion, Firing);
+        const double FootZ = At(Idle, TEXT("foot_L")).Z;
+        const double LegLength = At(Idle, TEXT("thigh_R")).Z - FootZ;
+        TestTrue(TEXT("The firing head drops visibly"), At(Idle, TEXT("spine_006")).Z -
+            At(Firing, TEXT("spine_006")).Z > LegLength * .32);
+        TestTrue(TEXT("The left foot stays planted"), FMath::Abs(At(Firing, TEXT("foot_L")).Z - FootZ) < LegLength * .08);
+        TestTrue(TEXT("The right knee drops near ground"), FMath::Abs(At(Firing, TEXT("shin_R")).Z - FootZ) < LegLength * .13);
+        TestTrue(TEXT("The supporting left foot is ahead of the down knee"),
+            ((At(Firing, TEXT("foot_L")) - At(Firing, TEXT("shin_R"))) | Forward) > LegLength * .23);
+        TestTrue(TEXT("The musket grip stays in the shooting hand"), Grip.GetLocation().Equals(At(Firing, TEXT("hand_R")), .01));
+        TestTrue(TEXT("The front hand supports the aimed musket"),
+            ((At(Firing, TEXT("hand_L")) - Grip.GetLocation()) | Forward) > LegLength * .16);
+        TestTrue(TEXT("The musket points forward at release"), (Grip.GetRotation().GetAxisZ() | Forward) > .98);
+        Motion.MusketRecoil = 1.f;
+        const auto RecoilGrip = Rig.Evaluate(Motion, Firing);
+        TestTrue(TEXT("Recoil brings the musket back into the shoulder"),
+            ((Grip.GetLocation() - RecoilGrip.GetLocation()) | Forward) > LegLength * .025);
+        Motion.KneelingMusket = .74f;
+        const auto ReleaseGrip = Rig.Evaluate(Motion, Firing);
+        TestTrue(TEXT("The trigger grip is attached at the first displayed release sample"),
+            ReleaseGrip.GetLocation().Equals(At(Firing, TEXT("hand_R")), .01));
+        TestTrue(TEXT("The support hand reaches under the barrel during the release blend"),
+            ((At(Firing, TEXT("hand_L")) - ReleaseGrip.GetLocation()) | Forward) > LegLength * .16);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentKneelingFireProfilesTest, "RegimentBattle.Graphics.KneelingFireProfiles",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentKneelingFireProfilesTest::RunTest(const FString&)
+{
+    const auto* Era = RegimentEraCatalog::Find(TEXT("napoleonic"));
+    if (!TestNotNull(TEXT("Napoleonic module"), Era))
+        return false;
+    for (const TCHAR* Id : {TEXT("france"), TEXT("russia"), TEXT("britain"), TEXT("austria"), TEXT("spain"), TEXT("portugal")})
+    {
+        const auto* Faction = RegimentEraCatalog::FindFaction(*Era, Id);
+        if (!TestNotNull(Id, Faction))
+            return false;
+        const auto* Line = RegimentEraCatalog::RangedTroop(*Faction, ERegimentRangedClass::FactionDefault);
+        const auto* Variant = RegimentEraCatalog::RangedTroop(*Faction, ERegimentRangedClass::Musket);
+        if (!TestNotNull(TEXT("Line troop"), Line) || !TestNotNull(TEXT("Musket troop"), Variant))
+            return false;
+        TestFalse(FString::Printf(TEXT("%s line troops stand to fire"), Id), Line->bKneelingFire);
+        TestTrue(FString::Printf(TEXT("%s light musket variant kneels"), Id), Variant->bKneelingFire);
+    }
+    const auto* French = RegimentEraCatalog::FindFaction(*Era, TEXT("france"));
+    for (const TCHAR* Id : {TEXT("chasseurs"), TEXT("young_guard")})
+    {
+        const auto* Profile = French->InfantryProfiles.Find(Id);
+        if (!TestNotNull(Id, Profile))
+            return false;
+        TestTrue(FString::Printf(TEXT("The named %s profile kneels"), Id), Profile->Troop.bKneelingFire);
+    }
+    return !HasAnyErrors();
 }
 #endif

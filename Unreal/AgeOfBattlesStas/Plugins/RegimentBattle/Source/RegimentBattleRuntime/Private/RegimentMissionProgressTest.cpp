@@ -145,10 +145,16 @@ bool FRegimentReserveObjectiveTest::RunTest(const FString&)
         LateProgress.Update(LateWorld);
         return true;
     };
-    while (LateWorld.tick < 100 && LateWorld.outcome == battle::BattleOutcome::Running)
+    const auto* LateLead = battle::FindRegiment(LateWorld, {1});
+    if (!TestNotNull(TEXT("The exercise has a vanguard"), LateLead))
+        return false;
+    const auto LeadHasHalfStrength = [&] { return LateLead->units.size() * 2 >= LateLead->initial_count; };
+    // The pace of the fight may change. The objective uses losses at contact rather than a fixed release time.
+    while (LeadHasHalfStrength() && LateWorld.tick < 1200 && LateWorld.outcome == battle::BattleOutcome::Running)
         if (!TestTrue(TEXT("The late variant advances with the reserve held"), StepLate()))
             return false;
-    if (!TestTrue(TEXT("Release is still available five seconds into the exercise"),
+    if (!TestFalse(TEXT("The unsupported vanguard falls below half strength"), LeadHasHalfStrength()) ||
+        !TestTrue(TEXT("Release is still available after those losses"),
         LateProgress.CanReleaseReserve(LateWorld)))
         return false;
     LateProgress.ReleaseReserve(LateWorld);

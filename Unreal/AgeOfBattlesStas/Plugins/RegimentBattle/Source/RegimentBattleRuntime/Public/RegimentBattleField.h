@@ -154,6 +154,9 @@ struct FRegimentOfficerHudState
     FText Officer;
     FText CommandTitle;
     FText CommandScope;
+    FText AdjutantStatus;
+    FText AdjutantDonor;
+    bool bCanRequestAdjutant = false;
     FText SignalStatus;
     FText SignalWarning;
     FText SignalSupport;
@@ -286,6 +289,7 @@ public:
     void CloseOfficerPicker();
     void ChooseOfficer(uint64 NodeId);
     void IssueOfficerOrder(ERegimentPlayerOrder Order, bool bAimAtCursor = true);
+    void RequestArmyAdjutant();
     void SetStationaryThreatFacing(bool bEnabled);
 
     UPROPERTY(EditInstanceOnly, Category = "Battle")

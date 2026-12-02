@@ -1,5 +1,7 @@
 #include "JsonBindings.h"
 #include "TestSupport.h"
+#include "../src/LocalMelee.h"
+#include "battle/Combat.h"
 #include "battle/Formation.h"
 #include "doctest.h"
 #include <array>
@@ -105,6 +107,52 @@ TEST_CASE("combat.sustained_head_on_melee_opens_the_outer_files") {
     CHECK(turned_the_shoulder);
 }
 
+TEST_CASE("combat.symmetric_outer_files_do_not_break_ranks_on_the_same_tick") {
+    auto world = CloseLines();
+    Order hold;
+    hold.type = OrderType::HoldLine;
+    hold.recipient = {2};
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    const auto &left = *FindUnit(world, {1});
+    const auto &right = *FindUnit(world, {5});
+    Tick left_bypass{}, right_bypass{};
+    FlatNavigationService nav;
+    for (unsigned i = 0; i < 145 && (!left_bypass || !right_bypass); ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        if (left.bypassing && !left_bypass)
+            left_bypass = world.tick;
+        if (right.bypassing && !right_bypass)
+            right_bypass = world.tick;
+    }
+    REQUIRE(left_bypass != 0);
+    REQUIRE(right_bypass != 0);
+    CAPTURE(left_bypass);
+    CAPTURE(right_bypass);
+    CHECK(std::max(left_bypass, right_bypass) - std::min(left_bypass, right_bypass) >= 3);
+}
+
+TEST_CASE("combat.short_weapons_keep_body_clearance_and_still_land_hits") {
+    auto world = CloseLines();
+    for (auto &unit : world.units)
+        unit.weapon.range = .85f;
+    FlatNavigationService nav;
+    float least_gap = 2.f;
+    unsigned hits = 0;
+    for (unsigned i = 0; i < 25; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &friendly : world.units)
+            for (const auto &enemy : world.units)
+                if (friendly.regiment.value == 1 && enemy.regiment.value == 2)
+                    least_gap = std::min(least_gap, Distance(friendly.pose.position, enemy.pose.position));
+        for (const auto &event : world.events)
+            hits += event.kind == EventKind::Hit && !event.projectile;
+    }
+    REQUIRE(world.regiments.front().melee_engaged);
+    CAPTURE(least_gap);
+    CHECK(least_gap >= .635f);
+    CHECK(hits > 0);
+}
+
 TEST_CASE("combat.genuine_melee_disengagement_pauses_march_and_leaves_fatigue") {
     auto world = CloseLines();
     auto &regiment = world.regiments[0];
@@ -177,6 +225,62 @@ TEST_CASE("combat.ordinary_rear_files_press_gaps_after_contact_while_drilled_fil
     CHECK(files_pressing(.37f, false) >= 2);
     CHECK(files_pressing(0.f, false) == 0);
     CHECK(files_pressing(0.f, true) >= 1);
+}
+
+TEST_CASE("combat.a_stalled_support_file_retries_during_sustained_melee") {
+    auto world = ContactRows(.35f, false);
+    auto &regiment = world.regiments.front();
+    auto &lead = *FindUnit(world, {4});
+    auto &support = *FindUnit(world, {11});
+    for (auto &unit : world.units)
+        if (unit.regiment == regiment.id && unit.id != lead.id && unit.id != support.id) {
+            unit.pose.position.x -= 12.f;
+            unit.control = ControlMode::PlayerControlled;
+        }
+    lead.pose.position = {-.57f, 0.f, 0.f};
+    lead.speed = 0.f;
+    support.pose.position = {-1.36f, 0.f, 0.f};
+    support.weapon.range = .65f;
+    world.tick = 130;
+    regiment.melee_contact_since = 1;
+
+    const auto advance = [&] {
+        LocalMelee melee(world, .05f);
+        REQUIRE(melee.Engaged(regiment));
+        melee.AdvanceLine(world, regiment, .05f);
+        ++world.tick;
+    };
+    for (unsigned tick = 0; tick < 16 && support.pose.position.y > -.24f; ++tick)
+        advance();
+    REQUIRE(support.bypassing);
+    const auto first_lane = support.pose.position;
+    REQUIRE(first_lane.y < -.24f);
+
+    // The chosen shoulder closes after the first push. The other shoulder still has room.
+    world.scenario.obstacles.push_back({-2.7f, first_lane.y - .38f - 2.f, .25f, first_lane.y - .38f});
+    bool saved_retry = false;
+    for (unsigned tick = 0; tick < 155 &&
+         (support.pose.position.y < .38f || support.pose.position.x <= first_lane.x + .16f); ++tick) {
+        advance();
+        if (!saved_retry && support.melee_bypass_retry_tick) {
+            const auto saved = nlohmann::json::parse(nlohmann::json(support).dump()).get<UnitState>();
+            CHECK(saved.melee_bypass_side == -1);
+            CHECK(saved.melee_bypass_retry_tick == support.melee_bypass_retry_tick);
+            saved_retry = true;
+        }
+    }
+    CAPTURE(first_lane.y);
+    CAPTURE(support.pose.position.y);
+    CHECK(saved_retry);
+    CHECK(support.pose.position.y > .38f);
+    CHECK(support.pose.position.x > first_lane.x + .16f);
+
+    // Close the newly chosen lane as well. A retry is still allowed after the second blockage.
+    const auto second_lane = support.pose.position;
+    world.scenario.obstacles.front() = {-2.7f, second_lane.y + .38f, .25f, second_lane.y + .38f + 2.f};
+    for (unsigned tick = 0; tick < 155 && support.pose.position.y > -.38f; ++tick)
+        advance();
+    CHECK(support.pose.position.y < -.38f);
 }
 
 TEST_CASE("combat.displaced_cavalry_closes_the_gap_to_actual_riders") {
@@ -352,4 +456,92 @@ TEST_CASE("combat.melee_assault_closes_beyond_a_recessed_defending_front") {
     CAPTURE(world.regiments.front().pose.position.x);
     CAPTURE(FindUnit(world, {3})->pose.position.x);
     CHECK(struck);
+}
+
+
+TEST_CASE("combat.a_free_rear_rank_can_step_out_of_the_file_and_approach_the_fight") {
+    auto scenario = test::Duel(28);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.sustained_melee = true;
+    for (auto &regiment : scenario.regiments) {
+        regiment.pose.position.x = regiment.team ? 2.2f : -2.2f;
+        regiment.formation = {7, 1.1f, .25f};
+    }
+    scenario.regiments[0].formation.slot_stagger = .35f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.weapon.damage = 0.f;
+    }
+    auto created = CreateWorld(scenario, 37);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order attack;
+    attack.recipient = {1};
+    attack.type = OrderType::Attack;
+    attack.target_regiment = {2};
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::HoldLine;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+
+    const UnitId rear[] = {{24}, {25}, {26}};
+    std::array<Vec3, 3> start{};
+    std::array<bool, 3> reached_a_new_lane{};
+    for (size_t index = 0; index < start.size(); ++index)
+        start[index] = FindUnit(world, rear[index])->pose.position;
+    FlatNavigationService nav;
+    for (int tick = 0; tick < 165; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (size_t index = 0; index < start.size(); ++index) {
+            const auto delta = FindUnit(world, rear[index])->pose.position - start[index];
+            reached_a_new_lane[index] |= std::abs(delta.y) > .42f && delta.x > .95f;
+        }
+    }
+    REQUIRE(world.regiments.front().melee_engaged);
+    CHECK(std::ranges::count(reached_a_new_lane, true) >= 2);
+}
+
+TEST_CASE("combat.second_rank_pikes_can_thrust_past_steady_front_files") {
+    auto scenario = test::Duel(12);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    for (auto &regiment : scenario.regiments) {
+        regiment.formation = {4, 1.1f, .25f};
+        regiment.pose.position.x = regiment.team ? 2.10f : -2.10f;
+    }
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.troop = UnitTroop::Spearman;
+        unit.weapon = {3.f, 3.25f, 20, 2};
+    }
+    auto made = CreateWorld(scenario, 3);
+    REQUIRE(made);
+    auto &world = made.value;
+    const auto attacks_from = [&](uint64_t id) {
+        std::vector<BattleEvent> launches;
+        BuildCombatEvents(world, launches);
+        return std::ranges::any_of(launches, [&](const auto &event) { return event.source == UnitId{id}; });
+    };
+    CHECK(attacks_from(2));
+    CHECK(attacks_from(6));
+    CHECK_FALSE(attacks_from(10));
+    world.regiments.front().disordered = true;
+    CHECK_FALSE(attacks_from(6));
+}
+
+TEST_CASE("combat.mounted_files_keep_moving_in_wedge_contact_between_strikes") {
+    auto world = ContactRows(.3f, true);
+    REQUIRE(ReformRegiment(world, {1}, {5, 1.1f, .23f, FormationShape::Wedge}) == Status::Ok);
+    const auto position = [&] { return FindUnit(world, {5})->pose.position; };
+    FlatNavigationService nav;
+    for (int tick = 0; tick < 40; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.regiments.front().melee_engaged);
+    float moved = 0.f;
+    for (int tick = 0; tick < 120; ++tick) {
+        const auto before = position();
+        REQUIRE(Step(world, {}, {}, nav));
+        moved += Distance(before, position());
+    }
+    CAPTURE(moved);
+    CHECK(moved > 1.25f);
 }

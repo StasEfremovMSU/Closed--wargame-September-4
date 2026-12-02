@@ -1,7 +1,9 @@
+#include "JsonBindings.h"
 #include "TestSupport.h"
 #include "battle/Formation.h"
 #include "battle/Spatial.h"
 #include "doctest.h"
+#include <array>
 #include <set>
 using namespace battle;
 
@@ -312,4 +314,49 @@ TEST_CASE("formation.mounted_wheel_does_not_freeze_on_a_steep_outside_file") {
         AdvanceFormations(world, .05f);
     CHECK(regiment.waypoint == 1);
     CHECK(std::abs(regiment.pose.yaw - Pi) < .001f);
+}
+
+
+TEST_CASE("formation.march_start_reaches_the_back_ranks_after_the_front") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.regiments[0].formation = {4, 1.2f, .25f};
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    regiment.ai_action = OrderType::MoveTo;
+    regiment.route = {{regiment.pose.position + Forward(regiment.pose.yaw) * 5.f, regiment.pose.yaw}};
+    std::array<Vec3, 12> original{};
+    std::array<int, 12> started{};
+    started.fill(-1);
+    for (size_t slot = 0; slot < original.size(); ++slot)
+        original[slot] = FindUnit(world, regiment.units[slot])->pose.position;
+    for (int tick = 0; tick < 140; ++tick) {
+        AdvanceFormations(world, .05f);
+        ++world.tick;
+        for (size_t slot = 0; slot < original.size(); ++slot)
+            if (started[slot] < 0 && Distance(original[slot], FindUnit(world, regiment.units[slot])->pose.position) > .005f)
+                started[slot] = tick;
+        if (tick == 1) {
+            const auto saved = nlohmann::json::parse(nlohmann::json(Capture(world)).dump()).get<Snapshot>();
+            auto restored = Restore(saved);
+            REQUIRE(restored);
+            CHECK(StateHash(restored.value) == StateHash(world));
+            auto live = world;
+            AdvanceFormations(live, .05f);
+            AdvanceFormations(restored.value, .05f);
+            CHECK(StateHash(restored.value) == StateHash(live));
+        }
+    }
+    const auto front = std::span(started).first(4);
+    const auto rear = std::span(started).last(4);
+    CHECK(std::ranges::min(started) >= 0);
+    CHECK(std::ranges::min(front) < std::ranges::max(front));
+    CHECK(std::ranges::max(front) < std::ranges::min(rear));
+    CHECK(std::ranges::max(rear) < 14);
+    for (const auto id : regiment.units) {
+        const auto &unit = *FindUnit(world, id);
+        CHECK(Distance(unit.pose.position, unit.slot.position) < .02f);
+    }
 }

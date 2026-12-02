@@ -9,6 +9,11 @@ THIRD_PARTY_INCLUDES_END
 
 enum class EMissionDeployment { MarchContact, AuthoredStart };
 struct FRegimentEraInfantryProfile;
+struct FRegimentMissionInfantry
+{
+    const FRegimentEraInfantryProfile* Profile = nullptr;
+    bool bLooseOrder = false;
+};
 
 int32 MissionFigureCount(const FMissionRoster&, bool bArmyStaff = false);
 TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset&);
@@ -21,6 +26,6 @@ battle::Scenario BuildMissionBattle(const FMissionRoster&, std::span<const battl
     EMissionDeployment DeploymentMode = EMissionDeployment::MarchContact,
     bool bRegimentTactics = false, battle::MarchField Field = {}, int32 FigureTarget = 0,
     bool bLinearInfantry = false, bool bArmyStaff = false,
-    std::span<const FRegimentEraInfantryProfile* const> InfantryProfiles = {}, bool bReverseFacing = false);
+    std::span<const FRegimentMissionInfantry> InfantrySetup = {}, bool bReverseFacing = false);
 battle::Scenario BuildPresetBattle(const FMissionPreset&, std::span<const battle::MarchRegiment>, EMissionDeployment,
                                   std::span<const battle::SceneryCover> ScreenCover = {});

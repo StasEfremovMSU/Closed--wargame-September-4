@@ -54,19 +54,23 @@ Vec3 StaffHome(const World &world, Pose commander, SupportDuty duty, size_t inde
     return BoundStaffPosition(world, commander.position);
 }
 
+PathResult StaffPath(const World &world, const UnitState &rider, Vec3 goal, const NavigationService &navigation) {
+    PathRequest request{.start = rider.pose, .goal = goal,
+                        .footprint = {StaffRadius * 2, StaffRadius * 2}};
+    if (world.scenario.hill)
+        request.segment_clear = [&](Pose a, Pose b) {
+            return HillSegmentPassable(*world.scenario.hill, a.position, b.position, rider.troop);
+        };
+    return navigation.FindPath(request);
+}
+
 bool Ride(World &world, UnitState &rider, Vec3 goal, const NavigationService &navigation, bool face_motion = true) {
     goal = BoundStaffPosition(world, goal);
     const Vec3 from = rider.pose.position;
     if (Clear(world, from, goal)) {
         rider.slot.position = goal;
     } else if (Distance(from, rider.slot.position) <= .04f || !Clear(world, from, rider.slot.position)) {
-        PathRequest request{.start = rider.pose, .goal = goal,
-                            .footprint = {StaffRadius * 2, StaffRadius * 2}};
-        if (world.scenario.hill)
-            request.segment_clear = [&](Pose a, Pose b) {
-                return HillSegmentPassable(*world.scenario.hill, a.position, b.position, rider.troop);
-            };
-        const auto path = navigation.FindPath(request);
+        const auto path = StaffPath(world, rider, goal, navigation);
         if (path.status != Status::Ok)
             return false;
         rider.slot.position = from;
@@ -187,6 +191,65 @@ int Priority(const MessageEnvelope &message) {
     const auto *task = std::get_if<CommandTask>(&message.payload);
     return task ? task->priority : 0;
 }
+
+const CommandNode *ArmyOfGeneral(const World &world, UnitId general) {
+    if (!world.command_state || !general)
+        return nullptr;
+    for (const auto &node : world.command_state->hierarchy.nodes)
+        if (node.level == Level::Army) {
+            const auto *officer = Officer(world, node.commander);
+            if (officer && officer->unit == general && Commander(world, node.id))
+                return &node;
+        }
+    return nullptr;
+}
+
+struct AdjutantDonor {
+    RegimentId regiment;
+    UnitId rider;
+};
+
+AdjutantDonor NearestAdjutantDonor(const World &world, const CommandNode &army, Vec3 post,
+                                  const NavigationService *navigation = nullptr) {
+    AdjutantDonor nearest{};
+    float nearest_distance = std::numeric_limits<float>::max();
+    for (const auto id : OwnedRegiments(world.command_state->hierarchy, army.id)) {
+        const auto *r = FindRegiment(world, id);
+        if (!r || r->units.size() < 2 || r->panic || r->melee_engaged || IsDeploying(world, *r))
+            continue;
+        const auto mounted = [&](UnitId member) {
+            const auto *u = FindUnit(world, member);
+            return u && u->alive && u->troop == UnitTroop::Mounted && u->platform == BattlePlatform::None;
+        };
+        const float distance = Distance(post, r->pose.position);
+        if (distance > nearest_distance ||
+            (distance == nearest_distance && nearest.regiment && id >= nearest.regiment) ||
+            std::ranges::count_if(r->units, mounted) <= std::ptrdiff_t(r->units.size() / 2))
+            continue;
+        const UnitState *rider = nullptr;
+        float best = std::numeric_limits<float>::max();
+        for (auto member : r->units) {
+            if (!mounted(member))
+                continue;
+            const auto *u = FindUnit(world, member);
+            const float distance_to_post = Distance(post, u->pose.position);
+            if (u->control != ControlMode::FormationControlled || !u->speed ||
+                distance_to_post >= best ||
+                std::ranges::any_of(world.officers, [member](const auto &officer) { return officer.unit == member; }))
+                continue;
+            if (navigation && !Clear(world, u->pose.position, post) &&
+                StaffPath(world, *u, post, *navigation).status != Status::Ok)
+                continue;
+            best = distance_to_post;
+            rider = u;
+        }
+        if (rider) {
+            nearest_distance = distance;
+            nearest = {id, rider->id};
+        }
+    }
+    return nearest;
+}
 } // namespace
 
 bool UsesStaffCourier(const World &world, NodeId sender, NodeId recipient) {
@@ -210,6 +273,76 @@ bool HasLivingStaffAdjutant(const World &world, NodeId army) {
         const auto *unit = record ? FindUnit(world, record->unit) : nullptr;
         return unit && unit->alive;
     });
+}
+
+float RecruitedAdjutantSpeed(float original_speed) {
+    return std::min(original_speed, 6.4f);
+}
+
+std::optional<ArmyAdjutantRoster> InspectArmyAdjutants(const World &world, UnitId general) {
+    const auto *army = ArmyOfGeneral(world, general);
+    if (!army)
+        return {};
+    const auto &state = *world.command_state;
+    const auto post = FindUnit(world, general)->pose;
+    ArmyAdjutantRoster roster;
+    size_t index = 0;
+    for (const auto &staff : state.hierarchy.support) {
+        const auto *officer = staff.command == army->id && staff.duty == SupportDuty::Adjutant
+            ? StaffOfficer(world, staff) : nullptr;
+        if (!officer)
+            continue;
+        const auto *rider = FindUnit(world, officer->unit);
+        const size_t station = index++;
+        if (!rider || !rider->alive) {
+            ++roster.lost;
+            continue;
+        }
+        const auto original = std::ranges::lower_bound(world.scenario.units, rider->id, {}, &UnitSpec::id);
+        if (original != world.scenario.units.end() && original->id == rider->id && original->regiment)
+            ++roster.recruited;
+        const bool delivering = std::ranges::any_of(state.communications.messages, [&](const auto &message) {
+            return message.status == DeliveryStatus::InTransit && message.courier == rider->id;
+        });
+        if (delivering)
+            ++roster.delivering;
+        else if (Distance(rider->pose.position, StaffHome(world, post, staff.duty, station)) <= StationReach)
+            ++roster.ready;
+        else
+            ++roster.coming_to_staff;
+    }
+    roster.donor = NearestAdjutantDonor(world, *army, post.position).regiment;
+    return roster;
+}
+
+Status RecruitArmyAdjutant(World &world, UnitId general, const NavigationService &navigation) {
+    const auto *army = general == world.controlled ? ArmyOfGeneral(world, general) : nullptr;
+    if (!army || world.officers.back().id.value == UINT64_MAX)
+        return Status::InvalidInput;
+    const auto selection = NearestAdjutantDonor(world, *army, FindUnit(world, general)->pose.position, &navigation);
+    if (!selection.rider)
+        return Status::NoPath;
+    auto &source = *FindRegiment(world, selection.regiment);
+    auto &rider = *FindUnit(world, selection.rider);
+    const OfficerId new_officer{world.officers.back().id.value + 1};
+    std::erase(source.units, rider.id);
+    --source.initial_count;
+    if (source.discipline_window_count)
+        --source.discipline_window_count;
+    source.panic_loss_count = std::min(source.panic_loss_count, source.initial_count);
+    rider.regiment = {};
+    rider.independent_team = army->team;
+    rider.speed = RecruitedAdjutantSpeed(rider.speed);
+    rider.slot = rider.pose;
+    rider.slot_index = 0;
+    rider.skirmisher = rider.skirmisher_returning = rider.dagger_drawn = rider.bypassing = false;
+    rider.contact_travel = {};
+    rider.rout_waypoint = 0;
+    world.officers.push_back({new_officer, rider.id, ArmyStaffOfficerRole});
+    world.command_state->hierarchy.support.push_back({new_officer, army->id, SupportDuty::Adjutant});
+    world.events.push_back({{world.next_event_id++}, world.tick + 1, EventKind::DecisionTrace,
+        general, rider.id, source.id, 0.f, std::string(ArmyAdjutantRecruitedReason)});
+    return Status::Ok;
 }
 
 bool IsArmyStaffTarget(const World &world, const UnitState &unit) {

@@ -38,6 +38,7 @@ class LocalMelee {
     float MeleeReach(const UnitState &, const UnitState &, float weapon_range) const;
     const UnitState *StrikeTarget(const UnitState &, int32_t team) const;
     bool CanStrike(const UnitState &, const UnitState &, float range) const;
+    const UnitState *ChariotSweepTarget(const UnitState &, const RegimentState &) const;
     void QueueCavalryShove(const UnitState &, const UnitState &, float damage, AttackAspect) const;
     void ApplyShoves(World &) const;
 
@@ -49,7 +50,7 @@ class LocalMelee {
                                     Vec3 travel, float speed, float dt) const;
     bool ClearStrike(const UnitState &, const UnitState &, std::span<const size_t>) const;
     bool MoveTowards(UnitState &, Vec3 goal, float step, float turn_dt = 0.f,
-                     bool allow_detour = false) const;
+                     bool allow_detour = false, bool *made_progress = nullptr) const;
     void DetectContact();
     void DetectCoarseCandidates(float dt);
     Vec3 ScreenWaypoint(const UnitState &, Vec3 goal, Vec3 fallback) const;
@@ -71,8 +72,9 @@ class LocalMelee {
                      float looseness = 0.f, float wing = 0.f, bool closing_gap = false) const;
     bool AdvanceGap(UnitState &, const UnitState &lead, const RegimentState &, float dt,
                     float looseness) const;
+    bool AdvanceFlankSupport(UnitState &, const RegimentState &, const OpposingFront &, float dt) const;
     void AdvanceSupport(UnitState &, const UnitState &lead, const RegimentState &, float edge,
-                        float dt, float looseness = 0.f) const;
+                        float dt, float looseness = 0.f, const OpposingFront *flank = nullptr) const;
     struct MountedContact {
         Vec3 centre, forward, right;
         float front_depth, half_width, body_radius;

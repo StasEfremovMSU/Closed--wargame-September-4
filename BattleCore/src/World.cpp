@@ -68,8 +68,9 @@ Result<Scenario> ValidateScenario(Scenario s) {
             (u.field_gun_class != FieldGunClass::Heavy && u.platform != BattlePlatform::FieldGun))
             return bad("invalid unit troop profile");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
-            u.ranged_weapon != RangedWeapon::Javelin || !u.ammunition || !ValidWeapon(*u.ranged_attack)))
-            return bad("invalid secondary javelin profile");
+            (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket) ||
+            !u.ammunition || !ValidWeapon(*u.ranged_attack)))
+            return bad("invalid secondary ranged profile");
         if ((u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None) &&
             loose_regiments.contains(u.regiment))
             return bad("loose skirmish formations require foot troops");

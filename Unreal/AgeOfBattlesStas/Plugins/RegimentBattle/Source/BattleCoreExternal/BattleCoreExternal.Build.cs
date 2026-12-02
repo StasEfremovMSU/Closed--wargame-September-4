@@ -32,8 +32,9 @@ public class BattleCoreExternal : ModuleRules
         {
             throw new BuildException("Missing {0}. Build the BattleCore battle_io target with MSVC first.", tools);
         }
-        PublicSystemIncludePaths.Add(Path.Combine(root, "include"));
-        PublicSystemIncludePaths.Add(Path.Combine(root, "tools"));
+        // BattleCore is built from project source. Track its headers for incremental ABI changes.
+        PublicIncludePaths.Add(Path.Combine(root, "include"));
+        PublicIncludePaths.Add(Path.Combine(root, "tools"));
         PublicAdditionalLibraries.Add(library);
         PublicAdditionalLibraries.Add(tools);
     }

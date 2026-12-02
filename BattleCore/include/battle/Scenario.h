@@ -63,7 +63,7 @@ struct UnitSpec {
     uint32_t ammunition{}; // A zero starting stock preserves unlimited fire in legacy scenarios.
     BattlePlatform platform{};
     FieldGunClass field_gun_class{};
-    std::optional<WeaponSpec> ranged_attack{}; // A finite javelin stock carried alongside a melee weapon.
+    std::optional<WeaponSpec> ranged_attack{}; // Finite javelins or musket ammunition carried alongside a melee weapon.
 };
 struct RegimentSpec {
     bool operator==(const RegimentSpec &) const = default;

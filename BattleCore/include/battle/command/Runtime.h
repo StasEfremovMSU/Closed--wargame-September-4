@@ -34,6 +34,13 @@ bool CanOrderScopedAttack(const World &, UnitId);
 std::vector<Command> PlanScopedAttacks(const World &, const NavigationService &, UnitId,
                                        std::span<const RegimentId> excluded = {});
 bool UsesStaffCourier(const World &, NodeId sender, NodeId recipient);
+struct ArmyAdjutantRoster {
+    uint32_t ready{}, delivering{}, coming_to_staff{}, lost{}, recruited{};
+    RegimentId donor{};
+};
+inline constexpr std::string_view ArmyAdjutantRecruitedReason = "cavalry rider transferred to army staff";
+inline constexpr std::string_view ArmyAdjutantUnavailableReason = "no reachable cavalry rider for army staff";
+std::optional<ArmyAdjutantRoster> InspectArmyAdjutants(const World &, UnitId general);
 Pose ArmyStaffStation(Pose commander, SupportDuty duty, size_t index);
 StubResult<bool> UpdateCommand(World &, const NavigationService &,
                                const ITacticalEvaluator *group_policy = nullptr,

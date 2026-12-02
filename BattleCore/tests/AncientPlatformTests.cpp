@@ -3,6 +3,7 @@
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "doctest.h"
+#include <set>
 
 using namespace battle;
 
@@ -287,6 +288,67 @@ TEST_CASE("combat.ancient_scythed_chariot_needs_room_and_clear_ground_to_charge"
     CHECK_FALSE(Impact(short_run));
     CHECK(Impact(clear));
     CHECK_FALSE(Impact(rough));
+}
+
+TEST_CASE("combat.ancient_chariot_runs_along_the_flank_and_sweeps_edge_files") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.rules.adaptive_battle = scenario.rules.sustained_melee = true;
+    scenario.regiments[0].pose = {{-20.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[0].formation = {1, 5.2f, 2.45f};
+    scenario.regiments[0].speed = 7.3f;
+    scenario.regiments[1].pose = {{0.f, 0.f, 0.f}, Pi};
+    scenario.regiments[1].formation = {4, 1.1f, .25f};
+    scenario.units.erase(scenario.units.begin() + 1, scenario.units.begin() + 12);
+    auto &chariot = scenario.units.front();
+    chariot.platform = BattlePlatform::ScythedChariot;
+    chariot.troop = UnitTroop::Mounted;
+    chariot.speed = 7.3f;
+    chariot.health = 100.f;
+    chariot.weapon = {4.15f, 2.3f, 24, 3};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment.value == 2) {
+            unit.health = 20.f;
+            unit.troop = UnitTroop::Spearman;
+            unit.weapon = {0.f, 3.25f, 25, 4};
+        }
+    }
+    auto world = MakeWorld(scenario);
+    Order attack;
+    attack.recipient = {1};
+    attack.target_regiment = {2};
+    attack.type = OrderType::Attack;
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::Brace;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    FlatNavigationService nav;
+    float farthest = -20.f;
+    bool crossed_the_shoulder = false;
+    bool killed_by_scythe = false;
+    std::set<UnitId> scythed;
+    for (int tick = 0; tick < 280; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        const auto position = FindUnit(world, {1})->pose.position;
+        farthest = std::max(farthest, position.x);
+        crossed_the_shoulder |= std::abs(position.x) < 1.f && std::abs(position.y) > 3.8f;
+        for (const auto &event : world.events) {
+            if (event.kind == EventKind::Hit && event.source == UnitId{1} &&
+                event.reason.starts_with("chariot scythe"))
+                scythed.insert(event.target);
+            if (event.kind == EventKind::Died && event.source == UnitId{1} && scythed.contains(event.target))
+                killed_by_scythe = true;
+        }
+        if (farthest > 6.f)
+            break;
+    }
+    CAPTURE(farthest);
+    CHECK(crossed_the_shoulder);
+    CHECK(farthest > 6.f);
+    CHECK(scythed.size() >= 2);
+    CHECK(killed_by_scythe);
 }
 
 TEST_CASE("combat.ancient_melee_can_hit_between_the_edges_of_large_bodies") {

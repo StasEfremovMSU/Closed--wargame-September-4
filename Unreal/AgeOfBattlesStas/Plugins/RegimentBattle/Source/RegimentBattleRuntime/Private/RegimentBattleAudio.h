@@ -11,6 +11,21 @@ struct FRegimentEraFaction;
 struct FMissionRosterEntry;
 namespace battle { struct UnitSpec; }
 
+namespace battle { struct BattleEvent; struct UnitState; struct World; }
+enum class ERegimentHistoricalFigure : uint8;
+
+class FRegimentPhalanxAudioContacts
+{
+public:
+    void Refresh(const battle::World& World);
+    bool ObserveHit(const battle::World& World, const battle::BattleEvent& Event,
+        const battle::UnitState& Attacker, const battle::UnitState& Defender,
+        ERegimentHistoricalFigure AttackerStyle, ERegimentHistoricalFigure DefenderStyle);
+
+private:
+    TMap<TPair<uint64, uint64>, uint64> LastContact;
+};
+
 enum class ERegimentSound : uint8
 {
     Steel, Bow, ArrowImpact, Musket, Cannon, Catapult, Ballista,
@@ -20,6 +35,7 @@ enum class ERegimentSound : uint8
     March, HorseWalk, HorseGallop,
     KettleSignal, CornuSignal, AulosSignal, FifeSignal, ConchSignal, CarnyxSignal, ZurnaSignal,
     FlintlockMusket, BakerRifle, SixPounder, TwelvePounder,
+    PhalanxImpact,
     Count
 };
 

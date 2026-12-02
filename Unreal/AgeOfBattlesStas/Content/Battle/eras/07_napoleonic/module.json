@@ -72,6 +72,7 @@
     },
     "voltigeurs": {
       "name": "Французские вольтижёры",
+      "kneeling_fire": true,
       "health": 17,
       "speed": 4.2,
       "armour": 0,
@@ -102,6 +103,7 @@
     },
     "russian_jaegers": {
       "name": "Русские егеря",
+      "kneeling_fire": true,
       "health": 18,
       "speed": 4.15,
       "armour": 0,
@@ -162,6 +164,7 @@
     },
     "baker_rifles": {
       "name": "Стрелки 95-го полка",
+      "kneeling_fire": true,
       "health": 18,
       "speed": 4.2,
       "armour": 0,
@@ -207,6 +210,7 @@
     },
     "grenz_infantry": {
       "name": "Австрийские граничары",
+      "kneeling_fire": true,
       "health": 18,
       "speed": 4.15,
       "armour": 0,
@@ -237,6 +241,7 @@
     },
     "spanish_cazadores": {
       "name": "Испанские касадоры",
+      "kneeling_fire": true,
       "health": 17,
       "speed": 4.2,
       "armour": 0,
@@ -267,6 +272,7 @@
     },
     "portuguese_cacadores": {
       "name": "Португальские касадоры",
+      "kneeling_fire": true,
       "health": 18,
       "speed": 4.25,
       "armour": 0,
@@ -582,6 +588,7 @@
     },
     "french_chasseurs": {
       "name": "Французские пешие егеря",
+      "kneeling_fire": true,
       "health": 18,
       "speed": 4.2,
       "armour": 0,
@@ -612,6 +619,7 @@
     },
     "imperial_young_guard": {
       "name": "Тиральеры Молодой гвардии",
+      "kneeling_fire": true,
       "health": 21,
       "speed": 4.03,
       "armour": 0,

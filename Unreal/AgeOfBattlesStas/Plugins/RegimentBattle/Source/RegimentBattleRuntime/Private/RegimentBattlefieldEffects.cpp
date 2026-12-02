@@ -133,6 +133,7 @@ void FRegimentBattlefieldEffects::AddBurst(ERegimentEffectKind Kind, FBurst Burs
                 const double Width = FMath::Sqrt(Separation);
                 Existing.Spread = FMath::Min(1550.f, FMath::Max(Existing.Spread + float(.25 * Width), float(.65 * Width)));
                 Existing.Location = FMath::Lerp(Existing.Location, Burst.Location, .25);
+                Existing.Shooter = 0;
                 return;
             }
             if (Kind == ERegimentEffectKind::Musket && Burst.Born - Existing.Born <= 3 && Separation < FMath::Square(175.0))
@@ -242,9 +243,25 @@ void FRegimentBattlefieldEffects::ObserveStep(const battle::World& World, const 
             RegimentTerrainLocation(Shooter->pose.position, Origin, Hill), Shooter->pose.yaw)
             : RegimentTerrainLocation(Shooter->pose.position + Aim * .70f, Origin, Hill) + FVector(0, 0, MusketHeight);
         AddBurst(Kind, {Center, FVector(Aim.x, Aim.y, 0) * (bCannon ? 115.0 : 54.0),
-            World.tick, Shooter->regiment.value, true}, Camera);
+            World.tick, Shooter->regiment.value, true, 0.f, bCannon ? 0 : Shooter->id.value}, Camera);
     }
     ObserveCavalry(World, Origin, Terrain, Camera);
+}
+
+void FRegimentBattlefieldEffects::PlaceMusketMuzzle(uint64 Shooter, uint64 Born, const FVector& Muzzle, const FVector& Aim)
+{
+    for (int32 Slot = 0; Slot < MusketLimit; ++Slot)
+    {
+        auto& Burst = Bursts[Slot];
+        if (Burst.bActive && Burst.Shooter == Shooter && Burst.Born == Born)
+        {
+            Burst.Location = Muzzle;
+            Burst.Travel = Aim * 54.0;
+            // A fired puff belongs at its point of release even while the figure rises.
+            Burst.Shooter = 0;
+            return;
+        }
+    }
 }
 
 void FRegimentBattlefieldEffects::ObserveGroundStrike(const battle::World& World, const FVector& Origin,

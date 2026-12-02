@@ -292,15 +292,16 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
         (!IsHolding(decision.action) && !IsAttacking(decision.action) && !free_to_halt))
         return false;
 
-    size_t muskets = 0;
+    size_t primary_muskets = 0;
     float range = 0.f;
     for (auto id : r.units) {
         const auto &unit = *FindUnit(w, id);
         if (unit.ranged_weapon != RangedWeapon::Musket || unit.skirmisher ||
             unit.skirmisher_returning || (unit.ammunition && !unit.ammunition_remaining))
             continue;
-        ++muskets;
-        range = std::max(range, unit.weapon.range * .6f);
+        primary_muskets += unit.archer;
+        const auto &musket = unit.ranged_attack ? *unit.ranged_attack : unit.weapon;
+        range = std::max(range, musket.range * .6f);
     }
     if (free_to_halt) {
         if (!IsLinearFiringLine(r) || r.disordered || r.melee_engaged)
@@ -329,8 +330,8 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
     if (!r.manual_frontage && !r.melee_engaged && !r.disordered &&
         (IsHolding(decision.action) || (attacking && !direct))) {
         const bool hold_existing_line = IsHolding(decision.action) && IsLinearFiringLine(r);
-        const bool ordered_line = decision.action == OrderType::HoldLine && muskets != 0;
-        const bool line = hold_existing_line || ordered_line || muskets > r.units.size() / 2;
+        const bool ordered_line = decision.action == OrderType::HoldLine && range > 0.f;
+        const bool line = hold_existing_line || ordered_line || primary_muskets > r.units.size() / 2;
         const auto formation = LinearInfantryFormation(r, line);
         if (r.formation != formation && !(line && IsLinearFiringLine(r))) {
             auto candidate = r;
@@ -869,7 +870,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     if (!d.keep_route)
                         d.path = FindHoldPivot(nav, w, r, facing);
                 }
-            } else if (w.scenario.rules.regiment_tactics && watch_threat && !approach_report) {
+            } else if (w.scenario.rules.regiment_tactics && d.action != OrderType::Brace &&
+                       watch_threat && !approach_report) {
                 // A hold may turn its front toward local pressure, but it does not leave its post.
                 constexpr float FacingTolerance = .08f;
                 const auto aim = HoldingThreatFacing(w, r, p);
@@ -887,7 +889,24 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             bool existing_route = !r.route.empty() && Distance(r.route.back().position, d.point) < .25f;
             const bool at_flank = flank && Distance(r.pose.position, flank->position) <= .35f &&
                 std::abs(std::remainder(r.pose.yaw - flank->yaw, 2 * Pi)) < .2f;
-            if (flank && d.action == OrderType::MoveTo) {
+            const auto *enemy = d.target ? FindRegiment(w, d.target) : nullptr;
+            if (enemy && IsAttacking(d.action) && w.scenario.rules.regiment_tactics &&
+                FindUnit(w, r.units.front())->platform == BattlePlatform::ScythedChariot) {
+                const bool same_target = IsAttacking(r.ai_action) && r.ai_target == d.target;
+                if (same_target && w.tick < r.decision_tick)
+                    continue;
+                existing_route = same_target && r.waypoint < r.route.size() &&
+                    FormationRouteSegmentClear(w, r, r.route[r.waypoint]);
+                if (!existing_route) {
+                    d.path = FindAttackRoute(nav, w, r, enemy->pose, d.target);
+                    if (d.path.status == Status::Ok)
+                        d.reason = "chariot: pass the enemy flank";
+                    else {
+                        d.path = {Status::Ok, {}};
+                        d.reason = "chariot: wait for a clear flank";
+                    }
+                }
+            } else if (flank && d.action == OrderType::MoveTo) {
                 // The regiment brain owns the transition from this maneuver to Attack.
                 // Do not complete or replan a route already at the flank between brain ticks.
                 if (at_flank)
@@ -904,12 +923,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 // center may be across impassable terrain or inside the opposing formation.
                 existing_route = false;
             } else if (!flank && (active || r.pursuit_target) && w.scenario.rules.local_melee &&
-                       IsAttacking(d.action) && d.target &&
+                       IsAttacking(d.action) && enemy &&
                        p.preferred_range <= Perception{}.preferred_range) {
                 const bool same_attack = r.ai_action == d.action && r.ai_target == d.target;
                 if (same_attack && !emergency && w.tick < r.decision_tick)
                     continue;
-                const auto *enemy = FindRegiment(w, d.target);
                 const auto a = Footprint(r), b = Footprint(*enemy);
                 const float contact_radius = .5f *
                     (std::hypot(a.width_m, a.depth_m) + std::hypot(b.width_m, b.depth_m));

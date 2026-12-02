@@ -12,7 +12,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::SetStationaryThreatFacing))
+    if (raw > uint8_t(CommandKind::RecruitArmyAdjutant))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -386,6 +386,10 @@ inline void to_json(nlohmann::json &j, const UnitState &u) {
     j["skirmisher"] = u.skirmisher;
     j["skirmisher_returning"] = u.skirmisher_returning;
     j["bypassing"] = u.bypassing;
+    if (u.melee_bypass_side)
+        j["melee_bypass_side"] = u.melee_bypass_side;
+    if (u.melee_bypass_retry_tick)
+        j["melee_bypass_retry_tick"] = u.melee_bypass_retry_tick;
     j["dagger_ready_tick"] = u.dagger_ready_tick;
     j["contact_travel"] = u.contact_travel;
     if (u.jump_started_tick) {
@@ -421,6 +425,14 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     u.skirmisher = j.value("skirmisher", defaults.skirmisher);
     u.skirmisher_returning = j.value("skirmisher_returning", defaults.skirmisher_returning);
     u.bypassing = j.value("bypassing", defaults.bypassing);
+    u.melee_bypass_side = 0;
+    if (const auto side = j.find("melee_bypass_side"); side != j.end()) {
+        u.melee_bypass_side = side->is_number_integer() && !side->is_number_unsigned() && side->get<int64_t>() == -1
+            ? int8_t{-1} : int8_t(ReadJsonUnsigned(*side, 1, "invalid melee bypass side"));
+    }
+    u.melee_bypass_retry_tick = 0;
+    if (const auto retry = j.find("melee_bypass_retry_tick"); retry != j.end())
+        u.melee_bypass_retry_tick = ReadJsonUnsigned(*retry, std::numeric_limits<Tick>::max(), "invalid melee bypass tick");
     u.dagger_ready_tick = j.value("dagger_ready_tick", defaults.dagger_ready_tick);
     u.contact_travel = j.value("contact_travel", defaults.contact_travel);
     u.jump_started_tick = j.value("jump_started_tick", defaults.jump_started_tick);
@@ -458,6 +470,7 @@ inline void from_json(const nlohmann::json &j, MarchLane &lane) {
                                                        "invalid march recovery attempt count"));
     lane.yield_to = j.value("yield_to", RegimentId{});
 }
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ArtillerySupply, pose, status, route, waypoint, replan_tick, destination)
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);
     j["units"] = r.units;
@@ -466,6 +479,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j["waypoint"] = r.waypoint;
     if (r.march_lane)
         j["march_lane"] = *r.march_lane;
+    if (r.artillery_supply)
+        j["artillery_supply"] = *r.artillery_supply;
     if (r.retreat_waypoint)
         j["retreat_waypoint"] = *r.retreat_waypoint;
     j["order"] = r.order ? nlohmann::json(*r.order) : nlohmann::json(nullptr);
@@ -518,6 +533,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["separate_since"] = r.separate_since;
     if (r.contact_end_tick)
         j["contact_end_tick"] = r.contact_end_tick;
+    if (r.march_launch_age)
+        j["march_launch_age"] = r.march_launch_age;
     if (r.melee_contact_since)
         j["melee_contact_since"] = r.melee_contact_since;
     if (r.melee_recovery_until)
@@ -556,6 +573,9 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
 }
 inline void from_json(const nlohmann::json &j, RegimentState &r) {
     static_cast<RegimentSpec &>(r) = j.get<RegimentSpec>();
+    r.artillery_supply.reset();
+    if (const auto cart = j.find("artillery_supply"); cart != j.end())
+        r.artillery_supply = cart->get<ArtillerySupply>();
     r.units = j.at("units").get<std::vector<UnitId>>();
     r.slots = j.at("slots").get<std::vector<Pose>>();
     r.route = j.at("route").get<std::vector<Pose>>();
@@ -605,6 +625,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.pursuit_check_tick = j.value("pursuit_check_tick", Tick{});
     r.separate_since = j.value("separate_since", Tick{});
     r.contact_end_tick = j.value("contact_end_tick", Tick{});
+    r.march_launch_age = j.value("march_launch_age", 0.f);
     r.melee_contact_since = j.value("melee_contact_since", Tick{});
     r.melee_recovery_until = j.value("melee_recovery_until", Tick{});
     r.ranged_gap_since = j.value("ranged_gap_since", Tick{});

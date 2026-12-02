@@ -243,6 +243,15 @@ Result<bool> ValidateCommandState(const World &world, const CommandState &state)
     std::sort(current.officers.begin(), current.officers.end(), officer_order);
     std::sort(original.support.begin(), original.support.end(), support_order);
     std::sort(current.support.begin(), current.support.end(), support_order);
+    // Staff transfers append ordinary riders as adjutants. Restore validates their original rosters.
+    const OfficerId last_authored = world.scenario.officers.empty() ? OfficerId{} :
+        std::ranges::max_element(world.scenario.officers, {}, &OfficerSpec::id)->id;
+    std::erase_if(current.support, [&](const auto &staff) {
+        if (staff.duty != SupportDuty::Adjutant || staff.officer <= last_authored)
+            return false;
+        const auto officer = std::ranges::lower_bound(world.officers, staff.officer, {}, &OfficerSpec::id);
+        return officer != world.officers.end() && officer->id == staff.officer && officer->role == ArmyStaffOfficerRole;
+    });
     if (original.nodes.size() != current.nodes.size() || original.officers != current.officers ||
         original.support != current.support)
         return bad("command topology or officer profiles differ from scenario");

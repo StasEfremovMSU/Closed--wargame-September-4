@@ -132,6 +132,81 @@ bool ReceivedPlayerOrder(const World &world, c::NodeId node) {
 }
 } // namespace
 
+TEST_CASE("runtime.staff_general_recruits_a_real_rider_from_the_closest_owned_cavalry") {
+    auto scenario = StaffBattle();
+    for (auto &u : scenario.units)
+        if (u.regiment == RegimentId{1} || u.regiment == RegimentId{3}) {
+            u.troop = UnitTroop::Mounted;
+            u.speed = 7.5f;
+        }
+    for (const auto id : {RegimentId{1}, RegimentId{3}}) {
+        auto u = *std::ranges::find(scenario.units, id, &UnitSpec::regiment);
+        u.id = {id.value + 10};
+        scenario.units.push_back(u);
+    }
+    auto made = CreateWorld(scenario, 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    Command acquire;
+    acquire.kind = CommandKind::AcquireControl;
+    acquire.unit = {20};
+    REQUIRE(ApplyControlCommand(world, acquire) == Status::Ok);
+    CHECK_FALSE(c::InspectArmyAdjutants(world, {21}).has_value());
+    const auto initial_staff = c::InspectArmyAdjutants(world, {20});
+    REQUIRE(initial_staff);
+    CHECK(initial_staff->ready == 1);
+    CHECK(initial_staff->donor == RegimentId{1});
+
+    Command recruit;
+    recruit.kind = CommandKind::RecruitArmyAdjutant;
+    recruit.unit = {20};
+    const CommandEnvelope request{world.tick, 1, recruit};
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {&request, 1}, {}, nav));
+    const auto &roster = world.command_state->hierarchy.support;
+    REQUIRE(roster.size() == 2);
+    const auto &new_assignment = roster.back();
+    CHECK(new_assignment.command == c::NodeId{1});
+    CHECK(new_assignment.duty == c::SupportDuty::Adjutant);
+    const auto &record = world.officers.back();
+    CHECK(record.id == new_assignment.officer);
+    CHECK(record.role == c::ArmyStaffOfficerRole);
+    CHECK((record.unit == UnitId{1} || record.unit == UnitId{11}));
+    const auto *rider = FindUnit(world, record.unit);
+    REQUIRE(rider);
+    CHECK_FALSE(bool(rider->regiment));
+    CHECK(rider->speed < FindUnit(world, {23})->speed);
+    CHECK(world.regiments[0].units.size() == 1);
+    CHECK(world.regiments[0].initial_count == 1);
+    CHECK(FindRegiment(world, {3})->units.size() == 2);
+    const auto joined_staff = c::InspectArmyAdjutants(world, {20});
+    REQUIRE(joined_staff);
+    CHECK(joined_staff->recruited == 1);
+    CHECK(joined_staff->coming_to_staff == 1);
+    CHECK(joined_staff->donor == RegimentId{3});
+    CHECK_FALSE(std::ranges::any_of(world.events, [](auto &e) { return e.kind == EventKind::Died; }));
+    auto restored = Restore(nlohmann::json::parse(nlohmann::json(Capture(world)).dump()).get<Snapshot>());
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+    const auto previous = rider->pose.position;
+    for (int tick = 0; tick < 15; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Distance(rider->pose.position, FindUnit(world, {20})->pose.position) <
+          Distance(previous, FindUnit(world, {20})->pose.position));
+    auto *original = FindUnit(world, {23});
+    original->alive = false;
+    original->health = 0.f;
+    original->control = ControlMode::Dead;
+    const auto dispatch = PlayerGroupOrder(world, {2}, 2);
+    REQUIRE(Step(world, {&dispatch, 1}, {}, nav));
+    for (int tick = 0; tick < 200 && !ReceivedPlayerOrder(world, {2}); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto *message = PlayerDispatch(world, {2});
+    REQUIRE(message);
+    CHECK(message->courier == rider->id);
+    CHECK(message->status == c::DeliveryStatus::Delivered);
+}
+
 TEST_CASE("runtime.staff_ai_general_follows_the_army_from_behind") {
     auto scenario = StaffBattle();
     scenario.rules.regiment_tactics = scenario.rules.local_melee = true;

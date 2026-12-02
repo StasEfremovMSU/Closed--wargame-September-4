@@ -41,6 +41,10 @@ struct FRegimentMountedBoots
 };
 
 enum class ERegimentSarissaRank : uint8 { None, Front, Second, Third, Carry };
+enum class ERegimentStrikeWeapon : uint8 { None, Blade, Dagger, Spear, Pike, Bayonet, Count };
+enum class ERegimentStrikeVariant : uint8 { First, Second, Third, Count };
+
+ERegimentStrikeVariant RegimentStrikeVariant(uint64 AttackId);
 
 struct FRegimentSarissaStance
 {
@@ -66,6 +70,10 @@ struct FRegimentFigureMotion
     bool bCourier = false;
     bool bHideStockHead = false;
     ERegimentSarissaRank SarissaRank = ERegimentSarissaRank::None;
+    ERegimentStrikeWeapon StrikeWeapon = ERegimentStrikeWeapon::None;
+    ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
+    float KneelingMusket = 0.f;
+    float MusketRecoil = 0.f;
 };
 
 class FRegimentFigureRig
@@ -99,7 +107,7 @@ private:
     int32 AnchorBones[int32(ERegimentFigureAnchor::Count)] = {};
     FVector Forward = FVector::ForwardVector;
     FVector Right = FVector::RightVector;
-    TOptional<FVector> Pelvis;
+    int32 PelvisBone = INDEX_NONE;
     int32 LeftHand = INDEX_NONE;
     int32 RightHand = INDEX_NONE;
     int32 LeftFoot = INDEX_NONE;

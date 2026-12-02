@@ -50,7 +50,8 @@ enum class CommandKind : uint8_t {
     ParryControlledUnit,
     FireFieldGun,
     SetRankPriority,
-    SetStationaryThreatFacing
+    SetStationaryThreatFacing,
+    RecruitArmyAdjutant
 };
 // A tagged wire record; only fields belonging to kind are consumed.
 struct Command {

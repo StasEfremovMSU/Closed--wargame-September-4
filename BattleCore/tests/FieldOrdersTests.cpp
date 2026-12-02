@@ -170,6 +170,59 @@ TEST_CASE("combat.mounted_impact_requires_an_approach_and_brace_changes_the_resu
     CHECK(close_impacts == 0);
 }
 
+TEST_CASE("combat.a_steady_spear_front_breaks_a_charge_and_braces_can_kill_riders") {
+    auto run = [](bool spear, bool brace) {
+        auto scenario = test::Duel(8);
+        scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+        scenario.regiments[0].formation = scenario.regiments[1].formation = {4, 1.15f, .29f};
+        scenario.regiments[0].speed = 6.f;
+        for (auto &u : scenario.units) {
+            u.health = 100.f;
+            u.speed = 6.f;
+            if (u.regiment == RegimentId{1}) {
+                u.troop = UnitTroop::Mounted;
+                u.cavalry = CavalryClass::Heavy;
+                u.weapon = {8.f, 1.85f, 20, 2};
+            } else {
+                u.troop = spear ? UnitTroop::Spearman : UnitTroop::Infantry;
+                u.weapon = {0.f, 2.f, 20, 2};
+            }
+        }
+        auto made = CreateWorld(scenario, 5);
+        REQUIRE(made);
+        Order attack;
+        attack.recipient = {1};
+        attack.target_regiment = {2};
+        attack.type = OrderType::Attack;
+        REQUIRE(SubmitOrder(made.value, attack) == Status::Ok);
+        Order hold;
+        hold.recipient = {2};
+        hold.type = brace ? OrderType::Brace : OrderType::HoldLine;
+        REQUIRE(SubmitOrder(made.value, hold) == Status::Ok);
+        auto nav = FieldNavigation();
+        float impact = 0.f;
+        unsigned riders_lost = 0;
+        for (int tick = 0; tick < 140; ++tick) {
+            REQUIRE(Step(made.value, {}, {}, nav));
+            for (const auto &event : made.value.events) {
+                if (event.kind == EventKind::CavalryImpact)
+                    impact = std::max(impact, event.amount);
+                if (event.kind == EventKind::Died && event.regiment == RegimentId{1})
+                    ++riders_lost;
+            }
+        }
+        return std::pair{impact, riders_lost};
+    };
+    const auto [plain, plain_riders] = run(false, false);
+    const auto [spears, spear_riders] = run(true, false);
+    const auto [braced, braced_riders] = run(true, true);
+    CHECK(plain > spears);
+    CHECK(spears > braced);
+    CHECK(plain_riders == 0);
+    CHECK(spear_riders == 0);
+    CHECK(braced_riders > 0);
+}
+
 TEST_CASE("formation.field_movement_respects_pace_frontage_and_reverse_facing") {
     auto scenario = test::Duel(4);
     scenario.rules.regiment_tactics = true;
