@@ -106,14 +106,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentEraPolicyTest, "RegimentBattle.Officer
 
 bool FRegimentEraPolicyTest::RunTest(const FString&)
 {
-    for (const TCHAR* Era : {TEXT("great_northern_war"), TEXT("napoleonic")})
-        for (bool bExperimental : {false, true})
-            TestEqual(Era, FString(RegimentGroupPolicy::WeightsForEra(Era, bExperimental)),
-                FString(TEXT("FirearmsV3.bmlp")));
+    for (bool bExperimental : {false, true})
+    {
+        TestEqual(TEXT("Napoleonic release candidate"), FString(RegimentGroupPolicy::WeightsForEra(
+            TEXT("napoleonic"), bExperimental, false)), FString(TEXT("NapoleonicV3.bmlp")));
+        TestEqual(TEXT("Promoted firearms model"), FString(RegimentGroupPolicy::WeightsForEra(
+            TEXT("napoleonic"), bExperimental, true)), FString(TEXT("FirearmsV3.bmlp")));
+        for (bool bPromoted : {false, true})
+            TestEqual(TEXT("Northern War retains shared model"), FString(RegimentGroupPolicy::WeightsForEra(
+                TEXT("great_northern_war"), bExperimental, bPromoted)), FString(TEXT("FirearmsV3.bmlp")));
+    }
     for (const TCHAR* Era : {TEXT("ancient"), TEXT("high_medieval"), TEXT("late_medieval")})
     {
-        TestTrue(Era, RegimentGroupPolicy::WeightsForEra(Era, false) == nullptr);
-        TestEqual(Era, FString(RegimentGroupPolicy::WeightsForEra(Era, true)),
+        TestTrue(Era, RegimentGroupPolicy::WeightsForEra(Era, false, false) == nullptr);
+        TestEqual(Era, FString(RegimentGroupPolicy::WeightsForEra(Era, true, false)),
             FString(TEXT("ExperimentalV3.bmlp")));
     }
     return true;
