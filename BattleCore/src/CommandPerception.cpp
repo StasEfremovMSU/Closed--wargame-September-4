@@ -150,13 +150,13 @@ StubResult<LocalSituation> BuildSituation(const World &w, const CommandHierarchy
         radius = *profile->command_radius_m;
     if (eye && node->commander)
         for (const auto &r : w.regiments) {
-            if (r.id == node->regiment)
+            if (r.id == node->regiment || Distance(eye->position, r.pose.position) > radius)
                 continue;
             uint32_t strength = 0;
             for (auto unit : r.units)
                 if (auto *u = FindUnit(w, unit); u && u->alive)
                     ++strength;
-            if (!strength || Distance(eye->position, r.pose.position) > radius ||
+            if (!strength ||
                 !HasLineOfSight(eye->position, r.pose.position, w.scenario.obstacles) ||
                 SmokeObscures(w, eye->position, r.pose.position) ||
                 (w.scenario.hill && !HillHasLineOfSight(*w.scenario.hill, eye->position, r.pose.position)))

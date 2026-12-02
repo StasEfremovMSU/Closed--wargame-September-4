@@ -359,11 +359,11 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
             (bAlongX ? Size.Y : Size.X) * .5, bAlongX});
     }
     Segments.Sort([](const FRoadSegment& A, const FRoadSegment& B) { return A.Start < B.Start; });
-    const auto AddVertex = [&](double X, double Y, double Lift)
+    const auto AddVertex = [&](double X, double Y, double Lift, float AcrossLane, double AlongLane)
     {
         const double DzDx = (HillHeightCm(Hill, X + 20.0, Y) - HillHeightCm(Hill, X - 20.0, Y)) / 40.0;
         const double DzDy = (HillHeightCm(Hill, X, Y + 20.0) - HillHeightCm(Hill, X, Y - 20.0)) / 40.0;
-        UVs->AppendElement(FVector2f(float(X / 1000.0), float(Y / 1000.0)));
+        UVs->AppendElement(FVector2f(AcrossLane, float(AlongLane / 1000.0)));
         Normals->AppendElement(FVector3f(FVector(-DzDx, -DzDy, 1.0).GetSafeNormal()));
         return Mesh.AppendVertex(FVector(X, Y, HillHeightCm(Hill, X, Y) + Lift));
     };
@@ -432,7 +432,8 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
             for (double Side : {-1.0, 1.0})
             {
                 const double Across = FMath::Clamp(Center + Meander + Side * Edge, -CrossLimit, CrossLimit);
-                const int32 Last = AddVertex(bAlongX ? Along : Across, bAlongX ? Across : Along, Lift);
+                const int32 Last = AddVertex(bAlongX ? Along : Across, bAlongX ? Across : Along,
+                    Lift, float(.5 * (Side + 1.0)), Along);
                 if (Section > 0 && Side > 0.0)
                 {
                     AddFace(Last - 3, Last - 1, Last, bAlongX);

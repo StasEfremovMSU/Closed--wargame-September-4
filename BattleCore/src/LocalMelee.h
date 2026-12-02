@@ -89,7 +89,7 @@ class LocalMelee {
     };
     ShoveClearance SweepShove(const UnitState &, Vec3 direction, float distance) const;
     void ShoveUnit(World &, size_t, Vec3 direction, float distance, float budget, bool pass_on) const;
-    void Neighbors(Vec3, float range, std::optional<int32_t> excluded_team = {}) const;
+    void Neighbors(Vec3, float range, std::optional<int32_t> excluded_team = {}, bool ordered = true) const;
     size_t UnitIndex(const UnitState &) const;
     const RegimentState *Regiment(const UnitState &) const;
     int32_t Team(const UnitState &) const;

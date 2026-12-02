@@ -10,7 +10,7 @@ enum class MarchTerrain;
 struct World;
 }
 
-enum class ERegimentEffectKind : uint8 { Musket, Cannon, Dust };
+enum class ERegimentEffectKind : uint8 { Musket, Cannon, Dust, Impact };
 
 struct FRegimentEffectView
 {
@@ -35,9 +35,12 @@ public:
     static constexpr int32 MusketLimit = 36;
     static constexpr int32 CannonLimit = 10;
     static constexpr int32 DustLimit = 12;
-    static constexpr int32 MaxPuffs = MusketLimit + CannonLimit + DustLimit;
+    static constexpr int32 ImpactLimit = 8;
+    static constexpr int32 MaxPuffs = MusketLimit + CannonLimit + DustLimit + ImpactLimit;
 
     void ObserveStep(const battle::World& World, const FVector& Origin, battle::MarchTerrain Terrain, const FVector& Camera);
+    void ObserveGroundStrike(const battle::World& World, const FVector& Origin, const FVector& Camera,
+        const FVector& Endpoint, const FVector& Direction, uint64 Arrival);
     void Collect(const battle::World& World, const FVector& Origin, const FRegimentEffectView& View,
         TArray<FRegimentEffectSprite>& Sprites, double PostBattleTicks = 0.0) const;
     bool HasActivePuffs(uint64 Tick, double PostBattleTicks) const;
@@ -51,6 +54,7 @@ private:
         uint64 Born = 0;
         uint64 Regiment = 0;
         bool bActive = false;
+        float Spread = 0.f;
     };
 
     void AddBurst(ERegimentEffectKind Kind, FBurst Burst, const FVector& Camera);

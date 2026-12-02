@@ -15,6 +15,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/LocalFogVolumeComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -23,6 +24,7 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/Level.h"
+#include "Engine/LocalFogVolume.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
@@ -524,7 +526,9 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
                 const double Ty = Y + SizeY * Offset.Y;
                 const double Tz = Ground(Tx, Ty);
                 const bool bConifer = bSengokuWood ? Index % 5 != 3 : bBorodino && Index % 5 == 4;
-                const double Height = Random.FRandRange(bBatteryCopse ? 490.f : 310.f, bBorodino ? 650.f : 690.f);
+                const bool bOnEdge = !bBatteryCopse && Sample.SizeSquared() > .132;
+                const double Height = Random.FRandRange(bBatteryCopse ? 490.f : bOnEdge ? 230.f : 390.f,
+                    bBorodino ? 650.f : bOnEdge ? 515.f : 790.f);
                 if (Scenery && !bSengokuWood && !bBatteryCopse && Terrain != Map::Narva && Terrain != Map::Fraustadt)
                 {
                     if (Index % 3 == 0)
@@ -582,6 +586,33 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
                     {Diameter, Diameter, PostHeight + 24.0}, Lean);
                 AddShape(Batches, EShape::Cone, Tone, {PostX, PostY, Root + PostHeight + 10.0},
                     {Diameter, Diameter, 45.0}, Lean);
+            }
+            // The paired lookout decks sit on the banks beside the central opening.
+            const bool bNorth = Area.min_y > 0.f && Area.min_y < .23f * Field.HalfHeight();
+            const bool bSouth = Area.max_y < 0.f && Area.max_y > -.23f * Field.HalfHeight();
+            if (bNorth || bSouth)
+            {
+                const double GateY = bNorth ? Cm * Area.min_y + 260.0 : Cm * Area.max_y - 260.0;
+                const double Footing = Ground(X, GateY) + RegimentEarthworkHeightCm(Area, X, GateY);
+                const double Deck = Footing + 357.0;
+                for (const double DX : {-132., 132.})
+                    for (const double DY : {-153., 153.})
+                    {
+                        const double Base = Ground(X + DX, GateY + DY) +
+                            RegimentEarthworkHeightCm(Area, X + DX, GateY + DY) - 30.0;
+                        AddBox(Batches, EBoardColor::Timber, {X + DX, GateY + DY, .5 * (Base + Deck)},
+                            {28., 28., Deck - Base});
+                    }
+                AddBox(Batches, EBoardColor::Plank, {X, GateY, Deck}, {344., 390., 36.});
+                for (const double Side : {-1., 1.})
+                {
+                    AddBox(Batches, EBoardColor::Bridge, {X + Side * 157., GateY, Deck + 48.}, {21., 374., 91.});
+                    AddBox(Batches, EBoardColor::Bridge, {X, GateY + Side * 177., Deck + 48.}, {319., 21., 91.});
+                    AddShape(Batches, EShape::Box, EBoardColor::Timber,
+                        {X, GateY + Side * 100., Deck + 226.}, {387., 218., 24.}, FRotator(0., 0., Side * 24.));
+                    AddBox(Batches, EBoardColor::Timber, {X + Side * 132., GateY + Side * 153., Deck + 105.},
+                        {21., 21., 224.});
+                }
             }
             break;
         }
@@ -838,17 +869,21 @@ bool HasWinterSurroundings(battle::MarchTerrain Terrain)
         Terrain == battle::MarchTerrain::Fraustadt;
 }
 
-FVector2D BorodinoVillageCenter(FVector2D HalfExtent)
+FVector2D ScenicVillageCenter(battle::MarchTerrain Terrain, FVector2D HalfExtent)
 {
+    if (Terrain == battle::MarchTerrain::Wachau)
+        return {-HalfExtent.X * .33, HalfExtent.Y + 2840.0};
     return {-HalfExtent.X * .61, -HalfExtent.Y - 2470.0};
 }
 
 template <typename FSurfaceHeight>
-void MakeBorodinoVillage(FSurroundingLandscape& Landscape, FVector2D HalfExtent, FSurfaceHeight HeightAt)
+void MakeScenicVillage(FSurroundingLandscape& Landscape, battle::MarchTerrain Terrain, FVector2D HalfExtent,
+    FSurfaceHeight HeightAt)
 {
     using B = EBoardColor;
     auto& Batches = Landscape.Village;
-    const FVector2D Center = BorodinoVillageCenter(HalfExtent);
+    const FVector2D Center = ScenicVillageCenter(Terrain, HalfExtent);
+    const bool bWachau = Terrain == battle::MarchTerrain::Wachau;
     const auto Building = [&](FVector2D Plan, double Yaw, FVector Size, B Walls, B Roof, double StreetSide, bool bChurch)
     {
         const double Length = Size.X;
@@ -954,9 +989,9 @@ void MakeBorodinoVillage(FSurroundingLandscape& Landscape, FVector2D HalfExtent,
         {{ 1290,-845}, -8, {545, 385, 228}, B::WallCap, B::Orange},
         {{ 2600,-717}, 2, {419, 322, 204}, B::Plank,    B::Bridge}
     };
-    for (const auto& House : Houses)
+    for (const auto& House : MakeArrayView(Houses, bWachau ? 6 : UE_ARRAY_COUNT(Houses)))
         Building(House.Plan, House.Yaw, House.Size, House.Walls, House.Roof, -FMath::Sign(House.Plan.Y), false);
-    Building({525,-1410}, 3, {971, 487, 418}, B::Ivory, B::Bridge, 1, true);
+    Building({525,-1410}, 3, {971, 487, 418}, B::Ivory, bWachau ? B::Orange : B::Bridge, 1, true);
     Building({-2120, -1370}, 88, {284, 245, 154}, B::Plank, B::Bridge, 1, false);
     Building({2180, 1380}, -12, {299, 217, 147}, B::Plank, B::Bridge, -1, false);
 
@@ -986,6 +1021,28 @@ void MakeBorodinoVillage(FSurroundingLandscape& Landscape, FVector2D HalfExtent,
     Fence({-3170,-1510}, {-2370,-1540});
     Fence({1560, 1280}, {1830, 1550});
     Fence({1830, 1550}, {2910, 1490});
+    if (bWachau)
+    {
+        FRandomStream Orchard(1813);
+        for (int32 Row = 0; Row < 3; ++Row)
+            for (int32 Tree = 0; Tree < 5; ++Tree)
+            {
+                const FVector2D Point = Center + FVector2D(1660 + Tree * 375 + Orchard.FRandRange(-55.f, 55.f),
+                    -1060 - Row * 375 + Orchard.FRandRange(-40.f, 40.f));
+                AddTree(Batches, Orchard, FVector(Point, HeightAt(Point)), Orchard.FRandRange(280.f, 403.f),
+                    false, false, true);
+            }
+        const FVector2D OrchardCorner = Center + FVector2D(1420., -2070.);
+        for (int32 Index = 0; Index < 10; ++Index)
+        {
+            const FVector2D Point = OrchardCorner + FVector2D(Index * 228.0, .015 * Index * Index);
+            const double Top = HeightAt(Point) + 91.0;
+            const double Bottom = FMath::Min(HeightAt(Point - FVector2D(119., 0.)),
+                HeightAt(Point + FVector2D(119., 0.))) - 29.0;
+            AddBox(Batches, B::WallStone, {Point.X, Point.Y, .5 * (Top + Bottom)}, {231., 63., Top - Bottom});
+            AddBox(Batches, B::WallCap, {Point.X, Point.Y, Top}, {233., 77., 25.});
+        }
+    }
 
     TArray<FRegimentScenicTrack> Tracks;
     const auto Lane = [&](TConstArrayView<FVector2D> Knots, double Width)
@@ -1001,8 +1058,9 @@ void MakeBorodinoVillage(FSurroundingLandscape& Landscape, FVector2D HalfExtent,
     };
     const FVector2D MainLane[] = {{-4130,-240}, {-2890,0}, {-1030,0}, {1050,0}, {2570,115}, {3820,340}};
     const FVector2D ChurchLane[] = {{-500,-2080}, {-335,-1340}, {-360,-830}, {-380,-187}};
+    const FVector2D WachauLane[] = {{0,-2710}, {-180,-1800}, {-335,-1340}, {-360,-830}, {-375,0}};
     Lane(MainLane, 207.0);
-    Lane(ChurchLane, 148.0);
+    Lane(bWachau ? MakeArrayView(WachauLane) : MakeArrayView(ChurchLane), 148.0);
     auto& Road = Landscape.VillageRoads;
     Road = BuildRegimentScenicTrackMesh(nullptr, Tracks);
     auto* Normals = Road.Attributes()->PrimaryNormals();
@@ -1329,10 +1387,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
     else
         Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
-    const bool bVillage = Terrain == T::Borodino;
-    const FVector2D VillageCenter = BorodinoVillageCenter(HalfExtent);
+    const bool bVillage = Terrain == T::Borodino || Terrain == T::Wachau;
+    const FVector2D VillageCenter = ScenicVillageCenter(Terrain, HalfExtent);
     if (bVillage)
-        MakeBorodinoVillage(Result, HalfExtent, RenderedHeight);
+        MakeScenicVillage(Result, Terrain, HalfExtent, RenderedHeight);
 
     const bool bConifers = bSnow || Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Kawanakajima;
     const int32 NumberOfGroves = bDry ? 12 : bValley ? 20 : 23;
@@ -1423,6 +1481,10 @@ struct FRegimentSkyProfile
     float SunPitch;
     float Temperature;
     float SunYawOffset = 0.f;
+    float DirectIntensity = 8.f;
+    float AmbientIntensity = 1.38f;
+    float SourceAngle = 1.4f;
+    float CloudShadowStrength = .28f;
 };
 
 const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
@@ -1433,18 +1495,33 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
         {.31f, .22f, .11f}, {.42f, .86f, .44f, .53f}, -49.f, 6150.f };
     static constexpr FRegimentSkyProfile Dry{
         {.035f, .20f, .57f}, {.58f, .69f, .71f}, {.51f, .46f, .41f}, {1.04f, .96f, .79f},
-        {.48f, .29f, .10f}, {.49f, .72f, .12f, .37f}, -63.f, 5550.f };
+        {.48f, .29f, .10f}, {.49f, .72f, .12f, .37f}, -63.f, 5550.f, 0.f, 8.5f, 1.24f, 1.1f, .23f };
     static constexpr FRegimentSkyProfile Winter{
         {.16f, .24f, .36f}, {.49f, .57f, .67f}, {.28f, .35f, .48f}, {.76f, .82f, .91f},
-        {.15f, .17f, .22f}, {.26f, .94f, .68f, .46f}, -32.f, 7200.f };
+        {.15f, .17f, .22f}, {.26f, .94f, .68f, .46f}, -32.f, 7200.f, 0.f, 7.2f, 1.50f, 1.8f, .24f };
     static constexpr FRegimentSkyProfile Amber{
         {.11f, .16f, .43f}, {.98f, .48f, .28f}, {.30f, .25f, .43f}, {1.04f, .68f, .48f},
         {.82f, .39f, .12f}, {.37f, .82f, .33f, .83f}, -18.f, 4750.f, 180.f };
     static constexpr FRegimentSkyProfile Harvest{
         {.12f, .24f, .49f}, {.59f, .65f, .73f}, {.42f, .45f, .55f}, {.94f, .96f, 1.04f},
-        {.41f, .26f, .13f}, {.33f, .81f, .51f, .68f}, -31.f, 5250.f };
+        {.49f, .29f, .13f}, {.33f, .81f, .51f, .68f}, -26.f, 5100.f, 23.f, 8.1f, 1.70f, 2.4f, .27f };
+    static constexpr FRegimentSkyProfile Valley{
+        {.21f, .34f, .49f}, {.57f, .69f, .73f}, {.42f, .52f, .62f}, {.86f, .92f, .96f},
+        {.21f, .21f, .17f}, {.29f, .90f, .37f, .76f}, -54.f, 6750.f, -17.f, 5.7f, 1.95f, 3.7f, .22f };
+    static constexpr FRegimentSkyProfile Wachau{
+        {.085f, .22f, .46f}, {.58f, .65f, .74f}, {.42f, .47f, .53f}, {.94f, .94f, .91f},
+        {.40f, .28f, .16f}, {.40f, .83f, .28f, .60f}, -39.f, 5800.f, 29.f, 7.6f, 1.60f, 1.9f, .32f };
+    static constexpr FRegimentSkyProfile Alesia{
+        {.09f, .26f, .53f}, {.48f, .67f, .77f}, {.40f, .49f, .57f}, {.92f, .96f, 1.f},
+        {.34f, .28f, .16f}, {.37f, .90f, .33f, .62f}, -42.f, 6050.f, -28.f, 7.65f, 1.66f, 1.75f };
     if (Terrain == T::Borodino)
         return Harvest;
+    if (Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Mikatagahara)
+        return Valley;
+    if (Terrain == T::Wachau)
+        return Wachau;
+    if (Terrain == T::Alesia)
+        return Alesia;
     if (HasWinterSurroundings(Terrain))
         return Winter;
     if (Terrain == T::Waterloo || Terrain == T::Pavia || Terrain == T::Kawanakajima)
@@ -1459,19 +1536,28 @@ struct FRegimentDaylight
     TWeakObjectPtr<ADirectionalLight> SpawnedSun;
     TWeakObjectPtr<ASkyLight> SpawnedSky;
     TWeakObjectPtr<AExponentialHeightFog> Haze;
+    TWeakObjectPtr<AActor> BoardOwner;
+    TWeakObjectPtr<ALocalFogVolume> ValleyMist[3];
     TWeakObjectPtr<UStaticMeshComponent> SkyDome;
+    TStrongObjectPtr<UMaterialInterface> OriginalLightFunction;
+    TStrongObjectPtr<UMaterialInstanceDynamic> CloudProjection;
     const FRegimentSkyProfile* ActiveSkyProfile = nullptr;
+    FVector BoardOrigin = FVector::ZeroVector;
     FRotator OriginalSunRotation = FRotator::ZeroRotator;
     EComponentMobility::Type OriginalSunMobility = EComponentMobility::Movable;
     bool bOriginalSkyRealTime = false;
     float OriginalSunIntensity = 0.f;
     float OriginalSunTemperature = 6500.f;
     float OriginalSunAngle = 0.f;
+    float OriginalLightFunctionFade = 0.f;
+    float OriginalLightFunctionBrightness = 1.f;
     float OriginalSkyIntensity = 0.f;
     bool bOriginalUseTemperature = false;
 
     void Initialize(UWorld& World, AActor& Owner, const FVector& Origin)
     {
+        BoardOwner = &Owner;
+        BoardOrigin = Origin;
         // Only the stock battlefield calls this. Reuse its active lights across different level revisions.
         for (TActorIterator<ADirectionalLight> It(&World); It; ++It)
         {
@@ -1484,6 +1570,9 @@ struct FRegimentDaylight
             OriginalSunIntensity = Light->Intensity;
             OriginalSunRotation = Light->GetComponentRotation();
             OriginalSunMobility = Light->Mobility;
+            OriginalLightFunction.Reset(Light->LightFunctionMaterial.Get());
+            OriginalLightFunctionFade = Light->LightFunctionFadeDistance;
+            OriginalLightFunctionBrightness = Light->DisabledBrightness;
             // A registered Stationary light keeps its authored angle in a play world.
             Light->SetMobility(EComponentMobility::Movable);
             OriginalSunTemperature = Light->Temperature;
@@ -1503,6 +1592,8 @@ struct FRegimentDaylight
                 Light->SetAtmosphereSunLight(true);
                 StockSun = Light;
                 OriginalSunRotation = Light->GetComponentRotation();
+                OriginalLightFunctionFade = Light->LightFunctionFadeDistance;
+                OriginalLightFunctionBrightness = Light->DisabledBrightness;
                 SpawnedSun = Sun;
             }
         }
@@ -1556,10 +1647,76 @@ struct FRegimentDaylight
         SkyDome = Dome;
     }
 
+    void ClearValleyMist()
+    {
+        for (auto& Patch : ValleyMist)
+        {
+            if (auto* Fog = Patch.Get())
+                Fog->Destroy();
+            Patch.Reset();
+        }
+    }
+
+    void PlaceValleyMist(battle::MarchField Field)
+    {
+        AActor* Owner = BoardOwner.Get();
+        UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+        if (!World)
+            return;
+
+        // The open basin follows the east-west road. Uniform volumes fit between
+        // the ridges, with height falloff concentrating the mist near the valley floor.
+        const double Radius = FMath::Min(Field.HalfHeight() * .41, Field.HalfWidth() * .38) * Cm;
+        FActorSpawnParameters Spawn;
+        Spawn.Owner = Owner;
+        Spawn.ObjectFlags |= RF_Transient;
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(ValleyMist); ++Index)
+        {
+            const FVector Location = BoardOrigin + FVector((Index - 1) * Field.HalfWidth() * .42 * Cm, 0, 0);
+            const FVector Scale(Radius / ULocalFogVolumeComponent::GetBaseVolumeSize());
+            ALocalFogVolume* Fog = ValleyMist[Index].Get();
+            if (!Fog)
+            {
+                Fog = World->SpawnActor<ALocalFogVolume>(Location, FRotator::ZeroRotator, Spawn);
+                if (!Fog)
+                    continue;
+                auto* Layer = Fog->GetComponent();
+                // Unreal combines radial and height coverage. Low density in both
+                // gives soft edges without a curtain through the center of the pass.
+                Layer->SetRadialFogExtinction(.04f);
+                Layer->SetHeightFogExtinction(.053f);
+                Layer->SetHeightFogFalloff(1350.f);
+                Layer->SetFogAlbedo(FLinearColor(.66f, .75f, .80f));
+                Layer->SetFogPhaseG(.05f);
+                Layer->SetFogStartDistance(1800.f);
+                ValleyMist[Index] = Fog;
+            }
+            Fog->SetActorTransform(FTransform(FQuat::Identity, Location, Scale));
+        }
+    }
+
+    void ApplySunProjection(UDirectionalLightComponent& Light, float Strength)
+    {
+        if (!CloudProjection.IsValid())
+        {
+            auto* Material = LoadObject<UMaterialInterface>(nullptr,
+                TEXT("/Game/Battle/Materials/Terrain/M_RegimentCloudShadow.M_RegimentCloudShadow"));
+            if (!Material)
+                return;
+            CloudProjection.Reset(UMaterialInstanceDynamic::Create(Material, &Light));
+            Light.SetLightFunctionFadeDistance(750000.f);
+            Light.SetLightFunctionDisabledBrightness(1.f);
+        }
+        CloudProjection->SetScalarParameterValue(TEXT("CloudShadowStrength"), Strength);
+        Light.SetLightFunctionMaterial(CloudProjection.Get());
+    }
+
     void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field)
     {
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
+        const bool bValleyMist = Terrain == battle::MarchTerrain::Sekigahara ||
+            Terrain == battle::MarchTerrain::Nagashino || Terrain == battle::MarchTerrain::Mikatagahara;
         const auto& SkyProfile = SkyProfileFor(Terrain);
         const FRotator LightingAngle(SkyProfile.SunPitch, OriginalSunRotation.Yaw + SkyProfile.SunYawOffset, 0.f);
         if (UDirectionalLightComponent* Light = StockSun.Get())
@@ -1567,12 +1724,17 @@ struct FRegimentDaylight
             Light->SetWorldRotation(LightingAngle);
             Light->SetTemperature(SkyProfile.Temperature);
             Light->SetUseTemperature(true);
-            Light->SetIntensity(bCold ? 7.2f : bDry ? 8.5f : 8.f);
-            Light->SetLightSourceAngle(Terrain == battle::MarchTerrain::Borodino ? 2.25f :
-                bCold ? 1.8f : bDry ? 1.1f : 1.4f);
+            Light->SetIntensity(SkyProfile.DirectIntensity);
+            Light->SetLightSourceAngle(SkyProfile.SourceAngle);
+            if (ActiveSkyProfile != &SkyProfile)
+                ApplySunProjection(*Light, SkyProfile.CloudShadowStrength);
         }
+        if (Terrain == battle::MarchTerrain::Sekigahara)
+            PlaceValleyMist(Field);
+        else
+            ClearValleyMist();
         if (USkyLightComponent* Light = StockSky.Get())
-            Light->SetIntensity(bCold ? 1.50f : bDry ? 1.24f : 1.38f);
+            Light->SetIntensity(SkyProfile.AmbientIntensity);
         if (ActiveSkyProfile != &SkyProfile)
         {
             if (auto* Dome = SkyDome.Get())
@@ -1595,18 +1757,21 @@ struct FRegimentDaylight
         {
             auto* Component = Fog->GetComponent();
             Component->SetVolumetricFog(false);
-            Component->SetFogHeightFalloff(.15f);
-            Component->SetFogInscatteringColor(bCold ? FLinearColor(.34f, .40f, .49f) :
+            Component->SetFogHeightFalloff(bValleyMist ? .22f : .15f);
+            Component->SetFogInscatteringColor(bValleyMist ? FLinearColor(.38f, .47f, .49f) :
+                bCold ? FLinearColor(.34f, .40f, .49f) :
                 bDry ? FLinearColor(.42f, .34f, .22f) : FLinearColor(.29f, .36f, .40f));
             Component->SetDirectionalInscatteringColor(FLinearColor::Black);
-            Component->SetStartDistance(float(FMath::Max(24000.0, Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight()) * 1.65)));
-            Component->SetFogMaxOpacity(bCold ? .30f : bDry ? .20f : .24f);
-            Component->SetFogDensity(bCold ? .008f : bDry ? .005f : .006f);
+            Component->SetStartDistance(float(FMath::Max(22000.0,
+                Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight()) * (bValleyMist ? .86 : 1.65))));
+            Component->SetFogMaxOpacity(bValleyMist ? .34f : bCold ? .30f : bDry ? .20f : .24f);
+            Component->SetFogDensity(bValleyMist ? .012f : bCold ? .008f : bDry ? .005f : .006f);
         }
     }
 
     ~FRegimentDaylight()
     {
+        ClearValleyMist();
         const bool bHadDome = SkyDome.IsValid();
         if (auto* Dome = SkyDome.Get())
             Dome->DestroyComponent();
@@ -1631,6 +1796,9 @@ struct FRegimentDaylight
             Light->SetTemperature(OriginalSunTemperature);
             Light->SetIntensity(OriginalSunIntensity);
             Light->SetLightSourceAngle(OriginalSunAngle);
+            Light->SetLightFunctionMaterial(OriginalLightFunction.Get());
+            Light->SetLightFunctionFadeDistance(OriginalLightFunctionFade);
+            Light->SetLightFunctionDisabledBrightness(OriginalLightFunctionBrightness);
             Light->SetMobility(OriginalSunMobility);
         }
     }
@@ -1916,6 +2084,9 @@ struct FRegimentMarchBoard::FScene
             Shapes[int32(EShape::Canopy)].Reset(Shapes[int32(EShape::Sphere)].Get());
         UMaterialInterface* Ground = LoadObject<UMaterialInterface>(nullptr,
             TEXT("/Game/Battle/Materials/Terrain/M_RegimentTerrain.M_RegimentTerrain"));
+        if (auto* Road = LoadObject<UMaterialInterface>(nullptr,
+            TEXT("/Game/Battle/Materials/Terrain/M_RegimentRoad.M_RegimentRoad")))
+            RoadMaterial.Reset(UMaterialInstanceDynamic::Create(Road, &InOwner));
         UMaterialInterface* Water = LoadObject<UMaterialInterface>(nullptr,
             TEXT("/Game/Battle/Materials/Terrain/M_RegimentRiver.M_RegimentRiver"));
         for (int32 Index = 0; Index < UE_ARRAY_COUNT(BoardColors); ++Index)
@@ -2067,15 +2238,23 @@ struct FRegimentMarchBoard::FScene
         if (!Landscape.Village.IsEmpty())
         {
             Village = CreateVisual(&Parent, Landscape.Village);
-            constexpr EBoardColor LaneMaterials[] = {EBoardColor::Dust, EBoardColor::Rut, EBoardColor::DryGrass};
+            constexpr EBoardColor LaneMaterials[] = {EBoardColor::Dust};
             if (USceneComponent* Root = Village.Root.Get())
-                AddSurface(*Root, Village, MoveTemp(Landscape.VillageRoads), LaneMaterials, true);
+                AddSurface(*Root, Village, MoveTemp(Landscape.VillageRoads), LaneMaterials, true, {}, RoadMaterial.Get());
         }
     }
 
     void UpdateTerrainPalette(battle::MarchTerrain Choice, const battle::MarchField& Field) const
     {
         const FLinearColor Origin(float(BoardOrigin.X), float(BoardOrigin.Y), float(BoardOrigin.Z), 1.f);
+        if (auto* Road = RoadMaterial.Get())
+        {
+            using B = EBoardColor;
+            Road->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
+            Road->SetVectorParameterValue(TEXT("RoadSoil"),
+                FMath::Lerp(LinearColor(TerrainColor(B::Dust, Choice)), LinearColor(0x86745B), .35f));
+            Road->SetVectorParameterValue(TEXT("RoadVerge"), LinearColor(TerrainColor(B::Meadow, Choice)));
+        }
         const bool bLongBattlefield = Field.HalfWidth() > 140.f;
         for (int32 Index = 0; Index < UE_ARRAY_COUNT(BoardColors); ++Index)
         {
@@ -2113,7 +2292,7 @@ struct FRegimentMarchBoard::FScene
 
     void AddSurface(USceneComponent& Parent, FBoardVisual& Visual,
         UE::Geometry::FDynamicMesh3 Mesh, TConstArrayView<EBoardColor> Materials, bool bBackground = false,
-        const FBoardSurfaceMaterials& Survey = {}) const
+        const FBoardSurfaceMaterials& Survey = {}, UMaterialInterface* Override = nullptr) const
     {
         AActor* Actor = Owner.Get();
         if (!Actor || Mesh.TriangleCount() == 0)
@@ -2140,7 +2319,7 @@ struct FRegimentMarchBoard::FScene
                 Material = Survey.Soil;
             else if (Survey.River && Index == int32(ERegimentGroundMaterial::Water))
                 Material = Survey.River;
-            Component->SetMaterial(Index, Material);
+            Component->SetMaterial(Index, Override ? Override : Material);
         }
         Component->SetMesh(MoveTemp(Mesh));
         Actor->AddInstanceComponent(Component);
@@ -2444,14 +2623,14 @@ struct FRegimentMarchBoard::FScene
             }
             constexpr B RoadMaterials[] = {B::Dust};
             AddSurface(*Root, Terrain,
-                BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas), RoadMaterials, true);
+                BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
+                RoadMaterials, true, {}, RoadMaterial.Get());
             const auto Tracks = Choice == T::Borodino ? BuildRegimentBorodinoTracks(Field)
                 : TArray<FRegimentScenicTrack>{};
             if (!Tracks.IsEmpty())
             {
-                constexpr B TrackMaterials[] = {B::Dust};
                 AddSurface(*Root, Terrain, BuildRegimentScenicTrackMesh(Hill ? &*Hill : nullptr, Tracks),
-                    TrackMaterials, true);
+                    RoadMaterials, true, {}, RoadMaterial.Get());
             }
             if (!Survey.Ground || Choice != T::Borodino)
                 AddGrass(*Root, Choice, Field, Hill ? &*Hill : nullptr, Areas, Tracks);
@@ -2580,6 +2759,7 @@ struct FRegimentMarchBoard::FScene
     const FVector BoardOrigin;
     TWeakObjectPtr<ACameraActor> OverviewCamera;
     TStrongObjectPtr<UStaticMesh> GrassMesh;
+    TStrongObjectPtr<UMaterialInstanceDynamic> RoadMaterial;
     TStrongObjectPtr<UStaticMesh> Shapes[int32(EShape::Count)];
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
     FBoardVisual Terrain;
@@ -2833,6 +3013,8 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
     Light->SetMobility(EComponentMobility::Movable);
     Light->SetAtmosphereSunLight(true);
     Light->SetIntensity(2.f);
+    Light->SetLightFunctionFadeDistance(123000.f);
+    Light->SetLightFunctionDisabledBrightness(.79f);
     AuthoredSun->SetActorRotation(FRotator(-35, 150, 0));
     Light->SetMobility(EComponentMobility::Stationary);
     {
@@ -2860,6 +3042,62 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
         TestTrue(TEXT("The winter and amber skies have different sun elevations"),
             Light->GetComponentRotation().Pitch < WaterlooSun.Pitch - 8.0);
         TestEqual(TEXT("Changing skies reuses the original dome"), Daylight.SkyDome.Get(), Dome);
+        Daylight.UseProfile(battle::MarchTerrain::Borodino, {820, 535});
+        const double BorodinoElevation = Light->GetComponentRotation().Pitch;
+        const float BorodinoTemperature = Light->Temperature;
+        const float BorodinoDirect = Light->Intensity;
+        Daylight.UseProfile(battle::MarchTerrain::Sekigahara, {780, 520});
+        TestTrue(TEXT("Borodino uses lower, warmer light than Sekigahara"),
+            BorodinoElevation > Light->GetComponentRotation().Pitch + 15.0 &&
+            BorodinoTemperature < Light->Temperature - 1000.f);
+        TestTrue(TEXT("Sekigahara gives faces more fill relative to direct light"),
+            Daylight.StockSky.IsValid() && Daylight.StockSky->Intensity > 1.65f &&
+            Light->Intensity < BorodinoDirect - 1.f);
+        if (const auto* Fog = Daylight.Haze.Get())
+            TestTrue(TEXT("The mist begins beyond the officer's immediate foreground"),
+                Fog->GetComponent()->StartDistance > 20000.f);
+        {
+            int32 FogCount = 0;
+            for (TActorIterator<ALocalFogVolume> It(World); It; ++It)
+            {
+                const auto* Layer = It->FindComponentByClass<ULocalFogVolumeComponent>();
+                TestTrue(TEXT("Mist is softly bounded near the valley floor"), Layer &&
+                    Layer->RadialFogExtinction > 0.f && Layer->HeightFogExtinction > 0.f &&
+                    Layer->HeightFogFalloff >= 1000.f && It->GetActorLocation().Z < 300.0 &&
+                    FMath::Abs(It->GetActorLocation().Y) < 100.0);
+                ++FogCount;
+            }
+            TestTrue(TEXT("Sekigahara creates a bounded local valley mist"), FogCount > 0 && FogCount <= 3);
+            Daylight.UseProfile(battle::MarchTerrain::Sekigahara, {780, 520});
+            int32 RepeatedFogCount = 0;
+            for (TActorIterator<ALocalFogVolume> It(World); It; ++It)
+                ++RepeatedFogCount;
+            TestEqual(TEXT("Reapplying the daylight profile does not duplicate fog"), RepeatedFogCount, FogCount);
+        }
+        Daylight.UseProfile(battle::MarchTerrain::Wachau, {780, 520});
+        TestFalse(TEXT("Switching maps removes the local fog"), bool(TActorIterator<ALocalFogVolume>(World)));
+        auto* Projection = Light->LightFunctionMaterial.Get();
+        const FMaterialParameterInfo StrengthParameter(TEXT("CloudShadowStrength"));
+        float DefaultStrength = 0.f;
+        TestTrue(TEXT("The light function material defines cloud shadow strength"), Projection &&
+            Projection->GetScalarParameterDefaultValue(StrengthParameter, DefaultStrength) &&
+            FMath::IsNearlyEqual(DefaultStrength, .28f));
+        float WachauStrength = 0.f;
+        TestTrue(TEXT("Wachau has a stronger cloud shadow"), Projection &&
+            Projection->GetScalarParameterValue(StrengthParameter, WachauStrength) &&
+            FMath::IsNearlyEqual(WachauStrength, .32f));
+        using T = battle::MarchTerrain;
+        const TPair<T, float> ShadowProfiles[] = {{T::River, .28f}, {T::Thermopylae, .23f}, {T::Waterloo, .28f},
+            {T::Borodino, .27f}, {T::Nagashino, .22f}, {T::Alesia, .28f}, {T::Narva, .24f}};
+        for (const auto& [Terrain, ExpectedStrength] : ShadowProfiles)
+        {
+            Daylight.UseProfile(Terrain, {780, 520});
+            auto* Material = Light->LightFunctionMaterial.Get();
+            float Strength = 0.f;
+            TestTrue(FString::Printf(TEXT("%s projects clouds with its own daylight settings"),
+                RegimentMissionPresets::TerrainKey(Terrain)), Material && Material == Projection &&
+                Material->GetScalarParameterValue(StrengthParameter, Strength) && FMath::IsNearlyEqual(Strength, ExpectedStrength));
+        }
         if (SkyMaterial)
         {
             FLinearColor WinterHorizon;
@@ -2867,7 +3105,12 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
                 SkyMaterial->GetVectorParameterValue(FMaterialParameterInfo(TEXT("Horizon")), WinterHorizon) &&
                 WinterHorizon.B > AmberHorizon.B && WinterHorizon.R < AmberHorizon.R);
         }
+        Daylight.UseProfile(battle::MarchTerrain::Wachau, {780, 520});
     }
+    TestNull(TEXT("Leaving the battlefield restores the authored light function"), Light->LightFunctionMaterial.Get());
+    TestEqual(TEXT("Leaving the battlefield restores the authored light function fade distance"),
+        Light->LightFunctionFadeDistance, 123000.f);
+    TestEqual(TEXT("Leaving the battlefield restores the authored light function brightness"), Light->DisabledBrightness, .79f);
     TestEqual(TEXT("Leaving the battlefield restores the authored sunlight"), Light->Intensity, 2.f);
     TestTrue(TEXT("Leaving the battlefield restores the original sun angle"),
         Light->GetComponentRotation().Equals(FRotator(-35, 150, 0), .01));
@@ -3212,7 +3455,7 @@ bool FRegimentBorodinoVillageTest::RunTest(const FString&)
     const FVector2D Field(41000.0, 26750.0);
     const auto Slope = [](FVector2D Point) { return .18 * Point.X + .06 * Point.Y; };
     FSurroundingLandscape Landscape;
-    MakeBorodinoVillage(Landscape, Field, Slope);
+    MakeScenicVillage(Landscape, battle::MarchTerrain::Borodino, Field, Slope);
     const auto* Foundations = Landscape.Village.FindByPredicate([](const FShapeBatch& Batch)
     {
         return Batch.Shape == EShape::Box && Batch.Color == EBoardColor::WallStone;
