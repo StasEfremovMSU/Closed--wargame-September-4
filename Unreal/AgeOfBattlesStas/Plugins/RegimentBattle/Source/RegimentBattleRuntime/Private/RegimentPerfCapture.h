@@ -15,6 +15,7 @@ struct FRegimentPresentationCounts
     int32 Rich = 0;
     int32 Proxy = 0;
     int32 Culled = 0;
+    int32 Regiments = 0;
 };
 
 struct FRegimentPresentationProfile

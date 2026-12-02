@@ -104,9 +104,9 @@ FString FRegimentPerfCapture::WindowReport(
     return FString::Printf(
         TEXT("RegimentPerfWindow name=%s mode=%s steps=%d frames=%d present_frames=%d ")
         TEXT("step_p95_ms=%.3f step_p99_ms=%.3f present_p95_ms=%.3f present_p99_ms=%.3f ")
-        TEXT("frame_p95_ms=%.3f frame_p99_ms=%.3f\n"),
+        TEXT("frame_p50_ms=%.3f frame_p95_ms=%.3f frame_p99_ms=%.3f\n"),
         Name, Mode, Step.Num(), Frame.Num(), Present.Num(), Percentile(Step, .95), Percentile(Step, .99),
-        Percentile(Present, .95), Percentile(Present, .99), Percentile(Frame, .95), Percentile(Frame, .99));
+        Percentile(Present, .95), Percentile(Present, .99), Percentile(Frame, .50), Percentile(Frame, .95), Percentile(Frame, .99));
 }
 
 FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash)
@@ -130,13 +130,13 @@ FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash)
         const FRegimentPresentationCounts& Counts = Samples.Last;
         const double StepCount = FMath::Max(1, Samples.StepMs.Num());
         Summary += FString::Printf(
-            TEXT("RegimentPerf mode=%s lod=%s tick=%llu complete=%d steps=%d frames=%d present_frames=%d units=%d alive=%d rich=%d proxy=%d culled=%d ")
+            TEXT("RegimentPerf mode=%s lod=%s tick=%llu complete=%d steps=%d frames=%d present_frames=%d units=%d alive=%d rich=%d proxy=%d culled=%d regiments=%d ")
             TEXT("step_p50_ms=%.3f step_p95_ms=%.3f step_p99_ms=%.3f present_p50_ms=%.3f present_p95_ms=%.3f present_p99_ms=%.3f ")
             TEXT("frame_p50_ms=%.3f frame_p95_ms=%.3f frame_p99_ms=%.3f ")
             TEXT("orders_avg_ms=%.3f movement_avg_ms=%.3f targeting_avg_ms=%.3f commit_avg_ms=%.3f"),
             ModeName, bFullDetail ? TEXT("full") : TEXT("budgeted"), Tick, int32(IsReady()),
             Samples.StepMs.Num(), Samples.GameFrameMs.Num(), Samples.PresentMs.Num(),
-            Counts.Units, Counts.Alive, Counts.Rich, Counts.Proxy, Counts.Culled,
+            Counts.Units, Counts.Alive, Counts.Rich, Counts.Proxy, Counts.Culled, Counts.Regiments,
             Percentile(Step, .50), Percentile(Step, .95), Percentile(Step, .99),
             Percentile(Present, .50), Percentile(Present, .95), Percentile(Present, .99),
             Percentile(Frame, .50), Percentile(Frame, .95), Percentile(Frame, .99),

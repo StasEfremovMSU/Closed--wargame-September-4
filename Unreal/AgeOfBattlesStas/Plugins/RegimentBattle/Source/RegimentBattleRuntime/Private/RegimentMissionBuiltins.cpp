@@ -217,7 +217,8 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
             }
             Preset.EditableCopyId.Invalidate();
             Item.bBuiltIn = true;
-            Item.bHistorical = Item.Id != CannaeBenchmarkId && Preset.Era.Id != TEXT("fantasy");
+            Item.bPlayableExercise = Item.Id == MissionWaterlooStressId;
+            Item.bHistorical = Item.Id != CannaeBenchmarkId && !Item.bPlayableExercise && Preset.Era.Id != TEXT("fantasy");
             Item.EraId = Preset.Era.Id;
             if (Item.bHistorical)
                 Preset.HistoricalIdentity = Item.Id;

@@ -4,11 +4,14 @@ param(
     [Parameter(Mandatory)][string] $Game,
     [Parameter(Mandatory)][string] $Output,
     [string] $FixtureDirectory,
-    [ValidateSet('Cannae', 'Cannae10k', 'Waterloo')]
+    [ValidateSet('Cannae', 'Cannae10k', 'Waterloo', 'WaterlooStress40')]
     [string[]] $Workload = @('Cannae', 'Cannae10k', 'Waterloo'),
     [ValidateRange(180, 10000)][int] $Ticks = 400,
     [ValidateRange(30, 1800)][int] $TimeoutSeconds = 300,
     [ValidateRange(1, 10)][int] $Repeats = 1,
+    [ValidateRange(640, 7680)][int] $Width = 1152,
+    [ValidateRange(480, 4320)][int] $Height = 740,
+    [switch] $Offscreen,
     [switch] $Legacy,
     [switch] $ComparePresentation
 )
@@ -21,11 +24,15 @@ if ($gamePath -notlike '*-Win64-Shipping.exe') {
 if ($Legacy -and ($FixtureDirectory -or $ComparePresentation)) {
     throw 'Legacy packages cannot load an external fixture or toggle the new presentation change.'
 }
+if ($Legacy -and 'WaterlooStress40' -in $Workload) {
+    throw 'WaterlooStress40 needs a build with the expanded roster.'
+}
 $fixtures = if ($FixtureDirectory) { (Resolve-Path -LiteralPath $FixtureDirectory).Path }
 $fixtureNames = @{
     Cannae = 'BD8E7423CDA541E0AD6DAF78D4C9F547.json'
     Cannae10k = '39FA5E9A273F4DCEB950627BFA9D8921.json'
     Waterloo = '7E801C0A1E9941BD983E0DFE4DC07B33.json'
+    WaterlooStress40 = 'B04051C238784B79A4845C248086264C.json'
 }
 $figureBudgets = @{}
 foreach ($scenario in $Workload) {
@@ -35,6 +42,8 @@ foreach ($scenario in $Workload) {
             throw "$scenario fixture needs a positive figure_target."
         }
         [int]$fixture.figure_target
+    } elseif ($scenario -eq 'WaterlooStress40') {
+        5050
     } elseif ($scenario -eq 'Cannae10k') {
         10000
     } elseif ($Legacy) {
@@ -55,8 +64,9 @@ $manifest = [ordered]@{
     machine = (Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name)
     gpu = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
     utc_started = [DateTime]::UtcNow.ToString('o')
-    width = 1152
-    height = 740
+    width = $Width
+    height = $Height
+    offscreen = [bool]$Offscreen
     tick_count = $Ticks
     repeats = $Repeats
     legacy = [bool]$Legacy
@@ -92,9 +102,10 @@ $rows = foreach ($iteration in 1..$Repeats) {
             foreach ($camera in @('overview', 'officer')) {
                 $mode = if ($camera -eq 'officer') { 'possessed' } else { 'overview' }
                 $file = Join-Path $outputPath "$iteration-$scenario-$presentation-$camera.txt"
-                $switches = @('-windowed', '-ResX=1152', '-ResY=740', '-ForceRes', '-NoVSync', '-nosound',
+                $switches = @('-windowed', "-ResX=$Width", "-ResY=$Height", '-ForceRes', '-NoVSync', '-nosound',
                     "-RegimentPerfPreset=$scenario", '-RegimentPerfReport', "-RegimentPerfTicks=$Ticks",
                     ('-RegimentPerfOutput="{0}"' -f $file))
+                if ($Offscreen) { $switches += '-RenderOffscreen' }
                 if ($Legacy) {
                     if ($mode -eq 'possessed') { $switches += '-RegimentPerfOfficer' }
                 } else {
@@ -103,6 +114,8 @@ $rows = foreach ($iteration in 1..$Repeats) {
                 if ($presentation -eq 'previous') { $switches += '-RegimentPerfBaselinePresentation' }
                 if ($fixtures) { $switches += ('-RegimentPerfPresetDirectory="{0}"' -f $fixtures) }
 
+                $profile = Join-Path $outputPath "$iteration-$scenario-$presentation-$camera-profile"
+                $switches += ('-UserDir="{0}"' -f $profile)
                 Write-Host "Measuring $scenario with $camera camera ($presentation, run $iteration)"
                 $start = [Diagnostics.ProcessStartInfo]::new($gamePath)
                 $start.WorkingDirectory = Split-Path -Parent $gamePath
@@ -135,6 +148,9 @@ $rows = foreach ($iteration in 1..$Repeats) {
                 if ($statistics.units -ne [string]$expectedUnits -or [int]$statistics.frames -le 0) {
                     throw "$scenario returned the wrong workload or recorded no rendered frames."
                 }
+                if ($scenario -eq 'WaterlooStress40' -and [int]$statistics.regiments -ne 40) {
+                    throw "Expected 40 deployed regiments in $file."
+                }
                 $windows = @{}
                 foreach ($line in (Get-Content -LiteralPath $file | Where-Object { $_ -like 'RegimentPerfWindow *' })) {
                     $window = Read-Result $line
@@ -151,7 +167,7 @@ $rows = foreach ($iteration in 1..$Repeats) {
                         ([int]$statistics.first_melee_tick -le 0 -or !(Test-SampledWindow $windows.first_melee))) {
                         throw "The first melee hit and its timing window are missing in $file."
                     }
-                    if ($scenario -eq 'Waterloo' -and
+                    if ($scenario -in @('Waterloo', 'WaterlooStress40') -and
                         ([int]$statistics.first_artillery_tick -le 0 -or !(Test-SampledWindow $windows.artillery))) {
                         throw "The artillery events and their timing window are missing in $file."
                     }
@@ -172,11 +188,13 @@ $rows = foreach ($iteration in 1..$Repeats) {
                         run = $iteration
                         scenario = $scenario
                         figures = $expectedUnits
+                        regiments = $statistics.regiments
                         camera = $camera
                         presentation = $presentation
                         window = $windowName
                         steps = $window.steps
                         frames = $window.frames
+                        frame_p50_ms = $window.frame_p50_ms
                         frame_p95_ms = $window.frame_p95_ms
                         frame_p99_ms = $window.frame_p99_ms
                         step_p95_ms = $window.step_p95_ms

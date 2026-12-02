@@ -6832,7 +6832,8 @@ bool ARegimentBattleField::PresentFrame()
     MeasurePhase(Profile.HudMs);
     if (bMeasureFrame)
         Session->Perf->RecordFrame(Session->IsPerfOfficerView(), (FPlatformTime::Seconds() - StartTime) * 1000.0,
-            {int32(Simulation.units.size()), BlueAlive + OrangeAlive, Rich, Proxy, Culled}, Simulation.tick, Profile);
+            {int32(Simulation.units.size()), BlueAlive + OrangeAlive, Rich, Proxy, Culled,
+                int32(Simulation.regiments.size())}, Simulation.tick, Profile);
     return true;
 }
 

@@ -1,4 +1,4 @@
-﻿#include "RegimentMissionRuntime.h"
+#include "RegimentMissionRuntime.h"
 #include "RegimentMissionProgress.h"
 
 #include "Camera/CameraActor.h"
@@ -76,6 +76,7 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
         const FGuid Id = Workload.Equals(TEXT("Cannae10k"), ESearchCase::IgnoreCase) ? Large
             : Workload.Equals(TEXT("Cannae"), ESearchCase::IgnoreCase) ? Historic
             : Workload.Equals(TEXT("Waterloo"), ESearchCase::IgnoreCase) ? Waterloo
+            : Workload.Equals(TEXT("WaterlooStress40"), ESearchCase::IgnoreCase) ? MissionWaterlooStressId
             : Workload.Equals(TEXT("Borodino"), ESearchCase::IgnoreCase) ? Borodino
             : Workload.Equals(TEXT("Sekigahara"), ESearchCase::IgnoreCase) ? Sekigahara
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};

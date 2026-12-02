@@ -275,9 +275,25 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
         TestEqual(EraId + TEXT(" shows the siege practice only in Antiquity"),
             Range && !Range->bHistorical, EraId == TEXT("ancient"));
+        const auto* StressTest = Algo::FindBy(Items, MissionWaterlooStressId, &FMissionPresetListItem::Id);
+        TestEqual(EraId + TEXT(" shows the Waterloo benchmark only in the Napoleonic module"),
+            StressTest && StressTest->bPlayableExercise && !StressTest->bHistorical, EraId == TEXT("napoleonic"));
+        if (StressTest)
+        {
+            FText Error;
+            FMissionPreset Preset;
+            if (TestTrue(TEXT("The Waterloo benchmark opens from the menu"),
+                RegimentGameModules::LoadPlayable(EraId, Directory, *StressTest, Preset, Error)))
+            {
+                const auto Opening = MakeMissionOpening(Preset);
+                const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+                TestEqual(TEXT("The Waterloo benchmark deploys forty regiments"), int32(Scenario.regiments.size()), 40);
+                TestEqual(TEXT("The Waterloo benchmark deploys 5,050 figures"), int32(Scenario.units.size()), 5050);
+            }
+        }
         for (const auto& Item : Items)
         {
-            if (!Item.bBuiltIn || Item.Id == AncientPlatforms)
+            if (!Item.bBuiltIn || Item.Id == AncientPlatforms || Item.Id == MissionWaterlooStressId)
                 continue;
             if (!TestTrue(Item.Name + TEXT(" is a historical battle"), Item.bHistorical))
                 continue;
