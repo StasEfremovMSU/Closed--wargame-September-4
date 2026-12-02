@@ -88,6 +88,29 @@ h2 { margin-bottom: .65rem; color: var(--ink); font-size: clamp(1.45rem, 2.8vw, 
 ol { margin: 0; padding-inline-start: 1.4rem; }
 ol li + li { margin-top: .25rem; }
 li::marker { color: var(--gold); }
+.battlefield-shot {
+  margin-block: 0 clamp(2.1rem, 5vw, 3.7rem);
+  scroll-margin-block-start: 1.25rem;
+}
+.battlefield-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--rule);
+}
+.battlefield-shot figcaption {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35rem 1.5rem;
+  padding-block-start: .65rem;
+  color: var(--muted);
+}
+.battlefield-shot a {
+  color: var(--gold);
+  text-underline-offset: .22em;
+}
+.battlefield-shot a:hover { color: var(--ink); }
 code { font-family: "Cascadia Mono", Consolas, monospace; font-size: .9em; overflow-wrap: anywhere; }
 .footer {
   display: flex;

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#141b1d">
   <meta name="description" content="Эпоха битв — тактическая игра об исторических сражениях. Тестовая сборка для Windows.">
   <title>Эпоха битв — сборка для Windows</title>
-  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="site.css?v=waterloo">
 </head>
 <body>
   <main>
@@ -41,6 +41,17 @@
         </ol>
       </section>
     </div>
+    <figure class="wrap battlefield-shot" id="waterloo">
+      <img src="waterloo-hougoumont-1280.webp"
+           srcset="waterloo-hougoumont-1280.webp 1280w, waterloo-hougoumont.webp 2560w"
+           sizes="(min-width: 90rem) 73rem, 89vw" width="2560" height="1440"
+           loading="lazy" decoding="async"
+           alt="Британские и французские полки у дома и рощи на поле Ватерлоо">
+      <figcaption>
+        <span>Ватерлоо, 1815 · Угумон</span>
+        <a href="waterloo-hougoumont.webp">Открыть в полном размере</a>
+      </figcaption>
+    </figure>
   </main>
   <footer class="wrap footer">
     <p>Сборка от <time datetime="{{RELEASE_DATE}}">{{DATE_LABEL}}</time></p>

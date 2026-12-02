@@ -39,5 +39,7 @@ await Promise.all([
   writeFile("dist/index.html", page),
   copyFile("public/site.css", "dist/site.css"),
   copyFile("public/battlefront.webp", "dist/battlefront.webp"),
+  copyFile("public/waterloo-hougoumont-1280.webp", "dist/waterloo-hougoumont-1280.webp"),
+  copyFile("public/waterloo-hougoumont.webp", "dist/waterloo-hougoumont.webp"),
   writeFile("dist/channels/alpha/latest.json", JSON.stringify(release, null, 2) + "\n")
 ]);
