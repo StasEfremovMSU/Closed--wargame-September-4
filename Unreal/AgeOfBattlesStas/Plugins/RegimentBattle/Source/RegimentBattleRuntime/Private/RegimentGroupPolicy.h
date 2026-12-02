@@ -6,8 +6,11 @@ THIRD_PARTY_INCLUDES_END
 
 namespace RegimentGroupPolicy
 {
-inline const TCHAR* WeightsForEra(const FString& EraId, bool bExperimentalAI, bool bPromotedFirearmsAvailable)
+inline const TCHAR* WeightsForEra(const FString& EraId, bool bExperimentalAI, bool bPromotedFirearmsAvailable,
+    bool bTrainedCandidate = false)
 {
+    if (bTrainedCandidate)
+        return EraId == TEXT("napoleonic") ? TEXT("Candidates/NapoleonicV3.bmlp") : TEXT("Candidates/ExperimentalV3.bmlp");
     if (EraId == TEXT("napoleonic") && !bPromotedFirearmsAvailable)
         return TEXT("NapoleonicV3.bmlp");
     if (EraId == TEXT("great_northern_war") || EraId == TEXT("napoleonic"))

@@ -131,7 +131,8 @@ std::optional<battle::command::GroupPolicy> RequestedGroupPolicy(const FString& 
         const bool bExperimentalAI = FParse::Param(CommandLine, TEXT("RegimentExperimentalGroupAI"));
         const FString Directory = FPaths::ProjectContentDir() / TEXT("Battle/GroupPolicies");
         const bool bPromoted = EraId == TEXT("napoleonic") && FPaths::FileExists(Directory / TEXT("FirearmsV3.bmlp"));
-        const TCHAR* Weights = RegimentGroupPolicy::WeightsForEra(EraId, bExperimentalAI, bPromoted);
+        const bool bTrainedCandidate = FParse::Param(CommandLine, TEXT("RegimentCandidateGroupAI"));
+        const TCHAR* Weights = RegimentGroupPolicy::WeightsForEra(EraId, bExperimentalAI, bPromoted, bTrainedCandidate);
         if (!Weights)
             return std::nullopt;
         Filename = Directory / Weights;

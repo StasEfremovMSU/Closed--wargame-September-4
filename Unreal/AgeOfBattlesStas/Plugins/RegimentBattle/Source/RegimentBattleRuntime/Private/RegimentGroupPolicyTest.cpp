@@ -106,6 +106,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentEraPolicyTest, "RegimentBattle.Officer
 
 bool FRegimentEraPolicyTest::RunTest(const FString&)
 {
+    TestEqual(TEXT("Trained Napoleonic preview"), FString(RegimentGroupPolicy::WeightsForEra(
+        TEXT("napoleonic"), false, false, true)), FString(TEXT("Candidates/NapoleonicV3.bmlp")));
+    TestEqual(TEXT("Trained historical preview"), FString(RegimentGroupPolicy::WeightsForEra(
+        TEXT("ancient"), false, false, true)), FString(TEXT("Candidates/ExperimentalV3.bmlp")));
     for (bool bExperimental : {false, true})
     {
         TestEqual(TEXT("Napoleonic release candidate"), FString(RegimentGroupPolicy::WeightsForEra(

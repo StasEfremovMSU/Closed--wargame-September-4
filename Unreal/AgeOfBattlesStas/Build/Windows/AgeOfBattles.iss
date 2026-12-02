@@ -39,6 +39,7 @@ Source: "{#GamePayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 
 [Icons]
 Name: "{userprograms}\Эпоха битв"; Filename: "{app}\AgeOfBattlesStas.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Эпоха битв — тест ИИ командиров"; Filename: "{app}\AgeOfBattlesStas.exe"; Parameters: "-RegimentCandidateGroupAI"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\AgeOfBattlesStas.exe"; WorkingDir: "{app}"; Description: "{cm:Play}"; Flags: nowait postinstall skipifsilent; Check: CanLaunchGame
