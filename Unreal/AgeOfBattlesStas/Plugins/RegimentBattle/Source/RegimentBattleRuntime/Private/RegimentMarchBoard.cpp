@@ -297,7 +297,7 @@ void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const b
 }
 
 TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround,
-                                     FRegimentFieldScenery* Scenery)
+    bool bSurveyRiver, FRegimentFieldScenery* Scenery)
 {
     TArray<FShapeBatch> Batches;
     const auto Crossings = battle::MarchCrossingsFor(Terrain);
@@ -315,34 +315,37 @@ TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::March
     const double MeadowWidth = BoardHalfWidth - RiverHalfWidth;
     AddBox(Batches, EBoardColor::Earth, { 0.0, 0.0, -260.0 }, { Width, Depth, 360.0 });
     AddBox(Batches, EBoardColor::Rim, { 0.0, 0.0, -378.0 }, { Width + 95.0, Depth + 95.0, 50.0 });
-    AddBox(Batches, EBoardColor::DeepWater, { 0.0, 0.0, -65.0 }, { RiverHalfWidth * 2.0, Depth, 50.0 });
-
-    for (double Side : { -1.0, 1.0 })
+    if (!bSurveyRiver)
     {
-        AddBox(Batches, EBoardColor::Meadow, { Side * (BoardHalfWidth + RiverHalfWidth) / 2.0, 0.0, -40.0 },
-            { MeadowWidth, Depth, 80.0 });
-        AddBox(Batches, EBoardColor::Bank, { Side * (RiverHalfWidth - 38.0), 0.0, -28.0 },
-            { 75.0, Depth, 47.0 });
+        AddBox(Batches, EBoardColor::DeepWater, { 0.0, 0.0, -65.0 }, { RiverHalfWidth * 2.0, Depth, 50.0 });
 
-        for (const auto& Opening : Crossings)
+        for (double Side : { -1.0, 1.0 })
         {
-            const double Crossing = Opening.y * 100.0;
-            // The worn track continues into the meadow beyond its packed surface.
-            AddBox(Batches, EBoardColor::Bank, { Side * 1740.0, Crossing + Side * 48.0, 1.0 },
-                { 725.0, 350.0, 4.0 }, Side * 7.0);
-        }
+            AddBox(Batches, EBoardColor::Meadow, { Side * (BoardHalfWidth + RiverHalfWidth) / 2.0, 0.0, -40.0 },
+                { MeadowWidth, Depth, 80.0 });
+            AddBox(Batches, EBoardColor::Bank, { Side * (RiverHalfWidth - 38.0), 0.0, -28.0 },
+                { 75.0, Depth, 47.0 });
 
-        if (bSurveyGround)
-            continue;
-        for (const double Edge : { -1.0, 1.0 })
-        {
-            const double MeadowScale = MeadowWidth / (Cm * battle::MarchHalfWidth - RiverHalfWidth);
-            const double GrassX = RiverHalfWidth + (3710.0 - RiverHalfWidth) * MeadowScale;
-            const double LawnX = RiverHalfWidth + (4020.0 - RiverHalfWidth) * MeadowScale;
-            AddBox(Batches, EBoardColor::DryGrass, { Side * GrassX, Edge * (BoardHalfDepth - 280.0), 1.0 },
-                { 4550.0 * MeadowScale, 525.0, 3.0 });
-            AddBox(Batches, EBoardColor::Lawn, { Side * LawnX, Edge * (BoardHalfDepth - 650.0), 1.5 },
-                { 2600.0 * MeadowScale, 470.0, 4.0 }, Side * Edge * 8.0);
+            for (const auto& Opening : Crossings)
+            {
+                const double Crossing = Opening.y * 100.0;
+                // The worn track continues into the meadow beyond its packed surface.
+                AddBox(Batches, EBoardColor::Bank, { Side * 1740.0, Crossing + Side * 48.0, 1.0 },
+                    { 725.0, 350.0, 4.0 }, Side * 7.0);
+            }
+
+            if (bSurveyGround)
+                continue;
+            for (const double Edge : { -1.0, 1.0 })
+            {
+                const double MeadowScale = MeadowWidth / (Cm * battle::MarchHalfWidth - RiverHalfWidth);
+                const double GrassX = RiverHalfWidth + (3710.0 - RiverHalfWidth) * MeadowScale;
+                const double LawnX = RiverHalfWidth + (4020.0 - RiverHalfWidth) * MeadowScale;
+                AddBox(Batches, EBoardColor::DryGrass, { Side * GrassX, Edge * (BoardHalfDepth - 280.0), 1.0 },
+                    { 4550.0 * MeadowScale, 525.0, 3.0 });
+                AddBox(Batches, EBoardColor::Lawn, { Side * LawnX, Edge * (BoardHalfDepth - 650.0), 1.5 },
+                    { 2600.0 * MeadowScale, 470.0, 4.0 }, Side * Edge * 8.0);
+            }
         }
     }
 
@@ -354,25 +357,30 @@ TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::March
         const double Y = Shore.FRandRange(-ShoreLimit, ShoreLimit);
         if (NearCrossing(Y, 500.0))
             continue;
-        const double Bank = Index % 2 == 0 ? -RiverHalfWidth : RiverHalfWidth;
-        if (Scenery && Index % 3 == 0 && !std::ranges::any_of(Crossings, [Y](const auto& O) {
-                return FMath::Abs(Y - Cm * O.y) < Cm * O.half_width + 320.;
-            }))
+
+        const double Side = Index % 2 == 0 ? -1.0 : 1.0;
+        const double Bank = Side * RiverHalfWidth;
+        if (Scenery && Index % 3 == 0 && !std::ranges::any_of(Crossings, [Y](const auto& Opening)
+            { return FMath::Abs(Y - Cm * Opening.y) < Cm * Opening.half_width + 320.0; }))
         {
-            Scenery->Place(TEXT("Sedge"), {Bank, Y, -20.}, Index * 37.);
-            Scenery->Place(Index % 2 ? TEXT("Sandbar") : TEXT("Riverbank"), {Bank, Y, -35.}, Bank < 0 ? -90. : 90.,
-                           {1., .52, .62});
-            const double Inland = Bank < 0. ? -1. : 1.;
-            Scenery->Place(TEXT("RiverPebbles"), {Bank + Inland * 86., Y, 0.}, Index * 53.);
-            Scenery->Place(TEXT("BankWillow"), {Bank + Inland * 196., Y + 69., 0.}, Index * 67.);
-            continue;
+            // The painted banks can extend inland from the tactical channel.
+            const double BankOffset = bSurveyRiver ? 180.0 : 0.0;
+            Scenery->Place(TEXT("Sedge"), {Bank + Side * BankOffset, Y, -20.0}, Index * 37.0);
+            if (!bSurveyRiver)
+                Scenery->Place(Index % 2 ? TEXT("Sandbar") : TEXT("Riverbank"),
+                    {Bank, Y, -35.0}, Bank < 0 ? -90.0 : 90.0, {1.0, .52, .62});
+            Scenery->Place(TEXT("RiverPebbles"), {Bank + Side * (BankOffset + 86.0), Y, 0.0}, Index * 53.0);
+            Scenery->Place(TEXT("BankWillow"), {Bank + Side * (BankOffset + 196.0), Y + 69.0, 0.0}, Index * 67.0);
         }
-        AddShape(Batches, EShape::Sphere, EBoardColor::Stone, {Bank, Y, -13.0},
-            {Shore.FRandRange(65.0f, 135.0f), Shore.FRandRange(45.0f, 118.0f), 55.0});
+        else if (!bSurveyRiver)
+            AddShape(Batches, EShape::Sphere, EBoardColor::Stone, {Bank, Y, -13.0},
+                {Shore.FRandRange(65.0f, 135.0f), Shore.FRandRange(45.0f, 118.0f), 55.0});
     }
 
     for (const auto& Opening : Crossings)
     {
+        if (Opening.ford && bSurveyRiver)
+            continue;
         if (Scenery)
             Scenery->Crossing(Opening);
         else if (Opening.ford)
@@ -405,8 +413,8 @@ void AddHedge(TArray<FShapeBatch>& Batches, const battle::Obstacle& Hedge)
     }
 }
 
-TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyLake,
-                                        FRegimentFieldScenery* Scenery)
+TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::MarchField Field,
+    bool bSurveyLake, bool bSurveyRiver, FRegimentFieldScenery* Scenery)
 {
     TArray<FShapeBatch> Batches;
     const double BoardHalfWidth = Cm * Field.HalfWidth();
@@ -423,9 +431,11 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
         // The river borders the table beyond the playable formation bounds.
         const double BankY = -BoardHalfDepth - 118.0;
         const double RiverY = -BoardHalfDepth - 980.0;
-        AddBox(Batches, EBoardColor::Bank, {0.0, BankY, -30.0}, {Width, 236.0, 56.0});
-        AddBox(Batches, EBoardColor::DeepWater, {0.0, RiverY, -69.0}, {Width, 1570.0, 65.0});
-
+        if (!bSurveyRiver)
+        {
+            AddBox(Batches, EBoardColor::Bank, {0.0, BankY, -30.0}, {Width, 236.0, 56.0});
+            AddBox(Batches, EBoardColor::DeepWater, {0.0, RiverY, -69.0}, {Width, 1570.0, 65.0});
+        }
 
         FRandomStream Shore(216);
         const float ShoreLimit = float(BoardHalfWidth - 50.0);
@@ -435,7 +445,8 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
             const double X = Shore.FRandRange(-ShoreLimit, ShoreLimit);
             if (Scenery && Index % 7 == 0)
             {
-                Scenery->Place(TEXT("Riverbank"), {X, BankY, -38.}, 180., {1.1, .58, .65});
+                if (!bSurveyRiver)
+                    Scenery->Place(TEXT("Riverbank"), {X, BankY, -38.}, 180., {1.1, .58, .65});
                 Scenery->Place(TEXT("Sedge"), {X + 65., BankY - 42., -12.}, Index * 31.);
             }
             else if (Index % 3 == 0)
@@ -478,7 +489,7 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
 }
 
 TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::MarchField Field,
-                                        FRegimentFieldScenery* Scenery)
+    FRegimentFieldScenery* Scenery, bool bSurveyRiver)
 {
     using T = battle::TerrainFeature;
     TArray<FShapeBatch> Batches;
@@ -499,6 +510,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     FRandomStream Random(8609 + int32(Terrain));
     for (const auto& Area : Areas)
     {
+        if (bSurveyRiver && Area.feature == T::Ford)
+            continue;
         const double X = Cm * .5 * (Area.min_x + Area.max_x);
         const double Y = Cm * .5 * (Area.min_y + Area.max_y);
         const double SizeX = Cm * (Area.max_x - Area.min_x);
@@ -810,6 +823,7 @@ struct FBoardSurfaceMaterials
     bool bExterior = false;
     bool bSurveyLake = false;
     bool bSurveyCoast = false;
+    bool bSurveyRiver = false;
 };
 
 bool UsesCoastalSurvey(EBoardColor Color)
@@ -832,6 +846,123 @@ UMaterialInterface* PaintedShapeMaterial(EBoardColor Color, const FBoardSurfaceM
     default:
         return nullptr;
     }
+}
+
+constexpr int32 SurveyRiverRegionLimit = 8;
+
+bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain Terrain,
+    battle::MarchField Field, std::span<const battle::Obstacle> Areas)
+{
+    using F = battle::TerrainFeature;
+    using T = battle::MarchTerrain;
+    const FName Width(TEXT("StreamHalfWidthCm"));
+    float DefaultWidth = 0.f;
+    if (Terrain == T::Thermopylae || !Ground.GetScalarParameterValue(FMaterialParameterInfo(Width), DefaultWidth))
+        return false;
+
+    if (battle::MarchHasWaterCrossings(Terrain))
+    {
+        const auto Crossings = battle::MarchCrossingsFor(Terrain);
+        FLinearColor Centers(0, 0, 0, 0), HalfWidths(0, 0, 0, 0);
+        int32 Index = 0;
+        for (const auto& Crossing : Crossings)
+        {
+            if (!Crossing.ford)
+                continue;
+            if (Index == 3)
+                return false;
+            Centers.Component(Index) = float(Cm * Crossing.y);
+            HalfWidths.Component(Index++) = float(Cm * Crossing.half_width);
+        }
+        Ground.SetScalarParameterValue(Width, FMath::Min(RiverHalfWidth, Cm * Field.HalfWidth()));
+        Ground.SetVectorParameterValue(TEXT("StreamFordCentersCm"), Centers);
+        Ground.SetVectorParameterValue(TEXT("StreamFordHalfWidthsCm"), HalfWidths);
+        return true;
+    }
+
+    TArray<FLinearColor, TInlineAllocator<SurveyRiverRegionLimit>> Regions;
+    uint32 AlongXMask = 0, FordMask = 0;
+    FBox2D Extent(ForceInit);
+    const double HalfX = Cm * Field.HalfWidth(), HalfY = Cm * Field.HalfHeight();
+    constexpr double BeyondField = 29000.0;
+    const auto AddRegion = [&](FVector2D Low, FVector2D High, bool bFord, bool bExtendAcrossField = true)
+    {
+        const uint32 Bit = 1u << Regions.Num();
+        if (High.X - Low.X >= High.Y - Low.Y)
+            AlongXMask |= Bit;
+        if (bFord)
+            FordMask |= Bit;
+        if (Low.X <= -HalfX + .1) Low.X -= BeyondField;
+        if (High.X >= HalfX - .1) High.X += BeyondField;
+        if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord) Low.Y -= BeyondField;
+        if (bExtendAcrossField && High.Y >= HalfY - .1 && !bFord) High.Y += BeyondField;
+        Extent += Low;
+        Extent += High;
+        Regions.Emplace(float(Low.X), float(Low.Y), float(High.X), float(High.Y));
+    };
+    if (Terrain == T::Cannae)
+    {
+        // The playable ground ends at the banks of the Aufidus.
+        AddRegion({-HalfX, -HalfY - 1765.0}, {HalfX, -HalfY - 235.0}, false, false);
+    }
+    else
+        for (const auto& Area : Areas)
+        {
+            if (Area.feature != F::River && Area.feature != F::Ford)
+                continue;
+            if (Regions.Num() == SurveyRiverRegionLimit)
+                return false;
+            AddRegion({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y},
+                Area.feature == F::Ford);
+        }
+    if (Regions.IsEmpty())
+        return false;
+
+    for (int32 Index = 0; Index < Regions.Num(); ++Index)
+    {
+        const auto& Water = Regions[Index];
+        const uint32 Bit = 1u << Index;
+        const bool bAlongX = (AlongXMask & Bit) != 0;
+        const bool bFord = (FordMask & Bit) != 0;
+        const FVector2D Banks(bAlongX ? Water.G : Water.R, bAlongX ? Water.A : Water.B);
+        const auto AtJoin = [&](bool bDownstream)
+        {
+            const float End = bDownstream ? (bAlongX ? Water.B : Water.A) : (bAlongX ? Water.R : Water.G);
+            double LargestOverlap = 0.0;
+            FVector2D Joined = Banks;
+            for (int32 Next = 0; Next < Regions.Num(); ++Next)
+            {
+                if (Next == Index || ((AlongXMask >> Next) & 1u) != uint32(bAlongX))
+                    continue;
+                const auto& Neighbour = Regions[Next];
+                const float Start = bDownstream ? (bAlongX ? Neighbour.R : Neighbour.G)
+                    : (bAlongX ? Neighbour.B : Neighbour.A);
+                if (!FMath::IsNearlyEqual(End, Start, 55.f))
+                    continue;
+                const FVector2D Other(bAlongX ? Neighbour.G : Neighbour.R, bAlongX ? Neighbour.A : Neighbour.B);
+                const double Overlap = FMath::Min(Banks.Y, Other.Y) - FMath::Max(Banks.X, Other.X);
+                if (Overlap <= LargestOverlap)
+                    continue;
+                LargestOverlap = Overlap;
+                const bool bOtherFord = (FordMask & (1u << Next)) != 0;
+                // The tactical crossing may be wider than the river it crosses.
+                if (bFord != bOtherFord)
+                    Joined = bFord ? Other : Banks;
+                else
+                    Joined = (Banks + Other) * .5;
+            }
+            return Joined;
+        };
+        const FVector2D Entry = AtJoin(false), Exit = AtJoin(true);
+        Ground.SetVectorParameterValue(FName(*FString::Printf(TEXT("StreamRegion%d"), Index)), Water);
+        Ground.SetVectorParameterValue(FName(*FString::Printf(TEXT("StreamBanks%d"), Index)),
+            FLinearColor(Entry.X, Entry.Y, Exit.X, Exit.Y));
+    }
+    Ground.SetVectorParameterValue(TEXT("StreamRegionInfo"),
+        FLinearColor(float(Regions.Num()), float(AlongXMask), float(FordMask), 0.f));
+    Ground.SetVectorParameterValue(TEXT("StreamRegionExtent"),
+        FLinearColor(Extent.Min.X, Extent.Min.Y, Extent.Max.X, Extent.Max.Y));
+    return true;
 }
 
 struct FSurroundingLandscape
@@ -1146,9 +1277,8 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 }
 
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
-                                               const UE::Geometry::FDynamicMesh3* Core,
-                                               std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
-                                               bool bSurveyLake = false, bool bFieldScenery = false)
+    const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
+    bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -1180,7 +1310,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 Rim.Add(FVector2D(Vertex.X, Vertex.Y), Vertex.Z);
         }
     }
-    const bool bChannel = Terrain == T::River || Terrain == T::StirlingBridge || Terrain == T::Granicus;
+    const bool bChannel = !bSurveyRiver &&
+        (Terrain == T::River || Terrain == T::StirlingBridge || Terrain == T::Granicus);
     const bool bValley = Terrain == T::Sekigahara;
     const bool bThermopylae = Terrain == T::Thermopylae;
     const bool bCoast = bThermopylae || Terrain == T::Issus;
@@ -1958,15 +2089,15 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
 }
 
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
-                                bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr)
+    bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false)
 {
     if (Terrain == battle::MarchTerrain::Cannae || Terrain == battle::MarchTerrain::Peipus)
-        return MakeHistoricTerrain(Terrain, Field, bSurveyLake, Scenery);
+        return MakeHistoricTerrain(Terrain, Field, bSurveyLake, bSurveyRiver, Scenery);
     if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge)
-        return MakeRiverTerrain(Terrain, Field, bSurveyGround, Scenery);
+        return MakeRiverTerrain(Terrain, Field, bSurveyGround, bSurveyRiver, Scenery);
 
     if (battle::MarchUsesDetailedTerrain(Terrain))
-        return MakeDetailedTerrain(Terrain, Field, Scenery);
+        return MakeDetailedTerrain(Terrain, Field, Scenery, bSurveyRiver);
 
     TArray<FShapeBatch> Batches;
     const double BoardHalfWidth = Cm * Field.HalfWidth();
@@ -2255,9 +2386,12 @@ struct FRegimentMarchBoard::FScene
         if (auto* Road = RoadMaterial.Get())
         {
             using B = EBoardColor;
+            const bool bWaterloo = Choice == battle::MarchTerrain::Waterloo;
             Road->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
+            Road->SetScalarParameterValue(TEXT("RoadTrackDetail"), bWaterloo ? 1.f : 0.f);
             Road->SetVectorParameterValue(TEXT("RoadSoil"),
-                FMath::Lerp(LinearColor(TerrainColor(B::Dust, Choice)), LinearColor(0x86745B), .35f));
+                FMath::Lerp(LinearColor(TerrainColor(B::Dust, Choice)),
+                    LinearColor(bWaterloo ? 0xAD9473 : 0x86745B), .35f));
             Road->SetVectorParameterValue(TEXT("RoadVerge"), LinearColor(TerrainColor(B::Meadow, Choice)));
         }
         const bool bLongBattlefield = Field.HalfWidth() > 140.f;
@@ -2268,7 +2402,9 @@ struct FRegimentMarchBoard::FScene
                 continue;
 
             const auto Color = EBoardColor(Index);
-            const FLinearColor BaseColor = LinearColor(TerrainColor(Color, Choice));
+            // A ford changes movement, but its surface belongs to the same body of water.
+            const auto Shade = IsRiverColor(Color) ? EBoardColor::DeepWater : Color;
+            const FLinearColor BaseColor = LinearColor(TerrainColor(Shade, Choice));
             Material->SetVectorParameterValue(TEXT("Color"), BaseColor);
             Material->SetScalarParameterValue(TEXT("Roughness"), .89f);
             if (IsGroundColor(Color))
@@ -2283,14 +2419,13 @@ struct FRegimentMarchBoard::FScene
             }
             else if (IsRiverColor(Color))
             {
-                const bool bFord = Color == EBoardColor::Ford;
                 const bool bAcross = Choice == battle::MarchTerrain::Cannae ||
                     Choice == battle::MarchTerrain::Borodino || Choice == battle::MarchTerrain::Narva;
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
                 Material->SetVectorParameterValue(TEXT("FlowDirection"),
                     bAcross ? FLinearColor(1, 0, 0) : FLinearColor(0, 1, 0));
-                Material->SetVectorParameterValue(TEXT("Sheen"), LinearColor(bFord ? 0xB4C7A9 : 0x709DAD));
-                Material->SetScalarParameterValue(TEXT("Speed"), bFord ? 39.f : 66.f);
+                Material->SetVectorParameterValue(TEXT("Sheen"), LinearColor(0x709DAD));
+                Material->SetScalarParameterValue(TEXT("Speed"), 66.f);
             }
         }
     }
@@ -2311,7 +2446,8 @@ struct FRegimentMarchBoard::FScene
         for (int32 Index = 0; Index < Materials.Num(); ++Index)
         {
             UMaterialInterface* Material = Colors[int32(Materials[Index])].Get();
-            if (Survey.bSurveyCoast && UsesCoastalSurvey(Materials[Index]))
+            if ((Survey.bSurveyCoast && UsesCoastalSurvey(Materials[Index])) ||
+                (Survey.bSurveyRiver && IsRiverColor(Materials[Index])))
                 Material = Survey.Ground;
             else if (Survey.bExterior)
             {
@@ -2442,6 +2578,7 @@ struct FRegimentMarchBoard::FScene
         if (!Ground)
             return Result;
         Result.Ground = Ground;
+        Result.bSurveyRiver = ConfigureSurveyRiver(*Ground, Choice, Field, Areas);
         if (!bBorodino)
         {
             if (Choice == T::Sekigahara)
@@ -2483,7 +2620,7 @@ struct FRegimentMarchBoard::FScene
                 RiverRects.Emplace(float(Area.min_x * Cm), float(Area.min_y * Cm),
                     float(Area.max_x * Cm), float(Area.max_y * Cm));
         float RiverSurfaceDefault = 0.f;
-        const bool bSurveyShore = RiverRects.Num() == UE_ARRAY_COUNT(RiverParameters) &&
+        const bool bSurveyShore = !Result.bSurveyRiver && RiverRects.Num() == UE_ARRAY_COUNT(RiverParameters) &&
             Base->GetScalarParameterValue(FMaterialParameterInfo(TEXT("RiverSurface")), RiverSurfaceDefault);
         const auto SetShore = [&](UMaterialInstanceDynamic* Material, bool bRiver = false)
         {
@@ -2528,10 +2665,10 @@ struct FRegimentMarchBoard::FScene
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Survey = PrepareGround(Choice, Field, Areas, *Actor);
         FRegimentFieldScenery Scenery;
-        Terrain = CreateVisual(
-            Actor->GetRootComponent(),
-            MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake, bStockMap ? &Scenery : nullptr),
-            false, Survey);
+        const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
+        Terrain = CreateVisual(Actor->GetRootComponent(),
+            MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake,
+                bStockMap ? &Scenery : nullptr, bPaintedRiver), false, Survey);
         ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
@@ -2551,15 +2688,14 @@ struct FRegimentMarchBoard::FScene
             AddFieldScenery(*Root, Terrain, Scenery);
             using B = EBoardColor;
             using T = battle::MarchTerrain;
-            if (Hill || battle::MarchUsesDetailedTerrain(Choice) || Choice == T::OpenField || Choice == T::Cannae)
+            if (Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
+                Choice == T::OpenField || Choice == T::Cannae)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
                     Choice == T::Thermopylae);
                 if (bStockMap)
-                    SetExterior(*Root,
-                                MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas, Survey.Ground != nullptr,
-                                                         false, true),
-                                Survey);
+                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
+                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
@@ -2594,7 +2730,7 @@ struct FRegimentMarchBoard::FScene
             else if (bStockMap)
                 SetExterior(*Root,
                             MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas, Survey.Ground != nullptr,
-                                                     Survey.bSurveyLake, true),
+                                                     Survey.bSurveyLake, Survey.bSurveyRiver, true),
                             Survey);
 
             if (Choice == T::StoneWalls || Choice == T::Thermopylae)
@@ -2846,11 +2982,8 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
             auto* Atlas = LoadGroundSurvey(Terrain);
             if (!TestNotNull(FString::Printf(TEXT("%s has a baked ground map"), Key), Atlas))
                 continue;
-            if (Terrain != T::Borodino)
-            {
-                TestEqual(FString::Printf(TEXT("%s has a 2048 x 1024 survey source"), Key),
-                    Atlas->GetImportedSize(), FIntPoint(2048, 1024));
-            }
+            TestEqual(FString::Printf(TEXT("%s has a 4096 x 2048 survey source"), Key),
+                Atlas->GetImportedSize(), FIntPoint(4096, 2048));
 
             Board.SetTerrain(Terrain, {380, 250});
             TInlineComponentArray<UMeshComponent*> Meshes(Owner);
@@ -2866,6 +2999,22 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
                 return false;
             });
             TestTrue(FString::Printf(TEXT("%s displays its survey on the assembled board"), Key), bHasAtlas);
+            if (Terrain == T::Waterloo)
+            {
+                const FMaterialParameterInfo Tracks(TEXT("RoadTrackDetail"));
+                TestTrue(TEXT("Waterloo enables visible wheel tracks on the assembled board"),
+                    Meshes.ContainsByPredicate([&Tracks](const UMeshComponent* Mesh)
+                    {
+                        for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
+                        {
+                            float Value = 0.f;
+                            if (const auto* Material = Mesh->GetMaterial(Slot);
+                                Material && Material->GetScalarParameterValue(Tracks, Value) && Value > .5f)
+                                return true;
+                        }
+                        return false;
+                    }));
+            }
             if (Terrain == T::Thermopylae)
             {
                 const FMaterialParameterInfo Coast(TEXT("CoastLandscape"));
@@ -2941,6 +3090,70 @@ bool FRegimentSurveyGroundContinuityTest::RunTest(const FString&)
 
             TestEqual(FString::Printf(TEXT("%s has no raised strips over the ground atlas"), Key),
                 CountRaisedLandscapeStrips(*Owner), 0);
+        }
+
+        // Covers both legacy bridge scenes and rivers assembled from individual water areas.
+        const T RiverMaps[] = {T::River, T::StirlingBridge, T::Cannae, T::Nagashino, T::Kalka, T::Dorylaeum,
+            T::Kawanakajima, T::Narva, T::Lesnaya, T::Austerlitz, T::Borodino, T::Issus, T::Chaeronea,
+            T::Hydaspes, T::Granicus, T::Fraustadt, T::Bouvines, T::Castillon};
+        for (const T Terrain : RiverMaps)
+        {
+            Board.SetTerrain(Terrain, {735, 480});
+            const TInlineComponentArray<UDynamicMeshComponent*> Surfaces(Owner);
+            const auto* Ground = Surfaces.FindByPredicate([](const UDynamicMeshComponent* Surface)
+            {
+                return Surface->GetNumMaterials() > SurveyFieldMaterialSlot;
+            });
+            const TCHAR* Key = RegimentMissionPresets::TerrainKey(Terrain);
+            if (!TestNotNull(FString::Printf(TEXT("%s has continuous river ground"), Key), Ground))
+                continue;
+            const auto* Surface = (*Ground)->GetMaterial(int32(G::Meadow));
+            TestTrue(FString::Printf(TEXT("%s water, fords and banks share the landscape surface"), Key), Surface &&
+                Surface == (*Ground)->GetMaterial(int32(G::Water)) &&
+                Surface == (*Ground)->GetMaterial(int32(G::Ford)));
+            if (!Surface)
+                continue;
+            if (battle::MarchHasWaterCrossings(Terrain))
+            {
+                float HalfWidth = 0.f;
+                TestTrue(FString::Printf(TEXT("%s uses the fixed-width channel"), Key),
+                    Surface->GetScalarParameterValue(FMaterialParameterInfo(TEXT("StreamHalfWidthCm")), HalfWidth) &&
+                    FMath::IsNearlyEqual(HalfWidth, 500.f));
+            }
+            else
+            {
+                FLinearColor Channels;
+                TestTrue(FString::Printf(TEXT("%s binds its authored river areas"), Key),
+                    Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRegionInfo")), Channels) &&
+                    Channels.R >= 1.f && Channels.R <= 8.f);
+            }
+        }
+
+        Board.SetTerrain(T::Nagashino, {735, 480});
+        TInlineComponentArray<UDynamicMeshComponent*> Surfaces(Owner);
+        const auto* Ground = Surfaces.FindByPredicate([](const UDynamicMeshComponent* Surface)
+        {
+            return Surface->GetNumMaterials() > SurveyFieldMaterialSlot;
+        });
+        if (TestNotNull(TEXT("Nagashino has a playable survey surface"), Ground))
+        {
+            const auto* Surface = (*Ground)->GetMaterial(int32(G::Meadow));
+            TestTrue(TEXT("Nagashino renders both banks and the stream on a continuous surface"), Surface &&
+                Surface == (*Ground)->GetMaterial(int32(G::Water)) &&
+                Surface == (*Ground)->GetMaterial(int32(G::Ford)));
+            if (Surface)
+            {
+                float HalfWidth = 0.f;
+                FLinearColor FordCenters, FordHalfWidths;
+                TestTrue(TEXT("The stream material receives the channel extent in centimetres"),
+                    Surface->GetScalarParameterValue(FMaterialParameterInfo(TEXT("StreamHalfWidthCm")), HalfWidth) &&
+                    FMath::IsNearlyEqual(HalfWidth, 500.f));
+                TestTrue(TEXT("The three Nagashino fords shade the river at the actual crossing coordinates"),
+                    Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamFordCentersCm")), FordCenters) &&
+                    Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamFordHalfWidthsCm")), FordHalfWidths) &&
+                    FordCenters.Equals(FLinearColor(-6500.f, 0.f, 6500.f, 0.f), .1f) &&
+                    FordHalfWidths.Equals(FLinearColor(1700.f, 1900.f, 1700.f, 0.f), .1f));
+            }
         }
     }
     World->DestroyWorld(false);
@@ -3349,7 +3562,7 @@ bool FRegimentSceneryKitTest::RunTest(const FString&)
         return false;
     using Map = battle::MarchTerrain;
     FRegimentFieldScenery Crossing;
-    MakeTerrain(Map::StirlingBridge, {}, true, false, &Crossing);
+    MakeTerrain(Map::StirlingBridge, {}, true, false, &Crossing, true);
     const auto* Deck = Crossing.Instances.Find(TEXT("BridgeSpan"));
     if (!TestNotNull(TEXT("The playable Stirling crossing uses the mesh deck"), Deck))
         return false;
@@ -3390,7 +3603,11 @@ bool FRegimentSceneryKitTest::RunTest(const FString&)
     TestEqual(TEXT("No corner closes an entrance or an isolated shoulder"), Joints->Num(), 2);
     FRegimentFieldScenery Granicus;
     MakeTerrain(Map::Granicus, {560, 380}, true, false, &Granicus);
-    TestTrue(TEXT("Historical fords receive shallow liners"), Granicus.Instances.Contains(TEXT("Ford")));
+    TestTrue(TEXT("Fords on fallback terrain receive shallow liners"), Granicus.Instances.Contains(TEXT("Ford")));
+    FRegimentFieldScenery PaintedGranicus;
+    MakeTerrain(Map::Granicus, {560, 380}, true, false, &PaintedGranicus, true);
+    TestFalse(TEXT("Painted fords do not draw a separate liner over the channel"),
+        PaintedGranicus.Instances.Contains(TEXT("Ford")));
     FRegimentFieldScenery Waterloo;
     MakeTerrain(Map::Waterloo, {560, 380}, true, false, &Waterloo);
     TestTrue(TEXT("Waterloo places shelter-sized boulders"), Waterloo.Instances.Contains(TEXT("FieldBoulder")));

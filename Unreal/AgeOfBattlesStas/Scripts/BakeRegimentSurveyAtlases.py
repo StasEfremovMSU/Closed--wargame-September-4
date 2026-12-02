@@ -9,7 +9,7 @@ import re
 import subprocess
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 @dataclass(frozen=True)
@@ -79,17 +79,19 @@ SURVEYS = {
     "Sekigahara": (JAPAN, 9, 7, (-1, 1, 0)),
 }
 
-SIZE = (2048, 1024)
-WIDTH, HEIGHT = SIZE
-X, Y = np.meshgrid(
-    np.linspace(-1, 1, WIDTH, dtype=np.float32),
-    np.linspace(-1, 1, HEIGHT, dtype=np.float32),
-)
+ATLAS_SIZE = (4096, 2048)
 
 
-def noise(rng, width, height):
-    grid = rng.uniform(-1., 1., (height, width)).astype(np.float32)
-    return np.asarray(Image.fromarray(grid).resize(SIZE, Image.Resampling.BICUBIC))
+class SurveyGrid:
+    def __init__(self, size):
+        self.size = size
+        width, height = size
+        self.x, self.y = np.meshgrid(np.linspace(-1, 1, width, dtype=np.float32),
+                                    np.linspace(-1, 1, height, dtype=np.float32))
+
+    def noise(self, rng, width, height):
+        samples = rng.uniform(-1., 1., (height, width)).astype(np.float32)
+        return np.asarray(Image.fromarray(samples).resize(self.size, Image.Resampling.BICUBIC))
 
 
 def smoothstep(low, high, values):
@@ -98,19 +100,21 @@ def smoothstep(low, high, values):
 
 
 def field_centers(rng, count, sheltered):
+    height, width = sheltered.shape
     centers = []
     for _ in range(180):
         if len(centers) >= count:
             break
         point = rng.uniform(-.99, .99, 2)
-        px = int((point[0] + 1) * .5 * (WIDTH - 1))
-        py = int((point[1] + 1) * .5 * (HEIGHT - 1))
+        px = int((point[0] + 1) * .5 * (width - 1))
+        py = int((point[1] + 1) * .5 * (height - 1))
         if sheltered[py, px] < .28 and all(np.linalg.norm(point - other) > .27 for other in centers):
             centers.append(point)
     return centers
 
 
-def region_mask(regions, warp_x, warp_y, feather):
+def region_mask(grid, regions, warp_x, warp_y, feather):
+    X, Y = grid.x, grid.y
     result = np.zeros_like(X)
     for x1, y1, x2, y2 in regions:
         cx, cy = (x1 + x2) * .5, (y1 + y2) * .5
@@ -123,7 +127,8 @@ def region_mask(regions, warp_x, warp_y, feather):
     return result
 
 
-def woodland_mask(regions, warp_x, warp_y, grain):
+def woodland_mask(grid, regions, warp_x, warp_y, grain):
+    X, Y = grid.x, grid.y
     result = np.zeros_like(X)
     for x1, y1, x2, y2 in regions:
         cx, cy = (x1 + x2) * .5, (y1 + y2) * .5
@@ -143,32 +148,54 @@ def lerp(color, painted, opacity):
     return color * (1. - mask) + painted * mask
 
 
-def farm_mosaic(color, palette, count, heading, bend, grain, sheltered, rng):
-    # Neighbouring plots share a local orientation and thin boundaries. Larger pastoral
-    # clearings break up the whole grid before it approaches woods, roads or wet ground.
+def farm_mosaic(grid, color, palette, count, heading, bend, grain, sheltered, rng):
+    # One shared boundary per pair of adjoining plots, with a narrow grassy verge.
+    # Jittered sites break up the parcel sizes without bending furrows into bands.
     yaw = np.deg2rad(heading)
-    u = (X * np.cos(yaw) + Y * np.sin(yaw)) * 3.8 + .20 * bend
-    v = (Y * np.cos(yaw) - X * np.sin(yaw)) * 4.4 + .21 * np.sin(u * 1.26) + .22 * bend
+    X, Y = grid.x, grid.y
+    u = (X * np.cos(yaw) + Y * np.sin(yaw)) * 4.7 + .075 * bend
+    v = (Y * np.cos(yaw) - X * np.sin(yaw)) * 5.2 + .090 * bend
     cell_x, cell_y = np.floor(u), np.floor(v)
-    local_x, local_y = u - cell_x, v - cell_y
-    seed = np.sin(cell_x * 12.9898 + cell_y * 78.233 + rng.uniform(0., 49.)) * 43758.547
-    seed -= np.floor(seed)
-    seam = np.minimum(np.minimum(local_x, 1 - local_x), np.minimum(local_y, 1 - local_y))
-    parcel = smoothstep(.015, .11, seam)
-    bank = smoothstep(.18, .91, seed)
-    low = np.array(palette.dark_crop, dtype=np.float32)
-    high = np.array(palette.light_crop, dtype=np.float32)
-    crops = lerp(low, high, bank)
-    phase = np.where(seed > .53, v, u) * 163. + 1.07 * np.sin(u * 2.4)
-    crops += (3.9 * np.sin(phase) + 3.2 * grain)[..., None]
-    patch = smoothstep(.94 - .051 * count, .86, seed) * parcel * (1. - sheltered) * .67
-    return lerp(color, crops, patch)
+    first = np.full_like(X, np.inf)
+    second = first.copy()
+    owner = np.zeros_like(X)
+    phase = np.zeros_like(X)
+    salt = rng.uniform(0., 49.)
+    for offset_x in (-1, 0, 1):
+        for offset_y in (-1, 0, 1):
+            x, y = cell_x + offset_x, cell_y + offset_y
+            cell = x * 12.9898 + y * 78.233 + salt
+            seed = np.sin(cell) * 43758.547
+            seed -= np.floor(seed)
+            jitter = np.cos(cell * 1.49) * 13978.618
+            jitter -= np.floor(jitter)
+            distance = (u - x - .24 - .52 * seed) ** 2 + (v - y - .24 - .52 * jitter) ** 2
+            closer = distance < first
+            second = np.where(closer, first, np.minimum(second, distance))
+            first = np.minimum(first, distance)
+            owner = np.where(closer, seed, owner)
+            # Direction is constant within each parcel, so rows never ripple across the whole terrain.
+            direction = (jitter - .5) * 1.1 + (seed > .56) * (np.pi * .5)
+            local_phase = (np.cos(direction) * (u - x) + np.sin(direction) * (v - y)) * 106.0
+            phase = np.where(closer, local_phase, phase)
+
+    distance_to_verge = second - first + .013 * grain
+    parcel = smoothstep(.015, .065, distance_to_verge)
+    tone = smoothstep(.20, .95, owner)
+    low = np.array(palette.dark_crop, dtype=np.float32) * .90
+    high = np.array(palette.light_crop, dtype=np.float32) * 1.04
+    crops = lerp(low, high, tone)
+    crops += (1.7 * np.sin(phase) + 4.5 * grain + 2.4 * bend)[..., None]
+    patch = smoothstep(.78 - .055 * count, .86 - .028 * count, owner) * (1. - sheltered)
+    with_verge = lerp(color, color * .79, (1. - parcel) * patch * .55)
+    return lerp(with_verge, crops, parcel * patch * .84)
 
 
-def lay_fields(color, rng, palette, count, heading, bend, grain, zones, sheltered, has_painting, row_contrast):
+def lay_fields(grid, color, rng, palette, count, heading, bend, grain, zones, sheltered,
+               has_painting, row_contrast):
     if count >= 7 and not has_painting:
-        color = farm_mosaic(color, palette, count, heading, bend, grain, sheltered, rng)
-        count = (count + 1) // 2
+        color = farm_mosaic(grid, color, palette, count, heading, bend, grain, sheltered, rng)
+        count = 0
     parcels = [
         (cx, cy, *rng.uniform((.09, .045), (.24, .14)), heading + rng.uniform(-20., 20.), .69)
         for cx, cy in field_centers(rng, count, sheltered)
@@ -188,71 +215,131 @@ def lay_fields(color, rng, palette, count, heading, bend, grain, zones, sheltere
 
     light = np.array(palette.light_crop, dtype=np.float32)
     dark = np.array(palette.dark_crop, dtype=np.float32)
+    X, Y = grid.x, grid.y
     for cx, cy, rx, ry, direction, opacity in parcels:
         yaw = np.deg2rad(direction)
         along = (X - cx) * np.cos(yaw) + (Y - cy) * np.sin(yaw)
         across = (Y - cy) * np.cos(yaw) - (X - cx) * np.sin(yaw)
-        across += ry * (.19 * bend + .13 * np.sin(14. * along + cx))
-        along += rx * .14 * bend
+        if has_painting:
+            across += ry * (.19 * bend + .13 * np.sin(14. * along + cx))
+            along += rx * .14 * bend
+        else:
+            across += ry * .065 * bend
+            along += rx * .072 * bend
         u, v = np.abs(along / rx), np.abs(across / ry)
         shape = np.maximum(np.maximum(u, v), (u + v) * .56) - .027 * grain
         border = 1. - smoothstep(.93, 1.06, shape)
         mask = border * opacity * (1. - sheltered)
+        if not has_painting and count == 0:
+            # Keep the exported cultivated region legible while allowing its smaller plots to show through.
+            mask *= .44
         tone = rng.uniform(.08, .92)
         crop = (1. - tone) * light + tone * dark
         furrows = np.sin(across * rng.uniform(420., 840.) + 1.25 * np.sin(along * 17.) + .6 * grain)
         harvest = np.sin(across * 107.0 + along * 64.0) * 1.2
         raised_edge = smoothstep(.88, .99, shape) * border
-        painted = crop + (row_contrast * furrows + 5.5 * grain + 4.2 * bend +
-                          row_contrast / 5.6 * harvest - 4.4 * raised_edge)[..., None]
+        rows = row_contrast * furrows + row_contrast / 5.6 * harvest
+        painted = crop + (rows + 5.5 * grain + 4.2 * bend - 4.4 * raised_edge)[..., None]
         color = lerp(color, painted, mask)
     return color
 
 
-def bake(name, recipe, layout, art=None):
+def frozen_lake(grid, color, width, rng, grain):
+    # Match the shore in M_RegimentMappedGround. Keep ice seams under the lake shading,
+    # and break up the shore with windblown snow before it reaches the open ice.
+    X, Y = grid.x, grid.y
+    map_x = 50. * width * X
+    shore = .020 + .027 * np.sin(map_x * .00013) + .008 * np.sin(map_x * .00041)
+    ice = smoothstep(shore - .018, shore + .10, Y * .5)
+    wind = grid.noise(rng, 7, 37)
+    snow = smoothstep(-.39, .87, .80 * wind + .34 * grain)
+    color = lerp(color, np.array((206., 220., 221.), dtype=np.float32), snow * (.42 - .17 * ice))
+    for height, bias, amplitude, stretch in ((.27, .16, .033, 8.0), (.51, -.18, .042, 10.1), (.77, .09, .029, 13.0)):
+        trace = height + bias * X + amplitude * np.sin(stretch * X + height) + .008 * np.sin(39. * X)
+        band = np.abs(Y - trace)
+        interrupted = smoothstep(-.52, -.02, .78 * wind + .29 * grain)
+        frost = (1. - smoothstep(.002, .008, band)) * interrupted * ice
+        color = lerp(color, np.array((209., 226., 231.), dtype=np.float32), frost * .34)
+    return color
+
+
+def ground_brush(path, seed, size):
+    # Reuse the texture of the original painting without transferring its fields or palette.
+    with Image.open(path) as source:
+        painted = source.convert("L").resize(size, Image.Resampling.LANCZOS)
+    if seed & 1:
+        painted = painted.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if seed & 2:
+        painted = painted.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    mid = painted.filter(ImageFilter.GaussianBlur(radius=48.))
+    return np.clip(np.asarray(painted, dtype=np.float32) - np.asarray(mid, dtype=np.float32), -38., 38.)
+
+
+def bake_borodino(art):
+    # Its dedicated material already paints the mapped fields, tracks and banks.
+    # Keep the original painted composition and introduce new sub-metre stubble and soil detail.
+    grid = SurveyGrid(ATLAS_SIZE)
+    rng = np.random.default_rng(int.from_bytes(blake2b(b"Borodino", digest_size=8).digest(), "little"))
+    with Image.open(art) as source:
+        color = np.asarray(source.convert("RGB").resize(grid.size, Image.Resampling.LANCZOS), dtype=np.float32)
+    coarse = grid.noise(rng, 176, 95)
+    stubble = grid.noise(rng, 1460, 780)
+    grit = grid.noise(rng, 2260, 1150)
+    details = stubble * (2.1 + .9 * coarse) + .80 * grit
+    return Image.fromarray(np.clip(np.rint(color + details[..., None]), 0, 255).astype(np.uint8))
+
+
+def bake(name, recipe, layout, art=None, brush=None):
+    grid = SurveyGrid(ATLAS_SIZE)
     palette, count, heading, offset = recipe
     seed = int.from_bytes(blake2b(name.encode("ascii"), digest_size=8).digest(), "little")
     rng = np.random.default_rng(seed)
-    broad = noise(rng, 7, 5)
-    medium = noise(rng, 24, 16)
-    grain = noise(rng, 118, 79)
-    powder = noise(rng, 480, 280)
+    broad = grid.noise(rng, 7, 5)
+    medium = grid.noise(rng, 24, 16)
+    grain = grid.noise(rng, 118, 79)
+    powder = grid.noise(rng, 480, 280)
     zones = layout["zones"]
     elevation = np.array(layout["elevation_m"], dtype=np.float32)
     width, height = layout["field_m"]
     dy, dx = np.gradient(elevation, height / (elevation.shape[0] - 1), width / (elevation.shape[1] - 1))
-    slope = np.asarray(Image.fromarray(np.hypot(dx, dy)).resize(SIZE, Image.Resampling.BILINEAR))
-    contour = np.asarray(Image.fromarray(elevation).resize(SIZE, Image.Resampling.BICUBIC))
+    slope = np.asarray(Image.fromarray(np.hypot(dx, dy)).resize(grid.size, Image.Resampling.BILINEAR))
+    contour = np.asarray(Image.fromarray(elevation).resize(grid.size, Image.Resampling.BICUBIC))
     contour = contour / max(float(np.max(np.abs(elevation))), 1.)
     rock = smoothstep(.08, .41, slope + .047 * medium + .024 * grain)
     land = smoothstep(-.92, .94, .63 * broad + .30 * medium + .24 * grain + .30 * contour)
     color = lerp(np.array(palette.low, dtype=np.float32), np.array(palette.high, dtype=np.float32), land)
     if art is not None:
         with Image.open(art) as image:
-            color = lerp(color, np.asarray(image.convert("RGB").resize(SIZE, Image.Resampling.LANCZOS)), .60 * np.ones_like(X))
+            painted = np.asarray(image.convert("RGB").resize(grid.size, Image.Resampling.LANCZOS))
+            color = lerp(color, painted, .60 * np.ones_like(grid.x))
 
     warp_x = .022 * medium + .013 * grain
     warp_y = .025 * broad + .010 * powder
-    forest = woodland_mask(zones.get("forest", []), warp_x, warp_y, grain)
-    marsh = region_mask(zones.get("marsh", []), warp_x, warp_y, .046)
+    forest = woodland_mask(grid, zones.get("forest", []), warp_x, warp_y, grain)
+    marsh = region_mask(grid, zones.get("marsh", []), warp_x, warp_y, .046)
     # Crossings and their connecting road use fixed world metres even if the atlas is stretched.
     # Let their geometry carry the visible banks and verge on maps with a crossing strip.
     water_areas = [] if layout["fixed_crossings"] else zones.get("water", [])
     road_areas = [] if layout["fixed_crossings"] else zones.get("road", [])
-    water = region_mask(water_areas, warp_x * .27, warp_y * .27, .037)
-    road = region_mask(road_areas, warp_x * .19, warp_y * .19, .016)
+    water = region_mask(grid, water_areas, warp_x * .27, warp_y * .27, .037)
+    road = region_mask(grid, road_areas, warp_x * .19, warp_y * .19, .016)
     sheltered = np.maximum.reduce([forest, marsh, water, road, rock])
     # Agincourt's cropped ground reads through parcel color and wet soil, without repeated rows.
-    row_contrast = {"Agincourt": 0.0, "Alesia": 0.0, "Wachau": 1.8}.get(name, 5.6)
-    color = lay_fields(color, rng, palette, count, heading, medium, grain, zones, sheltered, art is not None,
-                       row_contrast)
+    row_contrast = 5.6 if art else (0.0 if name in {"Agincourt", "Alesia"} else 2.2)
+    color = lay_fields(grid, color, rng, palette, count, heading, medium, grain, zones, sheltered,
+                       art is not None, row_contrast)
 
     # The soft ground tone under the trees follows the playable groves and their irregular edges.
     wood = np.array(palette.low, dtype=np.float32) * .81 + np.array((0., 3., 3.), dtype=np.float32)
     if palette == SNOW:
         wood = np.array((119., 141., 141.), dtype=np.float32)
-    litter = wood + (7. * grain + 5. * medium + 3.8 * powder)[..., None]
-    color = lerp(color, litter, forest * .50)
+    if art:
+        litter = wood + (7. * grain + 5. * medium + 3.8 * powder)[..., None]
+        color = lerp(color, litter, forest * .50)
+    else:
+        canopy = smoothstep(-.30, .68, .68 * grain + .32 * medium)
+        litter = wood * .80 + (17. * canopy + 8. * powder)[..., None]
+        color = lerp(color, litter, forest * .71)
     bog = np.array((91., 114., 82.), dtype=np.float32) + (12. * medium + 6. * grain)[..., None]
     color = lerp(color, bog, np.maximum(marsh * .63, water * .45))
 
@@ -260,22 +347,37 @@ def bake(name, recipe, layout, art=None):
     scatter = stone + (8.5 * medium + 8.0 * grain + 5.7 * powder)[..., None]
     color = lerp(color, scatter, rock * (.76 if name == "Thermopylae" else .37))
     color += np.array(offset, dtype=np.float32) + (3.8 * grain + 2.3 * powder)[..., None]
+    # Bake real extra detail at the atlas resolution. Keep snow/ice smoother, and
+    # give rock and exposed soil finer variation than the forest carpet.
+    fine = grid.noise(rng, 1460, 780)
+    if name == "Waterloo":
+        detail = 2.1 * fine
+    else:
+        grit = grid.noise(rng, 2260, 1150)
+        gain = 1.35 if palette == SNOW else 2.15
+        detail = (gain + .50 * powder + .8 * rock - .35 * forest) * fine + .75 * grit
+    color += detail[..., None]
+    if brush is not None and not art:
+        weight = .24 if palette == SNOW else .68
+        color += (weight * ground_brush(brush, seed, grid.size))[..., None]
+    if name == "Peipus":
+        color = frozen_lake(grid, color, width, rng, grain)
     return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
 
 
 def main():
     project = Path(__file__).resolve().parent.parent
+    expected = SURVEYS.keys() | {"Borodino"}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--battle-cli", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=project / "SourceAssets/Terrain/SurveyMaps")
-    parser.add_argument("--only", choices=sorted(SURVEYS), nargs="+")
+    parser.add_argument("--only", choices=sorted(expected), nargs="+")
     args = parser.parse_args()
     source = project / "Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMissionPreset.cpp"
     table = source.read_text(encoding="utf-8").split("PresetTerrains[] =")[1].split("};")[0]
     keys = set(re.findall(r'MarchTerrain::\w+,\s*TEXT\("([^"]+)"\)', table))
     core = (project.parent.parent / "BattleCore/include/battle/MarchMission.h").read_text(encoding="utf-8")
     order = [value.strip() for value in core.split("enum class MarchTerrain {")[1].split("}")[0].split(",")]
-    expected = SURVEYS.keys() | {"Borodino"}
     if keys != expected or set(order) != expected:
         raise ValueError(f"Terrain palette coverage differs from the mission catalogue: {keys ^ expected}")
 
@@ -286,18 +388,23 @@ def main():
             fields.setdefault(preset["terrain"], preset["field"])
 
     args.out.mkdir(parents=True, exist_ok=True)
-    maps = args.only or SURVEYS
+    maps = args.only or [*SURVEYS, "Borodino"]
+    brush = project / "SourceAssets/Terrain/T_Survey_Borodino_Albedo.png"
     for name in maps:
+        destination = args.out / f"T_Survey_{name}_Albedo.png"
+        if name == "Borodino":
+            bake_borodino(brush).save(destination, compress_level=5)
+            print(f"{name}: {ATLAS_SIZE[0]} x {ATLAS_SIZE[1]} px", flush=True)
+            continue
         field = fields.get(name, {"width_m": 680, "height_m": 450})
         result = subprocess.run([
             str(args.battle_cli.resolve()), "survey-layout", "--terrain", str(order.index(name)),
             "--width", str(field["width_m"]), "--height", str(field["height_m"]),
         ], check=True, capture_output=True, text=True)
         art = project / "SourceAssets/Terrain/T_Survey_Sekigahara_Original.png" if name == "Sekigahara" else None
-        bake(name, SURVEYS[name], json.loads(result.stdout), art).save(
-            args.out / f"T_Survey_{name}_Albedo.png", compress_level=5)
-        print(f"{name}: {field['width_m']} x {field['height_m']} m", flush=True)
-    print(f"Baked {len(maps)} battlefield maps at {WIDTH} x {HEIGHT}")
+        bake(name, SURVEYS[name], json.loads(result.stdout), art, brush).save(
+            destination, compress_level=5)
+        print(f"{name}: {field['width_m']} x {field['height_m']} m, {ATLAS_SIZE[0]} x {ATLAS_SIZE[1]} px", flush=True)
 
 
 if __name__ == "__main__":

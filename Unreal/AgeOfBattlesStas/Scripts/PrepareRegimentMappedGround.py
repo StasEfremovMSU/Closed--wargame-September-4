@@ -8,7 +8,8 @@ import unreal
 scripts = Path(__file__).resolve().parent
 sys.path.insert(0, str(scripts))
 from PrepareRegimentTerrainMaterials import ASSETS, DIRECTORY, EDITOR, TOOLS, connect, custom, expression, scalar, vector
-from PrepareRegimentSurveyMaterials import prepare_survey_material, prepare_texture, texture_parameter
+from PrepareRegimentSurveyMaterials import import_atlases, prepare_survey_material, prepare_texture, texture_parameter
+from RegimentRiverMaterial import RIVER_LAYER, river_inputs
 
 
 COLOR = """
@@ -79,42 +80,9 @@ if (Coast > .5)
     Land = lerp(Land, WaterColor + Ripples * float3(.012, .017, .022), Water);
     Micro = lerp(Micro, 1.0, Water);
 }
+""" + RIVER_LAYER + """
 return Land * Micro;
 """
-
-
-def import_atlases(names=()):
-    directory = scripts.parent / "SourceAssets" / "Terrain" / "SurveyMaps"
-    sources = ([directory / f"T_Survey_{name}_Albedo.png" for name in names]
-               if names else sorted(directory.glob("T_Survey_*_Albedo.png")))
-    if not sources:
-        raise FileNotFoundError(f"Bake the battlefield surveys first: {directory}")
-    tasks = []
-    for source in sources:
-        if not source.is_file():
-            raise FileNotFoundError(source)
-        task = unreal.AssetImportTask()
-        for key, value in {
-            "filename": str(source), "destination_path": DIRECTORY,
-            "automated": True, "replace_existing": True, "save": False,
-        }.items():
-            task.set_editor_property(key, value)
-        tasks.append(task)
-    TOOLS.import_asset_tasks(tasks)
-    for source in sources:
-        path = f"{DIRECTORY}/{source.stem}"
-        texture = ASSETS.load_asset(path)
-        if not isinstance(texture, unreal.Texture2D):
-            raise RuntimeError(f"Texture import failed for {path}")
-        for key, value in {
-            "address_x": unreal.TextureAddress.TA_CLAMP, "address_y": unreal.TextureAddress.TA_CLAMP,
-            "srgb": True, "mip_gen_settings": unreal.TextureMipGenSettings.TMGS_FROM_TEXTURE_GROUP,
-            "power_of_two_mode": unreal.TexturePowerOfTwoSetting.STRETCH_TO_POWER_OF_TWO,
-        }.items():
-            texture.set_editor_property(key, value)
-        if not ASSETS.save_loaded_asset(texture):
-            raise RuntimeError(f"Could not save {path}")
-    unreal.log(f"Imported {len(sources)} battlefield surveys")
 
 
 def prepare_mapped_ground():
@@ -147,7 +115,7 @@ def prepare_mapped_ground():
         ("Valley", scalar(material, "ValleyLandscape", 0., 1080), ""),
         ("Lake", scalar(material, "LakeLandscape", 0., 1200), ""),
         ("Coast", scalar(material, "CoastLandscape", 0., 1320), ""),
-    ])
+    ] + river_inputs(material))
     connect(color, unreal.MaterialProperty.MP_BASE_COLOR)
     connect(scalar(material, "Roughness", .89, 1080), unreal.MaterialProperty.MP_ROUGHNESS)
     connect(scalar(material, "Specular", .12, 1200), unreal.MaterialProperty.MP_SPECULAR)
@@ -163,7 +131,7 @@ def prepare_mapped_ground():
 
 if __name__ == "__main__":
     import_atlases()
-    borodino = prepare_texture("T_Survey_Borodino_Albedo", unreal.TextureAddress.TA_CLAMP)
+    borodino = ASSETS.load_asset(f"{DIRECTORY}/T_Survey_Borodino_Albedo")
     detail = prepare_texture("T_Survey_DryGrassDetail", unreal.TextureAddress.TA_MIRROR)
     prepare_mapped_ground()
     prepare_survey_material(borodino, detail)

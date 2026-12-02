@@ -8,9 +8,11 @@ import unreal
 scripts = Path(__file__).resolve().parent
 sys.path.insert(0, str(scripts))
 from PrepareRegimentTerrainMaterials import ASSETS, DIRECTORY, EDITOR, TOOLS, connect, custom, expression, scalar, vector
+from RegimentRiverMaterial import RIVER_LAYER, river_inputs
 
 
 ART = scripts.parent / "SourceAssets" / "Terrain"
+ATLAS_SIZE = (4096, 2048)
 SURVEY_COLOR = """
 struct SurveyPaint
 {
@@ -122,7 +124,12 @@ if (ShoreEnabled > .5)
         return lerp(Shallow, Deep, smoothstep(0.0, 810.0, -Shore));
     }
 }
-return lerp(Meadow, PackedEarth, PackedSoil) * LocalContrast;
+float3 Land = lerp(Meadow, PackedEarth, PackedSoil);
+float Micro = LocalContrast;
+float MiddleGrain = MidGrain;
+float2 Outside = max(abs(Map / Span) - .5, 0.0);
+""" + RIVER_LAYER + """
+return Land * Micro;
 """
 
 
@@ -132,6 +139,14 @@ def prepare_texture(name, address):
         source = ART / f"{name}.png"
         if not source.is_file():
             raise FileNotFoundError(source)
+        with source.open("rb") as png:
+            header = png.read(24)
+        if len(header) != 24 or header[:8] != bytes.fromhex("89504e470d0a1a0a") or header[12:16] != b"IHDR":
+            raise RuntimeError(f"Texture import failed for {source}: expected a PNG image")
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if (width, height) != ATLAS_SIZE:
+            raise RuntimeError(f"Unexpected atlas resolution {(width, height)} for {source}")
         task = unreal.AssetImportTask()
         for key, value in {
             "filename": str(source), "destination_path": DIRECTORY,
@@ -151,6 +166,55 @@ def prepare_texture(name, address):
     if not ASSETS.save_loaded_asset(texture):
         raise RuntimeError(f"Unable to save {path}")
     return texture
+
+
+def import_atlases(names=()):
+    directory = ART / "SurveyMaps"
+    sources = ([directory / f"T_Survey_{name}_Albedo.png" for name in names]
+               if names else sorted(directory.glob("T_Survey_*_Albedo.png")))
+    if not sources:
+        raise FileNotFoundError(f"Bake the battlefield surveys first: {directory}")
+    for source in sources:
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        with source.open("rb") as png:
+            header = png.read(24)
+        if len(header) != 24 or header[:8] != bytes.fromhex("89504e470d0a1a0a") or header[12:16] != b"IHDR":
+            raise RuntimeError(f"Texture import failed for {source}: expected a PNG image")
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if (width, height) != ATLAS_SIZE:
+            raise RuntimeError(f"Unexpected atlas resolution {(width, height)} for {source}")
+
+    textures = []
+    for source in sources:
+        task = unreal.AssetImportTask()
+        for key, value in {
+            "filename": str(source), "destination_path": DIRECTORY,
+            "automated": True, "replace_existing": True, "save": False,
+        }.items():
+            task.set_editor_property(key, value)
+        TOOLS.import_asset_tasks([task])
+        path = f"{DIRECTORY}/{source.stem}.{source.stem}"
+        texture = next((asset for asset in task.get_objects()
+                        if isinstance(asset, unreal.Texture2D) and asset.get_path_name() == path), None)
+        if texture is None:
+            raise RuntimeError(f"Texture import failed for {path} from {source}")
+        for key, value in {
+            "address_x": unreal.TextureAddress.TA_CLAMP, "address_y": unreal.TextureAddress.TA_CLAMP,
+            "srgb": True, "mip_gen_settings": unreal.TextureMipGenSettings.TMGS_SHARPEN2,
+            "max_texture_size": ATLAS_SIZE[0],
+            "power_of_two_mode": unreal.TexturePowerOfTwoSetting.STRETCH_TO_POWER_OF_TWO,
+        }.items():
+            texture.set_editor_property(key, value)
+        size = (texture.blueprint_get_size_x(), texture.blueprint_get_size_y())
+        if size != ATLAS_SIZE:
+            raise RuntimeError(f"Unexpected atlas resolution {size} for {path}")
+        if not ASSETS.save_loaded_asset(texture):
+            raise RuntimeError(f"Could not save {path}")
+        textures.append(texture)
+        unreal.log(f"Imported {source.stem}: {size[0]} x {size[1]}")
+    return textures
 
 
 def texture_parameter(material, name, texture, y):
@@ -185,7 +249,7 @@ def prepare_survey_material(atlas, detail):
         ("RiverRectB", vector(material, "RiverRectB", (0., 0., 0.), 1170), "RGBA"),
         ("RiverRectC", vector(material, "RiverRectC", (0., 0., 0.), 1260), "RGBA"),
         ("Time", expression(material, unreal.MaterialExpressionTime, -620, 1350), ""),
-    ])
+    ] + river_inputs(material))
     connect(color, unreal.MaterialProperty.MP_BASE_COLOR)
     connect(scalar(material, "Roughness", .86, 860), unreal.MaterialProperty.MP_ROUGHNESS)
     connect(scalar(material, "Specular", .12, 970), unreal.MaterialProperty.MP_SPECULAR)
@@ -196,6 +260,6 @@ def prepare_survey_material(atlas, detail):
 
 
 if __name__ == "__main__":
-    atlas = prepare_texture("T_Survey_Borodino_Albedo", unreal.TextureAddress.TA_CLAMP)
+    atlas, = import_atlases(("Borodino",))
     detail = prepare_texture("T_Survey_DryGrassDetail", unreal.TextureAddress.TA_MIRROR)
     prepare_survey_material(atlas, detail)

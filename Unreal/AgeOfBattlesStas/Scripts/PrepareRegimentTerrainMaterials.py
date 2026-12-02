@@ -47,6 +47,26 @@ float Grain = (sin(Grains.x + sin(Grains.y)) * cos(Grains.y * 1.22));
 Grain *= 1.0 - smoothstep(.28, 1.25, length(fwidth(Grains)));
 float3 Dirt = Soil * (.96 + .095 * Patch + .065 * Grain - .15 * Rut);
 float3 Color = lerp(Dirt, Verge * (.89 + .14 * Patch), max(Shoulder, Center * .24));
+if (TrackDetail > .5)
+{
+    // Wide compacted lanes retain their tone after the narrow wheel ruts become subpixel.
+    float TrackOffset = abs(Across - (.43 + .035 * Patch));
+    float EdgeAA = max(.018, fwidth(Across));
+    float Worn = 1.0 - smoothstep(.105, .205 + EdgeAA, TrackOffset);
+    float RutLine = (1.0 - smoothstep(.023, .074 + EdgeAA, TrackOffset)) *
+                    (1.0 - smoothstep(.055, .23, EdgeAA));
+    float2 Pebble = P * .048;
+    float2 Cell = floor(Pebble);
+    float2 Blend = frac(Pebble);
+    Blend *= Blend * (3.0 - 2.0 * Blend);
+    float4 Hash = frac(sin(dot(Cell, float2(127.1, 311.7)) + float4(0., 127.1, 311.7, 438.8)) * 43758.5453);
+    float Gravel = lerp(lerp(Hash.x, Hash.y, Blend.x), lerp(Hash.z, Hash.w, Blend.x), Blend.y) - .5;
+    Gravel *= 1.0 - smoothstep(.30, 1.32, length(fwidth(Pebble)));
+    float3 Roadbed = Soil * (.97 + .13 * Patch + .19 * Gravel + .06 * Grain);
+    Roadbed *= 1.14 - .22 * Worn - .20 * RutLine;
+    float GrassStrip = (1.0 - smoothstep(.05, .20, Across)) * (.26 + .15 * Patch);
+    Color = lerp(Roadbed, Verge * (.86 + .15 * Patch), max(Shoulder, GrassStrip));
+}
 return float4(Color, 1.0 - smoothstep(.84, 1.03, BrokenEdge));
 """
 
@@ -132,6 +152,7 @@ def road(material):
         ("Origin", origin, "RGB"),
         ("Soil", vector(material, "RoadSoil", (.29, .24, .16), 410), "RGB"),
         ("Verge", vector(material, "RoadVerge", (.22, .26, .13), 550), "RGB"),
+        ("TrackDetail", scalar(material, "RoadTrackDetail", 0., 650), ""),
     ])
     rgb = expression(material, unreal.MaterialExpressionComponentMask, 0, -25, r=True, g=True, b=True, a=False)
     alpha = expression(material, unreal.MaterialExpressionComponentMask, 0, 175, r=False, g=False, b=False, a=True)
@@ -167,9 +188,10 @@ def river(material):
     connect(alpha, unreal.MaterialProperty.MP_ROUGHNESS)
 
 
-def prepare(name, build, base_color_code=None):
+def prepare(name, build, base_color_code=None, *, rebuild=False):
     path = f"{DIRECTORY}/{name}"
-    if ASSETS.does_asset_exist(path):
+    exists = ASSETS.does_asset_exist(path)
+    if exists and not rebuild:
         if base_color_code is not None:
             material = ASSETS.load_asset(path)
             node = EDITOR.get_material_property_input_node(material, unreal.MaterialProperty.MP_BASE_COLOR)
@@ -182,9 +204,12 @@ def prepare(name, build, base_color_code=None):
                     raise RuntimeError(f"Could not save {path}")
         return
 
-    material = TOOLS.create_asset(name, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
+    material = ASSETS.load_asset(path) if exists else TOOLS.create_asset(
+        name, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
     if not material:
         raise RuntimeError(f"Could not create {path}")
+    if exists:
+        EDITOR.delete_all_material_expressions(material)
     material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
     build(material)
@@ -201,4 +226,4 @@ def prepare(name, build, base_color_code=None):
 if __name__ == "__main__":
     prepare("M_RegimentTerrain", ground, GROUND_COLOR)
     prepare("M_RegimentRiver", river)
-    prepare("M_RegimentRoad", road)
+    prepare("M_RegimentRoad", road, rebuild=True)
