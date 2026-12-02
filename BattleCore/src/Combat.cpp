@@ -300,6 +300,13 @@ class TacticalArchery {
         return along > 0.f && along < length_squared;
     }
 
+    bool CrossesFormationFrontage(Vec3 from, Vec3 line, float length_squared, const UnitState &member) const {
+        return std::ranges::any_of(units_[UnitIndex(member)].formation_neighbors, [&](const auto *neighbor) {
+            return neighbor && CrossesOccupiedFrontage(from, line, length_squared,
+                                                       member.pose.position, neighbor->pose.position);
+        });
+    }
+
     bool InContact(const UnitState &unit) {
         auto &cached = units_[UnitIndex(unit)].in_contact;
         if (!cached)
@@ -338,7 +345,7 @@ class TacticalArchery {
     }
 
     FireLaneMask AssessLane(const UnitState &shooter, Vec3 point, const UnitState *target,
-                            int32_t team, RangedAim &aim) {
+                            int32_t team, RangedAim &aim, const UnitState **last_frontage = nullptr) {
         const bool siege = IsSiegeEngine(shooter.platform);
         const bool catapult = shooter.platform == BattlePlatform::Catapult;
         const bool musket = IsMusket(shooter);
@@ -365,6 +372,13 @@ class TacticalArchery {
             return terrain.shooting_modifier ? FireLaneMask::Cover : FireLaneMask::Clear;
         }
         const float lane_padding = musket ? std::max(max_radius_, LinkOccupiedNeighbors()) : max_radius_;
+        // A musket's occupied-frontage blocker is definitive. Within one search the
+        // shooter, formation links and positions stay fixed, but each endpoint still
+        // needs both the frontage test and the original spatial candidate filter.
+        if (last_frontage && *last_frontage &&
+            CrossesFormationFrontage(from, line, length_squared, **last_frontage) &&
+            index_.IndexedPointInSegment(from, Ground(point), lane_padding, Ground((*last_frontage)->pose.position)))
+            return FireLaneMask::Friendly;
         index_.QuerySegmentPayloadsInto(from, Ground(point), lane_padding, lane_);
         const auto *regiment = world_.scenario.rules.mixed_rank_tactics && !siege &&
             shooter.archer && shooter.platform == BattlePlatform::None &&
@@ -391,11 +405,11 @@ class TacticalArchery {
             if (friendly.id == shooter.id || (target && friendly.id == target->id) || (!ally && !siege))
                 continue;
             if (musket && friendly.regiment != shooter.regiment &&
-                std::ranges::any_of(units_[index].formation_neighbors, [&](const auto *neighbor) {
-                    return neighbor && CrossesOccupiedFrontage(from, line, length_squared,
-                                                               friendly.pose.position, neighbor->pose.position);
-                }))
+                CrossesFormationFrontage(from, line, length_squared, friendly)) {
+                if (last_frontage)
+                    *last_frontage = &friendly;
                 return FireLaneMask::Friendly;
+            }
             const Vec3 offset = Ground(friendly.pose.position) - from;
             const float t = length_squared > 0.f ? Dot(line, offset) / length_squared : 0.f;
             const Vec3 separation = offset - line * t;
@@ -443,11 +457,12 @@ class TacticalArchery {
                contact_.RangedTargetAllowed(target, shooter.skirmisher);
     }
 
-    RangedAim AimAt(const UnitState &shooter, const UnitState &target, int32_t team) {
+    RangedAim AimAt(const UnitState &shooter, const UnitState &target, int32_t team,
+                    const UnitState **last_frontage = nullptr) {
         if (!SelectableTarget(shooter, target, team))
             return {};
         RangedAim aim;
-        AssessLane(shooter, target.pose.position, &target, team, aim);
+        AssessLane(shooter, target.pose.position, &target, team, aim, last_frontage);
         return aim;
     }
 
@@ -694,6 +709,8 @@ class TacticalArchery {
         // A safe shot is preferred. Within either class, honor orders, then range and ID.
         RangedAim result;
         TargetRank best;
+        const UnitState *last_frontage = nullptr;
+        const auto frontage_cache = IsMusket(shooter) ? &last_frontage : nullptr;
         const bool field_gun = shooter.platform == BattlePlatform::FieldGun;
         const float cosine_half_arc = IsSiegeEngine(shooter.platform) ? SiegeArcCosine : InfantryArcCosine;
         const auto forward = Forward(shooter.pose.yaw);
@@ -730,7 +747,7 @@ class TacticalArchery {
             }
             if (result.target && rank >= best)
                 continue;
-            if (auto aim = AimAt(shooter, target, team); aim.target) {
+            if (auto aim = AimAt(shooter, target, team, frontage_cache); aim.target) {
                 result = aim;
                 best = rank;
             }

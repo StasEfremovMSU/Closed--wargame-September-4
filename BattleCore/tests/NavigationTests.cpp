@@ -71,6 +71,32 @@ TEST_CASE("navigation.spatial_segment_filters_long_and_extreme_diagonals") {
     index.QuerySegmentPayloadsInto({largest, -largest, 0.f}, {-largest, largest, 0.f}, .25f, result);
     CHECK(result == std::vector<size_t>{2, 5});
 }
+TEST_CASE("navigation.cached_segment_point_matches_the_full_index_query") {
+    const std::vector<UnitPosition> positions{
+        {{1}, {0, 0, 35}, 0, 0},
+        {{2}, {0, -1, 0}, 0, 1},
+        {{3}, {1, 2, 0}, 0, 2},
+        {{4}, {1.0001f, 2, 0}, 0, 3},
+        {{5}, {-1.0e10f, 0, 0}, 1, 4},
+        {{6}, {0, 0, std::numeric_limits<float>::infinity()}, 1, 5},
+    };
+    const auto verify = [&](std::span<const UnitPosition> indexed, Vec3 from, Vec3 to, float padding) {
+        SpatialIndex index(1.f);
+        index.Rebuild(indexed);
+        std::vector<size_t> payloads;
+        index.QuerySegmentPayloadsInto(from, to, padding, payloads);
+        for (const auto &point : indexed)
+            CHECK(index.IndexedPointInSegment(from, to, padding, point.position) ==
+                  std::ranges::binary_search(payloads, point.payload_index));
+    };
+    const auto local = std::span{positions}.first(4);
+    verify(local, {0, 0, 5}, {0, 6, 0}, 1.f);
+    verify(local, {0, 6, 0}, {0, 0, 5}, 1.f);
+    verify(local, {0, -1, 0}, {0, -1, 0}, 0.f);
+    verify(local, {0, 0, 0}, {6, 0, 0}, -1.f);
+    verify(positions, {0, 0, 0}, {0, 6, 0}, 1.f);
+    verify(positions, {-1.0e10f, 0, 0}, {0, 0, 0}, 1.f);
+}
 TEST_CASE("navigation.footprint_corridor") {
     std::vector<Obstacle> wall{{-1, -100, 1, -1}, {-1, 1, 1, 100}};
     GridNavigationService nav(wall, 1, 40, 40, {-20, -20, 0});

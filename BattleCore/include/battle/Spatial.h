@@ -41,5 +41,7 @@ class SpatialIndex {
     void QueryRadiusPayloadsUnorderedInto(Vec3, float, std::vector<size_t> &) const;
     // Returns unique payloads in ascending order for points inside the XY capsule.
     void QuerySegmentPayloadsInto(Vec3 a, Vec3 b, float padding, std::vector<size_t> &out) const;
+    // Tests whether the same query would visit a point already supplied to Rebuild.
+    bool IndexedPointInSegment(Vec3 a, Vec3 b, float padding, Vec3 indexed_position) const;
 };
 } // namespace battle

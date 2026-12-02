@@ -10,6 +10,66 @@ int64_t Cell(double x, float scale) {
 uint64_t Key(int64_t x, int64_t y) {
     return (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
 }
+struct SegmentCapsule {
+    bool swapped_axes;
+    double ax, ay, bx, by, dx, dy, determinant, radius, radius2, line_limit, y_padding, slope;
+
+    SegmentCapsule(Vec3 a, Vec3 b, float padding)
+        : swapped_axes(std::abs(double(b.y) - a.y) > std::abs(double(b.x) - a.x)), radius(padding) {
+        if (swapped_axes) {
+            std::swap(a.x, a.y);
+            std::swap(b.x, b.y);
+        }
+        if (a.x > b.x)
+            std::swap(a, b);
+        ax = a.x;
+        ay = a.y;
+        bx = b.x;
+        by = b.y;
+        dx = bx - ax;
+        dy = by - ay;
+        determinant = ax * by - ay * bx;
+        radius2 = radius * radius;
+        line_limit = radius2 * (dx * dx + dy * dy);
+        // Keep inclusive cell bounds even when interpolation rounds at a grid line.
+        const double rounding = 8 * std::numeric_limits<double>::epsilon() * std::max(std::abs(ay), std::abs(by));
+        y_padding = radius + rounding;
+        slope = dx > 0 ? dy / dx : 0;
+    }
+
+    bool Contains(Vec3 p) const {
+        const double x = swapped_axes ? p.y : p.x;
+        const double y = swapped_axes ? p.x : p.y;
+        const double from_ax = x - ax, from_ay = y - ay;
+        if (from_ax * dx + from_ay * dy <= 0)
+            return from_ax * from_ax + from_ay * from_ay <= radius2;
+        const double from_bx = x - bx, from_by = y - by;
+        if (from_bx * dx + from_by * dy >= 0)
+            return from_bx * from_bx + from_by * from_by <= radius2;
+        // The line equation preserves small offsets even when the endpoints are far away.
+        const double cross = dx * y - dy * x + determinant;
+        return cross * cross <= line_limit;
+    }
+
+    std::pair<int64_t, int64_t> Columns(float cell_m) const {
+        return {Cell(ax - radius, cell_m), Cell(bx + radius, cell_m)};
+    }
+
+    bool ScansAll(int64_t x0, int64_t x1, float cell_m, bool unbounded) const {
+        const double column_cells = 3 + 2 * (radius + y_padding) / cell_m;
+        return unbounded || x0 == -CellLimit || x1 == CellLimit ||
+               double(x1 - x0 + 1) * column_cells > 100000;
+    }
+
+    std::pair<int64_t, int64_t> Rows(int64_t x, float cell_m) const {
+        // Points in this slab can be close to the segment up to radius away along X.
+        const double lo = std::max(ax, double(x) * cell_m - radius);
+        const double hi = std::min(bx, double(x + 1) * cell_m + radius);
+        const double y_lo = ay + (lo - ax) * slope, y_hi = ay + (hi - ax) * slope;
+        return {Cell(std::min(y_lo, y_hi) - y_padding, cell_m),
+                Cell(std::max(y_lo, y_hi) + y_padding, cell_m)};
+    }
+};
 } // namespace
 void SpatialIndex::Rebuild(std::span<const UnitPosition> input) {
     all_.assign(input.begin(), input.end());
@@ -124,67 +184,49 @@ void SpatialIndex::QuerySegmentPayloadsInto(Vec3 a, Vec3 b, float padding, std::
         return;
 
     // Scan along the dominant axis so each cell column covers a short section of the segment.
-    const bool swapped_axes = std::abs(double(b.y) - a.y) > std::abs(double(b.x) - a.x);
-    if (swapped_axes) {
-        std::swap(a.x, a.y);
-        std::swap(b.x, b.y);
-    }
-    if (a.x > b.x)
-        std::swap(a, b);
-    const double ax = a.x, ay = a.y, bx = b.x, by = b.y;
-    const double dx = bx - ax, dy = by - ay;
-    const double determinant = ax * by - ay * bx;
-    const double radius = padding, radius2 = radius * radius;
-    const double line_limit = radius2 * (dx * dx + dy * dy);
+    const SegmentCapsule query(a, b, padding);
     auto consider = [&](const UnitPosition &point) {
-        const double x = swapped_axes ? point.position.y : point.position.x;
-        const double y = swapped_axes ? point.position.x : point.position.y;
-        const double from_ax = x - ax, from_ay = y - ay;
-        const double from_bx = x - bx, from_by = y - by;
-        bool inside;
-        if (from_ax * dx + from_ay * dy <= 0)
-            inside = from_ax * from_ax + from_ay * from_ay <= radius2;
-        else if (from_bx * dx + from_by * dy >= 0)
-            inside = from_bx * from_bx + from_by * from_by <= radius2;
-        else {
-            // The line equation preserves small offsets even when the endpoints are far away.
-            const double cross = dx * y - dy * x + determinant;
-            inside = cross * cross <= line_limit;
-        }
-        if (inside)
+        if (query.Contains(point.position))
             out.push_back(point.payload_index);
     };
 
-    const auto x0 = Cell(ax - radius, cell_m_), x1 = Cell(bx + radius, cell_m_);
-    // Keep inclusive cell bounds even when interpolation rounds at a grid line.
-    const double rounding = 8 * std::numeric_limits<double>::epsilon() * std::max(std::abs(ay), std::abs(by));
-    const double y_padding = radius + rounding;
-    const double column_cells = 3 + 2 * (radius + y_padding) / cell_m_;
-    if (unbounded_cells_ || x0 == -CellLimit || x1 == CellLimit ||
-        double(x1 - x0 + 1) * column_cells > 100000) {
+    const auto [x0, x1] = query.Columns(cell_m_);
+    if (query.ScansAll(x0, x1, cell_m_, unbounded_cells_)) {
         for (const auto &point : all_)
             if (Finite(point.position))
                 consider(point);
     } else {
-        const double slope = dx > 0 ? dy / dx : 0;
         for (auto x = x0; x <= x1; ++x) {
-            // Points in this slab can be close to the segment up to radius away along X.
-            const double lo = std::max(ax, double(x) * cell_m_ - radius);
-            const double hi = std::min(bx, double(x + 1) * cell_m_ + radius);
-            const double y_lo = ay + (lo - ax) * slope, y_hi = ay + (hi - ax) * slope;
-            const auto y0 = Cell(std::min(y_lo, y_hi) - y_padding, cell_m_);
-            const auto y1 = Cell(std::max(y_lo, y_hi) + y_padding, cell_m_);
+            const auto [y0, y1] = query.Rows(x, cell_m_);
             for (auto y = y0; y <= y1; ++y) {
-                const auto cell = cells_.find(swapped_axes ? Key(y, x) : Key(x, y));
+                const auto cell = cells_.find(query.swapped_axes ? Key(y, x) : Key(x, y));
                 if (cell != cells_.end())
                     for (auto i : cell->second)
                         consider(all_[i]);
             }
         }
     }
+
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
 }
+bool SpatialIndex::IndexedPointInSegment(Vec3 a, Vec3 b, float padding, Vec3 p) const {
+    if (cells_.empty() || !Finite(a) || !Finite(b) || !Finite(p) || !std::isfinite(padding) || padding < 0)
+        return false;
+    const SegmentCapsule query(a, b, padding);
+    if (!query.Contains(p))
+        return false;
+    const auto [x0, x1] = query.Columns(cell_m_);
+    if (query.ScansAll(x0, x1, cell_m_, unbounded_cells_))
+        return true;
+    const auto x = Cell(query.swapped_axes ? p.y : p.x, cell_m_);
+    if (x < x0 || x > x1)
+        return false;
+    const auto [y0, y1] = query.Rows(x, cell_m_);
+    const auto y = Cell(query.swapped_axes ? p.x : p.y, cell_m_);
+    return y >= y0 && y <= y1;
+}
+
 template <class Value, class Projection>
 void SpatialIndex::QueryRadiusValuesInto(Vec3 p, float radius, std::vector<Value> &out,
                                          Projection project, std::optional<int32_t> excluded_team, bool ordered) const {
