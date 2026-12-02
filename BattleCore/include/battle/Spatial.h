@@ -39,5 +39,7 @@ class SpatialIndex {
                                  std::optional<int32_t> excluded_team = {}) const;
     // Returns one entry per indexed point, with no order or deduplication guarantee.
     void QueryRadiusPayloadsUnorderedInto(Vec3, float, std::vector<size_t> &) const;
+    // Returns unique payloads in ascending order for points inside the XY capsule.
+    void QuerySegmentPayloadsInto(Vec3 a, Vec3 b, float padding, std::vector<size_t> &out) const;
 };
 } // namespace battle

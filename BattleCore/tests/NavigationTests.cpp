@@ -3,6 +3,7 @@
 #include "battle/Formation.h"
 #include "battle/Spatial.h"
 #include "doctest.h"
+#include <limits>
 using namespace battle;
 TEST_CASE("navigation.spatial_updates_and_edges") {
     SpatialIndex index;
@@ -17,6 +18,58 @@ TEST_CASE("navigation.spatial_updates_and_edges") {
     p[0].position = {50, 50, 0};
     index.Rebuild(p);
     CHECK(index.QueryRadius({10, 10, 0}, 1).empty());
+}
+TEST_CASE("navigation.spatial_segment_returns_unique_payloads_inside_the_ground_capsule") {
+    SpatialIndex index(1.f);
+    const std::vector<UnitPosition> positions{
+        {{1}, {2.f, 1.f, 20.f}, 0, 7},
+        {{2}, {-1.f, 0.f, 0.f}, 0, 9},
+        {{3}, {4.f, -.5f, -20.f}, 1, 7},
+        {{4}, {7.f, 0.f, 0.f}, 1, 2},
+        {{5}, {6.8f, .8f, 0.f}, 1, 3},
+        {{6}, {3.f, 1.01f, 0.f}, 0, 4},
+    };
+    index.Rebuild(positions);
+    std::vector<size_t> result{99};
+    index.QuerySegmentPayloadsInto({0, 0, 35}, {6, 0, -35}, 1.f, result);
+    CHECK(result == std::vector<size_t>{2, 7, 9});
+    index.QuerySegmentPayloadsInto({6, 0, -35}, {0, 0, 35}, 1.f, result);
+    CHECK(result == std::vector<size_t>{2, 7, 9});
+}
+TEST_CASE("navigation.spatial_segment_handles_degenerate_and_invalid_queries") {
+    SpatialIndex index;
+    const auto infinity = std::numeric_limits<float>::infinity();
+    const std::vector<UnitPosition> positions{
+        {{1}, {0, 0, 50}, 0, 3}, {{2}, {0, 1, 0}, 0, 2}, {{3}, {infinity, 0, 0}, 0, 1},
+    };
+    index.Rebuild(positions);
+    std::vector<size_t> result;
+    index.QuerySegmentPayloadsInto({0, 0, 1}, {0, 0, -1}, 0.f, result);
+    CHECK(result == std::vector<size_t>{3});
+    index.QuerySegmentPayloadsInto({}, {}, -1.f, result);
+    CHECK(result.empty());
+    result.push_back(99);
+    index.QuerySegmentPayloadsInto({infinity, 0, 0}, {}, 1.f, result);
+    CHECK(result.empty());
+    result.push_back(99);
+    index.QuerySegmentPayloadsInto({}, {}, infinity, result);
+    CHECK(result.empty());
+}
+TEST_CASE("navigation.spatial_segment_filters_long_and_extreme_diagonals") {
+    const std::vector<UnitPosition> positions{
+        {{1}, {-301.f, 301.f, 0.f}, 0, 5},
+        {{2}, {900.f, -899.75f, 0.f}, 0, 2},
+        {{3}, {800.f, 800.f, 0.f}, 0, 1},
+        {{4}, {0.f, .75f, 0.f}, 0, 6},
+    };
+    SpatialIndex index(1.f);
+    index.Rebuild(positions);
+    std::vector<size_t> result;
+    index.QuerySegmentPayloadsInto({-1500.f, 1500.f, 0.f}, {1500.f, -1500.f, 0.f}, .25f, result);
+    CHECK(result == std::vector<size_t>{2, 5});
+    const auto largest = std::numeric_limits<float>::max();
+    index.QuerySegmentPayloadsInto({largest, -largest, 0.f}, {-largest, largest, 0.f}, .25f, result);
+    CHECK(result == std::vector<size_t>{2, 5});
 }
 TEST_CASE("navigation.footprint_corridor") {
     std::vector<Obstacle> wall{{-1, -100, 1, -1}, {-1, 1, 1, 100}};

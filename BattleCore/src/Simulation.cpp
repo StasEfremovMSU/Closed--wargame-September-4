@@ -245,7 +245,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     }
     std::vector<BattleEvent> attacks;
     BuildCombatEvents(w, attacks, &w.neighbor_checks, contact ? &*contact : nullptr, moving_siege,
-                      field_gun_shot ? &*field_gun_shot : nullptr);
+                      field_gun_shot ? &*field_gun_shot : nullptr, profile);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
     CompleteArtillerySupply(w);

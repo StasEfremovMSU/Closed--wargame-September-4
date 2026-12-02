@@ -2,6 +2,7 @@
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
+#include "battle/Simulation.h"
 #include "battle/command/Services.h"
 #include "ArmyStaff.h"
 #include "ArtillerySupply.h"
@@ -226,6 +227,12 @@ class TacticalArchery {
     using TargetRank = std::tuple<bool, int, float, size_t>;
     std::vector<TargetRank> artillery_targets_;
 
+    struct FrontFile {
+        const UnitState *shooter{};
+        std::optional<RangedAim> aim;
+    };
+    std::vector<std::vector<FrontFile>> fronts_;
+
     size_t UnitIndex(const UnitState &unit) const {
         return size_t(&unit - world_.units.data());
     }
@@ -358,7 +365,7 @@ class TacticalArchery {
             return terrain.shooting_modifier ? FireLaneMask::Cover : FireLaneMask::Clear;
         }
         const float lane_padding = musket ? std::max(max_radius_, LinkOccupiedNeighbors()) : max_radius_;
-        index_.QueryRadiusPayloadsInto(from + line * .5f, length * .5f + lane_padding, lane_);
+        index_.QuerySegmentPayloadsInto(from, Ground(point), lane_padding, lane_);
         const auto *regiment = world_.scenario.rules.mixed_rank_tactics && !siege &&
             shooter.archer && shooter.platform == BattlePlatform::None &&
             shooter.troop != UnitTroop::Mounted && shooter.control == ControlMode::FormationControlled &&
@@ -605,6 +612,58 @@ class TacticalArchery {
         if (InContact(gun) || Distance(gun.pose.position, target.pose.position) > gun.weapon.range)
             return {};
         return AimAt(gun, target, team);
+    }
+
+    RangedAim PickForFile(const UnitState &shooter, const RegimentState *regiment, int32_t team,
+                         uint64_t *checks, StepProfile *profile) {
+        // A straight, formed front shares one sightline. Detached shooters, crews and
+        // rear ranks (including lofted bows) retain their own weapon and lane rules.
+        if (!regiment || regiment->formation.shape != FormationShape::Rectangle || regiment->loose_skirmish ||
+            shooter.platform != BattlePlatform::None || !IsFormationFrontRank(*regiment, shooter) ||
+            !IsAtFormationPost(*regiment, shooter))
+            return Pick(shooter, regiment, team, checks);
+        if (InContact(shooter))
+            return {};
+
+        if (fronts_.empty())
+            fronts_.resize(world_.regiments.size());
+        auto &front = fronts_[size_t(regiment - world_.regiments.data())];
+        if (front.empty()) {
+            front.resize(std::min<size_t>(regiment->formation.columns, regiment->slots.size()));
+            for (const auto id : regiment->units) {
+                const auto *member = FindUnit(world_, id);
+                if (member && member->slot_index < front.size() && IsAtFormationPost(*regiment, *member) &&
+                    member->platform == BattlePlatform::None && (member->archer || member->ranged_attack))
+                    front[member->slot_index].shooter = member;
+            }
+        }
+        constexpr size_t section_width = 5;
+        const size_t first = shooter.slot_index / section_width * section_width;
+        const size_t end = std::min(first + section_width, front.size());
+        // An empty middle file is covered by the nearest compatible figure. Reload
+        // and ammunition affect the ability to shoot, not the ability to observe.
+        auto representative = size_t(shooter.slot_index);
+        size_t closest = 2 * section_width;
+        for (size_t file = first; file < end; ++file) {
+            const auto *member = front[file].shooter;
+            if (!member || member->ranged_weapon != shooter.ranged_weapon ||
+                FiringWeapon(*member).range != FiringWeapon(shooter).range)
+                continue;
+            const auto distance = size_t(std::abs(int(2 * (file - first)) - int(end - first - 1)));
+            if (distance < closest) {
+                closest = distance;
+                representative = file;
+            }
+        }
+        if (profile)
+            ++profile->front_rank_aim_requests;
+        auto &file = front[representative];
+        if (!file.aim) {
+            if (profile)
+                ++profile->front_rank_aim_searches;
+            file.aim = Pick(*file.shooter, regiment, team, checks);
+        }
+        return *file.aim;
     }
 
     RangedAim Pick(const UnitState &shooter, const RegimentState *regiment, int32_t team,
@@ -955,7 +1014,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
 }
 void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *checks,
                        const LocalMelee *contact, std::span<const UnitId> moving_siege,
-                       const Command *field_gun_shot) {
+                       const Command *field_gun_shot, StepProfile *profile) {
     out.clear();
     std::optional<int32_t> first_team;
     bool enemies = false;
@@ -1112,7 +1171,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const auto pick_target = [&](bool projectile, float weapon_range) -> const UnitState * {
             if (archery && projectile && aimed_fire) {
                 aim = shooter.manual ? archery->PickManualGun(u, *manual_target, shooter.team) :
-                                       archery->Pick(u, regiment, shooter.team, checks);
+                                       archery->PickForFile(u, regiment, shooter.team, checks, profile);
                 return aim.target;
             }
             if (u.control == ControlMode::PlayerControlled) {

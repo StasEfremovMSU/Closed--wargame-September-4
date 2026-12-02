@@ -69,6 +69,8 @@ void FRegimentPerfCapture::RecordStep(
     Samples.PhaseTotals.movement_ms += Profile.movement_ms;
     Samples.PhaseTotals.targeting_ms += Profile.targeting_ms;
     Samples.PhaseTotals.commit_ms += Profile.commit_ms;
+    Samples.PhaseTotals.front_rank_aim_requests += Profile.front_rank_aim_requests;
+    Samples.PhaseTotals.front_rank_aim_searches += Profile.front_rank_aim_searches;
     ++Steps;
 }
 
@@ -143,6 +145,8 @@ FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash)
             Samples.PhaseTotals.orders_ms / StepCount, Samples.PhaseTotals.movement_ms / StepCount,
             Samples.PhaseTotals.targeting_ms / StepCount, Samples.PhaseTotals.commit_ms / StepCount);
         const double PresentCount = FMath::Max(1, Samples.PresentMs.Num());
+        Summary += FString::Printf(TEXT(" front_rank_aim_requests=%llu front_rank_aim_searches=%llu"),
+            Samples.PhaseTotals.front_rank_aim_requests, Samples.PhaseTotals.front_rank_aim_searches);
         const auto& Presentation = Samples.PresentationTotals;
         Summary += FString::Printf(
             TEXT(" visibility_avg_ms=%.3f instance_submit_avg_ms=%.3f visual_projectiles_avg_ms=%.3f hud_avg_ms=%.3f ")

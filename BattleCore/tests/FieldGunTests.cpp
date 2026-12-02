@@ -248,6 +248,7 @@ TEST_CASE("combat.surviving_field_guns_fire_on_schedule_from_their_original_post
     const auto posts = battery.slots;
     REQUIRE(posts.size() == 3);
     const auto missing = battery.units[1];
+    const std::vector<UnitId> survivors{battery.units.front(), battery.units.back()};
     REQUIRE(FindUnit(world, missing)->slot_index == 1);
     battery.melee_engaged = leaving_melee;
     for (auto id : battery.units)
@@ -258,16 +259,24 @@ TEST_CASE("combat.surviving_field_guns_fire_on_schedule_from_their_original_post
     REQUIRE(Step(world, {}, {}, navigation));
     REQUIRE_FALSE(FindUnit(world, missing)->alive);
     REQUIRE(battery.units.size() == 2);
-    while (world.tick <= ready)
+    std::vector<std::pair<UnitId, Tick>> launches;
+    while (world.tick < ready + 16) {
         REQUIRE(Step(world, {}, {}, navigation));
+        for (const auto &event : world.events)
+            if (event.kind == EventKind::AttackLaunched && event.regiment == battery.id)
+                launches.emplace_back(event.source, event.tick);
+    }
+    // This battery's surviving slots fire at phases 5 and 15 of the 16-tick cycle.
+    const std::vector<std::pair<UnitId, Tick>> expected{
+        {survivors[1], ready + 4}, {survivors[0], ready + 14},
+    };
+    CHECK(launches == expected);
     CHECK(battery.slots == posts);
-    for (size_t flank = 0; flank < 2; ++flank) {
-        const auto &gun = *FindUnit(world, battery.units[flank]);
+    CHECK(battery.units == survivors);
+    for (size_t flank = 0; flank < survivors.size(); ++flank) {
+        const auto &gun = *FindUnit(world, survivors[flank]);
         CHECK(gun.slot_index == flank * 2);
         CHECK(gun.pose == posts[flank * 2]);
-        CHECK(std::ranges::any_of(world.events, [&](const auto &event) {
-            return event.kind == EventKind::AttackLaunched && event.source == gun.id;
-        }));
     }
 }
 

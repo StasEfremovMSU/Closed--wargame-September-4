@@ -88,6 +88,93 @@ TEST_CASE("combat.infantry_begin_their_first_windups_across_multiple_ticks") {
     CHECK(impact_ticks.size() >= 3);
 }
 
+TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section") {
+    auto scenario = test::Duel(16);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.linear_infantry = true;
+    for (auto &regiment : scenario.regiments)
+        regiment.formation.columns = 8;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{1})
+            continue;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Musket;
+        unit.weapon = {4.f, 80.f, 20, 4, 400.f};
+        unit.ammunition = 3;
+    }
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.tick = 2;
+    auto &first_file = *FindUnit(world, {1});
+    auto &second_file = *FindUnit(world, {2});
+    auto &first_center = *FindUnit(world, {3});
+    const auto &last_center = *FindUnit(world, {7});
+    REQUIRE(first_center.slot_index == 2);
+    REQUIRE(last_center.slot_index == 6);
+    const auto shots = [&](bool commit = false) {
+        std::vector<BattleEvent> launches;
+        BuildCombatEvents(world, launches);
+        std::map<UnitId, UnitId> targets;
+        for (const auto &event : launches)
+            if (event.projectile)
+                CHECK(targets.emplace(event.source, event.target).second);
+        if (commit)
+            CommitCombatEvents(world, launches);
+        return targets;
+    };
+
+    SUBCASE("a fully ready line searches once per section") {
+        StepProfile profile;
+        std::vector<BattleEvent> launches;
+        BuildCombatEvents(world, launches, nullptr, nullptr, {}, nullptr, &profile);
+        CHECK(profile.front_rank_aim_requests == 8);
+        CHECK(profile.front_rank_aim_searches == 2);
+    }
+    SUBCASE("a center out of ammunition still aims for teammates with independent reloads") {
+        first_center.ammunition_remaining = 0;
+        first_file.weapon.cooldown_ticks = 11;
+        second_file.ready_tick = 8;
+        const std::map<UnitId, UnitId> first_shots{
+            {{1}, {22}}, {{4}, {22}}, {{5}, {22}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}},
+        };
+        CHECK(shots(true) == first_shots);
+        CHECK(first_file.ammunition_remaining == 2);
+        CHECK(first_file.ready_tick == 13);
+        CHECK(second_file.ammunition_remaining == 3);
+        CHECK(second_file.ready_tick == 8);
+        CHECK(first_center.ammunition_remaining == 0);
+        world.tick = 8;
+        const std::map<UnitId, UnitId> second_shots{{{2}, {22}}};
+        CHECK(shots(true) == second_shots);
+        CHECK(second_file.ammunition_remaining == 2);
+        CHECK(second_file.ready_tick == 28);
+    }
+    SUBCASE("a vacant center uses the nearest lower file when both neighbors are present") {
+        first_center.alive = false;
+        const std::map<UnitId, UnitId> expected{
+            {{1}, {23}}, {{2}, {23}}, {{4}, {23}}, {{5}, {23}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}},
+        };
+        CHECK(shots() == expected);
+    }
+
+    // Close to file 3, this short wall blocks its view of the entire enemy front.
+    // Files on both sides still have a clear lane of their own.
+    const Obstacle wall{-8.5f, -3.45f, -8.3f, -2.5f, true};
+    SUBCASE("a reloading center with blocked sight holds its entire section") {
+        world.scenario.obstacles.push_back(wall);
+        first_center.ready_tick = 8;
+        const std::map<UnitId, UnitId> expected{{{6}, {18}}, {{7}, {18}}, {{8}, {18}}};
+        CHECK(shots() == expected);
+    }
+    SUBCASE("a skirmisher finds its own target beside a blocked section") {
+        world.scenario.obstacles.push_back(wall);
+        first_file.skirmisher = true;
+        const std::map<UnitId, UnitId> expected{{{1}, {24}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}}};
+        CHECK(shots() == expected);
+    }
+}
+
 TEST_CASE("combat.muskets_hold_fire_when_a_friendly_regiment_spans_the_lane") {
     auto scenario = test::Duel();
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;

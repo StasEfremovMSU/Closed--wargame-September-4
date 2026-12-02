@@ -42,8 +42,10 @@ AttackAspect ClassifyAttackAspect(const World &, const UnitState &attacker,
 void BuildCombatEvents(const World &, std::vector<BattleEvent> &,
                        uint64_t *neighbor_checks = nullptr);
 class LocalMelee;
+struct StepProfile;
 void BuildCombatEvents(const World &, std::vector<BattleEvent> &, uint64_t *neighbor_checks,
-                       const LocalMelee *, std::span<const UnitId> moving_siege, const Command *field_gun_shot);
+                       const LocalMelee *, std::span<const UnitId> moving_siege, const Command *field_gun_shot,
+                       StepProfile *profile = nullptr);
 void CommitCombatEvents(World &, std::span<const BattleEvent>);
 void UpdateMorale(World &);
 } // namespace battle
