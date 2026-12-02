@@ -1,4 +1,5 @@
 #include "RegimentFieldScenery.h"
+#include <algorithm>
 
 namespace
 {
@@ -88,6 +89,33 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         return false;
     switch (Area.feature)
     {
+    case Feature::Forest: {
+        const bool Dry = MapId == Map::Thermopylae || MapId == Map::Issus || MapId == Map::Granicus ||
+                         MapId == Map::Gaugamela || MapId == Map::Zama || MapId == Map::Dorylaeum ||
+                         MapId == Map::Chaeronea || MapId == Map::Cannae;
+        const bool Winter = MapId == Map::Narva || MapId == Map::Fraustadt || MapId == Map::Peipus;
+        const int32 Count = FMath::Clamp(FMath::RoundToInt(Long / 370.), 3, 22);
+        FRandomStream Random(GetTypeHash(Center) ^ uint32(MapId));
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const double Along = ((I + .5) / Count - .5) * .92;
+            const double Across = (I % 2 ? 1. : -1.) * Random.FRandRange(.30f, .46f);
+            const FVector2D P = Center + Size * (AlongX ? FVector2D(Along, Across) : FVector2D(Across, Along));
+            const bool Occupied = std::ranges::any_of(Areas, [&](const auto& Other) {
+                return Other.feature != Feature::Forest && P.X >= 100. * Other.min_x - 120. &&
+                       P.X <= 100. * Other.max_x + 120. && P.Y >= 100. * Other.min_y - 120. &&
+                       P.Y <= 100. * Other.max_y + 120.;
+            });
+            if (Occupied)
+                continue;
+            const FName Mesh = Winter || I % 3 == 1 ? (Dry ? TEXT("ShaleChips") : TEXT("FieldFlints"))
+                                                    : (Dry ? TEXT("DryThorn") : TEXT("HazelShrub"));
+            const double Scale = Random.FRandRange(.75f, 1.16f);
+            const double Yaw = Random.FRandRange(-180.f, 180.f);
+            Place(Mesh, FVector(P, Height(P) - 1.), Yaw, FVector(Scale));
+        }
+        return false; // Continue with the existing trees in this grove.
+    }
     case Feature::RedoubtBank:
     case Feature::RedoubtFrontBank:
         // Alesia has its own timber palisade over the shaped bank.

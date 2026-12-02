@@ -10,7 +10,7 @@ from mathutils import Vector
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'Source'))
-from field_models import collection
+from field_models import collection, field_details
 from scenery_mesh import Mesh
 from blender_surfaces import install_surfaces, fbx_colour_links
 
@@ -174,6 +174,7 @@ def main():
     plinth=Mesh()
     plinth.box((0,0,-.5),(6.2,4.45,1.),'stone')
     models['FarmPlinth']=plinth
+    models.update(field_details())
     objects={};bounds={}
     for name,mesh in models.items():
         obj=mesh.object(name,mat);objects[name]=obj

@@ -269,6 +269,88 @@ def landmark(kind):
             m.box((1.53*cos(q),1.53*sin(q),4.63),(.14,.46,1.06),'deep',q)
     return m
 
+def field_details():
+    models = {}
+
+    # Each branch forks from the same stool. Vary reach and leaf masses to leave
+    # gaps under the canopy and distinguish the silhouettes at officer height.
+    for name, count, radius, height, seed in (
+        ('HazelShrub', 7, .69, 1.26, 73),
+        ('DryThorn', 8, .83, .67, 87),
+        ('BankWillow', 6, .54, 1.04, 94),
+    ):
+        m = Mesh()
+        rng = random.Random(seed)
+        for i in range(count):
+            angle = TAU * i / count + rng.uniform(-.24, .24)
+            reach = radius * rng.uniform(.37, 1.12)
+            dx, dy = cos(angle), sin(angle)
+            top = height * rng.uniform(.56, 1.04)
+            elbow = (.42 * reach * dx, .42 * reach * dy, .33 * top)
+            tip = (reach * dx, reach * dy, .79 * top)
+            m.post((.08 * dx, .08 * dy, -.035), elbow, .036, .026, 'bark', 5)
+            m.post(elbow, tip, .027, .011, 'bark', 5)
+            if name == 'DryThorn':
+                m.post(tip, (tip[0] + .14 * dx, tip[1] + .14 * dy, top + .09),
+                       .013, .004, 'bark', 4)
+                extent, shades = (.29, .23, .17), ['leafdark', 'pine', 'leaflight']
+            elif name == 'BankWillow':
+                extent, shades = (.25, .21, .35), ['pine', 'leaf', 'leaflight']
+            else:
+                extent, shades = (.43, .37, .36), ['leafdark', 'leaf', 'leaflight']
+            m.blob(tip, extent, seed + i, shades, 6)
+            # Short lateral shoots break up the rim and fill the lower crown.
+            side = (tip[0] - .27*dy, tip[1] + .27*dx, top*.54)
+            m.post(elbow, side, .020, .008, 'bark', 4)
+            m.blob(side, tuple(.60*v for v in extent), seed*3+i, shades, 5)
+            if name == 'BankWillow':
+                for j in range(3):
+                    spread = (j-1)*.12
+                    x = tip[0] + .15*dx - spread*dy
+                    y = tip[1] + .15*dy + spread*dx
+                    z = tip[2]
+                    # Closed, folded lance leaves render from either side.
+                    m.solid([(x, y, z), (x+.13*dx-.033*dy, y+.13*dy+.033*dx, z-.11),
+                             (x+.16*dx, y+.16*dy, z-.09),
+                             (x+.13*dx+.033*dy, y+.13*dy-.033*dx, z-.11),
+                             (x+.23*dx, y+.23*dy, z-.33)],
+                            [(0,2,1),(0,3,2),(1,2,4),(2,3,4),(0,1,4,3)],
+                            ['pine','leaflight','pine','leaf','leafdark'])
+        models[name] = m
+
+    # Metre-scale footprints with partly buried bases. The shale has planar
+    # ledges, while stream pebbles and glacial fieldstones have rounded shoulders.
+    for name, stones, shades in (
+        ('FieldFlints', [(0, 0, .29, .23, .20), (.38, .08, .15, .12, .09),
+                         (-.24, .22, .12, .09, .07)], ['rockdark', 'stone', 'rocklight']),
+        ('ShaleChips', [(0, 0, .36, .21, .12), (.45, .11, .23, .14, .08),
+                        (-.18, -.23, .21, .09, .06)], ['roofdark', 'slate']),
+        ('RiverPebbles', [(0, .04, .20, .14, .08), (.27, -.12, .13, .11, .06),
+                          (-.26, -.05, .16, .12, .08), (.45, .09, .09, .07, .04),
+                          (-.09, -.22, .10, .08, .05)], ['rockdark', 'gravel', 'stone']),
+    ):
+        m = Mesh()
+        for i, (x, y, a, b, h) in enumerate(stones):
+            if name == 'ShaleChips':
+                ring = [(-.9, -.42), (-.18, -.93), (.87, -.61), (1., .30),
+                        (.27, .88), (-.76, .64)]
+                points = [(x + a * u * scale, y + b * v * scale,
+                           z + (u * h * .19 if z > 0 else 0))
+                          for scale, z in ((.89, -.025), (1., .38*h), (.81, h))
+                          for u, v in ring]
+                faces = [(5, 4, 3, 2, 1, 0)]
+                for base in (0, 6):
+                    for j in range(6):
+                        k = (j + 1) % 6
+                        faces.append((base+j, base+k, base+k+6, base+j+6))
+                faces.append(tuple(range(12, 18)))
+                m.solid(points, faces, [shades[0]] * 7 + [shades[1]] * 7)
+            else:
+                m.blob((x, y, .36*h), (a, b, .72*h), 133+i, shades, 7)
+        models[name] = m
+    return models
+
+
 def collection():
     return {
         'RedoubtStraight':bank('Straight'),'RedoubtCorner':bank('Corner'),'RedoubtEnd':bank('End'),'Ditch':shore('Ditch'),'DitchEnd':shore('DitchEnd'),

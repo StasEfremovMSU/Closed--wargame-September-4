@@ -32,7 +32,7 @@ def import_file(filename, folder, options=None):
     if not asset:raise RuntimeError('No imported asset '+path+' '+str(task.imported_object_paths))
     return asset
 
-def meshes(materials):
+def meshes(materials, names=None):
     ui=ue.FbxImportUI()
     for k,v in {'automated_import_should_detect_type':False,'mesh_type_to_import':ue.FBXImportType.FBXIT_STATIC_MESH,
                 'import_mesh':True,'import_as_skeletal':False,'import_materials':False,'import_textures':False,
@@ -41,7 +41,7 @@ def meshes(materials):
     for k,v in {'combine_meshes':True,'auto_generate_collision':False,'generate_lightmap_u_vs':False,
                 'reorder_material_to_fbx_order':True,'convert_scene':True,'convert_scene_unit':True}.items():data.set_editor_property(k,v)
     result={}
-    for name in KIT['models']:
+    for name in KIT['models'] if names is None else names:
         mesh=import_file(name+'.fbx',BASE+'/Meshes',ui)
         expected=KIT['models'][name]['materials']
         slots=mesh.get_editor_property('static_materials')
@@ -139,4 +139,5 @@ def main():
     (ROOT/'Source'/'unreal_import.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     print('SCENERY_IMPORT_OK',report)
 
-main()
+if __name__ == '__main__':
+    main()

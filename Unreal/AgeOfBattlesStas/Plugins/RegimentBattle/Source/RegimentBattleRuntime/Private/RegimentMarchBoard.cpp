@@ -362,6 +362,9 @@ TArray<FShapeBatch> MakeRiverTerrain(battle::MarchTerrain Terrain, battle::March
             Scenery->Place(TEXT("Sedge"), {Bank, Y, -20.}, Index * 37.);
             Scenery->Place(Index % 2 ? TEXT("Sandbar") : TEXT("Riverbank"), {Bank, Y, -35.}, Bank < 0 ? -90. : 90.,
                            {1., .52, .62});
+            const double Inland = Bank < 0. ? -1. : 1.;
+            Scenery->Place(TEXT("RiverPebbles"), {Bank + Inland * 86., Y, 0.}, Index * 53.);
+            Scenery->Place(TEXT("BankWillow"), {Bank + Inland * 196., Y + 69., 0.}, Index * 67.);
             continue;
         }
         AddShape(Batches, EShape::Sphere, EBoardColor::Stone, {Bank, Y, -13.0},
@@ -3343,11 +3346,31 @@ bool FRegimentSceneryKitTest::RunTest(const FString&)
         return false;
     TestEqual(TEXT("One bridge spans the surveyed channel in three sections"), Deck->Num(), 3);
     const auto Openings = battle::MarchCrossingsFor(Map::StirlingBridge);
+    for (const FName Detail : {FName(TEXT("BankWillow")), FName(TEXT("RiverPebbles"))})
+    {
+        const auto* Shore = Crossing.Instances.Find(Detail);
+        if (!TestNotNull(TEXT("Stirling has small shoreline details"), Shore))
+            return false;
+        for (const FTransform& Instance : *Shore)
+        {
+            const FVector P = Instance.GetLocation();
+            TestTrue(TEXT("Shore detail is on dry ground"), FMath::Abs(P.X) > RiverHalfWidth);
+            for (const auto& Opening : Openings)
+                TestTrue(TEXT("Shore detail clears the crossing"), FMath::Abs(P.Y - 100. * Opening.y) >
+                                                                       100. * Opening.half_width + 100.);
+        }
+    }
     for (const auto& Transform : *Deck)
         TestEqual(TEXT("The visible deck follows the passable crossing"), Transform.GetLocation().Y,
                   double(Openings[0].y) * 100.);
     FRegimentFieldScenery Poltava;
     MakeTerrain(Map::Poltava, {560, 380}, true, false, &Poltava);
+    TestTrue(TEXT("Poltava uses temperate shrubs and fieldstones"),
+             Poltava.Instances.Contains(TEXT("HazelShrub")) && Poltava.Instances.Contains(TEXT("FieldFlints")));
+    FRegimentFieldScenery DryWoods;
+    MakeTerrain(Map::Thermopylae, {560, 380}, true, false, &DryWoods);
+    TestTrue(TEXT("Thermopylae uses low thorn scrub and shale"),
+             DryWoods.Instances.Contains(TEXT("DryThorn")) && DryWoods.Instances.Contains(TEXT("ShaleChips")));
     TestTrue(TEXT("Poltava uses textured banks and recessed ditch liners"),
              Poltava.Instances.Contains(TEXT("RedoubtStraight")) && Poltava.Instances.Contains(TEXT("Ditch")));
     FRegimentFieldScenery Borodino;
@@ -3401,7 +3424,10 @@ bool FRegimentSceneryCatalogTest::RunTest(const FString&)
                 Used.Add(Entry.Key);
     }
     Used.Remove(TEXT("FarmPlinth"));
-    TestEqual(TEXT("All primary kit meshes have gameplay placement rules"), Used.Num(), 38);
+    TestEqual(TEXT("All field scenery meshes have gameplay placement rules"), Used.Num(), 44);
+    for (const FName Detail : {FName(TEXT("HazelShrub")), FName(TEXT("DryThorn")), FName(TEXT("BankWillow")),
+                               FName(TEXT("FieldFlints")), FName(TEXT("ShaleChips")), FName(TEXT("RiverPebbles"))})
+        TestTrue(*Detail.ToString(), Used.Contains(Detail));
     for (const FName Key : Used)
     {
         const FString Name = Key.ToString();
