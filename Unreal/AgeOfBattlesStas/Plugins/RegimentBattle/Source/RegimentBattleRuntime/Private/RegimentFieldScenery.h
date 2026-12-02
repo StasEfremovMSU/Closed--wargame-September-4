@@ -12,6 +12,8 @@ struct FRegimentFieldScenery
 {
     using FHeight = TFunctionRef<double(const FVector2D&)>;
     TMap<FName, TArray<FTransform>> Instances;
+    std::vector<battle::SceneryCover> ScreenCover;
+    void AddCover(const FVector& Position, double RadiusCm);
 
     void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void Crossing(const battle::MarchCrossing& Opening);

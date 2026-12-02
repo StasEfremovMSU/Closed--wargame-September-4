@@ -119,6 +119,11 @@ struct ScenarioObjective {
     float radius_m{5.f};
     int32_t defending_team{-1}; // -1 for a neutral objective, otherwise a regiment team ID.
 };
+struct SceneryCover {
+    Vec3 center{};
+    float radius{};
+    bool Shelters(Vec3 occupant, Vec3 attacker) const;
+};
 struct Scenario {
     uint32_t schema_version{1};
     std::vector<UnitSpec> units;
@@ -130,6 +135,7 @@ struct Scenario {
     std::optional<TerrainHill> hill;
     std::optional<ScenarioObjective> objective;
     std::optional<TerrainFieldBounds> field_bounds;
+    std::vector<SceneryCover> skirmisher_cover;
 };
 Result<Scenario> ValidateScenario(Scenario input);
 } // namespace battle

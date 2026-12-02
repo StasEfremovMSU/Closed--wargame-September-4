@@ -701,7 +701,7 @@ void FRegimentMissionRuntime::TickMarch(float DeltaSeconds)
         AttachHud(Controller);
     if (DirectOpening)
     {
-        TacticalScenario = BuildPresetBattle(Preset, *DirectOpening, EMissionDeployment::AuthoredStart);
+        TacticalScenario = BuildPresetBattle(Preset, *DirectOpening, EMissionDeployment::AuthoredStart, Board.GetScreenCover());
         DirectOpening.reset();
         return;
     }
@@ -735,7 +735,7 @@ void FRegimentMissionRuntime::TickMarch(float DeltaSeconds)
     if (const auto& Encounter = March->Encounter())
     {
         Contact = PointOnBoard(Encounter->center, Origin, Preset);
-        TacticalScenario = BuildPresetBattle(Preset, March->Regiments(), EMissionDeployment::MarchContact);
+        TacticalScenario = BuildPresetBattle(Preset, March->Regiments(), EMissionDeployment::MarchContact, Board.GetScreenCover());
         if (bSmoke)
             UE_LOG(LogRegimentMission, Display, TEXT("RegimentMission encounter: first=%llu second=%llu"),
                 static_cast<unsigned long long>(Encounter->first.value), static_cast<unsigned long long>(Encounter->second.value));

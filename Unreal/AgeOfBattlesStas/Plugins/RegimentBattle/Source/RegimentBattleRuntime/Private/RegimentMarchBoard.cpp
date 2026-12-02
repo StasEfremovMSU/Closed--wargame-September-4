@@ -551,6 +551,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
                     }
                     continue;
                 }
+                if (Scenery)
+                    Scenery->AddCover({Tx, Ty, Tz}, Height * .035);
                 AddTree(Batches, Random, {Tx, Ty, Tz}, Height,
                     bConifer, bConifer && (bBorodino || Index % 3 == 0), true);
             }
@@ -2530,6 +2532,7 @@ struct FRegimentMarchBoard::FScene
             Actor->GetRootComponent(),
             MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake, bStockMap ? &Scenery : nullptr),
             false, Survey);
+        ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         if (bStockMap)
@@ -2766,6 +2769,7 @@ struct FRegimentMarchBoard::FScene
     TStrongObjectPtr<UStaticMesh> Shapes[int32(EShape::Count)];
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
     FBoardVisual Terrain;
+    std::vector<battle::SceneryCover> ScreenCover;
     FBoardVisual Exterior;
     FBoardVisual Village;
     FRegimentDaylight Daylight;
@@ -2783,6 +2787,11 @@ FRegimentMarchBoard::FRegimentMarchBoard(AActor& Owner, const FVector& Origin, b
 }
 
 FRegimentMarchBoard::~FRegimentMarchBoard() = default;
+
+std::span<const battle::SceneryCover> FRegimentMarchBoard::GetScreenCover() const
+{
+    return Scene->ScreenCover;
+}
 
 TUniquePtr<FRegimentMarchBoard> FRegimentMarchBoard::CreateStandalone(AActor& Owner, const FVector& Origin)
 {
@@ -3384,6 +3393,17 @@ bool FRegimentSceneryKitTest::RunTest(const FString&)
     TestTrue(TEXT("Historical fords receive shallow liners"), Granicus.Instances.Contains(TEXT("Ford")));
     FRegimentFieldScenery Waterloo;
     MakeTerrain(Map::Waterloo, {560, 380}, true, false, &Waterloo);
+    TestTrue(TEXT("Waterloo places shelter-sized boulders"), Waterloo.Instances.Contains(TEXT("FieldBoulder")));
+    FRegimentFieldScenery Props;
+    for (FName Small : {FName(TEXT("FieldFlints")), FName(TEXT("RiverPebbles")), FName(TEXT("ShaleChips"))})
+        Props.Place(Small, {0, 0, 0});
+    TestTrue(TEXT("Small stones stay decorative"), Props.ScreenCover.empty());
+    Props.Place(TEXT("FieldBoulder"), {100, 200, 0});
+    Props.Place(TEXT("HazelShrub"), {300, 400, 0});
+    Props.Place(TEXT("WoodEdgeSparse"), {600, 800, 0});
+    TestEqual(TEXT("One boulder, one shrub and two individual tree trunks"), int32(Props.ScreenCover.size()), 4);
+    if (!Props.ScreenCover.empty())
+        TestTrue(TEXT("Board centimetres become simulation metres"), Props.ScreenCover[0].center == battle::Vec3{1, 2, 0});
     TestTrue(TEXT("The three farms have distinct assembled roofs"),
              Waterloo.Instances.Contains(TEXT("RoofTile")) && Waterloo.Instances.Contains(TEXT("RoofHipped")) &&
                  Waterloo.Instances.Contains(TEXT("RoofSlate")));
@@ -3424,7 +3444,7 @@ bool FRegimentSceneryCatalogTest::RunTest(const FString&)
                 Used.Add(Entry.Key);
     }
     Used.Remove(TEXT("FarmPlinth"));
-    TestEqual(TEXT("All field scenery meshes have gameplay placement rules"), Used.Num(), 44);
+    TestEqual(TEXT("All field scenery meshes have gameplay placement rules"), Used.Num(), 45);
     for (const FName Detail : {FName(TEXT("HazelShrub")), FName(TEXT("DryThorn")), FName(TEXT("BankWillow")),
                                FName(TEXT("FieldFlints")), FName(TEXT("ShaleChips")), FName(TEXT("RiverPebbles"))})
         TestTrue(*Detail.ToString(), Used.Contains(Detail));

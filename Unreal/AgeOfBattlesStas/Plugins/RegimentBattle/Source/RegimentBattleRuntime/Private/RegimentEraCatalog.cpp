@@ -460,6 +460,11 @@ bool ReadInfantryProfiles(const FManifestObject& Data, const TMap<FString, FRegi
             (Troop->RangedWeapon != battle::RangedWeapon::None) != bRanged)
             return Profile.Invalid(TEXT("archetype"), TEXT("archetype does not match the infantry role"));
         Entry.Troop = *Troop;
+        if (Profile.Json.HasField(TEXT("detaches_skirmishers")) &&
+            !Profile.Boolean(TEXT("detaches_skirmishers"), Entry.bDetachesSkirmishers))
+            return false;
+        if (Entry.bDetachesSkirmishers && Troop->RangedWeapon != battle::RangedWeapon::Musket)
+            return Profile.Invalid(TEXT("detaches_skirmishers"), TEXT("requires musketeers"));
         if (Profile.Json.HasField(TEXT("loose")) &&
             !Profile.Boolean(TEXT("loose"), Entry.bLooseOrder))
             return false;

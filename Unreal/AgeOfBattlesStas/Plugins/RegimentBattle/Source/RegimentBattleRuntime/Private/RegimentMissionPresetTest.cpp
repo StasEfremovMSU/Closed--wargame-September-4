@@ -984,7 +984,9 @@ bool FRegimentHistoricalInfantryTest::RunTest(const FString& Parameters)
         FGuid(0x03BAE43F, 0x906A4969, 0xAD2D5FE8, 0x5C976925), Zama)))
         return false;
     const auto Opening = MakeMissionOpening(Zama);
-    const auto Scenario = BuildPresetBattle(Zama, Opening, EMissionDeployment::AuthoredStart);
+    const std::array<SceneryCover, 1> Tree{{{{5.f, 3.f, 0.f}, .4f}}};
+    const auto Scenario = BuildPresetBattle(Zama, Opening, EMissionDeployment::AuthoredStart, Tree);
+    TestTrue(TEXT("Ancient infantry keeps its own skirmish rules"), Scenario.skirmisher_cover.empty());
     TestEqual(TEXT("Zama preserves its figure budget"), int32(Scenario.units.size()), Zama.FigureTarget);
     const auto World = CreateWorld(Scenario, 42);
     if (!TestTrue(TEXT("Starts Zama with historical troop profiles"), bool(World)))
@@ -1051,7 +1053,13 @@ bool FRegimentHistoricalInfantryTest::RunTest(const FString& Parameters)
     Highlanders.Archers = 0;
     Highlanders.FormationFiles = 0;
     const auto WaterlooOpening = MakeMissionOpening(Waterloo);
-    const auto WaterlooScenario = BuildPresetBattle(Waterloo, WaterlooOpening, EMissionDeployment::AuthoredStart);
+    const auto WaterlooScenario = BuildPresetBattle(Waterloo, WaterlooOpening, EMissionDeployment::AuthoredStart, Tree);
+    TestEqual(TEXT("Napoleonic battle receives the displayed cover"), int32(WaterlooScenario.skirmisher_cover.size()), 1);
+    bool HasLightScreen = false;
+    for (const auto& Regiment : WaterlooScenario.regiments)
+        if (Waterloo.Roster[int32(Regiment.id.value - 1)].InfantryProfile == TEXT("british_light"))
+            HasLightScreen |= Regiment.skirmisher_count > 0;
+    TestTrue(TEXT("British light companies can send skirmishers out"), HasLightScreen);
     TestEqual(TEXT("Waterloo preserves its figure budget"), int32(WaterlooScenario.units.size()), Waterloo.FigureTarget);
     TestTrue(TEXT("Highlanders use muskets"), std::ranges::any_of(WaterlooScenario.units, [](const UnitSpec& Unit)
     {

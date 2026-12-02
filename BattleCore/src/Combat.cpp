@@ -1044,6 +1044,11 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             damage *= .75f;
         if (tactics && target->skirmisher)
             accuracy *= .82f;
+        if (projectile && target->skirmisher && target->ranged_weapon == RangedWeapon::Musket &&
+            std::ranges::any_of(w.scenario.skirmisher_cover, [&](const SceneryCover &cover) {
+                return cover.Shelters(target->pose.position, u.pose.position);
+            }))
+            accuracy *= .75f;
         if (projectile && (tactics || siege)) {
             accuracy = std::max(0.f, accuracy + .1f * aim.cover_modifier);
             if (SmokeObscures(w, u.pose.position, target->pose.position))

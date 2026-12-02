@@ -540,7 +540,9 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         Regiment.pose = FindDeployment(Anchor, DeploymentSize, Navigation, Deployed, Terrain, Field).value_or(Anchor);
         Regiment.rally_point = RallyStation(Index, Regiment.team, Size, Field);
         Regiment.speed = bMountedRegiment ? 5.2f : 3.f;
-        Regiment.skirmisher_count = Infantry ? 0u : uint32(FMath::Min(3, Entry.Archers / 2));
+        const int32 ScreenCandidates = Infantry ? (Infantry->bDetachesSkirmishers ? Count - StaffCount : 0)
+                                                : Entry.Archers;
+        Regiment.skirmisher_count = uint32(FMath::Min(3, ScreenCandidates / 2));
         Scenario.regiments.push_back(Regiment);
         Deployed.push_back({Regiment.pose, DeploymentSize});
 
@@ -741,7 +743,7 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
 }
 
 battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const battle::MarchRegiment> Opening,
-    EMissionDeployment Deployment)
+    EMissionDeployment Deployment, std::span<const battle::SceneryCover> ScreenCover)
 {
     const FRegimentEraDefinition* Era = nullptr;
     const FRegimentEraFaction* Factions[TeamCount] = {};
@@ -827,6 +829,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     }
     if (Era)
     {
+        if (Era->Id == TEXT("napoleonic"))
+            Scenario.skirmisher_cover.assign(ScreenCover.begin(), ScreenCover.end());
         Scenario.rules = Era->Rules;
         Scenario.rules.regiment_tactics = Preset.bRegimentTactics;
         Scenario.rules.mixed_rank_tactics = Preset.bRegimentTactics;

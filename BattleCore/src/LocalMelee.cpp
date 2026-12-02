@@ -1415,6 +1415,71 @@ Vec3 LocalMelee::ScreenWaypoint(const UnitState &u, Vec3 goal, Vec3 fallback) co
     return next;
 }
 
+bool LocalMelee::UseScreenCover(UnitState &unit, const RegimentState &regiment, Vec3 station, float dt) const {
+    const auto &props = world_.scenario.skirmisher_cover;
+    if (props.empty() || unit.ranged_weapon != RangedWeapon::Musket ||
+        (unit.ammunition && !unit.ammunition_remaining) || regiment.waypoint < regiment.route.size() ||
+        regiment.following_officer)
+        return false;
+    const RegimentState *threat = nullptr;
+    float closest = unit.weapon.range;
+    for (const auto &other : world_.regiments) {
+        const float gap = Distance(Ground(unit.pose.position), Ground(other.pose.position));
+        if (other.team == regiment.team || gap > closest || other.panic ||
+            !std::ranges::any_of(other.units, [&](UnitId id) { return FindUnit(world_, id)->alive; }))
+            continue;
+        if (EvaluateTerrainShot(unit.pose.position, other.pose.position, world_.scenario.obstacles).blocked)
+            continue;
+        threat = &other;
+        closest = gap;
+    }
+    if (!threat)
+        return false;
+    size_t chosen = props.size();
+    float best = 36.f; // Search only the neighbourhood of this figure's screen station.
+    Vec3 goal{};
+    const auto wing = Right(regiment.pose.yaw);
+    const float side = Dot(station - regiment.pose.position, wing) < 0.f ? -1.f : 1.f;
+    for (size_t i = 0; i < props.size(); ++i) {
+        const auto offset = Ground(props[i].center - station);
+        const float score = Dot(offset, offset);
+        const Vec3 from_unit = Ground(props[i].center - unit.pose.position);
+        if (score >= best || Dot(from_unit, from_unit) > 36.f ||
+            std::ranges::find(claimed_screen_cover_, i) != claimed_screen_cover_.end())
+            continue;
+        const Vec3 away = Ground(props[i].center - threat->pose.position);
+        const float length = Length(away);
+        if (length < .01f)
+            continue;
+        Vec3 post = props[i].center + away * ((props[i].radius + .32f) / length);
+        post.z = unit.pose.position.z;
+        if (Dot(post - regiment.pose.position, wing) * side < Footprint(regiment).width_m * .5f + .3f ||
+            UnitTerrainLimit(world_, unit.pose.position, post, radii_[UnitIndex(unit)]) < 1.f)
+            continue;
+        if (const auto &bounds = world_.scenario.field_bounds;
+            bounds && (std::abs(post.x) > bounds->half_width_m || std::abs(post.y) > bounds->half_height_m))
+            continue;
+        Neighbors(post, .55f);
+        const bool occupied = std::ranges::any_of(nearby_, [&](size_t index) {
+            const auto &other = world_.units[index];
+            return other.id != unit.id && other.alive && Length(Ground(other.pose.position - post)) < .55f;
+        });
+        if (occupied)
+            continue;
+        chosen = i;
+        best = score;
+        goal = post;
+    }
+    if (chosen == props.size())
+        return false;
+    claimed_screen_cover_.push_back(chosen);
+    if (Length(Ground(unit.pose.position - goal)) < .08f)
+        Face(unit, threat->pose.position);
+    else
+        MoveTowards(unit, goal, unit.speed * dt, dt, true);
+    return true;
+}
+
 void LocalMelee::AdvanceSkirmisher(UnitState &u, const RegimentState &r, float dt) const {
     if (HoldForWindup(u))
         return;
@@ -1465,7 +1530,20 @@ void LocalMelee::AdvanceSkirmisher(UnitState &u, const RegimentState &r, float d
         const float slot_depth = Dot(u.slot.position - r.pose.position, forward);
         if (lateral > footprint.width_m * .5f && depth > slot_depth + .2f)
             goal = u.pose.position + forward * (tail - depth);
-        MoveTowards(u, ScreenWaypoint(u, goal, trail), u.speed * dt, dt);
+        const bool returning_from_scenery = u.ranged_weapon == RangedWeapon::Musket &&
+                                            !world_.scenario.skirmisher_cover.empty();
+        if (returning_from_scenery && !ClearMove(u, u.slot.position)) {
+            // Enter the slot from its nearest end of the formation when a neighbour blocks the direct path.
+            const float edge = (slot_depth < 0.f ? -1.f : 1.f) * (footprint.depth_m * .5f + 1.f);
+            const float file = Dot(u.slot.position - r.pose.position, right);
+            if (lateral > footprint.width_m * .5f && std::abs(depth - edge) > .20f)
+                goal = u.pose.position + forward * (edge - depth);
+            else
+                goal = r.pose.position + forward * edge + right * file;
+        } else if (returning_from_scenery) {
+            goal = u.slot.position;
+        }
+        MoveTowards(u, ScreenWaypoint(u, goal, trail), u.speed * dt, dt, returning_from_scenery);
         return;
     }
     // Follow the column's trail when left behind by an obstacle or a turn.
@@ -1474,6 +1552,9 @@ void LocalMelee::AdvanceSkirmisher(UnitState &u, const RegimentState &r, float d
         return;
     }
     const auto wing = r.pose.position + right * (flank * sign);
+    const auto station = wing + forward * desired_depth;
+    if (lateral > footprint.width_m * .5f + .2f && UseScreenCover(u, r, station, dt))
+        return;
     if (lateral < flank - .3f) {
         // Use an open side exit when there is room, otherwise step around the last row.
         const auto side_exit = wing + forward * depth;
@@ -1490,7 +1571,6 @@ void LocalMelee::AdvanceSkirmisher(UnitState &u, const RegimentState &r, float d
         return;
     }
     // Once clear of the ranks, move to a firing station in front of the shoulder.
-    const auto station = wing + forward * desired_depth;
     const auto shoulder = wing + forward * std::clamp(depth, tail, footprint.depth_m * .5f);
     const auto fallback = UnitTerrainLimit(world_, shoulder, shoulder, radii_[UnitIndex(u)]) >= 1.f
                               ? shoulder : trail;

@@ -48,6 +48,7 @@ struct FRegimentEraInfantryProfile
     FRegimentEraTroop Troop;
     ERegimentEraRole Role = ERegimentEraRole::Swords;
     bool bLooseOrder = false;
+    bool bDetachesSkirmishers = false;
     TOptional<FRegimentEraTroop> Pilum;
 };
 

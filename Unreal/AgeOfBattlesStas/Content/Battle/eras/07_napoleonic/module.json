@@ -705,7 +705,8 @@
         },
         "chasseurs": {
           "archetype": "french_chasseurs",
-          "role": "archers"
+          "role": "archers",
+          "detaches_skirmishers": true
         },
         "old_guard": {
           "archetype": "imperial_old_guard",
@@ -750,7 +751,8 @@
         },
         "russian_jaegers": {
           "archetype": "russian_jaegers",
-          "role": "archers"
+          "role": "archers",
+          "detaches_skirmishers": true
         }
       }
     },
@@ -827,7 +829,8 @@
         },
         "british_light": {
           "archetype": "baker_rifles",
-          "role": "archers"
+          "role": "archers",
+          "detaches_skirmishers": true
         },
         "highlanders": {
           "archetype": "scottish_highlanders",

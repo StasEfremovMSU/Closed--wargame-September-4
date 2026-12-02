@@ -54,7 +54,34 @@ void Farm(FRegimentFieldScenery& Layout, FVector2D P, FVector2D Size, FRegimentF
 
 void FRegimentFieldScenery::Place(FName Mesh, const FVector& Position, double Yaw, FVector Scale)
 {
-    Instances.FindOrAdd(Mesh).Emplace(FRotator(0, Yaw, 0), Position, Scale);
+    const FTransform Transform(FRotator(0, Yaw, 0), Position, Scale);
+    Instances.FindOrAdd(Mesh).Add(Transform);
+    if (Mesh == TEXT("HazelShrub") || Mesh == TEXT("DryThorn") || Mesh == TEXT("BankWillow"))
+        AddCover(Position, 65. * Scale.X);
+    else if (Mesh == TEXT("FieldBoulder"))
+        AddCover(Position, 95. * Scale.X);
+    // Trunk pivots within the compound grove FBXs, in imported local centimetres.
+    else if (Mesh == TEXT("WoodEdgeSparse") || Mesh == TEXT("WoodEdgeOpening") || Mesh == TEXT("WoodEdgeDense"))
+    {
+        const auto Trunk = [&](double X, double Y) { AddCover(Transform.TransformPosition({X, Y, 0.}), 26. * Scale.X); };
+        if (Mesh == TEXT("WoodEdgeDense"))
+        {
+            Trunk(-300, 40); Trunk(-165, -135); Trunk(65, 45); Trunk(290, -85);
+        }
+        else if (Mesh == TEXT("WoodEdgeOpening"))
+        {
+            Trunk(-330, -35); Trunk(330, -115);
+        }
+        else
+        {
+            Trunk(-250, -65); Trunk(190, 45);
+        }
+    }
+}
+
+void FRegimentFieldScenery::AddCover(const FVector& Position, double RadiusCm)
+{
+    ScreenCover.push_back({{float(Position.X / 100.), float(Position.Y / 100.), 0.f}, float(RadiusCm / 100.)});
 }
 
 void FRegimentFieldScenery::Crossing(const battle::MarchCrossing& Opening)
@@ -108,7 +135,10 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
             });
             if (Occupied)
                 continue;
-            const FName Mesh = Winter || I % 3 == 1 ? (Dry ? TEXT("ShaleChips") : TEXT("FieldFlints"))
+            const bool BoulderMap = MapId == Map::Waterloo || MapId == Map::Borodino || MapId == Map::Jena ||
+                                    MapId == Map::Marengo || MapId == Map::Wachau || MapId == Map::Austerlitz;
+            const FName Mesh = BoulderMap && I % 9 == 4 ? TEXT("FieldBoulder")
+                             : Winter || I % 3 == 1 ? (Dry ? TEXT("ShaleChips") : TEXT("FieldFlints"))
                                                     : (Dry ? TEXT("DryThorn") : TEXT("HazelShrub"));
             const double Scale = Random.FRandRange(.75f, 1.16f);
             const double Yaw = Random.FRandRange(-180.f, 180.f);

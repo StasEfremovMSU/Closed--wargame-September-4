@@ -4,6 +4,16 @@
 #include "HistoricalTerrainProfiles.h"
 
 namespace battle {
+bool SceneryCover::Shelters(Vec3 occupant, Vec3 attacker) const {
+    const Vec3 offset{occupant.x - center.x, occupant.y - center.y, 0.f};
+    const float gap = Dot(offset, offset);
+    if (gap < radius * radius || gap > (radius + .65f) * (radius + .65f))
+        return false;
+    const Vec3 incoming{center.x - attacker.x, center.y - attacker.y, 0.f};
+    const float alignment = Dot(incoming, offset);
+    return alignment > 0.f && alignment * alignment > .50f * Dot(incoming, incoming) * gap;
+}
+
 namespace {
 double HillScale(const TerrainHill &hill, double radial_distance) {
     if (radial_distance <= hill.crest_fraction)

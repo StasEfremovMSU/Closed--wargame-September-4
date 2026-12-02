@@ -742,6 +742,44 @@ TEST_CASE("combat.skirmishers_move_to_flanks_and_rejoin_on_order") {
     }
 }
 
+TEST_CASE("combat.detached_musketeer_uses_nearby_scenery_then_rejoins") {
+    auto s = test::Duel(5);
+    s.rules.local_melee = true;
+    s.regiments[0].formation = {3, 1.1f, .25f};
+    s.regiments[0].skirmisher_count = 1;
+    s.officers = {{{1}, {1}, 2}};
+    auto &musket = s.units[4];
+    musket.archer = true;
+    musket.ranged_weapon = RangedWeapon::Musket;
+    musket.weapon.range = 50.f;
+    s.skirmisher_cover = {{{-5.f, -4.f, 0.f}, .8f}, {{-5.f, 4.f, 0.f}, .8f}};
+    auto created = CreateWorld(s, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    for (int i = 0; i < 180; ++i)
+        AdvanceFormations(world, .05f);
+    const auto &unit = *FindUnit(world, musket.id);
+    REQUIRE(unit.skirmisher);
+    const auto pos = unit.pose.position;
+    const auto &cover = s.skirmisher_cover[pos.y > 0 ? 1 : 0];
+    CHECK(Distance(pos, cover.center) < 1.6f);
+    CHECK(pos.x < cover.center.x);
+    CHECK(cover.Shelters(pos, world.regiments[1].pose.position));
+    CHECK_FALSE(cover.Shelters(pos, {-20.f, pos.y, 0.f}));
+    CHECK_FALSE(cover.Shelters(pos + Vec3{0.f, 3.f, 0.f}, world.regiments[1].pose.position));
+    CHECK(Dot(Forward(unit.pose.yaw), Forward(0.f)) > .8f);
+    std::vector<BattleEvent> events;
+    BuildCombatEvents(world, events);
+    CHECK(std::ranges::any_of(events, [&](const auto &event) {
+        return event.source == musket.id && event.projectile && event.kind == EventKind::AttackLaunched;
+    }));
+    REQUIRE(SetSkirmishers(world, {1}, false) == Status::Ok);
+    for (int i = 0; i < 180; ++i)
+        AdvanceFormations(world, .05f);
+    CHECK_FALSE(unit.skirmisher_returning);
+    CHECK(Distance(unit.pose.position, unit.slot.position) < .06f);
+}
+
 TEST_CASE("combat.skirmisher_fire_is_independent_of_its_regiment") {
     auto s = test::Duel(2);
     s.rules.local_melee = true;

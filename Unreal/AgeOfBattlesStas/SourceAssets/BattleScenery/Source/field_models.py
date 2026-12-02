@@ -348,6 +348,9 @@ def field_details():
             else:
                 m.blob((x, y, .36*h), (a, b, .72*h), 133+i, shades, 7)
         models[name] = m
+    boulder = Mesh()
+    boulder.blob((0, 0, .54), (1.01, .85, .82), 217, ['rockdark', 'stone', 'rocklight'], 8)
+    models['FieldBoulder'] = boulder
     return models
 
 

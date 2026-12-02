@@ -53,6 +53,8 @@ class LocalMelee {
     void DetectContact();
     void DetectCoarseCandidates(float dt);
     Vec3 ScreenWaypoint(const UnitState &, Vec3 goal, Vec3 fallback) const;
+    bool UseScreenCover(UnitState &, const RegimentState &, Vec3 station, float dt) const;
+    mutable std::vector<size_t> claimed_screen_cover_;
     float FightingDistance(const UnitState &, const UnitState &) const;
     const UnitState *WindupTarget(const UnitState &) const;
     const UnitState *EnemyAhead(const UnitState &, const RegimentState &, const Pose &lane,

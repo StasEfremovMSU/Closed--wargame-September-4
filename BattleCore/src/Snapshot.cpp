@@ -692,6 +692,14 @@ uint64_t StateHash(const World &w) {
     }
     if (rules.meeting_engagement)
         h.text("meeting_engagement");
+    if (!w.scenario.skirmisher_cover.empty()) {
+        h.text("skirmisher scenery");
+        h.n(w.scenario.skirmisher_cover.size());
+        for (const auto &cover : w.scenario.skirmisher_cover) {
+            h.vec(cover.center);
+            h.f(cover.radius);
+        }
+    }
     h.n(w.scenario.obstacles.size());
     for (auto &o : w.scenario.obstacles) {
         h.f(o.min_x);

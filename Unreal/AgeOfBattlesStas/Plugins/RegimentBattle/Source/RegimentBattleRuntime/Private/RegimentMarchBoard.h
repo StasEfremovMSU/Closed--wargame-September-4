@@ -5,7 +5,8 @@
 class AActor;
 class ACameraActor;
 class UCameraComponent;
-namespace battle { enum class MarchTerrain; struct MarchField; }
+#include <span>
+namespace battle { enum class MarchTerrain; struct MarchField; struct SceneryCover; }
 
 void ApplyRegimentBattleCameraExposure(UCameraComponent& Camera);
 
@@ -42,6 +43,7 @@ public:
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);
     void SetRoutePreview(TConstArrayView<FMarchBoardRouteSegment> Segments);
     void ClearMarkers();
+    std::span<const battle::SceneryCover> GetScreenCover() const;
     ACameraActor* GetOverviewCamera() const;
 
 private:

@@ -115,6 +115,9 @@ Result<Scenario> ValidateScenario(Scenario s) {
             }))
             return bad("only independent command figures can omit regiment membership");
     }
+    for (const auto &cover : s.skirmisher_cover)
+        if (!Finite(cover.center) || !std::isfinite(cover.radius) || cover.radius <= 0.f)
+            return bad("invalid skirmisher cover");
     for (auto o : s.obstacles)
         if (!std::isfinite(o.min_x) || !std::isfinite(o.min_y) || !std::isfinite(o.max_x) ||
             !std::isfinite(o.max_y) || o.min_x >= o.max_x || o.min_y >= o.max_y ||

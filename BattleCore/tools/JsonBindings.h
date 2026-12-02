@@ -246,10 +246,13 @@ inline void from_json(const nlohmann::json &j, ScenarioObjective &objective) {
                                                             "invalid objective defending_team"));
     }
 }
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SceneryCover, center, radius)
 inline void to_json(nlohmann::json &j, const Scenario &s) {
     j = {{"schema_version", s.schema_version}, {"units", s.units}, {"regiments", s.regiments},
          {"officers", s.officers}, {"obstacles", s.obstacles}, {"rules", s.rules},
          {"command_setup", s.command_setup}};
+    if (!s.skirmisher_cover.empty())
+        j["skirmisher_cover"] = s.skirmisher_cover;
     if (s.hill)
         j["hill"] = *s.hill;
     if (s.objective)
@@ -264,6 +267,7 @@ inline void from_json(const nlohmann::json &j, Scenario &s) {
     s.regiments = j.value("regiments", defaults.regiments);
     s.officers = j.value("officers", defaults.officers);
     s.obstacles = j.value("obstacles", defaults.obstacles);
+    s.skirmisher_cover = j.value("skirmisher_cover", defaults.skirmisher_cover);
     s.rules = j.value("rules", defaults.rules);
     s.command_setup = j.value("command_setup", defaults.command_setup);
     s.hill = j.value("hill", defaults.hill);
