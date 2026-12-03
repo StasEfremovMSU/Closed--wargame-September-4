@@ -143,6 +143,14 @@ bool ElevatedWallBow(const UnitState &unit, const RegimentState *regiment) {
     return regiment && regiment->wall_detachment && unit.archer && unit.ranged_weapon == RangedWeapon::Bow;
 }
 
+bool UsesFortressArrowSupply(const World &world, const UnitState &unit) {
+    if (!world.scenario.fortress || unit.platform != BattlePlatform::None ||
+        !unit.archer || unit.ranged_weapon != RangedWeapon::Bow)
+        return false;
+    const auto *post = FindRegiment(world, unit.regiment);
+    return post && post->wall_detachment && post->team == world.scenario.fortress->defending_team;
+}
+
 float EffectiveFireRange(const UnitState &unit, FireDiscipline discipline,
                          const RegimentState *regiment = nullptr) {
     return FiringWeapon(unit).range * (discipline == FireDiscipline::Conserve ? .5f : 1.f) *
@@ -906,6 +914,11 @@ class TacticalArchery {
     }
 };
 } // namespace
+bool HasProjectileAmmunition(const World &world, const UnitState &unit) {
+    return unit.ammunition_remaining || (!unit.ammunition && !unit.ranged_attack) ||
+           UsesFortressArrowSupply(world, unit);
+}
+
 RegimentFireStatus AssessRegimentFireDirective(const World &world, RegimentId id) {
     const auto *regiment = FindRegiment(world, id);
     if (!regiment)
@@ -937,7 +950,7 @@ RegimentFireStatus AssessRegimentFireDirective(const World &world, RegimentId id
             (!unit->archer && !unit->ranged_attack) ||
             (designation.mode == RegimentFireMode::TargetArea && unit->platform != BattlePlatform::FieldGun))
             continue;
-        if ((unit->ranged_attack || unit->ammunition) && !unit->ammunition_remaining)
+        if (!HasProjectileAmmunition(world, *unit))
             continue;
         has_ammunition = true;
         const auto ready = unit->ranged_attack ? unit->ranged_ready_tick : unit->ready_tick;
@@ -1079,7 +1092,7 @@ std::vector<FireSectorSegment> SampleFireSector(const World &world, const Regime
     for (auto id : regiment.units) {
         const auto *unit = FindUnit(world, id);
         if (!unit || !unit->alive || (!unit->archer && !unit->ranged_attack) || unit->dagger_drawn ||
-            FiringWeapon(*unit).range <= 0 || (unit->ammunition && !unit->ammunition_remaining) ||
+            FiringWeapon(*unit).range <= 0 || !HasProjectileAmmunition(world, *unit) ||
             !CanFireFromRank(world, *unit, &regiment))
             continue;
         const float distance = Distance(unit->pose.position, front);
@@ -1299,7 +1312,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const bool projectile = (u.archer && !dagger) || alternate_ready;
         const Tick ready = alternate_ready ? u.ranged_ready_tick : dagger ? u.dagger_ready_tick : u.ready_tick;
         if (ready > w.tick ||
-            (projectile && ((u.ammunition && !u.ammunition_remaining) || !CanFireFromRank(w, u, r))))
+            (projectile && (!HasProjectileAmmunition(w, u) || !CanFireFromRank(w, u, r))))
             continue;
         if (battery && u.regiment == battery && u.platform == BattlePlatform::FieldGun) {
             if (manual_target && projectile) {
@@ -1635,7 +1648,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             continue;
         w.last_launch_id = e.id.value;
         w.next_event_id = std::max(w.next_event_id, e.id.value + 1);
-        if (e.projectile && u->ammunition) {
+        if (e.projectile && u->ammunition && !UsesFortressArrowSupply(w, *u)) {
             if (!u->ammunition_remaining)
                 continue;
             --u->ammunition_remaining;

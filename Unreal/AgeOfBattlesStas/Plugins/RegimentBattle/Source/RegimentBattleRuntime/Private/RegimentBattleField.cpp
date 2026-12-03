@@ -193,7 +193,7 @@ float FireSectorReach(const battle::World& World, const battle::RegimentState& R
     float Reach = 0.f;
     for (auto Id : Regiment.units)
         if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive && Unit->archer &&
-            !Unit->dagger_drawn && (!Unit->ammunition || Unit->ammunition_remaining))
+            !Unit->dagger_drawn && battle::HasProjectileAmmunition(World, *Unit))
             Reach = FMath::Max(Reach, Unit->weapon.range);
     return Reach;
 }

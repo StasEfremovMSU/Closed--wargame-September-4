@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "JsonBindings.h"
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
@@ -102,6 +103,20 @@ TEST_CASE("fortress.reinforcement transfers a compatible survivor and preserves 
         return event.kind == EventKind::CommandRejected;
     }));
 
+    auto exhausted = world;
+    exhausted.units[8].ammunition_remaining = 0;
+    REQUIRE(Step(exhausted, std::span(&reinforce, 1), {}, nav));
+    REQUIRE(exhausted.units[8].regiment == RegimentId{1});
+    bool supplied_shot = false;
+    for (unsigned tick = 0; tick < 110; ++tick) {
+        REQUIRE(Step(exhausted, {}, {}, nav));
+        supplied_shot |= std::ranges::any_of(exhausted.events, [](const auto &event) {
+            return event.kind == EventKind::AttackLaunched && event.projectile && event.source == UnitId{9};
+        });
+    }
+    CHECK(supplied_shot);
+    CHECK(exhausted.units[8].ammunition_remaining == 0);
+
     REQUIRE(Step(world, std::span(&reinforce, 1), {}, nav));
     CHECK(incoming.regiment == RegimentId{1});
     CHECK(incoming.pose == scenario.units[0].pose);
@@ -126,6 +141,61 @@ TEST_CASE("fortress.reinforcement transfers a compatible survivor and preserves 
     CHECK(std::ranges::any_of(world.events, [](const auto &event) {
         return event.kind == EventKind::CommandRejected;
     }));
+}
+
+TEST_CASE("fortress.wall and roof bowmen draw supplied arrows, while ground bows and ballistas spend stock") {
+    const auto fire = [](bool detached, float elevation, BattlePlatform platform) {
+        auto scenario = test::Duel();
+        const auto fort = InstallFortress(scenario);
+        auto &regiment = scenario.regiments.front();
+        regiment.wall_detachment = detached;
+        const float y = elevation > fort.walk_height ? fort.half_height : 0.f;
+        regiment.pose = {{detached ? 0.f : -4.f, y, elevation}, Pi};
+        scenario.regiments[1].pose = {{-13.f, y, 0.f}, 0.f};
+        auto &shooter = scenario.units.front();
+        shooter.platform = platform;
+        shooter.archer = true;
+        shooter.ranged_weapon = platform == BattlePlatform::None ? RangedWeapon::Bow : RangedWeapon::None;
+        shooter.ammunition = 2;
+        shooter.weapon.range = 18.f;
+        shooter.weapon.cooldown_ticks = 8;
+        for (size_t i = 0; i < scenario.regiments.size(); ++i) {
+            scenario.regiments[i].speed = 0.f;
+            scenario.units[i].pose = scenario.regiments[i].pose;
+            scenario.units[i].health = 100.f;
+            scenario.units[i].speed = 0.f;
+        }
+        auto result = CreateWorld(scenario, 321);
+        REQUIRE(result);
+        auto &world = result.value;
+        auto &fire_post = world.regiments.front();
+        fire_post.manual_fire_control = true;
+        fire_post.fire_directive = {RegimentFireMode::TargetRegiment, RegimentId{2}};
+        FlatNavigationService nav;
+        unsigned launches = 0;
+        for (unsigned tick = 0; tick < 145; ++tick) {
+            REQUIRE(Step(world, {}, {}, nav));
+            launches += unsigned(std::ranges::count_if(world.events, [](const auto &event) {
+                return event.kind == EventKind::AttackLaunched && event.projectile && event.source == UnitId{1};
+            }));
+        }
+        if (detached && platform == BattlePlatform::None) {
+            CHECK(launches > 2);
+            CHECK(world.units.front().ammunition_remaining == 2);
+            world.units.front().ammunition_remaining = 0;
+            world.units.front().ready_tick = world.tick;
+            CHECK(AssessRegimentFireDirective(world, RegimentId{1}) == RegimentFireStatus::Ready);
+            CHECK_FALSE(SampleFireSector(world, fire_post).empty());
+        } else {
+            CHECK(launches == 2);
+            CHECK(world.units.front().ammunition_remaining == 0);
+            CHECK(AssessRegimentFireDirective(world, RegimentId{1}) == RegimentFireStatus::NoAmmunition);
+        }
+    };
+    fire(true, 4.8f, BattlePlatform::None);
+    fire(true, 7.58f, BattlePlatform::None);
+    fire(false, 0.f, BattlePlatform::None);
+    fire(true, 7.58f, BattlePlatform::Ballista);
 }
 
 TEST_CASE("fortress.attackers on both sides can target the deck but cannot shoot into the courtyard") {

@@ -31,6 +31,7 @@ enum class RegimentFireStatus : uint8_t {
     OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction
 };
 RegimentFireStatus AssessRegimentFireDirective(const World &, RegimentId);
+bool HasProjectileAmmunition(const World &, const UnitState &);
 enum class FireLaneMask : uint8_t { Clear, Cover, Terrain, Friendly, Melee, Risky };
 struct FireSectorSegment {
     Vec3 from, to;
