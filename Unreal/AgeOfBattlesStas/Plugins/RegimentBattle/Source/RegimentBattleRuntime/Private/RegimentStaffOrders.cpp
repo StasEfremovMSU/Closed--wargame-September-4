@@ -1,0 +1,400 @@
+#include "RegimentStaffOrders.h"
+
+#include "RegimentBattleField.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/command/Services.h"
+#include "battle/Combat.h"
+THIRD_PARTY_INCLUDES_END
+
+#define LOCTEXT_NAMESPACE "RegimentStaffOrders"
+
+namespace RegimentStaffOrders
+{
+namespace
+{
+namespace cmd = battle::command;
+using O = ERegimentPlayerOrder;
+using D = cmd::StaffDirective;
+
+D Directive(O Order)
+{
+    switch (Order)
+    {
+    case O::GroupLine: return D::GroupLine;
+    case O::GroupFocusFire: return D::GroupFocusFire;
+    case O::GroupAssault: return D::GroupAssault;
+    case O::GroupAssaultAdvance: return D::GroupAssaultAdvance;
+    case O::GroupAssaultWait: return D::GroupAssaultWait;
+    case O::GroupFlankLeft: return D::GroupFlankLeft;
+    case O::GroupFlankRight: return D::GroupFlankRight;
+    case O::GroupReserve: return D::GroupReserve;
+    case O::GroupCommitReserve: return D::GroupCommitReserve;
+    case O::GroupWithdraw: return D::GroupWithdraw;
+    case O::GroupAttackNearest: return D::GroupAttackNearest;
+    case O::GeneralAdvanceLine: return D::GeneralAdvanceLine;
+    case O::GeneralDefend: return D::GeneralDefend;
+    case O::GeneralMainAttack: return D::GeneralMainAttack;
+    case O::GeneralReinforce: return D::GeneralReinforce;
+    case O::GeneralWithdraw: return D::GeneralWithdraw;
+    case O::GeneralAllAdvance: return D::GeneralAllAdvance;
+    case O::CommandHold: return D::HoldScope;
+    case O::WingHold: return D::HoldWing;
+    case O::CommandAttackNearest: return D::AttackScope;
+    case O::StaffRelease: return D::Release;
+    case O::StaffRetry: return D::Retry;
+    default: return D::None;
+    }
+}
+
+FText NodeName(const battle::World& World, cmd::NodeId Id)
+{
+    const auto* Node = cmd::FindNode(World.command_state->hierarchy, Id);
+    if (!Node)
+        return FText::GetEmpty();
+    if (!Node->name.empty())
+        return FText::AsCultureInvariant(UTF8_TO_TCHAR(Node->name.c_str()));
+    if (const auto* Regiment = battle::FindRegiment(World, Node->regiment); Regiment && !Regiment->name.empty())
+        return FText::AsCultureInvariant(UTF8_TO_TCHAR(Regiment->name.c_str()));
+    return Node->level == cmd::Level::Regiment
+        ? FText::Format(LOCTEXT("RegimentName", "Полк {0}"), Id.value)
+        : FText::Format(LOCTEXT("GroupName", "Группа {0}"), Id.value);
+}
+
+const cmd::NodeRuntime* Runtime(const cmd::CommandState& State, cmd::NodeId Node)
+{
+    const auto Found = std::ranges::find(State.nodes, Node, &cmd::NodeRuntime::node);
+    return Found == State.nodes.end() ? nullptr : &*Found;
+}
+
+std::vector<battle::Command> Preview(const battle::World& World, O Order, battle::RegimentId Selected,
+    std::optional<battle::Vec3> Point, battle::RegimentId Enemy)
+{
+    if (!Enemy && RegimentOrderTarget(Order) == ERegimentOrderTarget::Enemy)
+    {
+        const auto* Officer = battle::FindUnit(World, World.controlled);
+        if (!Officer)
+            return {};
+        const auto Team = battle::UnitTeam(World, *Officer);
+        for (const auto& Regiment : World.regiments)
+        {
+            if (Regiment.team == Team || Regiment.units.empty() || Regiment.panic)
+                continue;
+            auto Packets = cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected,
+                Point.value_or(battle::Vec3{}), Regiment.id);
+            if (!Packets.empty())
+                return Packets;
+        }
+        return {};
+    }
+    return cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected,
+        Point.value_or(battle::Vec3{}), Enemy);
+}
+
+FText DeliveryText(cmd::DeliveryStatus Status)
+{
+    switch (Status)
+    {
+    case cmd::DeliveryStatus::Queued: return LOCTEXT("AwaitCourier", "ожидает адъютанта");
+    case cmd::DeliveryStatus::InTransit: return LOCTEXT("InTransit", "в пути");
+    case cmd::DeliveryStatus::Delivered: return LOCTEXT("Received", "получен");
+    case cmd::DeliveryStatus::Expired: return LOCTEXT("Expired", "истекло время доставки");
+    case cmd::DeliveryStatus::Lost: return LOCTEXT("Lost", "посыльный потерян");
+    case cmd::DeliveryStatus::RecipientUnavailable: return LOCTEXT("Unavailable", "нет связи или получатель выбыл");
+    }
+    return FText::GetEmpty();
+}
+
+FText RegimentExecution(const battle::World& World, const cmd::CommandTask& Task,
+    cmd::DeliveryStatus Delivery, battle::RegimentId Selected)
+{
+    if (Delivery != cmd::DeliveryStatus::Delivered)
+        return DeliveryText(Delivery);
+    const auto& State = *World.command_state;
+    const auto* Node = cmd::FindNode(State.hierarchy, Task.recipient);
+    const auto* Regiment = Node ? battle::FindRegiment(World, Node->regiment) : nullptr;
+    if (!Regiment || Regiment->units.empty())
+        return LOCTEXT("RegimentLost", "полк выбыл");
+    if (Regiment->panic)
+        return LOCTEXT("RegimentRouting", "полк отступает в панике");
+    const auto* Receiver = Runtime(State, Task.recipient);
+    if (!Receiver)
+        return DeliveryText(Delivery);
+    const auto Received = std::ranges::find(Receiver->orders, Task.id, &cmd::CommandTask::id);
+    if (Received == Receiver->orders.end())
+        return DeliveryText(Delivery);
+    if (Received->status == cmd::TaskStatus::Failed)
+        return LOCTEXT("Failed", "задача не выполнена");
+    if (Received->status == cmd::TaskStatus::Cancelled)
+        return LOCTEXT("Cancelled", "заменён");
+    if (Received->status == cmd::TaskStatus::Completed)
+        return LOCTEXT("Complete", "выполнен");
+    if (Regiment->following_officer || (Regiment->order && Regiment->order->player_direct &&
+            (Regiment->order->status == battle::OrderStatus::Active ||
+             Regiment->order->status == battle::OrderStatus::Completed)) ||
+        (Task.staff_directive == D::RegimentFocus && Regiment->manual_fire_control))
+        return LOCTEXT("Manual", "действует личный приказ");
+    if (Task.staff_directive == D::RegimentFocus && Regiment->staff_fire_target)
+    {
+        if (Regiment->id != Selected)
+            return LOCTEXT("FocusOrderActive", "цель огня назначена");
+        switch (battle::AssessRegimentFireDirective(World, Regiment->id))
+        {
+        case battle::RegimentFireStatus::NoTarget: return LOCTEXT("FireTargetLost", "цель огня потеряна");
+        case battle::RegimentFireStatus::NoAmmunition: return LOCTEXT("AmmunitionSpent", "боеприпасы израсходованы");
+        case battle::RegimentFireStatus::Blocked: return LOCTEXT("FireBlocked", "нет чистой линии огня");
+        case battle::RegimentFireStatus::OutOfRange: return LOCTEXT("FireOutOfRange", "цель вне дальности огня");
+        case battle::RegimentFireStatus::OutsideArc: return LOCTEXT("FireOutsideArc", "цель вне сектора огня");
+        case battle::RegimentFireStatus::TerrainObstruction: return LOCTEXT("FireTerrain", "местность перекрывает огонь");
+        case battle::RegimentFireStatus::FriendlyObstruction: return LOCTEXT("FireFriendly", "свои перекрывают огонь");
+        case battle::RegimentFireStatus::Ceased: return LOCTEXT("FireCeased", "огонь прекращён");
+        case battle::RegimentFireStatus::Waiting: return LOCTEXT("FireWaiting", "готовится открыть огонь");
+        default: return LOCTEXT("FocusAssigned", "держит назначенную цель под огнём");
+        }
+    }
+    if (Receiver->memory.active_task != Task.id)
+        return DeliveryText(Delivery);
+    if (Receiver->memory.state == cmd::FsmState::Reserve || Receiver->memory.state == cmd::FsmState::Holding)
+        return LOCTEXT("AtPost", "на позиции");
+    if (Receiver->memory.state == cmd::FsmState::Attacking && Regiment->melee_engaged)
+        return LOCTEXT("Engaged", "в бою");
+    return LOCTEXT("Executing", "выполняется");
+}
+}
+
+bool IsStaffOrder(O Order)
+{
+    return Directive(Order) != D::None;
+}
+
+FText Action(D Directive)
+{
+    switch (Directive)
+    {
+    case D::GroupLine: return LOCTEXT("StaffGroupLine", "Занять рубеж");
+    case D::GroupFocusFire: case D::RegimentFocus: return LOCTEXT("StaffFocusFire", "Сосредоточить огонь");
+    case D::GroupAssault: case D::GroupAssaultAdvance: case D::GroupAssaultWait: case D::RegimentAssault:
+        return LOCTEXT("StaffAssault", "Штурмовать");
+    case D::GroupFlankLeft: return LOCTEXT("StaffFlankLeft", "Обойти слева");
+    case D::GroupFlankRight: return LOCTEXT("StaffFlankRight", "Обойти справа");
+    case D::GroupReserve: case D::RegimentReserve: return LOCTEXT("StaffReserve", "Оставаться в резерве");
+    case D::GroupCommitReserve: return LOCTEXT("StaffCommitReserve", "Ввести резерв");
+    case D::GroupWithdraw: case D::GeneralWithdraw: return LOCTEXT("StaffWithdraw", "Отойти на рубеж");
+    case D::GroupAttackNearest: case D::AttackScope: return LOCTEXT("StaffAttackNearest", "Атаковать ближайшего");
+    case D::GeneralAdvanceLine: case D::GeneralAllAdvance: case D::RegimentAdvanceLine:
+        return LOCTEXT("StaffAdvanceLine", "Выдвинуться на рубеж");
+    case D::GeneralDefend: return LOCTEXT("StaffDefend", "Защищать участок");
+    case D::GeneralMainAttack: return LOCTEXT("StaffMainAttack", "Нанести главный удар");
+    case D::GeneralReinforce: return LOCTEXT("StaffReinforce", "Усилить участок резервом");
+    case D::HoldScope: case D::HoldWing: case D::RegimentHoldPost:
+        return LOCTEXT("StaffHold", "Удерживать позиции");
+    case D::Release: case D::RegimentRelease: return LOCTEXT("StaffRelease", "Взять инициативу");
+    default: return FText::GetEmpty();
+    }
+}
+
+std::vector<battle::RegimentId> PreviewRecipients(const battle::World& World, O Order, battle::RegimentId Selected)
+{
+    std::vector<battle::RegimentId> Result;
+    for (const auto& Packet : Preview(World, Order, Selected, {}, {}))
+    {
+        const auto& Task = Packet.command_task;
+        const auto& State = *World.command_state;
+        if (Task.staff_directive == D::GroupReserve || Task.staff_directive == D::GroupCommitReserve ||
+            Task.staff_directive == D::GeneralReinforce)
+        {
+            const auto Node = Task.intent.target_command;
+            if (const auto* Leaf = cmd::FindNode(State.hierarchy, Node))
+                Result.push_back(Leaf->regiment);
+            continue;
+        }
+        auto Members = cmd::OwnedRegiments(State.hierarchy, Task.recipient);
+        Result.insert(Result.end(), Members.begin(), Members.end());
+    }
+    return Result;
+}
+
+FText Describe(const battle::World& World, O Order, battle::RegimentId Selected,
+    std::optional<battle::Vec3> Point, battle::RegimentId Enemy)
+{
+    const auto Packets = Preview(World, Order, Selected, Point, Enemy);
+    if (Packets.empty())
+        return LOCTEXT("NoPreview", "Нет доступного получателя");
+    TArray<FText> Groups;
+    for (const auto& Packet : Packets)
+        Groups.Add(NodeName(World, Packet.command_task.recipient));
+    const auto& Task = Packets.front().command_task;
+    const auto& State = *World.command_state;
+    if (Task.staff_directive == D::GroupReserve || Task.staff_directive == D::GroupCommitReserve ||
+        Task.staff_directive == D::GeneralReinforce)
+    {
+        const auto Reserve = Task.intent.target_command;
+        return Reserve ? FText::Format(LOCTEXT("SelectedReserve", "Резерв — {0}"), NodeName(World, Reserve)) :
+            LOCTEXT("NoReserve", "Сначала назначьте полк в резерв");
+    }
+    if (Task.staff_directive == D::GroupAssault || Task.staff_directive == D::GroupAssaultAdvance ||
+        Task.staff_directive == D::GroupAssaultWait || Task.staff_directive == D::GroupFlankLeft ||
+        Task.staff_directive == D::GroupFlankRight)
+    {
+        const auto Lead = Task.intent.target_command;
+        std::vector<const cmd::CommandNode*> Others;
+        for (const auto& Node : State.hierarchy.nodes)
+            if (Node.parent == Task.recipient && Node.id != Lead && Node.regiment)
+                if (const auto* Regiment = battle::FindRegiment(World, Node.regiment);
+                    Regiment && !Regiment->units.empty() && !Regiment->panic)
+                    Others.push_back(&Node);
+        const auto Goal = Task.intent.objective_position;
+        const auto Situation = cmd::BuildSituation(World, State.hierarchy, Task.recipient, World.tick);
+        const auto Center = Situation.value ? Situation.value->own.pose.position : Goal;
+        const auto Axis = battle::Right(std::atan2(Goal.y - Center.y, Goal.x - Center.x));
+        const bool bFlank = Task.staff_directive == D::GroupFlankLeft || Task.staff_directive == D::GroupFlankRight;
+        std::ranges::sort(Others, [&](const auto* A, const auto* B)
+        {
+            const auto Score = [&](const auto* Node)
+            {
+                const auto Pos = battle::FindRegiment(World, Node->regiment)->pose.position;
+                return std::pair(bFlank ? battle::Dot(Pos - Center, Axis) :
+                    battle::Distance(Pos, Goal), Node->id);
+            };
+            return Score(A) < Score(B);
+        });
+        if (Others.empty())
+            return FText::Format(LOCTEXT("LeadOnly", "Ведущий полк — {0}"), NodeName(World, Lead));
+        if (Task.staff_directive == D::GroupAssaultAdvance)
+            return FText::Format(LOCTEXT("AdvanceSupport", "{0} — удар · {1} — выдвижение рядом"),
+                NodeName(World, Lead), NodeName(World, Others.front()->id));
+        if (Task.staff_directive == D::GroupAssaultWait)
+            return FText::Format(LOCTEXT("WaitSupport", "{0} — удар · {1} — ожидание в резерве"),
+                NodeName(World, Lead), NodeName(World, Others.front()->id));
+        const auto& Support = *battle::FindRegiment(World, Others.front()->regiment);
+        const bool bRanged = std::ranges::any_of(Support.units, [&](battle::UnitId Id)
+        {
+            const auto* Unit = battle::FindUnit(World, Id);
+            return Unit && Unit->alive && (Unit->archer || Unit->ranged_attack);
+        });
+        return FText::Format(bRanged ? LOCTEXT("LeadFire", "{0} — удар · {1} — огневое прикрытие") :
+            LOCTEXT("LeadSupport", "{0} — удар · {1} — поддержка на соседнем участке"),
+            NodeName(World, Lead), NodeName(World, Others.front()->id));
+    }
+    return FText::Join(LOCTEXT("RecipientSeparator", ", "), Groups);
+}
+
+static FText DescribeDispatch(const battle::World& World, const cmd::CommandTask& Task,
+    const cmd::MessageEnvelope& Envelope, battle::RegimentId Selected)
+{
+    const auto& State = *World.command_state;
+    const auto Name = NodeName(World, Task.recipient);
+    if (Envelope.status != cmd::DeliveryStatus::Delivered)
+        return FText::Format(LOCTEXT("DispatchState", "{0} · приказ {1}"), Name, DeliveryText(Envelope.status));
+
+    TMap<uint64, const cmd::MessageEnvelope*> Recipients;
+    for (const auto& Message : State.communications.messages)
+        if (const auto* Child = std::get_if<cmd::CommandTask>(&Message.payload); Child && Child->parent_task == Task.id)
+            Recipients.Add(Child->recipient.value, &Message);
+    TArray<FText> Details;
+    const auto* Group = cmd::FindNode(State.hierarchy, Task.recipient);
+    if (Group)
+        for (const auto Child : Group->children)
+            if (const auto* const* Receipt = Recipients.Find(Child.value))
+            {
+                const auto& Subtask = std::get<cmd::CommandTask>((*Receipt)->payload);
+                Details.Add(FText::Format(LOCTEXT("UnitReceipt", "{0} · {1}"),
+                    NodeName(World, Child), RegimentExecution(World, Subtask, (*Receipt)->status, Selected)));
+            }
+    auto Summary = DeliveryText(Envelope.status);
+    if (const auto* Recipient = Runtime(State, Task.recipient))
+    {
+        const auto Received = std::ranges::find(Recipient->orders, Task.id, &cmd::CommandTask::id);
+        if (Received != Recipient->orders.end())
+        {
+            if (Received->status == cmd::TaskStatus::Failed)
+                Summary = Details.IsEmpty() ? LOCTEXT("NoExecution", "нет полка, способного выполнить приказ") :
+                                              LOCTEXT("PartialFailure", "не все полки выполнили приказ");
+            else if (Received->status == cmd::TaskStatus::Completed)
+                Summary = LOCTEXT("StaffComplete", "выполнен");
+            else if (Received->status == cmd::TaskStatus::Cancelled)
+                Summary = LOCTEXT("StaffCancelled", "заменён");
+        }
+    }
+    if (Details.IsEmpty())
+        return FText::Format(LOCTEXT("GroupReceipt", "{0} · приказ {1}"), Name, Summary);
+    return FText::Format(LOCTEXT("DetailedReceipt", "{0} · приказ {1}\n{2}"), Name, Summary,
+        FText::Join(FText::FromString(TEXT("\n")), Details));
+}
+
+FText Latest(const battle::World& World, battle::RegimentId Selected)
+{
+    if (!World.command_state || !World.controlled)
+        return FText::GetEmpty();
+    const auto Officer = std::ranges::find(World.officers, World.controlled, &battle::OfficerSpec::unit);
+    if (Officer == World.officers.end())
+        return FText::GetEmpty();
+    const auto& State = *World.command_state;
+    const auto Leaf = std::ranges::find(State.hierarchy.nodes, Selected, &cmd::CommandNode::regiment);
+    const auto SelectedGroup = Leaf == State.hierarchy.nodes.end() ? cmd::NodeId{} : Leaf->parent;
+    const cmd::MessageEnvelope* Last = nullptr;
+    const cmd::MessageEnvelope* LastSelected = nullptr;
+    for (const auto& Message : State.communications.messages)
+    {
+        const auto* Task = std::get_if<cmd::CommandTask>(&Message.payload);
+        if (!Task || Task->parent_task || Task->author != Officer->id || Task->staff_directive == D::None)
+            continue;
+        if (!Last || Last->id < Message.id)
+            Last = &Message;
+        if (SelectedGroup == Task->recipient && (!LastSelected || LastSelected->id < Message.id))
+            LastSelected = &Message;
+    }
+    if (!Last)
+        return FText::GetEmpty();
+    const auto& MostRecent = std::get<cmd::CommandTask>(Last->payload);
+    if (MostRecent.staff_directive == D::GeneralAllAdvance || MostRecent.staff_directive == D::HoldScope ||
+        MostRecent.staff_directive == D::HoldWing || MostRecent.staff_directive == D::AttackScope)
+    {
+        TArray<FText> Receipts;
+        for (const auto& Message : State.communications.messages)
+            if (const auto* Task = std::get_if<cmd::CommandTask>(&Message.payload);
+                Task && Task->author == Officer->id && Task->staff_directive == MostRecent.staff_directive &&
+                Task->created_tick == MostRecent.created_tick)
+                Receipts.Add(Task->recipient == SelectedGroup ? DescribeDispatch(World, *Task, Message, Selected) :
+                    FText::Format(LOCTEXT("GroupAdvanceReceipt", "{0} · {1}"), NodeName(World, Task->recipient),
+                        DeliveryText(Message.status)));
+        return FText::Join(FText::FromString(TEXT("\n")), Receipts);
+    }
+    if (LastSelected && MostRecent.staff_directive != D::GeneralReinforce)
+        Last = LastSelected;
+    return DescribeDispatch(World, std::get<cmd::CommandTask>(Last->payload), *Last, Selected);
+}
+
+FText Queue(const battle::World& World, const battle::NavigationService&, O Order, battle::RegimentId Selected,
+    std::optional<battle::Vec3> Point, battle::RegimentId Enemy,
+    std::vector<battle::CommandEnvelope>& Pending, uint64& Sequence, std::span<const battle::RegimentId> Excluded)
+{
+    auto Packets = cmd::PlanStaffOrders(World, World.controlled, Directive(Order), Selected, Point, Enemy);
+    const auto Before = Packets.size();
+    if (!Excluded.empty() && World.command_state)
+        std::erase_if(Packets, [&](const auto& Packet)
+        {
+            const auto Members = cmd::OwnedRegiments(World.command_state->hierarchy, Packet.command_task.recipient);
+            return std::ranges::any_of(Members, [&](battle::RegimentId Id)
+            {
+                return std::ranges::find(Excluded, Id) != Excluded.end();
+            });
+        });
+    if (Packets.empty() && Before)
+        return LOCTEXT("RestrictedReserve", "Группа ждёт разрешения на ввод резерва");
+    if (Packets.empty())
+    {
+        switch (Order)
+        {
+        case O::StaffRetry: return LOCTEXT("NoFailedDispatch", "У получателя нет приказа для повторной отправки");
+        case O::GeneralReinforce: return LOCTEXT("NoReserveGroup", "Нет назначенной группы резерва");
+        default: return LOCTEXT("CannotDispatch", "Проверьте получателя и цель приказа");
+        }
+    }
+    for (const auto& Packet : Packets)
+        Pending.push_back({World.tick, ++Sequence, Packet});
+    return FText::Format(LOCTEXT("OrderQueued", "Приказ подготовлен · групп {0}"), int32(Packets.size()));
+}
+}
+
+#undef LOCTEXT_NAMESPACE

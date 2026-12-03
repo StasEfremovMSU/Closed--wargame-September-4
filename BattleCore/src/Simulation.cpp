@@ -11,6 +11,143 @@
 #include <chrono>
 #include <map>
 namespace battle {
+namespace {
+bool IsLightFieldPiece(const UnitState &unit) {
+    return unit.platform == BattlePlatform::FieldGun && unit.field_gun_class == FieldGunClass::Light;
+}
+
+void SetBatteryDeployment(World &world, RegimentState &battery, bool deploy) {
+    if (battery.battery_limbered && deploy) {
+        const auto ready = std::min(world.tick, UINT64_MAX - LightFieldGunDeployTicks) + LightFieldGunDeployTicks;
+        for (const auto id : battery.units) {
+            auto &unit = *FindUnit(world, id);
+            if (IsLightFieldPiece(unit))
+                unit.field_gun_deploy_until = std::max(unit.field_gun_deploy_until, ready);
+        }
+    }
+    battery.battery_limbered = !deploy;
+}
+
+Status ApplyFireInstruction(World &w, const Command &packet) {
+    auto *regiment = FindRegiment(w, packet.regiment);
+    if (!regiment || regiment->units.empty())
+        return Status::NotFound;
+    if (packet.unit != w.controlled ||
+        (!w.scenario.rules.local_player_signals && !CanCommandRegiment(w, packet.unit, packet.regiment)))
+        return Status::Conflict;
+    if (packet.kind == CommandKind::SetRegimentBatteryDeployed) {
+        const bool has_light = std::ranges::any_of(regiment->units, [&](UnitId id) {
+            return IsLightFieldPiece(*FindUnit(w, id));
+        });
+        const bool has_heavy = std::ranges::any_of(regiment->units, [&](UnitId id) {
+            const auto &unit = *FindUnit(w, id);
+            return unit.platform == BattlePlatform::FieldGun && !IsLightFieldPiece(unit);
+        });
+        if (!has_light || has_heavy)
+            return Status::Conflict;
+        SetBatteryDeployment(w, *regiment, packet.battery_deployed);
+        return Status::Ok;
+    }
+    if (packet.kind == CommandKind::ResumeRegimentInitiative) {
+        std::erase_if(w.pending_orders, [&](const Order &order) {
+            return order.recipient == regiment->id && order.player_direct;
+        });
+        if (regiment->order && regiment->order->player_direct)
+            regiment->order->status = OrderStatus::Cancelled;
+        regiment->fire_directive = {};
+        regiment->fire_discipline = FireDiscipline::AtWill;
+        regiment->manual_fire_control = false;
+        SetBatteryDeployment(w, *regiment, true);
+        if (regiment->following_officer || (regiment->order && regiment->order->player_direct)) {
+            regiment->following_officer = {};
+            regiment->follow_replan_tick = 0;
+            regiment->route.clear();
+            regiment->waypoint = 0;
+            regiment->march_lane.reset();
+        }
+        regiment->decision_tick = regiment->decision_until = 0;
+        return Status::Ok;
+    }
+
+    const auto &directive = packet.fire_directive;
+    if (IsFireDesignation(directive.mode)) {
+        if (regiment->order && regiment->order->status == OrderStatus::Active &&
+            regiment->order->priority > PlayerOrderPriority)
+            return Status::Conflict;
+        Vec3 aim = directive.point;
+        if (directive.mode == RegimentFireMode::TargetArea) {
+            if (std::ranges::none_of(regiment->units, [&](UnitId id) {
+                    return FindUnit(w, id)->platform == BattlePlatform::FieldGun;
+                }))
+                return Status::InvalidInput;
+        } else {
+            const auto *target = FindRegiment(w, directive.target);
+            if (!target || target->units.empty() || target->team == regiment->team)
+                return Status::NotFound;
+            aim = target->pose.position;
+            if (directive.mode == RegimentFireMode::TargetScreen) {
+                Vec3 sum{};
+                unsigned files = 0;
+                for (const auto id : target->units) {
+                    if (const auto *unit = FindUnit(w, id); unit && unit->alive && unit->skirmisher) {
+                        sum = sum + unit->pose.position;
+                        ++files;
+                    }
+                }
+                if (!files)
+                    return Status::NotFound;
+                aim = sum * (1.f / float(files));
+            }
+        }
+        const auto issuer = std::ranges::find(w.officers, packet.unit, &OfficerSpec::unit);
+        if (issuer == w.officers.end())
+            return Status::Conflict;
+        Order hold;
+        hold.issuer = issuer->id;
+        hold.recipient = regiment->id;
+        hold.type = OrderType::HoldLine;
+        hold.priority = PlayerOrderPriority;
+        hold.created_tick = hold.delivery_tick = w.tick;
+        hold.point = regiment->pose.position;
+        hold.facing = regiment->pose.yaw;
+        if (directive.mode != RegimentFireMode::TargetArea) {
+            const auto delta = aim - regiment->pose.position;
+            const float distance = std::hypot(delta.x, delta.y);
+            // Use the bearing received with the order. The regiment keeps this post even
+            // if the contact later moves around the line or disappears behind cover.
+            if (distance > .01f && Dot(Forward(regiment->pose.yaw), delta) < .70710678f * distance)
+                hold.facing = std::atan2(delta.y, delta.x);
+        }
+        hold.player_direct = true;
+        const auto status = SubmitOrder(w, hold);
+        if (status != Status::Ok)
+            return status;
+        const auto standing_order = w.pending_orders.back().id;
+        std::erase_if(w.pending_orders, [&](const Order &order) {
+            return order.recipient == regiment->id && order.player_direct && order.id != standing_order;
+        });
+        regiment->following_officer = {};
+        regiment->follow_replan_tick = 0;
+        regiment->route.clear();
+        regiment->waypoint = 0;
+        regiment->march_lane.reset();
+        regiment->fire_directive = directive;
+        if (regiment->fire_discipline == FireDiscipline::Cease)
+            regiment->fire_discipline = FireDiscipline::AtWill;
+    } else {
+        switch (directive.mode) {
+        case RegimentFireMode::AtWill: regiment->fire_discipline = FireDiscipline::AtWill; break;
+        case RegimentFireMode::Conserve: regiment->fire_discipline = FireDiscipline::Conserve; break;
+        case RegimentFireMode::Cease: regiment->fire_discipline = FireDiscipline::Cease; break;
+        case RegimentFireMode::ClearTarget: regiment->fire_directive = {}; break;
+        default: break;
+        }
+    }
+    regiment->manual_fire_control = true;
+    return Status::Ok;
+}
+} // namespace
+
 Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                         const SimulationOptions &o, const NavigationService &nav,
                         StepProfile *profile) {
@@ -50,7 +187,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::RecruitArmyAdjutant) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::SetRegimentBatteryDeployed) ||
+            (e.command.kind == CommandKind::SetRegimentFireDirective &&
+             !ValidFireDirective(e.command.fire_directive)) ||
             e.command.formation.shape > FormationShape::Circle ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
@@ -180,6 +319,22 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }
         } else if (e.command.kind == CommandKind::RecruitArmyAdjutant) {
             status = command::RecruitArmyAdjutant(w, e.command.unit, nav);
+        } else if (packet.kind == CommandKind::SetRegimentFireDirective ||
+                   packet.kind == CommandKind::ResumeRegimentInitiative ||
+                   packet.kind == CommandKind::SetRegimentBatteryDeployed) {
+            if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                                               packet.unit, packet.regiment))
+                continue;
+            status = ApplyFireInstruction(w, packet);
+            if (status == Status::Ok) {
+                std::string_view reason = "regiment fire order delivered";
+                if (packet.kind == CommandKind::ResumeRegimentInitiative)
+                    reason = "regiment initiative resumed";
+                else if (packet.kind == CommandKind::SetRegimentBatteryDeployed)
+                    reason = packet.battery_deployed ? "battery deployment ordered" : "battery limbered";
+                w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::OrderChanged,
+                                    packet.unit, {}, packet.regiment, 0, std::string(reason)});
+            }
         } else {
             status = ApplyControlCommand(w, e.command);
             if (local_signals && status != Status::Ok &&
@@ -194,7 +349,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                                 EventKind::CommandRejected,
                                 e.command.unit,
                                 {},
-                                {},
+                                packet.regiment,
                                 0,
                                 e.command.kind == CommandKind::RecruitArmyAdjutant
                                     ? std::string(command::ArmyAdjutantUnavailableReason)
@@ -248,6 +403,16 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                       field_gun_shot ? &*field_gun_shot : nullptr, profile);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
+    for (auto &regiment : w.regiments) {
+        if (!regiment.fire_directive.target)
+            continue;
+        const auto *enemy = FindRegiment(w, regiment.fire_directive.target);
+        if (enemy && enemy->units.empty()) {
+            regiment.fire_directive = {};
+            w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::OrderChanged,
+                                {}, {}, regiment.id, 0, "designated regiment destroyed"});
+        }
+    }
     CompleteArtillerySupply(w);
     if (field_gun_shot) {
         const auto *officer = FindUnit(w, field_gun_shot->unit);

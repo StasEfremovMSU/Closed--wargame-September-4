@@ -27,6 +27,7 @@ std::optional<Tick> TaskExpiry(const CommandTask &t, Tick received) {
 bool ValidTask(const CommandTask &t) {
     if (!t.id || t.id.value == UINT64_MAX || !t.recipient ||
         unsigned(t.action) > unsigned(TaskKind::Reform) ||
+        unsigned(t.staff_directive) > unsigned(StaffDirective::RegimentRelease) ||
         unsigned(t.status) > unsigned(TaskStatus::Cancelled) ||
         unsigned(t.authority.initiative) > unsigned(InitiativePolicy::Free) ||
         unsigned(t.duration_origin) > unsigned(DurationOrigin::Delivered) ||

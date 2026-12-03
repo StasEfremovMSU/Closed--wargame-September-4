@@ -546,7 +546,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             Emit(w, EventKind::CommandRejected, r->id, "order expired before delivery");
             continue;
         }
-        if (r->order && r->order->status == OrderStatus::Active &&
+        const bool standing_fire_order = r->order && r->order->player_direct &&
+            r->order->status == OrderStatus::Completed && IsFireDesignation(r->fire_directive.mode);
+        if (r->order && (r->order->status == OrderStatus::Active || standing_fire_order) &&
             r->order->priority > o.priority) {
             Emit(w, EventKind::CommandRejected, r->id, "lower priority order rejected");
             continue;

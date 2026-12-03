@@ -194,11 +194,13 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
     }
     case TaskKind::Withdraw:
     case TaskKind::Rally:
-        option.destination = c.situation->rally_point;
+        if (task.action == TaskKind::Rally || task.staff_directive == StaffDirective::None)
+            option.destination = c.situation->rally_point;
         if (Distance(c.situation->own.pose.position, option.destination) <= 2) {
             state = FsmState::Complete;
             status = TaskStatus::Completed;
-            reason = "Rally point reached.";
+            reason = task.action == TaskKind::Withdraw && task.staff_directive != StaffDirective::None ?
+                "Withdrawal position reached." : "Rally point reached.";
         } else {
             state = FsmState::Withdrawing;
             option.action = task.action;

@@ -258,8 +258,9 @@ bool UsesStaffCourier(const World &world, NodeId sender, NodeId recipient) {
     const auto &hierarchy = world.command_state->hierarchy;
     const auto *source = FindNode(hierarchy, sender);
     const auto *target = FindNode(hierarchy, recipient);
+    const auto *wing = target ? FindNode(hierarchy, target->parent) : nullptr;
     return source && target && source->level == Level::Army && target->level == Level::Group &&
-           target->parent == sender &&
+           (target->parent == sender || (wing && wing->level == Level::Part && wing->parent == sender)) &&
            std::ranges::any_of(hierarchy.support, [&](const auto &staff) {
                return staff.command == sender && staff.duty == SupportDuty::Adjutant &&
                       StaffOfficer(world, staff);

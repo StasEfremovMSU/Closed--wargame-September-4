@@ -93,13 +93,14 @@ void UpdateBrace(World &world, RegimentState &regiment) {
 }
 
 void UpdatePursuit(World &world, RegimentState &regiment) {
+    const bool authorized = regiment.order && regiment.order->status == OrderStatus::Active &&
+                            regiment.order->type == OrderType::Pursue;
     if (regiment.units.empty() || regiment.panic || regiment.disordered ||
+        (!authorized && IsFireDesignation(regiment.fire_directive.mode)) ||
         (!IsAttacking(regiment.ai_action) && !regiment.pursuit_target)) {
         regiment.pursuit_target = {};
         return;
     }
-    const bool authorized = regiment.order && regiment.order->status == OrderStatus::Active &&
-                            regiment.order->type == OrderType::Pursue;
     const auto target_id = authorized && regiment.ai_action == OrderType::Pursue ? regiment.ai_target :
         regiment.pursuit_target ? regiment.pursuit_target : regiment.melee_opponent;
     const auto *target = FindRegiment(world, target_id);

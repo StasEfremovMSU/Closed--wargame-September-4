@@ -78,6 +78,38 @@ bool FRegimentIncomingOrderTest::RunTest(const FString&)
     TestTrue(TEXT("Direct group commands appear without a communication envelope"), DirectlyReceived &&
         DirectlyReceived->Sender == Direct.issuer && DirectlyReceived->Action == Direct.action &&
         DirectlyReceived->Channel == DeliveryChannel::Signal);
+    const auto Army = std::ranges::find_if(Command.hierarchy.nodes, [&](const auto& Node)
+    {
+        return Node.team == Recipient->team && Node.level == Level::Army;
+    });
+    if (Army != Command.hierarchy.nodes.end())
+    {
+        CommandTask Withdraw;
+        Withdraw.id = {5002};
+        Withdraw.issuer = Army->id;
+        Withdraw.author = Army->commander;
+        Withdraw.recipient = Recipient->id;
+        Withdraw.staff_directive = StaffDirective::GeneralWithdraw;
+        Withdraw.priority = battle::PlayerOrderPriority;
+        Withdraw.status = TaskStatus::Active;
+        Withdraw.received_tick = World.tick;
+        if (Recipient->parent == Army->id)
+        {
+            CommandNode Wing;
+            Wing.id = {5003};
+            Wing.level = Level::Part;
+            Wing.team = Army->team;
+            Wing.parent = Army->id;
+            Wing.children = {Recipient->id};
+            Recipient->parent = Wing.id;
+            Command.hierarchy.nodes.push_back(Wing);
+        }
+        Runtime->orders.push_back(Withdraw);
+        const auto GeneralDispatch = RegimentOfficerOrders::IncomingOrder(World, Officer);
+        TestTrue(TEXT("Army orders reach a group through an intermediate command"),
+            GeneralDispatch && GeneralDispatch->Sender == Withdraw.issuer &&
+            GeneralDispatch->StaffDirective == StaffDirective::GeneralWithdraw);
+    }
     World.tick += 110;
     TestFalse(TEXT("Old deliveries expire from the alert"), RegimentOfficerOrders::IncomingOrder(World, Officer).has_value());
     return !HasAnyErrors();

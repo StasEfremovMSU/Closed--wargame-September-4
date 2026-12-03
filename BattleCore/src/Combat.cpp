@@ -28,6 +28,28 @@ bool IsMusket(const UnitSpec &unit) {
     return unit.ranged_weapon == RangedWeapon::Musket && !IsSiegeEngine(unit.platform);
 }
 
+RegimentFireDirective ActiveFireDesignation(const RegimentState *regiment) {
+    if (!regiment)
+        return {};
+    if (regiment->manual_fire_control)
+        return regiment->fire_directive;
+    if (regiment->staff_fire_target)
+        return {RegimentFireMode::TargetRegiment, regiment->staff_fire_target};
+    return {};
+}
+
+bool UsesDirectedFire(const UnitState &unit, const RegimentState *regiment) {
+    return unit.control != ControlMode::PlayerControlled && regiment &&
+           (regiment->fire_discipline != FireDiscipline::AtWill ||
+            IsFireDesignation(ActiveFireDesignation(regiment).mode));
+}
+
+void NoteFireObstruction(RegimentFireStatus *status, RegimentFireStatus reason) {
+    // Prefer the candidate that got furthest through the firing checks.
+    if (status && reason > *status)
+        *status = reason;
+}
+
 bool HoldsFormationPosition(const UnitState &unit) {
     return unit.alive && unit.control == ControlMode::FormationControlled &&
            !unit.skirmisher && !unit.skirmisher_returning;
@@ -85,6 +107,10 @@ constexpr float CatapultMinimumRange = 10.f;
 constexpr float FieldGunCanisterRange = 28.f;
 constexpr float SiegeArcCosine = .70710678f;
 constexpr float InfantryArcCosine = .5735764f;
+
+float EffectiveFireRange(const UnitState &unit, FireDiscipline discipline) {
+    return FiringWeapon(unit).range * (discipline == FireDiscipline::Conserve ? .5f : 1.f);
+}
 
 ManualFieldGunStatus FieldGunTargetGeometry(const UnitState &gun, const UnitState &target) {
     const auto delta = Ground(target.pose.position) - Ground(gun.pose.position);
@@ -345,29 +371,35 @@ class TacticalArchery {
     }
 
     FireLaneMask AssessLane(const UnitState &shooter, Vec3 point, const UnitState *target,
-                            int32_t team, RangedAim &aim, const UnitState **last_frontage = nullptr) {
+                            int32_t team, RangedAim &aim, const UnitState **last_frontage = nullptr,
+                            bool require_safe = false, RegimentFireStatus *obstruction = nullptr) {
         const bool siege = IsSiegeEngine(shooter.platform);
         const bool catapult = shooter.platform == BattlePlatform::Catapult;
         const bool musket = IsMusket(shooter);
         const bool tactical_contact = world_.scenario.rules.local_melee || world_.scenario.rules.regiment_tactics;
         const bool contested = target && (!siege || tactical_contact) && InContact(*target);
-        if (contested && (siege || musket || !world_.scenario.rules.risky_volley))
+        if (contested && (require_safe || siege || musket || !world_.scenario.rules.risky_volley))
             return FireLaneMask::Melee;
         const Vec3 from = Ground(shooter.pose.position);
         const Vec3 line = Ground(point) - from;
         const float length_squared = Dot(line, line);
         const float length = std::sqrt(length_squared);
         const float cosine_half_arc = siege ? SiegeArcCosine : InfantryArcCosine;
-        if ((catapult && length < CatapultMinimumRange) ||
-            Dot(Forward(shooter.pose.yaw), line) + .00001f < length * cosine_half_arc)
+        if (catapult && length < CatapultMinimumRange)
             return FireLaneMask::Terrain;
+        if (Dot(Forward(shooter.pose.yaw), line) + .00001f < length * cosine_half_arc) {
+            NoteFireObstruction(obstruction, RegimentFireStatus::OutsideArc);
+            return FireLaneMask::Terrain;
+        }
         const bool field_gun = shooter.platform == BattlePlatform::FieldGun;
         const bool round_shot = field_gun && length > FieldGunCanisterRange;
         const auto terrain = EvaluateTerrainShot(shooter.pose.position, point, cover_, field_gun);
         if (terrain.blocked || (world_.scenario.hill &&
-                                !HillHasLineOfSight(*world_.scenario.hill, shooter.pose.position, point)))
+                                !HillHasLineOfSight(*world_.scenario.hill, shooter.pose.position, point))) {
+            NoteFireObstruction(obstruction, RegimentFireStatus::TerrainObstruction);
             return FireLaneMask::Terrain;
-        if (catapult) {
+        }
+        if (catapult && !require_safe) {
             aim = {target, nullptr, false, false, true, terrain.shooting_modifier};
             return terrain.shooting_modifier ? FireLaneMask::Cover : FireLaneMask::Clear;
         }
@@ -375,10 +407,14 @@ class TacticalArchery {
         // A musket's occupied-frontage blocker is definitive. Within one search the
         // shooter, formation links and positions stay fixed, but each endpoint still
         // needs both the frontage test and the original spatial candidate filter.
+        const auto friendly_blocked = [&] {
+            NoteFireObstruction(obstruction, RegimentFireStatus::FriendlyObstruction);
+            return FireLaneMask::Friendly;
+        };
         if (last_frontage && *last_frontage &&
             CrossesFormationFrontage(from, line, length_squared, **last_frontage) &&
             index_.IndexedPointInSegment(from, Ground(point), lane_padding, Ground((*last_frontage)->pose.position)))
-            return FireLaneMask::Friendly;
+            return friendly_blocked();
         index_.QuerySegmentPayloadsInto(from, Ground(point), lane_padding, lane_);
         const auto *regiment = world_.scenario.rules.mixed_rank_tactics && !siege &&
             shooter.archer && shooter.platform == BattlePlatform::None &&
@@ -392,7 +428,7 @@ class TacticalArchery {
             ? float(shooter.slot_index / regiment->formation.columns) * regiment->formation.spacing_m : 0.f;
         const bool bow_can_loft = rear_bow && length >= std::max(6.f, rank_depth + 4.f);
         if (protected_ranks && !bow_can_loft)
-            return FireLaneMask::Friendly;
+            return friendly_blocked();
         const bool can_arc = !siege && !UsesGunpowder(shooter.ranged_weapon) &&
                              length >= std::max(8.f, .45f * FiringWeapon(shooter).range);
         bool arced = protected_ranks;
@@ -404,20 +440,21 @@ class TacticalArchery {
             const bool ally = units_[index].team == team;
             if (friendly.id == shooter.id || (target && friendly.id == target->id) || (!ally && !siege))
                 continue;
-            if (musket && friendly.regiment != shooter.regiment &&
+            if (ally && (musket || require_safe) && friendly.regiment != shooter.regiment &&
                 CrossesFormationFrontage(from, line, length_squared, friendly)) {
                 if (last_frontage)
                     *last_frontage = &friendly;
-                return FireLaneMask::Friendly;
+                return friendly_blocked();
             }
             const Vec3 offset = Ground(friendly.pose.position) - from;
             const float t = length_squared > 0.f ? Dot(line, offset) / length_squared : 0.f;
-            const Vec3 separation = offset - line * t;
+            const Vec3 separation = offset - line * std::min(t, 1.f);
             const float radius = BodyRadius(friendly);
-            if (t <= 0.f || t >= 1.f || Dot(separation, separation) >= radius * radius)
+            const bool ordered_area = field_gun && require_safe && !target;
+            if (t <= 0.f || (!ordered_area && t >= 1.f) || Dot(separation, separation) >= radius * radius)
                 continue;
             if (!ally) {
-                if (round_shot && (!tactical_contact || !InContact(friendly)))
+                if ((round_shot || ordered_area) && (!tactical_contact || !InContact(friendly)))
                     continue;
                 return FireLaneMask::Terrain;
             }
@@ -432,7 +469,7 @@ class TacticalArchery {
                 arced = true;
                 bow_loft |= bow_can_loft && (!friendly.archer || protected_ranks);
             } else {
-                return FireLaneMask::Friendly;
+                return friendly_blocked();
             }
         }
         aim = {target, intercept, contested, intercept != nullptr, arced, terrain.shooting_modifier};
@@ -447,10 +484,11 @@ class TacticalArchery {
         return terrain.shooting_modifier ? FireLaneMask::Cover : FireLaneMask::Clear;
     }
 
-    bool SelectableTarget(const UnitState &shooter, const UnitState &target, int32_t team) const {
+    bool SelectableTarget(const UnitState &shooter, const UnitState &target, int32_t team,
+                          bool explicit_screen = false) const {
         if (!target.alive || units_[UnitIndex(target)].team == team)
             return false;
-        if (target.skirmisher && !shooter.skirmisher && !IsSiegeEngine(shooter.platform) &&
+        if (target.skirmisher && !explicit_screen && !shooter.skirmisher && !IsSiegeEngine(shooter.platform) &&
             !world_.scenario.rules.formed_fire_on_skirmishers)
             return false;
         return target.regiment || !world_.scenario.rules.local_melee ||
@@ -458,11 +496,12 @@ class TacticalArchery {
     }
 
     RangedAim AimAt(const UnitState &shooter, const UnitState &target, int32_t team,
-                    const UnitState **last_frontage = nullptr) {
-        if (!SelectableTarget(shooter, target, team))
+                    const UnitState **last_frontage = nullptr, bool require_safe = false,
+                    bool explicit_screen = false, RegimentFireStatus *obstruction = nullptr) {
+        if (!SelectableTarget(shooter, target, team, explicit_screen))
             return {};
         RangedAim aim;
-        AssessLane(shooter, target.pose.position, &target, team, aim, last_frontage);
+        AssessLane(shooter, target.pose.position, &target, team, aim, last_frontage, require_safe, obstruction);
         return aim;
     }
 
@@ -514,13 +553,13 @@ class TacticalArchery {
         RegimentId supply{};
     };
 
-    std::array<Impact, 9> CanisterSpread(const UnitState &shooter, const UnitState &target,
-                                         int32_t team) {
+    std::array<Impact, 9> CanisterSpread(const UnitState &shooter, Vec3 aim, UnitId primary,
+                                        int32_t team) {
         constexpr float radius = 5.5f;
         constexpr float cosine = .955f;
         constexpr float sine = .2966f;
         const auto origin = Ground(shooter.pose.position);
-        const auto center = Ground(target.pose.position);
+        const auto center = Ground(aim);
         const auto axis = center - origin;
         const float axis_length = Length(axis);
         const float range = std::min(shooter.weapon.range, FieldGunCanisterRange);
@@ -539,7 +578,7 @@ class TacticalArchery {
             const auto &unit = world_.units[index];
             const auto ray = Ground(unit.pose.position) - origin;
             const float length = Length(ray);
-            if (unit.id == target.id || units_[index].team == team || length > range ||
+            if (unit.id == primary || units_[index].team == team || length > range ||
                 Dot(axis, ray) < axis_length * length * cosine || !AimAt(shooter, unit, team).target)
                 continue;
             const float axial = Dot(direction, ray);
@@ -629,6 +668,22 @@ class TacticalArchery {
         return AimAt(gun, target, team);
     }
 
+    std::optional<float> AreaShotDistance(const UnitState &gun, Vec3 point, int32_t team,
+                                         FireDiscipline discipline, RegimentFireStatus *obstruction = nullptr) {
+        const auto distance = Distance(gun.pose.position, point);
+        if (gun.platform != BattlePlatform::FieldGun || InContact(gun))
+            return std::nullopt;
+        if (distance <= .001f || distance > EffectiveFireRange(gun, discipline)) {
+            NoteFireObstruction(obstruction, RegimentFireStatus::OutOfRange);
+            return std::nullopt;
+        }
+        RangedAim aim;
+        const auto lane = AssessLane(gun, point, nullptr, team, aim, nullptr, true, obstruction);
+        if (lane != FireLaneMask::Clear && lane != FireLaneMask::Cover)
+            return std::nullopt;
+        return distance;
+    }
+
     RangedAim PickForFile(const UnitState &shooter, const RegimentState *regiment, int32_t team,
                          uint64_t *checks, StepProfile *profile) {
         // A straight, formed front shares one sightline. Detached shooters, crews and
@@ -678,15 +733,28 @@ class TacticalArchery {
                 ++profile->front_rank_aim_searches;
             file.aim = Pick(*file.shooter, regiment, team, checks);
         }
-        return *file.aim;
+        if (file.shooter == &shooter || !UsesDirectedFire(shooter, regiment))
+            return *file.aim;
+        const auto *selected = file.aim->target;
+        if (selected && Distance(shooter.pose.position, selected->pose.position) <=
+                            EffectiveFireRange(shooter, regiment->fire_discipline)) {
+            const bool screen = ActiveFireDesignation(regiment).mode == RegimentFireMode::TargetScreen;
+            if (const auto aim = AimAt(shooter, *selected, team, nullptr, true, screen); aim.target)
+                return aim;
+        }
+        // A shared bearing is a useful candidate. A directed file can search the
+        // same designation again when its own lane differs from the section's.
+        return Pick(shooter, regiment, team, checks);
     }
 
     RangedAim Pick(const UnitState &shooter, const RegimentState *regiment, int32_t team,
-                   uint64_t *checks) {
+                   uint64_t *checks, RegimentFireStatus *obstruction = nullptr) {
         if (InContact(shooter) && (!IsSiegeEngine(shooter.platform) || world_.scenario.rules.local_melee ||
                                    world_.scenario.rules.regiment_tactics))
             return {};
-        const float range = FiringWeapon(shooter).range;
+        const bool directed = UsesDirectedFire(shooter, regiment);
+        const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
+        const float range = EffectiveFireRange(shooter, directed ? regiment->fire_discipline : FireDiscipline::AtWill);
         if (shooter.control == ControlMode::PlayerControlled) {
             const auto *target = FindUnit(world_, shooter.attack_target);
             if (target &&
@@ -719,24 +787,35 @@ class TacticalArchery {
             artillery_targets_.clear();
         // World units are ID-sorted, so dense payload order preserves target and blocker ties.
         index_.QueryRadiusPayloadsUnorderedInto(Ground(shooter.pose.position), range, candidates_);
+        bool target_in_range = false;
         for (auto index : candidates_) {
             if (checks)
                 ++*checks;
             if (units_[index].team == team)
                 continue;
             const auto &target = world_.units[index];
+            if (designation.target && (target.regiment != designation.target ||
+                (designation.mode == RegimentFireMode::TargetScreen && !target.skirmisher) ||
+                (designation.mode == RegimentFireMode::TargetRegiment && target.skirmisher)))
+                continue;
             const auto delta = target.pose.position - shooter.pose.position;
             const auto ground = Ground(delta);
             const float angle = Dot(forward, ground) + .00001f;
-            if (angle < 0.f)
+            if (!obstruction && angle < 0.f)
                 continue;
             const float ground_distance = Length(ground);
             const float width = ground_distance * cosine_half_arc;
-            if (field_gun ? !(angle >= width) : angle < width)
+            const bool outside_arc = field_gun ? !(angle >= width) : angle < width;
+            if (outside_arc && !obstruction)
                 continue;
             const float distance = delta.z == 0.f ? ground_distance : Length(delta);
             if (distance > range)
                 continue;
+            target_in_range = true;
+            if (outside_arc) {
+                NoteFireObstruction(obstruction, RegimentFireStatus::OutsideArc);
+                continue;
+            }
             const int priority = target.id == ordered_unit ? 0 :
                                  ordered_regiment && target.regiment == ordered_regiment ? 1 : 2;
             const auto rank = TargetRank{InContact(target), priority, distance, index};
@@ -747,7 +826,8 @@ class TacticalArchery {
             }
             if (result.target && rank >= best)
                 continue;
-            if (auto aim = AimAt(shooter, target, team, frontage_cache); aim.target) {
+            if (auto aim = AimAt(shooter, target, team, frontage_cache, directed,
+                                 designation.mode == RegimentFireMode::TargetScreen, obstruction); aim.target) {
                 result = aim;
                 best = rank;
             }
@@ -756,13 +836,76 @@ class TacticalArchery {
             // Test terrain and the firing lane in preference order, stopping at the first valid shot.
             std::ranges::sort(artillery_targets_);
             for (const auto &rank : artillery_targets_)
-                if (auto aim = AimAt(shooter, world_.units[std::get<3>(rank)], team); aim.target)
+                if (auto aim = AimAt(shooter, world_.units[std::get<3>(rank)], team, nullptr, directed,
+                                     designation.mode == RegimentFireMode::TargetScreen, obstruction); aim.target)
                     return aim;
         }
+        if (!target_in_range)
+            NoteFireObstruction(obstruction, RegimentFireStatus::OutOfRange);
         return result;
     }
 };
 } // namespace
+RegimentFireStatus AssessRegimentFireDirective(const World &world, RegimentId id) {
+    const auto *regiment = FindRegiment(world, id);
+    if (!regiment)
+        return RegimentFireStatus::NoDesignation;
+    if (regiment->fire_discipline == FireDiscipline::Cease)
+        return RegimentFireStatus::Ceased;
+    const auto designation = ActiveFireDesignation(regiment);
+    if (!IsFireDesignation(designation.mode))
+        return RegimentFireStatus::NoDesignation;
+    if (designation.target) {
+        const auto *enemy = FindRegiment(world, designation.target);
+        const bool screen = designation.mode == RegimentFireMode::TargetScreen;
+        if (!enemy || std::ranges::none_of(enemy->units, [&](UnitId target) {
+                const auto *unit = FindUnit(world, target);
+                return unit && unit->alive && unit->skirmisher == screen;
+            }))
+            return RegimentFireStatus::NoTarget;
+    }
+
+    std::vector<Obstacle> cover;
+    std::optional<LocalMelee> contact;
+    std::optional<TacticalArchery> archery;
+    bool has_ammunition = false;
+    bool has_ready_shooter = false;
+    auto obstruction = RegimentFireStatus::Blocked;
+    for (const auto shooter : regiment->units) {
+        const auto *unit = FindUnit(world, shooter);
+        if (!unit || !unit->alive || unit->control == ControlMode::PlayerControlled ||
+            (!unit->archer && !unit->ranged_attack) ||
+            (designation.mode == RegimentFireMode::TargetArea && unit->platform != BattlePlatform::FieldGun))
+            continue;
+        if ((unit->ranged_attack || unit->ammunition) && !unit->ammunition_remaining)
+            continue;
+        has_ammunition = true;
+        const auto ready = unit->ranged_attack ? unit->ranged_ready_tick : unit->ready_tick;
+        if (regiment->panic || IsDeploying(world, *regiment) || ready > world.tick ||
+            !CanFireFromRank(world, *unit, regiment) ||
+            (unit->platform == BattlePlatform::FieldGun && !FieldGunCanFireWhenStationary(world, *unit)) ||
+            (regiment->order && regiment->order->status == OrderStatus::Active &&
+             regiment->order->type == OrderType::MeleeAssault && !unit->skirmisher &&
+             !IsSiegeEngine(unit->platform)))
+            continue;
+        has_ready_shooter = true;
+        if (!archery) {
+            cover = ProjectileCover(world);
+            contact.emplace(world, 0.f);
+            archery.emplace(world, *contact, cover);
+        }
+        const bool clear = designation.mode == RegimentFireMode::TargetArea
+            ? bool(archery->AreaShotDistance(*unit, designation.point, regiment->team, regiment->fire_discipline,
+                                             &obstruction))
+            : bool(archery->Pick(*unit, regiment, regiment->team, nullptr, &obstruction).target);
+        if (clear)
+            return RegimentFireStatus::Ready;
+    }
+    if (!has_ammunition)
+        return RegimentFireStatus::NoAmmunition;
+    return has_ready_shooter ? obstruction : RegimentFireStatus::Waiting;
+}
+
 
 ManualFieldGunAim AssessManualFieldGun(const World &world, UnitId officer_id, UnitId target_id) {
     using Status = ManualFieldGunStatus;
@@ -1107,7 +1250,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                     manual_shooter = Shooter{i, r, r->team, true, true};
                 }
             }
-            continue;
+            if (!r->manual_fire_control && !r->staff_fire_target)
+                continue;
         }
         if (projectile && !alternate_ready && !RangedReadyThisTick(w, u, ready))
             continue;
@@ -1130,7 +1274,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     std::optional<TacticalArchery> archery;
     if (std::ranges::any_of(shooters, [&](auto s) {
             const auto &u = w.units[s.index];
-            return s.projectile && (tactics || IsSiegeEngine(u.platform) || IsMusket(u));
+            return s.projectile && (tactics || IsSiegeEngine(u.platform) || IsMusket(u) ||
+                                    UsesDirectedFire(u, s.regiment));
         })) {
         if (!contact)
             ranged_contact.emplace(w, 0.f);
@@ -1159,8 +1304,12 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     for (const auto &shooter : shooters) {
         const auto &u = w.units[shooter.index];
         const bool siege = IsSiegeEngine(u.platform);
-        const bool aimed_fire = tactics || siege || IsMusket(u);
-        const auto *regiment = tactics || siege ? shooter.regiment : nullptr;
+        if (!shooter.manual && manual_shooter && manual_shooter->index == shooter.index)
+            continue;
+        const bool directed = !shooter.manual && UsesDirectedFire(u, shooter.regiment);
+        const bool aimed_fire = tactics || siege || IsMusket(u) || directed;
+        const auto *regiment = tactics || siege || directed ? shooter.regiment : nullptr;
+        const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
         if (contact && regiment && u.platform == BattlePlatform::ScythedChariot &&
             u.control == ControlMode::FormationControlled && IsAttacking(regiment->ai_action)) {
             if (const auto *victim = contact->ChariotSweepTarget(u, *regiment)) {
@@ -1229,6 +1378,28 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             }
         }
         const auto weapon = projectile ? FiringWeapon(u) : u.archer ? DaggerWeapon(u) : u.weapon;
+        if (projectile && directed && regiment->fire_discipline == FireDiscipline::Cease)
+            continue;
+        if (projectile && designation.mode == RegimentFireMode::TargetArea) {
+            if (u.platform != BattlePlatform::FieldGun || !archery)
+                continue;
+            const auto distance = archery->AreaShotDistance(u, designation.point, shooter.team, regiment->fire_discipline);
+            if (!distance)
+                continue;
+            const bool canister = *distance <= FieldGunCanisterRange;
+            BattleEvent launch;
+            launch.id = {w.next_event_id + out.size()};
+            launch.tick = w.tick;
+            launch.kind = EventKind::AttackLaunched;
+            launch.source = u.id;
+            launch.regiment = u.regiment;
+            launch.due_tick = w.tick + ProjectileFlightTicks(*distance, weapon.projectile_speed_mps, canister);
+            launch.reason = canister ? FieldGunCanisterReason : FieldGunRoundShotReason;
+            launch.hit = launch.projectile = true;
+            launch.aim_point = designation.point;
+            out.push_back(std::move(launch));
+            continue;
+        }
         if (!target)
             target = pick_target(projectile, weapon.range);
         if (!target || (!projectile && !contact &&
@@ -1339,13 +1510,19 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
     std::set<RegimentId> charges;
     std::vector<UnitId> smoke_sources;
     std::vector<EventId> canister_launches;
+    std::map<EventId, Vec3> area_canister;
     std::vector<EventId> scythe_launches;
     for (const auto &e : ordered) {
         if (e.kind != EventKind::AttackLaunched || !e.id || e.id.value <= w.last_launch_id)
             continue;
         auto *u = FindUnit(w, e.source);
         auto *t = FindUnit(w, e.target);
-        if (!u || !t)
+        const bool field_gun = u && e.projectile && u->platform == BattlePlatform::FieldGun;
+        const bool round_shot = field_gun && e.reason == FieldGunRoundShotReason;
+        const bool canister = field_gun && e.reason == FieldGunCanisterReason && e.due_tick == w.tick + 1;
+        const bool area_fire = !e.target && e.hit && e.aim_point && Finite(*e.aim_point) &&
+                               (round_shot || canister);
+        if (!u || (!t && !area_fire))
             continue;
         w.last_launch_id = e.id.value;
         w.next_event_id = std::max(w.next_event_id, e.id.value + 1);
@@ -1364,23 +1541,23 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         const bool pursuit = e.reason.starts_with("pursuit");
         auto &attack = w.attacks.emplace_back(PendingAttack{e.id, e.source, e.target, e.due_tick,
             e.amount, e.hit, weapon.range, e.projectile, charge, pursuit, {}, {}});
-        if (e.hit && e.projectile && u->platform == BattlePlatform::FieldGun &&
-            e.reason == FieldGunRoundShotReason) {
-            attack.round_shot = RoundShotTrajectory{u->pose.position, t->pose.position};
+        if (e.hit && round_shot) {
+            attack.round_shot = RoundShotTrajectory{u->pose.position, area_fire ? *e.aim_point : t->pose.position};
             attack.damage = weapon.damage;
         }
-        if (w.scenario.rules.controlled_arrow_aim && e.projectile && t->id == w.controlled &&
+        if (w.scenario.rules.controlled_arrow_aim && e.projectile && t && t->id == w.controlled &&
             u->platform == BattlePlatform::None &&
             UnitTeam(w, *u) != UnitTeam(w, *t) &&
             (u->ranged_weapon == RangedWeapon::Bow || u->ranged_weapon == RangedWeapon::Crossbow ||
              (u->archer && u->ranged_weapon == RangedWeapon::None)))
             attack.officer_arrow = OfficerArrowTrajectory{u->pose.position, t->pose.position};
-        if (e.projectile && u->platform == BattlePlatform::FieldGun && e.due_tick == w.tick + 1 &&
-            e.reason == FieldGunCanisterReason)
+        if (canister)
             canister_launches.push_back(e.id);
+        if (area_fire && canister)
+            area_canister.emplace(e.id, *e.aim_point);
         if (scythe)
             scythe_launches.push_back(e.id);
-        if (w.scenario.rules.regiment_tactics && e.projectile && UnitTeam(w, *u) != UnitTeam(w, *t))
+        if (w.scenario.rules.regiment_tactics && e.projectile && t && UnitTeam(w, *u) != UnitTeam(w, *t))
             if (auto *recipient = FindRegiment(w, t->regiment))
                 recipient->last_hostile_shot_tick = w.tick + 1;
         if (charge)
@@ -1453,7 +1630,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         }
         auto *t = FindUnit(w, a.target);
         auto *s = FindUnit(w, a.source);
-        if (a.hit && a.round_shot && t && s) {
+        if (a.hit && a.round_shot && s) {
             bool connected = false;
             for (const auto &impact : artillery().RoundShot(*s, a, a.damage)) {
                 if (impact.supply) {
@@ -1469,6 +1646,20 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             }
             if (!connected)
                 Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "round shot did not hit",
+                     a.id, AttackAspect::Front, true);
+            continue;
+        }
+        if (const auto area = area_canister.find(a.id); s && area != area_canister.end()) {
+            bool connected = false;
+            for (const auto &impact : artillery().CanisterSpread(*s, area->second, {}, UnitTeam(w, *s))) {
+                if (!impact.unit)
+                    break;
+                connected = true;
+                record_hit(a, *impact.unit, impact.damage, std::string(FieldGunCanisterReason),
+                           AttackAspect::Front, true);
+            }
+            if (!connected)
+                Emit(w, EventKind::Miss, a.source, {}, {}, 0, "canister did not hit",
                      a.id, AttackAspect::Front, true);
             continue;
         }
@@ -1567,7 +1758,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             }
             if (canister) {
                 record_hit(a, *t, amount, std::string(FieldGunCanisterReason), AttackAspect::Front, true);
-                for (const auto &impact : artillery().CanisterSpread(*s, *t, UnitTeam(w, *s)))
+                for (const auto &impact : artillery().CanisterSpread(*s, t->pose.position, t->id, UnitTeam(w, *s)))
                     if (impact.unit)
                         record_hit(a, *impact.unit, impact.damage, std::string(FieldGunCanisterReason),
                                    AttackAspect::Front, true);

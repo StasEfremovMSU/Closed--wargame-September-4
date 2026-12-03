@@ -1,6 +1,7 @@
 #include "ArmyStaff.h"
 #include "CommandBrainCommon.h"
 #include "LocalMelee.h"
+#include "StaffOrders.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
@@ -207,12 +208,21 @@ bool ExternalOrder(const World &world, const RegimentState &regiment, OrderId ow
                        });
 }
 
+bool StaffObjectiveCleared(const World &world, const CommandTask &task) {
+    if (task.staff_directive == StaffDirective::None || !task.intent.target_regiment)
+        return false;
+    const auto *enemy = FindRegiment(world, task.intent.target_regiment);
+    return !enemy || enemy->units.empty() || enemy->panic;
+}
+
 void CancelObsoleteAssignments(NodeRuntime &runtime, Tick tick) {
     for (auto &old : runtime.orders) {
         if (!old.issuer || old.status != TaskStatus::Active)
             continue;
         const auto replaced = [&](const auto &assignment) {
-            if (assignment.issuer != old.issuer || assignment.priority < old.priority ||
+            const bool staff_replacement = detail::StaffGroupDirective(assignment.staff_directive) &&
+                                           detail::StaffGroupDirective(old.staff_directive);
+            if ((!staff_replacement && assignment.issuer != old.issuer) || assignment.priority < old.priority ||
                 std::tie(assignment.created_tick, assignment.id) <=
                     std::tie(old.created_tick, old.id) ||
                 (assignment.not_before_tick && *assignment.not_before_tick > tick))
@@ -229,6 +239,29 @@ void CancelObsoleteAssignments(NodeRuntime &runtime, Tick tick) {
         if (std::any_of(runtime.orders.begin(), runtime.orders.end(), replaced))
             old.status = TaskStatus::Cancelled;
     }
+}
+
+bool StaffSignalReady(const World &world, const CommandNode &sender, const CommandNode &recipient) {
+    if (!world.scenario.rules.local_player_signals)
+        return true;
+    const auto officer = std::ranges::find(world.officers, sender.commander, &OfficerSpec::id);
+    if (officer == world.officers.end())
+        return false;
+    const auto *unit = FindUnit(world, officer->unit);
+    if (!unit || !unit->alive)
+        return false;
+    const auto recipients = OwnedRegiments(world.command_state->hierarchy, recipient.id);
+    for (const auto regiment : recipients) {
+        if (unit->id == world.controlled) {
+            if (AssessLocalSignal(world, unit->id, regiment).status == LocalSignalStatus::Ready)
+                return true;
+        } else if (const auto *member = FindRegiment(world, regiment); member && !member->units.empty() &&
+                   Distance(unit->pose.position, member->pose.position) <=
+                       (officer->lead_dist > 0.f ? officer->lead_dist : 18.f)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void QueueMessage(CommandState &state, NodeId sender, NodeId recipient, Tick tick,
@@ -253,6 +286,15 @@ void QueueMessage(CommandState &state, NodeId sender, NodeId recipient, Tick tic
         message.expiry_tick = std::clamp(message.expiry_tick.value_or(expiry), tick, expiry);
     }
     state.communications.messages.push_back(std::move(message));
+}
+
+void QueueStaffSignal(const World &world, CommandState &state, const CommandNode &sender,
+                      const CommandNode &recipient, const CommandTask &task) {
+    QueueMessage(state, sender.id, recipient.id, world.tick, task, DeliveryChannel::Signal);
+    auto &message = state.communications.messages.back();
+    message.delivery_tick = detail::Later(world.tick, 20);
+    if (sender.id != recipient.id && !StaffSignalReady(world, sender, recipient))
+        message.status = DeliveryStatus::RecipientUnavailable;
 }
 
 bool ReserveEarlierCourierHolds(World &world, CommandState &state, const CommandTask &attack) {
@@ -411,10 +453,21 @@ void Prune(CommandState &state, Tick tick) {
         std::erase_if(runtime.reports,
                       [&](const auto &report) { return old(report.created_tick); });
     }
+    std::map<std::pair<NodeId, NodeId>, TaskId> latest_staff;
+    for (const auto &message : state.communications.messages)
+        if (const auto *task = std::get_if<CommandTask>(&message.payload);
+            task && task->staff_directive != StaffDirective::None) {
+            auto &latest = latest_staff[{message.sender, message.recipient}];
+            latest = std::max(latest, task->id);
+        }
     std::erase_if(state.communications.messages, [&](const auto &message) {
         const Tick last_update = message.channel == DeliveryChannel::Courier
                                      ? message.delivery_tick : message.created_tick;
         if (!old(last_update))
+            return false;
+        if (const auto *task = std::get_if<CommandTask>(&message.payload);
+            task && task->staff_directive != StaffDirective::None &&
+            latest_staff[{message.sender, message.recipient}] == task->id)
             return false;
         if (message.status == DeliveryStatus::Lost) {
             // A commander with a long think interval still needs the failed
@@ -1150,9 +1203,26 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task) {
     auto &state = *world.command_state;
     Prune(state, world.tick);
     const auto *recipient = FindNode(state.hierarchy, task.recipient);
-    if (!recipient ||
-        (task.issuer ? task.issuer != recipient->parent : !IsCommandRoot(*recipient)))
+    const bool staff_order = task.staff_directive != StaffDirective::None;
+    if (!recipient || (staff_order ? !StaffTaskAddress(state.hierarchy, task) :
+        task.issuer ? task.issuer != recipient->parent : !IsCommandRoot(*recipient)))
         return {StubStatus::InvalidInput, std::nullopt, "Task issuer has no authority."};
+    if (staff_order) {
+        const auto *scope = ScopedAttackCommander(world, world.controlled);
+        const auto *enemy = task.intent.target_regiment ? FindRegiment(world, task.intent.target_regiment) : nullptr;
+        if (!scope || scope->id != task.issuer || scope->commander != task.author ||
+            !detail::StaffGroupDirective(task.staff_directive) ||
+            (task.intent.target_regiment && (!enemy || enemy->panic || enemy->units.empty())) ||
+            task.id || task.received_tick || task.supersede_player_orders_through)
+            return {StubStatus::InvalidInput, std::nullopt, "Invalid player staff order."};
+        if (enemy) {
+            const auto observed = BuildSituation(world, state.hierarchy, scope->id, world.tick);
+            if (!observed.value || std::ranges::none_of(observed.value->contacts, [&](const auto &contact) {
+                    return contact.regiment == enemy->id && contact.allegiance == Allegiance::Enemy;
+                }))
+                return {StubStatus::InvalidInput, std::nullopt, "The enemy is outside the staff officer's observation."};
+        }
+    }
     if (task.author) {
         const auto *issuer = task.issuer ? FindNode(state.hierarchy, task.issuer) : recipient;
         if (!issuer || (issuer->commander && issuer->commander != task.author))
@@ -1167,7 +1237,7 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task) {
             task.action != TaskKind::Attack || task.priority != PlayerOrderPriority || !task.intent.target_regiment)
             return {StubStatus::InvalidInput, std::nullopt, "Invalid scoped player attack."};
     }
-    if (staff_dispatch && (!state.next_message_id || state.next_message_id.value == UINT64_MAX))
+    if ((staff_dispatch || staff_order) && (!state.next_message_id || state.next_message_id.value == UINT64_MAX))
         return {StubStatus::InvalidInput, std::nullopt, "Message ID counter is exhausted."};
     if (!task.created_tick)
         task.created_tick = world.tick;
@@ -1209,6 +1279,11 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task) {
         }
         QueueMessage(state, task.issuer, task.recipient, world.tick, task, DeliveryChannel::Courier);
         return {StubStatus::Ready, task.id, "Command task assigned for courier delivery."};
+    }
+    if (staff_order) {
+        const auto *sender = FindNode(state.hierarchy, task.issuer);
+        QueueStaffSignal(world, state, *sender, *recipient, task);
+        return {StubStatus::Ready, task.id, "Staff task sent by signal."};
     }
     task.received_tick = world.tick;
     auto *runtime = FindRuntime(state, recipient->id);
@@ -1364,8 +1439,11 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (const auto *task = std::get_if<CommandTask>(&message.payload)) {
             const auto *recipient = FindNode(state.hierarchy, message.recipient);
             const auto *sender = FindNode(state.hierarchy, message.sender);
-            if (!recipient || !sender || recipient->parent != sender->id ||
+            const bool staff_order = task->staff_directive != StaffDirective::None;
+            if (!recipient || !sender ||
+                (staff_order ? !StaffTaskAddress(state.hierarchy, *task) : recipient->parent != sender->id) ||
                 (sender->commander && task->author != sender->commander) ||
+                (staff_order && (!sender->commander || !recipient->commander)) ||
                 !detail::ValidTaskTarget(world, *recipient, *task)) {
                 auto found = std::find_if(state.communications.messages.begin(),
                                           state.communications.messages.end(),
@@ -1388,7 +1466,14 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             delivered.status = TaskStatus::Active;
             if (std::none_of(runtime->orders.begin(), runtime->orders.end(),
                              [&](const auto &old) { return old.id == delivered.id; })) {
-                if (message.channel == DeliveryChannel::Courier && task->priority == PlayerOrderPriority &&
+                if (staff_order && recipient->level == Level::Regiment) {
+                    if (const auto *regiment = FindRegiment(world, recipient->regiment);
+                        regiment && (task->staff_directive == StaffDirective::RegimentFocus ||
+                            task->staff_directive == StaffDirective::RegimentHoldPost ||
+                            task->staff_directive == StaffDirective::RegimentReserve))
+                        delivered.intent.objective_position = regiment->pose.position;
+                }
+                if (!staff_order && message.channel == DeliveryChannel::Courier && task->priority == PlayerOrderPriority &&
                     UsesStaffCourier(world, sender->id, recipient->id)) {
                     if (task->action == TaskKind::HoldArea) {
                         if (SupersededCourierHold(*runtime, *task, world.tick))
@@ -1423,6 +1508,13 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         const auto *node = FindNode(state.hierarchy, runtime.node);
         if (!node)
             return {StubStatus::InvalidInput, std::nullopt, "Runtime node disappeared."};
+        const auto active = std::find_if(runtime.orders.begin(), runtime.orders.end(), [&](const auto &task) {
+            return task.id == runtime.memory.active_task && task.status == TaskStatus::Active;
+        });
+        if (std::ranges::any_of(runtime.orders, [&](const auto &task) {
+                return task.status == TaskStatus::Active && StaffObjectiveCleared(world, task);
+            }))
+            runtime.schedule.next_think_tick = world.tick;
         if (adaptive) {
             const auto *target = FindRegiment(world, runtime.memory.target);
             const bool target_destroyed = target && target->units.empty() &&
@@ -1430,9 +1522,6 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             const auto *own = node->level == Level::Regiment ? FindRegiment(world, node->regiment) : nullptr;
             const bool panic_arrival = own && own->panic && runtime.memory.state == FsmState::Withdrawing &&
                 Distance(own->pose.position, own->rally_point) <= 2.f;
-            const auto active = std::find_if(runtime.orders.begin(), runtime.orders.end(), [&](const auto &task) {
-                return task.id == runtime.memory.active_task && task.status == TaskStatus::Active;
-            });
             const bool task_begins = std::any_of(runtime.orders.begin(), runtime.orders.end(), [&](const auto &task) {
                 return task.status == TaskStatus::Active && task.not_before_tick == world.tick;
             });
@@ -1472,6 +1561,34 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (!runtime || !node_ptr)
             return {StubStatus::InvalidInput, std::nullopt, "Scheduled node is missing."};
         CancelObsoleteAssignments(*runtime, world.tick);
+        for (auto &task : runtime->orders) {
+            if (detail::StaffLeafDirective(task.staff_directive) && task.status == TaskStatus::Active &&
+                StaffObjectiveCleared(world, task))
+                task.status = TaskStatus::Completed;
+            if (task.staff_directive != StaffDirective::RegimentRelease || task.status != TaskStatus::Active)
+                continue;
+            for (auto &older : runtime->orders)
+                if (detail::StaffLeafDirective(older.staff_directive) &&
+                    older.id < task.id && older.status == TaskStatus::Active)
+                    older.status = TaskStatus::Cancelled;
+            task.status = TaskStatus::Completed;
+        }
+        const auto prior = std::ranges::find(runtime->orders, runtime->memory.active_task, &CommandTask::id);
+        if (prior != runtime->orders.end() && prior->staff_directive != StaffDirective::None &&
+            prior->status != TaskStatus::Active) {
+            if (node_ptr->level == Level::Regiment) {
+                if (auto *regiment = FindRegiment(world, node_ptr->regiment); regiment && regiment->order &&
+                    regiment->order->id == runtime->last_order_id && !regiment->order->player_direct) {
+                    regiment->order->status = OrderStatus::Cancelled;
+                    regiment->route.clear();
+                    regiment->waypoint = 0;
+                    regiment->decision_tick = regiment->decision_until = 0;
+                    runtime->last_order_id = {};
+                }
+            }
+            runtime->memory.active_task = {};
+            runtime->memory.task_status = TaskStatus::Draft;
+        }
         const auto node = *node_ptr;
         auto perception = BuildSituation(world, state.hierarchy, node.id, world.tick);
         if (perception.status != StubStatus::Ready || !perception.value)
@@ -1612,7 +1729,10 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 return regiment ? ObserveChildOrder(world, state, task, *regiment, runtime->reports)
                                 : std::nullopt;
             };
-            decision = GroupBrain{}.Think(context);
+            if (auto staff = detail::ThinkStaffGroup(world, navigation, context))
+                decision = {StubStatus::Ready, std::move(staff), "Player staff directive."};
+            else
+                decision = GroupBrain{}.Think(context);
             break;
         }
         case Level::Regiment:
@@ -1648,7 +1768,8 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 runtime->sent_tasks.begin(), runtime->sent_tasks.end(),
                 [&](const auto &candidate) { return candidate.recipient == task.recipient; });
             if (old != runtime->sent_tasks.end() && SameAssignment(*old, task) &&
-                !RetryLostAssignment(world, state, *old, world.tick)) {
+                (detail::StaffLeafDirective(task.staff_directive) ||
+                 !RetryLostAssignment(world, state, *old, world.tick))) {
                 sent.push_back(*old);
                 continue;
             }
@@ -1665,14 +1786,22 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             task.received_tick.reset();
             const auto channel = UsesStaffCourier(world, node.id, task.recipient) && !BriefedAtDeployment(world, task)
                                      ? DeliveryChannel::Courier : DeliveryChannel::Signal;
-            QueueMessage(state, node.id, task.recipient, world.tick, task, channel);
+            if (detail::StaffLeafDirective(task.staff_directive)) {
+                if (const auto *recipient = FindNode(state.hierarchy, task.recipient))
+                    QueueStaffSignal(world, state, node, *recipient, task);
+            } else {
+                QueueMessage(state, node.id, task.recipient, world.tick, task, channel);
+            }
             sent.push_back(std::move(task));
         }
         runtime->sent_tasks = std::move(sent);
 
         if (proposal.regiment_directives && node.level == Level::Regiment) {
             auto *regiment = FindRegiment(world, node.regiment);
-            if (regiment && (!regiment->following_officer || regiment->panic) &&
+            const bool manual = regiment && regiment->order && regiment->order->player_direct &&
+                (regiment->order->status == OrderStatus::Active ||
+                 regiment->order->status == OrderStatus::Completed);
+            if (regiment && ((!regiment->following_officer && !manual) || regiment->panic) &&
                 proposal.regiment_directives->formation &&
                 regiment->formation != *proposal.regiment_directives->formation) {
                 auto status =
@@ -1680,6 +1809,36 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 if (status != Status::Ok)
                     AddNeedSupportFallback(state, *runtime, node, world.tick, situation,
                                            "Requested formation could not be applied.");
+            }
+        }
+        if (node.level == Level::Regiment) {
+            auto *regiment = FindRegiment(world, node.regiment);
+            const auto task = std::ranges::find(runtime->orders, proposal.source_task, &CommandTask::id);
+            if (regiment) {
+                regiment->staff_fire_target = {};
+                if (!regiment->panic && task != runtime->orders.end() &&
+                    detail::StaffLeafDirective(task->staff_directive) && proposal.execution_order &&
+                    proposal.execution_order->type == OrderType::Withdraw)
+                    proposal.execution_order->type = OrderType::FallBack;
+                if (task != runtime->orders.end() && task->staff_directive == StaffDirective::RegimentAssault &&
+                    proposal.execution_order && IsAttacking(proposal.execution_order->type))
+                    proposal.execution_order->type = OrderType::MeleeAssault;
+                if (!regiment->panic && task != runtime->orders.end() &&
+                    task->staff_directive == StaffDirective::RegimentAdvanceLine && proposal.execution_order) {
+                    if (proposal.execution_order->type == OrderType::MoveTo)
+                        proposal.execution_order->pace = MovementPace::March;
+                    else if (proposal.execution_order->type == OrderType::Hold)
+                        proposal.execution_order->type = OrderType::HoldLine;
+                }
+                if (!regiment->panic && task != runtime->orders.end() &&
+                    task->status == TaskStatus::Active && task->staff_directive == StaffDirective::RegimentFocus) {
+                    regiment->staff_fire_target = task->intent.target_regiment;
+                    if (proposal.execution_order) {
+                        proposal.execution_order->type = OrderType::Hold;
+                        proposal.execution_order->point = regiment->pose.position;
+                        proposal.execution_order->target_regiment = {};
+                    }
+                }
             }
         }
         if (proposal.execution_order && node.level == Level::Regiment) {

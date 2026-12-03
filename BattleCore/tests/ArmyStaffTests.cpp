@@ -711,3 +711,314 @@ TEST_CASE("runtime.staff_is_exposed_to_live_musket_fire_only_in_a_staffed_battle
     CHECK(escort_loss == staffed);
     CHECK((general->health < 1000.f) == staffed);
 }
+
+TEST_CASE("runtime.staff_directive_reaches_only_the_selected_group_after_courier_delivery") {
+    auto made = CreateWorld(StaffBattleWithRegimentOfficers(), 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    Command acquire;
+    acquire.kind = CommandKind::AcquireControl;
+    acquire.unit = {20};
+    REQUIRE(ApplyControlCommand(world, acquire) == Status::Ok);
+    const auto plan = c::PlanStaffOrders(world, {20}, c::StaffDirective::GeneralDefend,
+                                         {1}, Vec3{-8, -4, 0}, {});
+    REQUIRE(plan.size() == 1);
+    CHECK(plan.front().command_task.recipient == c::NodeId{2});
+    const CommandEnvelope envelope{world.tick, 1, plan.front()};
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {&envelope, 1}, {}, nav));
+    CHECK_FALSE(ReceivedPlayerOrder(world, {2}));
+    for (int tick = 0; tick < 200 && !ReceivedPlayerOrder(world, {4}); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(ReceivedPlayerOrder(world, {2}));
+    CHECK(ReceivedPlayerOrder(world, {4}));
+    CHECK_FALSE(ReceivedPlayerOrder(world, {3}));
+    CHECK_FALSE(ReceivedPlayerOrder(world, {5}));
+    const auto restored = Restore(nlohmann::json::parse(nlohmann::json(Capture(world)).dump()).get<Snapshot>());
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+}
+
+namespace {
+Scenario TwoRegimentStaffGroup(bool local_signals = false) {
+    auto scenario = StaffBattleWithRegimentOfficers();
+    scenario.rules.local_player_signals = local_signals;
+    auto &nodes = scenario.command_setup->hierarchy.nodes;
+    std::ranges::find(nodes, c::NodeId{1}, &c::CommandNode::id)->children = {{2}};
+    std::ranges::find(nodes, c::NodeId{2}, &c::CommandNode::id)->children = {{4}, {5}};
+    std::ranges::find(nodes, c::NodeId{5}, &c::CommandNode::id)->parent = {2};
+    std::erase_if(nodes, [](const auto &node) { return node.id == c::NodeId{3}; });
+    const auto second = std::ranges::find(scenario.units, UnitId{3}, &UnitSpec::id);
+    second->archer = true;
+    second->ranged_weapon = RangedWeapon::Musket;
+    second->weapon.range = 60;
+    const auto first = std::ranges::find(scenario.units, UnitId{1}, &UnitSpec::id);
+    first->pose.position = {-5, -4, 0};
+    second->pose.position = {-5, 6, 0};
+    std::ranges::find(scenario.regiments, RegimentId{1}, &RegimentSpec::id)->pose = first->pose;
+    std::ranges::find(scenario.regiments, RegimentId{3}, &RegimentSpec::id)->pose = second->pose;
+    return scenario;
+}
+
+void DispatchStaff(World &world, const NavigationService &nav, c::StaffDirective directive, uint64_t sequence,
+                   RegimentId selected = {1}, std::optional<Vec3> point = {}, RegimentId enemy = {}) {
+    const auto packets = c::PlanStaffOrders(world, world.controlled, directive, selected, point, enemy);
+    REQUIRE(packets.size() == 1);
+    const CommandEnvelope envelope{world.tick, sequence, packets.front()};
+    REQUIRE(Step(world, {&envelope, 1}, {}, nav));
+}
+
+void StepStaff(World &world, const NavigationService &nav, int ticks = 50) {
+    for (int tick = 0; tick < ticks; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+}
+
+void ControlStaff(World &world, UnitId id) {
+    Command acquire;
+    acquire.kind = CommandKind::AcquireControl;
+    acquire.unit = id;
+    REQUIRE(ApplyControlCommand(world, acquire) == Status::Ok);
+}
+} // namespace
+
+TEST_CASE("runtime.staff_assault_assigns_the_second_regiment_its_explicit_role") {
+    auto directive = c::StaffDirective::GroupAssault;
+    auto expected_role = c::StaffDirective::RegimentFocus;
+    auto expected_task = c::TaskKind::HoldArea;
+    SUBCASE("covering fire") {}
+    SUBCASE("advance in support") {
+        directive = c::StaffDirective::GroupAssaultAdvance;
+        expected_role = c::StaffDirective::RegimentAssignment;
+        expected_task = c::TaskKind::Support;
+    }
+    SUBCASE("wait at the reserve post") {
+        directive = c::StaffDirective::GroupAssaultWait;
+        expected_role = c::StaffDirective::RegimentReserve;
+        expected_task = c::TaskKind::Reserve;
+    }
+    auto made = CreateWorld(TwoRegimentStaffGroup(), 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {21});
+    FlatNavigationService nav;
+    DispatchStaff(world, nav, directive, 1, {1}, {}, {2});
+    StepStaff(world, nav);
+    const auto &tasks = OrdersFor(world, {2}).sent_tasks;
+    REQUIRE(tasks.size() == 2);
+    const auto lead = std::ranges::find(tasks, c::NodeId{4}, &c::CommandTask::recipient);
+    const auto second = std::ranges::find(tasks, c::NodeId{5}, &c::CommandTask::recipient);
+    REQUIRE(lead != tasks.end());
+    REQUIRE(second != tasks.end());
+    CHECK(lead->staff_directive == c::StaffDirective::RegimentAssault);
+    CHECK(lead->intent.target_regiment == RegimentId{2});
+    CHECK(second->staff_directive == expected_role);
+    CHECK(second->action == expected_task);
+    CHECK(ReceivedPlayerOrder(world, {4}));
+    CHECK(ReceivedPlayerOrder(world, {5}));
+    const auto *support = FindRegiment(world, {3});
+    REQUIRE(support);
+    if (expected_role == c::StaffDirective::RegimentFocus)
+        CHECK(support->staff_fire_target == RegimentId{2});
+    else
+        CHECK_FALSE(bool(support->staff_fire_target));
+}
+
+TEST_CASE("runtime.staff_release_returns_initiative_after_receipt") {
+    auto made = CreateWorld(TwoRegimentStaffGroup(), 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {21});
+    FlatNavigationService nav;
+    DispatchStaff(world, nav, c::StaffDirective::GroupFocusFire, 1, {3}, {}, {2});
+    StepStaff(world, nav);
+    auto *regiment = FindRegiment(world, {3});
+    REQUIRE(regiment);
+    REQUIRE(regiment->staff_fire_target == RegimentId{2});
+    DispatchStaff(world, nav, c::StaffDirective::Release, 2, {3});
+    CHECK(regiment->staff_fire_target == RegimentId{2});
+    StepStaff(world, nav, 95);
+    CHECK_FALSE(bool(regiment->staff_fire_target));
+    CHECK(std::ranges::none_of(OrdersFor(world, {5}).orders, [](const auto &task) {
+        return task.status == c::TaskStatus::Active && task.priority == PlayerOrderPriority;
+    }));
+    CHECK((!regiment->order || regiment->order->status != OrderStatus::Active ||
+           regiment->order->priority < PlayerOrderPriority));
+}
+
+TEST_CASE("runtime.staff_failed_signal_can_retry_after_the_sender_comes_within_range") {
+    auto scenario = TwoRegimentStaffGroup(true);
+    for (auto &officer : scenario.officers)
+        if (officer.unit == UnitId{21})
+            officer.lead_dist = 2.f;
+    for (auto &unit : scenario.units)
+        if (unit.id == UnitId{21})
+            unit.pose.position = {-30, -30, 0};
+    auto made = CreateWorld(scenario, 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {21});
+    FlatNavigationService nav;
+    DispatchStaff(world, nav, c::StaffDirective::GroupReserve, 1, {1});
+    StepStaff(world, nav);
+    CHECK_FALSE(bool(c::StaffReserveRegiment(*world.command_state, {2})));
+    auto *speaker = FindUnit(world, {21});
+    const auto *receiver = FindUnit(world, {1});
+    REQUIRE(speaker);
+    REQUIRE(receiver);
+    speaker->pose.position = receiver->pose.position + Vec3{1, 0, 0};
+    DispatchStaff(world, nav, c::StaffDirective::Retry, 2, {1});
+    StepStaff(world, nav);
+    CHECK(c::StaffReserveRegiment(*world.command_state, {2}) == c::NodeId{4});
+    CHECK_FALSE(ReceivedPlayerOrder(world, {5}));
+}
+
+TEST_CASE("runtime.staff_general_reinforces_a_requested_sector_from_the_declared_reserve") {
+    auto scenario = StaffBattleWithRegimentOfficers();
+    auto &nodes = scenario.command_setup->hierarchy.nodes;
+    std::ranges::find(nodes, c::NodeId{3}, &c::CommandNode::id)->sector_role = c::SectorRole::Reserve;
+    auto made = CreateWorld(scenario, 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {20});
+    const Vec3 sector{-9, -6, 0};
+    FlatNavigationService nav;
+    DispatchStaff(world, nav, c::StaffDirective::GeneralReinforce, 1, {1}, sector);
+    for (int tick = 0; tick < 200 && !ReceivedPlayerOrder(world, {5}); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(ReceivedPlayerOrder(world, {2}));
+    CHECK_FALSE(ReceivedPlayerOrder(world, {4}));
+    REQUIRE(ReceivedPlayerOrder(world, {5}));
+    const auto &orders = OrdersFor(world, {5}).orders;
+    const auto task = std::ranges::find(orders, c::StaffDirective::RegimentAssignment, &c::CommandTask::staff_directive);
+    REQUIRE(task != orders.end());
+    CHECK(task->intent.objective_position == sector);
+    CHECK(task->action == c::TaskKind::Defend);
+}
+
+TEST_CASE("runtime.staff_general_reinforcement_pins_one_regiment_and_uses_the_exact_sector") {
+    auto scenario = TwoRegimentStaffGroup();
+    auto &nodes = scenario.command_setup->hierarchy.nodes;
+    std::ranges::find(nodes, c::NodeId{2}, &c::CommandNode::id)->sector_role = c::SectorRole::Reserve;
+    auto made = CreateWorld(scenario, 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {20});
+    const Vec3 sector{-9, -6, 0};
+    const auto packets = c::PlanStaffOrders(world, {20}, c::StaffDirective::GeneralReinforce, {1}, sector, {});
+    REQUIRE(packets.size() == 1);
+    const auto leaf = packets.front().command_task.intent.target_command;
+    REQUIRE(leaf);
+    FlatNavigationService nav;
+    const CommandEnvelope envelope{world.tick, 1, packets.front()};
+    REQUIRE(Step(world, {&envelope, 1}, {}, nav));
+    StepStaff(world, nav, 120);
+    const auto &orders = OrdersFor(world, leaf).orders;
+    const auto task = std::ranges::find(orders, c::StaffDirective::RegimentAssignment,
+                                        &c::CommandTask::staff_directive);
+    REQUIRE(task != orders.end());
+    CHECK(task->intent.objective_position == sector);
+    CHECK_FALSE(ReceivedPlayerOrder(world, leaf == c::NodeId{4} ? c::NodeId{5} : c::NodeId{4}));
+}
+
+TEST_CASE("runtime.staff_wait_role_protects_the_reserve_from_the_next_line_order") {
+    auto made = CreateWorld(TwoRegimentStaffGroup(), 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {21});
+    FlatNavigationService nav;
+    DispatchStaff(world, nav, c::StaffDirective::GroupAssaultWait, 1, {1}, {}, {2});
+    StepStaff(world, nav);
+    REQUIRE(c::StaffReserveRegiment(*world.command_state, {2}) == c::NodeId{5});
+    const Vec3 line{-20, -4, 0};
+    DispatchStaff(world, nav, c::StaffDirective::GroupLine, 2, {1}, line);
+    StepStaff(world, nav);
+    const auto &tasks = OrdersFor(world, {2}).sent_tasks;
+    REQUIRE(tasks.size() == 1);
+    CHECK(tasks.front().recipient == c::NodeId{4});
+    CHECK(tasks.front().intent.objective_position == line);
+    CHECK(c::StaffReserveRegiment(*world.command_state, {2}) == c::NodeId{5});
+}
+
+TEST_CASE("runtime.staff_holding_shortcuts_address_groups_under_an_intermediate_wing") {
+    auto made = CreateWorld(StaffBattle(true, true), 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {20});
+    for (const auto kind : {c::StaffDirective::HoldScope, c::StaffDirective::HoldWing,
+                            c::StaffDirective::AttackScope}) {
+        const auto plan = c::PlanStaffOrders(world, {20}, kind, {1}, {}, {});
+        REQUIRE(plan.size() == 2);
+        for (const auto &packet : plan) {
+            CHECK(c::StaffTaskAddress(world.command_state->hierarchy, packet.command_task));
+            CHECK(c::UsesStaffCourier(world, packet.command_task.issuer, packet.command_task.recipient));
+        }
+    }
+}
+
+TEST_CASE("runtime.staff_withdrawal_executes_the_assigned_point_instead_of_the_rally_post") {
+    auto made = CreateWorld(StaffBattleWithRegimentOfficers(), 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {21});
+    FlatNavigationService nav;
+    const Vec3 point{-18, -2, 0};
+    DispatchStaff(world, nav, c::StaffDirective::GroupWithdraw, 1, {1}, point);
+    StepStaff(world, nav, 45);
+    const auto *regiment = FindRegiment(world, {1});
+    REQUIRE(regiment);
+    REQUIRE(regiment->order);
+    CHECK(regiment->order->type == OrderType::FallBack);
+    CHECK(regiment->order->point == point);
+}
+
+TEST_CASE("runtime.staff_focus_completes_immediately_when_the_assigned_enemy_routes") {
+    auto scenario = TwoRegimentStaffGroup();
+    scenario.rules.adaptive_battle = true;
+    auto reserve_enemy = scenario.regiments[1];
+    reserve_enemy.id = {6};
+    reserve_enemy.pose.position.y = 14.f;
+    scenario.regiments.push_back(reserve_enemy);
+    auto soldier = scenario.units[1];
+    soldier.id = {6};
+    soldier.regiment = reserve_enemy.id;
+    soldier.pose = reserve_enemy.pose;
+    scenario.units.push_back(soldier);
+    auto made = CreateWorld(scenario, 17);
+    REQUIRE(made);
+    auto &world = made.value;
+    ControlStaff(world, {21});
+    FlatNavigationService nav;
+    DispatchStaff(world, nav, c::StaffDirective::GroupFocusFire, 1, {3}, {}, {2});
+    StepStaff(world, nav);
+    auto *firers = FindRegiment(world, {3});
+    auto *enemy = FindRegiment(world, {2});
+    REQUIRE(firers);
+    REQUIRE(enemy);
+    REQUIRE(firers->staff_fire_target == RegimentId{2});
+
+    for (auto &runtime : world.command_state->nodes)
+        if (runtime.node == c::NodeId{2} || runtime.node == c::NodeId{5})
+            runtime.schedule.next_think_tick = world.tick + 30;
+    enemy->panic = true;
+    enemy->calm_counter = 0;
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(bool(firers->staff_fire_target));
+    const auto first_assignment_completed = [&] {
+        for (const auto node : {c::NodeId{2}, c::NodeId{5}}) {
+            const auto &orders = OrdersFor(world, node).orders;
+            const auto task = std::ranges::find(orders, RegimentId{2}, [](const auto &order) {
+                return order.intent.target_regiment;
+            });
+            REQUIRE(task != orders.end());
+            CHECK(task->status == c::TaskStatus::Completed);
+        }
+    };
+    first_assignment_completed();
+    StepStaff(world, nav, 25);
+    first_assignment_completed();
+    CHECK_FALSE(bool(firers->staff_fire_target));
+
+    DispatchStaff(world, nav, c::StaffDirective::GroupFocusFire, 2, {3}, {}, {6});
+    StepStaff(world, nav);
+    CHECK(firers->staff_fire_target == RegimentId{6});
+}

@@ -3,6 +3,7 @@
 #include "RegimentBattleField.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattlePlayback.h"
+#include "Math/Box.h"
 #include <map>
 #include <tuple>
 
@@ -92,48 +93,19 @@ float DistanceToFormation(battle::Vec3 Point, const battle::RegimentState& Regim
     return std::hypot(std::max(0.f, Ahead - Size.depth_m * .5f), std::max(0.f, Aside - Size.width_m * .5f));
 }
 
-const battle::RegimentState* VisibleEnemy(const battle::World& World, const battle::UnitState& Officer,
-    battle::OfficerId OfficerId, std::optional<battle::Vec3> Cursor, bool bFleeingOnly = false,
-    std::optional<battle::Vec3> Facing = std::nullopt)
+float SightRadius(const battle::World& World, battle::OfficerId Officer)
 {
-    float SightRadius = DefaultSightRadius;
     if (World.command_state)
-        if (const auto* Profile = battle::command::FindProfile(World.command_state->hierarchy, OfficerId))
-            SightRadius = Profile->command_radius_m.value_or(DefaultSightRadius);
+        if (const auto* Profile = battle::command::FindProfile(World.command_state->hierarchy, Officer))
+            return Profile->command_radius_m.value_or(DefaultSightRadius);
+    return DefaultSightRadius;
+}
 
-    const battle::RegimentState* Nearest = nullptr;
-    const battle::RegimentState* Pointed = nullptr;
-    float NearestDistance = SightRadius;
-    float PointedDistance = CursorRegimentReach;
-    for (const auto& Candidate : World.regiments)
-    {
-        const auto Offset = Candidate.pose.position - Officer.pose.position;
-        const float Distance = battle::Length(Offset);
-        if (Facing && battle::Dot(Offset, *Facing) < .65f * Distance)
-            continue;
-        if (Candidate.team == 0 || (bFleeingOnly && !Candidate.panic) || Distance > SightRadius || !HasLivingUnit(World, Candidate) ||
-            battle::SmokeObscures(World, Officer.pose.position, Candidate.pose.position) ||
-            (World.scenario.hill && !battle::HillHasLineOfSight(*World.scenario.hill, Officer.pose.position, Candidate.pose.position)) ||
-            !battle::command::HasLineOfSight(Officer.pose.position, Candidate.pose.position, World.scenario.obstacles))
-            continue;
-        if (!Nearest || Distance < NearestDistance)
-        {
-            Nearest = &Candidate;
-            NearestDistance = Distance;
-        }
-        if (Cursor)
-        {
-            const float FromCursor = DistanceToFormation(*Cursor, Candidate);
-            if (FromCursor <= CursorRegimentReach &&
-                (!Pointed || FromCursor < PointedDistance ||
-                    (FromCursor == PointedDistance && Distance < battle::Distance(Officer.pose.position, Pointed->pose.position))))
-            {
-                Pointed = &Candidate;
-                PointedDistance = FromCursor;
-            }
-        }
-    }
-    return Pointed ? Pointed : Nearest;
+bool HasSight(const battle::World& World, battle::Vec3 From, battle::Vec3 To)
+{
+    return !battle::SmokeObscures(World, From, To) &&
+        (!World.scenario.hill || battle::HillHasLineOfSight(*World.scenario.hill, From, To)) &&
+        battle::command::HasLineOfSight(From, To, World.scenario.obstacles);
 }
 
 bool IsDirectPlayerOrder(const battle::Order& Order)
@@ -203,6 +175,22 @@ FText RankActivity(battle::RankPriority Priority)
     }
 }
 
+FText FireAction(battle::RegimentFireMode Mode)
+{
+    using M = battle::RegimentFireMode;
+    switch (Mode)
+    {
+    case M::AtWill: return LOCTEXT("FireOrderAtWill", "Огонь по готовности");
+    case M::Conserve: return LOCTEXT("FireOrderConserve", "Беречь боеприпасы");
+    case M::Cease: return LOCTEXT("FireOrderCease", "Огонь прекращён");
+    case M::TargetRegiment: return LOCTEXT("FireOrderTargetRegiment", "Огонь по полку");
+    case M::TargetScreen: return LOCTEXT("FireOrderTargetScreen", "Огонь по застрельщикам");
+    case M::TargetArea: return LOCTEXT("FireOrderTargetArea", "Обстрел точки");
+    case M::ClearTarget: return LOCTEXT("FireOrderClearTarget", "Снять назначение цели");
+    }
+    return {};
+}
+
 FText PendingRegimentAction(const battle::Command& Command, battle::UnitId Officer,
     battle::OfficerId Issuer, battle::RegimentId Regiment)
 {
@@ -224,6 +212,13 @@ FText PendingRegimentAction(const battle::Command& Command, battle::UnitId Offic
     case battle::CommandKind::SetSkirmishers:
         return Command.skirmishers_enabled ? LOCTEXT("OrderSkirmisherAction", "Выслать застрельщиков")
                                           : LOCTEXT("OrderRecallAction", "Отозвать застрельщиков");
+    case battle::CommandKind::SetRegimentFireDirective:
+        return FireAction(Command.fire_directive.mode);
+    case battle::CommandKind::ResumeRegimentInitiative:
+        return LOCTEXT("OrderResumeInitiative", "Инициатива полка");
+    case battle::CommandKind::SetRegimentBatteryDeployed:
+        return Command.battery_deployed ? LOCTEXT("OrderDeployBattery", "Развернуть батарею")
+            : LOCTEXT("OrderLimberBattery", "Свернуть батарею");
     case battle::CommandKind::SetRegimentFollowing:
         if (!Command.follow_enabled)
             return LOCTEXT("OrderStopFollowAction", "Прекратить следование");
@@ -407,7 +402,55 @@ FText QueueScopedAttack(const battle::World& World, const battle::NavigationServ
 bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward)
 {
     const auto* Record = OfficerRecord(World, Officer.id);
-    return Record && VisibleEnemy(World, Officer, Record->id, std::nullopt, false, Forward);
+    if (!Record)
+        return false;
+    const auto Radius = SightRadius(World, Record->id);
+    return std::ranges::any_of(World.regiments, [&](const auto& Regiment)
+    {
+        const auto Offset = Regiment.pose.position - Officer.pose.position;
+        const auto Distance = battle::Length(Offset);
+        return Regiment.team != battle::UnitTeam(World, Officer) && Distance <= Radius &&
+            battle::Dot(Offset, Forward) >= .65f * Distance && HasLivingUnit(World, Regiment) &&
+            HasSight(World, Officer.pose.position, Regiment.pose.position);
+    });
+}
+
+battle::RegimentId PointedEnemy(const battle::World& World, battle::Vec3 Cursor, bool bFleeingOnly, bool bDetachedScreen)
+{
+    const auto* Officer = LivingBlueUnit(World, World.controlled);
+    const auto* Record = Officer ? OfficerRecord(World, Officer->id) : nullptr;
+    if (!Record || !battle::Finite(Cursor))
+        return {};
+    const auto Radius = SightRadius(World, Record->id);
+    battle::RegimentId Best;
+    float BestCursor = CursorRegimentReach;
+    float BestSight = Radius;
+    const auto Consider = [&](battle::RegimentId Id, battle::Vec3 Position, float CursorDistance)
+    {
+        const auto Distance = battle::Distance(Officer->pose.position, Position);
+        if (CursorDistance <= BestCursor && Distance <= Radius &&
+            (!Best || std::tuple(CursorDistance, Distance, Id.value) < std::tuple(BestCursor, BestSight, Best.value)) &&
+            HasSight(World, Officer->pose.position, Position))
+        {
+            Best = Id;
+            BestCursor = CursorDistance;
+            BestSight = Distance;
+        }
+    };
+    for (const auto& Regiment : World.regiments)
+    {
+        if (Regiment.team == battle::UnitTeam(World, *Officer) || (bFleeingOnly && !Regiment.panic))
+            continue;
+        if (bDetachedScreen)
+        {
+            for (const auto Id : Regiment.units)
+                if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive && Unit->skirmisher)
+                    Consider(Regiment.id, Unit->pose.position, battle::Distance(Cursor, Unit->pose.position));
+        }
+        else if (HasLivingUnit(World, Regiment))
+            Consider(Regiment.id, Regiment.pose.position, DistanceToFormation(Cursor, Regiment));
+    }
+    return Best;
 }
 
 void FPlayerOrderJournal::Observe(const battle::World& World)
@@ -452,7 +495,9 @@ std::optional<FIncomingOrder> IncomingOrder(const battle::World& World, battle::
     {
         if (!Task.received_tick || *Task.received_tick > World.tick ||
             World.tick - *Task.received_tick > 5 * FRegimentBattlePlayback::StepsPerSecond ||
-            Task.issuer != Node->parent || Task.status == TaskStatus::Cancelled || Task.status == TaskStatus::Failed)
+            (Task.issuer != Node->parent && (Task.staff_directive == StaffDirective::None ||
+                Task.issuer == Node->id || !StaffTaskAddress(Command.hierarchy, Task))) ||
+            Task.status == TaskStatus::Cancelled || Task.status == TaskStatus::Failed)
             continue;
         if (!Latest || std::pair(*Task.received_tick, Task.id) > std::pair(*Latest->received_tick, Latest->id))
             Latest = &Task;
@@ -467,7 +512,44 @@ std::optional<FIncomingOrder> IncomingOrder(const battle::World& World, battle::
     if (Message != Command.communications.messages.end() && Message->status != DeliveryStatus::Delivered)
         return {};
     const auto Channel = Message == Command.communications.messages.end() ? DeliveryChannel::Signal : Message->channel;
-    return FIncomingOrder{Latest->issuer, Latest->action, Channel};
+    return FIncomingOrder{Latest->issuer, Latest->action, Channel, Latest->staff_directive};
+}
+
+FText DescribeFireActivity(const battle::World& World, const battle::RegimentState& Regiment)
+{
+    const auto& Directive = Regiment.fire_directive;
+    if (!battle::IsFireDesignation(Directive.mode))
+    {
+        if (!Regiment.manual_fire_control)
+            return FText::GetEmpty();
+        const auto Mode = Regiment.fire_discipline == battle::FireDiscipline::Cease ? battle::RegimentFireMode::Cease
+            : Regiment.fire_discipline == battle::FireDiscipline::Conserve ? battle::RegimentFireMode::Conserve
+            : battle::RegimentFireMode::AtWill;
+        return FireAction(Mode);
+    }
+
+    FText Designation = FireAction(Directive.mode);
+    if (const auto* Target = battle::FindRegiment(World, Directive.target))
+        Designation = FText::Format(LOCTEXT("FireDesignation", "{0} · {1}"), Designation, RegimentName(*Target));
+
+    FText Activity;
+    using Status = battle::RegimentFireStatus;
+    switch (battle::AssessRegimentFireDirective(World, Regiment.id))
+    {
+    case Status::Ceased: Activity = LOCTEXT("FireStatusCeased", "Огонь прекращён"); break;
+    case Status::NoTarget: Activity = LOCTEXT("FireStatusNoTarget", "Цель потеряна"); break;
+    case Status::NoAmmunition: Activity = LOCTEXT("FireStatusNoAmmo", "Боеприпасы исчерпаны"); break;
+    case Status::Waiting: Activity = LOCTEXT("FireStatusWaiting", "Ожидает возможности открыть огонь"); break;
+    case Status::Blocked: Activity = LOCTEXT("FireStatusBlocked", "Линия огня перекрыта"); break;
+    case Status::OutOfRange: Activity = LOCTEXT("FireStatusOutOfRange", "Цель вне дальности огня"); break;
+    case Status::OutsideArc: Activity = LOCTEXT("FireStatusOutsideArc", "Цель вне сектора огня"); break;
+    case Status::TerrainObstruction: Activity = LOCTEXT("FireStatusTerrain", "Местность перекрывает линию огня"); break;
+    case Status::FriendlyObstruction: Activity = LOCTEXT("FireStatusFriendly", "Свои перекрывают линию огня"); break;
+    case Status::Ready: Activity = LOCTEXT("FireStatusReady", "Цель в секторе огня"); break;
+    case Status::NoDesignation: break;
+    }
+    return Activity.IsEmpty() ? Designation
+        : FText::Format(LOCTEXT("FireDesignationActivity", "{0}\n{1}"), Designation, Activity);
 }
 
 FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battle::RegimentState& Regiment,
@@ -661,6 +743,97 @@ battle::UnitId PendingOfficer(const battle::World& World, std::span<const battle
     return {};
 }
 
+std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const FVector& Origin,
+    const FVector& Direction, const TOptional<FVector>& Ground, bool bFleeingOnly, bool bDetachedScreen)
+{
+    const auto* Officer = LivingBlueUnit(World, World.controlled);
+    const auto* Record = Officer ? OfficerRecord(World, Officer->id) : nullptr;
+    if (!Record || Origin.ContainsNaN() || Direction.ContainsNaN() || Direction.IsNearlyZero())
+        return {};
+    const int32 Team = battle::UnitTeam(World, *Officer);
+    const float Radius = SightRadius(World, Record->id);
+    const auto Ray = Direction.GetSafeNormal();
+    const auto CameraPoint = battle::Vec3{float(Origin.X), float(Origin.Y), float(Origin.Z)};
+    const bool bOverhead = Ray.Z <= -.6;
+    double Length = FVector::Dist(Origin, FVector(Officer->pose.position.x, Officer->pose.position.y,
+        Officer->pose.position.z)) + Radius + 4.;
+    if (Ground)
+        Length = FMath::Min(Length, FVector::Dist(Origin, *Ground) + .05);
+    const auto End = Origin + Ray * Length;
+    const auto CameraCanSee = [&](battle::Vec3 Feet, double Distance)
+    {
+        if (!bOverhead && !battle::command::HasLineOfSight(CameraPoint, Feet, World.scenario.obstacles))
+            return false;
+        // A near-horizontal ray has no ground hit to clip against. Check intervening relief
+        // at the actual camera height before accepting a body at the cursor.
+        if (!Ground && World.scenario.hill)
+        {
+            const int32 Steps = FMath::Clamp(FMath::CeilToInt(Distance * 2.), 2, 128);
+            for (int32 Step = 1; Step < Steps; ++Step)
+            {
+                const auto P = Origin + Ray * (Distance * Step / Steps);
+                if (P.Z < battle::HillHeight(*World.scenario.hill, {float(P.X), float(P.Y), 0.f}))
+                    return false;
+            }
+        }
+        return true;
+    };
+    float Closest = 1.f;
+    std::optional<FEnemyOrderPick> Best;
+    for (const auto& Unit : World.units)
+    {
+        if (!Unit.alive || !Unit.regiment || Unit.skirmisher != bDetachedScreen ||
+            battle::Distance(Officer->pose.position, Unit.pose.position) > Radius)
+            continue;
+        const auto* Regiment = battle::FindRegiment(World, Unit.regiment);
+        if (!Regiment || Regiment->team == Team || (bFleeingOnly && !Regiment->panic))
+            continue;
+
+        const auto P = Unit.pose.position;
+        constexpr double FootRadius = .42;
+        const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
+        const bool bEngine = battle::IsSiegeEngine(Unit.platform);
+        const double Width = bEngine ? 1.05 : bMounted ? .68 : FootRadius;
+        const double Height = bEngine ? 1.45 : bMounted ? 2.55 : 1.85;
+        const double GroundZ = World.scenario.hill ? battle::HillHeight(*World.scenario.hill, P) : 0.;
+        const FVector Feet(P.x, P.y, GroundZ + P.z);
+        const FBox Body(Feet - FVector(Width, Width, .08), Feet + FVector(Width, Width, Height));
+        FVector Hit, Normal;
+        float Fraction = 0.f;
+        if (FMath::LineExtentBoxIntersection(Body, Origin, End, FVector::ZeroVector, Hit, Normal, Fraction) &&
+            Fraction < Closest && HasSight(World, Officer->pose.position, P) && CameraCanSee(P, Length * Fraction))
+        {
+            Closest = Fraction;
+            Best = FEnemyOrderPick{Regiment->id, Unit.id, P};
+        }
+    }
+    if (Best || !bOverhead || !Ground)
+        return Best;
+    const battle::Vec3 Point{float(Ground->X), float(Ground->Y), 0.f};
+    const auto Id = PointedEnemy(World, Point, bFleeingOnly, bDetachedScreen);
+    return Id ? std::optional{FEnemyOrderPick{Id, {}, Point}} : std::nullopt;
+}
+
+static battle::RegimentId ConfirmEnemyPick(const battle::World& World, const battle::UnitState& Officer,
+    const battle::OfficerSpec& Record, std::optional<battle::Vec3> Cursor, battle::RegimentId Target,
+    battle::UnitId TargetUnit, bool bFleeingOnly, bool bDetachedScreen)
+{
+    if (!Cursor)
+        return {};
+    if (!TargetUnit)
+    {
+        const auto Pointed = PointedEnemy(World, *Cursor, bFleeingOnly, bDetachedScreen);
+        return !Target || Target == Pointed ? Pointed : battle::RegimentId{};
+    }
+    const auto* Unit = battle::FindUnit(World, TargetUnit);
+    const auto* Regiment = battle::FindRegiment(World, Target);
+    return Unit && Unit->alive && Regiment && Unit->regiment == Target &&
+        Unit->skirmisher == bDetachedScreen && Unit->pose.position == *Cursor &&
+        Regiment->team != battle::UnitTeam(World, Officer) && (!bFleeingOnly || Regiment->panic) &&
+        battle::Distance(Officer.pose.position, Unit->pose.position) <= SightRadius(World, Record.id) &&
+        HasSight(World, Officer.pose.position, Unit->pose.position) ? Target : battle::RegimentId{};
+}
+
 battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId)
 {
     if (World.command_state)
@@ -839,7 +1012,8 @@ FText LocalSignalText(const battle::LocalSignalAssessment& Signal)
 
 FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     battle::RegimentId RegimentId, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
-    std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext)
+    std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext,
+    battle::RegimentId Target, bool bDetachedScreen, battle::UnitId TargetUnit)
 {
     if (World.outcome != battle::BattleOutcome::Running)
         return LOCTEXT("BattleFinished", "Бой завершён.");
@@ -886,6 +1060,79 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
 
     switch (Order)
     {
+    case ERegimentPlayerOrder::Attack:
+    case ERegimentPlayerOrder::FireAtWill:
+    case ERegimentPlayerOrder::ConserveFire:
+    case ERegimentPlayerOrder::CeaseFire:
+    case ERegimentPlayerOrder::ClearFireTarget:
+    case ERegimentPlayerOrder::FireArea:
+    {
+        const bool bArea = Order == ERegimentPlayerOrder::FireArea;
+        const bool bFireCapable = std::ranges::any_of(Regiment->units, [&](const auto Id)
+        {
+            const auto* Unit = battle::FindUnit(World, Id);
+            return Unit && Unit->alive && (bArea ? Unit->platform == battle::BattlePlatform::FieldGun
+                : Unit->archer || Unit->ranged_attack.has_value() || battle::IsSiegeEngine(Unit->platform));
+        });
+        if (!bFireCapable)
+            return LOCTEXT("FireOrderRequiresWeapons", "В полку нет действующих стрелков или орудий.");
+        using Mode = battle::RegimentFireMode;
+        battle::Command Command;
+        Command.kind = battle::CommandKind::SetRegimentFireDirective;
+        auto& Directive = Command.fire_directive;
+        switch (Order)
+        {
+        case ERegimentPlayerOrder::Attack:
+        {
+            const auto Pointed = ConfirmEnemyPick(World, *Officer, *Record, Cursor, Target, TargetUnit,
+                false, bDetachedScreen);
+            if (!Pointed)
+                return LOCTEXT("FireNeedsExplicitTarget", "Выберите видимого противника для обстрела.");
+            Directive.mode = bDetachedScreen ? Mode::TargetScreen : Mode::TargetRegiment;
+            Directive.target = Pointed;
+            break;
+        }
+        case ERegimentPlayerOrder::FireArea:
+            if (!Cursor)
+                return LOCTEXT("FireNeedsArea", "Укажите точку обстрела.");
+            Directive.mode = Mode::TargetArea;
+            Directive.point = *Cursor;
+            break;
+        case ERegimentPlayerOrder::ConserveFire: Directive.mode = Mode::Conserve; break;
+        case ERegimentPlayerOrder::CeaseFire: Directive.mode = Mode::Cease; break;
+        case ERegimentPlayerOrder::ClearFireTarget: Directive.mode = Mode::ClearTarget; break;
+        default: Directive.mode = Mode::AtWill; break;
+        }
+        Queue(Command);
+        return {};
+    }
+    case ERegimentPlayerOrder::ResumeInitiative:
+    {
+        battle::Command Command;
+        Command.kind = battle::CommandKind::ResumeRegimentInitiative;
+        Queue(Command);
+        return {};
+    }
+    case ERegimentPlayerOrder::DeployBattery:
+    case ERegimentPlayerOrder::LimberBattery:
+    {
+        bool bLight = false, bHeavy = false;
+        for (const auto Id : Regiment->units)
+            if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->platform == battle::BattlePlatform::FieldGun)
+            {
+                bLight |= Unit->alive && Unit->field_gun_class == battle::FieldGunClass::Light;
+                bHeavy |= Unit->field_gun_class == battle::FieldGunClass::Heavy;
+            }
+        if (!bLight || bHeavy)
+            return LOCTEXT("LimberNeedsLightBattery", "В походное положение переводятся лёгкие полевые орудия.");
+        if (Regiment->panic || Regiment->melee_engaged)
+            return FormationOrderBlocker(World, *Regiment);
+        battle::Command Command;
+        Command.kind = battle::CommandKind::SetRegimentBatteryDeployed;
+        Command.battery_deployed = Order == ERegimentPlayerOrder::DeployBattery;
+        Queue(Command);
+        return {};
+    }
     case ERegimentPlayerOrder::RankAuto:
     case ERegimentPlayerOrder::RankRanged:
     case ERegimentPlayerOrder::RankMelee:
@@ -1024,23 +1271,16 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     case ERegimentPlayerOrder::Hold:
     case ERegimentPlayerOrder::HoldLine:
     case ERegimentPlayerOrder::Brace:
-    case ERegimentPlayerOrder::Attack:
     case ERegimentPlayerOrder::MeleeAssault:
     case ERegimentPlayerOrder::Pursue:
     case ERegimentPlayerOrder::Withdraw:
+    case ERegimentPlayerOrder::Rally:
         break;
-    case ERegimentPlayerOrder::NextRegiment:
-    case ERegimentPlayerOrder::Release:
-    case ERegimentPlayerOrder::Maneuver:
-    case ERegimentPlayerOrder::GroupManeuver:
-    case ERegimentPlayerOrder::Pace:
-    case ERegimentPlayerOrder::Cover:
-    case ERegimentPlayerOrder::FireSector:
-    case ERegimentPlayerOrder::CommandAttackNearest:
-        return FText::GetEmpty();
+    default:
+        return {};
     }
 
-    if (Regiment->panic && Order != ERegimentPlayerOrder::Withdraw)
+    if (Regiment->panic && Order != ERegimentPlayerOrder::Withdraw && Order != ERegimentPlayerOrder::Rally)
         return LOCTEXT("OrderDuringPanic", "Полк паникует. Отдайте приказ на сбор.");
 
     battle::Command Command;
@@ -1051,22 +1291,28 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     Direct.priority = battle::PlayerOrderPriority;
     Direct.created_tick = World.tick;
     Direct.delivery_tick = World.tick + FRegimentBattlePlayback::StepsPerSecond;
-    if (Order == ERegimentPlayerOrder::Attack || Order == ERegimentPlayerOrder::MeleeAssault ||
-        Order == ERegimentPlayerOrder::Pursue)
+    if (Order == ERegimentPlayerOrder::MeleeAssault || Order == ERegimentPlayerOrder::Pursue)
     {
-        const auto* Enemy = VisibleEnemy(World, *Officer, Record->id, Cursor, Order == ERegimentPlayerOrder::Pursue);
+        if (std::ranges::any_of(Regiment->units, [&](const auto Id)
+            {
+                const auto* Unit = battle::FindUnit(World, Id);
+                return Unit && Unit->alive && battle::IsSiegeEngine(Unit->platform);
+            }))
+            return LOCTEXT("BatteryCannotAssault", "Батарея не может атаковать врукопашную.");
+        const bool bPursue = Order == ERegimentPlayerOrder::Pursue;
+        const auto Pointed = ConfirmEnemyPick(World, *Officer, *Record, Cursor, Target, TargetUnit, bPursue, false);
+        const auto* Enemy = battle::FindRegiment(World, Pointed);
         if (!Enemy)
-            return Order == ERegimentPlayerOrder::Pursue
-                ? LOCTEXT("NoVisibleFleeingEnemy", "Офицер не видит отступающего вражеского полка.")
-                : LOCTEXT("NoVisibleEnemy", "Офицер не видит ни одного вражеского полка.");
-        Direct.type = Order == ERegimentPlayerOrder::Pursue ? battle::OrderType::Pursue :
-            Order == ERegimentPlayerOrder::MeleeAssault ? battle::OrderType::MeleeAssault : battle::OrderType::Attack;
+            return bPursue ? LOCTEXT("NoVisibleFleeingEnemy", "Укажите видимый отступающий вражеский полк.")
+                : LOCTEXT("NoVisibleEnemy", "Укажите видимый вражеский полк.");
+        Direct.type = bPursue ? battle::OrderType::Pursue : battle::OrderType::MeleeAssault;
         Direct.target_regiment = Enemy->id;
         Direct.point = Enemy->pose.position;
     }
-    else if (Order == ERegimentPlayerOrder::Withdraw)
+    else if (Order == ERegimentPlayerOrder::Withdraw || Order == ERegimentPlayerOrder::Rally)
     {
-        Direct.type = Regiment->panic ? battle::OrderType::Rally : battle::OrderType::Withdraw;
+        Direct.type = Order == ERegimentPlayerOrder::Rally || Regiment->panic
+            ? battle::OrderType::Rally : battle::OrderType::Withdraw;
         Direct.point = Regiment->rally_point;
     }
     else

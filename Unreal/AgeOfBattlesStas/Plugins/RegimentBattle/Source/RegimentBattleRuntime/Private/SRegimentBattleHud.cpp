@@ -498,27 +498,14 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
 }
 
 TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field, ERegimentPlayerOrder Order,
-    const FText& Key, const FText& Label, const FText& Help, TAttribute<bool> ArtillerySelected)
+    const FText& Key, const FText& Label, const FText& Help)
 {
-    return SNew(SBox).HeightOverride(Order == ERegimentPlayerOrder::CommandAttackNearest ? 47.f : 34.f)
-        .Visibility_Lambda([Field, Order, ArtillerySelected]
+    return SNew(SBox).HeightOverride(34.f)
+        .Visibility_Lambda([Field, Order]
         {
-            const uint8 Special = RegimentSpecialFormationBit(Order);
-            if (Order == ERegimentPlayerOrder::Attack && ArtillerySelected.Get(false))
-                return EVisibility::Collapsed;
-            if (IsRegimentRankOrder(Order) && !OfficerState(Field).Order.bCanSetRanks)
-                return EVisibility::Collapsed;
-            if (Special && !(OfficerState(Field).SpecialFormations & Special))
-                return EVisibility::Collapsed;
-            if (((Order == ERegimentPlayerOrder::CommandHold || Order == ERegimentPlayerOrder::CommandAttackNearest) &&
-                 OfficerState(Field).CommandTier < 2) ||
-                (Order == ERegimentPlayerOrder::WingHold && OfficerState(Field).CommandTier < 3))
-                return EVisibility::Collapsed;
-            const auto& State = OfficerState(Field);
-            return ((Order == ERegimentPlayerOrder::NextRegiment && !State.bAdditionalRegiments) ||
-                (Order == ERegimentPlayerOrder::GroupManeuver &&
-                    (State.CommandTier < 2 || !State.bAdditionalRegiments || State.bTemporaryCommand)))
-                ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+            const auto* Battle = Field.Get();
+            return Battle && Battle->IsOfficerOrderVisible(Order)
+                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
         })
         [
             SNew(SButton)
@@ -532,7 +519,13 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     (Order == ERegimentPlayerOrder::FollowRearRank &&
                     State.Order.FollowMode == ERegimentFollowMode::OfficerAtRear);
                 const bool bActiveRank = IsRegimentRankOrder(Order) && State.Order.RankOrder == Order;
-                return bActiveFollow || bActiveRank || (RegimentSpecialFormationBit(Order) & State.ActiveSpecialFormation)
+                const bool bActiveFireMode = (Order == ERegimentPlayerOrder::FireAtWill ||
+                    Order == ERegimentPlayerOrder::ConserveFire || Order == ERegimentPlayerOrder::CeaseFire) &&
+                    State.FireMode == Order;
+                const bool bActiveBatteryMode = Order == (State.bBatteryLimbered
+                    ? ERegimentPlayerOrder::LimberBattery : ERegimentPlayerOrder::DeployBattery);
+                return bActiveFollow || bActiveRank || bActiveFireMode || bActiveBatteryMode ||
+                    (RegimentSpecialFormationBit(Order) & State.ActiveSpecialFormation)
                     ? SelectedTint : OfficerControlTint;
             })
             .HAlign(HAlign_Fill)
@@ -547,18 +540,25 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     return true;
                 if (Order == ERegimentPlayerOrder::NextRegiment)
                     return State.bAdditionalRegiments;
-                return State.bCanCommand;
+                return State.bCanCommand || RegimentOrderCommandTier(Order) != 0 ||
+                    Order == ERegimentPlayerOrder::StaffRelease || Order == ERegimentPlayerOrder::StaffRetry;
             })
-            .ToolTipText_Lambda([Order, Help, ArtillerySelected]
+            .ToolTipText_Lambda([Order, Help]
             {
-                return Order == ERegimentPlayerOrder::MeleeAssault && ArtillerySelected.Get(false)
-                    ? LOCTEXT("BatteryAttackHelp", "Атаковать ближайший видимый полк орудиями. Для конкретной цели наведите прицел и нажмите 4.")
-                    : Help;
+                if (Order == ERegimentPlayerOrder::Attack)
+                {
+                    const auto& Bindings = RegimentOfficerSettings();
+                    for (int32 Action = 0; Action < FRegimentOfficerSettings::ActionCount; ++Action)
+                        if (Bindings.Key(ERegimentOfficerInputAction(Action)) == EKeys::Zero)
+                            return FText::Format(LOCTEXT("FireTargetSharedKeyHelp",
+                                "{0}\nКлавиша 0 отдаёт приказ, когда открыта панель Tab, и сохраняет личное действие при закрытой панели."), Help);
+                }
+                return Help;
             })
             .OnClicked_Lambda([Field, Order]
             {
                 if (auto* Battle = Field.Get())
-                    Battle->IssueOfficerOrder(Order, /*bAimAtCursor=*/false);
+                    Battle->IssueOfficerOrder(Order);
                 return FReply::Handled();
             })
             [
@@ -580,15 +580,12 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                 + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
                 [
                     SNew(STextBlock)
-                    .Text_Lambda([Field, Order, Label, ArtillerySelected]
+                    .Text_Lambda([Field, Order, Label]
                     {
-                        if (Order == ERegimentPlayerOrder::MeleeAssault && ArtillerySelected.Get(false))
-                            return LOCTEXT("BatteryAttackOrder", "Атаковать орудиями");
                         return Order == ERegimentPlayerOrder::Pace ? OfficerState(Field).Pace : Label;
                     })
                     .ColorAndOpacity(Ink)
                     .Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
-                    .AutoWrapText(Order == ERegimentPlayerOrder::CommandAttackNearest)
                     .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
                 ]
             ]
@@ -823,6 +820,12 @@ FText CenterOrderMessage(TWeakObjectPtr<ARegimentBattleField> Field)
         return FText::GetEmpty();
     if (State.bActive)
     {
+        if (State.bPlanning)
+        {
+            const auto& Preview = State.Notice.IsEmpty() ? State.TargetPreview : State.Notice;
+            return Preview.IsEmpty() ? State.TargetInstruction
+                : FText::Format(LOCTEXT("TargetPickerMessage", "{0}\n{1}"), State.TargetInstruction, Preview);
+        }
         if (!State.Notice.IsEmpty())
             return State.Notice;
         if (!State.SignalWarning.IsEmpty())
@@ -858,59 +861,143 @@ TSharedRef<SWidget> MakeCenterOrderMessage(TWeakObjectPtr<ARegimentBattleField> 
 
 TSharedRef<SWidget> MakeOfficerOrderFeedback(TWeakObjectPtr<ARegimentBattleField> Field, bool bInCommandSheet)
 {
-    return SNew(STextBlock)
-        .Visibility_Lambda([Field, bInCommandSheet]
+    const auto ReadFeedback = [Field, bInCommandSheet]
+    {
+        const auto& State = OfficerState(Field);
+        if (!Field.IsValid() || Field->OfficerCommandsOpen() != bInCommandSheet)
+            return FText::GetEmpty();
+        TArray<FText> Lines;
+        if (State.Order.Delivery != ERegimentOrderDelivery::Blocked &&
+            State.Order.Delivery != ERegimentOrderDelivery::Unapplied)
         {
-            const auto& State = OfficerState(Field);
-            return Field.IsValid() && Field->OfficerCommandsOpen() == bInCommandSheet &&
-                State.Order.Delivery != ERegimentOrderDelivery::Blocked && State.Order.Delivery != ERegimentOrderDelivery::Unapplied &&
-                (State.Order.Delivery != ERegimentOrderDelivery::None || State.Order.Follow != ERegimentFollowStatus::Off)
-                ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+            const auto Order = OfficerDeliveryText(Field);
+            if (!Order.IsEmpty())
+                Lines.Add(Order);
+        }
+        if (!State.FireActivity.IsEmpty())
+            Lines.Add(State.FireActivity);
+        if (!State.BatteryActivity.IsEmpty())
+            Lines.Add(State.BatteryActivity);
+        if (!bInCommandSheet && !State.StaffOrderStatus.IsEmpty())
+            Lines.Add(State.StaffOrderStatus);
+        return Lines.IsEmpty() ? FText::GetEmpty() : FText::Join(FText::FromString(TEXT("\n")), Lines);
+    };
+    return SNew(STextBlock)
+        .Visibility_Lambda([ReadFeedback]
+        {
+            return ReadFeedback().IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
         })
-        .Text_Lambda([Field] { return OfficerDeliveryText(Field); })
+        .Text_Lambda(ReadFeedback)
         .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
         .AutoWrapText(true);
 }
 
-TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field, TAttribute<bool> ArtillerySelected)
+TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field)
 {
+    using O = ERegimentPlayerOrder;
     auto Regiment = SNew(SVerticalBox);
     auto Higher = SNew(SVerticalBox);
     auto Formation = SNew(SVerticalBox);
+    auto Fire = SNew(SVerticalBox);
+    auto Battery = SNew(SVerticalBox);
     auto Advanced = SNew(SVerticalBox);
     auto Navigation = SNew(SVerticalBox);
-    const auto AddOrder = [Field, ArtillerySelected](const TSharedRef<SVerticalBox>& Group, ERegimentPlayerOrder Order,
+    const auto AddOrder = [Field](const TSharedRef<SVerticalBox>& Group, ERegimentPlayerOrder Order,
         const FText& Key, const FText& Label, const FText& Help)
     {
         Group->AddSlot().AutoHeight().Padding(0, 0, 0, 3)
         [
-            MakeOfficerOrder(Field, Order, Key, Label, Help, ArtillerySelected)
+            MakeOfficerOrder(Field, Order, Key, Label, Help)
         ];
     };
 
-    AddOrder(Regiment, ERegimentPlayerOrder::HoldLine, LOCTEXT("GuardKey", "7"),
-        LOCTEXT("GuardButton", "Держать фронт"), LOCTEXT("GuardHelp", "Удерживать участок, оставаться в строю и встречать противника лицом."));
-    AddOrder(Regiment, ERegimentPlayerOrder::Follow, LOCTEXT("FollowKey", "F"),
-        LOCTEXT("FollowOrder", "Следовать за офицером"), LOCTEXT("FollowHelp", "Полк повторяет движение и направление офицера. Повторный приказ прекращает следование."));
-    AddOrder(Regiment, ERegimentPlayerOrder::FollowRearRank, FText::GetEmpty(),
-        LOCTEXT("FollowRearOrder", "Командовать из задней шеренги"),
-        LOCTEXT("FollowRearHelp", "Офицер и свита занимают середину задней шеренги. Клавиша движения вперёд ведёт полк. Повторный приказ прекращает следование."));
-    AddOrder(Regiment, ERegimentPlayerOrder::MeleeAssault, LOCTEXT("MeleeAssaultKey", "4"),
-        LOCTEXT("MeleeAssaultOrder", "В рукопашную"), LOCTEXT("MeleeAssaultHelp", "Сблизиться с противником для рукопашного боя. Для конкретной цели наведите прицел и нажмите 4."));
-    AddOrder(Regiment, ERegimentPlayerOrder::Maneuver, LOCTEXT("ManeuverKey", "M"),
+    AddOrder(Regiment, O::Maneuver, LOCTEXT("ManeuverKey", "M"),
         LOCTEXT("MoveButton", "Переместить полк"), LOCTEXT("MoveHelp", "Щёлкните по местности. Перетаскивание задаёт ширину и направление фронта."));
-    AddOrder(Regiment, ERegimentPlayerOrder::Withdraw, LOCTEXT("WithdrawKey", "5"),
-        LOCTEXT("WithdrawOrder", "Отойти и собраться"), LOCTEXT("WithdrawHelp", "Выйти из боя и восстановить силы. Вне контакта можно задать точку отхода."));
+    AddOrder(Regiment, O::Hold, LOCTEXT("HoldKey", "3"),
+        LOCTEXT("HoldOrder", "Удерживать позицию"), LOCTEXT("HoldHelp", "Остановить перемещение на текущей позиции."));
+    AddOrder(Regiment, O::Attack, LOCTEXT("FireTargetKey", "0"),
+        LOCTEXT("TacticalAttackOrder", "Огонь по полку"), LOCTEXT("TacticalAttackHelp", "Выберите вражеский полк. Подразделение остановится и будет стрелять с места, когда откроется линия огня."));
+    AddOrder(Regiment, O::MeleeAssault, LOCTEXT("MeleeAssaultKey", "4"),
+        LOCTEXT("MeleeAssaultOrder", "В рукопашную"), LOCTEXT("MeleeAssaultHelp", "Выберите вражеский полк для сближения и рукопашной."));
+    AddOrder(Regiment, O::Follow, LOCTEXT("FollowKey", "F"),
+        LOCTEXT("FollowOrder", "Следовать за офицером"), LOCTEXT("FollowHelp", "Полк повторяет движение и направление офицера. Повторный приказ прекращает следование."));
+    AddOrder(Regiment, O::FollowRearRank, LOCTEXT("FollowRearKey", "Shift+F"),
+        LOCTEXT("FollowRearOrder", "Вести из задней шеренги"),
+        LOCTEXT("FollowRearHelp", "Офицер и свита занимают середину задней шеренги. Клавиша движения вперёд ведёт полк. Повторный приказ прекращает следование."));
+    AddOrder(Regiment, O::Withdraw, LOCTEXT("WithdrawKey", "5"),
+        LOCTEXT("WithdrawOrder", "Организовать отход"), LOCTEXT("WithdrawHelp", "Выйти из боя и восстановить силы. Вне контакта можно задать точку отхода."));
 
-    AddOrder(Higher, ERegimentPlayerOrder::GroupManeuver, LOCTEXT("GroupManeuverKey", "H"),
-        LOCTEXT("GroupMoveButton", "Переместить группу"), LOCTEXT("GroupMoveHelp", "Переместить группу выбранного полка с сохранением интервалов."));
-    AddOrder(Higher, ERegimentPlayerOrder::CommandAttackNearest, FText::GetEmpty(),
-        LOCTEXT("ScopedAttackButton", "Всем атаковать ближайшего противника"),
-        LOCTEXT("ScopedAttackHelp", "Подчинённые части получают приказ атаковать ближайшую известную цель, к которой есть путь."));
-    AddOrder(Higher, ERegimentPlayerOrder::CommandHold, LOCTEXT("CommandHoldKey", "J"),
-        LOCTEXT("CommandHoldLabel", "Удерживать позиции"), LOCTEXT("CommandHoldHelp", "Приказ получают все полки в вашем подчинении."));
-    AddOrder(Higher, ERegimentPlayerOrder::WingHold, LOCTEXT("WingHoldKey", "K"),
+    AddOrder(Fire, O::MoveToFirePosition, FText::GetEmpty(),
+        LOCTEXT("MoveToFiringPosition", "Занять огневую позицию"), LOCTEXT("MoveToFiringPositionHelp", "Задайте место и направление фронта. После подхода полк остановится на указанной позиции."));
+    AddOrder(Fire, O::FireScreen, FText::GetEmpty(),
+        LOCTEXT("FireScreenLabel", "Огонь по застрельщикам"), LOCTEXT("FireScreenHelp", "Укажите отряд, отделившийся от видимого вражеского полка."));
+    AddOrder(Fire, O::FireAtWill, FText::GetEmpty(),
+        LOCTEXT("FireAtWillLabel", "Огонь по готовности"), LOCTEXT("FireAtWillHelp", "Разрешить стрельбу при открытой линии огня."));
+    AddOrder(Fire, O::ConserveFire, FText::GetEmpty(),
+        LOCTEXT("ConserveFireLabel", "Беречь боеприпасы"), LOCTEXT("ConserveFireHelp", "Стрелять по близким целям с чистой линией огня."));
+    AddOrder(Fire, O::CeaseFire, FText::GetEmpty(),
+        LOCTEXT("CeaseFireLabel", "Прекратить огонь"), LOCTEXT("CeaseFireHelp", "Удерживать огонь до нового приказа."));
+    AddOrder(Fire, O::ClearFireTarget, FText::GetEmpty(),
+        LOCTEXT("ClearFireTargetLabel", "Снять назначение цели"), LOCTEXT("ClearFireTargetHelp", "Убрать выбранную цель, сохранив режим огня."));
+    AddOrder(Fire, O::FireSector, LOCTEXT("FireSectorKey", "Y"),
+        LOCTEXT("FireSectorButton", "Показать сектор огня"),
+        LOCTEXT("FireSectorHelp", "Показать, где стрелкам мешают свои войска, рельеф и рукопашная."));
+    AddOrder(Battery, O::FireArea, FText::GetEmpty(),
+        LOCTEXT("FireAreaLabel", "Обстрелять точку"), LOCTEXT("FireAreaHelp", "Выберите точку местности для батарейного огня."));
+    AddOrder(Battery, O::DeployBattery, FText::GetEmpty(),
+        LOCTEXT("DeployBatteryLabel", "Развернуть батарею"), LOCTEXT("DeployBatteryHelp", "Остановить батарею и подготовить орудия к стрельбе."));
+    AddOrder(Battery, O::LimberBattery, FText::GetEmpty(),
+        LOCTEXT("LimberBatteryLabel", "Свернуть батарею"), LOCTEXT("LimberBatteryHelp", "Перевести орудия в походное положение."));
+
+    AddOrder(Higher, O::GroupLine, FText::GetEmpty(),
+        LOCTEXT("GroupLineLabel", "Развернуть рубеж группы"), LOCTEXT("GroupLineHelp", "Укажите центр рубежа. Полки займут отдельные участки."));
+    AddOrder(Higher, O::GroupFocusFire, FText::GetEmpty(),
+        LOCTEXT("GroupFocusFireLabel", "Сосредоточить огонь"), LOCTEXT("GroupFocusFireHelp", "Укажите вражеский полк. Стрелковые полки сосредоточат на нём огонь."));
+    AddOrder(Higher, O::GroupAssault, FText::GetEmpty(),
+        LOCTEXT("GroupAssaultLabel", "Атака · огневая поддержка"), LOCTEXT("GroupAssaultHelp", "Выбранный полк ведёт атаку, соседний прикрывает его, остальные остаются в резерве."));
+    AddOrder(Higher, O::GroupAssaultAdvance, FText::GetEmpty(),
+        LOCTEXT("GroupAssaultAdvanceLabel", "Атака · совместное выдвижение"),
+        LOCTEXT("GroupAssaultAdvanceHelp", "Выбранный полк ведёт атаку, соседний выдвигается на смежный участок."));
+    AddOrder(Higher, O::GroupAssaultWait, FText::GetEmpty(),
+        LOCTEXT("GroupAssaultWaitLabel", "Атака · резерв ждёт"),
+        LOCTEXT("GroupAssaultWaitHelp", "Выбранный полк ведёт атаку, соседний ждёт приказа на текущей позиции."));
+    AddOrder(Higher, O::GroupFlankLeft, FText::GetEmpty(),
+        LOCTEXT("GroupFlankLeftLabel", "Обойти слева"), LOCTEXT("GroupFlankLeftHelp", "Выберите противника для обхода левым флангом с прикрытием."));
+    AddOrder(Higher, O::GroupFlankRight, FText::GetEmpty(),
+        LOCTEXT("GroupFlankRightLabel", "Обойти справа"), LOCTEXT("GroupFlankRightHelp", "Выберите противника для обхода правым флангом с прикрытием."));
+    AddOrder(Higher, O::GroupReserve, FText::GetEmpty(),
+        LOCTEXT("GroupReserveLabel", "Назначить полк резервом"), LOCTEXT("GroupReserveHelp", "Выбранный полк удерживает позицию как резерв группы."));
+    AddOrder(Higher, O::GroupCommitReserve, FText::GetEmpty(),
+        LOCTEXT("GroupCommitReserveLabel", "Ввести резерв группы"), LOCTEXT("GroupCommitReserveHelp", "Назначенный резерв приступит к атаке доступной цели."));
+    AddOrder(Higher, O::GroupWithdraw, FText::GetEmpty(),
+        LOCTEXT("GroupWithdrawLabel", "Отвести группу"), LOCTEXT("GroupWithdrawHelp", "Укажите рубеж организованного отхода группы."));
+    AddOrder(Higher, O::GroupAttackNearest, FText::GetEmpty(),
+        LOCTEXT("GroupAttackNearestLabel", "Атаковать ближайшего"), LOCTEXT("GroupAttackNearestHelp", "Быстрый приказ группе атаковать ближайшего известного противника."));
+
+    AddOrder(Higher, O::GeneralAdvanceLine, FText::GetEmpty(),
+        LOCTEXT("GeneralAdvanceLineLabel", "Группе выйти на рубеж"), LOCTEXT("GeneralAdvanceLineHelp", "Выберите полк нужной группы и укажите рубеж выдвижения."));
+    AddOrder(Higher, O::GeneralDefend, FText::GetEmpty(),
+        LOCTEXT("GeneralDefendLabel", "Группе оборонять сектор"), LOCTEXT("GeneralDefendHelp", "Выберите группу и укажите центр её обороняемого сектора."));
+    AddOrder(Higher, O::GeneralMainAttack, FText::GetEmpty(),
+        LOCTEXT("GeneralMainAttackLabel", "Назначить главный удар"), LOCTEXT("GeneralMainAttackHelp", "Поручите выбранной группе главный удар по указанной цели."));
+    AddOrder(Higher, O::GeneralReinforce, FText::GetEmpty(),
+        LOCTEXT("GeneralReinforceLabel", "Усилить участок резервом"),
+        LOCTEXT("GeneralReinforceHelp", "Укажите союзный участок, который должна усилить выбранная резервная группа."));
+    AddOrder(Higher, O::GeneralWithdraw, FText::GetEmpty(),
+        LOCTEXT("GeneralWithdrawLabel", "Группе отойти"), LOCTEXT("GeneralWithdrawHelp", "Выберите группу и укажите рубеж её отхода."));
+    AddOrder(Higher, O::GeneralAllAdvance, FText::GetEmpty(),
+        LOCTEXT("GeneralAllAdvanceLabel", "Всем группам выдвинуться"), LOCTEXT("GeneralAllAdvanceHelp", "Задайте общий рубеж наступления для подчинённых групп."));
+
+    AddOrder(Higher, O::GroupManeuver, LOCTEXT("GroupManeuverKey", "H"),
+        LOCTEXT("GroupMoveButton", "Переместить группу строем"), LOCTEXT("GroupMoveHelp", "Переместить группу выбранного полка с сохранением интервалов."));
+    AddOrder(Higher, O::CommandHold, LOCTEXT("CommandHoldKey", "J"),
+        LOCTEXT("CommandHoldLabel", "Всем удерживать позиции"), LOCTEXT("CommandHoldHelp", "Приказ получают все полки в вашем подчинении."));
+    AddOrder(Higher, O::WingHold, LOCTEXT("WingHoldKey", "K"),
         LOCTEXT("WingHoldLabel", "Флангу удерживать позиции"), LOCTEXT("WingHoldHelp", "Приказ получает группа выбранного полка."));
+    AddOrder(Higher, O::StaffRetry, FText::GetEmpty(),
+        LOCTEXT("StaffRetryLabel", "Повторить отправку"), LOCTEXT("StaffRetryHelp", "Повторно отправить приказ, доставка которого сорвалась."));
+    AddOrder(Higher, O::StaffRelease, FText::GetEmpty(),
+        LOCTEXT("StaffReleaseLabel", "Передать задачу командиру"), LOCTEXT("StaffReleaseHelp", "Вернуть инициативу подчинённому командиру."));
 
     AddOrder(Formation, ERegimentPlayerOrder::Line, LOCTEXT("LineKey", "1"),
         LOCTEXT("LineOrder", "Развернуть в линию"), LOCTEXT("LineHelp", "Расширить фронт полка."));
@@ -951,15 +1038,12 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Formation, ERegimentPlayerOrder::Skirmishers, LOCTEXT("SkirmishersKey", "6"),
         LOCTEXT("SkirmishersOrder", "Выслать или отозвать застрельщиков"),
         LOCTEXT("SkirmishersHelp", "Развернуть застрельщиков перед полком или вернуть их в строй."));
-    AddOrder(Formation, ERegimentPlayerOrder::FireSector, LOCTEXT("FireSectorKey", "Y"),
-        LOCTEXT("FireSectorButton", "Показать сектор огня"),
-        LOCTEXT("FireSectorHelp", "Показать, где стрелкам мешают свои войска, рельеф и рукопашная."));
-
-    AddOrder(Advanced, ERegimentPlayerOrder::Hold, LOCTEXT("HoldKey", "3"),
-        LOCTEXT("HoldOrder", "Стоять на месте"), LOCTEXT("HoldHelp", "Остановить перемещение на текущей позиции."));
-    AddOrder(Advanced, ERegimentPlayerOrder::Attack, FText::GetEmpty(),
-        LOCTEXT("TacticalAttackOrder", "Атаковать по обстановке"),
-        LOCTEXT("TacticalAttackHelp", "Атаковать ближайший видимый полк. Стрелки в огневой линии могут открыть огонь с дистанции."));
+    AddOrder(Advanced, O::HoldLine, LOCTEXT("GuardKey", "7"),
+        LOCTEXT("GuardButton", "Держать фронт"), LOCTEXT("GuardHelp", "Удерживать участок, оставаться в строю и встречать противника лицом."));
+    AddOrder(Advanced, O::Rally, FText::GetEmpty(),
+        LOCTEXT("RallyButton", "Собрать полк"), LOCTEXT("RallyHelp", "Привести полк в порядок и вернуть бойцов в строй."));
+    AddOrder(Advanced, O::ResumeInitiative, FText::GetEmpty(),
+        LOCTEXT("ResumeInitiativeButton", "Вернуть инициативу полку"), LOCTEXT("ResumeInitiativeHelp", "Передать тактические решения офицеру полка."));
     AddOrder(Advanced, ERegimentPlayerOrder::Brace, LOCTEXT("BraceKey", "8"),
         LOCTEXT("BraceButton", "Приготовиться к атаке конницы"), LOCTEXT("BraceHelp", "Пехота останавливается и встречает конницу строем."));
     AddOrder(Advanced, ERegimentPlayerOrder::Pursue, LOCTEXT("PursueKey", "9"),
@@ -1163,7 +1247,21 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                                 return OfficerState(Field).CommandTier >= 2 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
                             [
-                                MakeOfficerCommandGroup(LOCTEXT("HigherOrders", "Подчинённым полкам"), Higher)
+                                SNew(SVerticalBox)
+                                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
+                                [
+                                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).StaffOrderStatus; })
+                                    .AutoWrapText(true).ColorAndOpacity(Brass)
+                                    .Visibility_Lambda([Field]
+                                    {
+                                        return OfficerState(Field).StaffOrderStatus.IsEmpty()
+                                            ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                                    })
+                                ]
+                                + SVerticalBox::Slot().AutoHeight()
+                                [
+                                    OptionalGroup(LOCTEXT("HigherOrders", "Задачи подчинённым"), Higher)
+                                ]
                             ]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
@@ -1172,7 +1270,29 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 5)
                         [
-                            OptionalGroup(LOCTEXT("FormationOrders", "Строй и стрельба"), Formation)
+                            SNew(SBox)
+                            .Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).bRangedRegiment ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [
+                                OptionalGroup(LOCTEXT("FireOrders", "Огневая позиция и режим огня"), Fire)
+                            ]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 5)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).bFieldBattery ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [
+                                OptionalGroup(LOCTEXT("BatteryOrders", "Управление батареей"), Battery)
+                            ]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 5)
+                        [
+                            OptionalGroup(LOCTEXT("FormationOrders", "Строй и шеренги"), Formation)
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 5)
                         [
@@ -1398,9 +1518,8 @@ TSharedRef<SWidget> MakeCompactOfficerHud(TWeakObjectPtr<ARegimentBattleField> F
                     SNew(STextBlock)
                     .Text_Lambda([Field]
                     {
-                        return OfficerState(Field).bPlanning
-                            ? LOCTEXT("OfficerPlotControls", "ЛКМ — указать позицию   ·   Esc — отменить")
-                            : PersonalControlHints(OfficerState(Field).bFirstPerson);
+                        const auto& State = OfficerState(Field);
+                        return State.bPlanning ? State.TargetInstruction : PersonalControlHints(State.bFirstPerson);
                     })
                     .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
                     .AutoWrapText(true)
@@ -1639,13 +1758,13 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                 [
                     SNew(SBorder).BorderImage(&KeyBackground).Padding(FMargin(6, 2))
                     [
-                        SNew(STextBlock).Text(LOCTEXT("BatteryKey", "4"))
+                        SNew(STextBlock).Text(LOCTEXT("BatteryKey", "0"))
                         .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                     ]
                 ]
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                 [
-                    SNew(STextBlock).Text(LOCTEXT("FieldGunBatteryHint", "Приказ батарее"))
+                    SNew(STextBlock).Text(LOCTEXT("FieldGunBatteryHint", "Выбрать цель батареи"))
                     .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
                 ]
             ]
@@ -2513,7 +2632,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             ]
             + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(8, 0, 0, 0)
             [
-                MakeOfficerCommandSheet(Field, InArgs._ArtillerySelected)
+                MakeOfficerCommandSheet(Field)
             ]
         ]
         + SOverlay::Slot()

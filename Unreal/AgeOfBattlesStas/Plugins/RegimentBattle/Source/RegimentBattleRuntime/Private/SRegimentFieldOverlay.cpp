@@ -29,6 +29,8 @@ FLinearColor LineColor(ERegimentFieldLineKind Kind)
     case ERegimentFieldLineKind::Conflict: return FLinearColor(FColor::FromHex(TEXT("FF9579")));
     case ERegimentFieldLineKind::Front:
     case ERegimentFieldLineKind::Heading: return FLinearColor(FColor::FromHex(TEXT("FFDA8F")));
+    case ERegimentFieldLineKind::OrderRecipient: return FLinearColor(FColor::FromHex(TEXT("79CAFF")));
+    case ERegimentFieldLineKind::OrderTarget: return FLinearColor(FColor::FromHex(TEXT("FFDA8F")));
     case ERegimentFieldLineKind::Pending: return FLinearColor(FColor::FromHex(TEXT("BDD3EE")));
     case ERegimentFieldLineKind::Fire: return FLinearColor(FColor::FromHex(TEXT("F6D698")));
     case ERegimentFieldLineKind::FireFriendly: return FLinearColor(FColor::FromHex(TEXT("52B6FF")));

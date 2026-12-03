@@ -50,8 +50,8 @@ bool ValidTask(const CommandTask &t, const CommandHierarchy &h, const World &w, 
     const auto *recipient = FindNode(h, t.recipient);
     const auto *issuer = t.issuer ? FindNode(h, t.issuer) : nullptr;
     if (!t.id || !recipient ||
-        (t.issuer ? (!issuer || t.issuer != recipient->parent)
-                  : !IsCommandRoot(*recipient)) ||
+        (t.staff_directive != StaffDirective::None ? !StaffTaskAddress(h, t) :
+         t.issuer ? (!issuer || t.issuer != recipient->parent) : !IsCommandRoot(*recipient)) ||
         (t.author && !FindProfile(h, t.author)) ||
         !ValidTaskRequest(t) || t.created_tick > now ||
         (t.received_tick && *t.received_tick > now) ||
@@ -162,6 +162,10 @@ struct Hash {
         if (v.supersede_player_orders_through) {
             text("supersede player orders through");
             n(*v.supersede_player_orders_through);
+        }
+        if (v.staff_directive != StaffDirective::None) {
+            text("staff directive");
+            n(unsigned(v.staff_directive));
         }
     }
     void report(const SituationReport &v) {

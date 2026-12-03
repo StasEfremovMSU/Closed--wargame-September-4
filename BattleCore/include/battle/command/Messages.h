@@ -20,6 +20,15 @@ enum class TaskKind : uint8_t {
 enum class InitiativePolicy : uint8_t { AwaitOrders, WithinIntent, EmergencyOnly, Free };
 enum class TaskStatus : uint8_t { Draft, Accepted, Active, Completed, Failed, Cancelled };
 enum class DurationOrigin : uint8_t { Created, Delivered };
+enum class StaffDirective : uint8_t {
+    None, GroupLine, GroupFocusFire, GroupAssault, GroupAssaultAdvance, GroupAssaultWait, GroupFlankLeft, GroupFlankRight,
+    GroupReserve, GroupCommitReserve, GroupWithdraw, GroupAttackNearest,
+    GeneralAdvanceLine, GeneralDefend, GeneralMainAttack, GeneralReinforce, GeneralWithdraw,
+    GeneralAllAdvance, HoldScope, HoldWing, AttackScope, Release, Retry,
+    RegimentAssignment, RegimentFocus, RegimentAssault, RegimentReserve,
+    RegimentAdvanceLine, RegimentHoldPost,
+    RegimentRelease
+};
 
 struct CommandIntent {
     bool operator==(const CommandIntent &) const = default;
@@ -56,6 +65,7 @@ struct CommandTask {
     std::optional<Tick> received_tick;
     // Scoped player dispatches replace only direct orders submitted before this cutoff.
     std::optional<uint64_t> supersede_player_orders_through;
+    StaffDirective staff_directive{};
 };
 
 enum class ReportKind : uint8_t {

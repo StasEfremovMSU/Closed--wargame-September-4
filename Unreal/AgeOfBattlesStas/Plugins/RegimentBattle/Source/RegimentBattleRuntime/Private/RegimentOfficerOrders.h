@@ -4,6 +4,8 @@
 #include "Containers/Map.h"
 #include "Containers/StringView.h"
 #include "Internationalization/Text.h"
+#include "Math/Vector.h"
+#include "Misc/Optional.h"
 #include <span>
 
 THIRD_PARTY_INCLUDES_START
@@ -28,6 +30,7 @@ struct FIncomingOrder
     battle::command::NodeId Sender;
     battle::command::TaskKind Action;
     battle::command::DeliveryChannel Channel;
+    battle::command::StaffDirective StaffDirective{};
 };
 
 std::optional<FIncomingOrder> IncomingOrder(const battle::World&, battle::UnitId Receiver);
@@ -79,6 +82,7 @@ FText QueueScopedAttack(const battle::World&, const battle::NavigationService&,
     std::span<const battle::RegimentId> Excluded, std::vector<battle::CommandEnvelope>&, uint64& Sequence);
 FRegimentOrderPresentation DescribeOrder(const battle::World& World, const battle::RegimentState& Regiment,
     std::span<const battle::CommandEnvelope> Pending, bool bPaused, const FPlayerOrderJournal* Journal = nullptr);
+FText DescribeFireActivity(const battle::World&, const battle::RegimentState&);
 battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId);
 battle::UnitId PendingOfficer(const battle::World&, std::span<const battle::CommandEnvelope>);
 std::vector<battle::RegimentId> HoldRecipients(const battle::World&, battle::RegimentId Selected, bool bWing);
@@ -88,7 +92,19 @@ FText LocalSignalBlocker(battle::LocalSignalStatus);
 FText LocalSignalText(const battle::LocalSignalAssessment&);
 FText QueueOrder(const battle::World& World, const battle::NavigationService& Navigation,
     battle::RegimentId Regiment, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
-    std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext = {});
+    std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext = {},
+    battle::RegimentId Target = {}, bool bDetachedScreen = false, battle::UnitId TargetUnit = {});
+battle::RegimentId PointedEnemy(const battle::World&, battle::Vec3 Cursor, bool bFleeingOnly = false,
+    bool bDetachedScreen = false);
+struct FEnemyOrderPick
+{
+    battle::RegimentId Regiment;
+    battle::UnitId Unit;
+    battle::Vec3 Point;
+};
+std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World&, const FVector& OriginMetres,
+    const FVector& Direction, const TOptional<FVector>& GroundMetres, bool bFleeingOnly = false,
+    bool bDetachedScreen = false);
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw);
 bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward);
 }

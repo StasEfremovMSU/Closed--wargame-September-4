@@ -205,6 +205,17 @@ Result<World> Restore(const Snapshot &s) {
             (r.order->recipient != r.id || !ValidOrderShape(*r.order) ||
              uint8_t(r.order->status) > uint8_t(OrderStatus::Cancelled)))
             return bad("invalid current order");
+        const auto enemy_regiment = [&](RegimentId id) {
+            const auto *enemy = FindRegiment(w, id);
+            return enemy && enemy->team != r.team;
+        };
+        const bool designated = IsFireDesignation(r.fire_directive.mode);
+        if (r.fire_discipline > FireDiscipline::Cease || !ValidFireDirective(r.fire_directive) ||
+            (!designated && r.fire_directive.mode != RegimentFireMode::AtWill) ||
+            (!r.manual_fire_control && (designated || r.fire_discipline != FireDiscipline::AtWill)) ||
+            (r.fire_directive.target && !enemy_regiment(r.fire_directive.target)) ||
+            (r.staff_fire_target && !enemy_regiment(r.staff_fire_target)))
+            return bad("invalid regiment fire directive");
     }
     size_t controlled = 0;
     for (const auto &u : w.units) {
@@ -224,7 +235,8 @@ Result<World> Restore(const Snapshot &s) {
     std::set<uint64_t> attacks;
     for (auto &a : w.attacks)
         if (!a.id || !attacks.insert(a.id.value).second || a.id.value > w.last_launch_id ||
-            !FindUnit(w, a.source) || !FindUnit(w, a.target) || a.due_tick <= w.tick ||
+            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target || !a.round_shot)) ||
+            a.due_tick <= w.tick ||
             !std::isfinite(a.damage) || a.damage < 0 || !std::isfinite(a.range_m) || a.range_m <= 0 ||
             ((a.charge || a.pursuit) && a.projectile) || (a.charge && a.pursuit) ||
             (a.round_shot && (!a.projectile || FindUnit(w, a.source)->platform != BattlePlatform::FieldGun ||
@@ -247,7 +259,9 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::RecruitArmyAdjutant) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetRegimentBatteryDeployed) ||
+            (e.command.kind == CommandKind::SetRegimentFireDirective &&
+             !ValidFireDirective(e.command.fire_directive)) ||
             e.command.formation.shape > FormationShape::Circle ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
@@ -405,6 +419,13 @@ struct Hash {
             n(uint8_t(c.rank_priority));
         if (c.kind == CommandKind::SetStationaryThreatFacing)
             n(c.stationary_threat_facing);
+        if (c.kind == CommandKind::SetRegimentFireDirective) {
+            n(uint8_t(c.fire_directive.mode));
+            n(c.fire_directive.target.value);
+            vec(c.fire_directive.point);
+        }
+        if (c.kind == CommandKind::SetRegimentBatteryDeployed)
+            n(c.battery_deployed);
     }
     void unit(const UnitSpec &u) {
         n(u.id.value);
@@ -596,6 +617,17 @@ uint64_t StateHash(const World &w) {
             h.n(uint8_t(r.rank_priority));
             h.n(uint8_t(r.rank_layout));
         }
+        if (r.manual_fire_control || r.staff_fire_target) {
+            h.text("regiment fire directive");
+            h.n(r.manual_fire_control);
+            h.n(uint8_t(r.fire_discipline));
+            h.n(uint8_t(r.fire_directive.mode));
+            h.n(r.fire_directive.target.value);
+            h.vec(r.fire_directive.point);
+            h.n(r.staff_fire_target.value);
+        }
+        if (r.battery_limbered)
+            h.text("battery limbered");
         if (r.following_officer || r.follow_replan_tick) {
             h.text("regiment follow");
             h.n(r.following_officer.value);

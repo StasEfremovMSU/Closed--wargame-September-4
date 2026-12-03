@@ -44,8 +44,47 @@ enum class ERegimentPlayerOrder : uint8
     Line, Column, Hold, Attack, Withdraw, Skirmishers, Follow, NextRegiment, Release,
     Maneuver, GroupManeuver, Pace, HoldLine, Brace, Pursue, Cover, FireSector, CommandHold, WingHold,
     Wedge, Square, Testudo, Circle,
-    RankAuto, RankRanged, RankMelee, CommandAttackNearest, MeleeAssault, NarrowFrontage, WidenFrontage, FollowRearRank
+    RankAuto, RankRanged, RankMelee, CommandAttackNearest, MeleeAssault, NarrowFrontage, WidenFrontage, FollowRearRank,
+    MoveToFirePosition, FireScreen, FireArea, FireAtWill, ConserveFire, CeaseFire, ClearFireTarget,
+    DeployBattery, LimberBattery, Rally, ResumeInitiative,
+    GroupLine, GroupFocusFire, GroupAssault, GroupAssaultAdvance, GroupAssaultWait, GroupFlankLeft, GroupFlankRight, GroupReserve, GroupCommitReserve,
+    GroupWithdraw, GroupAttackNearest,
+    GeneralAdvanceLine, GeneralDefend, GeneralMainAttack, GeneralReinforce, GeneralWithdraw, GeneralAllAdvance,
+    StaffRelease, StaffRetry
 };
+
+enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
+
+constexpr ERegimentOrderTarget RegimentOrderTarget(ERegimentPlayerOrder Order)
+{
+    using O = ERegimentPlayerOrder;
+    using Target = ERegimentOrderTarget;
+    switch (Order)
+    {
+    case O::Attack: case O::FireScreen: case O::MeleeAssault: case O::Pursue:
+    case O::GroupFocusFire: case O::GroupAssault: case O::GroupAssaultAdvance: case O::GroupAssaultWait:
+    case O::GroupFlankLeft: case O::GroupFlankRight: case O::GeneralMainAttack:
+        return Target::Enemy;
+    case O::FireArea: case O::Cover: case O::Withdraw: case O::GroupLine: case O::GroupWithdraw:
+    case O::GeneralAdvanceLine: case O::GeneralDefend: case O::GeneralReinforce:
+    case O::GeneralWithdraw: case O::GeneralAllAdvance:
+        return Target::Point;
+    case O::Maneuver: case O::MoveToFirePosition: case O::GroupManeuver:
+        return Target::Frontage;
+    default:
+        return Target::None;
+    }
+}
+
+constexpr int32 RegimentOrderCommandTier(ERegimentPlayerOrder Order)
+{
+    using O = ERegimentPlayerOrder;
+    if (Order >= O::GroupLine && Order <= O::GroupAttackNearest)
+        return 2;
+    if (Order >= O::GeneralAdvanceLine && Order <= O::GeneralAllAdvance)
+        return 3;
+    return 0;
+}
 
 constexpr bool IsRegimentRankOrder(ERegimentPlayerOrder Order)
 {
@@ -67,7 +106,8 @@ constexpr uint8 RegimentSpecialFormationBit(ERegimentPlayerOrder Order)
 enum class ERegimentFieldLineKind : uint8
 {
     Route, Blocked, Front, Fire, FireBlocked, FireFriendly, FireMelee, FireRisk,
-    Pending, Heading, BlockedFront, BlockedHeading, Conflict, ArtillerySector, ArtilleryForecast
+    Pending, Heading, BlockedFront, BlockedHeading, Conflict, ArtillerySector, ArtilleryForecast,
+    OrderRecipient, OrderTarget
 };
 
 struct FRegimentFieldLine
@@ -138,6 +178,18 @@ struct FRegimentOfficerHudState
     bool bCanCommand = false;
     bool bAdditionalRegiments = false;
     bool bPlanning = false;
+    bool bBattery = false;
+    bool bFieldBattery = false;
+    bool bCanLimberBattery = false;
+    bool bBatteryLimbered = false;
+    bool bRangedRegiment = false;
+    bool bCanDeploySkirmishers = false;
+    ERegimentPlayerOrder FireMode = ERegimentPlayerOrder::FireAtWill;
+    FText TargetInstruction;
+    FText TargetPreview;
+    FText StaffOrderStatus;
+    FText FireActivity;
+    FText BatteryActivity;
     bool bFirstPerson = true;
     bool bAttackReady = true;
     bool bParryReady = true;
@@ -288,7 +340,9 @@ public:
     uint64 GetPreferredOfficerNode() const { return PreferredOfficerNode; }
     void CloseOfficerPicker();
     void ChooseOfficer(uint64 NodeId);
-    void IssueOfficerOrder(ERegimentPlayerOrder Order, bool bAimAtCursor = true);
+    void IssueOfficerOrder(ERegimentPlayerOrder Order);
+    bool IsOfficerOrderVisible(ERegimentPlayerOrder Order) const;
+    FText GetStaffOrderPreview(ERegimentPlayerOrder Order) const;
     void RequestArmyAdjutant();
     void SetStationaryThreatFacing(bool bEnabled);
 
@@ -344,6 +398,7 @@ private:
     bool PresentFrame();
     void RefreshDecisionEntries();
     void ProcessOfficerInput();
+    void CancelOfficerTarget();
     void ShowOfficerNotice(FText Notice);
     void QueueOfficerMotion();
     void UpdateOfficerCamera(float DeltaSeconds);

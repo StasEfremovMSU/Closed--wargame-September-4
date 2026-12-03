@@ -6,6 +6,18 @@ enum class OrderStatus : uint8_t { Pending, Active, Completed, Failed, Cancelled
 enum class MovementPace : uint8_t { Walk, March, Run };
 enum class RankPriority : uint8_t { Automatic, RangedFront, MeleeFront };
 enum class RegimentFollowPosition : uint8_t { BehindOfficer, RearRank };
+enum class FireDiscipline : uint8_t { AtWill, Conserve, Cease };
+enum class RegimentFireMode : uint8_t { AtWill, Conserve, Cease, TargetRegiment, TargetScreen, TargetArea, ClearTarget };
+struct RegimentFireDirective {
+    RegimentFireMode mode{RegimentFireMode::AtWill};
+    RegimentId target{};
+    Vec3 point{};
+};
+inline bool IsFireDesignation(RegimentFireMode mode) {
+    return mode == RegimentFireMode::TargetRegiment || mode == RegimentFireMode::TargetScreen ||
+           mode == RegimentFireMode::TargetArea;
+}
+bool ValidFireDirective(const RegimentFireDirective &);
 
 inline bool IsHolding(OrderType type) {
     return type == OrderType::Hold || type == OrderType::HoldLine || type == OrderType::Brace;
@@ -51,7 +63,10 @@ enum class CommandKind : uint8_t {
     FireFieldGun,
     SetRankPriority,
     SetStationaryThreatFacing,
-    RecruitArmyAdjutant
+    RecruitArmyAdjutant,
+    SetRegimentFireDirective,
+    ResumeRegimentInitiative,
+    SetRegimentBatteryDeployed
 };
 // A tagged wire record; only fields belonging to kind are consumed.
 struct Command {
@@ -69,6 +84,8 @@ struct Command {
     bool rear_rank_march{};
     RankPriority rank_priority{RankPriority::Automatic};
     bool stationary_threat_facing{true};
+    RegimentFireDirective fire_directive{};
+    bool battery_deployed{true};
 };
 struct CommandEnvelope {
     Tick tick{};

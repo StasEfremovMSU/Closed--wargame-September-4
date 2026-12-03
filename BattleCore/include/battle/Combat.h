@@ -22,9 +22,15 @@ struct ManualFieldGunAim {
 };
 inline constexpr Tick LightFieldGunDeployTicks = 42;
 inline bool FieldGunCanFireWhenStationary(const World &world, const UnitState &gun) {
-    return gun.field_gun_deploy_until <= world.tick;
+    const auto *battery = FindRegiment(world, gun.regiment);
+    return gun.field_gun_deploy_until <= world.tick && (!battery || !battery->battery_limbered);
 }
 ManualFieldGunAim AssessManualFieldGun(const World &, UnitId officer, UnitId target = {});
+enum class RegimentFireStatus : uint8_t {
+    NoDesignation, Ceased, NoTarget, NoAmmunition, Waiting, Blocked, Ready,
+    OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction
+};
+RegimentFireStatus AssessRegimentFireDirective(const World &, RegimentId);
 enum class FireLaneMask : uint8_t { Clear, Cover, Terrain, Friendly, Melee, Risky };
 struct FireSectorSegment {
     Vec3 from, to;

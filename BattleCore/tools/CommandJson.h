@@ -90,6 +90,7 @@ BATTLE_COMMAND_ENUM_JSON(ObservationSource, ObservationSource::Memory)
 BATTLE_COMMAND_ENUM_JSON(Allegiance, Allegiance::Enemy)
 BATTLE_COMMAND_ENUM_JSON(RelativeSector, RelativeSector::Rear)
 BATTLE_COMMAND_ENUM_JSON(TaskKind, TaskKind::Reform)
+BATTLE_COMMAND_ENUM_JSON(StaffDirective, StaffDirective::RegimentRelease)
 BATTLE_COMMAND_ENUM_JSON(InitiativePolicy, InitiativePolicy::Free)
 BATTLE_COMMAND_ENUM_JSON(TaskStatus, TaskStatus::Cancelled)
 BATTLE_COMMAND_ENUM_JSON(DurationOrigin, DurationOrigin::Delivered)
@@ -156,6 +157,8 @@ inline void to_json(nlohmann::json &j, const CommandTask &t) {
          {"formation_spacing_m", t.formation_spacing_m}, {"received_tick", t.received_tick}};
     if (t.supersede_player_orders_through)
         j["supersede_player_orders_through"] = *t.supersede_player_orders_through;
+    if (t.staff_directive != StaffDirective::None)
+        j["staff_directive"] = t.staff_directive;
 }
 inline void from_json(const nlohmann::json &j, CommandTask &t) {
     const CommandTask defaults;
@@ -180,6 +183,7 @@ inline void from_json(const nlohmann::json &j, CommandTask &t) {
     t.supersede_player_orders_through.reset();
     if (const auto cutoff = j.find("supersede_player_orders_through"); cutoff != j.end())
         t.supersede_player_orders_through = json_detail::Unsigned(*cutoff, "supersede_player_orders_through");
+    t.staff_directive = j.value("staff_directive", defaults.staff_directive);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SituationReport, kind, sender, recipient,
                                                 about_task, observed_tick, created_tick, situation,

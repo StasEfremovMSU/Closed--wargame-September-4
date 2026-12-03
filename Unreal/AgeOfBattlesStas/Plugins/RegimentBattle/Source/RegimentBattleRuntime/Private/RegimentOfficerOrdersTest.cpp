@@ -48,7 +48,7 @@ battle::World MakeOfficerOrderWorld()
 }
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrdersTest, "RegimentBattle.OfficerOrders",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrdersTest, "RegimentBattle.OfficerOrders.Execution",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrderPresentationTest, "RegimentBattle.OfficerOrderPresentation",
@@ -582,8 +582,81 @@ bool FRegimentOfficerOrdersTest::RunTest(const FString& Parameters)
     Pending.clear();
     World.scenario.obstacles.push_back({3.f, -2.f, 4.f, 2.f, true});
     QueueOrder(World, Navigation, Friendly, ERegimentPlayerOrder::Attack, battle::Vec3{9.f, 0.f, 0.f}, Pending, Sequence);
-    if (TestEqual(TEXT("Attack replaces a cursor target occluded from the officer"), Pending.size(), size_t(1)))
-        TestTrue(TEXT("The chosen regiment is the visible enemy"), Pending[0].command.order.target_regiment == battle::RegimentId{3});
+    TestTrue(TEXT("Clicking a hidden enemy never redirects fire to a visible enemy"), Pending.empty());
+    TestTrue(TEXT("An empty click does not select the nearest regiment"),
+        !PointedEnemy(World, {35.f, 35.f, 0.f}));
+    const auto Visible = PointedEnemy(World, {20.f, 24.f, 0.f});
+    TestEqual(TEXT("The visible regiment is a separate target"), Visible.value, uint64(3));
+    const FVector Eye(0, 0, 1.65);
+    const auto Body = battle::FindUnit(World, {30})->pose.position;
+    const FVector Torso(Body.x, Body.y, Body.z + 1.25);
+    const FVector Ray = (Torso - Eye).GetSafeNormal();
+    const FVector DistantGround = Eye - Ray * (Eye.Z / Ray.Z);
+    TestTrue(TEXT("The torso ray's ground point misses the enemy formation"),
+        !PointedEnemy(World, {float(DistantGround.X), float(DistantGround.Y), 0.f}));
+    const auto TorsoPick = PointedEnemyRay(World, Eye, Ray, DistantGround);
+    TestTrue(TEXT("Clicking a visible torso selects its regiment before the distant ground hit"),
+        TorsoPick && TorsoPick->Regiment == Visible);
+    TestFalse(TEXT("Clicking empty sky leaves target selection unconfirmed"),
+        PointedEnemyRay(World, Eye, FVector(1, 0, 1).GetSafeNormal(), {}).has_value());
+    TestFalse(TEXT("A low ray cannot pick an enemy beyond a sight-blocking obstacle"),
+        PointedEnemyRay(World, Eye, FVector(1, 0, -.03).GetSafeNormal(), {}).has_value());
+    QueueOrder(World, Navigation, Friendly, ERegimentPlayerOrder::Attack,
+        TorsoPick ? std::optional{TorsoPick->Point} : std::nullopt, Pending, Sequence, {},
+        TorsoPick ? TorsoPick->Regiment : battle::RegimentId{}, false, TorsoPick ? TorsoPick->Unit : battle::UnitId{});
+    if (TestEqual(TEXT("Stationary fire issues one BattleCore directive"), Pending.size(), size_t(1)))
+    {
+        const auto& Packet = Pending[0].command;
+        TestTrue(TEXT("Stationary fire designates the exact enemy"),
+            Packet.kind == battle::CommandKind::SetRegimentFireDirective &&
+            Packet.fire_directive.mode == battle::RegimentFireMode::TargetRegiment &&
+            Packet.fire_directive.target == Visible);
+        auto Firing = World;
+        const auto Start = battle::FindRegiment(Firing, Friendly)->pose;
+        bool bKeepsPost = true;
+        bool bKeepsTarget = true;
+        for (int32 Tick = 0; Tick < 60; ++Tick)
+        {
+            if (!TestTrue(TEXT("BattleCore advances the designated fire order"),
+                bool(battle::Step(Firing, Pending, {}, Navigation))))
+                return false;
+            Pending.clear();
+            const auto* Holding = battle::FindRegiment(Firing, Friendly);
+            bKeepsPost &= Holding && Holding->pose.position == Start.position &&
+                std::ranges::all_of(Holding->route, [&](const auto& Waypoint) { return Waypoint.position == Start.position; });
+            bKeepsTarget &= Holding && Holding->fire_directive.target == Visible;
+        }
+        TestTrue(TEXT("The firing regiment stays on its post throughout the pivot"), bKeepsPost);
+        TestTrue(TEXT("The regiment keeps the same target throughout the pivot"), bKeepsTarget);
+        const auto* Holding = battle::FindRegiment(Firing, Friendly);
+        TestTrue(TEXT("The regiment turns toward the designated enemy"), Holding && Holding->pose.yaw > Start.yaw + .5f);
+        QueueOrder(Firing, Navigation, Friendly, ERegimentPlayerOrder::CeaseFire, {}, Pending, Sequence);
+        if (TestEqual(TEXT("Cease-fire issues one independent directive"), Pending.size(), size_t(1)))
+        {
+            TestTrue(TEXT("BattleCore consumes cease-fire"),
+                bool(battle::Step(Firing, Pending, {}, Navigation)));
+            const auto* Ceased = battle::FindRegiment(Firing, Friendly);
+            TestTrue(TEXT("Cease-fire keeps the designated contact"),
+                Ceased && Ceased->fire_discipline == battle::FireDiscipline::Cease &&
+                Ceased->fire_directive.target == Visible);
+        }
+    }
+
+    Pending.clear();
+    auto* Screen = battle::FindUnit(World, {31});
+    Screen->archer = true;
+    Screen->skirmisher = true;
+    Screen->pose.position = {22.f, 34.f, 0.f};
+    TestTrue(TEXT("The parent formation click does not select a distant detached screen"),
+        !PointedEnemy(World, {20.f, 24.f, 0.f}, false, true));
+    TestEqual(TEXT("Pointing at a detached file selects its owning regiment"),
+        PointedEnemy(World, Screen->pose.position, false, true).value, Visible.value);
+    QueueOrder(World, Navigation, Friendly, ERegimentPlayerOrder::Attack, Screen->pose.position,
+        Pending, Sequence, {}, Visible, true);
+    TestTrue(TEXT("The screen command cannot become a regular formation designation"),
+        Pending.size() == 1 && Pending[0].command.kind == battle::CommandKind::SetRegimentFireDirective &&
+        Pending[0].command.fire_directive.mode == battle::RegimentFireMode::TargetScreen);
+    Screen->skirmisher = false;
 
     Pending.clear();
     Regiment->panic = true;

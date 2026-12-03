@@ -107,6 +107,7 @@ struct BattleEvent {
     EventId cause{};
     AttackAspect aspect{AttackAspect::Front};
     bool high_arc{};
+    std::optional<Vec3> aim_point{};
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {

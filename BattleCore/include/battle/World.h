@@ -74,6 +74,11 @@ struct RegimentState : RegimentSpec {
     bool manual_frontage{};
     RankPriority rank_priority{RankPriority::Automatic};
     RankPriority rank_layout{RankPriority::Automatic};
+    FireDiscipline fire_discipline{FireDiscipline::AtWill};
+    RegimentFireDirective fire_directive{};
+    bool manual_fire_control{};
+    RegimentId staff_fire_target{};
+    bool battery_limbered{};
     UnitId following_officer{};
     RegimentFollowPosition follow_position{RegimentFollowPosition::BehindOfficer};
     Tick follow_replan_tick{}; // Nonzero while follow owns the regiment's route.

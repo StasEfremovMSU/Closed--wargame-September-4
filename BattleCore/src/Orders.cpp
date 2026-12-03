@@ -1,6 +1,16 @@
 #include "battle/Orders.h"
 #include "battle/World.h"
 namespace battle {
+bool ValidFireDirective(const RegimentFireDirective &directive) {
+    if (directive.mode > RegimentFireMode::ClearTarget || !Finite(directive.point))
+        return false;
+    if (directive.mode == RegimentFireMode::TargetArea)
+        return !directive.target;
+    const bool target_needed = directive.mode == RegimentFireMode::TargetRegiment ||
+                               directive.mode == RegimentFireMode::TargetScreen;
+    return bool(directive.target) == target_needed && directive.point == Vec3{};
+}
+
 bool ValidOrderShape(const Order &order) {
     return Finite(order.point) && uint8_t(order.type) <= uint8_t(OrderType::MeleeAssault) &&
            uint8_t(order.pace) <= uint8_t(MovementPace::Run) &&

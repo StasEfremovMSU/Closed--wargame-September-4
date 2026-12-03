@@ -12,7 +12,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::RecruitArmyAdjutant))
+    if (raw > uint8_t(CommandKind::SetRegimentBatteryDeployed))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -26,6 +26,10 @@ inline uint64_t ReadJsonUnsigned(const nlohmann::json &j, uint64_t maximum, cons
 inline void to_json(nlohmann::json &j, RankPriority value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, RankPriority &value) {
     value = RankPriority(ReadJsonUnsigned(j, uint8_t(RankPriority::MeleeFront), "invalid RankPriority value"));
+}
+inline void to_json(nlohmann::json &j, FireDiscipline value) { j = uint8_t(value); }
+inline void from_json(const nlohmann::json &j, FireDiscipline &value) {
+    value = FireDiscipline(ReadJsonUnsigned(j, uint8_t(FireDiscipline::Cease), "invalid FireDiscipline value"));
 }
 inline void to_json(nlohmann::json &j, UnitTroop value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, UnitTroop &value) {
@@ -329,6 +333,17 @@ inline void from_json(const nlohmann::json &j, Order &o) {
             throw std::invalid_argument("order maneuver_group requires a move order and a positive ID");
     }
 }
+inline void to_json(nlohmann::json &j, const RegimentFireDirective &directive) {
+    j = {{"mode", uint8_t(directive.mode)}, {"target", directive.target}, {"point", directive.point}};
+}
+inline void from_json(const nlohmann::json &j, RegimentFireDirective &directive) {
+    directive.mode = RegimentFireMode(ReadJsonUnsigned(j.at("mode"), uint8_t(RegimentFireMode::ClearTarget),
+                                                      "invalid fire directive mode"));
+    directive.target = j.at("target");
+    directive.point = j.at("point");
+    if (!ValidFireDirective(directive))
+        throw std::invalid_argument("invalid fire directive");
+}
 inline void to_json(nlohmann::json &j, const Command &c) {
     j = {{"kind", c.kind}, {"order", c.order}, {"regiment", c.regiment},
          {"formation", c.formation}, {"unit", c.unit}, {"target", c.target},
@@ -344,6 +359,10 @@ inline void to_json(nlohmann::json &j, const Command &c) {
         j["rank_priority"] = c.rank_priority;
     if (c.kind == CommandKind::SetStationaryThreatFacing)
         j["stationary_threat_facing"] = c.stationary_threat_facing;
+    if (c.kind == CommandKind::SetRegimentFireDirective)
+        j["fire_directive"] = c.fire_directive;
+    if (c.kind == CommandKind::SetRegimentBatteryDeployed)
+        j["battery_deployed"] = c.battery_deployed;
 }
 inline void from_json(const nlohmann::json &j, Command &c) {
     const Command defaults;
@@ -366,11 +385,42 @@ inline void from_json(const nlohmann::json &j, Command &c) {
         ? j.at("rank_priority").get<RankPriority>() : defaults.rank_priority;
     c.stationary_threat_facing = c.kind == CommandKind::SetStationaryThreatFacing
         ? j.at("stationary_threat_facing").get<bool>() : defaults.stationary_threat_facing;
+    c.fire_directive = c.kind == CommandKind::SetRegimentFireDirective
+        ? j.at("fire_directive").get<RegimentFireDirective>() : defaults.fire_directive;
+    c.battery_deployed = c.kind == CommandKind::SetRegimentBatteryDeployed
+        ? j.at("battery_deployed").get<bool>() : defaults.battery_deployed;
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CommandEnvelope, tick, sequence, command)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(BattleEvent, id, tick, kind, source, target,
-                                                regiment, amount, reason, due_tick, hit, projectile,
-                                                cause, aspect, high_arc)
+inline void to_json(nlohmann::json &j, const BattleEvent &e) {
+    j = {{"id", e.id}, {"tick", e.tick}, {"kind", e.kind}, {"source", e.source}, {"target", e.target},
+         {"regiment", e.regiment}, {"amount", e.amount}, {"reason", e.reason}, {"due_tick", e.due_tick},
+         {"hit", e.hit}, {"projectile", e.projectile}, {"cause", e.cause}, {"aspect", e.aspect},
+         {"high_arc", e.high_arc}};
+    if (e.aim_point)
+        j["aim_point"] = *e.aim_point;
+}
+inline void from_json(const nlohmann::json &j, BattleEvent &e) {
+    e.id = j.value("id", EventId{});
+    e.tick = j.value("tick", Tick{});
+    e.kind = j.value("kind", EventKind{});
+    e.source = j.value("source", UnitId{});
+    e.target = j.value("target", UnitId{});
+    e.regiment = j.value("regiment", RegimentId{});
+    e.amount = j.value("amount", 0.f);
+    e.reason = j.value("reason", std::string{});
+    e.due_tick = j.value("due_tick", Tick{});
+    e.hit = j.value("hit", false);
+    e.projectile = j.value("projectile", false);
+    e.cause = j.value("cause", EventId{});
+    e.aspect = j.value("aspect", AttackAspect::Front);
+    e.high_arc = j.value("high_arc", false);
+    e.aim_point.reset();
+    if (const auto point = j.find("aim_point"); point != j.end()) {
+        e.aim_point = point->get<Vec3>();
+        if (!Finite(*e.aim_point) || e.target || e.kind != EventKind::AttackLaunched || !e.projectile)
+            throw std::invalid_argument("invalid event aim point");
+    }
+}
 inline void to_json(nlohmann::json &j, const UnitState &u) {
     j = static_cast<const UnitSpec &>(u);
     j["alive"] = u.alive;
@@ -500,6 +550,16 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["rank_priority"] = r.rank_priority;
     if (r.rank_layout != RankPriority::Automatic)
         j["rank_layout"] = r.rank_layout;
+    if (r.fire_discipline != FireDiscipline::AtWill)
+        j["fire_discipline"] = r.fire_discipline;
+    if (IsFireDesignation(r.fire_directive.mode))
+        j["fire_directive"] = r.fire_directive;
+    if (r.manual_fire_control)
+        j["manual_fire_control"] = true;
+    if (r.staff_fire_target)
+        j["staff_fire_target"] = r.staff_fire_target;
+    if (r.battery_limbered)
+        j["battery_limbered"] = true;
     j["panic_loss_count"] = r.panic_loss_count;
     j["melee_engaged"] = r.melee_engaged;
     j["skirmishers_enabled"] = r.skirmishers_enabled;
@@ -602,6 +662,11 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.ai_target = j.at("ai_target");
     r.rank_priority = j.value("rank_priority", RankPriority::Automatic);
     r.rank_layout = j.value("rank_layout", RankPriority::Automatic);
+    r.fire_discipline = j.value("fire_discipline", FireDiscipline::AtWill);
+    r.fire_directive = j.value("fire_directive", RegimentFireDirective{});
+    r.manual_fire_control = j.value("manual_fire_control", false);
+    r.staff_fire_target = j.value("staff_fire_target", RegimentId{});
+    r.battery_limbered = j.value("battery_limbered", false);
     r.panic_loss_count = j.at("panic_loss_count");
     r.melee_engaged = j.value("melee_engaged", false);
     r.skirmishers_enabled = j.value("skirmishers_enabled", false);
