@@ -2,6 +2,10 @@
 from pathlib import Path
 import unreal as ue
 
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from court_layout import COURT, PROPS, fit_towers
+
 ROOT=Path(__file__).resolve().parents[1]
 BASE='/BattleScenery/Meshes/AntiqueFortress'
 MAT=BASE+'/Materials'
@@ -34,7 +38,7 @@ def imported(file, folder, options=None):
 
 def surfaces():
     mats={}
-    for name in ('Ashlar','Limestone','Paving','Cedar','Iron','Ochre'):
+    for name in ('Ashlar','Limestone','Paving','Cedar','Iron','Hide','Pelt','Ochre'):
         mat=ensure('M_Fort'+name,MAT,ue.Material,ue.MaterialFactoryNew)
         EDIT.delete_all_material_expressions(mat)
         if name=='Ochre':
@@ -102,13 +106,8 @@ def review(meshes,gate,cycle):
         a.static_mesh_component.set_static_mesh(mesh)
         return a
     # In Unreal the FBX front (-Y in Blender) faces +Y.
-    for name,x,y,yaw in (
-        ('FortTower',-1000,0,0),('FortWall',-500,0,0),
-        ('FortWallDouble',500,0,0),('FortTower',1000,0,0),
-        ('FortWalkBridge',1000,-500,90),('FortTower',1000,-1000,0),
-        ('FortWall',500,-1000,180),('FortWallHigh',-500,-1000,180),
-        ('FortTowerHigh',-1000,-1000,0),('FortWallStair',0,-1000,180),('FortWall',-1000,-500,90)):
-        put(meshes[name],name,(x,y,0),yaw)
+    for name,x,y,yaw in (*fit_towers(COURT),*PROPS):
+        put(meshes[name],name,(100*x,-100*y,0),-yaw)
     for xcenter,rows in ((-500,[-12]),(500,[-120,0,120])):
         for y in rows:
             for x in (-180,-60,60,180):
@@ -168,8 +167,9 @@ def main():
         body.set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
         ASSETS.save_loaded_asset(obj,False)
         box=obj.get_bounding_box()
-        expected=586 if file.stem in ('FortTower','FortTowerHigh') else 500
-        assert abs(box.max.x-box.min.x-expected)<2, (file,box)
+        if file.stem not in {p[0] for p in PROPS}:
+            expected=586 if file.stem.startswith('FortTower') and file.stem!='FortTowerLift' else 500
+            assert abs(box.max.x-box.min.x-expected)<2,(file,box)
         meshes[file.stem]=obj
     # The source mesh file and each animation have matching bone names and rest pose.
     ui=options(ue.FBXImportType.FBXIT_SKELETAL_MESH)

@@ -13,6 +13,9 @@ def near(a,b,t=.02):
 dimensions={'FortWall':(500,160,585.5),'FortWallHigh':(500,160,825.5),'FortWallLift':(500,160,240),
             'FortTower':(586,586,863.5),'FortTowerHigh':(586,586,1103.5),'FortTowerLift':(500,500,240),
             'FortWallDouble':(500,500,585.5),'FortWalkBridge':(500,170,548),'FortWallStair':(500,160,825.5)}
+for suffix in ('End','Corner','Straight','Tee','Cross'):
+    for name in ('FortTower','FortTowerHigh'):
+        dimensions[name+suffix]=dimensions[name]
 for name,(width,depth,height) in dimensions.items():
     mesh=asset(name)
     box=mesh.get_bounding_box()
@@ -65,5 +68,23 @@ assert bounds.max.x-bounds.min.x<120 and bounds.max.y-bounds.min.y<120, bounds
 assert len(figures)==16
 component=next(a.skeletal_mesh_component for a in actors if isinstance(a,ue.SkeletalMeshActor))
 assert component.get_editor_property('animation_data').anim_to_play==clips['GateCycle']
-print('FORTRESS_RELOAD_OK',len(dimensions),'static modules, animated gate, 3 clips, 4 + 12 figures')
-
+for name,min_height,max_height in (('FortSiegeTower',700,740),('FortRam',270,295),('FortLadder',600,625)):
+    mesh=asset(name)
+    box=mesh.get_bounding_box()
+    assert min_height<box.max.z<max_height and abs(box.min.z)<1.5,(name,box)
+    assert mesh.get_num_tex_coords(0)>0 and mesh.get_num_triangles(0)>0
+    assert all(slot.material_interface==asset('Materials/M_Fort'+str(slot.material_slot_name)) for slot in mesh.static_materials)
+    assert sum(isinstance(a,ue.StaticMeshActor) and a.static_mesh_component.static_mesh==mesh for a in actors)==1
+# Probe every actual corner in world space after FBX axis conversion and placement.
+for x,y,level in ((-1000,0,480),(1000,0,480),(1000,-1000,480),(-1000,-1000,720)):
+    tower=next(a for a in actors if a.get_actor_label().startswith('FortTower')
+               and near(a.get_actor_location().x,x) and near(a.get_actor_location().y,y))
+    ignore=[a for a in actors if a!=tower]
+    for dx,dy in ((1,0),(-1,0),(0,1),(0,-1)):
+        toward_court=dx*x<0 if dx else (dy<0 if y==0 else dy>0)
+        start=ue.Vector(x+dx*280,y+dy*280,level+96)
+        end=ue.Vector(x+dx*195,y+dy*195,level+96)
+        hit=ue.SystemLibrary.line_trace_single(unreal_world,start,end,ue.TraceTypeQuery.TRACE_TYPE_QUERY1,
+                         True,ignore,ue.DrawDebugTrace.NONE,True)
+        assert bool(hit)!=toward_court,(x,y,dx,dy,toward_court,hit)
+print('FORTRESS_RELOAD_OK',len(dimensions)+3,'static modules, 16 tower face probes, animated gate, 4 + 12 figures')

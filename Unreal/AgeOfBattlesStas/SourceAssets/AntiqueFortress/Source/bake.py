@@ -62,4 +62,9 @@ tone = 7*stain+4*fine+3*mid
 oxide = np.maximum(0, mid+.4*stain-.28)
 write('Iron',np.array([68,73,69])+tone[...,None]+oxide[...,None]*[52,17,-4],
       .17*fine+.12*oxide,.51+.18*oxide+.06*fine,.78-.42*oxide)
-
+# Russet hide with mottling, pores and a broken grain visible on the larger panels.
+tone=14*stain+6*mid+4*fine+1.5*grain
+write('Hide',np.array([135,66,41])+tone[...,None],.21*fine+.075*grain,.76+.08*mid)
+pelt=np.clip((stain+.42*mid+.12*fine-.04)*6,0,1)
+fur=np.array([86,58,43])+pelt[...,None]*np.array([88,77,59])+tone[...,None]*.59
+write('Pelt',fur,.20*fine+.085*grain,.88+.05*mid)

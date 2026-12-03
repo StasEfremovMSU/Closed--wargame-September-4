@@ -18,6 +18,20 @@ for name in ('FortTower','FortTowerHigh','FortGatehouse'):
     cap = [v for v in vertices if v.z > max(p.z for p in vertices)-35]
     assert all(max(v[k] for v in cap)>288 and min(v[k] for v in cap)<-288 for k in (0,1)), name
 
+# Empty towers are solid. Each variant opens exactly the faces in its name.
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from court_layout import TOWER_FACES,DIRECTIONS
+for base,landing in (('FortTower',480),('FortTowerHigh',720)):
+    for suffix,faces in TOWER_FACES.items():
+        obj=objects[base+suffix]
+        tree=BVHTree.FromPolygons([v.co.copy() for v in obj.data.vertices],[p.vertices[:] for p in obj.data.polygons])
+        for i,(dx,dy) in enumerate(DIRECTIONS):
+            hit=tree.ray_cast((dx*280,dy*280,landing+95),(-dx,-dy,0),85)[0]
+            assert (hit is None)==(i in faces),(obj.name,i)
+for name in ('FortSiegeTower','FortRam','FortLadder'):
+    assert name in objects and len(objects[name].data.uv_layers)>0,name
 gate = objects['FortGatehouse']
 def group(name):
     index = gate.vertex_groups[name].index

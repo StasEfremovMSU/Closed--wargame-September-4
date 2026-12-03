@@ -5,6 +5,11 @@ from pathlib import Path
 import bpy
 from mathutils import Vector
 
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from court_layout import TOWER_FACES
+import siege_props
+
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT/'Models'
 MODELS.mkdir(exist_ok=True)
@@ -14,11 +19,11 @@ scene.unit_settings.system = 'METRIC'
 scene.unit_settings.scale_length = .01
 scene.render.fps = 24
 materials = {}
-for name in ('Ashlar','Limestone','Paving','Cedar','Iron','Ochre'):
+for name in ('Ashlar','Limestone','Paving','Cedar','Iron','Hide','Pelt','Ochre'):
     mat = bpy.data.materials.new(name)
     materials[name] = mat
     mat.diffuse_color = {'Ashlar':(.32,.26,.18,1),'Limestone':(.48,.40,.29,1),'Paving':(.36,.31,.24,1),
-                         'Cedar':(.21,.105,.05,1),'Iron':(.07,.08,.08,1),'Ochre':(.31,.055,.024,1)}[name]
+                         'Pelt':(.35,.25,.18,1),'Hide':(.32,.11,.06,1),'Cedar':(.21,.105,.05,1),'Iron':(.07,.08,.08,1),'Ochre':(.31,.055,.024,1)}[name]
     mat.use_nodes = True
     nodes = mat.node_tree.nodes
     link = mat.node_tree.links.new
@@ -201,7 +206,7 @@ def crown(m,h):
         parapet(m,'y',side*(CROWN-.29)/2,h+.10,CROWN,True)
 
 
-def tower(h,extension=False):
+def tower(h,extension=False,faces=()):
     m=Part()
     if extension:
         base(m,CELL,h)
@@ -212,12 +217,17 @@ def tower(h,extension=False):
     m.block(0,0,.20,4.92,4.92,landing-.26)
     m.block(0,0,landing-.06,CELL,CELL,.06,'Paving')
     corners(m,h-.70)
-    # Four doorways give adjoining wall walks access to a shared tower chamber.
+    # Build full masonry on any side without an adjoining walk.
     # Vault headers follow the arch; the sloped cornice is hollow over each doorway.
     r=.55
     spring=landing+1.36
     for axis in (0,1):
         for side in (-1,1):
+            direction=(1 if side>0 else 3) if axis==0 else (0 if side>0 else 2)
+            if direction not in faces:
+                x,y=(0,side*2.33) if axis==0 else (side*2.33,0)
+                m.block(x,y,landing,4.92 if axis==0 else .26,.26 if axis==0 else 4.92,h-.42-landing)
+                continue
             for sign in (-1,1):
                 along=sign*(2.46+r)/2
                 width=2.46-r
@@ -232,8 +242,8 @@ def tower(h,extension=False):
                 cut=Part()
                 cut.extrusion(outline,2.20,2.46,'Limestone')
                 pts=[(x,side*y,z) if axis==0 else (side*y,x,z) for x,y,z in cut.vertices]
-                faces=cut.faces if (axis==0)==(side==1) else [tuple(reversed(f)) for f in cut.faces]
-                m.solid(pts,faces,'Limestone')
+                oriented=cut.faces if (axis==0)==(side==1) else [tuple(reversed(f)) for f in cut.faces]
+                m.solid(pts,oriented,'Limestone')
     crown(m,h+.28)
     return m
 
@@ -400,8 +410,13 @@ def rig_gate(obj):
 
 parts={'FortWall':wall(4.8,WALL_DEPTH),'FortWallHigh':wall(7.2,WALL_DEPTH),
        'FortWallLift':wall(2.4,WALL_DEPTH,extension=True),'FortWallDouble':wall(4.8,CELL,True),
-       'FortTower':tower(7.2),'FortTowerHigh':tower(9.6),'FortTowerLift':tower(2.4,True),
+       'FortTowerLift':tower(2.4,True),
        'FortWalkBridge':bridge(),'FortWallStair':stair_wall()}
+for label,height in (('FortTower',7.2),('FortTowerHigh',9.6)):
+    for suffix,faces in TOWER_FACES.items():
+        parts[label+suffix]=tower(height,faces=faces)
+parts.update(FortSiegeTower=siege_props.siege_tower(Part()),FortRam=siege_props.ram(Part()),
+             FortLadder=siege_props.ladder(Part()))
 library={}
 for name,part in parts.items():
     obj=part.finish(name)

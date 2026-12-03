@@ -4,6 +4,10 @@ import math
 import os
 import bpy
 from mathutils import Vector
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from court_layout import COURT, PROPS, fit_towers
+
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'Previews'
 OUT.mkdir(exist_ok=True)
@@ -30,11 +34,7 @@ def place(source,xyz,yaw=0,scale=1):
     return actor
 
 
-for name,x,y,yaw in (
-    ('FortTower',-10,0,0),('FortWall',-5,0,0),('FortWallDouble',5,0,0),
-    ('FortTower',10,0,0),('FortWalkBridge',10,5,90),('FortTower',10,10,0),
-    ('FortWall',5,10,180),('FortWallStair',0,10,180),('FortWallHigh',-5,10,180),
-    ('FortTowerHigh',-10,10,0),('FortWall',-10,5,-90)):
+for name,x,y,yaw in (*fit_towers(COURT),*PROPS):
     place(bpy.data.objects[name],(x,y,0),yaw)
 rig=place(bpy.data.objects['GateRig'],(0,0,0))
 mesh=place(bpy.data.objects['FortGatehouse'],(0,0,0))
@@ -97,10 +97,17 @@ def render(path,frame):
     scene.render.filepath=str(path)
     bpy.ops.render.render(write_still=True)
 
-camera((15,-49,36),(0,4.3,4.6),39.5,1408,864)
+camera((22,-48,32),(0,2.75,4.4),44,1408,864)
 render(OUT/'Courtyard.png',61)
 camera((6.4,-12,21),(5,0,4.9),8.6,1000,720)
 render(OUT/'DoubleWall.png',61)
+# Show the three props side by side, with a matching game figure for scale.
+display=Vector((42,-18,0))
+for name,x,y,angle in (('FortSiegeTower',-4,1,-125),('FortRam',1,0,145),('FortLadder',4.2,1,-18)):
+    place(bpy.data.objects[name],display+Vector((x,y,0)),angle)
+place(figure,display+Vector((2.1,-2.8,0)),0,100)
+camera(display+Vector((9,-22,13)),display+Vector((0,0,3.45)),17.4,1280,800)
+render(OUT/'Siege.png',61)
 # The moving parts share a single rig. Tint strips and the gate vault stay stationary.
 camera((7,-21,9),(0,-1.7,4.25),10.7,576,432)
 scene.cycles.samples=6
