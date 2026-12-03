@@ -484,7 +484,20 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                 }
             }
         }
-        const auto depth = std::max(10.f, .5f * Footprint(regiment).depth_m + 6.f);
+        const float half_depth = .5f * Footprint(regiment).depth_m;
+        auto depth = std::max(10.f, half_depth + 6.f);
+        if (regiment.loose_skirmish) {
+            const auto thrower = std::ranges::find_if(regiment.units, [&](UnitId id) {
+                const auto &unit = *FindUnit(world, id);
+                return unit.archer && unit.ranged_weapon == RangedWeapon::Javelin;
+            });
+            if (thrower != regiment.units.end()) {
+                // Short-range throwers have to close on the parapet while keeping their ranks outside it.
+                const auto &unit = *FindUnit(world, *thrower);
+                depth = std::min(depth, std::max(half_depth + fort.wall_half_thickness + .5f,
+                                                 .65f * unit.weapon.range));
+            }
+        }
         const auto target = ClearFortressRamApproach(world, nav, regiment, {side.Position(fort, -depth, lane), side.yaw});
         StageRegiment(world, regiment, target, side.yaw);
     }

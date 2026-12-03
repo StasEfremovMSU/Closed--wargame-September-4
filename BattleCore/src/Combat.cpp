@@ -1312,7 +1312,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     float closest_gun = FieldGunOfficerReachM;
     for (size_t i = 0; i < w.units.size(); ++i) {
         const auto &u = w.units[i];
-        if (!u.alive || (!w.siege_equipment.empty() && IsSiegeEquipmentCrew(w, u.id) && !IsFortressAssaultTrooper(w, u)))
+        if (!u.alive || IsSiegeEquipmentCrew(w, u.id))
             continue;
         // A closed rank can prevent use of the secondary weapon while still allowing a melee strike.
         const auto *secondary_regiment = u.ranged_attack ? FindRegiment(w, u.regiment) : nullptr;

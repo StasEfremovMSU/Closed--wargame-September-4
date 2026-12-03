@@ -303,8 +303,19 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     Directions[RightArm] = -Up + Right * 0.22 + Forward * (0.10 + 0.40 * Step);
     Directions[LeftForearm] = -Up * 0.65 + Forward * (0.60 - 0.27 * Step);
     Directions[RightForearm] = -Up * 0.65 + Forward * (0.60 + 0.27 * Step);
+    const bool bSling = Motion.LooseWeapon == ERegimentLooseThrow::Sling;
+    const double Release = Motion.bLooseRelease && !Motion.bParrying
+        ? 1.0 - FMath::SmoothStep(.08, .9, double(Motion.AttackPhase)) : 0.0;
 
-    if (Motion.bArcher)
+    if (Release > 0.0)
+    {
+        const FVector Upper = bSling ? Forward * .65 + Right * .82 + Up * .29 : Forward + Right * .27 + Up * .46;
+        const FVector Forearm = bSling ? Forward + Right * .47 + Up * .20 : Forward + Up * .23;
+        Directions[RightArm] = FMath::Lerp(Directions[RightArm], Upper, Release);
+        Directions[RightForearm] = FMath::Lerp(Directions[RightForearm], Forearm, Release);
+        Directions[LeftArm] = FMath::Lerp(Directions[LeftArm], -Right - Forward * .24 - Up * .36, Release);
+    }
+    else if (Motion.bArcher)
     {
         Directions[LeftArm] = FMath::Lerp(Directions[LeftArm], Forward - Right * 0.12 - Up * 0.16, Attack);
         Directions[LeftForearm] = FMath::Lerp(Directions[LeftForearm], Forward + Up * 0.03, Attack);
@@ -520,6 +531,13 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     {
         const FVector Scale = Motion.bPolearm ? FVector::OneVector : FVector(.78);
         return FTransform(FQuat::FindBetweenNormals(Up, WeaponAxis), MeshPose[RightHand].GetLocation(), Scale);
+    }
+    if ((Release > 0.0 || bSling) && !Motion.bParrying)
+    {
+        const FVector Carry = bSling ? -Up + Forward * .30 : Up + Forward * .27;
+        const FVector Extension = bSling ? Forward + Right * .41 + Up * .17 : Forward;
+        const FVector Axis = FMath::Lerp(Carry, Extension, Release).GetSafeNormal();
+        return FTransform(FQuat::FindBetweenNormals(Up, Axis), MeshPose[RightHand].GetLocation());
     }
     if (Motion.bPolearm)
     {

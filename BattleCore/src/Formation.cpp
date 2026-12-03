@@ -1475,7 +1475,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     std::array<bool, 2> entry_occupied{};
     std::array<float, 2> approach_distance{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
     const auto eligible = [&](const UnitState &unit) {
-        return unit.alive && unit.control != ControlMode::PlayerControlled && !IsSiegeEquipmentCrew(world, unit.id);
+        return unit.alive && unit.control != ControlMode::PlayerControlled &&
+            !IsFortressAssaultTrooper(world, unit) && !IsSiegeEquipmentCrew(world, unit.id);
     };
     // Let each waiting rank move to the approach line, then admit the closest
     // figure on either file only after the preceding figure has made room.
@@ -2053,8 +2054,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 continue;
             if (u->slot_index >= r.slots.size())
                 continue;
+            if (IsFortressAssaultTrooper(w, *u))
+                continue;
             u->slot = r.slots[u->slot_index];
-            if (!w.siege_equipment.empty() && IsSiegeEquipmentCrew(w, u->id))
+            if (IsSiegeEquipmentCrew(w, u->id))
                 continue;
             if (contact && !locked && !w.siege_equipment.empty()) {
                 const auto yield = FortressRamClearanceGoal(w, r, *u, u->slot.position);

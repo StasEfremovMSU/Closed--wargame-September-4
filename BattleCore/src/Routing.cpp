@@ -2,6 +2,7 @@
 #include "FieldCombat.h"
 #include "LocalMelee.h"
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/command/Services.h"
 #include <array>
 
@@ -320,10 +321,18 @@ void AdvanceIndividualRout(World &world, RegimentState &regiment, float seconds,
         : std::vector<Pose>{};
     std::vector<Runner> runners;
     runners.reserve(regiment.units.size());
+    const auto detached = [&](const UnitState &unit) {
+        return IsFortressAssaultTrooper(world, unit) || IsSiegeEquipmentCrew(world, unit.id);
+    };
+    bool detached_fortress_files = false;
     for (const auto id : regiment.units) {
         auto *unit = FindUnit(world, id);
         if (unit->control == ControlMode::PlayerControlled)
             continue;
+        if (detached(*unit)) {
+            detached_fortress_files = true;
+            continue;
+        }
         const auto from = unit->pose.position;
         const float radius = contact ? contact->BodyRadius(*unit) : regiment.formation.body_radius_m;
         auto &next = unit->rout_waypoint;
@@ -417,7 +426,8 @@ void AdvanceIndividualRout(World &world, RegimentState &regiment, float seconds,
     uint32_t living = 0;
     for (const auto id : regiment.units) {
         const auto &unit = *FindUnit(world, id);
-        if (unit.control == ControlMode::PlayerControlled || (!regiment.rout_to_rally && unit.rout_waypoint == count))
+        if (unit.control == ControlMode::PlayerControlled || detached(unit) ||
+            (!regiment.rout_to_rally && unit.rout_waypoint == count))
             continue;
         center = center + unit.pose.position;
         ++living;
@@ -428,7 +438,7 @@ void AdvanceIndividualRout(World &world, RegimentState &regiment, float seconds,
         regiment.pose.position = next;
         if (Length(delta) > .002f)
             regiment.pose.yaw = std::atan2(delta.y, delta.x);
-    } else {
+    } else if (!detached_fortress_files) {
         regiment.pose = regiment.route.back();
     }
 }

@@ -144,6 +144,32 @@ std::optional<int32_t> LivingCourtyardArmyCommand(const World &world) {
     return {};
 }
 
+bool FortressAssaultOrdersOverride(const World &w, const RegimentState &regiment) {
+    const auto overrides = [&](const Order &order) {
+        const bool withdrawal = IsWithdrawing(order.type);
+        const bool player_order = order.player_direct || order.priority >= PlayerOrderPriority;
+        return (player_order || withdrawal) &&
+            (!order.expiry_tick || order.expiry_tick > w.tick) &&
+            (order.status == OrderStatus::Pending || order.status == OrderStatus::Active ||
+             (withdrawal && (order.status == OrderStatus::Completed ||
+                             (player_order && order.status == OrderStatus::Failed))));
+    };
+    return regiment.panic || regiment.following_officer || IsDeploying(w, regiment) ||
+        (regiment.order && overrides(*regiment.order)) ||
+        std::ranges::any_of(w.pending_orders, [&](const Order &order) {
+            return order.recipient == regiment.id && overrides(order);
+        });
+}
+
+bool IsFortressAssaultTrooper(const World &world, const UnitState &unit) {
+    if (!world.scenario.fortress || unit.pose.position.z <= world.scenario.fortress->center.z ||
+        !unit.alive || unit.control == ControlMode::PlayerControlled || unit.troop == UnitTroop::Mounted ||
+        unit.platform != BattlePlatform::None)
+        return false;
+    const auto *regiment = FindRegiment(world, unit.regiment);
+    return regiment && !regiment->wall_detachment && IsSiegeAttacker(world, regiment->team);
+}
+
 bool UsesCourtyardAssault(const World &world, const RegimentState &regiment) {
     return IsSiegeAttacker(world, regiment.team) && !regiment.panic && !regiment.units.empty() &&
         !regiment.following_officer && !regiment.wall_detachment && !regiment.fortress_transit &&
@@ -209,6 +235,29 @@ namespace {
 constexpr float NoRoute = std::numeric_limits<float>::max();
 constexpr float EndpointTolerance = .002f;
 
+const Order *DirectedDeckOrder(const World &world, const RegimentState &regiment) {
+    if (regiment.panic || regiment.following_officer || IsDeploying(world, regiment) || !regiment.order)
+        return nullptr;
+    const auto &order = *regiment.order;
+    if (order.status != OrderStatus::Active || !IsAttacking(order.type) ||
+        (!order.player_direct && order.priority < PlayerOrderPriority) ||
+        (order.expiry_tick && world.tick >= order.expiry_tick))
+        return nullptr;
+    const auto on_enemy_deck = [&](const UnitState &unit) {
+        const auto point = unit.pose.position;
+        return unit.alive && UnitTeam(world, unit) != regiment.team &&
+            point.z > world.scenario.fortress->center.z && FortressDeckMeleePath(world, point, point);
+    };
+    if (order.target_unit) {
+        const auto *unit = FindUnit(world, order.target_unit);
+        return unit && on_enemy_deck(*unit) ? &order : nullptr;
+    }
+    const auto *target = FindRegiment(world, order.target_regiment);
+    return target && std::ranges::any_of(target->units, [&](UnitId id) {
+        return on_enemy_deck(*FindUnit(world, id));
+    }) ? &order : nullptr;
+}
+
 struct DeckLink {
     Vec3 lower, upper;
     bool connected{};
@@ -222,7 +271,8 @@ struct DeckDestination {
 
 class DeckRoutes {
 public:
-    explicit DeckRoutes(const World &world) : world_(world), fort_(*world.scenario.fortress) {
+    explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
+        : world_(world), fort_(*world.scenario.fortress) {
         const auto append = [&](Vec3 lower, Vec3 upper) {
             if (Distance(lower, upper) < EndpointTolerance)
                 return;
@@ -243,7 +293,10 @@ public:
             const auto position = unit.pose.position;
             if (std::abs(position.z - fort_.center.z) <= .18f && InFortressCourtyard(fort_, position))
                 courtyard_.push_back(&unit);
-            else if (position.z > fort_.center.z && FortressDeckMeleePath(world_, position, position))
+            else if (position.z > fort_.center.z &&
+                     (!ordered || (ordered->target_unit ? unit.id == ordered->target_unit :
+                                                          unit.regiment == ordered->target_regiment)) &&
+                     FortressDeckMeleePath(world_, position, position))
                 garrison_.push_back(&unit);
         }
         const auto count = ends_.size();
@@ -259,20 +312,6 @@ public:
         }
         advance_ = RouteToDeck();
         descend_ = RouteToDeck(true);
-    }
-
-    DeckDestination ClearLadderFoot(Vec3 from, float radius, unsigned file) const {
-        const float clearance = 3.f * radius + .15f;
-        const auto foot = std::ranges::min_element(fort_.ladder_feet, {}, [&](Vec3 point) {
-            return Distance(from, point);
-        });
-        if (Distance(from, *foot) >= clearance)
-            return {};
-        const auto inward = fort_.center - *foot;
-        const auto forward = inward * (1.f / std::max(.01f, Length(inward)));
-        const Vec3 lateral{-forward.y, forward.x, 0.f};
-        const auto goal = *foot + (forward + lateral * (file % 2 ? 1.f : -1.f)) * (clearance + .2f);
-        return {goal, Distance(from, goal), false};
     }
 
     const UnitState *BowTarget(const UnitState &unit, Vec3 from, FireDiscipline discipline,
@@ -482,13 +521,6 @@ float CourtyardBodyRadius(const RegimentState &regiment, const UnitState &unit, 
     return contact ? contact->BodyRadius(unit) : regiment.formation.body_radius_m;
 }
 
-DeckDestination CourtyardEnemy(const DeckRoutes &routes, Vec3 from, float radius) {
-    if (routes.OnGround(from))
-        return routes.ChooseGround(from, radius);
-    const auto goal = routes.Choose(from, radius, false);
-    return goal.distance != NoRoute ? goal : routes.Choose(from, radius, true);
-}
-
 void MoveCourtyardFile(World &world, UnitState &unit, const DeckRoutes &routes, DeckDestination goal,
                        float radius, float dt, const LocalMelee *contact) {
     const auto from = unit.pose.position;
@@ -536,13 +568,14 @@ void AdvanceIncomingCourtyardFiles(World &world, const RegimentState &regiment, 
         auto &unit = *FindUnit(world, id);
         const auto from = unit.pose.position;
         const float radius = CourtyardBodyRadius(regiment, unit, contact);
-        auto goal = CourtyardEnemy(routes, from, radius);
-        if (goal.distance == NoRoute && routes.OnGround(from))
+        auto goal = routes.ChooseGround(from, radius);
+        if (goal.distance == NoRoute)
             goal = {unit.slot.position, Distance(from, unit.slot.position), false};
         MoveCourtyardFile(world, unit, routes, goal, radius, dt, contact);
     }
 }
 
+// Deck files keep their own route while grounded members continue their regiment's orders.
 std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMelee *contact) {
     if (!world.scenario.fortress || world.siege_segments.empty())
         return {};
@@ -550,44 +583,58 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
     std::optional<DeckRoutes> routes;
     const float ground = world.scenario.fortress->center.z;
     for (auto &regiment : world.regiments) {
-        if (regiment.wall_detachment || !IsSiegeAttacker(world, regiment.team) || IsInwardAssaultTransit(world, regiment))
+        if (regiment.wall_detachment || !IsSiegeAttacker(world, regiment.team))
             continue;
-        const auto eligible = [&](const UnitState &unit) {
-            return unit.control != ControlMode::PlayerControlled && unit.troop != UnitTroop::Mounted &&
-                unit.platform == BattlePlatform::None && !IsSiegeEquipmentCrew(world, unit.id);
-        };
+        const bool inward_transit = IsInwardAssaultTransit(world, regiment);
         const bool autonomous = UsesCourtyardAssault(world, regiment);
-        const auto *targeted = CourtyardAttackTarget(world, regiment);
-        const bool returning = !autonomous && std::ranges::any_of(regiment.units, [&](UnitId id) {
-            const auto &unit = *FindUnit(world, id);
-            return unit.pose.position.z > ground && eligible(unit);
-        });
-        if (!autonomous && !targeted && !returning)
-            continue;
-        if (!routes)
-            routes.emplace(world);
-        if (regiment.fortress_transit)
-            regiment.fortress_transit->progress_tick = world.tick;
-        moved[&regiment - world.regiments.data()] = true;
+        const auto *targeted = inward_transit ? nullptr : CourtyardAttackTarget(world, regiment);
+        const bool courtyard = InFortressCourtyard(*world.scenario.fortress, regiment.pose.position);
+        const bool overridden = FortressAssaultOrdersOverride(world, regiment);
+        const auto *directed = overridden ? DirectedDeckOrder(world, regiment) : nullptr;
+        std::optional<DeckRoutes> directed_routes;
+        const bool holding = overridden && !regiment.panic && !regiment.following_officer &&
+            regiment.order && IsHolding(regiment.order->type);
+        if (autonomous || targeted) {
+            moved[&regiment - world.regiments.data()] = true;
+            if (regiment.fortress_transit)
+                regiment.fortress_transit->progress_tick = world.tick;
+        }
         Vec3 center{};
         unsigned grounded = 0;
         for (const auto id : regiment.units) {
             auto &unit = *FindUnit(world, id);
-            if (!eligible(unit))
-                continue;
             const auto from = unit.pose.position;
-            const bool on_ground = routes->OnGround(from);
+            const bool on_ground = from.z <= ground;
+            if ((on_ground && !autonomous && !targeted) ||
+                !unit.alive || unit.control == ControlMode::PlayerControlled || unit.troop == UnitTroop::Mounted ||
+                unit.platform != BattlePlatform::None || IsSiegeEquipmentCrew(world, id))
+                continue;
+            if (!routes)
+                routes.emplace(world);
             const float radius = CourtyardBodyRadius(regiment, unit, contact);
             DeckDestination goal;
             bool keep_bow_post = false;
-            if (!on_ground)
-                goal = returning || targeted ? routes->Choose(from, radius, true) : CourtyardEnemy(*routes, from, radius);
-            else if (returning)
-                goal = routes->ClearLadderFoot(from, radius, unit.slot_index);
-            else if (targeted && (!unit.archer || regiment.order->type == OrderType::MeleeAssault))
+            if (!on_ground) {
+                if (directed) {
+                    if (!directed_routes)
+                        directed_routes.emplace(world, directed);
+                    goal = directed_routes->Choose(from, radius, false);
+                } else if (!overridden && !targeted) {
+                    goal = routes->Choose(from, radius, false);
+                }
+                if (goal.distance == NoRoute) {
+                    if ((!directed && !holding && (overridden || targeted || courtyard)) ||
+                        !routes->SameDeck(from, from)) {
+                        goal = routes->Choose(from, radius, true);
+                    } else if (!overridden) {
+                        if (const auto clear = FortressLadderDeckClearance(world, unit, unit.speed * dt))
+                            goal = {*clear, Distance(from, *clear), false};
+                    }
+                }
+            } else if (targeted && (!unit.archer || regiment.order->type == OrderType::MeleeAssault))
                 goal = routes->ChooseGround(from, radius, targeted);
             else if (autonomous && !unit.archer) {
-                goal = CourtyardEnemy(*routes, from, radius);
+                goal = routes->ChooseGround(from, radius);
             } else if (autonomous && unit.archer) {
                 const auto post = unit.slot.position;
                 const auto discipline = regiment.fire_discipline;
@@ -598,7 +645,7 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                     goal = {post, Distance(from, post), false};
                     keep_bow_post = true;
                 } else if (!in_range) {
-                    goal = CourtyardEnemy(*routes, from, radius);
+                    goal = routes->ChooseGround(from, radius);
                 }
                 if (in_range) {
                     const auto aim = in_range->pose.position - from;
@@ -606,9 +653,12 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                 }
             }
             MoveCourtyardFile(world, unit, *routes, goal, radius, dt, contact);
-            if ((autonomous || targeted) && unit.slot_index < regiment.slots.size()) {
-                if (!keep_bow_post)
-                    unit.slot = regiment.slots[unit.slot_index] = unit.pose;
+            if (unit.slot_index < regiment.slots.size()) {
+                if (!keep_bow_post) {
+                    unit.slot = unit.pose;
+                    if (autonomous || targeted)
+                        regiment.slots[unit.slot_index] = unit.slot;
+                }
                 if (unit.control == ControlMode::Returning)
                     unit.control = ControlMode::FormationControlled;
             }

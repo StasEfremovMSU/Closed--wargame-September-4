@@ -22,6 +22,8 @@ unsigned ReinforceWall(World &, RegimentId reserve, unsigned limit = std::numeri
 void ReplenishFortressDefenders(World &, const std::set<RegimentId> &player_regiments);
 bool InFortressCourtyard(const MarchFortress &, Vec3);
 std::optional<int32_t> LivingCourtyardArmyCommand(const World &);
+bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
+std::optional<Vec3> FortressLadderDeckClearance(const World &, const UnitState &, float step);
 bool UsesCourtyardAssault(const World &, const RegimentState &);
 bool IsInwardAssaultTransit(const World &, const RegimentState &);
 const UnitState *CourtyardAttackTarget(const World &, const RegimentState &);

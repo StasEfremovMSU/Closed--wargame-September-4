@@ -1114,3 +1114,182 @@ TEST_CASE("fortress.a company with climbers on the wall can send its remaining i
     CHECK(FindUnit(world, {2})->pose.position.z == fort.walk_height);
     CHECK(FindUnit(world, {3})->pose.position.z == fort.walk_height);
 }
+
+TEST_CASE("fortress.exterior ladder infantry reach and strike a tower defender after landing") {
+    auto scenario = test::Duel();
+    const MarchField field{200, 122};
+    scenario.fortress = MarchFortressLayout(field, MarchTerrain::Palaepaphos);
+    auto &fort = *scenario.fortress;
+    fort.defending_team = 1;
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.obstacles = MarchObstacles(MarchTerrain::Palaepaphos, field);
+    scenario.rules.local_melee = true;
+    scenario.rules.regiment_tactics = true;
+
+    bool gatehouse = false;
+    bool broken_walk = false;
+    bool player_hold = false;
+    bool ordered_attack = false;
+    bool target_company = false;
+    SUBCASE("the adjacent tower is reachable") {}
+    SUBCASE("the gatehouse roof is reachable") { gatehouse = true; }
+    SUBCASE("a breach cuts off the tower") { broken_walk = true; }
+    SUBCASE("a player hold stops the advance from the landing") { player_hold = true; }
+    SUBCASE("a player melee order names the roof archer") { ordered_attack = true; }
+    SUBCASE("a player melee order names the roof garrison") { ordered_attack = target_company = true; }
+
+    const Vec3 tower = MarchFortressTowers(fort)[1];
+    const Vec3 foot{tower.x - SiegeExteriorLadderRunM, tower.y - 9.f, fort.center.z};
+    const Vec3 landing{tower.x, foot.y, fort.center.z + fort.walk_height};
+    scenario.regiments[0].pose = {foot - Vec3{1.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[1].wall_detachment = true;
+    const Vec3 defender_post = gatehouse
+        ? Vec3{tower.x, fort.center.y + fort.gate_y_offset, fort.center.z + MarchFortressGateWalkHeight(fort)}
+        : tower + Vec3{.5f, .5f, MarchFortressTowerWalkHeight(fort)};
+    scenario.regiments[1].pose = {defender_post, Pi};
+
+    auto &climber = scenario.units[0];
+    climber.pose = scenario.regiments[0].pose;
+    climber.health = 100.f;
+    climber.weapon.base_accuracy = 1.f;
+    auto &archer = scenario.units[1];
+    archer.pose = scenario.regiments[1].pose;
+    archer.archer = true;
+    archer.ranged_weapon = RangedWeapon::Bow;
+    archer.weapon.damage = .1f;
+    archer.health = 100.f;
+
+
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    if (broken_walk) {
+        const auto breach = SiegeSegmentAt(world, {tower.x, tower.y - 4.f, landing.z});
+        REQUIRE(breach);
+        REQUIRE(DamageSiegeSegment(world, breach, climber.id, SiegeWallHits));
+    }
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose = {foot, 0.f};
+    ladder.siege_segment = SiegeSegmentAt(world, landing);
+    REQUIRE(SiegeSegmentIntact(world, ladder.siege_segment));
+    ladder.crew_regiment = {1};
+    ladder.crew = {climber.id, {}};
+    REQUIRE(ValidateFortressEquipment(world));
+
+    const GridNavigationService terrain(world.scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
+    bool climbed = false;
+    bool landed = false;
+    const auto roof_ladders = FortressRoofLadders(fort);
+    bool used_roof_ladder = false;
+    bool reached_roof = false;
+    bool hit_archer = false;
+    std::optional<Vec3> held_position;
+    bool order_issued = false;
+    for (int tick = 0; tick < 400 && !hit_archer; ++tick) {
+        REQUIRE(Step(world, {}, {}, terrain));
+        const auto position = FindUnit(world, climber.id)->pose.position;
+        climbed |= position.z > fort.center.z && position.z < landing.z;
+        landed |= climbed && position.z == landing.z && CanStandOnFortressDeck(world, position);
+        if (landed && (player_hold || ordered_attack) && !order_issued) {
+            Order order;
+            order.recipient = {1};
+            order.type = player_hold ? OrderType::HoldLine : OrderType::MeleeAssault;
+            order.point = player_hold ? position : archer.pose.position;
+            if (ordered_attack && target_company)
+                order.target_regiment = archer.regiment;
+            else if (ordered_attack)
+                order.target_unit = archer.id;
+            order.priority = PlayerOrderPriority;
+            order.player_direct = true;
+            order.created_tick = order.delivery_tick = world.tick;
+            REQUIRE(SubmitOrder(world, order) == Status::Ok);
+            order_issued = true;
+            if (player_hold)
+                held_position = position;
+        }
+        if (held_position)
+            CHECK(position == *held_position);
+        used_roof_ladder |= landed && std::ranges::any_of(roof_ladders, [&](const auto &link) {
+            const auto &[lower, upper] = link;
+            if (position.z <= lower.z || position.z >= upper.z)
+                return false;
+            const auto fraction = (position.z - lower.z) / (upper.z - lower.z);
+            return Distance(position, lower + (upper - lower) * fraction) < .002f;
+        });
+        reached_roof |= landed && position.z == archer.pose.position.z &&
+            FortressDeckMeleePath(world, position, archer.pose.position);
+        hit_archer = std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && event.source == climber.id &&
+                event.target == archer.id && !event.projectile && event.amount > 0.f;
+        });
+    }
+    REQUIRE(climbed);
+    REQUIRE(landed);
+    const bool should_reach = !broken_walk && !player_hold;
+    if (should_reach)
+        CHECK(used_roof_ladder);
+    CHECK(reached_roof == should_reach);
+    CHECK(hit_archer == should_reach);
+    CHECK((FindUnit(world, archer.id)->health < archer.health) == should_reach);
+}
+
+
+TEST_CASE("fortress.deck files remain separate from ground formation movement") {
+    auto scenario = test::Duel(2);
+    const MarchField field{200, 122};
+    scenario.fortress = MarchFortressLayout(field, MarchTerrain::Palaepaphos);
+    auto &fort = *scenario.fortress;
+    fort.defending_team = 1;
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.obstacles = MarchObstacles(MarchTerrain::Palaepaphos, field);
+    scenario.rules.local_melee = true;
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.individual_rout = true;
+    const Vec3 corner = MarchFortressTowers(fort)[1];
+    const Vec3 deck{corner.x, corner.y - 9.f, fort.walk_height};
+    const Vec3 ground{deck.x - 4.f, deck.y, fort.center.z};
+    scenario.regiments[0].pose = {ground, Pi};
+    scenario.regiments[0].formation.columns = 1;
+    scenario.regiments[1].pose = {ground - Vec3{.65f, 0.f, 0.f}, 0.f};
+    scenario.regiments[1].formation.columns = 1;
+    scenario.units[0].pose = {ground, Pi};
+    scenario.units[1].pose = {deck, 0.f};
+    scenario.units[2].pose = scenario.regiments[1].pose;
+    auto defender = scenario.regiments[1];
+    defender.id = {3};
+    defender.wall_detachment = true;
+    defender.pose = {deck + Vec3{0.f, .9f, 0.f}, -Pi / 2.f};
+    scenario.regiments.push_back(defender);
+    scenario.units[3].regiment = defender.id;
+    scenario.units[3].pose = defender.pose;
+
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &company = *FindRegiment(world, {1});
+    auto &detached = *FindUnit(world, {2});
+
+    SUBCASE("ground melee leaves a holding deck file in place") {
+        company.order = Order{.recipient = company.id, .type = OrderType::HoldLine,
+            .priority = PlayerOrderPriority, .status = OrderStatus::Active, .player_direct = true};
+        company.ai_action = OrderType::HoldLine;
+        const auto initial = detached.pose;
+        AdvanceFormations(world, .05f);
+        REQUIRE(company.melee_engaged);
+        CHECK(detached.pose == initial);
+    }
+
+    SUBCASE("ground routing excludes the deck file from the formation's center") {
+        company.panic = true;
+        company.individual_routing = true;
+        company.rout_to_rally = true;
+        company.route = {{ground, Pi}, {ground - Vec3{5.f, 0.f, 0.f}, Pi}};
+        const auto ground_before = FindUnit(world, {1})->pose.position;
+        AdvanceFormations(world, .05f);
+        CHECK(FindUnit(world, {1})->pose.position.x < ground_before.x);
+        CHECK(company.pose.position.z == fort.center.z);
+        CHECK(detached.pose.position.z == deck.z);
+    }
+}

@@ -26,10 +26,12 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "RegimentBattleOpening.h"
 #include "RegimentBattleTrace.h"
 #include "RegimentGroupPolicy.h"
@@ -648,11 +650,11 @@ struct FArrowFlight
     bool bHighArc = false;
     double HillClearanceApex = 0.0;
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
-    bool bArcane = false;
+    battle::RangedWeapon Weapon = battle::RangedWeapon::None;
     battle::EventId Launch;
     FVector GroundDirection = FVector::ZeroVector;
 
-    FTransform At(double Tick, double TipOffset) const
+    FTransform At(double Tick, double TipOffset, double JavelinTipOffset) const
     {
         const double Alpha = FMath::Clamp((Tick - double(StartTick)) / double(EndTick - StartTick), 0.0, 1.0);
         const FVector Span = End - Start;
@@ -665,15 +667,34 @@ struct FArrowFlight
             return FTransform(FQuat::Identity, Location, FVector(.32));
         if (bFieldGun)
             return FTransform(FQuat::Identity, Location, FVector(.24));
-        if (bArcane)
+        if (Weapon == battle::RangedWeapon::Arcane)
             return FTransform(FQuat::Identity, Location, FVector(.23));
+        if (Weapon == battle::RangedWeapon::Sling)
+            return FTransform(FQuat::Identity, Location, FVector(.11));
         const FVector Direction = Span + FVector::UpVector * (4.0 * Apex * (1.0 - 2.0 * Alpha));
         const FVector Forward = Direction.GetSafeNormal();
+        if (Weapon == battle::RangedWeapon::Javelin)
+            return FTransform(FRotationMatrix::MakeFromZ(Forward).ToQuat(), Location - Forward * JavelinTipOffset);
         const FVector Scale = bBolt ? FVector(1.35, 2.23, 1.35) * ArrowScale : FVector(ArrowScale);
         return FTransform(FRotationMatrix::MakeFromY(-Forward).ToQuat(),
             Location - Forward * TipOffset * (Scale.Y / ArrowScale), Scale);
     }
 };
+
+ERegimentLooseThrow LooseThrowFor(battle::RangedWeapon Weapon)
+{
+    switch (Weapon)
+    {
+    case battle::RangedWeapon::Javelin: return ERegimentLooseThrow::Javelin;
+    case battle::RangedWeapon::Sling: return ERegimentLooseThrow::Sling;
+    default: return ERegimentLooseThrow::None;
+    }
+}
+
+constexpr bool ShowsHeldJavelin(bool bHasReserve, bool bLooseRelease = false, float AttackPhase = 0.f)
+{
+    return bHasReserve && (!bLooseRelease || AttackPhase >= .75f);
+}
 
 struct FFieldGunFlightLine
 {
@@ -1497,6 +1518,10 @@ struct FRegimentBattleSession
     FInstanceBatch ArrowBatch;
     FInstanceBatch StoneBatch;
     TWeakObjectPtr<UInstancedStaticMeshComponent> StoneVisuals;
+    FInstanceBatch SlingShotBatch;
+    TWeakObjectPtr<UInstancedStaticMeshComponent> SlingShotVisuals;
+    FInstanceBatch JavelinBatch;
+    TWeakObjectPtr<UInstancedStaticMeshComponent> JavelinVisuals;
     FInstanceBatch ArcaneBatch;
     TWeakObjectPtr<UInstancedStaticMeshComponent> ArcaneVisuals;
     TMap<battle::BattlePlatform, FAncientMeshBatch> Platforms;
@@ -1559,8 +1584,9 @@ struct FRegimentBattleSession
     battle::UnitId PreviousControlledOfficer;
     battle::Vec3 PreviousOfficerPosition;
     FVector ReleasedBowGrip = FVector::ZeroVector;
+    FVector ReleasedJavelinGrip = FVector::ZeroVector;
+    FVector ReleasedSlingGrip = FVector::ZeroVector;
     FVector LastMassOrigin = FVector::ZeroVector;
-    int32 PresentedArrowCount = 0;
     double PostBattleTicks = 0.0;
 
     void QueueCommand(const battle::Command& Command)
@@ -2064,6 +2090,14 @@ struct FRegimentBattleSession
                     const auto* View = Units.Find(Event.source.value);
                     FVector Start = SourcePos + FVector(0, 0, 116);
                     double ForwardOffset = 55.0;
+                    const auto Throw = Source->archer ? LooseThrowFor(Source->ranged_weapon) : ERegimentLooseThrow::None;
+                    const bool bSling = Throw == ERegimentLooseThrow::Sling;
+                    if (Throw != ERegimentLooseThrow::None)
+                    {
+                        const FVector Right = FVector::CrossProduct(FVector::UpVector, Aim);
+                        Start = SourcePos + FVector(0, 0, 151) + Right * (bSling ? 48.0 : 30.0);
+                        ForwardOffset = bSling ? 65.0 : 119.0;
+                    }
                     if (IsAncientArtillery(Source->platform))
                     {
                         const FQuat Facing = Simulation.siege_segments.empty()
@@ -2081,8 +2115,12 @@ struct FRegimentBattleSession
                     {
                         const FQuat Rotation(FVector::UpVector,
                             FMath::Atan2(Aim.Y, Aim.X) - Rigs[Archer]->GetMeshForwardYaw());
+                        const FVector& Grip = Throw == ERegimentLooseThrow::Javelin ? ReleasedJavelinGrip
+                            : bSling ? ReleasedSlingGrip : ReleasedBowGrip;
                         Start = SourcePos + FVector(0, 0, View->FeetOffset) +
-                            Rotation.RotateVector(ReleasedBowGrip * View->MeshScale);
+                            Rotation.RotateVector(Grip * View->MeshScale);
+                        if (Throw != ERegimentLooseThrow::None)
+                            ForwardOffset = bSling ? 22.0 : 82.0;
                     }
                     FVector End = Source->platform == battle::BattlePlatform::FieldGun
                         ? FieldGunFlightLine(SourcePos, Source->pose.yaw, TargetPos).Aim
@@ -2107,7 +2145,7 @@ struct FRegimentBattleSession
                         }
                     Arrows.Add({ Start, End, Event.tick,
                         FMath::Max(Event.due_tick, Event.tick + 2), Event.high_arc, ClearanceApex, Source->platform,
-                        Source->ranged_weapon == battle::RangedWeapon::Arcane, Event.id, Aim });
+                        Source->ranged_weapon, Event.id, Aim });
                 }
             }
         }
@@ -2740,68 +2778,60 @@ struct FRegimentBattleSession
     {
         const UStaticMesh* Mesh = Visuals.GetStaticMesh();
         auto* Stones = StoneVisuals.Get();
+        auto* SlingShots = SlingShotVisuals.Get();
+        auto* Javelins = JavelinVisuals.Get();
         auto* Arcane = ArcaneVisuals.Get();
-        if (!Mesh && !Stones && !Arcane)
+        if (!Mesh && !Stones && !SlingShots && !Javelins && !Arcane)
             return;
         if (Simulation.outcome != battle::BattleOutcome::Running)
         {
             Arrows.Reset();
             if (Visuals.GetInstanceCount() != 0)
                 Visuals.ClearInstances();
-            if (Stones && Stones->GetInstanceCount() != 0)
-                Stones->ClearInstances();
-            if (Arcane && Arcane->GetInstanceCount() != 0)
-                Arcane->ClearInstances();
+            for (auto* Other : {Stones, SlingShots, Javelins, Arcane})
+                if (Other && Other->GetInstanceCount() != 0)
+                    Other->ClearInstances();
             return;
         }
         Arrows.RemoveAllSwap([this](const FArrowFlight& Arrow) { return Arrow.EndTick < Simulation.tick; });
         const auto Bounds = Mesh ? Mesh->GetBounds() : FBoxSphereBounds(ForceInit);
         const double TipOffset = (Bounds.BoxExtent.Y - Bounds.Origin.Y) * ArrowScale;
+        const auto* JavelinMesh = Javelins ? Javelins->GetStaticMesh().Get() : nullptr;
+        const double JavelinTipOffset = JavelinMesh ? JavelinMesh->GetBoundingBox().Max.Z : 0.0;
         const double GunFrame = double(Simulation.tick) - (1.0 - Playback.RenderAlpha());
-        const auto FlightPose = [&](const FArrowFlight& Flight)
+        ArrowBatch.Transforms.Reset();
+        StoneBatch.Transforms.Reset();
+        SlingShotBatch.Transforms.Reset();
+        JavelinBatch.Transforms.Reset();
+        ArcaneBatch.Transforms.Reset();
+        for (const FArrowFlight& Arrow : Arrows)
         {
-            return Flight.At(Flight.Platform == battle::BattlePlatform::FieldGun
-                ? GunFrame : double(Simulation.tick), TipOffset);
-        };
-        if (Camera || Stones || Arcane)
-        {
-            ArrowBatch.Transforms.Reset();
-            StoneBatch.Transforms.Reset();
-            ArcaneBatch.Transforms.Reset();
-            for (const FArrowFlight& Arrow : Arrows)
-            {
-                const FTransform Transform = FlightPose(Arrow);
-                const float Radius = Arrow.Platform == battle::BattlePlatform::Ballista ? 180.f : 110.f;
-                if (!Camera || Camera->Sees(Transform.GetTranslation(), Radius))
-                {
-                    if (Arrow.Platform == battle::BattlePlatform::Catapult || Arrow.Platform == battle::BattlePlatform::FieldGun)
-                        StoneBatch.Transforms.Add(Transform);
-                    else if (Arrow.bArcane)
-                        ArcaneBatch.Transforms.Add(Transform);
-                    else
-                        ArrowBatch.Transforms.Add(Transform);
-                }
-            }
-            if (Mesh)
-                ArrowBatch.Present(Visuals);
-            if (Stones)
-                StoneBatch.Present(*Stones);
-            if (Arcane)
-                ArcaneBatch.Present(*Arcane);
-            return;
-        }
-        const int32 Existing = Visuals.GetInstanceCount();
-        for (int32 Index = 0; Index < Arrows.Num(); ++Index)
-        {
-            const FTransform Pose = FlightPose(Arrows[Index]);
-            if (Index < Existing)
-                Visuals.UpdateInstanceTransform(Index, Pose, true);
+            const double Frame = Arrow.Platform == battle::BattlePlatform::FieldGun ? GunFrame : double(Simulation.tick);
+            const FTransform Transform = Arrow.At(Frame, TipOffset, JavelinTipOffset);
+            const float Radius = Arrow.Platform == battle::BattlePlatform::Ballista ? 180.f : 110.f;
+            if (Camera && !Camera->Sees(Transform.GetTranslation(), Radius))
+                continue;
+            if (Arrow.Platform == battle::BattlePlatform::Catapult || Arrow.Platform == battle::BattlePlatform::FieldGun)
+                StoneBatch.Transforms.Add(Transform);
+            else if (Arrow.Weapon == battle::RangedWeapon::Sling)
+                SlingShotBatch.Transforms.Add(Transform);
+            else if (Arrow.Weapon == battle::RangedWeapon::Javelin)
+                JavelinBatch.Transforms.Add(Transform);
+            else if (Arrow.Weapon == battle::RangedWeapon::Arcane)
+                ArcaneBatch.Transforms.Add(Transform);
             else
-                Visuals.AddInstance(Pose, true);
+                ArrowBatch.Transforms.Add(Transform);
         }
-        for (int32 Index = Arrows.Num(); Index < PresentedArrowCount; ++Index)
-            Visuals.UpdateInstanceTransform(Index, FTransform(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector), true);
-        PresentedArrowCount = Arrows.Num();
+        if (Mesh)
+            ArrowBatch.Present(Visuals);
+        if (Stones)
+            StoneBatch.Present(*Stones);
+        if (SlingShots)
+            SlingShotBatch.Present(*SlingShots);
+        if (Javelins)
+            JavelinBatch.Present(*Javelins);
+        if (Arcane)
+            ArcaneBatch.Present(*Arcane);
     }
 
     bool IsScriptedPerf() const { return Perf && Perf->IsScripted(); }
@@ -2889,6 +2919,78 @@ struct FRegimentBattleSession
         }
     }
 };
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLightInfantryFlightTest, "RegimentBattle.Ancient.LightInfantryFlight",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentLightInfantryFlightTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* ArrowMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+    auto* StoneMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    int32 PaintSlot = INDEX_NONE;
+    auto* JavelinMesh = MakeRegimentAncientMesh(*GetTransientPackage(), BuildRegimentLooseWeapon(battle::RangedWeapon::Javelin),
+        UMaterial::GetDefaultMaterial(MD_Surface), PaintSlot);
+    if (!TestNotNull(TEXT("Arrow placeholder mesh"), ArrowMesh) ||
+        !TestNotNull(TEXT("Spherical stone mesh"), StoneMesh) ||
+        !TestNotNull(TEXT("Javelin mesh"), JavelinMesh))
+        return false;
+    auto* Arrows = NewObject<UInstancedStaticMeshComponent>();
+    auto* SlingShots = NewObject<UInstancedStaticMeshComponent>();
+    auto* Javelins = NewObject<UInstancedStaticMeshComponent>();
+    Arrows->SetStaticMesh(ArrowMesh);
+    SlingShots->SetStaticMesh(StoneMesh);
+    Javelins->SetStaticMesh(JavelinMesh);
+    battle::World Simulation;
+    Simulation.tick = 3;
+    for (const auto Weapon : {battle::RangedWeapon::Bow, battle::RangedWeapon::Sling, battle::RangedWeapon::Javelin})
+    {
+        auto& Shooter = Simulation.units.emplace_back();
+        Shooter.id.value = Simulation.units.size();
+        Shooter.archer = true;
+        Shooter.ranged_weapon = Weapon;
+        auto& Launch = Simulation.events.emplace_back();
+        Launch.id.value = Shooter.id.value;
+        Launch.source = Shooter.id;
+        Launch.kind = battle::EventKind::AttackLaunched;
+        Launch.tick = 1;
+        Launch.due_tick = 8;
+        Launch.projectile = true;
+        Launch.aim_point = battle::Vec3{30.f, 0.f};
+    }
+
+    FRegimentBattleSession Session(std::move(Simulation), false, {}, battle::MarchTerrain::OpenField);
+    Session.SlingShotVisuals = SlingShots;
+    Session.JavelinVisuals = Javelins;
+    Session.RecordCombatEvents(*World, FVector::ZeroVector, FVector::ZeroVector, false);
+    Session.PresentArrows(*Arrows, nullptr);
+    TestEqual(TEXT("Only the bow launch populates the arrow mesh"), Arrows->GetInstanceCount(), 1);
+    TestEqual(TEXT("The sling launch produces a stone"), SlingShots->GetInstanceCount(), 1);
+    TestEqual(TEXT("The throwing launch produces a javelin"), Javelins->GetInstanceCount(), 1);
+    FTransform Stone;
+    if (TestTrue(TEXT("The sling stone is visible in flight"), SlingShots->GetInstanceTransform(0, Stone)))
+        TestTrue(TEXT("A sling stone is smaller than the parent sphere"),
+            Stone.GetScale3D().IsUniform() && Stone.GetScale3D().X > 0.0 && Stone.GetScale3D().X < .20);
+    Session.Simulation.tick = 8;
+    Session.PresentArrows(*Arrows, nullptr);
+    FTransform Javelin;
+    if (TestTrue(TEXT("The javelin remains visible through arrival"), Javelins->GetInstanceTransform(0, Javelin)))
+    {
+        TestTrue(TEXT("The javelin points in the direction of travel"), Javelin.GetRotation().GetAxisZ().X > .8);
+        const FVector Tip = Javelin.TransformPosition(FVector(0, 0, JavelinMesh->GetBoundingBox().Max.Z));
+        TestTrue(TEXT("The javelin tip reaches the aim point"), Tip.Equals(FVector(3000, 0, 12), .1));
+    }
+    TestFalse(TEXT("The last throw leaves an empty hand in recovery"), ShowsHeldJavelin(false, true, .8f));
+    TestFalse(TEXT("The last throw leaves an empty hand at rest"), ShowsHeldJavelin(false));
+    TestFalse(TEXT("Throwing clears the hand before drawing from reserve"), ShowsHeldJavelin(true, true, .5f));
+    TestTrue(TEXT("Late recovery draws a javelin from reserve"), ShowsHeldJavelin(true, true, .8f));
+    return !HasAnyErrors();
+}
+#endif
 
 void FRegimentBattleSessionDeleter::operator()(FRegimentBattleSession* Session) const
 {
@@ -3158,6 +3260,8 @@ bool ARegimentBattleField::StartBattle()
         }
     }
     bool bArcane = false;
+    bool bSling = false;
+    bool bJavelin = false;
     if (Session->bCampaign && Session->Simulation.command_state &&
         std::ranges::any_of(Session->Simulation.command_state->hierarchy.nodes, [](const auto& Node)
         {
@@ -3194,6 +3298,8 @@ bool ARegimentBattleField::StartBattle()
                 Session->Instruments.Add(Model).Create(*this, RegimentMusicians::Build(Model), BaseMaterial);
         }
         bArcane |= Unit.ranged_weapon == battle::RangedWeapon::Arcane;
+        bSling |= Unit.ranged_weapon == battle::RangedWeapon::Sling;
+        bJavelin |= Unit.ranged_weapon == battle::RangedWeapon::Javelin;
         auto Dress = ERegimentHistoricalFigure::None;
         const auto Command = Session->CommandFigure(Unit.id);
         if (auto* Kit = Session->CommandKit(Command); Kit && !Kit->Mesh && Session->bCampaign)
@@ -3252,15 +3358,15 @@ bool ARegimentBattleField::StartBattle()
         }
         Session->HistoricalFigures.Add(Dress);
     }
-    const auto AddSphericalProjectile = [&](FColor Color)
+    const auto AddProjectile = [&](UStaticMesh* Shape, TOptional<FColor> Color = {})
     {
         auto* Mesh = NewFigureComponent<UInstancedStaticMeshComponent>(*this, *GetRootComponent());
-        Mesh->SetStaticMesh(ProjectileSphere);
+        Mesh->SetStaticMesh(Shape);
         Mesh->SetCastShadow(false);
-        if (BaseMaterial)
+        if (BaseMaterial && Color)
         {
             auto* Paint = UMaterialInstanceDynamic::Create(BaseMaterial, Mesh);
-            Paint->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Color));
+            Paint->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Color.GetValue()));
             Mesh->SetMaterial(0, Paint);
         }
         Mesh->RegisterComponent();
@@ -3269,12 +3375,23 @@ bool ARegimentBattleField::StartBattle()
     };
     if (ProjectileSphere && (Session->Platforms.Contains(battle::BattlePlatform::Catapult) ||
         Session->Platforms.Contains(battle::BattlePlatform::FieldGun)))
-        Session->StoneVisuals = AddSphericalProjectile(FColor(117, 122, 128));
+        Session->StoneVisuals = AddProjectile(ProjectileSphere, FColor(117, 122, 128));
+    if (ProjectileSphere && bSling)
+        Session->SlingShotVisuals = AddProjectile(ProjectileSphere, FColor(119, 111, 95));
+    if (bJavelin)
+    {
+        using W = battle::RangedWeapon;
+        auto& Javelin = Session->LooseWeapons.FindOrAdd(W::Javelin);
+        if (!Javelin.Mesh)
+            Javelin.Create(*this, BuildRegimentLooseWeapon(W::Javelin), BaseMaterial);
+        if (Javelin.Mesh)
+            Session->JavelinVisuals = AddProjectile(Javelin.Mesh.Get());
+    }
     if (!Session->HistoricalDress.IsEmpty() || !Session->EraHeadgear.IsEmpty())
         for (int32 Covered = 0; Covered < 2; ++Covered)
             Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
     if (ProjectileSphere && bArcane)
-        Session->ArcaneVisuals = AddSphericalProjectile(FColor(89, 183, 254));
+        Session->ArcaneVisuals = AddProjectile(ProjectileSphere, FColor(89, 183, 254));
     RefreshDecisionEntries();
     return true;
 }
@@ -6728,6 +6845,9 @@ bool ARegimentBattleField::PresentFrame()
         const bool bHandProp = HandProp && HandProp->Mesh && CommandFigure == ECommandFigure::None;
         const bool bPilum = bHandProp && Unit.ranged_attack && HandWeapon == battle::RangedWeapon::Javelin;
         const bool bHeldLoose = bHandProp && !bPilum && HandWeapon != battle::RangedWeapon::Bow;
+        const bool bPrimaryJavelin = bHeldLoose && HandWeapon == battle::RangedWeapon::Javelin;
+        const bool bHasJavelinReserve = !bPrimaryJavelin || Unit.ranged_weapon != battle::RangedWeapon::Javelin ||
+            battle::HasProjectileAmmunition(Simulation, Unit);
         auto* SengokuWeapon = Session->SengokuWeapons.Find(Dress);
         const bool bSengokuWeapon = CommandFigure == ECommandFigure::None && SengokuWeapon && SengokuWeapon->Mesh;
         const bool bSengokuYumi = bSengokuWeapon && Dress == ERegimentHistoricalFigure::SengokuArcher;
@@ -6790,11 +6910,13 @@ bool ARegimentBattleField::PresentFrame()
                 if (HistoricalProxy->CoatSlot != INDEX_NONE && FigurePartMaterial.IsValid())
                     Batch.AddPartData(View.Appearance.Coat.Body, ERegimentFigureSurface::Leather);
             }
-            const bool bShowHandProp = bHandProp && !Unit.dagger_drawn && (!bPilum || Unit.ammunition_remaining > 0);
+            const bool bShowHandProp = bHandProp && !Unit.dagger_drawn &&
+                (!bPilum || Unit.ammunition_remaining > 0) && ShowsHeldJavelin(bHasJavelinReserve);
+            const bool bEmptyJavelinHand = bPrimaryJavelin && !Unit.dagger_drawn && !bHasJavelinReserve;
             const bool bShowSengokuWeapon = bSengokuWeapon && !Unit.dagger_drawn;
             AddProxyFigure(Session->ProxyBatches[Side], Transform, Unit, CommandFigure,
                 bBakedBody, bShowProxyFace || (ProxyHat && bCoveredProxy),
-                bShowHandProp || bShowSengokuWeapon, bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
+                bShowHandProp || bEmptyJavelinHand || bShowSengokuWeapon, bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
                 Session->bAncient || Dress >= ERegimentHistoricalFigure::Egyptian, SarissaRank, MountedProfile,
                 bMountedShot ? MountedFirearm : nullptr,
                 ProxyColors[Side], View.Appearance, bPatternedStandard, Stature);
@@ -6838,7 +6960,8 @@ bool ARegimentBattleField::PresentFrame()
             {
                 const bool bBowProp = HandWeapon == battle::RangedWeapon::Bow;
                 const FVector Grip = Transform.TransformPositionNoScale(FVector(22, bBowProp ? -29 : 29, 92 + RiderHeight));
-                const FQuat Pitch = FRotator(bBowProp ? 13.0 : -33.0, 0, 0).Quaternion();
+                const double CarryPitch = HandWeapon == battle::RangedWeapon::Sling ? -156.0 : bBowProp ? 13.0 : -33.0;
+                const FQuat Pitch = FRotator(CarryPitch, 0, 0).Quaternion();
                 HandProp->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip, FVector(EraScale));
             }
             if (bShowSengokuWeapon)
@@ -6889,6 +7012,12 @@ bool ARegimentBattleField::PresentFrame()
                     {
                         TArray<FTransform> ReleasePose;
                         Session->ReleasedBowGrip = Rig->Evaluate({ 0.f, 0.f, 0.1f, true }, ReleasePose).GetLocation();
+                        FRegimentFigureMotion ThrowPose;
+                        ThrowPose.bLooseRelease = true;
+                        ThrowPose.LooseWeapon = ERegimentLooseThrow::Javelin;
+                        Session->ReleasedJavelinGrip = Rig->Evaluate(ThrowPose, ReleasePose).GetLocation();
+                        ThrowPose.LooseWeapon = ERegimentLooseThrow::Sling;
+                        Session->ReleasedSlingGrip = Rig->Evaluate(ThrowPose, ReleasePose).GetLocation();
                     }
                 }
                 const auto Bounds = Asset->GetBounds();
@@ -6995,7 +7124,7 @@ bool ARegimentBattleField::PresentFrame()
                     else if (bHeldLoose)
                     {
                         View.Weapon = NewFigureProp(*this, *Figure, *HandProp->Mesh, nullptr);
-                        View.Weapon->SetVisibility(!bDagger);
+                        View.Weapon->SetVisibility(!bDagger && ShowsHeldJavelin(bHasJavelinReserve));
                     }
                     else if (CommandFigure == ECommandFigure::None && Unit.archer && ArcherWeapon)
                     {
@@ -7140,6 +7269,9 @@ bool ARegimentBattleField::PresentFrame()
             float MountedFirearmAim = 0.f;
             ERegimentStrikeWeapon StrikeWeapon = ERegimentStrikeWeapon::None;
             ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
+            const auto LooseWeapon = bHeldLoose && !bDagger && !bMounted ? LooseThrowFor(HandWeapon)
+                : ERegimentLooseThrow::None;
+            bool bLooseRelease = false;
             const bool bFormedSarissa = SarissaRank == ERegimentSarissaRank::Front ||
                 SarissaRank == ERegimentSarissaRank::Second || SarissaRank == ERegimentSarissaRank::Third;
             double DesiredFacing = FMath::RadiansToDegrees(double(bFormedSarissa ? Unit.slot.yaw : Unit.pose.yaw));
@@ -7164,6 +7296,7 @@ bool ARegimentBattleField::PresentFrame()
                 Simulation.outcome == battle::BattleOutcome::Running)
             {
                 const double Age = double(Simulation.tick - Attack->StartTick);
+                bLooseRelease = Attack->bProjectile && LooseWeapon != ERegimentLooseThrow::None;
                 if (!Attack->bProjectile)
                 {
                     StrikeWeapon = MeleeWeapon();
@@ -7238,7 +7371,10 @@ bool ARegimentBattleField::PresentFrame()
             Figure->SetWorldTransform(FigureTransform);
             if (Motion)
                 Motion->Sample(FigureTransform, HorseTransform, bNewRich);
-            const bool bPoseIsMoving = Gait > 0.f || AttackPhase > 0.f || Windup > 0.f || KneelingMusketAim > 0.f ||
+            if (bPrimaryJavelin && !bDagger)
+                if (auto* InHand = View.Weapon.Get())
+                    InHand->SetVisibility(ShowsHeldJavelin(bHasJavelinReserve, bLooseRelease, AttackPhase));
+            const bool bPoseIsMoving = Gait > 0.f || AttackPhase > 0.f || Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease ||
                 bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0);
             if ((bPoseIsMoving || View.bPoseWasMoving || !View.bPoseInitialized || bWeaponChanged ||
@@ -7265,6 +7401,8 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.MusketRecoil = MusketRecoil;
                 Pose.MountedFirearmAim = MountedFirearmAim;
                 Pose.bMountedPistol = bShowMountedGun && MountedFirearm->Kind == ERegimentFirearmKind::Pistol;
+                Pose.LooseWeapon = LooseWeapon;
+                Pose.bLooseRelease = bLooseRelease;
                 if (!View.Anchors && (HistoricalDress || View.Shield.IsValid() || Pose.bHideStockHead))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
                 auto Grip = Rig->Evaluate(Pose, Figure->BoneSpaceTransforms, View.Anchors.Get());
@@ -7723,6 +7861,10 @@ void ARegimentBattleField::ClearBattle()
             Banner.Destroy();
         if (auto* Stones = Session->StoneVisuals.Get())
             Stones->DestroyComponent();
+        if (auto* SlingShots = Session->SlingShotVisuals.Get())
+            SlingShots->DestroyComponent();
+        if (auto* Javelins = Session->JavelinVisuals.Get())
+            Javelins->DestroyComponent();
         if (auto* Arcane = Session->ArcaneVisuals.Get())
             Arcane->DestroyComponent();
         ArrowVisuals->ClearInstances();

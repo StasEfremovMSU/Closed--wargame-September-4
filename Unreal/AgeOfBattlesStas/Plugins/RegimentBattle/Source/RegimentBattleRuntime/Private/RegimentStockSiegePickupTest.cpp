@@ -350,4 +350,98 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosSkirmishersTest, "RegimentBattle.Eras.PalaepaphosSkirmishers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPalaepaphosSkirmishersTest::RunTest(const FString&)
+{
+    using namespace battle;
+    const auto Items = RegimentGameModules::PlayablePresets(TEXT("ancient"), FString{});
+    const auto* Item = Items.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionPalaepaphosId; });
+    FMissionPreset Preset;
+    FText Error;
+    if (!TestTrue(TEXT("Palaepaphos loads from the historical battle menu"),
+        Item && RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *Item, Preset, Error)))
+        return false;
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto Created = CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The authored formations deploy in the simulation"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+
+    struct FSkirmisher
+    {
+        int32 Team;
+        const TCHAR* Name;
+        RangedWeapon Weapon;
+        uint32 Ammunition;
+        bool bWallPost;
+        RegimentId Regiment{};
+        bool bLaunched = false;
+    };
+    FSkirmisher Skirmishers[] = {
+        {0, TEXT("Метатели дротиков"), RangedWeapon::Javelin, 3, false},
+        {0, TEXT("Пращники"), RangedWeapon::Sling, 8, false},
+        {0, TEXT("Западная стена · пращники"), RangedWeapon::Sling, 8, true},
+        {1, TEXT("Метатели дротиков"), RangedWeapon::Javelin, 3, false},
+    };
+    for (auto& Company : Skirmishers)
+    {
+        const FString Label = FString::Printf(TEXT("Team %d · %s"), Company.Team, Company.Name);
+        const auto Regiment = std::ranges::find_if(World.regiments, [&](const RegimentState& Candidate)
+        {
+            return Candidate.team == Company.Team && Candidate.wall_detachment == Company.bWallPost &&
+                FString(UTF8_TO_TCHAR(Candidate.name.c_str())).Contains(Company.Name);
+        });
+        if (!TestTrue(Label + TEXT(" has a named formation"), Regiment != World.regiments.end()))
+            continue;
+        Company.Regiment = Regiment->id;
+        if (Company.bWallPost)
+            TestTrue(Label + TEXT(" starts on the rampart deck"), Regiment->pose.position.z > 3.f);
+        else
+            TestTrue(Label + TEXT(" starts in loose order"), Regiment->loose_skirmish);
+        const auto Armed = std::ranges::count_if(World.units, [&](const UnitState& Unit)
+        {
+            return Unit.regiment == Company.Regiment && Unit.alive && Unit.archer &&
+                Unit.ranged_weapon == Company.Weapon && Unit.ammunition_remaining == Company.Ammunition;
+        });
+        TestTrue(Label + TEXT(" has specialist troops with the correct stock"),
+            Armed >= (Company.bWallPost ? 2 : 6));
+    }
+    if (HasAnyErrors())
+        return false;
+
+    auto Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    for (int32 TickIndex = 0; TickIndex < 4000 && World.outcome == BattleOutcome::Running; ++TickIndex)
+    {
+        const auto Frame = Step(World, {}, {}, Grid);
+        if (!Frame)
+        {
+            AddError(TEXT("The siege simulation failed to advance"));
+            return false;
+        }
+        for (const auto& Event : Frame.value.events)
+        {
+            if (Event.kind == EventKind::SiegeBreached)
+                Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+            if (Event.kind != EventKind::AttackLaunched || !Event.projectile)
+                continue;
+            const auto* Source = FindUnit(World, Event.source);
+            const auto* Target = FindUnit(World, Event.target);
+            if (!Source || !Target)
+                continue;
+            for (auto& Company : Skirmishers)
+                if (Source->regiment == Company.Regiment && Source->ranged_weapon == Company.Weapon &&
+                    Source->ammunition_remaining < Company.Ammunition && UnitTeam(World, *Target) != Company.Team)
+                    Company.bLaunched = true;
+        }
+        if (std::ranges::all_of(Skirmishers, &FSkirmisher::bLaunched))
+            break;
+    }
+    for (const auto& Company : Skirmishers)
+        TestTrue(FString::Printf(TEXT("Team %d · %s expends its own ammunition against the enemy"),
+            Company.Team, Company.Name), Company.bLaunched);
+    return !HasAnyErrors();
+}
+
 #endif

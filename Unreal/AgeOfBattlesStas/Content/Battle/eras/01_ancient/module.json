@@ -585,6 +585,11 @@
           "role": "archers",
           "loose": true
         },
+        "loose_javelin": {
+          "archetype": "javelinmen",
+          "role": "archers",
+          "loose": true
+        },
         "persian_sparabara": {
           "archetype": "persian_sparabara",
           "role": "spearmen"

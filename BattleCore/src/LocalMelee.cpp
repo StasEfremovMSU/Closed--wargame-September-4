@@ -1,5 +1,6 @@
 #include "LocalMelee.h"
 #include "Fortress.h"
+#include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "CavalryTuning.h"
 #include "ArmyStaff.h"
@@ -1345,6 +1346,7 @@ void LocalMelee::AdvanceLine(World &w, const RegimentState &r, float dt,
         auto *unit = FindUnit(w, id);
         if (unit && unit->alive && !unit->skirmisher && !unit->skirmisher_returning &&
             unit->control != ControlMode::PlayerControlled && !FindRegimentEscort(escorts, id) &&
+            !IsFortressAssaultTrooper(w, *unit) && !IsSiegeEquipmentCrew(w, id) &&
             unit->slot_index < by_slot.size())
             by_slot[unit->slot_index] = unit;
     }

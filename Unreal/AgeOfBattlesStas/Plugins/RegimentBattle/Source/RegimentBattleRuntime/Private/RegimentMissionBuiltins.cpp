@@ -249,10 +249,11 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     Preset.Objective.TimeLimitSeconds = MissionMaxTimeLimit;
     Preset.bDirectDeployment = true;
     Preset.HistoricalIdentity = MissionPalaepaphosId;
-    Preset.Briefing = LOCTEXT("PalaepaphosBriefing",
+    Preset.Briefing = LOCTEXT("PalaepaphosSkirmisherBriefing",
         "Кипр, современная Куклия, около 498 года до н. э. В ходе Ионийского восстания "
         "персидские силы подходят к укреплениям Марчелло. Вы командуете киприотами. Держите ворота "
         "и прикройте двор, если таран проломит створки. На бой отведено десять минут.\n\n"
+        "У обеих сторон есть отряды метателей дротиков. Кипрские пращники прикрывают ворота со стены и из двора.\n\n"
         "Карта в сжатом масштабе передаёт раскопанный северо-восточный участок. Он обращён к игровому "
         "западу. Излом подхода, ров и насыпь схематично показаны в пределах игрового поля. Двор, "
         "тыльные стены и жилые кварталы за ними воссозданы условно. Ров и насыпь основаны на интерпретации "
@@ -269,14 +270,21 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     const auto Fortress = battle::MarchFortressLayout(Preset.Field, Preset.Terrain);
     const float West = Fortress.center.x - Fortress.half_width;
     const float GateY = Fortress.center.y + Fortress.gate_y_offset;
+    FMissionRosterEntry Javelinmen{0, 9};
+    Javelinmen.InfantryProfile = TEXT("loose_javelin");
+    FMissionRosterEntry Slingers{0, 9};
+    Slingers.InfantryProfile = TEXT("loose_sling");
     Place(Preset, 0, {13, 14, 6}, West + 12.f, -8.f);
     Place(Preset, 1, {12, 12, 6}, West + 12.f, 13.f);
+    Place(Preset, 2, Javelinmen, West + 7.f, GateY - 5.f);
+    Place(Preset, 3, Slingers, West + 7.f, GateY + 12.f);
     const int32 Persia = MissionRosterIndex(1, 0);
     Place(Preset, Persia, {21, 17, 0}, West - 39.f, GateY - 2.5f);
     Place(Preset, Persia + 1, {20, 15, 5}, West - 46.f, -13.f);
     Place(Preset, Persia + 2, {21, 12, 5}, West - 46.f, 24.f);
     Place(Preset, Persia + 3, {0, 0, 28}, West - 45.f, -27.f);
     Place(Preset, Persia + 4, {19, 14, 6}, West - 57.f, GateY);
+    Place(Preset, Persia + 5, Javelinmen, West - 31.f, GateY - 5.f);
     return Preset;
 }
 
