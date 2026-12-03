@@ -237,7 +237,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         FGuid Delisted;
         FGuid Opening;
     } Cases[] = {
-        {TEXT("ancient"), 8, Zama, Cannae},
+        {TEXT("ancient"), 9, Zama, Cannae},
         {TEXT("high_medieval"), 5, FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45), Peipus},
         {TEXT("late_medieval"), 6, FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859),
             FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9)},
@@ -316,13 +316,21 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
             HistoricalBriefings.Add(Preset.Briefing);
             TestTrue(Item.Name + TEXT(" opens at authored positions"), Preset.StartsInBattle());
             TestTrue(Item.Name + TEXT(" opens read-only"), Preset.IsReadOnly());
-            const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget);
+            const auto Opening = MakeMissionOpening(Preset);
             const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+            const int32 FigureBudget = Item.Id == MissionPalaepaphosId
+                ? MissionFigureCount(Preset.Roster, true) : Preset.FigureTarget;
             TestTrue(Item.Name + TEXT(" declares a playable historical scale"),
-                Preset.FigureTarget > 0 && Preset.FigureTarget <= 7500);
-            TestEqual(Item.Name + TEXT(" deploys its authored figure budget"), int32(Scenario.units.size()), Preset.FigureTarget);
+                FigureBudget > 0 && FigureBudget <= 7500);
+            const auto FirstPost = std::ranges::find(Scenario.regiments, true, &battle::RegimentSpec::wall_detachment);
+            const int32 FieldFigures = int32(std::ranges::count_if(Scenario.units, [&](const auto& Unit)
+            {
+                return FirstPost == Scenario.regiments.end() || Unit.regiment < FirstPost->id;
+            }));
+            TestEqual(Item.Name + TEXT(" deploys its authored field figure budget"), FieldFigures, FigureBudget);
             const int32 EnabledRegiments = Algo::CountIf(Preset.Roster, [](const auto& Entry) { return Entry.bEnabled; });
-            TestEqual(Item.Name + TEXT(" deploys every enabled regiment"), int32(Scenario.regiments.size()), EnabledRegiments);
+            TestEqual(Item.Name + TEXT(" deploys every enabled field regiment"),
+                int32(FirstPost - Scenario.regiments.begin()), EnabledRegiments);
             if (Preset.Objective.Goal != EMissionGoal::Eliminate)
                 TestTrue(Item.Name + TEXT(" has a tactical objective"), Scenario.objective.has_value());
             TestTrue(Item.Name + TEXT(" starts with valid forces"), bool(battle::CreateWorld(Scenario, 42)));

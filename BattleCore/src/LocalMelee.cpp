@@ -237,7 +237,8 @@ void LocalMelee::DetectCoarseCandidates(float dt) {
             group.max = {std::max(group.max.x, p.x), std::max(group.max.y, p.y), 0.f};
         }
         const float weapon_range = u.archer && r && r->wall_detachment && u.ranged_weapon == RangedWeapon::Bow
-            ? u.weapon.range * WallBowRangeMultiplier : u.weapon.range;
+            ? u.weapon.range * WallBowRangeMultiplier
+            : IsFortressBallista(world_, u, r) ? u.weapon.range * WallBallistaRangeMultiplier : u.weapon.range;
         group.max_range = std::max(group.max_range, std::max(weapon_range, u.archer ? .95f : 0.f));
         if (u.ranged_attack && u.ammunition_remaining)
             group.max_range = std::max(group.max_range, u.ranged_attack->range);
@@ -337,9 +338,7 @@ void LocalMelee::DetectContact() {
             const float distance = Distance(u.pose.position, other.pose.position);
             const float pair_reach = u.platform == BattlePlatform::None && other.platform == BattlePlatform::None
                 ? reach : std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin);
-            if (distance > pair_reach ||
-                (UnitTerrainLimit(world_, u.pose.position, other.pose.position, .002f) < 1.f &&
-                 !FortressDeckMeleePath(world_, u.pose.position, other.pose.position)))
+            if (distance > pair_reach || !FortressMeleePath(world_, u.pose.position, other.pose.position))
                 continue;
             if (!with_formation[UnitIndex(u)] || !with_formation[index]) {
                 // A detached or straggling soldier can defend itself without stopping the main body.
@@ -681,9 +680,10 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
 
 bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
                             std::span<const size_t> neighbors) const {
-    const bool on_deck = FortressDeckMeleePath(world_, u.pose.position, target.pose.position);
-    if (!on_deck && UnitTerrainLimit(world_, u.pose.position, target.pose.position, .002f) < 1.f)
+    if (!FortressMeleePath(world_, u.pose.position, target.pose.position))
         return false;
+    const bool on_deck = world_.scenario.fortress &&
+        FortressDeckMeleePath(world_, u.pose.position, target.pose.position);
     const Vec3 line = Ground(target.pose.position - u.pose.position);
     const float length_squared = Dot(line, line);
     if (length_squared <= 1e-8f)

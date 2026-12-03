@@ -2,6 +2,8 @@
 #include "JsonBindings.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
 #include "doctest.h"
 #include <set>
 
@@ -28,8 +30,8 @@ Scenario PlatformDuel(BattlePlatform platform) {
     return scenario;
 }
 
-World MakeWorld(Scenario scenario) {
-    auto world = CreateWorld(scenario, 31);
+World MakeWorld(Scenario scenario, uint64_t seed = 31) {
+    auto world = CreateWorld(scenario, seed);
     REQUIRE(world);
     return std::move(world.value);
 }
@@ -40,7 +42,122 @@ std::optional<BattleEvent> LaunchFrom(const World &world, UnitId source = {1}) {
     const auto launch = std::ranges::find(launches, source, &BattleEvent::source);
     return launch == launches.end() ? std::optional<BattleEvent>{} : *launch;
 }
+
+Scenario FortressBatteries() {
+    auto scenario = PlatformDuel(BattlePlatform::Catapult);
+    scenario.rules.local_melee = true;
+    auto &catapult = scenario.units.front();
+    catapult.pose = scenario.regiments[0].pose = {{-11.f, -16.1f, 0.f}, 0.f};
+    catapult.weapon = {8.5f, 40.f, 90, 12, 17.f, 1.f};
+    catapult.health = 100.f;
+    const MarchFortress fort{{44.f, 0.f, 0.f}, 25.f, 20.f, .8f, 4.8f, {}, {}, 1};
+    scenario.fortress = fort;
+    const Obstacle breach{18.2f, -8.f, 19.8f, -3.f, false};
+    const Obstacle intact{18.2f, -14.f, 19.8f, -8.f, false};
+    scenario.siege_segments = {{breach, SiegeSegmentKind::Wall}, {intact, SiegeSegmentKind::Wall}};
+    const auto tower_half = MarchFortressTowerHalfWidth(fort);
+    scenario.obstacles = {breach, intact, {19.f - tower_half, -20.f - tower_half,
+                                           19.f + tower_half, -20.f + tower_half, false}};
+    auto &ballista = scenario.units[1];
+    ballista.pose = scenario.regiments[1].pose = {{19.f, -20.f, MarchFortressTowerWalkHeight(fort)}, Pi};
+    scenario.regiments[1].wall_detachment = true;
+    ballista.platform = BattlePlatform::Ballista;
+    ballista.archer = true;
+    ballista.weapon = {6.5f, 30.f, 65, 10, 36.f, 1.f};
+
+    RegimentSpec wall_post;
+    wall_post.id = {3};
+    wall_post.team = 1;
+    wall_post.wall_detachment = true;
+    wall_post.pose = {{19.f, -11.f, fort.walk_height}, Pi};
+    scenario.regiments.push_back(wall_post);
+    UnitSpec watch;
+    watch.id = {3};
+    watch.regiment = wall_post.id;
+    watch.pose = wall_post.pose;
+    watch.health = 100.f;
+    scenario.units.push_back(watch);
+    return scenario;
+}
 } // namespace
+
+TEST_CASE("combat.fortress catapult shifts from masonry to the occupied wall and defending battery") {
+    auto world = MakeWorld(FortressBatteries(), 42);
+    auto &battery = world.regiments.front();
+    battery.siege_target = 1;
+    const auto initial = LaunchFrom(world);
+    REQUIRE(initial);
+    CHECK(initial->siege_segment == 1);
+    REQUIRE(DamageSiegeSegment(world, 1, {1}, SiegeWallHits));
+    CHECK(battery.siege_target == 0);
+    // Older saves can still store the completed designation.
+    battery.siege_target = 1;
+    battery.fire_discipline = FireDiscipline::Cease;
+    CHECK_FALSE(LaunchFrom(world));
+    battery.fire_discipline = FireDiscipline::AtWill;
+    bool wall_hit = false;
+    bool ballista_hit = false;
+    for (; world.tick < 900; ++world.tick) {
+        std::vector<BattleEvent> launches;
+        BuildCombatEvents(world, launches);
+        for (const auto &launch : launches) {
+            if (launch.source != UnitId{1})
+                continue;
+            CHECK(launch.high_arc);
+            CHECK(launch.siege_segment == 0);
+        }
+        world.events.clear();
+        CommitCombatEvents(world, launches);
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::Hit || event.source != UnitId{1})
+                continue;
+            wall_hit |= event.target == UnitId{3};
+            ballista_hit |= event.target == UnitId{2};
+        }
+    }
+    CHECK(wall_hit);
+    CHECK(ballista_hit);
+    CHECK(SiegeSegmentIntact(world, 2));
+}
+
+TEST_CASE("combat.fortress ballista engages a distant battery and then the approaching infantry") {
+    auto scenario = FortressBatteries();
+    RegimentSpec advance;
+    advance.id = {4};
+    advance.pose = {{-25.f, -17.f, 0.f}, 0.f};
+    scenario.regiments.push_back(advance);
+    UnitSpec soldier;
+    soldier.id = {4};
+    soldier.regiment = advance.id;
+    soldier.pose = advance.pose;
+    scenario.units.push_back(soldier);
+    auto world = MakeWorld(scenario);
+    const auto counterbattery = LaunchFrom(world, {2});
+    REQUIRE(counterbattery);
+    CHECK(counterbattery->target == UnitId{1});
+    CHECK_FALSE(counterbattery->high_arc);
+
+    const Vec3 position{1.f, -17.f, 0.f};
+    FindUnit(world, {4})->pose.position = position;
+    FindUnit(world, {1})->pose.position = {-25.f, -17.f, 0.f};
+    auto &wall_guard = FindUnit(world, {3})->pose.position;
+    const Vec3 post = wall_guard;
+    wall_guard = {17.f, -19.67f, 6.8f};
+    CHECK_FALSE(LaunchFrom(world, {2}));
+    wall_guard = post;
+    world.scenario.obstacles.push_back({9.f, -20.f, 10.f, -17.f, true});
+    CHECK_FALSE(LaunchFrom(world, {2}));
+    world.scenario.obstacles.pop_back();
+    const auto against_foot = LaunchFrom(world, {2});
+    REQUIRE(against_foot);
+    CHECK(against_foot->target == UnitId{4});
+    const std::array shows_fire{*against_foot};
+    CommitCombatEvents(world, shows_fire);
+    const auto *ballista = FindUnit(world, {2});
+    const auto direction = position - ballista->pose.position;
+    CHECK(ballista->pose.yaw == doctest::Approx(std::atan2(direction.y, direction.x)));
+    CHECK(ballista->pose.position == scenario.units[1].pose.position);
+}
 
 TEST_CASE("combat.ancient_artillery_range_and_forty_five_degree_half_sector") {
     auto catapult = MakeWorld(PlatformDuel(BattlePlatform::Catapult));

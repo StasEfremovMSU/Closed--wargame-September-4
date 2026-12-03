@@ -674,3 +674,230 @@ TEST_CASE("fortress.AI replenishes a gate roof with a compatible courtyard reser
     CHECK(world.controlled == UnitId{13});
     CHECK(Restore(Capture(world)));
 }
+
+namespace {
+Scenario CourtyardAssault(Vec3 defender_position, bool detachment) {
+    auto scenario = test::Duel();
+    constexpr MarchField field{120, 76};
+    scenario.fortress = MarchFortressLayout(field);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(MarchTerrain::AntiqueFortress, field);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {defender_position, 0.f};
+    scenario.regiments[0].speed = 0.f;
+    scenario.regiments[0].wall_detachment = detachment;
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.units[0].speed = 0.f;
+    scenario.units[0].health = 100.f;
+    scenario.units[0].weapon.damage = 0.f;
+    scenario.units[0].archer = detachment;
+    scenario.units[0].ranged_weapon = detachment ? RangedWeapon::Bow : RangedWeapon::None;
+    scenario.regiments[1].pose.position = {14.f, -5.f, 0.f};
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    scenario.units[1].health = 100.f;
+    scenario.units[1].speed = 4.f;
+    scenario.units[1].weapon = {.damage = 4.f, .range = 1.5f, .base_accuracy = 1.f};
+    return scenario;
+}
+}
+
+TEST_CASE("fortress.courtyard infantry reaches and hits the independent army general") {
+    bool player_order = false;
+    SUBCASE("assault initiative") {}
+    SUBCASE("direct order against the general") { player_order = true; }
+    auto scenario = CourtyardAssault({23.f, -5.f, 0.f}, false);
+    scenario.units[0].regiment = {};
+    scenario.units[0].health = 5.f;
+    scenario.officers.push_back({{1}, {1}, 1});
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FlatNavigationService nav;
+    if (player_order) {
+        Order attack;
+        attack.recipient = {2};
+        attack.type = OrderType::MeleeAssault;
+        attack.target_unit = {1};
+        attack.point = scenario.units.front().pose.position;
+        attack.priority = PlayerOrderPriority;
+        attack.player_direct = true;
+        REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    }
+    bool struck = false;
+    for (unsigned tick = 0; tick < 160 && !struck; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        struck = std::ranges::any_of(world.events, [](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && !event.projectile &&
+                event.source == UnitId{2} && event.target == UnitId{1} && event.amount > 0.f;
+        });
+    }
+    CHECK(struck);
+    CHECK(world.outcome == BattleOutcome::Running); // The only remaining defender is still alive.
+    for (unsigned tick = 0; tick < 160 && world.outcome == BattleOutcome::Running; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(FindUnit(world, {1})->alive);
+    CHECK(world.outcome == BattleOutcome::Victory);
+    CHECK(world.winner_team == 1);
+}
+
+TEST_CASE("fortress.courtyard infantry climbs continuously and fights the garrison on its deck") {
+    Vec3 post{1.4f, -8.f, 4.8f};
+    SUBCASE("wall walk") {}
+    SUBCASE("corner tower") { post = {1.f, -20.5f, 7.58f}; }
+    SUBCASE("gatehouse roof") { post = {1.f, 0.f, 7.75f}; }
+    auto scenario = CourtyardAssault(post, true);
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FlatNavigationService nav;
+    bool climbed = false, struck = false;
+    std::optional<World> reloaded;
+    for (unsigned tick = 0; tick < 480 && !struck; ++tick) {
+        const float before = FindUnit(world, {2})->pose.position.z;
+        REQUIRE(Step(world, {}, {}, nav));
+        const float after = FindUnit(world, {2})->pose.position.z;
+        CHECK(std::abs(after - before) < .3f);
+        if (!reloaded && after > 1.f && after < 4.f) {
+            const auto saved = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+            REQUIRE(saved);
+            reloaded = saved.value;
+            climbed = true;
+        } else if (reloaded) {
+            REQUIRE(Step(*reloaded, {}, {}, nav));
+            CHECK(StateHash(*reloaded) == StateHash(world));
+        }
+        struck = std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && !event.projectile &&
+                event.source == UnitId{2} && event.target == UnitId{1} && event.amount > 0.f;
+        });
+        if (struck)
+            CHECK(after == doctest::Approx(post.z));
+    }
+    CHECK(climbed);
+    CHECK(struck);
+}
+
+TEST_CASE("fortress.player movement order recalls infantry from a courtyard ladder") {
+    auto scenario = CourtyardAssault({1.4f, -9.f, 4.8f}, true);
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FlatNavigationService nav;
+    auto &soldier = *FindUnit(world, {2});
+    for (unsigned tick = 0; tick < 160 && soldier.pose.position.z < 1.f; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(soldier.pose.position.z > 0.f);
+    REQUIRE(soldier.pose.position.z < 4.8f);
+
+    Order recall;
+    recall.recipient = {2};
+    recall.type = OrderType::MoveTo;
+    recall.point = {10.f, 3.f, 0.f};
+    recall.priority = PlayerOrderPriority;
+    recall.player_direct = true;
+    REQUIRE(SubmitOrder(world, recall) == Status::Ok);
+    for (unsigned tick = 0; tick < 220 && Distance(soldier.pose.position, recall.point) > .05f; ++tick) {
+        const auto before = soldier.pose.position.z;
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(std::abs(soldier.pose.position.z - before) < .3f);
+    }
+    CHECK(Distance(soldier.pose.position, recall.point) <= .05f);
+    CHECK(FindRegiment(world, {2})->order->priority == PlayerOrderPriority);
+    CHECK(FindUnit(world, {1})->health == doctest::Approx(100.f));
+}
+
+TEST_CASE("fortress.a queued ground file clears the ladder for a recall") {
+    auto scenario = CourtyardAssault({1.4f, -9.f, 4.8f}, true);
+    auto &foot_regiment = scenario.regiments[1];
+    foot_regiment.formation.columns = 1;
+    const auto foot = scenario.fortress->ladder_feet.front();
+    const auto top = scenario.fortress->ladder_tops.front();
+    scenario.units[1].pose.position = foot;
+    for (unsigned i = 1; i < 3; ++i) {
+        auto climber = scenario.units[1];
+        climber.id = {2 + i};
+        climber.pose.position = foot + (top - foot) * (.16f * i);
+        scenario.units.push_back(climber);
+    }
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    Order recall;
+    recall.recipient = {2};
+    recall.type = OrderType::MoveTo;
+    recall.point = {10.f, 3.f, 0.f};
+    recall.priority = PlayerOrderPriority;
+    recall.player_direct = true;
+    REQUIRE(SubmitOrder(world, recall) == Status::Ok);
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 240; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Distance(FindRegiment(world, {2})->pose.position, recall.point) <= .05f);
+    for (const auto id : {UnitId{2}, UnitId{3}, UnitId{4}}) {
+        const auto &unit = *FindUnit(world, id);
+        CHECK(unit.pose.position.z == 0.f);
+        CHECK(Distance(unit.pose.position, unit.slot.position) <= .05f);
+    }
+}
+
+TEST_CASE("fortress.inward files fight before their regiment finishes clearing the breach") {
+    bool on_wall = false, directed = false;
+    SUBCASE("courtyard command") {}
+    SUBCASE("wall ladder") { on_wall = true; }
+    SUBCASE("player attack order from a split regiment") { directed = true; }
+    auto scenario = CourtyardAssault(on_wall ? Vec3{1.4f, -8.f, 4.8f} : Vec3{9.f, -5.f, 0.f}, on_wall);
+    if (!on_wall) {
+        scenario.units[0].regiment = {};
+        scenario.officers.push_back({{1}, {1}, 1});
+    }
+    auto &foot = scenario.regiments[1];
+    foot.pose.position = {-9.f, 0.f, 0.f};
+    scenario.units[1].pose.position = {7.f, 0.f, 0.f};
+    auto waiting = scenario.units[1];
+    waiting.id = {3};
+    waiting.pose = foot.pose;
+    waiting.speed = 0.f;
+    scenario.units.push_back(waiting);
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    Order ingress;
+    ingress.recipient = {2};
+    ingress.type = OrderType::MoveTo;
+    ingress.point = {14.f, 0.f, 0.f};
+    ingress.priority = PlayerOrderPriority - 1;
+    REQUIRE(SubmitOrder(world, ingress) == Status::Ok);
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    auto &regiment = *FindRegiment(world, {2});
+    REQUIRE(regiment.fortress_transit);
+    if (directed) {
+        Order attack;
+        attack.recipient = {2};
+        attack.type = OrderType::MeleeAssault;
+        attack.target_unit = {1};
+        attack.point = scenario.units.front().pose.position;
+        attack.priority = PlayerOrderPriority;
+        attack.player_direct = true;
+        attack.created_tick = attack.delivery_tick = world.tick;
+        REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    }
+    bool struck = false;
+    for (unsigned tick = 0; tick < 180 && (regiment.fortress_transit || directed) && !struck; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        struck = std::ranges::any_of(world.events, [](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && !event.projectile && event.amount > 0.f &&
+                event.source == UnitId{2} && event.target == UnitId{1};
+        });
+    }
+    CHECK(struck);
+    CHECK(bool(regiment.fortress_transit) == !directed);
+    CHECK(FindUnit(world, {3})->pose.position.x < 0.f);
+    if (struck && on_wall)
+        CHECK(FindUnit(world, {2})->pose.position.z == doctest::Approx(4.8f));
+}

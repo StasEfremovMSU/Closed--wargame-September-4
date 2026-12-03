@@ -1,5 +1,6 @@
 #include "battle/FortressEquipment.h"
 
+#include "Fortress.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/Formation.h"
@@ -15,7 +16,6 @@ constexpr float PlacementRadius = 3.2f;
 constexpr float EquipmentSpeed = 1.5f;
 constexpr float EquipmentStep = EquipmentSpeed * .05f;
 constexpr float CarryOffset = 3.2f;
-constexpr Tick AssaultClimbTicks = 30;
 constexpr float StationTolerance = .6f;
 constexpr Tick PickupTimeout = 2400;
 constexpr Tick RamRetryTicks = 80;
@@ -376,10 +376,10 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment) {
             continue;
         const Tick age = w.tick - equipment.phase_started;
         const Tick delay = Tick(i) * 13;
-        if (age <= delay + AssaultClimbTicks) {
+        if (age <= delay + FortressAssaultClimbTicks) {
             const auto start = equipment.pose.position - forward * .45f + face * (i == 0 ? -1.f : 1.f);
             const auto end = top + face * (i == 0 ? -.38f : .38f);
-            const float climb = age > delay ? float(age - delay) / AssaultClimbTicks : 0.f;
+            const float climb = age > delay ? float(age - delay) / FortressAssaultClimbTicks : 0.f;
             const float approach = std::min(1.f, climb * 4.f);
             soldier.pose.position = start + (equipment.pose.position - start) * approach +
                 (end - equipment.pose.position) * climb;

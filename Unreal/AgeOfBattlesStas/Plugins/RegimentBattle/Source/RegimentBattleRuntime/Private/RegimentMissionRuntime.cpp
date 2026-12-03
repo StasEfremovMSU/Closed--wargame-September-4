@@ -81,6 +81,7 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
             : Workload.Equals(TEXT("Sekigahara"), ESearchCase::IgnoreCase) ? Sekigahara
             : Workload.Equals(TEXT("AntiqueFortress"), ESearchCase::IgnoreCase) ? MissionAntiqueFortressId
             : Workload.Equals(TEXT("AntiqueFortressAttack"), ESearchCase::IgnoreCase) ? MissionAntiqueFortressAttackId
+            : Workload.Equals(TEXT("Palaepaphos"), ESearchCase::IgnoreCase) ? MissionPalaepaphosId
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};
         FMissionPreset Benchmark;
         FString FixtureDirectory;

@@ -3,6 +3,7 @@
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "HistoricalTerrainProfiles.h"
+#include "LocalMelee.h"
 
 namespace battle {
 bool SceneryCover::Shelters(Vec3 occupant, Vec3 attacker) const {
@@ -206,8 +207,11 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
         return false;
     const float z = from.z - fort->center.z;
     const bool wall_level = std::abs(z - fort->walk_height) <= .18f;
-    const bool tower_level = std::abs(z - MarchFortressTowerWalkHeight(*fort)) <= .18f;
-    if (!wall_level && !tower_level)
+    const float tower_gap = std::abs(z - MarchFortressTowerWalkHeight(*fort));
+    const float gate_gap = std::abs(z - MarchFortressGateWalkHeight(*fort));
+    const bool tower_level = tower_gap <= .18f && tower_gap <= gate_gap;
+    const bool gate_level = gate_gap <= .18f && gate_gap < tower_gap;
+    if (!wall_level && !tower_level && !gate_level)
         return false;
 
     std::vector<SegmentInterval> intervals;
@@ -219,6 +223,8 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
         const float half = MarchFortressTowerHalfWidth(*fort);
         for (const Vec3 p : MarchFortressTowers(*fort))
             add({p.x - half, p.y - half, p.x + half, p.y + half});
+    } else if (gate_level) {
+        add(MarchFortressGatehouse(*fort));
     } else if (world.siege_segments.empty()) {
         for (const auto &wall : MarchFortressWalls(*fort))
             add(wall);
@@ -238,6 +244,13 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
             return true;
     }
     return false;
+}
+
+bool FortressMeleePath(const World &world, Vec3 from, Vec3 to) {
+    if (const auto &fort = world.scenario.fortress;
+        fort && std::max(from.z, to.z) - fort->center.z > std::min(.9f, .5f * fort->walk_height))
+        return FortressDeckMeleePath(world, from, to);
+    return UnitTerrainLimit(world, from, to, .002f) >= 1.f;
 }
 
 Vec3 TerrainFieldInset(const TerrainFieldBounds &bounds, float yaw, float half_depth, float half_width) {

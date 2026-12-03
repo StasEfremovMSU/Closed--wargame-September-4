@@ -19,7 +19,7 @@ bool IsEraMissionId(FGuid Id)
 {
     return Id.IsValid() && Id != StirlingId && Id != ReserveId && Id != TacticsId && Id != HillHoldId &&
         Id != MissionSmokeExerciseId && Id != AncientRangeId && Id != MissionAntiqueFortressId &&
-        Id != MissionAntiqueFortressAttackId;
+        Id != MissionAntiqueFortressAttackId && Id != MissionPalaepaphosId;
 }
 
 void EmptyRoster(FMissionPreset& Preset)
@@ -237,6 +237,49 @@ FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era, bool bAt
     return Preset;
 }
 
+FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Era.BlueFaction = TEXT("greece");
+    Preset.Era.OrangeFaction = TEXT("persia");
+    Preset.Name = LOCTEXT("PalaepaphosTitle", "Палайпафос · осада, ок. 498 до н. э.").ToString();
+    Preset.Terrain = battle::MarchTerrain::Palaepaphos;
+    Preset.Field = {200, 122};
+    Preset.Objective.TimeLimitSeconds = MissionMaxTimeLimit;
+    Preset.bDirectDeployment = true;
+    Preset.HistoricalIdentity = MissionPalaepaphosId;
+    Preset.Briefing = LOCTEXT("PalaepaphosBriefing",
+        "Кипр, современная Куклия, около 498 года до н. э. В ходе Ионийского восстания "
+        "персидские силы подходят к укреплениям Марчелло. Вы командуете киприотами. Держите ворота "
+        "и прикройте двор, если таран проломит створки. На бой отведено десять минут.\n\n"
+        "Карта в сжатом масштабе передаёт раскопанный северо-восточный участок. Он обращён к игровому "
+        "западу. Излом подхода, ров и насыпь схематично показаны в пределах игрового поля. Двор и "
+        "тыльные стены добавлены для боя. Ров и насыпь основаны на интерпретации швейцарско-германской "
+        "экспедиции, которую пересматривают исследователи Университета Кипра. Греческие модели "
+        "представляют киприотов. Таран и лестницы "
+        "служат игровой механике.").ToString();
+    Preset.Sources = {
+        TEXT("https://mc.dlib.nyu.edu/files/books/brill_awdl000095/brill_awdl000095_lo.pdf#page=145"),
+        TEXT("https://www.hist.uzh.ch/de/fachbereiche/altegeschichte/lehrstuehle/kolb/forschung/angegeliederte_projekte/paphos/projects/north-east-gate.html"),
+        TEXT("https://www.ucy.ac.cy/pulp/2006-2/"),
+        TEXT("https://ucyweb.ucy.ac.cy/pulp/documents/Publications/Iacovou_M._2013_Paphos_before_Palaepapho.pdf")
+    };
+    EmptyRoster(Preset);
+    const auto Fortress = battle::MarchFortressLayout(Preset.Field, Preset.Terrain);
+    const float West = Fortress.center.x - Fortress.half_width;
+    const float GateY = Fortress.center.y + Fortress.gate_y_offset;
+    Place(Preset, 0, {13, 14, 6}, West + 12.f, -8.f);
+    Place(Preset, 1, {12, 12, 6}, West + 12.f, 13.f);
+    const int32 Persia = MissionRosterIndex(1, 0);
+    Place(Preset, Persia, {21, 17, 0}, West - 39.f, GateY - 2.5f);
+    Place(Preset, Persia + 1, {20, 15, 5}, West - 46.f, -13.f);
+    Place(Preset, Persia + 2, {21, 12, 5}, West - 46.f, 24.f);
+    Place(Preset, Persia + 3, {0, 0, 28}, West - 45.f, -27.f);
+    Place(Preset, Persia + 4, {19, 14, 6}, West - 57.f, GateY);
+    return Preset;
+}
+
 struct FHistoricalPreset
 {
     FMissionPresetListItem Item;
@@ -312,6 +355,8 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
             true, TEXT("ancient"), false, false, true});
         Presets.Add({MissionAntiqueFortressAttackId, AntiqueFortressPreset(*Era, true).Name,
             true, TEXT("ancient"), false, false, true});
+        Presets.Add({MissionPalaepaphosId, PalaepaphosPreset(*Era).Name,
+            true, TEXT("ancient"), false, true});
     }
     for (const auto& Historical : HistoricalPresets())
         Presets.Add(Historical.Item);
@@ -346,6 +391,13 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         if (!Era)
             return false;
         OutPreset = AntiqueFortressPreset(*Era, Id == MissionAntiqueFortressAttackId);
+    }
+    else if (Id == MissionPalaepaphosId)
+    {
+        const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));
+        if (!Era)
+            return false;
+        OutPreset = PalaepaphosPreset(*Era);
     }
     else if (!Id.IsValid())
     {

@@ -2,6 +2,34 @@
 #include "battle/Navigation.h"
 #include "doctest.h"
 
+TEST_CASE("navigation.palaepaphos_offset_gate_opens_without_a_second_barrier") {
+    using namespace battle;
+    const MarchField field{200, 122};
+    constexpr auto terrain = MarchTerrain::Palaepaphos;
+    const auto areas = MarchTerrainAreas(terrain, field);
+    CHECK_FALSE(MarchHasWaterCrossings(terrain));
+    CHECK(std::ranges::any_of(areas, [](const auto &area) { return area.feature == TerrainFeature::RedoubtRamp; }));
+    CHECK(std::ranges::any_of(areas, [](const auto &area) { return area.feature == TerrainFeature::StoneWall; }));
+    const auto layout = MarchFortressLayout(field, terrain);
+    const auto generic = MarchFortressLayout(field);
+    CHECK(layout.half_height > generic.half_height);
+    CHECK(layout.half_width < generic.half_width);
+    const auto segments = MarchFortressSegments(layout);
+    const auto gate = std::ranges::find(segments, SiegeSegmentKind::Gate, &SiegeSegmentSpec::kind);
+    REQUIRE(gate != segments.end());
+    const float gate_y = (gate->bounds.min_y + gate->bounds.max_y) * .5f;
+    CHECK(gate_y > layout.center.y + 3.f);
+    const Vec3 origin{-field.HalfWidth(), -field.HalfHeight(), 0};
+    const Pose outside{{gate->bounds.min_x - 30.f, gate_y, 0}, 0};
+    const Pose courtyard{{layout.center.x, gate_y, 0}, 0};
+    auto obstacles = MarchObstacles(terrain, field);
+    const GridNavigationService closed(obstacles, .5f, 401, 245, origin);
+    CHECK_FALSE(closed.CanTraverse(outside, courtyard, {1, 1}));
+    CHECK(std::erase(obstacles, gate->bounds) == 1);
+    const GridNavigationService breached(obstacles, .5f, 401, 245, origin);
+    CHECK(breached.CanTraverse(outside, courtyard, {1, 1}));
+}
+
 TEST_CASE("navigation.antique_fortress_has_no_ground_entrance") {
     using namespace battle;
     const MarchField field{120, 76};

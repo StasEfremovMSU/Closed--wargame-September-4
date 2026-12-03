@@ -79,6 +79,7 @@ const CrossingStrip *StripFor(MarchTerrain terrain) {
     case MarchTerrain::Austerlitz:
     case MarchTerrain::Borodino:
     case MarchTerrain::AntiqueFortress:
+    case MarchTerrain::Palaepaphos:
         return nullptr;
     case MarchTerrain::StoneWalls:
         return &StoneWalls;
@@ -471,6 +472,7 @@ bool MarchUsesDetailedTerrain(MarchTerrain terrain) {
     case MarchTerrain::Austerlitz:
     case MarchTerrain::Borodino:
     case MarchTerrain::AntiqueFortress:
+    case MarchTerrain::Palaepaphos:
         return true;
     default:
         return false;
@@ -518,12 +520,15 @@ std::optional<TerrainHill> MarchHill(MarchTerrain terrain, MarchField field) {
     }
 }
 
-MarchFortress MarchFortressLayout(MarchField field) {
-    const float half_x = std::clamp(.42f * field.HalfWidth(), 0.f, 25.f);
-    const float half_y = std::clamp(.56f * field.HalfHeight(), 0.f, 20.f);
+MarchFortress MarchFortressLayout(MarchField field, MarchTerrain terrain) {
+    const bool marcello = terrain == MarchTerrain::Palaepaphos;
+    const float half_x = std::clamp(.42f * field.HalfWidth(), 0.f, marcello ? 18.f : 25.f);
+    const float half_y = std::clamp(.56f * field.HalfHeight(), 0.f, marcello ? 26.f : 20.f);
     // Keep the outside bastions and the route around them on smaller boards.
-    const float scale = std::clamp(std::min(field.HalfWidth() / 40.f, field.HalfHeight() / 10.f), 0.f, 1.f);
+    const float scale = std::clamp(std::min(field.HalfWidth() / 40.f, field.HalfHeight() / (marcello ? 25.f : 10.f)), 0.f, 1.f);
     MarchFortress fort{{.44f * field.HalfWidth(), 0.f, 0.f}, half_x, half_y, .8f * scale, 4.8f * scale};
+    if (marcello)
+        fort.gate_y_offset = 7.f * scale;
     constexpr std::array<Vec3, 4> outward{{{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}}};
     for (std::size_t i = 0; i < outward.size(); ++i) {
         auto wall = fort.center + outward[i] * (i < 2 ? half_x : half_y);
@@ -571,8 +576,9 @@ std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &fort) {
 Obstacle MarchFortressGatehouse(const MarchFortress &fort) {
     const float scale = fort.wall_half_thickness / .8f;
     const float center = fort.center.x - fort.half_width;
-    return {center - 2.93f * scale, fort.center.y - 2.5f * scale,
-            center + 2.93f * scale, fort.center.y + 2.5f * scale, false, TerrainFeature::Barrier};
+    const float y = fort.center.y + fort.gate_y_offset;
+    return {center - 2.93f * scale, y - 2.5f * scale,
+            center + 2.93f * scale, y + 2.5f * scale, false, TerrainFeature::Barrier};
 }
 
 std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &fort) {
@@ -580,8 +586,9 @@ std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &fort) {
     const float opening_half_width = 1.46f * (fort.wall_half_thickness / .8f);
     auto south = gatehouse;
     auto north = gatehouse;
-    south.max_y = fort.center.y - opening_half_width;
-    north.min_y = fort.center.y + opening_half_width;
+    const float y = fort.center.y + fort.gate_y_offset;
+    south.max_y = y - opening_half_width;
+    north.min_y = y + opening_half_width;
     return {south, north};
 }
 
@@ -623,8 +630,8 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
 }
 
 namespace {
-std::vector<Obstacle> FortressAreas(MarchField field) {
-    const auto fort = MarchFortressLayout(field);
+std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
+    const auto fort = MarchFortressLayout(field, terrain);
     std::vector<Obstacle> areas;
     for (const auto& segment : MarchFortressSegments(fort))
         areas.push_back(segment.bounds);
@@ -634,6 +641,35 @@ std::vector<Obstacle> FortressAreas(MarchField field) {
     const float tower_half = MarchFortressTowerHalfWidth(fort);
     for (const Vec3 p : MarchFortressTowers(fort))
         areas.push_back({p.x - tower_half, p.y - tower_half, p.x + tower_half, p.y + tower_half, false, F::Barrier});
+    if (terrain == MarchTerrain::Palaepaphos) {
+        const float west = fort.center.x - fort.half_width;
+        const float gate = fort.center.y + fort.gate_y_offset;
+        const float scale = fort.wall_half_thickness / .8f;
+        const auto add = [&](float x0, float y0, float x1, float y1, F feature, bool cover = false) {
+            const Obstacle area{std::max(-field.HalfWidth(), west + scale * x0),
+                                std::max(-field.HalfHeight(), gate + scale * y0),
+                                std::min(field.HalfWidth(), west + scale * x1),
+                                std::min(field.HalfHeight(), gate + scale * y1), cover, feature};
+            if (area.min_x < area.max_x && area.min_y < area.max_y)
+                areas.push_back(area);
+        };
+        // The bent entrance lane follows two low limestone returns. Leave the ram axis
+        // and a frontage strip beside the towers clear of permanent approach obstacles.
+        add(-26.f, -8.5f, -10.f, -7.5f, F::StoneWall, true);
+        add(-26.f, -15.f, -25.f, -8.5f, F::StoneWall, true);
+        add(-17.f, 8.f, -4.f, 9.f, F::StoneWall, true);
+        add(-17.f, 9.f, -16.f, 15.f, F::StoneWall, true);
+        add(-30.f, -35.f, -5.f, -16.f, F::RedoubtRamp);
+        add(-13.f, 16.f, -5.f, 28.f, F::RedoubtBank);
+        add(-43.f, -2.7f, -20.f, 2.7f, F::Road);
+        add(-23.f, 1.8f, -19.f, 4.6f, F::Road);
+        add(-21.f, 2.5f, -11.f, 5.2f, F::Road);
+        add(-13.f, -1.35f, -10.f, 5.2f, F::Road);
+        add(-12.f, -1.35f, 4.f, 1.35f, F::Road);
+        add(-60.f, -42.f, -36.f, -29.f, F::PloughedField);
+        add(-49.f, 24.f, -23.f, 41.f, F::PloughedField);
+        add(6.f, -20.f, 28.f, -12.f, F::PloughedField);
+    }
     return areas;
 }
 
@@ -858,7 +894,7 @@ std::vector<Obstacle> MarchObstacles(MarchTerrain terrain, MarchField field) {
 
 std::vector<Obstacle> MarchTerrainAreas(MarchTerrain terrain, MarchField field) {
     if (!ValidField(field)) return {};
-    if (terrain == MarchTerrain::AntiqueFortress) return FortressAreas(field);
+    if (MarchHasFortress(terrain)) return FortressAreas(field, terrain);
     auto areas = StripObstacles(terrain, field);
     AppendHistoricalAreas(areas, terrain, field);
     const auto *strip = StripFor(terrain);

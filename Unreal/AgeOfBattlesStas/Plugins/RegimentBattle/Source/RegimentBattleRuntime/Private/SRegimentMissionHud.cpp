@@ -246,6 +246,7 @@ FText TerrainName(battle::MarchTerrain Terrain)
         case MarchTerrain::Okehazama: return LOCTEXT("OkehazamaTerrain", "Окэхадзама");
         case MarchTerrain::StoneWalls: return LOCTEXT("StoneWalls", "Каменные стены");
         case MarchTerrain::AntiqueFortress: return LOCTEXT("AntiqueFortressTerrain", "Античная крепость");
+        case MarchTerrain::Palaepaphos: return LOCTEXT("PalaepaphosTerrain", "Палайпафос · Марчелло");
         case MarchTerrain::StirlingBridge: return LOCTEXT("StirlingBridge", "Стерлингский мост");
         case MarchTerrain::Cannae: return LOCTEXT("CannaeBanks", "Берег Ауфида");
         case MarchTerrain::Peipus: return LOCTEXT("PeipusShore", "Чудское озеро");

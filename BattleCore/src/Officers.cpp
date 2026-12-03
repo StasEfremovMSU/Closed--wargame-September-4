@@ -1,6 +1,7 @@
 #include "battle/Officers.h"
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
+#include "Fortress.h"
 #include "battle/Control.h"
 #include "battle/command/Services.h"
 #include "FieldCombat.h"
@@ -734,6 +735,21 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             r.fortress_transit.reset();
         else if (UpdateFortressTransit(w, r))
             continue;
+        const bool courtyard_assault = UsesCourtyardAssault(w, r);
+        if (courtyard_assault || CourtyardAttackTarget(w, r)) {
+            if (courtyard_assault && r.formation.shape != FormationShape::OpenOrder) {
+                auto loose = r.formation;
+                loose.shape = FormationShape::OpenOrder;
+                OpenSkirmishSpacing(loose);
+                ReformRegiment(w, r.id, loose);
+            }
+            r.ai_action = courtyard_assault ? OrderType::HoldLine : r.order->type;
+            r.ai_target = {};
+            r.route.clear();
+            r.waypoint = 0;
+            r.march_lane.reset();
+            continue;
+        }
         if (r.wall_detachment) {
             if (r.order && r.order->status == OrderStatus::Active)
                 r.order->status = OrderStatus::Completed;

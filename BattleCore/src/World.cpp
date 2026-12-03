@@ -40,6 +40,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
          !std::isfinite(fort->wall_half_thickness) || !std::isfinite(fort->walk_height) ||
          fort->half_width <= fort->wall_half_thickness || fort->half_height <= fort->wall_half_thickness ||
          fort->wall_half_thickness <= 0.f || fort->walk_height <= 0.f ||
+         !std::isfinite(fort->gate_y_offset) || (fort->gate_y_offset != 0.f &&
+            std::abs(fort->gate_y_offset) + 6.25f * (fort->wall_half_thickness / .8f) >= fort->half_height) ||
          fort->defending_team < 0 || fort->defending_team > 1 ||
          !std::ranges::all_of(fort->ladder_feet, [](Vec3 p) { return Finite(p); }) ||
          !std::ranges::all_of(fort->ladder_tops, [](Vec3 p) { return Finite(p); })))

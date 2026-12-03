@@ -3,6 +3,7 @@
 #include "battle/FortressSiege.h"
 #include "battle/Control.h"
 #include "CavalryTuning.h"
+#include "Fortress.h"
 #include "LocalMelee.h"
 #include "Routing.h"
 #include "battle/Officers.h"
@@ -1497,6 +1498,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     const float pace = PaceMultiplier(world, regiment);
     const float fatigue = 1.f - .35f * regiment.fatigue;
     const auto posts = BuildFormationSlots(regiment.formation, transit.destination, uint32_t(regiment.slots.size()));
+    const bool inward_assault = IsInwardAssaultTransit(world, regiment);
+    std::vector<UnitId> courtyard_files;
     // Keep the files straight past the jamb. Give them room to fan out without
     // either head immediately cutting across the other at the end of the tunnel.
     float clear_run = std::max(2.f, 4.f * body_radius);
@@ -1520,7 +1523,10 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         const auto mouth = transit.exit + lane;
         const auto clear_point = mouth + axis * clear_run;
         const auto exit = UnitTerrainLimit(world, mouth, clear_point, radius) >= 1.f ? clear_point : mouth;
-        const bool crossed = Dot(from - exit, axis) >= -.025f;
+        // A post is assigned beyond the jamb only after the file physically crosses.
+        // Keep letting these soldiers fight if they turn back along the inside wall for a ladder.
+        const bool already_inside = inward_assault && !unit.archer && unit.slot == posts[unit.slot_index];
+        const bool crossed = already_inside || Dot(from - exit, axis) >= -.025f;
         const bool in_file = along >= -.025f && std::abs(offset - lane_offset(index)) < .07f;
         if (crossed && unit.slot != posts[unit.slot_index]) {
             // Fill the foremost posts first. A parked rear rank would obstruct
@@ -1539,6 +1545,11 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             std::swap(unit.slot_index, available->slot_index);
         }
         const auto station = posts[unit.slot_index].position;
+        if (inward_assault && crossed && !unit.archer) {
+            unit.slot = posts[unit.slot_index];
+            courtyard_files.push_back(id);
+            continue;
+        }
         auto target = station;
         if (!crossed) {
             if (in_file || along >= headway)
@@ -1576,6 +1587,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         if (Length(travel) > .001f)
             unit.pose.yaw = std::atan2(travel.y, travel.x);
     }
+    AdvanceIncomingCourtyardFiles(world, regiment, courtyard_files, dt, contact);
     if (cleared) {
         regiment.pose = transit.destination;
         regiment.slots = BuildFormationSlots(regiment.formation, regiment.pose, uint32_t(regiment.units.size()));
@@ -1614,6 +1626,7 @@ void AdvanceFormations(World &w, float dt) {
     }
 }
 void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
+    const auto courtyard_files = AdvanceCourtyardAssault(w, dt, contact);
     const auto escort_assignments = RegimentEscorts(w);
     std::vector<size_t> order(w.regiments.size());
     std::iota(order.begin(), order.end(), 0);
@@ -1674,7 +1687,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     }
     for (size_t index : order) {
         auto &r = w.regiments[index];
-        if (r.wall_detachment || r.units.empty())
+        if (r.wall_detachment || r.units.empty() || (!courtyard_files.empty() && courtyard_files[index]))
             continue;
         if (r.fortress_transit) {
             AdvanceFortressTransit(w, r, dt, contact);

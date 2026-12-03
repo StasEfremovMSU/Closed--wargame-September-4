@@ -528,11 +528,12 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     const double Basement = Hill && Hill->relief >= battle::TerrainRelief::HistoricalFirst
         ? -225.0 - Cm * Hill->height_m : -225.0;
     AddBox(Batches, EBoardColor::Earth, {0.0, 0.0, Basement}, {Width, Depth, 300.0});
-    if (Terrain == battle::MarchTerrain::AntiqueFortress)
+    if (battle::MarchHasFortress(Terrain))
     {
         if (Scenery)
-            Scenery->Fortress(battle::MarchFortressLayout(Field));
-        return Batches;
+            Scenery->Fortress(battle::MarchFortressLayout(Field, Terrain));
+        if (Terrain == battle::MarchTerrain::AntiqueFortress)
+            return Batches;
     }
 
     const auto Ground = [&](double X, double Y)
@@ -542,6 +543,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     FRandomStream Random(8609 + int32(Terrain));
     for (const auto& Area : Areas)
     {
+        if (Terrain == battle::MarchTerrain::Palaepaphos && Area.feature == T::Barrier)
+            continue; // Fortress() already supplied the damageable modules, gate and towers.
         if (bSurveyRiver && Area.feature == T::Ford)
             continue;
         const double X = Cm * .5 * (Area.min_x + Area.max_x);
@@ -2886,7 +2889,7 @@ struct FRegimentMarchBoard::FScene
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Survey = PrepareGround(Choice, Field, Areas, *Actor);
         FRegimentFieldScenery Scenery;
-        const bool bFortress = Choice == battle::MarchTerrain::AntiqueFortress;
+        const bool bFortress = battle::MarchHasFortress(Choice);
         const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
         Terrain = CreateVisual(Actor->GetRootComponent(),
             MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake,
@@ -2928,7 +2931,7 @@ struct FRegimentMarchBoard::FScene
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
                         Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
-                const B BaseGround = Choice == T::Cannae ? B::Plain : B::Meadow;
+                const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
                     B::Ditch, B::EarthBank, B::BankTurf, B::Scree, B::Limestone};

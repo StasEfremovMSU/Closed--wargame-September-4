@@ -1,5 +1,6 @@
 #include "RegimentFieldScenery.h"
 #include "RegimentHillPresentation.h"
+#include "battle/FortressSiege.h"
 #include <algorithm>
 
 namespace
@@ -168,6 +169,13 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         const double LadderRun = RunToLip * (LadderHeight / Walk.Z);
         Place(TEXT("AntiqueFortress/FortLadder"), Foot, LadderYaws[Side],
               {DepthScale, LadderRun / 164., LadderHeight / 612.});
+    }
+    for (const auto& [Start, Landing] : battle::FortressRoofLadders(Fort))
+    {
+        const FVector Delta = ToCentimetres(Landing - Start);
+        const double Yaw = Delta.Rotation().Yaw + 90.;
+        Place(TEXT("AntiqueFortress/FortLadder"), ToCentimetres(Start), Yaw,
+              {DepthScale, Delta.Size2D() / 164., Delta.Z / 612.});
     }
 }
 

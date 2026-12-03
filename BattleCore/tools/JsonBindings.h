@@ -257,6 +257,8 @@ inline void to_json(nlohmann::json &j, const MarchFortress &fort) {
          {"ladder_feet", fort.ladder_feet}, {"ladder_tops", fort.ladder_tops}};
     if (fort.defending_team)
         j["defending_team"] = fort.defending_team;
+    if (fort.gate_y_offset != 0.f)
+        j["gate_y_offset"] = fort.gate_y_offset;
 }
 inline void from_json(const nlohmann::json &j, MarchFortress &fort) {
     j.at("center").get_to(fort.center);
@@ -267,6 +269,7 @@ inline void from_json(const nlohmann::json &j, MarchFortress &fort) {
     j.at("ladder_feet").get_to(fort.ladder_feet);
     j.at("ladder_tops").get_to(fort.ladder_tops);
     fort.defending_team = j.value("defending_team", 0);
+    fort.gate_y_offset = j.value("gate_y_offset", 0.f);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentSpec, bounds, kind)
 inline void to_json(nlohmann::json &j, const Scenario &s) {

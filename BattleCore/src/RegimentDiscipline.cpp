@@ -1,5 +1,6 @@
 #include "RegimentDiscipline.h"
 #include "FieldCombat.h"
+#include "Fortress.h"
 #include "LocalMelee.h"
 #include "Routing.h"
 #include "battle/Control.h"
@@ -553,9 +554,13 @@ void UpdateRegimentDiscipline(World &world) {
         }))
         return;
     const auto survivor = std::ranges::find_if(world.regiments, [](const auto &r) { return !r.units.empty(); });
-    if (survivor == world.regiments.end())
-        world.outcome = BattleOutcome::Draw;
-    else if (std::ranges::none_of(world.regiments, [&](const auto &r) {
+    const auto defenders = LivingCourtyardArmyCommand(world);
+    if (survivor == world.regiments.end()) {
+        world.outcome = defenders ? BattleOutcome::Victory : BattleOutcome::Draw;
+        if (defenders)
+            world.winner_team = *defenders;
+    } else if ((!defenders || *defenders == survivor->team) &&
+               std::ranges::none_of(world.regiments, [&](const auto &r) {
                  return !r.units.empty() && r.team != survivor->team;
              })) {
         world.outcome = BattleOutcome::Victory;

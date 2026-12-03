@@ -101,6 +101,8 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
         }
     }
     for (auto &regiment : world.regiments) {
+        if (regiment.siege_target == id)
+            regiment.siege_target = 0;
         if (!regiment.wall_detachment) {
             regiment.decision_tick = 0;
             continue;
@@ -130,7 +132,6 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
 
 namespace {
 constexpr int SiegeStagePriority = PlayerOrderPriority - 2;
-constexpr int SiegeAssaultPriority = PlayerOrderPriority - 1;
 
 struct Approach {
     Vec3 inward, lateral;
@@ -151,11 +152,6 @@ Approach ForSide(const MarchFortress &fort, Vec3 point) {
     return {{0.f, toward, 0.f}, {-toward, 0.f, 0.f}, fort.half_height, fort.half_width, toward * Pi * .5f};
 }
 
-bool InCourtyard(const MarchFortress &fort, Vec3 point) {
-    const auto local = point - fort.center;
-    return std::abs(local.x) < fort.half_width - .2f && std::abs(local.y) < fort.half_height - .2f;
-}
-
 bool FootRegiment(const World &world, const RegimentState &regiment) {
     return !regiment.units.empty() && std::ranges::all_of(regiment.units, [&](UnitId id) {
         const auto *man = FindUnit(world, id);
@@ -169,8 +165,8 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
         std::abs(goal.position.z - fort->center.z) > .25f ||
         std::abs(regiment.pose.position.z - fort->center.z) > .25f)
         return {};
-    const bool inward = InCourtyard(*fort, goal.position);
-    if (inward == InCourtyard(*fort, regiment.pose.position))
+    const bool inward = InFortressCourtyard(*fort, goal.position);
+    if (inward == InFortressCourtyard(*fort, regiment.pose.position))
         return {};
     const float radius = regiment.formation.body_radius_m;
     const auto posts = BuildFormationSlots(regiment.formation, goal, uint32_t(regiment.slots.size()));
@@ -300,27 +296,12 @@ bool InBatteryRange(const World &world, const UnitState &gun) {
 }
 
 void EngageCourtyard(World &world, const RegimentState &regiment) {
-    if (LiveOrder(regiment, SiegeAssaultPriority) &&
-        (IsAttacking(regiment.order->type) || IsHolding(regiment.order->type)))
+    if (LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::HoldLine)
         return;
-    const auto &fort = *world.scenario.fortress;
-    const RegimentState *target = nullptr;
-    float closest = std::numeric_limits<float>::max();
-    for (const auto &enemy : world.regiments) {
-        if (enemy.team == regiment.team || enemy.units.empty() || enemy.wall_detachment ||
-            !InCourtyard(fort, enemy.pose.position))
-            continue;
-        const auto distance = Distance(regiment.pose.position, enemy.pose.position);
-        if (distance < closest) {
-            closest = distance;
-            target = &enemy;
-        }
-    }
     Order order;
     order.recipient = regiment.id;
-    order.type = target ? OrderType::Attack : OrderType::HoldLine;
-    order.point = target ? target->pose.position : regiment.pose.position;
-    order.target_regiment = target ? target->id : RegimentId{};
+    order.type = OrderType::HoldLine;
+    order.point = regiment.pose.position;
     order.priority = SiegeAssaultPriority;
     order.created_tick = order.delivery_tick = world.tick;
     SubmitOrder(world, order);
@@ -425,10 +406,10 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             return FindUnit(world, id)->platform == BattlePlatform::Catapult;
         });
         if (battery != regiment.units.end()) {
-            if (regiment.siege_target)
+            if (SiegeSegmentIntact(world, regiment.siege_target))
                 continue;
             const auto &gun = *FindUnit(world, *battery);
-            if (InBatteryRange(world, gun) && !InCourtyard(fort, regiment.pose.position)) {
+            if (InBatteryRange(world, gun) && !InFortressCourtyard(fort, regiment.pose.position)) {
                 StageRegiment(world, regiment, regiment.pose.position, side.yaw);
             } else if (gun.ammunition_remaining &&
                        std::ranges::any_of(world.siege_segments, [](const auto &part) { return part.remaining_hits; })) {
@@ -439,12 +420,15 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         }
         if (!FootRegiment(world, regiment))
             continue;
-        if (LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo)
+        const bool entering = LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo;
+        if (entering && regiment.fortress_transit)
             continue;
-        if (InCourtyard(fort, regiment.pose.position)) {
+        if (InFortressCourtyard(fort, regiment.pose.position)) {
             EngageCourtyard(world, regiment);
             continue;
         }
+        if (entering)
+            continue;
         const auto melee_count = std::ranges::count_if(regiment.units, [&](UnitId id) {
             return !FindUnit(world, id)->archer;
         });

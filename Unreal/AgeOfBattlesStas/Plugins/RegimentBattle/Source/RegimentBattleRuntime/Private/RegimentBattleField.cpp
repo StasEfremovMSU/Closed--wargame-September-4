@@ -607,7 +607,20 @@ struct FAttackVisual
     bool bProjectile;
     uint64 MeleeImpactTick = 0;
     ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
+    uint64 ProjectileImpactTick = 0;
 };
+
+bool IsAncientArtillery(battle::BattlePlatform Platform)
+{
+    return Platform == battle::BattlePlatform::Catapult || Platform == battle::BattlePlatform::Ballista;
+}
+
+FQuat AncientArtilleryFacing(const FVector& Source, const FVector& Target, double Yaw)
+{
+    const FVector Aim = Target - Source;
+    // Both engines launch along the model's positive X axis.
+    return FQuat(FVector::UpVector, Aim.SizeSquared2D() <= UE_DOUBLE_SMALL_NUMBER ? Yaw : FMath::Atan2(Aim.Y, Aim.X));
+}
 
 struct FMeleeSmoke
 {
@@ -2016,7 +2029,8 @@ struct FRegimentBattleSession
             const bool bMeleeImpact = !Event.projectile &&
                 !Event.reason.starts_with("cavalry impact") && Event.due_tick > Event.tick;
             Attacks.Add(Event.source.value, { Event.tick, Event.target, TargetPos, Event.projectile,
-                bMeleeImpact ? Event.due_tick : 0, RegimentStrikeVariant(Event.id.value) });
+                bMeleeImpact ? Event.due_tick : 0, RegimentStrikeVariant(Event.id.value),
+                Event.projectile ? Event.due_tick : 0 });
             if (Event.projectile)
             {
                 const auto* Source = battle::FindUnit(Simulation, Event.source);
@@ -2037,10 +2051,11 @@ struct FRegimentBattleSession
                     const auto* View = Units.Find(Event.source.value);
                     FVector Start = SourcePos + FVector(0, 0, 116);
                     double ForwardOffset = 55.0;
-                    if (Source->platform == battle::BattlePlatform::Catapult ||
-                        Source->platform == battle::BattlePlatform::Ballista)
+                    if (IsAncientArtillery(Source->platform))
                     {
-                        const FQuat Facing(FVector::UpVector, Source->pose.yaw);
+                        const FQuat Facing = Simulation.siege_segments.empty()
+                            ? FQuat(FVector::UpVector, Source->pose.yaw)
+                            : AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw);
                         Start = SourcePos + Facing.RotateVector(RegimentAncientLaunchSocket(Source->platform));
                         ForwardOffset = 0.0;
                     }
@@ -6647,6 +6662,11 @@ bool ARegimentBattleField::PresentFrame()
                         const double Recoil = RegimentFieldGun::RecoilAt(double(DisplayTick - Shot->StartTick));
                         ModelPose.AddToTranslation(-Rotation.GetForwardVector() * Recoil);
                     }
+                if (!Simulation.siege_segments.empty() && IsAncientArtillery(Unit.platform))
+                    if (const auto* Shot = Session->Attacks.Find(Id);
+                        Shot && Shot->bProjectile && DisplayTick >= Shot->StartTick &&
+                        DisplayTick <= Shot->ProjectileImpactTick)
+                        ModelPose.SetRotation(AncientArtilleryFacing(Location, Shot->Target, Unit.pose.yaw));
                 Platform->Batches[Side].Transforms.Add(ModelPose);
                 ++Proxy;
             }
