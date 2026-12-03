@@ -6,7 +6,7 @@ class AActor;
 class ACameraActor;
 class UCameraComponent;
 #include <span>
-namespace battle { enum class MarchTerrain; struct MarchField; struct SceneryCover; struct World; }
+namespace battle { enum class MarchTerrain; struct MarchField; struct Obstacle; struct SceneryCover; struct World; }
 
 void ApplyRegimentBattleCameraExposure(UCameraComponent& Camera);
 
@@ -45,6 +45,7 @@ public:
     void SetRoutePreview(TConstArrayView<FMarchBoardRouteSegment> Segments);
     void ClearMarkers();
     std::span<const battle::SceneryCover> GetScreenCover() const;
+    std::span<const battle::Obstacle> GetPalaepaphosEarthworks() const;
     ACameraActor* GetOverviewCamera() const;
 
 private:

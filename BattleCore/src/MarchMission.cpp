@@ -629,6 +629,30 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     return segments;
 }
 
+std::vector<Obstacle> MarchPalaepaphosHouses(MarchField field) {
+    std::vector<Obstacle> houses;
+    if (!ValidField(field))
+        return houses;
+    const auto fort = MarchFortressLayout(field, MarchTerrain::Palaepaphos);
+    const float rear_wall = fort.center.x + fort.half_width;
+    // Keep an open service lane behind the garrison and a road east from the middle
+    // of the board. Omit whole houses on smaller fields instead of clipping them.
+    struct Lot { float left, right, bottom, top; };
+    constexpr Lot lots[] = {
+        {14, 21, -42, -36}, {27, 35, -44, -37},
+        {12, 21, -25, -19}, {28, 35, -24, -18},
+        {13, 20,  18,  24}, {26, 34,  17,  24},
+        {14, 22,  36,  42}, {29, 36,  38,  44}
+    };
+    for (const auto& lot : lots) {
+        const float west = rear_wall + lot.left, east = rear_wall + lot.right;
+        if (east <= field.HalfWidth() - 2.f && lot.bottom >= -field.HalfHeight() + 5.f &&
+            lot.top <= field.HalfHeight() - 5.f)
+            houses.push_back({west, lot.bottom, east, lot.top, true, TerrainFeature::Barrier});
+    }
+    return houses;
+}
+
 namespace {
 std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
     const auto fort = MarchFortressLayout(field, terrain);
@@ -669,6 +693,8 @@ std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
         add(-60.f, -42.f, -36.f, -29.f, F::PloughedField);
         add(-49.f, 24.f, -23.f, 41.f, F::PloughedField);
         add(6.f, -20.f, 28.f, -12.f, F::PloughedField);
+        const auto houses = MarchPalaepaphosHouses(field);
+        areas.insert(areas.end(), houses.begin(), houses.end());
     }
     return areas;
 }

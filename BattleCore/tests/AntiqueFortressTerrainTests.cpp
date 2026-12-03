@@ -2,6 +2,20 @@
 #include "battle/Navigation.h"
 #include "doctest.h"
 
+TEST_CASE("navigation.palaepaphos_rear_houses_leave_the_wall_lane_clear") {
+    using namespace battle;
+    const MarchField field{200, 122};
+    constexpr auto terrain = MarchTerrain::Palaepaphos;
+    const auto obstacles = MarchObstacles(terrain, field);
+    const GridNavigationService grid(obstacles, .5f, 401, 245, {-100, -61, 0});
+    CHECK_FALSE(grid.CanTraverse({{76, -39, 0}, 0}, {{84, -39, 0}, 0}, {1, 1}));
+    CHECK(EvaluateTerrainShot({73, -39, 0}, {86, -39, 0}, obstacles).blocked);
+    CHECK(grid.CanTraverse({{68, -49, 0}, 0}, {{68, 51, 0}, 0}, {2, 2}));
+    CHECK(grid.CanTraverse({{66, 7, 0}, 0}, {{98, 7, 0}, 0}, {2, 2}));
+    const auto fort = MarchFortressLayout(field, terrain);
+    CHECK(FortressHasLineOfFire(fort, {66, 7, 0}, {98, 7, 0}, obstacles));
+}
+
 TEST_CASE("navigation.palaepaphos_offset_gate_opens_without_a_second_barrier") {
     using namespace battle;
     const MarchField field{200, 122};

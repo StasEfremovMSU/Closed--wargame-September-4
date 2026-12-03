@@ -22,7 +22,7 @@ double RegimentEarthworkHeightCm(const battle::Obstacle& Area, double Xcm, doubl
 
 UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* Hill, double HalfWidthCm,
     double HalfDepthCm, std::span<const battle::Obstacle> Areas, bool bCoastalEscarpment = false,
-    bool bJoinEarthworks = false);
+    bool bJoinEarthworks = false, bool bMarcelloEarthworks = false);
 
 UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hill, double HalfWidthCm,
     double HalfDepthCm, std::span<const battle::Obstacle> Areas);

@@ -6,6 +6,9 @@
 #include "RegimentLandscapePresentation.h"
 #include "RegimentMissionPreset.h"
 #include "RegimentMissionRoster.h"
+#include "RegimentPalaepaphosEarthworks.h"
+#include "RegimentPalaepaphosGround.h"
+#include "RegimentPalaepaphosSettlement.h"
 #include "RegimentWallPresentation.h"
 
 #include "Algo/BinarySearch.h"
@@ -81,7 +84,7 @@ bool UsesSurveyGroundSlot(int32 Slot)
 }
 
 void MarkScenicFieldsForSurvey(UE::Geometry::FDynamicMesh3& Mesh, std::span<const battle::Obstacle> Areas,
-    bool bBlendEarthworks = false)
+    bool bBlendEarthworks = false, bool bBlendScree = false)
 {
     using F = battle::TerrainFeature;
     using G = ERegimentGroundMaterial;
@@ -89,7 +92,8 @@ void MarkScenicFieldsForSurvey(UE::Geometry::FDynamicMesh3& Mesh, std::span<cons
     for (const int32 Face : Mesh.TriangleIndicesItr())
     {
         const int32 Slot = Materials->GetValue(Face);
-        if (bBlendEarthworks && (Slot == int32(G::Ditch) || Slot == int32(G::EarthBank) || Slot == int32(G::BankTurf)))
+        if ((bBlendEarthworks && (Slot == int32(G::Ditch) || Slot == int32(G::EarthBank) || Slot == int32(G::BankTurf))) ||
+            (bBlendScree && (Slot == int32(G::Scree) || Slot == int32(G::Limestone))))
         {
             Materials->SetValue(Face, SurveyFieldMaterialSlot);
             continue;
@@ -121,7 +125,9 @@ enum class EBoardColor : uint8
     Blue, BlueLight, Orange, OrangeLight, Ivory, Brass,
     Harvest, Stubble, WallMortar, WallStone, WallPale, WallCap,
     Plain, Reed, Snow, ShelteredSnow, Ice, IceBand, IceStreak, RouteOpen, RouteBlocked,
-    DistantGrass, DistantField, DistantTrees, WinterTrees, Rut, WetGravel, Ditch, EarthBank, BankTurf, Scree, Limestone, RockSeam, Count
+    DistantGrass, DistantField, DistantTrees, WinterTrees, Rut, WetGravel, Ditch, EarthBank, BankTurf, Scree, Limestone, RockSeam,
+    PaphosLimestone, PaphosStoneShade, PaphosPlaster, PaphosClayPlaster, PaphosRoof, PaphosRoofLight,
+    PaphosTimber, PaphosReed, PaphosShadow, PaphosTerracotta, Count
 };
 
 const TCHAR* const ShapePaths[] =
@@ -141,7 +147,9 @@ constexpr uint32 BoardColors[] =
     0xB7A371, 0xC4AE73, 0x645D55, 0x938F83, 0xAFABA0, 0xC0B7A8,
     0xC2AA70, 0x9D9360, 0xCDD9D5, 0xA9B9B4, 0x93BBC7, 0xAEC9D0, 0xD7E5DF,
     0x8FF4BB, 0xFE6F62, 0x82927F, 0xA49E80, 0x586E60, 0x60736F,
-    0x89724A, 0x958974, 0x715941, 0x967551, 0x9A8E5C, 0x9F9273, 0xA39B89, 0x847D70
+    0x89724A, 0x958974, 0x715941, 0x967551, 0x9A8E5C, 0x9F9273, 0xA39B89, 0x847D70,
+    0xBDA981, 0x9B8C73, 0xDECB9F, 0xC6A17A, 0xAD8F61, 0xC4AE84,
+    0x574332, 0xB29B63, 0x382C22, 0x985938
 };
 
 static_assert(UE_ARRAY_COUNT(ShapePaths) == int32(EShape::Canopy));
@@ -228,6 +236,17 @@ void AddBox(TArray<FShapeBatch>& Batches, EBoardColor Color, const FVector& Posi
     double Yaw = 0.0)
 {
     AddShape(Batches, EShape::Box, Color, Position, Size, FRotator(0.0, Yaw, 0.0));
+}
+
+void AddPalaepaphosArchitecture(TArray<FShapeBatch>& Batches, TConstArrayView<FPalaepaphosBox> Boxes)
+{
+    using B = EBoardColor;
+    constexpr B Finishes[] = {B::PaphosLimestone, B::PaphosStoneShade, B::PaphosPlaster, B::PaphosClayPlaster,
+        B::PaphosRoof, B::PaphosRoofLight, B::PaphosTimber, B::PaphosReed, B::PaphosShadow, B::PaphosTerracotta};
+    static_assert(UE_ARRAY_COUNT(Finishes) == int32(EPalaepaphosFinish::Count));
+    for (const auto& Box : Boxes)
+        AddShape(Batches, Box.bRound ? EShape::Cylinder : EShape::Box, Finishes[int32(Box.Finish)],
+                 Box.Position, Box.Size, FRotator(0., Box.Yaw, 0.));
 }
 
 void AddBridge(TArray<FShapeBatch>& Batches, double Y)
@@ -523,10 +542,12 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     const auto Areas = RegimentVisualTerrainAreas(Terrain, Field);
     const bool bBorodino = Terrain == battle::MarchTerrain::Borodino;
     const bool bAlesia = Terrain == battle::MarchTerrain::Alesia;
+    const bool bPalaepaphos = Terrain == battle::MarchTerrain::Palaepaphos;
     const double Width = Cm * Field.width_m, Depth = Cm * Field.height_m;
     // The backing slab sits below the lowest possible depression in the detailed profiles.
+    const double GroundBacking = bPalaepaphos ? -330.0 : -225.0;
     const double Basement = Hill && Hill->relief >= battle::TerrainRelief::HistoricalFirst
-        ? -225.0 - Cm * Hill->height_m : -225.0;
+        ? GroundBacking - Cm * Hill->height_m : GroundBacking;
     AddBox(Batches, EBoardColor::Earth, {0.0, 0.0, Basement}, {Width, Depth, 300.0});
     if (battle::MarchHasFortress(Terrain))
     {
@@ -540,11 +561,18 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     {
         return Hill ? Cm * battle::HillHeight(*Hill, {float(X / Cm), float(Y / Cm), 0.f}) : 0.0;
     };
+    if (Terrain == battle::MarchTerrain::Palaepaphos)
+    {
+        AddPalaepaphosArchitecture(Batches, BuildPalaepaphosRearHouses(Field,
+            [&](const FVector2D& P) { return Ground(P.X, P.Y); }));
+        AddPalaepaphosArchitecture(Batches, BuildPalaepaphosGatePiers(battle::MarchFortressLayout(Field, Terrain)));
+    }
     FRandomStream Random(8609 + int32(Terrain));
     for (const auto& Area : Areas)
     {
-        if (Terrain == battle::MarchTerrain::Palaepaphos && Area.feature == T::Barrier)
-            continue; // Fortress() already supplied the damageable modules, gate and towers.
+        if (bPalaepaphos && (Area.feature == T::Barrier || Area.feature == T::StoneWall ||
+            Area.feature == T::RedoubtRamp || Area.feature == T::RedoubtBank))
+            continue; // The fortress and fitted earthworks supply these features.
         if (bSurveyRiver && Area.feature == T::Ford)
             continue;
         const double X = Cm * .5 * (Area.min_x + Area.max_x);
@@ -1046,7 +1074,7 @@ bool HasDrySurroundings(battle::MarchTerrain Terrain)
     return Terrain == battle::MarchTerrain::Thermopylae || Terrain == battle::MarchTerrain::Issus ||
         Terrain == battle::MarchTerrain::Hydaspes || Terrain == battle::MarchTerrain::Chaeronea ||
         Terrain == battle::MarchTerrain::OpenField || Terrain == battle::MarchTerrain::Cannae || Terrain == T::Gaugamela || Terrain == T::Zama ||
-        Terrain == T::Kalka || Terrain == T::Dorylaeum;
+        Terrain == T::Kalka || Terrain == T::Dorylaeum || Terrain == T::Palaepaphos;
 }
 
 bool HasWinterSurroundings(battle::MarchTerrain Terrain)
@@ -1443,6 +1471,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     };
     const bool bSnow = HasWinterSurroundings(Terrain);
     const bool bDry = HasDrySurroundings(Terrain);
+    const bool bPalaepaphos = Terrain == T::Palaepaphos;
     const auto GroundHeight = [&](FVector2D Point)
     {
         const double Distance = ExteriorDistance(Point);
@@ -1462,6 +1491,13 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Relief = Undulation * (bDry ? 5800.0 : 8400.0);
         const double OrdinaryHeight = EdgeHeight * (1.0 - FMath::SmoothStep(0., 4200., Distance)) +
             (Relief - 240.0) * FMath::SmoothStep(1200., 40000., Distance);
+        if (bPalaepaphos)
+        {
+            // Low rolling slopes rise in the distance from the playable plateau and town.
+            const double Shoulder = FMath::Sin(Point.X / 28200. + Point.Y / 33700. + 1.2);
+            return EdgeHeight + (720. + 2650. * Undulation + 1040. * Shoulder) *
+                FMath::SmoothStep(3250., 22000., Distance);
+        }
         if (bValley && FMath::Abs(Point.Y) > HalfExtent.Y)
         {
             // Extend the side hills outside the game board while leaving the central road corridor open.
@@ -1586,18 +1622,37 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         for (const int32 Id : Mesh.VertexIndicesItr())
             Normals->SetElement(Id, FVector3f(SmoothNormals[Id].GetSafeNormal()));
 
-    const auto RenderedHeight = [&](const FVector2D& Point)
+    const auto SampleExteriorHeight = [&](const FVector2D& Point) -> TOptional<double>
     {
-        const int32 Column = Algo::UpperBound(XAxis, Point.X) - 1;
-        const int32 Row = Algo::UpperBound(YAxis, Point.Y) - 1;
+        if (ExteriorDistance(Point) < 0. || Point.X < XAxis[0] || Point.X > XAxis.Last() ||
+            Point.Y < YAxis[0] || Point.Y > YAxis.Last())
+            return {};
+        int32 Column = FMath::Min(Algo::UpperBound(XAxis, Point.X) - 1, XAxis.Num() - 2);
+        int32 Row = FMath::Min(Algo::UpperBound(YAxis, Point.Y) - 1, YAxis.Num() - 2);
+        // West and south edge coordinates otherwise select the cell inside the playable hole.
+        if (Point.X == -HalfExtent.X && FMath::Abs(Point.Y) <= HalfExtent.Y)
+            --Column;
+        if (Point.Y == -HalfExtent.Y && FMath::Abs(Point.X) <= HalfExtent.X)
+            --Row;
+        if (Column < 0 || Row < 0)
+            return {};
         const double U = (Point.X - XAxis[Column]) / (XAxis[Column + 1] - XAxis[Column]);
         const double V = (Point.Y - YAxis[Row]) / (YAxis[Row + 1] - YAxis[Row]);
         const int32 Lower = Row * XAxis.Num() + Column;
         const int32 Upper = Lower + XAxis.Num();
-        const double A = Mesh.GetVertex(Vertices[Lower]).Z;
-        const double B = Mesh.GetVertex(Vertices[Upper + 1]).Z;
-        const double Side = Mesh.GetVertex(Vertices[U >= V ? Lower + 1 : Upper]).Z;
+        const int32 AId = Vertices[Lower], BId = Vertices[Upper + 1];
+        const int32 SideId = Vertices[U >= V ? Lower + 1 : Upper];
+        if (AId == INDEX_NONE || BId == INDEX_NONE || SideId == INDEX_NONE)
+            return {};
+        const double A = Mesh.GetVertex(AId).Z;
+        const double B = Mesh.GetVertex(BId).Z;
+        const double Side = Mesh.GetVertex(SideId).Z;
         return A + (B - A) * FMath::Min(U, V) + (Side - A) * FMath::Abs(U - V);
+    };
+    const auto RenderedHeight = [&](const FVector2D& Point)
+    {
+        const auto Sample = SampleExteriorHeight(Point);
+        return Sample ? Sample.GetValue() : GroundHeight(Point);
     };
     if (bFieldScenery)
         Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
@@ -1607,6 +1662,55 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     const FVector2D VillageCenter = ScenicVillageCenter(Terrain, HalfExtent);
     if (bVillage)
         MakeScenicVillage(Result, Terrain, HalfExtent, RenderedHeight);
+
+    if (bPalaepaphos)
+    {
+        AddPalaepaphosArchitecture(Result.Village, BuildPalaepaphosExteriorSettlement(HalfExtent, RenderedHeight));
+        FRandomStream Garden(4531);
+        const FVector2D CourtyardTrees[] = {{HalfExtent.X + 717., 1401.},
+            {HalfExtent.X + 1172., -1534.}, HalfExtent + FVector2D(-297., 2078.)};
+        for (const FVector2D Point : CourtyardTrees)
+            AddTree(Result.Village, Garden, FVector(Point, RenderedHeight(Point) - 6.),
+                Garden.FRandRange(222.f, 273.f), false, false, true);
+        FRandomStream Cyprus(23139);
+        // Sparse irregular stands leave the Marchello ridge and the settlement visible.
+        const FVector2D GroveCenters[] = {
+            {-HalfExtent.X - 7200., -.65 * HalfExtent.Y},
+            {-HalfExtent.X - 4200., HalfExtent.Y + 6700.},
+            {-.18 * HalfExtent.X, HalfExtent.Y + 4600.},
+            {HalfExtent.X + 8600., HalfExtent.Y + 7600.},
+            {HalfExtent.X + 11400., -.34 * HalfExtent.Y},
+            {.25 * HalfExtent.X, -HalfExtent.Y - 5600.},
+            {-.35 * HalfExtent.X, -HalfExtent.Y - 8300.},
+            {HalfExtent.X + 23900., -HalfExtent.Y - 12500.},
+            {HalfExtent.X + 21900., HalfExtent.Y + 8600.},
+        };
+        for (const FVector2D Center : GroveCenters)
+        {
+            const double Angle = Cyprus.FRandRange(-UE_PI, UE_PI);
+            const FVector2D Axis(FMath::Cos(Angle), FMath::Sin(Angle));
+            const FVector2D Across(-Axis.Y, Axis.X);
+            const int32 Count = Cyprus.RandRange(4, 8);
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                const FVector2D Point = Center + Axis * Cyprus.FRandRange(-2100.f, 2100.f) +
+                    Across * Cyprus.FRandRange(-840.f, 840.f);
+                const auto TreeGround = SampleExteriorHeight(Point);
+                if (!TreeGround)
+                    continue;
+                AddTree(Result.Groves, Cyprus, FVector(Point, TreeGround.GetValue() - 16.),
+                    Cyprus.FRandRange(310.f, 535.f), false, false, true);
+                if (!bFieldScenery || ExteriorDistance(Point) > 16000.)
+                    continue;
+                const FVector2D Shrub = Point + Axis * Cyprus.FRandRange(240.f, 520.f) + Across * 155.;
+                if (const auto ShrubGround = SampleExteriorHeight(Shrub))
+                    Result.Scenery.Place(Index % 3 ? TEXT("DryThorn") : TEXT("ShaleChips"),
+                        FVector(Shrub, ShrubGround.GetValue() - 4.),
+                        Cyprus.FRandRange(-180.f, 180.f), FVector(Cyprus.FRandRange(.62f, 1.18f)));
+            }
+        }
+        return Result;
+    }
 
     const bool bConifers = bSnow || Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Kawanakajima;
     const int32 NumberOfGroves = bDry ? 12 : bValley ? 20 : 23;
@@ -1734,6 +1838,9 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
     static constexpr FRegimentSkyProfile Alesia{
         {.09f, .26f, .53f}, {.48f, .67f, .77f}, {.40f, .49f, .57f}, {.92f, .96f, 1.f},
         {.34f, .28f, .16f}, {.37f, .90f, .33f, .62f}, -42.f, 6050.f, -28.f, 7.65f, 1.66f, 1.75f };
+    static constexpr FRegimentSkyProfile Cyprus{
+        {.057f, .26f, .57f}, {.54f, .66f, .76f}, {.49f, .53f, .57f}, {1.02f, .98f, .91f},
+        {.40f, .30f, .17f}, {.42f, .78f, .085f, .32f}, -36.f, 5900.f, 22.f, 6.05f, 1.62f, 1.4f, .08f };
     if (Terrain == T::Borodino)
         return Harvest;
     if (Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Mikatagahara)
@@ -1742,6 +1849,8 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
         return Wachau;
     if (Terrain == T::Alesia)
         return Alesia;
+    if (Terrain == T::Palaepaphos)
+        return Cyprus;
     if (HasWinterSurroundings(Terrain))
         return Winter;
     if (Terrain == T::Waterloo || Terrain == T::Pavia || Terrain == T::Kawanakajima)
@@ -1754,6 +1863,7 @@ struct FRegimentDaylight
     TWeakObjectPtr<UDirectionalLightComponent> StockSun;
     TWeakObjectPtr<USkyLightComponent> StockSky;
     TWeakObjectPtr<ADirectionalLight> SpawnedSun;
+    TWeakObjectPtr<ADirectionalLight> CyprusFill;
     TWeakObjectPtr<ASkyLight> SpawnedSky;
     TWeakObjectPtr<AExponentialHeightFog> Haze;
     TWeakObjectPtr<AActor> BoardOwner;
@@ -1939,6 +2049,34 @@ struct FRegimentDaylight
             Terrain == battle::MarchTerrain::Nagashino || Terrain == battle::MarchTerrain::Mikatagahara;
         const auto& SkyProfile = SkyProfileFor(Terrain);
         const FRotator LightingAngle(SkyProfile.SunPitch, OriginalSunRotation.Yaw + SkyProfile.SunYawOffset, 0.f);
+        const bool bPalaepaphos = Terrain == battle::MarchTerrain::Palaepaphos;
+        if (bPalaepaphos && !CyprusFill.IsValid())
+        {
+            if (AActor* Owner = BoardOwner.Get())
+            {
+                FActorSpawnParameters Spawn;
+                Spawn.Owner = Owner;
+                Spawn.ObjectFlags |= RF_Transient;
+                const FRotator FillAngle(-50., LightingAngle.Yaw + 141., 0.);
+                if (auto* Fill = Owner->GetWorld()->SpawnActor<ADirectionalLight>(BoardOrigin, FillAngle, Spawn))
+                {
+                    // Soft open-sky fill resolves shaded façades even with restricted sky capture.
+                    auto* Light = CastChecked<UDirectionalLightComponent>(Fill->GetLightComponent());
+                    Light->SetMobility(EComponentMobility::Movable);
+                    Light->SetAtmosphereSunLight(false);
+                    Light->SetCastShadows(false);
+                    Light->SetLightColor(FLinearColor(.74f, .84f, 1.f));
+                    Light->SetIntensity(1.75f);
+                    CyprusFill = Fill;
+                }
+            }
+        }
+        else if (!bPalaepaphos)
+        {
+            if (auto* Fill = CyprusFill.Get())
+                Fill->Destroy();
+            CyprusFill.Reset();
+        }
         if (UDirectionalLightComponent* Light = StockSun.Get())
         {
             Light->SetWorldRotation(LightingAngle);
@@ -1983,20 +2121,23 @@ struct FRegimentDaylight
             auto* Component = Fog->GetComponent();
             Component->SetVolumetricFog(false);
             Component->SetFogHeightFalloff(bValleyMist ? .22f : .15f);
-            Component->SetFogInscatteringColor(bValleyMist ? FLinearColor(.38f, .47f, .49f) :
+            Component->SetFogInscatteringColor(bPalaepaphos ? FLinearColor(.41f, .45f, .49f) :
+                bValleyMist ? FLinearColor(.38f, .47f, .49f) :
                 bCold ? FLinearColor(.34f, .40f, .49f) :
                 bDry ? FLinearColor(.42f, .34f, .22f) : FLinearColor(.29f, .36f, .40f));
             Component->SetDirectionalInscatteringColor(FLinearColor::Black);
             Component->SetStartDistance(float(FMath::Max(22000.0,
                 Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight()) * (bValleyMist ? .86 : 1.65))));
             Component->SetFogMaxOpacity(bValleyMist ? .34f : bCold ? .30f : bDry ? .20f : .24f);
-            Component->SetFogDensity(bValleyMist ? .012f : bCold ? .008f : bDry ? .005f : .006f);
+            Component->SetFogDensity(bPalaepaphos ? .010f : bValleyMist ? .012f : bCold ? .008f : bDry ? .005f : .006f);
         }
     }
 
     ~FRegimentDaylight()
     {
         ClearValleyMist();
+        if (auto* Fill = CyprusFill.Get())
+            Fill->Destroy();
         const bool bHadDome = SkyDome.IsValid();
         if (auto* Dome = SkyDome.Get())
             Dome->DestroyComponent();
@@ -2130,6 +2271,30 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
         default: break;
         }
     }
+    else if (Terrain == T::Palaepaphos)
+    {
+        switch (Color)
+        {
+        case B::Meadow: return 0xA99768;
+        case B::DryGrass: return 0xB2A274;
+        case B::Plain: return 0xA79371;
+        case B::Harvest: return 0xA99462;
+        case B::Stubble: return 0xBA9B6F;
+        case B::Dust: return 0xAF815A;
+        case B::DistantGrass: return 0x9E956E;
+        case B::DistantField: return 0xB0A078;
+        case B::PineShade: return 0x505738;
+        case B::Pine: return 0x687048;
+        case B::PineLight: return 0x7C8157;
+        case B::Ditch: return 0x8E6545;
+        case B::EarthBank: return 0xA78055;
+        case B::BankTurf: return 0xA99B63;
+        case B::Scree: return 0xA89773;
+        case B::Limestone: return 0xC5B58F;
+        case B::RockSeam: return 0x96836A;
+        default: break;
+        }
+    }
     else if (HasDrySurroundings(Terrain))
     {
         switch (Color)
@@ -2153,6 +2318,13 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
 FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FLinearColor& Base)
 {
     using B = EBoardColor;
+    if (Terrain == battle::MarchTerrain::Palaepaphos)
+    {
+        if (Color == B::BankTurf)
+            return LinearColor(0x9D8959);
+        if (Color == B::EarthBank || Color == B::Ditch)
+            return LinearColor(0x7F5E43);
+    }
     if (Terrain == battle::MarchTerrain::Narva)
     {
         if (Color == B::BankTurf)
@@ -2731,6 +2903,9 @@ struct FRegimentMarchBoard::FScene
             AddGrassLayer(Mesh, Tall, FMath::Lerp(Ground, LinearColor(0x545834), .77f),
                 RegimentGrassCullDistanceCm, LinearColor(0xA6A566));
         }
+        else if (Choice == battle::MarchTerrain::Palaepaphos)
+            AddGrassLayer(Mesh, Instances, LinearColor(0x9C8954), RegimentGrassCullDistanceCm,
+                LinearColor(0xC4AB6E));
         else
             AddGrassLayer(Mesh, Instances, FMath::Lerp(Ground, LinearColor(bDried ? 0x76633B : 0x425632),
                 .75f), RegimentGrassCullDistanceCm, LinearColor(bDried ? 0xB49B5E : 0x98A563));
@@ -2771,16 +2946,24 @@ struct FRegimentMarchBoard::FScene
     }
 
     FBoardSurfaceMaterials PrepareGround(battle::MarchTerrain Choice, const battle::MarchField& Field,
-        std::span<const battle::Obstacle> Areas, AActor& Actor) const
+        std::span<const battle::Obstacle> Areas, AActor& Actor)
     {
         using T = battle::MarchTerrain;
         const bool bBorodino = Choice == T::Borodino;
-        auto* Atlas = LoadGroundSurvey(Choice);
         auto* Base = LoadObject<UMaterialInterface>(nullptr, bBorodino
             ? TEXT("/Game/Battle/Materials/Terrain/M_RegimentSurvey.M_RegimentSurvey")
             : TEXT("/Game/Battle/Materials/Terrain/M_RegimentMappedGround.M_RegimentMappedGround"),
             nullptr, LOAD_NoWarn | LOAD_Quiet);
-        if (!Base || !Atlas)
+        if (!Base)
+            return {};
+        const bool bPalaepaphos = Choice == T::Palaepaphos;
+        if (bPalaepaphos && (!PalaepaphosAtlas.IsValid() || CachedPalaepaphosField != Field))
+        {
+            PalaepaphosAtlas.Reset(BuildRegimentPalaepaphosSurvey(Field, Areas));
+            CachedPalaepaphosField = Field;
+        }
+        const TStrongObjectPtr<UTexture2D> Atlas(bPalaepaphos ? PalaepaphosAtlas.Get() : LoadGroundSurvey(Choice));
+        if (!Atlas.IsValid())
             return {};
 
         const auto MakeSurface = [&]()
@@ -2788,11 +2971,18 @@ struct FRegimentMarchBoard::FScene
             auto* Material = UMaterialInstanceDynamic::Create(Base, &Actor);
             if (Material)
             {
-                Material->SetTextureParameterValue(TEXT("SurveyAtlas"), Atlas);
+                Material->SetTextureParameterValue(TEXT("SurveyAtlas"), Atlas.Get());
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"),
                     FLinearColor(float(BoardOrigin.X), float(BoardOrigin.Y), float(BoardOrigin.Z), 1.f));
+                const double Scale = bPalaepaphos ? RegimentPalaepaphosSurveyScale : 1.;
                 Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
-                    FLinearColor(float(Cm * Field.width_m), float(Cm * Field.height_m), 0.f, 0.f));
+                    FLinearColor(float(Scale * Cm * Field.width_m), float(Scale * Cm * Field.height_m), 0.f, 0.f));
+                if (bPalaepaphos)
+                {
+                    Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 290.f);
+                    Material->SetScalarParameterValue(TEXT("DetailStrength"), .72f);
+                    Material->SetScalarParameterValue(TEXT("Roughness"), .94f);
+                }
             }
             return Material;
         };
@@ -2887,6 +3077,11 @@ struct FRegimentMarchBoard::FScene
         ActiveField = Field;
         UpdateTerrainPalette(Choice, Field);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
+        PalaepaphosEarthworks.Reset();
+        if (Choice == battle::MarchTerrain::Palaepaphos)
+            for (const auto& Area : Areas)
+                if (Area.feature == battle::TerrainFeature::RedoubtRamp || Area.feature == battle::TerrainFeature::RedoubtBank)
+                    PalaepaphosEarthworks.Add(Area);
         const auto Survey = PrepareGround(Choice, Field, Areas, *Actor);
         FRegimentFieldScenery Scenery;
         const bool bFortress = battle::MarchHasFortress(Choice);
@@ -2926,7 +3121,7 @@ struct FRegimentMarchBoard::FScene
             if (bHasGroundMesh)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
-                    Choice == T::Thermopylae, Choice == T::Narva);
+                    Choice == T::Thermopylae, Choice == T::Narva, Choice == T::Palaepaphos);
                 PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
@@ -2939,7 +3134,9 @@ struct FRegimentMarchBoard::FScene
                 static_assert(SurveyFieldMaterialSlot == RegimentBorodinoFirstGroundTone);
                 if (Survey.Ground)
                 {
-                    MarkScenicFieldsForSurvey(Mesh, Areas, Choice == T::Alesia || Choice == T::Borodino);
+                    MarkScenicFieldsForSurvey(Mesh, Areas,
+                        Choice == T::Alesia || Choice == T::Borodino || Choice == T::Palaepaphos,
+                        Choice == T::Palaepaphos);
                     TArray<B> SurveyMaterials;
                     SurveyMaterials.Append(GroundMaterials, UE_ARRAY_COUNT(GroundMaterials));
                     SurveyMaterials.Add(B::Meadow);
@@ -2960,6 +3157,11 @@ struct FRegimentMarchBoard::FScene
                 {
                     constexpr B RockMaterials[] = {B::Scree, B::Limestone, B::RockSeam};
                     AddSurface(*Root, Terrain, MakeThermopylaeOutcrops(*Hill, Areas), RockMaterials);
+                }
+                if (Choice == T::Palaepaphos)
+                {
+                    constexpr B Masonry[] = {B::Scree, B::Limestone, B::WallPale};
+                    AddSurface(*Root, Terrain, BuildRegimentPalaepaphosMasonry(Hill ? &*Hill : nullptr, Areas), Masonry);
                 }
             }
             else if (bStockMap)
@@ -3000,9 +3202,11 @@ struct FRegimentMarchBoard::FScene
                         Areas.push_back({-19.5f, Crossing.y - 2.2f, 19.5f, Crossing.y + 2.2f, false, battle::TerrainFeature::Road});
             }
             constexpr B RoadMaterials[] = {B::Dust};
-            AddSurface(*Root, Terrain,
-                BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
-                RoadMaterials, true, {}, RoadMaterial.Get());
+            // The worn gate path is painted into the ground, including its soft verges.
+            if (Choice != T::Palaepaphos || !Survey.Ground)
+                AddSurface(*Root, Terrain,
+                    BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
+                    RoadMaterials, true, {}, RoadMaterial.Get());
             if (!Tracks.IsEmpty())
             {
                 AddSurface(*Root, Terrain, BuildRegimentScenicTrackMesh(Hill ? &*Hill : nullptr, Tracks),
@@ -3088,11 +3292,15 @@ struct FRegimentMarchBoard::FScene
         }
 
         const auto Hill = battle::MarchHill(ActiveTerrain, ActiveField);
+        const std::span<const battle::Obstacle> Earthworks(PalaepaphosEarthworks.GetData(),
+            size_t(PalaepaphosEarthworks.Num()));
         const auto SurfacePoint = [&](const FVector& World)
         {
             const FVector Local = World - BoardOrigin;
             const auto Meters = battle::Vec3{float(Local.X / Cm), float(Local.Y / Cm), 0.f};
-            return FVector(Local.X, Local.Y, 66.0 + (Hill ? Cm * battle::HillHeight(*Hill, Meters) : 0.0));
+            const double Relief = Earthworks.empty() ? 0.0
+                : RegimentPalaepaphosReliefCm(Earthworks, FVector2D(Local.X, Local.Y));
+            return FVector(Local.X, Local.Y, 66.0 + Relief + (Hill ? Cm * battle::HillHeight(*Hill, Meters) : 0.0));
         };
         TArray<FTransform> Instances[2];
         for (const auto& Segment : Segments)
@@ -3138,10 +3346,13 @@ struct FRegimentMarchBoard::FScene
     TStrongObjectPtr<UStaticMesh> SeedHeadMesh;
     TStrongObjectPtr<UStaticMesh> ButterflyMesh;
     TStrongObjectPtr<UMaterialInstanceDynamic> RoadMaterial;
+    TStrongObjectPtr<UTexture2D> PalaepaphosAtlas;
+    battle::MarchField CachedPalaepaphosField;
     TStrongObjectPtr<UStaticMesh> Shapes[int32(EShape::Count)];
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
     FBoardVisual Terrain;
     std::vector<battle::SceneryCover> ScreenCover;
+    TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
     FBoardVisual Exterior;
     FBoardVisual Village;
     FRegimentDaylight Daylight;
@@ -3163,6 +3374,12 @@ FRegimentMarchBoard::~FRegimentMarchBoard() = default;
 std::span<const battle::SceneryCover> FRegimentMarchBoard::GetScreenCover() const
 {
     return Scene->ScreenCover;
+}
+
+std::span<const battle::Obstacle> FRegimentMarchBoard::GetPalaepaphosEarthworks() const
+{
+    const auto& Areas = Scene->PalaepaphosEarthworks;
+    return {Areas.GetData(), size_t(Areas.Num())};
 }
 
 TUniquePtr<FRegimentMarchBoard> FRegimentMarchBoard::CreateStandalone(AActor& Owner, const FVector& Origin)
@@ -3221,6 +3438,52 @@ bool FRegimentFortressCollapseTest::RunTest(const FString&)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSurveyCatalogTest, "RegimentBattle.Presentation.SurveyCatalog",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosGroundTest, "RegimentBattle.Presentation.PalaepaphosGround",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPalaepaphosGroundTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    for (const battle::MarchField Field : {battle::MarchField{200, 122}, battle::MarchField{80, 50}})
+    {
+        const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+        const auto Areas = RegimentVisualTerrainAreas(T::Palaepaphos, Field);
+        const auto Ground = BuildRegimentGroundMesh(nullptr, HalfExtent.X, HalfExtent.Y, Areas, false, false, true);
+        const auto Surroundings = MakeSurroundingLandscape(T::Palaepaphos, HalfExtent, &Ground, Areas,
+            true, false, false, true);
+        TestFalse(TEXT("The stock exterior has grove instances"), Surroundings.Groves.IsEmpty());
+        TestFalse(TEXT("The stock exterior has a residential neighborhood"), Surroundings.Village.IsEmpty());
+        TestEqual(TEXT("Town lanes are ground paint instead of raised ribbons"), Surroundings.VillageRoads.TriangleCount(), 0);
+    }
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    AActor* Owner = World->SpawnActor<AActor>();
+    {
+        FRegimentMarchBoard Board(*Owner, FVector::ZeroVector);
+        Board.SetTerrain(T::Palaepaphos, {200, 122});
+        UTexture2D* Atlas = nullptr;
+        for (const UDynamicMeshComponent* Surface : TInlineComponentArray<UDynamicMeshComponent*>(Owner))
+        {
+            UTexture* Candidate = nullptr;
+            const auto* Material = Surface->GetMaterial(0);
+            if (Material && Material->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SurveyAtlas")), Candidate))
+            {
+                Atlas = Cast<UTexture2D>(Candidate);
+                break;
+            }
+        }
+        if (TestNotNull(TEXT("The main fortress ground uses a dedicated survey atlas"), Atlas))
+        {
+            TestEqual(TEXT("The Palaepaphos atlas matches the 4K survey catalog"),
+                FIntPoint(Atlas->GetSizeX(), Atlas->GetSizeY()), FIntPoint(4096, 2048));
+            TestEqual(TEXT("The Palaepaphos atlas keeps a full mip chain for the command view"), Atlas->GetNumMips(), 13);
+            TestTrue(TEXT("The atlas is generated in game"), Atlas->HasAnyFlags(RF_Transient));
+        }
+    }
+    World->DestroyWorld(false);
+    return true;
+}
 
 bool FRegimentSurveyCatalogTest::RunTest(const FString&)
 {

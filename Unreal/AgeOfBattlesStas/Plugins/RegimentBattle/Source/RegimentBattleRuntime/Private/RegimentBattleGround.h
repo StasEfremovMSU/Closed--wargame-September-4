@@ -2,6 +2,7 @@
 
 #include "Math/Vector.h"
 #include "Misc/Optional.h"
+#include "RegimentPalaepaphosEarthworks.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Terrain.h"
@@ -9,25 +10,32 @@ THIRD_PARTY_INCLUDES_END
 
 // The simulation stores planar positions. Picking uses the same surface as the rendered feet.
 inline TOptional<FVector> RegimentGroundPoint(const FVector& RayOrigin, const FVector& Ray,
-    const FVector& FieldOrigin, const std::optional<battle::TerrainHill>& Hill)
+    const FVector& FieldOrigin, const std::optional<battle::TerrainHill>& Hill,
+    std::span<const battle::Obstacle> Earthworks = {})
 {
     if (FMath::IsNearlyZero(Ray.Z))
         return {};
     const double Base = (FieldOrigin.Z - RayOrigin.Z) / Ray.Z;
-    if (!Hill)
+    if (!Hill && Earthworks.empty())
         return Base > 0.0 ? TOptional<FVector>(RayOrigin + Ray * Base) : TOptional<FVector>{};
     if (Ray.Z >= 0.0)
         return {};
     constexpr double Cm = 100.0;
-    const bool bSignedRelief = Hill->relief >= battle::TerrainRelief::HistoricalFirst;
+    const bool bSignedRelief = Hill && Hill->relief >= battle::TerrainRelief::HistoricalFirst;
+    const double HillLimit = Hill ? Cm * Hill->height_m : 0.0;
+    const double LocalLimit = Earthworks.empty() ? 0.0 : RegimentPalaepaphosReliefLimitCm;
     const auto BaseHit = Base > 0.0 ? TOptional<FVector>(RayOrigin + Ray * Base) : TOptional<FVector>{};
     const auto GroundClearance = [&](double Distance)
     {
-        const FVector Position = (RayOrigin + Ray * Distance - FieldOrigin) / Cm;
-        return Position.Z - battle::HillHeight(*Hill, {float(Position.X), float(Position.Y), 0.f});
+        const FVector Position = RayOrigin + Ray * Distance - FieldOrigin;
+        const double Ground = Hill ? Cm * battle::HillHeight(*Hill,
+            {float(Position.X / Cm), float(Position.Y / Cm), 0.f}) : 0.0;
+        const double Earthwork = Earthworks.empty() ? 0.0
+            : RegimentPalaepaphosReliefCm(Earthworks, FVector2D(Position.X, Position.Y));
+        return Position.Z - Ground - Earthwork;
     };
-    double Start = FMath::Max(0.0, Base + Cm * Hill->height_m / Ray.Z);
-    double End = bSignedRelief ? Base - Cm * Hill->height_m / Ray.Z : Base;
+    double Start = FMath::Max(0.0, Base + (HillLimit + LocalLimit) / Ray.Z);
+    double End = Base - ((bSignedRelief ? HillLimit : 0.0) + LocalLimit) / Ray.Z;
     if (Start > End || End <= 0.0)
         return {};
     const auto ClipAxis = [&](double Position, double Direction, double Radius)
@@ -41,15 +49,15 @@ inline TOptional<FVector> RegimentGroundPoint(const FVector& RayOrigin, const FV
         return Start <= End;
     };
     const FVector Relative = RayOrigin - FieldOrigin;
-    if (!ClipAxis(Relative.X, Ray.X, Hill->radius_x_m * Cm) ||
-        !ClipAxis(Relative.Y, Ray.Y, Hill->radius_y_m * Cm))
+    if (Hill && Earthworks.empty() && (!ClipAxis(Relative.X, Ray.X, Hill->radius_x_m * Cm) ||
+        !ClipAxis(Relative.Y, Ray.Y, Hill->radius_y_m * Cm)))
         return BaseHit;
 
     if (GroundClearance(Start) <= 0.0)
         return RayOrigin + Ray * Start;
 
     double Clear = Start;
-    constexpr int32 TerrainSamples = 32;
+    const int32 TerrainSamples = Earthworks.empty() ? 32 : 64;
     for (int32 Index = 1; Index <= TerrainSamples; ++Index)
     {
         double Hit = FMath::Lerp(Start, End, double(Index) / TerrainSamples);

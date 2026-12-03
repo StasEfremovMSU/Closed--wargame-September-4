@@ -133,6 +133,8 @@ TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, ba
         return {};
 
     const bool bBorodino = Terrain == T::Borodino;
+    const bool bPalaepaphos = Terrain == T::Palaepaphos;
+    const auto Fort = bPalaepaphos ? battle::MarchFortressLayout(Field, Terrain) : battle::MarchFortress{};
     const int32 Budget = bBorodino ? 5400 : MaxClumps;
     const double MinimumSpacing = bBorodino ? 285.0 : MinSpacingCm;
     const double Spacing = FMath::Max(MinimumSpacing, FMath::Sqrt(4.0 * HalfWidth * HalfDepth / Budget));
@@ -159,10 +161,14 @@ TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, ba
             const double Patch = FMath::PerlinNoise2D(Site / 2450.0) +
                 .39 * FMath::PerlinNoise2D(Site / 1080.0 + FVector2D(8.7, -3.2));
             const double Growth = FMath::SmoothStep(-.29, .26, Patch);
-            const double Chance = FMath::Lerp(bBorodino ? .27 : .49, .99, Growth);
+            const double Chance = bPalaepaphos ? FMath::Lerp(.03, .83, Growth * Growth)
+                : FMath::Lerp(bBorodino ? .27 : .49, .99, Growth);
             const double Spread = FMath::Lerp(.82, 1.12, Growth) * Random.FRandRange(.86f, 1.12f);
-            const double Height = FMath::Lerp(bBorodino ? .67 : .74, 1.18, Growth) * Random.FRandRange(.88f, 1.10f);
-            if (Random.FRand() > Chance || !ClearOfFieldFeatures(X, Y, Areas) ||
+            const double Height = (bPalaepaphos ? FMath::Lerp(.38, .82, Growth)
+                : FMath::Lerp(bBorodino ? .67 : .74, 1.18, Growth)) * Random.FRandRange(.88f, 1.10f);
+            const bool bCyprusCourt = bPalaepaphos && FMath::Abs(X - 100. * Fort.center.x) < 100. * Fort.half_width
+                && FMath::Abs(Y - 100. * Fort.center.y) < 100. * Fort.half_height;
+            if (Random.FRand() > Chance || bCyprusCourt || !ClearOfFieldFeatures(X, Y, Areas) ||
                 (!ScenicTracks.IsEmpty() && RegimentNearScenicTrack(FVector2D(X, Y), ScenicTracks, EdgeClearanceCm)))
                 continue;
 

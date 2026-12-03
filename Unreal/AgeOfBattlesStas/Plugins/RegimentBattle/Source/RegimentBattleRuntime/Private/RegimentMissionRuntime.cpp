@@ -37,19 +37,23 @@ battle::MarchTerrain RequestedTerrain()
     return battle::MarchTerrain::River;
 }
 
-FVector PointOnBoard(battle::Vec3 Pos, const FVector& Origin, const FMissionPreset& Preset)
-{
-    if (const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field))
-        Pos.z += battle::HillHeight(*Hill, Pos);
-    return Origin + FVector(Pos.x, Pos.y, Pos.z) * Cm;
-}
-
 FVector2D MarkerScale(const battle::MarchRegiment& Regiment, bool bRegimentTactics)
 {
     if (!bRegimentTactics || Regiment.ActiveFormation().columns == Regiment.formation.columns)
         return FVector2D(1.0, 1.0);
     return FVector2D(1.34, 0.61);
 }
+}
+
+FVector FRegimentMissionRuntime::PointOnBoard(battle::Vec3 Position) const
+{
+    if (const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field))
+        Position.z += battle::HillHeight(*Hill, Position);
+    FVector Point = Origin + FVector(Position.x, Position.y, Position.z) * Cm;
+    const auto Areas = Board.GetPalaepaphosEarthworks();
+    if (!Areas.empty())
+        Point.Z += RegimentPalaepaphosReliefCm(Areas, {Position.x * Cm, Position.y * Cm});
+    return Point;
 }
 
 FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
@@ -531,7 +535,8 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
         Board.SetRoutePreview({});
         return;
     }
-    const auto Surface = RegimentGroundPoint(RayOrigin, RayDirection, Origin, battle::MarchHill(Preset.Terrain, Preset.Field));
+    const auto Surface = RegimentGroundPoint(RayOrigin, RayDirection, Origin, battle::MarchHill(Preset.Terrain, Preset.Field),
+        Board.GetPalaepaphosEarthworks());
     if (!Surface)
     {
         LastMarchHoverPoint.Reset();
@@ -549,7 +554,7 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
         if (Regiment.team != PlayerTeam || !bClick)
             continue;
         const FRotator Yaw(0, FMath::RadiansToDegrees(Regiment.pose.yaw), 0);
-        const FVector Offset = Yaw.UnrotateVector(Point - PointOnBoard(Regiment.pose.position, Origin, Preset));
+        const FVector Offset = Yaw.UnrotateVector(Point - PointOnBoard(Regiment.pose.position));
         const auto Size = MarkerScale(Regiment, Preset.bRegimentTactics);
         if (FMath::Abs(Offset.X) <= FRegimentMarchBoard::TokenLengthCm * Size.X * .5 + 30.0 &&
             FMath::Abs(Offset.Y) <= FRegimentMarchBoard::TokenWidthCm * Size.Y * .5 + 30.0)
@@ -599,16 +604,16 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
         else
             Route = bCrossingOrder ? March->PreviewCrossing(Regiment.id, Destination)
                                    : March->PreviewWaypoint(Regiment.id, Destination);
-        auto Previous = PointOnBoard(Regiment.pose.position, Origin, Preset);
+        auto Previous = PointOnBoard(Regiment.pose.position);
         if (!Route)
         {
             bClear = false;
-            Preview.Add({Previous, PointOnBoard(Destination, Origin, Preset), false});
+            Preview.Add({Previous, PointOnBoard(Destination), false});
             continue;
         }
         for (const auto& Waypoint : *Route)
         {
-            const auto Next = PointOnBoard(Waypoint.position, Origin, Preset);
+            const auto Next = PointOnBoard(Waypoint.position);
             Preview.Add({Previous, Next, true});
             Previous = Next;
         }
@@ -617,8 +622,8 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
             const float HalfWidth = (Regiment.formation.columns - 1) * Regiment.formation.spacing_m * .5f
                 + Regiment.formation.body_radius_m;
             const battle::Vec3 Side{0.f, HalfWidth, 0.f};
-            Preview.Add({PointOnBoard(Destination - Side, Origin, Preset),
-                PointOnBoard(Destination + Side, Origin, Preset), true});
+            Preview.Add({PointOnBoard(Destination - Side),
+                PointOnBoard(Destination + Side), true});
         }
         Orders.Emplace(Regiment.id, Destination);
     }
@@ -651,7 +656,7 @@ void FRegimentMissionRuntime::PresentMarch()
         FMarchBoardMarker Marker;
         Marker.Id = Regiment.id.value;
         Marker.Team = Regiment.team;
-        Marker.Position = PointOnBoard(Regiment.pose.position, Origin, Preset);
+        Marker.Position = PointOnBoard(Regiment.pose.position);
         Marker.YawDegrees = FMath::RadiansToDegrees(Regiment.pose.yaw);
         Marker.bVisible = Regiment.team == PlayerTeam || March->EnemyFound();
         Marker.SizeScale = MarkerScale(Regiment, Preset.bRegimentTactics);
@@ -659,7 +664,7 @@ void FRegimentMissionRuntime::PresentMarch()
             Hud->SetMarchPosture(Regiment.posture == battle::MarchPosture::TravelColumn,
                 FMath::CeilToInt(Regiment.deployment_seconds), int32(March->CrossingQueuePosition(Regiment.id)));
         if (Regiment.team == PlayerTeam && PlayerOrders.Contains(Marker.Id) && Regiment.waypoint)
-            Marker.Waypoint = PointOnBoard(*Regiment.waypoint, Origin, Preset);
+            Marker.Waypoint = PointOnBoard(*Regiment.waypoint);
         Markers.Add(Marker);
     }
     Board.Update(Markers, Selected);
@@ -744,7 +749,7 @@ void FRegimentMissionRuntime::TickMarch(float DeltaSeconds)
     PresentMarch();
     if (const auto& Encounter = March->Encounter())
     {
-        Contact = PointOnBoard(Encounter->center, Origin, Preset);
+        Contact = PointOnBoard(Encounter->center);
         TacticalScenario = BuildPresetBattle(Preset, March->Regiments(), EMissionDeployment::MarchContact, Board.GetScreenCover());
         if (bSmoke)
             UE_LOG(LogRegimentMission, Display, TEXT("RegimentMission encounter: first=%llu second=%llu"),
@@ -763,7 +768,7 @@ void FRegimentMissionRuntime::BeginTactical()
     {
         FBox DeploymentBounds(ForceInit);
         for (const auto& Regiment : TacticalScenario->regiments)
-            DeploymentBounds += PointOnBoard(Regiment.pose.position, Origin, Preset);
+            DeploymentBounds += PointOnBoard(Regiment.pose.position);
         Focus = DeploymentBounds.GetCenter();
         const auto Size = DeploymentBounds.GetSize();
         CameraScale = FMath::Max3(1.4, (Size.X + 1400.0) / 2600.0, (Size.Y + 1100.0) / 1300.0);
@@ -784,7 +789,7 @@ void FRegimentMissionRuntime::BeginTactical()
         const auto& Fortress = *TacticalScenario->fortress;
         auto SceneCenter = Fortress.center;
         SceneCenter.x -= .32f * Fortress.half_width;
-        Focus = PointOnBoard(SceneCenter, Origin, Preset);
+        Focus = PointOnBoard(SceneCenter);
         const double Span = 200.0 * Fortress.half_width;
         CameraScale = 1.0;
         CameraOffset = FVector(-.70, -1.10, .95) * Span;
@@ -797,7 +802,7 @@ void FRegimentMissionRuntime::BeginTactical()
         if (Interior != Areas.end())
         {
             Focus = PointOnBoard({.5f * (Interior->min_x + Interior->max_x),
-                .5f * (Interior->min_y + Interior->max_y)}, Origin, Preset);
+                .5f * (Interior->min_y + Interior->max_y)});
             const double Span = FMath::Max(3400.0, 100.0 * (Interior->max_y - Interior->min_y));
             CameraScale = 1.0;
             CameraOffset = FVector(.64, -1.50, .91) * Span;
@@ -919,7 +924,7 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
         CameraVelocity = FVector::ZeroVector;
         const auto PickFieldPoint = [&](const FVector& Start, const FVector& Direction) -> TOptional<FVector>
         {
-            const auto Point = RegimentGroundPoint(Start, Direction, Origin, Hill);
+            const auto Point = RegimentGroundPoint(Start, Direction, Origin, Hill, Board.GetPalaepaphosEarthworks());
             if (Point && FMath::Abs(Point->X - Origin.X) <= Preset.Field.HalfWidth() * Cm &&
                 FMath::Abs(Point->Y - Origin.Y) <= Preset.Field.HalfHeight() * Cm)
                 return Point;
@@ -932,7 +937,7 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
         if (!Anchor)
             Anchor = PickFieldPoint(Current, Rotation.Vector());
         if (!Anchor)
-            Anchor = RegimentGroundPoint(Current, -FVector::UpVector, Origin, Hill);
+            Anchor = RegimentGroundPoint(Current, -FVector::UpVector, Origin, Hill, Board.GetPalaepaphosEarthworks());
         if (Anchor)
             CameraZoomTarget = RegimentCameraZoomTarget(CameraZoomTarget.Get(Current), *Anchor, WheelSteps,
                 Origin, Preset.Field, Hill);

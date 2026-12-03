@@ -1,4 +1,5 @@
 #include "RegimentHillPresentation.h"
+#include "RegimentPalaepaphosEarthworks.h"
 
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 
@@ -83,7 +84,7 @@ double EarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
     return ProfileHeight(EarthworkProfile(Area.feature), Across) * Taper * Height;
 }
 TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSpacingCm,
-    std::span<const battle::Obstacle> Areas, bool bUseX, bool bRoundBanks)
+    std::span<const battle::Obstacle> Areas, bool bUseX, bool bRoundBanks, bool bMarcelloEarthworks)
 {
     const double SampleExtent = FMath::Min(HalfExtent, HillRadius);
     const int32 HalfCells = FMath::Max(1, FMath::CeilToInt(SampleExtent / SampleSpacingCm));
@@ -115,7 +116,13 @@ TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSp
         }
         if (IsEarthwork(Area))
         {
-            if (bUseX == EarthworkProfileAlongX(Area))
+            if (bMarcelloEarthworks)
+            {
+                const int32 Count = FMath::Clamp(FMath::CeilToInt((High - Low) / 83.0), 9, 55);
+                for (int32 Index = 1; Index < Count; ++Index)
+                    Coordinates.Add(FMath::Lerp(Low, High, double(Index) / Count));
+            }
+            else if (bUseX == EarthworkProfileAlongX(Area))
                 for (const auto& Step : EarthworkProfile(Area.feature))
                     Coordinates.Add(FMath::Lerp(Low, High, Step.Along));
             else
@@ -159,13 +166,15 @@ FVector2D BendWaterBanks(FVector2D Point, FVector2D HalfExtent,
     return Point + Bends * FMath::SmoothStep(0.0, 2300.0, Rim);
 }
 
-int32 TerrainMaterial(double Xcm, double Ycm, std::span<const battle::Obstacle> Areas)
+int32 TerrainMaterial(double Xcm, double Ycm, std::span<const battle::Obstacle> Areas, bool bMarcelloEarthworks)
 {
     const double X = Xcm / 100.0, Y = Ycm / 100.0;
     for (const auto& Area : Areas)
     {
         if (X < Area.min_x || X > Area.max_x || Y < Area.min_y || Y > Area.max_y)
             continue;
+        if (bMarcelloEarthworks && IsEarthwork(Area))
+            return int32(RegimentPalaepaphosEarthworkAt(Area, {Xcm, Ycm}).Material);
         switch (Area.feature)
         {
         case TFeature::RedoubtRamp:
@@ -206,7 +215,8 @@ UE::Geometry::FDynamicMesh3 BuildRegimentHillMesh(const battle::TerrainHill& Hil
 }
 
 UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* Hill, double HalfWidthCm,
-    double HalfDepthCm, std::span<const battle::Obstacle> Areas, bool bCoastalEscarpment, bool bJoinEarthworks)
+    double HalfDepthCm, std::span<const battle::Obstacle> Areas, bool bCoastalEscarpment, bool bJoinEarthworks,
+    bool bMarcelloEarthworks)
 {
     using namespace UE::Geometry;
     FDynamicMesh3 Mesh;
@@ -219,8 +229,8 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
     const double RadiusY = Hill ? Hill->radius_y_m * 100.0 : HalfDepthCm;
     const double MinimumSpacing = Hill && Hill->relief == battle::TerrainRelief::CentralHill ? 90.0 : 380.0;
     const double Spacing = Hill ? FMath::Max(MinimumSpacing, FMath::Max(RadiusX, RadiusY) / 65.0) : 3000.0;
-    const TArray<double> X = TerrainAxis(HalfWidthCm, RadiusX, Spacing, Areas, true, !bCoastalEscarpment);
-    const TArray<double> Y = TerrainAxis(HalfDepthCm, RadiusY, Spacing, Areas, false, !bCoastalEscarpment);
+    const TArray<double> X = TerrainAxis(HalfWidthCm, RadiusX, Spacing, Areas, true, !bCoastalEscarpment, bMarcelloEarthworks);
+    const TArray<double> Y = TerrainAxis(HalfDepthCm, RadiusY, Spacing, Areas, false, !bCoastalEscarpment, bMarcelloEarthworks);
     auto* UVs = Mesh.Attributes()->PrimaryUV();
     auto* Normals = Mesh.Attributes()->PrimaryNormals();
     TArray<int32> VertexUvs;
@@ -240,7 +250,9 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
         double Crest = 0.0, Ditch = 0.0;
         for (const auto* Area : Earthworks)
         {
-            const double Height = EarthworkHeightCm(*Area, Xcm, Ycm);
+            const double Height = bMarcelloEarthworks
+                ? RegimentPalaepaphosEarthworkAt(*Area, {Xcm, Ycm}).HeightCm
+                : EarthworkHeightCm(*Area, Xcm, Ycm);
             if (bJoinEarthworks)
             {
                 // Both banks share the same crown at a corner. Stacking the
@@ -285,7 +297,18 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
             const int32 UpperLeft = LowerLeft + X.Num();
             const double CenterX = .5 * (X[Column] + X[Column + 1]);
             const double CenterY = .5 * (Y[Row] + Y[Row + 1]);
-            int32 Material = TerrainMaterial(CenterX, CenterY, Areas);
+            if (bMarcelloEarthworks)
+            {
+                // Sample the two faces independently so exposed soil follows the curved excavation.
+                const double DeltaX = (X[Column + 1] - X[Column]) / 6.0;
+                const double DeltaY = (Y[Row + 1] - Y[Row]) / 6.0;
+                AddTriangle(LowerLeft, LowerLeft + 1, UpperLeft + 1,
+                    TerrainMaterial(CenterX + DeltaX, CenterY - DeltaY, Areas, true));
+                AddTriangle(LowerLeft, UpperLeft + 1, UpperLeft,
+                    TerrainMaterial(CenterX - DeltaX, CenterY + DeltaY, Areas, true));
+                continue;
+            }
+            int32 Material = TerrainMaterial(CenterX, CenterY, Areas, false);
             if (bCoastalEscarpment && Hill && CenterY > HalfDepthCm * .30 &&
                 (Material == int32(G::Meadow) || Material == int32(G::Wood)))
             {

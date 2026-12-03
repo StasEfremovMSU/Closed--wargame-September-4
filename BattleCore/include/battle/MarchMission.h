@@ -68,6 +68,7 @@ struct MarchEncounter {
 
 std::vector<Obstacle> MarchObstacles(MarchTerrain = MarchTerrain::River, MarchField field = {});
 std::vector<Obstacle> MarchTerrainAreas(MarchTerrain = MarchTerrain::River, MarchField field = {});
+std::vector<Obstacle> MarchPalaepaphosHouses(MarchField field);
 bool MarchUsesDetailedTerrain(MarchTerrain);
 bool MarchHasWaterCrossings(MarchTerrain);
 std::span<const MarchCrossing> MarchCrossingsFor(MarchTerrain);

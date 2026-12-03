@@ -59,6 +59,7 @@ private:
     void OpenStatisticsOverlay(TSharedRef<SWidget> Widget, bool bDebrief);
     void CloseStatisticsOverlay();
     void AttachHud(APlayerController*);
+    FVector PointOnBoard(battle::Vec3 Position) const;
     void HandleMapInput(APlayerController&);
     void PresentMarch();
     void ExerciseSmokeWaypoints();

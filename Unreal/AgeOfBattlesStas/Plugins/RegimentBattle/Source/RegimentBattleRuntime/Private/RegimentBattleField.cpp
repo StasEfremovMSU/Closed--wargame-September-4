@@ -37,6 +37,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentHillPresentation.h"
+#include "RegimentPalaepaphosEarthworks.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentFieldFeedback.h"
 #include "RegimentBattleAudio.h"
@@ -1279,9 +1280,14 @@ struct FRegimentBattleSession
     uint64 ContextHintSampleTick = 0;
     bool bHintSeesEnemy = false;
 
-    explicit FRegimentBattleSession(battle::World&& InWorld, bool bInCampaign, battle::MarchField Field)
+    explicit FRegimentBattleSession(battle::World&& InWorld, bool bInCampaign, battle::MarchField Field,
+        battle::MarchTerrain Terrain)
         : Simulation(std::move(InWorld)), bCampaign(bInCampaign)
     {
+        if (Terrain == battle::MarchTerrain::Palaepaphos)
+            for (const auto& Area : Simulation.scenario.obstacles)
+                if (Area.feature == battle::TerrainFeature::RedoubtRamp || Area.feature == battle::TerrainFeature::RedoubtBank)
+                    PalaepaphosEarthworks.Add(Area);
         if (bCampaign)
         {
             auto Grid = MakeMissionNavigation(Simulation.scenario.obstacles, Field);
@@ -1350,6 +1356,7 @@ struct FRegimentBattleSession
     }
 
     battle::World Simulation;
+    TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
     const FRegimentEraFaction* Factions[2] = {};
     FStringView EraId;
     RegimentOfficerOrders::FFormationContext FormationContext(int32 Team) const
@@ -1663,7 +1670,12 @@ struct FRegimentBattleSession
 
     FVector WorldLocation(const battle::Vec3& Position, const FVector& Origin) const
     {
-        return RegimentTerrainLocation(Position, Origin, GetHill());
+        FVector Location = RegimentTerrainLocation(Position, Origin, GetHill());
+        if (!PalaepaphosEarthworks.IsEmpty())
+            Location.Z += RegimentPalaepaphosReliefCm(
+                {PalaepaphosEarthworks.GetData(), size_t(PalaepaphosEarthworks.Num())},
+                {100.0 * Position.x, 100.0 * Position.y});
+        return Location;
     }
 
     void PresentEffects(AActor& Owner, const FVector& Origin, const FPresentationCamera& Camera, bool bOfficerCamera)
@@ -1818,11 +1830,17 @@ struct FRegimentBattleSession
             switch (Obstacle.feature)
             {
             case TerrainFeature::StoneWall:
-                Height = Terrain == battle::MarchTerrain::StoneWalls ? 181.0
+                Height = Terrain == battle::MarchTerrain::Palaepaphos ? RegimentPalaepaphosWallCrestCm(Obstacle)
+                    : Terrain == battle::MarchTerrain::StoneWalls ? 181.0
                     : Terrain == battle::MarchTerrain::Poltava ? 166.0 : 266.0;
                 break;
             case TerrainFeature::Hedge: Height = 210.0; break;
-            case TerrainFeature::RedoubtBank: Height = 172.0; break;
+            case TerrainFeature::RedoubtBank:
+                // The Palaepaphos camera's terrain clearance already follows the bank's surface.
+                if (Terrain == battle::MarchTerrain::Palaepaphos)
+                    continue;
+                Height = 172.0;
+                break;
             case TerrainFeature::RedoubtFrontBank: Height = 241.0; break;
             case TerrainFeature::Barrier: Height = 360.0; break;
             default: continue;
@@ -3004,7 +3022,8 @@ bool ARegimentBattleField::StartBattle()
     Playback.ResetClock();
     ClearBattle();
     const auto Field = bCampaign ? Mission->GetPreset().Field : battle::MarchField{};
-    Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field));
+    const auto Terrain = bCampaign ? Mission->GetPreset().Terrain : battle::MarchTerrain::OpenField;
+    Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
     const TCHAR* CommandLine = FCommandLine::Get();
     if (FParse::Param(CommandLine, TEXT("RegimentPerfReport")))
@@ -4412,7 +4431,9 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             }
             return;
         }
-        const auto Hit = bHasRay ? RegimentGroundPoint(RayOrigin, Ray, BattleOrigin, World.scenario.hill)
+        const auto& Earthworks = Session->PalaepaphosEarthworks;
+        const auto Hit = bHasRay ? RegimentGroundPoint(RayOrigin, Ray, BattleOrigin, World.scenario.hill,
+            {Earthworks.GetData(), size_t(Earthworks.Num())})
             : TOptional<FVector>();
         const bool bEnemy = Target == ERegimentOrderTarget::Enemy;
         if (!bHasRay || (!Hit && !bEnemy))
