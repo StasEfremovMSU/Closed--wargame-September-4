@@ -107,95 +107,134 @@ class Part:
         return obj
 
 
+CELL = 5.0
+WALL_DEPTH = 1.6
+CROWN = 5.86
+
+
 def trim(m,w,d,z):
-    m.block(0,0,z,w,d,.18,'Limestone')
-    m.block(0,0,z+.18,w-.16,d-.16,.18,'Ochre')
-    for s in (-1,1):
-        for i in range(10):
-            # Paired painted dashes recall a simple terracotta running frieze.
-            m.block(-4.5+i,s*(d/2-.078),z+.21,.34,.026,.08,'Limestone')
+    m.block(0,0,z,w,d,.10,'Limestone')
+    m.block(0,0,z+.10,w-.05,d-.05,.14,'Ochre')
+    for side in (-1,1):
+        for i in range(5):
+            m.block((i-2)*w/5,side*(d/2-.022),z+.145,.21,.014,.046,'Limestone')
 
 
-def parapet(m, axis, offset, z, tower=False):
-    for i in range(10):
-        p = -4.5+i
-        if tower and abs(p)<1.01:
-            continue
-        def put(h,span,thick,rise,mat,taper=0):
-            if axis=='x':
-                m.block(p,offset,z+h,span,thick,rise,mat,taper)
-            else:
-                m.block(offset,p,z+h,thick,span,rise,mat,taper)
-        if axis=='y' and abs(p)>4:
-            continue
-        put(0,.997,.46,.54,'Ashlar')
-        put(.54,.997,.48,.12,'Limestone')
-        put(.65,.66,.46,.60,'Ashlar',.022)
-        put(1.25,.68,.49,.10,'Limestone',.02)
+def parapet(m, axis, offset, z, length, corner_return=False):
+    # Corner merlons belong to the X sides. The return fills only between them.
+    thick=.29
+    pitch=(length-thick)/6
+    rail=length-2*thick if corner_return else length
+    def put(p,h,span,depth,rise,material,taper=0):
+        if axis=='x':
+            m.block(p,offset,z+h,span,depth,rise,material,taper)
+        else:
+            m.block(offset,p,z+h,depth,span,rise,material,taper)
+    put(0,0,rail,thick,.44,'Ashlar')
+    put(0,.44,rail,thick,.085,'Limestone')
+    # Wall ends meet a neighbour on the grid, so give each end a half-merlon.
+    centers=range(-2,3) if corner_return else range(-3,4)
+    for i in centers:
+        width=.29 if abs(i)==3 else pitch*.55
+        put(i*pitch,.525,width,thick,.46,'Ashlar')
+        put(i*pitch,.985,width,thick,.07,'Limestone',.012)
 
 
 def base(m,d,h):
-    m.block(0,0,0,10,d,.34,'Limestone',.085)
-    m.block(0,0,.33,9.78,d-.22,h-.73)
-    trim(m,10,d,h-.40)
-    m.block(0,0,h-.06,10,d,.06,'Paving')
+    m.block(0,0,0,CELL,d,.20,'Limestone',.035)
+    m.block(0,0,.20,CELL,d-.07,h-.50)
+    trim(m,CELL,d,h-.30)
+    m.block(0,0,h-.06,CELL,d,.06,'Paving')
 
 
 def stair_wall():
     m=Part()
-    # Level landings match the adjacent decks exactly; each tread is 0.5 m deep.
-    for i in range(20):
-        x=-4.75+.5*i
-        h=4.8+.15*min(16,max(0,i-1))
-        m.block(x,0,0,.5,3.12,h-.10,'Ashlar')
-        m.block(x,0,h-.10,.5,3.2,.10,'Paving')
-        m.block(x,-1.35,h,.5,.46,.54,'Ashlar')
-        m.block(x,-1.35,h+.54,.50,.49,.12,'Limestone')
-        if i%2==0:
-            m.block(x,-1.35,h+.66,.48,.46,.57,'Ashlar',.022)
-            m.block(x,-1.35,h+1.23,.49,.49,.10,'Limestone')
+    heights=[4.8+.15*min(16,max(0,i-1)) for i in range(20)]
+    outline=[(-2.5,0),(2.5,0)]
+    for i in reversed(range(20)):
+        left=-2.5+.25*i
+        outline.extend([(left+.25,heights[i]-.08),(left,heights[i]-.08)])
+    # Merge collinear tread vertices before beveling the continuous stair body.
+    contour=[]
+    for point in outline:
+        if contour and point==contour[-1]:
+            continue
+        if len(contour)>1 and contour[-2][1]==contour[-1][1]==point[1]:
+            contour.pop()
+        contour.append(point)
+    m.extrusion(contour,-.79,.79,'Ashlar')
+    for i,h in enumerate(heights):
+        x=-2.375+.25*i
+        m.block(x,0,h-.08,.25,WALL_DEPTH,.08,'Paving')
+        m.block(x,-.655,h,.25,.29,.525)
+        if i%3 in (0,1):
+            m.block(x,-.655,h+.525,.25,.29,.46)
+            m.block(x,-.655,h+.985,.25,.29,.07,'Limestone')
     return m
-
-
-def piers(m,d,h):
-    for x in (-4.60,0,4.60):
-        for s in (-1,1):
-            m.block(x,s*(d/2-.19),.36,.63,.36,h-.88,'Ashlar',.044)
-            m.block(x,s*(d/2-.20),h-.71,.78,.39,.27,'Limestone')
 
 
 def wall(h,d,both=False,extension=False):
     m=Part()
     base(m,d,h)
-    piers(m,d,h)
     if not extension:
-        parapet(m,'x',-d/2+.25,h)
+        parapet(m,'x',-d/2+.145,h,CELL)
         if both:
-            parapet(m,'x',d/2-.25,h)
+            parapet(m,'x',d/2-.145,h,CELL)
     return m
 
 
 def corners(m, h):
     for sx in (-1,1):
         for sy in (-1,1):
-            for i in range(int((h-.5)/.5)):
-                w,d = ((.96,.6) if i%2 else (.6,.96))
-                m.block(sx*(5-w/2),sy*(5-d/2),.34+i*.50,w,d,.48,'Limestone')
+            for i in range(int((h-.2)/.42)):
+                w,d = ((.56,.31) if i%2 else (.31,.56))
+                m.block(sx*(2.5-w/2),sy*(2.5-d/2),.20+i*.42,w,d,.405,'Limestone')
+
+
+def crown(m,h):
+    # A sloping masonry course bears the whole projecting roof and battlement.
+    m.block(0,0,h-.70,5,5,.51,'Ashlar',-(CROWN-5)/2)
+    trim(m,CROWN,CROWN,h-.19)
+    m.block(0,0,h+.05,CROWN,CROWN,.05,'Paving')
+    for side in (-1,1):
+        parapet(m,'x',side*(CROWN-.29)/2,h+.10,CROWN)
+        parapet(m,'y',side*(CROWN-.29)/2,h+.10,CROWN,True)
 
 
 def tower(h,extension=False):
     m=Part()
-    base(m,10,h)
-    corners(m,h)
-    if not extension:
-        for s in (-1,1):
-            parapet(m,'x',s*4.75,h,True)
-            parapet(m,'y',s*4.75,h,True)
-        # Recessed-looking narrow vents with cut stone lintels.
-        for s in (-1,1):
-            for x in (-2.15,0,2.15):
-                m.block(x,s*4.90,h-1.96,.16,.03,.87,'Iron')
-                m.block(x,s*4.91,h-1.08,.56,.11,.14,'Limestone')
+    if extension:
+        base(m,CELL,h)
+        corners(m,h)
+        return m
+    landing=h-2.4
+    m.block(0,0,0,CELL,CELL,.20,'Limestone',.035)
+    m.block(0,0,.20,4.92,4.92,landing-.26)
+    m.block(0,0,landing-.06,CELL,CELL,.06,'Paving')
+    corners(m,h-.70)
+    # Four doorways give adjoining wall walks access to a shared tower chamber.
+    # Vault headers follow the arch; the sloped cornice is hollow over each doorway.
+    r=.55
+    spring=landing+1.36
+    for axis in (0,1):
+        for side in (-1,1):
+            for sign in (-1,1):
+                along=sign*(2.46+r)/2
+                width=2.46-r
+                x,y=(along,side*2.33) if axis==0 else (side*2.33,along)
+                m.block(x,y,landing,width if axis==0 else .26,.26 if axis==0 else width,h-.42-landing)
+            # A semicircular dressed-stone doorway, visible below the overhang.
+            for i in range(12):
+                a,b=math.pi*i/12,math.pi*(i+1)/12
+                x1,x2=r*math.cos(b),r*math.cos(a)
+                z1,z2=spring+r*math.sin(b),spring+r*math.sin(a)
+                outline=[(x1,z1),(x2,z2),(x2,h-.39),(x1,h-.39)]
+                cut=Part()
+                cut.extrusion(outline,2.20,2.46,'Limestone')
+                pts=[(x,side*y,z) if axis==0 else (side*y,x,z) for x,y,z in cut.vertices]
+                faces=cut.faces if (axis==0)==(side==1) else [tuple(reversed(f)) for f in cut.faces]
+                m.solid(pts,faces,'Limestone')
+    crown(m,h+.28)
     return m
 
 
@@ -228,68 +267,76 @@ def bridge():
         for i in range(10):
             m.block(i-4.5,s*1.52,4.8,.996,.32,.55,'Ashlar')
             m.block(i-4.5,s*1.52,5.35,.996,.36,.13,'Limestone')
+    # Compress the span and pier depth onto the five-metre grid before UV projection.
+    m.vertices=[(x*.5,y*.5,z) for x,y,z in m.vertices]
+    for side in (-1,1):
+        m.block(side*2.2625,0,0,.475,1.70,.14,'Limestone')
     return m
 
 
-GATE_Y=-4.80
-pivots={'Frame':(0,0,0),'Bridge':(0,GATE_Y,.12),'Grille':(0,-3.85,0),
-        'DoorL':(-1.80,3.65,0),'DoorR':(1.80,3.65,0)}
+GATE_Y=-2.82
+GRILLE_Y=-1.52
+DOOR_Y=1.42
+pivots={'Frame':(0,0,0),'Bridge':(0,GATE_Y,.12),'Grille':(0,GRILLE_Y,0),
+        'DoorL':(-1.27,DOOR_Y,0),'DoorR':(1.27,DOOR_Y,0)}
+
 
 def gatehouse():
     m=Part()
-    r,spring,h=1.86,2.05,7.2
+    r,spring,h=1.46,2.02,7.65
     for side in (-1,1):
-        w=5-r
-        m.block(side*(r+w/2),0,0,w,9.58,h-.38)
-        for y in (-4.68,4.68):
+        w=2.5-r
+        m.block(side*(r+w/2),0,0,w,4.80,h-.70)
+        for y in (-2.35,2.35):
             for j in range(4):
-                m.block(side*(r+.18),y,j*.505,.36,.55,.49,'Limestone')
-    # Barrel vault and spandrels; the doorway is a through-opening.
-    for i in range(16):
-        a,b=math.pi*(i+1)/16,math.pi*i/16
-        xa,xb=r*math.cos(a),r*math.cos(b)
-        m.extrusion([(xa,spring+r*math.sin(a)),(xb,spring+r*math.sin(b)),(xb,h-.38),(xa,h-.38)],
-                    -4.79,4.79,'Ashlar')
-    for s in (-1,1):
-        arch_ring(m,r,spring,s*4.79,s)
-    corners(m,h)
-    trim(m,10,10,h-.4)
-    m.block(0,0,h-.06,10,10,.06,'Paving')
-    for s in (-1,1):
-        m.block(s*3.35,-4.80,3.54,.18,.04,1.08,'Iron')
-        m.block(s*3.35,-4.86,4.62,.65,.16,.17,'Limestone')
-    m.block(0,-4.83,4.62,2.1,.19,.57,'Ochre')
-    m.block(0,-4.87,5.19,2.30,.22,.13,'Limestone')
+                m.block(side*(r+.10),y,j*.505,.20,.27,.49,'Limestone')
+    # Split the vault at the grille track so the teeth have a real pocket to enter.
+    arch=[(r*math.cos(math.pi*i/16),spring+r*math.sin(math.pi*i/16)) for i in range(16,-1,-1)]
+    spandrel=arch+[(r,h-.70),(-r,h-.70)]
+    for front,back in ((-2.40,GRILLE_Y-.095),(GRILLE_Y+.095,-.10),(1.60,2.40)):
+        m.extrusion(spandrel,front,back,'Ashlar')
+    # Flat soffit inside the chamber clears the tall inner tips of the swinging leaves.
+    soffit=spring+r+.03
+    m.block(0,.75,soffit,2*r,1.70,h-.70-soffit,'Ashlar')
+    for side in (-1,1):
+        arch_ring(m,r,spring,side*2.40,side)
+    corners(m,h-.70)
+    crown(m,h)
+    m.block(0,-2.42,4.36,1.46,.14,.38,'Ochre')
     for i in range(5):
-        cx=(i-2)*.35
-        m.extrusion([(cx,4.74),(cx+.13,4.92),(cx,5.10),(cx-.13,4.92)],-4.95,-4.89,'Limestone')
-    # The raised grille slides into a capped stone pocket above the gate.
-    m.block(0,-3.85,h,4.14,.65,.88,'Ashlar')
-    m.block(0,-3.85,h+.88,4.30,.82,.16,'Limestone')
-    for s in (-1,1):
-        parapet(m,'x',s*4.75,h,True)
-        parapet(m,'y',s*4.75,h,True)
-    # Individual planks and strapwork belong to their rigid moving part.
+        cx=(i-2)*.24
+        m.extrusion([(cx,4.43),(cx+.085,4.55),(cx,4.67),(cx-.085,4.55)],-2.51,-2.48,'Limestone')
+    # The small threshold spans the setback below the deck, behind the pivot.
+    m.block(0,-2.53,0,2.68,.54,.105,'Limestone')
+    for side in (-1,1):
+        m.block(side*1.50,-2.61,0,.16,.60,.21,'Iron')
+        # Exposed hinge ends are carried by the cheeks outside the swinging leaf.
+        points=[(side*1.50+dx,GATE_Y+.076*math.cos(i*math.tau/12),.12+.076*math.sin(i*math.tau/12))
+                for dx in (-.105,.105) for i in range(12)]
+        ends=[tuple(reversed(range(12))),tuple(range(12,24))]
+        sides=[(i,(i+1)%12,12+(i+1)%12,12+i) for i in range(12)]
+        m.solid(points,ends+sides,'Iron')
     m.bone='Bridge'
-    for i in range(14):
-        m.block(0,GATE_Y-.15-i*.28,.12,3.70,.266,.17,'Cedar')
-    for x in (-1.48,1.48):
-        m.block(x,GATE_Y-1.96,.055,.14,3.90,.09,'Iron')
+    for i in range(13):
+        m.block(0,GATE_Y-.15-i*.272,.12,2.78,.26,.15,'Cedar')
+    for x in (-1.10,1.10):
+        m.block(x,GATE_Y-1.77,.065,.105,3.46,.08,'Iron')
     for side,name in ((-1,'DoorL'),(1,'DoorR')):
         m.bone=name
         for i in range(6):
-            x=side*(.152+.299*i)
-            z=spring+math.sqrt(max(0,r*r-(abs(x)+.15)**2))-.08
-            m.block(x,3.65,.03,.286,.15,z,'Cedar')
-        for z in (.47,1.48,2.35):
-            m.block(side*.9,3.55,z,1.76,.08,.105,'Iron')
+            x=side*(.111+.211*i)
+            z=spring+math.sqrt(r*r-(abs(x)+.106)**2)-.09
+            m.block(x,DOOR_Y,.03,.203,.11,z,'Cedar')
+        for z in (.47,1.46,2.28):
+            m.block(side*.64,DOOR_Y-.073,z,1.24,.05,.09,'Iron')
     m.bone='Grille'
     for i in range(9):
-        x=(i-4)*.41
-        m.block(x,-3.85,.19,.075,.09,3.67,'Iron')
-        m.extrusion([(x,.025),(x+.038,.20),(x-.038,.20)],-3.90,-3.80,'Iron')
-    for z in (.55,1.32,2.1,2.9,3.68):
-        m.block(0,-3.85,z,3.60,.105,.08,'Iron')
+        x=(i-4)*.303
+        top=spring+math.sqrt(r*r-x*x)-.12
+        m.block(x,GRILLE_Y,.18,.065,.08,top-.18,'Iron')
+        m.extrusion([(x,.025),(x+.0325,.18),(x-.0325,.18)],GRILLE_Y-.04,GRILLE_Y+.04,'Iron')
+    for z in (.55,1.28,2.03,2.70):
+        m.block(0,GRILLE_Y,z,2.54,.10,.075,'Iron')
     return m
 
 
@@ -340,7 +387,7 @@ def rig_gate(obj):
                 bone.rotation_euler.z=math.radians((92 if name=='DoorR' else -92)*doors) if name!='Bridge' else 0
                 bone.keyframe_insert(data_path='rotation_euler',frame=f,group=name)
             bone=rig.pose.bones['Grille']
-            bone.location.z=405*grille
+            bone.location.z=354*grille
             bone.keyframe_insert(data_path='location',frame=f,group='Grille')
         scene.frame_start=1
         scene.frame_end=max(k[0] for k in keys)
@@ -351,9 +398,9 @@ def rig_gate(obj):
     scene.frame_set(1)
     return rig
 
-parts={'FortWall':wall(4.8,3.2),'FortWallHigh':wall(7.2,3.2),
-       'FortWallLift':wall(2.4,3.2,extension=True),'FortWallDouble':wall(4.8,10,True),
-       'FortTower':tower(4.8),'FortTowerHigh':tower(7.2),'FortTowerLift':tower(2.4,True),
+parts={'FortWall':wall(4.8,WALL_DEPTH),'FortWallHigh':wall(7.2,WALL_DEPTH),
+       'FortWallLift':wall(2.4,WALL_DEPTH,extension=True),'FortWallDouble':wall(4.8,CELL,True),
+       'FortTower':tower(7.2),'FortTowerHigh':tower(9.6),'FortTowerLift':tower(2.4,True),
        'FortWalkBridge':bridge(),'FortWallStair':stair_wall()}
 library={}
 for name,part in parts.items():

@@ -103,14 +103,15 @@ def review(meshes,gate,cycle):
         return a
     # In Unreal the FBX front (-Y in Blender) faces +Y.
     for name,x,y,yaw in (
-        ('FortTower',-2000,0,0),('FortWall',-1000,0,0),
-        ('FortWallDouble',1000,0,0),('FortTower',2000,0,0),
-        ('FortWalkBridge',2000,-1000,90),('FortTower',2000,-2000,0),
-        ('FortWallHigh',-1000,-2000,0),('FortTowerHigh',-2000,-2000,0),('FortWallStair',0,-2000,180)):
+        ('FortTower',-1000,0,0),('FortWall',-500,0,0),
+        ('FortWallDouble',500,0,0),('FortTower',1000,0,0),
+        ('FortWalkBridge',1000,-500,90),('FortTower',1000,-1000,0),
+        ('FortWall',500,-1000,180),('FortWallHigh',-500,-1000,180),
+        ('FortTowerHigh',-1000,-1000,0),('FortWallStair',0,-1000,180),('FortWall',-1000,-500,90)):
         put(meshes[name],name,(x,y,0),yaw)
-    for xcenter,rows in ((-1000,[0]),(1000,[-200,0,200])):
+    for xcenter,rows in ((-500,[-12]),(500,[-120,0,120])):
         for y in rows:
-            for x in (-400,-200,0,200,400):
+            for x in (-180,-60,60,180):
                 put(ue.load_asset('/BattleScenery/Meshes/ScaleFigure'),'Scale figure',(xcenter+x,y,480))
     a=spawn(ue.SkeletalMeshActor,'Gatehouse — opening and closing',(0,0,0))
     comp=a.skeletal_mesh_component
@@ -135,8 +136,8 @@ def review(meshes,gate,cycle):
     sc.set_editor_property('cubemap',ue.load_asset('/Engine/MapTemplates/Sky/DaylightAmbientCubemap'))
     sc.set_editor_property('intensity',1.25)
     spawn(ue.SkyAtmosphere,'Sky',(0,0,0))
-    eye=ue.Vector(-3600,5300,2850)
-    rotation=ue.MathLibrary.find_look_at_rotation(eye,ue.Vector(0,-450,320))
+    eye=ue.Vector(-2000,3100,2060)
+    rotation=ue.MathLibrary.find_look_at_rotation(eye,ue.Vector(0,-360,360))
     camera=spawn(ue.CameraActor,'Fortress overview',(eye.x,eye.y,eye.z),rotation)
     camera.set_editor_property('auto_activate_for_player',ue.AutoReceiveInput.PLAYER0)
     spawn(ue.PlayerStart,'Review start',(eye.x,eye.y,eye.z),rotation)
@@ -167,7 +168,8 @@ def main():
         body.set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
         ASSETS.save_loaded_asset(obj,False)
         box=obj.get_bounding_box()
-        assert abs(box.max.x-box.min.x-1000)<2, (file,box)
+        expected=586 if file.stem in ('FortTower','FortTowerHigh') else 500
+        assert abs(box.max.x-box.min.x-expected)<2, (file,box)
         meshes[file.stem]=obj
     # The source mesh file and each animation have matching bone names and rest pose.
     ui=options(ue.FBXImportType.FBXIT_SKELETAL_MESH)

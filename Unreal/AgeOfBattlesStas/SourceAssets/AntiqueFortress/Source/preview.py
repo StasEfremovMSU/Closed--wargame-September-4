@@ -31,17 +31,18 @@ def place(source,xyz,yaw=0,scale=1):
 
 
 for name,x,y,yaw in (
-    ('FortTower',-20,0,0),('FortWall',-10,0,0),('FortWallDouble',10,0,0),
-    ('FortTower',20,0,0),('FortWalkBridge',20,10,90),('FortTower',20,20,0),
-    ('FortWallHigh',-10,20,0),('FortTowerHigh',-20,20,0),('FortWallStair',0,20,180)):
+    ('FortTower',-10,0,0),('FortWall',-5,0,0),('FortWallDouble',5,0,0),
+    ('FortTower',10,0,0),('FortWalkBridge',10,5,90),('FortTower',10,10,0),
+    ('FortWall',5,10,180),('FortWallStair',0,10,180),('FortWallHigh',-5,10,180),
+    ('FortTowerHigh',-10,10,0),('FortWall',-10,5,-90)):
     place(bpy.data.objects[name],(x,y,0),yaw)
 rig=place(bpy.data.objects['GateRig'],(0,0,0))
 mesh=place(bpy.data.objects['FortGatehouse'],(0,0,0))
 mesh.parent=rig
 mesh.modifiers.get('Gate mechanisms').object=rig
-for xbase,rows in ((-10,[0]),(10,[-2,0,2])):
+for xbase,rows in ((-5,[.12]),(5,[-1.2,0,1.2])):
     for y in rows:
-        for i,x in enumerate((-4,-2,0,2,4)):
+        for i,x in enumerate((-1.8,-.6,.6,1.8)):
             place(figure,(xbase+x,y,4.8),((i*3)%11)-5,100)
 
 bpy.ops.mesh.primitive_plane_add(size=200000)
@@ -96,12 +97,12 @@ def render(path,frame):
     scene.render.filepath=str(path)
     bpy.ops.render.render(write_still=True)
 
-camera((33,-69,47),(0,7,2.65),66,1408,864)
+camera((15,-49,36),(0,4.3,4.6),39.5,1408,864)
 render(OUT/'Courtyard.png',61)
-camera((25,-18,24),(10,0,4.4),16.7,1000,720)
+camera((6.4,-12,21),(5,0,4.9),8.6,1000,720)
 render(OUT/'DoubleWall.png',61)
 # The moving parts share a single rig. Tint strips and the gate vault stay stationary.
-camera((10,-27,11),(0,-2.5,3.8),14.7,576,432)
+camera((7,-21,9),(0,-1.7,4.25),10.7,576,432)
 scene.cycles.samples=6
 frames=Path(os.environ.get('AOB_FORT_FRAMES',str(OUT/'frames')))
 frames.mkdir(parents=True,exist_ok=True)

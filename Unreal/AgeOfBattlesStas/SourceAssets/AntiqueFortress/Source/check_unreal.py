@@ -10,13 +10,13 @@ def asset(name):
 def near(a,b,t=.02):
     return abs(a-b)<t
 
-dimensions={'FortWall':(320,615),'FortWallHigh':(320,855),'FortWallLift':(320,240),
-            'FortTower':(1000,615),'FortTowerHigh':(1000,855),'FortTowerLift':(1000,240),
-            'FortWallDouble':(1000,615),'FortWalkBridge':(340,548),'FortWallStair':(320,853)}
-for name,(depth,height) in dimensions.items():
+dimensions={'FortWall':(500,160,585.5),'FortWallHigh':(500,160,825.5),'FortWallLift':(500,160,240),
+            'FortTower':(586,586,863.5),'FortTowerHigh':(586,586,1103.5),'FortTowerLift':(500,500,240),
+            'FortWallDouble':(500,500,585.5),'FortWalkBridge':(500,170,548),'FortWallStair':(500,160,825.5)}
+for name,(width,depth,height) in dimensions.items():
     mesh=asset(name)
     box=mesh.get_bounding_box()
-    assert near(box.min.x,-500,.1) and near(box.max.x,500,.1), (name,box)
+    assert near(box.min.x,-width/2,.1) and near(box.max.x,width/2,.1), (name,box)
     assert near(box.min.y,-depth/2,.1) and near(box.max.y,depth/2,.1), (name,box)
     assert near(box.min.z,0,.1) and near(box.max.z,height,1.1),(name,box)
     assert mesh.get_num_tex_coords(0)>0 and mesh.get_num_triangles(0)>0
@@ -41,7 +41,7 @@ for bone in ('Bridge','DoorL','DoorR','Grille'):
     closed=pose('GateClose',bone,2.5)
     assert turns(opened,close_start)<1 and turns(start,closed)<1,bone
     if bone=='Grille':
-        assert near(opened.translation.z-start.translation.z,405,1),(start,opened)
+        assert near(opened.translation.z-start.translation.z,354,1),(start,opened)
         assert near(opened.translation.z,close_start.translation.z,1) and near(start.translation.z,closed.translation.z,1)
     else:
         assert 88<turns(start,opened)<94,(bone,start,opened)
@@ -49,12 +49,21 @@ unreal_world=ue.EditorLoadingAndSavingUtils.load_map('/BattleScenery/Maps/Antiqu
 assert unreal_world
 actors=ue.get_editor_subsystem(ue.EditorActorSubsystem).get_all_level_actors()
 figures=[a.get_actor_location() for a in actors if a.get_actor_label().startswith('Scale figure')]
-for x0,rows in ((-1000,[0]),(1000,[-200,0,200])):
+for x0,rows in ((-500,[-12]),(500,[-120,0,120])):
     for y in rows:
-        for x in (-400,-200,0,200,400):
+        for x in (-180,-60,60,180):
             assert any(near(p.x,x0+x) and near(p.y,y) and near(p.z,480) for p in figures),(x0+x,y)
-assert len(figures)==20
+figure_mesh=ue.load_asset('/BattleScenery/Meshes/ScaleFigure')
+bounds=figure_mesh.get_bounding_box()
+for pos in figures:
+    wide=pos.x>0
+    cx=500 if wide else -500
+    assert cx-250<=pos.x+bounds.min.x<pos.x+bounds.max.x<=cx+250
+    ymin,ymax=(-221,221) if wide else (-80,51)
+    assert ymin<=pos.y+bounds.min.y<pos.y+bounds.max.y<=ymax
+assert bounds.max.x-bounds.min.x<120 and bounds.max.y-bounds.min.y<120, bounds
+assert len(figures)==16
 component=next(a.skeletal_mesh_component for a in actors if isinstance(a,ue.SkeletalMeshActor))
 assert component.get_editor_property('animation_data').anim_to_play==clips['GateCycle']
-print('FORTRESS_RELOAD_OK',len(dimensions),'static modules, animated gate, 3 clips, 5 + 15 figures')
+print('FORTRESS_RELOAD_OK',len(dimensions),'static modules, animated gate, 3 clips, 4 + 12 figures')
 
