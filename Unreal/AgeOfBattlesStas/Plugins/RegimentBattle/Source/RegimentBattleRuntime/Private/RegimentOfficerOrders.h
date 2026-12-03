@@ -54,6 +54,7 @@ struct FManeuverConflict
     battle::RegimentId Other;
     battle::Vec3 Position;
     float Seconds;
+    bool bDestinationOverlap = false;
 };
 struct FManeuverRoute
 {
@@ -67,11 +68,12 @@ struct FManeuverRoute
     bool bRedoubtStation = false;
     bool bIndependentRoute = false;
     battle::Tick WaitTicks = 0;
+    bool bFortressTransit = false;
 };
 
 std::vector<FManeuverRoute> PreviewManeuver(const battle::World&, const battle::NavigationService&,
     battle::RegimentId, battle::Vec3 Begin, std::optional<battle::Vec3> End, bool bGroup, bool bPreserveFacing = false,
-    std::span<const battle::CommandEnvelope> Pending = {});
+    std::span<const battle::CommandEnvelope> Pending = {}, bool bAllowFortressTransit = false);
 void CheckManeuverConflicts(const battle::World&, const battle::NavigationService&, std::span<FManeuverRoute>,
     battle::OrderType, battle::MovementPace, std::span<const battle::CommandEnvelope>);
 FText QueueManeuver(const battle::World&, std::span<const FManeuverRoute>, battle::OrderType,

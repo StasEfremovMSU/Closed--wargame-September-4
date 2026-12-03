@@ -51,12 +51,21 @@ struct MarchLane {
     uint8_t recovery_attempts{};
     RegimentId yield_to{};
 };
+struct FortressTransit {
+    uint32_t segment{};
+    OrderId order{};
+    Vec3 entry{}, exit{};
+    Pose destination{};
+    float best_remaining_m{};
+    Tick progress_tick{};
+};
 struct RegimentState : RegimentSpec {
     std::vector<UnitId> units;
     std::vector<Pose> slots;
     std::vector<Pose> route;
     size_t waypoint{};
     std::optional<MarchLane> march_lane;
+    std::optional<FortressTransit> fortress_transit;
     std::optional<Vec3> retreat_waypoint;
     std::optional<Order> order;
     uint64_t initial_count{};

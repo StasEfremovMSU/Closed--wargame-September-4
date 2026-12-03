@@ -218,7 +218,8 @@ FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era, bool bAt
     const auto Fortress = battle::MarchFortressLayout(Preset.Field);
     const float West = Fortress.center.x - Fortress.half_width;
     const int32 Defender = bAttack ? MissionRegimentsPerTeam : 0;
-    const int32 Attacker = bAttack ? 0 : MissionRegimentsPerTeam;
+    const int32 AttackingTeam = bAttack ? 0 : 1;
+    const int32 Attacker = MissionRosterIndex(AttackingTeam, 0);
     Place(Preset, Defender, {10, 13, 9}, West + 9.f, -8.f);
     Place(Preset, Defender + 1, {12, 12, 6}, West + 9.f, 8.f);
     Place(Preset, Attacker, {17, 18, 8}, West - 44.f, 0.f);
@@ -230,6 +231,9 @@ FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era, bool bAt
     Catapult.PlatformCount = 1;
     Place(Preset, Attacker + 4, Catapult.Clamped(), West - 30.f, -13.f, 1);
     Place(Preset, Attacker + 5, Catapult.Clamped(), West - 34.f, 13.f, 3);
+    // The second line starts behind the flank infantry, clear of the ram approach.
+    Place(Preset, MissionRosterIndex(AttackingTeam, 6), {6, 0, 19}, West - 57.f, -16.f);
+    Place(Preset, MissionRosterIndex(AttackingTeam, 7), {23, 0, 7}, West - 57.f, 16.f);
     return Preset;
 }
 

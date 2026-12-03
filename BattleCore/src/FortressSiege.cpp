@@ -1,5 +1,6 @@
 #include "battle/FortressSiege.h"
 #include "Fortress.h"
+#include "LocalMelee.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
@@ -155,6 +156,69 @@ bool InCourtyard(const MarchFortress &fort, Vec3 point) {
     return std::abs(local.x) < fort.half_width - .2f && std::abs(local.y) < fort.half_height - .2f;
 }
 
+bool FootRegiment(const World &world, const RegimentState &regiment) {
+    return !regiment.units.empty() && std::ranges::all_of(regiment.units, [&](UnitId id) {
+        const auto *man = FindUnit(world, id);
+        return man->troop != UnitTroop::Mounted && man->platform == BattlePlatform::None;
+    });
+}
+
+std::optional<FortressTransit> FindTransit(const World &world, const RegimentState &regiment, Pose goal) {
+    const auto &fort = world.scenario.fortress;
+    if (!fort || !FootRegiment(world, regiment) || regiment.wall_detachment ||
+        std::abs(goal.position.z - fort->center.z) > .25f ||
+        std::abs(regiment.pose.position.z - fort->center.z) > .25f)
+        return {};
+    const bool inward = InCourtyard(*fort, goal.position);
+    if (inward == InCourtyard(*fort, regiment.pose.position))
+        return {};
+    const float radius = regiment.formation.body_radius_m;
+    const auto posts = BuildFormationSlots(regiment.formation, goal, uint32_t(regiment.slots.size()));
+    float best_distance = std::numeric_limits<float>::max();
+    std::optional<FortressTransit> best;
+    for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+        if (SiegeSegmentIntact(world, id))
+            continue;
+        const auto &box = world.scenario.siege_segments[id - 1].bounds;
+        const Vec3 center{.5f * (box.min_x + box.max_x), .5f * (box.min_y + box.max_y), fort->center.z};
+        const auto side = ForSide(*fort, center);
+        const Vec3 extents{.5f * (box.max_x - box.min_x), .5f * (box.max_y - box.min_y), 0.f};
+        const float width = 2.f * std::abs(Dot(extents, side.lateral));
+        if (width < 2.f * radius + .2f)
+            continue;
+        const Vec3 axis = side.inward * (inward ? 1.f : -1.f);
+        const float mouth = std::abs(Dot(extents, axis)) + radius + .15f;
+        const Vec3 entry = center - axis * mouth;
+        const Vec3 exit = center + axis * mouth;
+        if (Dot(regiment.pose.position - entry, axis) > .05f ||
+            Dot(goal.position - exit, axis) < 0.f ||
+            UnitTerrainLimit(world, entry, exit, radius) < 1.f ||
+            UnitTerrainLimit(world, regiment.pose.position, entry, radius) < 1.f)
+            continue;
+        const float distance = Distance(regiment.pose.position, entry) + Distance(exit, goal.position);
+        if (distance >= best_distance || std::ranges::any_of(posts, [&](Pose post) {
+                if (const auto &field = world.scenario.field_bounds;
+                    field && (std::abs(post.position.x) + radius > field->half_width_m ||
+                              std::abs(post.position.y) + radius > field->half_height_m))
+                    return true;
+                return Dot(post.position - exit, axis) < 0.f ||
+                       UnitTerrainLimit(world, exit, post.position, radius) < 1.f;
+            }))
+            continue;
+        best_distance = distance;
+        best = FortressTransit{.segment = id, .entry = entry, .exit = exit, .destination = goal};
+    }
+    return best;
+}
+
+bool RamReserved(const World &world, const RegimentState &regiment) {
+    return std::ranges::any_of(world.siege_equipment, [&](const SiegeEquipmentState &equipment) {
+        return equipment.kind == SiegeEquipmentKind::Ram && equipment.crew_regiment == regiment.id &&
+            (equipment.phase == SiegeEquipmentPhase::Approaching || equipment.phase == SiegeEquipmentPhase::Carrying ||
+             equipment.phase == SiegeEquipmentPhase::Striking);
+    });
+}
+
 bool LiveOrder(const RegimentState &regiment, int priority) {
     return regiment.order && regiment.order->priority == priority &&
            (regiment.order->status == OrderStatus::Active || regiment.order->status == OrderStatus::Pending);
@@ -164,6 +228,7 @@ bool ImmuneToSiegeAI(const World &world, const RegimentState &regiment) {
     return regiment.units.empty() || regiment.panic || regiment.wall_detachment ||
            regiment.following_officer || IsDeploying(world, regiment) ||
            (regiment.order && (regiment.order->player_direct || regiment.order->priority >= PlayerOrderPriority)) ||
+           RamReserved(world, regiment) ||
            std::ranges::any_of(regiment.units, [&](UnitId id) { return IsSiegeEquipmentCrew(world, id); });
 }
 
@@ -261,60 +326,76 @@ void EngageCourtyard(World &world, const RegimentState &regiment) {
     SubmitOrder(world, order);
 }
 
-bool BeginIngress(World &world, const NavigationService &nav, RegimentState &regiment) {
+bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t> &occupied_breaches) {
     const auto &fort = *world.scenario.fortress;
-    std::vector<std::pair<float, uint32_t>> breaches;
-    for (uint32_t id = 1; id <= world.siege_segments.size(); ++id)
-        if (!SiegeSegmentIntact(world, id))
-            breaches.emplace_back(Distance(SiegeSegmentAimPoint(world, id), regiment.pose.position), id);
-    std::ranges::sort(breaches);
-    for (const auto &[distance, id] : breaches) {
-        const auto aim = SiegeSegmentAimPoint(world, id);
-        const auto side = ForSide(fort, aim);
-        const auto &bounds = world.scenario.siege_segments[id - 1].bounds;
-        const float opening = side.inward.x != 0.f ? bounds.max_y - bounds.min_y : bounds.max_x - bounds.min_x;
-        for (const unsigned columns : {2u, 1u}) {
-            auto candidate = regiment;
-            candidate.formation.shape = FormationShape::Rectangle;
-            candidate.formation.columns = std::min(columns, uint32_t(regiment.units.size()));
-            candidate.slots.clear();
-            const auto size = Footprint(candidate.formation, uint32_t(regiment.units.size()));
-            if (size.width_m + .3f > opening ||
-                (candidate.formation != regiment.formation &&
-                 !CanReformRegimentHere(world, regiment, candidate.formation)))
-                continue;
-            const auto half = size.depth_m * .5f;
-            const auto limit = 2.f * side.half_depth - half - 2.f;
-            if (limit < half + 2.f)
-                continue;
-            const auto depth = std::min(limit, std::max(7.f, half + 6.f));
-            const auto lane = Dot(aim - fort.center, side.lateral);
-            for (const float shift : {0.f, -5.f, 5.f, -10.f, 10.f}) {
-                if (std::abs(lane + shift) + size.width_m * .5f >= side.half_width - 1.f)
-                    continue;
-                const Pose goal{side.Position(fort, depth, lane + shift), side.yaw};
-                const auto path = FindFormationRoute(nav, world, candidate, goal);
-                if (path.status != Status::Ok || path.waypoints.empty())
-                    continue;
-                if (candidate.formation != regiment.formation &&
-                    ReformRegiment(world, regiment.id, candidate.formation) != Status::Ok)
-                    continue;
-                Order order;
-                order.recipient = regiment.id;
-                order.type = OrderType::MoveTo;
-                order.point = goal.position;
-                order.facing = goal.yaw;
-                order.priority = SiegeAssaultPriority;
-                order.pace = MovementPace::Run;
-                order.move_columns = regiment.formation.columns;
-                order.created_tick = order.delivery_tick = world.tick;
-                return SubmitOrder(world, order) == Status::Ok;
-            }
-        }
-    }
-    return false;
+    const auto side = ForSide(fort, regiment.pose.position);
+    const auto size = Footprint(regiment);
+    const float lane_room = side.half_width - fort.wall_half_thickness - .5f * size.width_m - .5f;
+    if (lane_room < 0.f)
+        return false;
+    const Pose goal{side.Position(fort, side.half_depth, std::clamp(
+        Dot(regiment.pose.position - fort.center, side.lateral), -lane_room, lane_room)), side.yaw};
+    const auto transit = FindTransit(world, regiment, goal);
+    if (!transit || occupied_breaches.contains(transit->segment))
+        return false;
+    Order order;
+    order.recipient = regiment.id;
+    order.type = OrderType::MoveTo;
+    order.point = goal.position;
+    order.facing = goal.yaw;
+    order.priority = SiegeAssaultPriority;
+    order.pace = MovementPace::Run;
+    order.created_tick = order.delivery_tick = world.tick;
+    if (SubmitOrder(world, order) != Status::Ok)
+        return false;
+    occupied_breaches.insert(transit->segment);
+    return true;
 }
 } // namespace
+
+PathResult FindFortressTransitRoute(const World &world, const RegimentState &regiment, Pose goal) {
+    if (regiment.panic || IsDeploying(world, regiment) || RamReserved(world, regiment))
+        return {Status::NoPath, {}};
+    const auto transit = FindTransit(world, regiment, goal);
+    if (!transit)
+        return {Status::NoPath, {}};
+    const auto heading = transit->exit - transit->entry;
+    const float yaw = std::atan2(heading.y, heading.x);
+    return {Status::Ok, {{transit->entry, yaw}, {transit->exit, yaw}, goal}};
+}
+
+bool UpdateFortressTransit(World &world, RegimentState &regiment, const NavigationService *new_order_navigation) {
+    const auto &order = regiment.order;
+    if (!order || order->status != OrderStatus::Active || order->type != OrderType::MoveTo ||
+        regiment.panic || regiment.following_officer || IsDeploying(world, regiment) ||
+        RamReserved(world, regiment) || regiment.units.empty()) {
+        regiment.fortress_transit.reset();
+        return false;
+    }
+    if (regiment.fortress_transit && regiment.fortress_transit->order == order->id)
+        return true;
+    regiment.fortress_transit.reset();
+    if (!new_order_navigation || !world.scenario.fortress || world.siege_segments.empty())
+        return false;
+    const auto heading = order->point - regiment.pose.position;
+    const Pose goal{order->point, order->facing.value_or(std::atan2(heading.y, heading.x))};
+    auto transit = FindTransit(world, regiment, goal);
+    if (!transit)
+        return false;
+    if (order->priority != SiegeAssaultPriority &&
+        FindFormationRoute(*new_order_navigation, world, regiment, goal).status == Status::Ok)
+        return false;
+    transit->order = order->id;
+    transit->progress_tick = world.tick;
+    transit->best_remaining_m = std::numeric_limits<float>::max();
+    regiment.fortress_transit = transit;
+    regiment.ai_action = OrderType::MoveTo;
+    regiment.ai_target = {};
+    regiment.route.clear();
+    regiment.waypoint = 0;
+    regiment.march_lane.reset();
+    return true;
+}
 
 void PlanFortressAssault(World &world, const NavigationService &nav) {
     if (!world.scenario.fortress || world.siege_segments.empty())
@@ -322,13 +403,15 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
 
     const auto &fort = *world.scenario.fortress;
     const auto player_regiments = PlayerSiegeRegiments(world);
+    PlanFortressRam(world, nav, player_regiments);
     ReplenishFortressDefenders(world, player_regiments);
     const bool breached = std::ranges::any_of(world.siege_segments, [](const auto &part) {
         return part.remaining_hits == 0;
     });
-    bool crossing = std::ranges::any_of(world.regiments, [](const RegimentState &regiment) {
-        return LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo;
-    });
+    std::set<uint32_t> occupied_breaches;
+    for (const auto &regiment : world.regiments)
+        if (regiment.fortress_transit && !regiment.units.empty() && IsSiegeAttacker(world, regiment.team))
+            occupied_breaches.insert(regiment.fortress_transit->segment);
     for (auto &regiment : world.regiments) {
         if (!IsSiegeAttacker(world, regiment.team) || player_regiments.contains(regiment.id) ||
             ImmuneToSiegeAI(world, regiment))
@@ -354,10 +437,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             }
             continue;
         }
-        if (!std::ranges::all_of(regiment.units, [&](UnitId id) {
-                const auto *man = FindUnit(world, id);
-                return man->troop != UnitTroop::Mounted && man->platform == BattlePlatform::None;
-            }))
+        if (!FootRegiment(world, regiment))
             continue;
         if (LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo)
             continue;
@@ -365,14 +445,12 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             EngageCourtyard(world, regiment);
             continue;
         }
-        const bool assault_infantry = std::ranges::any_of(regiment.units, [&](UnitId id) {
+        const auto melee_count = std::ranges::count_if(regiment.units, [&](UnitId id) {
             return !FindUnit(world, id)->archer;
         });
-        if (breached && !crossing && assault_infantry && !regiment.melee_engaged &&
-            (world.tick % 10 == regiment.id.value % 10) && BeginIngress(world, nav, regiment)) {
-            crossing = true;
+        if (breached && melee_count >= std::ssize(regiment.units) - melee_count && !regiment.melee_engaged &&
+            (world.tick % 20 == regiment.id.value % 20) && BeginIngress(world, regiment, occupied_breaches))
             continue;
-        }
         const auto depth = std::max(10.f, .5f * Footprint(regiment).depth_m + 6.f);
         const auto target = side.Position(fort, -depth, lane);
         StageRegiment(world, regiment, target, side.yaw);

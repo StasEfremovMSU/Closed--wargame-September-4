@@ -1,4 +1,5 @@
 #pragma once
+#include "Navigation.h"
 #include "World.h"
 
 namespace battle {
@@ -13,7 +14,8 @@ Vec3 SiegeSegmentAimPoint(const World &, uint32_t);
 bool DamageSiegeSegment(World &, uint32_t segment, UnitId source, unsigned hits = 1, EventId cause = {});
 bool FortressAllowsShot(const World &, Vec3 from, Vec3 to);
 bool FortressDeckMeleePath(const World &, Vec3 from, Vec3 to);
-class NavigationService;
 void PlanFortressAssault(World &, const NavigationService &);
+PathResult FindFortressTransitRoute(const World &, const RegimentState &, Pose goal);
+bool UpdateFortressTransit(World &, RegimentState &, const NavigationService *new_order_navigation = nullptr);
 bool IsSiegeAttacker(const World &, int32_t team);
 } // namespace battle

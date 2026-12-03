@@ -1935,9 +1935,13 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 std::erase(r->units, u->id);
                 if (!tactics)
                     close_ranks.insert(r->id);
-                if (r->units.empty())
+                if (r->units.empty()) {
                     r->ranged_gap_since = 0;
-                else if (tactics && w.scenario.rules.close_ranged_casualty_gaps &&
+                    if (r->fortress_transit) {
+                        r->fortress_transit.reset();
+                        r->order->status = OrderStatus::Cancelled;
+                    }
+                } else if (tactics && w.scenario.rules.close_ranged_casualty_gaps &&
                          d.projectile && !r->ranged_gap_since && !r->loose_skirmish &&
                          r->formation.shape == FormationShape::Rectangle &&
                          u->troop == UnitTroop::Infantry && u->platform == BattlePlatform::None)
@@ -1989,6 +1993,7 @@ void UpdateMorale(World &w) {
             r.panic_loss_count = count;
             r.calm_counter = 0;
             r.route.clear();
+            r.fortress_transit.reset();
             r.decision_tick = 0;
             r.decision_until = 0;
             if (r.order &&

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "World.h"
+#include <set>
 #include <string_view>
 
 namespace battle {
@@ -14,6 +15,7 @@ bool ValidateFortressEquipment(const World &);
 bool CanClaimFortressEquipment(const World &, const Command &);
 bool CanOperateFortressEquipment(const World &, const Command &);
 class NavigationService;
+void PlanFortressRam(World &, const NavigationService &, const std::set<RegimentId> &player_regiments);
 enum class FortressPickupStatus : uint8_t { Ready, NeedInfantry, SignalBlocked, Unavailable };
 FortressPickupStatus AssessFortressPickup(const World &, const Command &);
 Status HandleFortressEquipmentCommand(World &, const Command &, const NavigationService *nav = nullptr);

@@ -5,6 +5,7 @@
 #include "RegimentGameModules.h"
 #include "RegimentOfficerOrders.h"
 #include "battle/Control.h"
+#include "battle/Formation.h"
 #include "battle/FortressSiege.h"
 #include "RegimentMissionScenario.h"
 #include "battle/Simulation.h"
@@ -204,18 +205,21 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
         const float GateRoof = battle::MarchFortressGateWalkHeight(Fort);
         const battle::Vec3 GateCenter{.5f * (Gate.min_x + Gate.max_x), Fort.center.y, 0.f};
         const auto& Command = *Scenario.command_setup;
-        int32 ArchersOnGate = 0, CatapultCount = 0, ArcherCompanies = 0, FixedBallistas = 0;
+        int32 ArchersOnGate = 0, CatapultCount = 0, ArcherCompanies = 0, FixedBallistas = 0, MeleeRegiments = 0;
+        int32 PersianFootBowmen = 0;
         TSet<uint64> ArtilleryGroups;
         TSet<FVector> FiringStations;
+        std::vector<std::pair<battle::Pose, battle::FormationFootprint>> AttackerDeployments;
         for (const auto& Post : Scenario.regiments)
         {
             if (Post.wall_detachment)
                 TestTrue(TEXT("Garrison post IDs are beyond player-editable roster IDs"),
                     Post.id.value > MissionRosterCapacity);
-            int32 Bows = 0, Engines = 0, Other = 0;
+            int32 Bows = 0, Engines = 0, Other = 0, MeleeFoot = 0, Figures = 0;
             for (const auto& Unit : Scenario.units)
                 if (Unit.regiment == Post.id)
                 {
+                    ++Figures;
                     if (Unit.platform == battle::BattlePlatform::Catapult)
                         ++Engines;
                     else if (Unit.platform == battle::BattlePlatform::Ballista)
@@ -224,17 +228,29 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
                     else if (Unit.archer && Unit.ranged_weapon == battle::RangedWeapon::Bow)
                     {
                         ++Bows;
+                        PersianFootBowmen += Post.team == AttackingTeam && Unit.platform == battle::BattlePlatform::None &&
+                            Unit.troop != battle::UnitTroop::Mounted;
                         const auto& At = Unit.pose.position;
                         ArchersOnGate += Post.wall_detachment && Post.team != AttackingTeam &&
                             FMath::IsNearlyEqual(At.z, GateRoof, .005f) &&
                             At.x > Gate.min_x && At.x < Gate.max_x && At.y > Gate.min_y && At.y < Gate.max_y;
                     }
                     else
+                    {
                         ++Other;
+                        MeleeFoot += Unit.platform == battle::BattlePlatform::None &&
+                            Unit.troop != battle::UnitTroop::Mounted && !Unit.archer;
+                    }
                 }
             if (Post.team != AttackingTeam)
                 continue;
             ArcherCompanies += Bows >= 25 && Other <= 3 && Engines == 0;
+            MeleeRegiments += MeleeFoot >= 25 && MeleeFoot > Figures / 2 && Engines == 0;
+            const auto Footprint = battle::Footprint(Post.formation, uint32(Figures));
+            for (const auto& [OtherPose, OtherFootprint] : AttackerDeployments)
+                TestFalse(TEXT("Persian formations start in distinct deployment areas"),
+                    battle::RectanglesOverlap(Post.pose, Footprint, OtherPose, OtherFootprint));
+            AttackerDeployments.emplace_back(Post.pose, Footprint);
             if (!Engines)
                 continue;
             CatapultCount += Engines;
@@ -260,6 +276,8 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
             }
         }
         TestEqual(TEXT("Persia has a dedicated foot bow company"), ArcherCompanies, 1);
+        TestEqual(TEXT("Persia deploys 70 foot bowmen"), PersianFootBowmen, 70);
+        TestEqual(TEXT("Persia has five melee infantry regiments"), MeleeRegiments, 5);
         TestEqual(TEXT("Persia deploys two separate catapults"), CatapultCount, 2);
         TestEqual(TEXT("The batteries have separate command groups"), ArtilleryGroups.Num(), 2);
         TestEqual(TEXT("The batteries occupy different firing stations"), FiringStations.Num(), 2);

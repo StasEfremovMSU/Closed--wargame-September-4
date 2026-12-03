@@ -1,5 +1,6 @@
 #include "battle/Officers.h"
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
 #include "battle/Control.h"
 #include "battle/command/Services.h"
 #include "FieldCombat.h"
@@ -694,6 +695,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         if (w.scenario.rules.regiment_tactics && o.type == OrderType::Withdraw)
             o.point = r->rally_point;
         r->order = o;
+        if (UpdateFortressTransit(w, *r, &nav))
+            r->order->maneuver_group = 0;
         if (o.type == OrderType::FallBack && !r->order->facing && PreserveFallbackFacing(w, *r, o.point))
             r->order->facing = r->pose.yaw;
         r->pursuit_target = {};
@@ -727,6 +730,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             shared_maneuver[FindRegiment(w, id) - w.regiments.data()] = true;
     }
     for (auto &r : w.regiments) {
+        if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick)
+            r.fortress_transit.reset();
+        else if (UpdateFortressTransit(w, r))
+            continue;
         if (r.wall_detachment) {
             if (r.order && r.order->status == OrderStatus::Active)
                 r.order->status = OrderStatus::Completed;

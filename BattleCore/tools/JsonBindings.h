@@ -555,6 +555,8 @@ inline void from_json(const nlohmann::json &j, MarchLane &lane) {
     lane.yield_to = j.value("yield_to", RegimentId{});
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ArtillerySupply, pose, status, route, waypoint, replan_tick, destination)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(FortressTransit, segment, order, entry, exit, destination,
+                                   best_remaining_m, progress_tick)
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);
     j["units"] = r.units;
@@ -563,6 +565,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j["waypoint"] = r.waypoint;
     if (r.march_lane)
         j["march_lane"] = *r.march_lane;
+    if (r.fortress_transit)
+        j["fortress_transit"] = *r.fortress_transit;
     if (r.artillery_supply)
         j["artillery_supply"] = *r.artillery_supply;
     if (r.siege_target)
@@ -682,6 +686,9 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.march_lane.reset();
     if (const auto lane = j.find("march_lane"); lane != j.end())
         r.march_lane = lane->get<MarchLane>();
+    r.fortress_transit.reset();
+    if (const auto transit = j.find("fortress_transit"); transit != j.end())
+        r.fortress_transit = transit->get<FortressTransit>();
     if (j.contains("retreat_waypoint"))
         r.retreat_waypoint = j.at("retreat_waypoint").get<Vec3>();
     if (!j.at("order").is_null())

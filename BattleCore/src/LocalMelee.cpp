@@ -528,6 +528,9 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
         if (j == i || j >= first_blocker)
             continue;
         const auto &other = world_.units[j];
+        // A soldier on the gate roof does not occupy the doorway below.
+        if (world_.scenario.fortress && std::abs(from.z - start_[j].z) > 1.8f)
+            continue;
         if (regiment && regiment->panic && Team(other) == regiment->team &&
             other.control != ControlMode::PlayerControlled && other.platform == BattlePlatform::None) {
             const auto *other_regiment = unit_regiments_[j];

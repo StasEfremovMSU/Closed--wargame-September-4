@@ -8,6 +8,8 @@
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
 #include "battle/Officers.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
@@ -384,6 +386,99 @@ bool FRegimentRedoubtManeuverTest::RunTest(const FString&)
         Pending, Sequence, Navigation);
     TestTrue(TEXT("The officer sends the previewed destination"), Pending.size() == 1 &&
         Pending.front().command.order.point == Route.Goal.position);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFortressManeuverTest, "RegimentBattle.ManeuverOrder.FortressGate",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFortressManeuverTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    auto Scenario = MakeOfficerOrderWorld().scenario;
+    battle::MarchFortress Fort{{10.f, 0.f, 0.f}, 10.f, 12.f, .8f, 4.8f};
+    Fort.defending_team = 1;
+    Scenario.fortress = Fort;
+    Scenario.siege_segments = battle::MarchFortressSegments(Fort);
+    for (const auto& Segment : Scenario.siege_segments)
+        Scenario.obstacles.push_back(Segment.bounds);
+    const auto Piers = battle::MarchFortressGatePiers(Fort);
+    Scenario.obstacles.insert(Scenario.obstacles.end(), Piers.begin(), Piers.end());
+    for (const auto Position : battle::MarchFortressTowers(Fort))
+    {
+        const float HalfWidth = battle::MarchFortressTowerHalfWidth(Fort);
+        Scenario.obstacles.push_back({Position.x - HalfWidth, Position.y - HalfWidth,
+            Position.x + HalfWidth, Position.y + HalfWidth, false, battle::TerrainFeature::Barrier});
+    }
+    for (auto& Regiment : Scenario.regiments)
+    {
+        if (Regiment.id.value == 2)
+            Regiment.pose.position = {30.f, 24.f, 0.f};
+        else
+        {
+            Regiment.team = 0;
+            Regiment.formation.spacing_m = 4.f;
+            Regiment.pose.position = {-18.f, Regiment.id.value == 1 ? -5.f : 5.f, 0.f};
+        }
+        for (auto& Unit : Scenario.units)
+            if (Unit.regiment == Regiment.id)
+                Unit.pose = Regiment.pose;
+    }
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The fortress maneuver fixture is valid"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    const battle::FlatNavigationService Navigation;
+    if (!TestTrue(TEXT("The first officer takes command"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
+        return false;
+
+    const battle::Vec3 FirstGoal{11.f, -5.f, 0.f};
+    const auto Closed = PreviewManeuver(World, Navigation, {1}, FirstGoal, {}, false, false, {}, true);
+    TestTrue(TEXT("An intact gate blocks the move"), Closed.size() == 1 && !Closed.front().bReachable);
+    if (!TestTrue(TEXT("The defending gate opens"),
+        battle::DamageSiegeSegment(World, battle::FortressGateSegment(World), {10}, battle::SiegeGateHits)))
+        return false;
+
+    const auto First = PreviewManeuver(World, Navigation, {1}, FirstGoal, {}, false, false, {}, true);
+    if (!TestTrue(TEXT("The formed regiment can plot a move through the open gate"),
+        First.size() == 1 && First.front().bReachable && First.front().Path.size() > 1))
+        return false;
+    TestTrue(TEXT("The preview keeps the chosen destination and frontage"),
+        First.front().Path.back().position == FirstGoal && !First.front().Columns);
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    QueueManeuver(World, First, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+        Pending, Sequence, Navigation);
+    if (!TestTrue(TEXT("The officer sends the move through the gate"), Pending.size() == 1 &&
+        Pending.front().command.order.point == FirstGoal && !Pending.front().command.order.move_columns))
+        return false;
+
+    if (!TestTrue(TEXT("The second officer takes command"), battle::AcquireControl(World, {30}) == battle::Status::Ok))
+        return false;
+    {
+        auto Yard = World;
+        battle::FindRegiment(Yard, {3})->pose.position = {6.f, -5.f, 0.f};
+        const battle::Vec3 YardGoal{16.f, -5.f, 0.f};
+        auto Crossing = PreviewManeuver(Yard, Navigation, {3}, YardGoal, {}, false, false, Pending, true);
+        if (!TestTrue(TEXT("The second regiment can march across the courtyard"),
+            Crossing.size() == 1 && Crossing.front().bReachable))
+            return false;
+        CheckManeuverConflicts(Yard, Navigation, Crossing, battle::OrderType::MoveTo,
+            battle::MovementPace::Walk, Pending);
+        TestTrue(TEXT("A courtyard march cannot cross the reserved arrival footprint"),
+            !Crossing.front().bReachable && Crossing.front().TrafficConflict &&
+            Crossing.front().TrafficConflict->Other == battle::RegimentId{1});
+    }
+    auto Occupied = PreviewManeuver(World, Navigation, {3}, FirstGoal, {}, false, false, Pending, true);
+    QueueManeuver(World, Occupied, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+        Pending, Sequence, Navigation);
+    TestEqual(TEXT("An already reserved destination remains blocked"), Pending.size(), size_t(1));
+    const battle::Vec3 SecondGoal{11.f, 5.f, 0.f};
+    auto Distinct = PreviewManeuver(World, Navigation, {3}, SecondGoal, {}, false, false, Pending, true);
+    QueueManeuver(World, Distinct, battle::OrderType::MoveTo, battle::MovementPace::Walk,
+        Pending, Sequence, Navigation);
+    TestTrue(TEXT("A second regiment can reserve a distinct destination via the same gate"),
+        Pending.size() == 2 && Pending.back().command.order.point == SecondGoal);
     return !HasAnyErrors();
 }
 

@@ -1,5 +1,6 @@
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
+#include "battle/FortressSiege.h"
 #include "battle/Control.h"
 #include "CavalryTuning.h"
 #include "LocalMelee.h"
@@ -1445,6 +1446,160 @@ Pose EscortStation(const World &w, const RegimentState &r, const UnitState &memb
 }
 } // namespace
 
+static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact) {
+    auto &transit = *regiment.fortress_transit;
+    if (std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
+            return ally.team == regiment.team && !ally.units.empty() && ally.fortress_transit &&
+                ally.fortress_transit->segment == transit.segment && ally.fortress_transit->order < transit.order;
+        })) {
+        transit.progress_tick = world.tick;
+        return;
+    }
+    const auto channel = transit.exit - transit.entry;
+    const float length = Length(channel);
+    const auto axis = channel * (1.f / length);
+    const auto lateral = Vec3{-axis.y, axis.x, 0.f};
+    const auto &bounds = world.scenario.siege_segments[transit.segment - 1].bounds;
+    const float width = std::abs(lateral.x) * (bounds.max_x - bounds.min_x) +
+                        std::abs(lateral.y) * (bounds.max_y - bounds.min_y);
+    const float body_radius = regiment.formation.body_radius_m;
+    const float lane_gap = width >= 4.f * body_radius + .6f ? body_radius + .16f : 0.f;
+    const float holding_distance = std::max(2.f, body_radius * 4.f + .5f);
+    const float headway = body_radius * 2.f + .35f;
+    const auto lane_index = [&](float offset) { return lane_gap > 0.f && offset > 0.f ? 1u : 0u; };
+    const auto lane_offset = [&](unsigned index) { return index ? lane_gap : -lane_gap; };
+    std::array<UnitId, 2> next_in_file{};
+    std::array<bool, 2> entry_occupied{};
+    std::array<float, 2> approach_distance{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+    const auto eligible = [&](const UnitState &unit) {
+        return unit.alive && unit.control != ControlMode::PlayerControlled && !IsSiegeEquipmentCrew(world, unit.id);
+    };
+    // Let each waiting rank move to the approach line, then admit the closest
+    // figure on either file only after the preceding figure has made room.
+    for (const auto id : regiment.units) {
+        const auto &unit = *FindUnit(world, id);
+        if (!eligible(unit))
+            continue;
+        const auto from = unit.pose.position - transit.entry;
+        const float along = Dot(from, axis);
+        const float offset = Dot(from, lateral);
+        const auto index = lane_index(offset);
+        if (along >= -.025f && along < headway && std::abs(offset - lane_offset(index)) < headway)
+            entry_occupied[index] = true;
+        if (along < -.025f || (along < headway && std::abs(offset - lane_offset(index)) >= .07f)) {
+            const float distance = std::hypot(along, offset - lane_offset(index));
+            if (distance < approach_distance[index]) {
+                approach_distance[index] = distance;
+                next_in_file[index] = id;
+            }
+        }
+    }
+    const float pace = PaceMultiplier(world, regiment);
+    const float fatigue = 1.f - .35f * regiment.fatigue;
+    const auto posts = BuildFormationSlots(regiment.formation, transit.destination, uint32_t(regiment.slots.size()));
+    // Keep the files straight past the jamb. Give them room to fan out without
+    // either head immediately cutting across the other at the end of the tunnel.
+    float clear_run = std::max(2.f, 4.f * body_radius);
+    for (const auto post : posts)
+        clear_run = std::min(clear_run, std::max(0.f, Dot(post.position - transit.exit, axis) - .1f));
+    float remaining = 0.f;
+    bool cleared = true;
+    for (const auto id : regiment.units) {
+        auto &unit = *FindUnit(world, id);
+        if (!eligible(unit) || unit.slot_index >= posts.size())
+            continue;
+        const auto radius = contact ? contact->BodyRadius(unit) : body_radius;
+        const auto from = unit.pose.position;
+        const auto offset = Dot(from - transit.entry, lateral);
+        // Two lanes only when both bodies and the jamb clearance fit. Once in the
+        // passage, keep to the same lane until the whole body clears the exit.
+        const auto index = lane_index(offset);
+        const auto lane = lateral * lane_offset(index);
+        const float along = Dot(from - transit.entry, axis);
+        const auto entry = transit.entry + lane;
+        const auto mouth = transit.exit + lane;
+        const auto clear_point = mouth + axis * clear_run;
+        const auto exit = UnitTerrainLimit(world, mouth, clear_point, radius) >= 1.f ? clear_point : mouth;
+        const bool crossed = Dot(from - exit, axis) >= -.025f;
+        const bool in_file = along >= -.025f && std::abs(offset - lane_offset(index)) < .07f;
+        if (crossed && unit.slot != posts[unit.slot_index]) {
+            // Fill the foremost posts first. A parked rear rank would obstruct
+            // all later arrivals assigned to ranks farther from the doorway.
+            UnitState *available = &unit;
+            auto preference = [&](const UnitState &figure) {
+                const auto post = posts[figure.slot_index].position - exit;
+                return std::pair{Dot(post, axis), -std::abs(Dot(post, lateral))};
+            };
+            for (const auto member : regiment.units) {
+                auto &other = *FindUnit(world, member);
+                if (eligible(other) && other.slot_index < posts.size() && other.slot != posts[other.slot_index] &&
+                    preference(other) > preference(*available))
+                    available = &other;
+            }
+            std::swap(unit.slot_index, available->slot_index);
+        }
+        const auto station = posts[unit.slot_index].position;
+        auto target = station;
+        if (!crossed) {
+            if (in_file || along >= headway)
+                target = exit;
+            else if (next_in_file[index] == id && (!entry_occupied[index] || along >= -.025f))
+                target = UnitTerrainLimit(world, from, entry, radius) >= 1.f ? entry :
+                    transit.entry - axis * .1f + lateral * offset;
+            else
+                target = from + axis * std::max(0.f, -holding_distance - along);
+        }
+        remaining += crossed ? Distance(from, station) : Distance(exit, station) +
+            (in_file ? Distance(from, exit) : length + Distance(from, entry));
+        cleared = cleared && crossed;
+        unit.slot = {target, transit.destination.yaw};
+        if (contact && contact->HoldForWindup(unit))
+            continue;
+        const float speed = RankRefillSpeed(unit, pace, fatigue, regiment.disordered,
+                                            1.f - .35f * regiment.artillery_pressure);
+        auto destination = Towards(from, target, speed * dt);
+        if (world.scenario.hill)
+            destination = from + (destination - from) * HillUphillSpeedMultiplier(
+                *world.scenario.hill, from, destination, unit.troop, speed);
+        destination = Towards(from, target, Distance(from, destination) *
+            TerrainSpeedMultiplier(from, destination, world.scenario.obstacles, unit.troop, speed));
+        destination = from + (destination - from) * UnitTerrainLimit(world, from, destination, radius);
+        if (contact) {
+            unit.pose.position = contact->Constrain(unit, destination, in_file && !crossed ? 0.f : speed, dt);
+        } else {
+            const FormationFootprint body{2.f * radius, 2.f * radius};
+            const float clear = FormationMotionLimit(world, regiment, {from, 0.f},
+                                                      {destination, 0.f}, body);
+            unit.pose.position = from + (destination - from) * clear;
+        }
+        const auto travel = unit.pose.position - from;
+        if (Length(travel) > .001f)
+            unit.pose.yaw = std::atan2(travel.y, travel.x);
+    }
+    if (cleared) {
+        regiment.pose = transit.destination;
+        regiment.slots = BuildFormationSlots(regiment.formation, regiment.pose, uint32_t(regiment.units.size()));
+        auto members = RankMembers(world, regiment);
+        MatchNearestSlots(regiment.slots, members);
+        PrioritizeRanks(world, regiment, members);
+        for (size_t i = 0; i < members.size(); ++i) {
+            members[i]->slot_index = uint32_t(i);
+            members[i]->slot = regiment.slots[i];
+        }
+        regiment.fortress_transit.reset();
+        regiment.decision_tick = 0;
+        return;
+    }
+    if (remaining < transit.best_remaining_m - .1f) {
+        transit.best_remaining_m = remaining;
+        transit.progress_tick = world.tick;
+    } else if (world.tick - transit.progress_tick >= 200) {
+        regiment.order->status = OrderStatus::Failed;
+        regiment.fortress_transit.reset();
+        regiment.decision_tick = 0;
+    }
+}
+
 void AdvanceFormations(World &w, float dt) {
     CompleteDeployments(w);
     std::optional<LocalMelee> contact;
@@ -1521,6 +1676,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         auto &r = w.regiments[index];
         if (r.wall_detachment || r.units.empty())
             continue;
+        if (r.fortress_transit) {
+            AdvanceFortressTransit(w, r, dt, contact);
+            continue;
+        }
         const bool deploying = IsDeploying(w, r);
         const bool disordered = regiment_tactics && r.disordered;
         const auto &lead = *FindUnit(w, r.units.front());

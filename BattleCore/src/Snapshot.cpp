@@ -248,6 +248,15 @@ Result<World> Restore(const Snapshot &s) {
                 if (!Finite(point))
                     return bad("invalid march detour point");
         }
+        if (const auto &transit = r.fortress_transit; transit &&
+            (!transit->segment || transit->segment > w.siege_segments.size() ||
+             SiegeSegmentIntact(w, transit->segment) || !transit->order ||
+             !r.order || r.order->id != transit->order || r.order->type != OrderType::MoveTo ||
+             r.order->status != OrderStatus::Active || r.order->point != transit->destination.position ||
+             !Finite(transit->entry) || !Finite(transit->exit) || transit->entry == transit->exit ||
+             !Finite(transit->destination) || !std::isfinite(transit->best_remaining_m) ||
+             transit->best_remaining_m < 0.f || transit->progress_tick > w.tick))
+            return bad("invalid fortress transit");
         for (auto id : r.units) {
             auto *u = FindUnit(w, id);
             if (!u || !u->alive || u->regiment != r.id || u->slot_index >= r.slots.size() ||
@@ -635,6 +644,16 @@ uint64_t StateHash(const World &w) {
         for (auto p : r.route)
             h.pose(p);
         h.n(r.waypoint);
+        if (const auto &transit = r.fortress_transit) {
+            h.text("fortress transit");
+            h.n(transit->segment);
+            h.n(transit->order.value);
+            h.vec(transit->entry);
+            h.vec(transit->exit);
+            h.pose(transit->destination);
+            h.f(transit->best_remaining_m);
+            h.n(transit->progress_tick);
+        }
         if (r.march_lane) {
             const auto &lane = *r.march_lane;
             h.text("march lane");

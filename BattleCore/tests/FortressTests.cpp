@@ -426,6 +426,7 @@ TEST_CASE("fortress.autonomous attackers keep a firing battery back and send inf
     auto created = CreateWorld(scenario, 321);
     REQUIRE(created);
     auto &world = created.value;
+    world.siege_equipment.clear();
     REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
     for (const auto id : {RegimentId{2}, RegimentId{3}, RegimentId{4}}) {
         Order advance;
@@ -463,6 +464,159 @@ TEST_CASE("fortress.autonomous attackers keep a firing battery back and send inf
     CHECK(stone_launches >= 5);
     CHECK(breaches == 1);
     CHECK(both_crossed);
+}
+
+TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
+    bool player_egress = false;
+    bool cancel = false;
+    SUBCASE("autonomous ingress") {}
+    SUBCASE("ordered egress") { player_egress = true; }
+    SUBCASE("replacement order stops the passage") { player_egress = cancel = true; }
+    auto scenario = test::Duel(24);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.units.erase(scenario.units.begin(), scenario.units.begin() + 23);
+    InstallFortress(scenario);
+    const auto west = scenario.obstacles[2];
+    const Obstacle gate{-2.93f, -1.46f, 2.93f, 1.46f, false};
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({gate.min_x, west.min_y, gate.max_x, gate.min_y, false});
+    scenario.obstacles.push_back(gate);
+    scenario.obstacles.push_back({gate.min_x, gate.max_y, gate.max_x, west.max_y, false});
+    scenario.siege_segments.push_back({gate, SiegeSegmentKind::Gate});
+    scenario.regiments[0].pose = {{0.f, 0.f, 4.8f}, Pi};
+    scenario.regiments[0].wall_detachment = true;
+    scenario.regiments[0].speed = 0.f;
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.units[0].speed = 0.f;
+    for (unsigned index = 0; index < 2; ++index) {
+        auto defender = scenario.units.front();
+        defender.id = {101 + index};
+        defender.pose.position.y = index ? .66f : -.66f;
+        scenario.units.push_back(defender);
+    }
+    scenario.regiments[1].team = player_egress ? 0 : 1;
+    scenario.regiments[1].pose = {{player_egress ? 10.f : -12.f, 4.f, 0.f}, player_egress ? Pi : 0.f};
+    scenario.regiments[1].formation = {.columns = 6, .spacing_m = 1.7f, .body_radius_m = .45f};
+    for (auto &unit : std::span(scenario.units).subspan(1, 24)) {
+        unit.pose = scenario.regiments[1].pose;
+        unit.speed = 3.f;
+    }
+    // Independent attacker opens the gate, so the marching regiment can be a defender.
+    UnitSpec sapper;
+    sapper.id = {100};
+    sapper.independent_team = 1;
+    sapper.pose.position = {-28.f, 15.f, 0.f};
+    scenario.units.push_back(sapper);
+    scenario.officers.push_back({{1}, sapper.id, 1});
+    auto created = CreateWorld(scenario, 460);
+    REQUIRE(created);
+    auto &world = created.value;
+    const Pose opposite_side{{player_egress ? -14.f : 10.f, -3.f, 0.f}, player_egress ? Pi : 0.f};
+    CHECK(FindFortressTransitRoute(world, *FindRegiment(world, {2}), opposite_side).status == Status::NoPath);
+    REQUIRE(DamageSiegeSegment(world, 1, sapper.id, SiegeGateHits));
+    CHECK(FindFortressTransitRoute(world, *FindRegiment(world, {2}), opposite_side).status == Status::Ok);
+    if (player_egress) {
+        Order advance;
+        advance.recipient = {2};
+        advance.type = OrderType::MoveTo;
+        advance.point = {-14.f, -3.f, 0.f};
+        advance.priority = PlayerOrderPriority;
+        advance.player_direct = true;
+        REQUIRE(SubmitOrder(world, advance) == Status::Ok);
+    }
+    const GridNavigationService nav(world.scenario.obstacles, .8f, 120, 70, {-40.f, -28.f, 0.f});
+    const auto all_crossed = [&] {
+        return std::ranges::all_of(std::span(world.units).subspan(1, 24), [&](const UnitState &unit) {
+            return unit.alive && (player_egress ? unit.pose.position.x < -4.f : unit.pose.position.x > 4.f);
+        });
+    };
+    const auto assembled = [&] {
+        const auto &regiment = *FindRegiment(world, {2});
+        return !regiment.fortress_transit &&
+            (player_egress ? regiment.pose.position.x < -4.f : regiment.pose.position.x > 4.f);
+    };
+    bool restored_midpassage = false;
+    for (unsigned tick = 0; tick < 1600 && !assembled(); ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        if (!restored_midpassage && std::ranges::any_of(std::span(world.units).subspan(1, 24),
+                [](const UnitState &unit) { return std::abs(unit.pose.position.x) < 1.f; })) {
+            REQUIRE(FindRegiment(world, {2})->fortress_transit);
+            const auto saved = nlohmann::json(Capture(world)).get<Snapshot>();
+            auto restored = Restore(saved);
+            REQUIRE(restored);
+            CHECK(StateHash(restored.value) == StateHash(world));
+            world = std::move(restored.value);
+            restored_midpassage = true;
+            if (cancel) {
+                Order hold;
+                hold.recipient = {2};
+                hold.type = OrderType::HoldLine;
+                hold.priority = PlayerOrderPriority;
+                hold.player_direct = true;
+                REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+                for (unsigned wait = 0; wait < 80; ++wait)
+                    REQUIRE(Step(world, {}, {}, nav));
+                const auto &regiment = *FindRegiment(world, {2});
+                REQUIRE(regiment.order);
+                CHECK(regiment.order->type == OrderType::HoldLine);
+                CHECK_FALSE(regiment.fortress_transit);
+                CHECK_FALSE(all_crossed());
+                CHECK(Restore(nlohmann::json(Capture(world)).get<Snapshot>()));
+                return;
+            }
+        }
+    }
+    CHECK(restored_midpassage);
+    CAPTURE(player_egress);
+    CAPTURE(std::ranges::count_if(std::span(world.units).subspan(1, 24), [&](const UnitState &unit) {
+        return player_egress ? unit.pose.position.x < -4.f : unit.pose.position.x > 4.f;
+    }));
+    CHECK(all_crossed());
+    CHECK(assembled());
+    CHECK(FindRegiment(world, {2})->units.size() == 24);
+}
+
+TEST_CASE("fortress.autonomous companies can use separate breaches at the same time") {
+    auto scenario = test::Duel(12);
+    InstallFortress(scenario);
+    const auto west = scenario.obstacles[2];
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    const Obstacle south{west.min_x, -8.f, west.max_x, -5.f, false};
+    const Obstacle north{west.min_x, 5.f, west.max_x, 8.f, false};
+    scenario.siege_segments = {{south, SiegeSegmentKind::Wall}, {north, SiegeSegmentKind::Wall}};
+    scenario.obstacles.push_back({west.min_x, west.min_y, west.max_x, south.min_y, false});
+    scenario.obstacles.push_back({west.min_x, south.max_y, west.max_x, north.min_y, false});
+    scenario.obstacles.push_back({west.min_x, north.max_y, west.max_x, west.max_y, false});
+    for (auto &regiment : scenario.regiments) {
+        regiment.team = 1;
+        regiment.formation.columns = 4;
+        regiment.pose = {{-13.f, regiment.id.value == 1 ? -6.5f : 6.5f, 0.f}, 0.f};
+    }
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    UnitSpec defender;
+    defender.id = {100};
+    defender.independent_team = 0;
+    defender.pose.position = {30.f, 18.f, 0.f};
+    defender.speed = 0.f;
+    scenario.units.push_back(defender);
+    scenario.officers.push_back({{1}, defender.id, 1});
+    auto created = CreateWorld(scenario, 460);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, 1, {1}, SiegeWallHits));
+    REQUIRE(DamageSiegeSegment(world, 2, {1}, SiegeWallHits));
+    const GridNavigationService nav(world.scenario.obstacles, .8f, 100, 70, {-40.f, -28.f, 0.f});
+    bool simultaneous = false;
+    for (unsigned tick = 0; tick < 180 && !simultaneous; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        simultaneous = std::ranges::any_of(std::span(world.units).first(12), [](const auto &unit) {
+            return std::abs(unit.pose.position.x) < .8f && unit.pose.position.y < -5.f;
+        }) && std::ranges::any_of(std::span(world.units).subspan(12, 12), [](const auto &unit) {
+            return std::abs(unit.pose.position.x) < .8f && unit.pose.position.y > 5.f;
+        });
+    }
+    CHECK(simultaneous);
 }
 
 TEST_CASE("fortress.AI replenishes a gate roof with a compatible courtyard reserve after the doors breach") {

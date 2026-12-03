@@ -4581,7 +4581,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             Mode == ERegimentPlayerOrder::Withdraw || Mode == ERegimentPlayerOrder::Cover ? Point : Begin,
             Session->DragAnchor && Mode != ERegimentPlayerOrder::Withdraw && Mode != ERegimentPlayerOrder::Cover
                 ? std::optional{Point} : std::nullopt,
-            Mode == ERegimentPlayerOrder::GroupManeuver, Mode == ERegimentPlayerOrder::Withdraw, Session->PendingCommands);
+            Mode == ERegimentPlayerOrder::GroupManeuver, Mode == ERegimentPlayerOrder::Withdraw, Session->PendingCommands,
+            Mode == ERegimentPlayerOrder::Maneuver);
         if (Mode == ERegimentPlayerOrder::Withdraw)
             for (auto& Route : Routes)
                 if (battle::Dot(Route.Goal.position - Route.Start.position, battle::Forward(Route.Start.yaw)) >= 0.f)

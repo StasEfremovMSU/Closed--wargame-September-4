@@ -266,6 +266,7 @@ void Emit(World &world, const RegimentState &regiment, std::string reason,
 }
 
 void ClearManeuver(RegimentState &regiment) {
+    regiment.fortress_transit.reset();
     regiment.route.clear();
     regiment.waypoint = 0;
     regiment.retreat_waypoint.reset();
