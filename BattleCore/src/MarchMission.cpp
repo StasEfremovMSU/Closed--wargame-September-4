@@ -527,8 +527,13 @@ MarchFortress MarchFortressLayout(MarchField field, MarchTerrain terrain) {
     // Keep the outside bastions and the route around them on smaller boards.
     const float scale = std::clamp(std::min(field.HalfWidth() / 40.f, field.HalfHeight() / (marcello ? 25.f : 10.f)), 0.f, 1.f);
     MarchFortress fort{{.44f * field.HalfWidth(), 0.f, 0.f}, half_x, half_y, .8f * scale, 4.8f * scale};
-    if (marcello)
+    if (marcello) {
         fort.gate_y_offset = 7.f * scale;
+        // Stage the second ladder on the northern infantry's approach, clear of the gate road.
+        const float west = fort.center.x - fort.half_width;
+        const float offset = std::min(43.f, .65f * field.HalfWidth());
+        fort.additional_attack_ladder = {west - offset, fort.center.y + .92f * half_y, fort.center.z};
+    }
     constexpr std::array<Vec3, 4> outward{{{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}}};
     for (std::size_t i = 0; i < outward.size(); ++i) {
         auto wall = fort.center + outward[i] * (i < 2 ? half_x : half_y);
@@ -682,9 +687,10 @@ std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
         add(-26.f, -8.5f, -10.f, -7.5f, F::StoneWall, true);
         add(-26.f, -15.f, -25.f, -8.5f, F::StoneWall, true);
         add(-17.f, 8.f, -4.f, 9.f, F::StoneWall, true);
-        add(-17.f, 9.f, -16.f, 15.f, F::StoneWall, true);
+        // A company carrying a ladder needs room to pass between the north return and bank.
+        add(-17.f, 9.f, -16.f, 12.f, F::StoneWall, true);
         add(-30.f, -35.f, -5.f, -16.f, F::RedoubtRamp);
-        add(-13.f, 16.f, -5.f, 28.f, F::RedoubtBank);
+        add(-13.f, 20.f, -5.f, 32.f, F::RedoubtBank);
         add(-43.f, -2.7f, -20.f, 2.7f, F::Road);
         add(-23.f, 1.8f, -19.f, 4.6f, F::Road);
         add(-21.f, 2.5f, -11.f, 5.2f, F::Road);

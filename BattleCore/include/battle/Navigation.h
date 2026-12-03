@@ -77,7 +77,7 @@ PathResult FindAttackRoute(const NavigationService &, const World &, const Regim
 PathResult FindSupportRoute(const NavigationService &, const World &, const RegimentState &,
                             Vec3 goal, RegimentId excluded = {});
 PathResult FindFormationRoute(const NavigationService &, const World &, const RegimentState &,
-                              Pose goal, bool preserve_facing = false);
+                              Pose goal, bool preserve_facing = false, bool ram_escort = false);
 bool FormationRouteSegmentClear(const World &, const RegimentState &, Pose goal);
 bool CanContinueFormationMarch(const World &, const RegimentState &, Pose waypoint,
                                std::optional<Pose> player_destination = std::nullopt);

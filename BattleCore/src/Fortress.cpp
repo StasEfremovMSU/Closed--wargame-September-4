@@ -1,5 +1,6 @@
 #include "Fortress.h"
 #include "LocalMelee.h"
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
@@ -260,9 +261,6 @@ public:
         descend_ = RouteToDeck(true);
     }
 
-    bool HasCourtyardEnemy() const { return !courtyard_.empty(); }
-    bool HasDeckEnemy() const { return !garrison_.empty(); }
-
     DeckDestination ClearLadderFoot(Vec3 from, float radius, unsigned file) const {
         const float clearance = 3.f * radius + .15f;
         const auto foot = std::ranges::min_element(fort_.ladder_feet, {}, [&](Vec3 point) {
@@ -277,15 +275,108 @@ public:
         return {goal, Distance(from, goal), false};
     }
 
-    const UnitState *GroundEnemy(Vec3 from, float radius) const {
+    const UnitState *BowTarget(const UnitState &unit, Vec3 from, FireDiscipline discipline,
+                               const LocalMelee *contact) const {
+        if (!HasProjectileAmmunition(world_, unit) || (contact && contact->DaggerDrawn(unit)))
+            return nullptr;
         const UnitState *best = nullptr;
-        float distance = NoRoute;
-        for (const auto *enemy : courtyard_) {
-            const auto point = enemy->pose.position;
-            const auto gap = Distance(from, point);
-            if (gap < distance && UnitTerrainLimit(world_, from, point, radius) >= 1.f) {
+        float nearest = unit.weapon.range * (discipline == FireDiscipline::Conserve ? .5f : 1.f);
+        for (const auto &enemies : {std::span(courtyard_), std::span(garrison_)}) {
+            for (const auto *enemy : enemies) {
+                const auto point = enemy->pose.position;
+                const auto gap = Distance(from, point);
+                if (gap > nearest || (best && gap >= nearest) ||
+                    (contact && !contact->RangedTargetAllowed(*enemy, unit.skirmisher)) ||
+                    EvaluateTerrainShot(from, point, world_.scenario.obstacles).blocked ||
+                    !FortressAllowsShot(world_, from, point) ||
+                    (world_.scenario.hill && !HillHasLineOfSight(*world_.scenario.hill, from, point)))
+                    continue;
                 best = enemy;
-                distance = gap;
+                nearest = gap;
+            }
+        }
+        return best;
+    }
+
+    DeckDestination ChooseGround(Vec3 from, float radius, const UnitState *ordered_target = nullptr) const {
+        DeckDestination best;
+        std::vector<std::pair<Vec3, float>> blocked;
+        const auto clear = [&](Vec3 a, Vec3 b) { return UnitTerrainLimit(world_, a, b, radius) >= 1.f; };
+        const auto consider = [&](Vec3 point, DeckDestination onward) {
+            const float distance = Distance(from, point);
+            if (distance + onward.distance >= best.distance)
+                return;
+            if (distance <= EndpointTolerance && onward.climbing)
+                best = onward;
+            else if (clear(from, point))
+                best = {point, distance + onward.distance, false};
+            else
+                blocked.emplace_back(point, onward.distance);
+        };
+        const auto consider_enemy = [&](const UnitState &enemy) {
+            auto point = enemy.pose.position;
+            point.z = fort_.center.z;
+            consider(point, {point, 0.f, false});
+        };
+        if (ordered_target) {
+            consider_enemy(*ordered_target);
+        } else {
+            for (const auto *enemy : courtyard_)
+                consider_enemy(*enemy);
+            for (size_t i = 0; i < ends_.size(); ++i)
+                if (OnGround(ends_[i]) && advance_[i].distance != NoRoute)
+                    consider(ends_[i], advance_[i]);
+        }
+
+        std::erase_if(blocked, [&](const auto &goal) {
+            return Distance(from, goal.first) + goal.second >= best.distance;
+        });
+        if (blocked.empty())
+            return best;
+
+        // Route around movement barriers using corners with clearance for the whole body.
+        std::vector<Vec3> corners;
+        std::vector<DeckDestination> approach;
+        const float margin = radius + .035f;
+        for (const auto &box : world_.scenario.obstacles) {
+            if (!TerrainBlocksMovement(box))
+                continue;
+            for (float x : {box.min_x - margin, box.max_x + margin}) {
+                for (float y : {box.min_y - margin, box.max_y + margin}) {
+                    const Vec3 point{x, y, fort_.center.z};
+                    if (!InFortressCourtyard(fort_, point) || !clear(point, point))
+                        continue;
+                    corners.push_back(point);
+                    approach.push_back(clear(from, point) ? DeckDestination{point, Distance(from, point), false} :
+                                                            DeckDestination{});
+                }
+            }
+        }
+        std::vector<bool> visited(corners.size());
+        for (;;) {
+            size_t nearest = corners.size();
+            float distance = best.distance;
+            for (size_t i = 0; i < corners.size(); ++i) {
+                if (!visited[i] && approach[i].distance < distance) {
+                    nearest = i;
+                    distance = approach[i].distance;
+                }
+            }
+            if (nearest == corners.size())
+                break;
+            visited[nearest] = true;
+            const auto corner = corners[nearest];
+            const auto first = approach[nearest].point;
+            const bool at_first = Distance(from, first) <= EndpointTolerance;
+            for (const auto &[goal, onward] : blocked) {
+                const float total = distance + Distance(corner, goal) + onward;
+                if (total < best.distance && clear(corner, goal))
+                    best = {at_first ? goal : first, total, false};
+            }
+            for (size_t i = 0; i < corners.size(); ++i) {
+                const float total = distance + Distance(corner, corners[i]);
+                if (!visited[i] && total < approach[i].distance && total < best.distance && clear(corner, corners[i]))
+                    approach[i] = {at_first ? corners[i] : first, total, false};
             }
         }
         return best;
@@ -303,8 +394,16 @@ public:
             const auto fraction = (from.z - link.lower.z) / (link.upper.z - link.lower.z);
             if (Distance(from, link.lower + (link.upper - link.lower) * fraction) > EndpointTolerance)
                 continue;
-            const auto landing = descend || !link.connected ? link.lower : link.upper;
-            return {landing, Distance(from, landing), true};
+            if (!link.connected)
+                return {link.lower, Distance(from, link.lower), true};
+            // Either endpoint can lead toward a defender. Use the remaining route
+            // cost to avoid turning the soldier around on every other rung.
+            for (const size_t end : {2 * i, 2 * i + 1}) {
+                const float distance = Distance(from, ends_[end]) + route[end].distance;
+                if (distance < best.distance)
+                    best = {ends_[end], distance, true};
+            }
+            return best;
         }
         if (!descend && !on_ground) {
             for (const auto *unit : garrison_) {
@@ -332,7 +431,7 @@ public:
     bool OnGround(Vec3 point) const { return point.z <= fort_.center.z; }
 
     bool SameDeck(Vec3 a, Vec3 b) const {
-        return a.z > fort_.center.z && a.z == b.z && FortressDeckMeleePath(world_, a, b);
+        return !OnGround(a) && !OnGround(b) && FortressDeckMeleePath(world_, a, b);
     }
 
 private:
@@ -383,17 +482,11 @@ float CourtyardBodyRadius(const RegimentState &regiment, const UnitState &unit, 
     return contact ? contact->BodyRadius(unit) : regiment.formation.body_radius_m;
 }
 
-DeckDestination CourtyardEnemy(const DeckRoutes &routes, Vec3 from, float radius, bool use_ladder) {
-    if (!routes.OnGround(from))
-        return routes.Choose(from, radius, !routes.HasDeckEnemy());
-    if (use_ladder && routes.HasDeckEnemy()) {
-        const auto goal = routes.Choose(from, radius, false);
-        if (goal.distance != NoRoute)
-            return goal;
-    }
-    if (const auto *target = routes.GroundEnemy(from, radius))
-        return {target->pose.position, Distance(from, target->pose.position), false};
-    return {};
+DeckDestination CourtyardEnemy(const DeckRoutes &routes, Vec3 from, float radius) {
+    if (routes.OnGround(from))
+        return routes.ChooseGround(from, radius);
+    const auto goal = routes.Choose(from, radius, false);
+    return goal.distance != NoRoute ? goal : routes.Choose(from, radius, true);
 }
 
 void MoveCourtyardFile(World &world, UnitState &unit, const DeckRoutes &routes, DeckDestination goal,
@@ -443,8 +536,7 @@ void AdvanceIncomingCourtyardFiles(World &world, const RegimentState &regiment, 
         auto &unit = *FindUnit(world, id);
         const auto from = unit.pose.position;
         const float radius = CourtyardBodyRadius(regiment, unit, contact);
-        auto goal = CourtyardEnemy(routes, from, radius, !routes.HasCourtyardEnemy() ||
-                                   (regiment.units.size() > 1 && unit.slot_index % 2));
+        auto goal = CourtyardEnemy(routes, from, radius);
         if (goal.distance == NoRoute && routes.OnGround(from))
             goal = {unit.slot.position, Distance(from, unit.slot.position), false};
         MoveCourtyardFile(world, unit, routes, goal, radius, dt, contact);
@@ -479,7 +571,6 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
         moved[&regiment - world.regiments.data()] = true;
         Vec3 center{};
         unsigned grounded = 0;
-        unsigned file = 0;
         for (const auto id : regiment.units) {
             auto &unit = *FindUnit(world, id);
             if (!eligible(unit))
@@ -488,25 +579,35 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
             const bool on_ground = routes->OnGround(from);
             const float radius = CourtyardBodyRadius(regiment, unit, contact);
             DeckDestination goal;
+            bool keep_bow_post = false;
             if (!on_ground)
-                goal = routes->Choose(from, radius, returning || !routes->HasDeckEnemy());
+                goal = returning || targeted ? routes->Choose(from, radius, true) : CourtyardEnemy(*routes, from, radius);
             else if (returning)
                 goal = routes->ClearLadderFoot(from, radius, unit.slot_index);
             else if (targeted && (!unit.archer || regiment.order->type == OrderType::MeleeAssault))
-                goal = {targeted->pose.position, Distance(from, targeted->pose.position), false};
+                goal = routes->ChooseGround(from, radius, targeted);
             else if (autonomous && !unit.archer) {
-                const bool stairs = !routes->HasCourtyardEnemy() || (regiment.units.size() > 1 && file % 2);
-                ++file;
-                goal = CourtyardEnemy(*routes, from, radius, stairs);
+                goal = CourtyardEnemy(*routes, from, radius);
             } else if (autonomous && unit.archer) {
-                // Transit finishes once the last file clears the passage. Bows
-                // still moving to their courtyard posts must clear the approach
-                // for the next company before settling to fire.
-                goal = {unit.slot.position, Distance(from, unit.slot.position), false};
+                const auto post = unit.slot.position;
+                const auto discipline = regiment.fire_discipline;
+                const auto *at_post = routes->BowTarget(unit, post, discipline, contact);
+                const auto *in_range = at_post ? at_post : routes->BowTarget(unit, from, discipline, contact);
+                if (at_post || discipline == FireDiscipline::Cease) {
+                    // Finish clearing the gate lane if the assigned post supports fire.
+                    goal = {post, Distance(from, post), false};
+                    keep_bow_post = true;
+                } else if (!in_range) {
+                    goal = CourtyardEnemy(*routes, from, radius);
+                }
+                if (in_range) {
+                    const auto aim = in_range->pose.position - from;
+                    unit.pose.yaw = std::atan2(aim.y, aim.x);
+                }
             }
             MoveCourtyardFile(world, unit, *routes, goal, radius, dt, contact);
             if ((autonomous || targeted) && unit.slot_index < regiment.slots.size()) {
-                if (!autonomous || !unit.archer)
+                if (!keep_bow_post)
                     unit.slot = regiment.slots[unit.slot_index] = unit.pose;
                 if (unit.control == ControlMode::Returning)
                     unit.control = ControlMode::FormationControlled;

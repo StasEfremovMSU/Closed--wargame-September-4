@@ -1,17 +1,19 @@
 #include "battle/FortressEquipment.h"
 
 #include "Fortress.h"
+#include "LocalMelee.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include <limits>
+#include <tuple>
 
 namespace battle {
 namespace {
 constexpr float CommandRange = 8.f;
 constexpr float CrewRange = 11.f;
-constexpr float RamDistance = 2.9f;
+constexpr float RamDistance = 3.f;
 constexpr float PlacementRadius = 3.2f;
 constexpr float EquipmentSpeed = 1.5f;
 constexpr float EquipmentStep = EquipmentSpeed * .05f;
@@ -20,13 +22,14 @@ constexpr float StationTolerance = .6f;
 constexpr Tick PickupTimeout = 2400;
 constexpr Tick RamRetryTicks = 80;
 constexpr float EquipmentRecruitRange = 35.f;
+constexpr float LadderAssaultRange = 18.f;
 constexpr int EquipmentOrderPriority = PlayerOrderPriority - 1;
 constexpr Tick RamWithdrawalTimeout = 240;
 constexpr float RamWithdrawalTurnStep = .10f;
 // FortRam's mesh origin is behind its bounding-box centre.
 constexpr float RamFrontM = 2.98f;
 constexpr float RamRearM = 2.16f;
-constexpr FormationFootprint RamWithdrawalFootprint{2.28f, RamFrontM + RamRearM};
+constexpr FormationFootprint RamFootprint{2.28f, RamFrontM + RamRearM};
 constexpr float RamWithdrawalStepM = .105f;
 constexpr float RamParkingShoulder = 3.5f;
 
@@ -254,6 +257,13 @@ Operation LadderOperation(const World &w, uint32_t id) {
     return {id, {center + outward * SiegeExteriorLadderRunM, std::atan2(-outward.y, -outward.x)}};
 }
 
+bool ReservedLadderWall(const World &w, const SiegeEquipmentState &ladder, uint32_t segment) {
+    return std::ranges::any_of(w.siege_equipment, [&](const SiegeEquipmentState &other) {
+        return &other != &ladder && other.kind == SiegeEquipmentKind::Ladder &&
+            other.phase != SiegeEquipmentPhase::Parked && other.siege_segment == segment;
+    });
+}
+
 std::optional<Operation> FindOperation(const World &w, const SiegeEquipmentState &equipment) {
     if (!w.scenario.fortress || equipment.phase != SiegeEquipmentPhase::Carrying)
         return {};
@@ -271,7 +281,8 @@ std::optional<Operation> FindOperation(const World &w, const SiegeEquipmentState
     float nearest = PlacementRadius;
     for (uint32_t id = 1; id <= segments.size(); ++id) {
         const auto &segment = segments[id - 1];
-        if (segment.kind != SiegeSegmentKind::Wall || !SiegeSegmentIntact(w, id))
+        if (segment.kind != SiegeSegmentKind::Wall || !SiegeSegmentIntact(w, id) ||
+            ReservedLadderWall(w, equipment, id))
             continue;
         const auto operation = LadderOperation(w, id);
         const auto outward = WallOutward(fort, segment.bounds);
@@ -386,39 +397,163 @@ Pose RamFootprintPose(Pose pose) {
     return pose;
 }
 
-bool ClearRamWithdrawalGround(const World &world, Pose origin, Pose destination) {
+bool ClearRamGround(const World &world, Pose origin, Pose destination) {
     const auto from = RamFootprintPose(origin);
     const auto to = RamFootprintPose(destination);
     if (const auto &field = world.scenario.field_bounds) {
-        const auto depth = RamWithdrawalFootprint.depth_m * .5f;
-        const auto width = RamWithdrawalFootprint.width_m * .5f;
+        const auto depth = RamFootprint.depth_m * .5f;
+        const auto width = RamFootprint.width_m * .5f;
         const auto radius = std::hypot(depth, width);
         if (std::abs(to.position.x) + radius > field->half_width_m ||
             std::abs(to.position.y) + radius > field->half_height_m)
             return false;
     }
-    return GroundSweep(world, from, to, RamWithdrawalFootprint) >= .999f;
+    return GroundSweep(world, from, to, RamFootprint) >= .999f;
 }
 
-bool ClearRamWithdrawalBodies(const World &world, const SiegeEquipmentState &ram, Pose origin, Pose destination) {
-    const auto from = RamFootprintPose(origin);
+FormationFootprint RamTrafficBody(const World &world, const UnitState &unit) {
+    if (unit.platform != BattlePlatform::None)
+        return {2.f, 2.f};
+    if (unit.troop == UnitTroop::Mounted)
+        return {1.f, 1.6f};
+    const auto *regiment = FindRegiment(world, unit.regiment);
+    const float width = regiment ? 2.f * regiment->formation.body_radius_m : .55f;
+    return {width, width};
+}
+
+bool InRamTraffic(const SiegeEquipmentState &ram, const UnitState &unit) {
+    return unit.alive && std::abs(unit.pose.position.z - ram.pose.position.z) <= .8f &&
+        std::ranges::find(ram.crew, unit.id) == ram.crew.end();
+}
+
+bool RamTouchesUnit(Pose from, Pose to, const UnitState &unit, FormationFootprint body) {
+    const float reach = 3.f + .5f * std::hypot(body.width_m, body.depth_m) + Distance(from.position, to.position);
+    return Distance(unit.pose.position, from.position) <= reach &&
+        SweepLimit(from, to, RamFootprint, unit.pose, body) < .999f;
+}
+
+bool ClearRamTraffic(const World &world, const SiegeEquipmentState &ram, Pose destination, bool enemies_only = false) {
+    const auto from = RamFootprintPose(ram.pose);
     const auto to = RamFootprintPose(destination);
+    const auto *crew_regiment = FindRegiment(world, ram.crew_regiment);
     for (const auto &unit : world.units) {
-        if (!unit.alive || std::abs(unit.pose.position.z - from.position.z) > .8f ||
-            std::ranges::find(ram.crew, unit.id) != ram.crew.end())
+        if (!InRamTraffic(ram, unit) ||
+            (enemies_only && crew_regiment && UnitTeam(world, unit) == crew_regiment->team))
             continue;
-        const float reach = unit.platform == BattlePlatform::None ? .55f : 2.f;
-        if (Distance(unit.pose.position, from.position) > reach + 3.f + Distance(from.position, to.position))
+        const auto body = RamTrafficBody(world, unit);
+        if (!RamTouchesUnit(from, to, unit, body))
             continue;
-        const FormationFootprint body{reach, reach};
-        if (SweepLimit(from, to, RamWithdrawalFootprint, unit.pose, body) >= .999f)
-            continue;
-        if (RectanglesOverlap(from, RamWithdrawalFootprint, unit.pose, body) &&
-            Dot(destination.position - origin.position, from.position - unit.pose.position) >= 0.f)
-            continue; // An officer already touching the device must be able to let it move away.
+        if (RectanglesOverlap(from, RamFootprint, unit.pose, body) &&
+            !RectanglesOverlap(to, RamFootprint, unit.pose, body) &&
+            std::abs(std::remainder(to.yaw - from.yaw, 2.f * Pi)) < .00001f)
+            continue; // An existing overlap may be resolved by moving away.
         return false;
     }
     return true;
+}
+
+bool SidestepRamFile(World &world, const SiegeEquipmentState &ram, UnitId first, int32_t team, Vec3 step,
+                     std::vector<UnitId> &yielded) {
+    std::vector<UnitId> file{first};
+    for (size_t i = 0; i < file.size(); ++i) {
+        const auto &unit = *FindUnit(world, file[i]);
+        const auto body = RamTrafficBody(world, unit);
+        const Pose to{unit.pose.position + step, unit.pose.yaw};
+        if (const auto &bounds = world.scenario.field_bounds) {
+            const auto inset = TerrainFieldInset(*bounds, to.yaw, .5f * body.depth_m, .5f * body.width_m);
+            if (std::abs(to.position.x) > inset.x || std::abs(to.position.y) > inset.y)
+                return false;
+        }
+        if (GroundSweep(world, unit.pose, to, body) < .999f)
+            return false;
+        for (const auto &other : world.units) {
+            if (!other.alive || other.id == unit.id || std::abs(other.pose.position.z - to.position.z) > .8f)
+                continue;
+            const auto offset = unit.pose.position - other.pose.position;
+            const auto other_body = RamTrafficBody(world, other);
+            if (Length(offset) > .5f * (std::hypot(body.width_m, body.depth_m) +
+                                        std::hypot(other_body.width_m, other_body.depth_m)) + Length(step))
+                continue;
+            if (SweepLimit(unit.pose, to, body, other.pose, other_body) >= .999f ||
+                (RectanglesOverlap(unit.pose, body, other.pose, other_body) && Dot(offset, step) >= 0.f) ||
+                std::ranges::find(file, other.id) != file.end())
+                continue;
+            if (!InRamTraffic(ram, other) || UnitTeam(world, other) != team ||
+                std::ranges::find(yielded, other.id) != yielded.end())
+                return false;
+            file.push_back(other.id);
+        }
+    }
+    // Move the entire contacted file by the same increment so its bodies keep their spacing.
+    for (const auto id : file) {
+        auto &unit = *FindUnit(world, id);
+        unit.pose.position = unit.pose.position + step;
+    }
+    yielded.insert(yielded.end(), file.begin(), file.end());
+    return true;
+}
+
+void YieldForRam(World &world, const SiegeEquipmentState &ram, Pose destination) {
+    const auto *crew_regiment = FindRegiment(world, ram.crew_regiment);
+    if (!crew_regiment)
+        return;
+    const auto from = RamFootprintPose(ram.pose);
+    const auto to = RamFootprintPose(destination);
+    const auto forward = Forward(to.yaw);
+    const auto right = Right(to.yaw);
+    constexpr float SidestepM = .18f;
+    std::vector<std::pair<float, UnitId>> yielding;
+    for (const auto &unit : world.units) {
+        if (!InRamTraffic(ram, unit) || UnitTeam(world, unit) != crew_regiment->team)
+            continue;
+        if (RamTouchesUnit(from, to, unit, RamTrafficBody(world, unit)))
+            yielding.emplace_back(-std::abs(Dot(unit.pose.position - to.position, right)), unit.id);
+    }
+    // Move the people nearest the outside first, leaving room for the rest of the file.
+    std::ranges::sort(yielding);
+    std::vector<UnitId> yielded;
+    for (const auto &[distance, id] : yielding) {
+        if (std::ranges::find(yielded, id) != yielded.end())
+            continue;
+        const auto &unit = *FindUnit(world, id);
+        const auto offset = unit.pose.position - to.position;
+        const auto side = right * (Dot(offset, right) < 0.f ? -1.f : 1.f);
+        const auto end = forward * (Dot(offset, forward) < 0.f ? -1.f : 1.f);
+        for (const auto direction : {side, (side + end) * .707107f, end, (side - end) * .707107f})
+            if (SidestepRamFile(world, ram, id, crew_regiment->team, direction * SidestepM, yielded))
+                break;
+    }
+}
+
+bool AdvanceRamPose(World &world, SiegeEquipmentState &ram, Pose next) {
+    if (!ClearRamGround(world, ram.pose, next) || !ClearRamTraffic(world, ram, next, true))
+        return false;
+    YieldForRam(world, ram, next);
+    if (!ClearRamTraffic(world, ram, next))
+        return false;
+    ram.pose = next;
+    return true;
+}
+
+void CarryRam(World &world, SiegeEquipmentState &ram, const RegimentState &regiment) {
+    auto goal = regiment.pose.position + Forward(regiment.pose.yaw) * CarryOffset;
+    goal.z = 0.f;
+    float heading = regiment.pose.yaw;
+    if (AutonomousRam(ram) && ram.approach_order) {
+        if (const auto operation = FindOperation(world, ram);
+            operation && ClearRamGround(world, {ram.pose.position, operation->pose.yaw}, operation->pose)) {
+            goal = operation->pose.position;
+            heading = operation->pose.yaw;
+        }
+    }
+    const auto delta = goal - ram.pose.position;
+    const float distance = Length(delta);
+    const auto turn = std::remainder(heading - ram.pose.yaw, 2.f * Pi);
+    const float yaw = std::abs(turn) <= RamWithdrawalTurnStep ? heading
+        : ram.pose.yaw + std::copysign(RamWithdrawalTurnStep, turn);
+    const auto step = distance > EquipmentStep ? delta * (EquipmentStep / distance) : delta;
+    const Pose next{distance <= EquipmentStep ? goal : ram.pose.position + step, yaw};
+    AdvanceRamPose(world, ram, next);
 }
 
 Pose RamWithdrawalStep(Pose pose, Pose target) {
@@ -430,7 +565,7 @@ Pose RamWithdrawalStep(Pose pose, Pose target) {
     return gap <= RamWithdrawalStepM ? target : Pose{pose.position + delta * (RamWithdrawalStepM / gap), target.yaw};
 }
 
-std::optional<Pose> FindRamWithdrawal(const World &world, const SiegeEquipmentState &ram, bool wait_for_allies) {
+std::optional<Pose> FindRamWithdrawal(const World &world, const SiegeEquipmentState &ram, bool allow_enemy_blocked) {
     const auto &gate = world.scenario.siege_segments[ram.siege_segment - 1].bounds;
     const float center_y = .5f * (gate.min_y + gate.max_y);
     std::optional<Pose> fallback;
@@ -442,26 +577,24 @@ std::optional<Pose> FindRamWithdrawal(const World &world, const SiegeEquipmentSt
             const Pose destination{point, yaw};
             const Pose turned{ram.pose.position, yaw};
             bool turn_ground_clear = true;
-            bool turn_bodies_clear = true;
-            auto turn = ram.pose;
-            while (turn != turned) {
-                const auto next = RamWithdrawalStep(turn, turned);
-                turn_ground_clear &= ClearRamWithdrawalGround(world, turn, next);
+            bool turn_enemies_clear = true;
+            auto trial = ram;
+            while (trial.pose != turned) {
+                const auto next = RamWithdrawalStep(trial.pose, turned);
+                turn_ground_clear &= ClearRamGround(world, trial.pose, next);
                 if (!turn_ground_clear)
                     break;
-                if (turn_bodies_clear)
-                    turn_bodies_clear = ClearRamWithdrawalBodies(world, ram, turn, next);
-                turn = next;
+                turn_enemies_clear &= ClearRamTraffic(world, trial, next, true);
+                trial.pose = next;
             }
-            if (!turn_ground_clear || !ClearRamWithdrawalGround(world, turned, destination))
+            if (!turn_ground_clear || !ClearRamGround(world, turned, destination))
                 continue;
             if (!fallback)
                 fallback = destination;
-            if (turn_bodies_clear && ClearRamWithdrawalBodies(world, ram, turned, destination) &&
-                ClearRamWithdrawalBodies(world, ram, destination, destination))
+            if (turn_enemies_clear && ClearRamTraffic(world, trial, destination, true))
                 return destination;
         }
-    return wait_for_allies ? fallback : std::nullopt;
+    return allow_enemy_blocked ? fallback : std::nullopt;
 }
 
 void FinishRamWithdrawal(World &world, SiegeEquipmentState &ram) {
@@ -532,13 +665,12 @@ void AdvanceRamWithdrawal(World &world, SiegeEquipmentState &ram) {
             ram.withdrawal_target = FindRamWithdrawal(world, ram, true);
         if (ram.withdrawal_target) {
             const auto next = RamWithdrawalStep(ram.pose, *ram.withdrawal_target);
-            if (ClearRamWithdrawalGround(world, ram.pose, next) &&
-                ClearRamWithdrawalBodies(world, ram, ram.pose, next)) {
-                if (next == ram.pose) {
+            const bool arrived = next == ram.pose;
+            if (AdvanceRamPose(world, ram, next)) {
+                if (arrived) {
                     FinishRamWithdrawal(world, ram);
                     return;
                 }
-                ram.pose = next;
             } else if (world.tick % 20 == 0) {
                 if (const auto alternate = FindRamWithdrawal(world, ram, false))
                     ram.withdrawal_target = alternate;
@@ -546,6 +678,187 @@ void AdvanceRamWithdrawal(World &world, SiegeEquipmentState &ram) {
         }
     }
     MoveCrew(world, ram);
+}
+
+bool LadderOrdersOverride(const World &w, const RegimentState &regiment) {
+    const auto overrides = [&](const Order &order) {
+        const bool withdrawal = IsWithdrawing(order.type);
+        const bool player_order = order.player_direct || order.priority >= PlayerOrderPriority;
+        return (player_order || withdrawal) &&
+            (!order.expiry_tick || order.expiry_tick > w.tick) &&
+            (order.status == OrderStatus::Pending || order.status == OrderStatus::Active ||
+             (withdrawal && (order.status == OrderStatus::Completed ||
+                             (player_order && order.status == OrderStatus::Failed))));
+    };
+    return regiment.panic || regiment.following_officer || IsDeploying(w, regiment) ||
+        (regiment.order && overrides(*regiment.order)) ||
+        std::ranges::any_of(w.pending_orders, [&](const Order &order) {
+            return order.recipient == regiment.id && overrides(order);
+        });
+}
+
+bool RefillRaisingLadder(World &w, SiegeEquipmentState &ladder, const RegimentState &regiment) {
+    if (ladder.phase != SiegeEquipmentPhase::Raising || !AutonomousLadder(ladder) ||
+        !SiegeSegmentIntact(w, ladder.siege_segment) || LadderOrdersOverride(w, regiment))
+        return false;
+    auto replacements = ladder.crew;
+    for (size_t slot = 0; slot < CrewSize(ladder.kind); ++slot) {
+        const auto *carrier = FindUnit(w, ladder.crew[slot]);
+        if (carrier && carrier->alive && carrier->control == ControlMode::FormationControlled)
+            continue;
+        const auto station = CrewStation(ladder, slot);
+        float nearest = CrewRange;
+        UnitId reserve;
+        for (const auto id : regiment.units) {
+            const auto *soldier = FindUnit(w, id);
+            if (!soldier || !AvailableCrewMember(w, *soldier) || soldier->speed <= 0.f ||
+                soldier->pose.position.z != station.z || std::ranges::find(replacements, id) != replacements.end())
+                continue;
+            const auto distance = Distance(soldier->pose.position, station);
+            if (distance < nearest &&
+                GroundSweep(w, soldier->pose, {station, ladder.pose.yaw}, .45f) >= .999f) {
+                nearest = distance;
+                reserve = id;
+            }
+        }
+        if (!reserve)
+            return false;
+        replacements[slot] = reserve;
+    }
+    ladder.crew = replacements;
+    ladder.phase_started = w.tick;
+    return true;
+}
+
+bool EmplacedLadder(const World &w, const SiegeEquipmentState &equipment) {
+    return equipment.kind == SiegeEquipmentKind::Ladder && equipment.phase == SiegeEquipmentPhase::Emplaced &&
+        SiegeSegmentIntact(w, equipment.siege_segment);
+}
+
+Vec3 LadderTop(const World &w, const SiegeEquipmentState &ladder) {
+    return ladder.pose.position + Forward(ladder.pose.yaw) * SiegeExteriorLadderRunM +
+        Vec3{0.f, 0.f, w.scenario.fortress->walk_height};
+}
+
+Vec3 LadderLane(const SiegeEquipmentState &ladder, size_t slot) {
+    return Right(ladder.pose.yaw) * (slot == 0 ? -.38f : .38f);
+}
+
+bool AtLadderDeckLevel(const World &w, Vec3 point) {
+    const auto &fort = *w.scenario.fortress;
+    return std::abs(point.z - fort.center.z - fort.walk_height) <= .05f;
+}
+
+bool LadderInfantry(const UnitState &unit) {
+    return unit.alive && unit.control == ControlMode::FormationControlled &&
+        unit.troop != UnitTroop::Mounted && unit.platform == BattlePlatform::None &&
+        !unit.archer && !unit.skirmisher && !unit.skirmisher_returning;
+}
+
+const SiegeEquipmentState *SupportingAssaultLadder(const World &w, const UnitState &unit) {
+    if (!w.scenario.fortress || !LadderInfantry(unit) || !AtLadderDeckLevel(w, unit.pose.position) ||
+        !CanStandOnFortressDeck(w, unit.pose.position))
+        return nullptr;
+    const auto *regiment = FindRegiment(w, unit.regiment);
+    if (!regiment || !IsSiegeAttacker(w, regiment->team) || regiment->wall_detachment ||
+        InFortressCourtyard(*w.scenario.fortress, regiment->pose.position) || LadderOrdersOverride(w, *regiment))
+        return nullptr;
+    const SiegeEquipmentState *best = nullptr;
+    float nearest = std::numeric_limits<float>::max();
+    for (const auto &ladder : w.siege_equipment) {
+        if (!EmplacedLadder(w, ladder))
+            continue;
+        const auto top = LadderTop(w, ladder);
+        const auto distance = Distance(unit.pose.position, top);
+        if (distance < nearest && FortressDeckMeleePath(w, unit.pose.position, top)) {
+            nearest = distance;
+            best = &ladder;
+        }
+    }
+    return best;
+}
+
+bool LadderBodyBlocks(const World &w, const UnitState &soldier, Vec3 next, bool standing = false) {
+    return std::ranges::any_of(w.units, [&](const UnitState &other) {
+        if (&other == &soldier || !other.alive)
+            return false;
+        const auto distance = Distance(other.pose.position, next);
+        return distance < .52f &&
+            (standing || distance + .001f < Distance(other.pose.position, soldier.pose.position));
+    });
+}
+
+Vec3 LadderClimbStep(Vec3 from, Vec3 toward, float step) {
+    const auto offset = toward - from;
+    const auto gap = Length(offset);
+    return gap <= step ? toward : from + offset * (step / gap);
+}
+
+std::optional<Vec3> ClearLadderLanding(const World &w, const SiegeEquipmentState &ladder, size_t slot,
+                                      const UnitState &soldier, Vec3 top, float step) {
+    const auto &fort = *w.scenario.fortress;
+    const auto position = soldier.pose.position;
+    const auto forward = Forward(ladder.pose.yaw);
+    const auto outward = Right(ladder.pose.yaw) * (slot == 0 ? -1.f : 1.f);
+    const float shoulder = std::max(.15f, fort.wall_half_thickness - .28f) - .025f;
+    // Land on the deck beside a defender holding the rail instead of passing through them.
+    for (float lateral : {0.f, .25f, .5f, .75f, 1.f, -.25f, -.5f}) {
+        for (float depth : {0.f, shoulder, -shoulder}) {
+            const auto destination = top + outward * lateral + forward * depth;
+            if (!CanStandOnFortressDeck(w, destination) || !FortressDeckMeleePath(w, top, destination) ||
+                LadderBodyBlocks(w, soldier, destination, true))
+                continue;
+            const auto next = LadderClimbStep(position, destination, step);
+            if (!LadderBodyBlocks(w, soldier, next))
+                return next;
+        }
+    }
+    return {};
+}
+
+void AdvanceLadderDeckInfantry(World &w) {
+    for (auto &soldier : w.units) {
+        const auto *ladder = SupportingAssaultLadder(w, soldier);
+        if (!ladder)
+            continue;
+        const auto position = soldier.pose.position;
+        const auto top = LadderTop(w, *ladder);
+        const auto side = Right(ladder->pose.yaw);
+        const auto lateral = Dot(position - top, side);
+        const auto clear = side * (lateral < 0.f ? -1.f : 1.f);
+        const auto advance = [&](Vec3 next) {
+            if (!CanStandOnFortressDeck(w, next) || !FortressDeckMeleePath(w, position, next) ||
+                LadderBodyBlocks(w, soldier, next))
+                return false;
+            soldier.pose.position = next;
+            const auto travel = next - position;
+            soldier.pose.yaw = std::atan2(travel.y, travel.x);
+            return true;
+        };
+        const auto step = .05f * soldier.speed;
+        if (std::abs(lateral) < 1.15f && advance(position + clear * step))
+            continue;
+        const UnitState *target = nullptr;
+        float closest = 16.f;
+        for (const auto &guard : w.units) {
+            if (!guard.alive || UnitTeam(w, guard) != w.scenario.fortress->defending_team ||
+                !AtLadderDeckLevel(w, guard.pose.position))
+                continue;
+            const float distance = Distance(position, guard.pose.position);
+            if (distance < closest && FortressDeckMeleePath(w, position, guard.pose.position)) {
+                target = &guard;
+                closest = distance;
+            }
+        }
+        if (target) {
+            const auto offset = target->pose.position - position;
+            soldier.pose.yaw = std::atan2(offset.y, offset.x);
+            if (closest > 1.0f)
+                advance(position + offset * std::min(step / closest, 1.f));
+        } else if (std::abs(lateral) < 12.f) {
+            advance(position + clear * step);
+        }
+    }
 }
 
 void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment) {
@@ -561,54 +874,56 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment) {
     }
     const auto &fort = *w.scenario.fortress;
     const auto forward = Forward(equipment.pose.yaw);
-    const auto face = Right(equipment.pose.yaw);
-    const auto top = equipment.pose.position + forward * SiegeExteriorLadderRunM + Vec3{0.f, 0.f, fort.walk_height};
     for (size_t i = 0; i < CrewSize(equipment.kind); ++i) {
-        auto &soldier = *FindUnit(w, equipment.crew[i]);
-        if (!soldier.alive || soldier.control != ControlMode::FormationControlled)
-            continue;
-        const Tick age = w.tick - equipment.phase_started;
-        const Tick delay = Tick(i) * 13;
-        if (age <= delay + FortressAssaultClimbTicks) {
-            const auto start = equipment.pose.position - forward * .45f + face * (i == 0 ? -1.f : 1.f);
-            const auto rail = face * (i == 0 ? -.30f : .30f);
-            const auto foot = equipment.pose.position + rail;
-            const float crest_z = SiegeExteriorLadderWallRise(fort);
-            const auto crest = foot + forward * (SiegeExteriorLadderRunM - fort.wall_half_thickness) +
-                Vec3{0.f, 0.f, crest_z};
-            const auto end = top + rail;
-            const auto over_wall = end + Vec3{0.f, 0.f, crest_z - fort.walk_height};
-            const float climb = age > delay ? float(age - delay) / FortressAssaultClimbTicks : 0.f;
-            const float approach = std::clamp(climb / .15f, 0.f, 1.f);
-            const float up_rails = std::clamp((climb - .15f) / .60f, 0.f, 1.f);
-            const float cross_merlons = std::clamp((climb - .75f) / .15f, 0.f, 1.f);
-            const float land = std::clamp((climb - .90f) / .10f, 0.f, 1.f);
-            soldier.pose.position = start + (foot - start) * approach + (crest - foot) * up_rails +
-                (over_wall - crest) * cross_merlons + (end - over_wall) * land;
-            soldier.pose.yaw = equipment.pose.yaw;
+        auto &slot = equipment.crew[i];
+        auto *soldier = FindUnit(w, slot);
+        if (!soldier || !soldier->alive || soldier->control == ControlMode::PlayerControlled) {
+            slot = {};
             continue;
         }
-        const UnitState *target = nullptr;
-        float closest = 16.f;
-        for (const auto &guard : w.units) {
-            if (!guard.alive || UnitTeam(w, guard) != fort.defending_team ||
-                std::abs(guard.pose.position.z - fort.walk_height) > .08f ||
-                !CanStandOnFortressDeck(w, guard.pose.position))
+        const auto position = soldier->pose.position;
+        if (position.z == equipment.pose.position.z + fort.walk_height && CanStandOnFortressDeck(w, position) &&
+            FortressDeckMeleePath(w, position, position)) {
+            slot = {};
+            continue;
+        }
+        const auto lane = LadderLane(equipment, i);
+        const auto foot = equipment.pose.position + lane;
+        const auto top = LadderTop(w, equipment) + lane;
+        const auto *regiment = FindRegiment(w, soldier->regiment);
+        if (position.z <= foot.z) {
+            if (!regiment || !LadderInfantry(*soldier) || LadderOrdersOverride(w, *regiment) ||
+                regiment->fortress_transit ||
+                UnitTerrainLimit(w, position, foot, regiment->formation.body_radius_m) < .999f) {
+                slot = {};
                 continue;
-            const float distance = Distance(soldier.pose.position, guard.pose.position);
-            if (distance < closest && FortressDeckMeleePath(w, soldier.pose.position, guard.pose.position)) {
-                target = &guard;
-                closest = distance;
+            }
+            const auto delta = foot - position;
+            const auto gap = Length(delta);
+            const auto step = .05f * soldier->speed;
+            if (gap > .0001f) {
+                soldier->pose.position = gap <= step ? foot : position + delta * (step / gap);
+                soldier->pose.yaw = std::atan2(delta.y, delta.x);
+                continue;
             }
         }
-        if (!target)
-            continue;
-        const auto offset = target->pose.position - soldier.pose.position;
-        soldier.pose.yaw = std::atan2(offset.y, offset.x);
-        if (closest > 1.0f) {
-            const auto next = soldier.pose.position + offset * (.05f * soldier.speed / closest);
-            if (CanStandOnFortressDeck(w, next))
-                soldier.pose.position = next;
+        const float crest_rise = SiegeExteriorLadderWallRise(fort);
+        const float crest_xy = SiegeExteriorLadderRunM - fort.wall_half_thickness;
+        const auto crest = foot + forward * crest_xy + Vec3{0.f, 0.f, crest_rise};
+        const auto over_wall = top + Vec3{0.f, 0.f, crest_rise - fort.walk_height};
+        // The rail keeps the climber outside the stone until they can cross above the merlons.
+        const auto along = Dot(position - foot, forward);
+        const auto step = (Distance(foot, crest) + Distance(crest, over_wall) + Distance(over_wall, top)) /
+            float(FortressAssaultClimbTicks);
+        soldier->pose.yaw = equipment.pose.yaw;
+        if (along < crest_xy - .001f)
+            soldier->pose.position = LadderClimbStep(position, crest, step);
+        else if (position.z >= crest.z - .001f && along < SiegeExteriorLadderRunM - .001f)
+            soldier->pose.position = LadderClimbStep(position, over_wall, step);
+        else if (const auto next = ClearLadderLanding(w, equipment, i, *soldier, top, step)) {
+            soldier->pose.position = *next;
+            if (next->z == top.z)
+                slot = {};
         }
     }
 }
@@ -627,7 +942,7 @@ bool CanRecruitEquipmentCrew(const World &w, const RegimentState &regiment, cons
           regiment.order->priority >= EquipmentOrderPriority) &&
         AvailableCrewCount(w, regiment) >= CrewSize(device.kind) &&
         std::ranges::none_of(w.siege_equipment, [&](const auto &equipment) {
-            return equipment.crew_regiment == regiment.id;
+            return equipment.crew_regiment == regiment.id && equipment.phase != SiegeEquipmentPhase::Emplaced;
         }) && std::ranges::none_of(regiment.units, [&](UnitId id) {
             const auto *soldier = FindUnit(w, id);
             return soldier && (soldier->troop == UnitTroop::Mounted || soldier->platform != BattlePlatform::None);
@@ -661,7 +976,8 @@ void ParkAutonomousEquipment(World &w, SiegeEquipmentState &device) {
 }
 
 std::optional<Pose> FindEquipmentEscortApproach(const World &w, const NavigationService &nav,
-                                               const RegimentState &regiment, const Operation &operation) {
+                                               const RegimentState &regiment, const Operation &operation,
+                                               bool ram_escort = false) {
     const auto forward = Forward(operation.pose.yaw);
     const auto right = Right(operation.pose.yaw);
     for (float distance : {0.f, 1.2f, 2.4f})
@@ -670,7 +986,7 @@ std::optional<Pose> FindEquipmentEscortApproach(const World &w, const Navigation
             if (GroundSweep(w, {tool, operation.pose.yaw}, operation.pose, .70f) < .999f)
                 continue;
             const Pose destination{tool - forward * CarryOffset, operation.pose.yaw};
-            if (FindFormationRoute(nav, w, regiment, destination).status == Status::Ok)
+            if (FindFormationRoute(nav, w, regiment, destination, false, ram_escort).status == Status::Ok)
                 return destination;
         }
     return {};
@@ -680,7 +996,7 @@ std::vector<uint32_t> LadderTargets(const World &w, const SiegeEquipmentState &l
     std::vector<std::pair<float, uint32_t>> walls;
     for (uint32_t id = 1; id <= w.scenario.siege_segments.size(); ++id) {
         const auto &segment = w.scenario.siege_segments[id - 1];
-        if (segment.kind != SiegeSegmentKind::Wall || !SiegeSegmentIntact(w, id))
+        if (segment.kind != SiegeSegmentKind::Wall || !SiegeSegmentIntact(w, id) || ReservedLadderWall(w, ladder, id))
             continue;
         const auto operation = LadderOperation(w, id);
         const auto relative = ladder.pose.position - operation.pose.position;
@@ -692,6 +1008,56 @@ std::vector<uint32_t> LadderTargets(const World &w, const SiegeEquipmentState &l
     for (const auto &[distance, id] : walls)
         result.push_back(id);
     return result;
+}
+
+void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
+    struct Candidate {
+        float distance;
+        UnitId soldier;
+        size_t ladder;
+        size_t lane;
+    };
+    std::vector<Candidate> candidates;
+    for (size_t index = 0; index < w.siege_equipment.size(); ++index) {
+        const auto &ladder = w.siege_equipment[index];
+        if (!EmplacedLadder(w, ladder))
+            continue;
+        for (size_t lane = 0; lane < CrewSize(ladder.kind); ++lane) {
+            if (ladder.crew[lane])
+                continue;
+            const auto offset = LadderLane(ladder, lane);
+            const auto foot = ladder.pose.position + offset;
+            if (!CanStandOnFortressDeck(w, LadderTop(w, ladder) + offset))
+                continue;
+            for (const auto &regiment : w.regiments) {
+                if (!IsSiegeAttacker(w, regiment.team) || regiment.wall_detachment || regiment.fortress_transit ||
+                    players.contains(regiment.id) || LadderOrdersOverride(w, regiment) ||
+                    InFortressCourtyard(*w.scenario.fortress, regiment.pose.position) ||
+                    std::ranges::any_of(w.siege_equipment, [&](const SiegeEquipmentState &device) {
+                        return device.crew_regiment == regiment.id && device.phase != SiegeEquipmentPhase::Emplaced;
+                    }))
+                    continue;
+                for (const auto id : regiment.units) {
+                    const auto *soldier = FindUnit(w, id);
+                    if (!soldier || !LadderInfantry(*soldier) || soldier->pose.position.z != foot.z ||
+                        PickupOfficer(w, id) || IsSiegeEquipmentCrew(w, id))
+                        continue;
+                    const auto distance = Distance(soldier->pose.position, foot);
+                    if (distance < LadderAssaultRange &&
+                        UnitTerrainLimit(w, soldier->pose.position, foot, regiment.formation.body_radius_m) >= .999f)
+                        candidates.push_back({distance, id, index, lane});
+                }
+            }
+        }
+    }
+    std::ranges::sort(candidates, {}, [](const Candidate &candidate) {
+        return std::tuple{candidate.distance, candidate.soldier, candidate.ladder, candidate.lane};
+    });
+    for (const auto &candidate : candidates) {
+        auto &slot = w.siege_equipment[candidate.ladder].crew[candidate.lane];
+        if (!slot && !IsSiegeEquipmentCrew(w, candidate.soldier))
+            slot = candidate.soldier;
+    }
 }
 } // namespace
 
@@ -743,12 +1109,11 @@ void PlanFortressRam(World &w, const NavigationService &nav, const std::set<Regi
             return;
         }
         const auto operation = FindOperation(w, ram);
-        if (operation && CrewAtStations(w, ram) && GroundSweep(w, ram.pose, operation->pose, .70f) >= .999f &&
-            ram.approach_order) {
+        if (operation && ram.pose == operation->pose && CrewAtStations(w, ram) && ram.approach_order) {
             CancelEquipmentOrder(w, ram);
             StartEquipmentOperation(w, ram, *operation);
         } else if (!ram.approach_order) {
-            const auto destination = FindEquipmentEscortApproach(w, nav, *regiment, RamOperation(w, gate));
+            const auto destination = FindEquipmentEscortApproach(w, nav, *regiment, RamOperation(w, gate), true);
             if (!destination || !OrderEquipmentMovement(w, ram, regiment->id, *destination))
                 ParkAutonomousEquipment(w, ram);
         }
@@ -772,7 +1137,7 @@ void PlanFortressRam(World &w, const NavigationService &nav, const std::set<Regi
         const auto &regiment = *FindRegiment(w, id);
         const auto crew = distance <= CrewRange ? FindCrew(w, regiment, ram) : std::array<UnitId, 4>{};
         if (crew.front()) {
-            if (!FindEquipmentEscortApproach(w, nav, regiment, operation))
+            if (!FindEquipmentEscortApproach(w, nav, regiment, operation, true))
                 continue;
             ram.crew_regiment = id;
             ram.siege_segment = gate;
@@ -784,7 +1149,7 @@ void PlanFortressRam(World &w, const NavigationService &nav, const std::set<Regi
             continue;
         auto assembled = regiment;
         assembled.pose = *approach;
-        if (FindEquipmentEscortApproach(w, nav, assembled, operation) && OrderEquipmentMovement(w, ram, id, *approach)) {
+        if (FindEquipmentEscortApproach(w, nav, assembled, operation, true) && OrderEquipmentMovement(w, ram, id, *approach)) {
             ram.crew_regiment = id;
             ram.siege_segment = gate;
             ram.phase = SiegeEquipmentPhase::Approaching;
@@ -794,14 +1159,12 @@ void PlanFortressRam(World &w, const NavigationService &nav, const std::set<Regi
     }
 }
 
-void PlanFortressLadder(World &w, const NavigationService &nav, const std::set<RegimentId> &players) {
-    const auto found = std::ranges::find(w.siege_equipment, SiegeEquipmentKind::Ladder, &SiegeEquipmentState::kind);
-    if (found == w.siege_equipment.end())
-        return;
-    auto &ladder = *found;
+static void PlanLadderPlacement(World &w, const NavigationService &nav, const std::set<RegimentId> &players,
+                                SiegeEquipmentState &ladder) {
     if (AutonomousLadder(ladder)) {
         const auto *regiment = FindRegiment(w, ladder.crew_regiment);
         if (!regiment || regiment->panic || EquipmentPlayerOverride(*regiment, players) ||
+            (ladder.phase == SiegeEquipmentPhase::Raising && LadderOrdersOverride(w, *regiment)) ||
             !SiegeSegmentIntact(w, ladder.siege_segment)) {
             ParkAutonomousEquipment(w, ladder);
             return;
@@ -891,6 +1254,13 @@ void PlanFortressLadder(World &w, const NavigationService &nav, const std::set<R
     }
 }
 
+void PlanFortressLadder(World &w, const NavigationService &nav, const std::set<RegimentId> &players) {
+    for (auto &ladder : w.siege_equipment)
+        if (ladder.kind == SiegeEquipmentKind::Ladder)
+            PlanLadderPlacement(w, nav, players, ladder);
+    AdmitLadderAssault(w, players);
+}
+
 Vec3 ClearFortressRamApproach(const World &world, const NavigationService &nav,
                               const RegimentState &regiment, Pose staging) {
     const auto ram = std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
@@ -939,7 +1309,8 @@ Vec3 FortressRamClearanceGoal(const World &world, const RegimentState &regiment,
         return station;
     const auto ram = std::ranges::find_if(world.siege_equipment, [](const auto &equipment) {
         return equipment.kind == SiegeEquipmentKind::Ram &&
-            (equipment.phase == SiegeEquipmentPhase::Striking || equipment.phase == SiegeEquipmentPhase::Withdrawing);
+            (equipment.phase == SiegeEquipmentPhase::Carrying || equipment.phase == SiegeEquipmentPhase::Striking ||
+             equipment.phase == SiegeEquipmentPhase::Withdrawing);
     });
     if (ram == world.siege_equipment.end())
         return station;
@@ -947,7 +1318,29 @@ Vec3 FortressRamClearanceGoal(const World &world, const RegimentState &regiment,
     const auto right = Right(ram->pose.yaw);
     const float sideways = Dot(offset, right);
     const auto radius = regiment.formation.body_radius_m;
-    const float swing = std::hypot(.5f * RamWithdrawalFootprint.width_m, RamFrontM);
+    if (ram->phase == SiegeEquipmentPhase::Carrying) {
+        const auto forward = Forward(ram->pose.yaw);
+        const auto stationed = station - ram->pose.position;
+        const float side_at_station = Dot(stationed, right);
+        const float clearance = .5f * RamFootprint.width_m + radius + .8f;
+        const float along = Dot(offset, forward);
+        if (along < -RamRearM - 1.f || along > RamFrontM + 2.5f ||
+            std::abs(sideways) > clearance + 2.f ||
+            (std::abs(sideways) >= clearance && std::abs(side_at_station) >= clearance))
+            return station;
+        // Nearby ranks make room before the ram reaches them. Keep their posts and orders intact.
+        const float near = std::abs(sideways) > .05f ? sideways : side_at_station;
+        const float preferred = near < 0.f ? -1.f : 1.f;
+        for (const float side : {preferred, -preferred}) {
+            if (side * sideways >= clearance)
+                return unit.pose.position;
+            const auto pocket = unit.pose.position + right * (side * (clearance + std::abs(side_at_station)) - sideways);
+            if (GroundSweep(world, unit.pose, {pocket, unit.pose.yaw}, 2.f * radius) >= .999f)
+                return pocket;
+        }
+        return station;
+    }
+    const float swing = std::hypot(.5f * RamFootprint.width_m, RamFrontM);
     const float distance = std::hypot(offset.x, offset.y);
     if (distance < swing + radius + .08f) {
         const auto clearance = swing + radius + .28f;
@@ -1020,10 +1413,19 @@ void InitializeFortressEquipment(World &w) {
     w.siege_equipment[0].pose.position = {x, y - 4.5f, 0.f};
     w.siege_equipment[1].kind = SiegeEquipmentKind::Ram;
     w.siege_equipment[1].pose.position = {x, y + 2.5f, 0.f};
+    if (fort.additional_attack_ladder) {
+        const Pose staging{*fort.additional_attack_ladder, 0.f};
+        if (GroundSweep(w, staging, staging, .70f) >= .999f) {
+            SiegeEquipmentState ladder;
+            ladder.kind = SiegeEquipmentKind::Ladder;
+            ladder.pose = staging;
+            w.siege_equipment.push_back(ladder);
+        }
+    }
 }
 
 bool ValidateFortressEquipment(const World &w) {
-    if (!w.siege_equipment.empty() && (!w.scenario.fortress || w.siege_equipment.size() != 2))
+    if (!w.siege_equipment.empty() && !w.scenario.fortress)
         return false;
     std::vector<UnitId> used;
     for (const auto &equipment : w.siege_equipment) {
@@ -1032,10 +1434,10 @@ bool ValidateFortressEquipment(const World &w) {
             equipment.siege_segment > w.scenario.siege_segments.size() ||
             equipment.phase_started > w.tick)
             return false;
+        const bool climbing = equipment.phase == SiegeEquipmentPhase::Emplaced && equipment.kind == SiegeEquipmentKind::Ladder;
         const bool active = equipment.phase == SiegeEquipmentPhase::Carrying ||
             equipment.phase == SiegeEquipmentPhase::Raising || equipment.phase == SiegeEquipmentPhase::Striking ||
-            equipment.phase == SiegeEquipmentPhase::Withdrawing ||
-            (equipment.phase == SiegeEquipmentPhase::Emplaced && equipment.kind == SiegeEquipmentKind::Ladder);
+            equipment.phase == SiegeEquipmentPhase::Withdrawing;
         const bool withdrawing = equipment.phase == SiegeEquipmentPhase::Withdrawing;
         if ((withdrawing && (equipment.kind != SiegeEquipmentKind::Ram || !equipment.siege_segment ||
                             SiegeSegmentIntact(w, equipment.siege_segment))) ||
@@ -1043,22 +1445,24 @@ bool ValidateFortressEquipment(const World &w) {
             return false;
         const bool approaching = equipment.phase == SiegeEquipmentPhase::Approaching;
         const auto *regiment = FindRegiment(w, equipment.crew_regiment);
-        if ((active || approaching) && (!regiment || !IsSiegeAttacker(w, regiment->team)))
+        if (((active || approaching) || (climbing && equipment.crew_regiment)) &&
+            (!regiment || !IsSiegeAttacker(w, regiment->team)))
             return false;
         const bool escort = withdrawing || (AutonomousLadder(equipment) &&
             (equipment.phase == SiegeEquipmentPhase::Carrying || equipment.phase == SiegeEquipmentPhase::Raising)) ||
             (AutonomousRam(equipment) && equipment.phase == SiegeEquipmentPhase::Carrying) ||
             (AutonomousRam(equipment) && equipment.phase == SiegeEquipmentPhase::Striking);
-        if ((!active && !approaching && equipment.crew_regiment) ||
+        if ((!active && !approaching && !climbing && equipment.crew_regiment) ||
             (approaching && !equipment.approach_order) ||
             (equipment.approach_order && ((!approaching && !escort) ||
                 equipment.approach_order.value >= w.next_order_id)))
             return false;
         for (size_t i = 0; i < equipment.crew.size(); ++i) {
             const auto id = equipment.crew[i];
-            if (active && i < CrewSize(equipment.kind)) {
+            if ((active || (climbing && id)) && i < CrewSize(equipment.kind)) {
                 const auto *member = FindUnit(w, id);
-                if (!member || member->regiment != equipment.crew_regiment ||
+                if (!member || (climbing ? !IsSiegeAttacker(w, UnitTeam(w, *member)) :
+                    member->regiment != equipment.crew_regiment) ||
                     std::ranges::find(used, id) != used.end())
                     return false;
                 used.push_back(id);
@@ -1092,9 +1496,49 @@ bool CanClaimFortressEquipment(const World &w, const Command &command) {
 
 bool CanOperateFortressEquipment(const World &w, const Command &command) {
     const auto *equipment = Device(w, command.siege_segment);
-    return equipment && equipment->crew_regiment == command.regiment && Authorized(w, command) &&
-        Distance(FindUnit(w, command.unit)->pose.position, equipment->pose.position) <= CommandRange &&
-        CrewAtStations(w, *equipment) && FindOperation(w, *equipment).has_value();
+    if (!equipment || equipment->crew_regiment != command.regiment || !Authorized(w, command) ||
+        Distance(FindUnit(w, command.unit)->pose.position, equipment->pose.position) > CommandRange ||
+        !CrewAtStations(w, *equipment))
+        return false;
+    const auto operation = FindOperation(w, *equipment);
+    return operation && (equipment->kind != SiegeEquipmentKind::Ram ||
+        (ClearRamGround(w, equipment->pose, operation->pose) &&
+         ClearRamTraffic(w, *equipment, operation->pose)));
+}
+
+FortressEquipmentChoice ChooseFortressEquipment(const World &world, UnitId officer, RegimentId regiment_id,
+                                                SiegeEquipmentKind kind) {
+    FortressEquipmentChoice choice;
+    const auto *regiment = FindRegiment(world, regiment_id);
+    const auto *unit = FindUnit(world, officer);
+    if (!regiment || !unit)
+        return choice;
+
+    std::pair pickup_rank{true, std::numeric_limits<float>::max()};
+    float operation_distance = std::numeric_limits<float>::max();
+    for (size_t i = 0; i < world.siege_equipment.size(); ++i) {
+        const auto &device = world.siege_equipment[i];
+        if (device.kind != kind)
+            continue;
+        Command command;
+        command.unit = officer;
+        command.regiment = regiment_id;
+        command.siege_segment = uint32_t(i + 1);
+        const auto status = AssessFortressPickup(world, command);
+        const std::pair candidate_rank{status != FortressPickupStatus::Ready,
+                                       Distance(regiment->pose.position, device.pose.position)};
+        if (status != FortressPickupStatus::Unavailable && candidate_rank < pickup_rank) {
+            choice.pickup = command.siege_segment;
+            choice.pickup_status = status;
+            pickup_rank = candidate_rank;
+        }
+        const float distance = Distance(unit->pose.position, device.pose.position);
+        if (distance < operation_distance && CanOperateFortressEquipment(world, command)) {
+            choice.operation = command.siege_segment;
+            operation_distance = distance;
+        }
+    }
+    return choice;
 }
 
 Status HandleFortressEquipmentCommand(World &w, const Command &command, const NavigationService *nav) {
@@ -1157,6 +1601,10 @@ Status HandleFortressEquipmentCommand(World &w, const Command &command, const Na
 }
 
 void AdvanceFortressEquipment(World &w) {
+    if (std::ranges::any_of(w.siege_equipment, [&](const SiegeEquipmentState &device) {
+            return EmplacedLadder(w, device);
+        }))
+        AdvanceLadderDeckInfantry(w);
     for (auto &equipment : w.siege_equipment) {
         if (equipment.phase == SiegeEquipmentPhase::Parked)
             continue;
@@ -1179,7 +1627,8 @@ void AdvanceFortressEquipment(World &w) {
                 AdvanceRamWithdrawal(w, equipment);
             continue;
         }
-        if (!regiment || regiment->panic || !CrewIntact(w, equipment)) {
+        if (!regiment || regiment->panic ||
+            (!CrewIntact(w, equipment) && !RefillRaisingLadder(w, equipment, *regiment))) {
             if (AutonomousRam(equipment) || AutonomousLadder(equipment)) {
                 ParkAutonomousEquipment(w, equipment);
                 continue;
@@ -1191,8 +1640,12 @@ void AdvanceFortressEquipment(World &w) {
             continue;
         }
         if (equipment.phase == SiegeEquipmentPhase::Carrying) {
-            if (CrewAtStations(w, equipment))
-                MoveWithRegiment(w, equipment, *regiment);
+            if (CrewAtStations(w, equipment)) {
+                if (equipment.kind == SiegeEquipmentKind::Ram)
+                    CarryRam(w, equipment, *regiment);
+                else
+                    MoveWithRegiment(w, equipment, *regiment);
+            }
         } else if (equipment.phase == SiegeEquipmentPhase::Raising) {
             if (!SiegeSegmentIntact(w, equipment.siege_segment)) {
                 ReleaseCrew(w, equipment);
@@ -1230,6 +1683,49 @@ void AdvanceFortressEquipment(World &w) {
     }
 }
 
+namespace {
+const SiegeEquipmentState * AutonomousSiegeAssignment(const World &world, const RegimentState &regiment) {
+    if (regiment.panic)
+        return nullptr;
+    const auto equipment = std::ranges::find_if(world.siege_equipment, [&](const auto &device) {
+        if (device.crew_regiment != regiment.id || (!AutonomousRam(device) && !AutonomousLadder(device)))
+            return false;
+        if (device.phase == SiegeEquipmentPhase::Approaching)
+            return true;
+        return (device.phase == SiegeEquipmentPhase::Carrying || device.phase == SiegeEquipmentPhase::Striking ||
+                device.phase == SiegeEquipmentPhase::Raising) && CrewIntact(world, device);
+    });
+    return equipment == world.siege_equipment.end() ? nullptr : &*equipment;
+}
+} // namespace
+
+bool RoutineOrderBlockedBySiegeEquipment(const World &world, const RegimentState &regiment, const Order &order) {
+    if (order.player_direct || order.priority >= PlayerOrderPriority)
+        return false;
+    const auto *equipment = AutonomousSiegeAssignment(world, regiment);
+    return equipment && order.id != equipment->approach_order;
+}
+
+bool HoldAutonomousSiegeStation(const World &world, const RegimentState &regiment) {
+    if (!regiment.order || (regiment.order->status != OrderStatus::Completed &&
+                            regiment.order->status != OrderStatus::Cancelled))
+        return false;
+    const auto *equipment = AutonomousSiegeAssignment(world, regiment);
+    if (!equipment || equipment->approach_order != regiment.order->id)
+        return false;
+    // The formation can arrive before the equipment does. Raising and striking keep the same
+    // assignment after cancelling the march that positioned it.
+    return regiment.order->status == OrderStatus::Completed || equipment->phase == SiegeEquipmentPhase::Raising ||
+        equipment->phase == SiegeEquipmentPhase::Striking;
+}
+
+bool RamHasTravelPriority(const World &world, RegimentId regiment) {
+    return std::ranges::any_of(world.siege_equipment, [regiment](const auto &equipment) {
+        return equipment.kind == SiegeEquipmentKind::Ram && equipment.crew_regiment == regiment &&
+            equipment.phase == SiegeEquipmentPhase::Carrying;
+    });
+}
+
 float SiegeEquipmentTravelLimit(const World &w, RegimentId regiment) {
     float maximum = std::numeric_limits<float>::max();
     for (const auto &equipment : w.siege_equipment) {
@@ -1247,18 +1743,18 @@ float SiegeEquipmentTravelLimit(const World &w, RegimentId regiment) {
 }
 
 bool IsSiegeEquipmentCrew(const World &w, UnitId id) {
-    return id && std::ranges::any_of(w.siege_equipment, [id](const auto &equipment) {
+    if (!id || w.siege_equipment.empty())
+        return false;
+    if (std::ranges::any_of(w.siege_equipment, [id](const auto &equipment) {
         return std::ranges::find(equipment.crew, id) != equipment.crew.end();
-    });
+    }))
+        return true;
+    const auto *unit = FindUnit(w, id);
+    return unit && SupportingAssaultLadder(w, *unit);
 }
 
 bool IsFortressAssaultTrooper(const World &w, const UnitState &unit) {
-    return w.scenario.fortress && std::abs(unit.pose.position.z - w.scenario.fortress->walk_height) <= .05f &&
-        CanStandOnFortressDeck(w, unit.pose.position) &&
-        std::ranges::any_of(w.siege_equipment, [&](const auto &equipment) {
-            return equipment.kind == SiegeEquipmentKind::Ladder && equipment.phase == SiegeEquipmentPhase::Emplaced &&
-                std::ranges::find(equipment.crew, unit.id) != equipment.crew.end();
-        });
+    return SupportingAssaultLadder(w, unit) != nullptr;
 }
 
 std::optional<Vec3> ExternalFortressLadderDestination(const World &w, Vec3 position, bool ascend) {
@@ -1267,12 +1763,10 @@ std::optional<Vec3> ExternalFortressLadderDestination(const World &w, Vec3 posit
     float nearest = 1.45f;
     std::optional<Vec3> destination;
     for (const auto &equipment : w.siege_equipment) {
-        if (equipment.kind != SiegeEquipmentKind::Ladder || equipment.phase != SiegeEquipmentPhase::Emplaced ||
-            !SiegeSegmentIntact(w, equipment.siege_segment))
+        if (!EmplacedLadder(w, equipment))
             continue;
         const auto foot = equipment.pose.position;
-        const auto top = foot + Forward(equipment.pose.yaw) * SiegeExteriorLadderRunM +
-            Vec3{0.f, 0.f, w.scenario.fortress->walk_height};
+        const auto top = LadderTop(w, equipment);
         const float distance = Distance(ascend ? foot : top, position);
         if (distance < nearest) {
             nearest = distance;

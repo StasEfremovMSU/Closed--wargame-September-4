@@ -415,7 +415,6 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
     AdvanceControlled(w, .05f, rear_rank);
-    AdvanceFortressEquipment(w);
     if (contact) {
         if (controlled && controlled->alive &&
             !FortressDeckMeleePath(w, controlled->pose.position, controlled->pose.position)) {
@@ -424,6 +423,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             if (jumping)
                 controlled->pose.position.z = destination.z;
         }
+    }
+    AdvanceFortressEquipment(w);
+    if (contact) {
         contact->ApplyShoves(w);
         contact->Refresh(w);
     }

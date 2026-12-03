@@ -1052,8 +1052,9 @@ bool ManuallyLedMarch(const World &world, const RegimentState &r) {
 float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, Pose destination,
                            FormationFootprint footprint, const RegimentState **blocker = nullptr) {
     float fraction = 1.f;
+    const bool ram_escort = RamHasTravelPriority(w, r.id);
     for (const auto &other : w.regiments) {
-        if (other.id != r.id && !other.units.empty() &&
+        if (other.id != r.id && !other.units.empty() && (!ram_escort || other.team != r.team) &&
             (!r.panic || !w.scenario.rules.regiment_tactics || other.team != r.team)) {
             const auto size = Footprint(other);
             const float limited = SweepLimit(start, destination, footprint, other.pose, size);

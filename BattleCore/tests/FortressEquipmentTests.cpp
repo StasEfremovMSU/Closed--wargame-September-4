@@ -122,14 +122,156 @@ TEST_CASE("fortress.attacker claims a ladder with real soldiers and places it at
     const auto destination = FortressLadderDestination(world, attacker->id, true);
     REQUIRE(destination);
     CHECK(destination->z == fort.walk_height);
-    AdvanceEquipment(world, 65);
-    CHECK(std::ranges::all_of(std::span(ladder.crew).first(2), [&](UnitId id) {
+    // A defender holds one landing, but a climber must still be able to reach the deck and fight.
+    const auto guarded_landing = *destination + Right(ladder.pose.yaw) * -.38f;
+    FindUnit(world, guard.id)->pose.position = guarded_landing;
+    const std::array climbers{ladder.crew[0], ladder.crew[1]};
+    for (Tick tick = 0; tick < 65; ++tick) {
+        AdvanceEquipment(world, 1);
+        for (const auto id : climbers)
+            CHECK(Distance(FindUnit(world, id)->pose.position, guarded_landing) >= .5f);
+    }
+    CHECK(std::ranges::all_of(climbers, [&](UnitId id) {
         return IsFortressAssaultTrooper(world, *FindUnit(world, id));
     }));
     const GridNavigationService navigation(world.scenario.obstacles, 1.f, 161, 109, {-80.f, -54.f, 0.f});
     for (Tick tick = 0; tick < 140; ++tick)
         REQUIRE(Step(world, {}, {}, navigation));
     CHECK(FindUnit(world, guard.id)->health < guard.health);
+}
+
+TEST_CASE("fortress.emplaced ladders carry successive waves from nearby allied companies") {
+    auto scenario = test::Duel(6);
+    const MarchField field{200, 122};
+    scenario.fortress = MarchFortressLayout(field, MarchTerrain::Palaepaphos);
+    const auto &fort = *scenario.fortress;
+    scenario.fortress->defending_team = 1;
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.obstacles = MarchObstacles(MarchTerrain::Palaepaphos, field);
+    const float west = fort.center.x - fort.half_width;
+    const auto &walls = scenario.siege_segments;
+    const auto west_wall = [&](const SiegeSegmentSpec &segment) {
+        return segment.kind == SiegeSegmentKind::Wall && segment.bounds.min_x == west - fort.wall_half_thickness;
+    };
+    const auto first = std::ranges::find_if(walls, west_wall);
+    const auto last = std::find_if(walls.rbegin(), walls.rend(), west_wall);
+    REQUIRE(first != walls.end());
+    REQUIRE(last != walls.rend());
+    const Vec3 north{west - SiegeExteriorLadderRunM, .5f * (first->bounds.min_y + first->bounds.max_y), 0.f};
+    const Vec3 south{west - SiegeExteriorLadderRunM, .5f * (last->bounds.min_y + last->bounds.max_y), 0.f};
+
+    scenario.regiments[0].pose = {north - Vec3{4.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[0].formation = {2, 1.f, .25f};
+    scenario.regiments[1].pose.position = fort.center;
+    auto relief = scenario.regiments[0];
+    relief.id = {3};
+    relief.pose.position = north + Vec3{-4.f, 4.f, 0.f};
+    relief.rally_point = north + Vec3{-18.f, 4.f, 0.f};
+    scenario.regiments.push_back(relief);
+    relief.id = {4};
+    relief.pose.position = south - Vec3{4.f, 0.f, 0.f};
+    scenario.regiments.push_back(relief);
+    relief.id = {5};
+    relief.pose.position = south + Vec3{-4.f, -4.f, 0.f};
+    scenario.regiments.push_back(relief);
+    for (unsigned i = 13; i <= 30; ++i) {
+        auto soldier = scenario.units.front();
+        soldier.id = {i};
+        soldier.regiment = {3 + (i - 13) / 6};
+        scenario.units.push_back(soldier);
+    }
+    for (auto &soldier : scenario.units)
+        soldier.pose = scenario.regiments[soldier.regiment.value - 1].pose;
+
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto emplace = [&](SiegeEquipmentState &ladder, Vec3 foot, uint32_t segment,
+                             RegimentId company, UnitId left, UnitId right) {
+        ladder.kind = SiegeEquipmentKind::Ladder;
+        ladder.phase = SiegeEquipmentPhase::Emplaced;
+        ladder.pose = {foot, 0.f};
+        ladder.siege_segment = segment;
+        ladder.crew_regiment = company;
+        ladder.crew = {left, right};
+        FindUnit(world, left)->pose.position = foot + Vec3{-.45f, -1.f, 0.f};
+        FindUnit(world, right)->pose.position = foot + Vec3{-.45f, 1.f, 0.f};
+    };
+    std::erase_if(world.siege_equipment, [](const auto &equipment) { return equipment.kind == SiegeEquipmentKind::Ram; });
+    REQUIRE(world.siege_equipment.size() == 2);
+    emplace(world.siege_equipment[0], north, uint32_t(first - walls.begin()) + 1, {1}, {1}, {2});
+    emplace(world.siege_equipment[1], south, uint32_t(last.base() - walls.begin()), {4}, {19}, {20});
+    REQUIRE(ValidateFortressEquipment(world));
+
+    std::optional<OrderType> intervention;
+    SUBCASE("both ladders carry later waves") {}
+    SUBCASE("a player hold cancels a grounded approach") { intervention = OrderType::HoldLine; }
+    SUBCASE("a withdrawal cancels a grounded approach") { intervention = OrderType::Withdraw; }
+    const GridNavigationService terrain(scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
+    std::array<std::set<UnitId>, 2> climbed;
+    std::array<std::array<unsigned, 5>, 2> landed{};
+    bool restored_relief_wave = false;
+    bool order_issued = false;
+    for (int tick = 0; tick < 400; ++tick) {
+        REQUIRE(Step(world, {}, {}, terrain));
+        std::array<unsigned, 2> climbing{};
+        for (const auto &soldier : world.units) {
+            if (soldier.pose.position.z <= 0.f ||
+                (soldier.pose.position.z == fort.walk_height && CanStandOnFortressDeck(world, soldier.pose.position)))
+                continue;
+            const auto ladder = std::abs(soldier.pose.position.y - north.y) <
+                std::abs(soldier.pose.position.y - south.y) ? 0 : 1;
+            climbed[ladder].insert(soldier.id);
+            ++climbing[ladder];
+        }
+        CHECK(climbing[0] <= 2);
+        CHECK(climbing[1] <= 2);
+        const auto relief_assigned = [&](bool airborne) {
+            return std::ranges::any_of(world.siege_equipment[0].crew, [&](UnitId id) {
+                const auto *soldier = FindUnit(world, id);
+                return soldier && soldier->regiment == RegimentId{3} && (soldier->pose.position.z > 0.f) == airborne;
+            });
+        };
+        if (intervention && !order_issued && relief_assigned(false)) {
+            Order order;
+            order.type = *intervention;
+            order.recipient = {3};
+            order.point = FindRegiment(world, {3})->rally_point;
+            order.priority = PlayerOrderPriority;
+            order.player_direct = order.type == OrderType::HoldLine;
+            order.created_tick = order.delivery_tick = world.tick;
+            REQUIRE(SubmitOrder(world, order) == Status::Ok);
+            order_issued = true;
+        }
+        if (!intervention && !restored_relief_wave && relief_assigned(true)) {
+            const auto json = nlohmann::json(world);
+            auto restored = Restore(Snapshot{Capture(world).schema_version, json.get<World>()});
+            REQUIRE(restored);
+            CHECK(StateHash(restored.value) == StateHash(world));
+            world = std::move(restored.value);
+            restored_relief_wave = true;
+        }
+    }
+    for (size_t ladder = 0; ladder < climbed.size(); ++ladder) {
+        for (const auto id : climbed[ladder]) {
+            const auto &soldier = *FindUnit(world, id);
+            if (soldier.pose.position.z == fort.walk_height && CanStandOnFortressDeck(world, soldier.pose.position))
+                ++landed[ladder][soldier.regiment.value - 1];
+        }
+        CHECK(landed[ladder][1] == 0);
+    }
+    CHECK(landed[0][0] > 2);
+    CHECK(landed[1][3] > 2);
+    CHECK(landed[1][4] >= 2);
+    CHECK(landed[0][4] == 0);
+    CHECK(landed[1][2] == 0);
+    if (intervention) {
+        CHECK(order_issued);
+        CHECK(landed[0][2] == 0);
+    } else {
+        CHECK(landed[0][2] >= 2);
+        CHECK(restored_relief_wave);
+    }
 }
 
 TEST_CASE("fortress.ram opens the gate for a foot officer and two-file infantry") {
@@ -193,7 +335,7 @@ TEST_CASE("fortress.ram opens the gate for a foot officer and two-file infantry"
         AdvanceControlled(world, .05f);
     CHECK(attacker->pose.position.x < gate.min_x);
 
-    StationForTest(world, ram, {gate.min_x - 2.9f, 0.f, 0.f});
+    StationForTest(world, ram, {gate.min_x - 3.f, 0.f, 0.f});
     attacker->pose = outside;
     REQUIRE(HandleFortressEquipmentCommand(world, operate) == Status::Ok);
     CHECK(ram.phase == SiegeEquipmentPhase::Striking);
@@ -355,6 +497,77 @@ Scenario RamApproachScenario() {
 }
 }
 
+TEST_CASE("fortress.a living reserve replaces a fallen ladder carrier during raising") {
+    auto scenario = RamApproachScenario();
+    const auto &fort = *scenario.fortress;
+    const float west = fort.center.x - fort.half_width;
+    const auto wall = std::ranges::find_if(scenario.siege_segments, [&](const SiegeSegmentSpec &segment) {
+        return segment.kind == SiegeSegmentKind::Wall && segment.bounds.min_x == west - fort.wall_half_thickness;
+    });
+    REQUIRE(wall != scenario.siege_segments.end());
+    const Vec3 foot{west - SiegeExteriorLadderRunM, .5f * (wall->bounds.min_y + wall->bounds.max_y), 0.f};
+    scenario.regiments.front().pose.position = foot + Vec3{-8.f, 0.f, 0.f};
+    for (auto &soldier : scenario.units)
+        if (soldier.regiment == RegimentId{1})
+            soldier.pose = scenario.regiments.front().pose;
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.tick = 100;
+    auto &ladder = world.siege_equipment.front();
+    ladder.phase = SiegeEquipmentPhase::Raising;
+    ladder.siege_segment = uint32_t(wall - scenario.siege_segments.begin()) + 1;
+    ladder.phase_started = world.tick - SiegeLadderRaiseTicks + 1;
+    ladder.pose = {foot, 0.f};
+    ladder.crew_regiment = {1};
+    ladder.crew = {UnitId{2}, UnitId{3}};
+    ladder.approach_order = {world.next_order_id++};
+    auto &regiment = *FindRegiment(world, {1});
+    regiment.order = Order{.id = ladder.approach_order, .recipient = regiment.id,
+        .type = OrderType::MoveTo, .priority = PlayerOrderPriority - 1, .status = OrderStatus::Cancelled};
+    FindUnit(world, {2})->pose.position = foot + Vec3{-.45f, -1.f, 0.f};
+    auto &fallen = *FindUnit(world, {3});
+    fallen.alive = false;
+    fallen.health = 0.f;
+    fallen.control = ControlMode::Dead;
+    std::erase(regiment.units, fallen.id);
+    auto &reserve = *FindUnit(world, {4});
+    const auto reserve_start = foot + Vec3{-4.f, 1.f, 0.f};
+    reserve.pose.position = reserve_start;
+
+    std::optional<OrderType> intervention;
+    SUBCASE("a reserve finishes raising") {}
+    SUBCASE("a newer player hold cancels raising") { intervention = OrderType::HoldLine; }
+    SUBCASE("a retreat cancels raising") { intervention = OrderType::Withdraw; }
+    if (intervention) {
+        Order order;
+        order.recipient = regiment.id;
+        order.type = *intervention;
+        order.point = foot - Vec3{14.f, 0.f, 0.f};
+        order.created_tick = order.delivery_tick = world.tick;
+        order.player_direct = order.type == OrderType::HoldLine;
+        order.priority = order.player_direct ? PlayerOrderPriority : PlayerOrderPriority - 1;
+        REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    }
+
+    const GridNavigationService terrain(scenario.obstacles, 1.f, 161, 109, {-80.f, -54.f, 0.f});
+    REQUIRE(Step(world, {}, {}, terrain));
+    if (intervention) {
+        CHECK(ladder.phase == SiegeEquipmentPhase::Parked);
+        CHECK_FALSE(IsSiegeEquipmentCrew(world, reserve.id));
+        return;
+    }
+    REQUIRE(ladder.phase == SiegeEquipmentPhase::Raising);
+    CHECK(ladder.crew[0] == UnitId{2});
+    CHECK(ladder.crew[1] == reserve.id);
+    CHECK(Distance(reserve.pose.position, reserve_start) <= reserve.speed * .05f + .001f);
+    for (int tick = 0; tick < 160 && ladder.phase == SiegeEquipmentPhase::Raising; ++tick)
+        REQUIRE(Step(world, {}, {}, terrain));
+    CHECK(ladder.phase == SiegeEquipmentPhase::Emplaced);
+    CHECK(ladder.pose.position == foot);
+    CHECK(Distance(reserve.pose.position, foot + Vec3{-.45f, 1.f, 0.f}) <= .61f);
+}
+
 TEST_CASE("fortress.a nearby infantry company claims the parked ram and strikes without player input") {
     auto scenario = RamApproachScenario();
     const auto &fort = *scenario.fortress;
@@ -466,8 +679,10 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
     auto made = CreateWorld(scenario, 7);
     REQUIRE(made);
     auto &world = made.value;
-    REQUIRE(world.siege_equipment.size() == 2);
-    const auto &ram = world.siege_equipment[1];
+    const auto ram_entry = std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram,
+                                             &SiegeEquipmentState::kind);
+    REQUIRE(ram_entry != world.siege_equipment.end());
+    const auto &ram = *ram_entry;
     const auto gate_id = FortressGateSegment(world);
     REQUIRE(gate_id);
     const GridNavigationService terrain(scenario.obstacles, .5f, 401, 245, {-100.f, -61.f, 0.f});
@@ -496,6 +711,305 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
     CHECK_FALSE(ram.crew_regiment);
     CHECK(RamClearsGate(ram.pose, gate));
     CHECK(ram.pose.position.x < gate.min_x);
+}
+
+TEST_CASE("fortress.ram has priority through a player-ordered company holding its route") {
+    auto scenario = RamApproachScenario();
+    const auto &fort = *scenario.fortress;
+    const float west = fort.center.x - fort.half_width;
+    scenario.regiments[0].pose = {{west - 30.f, 0.f, 0.f}, 0.f};
+    scenario.rules.local_melee = true;
+    scenario.rules.regiment_tactics = true;
+    for (auto &soldier : scenario.units)
+        soldier.pose = scenario.regiments[soldier.regiment.value - 1].pose;
+    RegimentSpec blocker = scenario.regiments.front();
+    blocker.id = {3};
+    blocker.pose.position = {west - 10.f, 0.f, 0.f};
+    blocker.formation.columns = 8;
+    scenario.regiments.push_back(blocker);
+    for (uint32_t id = 25; id <= 48; ++id) {
+        UnitSpec soldier;
+        soldier.id = {id};
+        soldier.regiment = blocker.id;
+        soldier.pose = blocker.pose;
+        soldier.archer = true;
+        soldier.ammunition = 0;
+        scenario.units.push_back(soldier);
+    }
+
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    const auto gate_id = FortressGateSegment(world);
+    REQUIRE(gate_id);
+    const auto gate = scenario.siege_segments[gate_id - 1].bounds;
+    auto &ram = world.siege_equipment[1];
+    ram.pose.position = {west - 24.f, 0.f, 0.f};
+    const GridNavigationService terrain(scenario.obstacles, .5f, 321, 217, {-80.f, -54.f, 0.f});
+    Order hold;
+    hold.recipient = blocker.id;
+    hold.type = OrderType::Hold;
+    hold.priority = PlayerOrderPriority;
+    hold.player_direct = true;
+    hold.point = blocker.pose.position;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+
+    SUBCASE("a full rank holds the gate approach") {
+        for (int tick = 0; tick < 1400 && SiegeSegmentIntact(world, gate_id); ++tick)
+            REQUIRE(Step(world, {}, {}, terrain));
+        CAPTURE(ram.pose.position.x);
+        CAPTURE(world.tick);
+        CHECK(world.tick < 900);
+        CHECK(ram.pose.position.x > gate.min_x - 4.f);
+        CHECK_FALSE(SiegeSegmentIntact(world, gate_id));
+        const auto *held = FindRegiment(world, blocker.id);
+        REQUIRE(held->order);
+        CHECK(held->order->type == OrderType::Hold);
+        CHECK(held->order->player_direct);
+        CHECK(held->pose == blocker.pose);
+    }
+
+    SUBCASE("a player-ordered company is still marching across the ram's route") {
+        auto *crossing = FindRegiment(world, blocker.id);
+        crossing->pose = {{blocker.pose.position.x, -6.f, 0.f}, Pi * .5f};
+        REQUIRE(ReformRegiment(world, crossing->id, crossing->formation) == Status::Ok);
+        for (const auto id : crossing->units)
+            FindUnit(world, id)->pose = FindUnit(world, id)->slot;
+        const float departure = blocker.pose.position.x - 8.f;
+        while (world.tick < 700 && ram.pose.position.x < departure)
+            REQUIRE(Step(world, {}, {}, terrain));
+        REQUIRE(ram.pose.position.x >= departure);
+        Order march = hold;
+        march.type = OrderType::MoveTo;
+        march.point = {blocker.pose.position.x, 6.f, 0.f};
+        march.facing = Pi * .5f;
+        REQUIRE(SubmitOrder(world, march) == Status::Ok);
+
+        for (int tick = 0; tick < 900 && SiegeSegmentIntact(world, gate_id); ++tick)
+            REQUIRE(Step(world, {}, {}, terrain));
+        CAPTURE(world.tick);
+        CHECK_FALSE(SiegeSegmentIntact(world, gate_id));
+        for (int tick = 0; tick < 160 && crossing->pose.position.y <= 4.f; ++tick)
+            REQUIRE(Step(world, {}, {}, terrain));
+        REQUIRE(crossing->order);
+        CHECK(crossing->order->type == OrderType::MoveTo);
+        CHECK(crossing->order->player_direct);
+        CHECK(crossing->order->point == march.point);
+        CHECK(crossing->pose.position.y > 4.f);
+    }
+
+    SUBCASE("a directly controlled officer stands in the withdrawal path") {
+        REQUIRE(DamageSiegeSegment(world, gate_id, {1}, SiegeGateHits));
+        REQUIRE_FALSE(SiegeSegmentIntact(world, gate_id));
+        ram.pose = {{gate.min_x - 2.9f, 0.f, 0.f}, 0.f};
+        ram.phase = SiegeEquipmentPhase::Withdrawing;
+        ram.siege_segment = gate_id;
+        ram.crew_regiment = {1};
+        ram.crew = {{{2}, {3}, {4}, {5}}};
+        ram.withdrawal_target = Pose{{gate.min_x - 3.65f, gate.max_y + 3.5f, 0.f}, -1.45f};
+        for (int i = 0; i < 4; ++i)
+            FindUnit(world, ram.crew[i])->pose.position = ram.pose.position +
+                Vec3{i < 2 ? -.75f : .65f, i % 2 == 0 ? -1.f : 1.f, 0.f};
+        REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+        auto *officer = FindUnit(world, {1});
+        officer->pose.position = {gate.min_x - 3.65f, gate.max_y + 2.5f, 0.f};
+        const auto original = officer->pose.position;
+        float quickest_step = 0.f;
+        for (int tick = 0; tick < 240 && ram.crew_regiment; ++tick) {
+            const auto before = officer->pose.position;
+            REQUIRE(Step(world, {}, {}, terrain));
+            quickest_step = std::max(quickest_step, Distance(before, officer->pose.position));
+        }
+        CAPTURE(quickest_step);
+        CAPTURE(world.tick);
+        CHECK(world.tick < 160);
+        CHECK(RamClearsGate(ram.pose, gate));
+        CHECK(Distance(ram.pose.position, {gate.min_x - 3.65f, gate.max_y + 3.5f, 0.f}) < .1f);
+        CHECK(Distance(officer->pose.position, original) > .3f);
+        CHECK(quickest_step < .3f);
+        CHECK(officer->control == ControlMode::PlayerControlled);
+    }
+}
+
+TEST_CASE("fortress.nearby infantry claim ram when a friendly regiment holds all gate stations") {
+    auto scenario = RamApproachScenario();
+    const float west = scenario.fortress->center.x - scenario.fortress->half_width;
+    scenario.regiments.front().pose.position = {west - 26.f, 0.f, 0.f};
+    for (auto &soldier : scenario.units)
+        soldier.pose = scenario.regiments[soldier.regiment.value - 1].pose;
+    auto blocker = scenario.regiments.front();
+    blocker.id = {3};
+    blocker.pose.position = {west - 8.f, scenario.fortress->center.y, 0.f};
+    blocker.formation.columns = 8;
+    scenario.regiments.push_back(blocker);
+    for (uint32_t id = 25; id <= 88; ++id) {
+        UnitSpec soldier;
+        soldier.id = {id};
+        soldier.regiment = blocker.id;
+        soldier.pose = blocker.pose;
+        scenario.units.push_back(soldier);
+    }
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    auto &ram = world.siege_equipment[1];
+    ram.pose.position = {west - 24.f, 0.f, 0.f};
+    const GridNavigationService terrain(scenario.obstacles, .5f, 321, 217, {-80.f, -54.f, 0.f});
+    ++world.tick;
+    PlanFortressRam(world, terrain, {{3}});
+    CHECK(ram.phase == SiegeEquipmentPhase::Carrying);
+    CHECK(ram.crew_regiment == RegimentId{1});
+}
+
+TEST_CASE("fortress.routine orders cannot take over an autonomous siege escort after it reaches its station") {
+    auto scenario = RamApproachScenario();
+    const float west = scenario.fortress->center.x - scenario.fortress->half_width;
+    scenario.regiments[0].pose.position = {west - 7.f, 0.f, 0.f};
+    scenario.regiments[1].pose.position = {west + 6.f, 0.f, 0.f};
+    scenario.officers.front().tactic_mind = 1.f;
+    for (auto &soldier : scenario.units)
+        soldier.pose = scenario.regiments[soldier.regiment.value - 1].pose;
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    size_t index = 1;
+    auto phase = SiegeEquipmentPhase::Carrying;
+    SUBCASE("ram is still moving up") {}
+    SUBCASE("ram is striking") {
+        phase = SiegeEquipmentPhase::Striking;
+    }
+    SUBCASE("ladder is still moving up") {
+        index = 0;
+    }
+    SUBCASE("ladder is rising") {
+        index = 0;
+        phase = SiegeEquipmentPhase::Raising;
+    }
+    auto &equipment = world.siege_equipment[index];
+    auto *company = FindRegiment(world, {1});
+    equipment.phase = phase;
+    equipment.crew_regiment = company->id;
+    equipment.crew = index == 0 ? std::array<UnitId, 4>{{{2}, {3}, {}, {}}}
+                               : std::array<UnitId, 4>{{{2}, {3}, {4}, {5}}};
+    equipment.siege_segment = index == 0 ? 1u : FortressGateSegment(world);
+    REQUIRE(equipment.siege_segment);
+    Order escort;
+    escort.id = {world.next_order_id++};
+    escort.recipient = company->id;
+    escort.type = OrderType::MoveTo;
+    escort.priority = PlayerOrderPriority - 1;
+    escort.point = company->pose.position;
+    escort.status = OrderStatus::Completed;
+    company->order = escort;
+    equipment.approach_order = escort.id;
+    const GridNavigationService terrain(scenario.obstacles, .5f, 321, 217, {-80.f, -54.f, 0.f});
+    Order routine;
+    routine.recipient = company->id;
+    routine.type = OrderType::Hold;
+    routine.point = company->pose.position;
+    REQUIRE(SubmitOrder(world, routine) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, terrain));
+    CHECK(equipment.phase == phase);
+    CHECK(equipment.approach_order == escort.id);
+    REQUIRE(company->order);
+    CHECK(company->order->id == escort.id);
+    CHECK(company->order->status == OrderStatus::Completed);
+    CHECK(IsHolding(company->ai_action));
+    REQUIRE(Step(world, {}, {}, terrain));
+    CHECK(equipment.phase == phase);
+    CHECK(company->pose.position == escort.point);
+
+    auto player = routine;
+    player.player_direct = true;
+    player.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(world, player) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, terrain));
+    CHECK(equipment.phase == SiegeEquipmentPhase::Parked);
+    REQUIRE(company->order);
+    CHECK(company->order->player_direct);
+}
+
+TEST_CASE("fortress.officer interaction selects an available ladder or an owned operable one") {
+    const auto scenario = RamApproachScenario();
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    REQUIRE(world.siege_equipment.size() == 2);
+    world.siege_equipment.push_back(world.siege_equipment.front());
+    auto &first = world.siege_equipment[0];
+    auto &second = world.siege_equipment[2];
+    second.pose = FindRegiment(world, {1})->pose;
+    first.pose.position = second.pose.position + Vec3{1.f, 0.f, 0.f};
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    auto *officer = FindUnit(world, {1});
+    officer->pose = second.pose;
+    const auto choose_ladder = [&] {
+        return ChooseFortressEquipment(world, officer->id, {1}, SiegeEquipmentKind::Ladder);
+    };
+    CHECK(choose_ladder().pickup == 3);
+    SUBCASE("the original ladder is emplaced") {
+        first.phase = SiegeEquipmentPhase::Emplaced;
+    }
+    SUBCASE("the original ladder is already held") {
+        first.phase = SiegeEquipmentPhase::Carrying;
+        first.crew_regiment = {2};
+    }
+    auto choice = choose_ladder();
+    CHECK(choice.pickup_status == FortressPickupStatus::Ready);
+    CHECK(choice.operation == 0);
+    REQUIRE(choice.pickup == 3);
+    Command command;
+    command.kind = CommandKind::ClaimSiegeEquipment;
+    command.unit = officer->id;
+    command.regiment = {1};
+    command.siege_segment = choice.pickup;
+    REQUIRE(HandleFortressEquipmentCommand(world, command) == Status::Ok);
+    const auto west = scenario.fortress->center.x - scenario.fortress->half_width;
+    second.pose = {{west - 2.45f, scenario.fortress->center.y - 7.5f, 0.f}, 0.f};
+    officer->pose = second.pose;
+    for (size_t i = 0; i < 2; ++i)
+        FindUnit(world, second.crew[i])->pose.position = second.pose.position +
+            Vec3{i == 0 ? -1.35f : 1.35f, i == 0 ? -1.f : 1.f, 0.f};
+    choice = choose_ladder();
+    REQUIRE(choice.operation == 3);
+    command.kind = CommandKind::OperateSiegeEquipment;
+    command.siege_segment = choice.operation;
+    REQUIRE(HandleFortressEquipmentCommand(world, command) == Status::Ok);
+    CHECK(second.phase == SiegeEquipmentPhase::Raising);
+
+    const auto ram = ChooseFortressEquipment(world, officer->id, {1}, SiegeEquipmentKind::Ram);
+    CHECK(ram.pickup_status == FortressPickupStatus::Ready);
+    CHECK(ram.pickup == 2);
+    CHECK(ram.operation == 0);
+}
+
+TEST_CASE("fortress.ram right of way still stops for terrain and defenders at the edge of its width") {
+    const auto scenario = RamApproachScenario();
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    auto &ram = world.siege_equipment[1];
+    ram.phase = SiegeEquipmentPhase::Carrying;
+    ram.crew_regiment = {1};
+    ram.crew = {{{2}, {3}, {4}, {5}}};
+    const auto start = ram.pose.position;
+    auto *escort = FindRegiment(world, ram.crew_regiment);
+    escort->pose.position = start + Vec3{8.f, 0.f, 0.f};
+    for (int i = 0; i < 4; ++i)
+        FindUnit(world, ram.crew[i])->pose.position = start +
+            Vec3{i < 2 ? -.75f : .65f, i % 2 == 0 ? -1.f : 1.f, 0.f};
+
+    SUBCASE("a barrier intersects the flank, leaving the centerline clear") {
+        world.scenario.obstacles.push_back({start.x + 3.3f, start.y + .85f, start.x + 4.f, start.y + 2.5f});
+    }
+    SUBCASE("a defender is standing at the flank") {
+        FindUnit(world, {13})->pose.position = start + Vec3{3.55f, .9f, 0.f};
+    }
+    const auto defender = FindUnit(world, {13})->pose.position;
+    AdvanceEquipment(world, 80);
+    CHECK(ram.pose.position.x > start.x + .05f);
+    CHECK(ram.pose.position.x < start.x + .4f);
+    CHECK(FindUnit(world, {13})->pose.position == defender);
 }
 
 TEST_CASE("fortress.a player can take over an autonomous ram pickup with another company") {

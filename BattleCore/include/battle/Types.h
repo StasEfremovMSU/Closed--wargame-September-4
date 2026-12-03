@@ -51,6 +51,7 @@ struct MarchFortress {
     std::array<Vec3, 4> ladder_tops{};
     int32_t defending_team{};
     float gate_y_offset{};
+    std::optional<Vec3> additional_attack_ladder{};
 
     bool operator==(const MarchFortress &) const = default;
 };

@@ -1262,12 +1262,6 @@ UInstancedStaticMeshComponent* NewMount(AActor& Owner, USceneComponent& Parent,
 }
 }
 
-static uint32 SiegeEquipmentId(const battle::World& World, battle::SiegeEquipmentKind Kind)
-{
-    const auto Device = std::ranges::find(World.siege_equipment, Kind, &battle::SiegeEquipmentState::kind);
-    return Device == World.siege_equipment.end() ? 0u : uint32(Device - World.siege_equipment.begin() + 1);
-}
-
 static FText SiegeEquipmentName(battle::SiegeEquipmentKind Kind)
 {
     return Kind == battle::SiegeEquipmentKind::Ladder
@@ -4005,11 +3999,12 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         Command.unit = World.controlled;
         Command.regiment = {SelectedOfficerRegiment};
         const bool bLadder = Order == O::ClaimSiegeLadder || Order == O::RaiseSiegeLadder;
-        Command.siege_segment = SiegeEquipmentId(World, bLadder
+        const auto Choice = battle::ChooseFortressEquipment(World, Command.unit, Command.regiment, bLadder
             ? battle::SiegeEquipmentKind::Ladder : battle::SiegeEquipmentKind::Ram);
+        Command.siege_segment = bClaim ? Choice.pickup : Choice.operation;
         if (bClaim)
         {
-            switch (battle::AssessFortressPickup(World, Command))
+            switch (Choice.pickup_status)
             {
             case battle::FortressPickupStatus::NeedInfantry:
                 ShowOfficerNotice(bLadder
@@ -4027,7 +4022,7 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
                 break;
             }
         }
-        else if (!battle::CanOperateFortressEquipment(World, Command))
+        else if (!Choice.operation)
             return;
         CancelOfficerTarget();
         Session->QueueCommand(Command);
@@ -5558,17 +5553,12 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     FText EquipmentStatus;
     if (OfficerHudState.bSiegeAttacker && Regiment)
     {
-        battle::Command Device;
-        Device.unit = Unit->id;
-        Device.regiment = Regiment->id;
-        Device.siege_segment = SiegeEquipmentId(World, battle::SiegeEquipmentKind::Ladder);
-        const auto LadderPickup = battle::AssessFortressPickup(World, Device);
-        OfficerHudState.bCanClaimLadder = LadderPickup == battle::FortressPickupStatus::Ready;
-        OfficerHudState.bCanRaiseLadder = battle::CanOperateFortressEquipment(World, Device);
-        Device.siege_segment = SiegeEquipmentId(World, battle::SiegeEquipmentKind::Ram);
-        const auto RamPickup = battle::AssessFortressPickup(World, Device);
-        OfficerHudState.bCanClaimRam = RamPickup == battle::FortressPickupStatus::Ready;
-        OfficerHudState.bCanStrikeGate = battle::CanOperateFortressEquipment(World, Device);
+        const auto Ladder = battle::ChooseFortressEquipment(World, Unit->id, Regiment->id, battle::SiegeEquipmentKind::Ladder);
+        const auto Ram = battle::ChooseFortressEquipment(World, Unit->id, Regiment->id, battle::SiegeEquipmentKind::Ram);
+        OfficerHudState.bCanClaimLadder = Ladder.pickup_status == battle::FortressPickupStatus::Ready;
+        OfficerHudState.bCanRaiseLadder = Ladder.operation != 0;
+        OfficerHudState.bCanClaimRam = Ram.pickup_status == battle::FortressPickupStatus::Ready;
+        OfficerHudState.bCanStrikeGate = Ram.operation != 0;
 
         TArray<FText, TInlineAllocator<2>> Actions;
         for (const auto& Equipment : World.siege_equipment)
@@ -5587,8 +5577,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             if (Actions.Num() > 1)
                 EquipmentStatus = FText::Format(LOCTEXT("SiegePickupTwoActions", "{0}\n{1}"), Actions[0], Actions[1]);
         }
-        else if (LadderPickup == battle::FortressPickupStatus::NeedInfantry &&
-                 RamPickup == battle::FortressPickupStatus::NeedInfantry)
+        else if (Ladder.pickup_status == battle::FortressPickupStatus::NeedInfantry &&
+                 Ram.pickup_status == battle::FortressPickupStatus::NeedInfantry)
             EquipmentStatus = LOCTEXT("SiegePickupChooseInfantry", "Для подбора выберите полк со свободными пехотинцами.");
     }
     OfficerHudState.bNearbyWallPost = !Posts.empty();

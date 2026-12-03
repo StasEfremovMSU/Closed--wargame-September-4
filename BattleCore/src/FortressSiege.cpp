@@ -336,6 +336,12 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
     occupied_breaches.insert(transit->segment);
     return true;
 }
+
+Pose GateApproachPost(const MarchFortress &fort, Vec3 gate, const RegimentState &regiment) {
+    const auto side = ForSide(fort, gate);
+    const float depth = std::max(7.5f, .5f * Footprint(regiment).depth_m + 3.5f);
+    return {side.Position(fort, -depth, Dot(gate - fort.center, side.lateral)), side.yaw};
+}
 } // namespace
 
 PathResult FindFortressTransitRoute(const World &world, const RegimentState &regiment, Pose goal) {
@@ -412,6 +418,13 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         if (IsSiegeAttacker(world, regiment.team) && !player_regiments.contains(regiment.id) &&
             !ImmuneToSiegeAI(world, regiment))
             candidates.push_back(&regiment);
+    const auto lining_up = [&](const RegimentState &regiment) {
+        return single_gate && LiveOrder(regiment, SiegeStagePriority) &&
+            regiment.order->point == GateApproachPost(fort, *gate_point, regiment).position;
+    };
+    bool approach_reserved = std::ranges::any_of(candidates, [&](const RegimentState *regiment) {
+        return lining_up(*regiment);
+    });
     if (select_gate_assault && !occupied_breaches.contains(gate)) {
         std::ranges::sort(candidates, {}, [&](const RegimentState *regiment) {
             return std::pair{Distance(regiment->pose.position, *gate_point), regiment->id};
@@ -454,10 +467,23 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         const auto melee_count = std::ranges::count_if(regiment.units, [&](UnitId id) {
             return !FindUnit(world, id)->archer;
         });
-        if (breaches && melee_count >= std::ssize(regiment.units) - melee_count && !regiment.melee_engaged &&
-            (single_gate ? select_gate_assault : world.tick % 20 == regiment.id.value % 20) &&
-            BeginIngress(world, regiment, occupied_breaches, gate_point))
-            continue;
+        if (breaches && melee_count >= std::ssize(regiment.units) - melee_count && !regiment.melee_engaged) {
+            const bool select_ingress = single_gate ? select_gate_assault : world.tick % 20 == regiment.id.value % 20;
+            if (select_ingress && BeginIngress(world, regiment, occupied_breaches, gate_point))
+                continue;
+            if (lining_up(regiment))
+                continue;
+            // A company waiting on a flank can be screened from the breach by an
+            // exterior return. Use formation navigation to line up before sending files.
+            if (select_gate_assault && !occupied_breaches.contains(gate) && !approach_reserved) {
+                const auto post = GateApproachPost(fort, *gate_point, regiment);
+                if (FindFormationRoute(nav, world, regiment, post).status == Status::Ok) {
+                    StageRegiment(world, regiment, post.position, post.yaw);
+                    approach_reserved = true;
+                    continue;
+                }
+            }
+        }
         const auto depth = std::max(10.f, .5f * Footprint(regiment).depth_m + 6.f);
         const auto target = ClearFortressRamApproach(world, nav, regiment, {side.Position(fort, -depth, lane), side.yaw});
         StageRegiment(world, regiment, target, side.yaw);

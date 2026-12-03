@@ -44,6 +44,16 @@ TEST_CASE("navigation.palaepaphos_offset_gate_opens_without_a_second_barrier") {
     CHECK(breached.CanTraverse(outside, courtyard, {1, 1}));
 }
 
+TEST_CASE("navigation.palaepaphos northern ladder company fits between the return and the bank") {
+    using namespace battle;
+    const MarchField field{200, 122};
+    const auto obstacles = MarchObstacles(MarchTerrain::Palaepaphos, field);
+    const GridNavigationService grid(obstacles, .5f, 401, 245, {-100, -61, 0});
+    CHECK(grid.CanTraverse({{5, 23, 0}, 0}, {{20, 23, 0}, 0}, {6, 4}));
+    CHECK_FALSE(grid.CanTraverse({{5, 17, 0}, 0}, {{20, 17, 0}, 0}, {1, 1}));
+    CHECK_FALSE(grid.CanTraverse({{5, 30, 0}, 0}, {{22, 30, 0}, 0}, {1, 1}));
+}
+
 TEST_CASE("navigation.antique_fortress_has_no_ground_entrance") {
     using namespace battle;
     const MarchField field{120, 76};

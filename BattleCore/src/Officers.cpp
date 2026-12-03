@@ -1,5 +1,6 @@
 #include "battle/Officers.h"
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "Fortress.h"
 #include "battle/Control.h"
@@ -659,6 +660,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             Emit(w, EventKind::CommandRejected, r->id, "order expired before delivery");
             continue;
         }
+        if (RoutineOrderBlockedBySiegeEquipment(w, *r, o)) {
+            Emit(w, EventKind::CommandRejected, r->id, "regiment assigned to siege equipment");
+            continue;
+        }
         const bool standing_fire_order = r->order && r->order->player_direct &&
             r->order->status == OrderStatus::Completed && IsFireDesignation(r->fire_directive.mode);
         if (r->order && (r->order->status == OrderStatus::Active || standing_fire_order) &&
@@ -870,6 +875,13 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             r.waypoint = 0;
             if (!fits)
                 Emit(w, EventKind::CommandRejected, r.id, "requested frontage would not fit at destination");
+        }
+        if (HoldAutonomousSiegeStation(w, r)) {
+            r.ai_action = OrderType::HoldLine;
+            r.ai_target = {};
+            r.route.clear();
+            r.waypoint = 0;
+            continue;
         }
         bool active = r.order && r.order->status == OrderStatus::Active;
         if (!emergency && !active && w.tick < r.decision_tick)

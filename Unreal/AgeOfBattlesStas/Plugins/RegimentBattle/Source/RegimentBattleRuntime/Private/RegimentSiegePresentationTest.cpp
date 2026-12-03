@@ -184,40 +184,120 @@ bool FRegimentPalaepaphosLadderAssaultTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The stock siege starts"), bool(Created)))
         return false;
     auto& World = Created.value;
-    const auto Ladder = std::ranges::find(World.siege_equipment, SiegeEquipmentKind::Ladder, &SiegeEquipmentState::kind);
-    if (!TestTrue(TEXT("The attackers have an initially parked ladder"),
-        Ladder != World.siege_equipment.end() && Ladder->phase == SiegeEquipmentPhase::Parked))
+    struct FLadderTrack
+    {
+        size_t Index;
+        Vec3 InitialPosition;
+        RegimentId CarrierCompany;
+        Tick LiftStarted = 0;
+        uint32 Segment = 0;
+        bool bCarried = false;
+        TSet<uint64> CarrierSoldiers, AtFoot, Climbing, Landed, FollowOnSoldiers;
+        TSet<uint64> OtherCompanies;
+    };
+    std::vector<FLadderTrack> Ladders;
+    for (size_t Index = 0; Index < World.siege_equipment.size(); ++Index)
+    {
+        const auto& Device = World.siege_equipment[Index];
+        if (Device.kind == SiegeEquipmentKind::Ladder && Device.phase == SiegeEquipmentPhase::Parked)
+            Ladders.push_back({Index, Device.pose.position});
+    }
+    if (!TestEqual(TEXT("Two exterior ladders start parked in Palaepaphos"), int32(Ladders.size()), 2))
         return false;
-    const auto InitialPosition = Ladder->pose.position;
     auto Grid = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
-    bool bCarried = false, bRaised = false, bDeckStrike = false;
-    TSet<uint64> Landed;
-    for (int32 TickIndex = 0; TickIndex < 3600 && !bDeckStrike && World.outcome == BattleOutcome::Running; ++TickIndex)
+    const auto& Fort = *Scenario.fortress;
+    const auto OnWallDeck = [&](const UnitState& Soldier)
+    {
+        return FMath::IsNearlyEqual(Soldier.pose.position.z, Fort.center.z + Fort.walk_height, .05f) &&
+            CanStandOnFortressDeck(World, Soldier.pose.position);
+    };
+    bool bDeckStrike = false;
+    for (int32 TickIndex = 0; TickIndex < 4800 && World.outcome == BattleOutcome::Running; ++TickIndex)
     {
         const auto ObstacleCount = World.scenario.obstacles.size();
         if (!TestTrue(TEXT("The unassisted battle steps"), bool(Step(World, {}, {}, Grid))))
             return false;
         if (World.scenario.obstacles.size() != ObstacleCount)
             Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
-        bCarried |= Ladder->phase == SiegeEquipmentPhase::Carrying &&
-            Distance(Ladder->pose.position, InitialPosition) > 5.f;
-        bRaised |= Ladder->phase == SiegeEquipmentPhase::Emplaced && SiegeSegmentIntact(World, Ladder->siege_segment);
-        if (bRaised && Ladder->phase == SiegeEquipmentPhase::Emplaced)
-            for (const auto Id : Ladder->crew)
-                if (const auto* Soldier = FindUnit(World, Id); Soldier && Soldier->alive &&
-                    UnitTeam(World, *Soldier) != Scenario.fortress->defending_team &&
-                    FMath::IsNearlyEqual(Soldier->pose.position.z, Scenario.fortress->walk_height, .01f) &&
-                    CanStandOnFortressDeck(World, Soldier->pose.position))
-                    Landed.Add(Id.value);
-        bDeckStrike = std::ranges::any_of(World.events, [&](const auto& Event)
+        for (auto& Track : Ladders)
         {
-            return Event.kind == EventKind::Hit && !Event.projectile && Landed.Contains(Event.source.value);
+            const auto& Ladder = World.siege_equipment[Track.Index];
+            Track.bCarried |= Ladder.phase == SiegeEquipmentPhase::Carrying &&
+                Distance(Ladder.pose.position, Track.InitialPosition) > 5.f;
+            if (Ladder.phase == SiegeEquipmentPhase::Raising && Ladder.phase_started != Track.LiftStarted)
+            {
+                Track.LiftStarted = Ladder.phase_started;
+                Track.Segment = 0;
+                Track.CarrierCompany = Ladder.crew_regiment;
+                Track.CarrierSoldiers.Reset();
+                for (const UnitId Id : Ladder.crew)
+                    if (Id)
+                        Track.CarrierSoldiers.Add(Id.value);
+                Track.AtFoot.Reset();
+                Track.Climbing.Reset();
+                Track.Landed.Reset();
+                Track.FollowOnSoldiers.Reset();
+                Track.OtherCompanies.Reset();
+            }
+            if (Ladder.phase != SiegeEquipmentPhase::Emplaced || !SiegeSegmentIntact(World, Ladder.siege_segment))
+                continue;
+            Track.Segment = Ladder.siege_segment;
+            const auto Top = Ladder.pose.position + Forward(Ladder.pose.yaw) * SiegeExteriorLadderRunM +
+                Vec3{0.f, 0.f, Fort.walk_height};
+            for (const UnitId Id : Ladder.crew)
+                if (const auto* Soldier = FindUnit(World, Id); Soldier && Soldier->alive &&
+                    UnitTeam(World, *Soldier) != Fort.defending_team)
+                {
+                    const float Height = Soldier->pose.position.z - Fort.center.z;
+                    if (Height < .3f && Distance(Soldier->pose.position, Ladder.pose.position) < 1.5f)
+                        Track.AtFoot.Add(Id.value);
+                    else if (Height >= .3f && Height < Fort.walk_height - .05f && Track.AtFoot.Contains(Id.value))
+                        Track.Climbing.Add(Id.value);
+                }
+            // The simulation releases the rung slot when a figure steps onto the deck.
+            for (uint64 Id : Track.Climbing)
+                if (const auto* Soldier = FindUnit(World, UnitId{Id}); Soldier && Soldier->alive &&
+                    !Track.Landed.Contains(Id) && Distance(Soldier->pose.position, Top) < 1.5f && OnWallDeck(*Soldier) &&
+                    std::ranges::find(Ladder.crew, UnitId{Id}) == Ladder.crew.end())
+                {
+                    Track.Landed.Add(Id);
+                    if (!Track.CarrierSoldiers.Contains(Id))
+                        Track.FollowOnSoldiers.Add(Id);
+                    if (Soldier->regiment && Soldier->regiment != Track.CarrierCompany)
+                        Track.OtherCompanies.Add(Soldier->regiment.value);
+                }
+        }
+        bDeckStrike |= std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            if (Event.kind != EventKind::Hit || Event.projectile || Event.amount <= 0.f)
+                return false;
+            const auto* Source = FindUnit(World, Event.source);
+            const auto* Target = FindUnit(World, Event.target);
+            return Source && Target && IsSiegeAttacker(World, UnitTeam(World, *Source)) &&
+                UnitTeam(World, *Target) == Fort.defending_team && OnWallDeck(*Source) && OnWallDeck(*Target) &&
+                std::ranges::any_of(Ladders, [&](const FLadderTrack& Track) { return Track.Landed.Contains(Event.source.value); });
         });
+        if (bDeckStrike && std::ranges::all_of(Ladders, [](const FLadderTrack& Track) {
+                return Track.bCarried && Track.CarrierCompany && Track.Segment && !Track.FollowOnSoldiers.IsEmpty();
+            }) && std::ranges::any_of(Ladders, [](const FLadderTrack& Track) { return !Track.OtherCompanies.IsEmpty(); }))
+            break;
     }
-    TestTrue(TEXT("Persian infantry autonomously pick up and carry the ladder"), bCarried);
-    TestTrue(TEXT("The crew raises the ladder against an intact segment"), bRaised);
-    TestFalse(TEXT("At least one living Persian ladder carrier lands on the wall walk"), Landed.IsEmpty());
-    TestTrue(TEXT("A soldier from the ladder fights on the wall"), bDeckStrike);
+    for (const auto& Track : Ladders)
+    {
+        AddInfo(FString::Printf(TEXT("Ladder %d: company %llu, wall %u, %d ascents, %d landings, %d follow-on soldiers, %d other companies"),
+            int32(Track.Index + 1), static_cast<unsigned long long>(Track.CarrierCompany.value), Track.Segment,
+            Track.Climbing.Num(), Track.Landed.Num(), Track.FollowOnSoldiers.Num(), Track.OtherCompanies.Num()));
+        TestTrue(TEXT("Persian infantry carry the ladder from its staging position"), Track.bCarried);
+        TestTrue(TEXT("The ladder is raised by two soldiers against an intact wall segment"),
+            Track.CarrierCompany && Track.CarrierSoldiers.Num() == 2 && Track.Segment &&
+            Scenario.siege_segments[Track.Segment - 1].kind == SiegeSegmentKind::Wall);
+        TestFalse(TEXT("Other infantry follow the original carriers up this ladder"), Track.FollowOnSoldiers.IsEmpty());
+    }
+    TestTrue(TEXT("The ladders use different wall segments"), Ladders[0].Segment != Ladders[1].Segment);
+    TestTrue(TEXT("Different Persian companies carry the two ladders"), Ladders[0].CarrierCompany != Ladders[1].CarrierCompany);
+    TestTrue(TEXT("Infantry use a ladder carried by another company"), std::ranges::any_of(Ladders,
+        [](const FLadderTrack& Track) { return !Track.OtherCompanies.IsEmpty(); }));
+    TestTrue(TEXT("A Persian ladder climber damages a defender on the deck"), bDeckStrike);
     return !HasAnyErrors();
 }
 

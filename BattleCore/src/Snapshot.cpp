@@ -939,6 +939,10 @@ uint64_t StateHash(const World &w) {
             h.text("fortress gate offset");
             h.f(fort->gate_y_offset);
         }
+        if (fort->additional_attack_ladder) {
+            h.text("additional attack ladder");
+            h.vec(*fort->additional_attack_ladder);
+        }
         for (const auto point : fort->ladder_feet)
             h.vec(point);
         for (const auto point : fort->ladder_tops)

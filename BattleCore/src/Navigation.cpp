@@ -1,4 +1,5 @@
 #include "battle/Navigation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/Formation.h"
 #include <array>
 #include <limits>
@@ -105,10 +106,13 @@ bool ClearTerrain(Pose from, Pose to, FormationFootprint footprint, const World 
     });
 }
 std::vector<FormationBlock> FormationBlocks(const World &world, RegimentId moving,
-                                            RegimentId padded = {}, RegimentId excluded = {}) {
+                                            RegimentId padded = {}, RegimentId excluded = {},
+                                            bool ram_escort = false) {
     std::vector<FormationBlock> occupied;
+    const auto *escort = ram_escort ? FindRegiment(world, moving) : nullptr;
     for (const auto &regiment : world.regiments)
-        if (regiment.id != moving && regiment.id != excluded && !regiment.units.empty()) {
+        if (regiment.id != moving && regiment.id != excluded && !regiment.units.empty() &&
+            (!escort || escort->team != regiment.team)) {
             auto footprint = Footprint(regiment);
             if (regiment.id == padded) {
                 footprint.width_m += 3.6f;
@@ -615,8 +619,8 @@ PathResult FindRedoubtRoute(const NavigationService &navigation, const World &wo
 }
 
 PathResult FindFormationRoute(const NavigationService &navigation, const World &world,
-                              const RegimentState &moving, Pose goal, bool preserve_facing) {
-    auto occupied = FormationBlocks(world, moving.id);
+                              const RegimentState &moving, Pose goal, bool preserve_facing, bool ram_escort) {
+    auto occupied = FormationBlocks(world, moving.id, {}, {}, ram_escort || RamHasTravelPriority(world, moving.id));
     AddRedoubtApproachBarriers(world.scenario.obstacles, moving.pose.position, goal.position, occupied);
     const auto footprint = Footprint(moving);
     const auto slope = HillConstraint(world, moving);
@@ -642,7 +646,7 @@ PathResult FindFormationRoute(const NavigationService &navigation, const World &
 }
 
 bool FormationRouteSegmentClear(const World &world, const RegimentState &moving, Pose goal) {
-    const auto occupied = FormationBlocks(world, moving.id);
+    const auto occupied = FormationBlocks(world, moving.id, {}, {}, RamHasTravelPriority(world, moving.id));
     const auto slope = HillConstraint(world, moving);
     return (!slope || slope(moving.pose, goal)) && ClearFormationBlocks(moving.pose, goal, Footprint(moving), occupied);
 }
