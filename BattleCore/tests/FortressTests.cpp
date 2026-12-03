@@ -377,3 +377,146 @@ TEST_CASE("fortress.a climbed officer can strike on an intact deck, but not from
     scenario.regiments[1].pose.position.z = 0.f;
     CHECK_FALSE(execute(scenario));
 }
+
+TEST_CASE("fortress.autonomous attackers keep a firing battery back and send infantry through a gap in turn") {
+    auto scenario = test::Duel();
+    InstallFortress(scenario);
+    const auto west = scenario.obstacles[2];
+    const Obstacle gate{west.min_x, -2.5f, west.max_x, 2.5f, false};
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({west.min_x, west.min_y, west.max_x, gate.min_y, false});
+    scenario.obstacles.push_back(gate);
+    scenario.obstacles.push_back({west.min_x, gate.max_y, west.max_x, west.max_y, false});
+    scenario.siege_segments.push_back({gate, SiegeSegmentKind::Gate});
+    scenario.regiments[0].pose = {{14.f, 8.f, 0.f}, Pi};
+    scenario.regiments[0].speed = 0.f;
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.units[0].speed = 0.f;
+    scenario.units[0].health = 100.f;
+    scenario.regiments[1].pose = {{-21.f, -5.f, 0.f}, 0.f};
+    scenario.regiments[1].speed = 3.f;
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    scenario.units[1].platform = BattlePlatform::Catapult;
+    scenario.units[1].archer = true;
+    scenario.units[1].weapon.range = 40.f;
+    for (unsigned i = 0; i < 2; ++i) {
+        RegimentSpec foot = scenario.regiments[1];
+        foot.id = {3 + i};
+        foot.pose.position = {-14.f, i ? 5.f : -1.f, 0.f};
+        foot.formation.columns = 4;
+        foot.formation.spacing_m = 1.3f;
+        scenario.regiments.push_back(foot);
+        for (unsigned soldier = 0; soldier < 6; ++soldier) {
+            UnitSpec man;
+            man.id = {3 + i * 6 + soldier};
+            man.regiment = foot.id;
+            man.pose = foot.pose;
+            man.speed = 3.f;
+            man.health = 100.f;
+            scenario.units.push_back(man);
+        }
+    }
+    UnitSpec officer;
+    officer.id = {100};
+    officer.pose.position = {-25.f, 13.f, 0.f};
+    officer.independent_team = 1;
+    scenario.units.push_back(officer);
+    scenario.officers.push_back({{1}, officer.id, 1});
+
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    for (const auto id : {RegimentId{2}, RegimentId{3}, RegimentId{4}}) {
+        Order advance;
+        advance.recipient = id;
+        advance.type = OrderType::MoveTo;
+        advance.point = {-3.f, 0.f, 0.f};
+        advance.priority = 60;
+        REQUIRE(SubmitOrder(world, advance) == Status::Ok);
+    }
+
+    unsigned stone_launches = 0;
+    unsigned breaches = 0;
+    bool both_crossed = false;
+    float battery_forward = -100.f;
+    float infantry_forward = -100.f;
+    for (unsigned tick = 0; tick < 950; ++tick) {
+        const GridNavigationService nav(world.scenario.obstacles, .8f, 90, 60, {-40.f, -24.f, 0.f});
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events) {
+            stone_launches += event.kind == EventKind::AttackLaunched && event.siege_segment == 1;
+            breaches += event.kind == EventKind::SiegeBreached;
+        }
+        if (!breaches) {
+            battery_forward = std::max(battery_forward, FindRegiment(world, {2})->pose.position.x);
+            infantry_forward = std::max({infantry_forward, FindRegiment(world, {3})->pose.position.x,
+                                        FindRegiment(world, {4})->pose.position.x});
+        }
+        both_crossed = FindRegiment(world, {3})->pose.position.x > 3.f &&
+                       FindRegiment(world, {4})->pose.position.x > 3.f;
+        if (both_crossed)
+            break;
+    }
+    CHECK(battery_forward <= -15.f);
+    CHECK(infantry_forward <= -8.f);
+    CHECK(stone_launches >= 5);
+    CHECK(breaches == 1);
+    CHECK(both_crossed);
+}
+
+TEST_CASE("fortress.AI replenishes a gate roof with a compatible courtyard reserve after the doors breach") {
+    auto scenario = Siege();
+    scenario.siege_segments.push_back({scenario.obstacles[2], SiegeSegmentKind::Gate});
+    const float roof_height = MarchFortressGateWalkHeight(*scenario.fortress);
+    scenario.regiments[0].pose.position.z = roof_height;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{1})
+            unit.pose.position.z = roof_height;
+    RegimentSpec donor;
+    donor.id = {3};
+    donor.pose = {{6.f, 0.f, 0.f}, Pi};
+    donor.speed = 0.f;
+    donor.formation.columns = 1;
+    scenario.regiments.push_back(donor);
+    for (unsigned i = 0; i < 4; ++i) {
+        auto man = scenario.units[i ? 3 : 0];
+        man.id = {9 + i};
+        man.regiment = donor.id;
+        man.pose = donor.pose;
+        scenario.units.push_back(man);
+    }
+    auto personal = donor;
+    personal.id = {4};
+    personal.pose.position.y = 5.f;
+    scenario.regiments.push_back(personal);
+    for (unsigned i = 0; i < 4; ++i) {
+        auto man = scenario.units.front();
+        man.id = {13 + i};
+        man.regiment = personal.id;
+        man.pose = personal.pose;
+        scenario.units.push_back(man);
+    }
+    scenario.officers.push_back({{1}, UnitId{13}, 2});
+    auto created = CreateWorld(scenario, 123);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {13}) == Status::Ok);
+    REQUIRE(DamageSiegeSegment(world, 1, UnitId{5}, SiegeGateHits));
+    REQUIRE(FindUnit(world, {2})->alive);
+    auto &casualty = world.units[0];
+    casualty.alive = false;
+    casualty.health = 0.f;
+    casualty.control = ControlMode::Dead;
+    std::erase(world.regiments[0].units, casualty.id);
+    FlatNavigationService nav;
+    for (unsigned i = 0; i < 70; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindUnit(world, {9})->regiment == RegimentId{1});
+    for (unsigned id = 10; id <= 12; ++id)
+        CHECK(FindUnit(world, {id})->regiment == donor.id);
+    CHECK(FindRegiment(world, donor.id)->initial_count == 3);
+    CHECK(FindRegiment(world, personal.id)->initial_count == 4);
+    CHECK(world.controlled == UnitId{13});
+    CHECK(Restore(Capture(world)));
+}

@@ -1248,6 +1248,18 @@ UInstancedStaticMeshComponent* NewMount(AActor& Owner, USceneComponent& Parent,
 }
 }
 
+static uint32 SiegeEquipmentId(const battle::World& World, battle::SiegeEquipmentKind Kind)
+{
+    const auto Device = std::ranges::find(World.siege_equipment, Kind, &battle::SiegeEquipmentState::kind);
+    return Device == World.siege_equipment.end() ? 0u : uint32(Device - World.siege_equipment.begin() + 1);
+}
+
+static FText SiegeEquipmentName(battle::SiegeEquipmentKind Kind)
+{
+    return Kind == battle::SiegeEquipmentKind::Ladder
+        ? LOCTEXT("SiegeEquipmentLadder", "Лестница") : LOCTEXT("SiegeEquipmentRam", "Таран");
+}
+
 struct FRegimentBattleSession
 {
     FRegimentHintMotion ContextHintMotion;
@@ -1348,22 +1360,24 @@ struct FRegimentBattleSession
         if (SiegeMeshes.IsEmpty())
         {
             SiegeMeshes.SetNum(Count);
-            static const TCHAR* LadderAsset =
-                TEXT("/BattleScenery/Meshes/AntiqueFortress/FortLadder.FortLadder");
             static const TCHAR* RamAsset =
                 TEXT("/BattleScenery/Meshes/AntiqueFortress/FortRam.FortRam");
             for (int32 Index = 0; Index < Count; ++Index)
             {
                 const auto Kind = Simulation.siege_equipment[Index].kind;
                 if (auto* Mesh = LoadObject<UStaticMesh>(nullptr, Kind == battle::SiegeEquipmentKind::Ladder
-                    ? LadderAsset : RamAsset))
+                    ? RegimentSiegePresentation::LadderAsset : RamAsset))
                     SiegeMeshes[Index] = NewFigureProp(Owner, *Owner.GetRootComponent(), *Mesh, nullptr);
             }
         }
         for (int32 Index = 0; Index < Count; ++Index)
-            if (auto* Mesh = SiegeMeshes[Index].Get())
-                Mesh->SetWorldTransform(RegimentSiegePresentation::DeviceTransform(
-                    Simulation, Simulation.siege_equipment[Index], Origin, Playback.RenderAlpha()));
+            if (auto* Component = SiegeMeshes[Index].Get())
+            {
+                const auto& Device = Simulation.siege_equipment[Index];
+                const auto Ground = WorldLocation(Device.pose.position, Origin);
+                Component->SetWorldTransform(RegimentSiegePresentation::DeviceTransform(
+                    Simulation, Device, Ground, Playback.RenderAlpha(), Component->GetStaticMesh()->GetBoundingBox()));
+            }
     }
     TMap<uint64, ECommandFigure> OfficerUnits;
     struct FRecentMelee
@@ -3955,12 +3969,35 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         Command.kind = bClaim ? battle::CommandKind::ClaimSiegeEquipment : battle::CommandKind::OperateSiegeEquipment;
         Command.unit = World.controlled;
         Command.regiment = {SelectedOfficerRegiment};
-        Command.siege_segment = Order == O::ClaimSiegeLadder || Order == O::RaiseSiegeLadder ? 1 : 2;
-        if (!(bClaim ? battle::CanClaimFortressEquipment(World, Command)
-                     : battle::CanOperateFortressEquipment(World, Command)))
+        const bool bLadder = Order == O::ClaimSiegeLadder || Order == O::RaiseSiegeLadder;
+        Command.siege_segment = SiegeEquipmentId(World, bLadder
+            ? battle::SiegeEquipmentKind::Ladder : battle::SiegeEquipmentKind::Ram);
+        if (bClaim)
+        {
+            switch (battle::AssessFortressPickup(World, Command))
+            {
+            case battle::FortressPickupStatus::NeedInfantry:
+                ShowOfficerNotice(bLadder
+                    ? LOCTEXT("SiegePickupLadderCrew", "Выберите пехоту, в которой есть два свободных бойца.")
+                    : LOCTEXT("SiegePickupRamCrew", "Выберите пехоту, в которой есть четыре свободных бойца."));
+                return;
+            case battle::FortressPickupStatus::SignalBlocked:
+                ShowOfficerNotice(RegimentOfficerOrders::LocalSignalBlocker(
+                    battle::AssessLocalSignal(World, Command.unit, Command.regiment).status));
+                return;
+            case battle::FortressPickupStatus::Unavailable:
+                ShowOfficerNotice(LOCTEXT("SiegePickupUnavailable", "Подбор сейчас недоступен. Проверьте состояние полка и снаряжения."));
+                return;
+            case battle::FortressPickupStatus::Ready:
+                break;
+            }
+        }
+        else if (!battle::CanOperateFortressEquipment(World, Command))
             return;
         CancelOfficerTarget();
         Session->QueueCommand(Command);
+        if (IsBattlePaused() && bClaim)
+            ShowOfficerNotice(LOCTEXT("SiegePickupPaused", "Полк получит приказ после продолжения боя."));
         return;
     }
     const bool bStaff = RegimentStaffOrders::IsStaffOrder(Order);
@@ -5480,17 +5517,41 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         });
     OfficerHudState.bCanClaimLadder = OfficerHudState.bCanRaiseLadder = false;
     OfficerHudState.bCanClaimRam = OfficerHudState.bCanStrikeGate = false;
+    FText EquipmentStatus;
     if (OfficerHudState.bSiegeAttacker && Regiment)
     {
         battle::Command Device;
         Device.unit = Unit->id;
         Device.regiment = Regiment->id;
-        Device.siege_segment = 1;
-        OfficerHudState.bCanClaimLadder = battle::CanClaimFortressEquipment(World, Device);
+        Device.siege_segment = SiegeEquipmentId(World, battle::SiegeEquipmentKind::Ladder);
+        const auto LadderPickup = battle::AssessFortressPickup(World, Device);
+        OfficerHudState.bCanClaimLadder = LadderPickup == battle::FortressPickupStatus::Ready;
         OfficerHudState.bCanRaiseLadder = battle::CanOperateFortressEquipment(World, Device);
-        Device.siege_segment = 2;
-        OfficerHudState.bCanClaimRam = battle::CanClaimFortressEquipment(World, Device);
+        Device.siege_segment = SiegeEquipmentId(World, battle::SiegeEquipmentKind::Ram);
+        const auto RamPickup = battle::AssessFortressPickup(World, Device);
+        OfficerHudState.bCanClaimRam = RamPickup == battle::FortressPickupStatus::Ready;
         OfficerHudState.bCanStrikeGate = battle::CanOperateFortressEquipment(World, Device);
+
+        TArray<FText, TInlineAllocator<2>> Actions;
+        for (const auto& Equipment : World.siege_equipment)
+        {
+            if (Equipment.crew_regiment != Regiment->id)
+                continue;
+            const auto Name = SiegeEquipmentName(Equipment.kind);
+            if (Equipment.phase == battle::SiegeEquipmentPhase::Approaching)
+                Actions.Add(FText::Format(LOCTEXT("SiegePickupApproachStatus", "{0} · полк идёт за снаряжением."), Name));
+            else if (Equipment.phase == battle::SiegeEquipmentPhase::Carrying)
+                Actions.Add(FText::Format(LOCTEXT("SiegePickupCarryingStatus", "{0} · прикажите полку двигаться, и расчёт пойдёт с ним."), Name));
+        }
+        if (!Actions.IsEmpty())
+        {
+            EquipmentStatus = Actions[0];
+            if (Actions.Num() > 1)
+                EquipmentStatus = FText::Format(LOCTEXT("SiegePickupTwoActions", "{0}\n{1}"), Actions[0], Actions[1]);
+        }
+        else if (LadderPickup == battle::FortressPickupStatus::NeedInfantry &&
+                 RamPickup == battle::FortressPickupStatus::NeedInfantry)
+            EquipmentStatus = LOCTEXT("SiegePickupChooseInfantry", "Для подбора выберите полк со свободными пехотинцами.");
     }
     OfficerHudState.bNearbyWallPost = !Posts.empty();
     OfficerHudState.bOnFortressWall = OfficerHudState.bFortress &&
@@ -5525,6 +5586,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         if (OfficerHudState.bSiegeAttacker && !OfficerHudState.bLadderInUse && !OfficerHudState.bCanUseLadder)
             OfficerHudState.FortressStatus = LOCTEXT("FortressUseExteriorLadder",
                 "Поднимите приставную лестницу у стены. Затем подойдите к её основанию.");
+        if (!EquipmentStatus.IsEmpty() && !OfficerHudState.bLadderInUse)
+            OfficerHudState.FortressStatus = EquipmentStatus;
         if (!bVacancies && !OfficerHudState.bSiegeAttacker)
         {
             const FText Full = LOCTEXT("FortressGarrisonFull", "Все посты укомплектованы.");
@@ -5937,6 +6000,20 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->bLoggedGroupPolicyOverride = LogGroupPolicyOverride(Simulation, Session->GroupPolicy->FeatureSchema());
         for (const auto& Event : Simulation.events)
         {
+            if (Event.siege_segment > 0 && Event.siege_segment <= Simulation.siege_equipment.size() &&
+                (Event.source == Simulation.controlled ||
+                 (Event.regiment.value == SelectedOfficerRegiment && Simulation.controlled)))
+            {
+                const auto Name = SiegeEquipmentName(Simulation.siege_equipment[Event.siege_segment - 1].kind);
+                if (Event.reason == battle::FortressPickupOrdered)
+                    ShowOfficerNotice(FText::Format(LOCTEXT("SiegePickupOrderNotice", "{0} · полк получил приказ подойти."), Name));
+                else if (Event.reason == battle::FortressPickupClaimed)
+                    ShowOfficerNotice(FText::Format(LOCTEXT("SiegePickupClaimedNotice", "{0} · расчёт назначен."), Name));
+                else if (Event.reason == battle::FortressPickupFailed)
+                    ShowOfficerNotice(FText::Format(LOCTEXT("SiegePickupFailedNotice", "{0} · полк не может добраться до снаряжения."), Name));
+                else if (Event.reason == battle::FortressPickupCancelled)
+                    ShowOfficerNotice(FText::Format(LOCTEXT("SiegePickupCancelledNotice", "{0} · приказ на подбор отменён."), Name));
+            }
             if (Event.kind == battle::EventKind::DecisionTrace && Event.reason == battle::command::ArmyAdjutantRecruitedReason)
             {
                 Session->OfficerUnits.Add(Event.target.value, ECommandFigure::Adjutant);

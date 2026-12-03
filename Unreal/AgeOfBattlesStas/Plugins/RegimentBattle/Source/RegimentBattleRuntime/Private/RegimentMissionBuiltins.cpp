@@ -28,9 +28,9 @@ void EmptyRoster(FMissionPreset& Preset)
         Entry.bEnabled = false;
 }
 
-void Place(FMissionPreset& Preset, int32 Slot, FMissionRosterEntry Entry, float X, float Y)
+void Place(FMissionPreset& Preset, int32 Slot, FMissionRosterEntry Entry, float X, float Y, int32 Group = 2)
 {
-    Entry.Group = 2;
+    Entry.Group = Group;
     Entry.StartX = X;
     Entry.StartY = Y;
     Preset.Roster[Slot] = Entry;
@@ -208,6 +208,7 @@ FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era, bool bAt
     Preset.Briefing = (bAttack
         ? LOCTEXT("AntiqueFortressAttackBriefing",
             "Персидская армия подходит с запада. Используйте катапульты, таран и осадную лестницу. "
+            "Чтобы назначить цель катапульте, возьмите управление офицером её батареи. "
             "Греки держат стены и башни. На штурм отведено десять минут боя.")
         : LOCTEXT("AntiqueFortressBriefing",
             "Греческие стрелки и баллисты держат крепость. Два пехотных полка ждут во дворе, "
@@ -223,11 +224,12 @@ FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era, bool bAt
     Place(Preset, Attacker, {17, 18, 8}, West - 44.f, 0.f);
     Place(Preset, Attacker + 1, {20, 12, 10}, West - 47.f, -15.f);
     Place(Preset, Attacker + 2, {18, 12, 10}, West - 47.f, 15.f);
+    Place(Preset, Attacker + 3, {0, 28, 0}, West - 40.f, -25.f);
     FMissionRosterEntry Catapult;
     Catapult.Platform = battle::BattlePlatform::Catapult;
     Catapult.PlatformCount = 1;
-    Place(Preset, Attacker + 3, Catapult.Clamped(), West - 32.f, -11.f);
-    Place(Preset, Attacker + 4, Catapult.Clamped(), West - 32.f, 11.f);
+    Place(Preset, Attacker + 4, Catapult.Clamped(), West - 30.f, -13.f, 1);
+    Place(Preset, Attacker + 5, Catapult.Clamped(), West - 34.f, 13.f, 3);
     return Preset;
 }
 

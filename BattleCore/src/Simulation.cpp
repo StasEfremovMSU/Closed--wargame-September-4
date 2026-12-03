@@ -342,7 +342,13 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }
         } else if (packet.kind == CommandKind::ClaimSiegeEquipment ||
                    packet.kind == CommandKind::OperateSiegeEquipment) {
-            status = HandleFortressEquipmentCommand(w, packet);
+            status = HandleFortressEquipmentCommand(w, packet, &nav);
+            if (status == Status::NoPath) {
+                w.events.push_back({{w.next_event_id++}, w.tick, EventKind::CommandRejected, packet.unit,
+                     {}, packet.regiment, 0.f, std::string(FortressPickupFailed)});
+                w.events.back().siege_segment = packet.siege_segment;
+                continue;
+            }
         } else if (packet.kind == CommandKind::ReinforceWall) {
             if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
                                                packet.unit, packet.regiment))
@@ -395,7 +401,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     auto command = command::UpdateCommand(w, nav, o.group_policy, o.group_order_commitment);
     if (command.status != command::StubStatus::Ready)
         return {Status::InvalidInput, {}, {{"command.runtime", 0, "command update rejected"}}};
-    PlanFortressAssault(w);
+    PlanFortressAssault(w, nav);
     UpdateFieldPosture(w);
     UpdateOfficers(w, nav);
     mark(&StepProfile::orders_ms);

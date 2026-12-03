@@ -143,7 +143,7 @@ Result<World> Restore(const Snapshot &s) {
                 u.slot_index >= posts.size() || u.slot != posts[u.slot_index]->pose ||
                 u.pose != u.slot ||
                 (u.alive && (u.control != ControlMode::FormationControlled ||
-                             (segment && !SiegeSegmentIntact(w, segment)))) ||
+                             SiegeWallSectionCollapsed(w, segment))) ||
                 !WallPostProfileMatches(u, *posts[u.slot_index]) ||
                 (origin == wall && initial->id != posts[u.slot_index]->id))
                 return bad("invalid wall post assignment");
@@ -947,6 +947,8 @@ uint64_t StateHash(const World &w) {
             h.n(equipment.phase_started);
             h.n(equipment.impact_tick);
             h.n(equipment.siege_segment);
+            if (equipment.approach_order)
+                h.n(equipment.approach_order.value);
         }
     }
     if (!w.smoke.empty()) {

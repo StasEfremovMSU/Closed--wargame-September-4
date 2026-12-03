@@ -788,8 +788,25 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SmokeCloud, center, radius_m, expires_tick)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentState, remaining_hits)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeEquipmentState, kind, phase, pose, crew_regiment, crew,
-                                  phase_started, impact_tick, siege_segment)
+inline void to_json(nlohmann::json &j, const SiegeEquipmentState &equipment) {
+    j = {{"kind", equipment.kind}, {"phase", equipment.phase}, {"pose", equipment.pose},
+         {"crew_regiment", equipment.crew_regiment}, {"crew", equipment.crew},
+         {"phase_started", equipment.phase_started}, {"impact_tick", equipment.impact_tick},
+         {"siege_segment", equipment.siege_segment}};
+    if (equipment.approach_order)
+        j["approach_order"] = equipment.approach_order;
+}
+inline void from_json(const nlohmann::json &j, SiegeEquipmentState &equipment) {
+    j.at("kind").get_to(equipment.kind);
+    j.at("phase").get_to(equipment.phase);
+    j.at("pose").get_to(equipment.pose);
+    j.at("crew_regiment").get_to(equipment.crew_regiment);
+    j.at("crew").get_to(equipment.crew);
+    j.at("phase_started").get_to(equipment.phase_started);
+    j.at("impact_tick").get_to(equipment.impact_tick);
+    j.at("siege_segment").get_to(equipment.siege_segment);
+    equipment.approach_order = j.value("approach_order", OrderId{});
+}
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},
          {"next_order_id", w.next_order_id}, {"last_launch_id", w.last_launch_id}, {"scenario", w.scenario},

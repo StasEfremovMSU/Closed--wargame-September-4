@@ -940,13 +940,13 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("ReinforceWallHelp", "Совместимые бойцы выбранного пехотного полка во дворе займут свободные места на ближайших стенах."));
     AddOrder(Fortress, O::ClaimSiegeLadder, FText::GetEmpty(),
         LOCTEXT("SiegeClaimLadder", "Взять лестницу"),
-        LOCTEXT("SiegeClaimLadderHelp", "Подойдите к лестнице с пехотным полком. Два бойца понесут её вместе с полком."));
+        LOCTEXT("SiegeClaimLadderHelp", "Прикажите выбранному пехотному полку забрать лестницу. Полк подойдёт к ней, и два бойца понесут её вместе с полком."));
     AddOrder(Fortress, O::RaiseSiegeLadder, FText::GetEmpty(),
         LOCTEXT("SiegeRaiseLadder", "Приставить лестницу"),
         LOCTEXT("SiegeRaiseLadderHelp", "Подведите полк с лестницей к целому участку крепостной стены."));
     AddOrder(Fortress, O::ClaimSiegeRam, FText::GetEmpty(),
         LOCTEXT("SiegeClaimRam", "Взять таран"),
-        LOCTEXT("SiegeClaimRamHelp", "Подойдите к тарану с пехотным полком. Для расчёта нужны четыре бойца этого полка."));
+        LOCTEXT("SiegeClaimRamHelp", "Прикажите выбранному пехотному полку забрать таран. Полк подойдёт к нему, и четыре бойца поведут таран вместе с полком."));
     AddOrder(Fortress, O::StrikeSiegeGate, FText::GetEmpty(),
         LOCTEXT("SiegeStrikeGate", "Бить ворота тараном"),
         LOCTEXT("SiegeStrikeGateHelp", "Подведите таран к воротам. Расчёт будет бить, пока держатся ворота."));

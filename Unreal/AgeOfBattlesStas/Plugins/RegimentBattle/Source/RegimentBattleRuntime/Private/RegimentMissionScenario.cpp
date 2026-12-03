@@ -788,6 +788,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         Post.pose = Pose;
         Post.formation.columns = uint32(Count);
         Post.formation.spacing_m = StationSpacing;
+        Post.speed = 0.f;
         Post.wall_detachment = true;
         Scenario.regiments.push_back(Post);
         for (int32 Member = 0; Member < Count; ++Member)
@@ -837,13 +838,13 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     }
 
     const auto Towers = battle::MarchFortressTowers(Fortress);
+    const float TowerScale = battle::MarchFortressTowerHalfWidth(Fortress) / 2.5f;
     for (std::size_t Index = 0; Index < Towers.size(); ++Index)
     {
         auto Center = Towers[Index];
         Center.z = battle::MarchFortressTowerWalkHeight(Fortress);
         const bool bWest = Center.x < Fortress.center.x;
         const float Yaw = bWest ? battle::Pi : 0.f;
-        const float TowerScale = battle::MarchFortressTowerHalfWidth(Fortress) / 2.5f;
         const auto Archers = Center + battle::Forward(Yaw) * (1.85f * TowerScale);
         AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerArchers", "Башня {0} · лучники"),
                     int32(Index + 1)), {Archers, Yaw}, 4, 1.15f * TowerScale, 4);
@@ -851,6 +852,12 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
             AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerBallista", "Башня {0} · баллиста"),
                         int32(Index + 1)), {Center, Yaw}, 1, 1.f, 1, battle::BattlePlatform::Ballista);
     }
+
+    const auto Gate = battle::MarchFortressGatehouse(Fortress);
+    const battle::Vec3 GatePost{.5f * (Gate.min_x + Gate.max_x) - 1.85f * TowerScale,
+        Fortress.center.y, battle::MarchFortressGateWalkHeight(Fortress)};
+    AddPost(NSLOCTEXT("RegimentMission", "FortressGateArchers", "Надвратная башня · лучники"),
+        {GatePost, battle::Pi}, 4, 1.15f * TowerScale, 4);
 
     auto& Setup = *Scenario.command_setup;
     for (auto& Task : Setup.missions)
@@ -868,15 +875,45 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         else
         {
             Task.action = battle::command::TaskKind::MoveToArea;
-            const bool bCatapult = Node->regiment && std::ranges::any_of(Scenario.units, [&](const auto& Unit) {
-                return Unit.regiment == Node->regiment && Unit.platform == battle::BattlePlatform::Catapult;
-            });
-            Task.intent.objective_position.x = battle::MarchFortressGatehouse(Fortress).min_x -
-                (bCatapult ? 17.f : 3.5f);
+            Task.intent.objective_position.x = Gate.min_x - 3.5f;
             Task.intent.objective_radius_m = 4.f;
         }
         Task.authority.may_pursue = false;
         Task.authority.pursuit_limit_m.reset();
+    }
+
+    // Independent artillery command roots hold their assigned firing lanes.
+    // The main army remains free to advance without dragging its batteries toward the gate.
+    namespace Command = battle::command;
+    auto& Nodes = Setup.hierarchy.nodes;
+    for (auto& Group : Nodes)
+    {
+        if (Group.level != Command::Level::Group || Group.team == DefendingTeam || Group.children.size() != 1)
+            continue;
+        const auto Leaf = std::ranges::find(Nodes, Group.children.front(), &Command::CommandNode::id);
+        if (Leaf == Nodes.end() || !std::ranges::any_of(Scenario.units, [&](const auto& Unit) {
+            return Unit.regiment == Leaf->regiment && Unit.platform == battle::BattlePlatform::Catapult;
+        }))
+            continue;
+        const auto Station = std::ranges::find(Scenario.regiments, Leaf->regiment, &battle::RegimentSpec::id);
+        if (Station == Scenario.regiments.end())
+            continue;
+        const auto Army = std::ranges::find(Nodes, Group.parent, &Command::CommandNode::id);
+        if (Army != Nodes.end())
+            std::erase(Army->children, Group.id);
+        Group.parent = {};
+        Group.sector_role = Command::SectorRole::Detached;
+        Group.name = TCHAR_TO_UTF8(*(Station->pose.position.y < Fortress.center.y
+            ? NSLOCTEXT("RegimentMission", "FortressSouthernBattery", "Южная осадная батарея")
+            : NSLOCTEXT("RegimentMission", "FortressNorthernBattery", "Северная осадная батарея")).ToString());
+
+        Command::CommandTask FirePost;
+        FirePost.recipient = Group.id;
+        FirePost.action = Command::TaskKind::HoldArea;
+        FirePost.intent.objective_position = Station->pose.position;
+        FirePost.intent.objective_radius_m = 3.f;
+        FirePost.status = Command::TaskStatus::Active;
+        Setup.missions.push_back(FirePost);
     }
     Scenario.rules.local_player_signals = true;
 }

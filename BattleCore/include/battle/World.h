@@ -130,7 +130,7 @@ struct SiegeSegmentState {
     unsigned remaining_hits{};
 };
 enum class SiegeEquipmentKind : uint8_t { Ladder, Ram };
-enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking };
+enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking, Approaching };
 struct SiegeEquipmentState {
     SiegeEquipmentKind kind{};
     SiegeEquipmentPhase phase{};
@@ -139,6 +139,7 @@ struct SiegeEquipmentState {
     std::array<UnitId, 4> crew{};
     Tick phase_started{}, impact_tick{};
     uint32_t siege_segment{};
+    OrderId approach_order{};
 };
 struct World {
     Tick tick{};

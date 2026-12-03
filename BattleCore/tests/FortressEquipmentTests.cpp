@@ -3,6 +3,8 @@
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Formation.h"
+#include "battle/Snapshot.h"
+#include "JsonBindings.h"
 #include "battle/MarchMission.h"
 #include "doctest.h"
 
@@ -220,4 +222,101 @@ TEST_CASE("fortress.ram opens the gate for a foot officer and two-file infantry"
         const auto *soldier = FindUnit(world, id);
         return id != attacker->id && soldier->alive && soldier->pose.position.x > gate.max_x;
     }));
+}
+
+TEST_CASE("fortress.stock approach sends infantry to the ram instead of trusting a battery attendant") {
+    auto scenario = test::Duel(12);
+    const MarchField field{200, 122};
+    scenario.fortress = MarchFortressLayout(field);
+    auto &fort = *scenario.fortress;
+    fort.defending_team = 1;
+    const auto west = fort.center.x - fort.half_width;
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.obstacles = MarchObstacles(MarchTerrain::AntiqueFortress, field);
+    scenario.rules.local_player_signals = true;
+    scenario.regiments[0].pose = {{west - 47.f, -15.f, 0.f}, 0.f};
+    scenario.regiments[0].formation = {5, 1.1f, .25f};
+    scenario.regiments[1].pose.position = fort.center;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    scenario.officers.push_back({{1}, {1}, 2, 0, 0, 0, 16.f});
+    RegimentSpec battery;
+    battery.id = {3};
+    battery.pose = {{west - 30.f, -13.f, 0.f}, 0.f};
+    scenario.regiments.push_back(battery);
+    UnitSpec engine;
+    engine.id = {25};
+    engine.regiment = battery.id;
+    engine.pose = battery.pose;
+    engine.platform = BattlePlatform::Catapult;
+    engine.archer = true;
+    engine.weapon.range = 40.f;
+    scenario.units.push_back(engine);
+    auto attendant = engine;
+    attendant.id = {26};
+    attendant.platform = BattlePlatform::None;
+    attendant.archer = false;
+    scenario.units.push_back(attendant);
+    scenario.officers.push_back({{2}, attendant.id, 2, 0, 0, 0, 16.f});
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &world = made.value;
+    REQUIRE(world.siege_equipment.size() == 2);
+    auto &ram = world.siege_equipment[1];
+    CHECK(ram.pose.position.x == west - 44.f);
+    ram.pose.position = {west - 24.f, -7.f, 0.f};
+    const auto parked = ram.pose.position;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command claim;
+    claim.kind = CommandKind::ClaimSiegeEquipment;
+    claim.regiment = {1};
+    claim.unit = {1};
+    claim.siege_segment = 2;
+    CHECK(CanClaimFortressEquipment(world, claim));
+    struct BlockedNavigation final : NavigationService {
+        PathResult FindPath(const PathRequest &) const override { return {Status::NoPath, {}}; }
+    } blocked;
+    auto unreachable = world;
+    const CommandEnvelope blocked_input{world.tick, world.tick + 1, claim};
+    REQUIRE(Step(unreachable, std::span{&blocked_input, 1}, {}, blocked));
+    CHECK(unreachable.siege_equipment[1].phase == SiegeEquipmentPhase::Parked);
+    CHECK(std::ranges::any_of(unreachable.events, [](const auto &event) {
+        return event.kind == EventKind::CommandRejected && event.reason == FortressPickupFailed &&
+            event.siege_segment == 2;
+    }));
+    GridNavigationService terrain(scenario.obstacles, 1.f, 200, 122, {-100.f, -61.f, 0.f});
+    const CommandEnvelope input{world.tick, world.tick + 1, claim};
+    REQUIRE(Step(world, std::span{&input, 1}, {}, terrain));
+    CHECK(world.siege_equipment.front().phase == SiegeEquipmentPhase::Parked);
+    CHECK(ram.crew_regiment == RegimentId{1});
+    CHECK_FALSE(ram.crew.front());
+    CHECK(ram.pose.position == parked);
+    CHECK(ram.phase == SiegeEquipmentPhase::Approaching);
+    REQUIRE(ram.approach_order);
+    const auto json = nlohmann::json(world);
+    auto restored = Restore(Snapshot{Capture(world).schema_version, json.get<World>()});
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+    CHECK(restored.value.siege_equipment[1].approach_order == ram.approach_order);
+
+    auto cancelled = restored.value;
+    Command change;
+    change.kind = CommandKind::IssueOrder;
+    change.unit = claim.unit;
+    change.order.issuer = {1};
+    change.order.recipient = claim.regiment;
+    change.order.priority = PlayerOrderPriority;
+    change.order.type = OrderType::MoveTo;
+    change.order.point = {west - 50.f, -8.f, 0.f};
+    const CommandEnvelope redirect{cancelled.tick, cancelled.tick + 1, change};
+    REQUIRE(Step(cancelled, std::span{&redirect, 1}, {}, terrain));
+    CHECK(cancelled.siege_equipment[1].phase == SiegeEquipmentPhase::Parked);
+    CHECK_FALSE(cancelled.siege_equipment[1].approach_order);
+    CHECK(std::ranges::any_of(cancelled.events, [](const auto &event) {
+        return event.kind == EventKind::CommandRejected && event.reason == FortressPickupCancelled;
+    }));
+    for (int step = 0; step < 420; ++step)
+        REQUIRE(Step(world, {}, {}, terrain));
+    CHECK(ram.phase == SiegeEquipmentPhase::Carrying);
+    CHECK(std::ranges::count_if(ram.crew, [](UnitId id) { return bool(id); }) == 4);
 }

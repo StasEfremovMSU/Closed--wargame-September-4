@@ -1,9 +1,11 @@
 #pragma once
 
 #include "World.h"
+#include <string_view>
 
 namespace battle {
 inline constexpr Tick SiegeLadderRaiseTicks = 32;
+inline constexpr float SiegeExteriorLadderRunM = 2.45f;
 inline constexpr Tick SiegeRamPeriodTicks = 40;
 inline constexpr Tick SiegeRamImpactTicks = 14;
 
@@ -11,7 +13,14 @@ void InitializeFortressEquipment(World &);
 bool ValidateFortressEquipment(const World &);
 bool CanClaimFortressEquipment(const World &, const Command &);
 bool CanOperateFortressEquipment(const World &, const Command &);
-Status HandleFortressEquipmentCommand(World &, const Command &);
+class NavigationService;
+enum class FortressPickupStatus : uint8_t { Ready, NeedInfantry, SignalBlocked, Unavailable };
+FortressPickupStatus AssessFortressPickup(const World &, const Command &);
+Status HandleFortressEquipmentCommand(World &, const Command &, const NavigationService *nav = nullptr);
+inline constexpr std::string_view FortressPickupOrdered = "fortress equipment pickup ordered";
+inline constexpr std::string_view FortressPickupClaimed = "fortress equipment crew assigned";
+inline constexpr std::string_view FortressPickupFailed = "fortress equipment approach failed";
+inline constexpr std::string_view FortressPickupCancelled = "fortress equipment approach replaced";
 void AdvanceFortressEquipment(World &);
 float SiegeEquipmentTravelLimit(const World &, RegimentId);
 bool IsSiegeEquipmentCrew(const World &, UnitId);

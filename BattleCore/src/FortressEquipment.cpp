@@ -10,25 +10,29 @@ namespace battle {
 namespace {
 constexpr float CommandRange = 8.f;
 constexpr float CrewRange = 11.f;
-constexpr float LadderDistance = 2.45f;
 constexpr float RamDistance = 2.9f;
 constexpr float PlacementRadius = 3.2f;
 constexpr float EquipmentSpeed = 1.5f;
 constexpr float EquipmentStep = EquipmentSpeed * .05f;
 constexpr Tick AssaultClimbTicks = 30;
 constexpr float StationTolerance = .6f;
+constexpr Tick PickupTimeout = 2400;
 
 const SiegeEquipmentState *Device(const World &w, uint32_t id) {
     return id > 0 && id <= w.siege_equipment.size() ? &w.siege_equipment[id - 1] : nullptr;
 }
 
-bool Authorized(const World &w, const Command &command, const SiegeEquipmentState &equipment) {
+const OfficerSpec *PickupOfficer(const World &w, UnitId unit) {
+    const auto officer = std::ranges::find(w.officers, unit, &OfficerSpec::unit);
+    return officer == w.officers.end() ? nullptr : &*officer;
+}
+
+bool Authorized(const World &w, const Command &command) {
     const auto *officer = FindUnit(w, command.unit);
     const auto *regiment = FindRegiment(w, command.regiment);
     if (!w.scenario.fortress || !officer || !officer->alive || officer->id != w.controlled ||
         officer->control != ControlMode::PlayerControlled || !regiment || regiment->panic ||
-        regiment->team == w.scenario.fortress->defending_team || regiment->wall_detachment ||
-        Distance(officer->pose.position, equipment.pose.position) > CommandRange)
+        !IsSiegeAttacker(w, regiment->team) || UnitTeam(w, *officer) != regiment->team)
         return false;
     return w.scenario.rules.local_player_signals
         ? AssessLocalSignal(w, officer->id, regiment->id).status == LocalSignalStatus::Ready
@@ -39,18 +43,32 @@ size_t CrewSize(SiegeEquipmentKind kind) {
     return kind == SiegeEquipmentKind::Ladder ? 2 : 4;
 }
 
+bool AvailableCrewMember(const World &w, const UnitState &soldier) {
+    return soldier.alive && soldier.control == ControlMode::FormationControlled &&
+        soldier.troop != UnitTroop::Mounted && soldier.platform == BattlePlatform::None &&
+        !soldier.archer && !soldier.skirmisher && !soldier.skirmisher_returning &&
+        !IsSiegeEquipmentCrew(w, soldier.id) && !PickupOfficer(w, soldier.id);
+}
+
+size_t AvailableCrewCount(const World &w, const RegimentState &regiment) {
+    return size_t(std::ranges::count_if(regiment.units, [&](UnitId id) {
+        const auto *soldier = FindUnit(w, id);
+        return soldier && AvailableCrewMember(w, *soldier);
+    }));
+}
+
+float GroundSweep(const World &w, Pose from, Pose to, float width);
+
 std::array<UnitId, 4> FindCrew(const World &w, const RegimentState &regiment, const SiegeEquipmentState &equipment) {
     std::array<UnitId, 4> result{};
     std::vector<std::pair<float, UnitId>> candidates;
     for (const auto id : regiment.units) {
         const auto *soldier = FindUnit(w, id);
-        if (!soldier || !soldier->alive || soldier->control != ControlMode::FormationControlled ||
-            soldier->troop == UnitTroop::Mounted || soldier->platform != BattlePlatform::None ||
-            soldier->archer || soldier->skirmisher || soldier->skirmisher_returning || IsSiegeEquipmentCrew(w, id) ||
-            std::ranges::any_of(w.officers, [id](const OfficerSpec &officer) { return officer.unit == id; }))
+        if (!soldier || !AvailableCrewMember(w, *soldier))
             continue;
         const float distance = Distance(soldier->pose.position, equipment.pose.position);
-        if (distance <= CrewRange)
+        if (distance <= CrewRange &&
+            GroundSweep(w, soldier->pose, {equipment.pose.position, soldier->pose.yaw}, .45f) >= .999f)
             candidates.emplace_back(distance, id);
     }
     std::ranges::sort(candidates);
@@ -59,6 +77,115 @@ std::array<UnitId, 4> FindCrew(const World &w, const RegimentState &regiment, co
         for (size_t i = 0; i < count; ++i)
             result[i] = candidates[i].second;
     return result;
+}
+
+void PickupEvent(World &w, const SiegeEquipmentState &equipment, UnitId source, EventKind kind,
+                 std::string_view reason) {
+    w.events.push_back({{w.next_event_id++}, w.tick, kind, source, {}, equipment.crew_regiment,
+        0.f, std::string(reason)});
+    w.events.back().siege_segment = uint32_t(&equipment - w.siege_equipment.data() + 1);
+}
+
+void AssignCrew(World &w, SiegeEquipmentState &equipment, std::array<UnitId, 4> crew, UnitId officer) {
+    equipment.crew = crew;
+    equipment.phase = SiegeEquipmentPhase::Carrying;
+    equipment.phase_started = w.tick;
+    equipment.approach_order = {};
+    PickupEvent(w, equipment, officer, EventKind::OrderChanged, FortressPickupClaimed);
+}
+
+std::optional<Pose> FindPickupApproach(const World &w, const RegimentState &regiment,
+                                      const SiegeEquipmentState &equipment, const NavigationService &nav) {
+    const auto offset = regiment.pose.position - equipment.pose.position;
+    const float bearing = std::atan2(offset.y, offset.x);
+    constexpr float angles[] = {0.f, .25f, -.25f, .5f, -.5f, .75f, -.75f, 1.f};
+    const float speed = FormationTravelSpeed(w, regiment, OrderType::MoveTo, MovementPace::Walk);
+    if (speed <= 0.f)
+        return {};
+    std::optional<Pose> best;
+    float best_seconds = std::numeric_limits<float>::max();
+    // A close point beyond another allied formation can take much longer to reach than a wider assembly point.
+    for (float distance : {5.f, 7.f, 3.5f, 9.5f, CrewRange - .1f})
+        for (const float angle : angles) {
+            const auto goal = equipment.pose.position + Forward(bearing + angle * Pi) * distance;
+            const auto yaw = regiment.pose.yaw;
+            const Pose destination{goal, yaw};
+            if (Distance(regiment.pose.position, goal) / speed >= best_seconds ||
+                GroundSweep(w, destination, {equipment.pose.position, yaw}, .45f) < .999f)
+                continue;
+            const auto route = FindFormationRoute(nav, w, regiment, destination);
+            if (route.status != Status::Ok)
+                continue;
+            float seconds = 0.f;
+            auto at = regiment.pose;
+            for (const auto &waypoint : route.waypoints) {
+                seconds += Distance(at.position, waypoint.position) / speed;
+                seconds += std::abs(std::remainder(waypoint.yaw - at.yaw, 2.f * Pi)) / regiment.turn_rate;
+                at = waypoint;
+            }
+            if (seconds < best_seconds) {
+                best = destination;
+                best_seconds = seconds;
+            }
+        }
+    return best;
+}
+
+void AdvancePickup(World &w, SiegeEquipmentState &equipment) {
+    auto *regiment = FindRegiment(w, equipment.crew_regiment);
+    const auto fail = [&](std::string_view reason) {
+        if (regiment && regiment->order && regiment->order->id == equipment.approach_order &&
+            regiment->order->status == OrderStatus::Active) {
+            regiment->order->status = OrderStatus::Cancelled;
+            regiment->route.clear();
+            regiment->waypoint = 0;
+            regiment->decision_tick = 0;
+        }
+        PickupEvent(w, equipment, w.controlled, EventKind::CommandRejected, reason);
+        equipment.phase = SiegeEquipmentPhase::Parked;
+        equipment.crew_regiment = {};
+        equipment.approach_order = {};
+    };
+    if (!regiment || regiment->panic || w.tick - equipment.phase_started > PickupTimeout) {
+        fail(FortressPickupFailed);
+        return;
+    }
+    auto &order = regiment->order;
+    if (!order || order->id != equipment.approach_order || regiment->following_officer) {
+        const bool queued = std::ranges::any_of(w.pending_orders, [&](const auto &candidate) {
+            return candidate.id == equipment.approach_order;
+        });
+        if (!queued)
+            fail(FortressPickupCancelled);
+        return;
+    }
+    if (order->status == OrderStatus::Failed || order->status == OrderStatus::Cancelled) {
+        fail(order->status == OrderStatus::Cancelled ? FortressPickupCancelled : FortressPickupFailed);
+        return;
+    }
+    if (order->status != OrderStatus::Active && order->status != OrderStatus::Completed)
+        return;
+
+    if (AvailableCrewCount(w, *regiment) < CrewSize(equipment.kind)) {
+        fail(FortressPickupFailed);
+        return;
+    }
+    if (Distance(regiment->pose.position, equipment.pose.position) > CrewRange)
+        return;
+    const auto crew = FindCrew(w, *regiment, equipment);
+    if (!crew.front())
+        return;
+
+    // The full formation can stop as soon as the real crew is within unobstructed walking distance.
+    // Finish only this pickup's own order so a newer maneuver keeps authority.
+    order->status = OrderStatus::Completed;
+    order->point = regiment->pose.position;
+    order->facing = regiment->pose.yaw;
+    regiment->route.clear();
+    regiment->waypoint = 0;
+    regiment->decision_tick = 0;
+    const auto officer = std::ranges::find(w.officers, order->issuer, &OfficerSpec::id);
+    AssignCrew(w, equipment, crew, officer == w.officers.end() ? UnitId{} : officer->unit);
 }
 
 Vec3 WallOutward(const MarchFortress &fort, const Obstacle &wall) {
@@ -99,7 +226,7 @@ std::optional<Operation> FindOperation(const World &w, const SiegeEquipmentState
         const auto relative = equipment.pose.position - center;
         if (Dot(relative, outward) <= fort.wall_half_thickness)
             continue;
-        const auto foot = center + outward * LadderDistance;
+        const auto foot = center + outward * SiegeExteriorLadderRunM;
         const auto distance = Distance(equipment.pose.position, foot);
         if (distance < nearest) {
             nearest = distance;
@@ -194,7 +321,7 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment) {
     const auto &fort = *w.scenario.fortress;
     const auto forward = Forward(equipment.pose.yaw);
     const auto face = Right(equipment.pose.yaw);
-    const auto top = equipment.pose.position + forward * LadderDistance + Vec3{0.f, 0.f, fort.walk_height};
+    const auto top = equipment.pose.position + forward * SiegeExteriorLadderRunM + Vec3{0.f, 0.f, fort.walk_height};
     for (size_t i = 0; i < CrewSize(equipment.kind); ++i) {
         auto &soldier = *FindUnit(w, equipment.crew[i]);
         if (!soldier.alive || soldier.control != ControlMode::FormationControlled)
@@ -248,10 +375,8 @@ void InitializeFortressEquipment(World &w) {
     const RegimentState *lead = nullptr;
     for (const auto &regiment : w.regiments)
         if (regiment.team != fort.defending_team && regiment.pose.position.x < gate.min_x &&
-            std::ranges::any_of(regiment.units, [&](UnitId id) {
-                const auto *unit = FindUnit(w, id);
-                return unit && unit->platform == BattlePlatform::None && unit->troop != UnitTroop::Mounted;
-            }) && (!lead || regiment.pose.position.x > lead->pose.position.x))
+            AvailableCrewCount(w, regiment) >= CrewSize(SiegeEquipmentKind::Ram) &&
+            (!lead || regiment.pose.position.x > lead->pose.position.x))
             lead = &regiment;
     if (!lead)
         return;
@@ -270,17 +395,20 @@ bool ValidateFortressEquipment(const World &w) {
     std::vector<UnitId> used;
     for (const auto &equipment : w.siege_equipment) {
         if (!Finite(equipment.pose) || equipment.kind > SiegeEquipmentKind::Ram ||
-            equipment.phase > SiegeEquipmentPhase::Striking ||
+            equipment.phase > SiegeEquipmentPhase::Approaching ||
             equipment.siege_segment > w.scenario.siege_segments.size() ||
             equipment.phase_started > w.tick)
             return false;
         const bool active = equipment.phase == SiegeEquipmentPhase::Carrying ||
             equipment.phase == SiegeEquipmentPhase::Raising || equipment.phase == SiegeEquipmentPhase::Striking ||
             (equipment.phase == SiegeEquipmentPhase::Emplaced && equipment.kind == SiegeEquipmentKind::Ladder);
+        const bool approaching = equipment.phase == SiegeEquipmentPhase::Approaching;
         const auto *regiment = FindRegiment(w, equipment.crew_regiment);
-        if (active && (!regiment || regiment->team == w.scenario.fortress->defending_team))
+        if ((active || approaching) && (!regiment || !IsSiegeAttacker(w, regiment->team)))
             return false;
-        if (!active && equipment.crew_regiment)
+        if ((!active && !approaching && equipment.crew_regiment) ||
+            approaching != bool(equipment.approach_order) ||
+            (approaching && equipment.approach_order.value >= w.next_order_id))
             return false;
         for (size_t i = 0; i < equipment.crew.size(); ++i) {
             const auto id = equipment.crew[i];
@@ -297,26 +425,65 @@ bool ValidateFortressEquipment(const World &w) {
     return true;
 }
 
-bool CanClaimFortressEquipment(const World &w, const Command &command) {
+FortressPickupStatus AssessFortressPickup(const World &w, const Command &command) {
     const auto *equipment = Device(w, command.siege_segment);
-    if (!equipment || equipment->phase != SiegeEquipmentPhase::Parked || !Authorized(w, command, *equipment))
-        return false;
-    return bool(FindCrew(w, *FindRegiment(w, command.regiment), *equipment).front());
+    if (!equipment || equipment->phase != SiegeEquipmentPhase::Parked)
+        return FortressPickupStatus::Unavailable;
+    const auto *regiment = FindRegiment(w, command.regiment);
+    if (!regiment || AvailableCrewCount(w, *regiment) < CrewSize(equipment->kind))
+        return FortressPickupStatus::NeedInfantry;
+    if (std::ranges::any_of(w.siege_equipment, [&](const auto &other) {
+        return other.crew_regiment == regiment->id && other.phase == SiegeEquipmentPhase::Approaching;
+    }) || regiment->panic || regiment->melee_engaged || IsDeploying(w, *regiment))
+        return FortressPickupStatus::Unavailable;
+    return Authorized(w, command) ? FortressPickupStatus::Ready : FortressPickupStatus::SignalBlocked;
+}
+
+bool CanClaimFortressEquipment(const World &w, const Command &command) {
+    return AssessFortressPickup(w, command) == FortressPickupStatus::Ready;
 }
 
 bool CanOperateFortressEquipment(const World &w, const Command &command) {
     const auto *equipment = Device(w, command.siege_segment);
-    return equipment && equipment->crew_regiment == command.regiment && Authorized(w, command, *equipment) &&
+    return equipment && equipment->crew_regiment == command.regiment && Authorized(w, command) &&
+        Distance(FindUnit(w, command.unit)->pose.position, equipment->pose.position) <= CommandRange &&
         CrewAtStations(w, *equipment) && FindOperation(w, *equipment).has_value();
 }
 
-Status HandleFortressEquipmentCommand(World &w, const Command &command) {
+Status HandleFortressEquipmentCommand(World &w, const Command &command, const NavigationService *nav) {
     if (command.kind == CommandKind::ClaimSiegeEquipment && CanClaimFortressEquipment(w, command)) {
         auto &equipment = w.siege_equipment[command.siege_segment - 1];
+        const auto &regiment = *FindRegiment(w, command.regiment);
+        const auto crew = FindCrew(w, regiment, equipment);
+        if (crew.front() && Distance(regiment.pose.position, equipment.pose.position) <= CrewRange) {
+            equipment.crew_regiment = command.regiment;
+            AssignCrew(w, equipment, crew, command.unit);
+            return Status::Ok;
+        }
+        if (!nav)
+            return Status::NoPath;
+        const auto approach = FindPickupApproach(w, regiment, equipment, *nav);
+        if (!approach)
+            return Status::NoPath;
+        Order order;
+        order.id = {w.next_order_id};
+        order.issuer = PickupOfficer(w, command.unit)->id;
+        order.recipient = command.regiment;
+        order.type = OrderType::MoveTo;
+        order.priority = PlayerOrderPriority;
+        order.player_direct = true;
+        order.point = approach->position;
+        order.facing = approach->yaw;
+        order.created_tick = order.delivery_tick = w.tick;
+        const auto status = SubmitOrder(w, order);
+        if (status != Status::Ok)
+            return status;
+        ClearRegimentFollowing(w, command.unit);
         equipment.crew_regiment = command.regiment;
-        equipment.crew = FindCrew(w, *FindRegiment(w, command.regiment), equipment);
-        equipment.phase = SiegeEquipmentPhase::Carrying;
+        equipment.phase = SiegeEquipmentPhase::Approaching;
+        equipment.approach_order = order.id;
         equipment.phase_started = w.tick;
+        PickupEvent(w, equipment, command.unit, EventKind::OrderChanged, FortressPickupOrdered);
         return Status::Ok;
     }
     if (command.kind == CommandKind::OperateSiegeEquipment && CanOperateFortressEquipment(w, command)) {
@@ -337,6 +504,10 @@ void AdvanceFortressEquipment(World &w) {
     for (auto &equipment : w.siege_equipment) {
         if (equipment.phase == SiegeEquipmentPhase::Parked)
             continue;
+        if (equipment.phase == SiegeEquipmentPhase::Approaching) {
+            AdvancePickup(w, equipment);
+            continue;
+        }
         if (equipment.phase == SiegeEquipmentPhase::Emplaced) {
             if (equipment.kind == SiegeEquipmentKind::Ladder)
                 AdvanceLadderAssault(w, equipment);
@@ -431,7 +602,7 @@ std::optional<Vec3> ExternalFortressLadderDestination(const World &w, Vec3 posit
             !SiegeSegmentIntact(w, equipment.siege_segment))
             continue;
         const auto foot = equipment.pose.position;
-        const auto top = foot + Forward(equipment.pose.yaw) * LadderDistance +
+        const auto top = foot + Forward(equipment.pose.yaw) * SiegeExteriorLadderRunM +
             Vec3{0.f, 0.f, w.scenario.fortress->walk_height};
         const float distance = Distance(ascend ? foot : top, position);
         if (distance < nearest) {

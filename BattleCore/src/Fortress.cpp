@@ -8,7 +8,7 @@ bool WallPostProfileMatches(const UnitSpec &replacement, const UnitSpec &origina
         replacement.ranged_attack.has_value() == original.ranged_attack.has_value();
 }
 
-unsigned ReinforceWall(World &world, RegimentId reserve_id) {
+unsigned ReinforceWall(World &world, RegimentId reserve_id, unsigned limit) {
     auto *reserve = FindRegiment(world, reserve_id);
     if (!reserve || reserve->wall_detachment || reserve->panic)
         return 0;
@@ -35,6 +35,8 @@ unsigned ReinforceWall(World &world, RegimentId reserve_id) {
 
     unsigned assigned = 0;
     for (auto &wall : world.regiments) {
+        if (assigned >= limit)
+            break;
         if (!wall.wall_detachment || wall.team != reserve->team || wall.units.size() == wall.slots.size())
             continue;
         std::vector<bool> occupied(wall.slots.size());
@@ -42,6 +44,8 @@ unsigned ReinforceWall(World &world, RegimentId reserve_id) {
             occupied[FindUnit(world, id)->slot_index] = true;
         size_t slot_index = 0;
         for (const auto &original : world.scenario.units) {
+            if (assigned >= limit)
+                break;
             if (original.regiment != wall.id)
                 continue;
             const auto post = slot_index++;
@@ -49,7 +53,7 @@ unsigned ReinforceWall(World &world, RegimentId reserve_id) {
                 continue;
             const Pose destination = wall.slots[post];
             const auto segment = SiegeSegmentAt(world, destination.position);
-            if (segment && !SiegeSegmentIntact(world, segment))
+            if (SiegeWallSectionCollapsed(world, segment))
                 continue;
             auto chosen = candidates.end();
             float nearest = WallReinforcementRadiusM * WallReinforcementRadiusM;
@@ -88,5 +92,23 @@ unsigned ReinforceWall(World &world, RegimentId reserve_id) {
     if (reserve->units.empty())
         reserve->ranged_gap_since = 0;
     return assigned;
+}
+
+void ReplenishFortressDefenders(World &world, const std::set<RegimentId> &player_regiments) {
+    if (!world.scenario.fortress || world.siege_segments.empty())
+        return;
+    const int32_t team = world.scenario.fortress->defending_team;
+    constexpr Tick Cadence = 36;
+    for (const auto &reserve : world.regiments) {
+        if (reserve.team != team || player_regiments.contains(reserve.id) ||
+            reserve.wall_detachment || reserve.units.size() < 4 ||
+            reserve.panic || reserve.melee_engaged || reserve.following_officer ||
+            (reserve.order && (reserve.order->player_direct || reserve.order->priority >= PlayerOrderPriority)) ||
+            world.tick % Cadence != reserve.id.value % Cadence)
+            continue;
+        if (ReinforceWall(world, reserve.id, 1))
+            world.events.push_back({{world.next_event_id++}, world.tick, EventKind::OrderChanged,
+                                    {}, {}, reserve.id, 1.f, "wall detachment reinforced"});
+    }
 }
 } // namespace battle
