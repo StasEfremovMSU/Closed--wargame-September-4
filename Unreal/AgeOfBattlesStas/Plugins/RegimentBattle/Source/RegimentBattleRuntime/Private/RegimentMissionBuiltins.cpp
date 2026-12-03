@@ -18,8 +18,7 @@ const FGuid AncientRangeId(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
 bool IsEraMissionId(FGuid Id)
 {
     return Id.IsValid() && Id != StirlingId && Id != ReserveId && Id != TacticsId && Id != HillHoldId &&
-        Id != MissionSmokeExerciseId && Id != AncientRangeId && Id != MissionAntiqueFortressId &&
-        Id != MissionAntiqueFortressAttackId && Id != MissionPalaepaphosId;
+        Id != MissionSmokeExerciseId && Id != AncientRangeId && Id != MissionPalaepaphosId;
 }
 
 void EmptyRoster(FMissionPreset& Preset)
@@ -192,51 +191,6 @@ FMissionPreset AncientRangePreset(const FRegimentEraDefinition& Era)
     return Preset;
 }
 
-FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era, bool bAttack)
-{
-    FMissionPreset Preset;
-    RegimentMissionPresets::ApplyEra(Preset, Era);
-    Preset.Era.BlueFaction = bAttack ? TEXT("persia") : TEXT("greece");
-    Preset.Era.OrangeFaction = bAttack ? TEXT("greece") : TEXT("persia");
-    Preset.Name = (bAttack
-        ? LOCTEXT("AntiqueFortressAttackTitle", "Полигон · Штурм античной крепости")
-        : LOCTEXT("AntiqueFortressTitle", "Полигон · Оборона античной крепости")).ToString();
-    Preset.Terrain = battle::MarchTerrain::AntiqueFortress;
-    Preset.Field = {200, 122};
-    Preset.Objective.TimeLimitSeconds = MissionMaxTimeLimit;
-    Preset.bDirectDeployment = true;
-    Preset.Briefing = (bAttack
-        ? LOCTEXT("AntiqueFortressAttackBriefing",
-            "Персидская армия подходит с запада. Используйте катапульты, таран и осадную лестницу. "
-            "Чтобы назначить цель катапульте, возьмите управление офицером её батареи. "
-            "Греки держат стены и башни. На штурм отведено десять минут боя.")
-        : LOCTEXT("AntiqueFortressBriefing",
-            "Греческие стрелки и баллисты держат крепость. Два пехотных полка ждут во дворе, "
-            "персы подходят с запада. Пеший офицер может подняться по внутренней лестнице. "
-            "Через панель Tab отдавайте приказы ближайшим постам и пополняйте их из резерва.")).ToString();
-    EmptyRoster(Preset);
-    const auto Fortress = battle::MarchFortressLayout(Preset.Field);
-    const float West = Fortress.center.x - Fortress.half_width;
-    const int32 Defender = bAttack ? MissionRegimentsPerTeam : 0;
-    const int32 AttackingTeam = bAttack ? 0 : 1;
-    const int32 Attacker = MissionRosterIndex(AttackingTeam, 0);
-    Place(Preset, Defender, {10, 13, 9}, West + 9.f, -8.f);
-    Place(Preset, Defender + 1, {12, 12, 6}, West + 9.f, 8.f);
-    Place(Preset, Attacker, {17, 18, 8}, West - 44.f, 0.f);
-    Place(Preset, Attacker + 1, {20, 12, 10}, West - 47.f, -15.f);
-    Place(Preset, Attacker + 2, {18, 12, 10}, West - 47.f, 15.f);
-    Place(Preset, Attacker + 3, {0, 28, 0}, West - 40.f, -25.f);
-    FMissionRosterEntry Catapult;
-    Catapult.Platform = battle::BattlePlatform::Catapult;
-    Catapult.PlatformCount = 1;
-    Place(Preset, Attacker + 4, Catapult.Clamped(), West - 30.f, -13.f, 1);
-    Place(Preset, Attacker + 5, Catapult.Clamped(), West - 34.f, 13.f, 3);
-    // The second line starts behind the flank infantry, clear of the ram approach.
-    Place(Preset, MissionRosterIndex(AttackingTeam, 6), {6, 0, 19}, West - 57.f, -16.f);
-    Place(Preset, MissionRosterIndex(AttackingTeam, 7), {23, 0, 7}, West - 57.f, 16.f);
-    return Preset;
-}
-
 FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
 {
     FMissionPreset Preset;
@@ -252,10 +206,13 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     Preset.Briefing = LOCTEXT("PalaepaphosSkirmisherBriefing",
         "Кипр, современная Куклия, около 498 года до н. э. В ходе Ионийского восстания "
         "персидские силы подходят к укреплениям Марчелло. Вы командуете киприотами. Держите ворота "
-        "и прикройте двор, если таран проломит створки. На бой отведено десять минут.\n\n"
+        "и прикройте двор, если таран проломит створки. Копейщики прикрывают фланги, а лучники и пращники "
+        "стоят в глубине двора. "
+        "Персы наступают несколькими линиями и могут подняться на стены с двух направлений. "
+        "На бой отведено десять минут.\n\n"
         "У обеих сторон есть отряды метателей дротиков. Кипрские пращники прикрывают ворота со стены и из двора.\n\n"
         "Карта в сжатом масштабе передаёт раскопанный северо-восточный участок. Он обращён к игровому "
-        "западу. Излом подхода, ров и насыпь схематично показаны в пределах игрового поля. Двор, "
+        "западу. Численность отрядов условна. Излом подхода, ров и насыпь схематично показаны в пределах игрового поля. Двор, "
         "тыльные стены и жилые кварталы за ними воссозданы условно. Ров и насыпь основаны на интерпретации "
         "швейцарско-германской экспедиции, которую пересматривают исследователи Университета Кипра. Греческие модели "
         "представляют киприотов. Таран и лестницы "
@@ -278,13 +235,44 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     Place(Preset, 1, {12, 12, 6}, West + 12.f, 13.f);
     Place(Preset, 2, Javelinmen, West + 7.f, GateY - 5.f);
     Place(Preset, 3, Slingers, West + 7.f, GateY + 12.f);
-    const int32 Persia = MissionRosterIndex(1, 0);
-    Place(Preset, Persia, {21, 17, 0}, West - 39.f, GateY - 2.5f);
-    Place(Preset, Persia + 1, {20, 15, 5}, West - 46.f, -13.f);
-    Place(Preset, Persia + 2, {21, 12, 5}, West - 46.f, 24.f);
-    Place(Preset, Persia + 3, {0, 0, 28}, West - 45.f, -27.f);
-    Place(Preset, Persia + 4, {19, 14, 6}, West - 57.f, GateY);
-    Place(Preset, Persia + 5, Javelinmen, West - 31.f, GateY - 5.f);
+
+    // Spearmen cover the courtyard flanks, with a sword reserve south of the gate road.
+    Place(Preset, MissionRosterIndex(0, 4), {0, 0, 44}, West + 20.f, -17.f, 1);
+    Place(Preset, MissionRosterIndex(0, 5), {0, 0, 44}, West + 20.f, 18.f, 3);
+    Place(Preset, MissionRosterIndex(0, 6), {46, 0, 0}, West + 20.f, -5.f, 1);
+    // Wide, shallow ranks fit inside the east wall and leave its ladder approach open.
+    FMissionRosterEntry RearBowmen{0, 45};
+    RearBowmen.FormationFiles = 9;
+    FMissionRosterEntry RearSlingers = Slingers;
+    RearSlingers.Archers = 49;
+    RearSlingers.FormationFiles = 9;
+    Place(Preset, MissionRosterIndex(0, 7), RearBowmen, West + 29.f, -16.f, 1);
+    Place(Preset, MissionRosterIndex(0, 8), RearSlingers, West + 29.f, 16.f, 3);
+    Place(Preset, MissionRosterIndex(0, 9), {22, 0, 25}, West + 30.f, -4.f);
+
+    const auto PlacePersians = [&](int32 Slot, FMissionRosterEntry Entry, float Depth, float Y, int32 Group = 2)
+    {
+        Place(Preset, MissionRosterIndex(1, Slot), Entry, West - Depth, Y, Group);
+    };
+    PlacePersians(0, {21, 17, 0}, 39.f, GateY - 2.5f);
+    PlacePersians(1, {20, 15, 5}, 46.f, -13.f);
+    PlacePersians(2, {21, 12, 5}, 46.f, 24.f);
+    PlacePersians(3, {0, 0, 28}, 45.f, -27.f);
+    PlacePersians(4, {19, 14, 6}, 57.f, GateY);
+    PlacePersians(5, Javelinmen, 31.f, GateY - 5.f);
+
+    // Flank infantry screens the bow and javelin companies in the rear echelons.
+    FMissionRosterEntry SecondJavelinmen = Javelinmen;
+    SecondJavelinmen.Archers = 57;
+    PlacePersians(6, {0, 0, 58}, 66.f, -36.f, 1);
+    PlacePersians(7, {57, 0}, 68.f, 31.f, 3);
+    PlacePersians(8, {0, 56}, 74.f, -18.f, 1);
+    PlacePersians(9, SecondJavelinmen, 76.f, 17.f, 3);
+    PlacePersians(10, {0, 0, 59}, 83.f, -40.f, 1);
+    PlacePersians(11, {58, 0}, 84.f, 38.f, 3);
+    PlacePersians(12, {0, 60}, 94.f, -20.f, 1);
+    PlacePersians(13, {26, 0, 36}, 96.f, 16.f, 3);
+    PlacePersians(14, {34, 0, 29}, 109.f, GateY - 4.f);
     return Preset;
 }
 
@@ -359,10 +347,6 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
             true, TEXT("ancient"), false, false, true});
     if (const auto* Era = RegimentEraCatalog::Find(TEXT("ancient")))
     {
-        Presets.Add({MissionAntiqueFortressId, AntiqueFortressPreset(*Era, false).Name,
-            true, TEXT("ancient"), false, false, true});
-        Presets.Add({MissionAntiqueFortressAttackId, AntiqueFortressPreset(*Era, true).Name,
-            true, TEXT("ancient"), false, false, true});
         Presets.Add({MissionPalaepaphosId, PalaepaphosPreset(*Era).Name,
             true, TEXT("ancient"), false, true});
     }
@@ -392,13 +376,6 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         if (!Era)
             return false;
         OutPreset = AncientRangePreset(*Era);
-    }
-    else if (Id == MissionAntiqueFortressId || Id == MissionAntiqueFortressAttackId)
-    {
-        const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));
-        if (!Era)
-            return false;
-        OutPreset = AntiqueFortressPreset(*Era, Id == MissionAntiqueFortressAttackId);
     }
     else if (Id == MissionPalaepaphosId)
     {

@@ -24,8 +24,6 @@ inline constexpr int32 MissionMaxFieldHeight = 700;
 inline constexpr int32 MissionStandardFigureTarget = 5000;
 inline constexpr int32 MissionMaxFigureTarget = 10000;
 inline const FGuid MissionSmokeExerciseId(0x8A5DF38B, 0x7650418A, 0x96349670, 0x0BAFEC20);
-inline const FGuid MissionAntiqueFortressId(0x10371F92, 0x7EAC4324, 0x9DEB6974, 0x0044B631);
-inline const FGuid MissionAntiqueFortressAttackId(0x65FD15EB, 0x15464DAF, 0xB29F8DDE, 0x90395C87);
 inline const FGuid MissionPalaepaphosId(0x2744BD2A, 0x29CA4878, 0xB0F069C2, 0xF5D0418B);
 inline const FGuid MissionWaterlooStressId(0xB04051C2, 0x38784B79, 0xA4845C24, 0x8086264C);
 

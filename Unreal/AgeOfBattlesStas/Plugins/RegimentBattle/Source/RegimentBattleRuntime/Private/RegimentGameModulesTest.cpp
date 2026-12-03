@@ -275,7 +275,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
 
         int32 ModuleHistoricalCount = 0;
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
-        TestEqual(EraId + TEXT(" shows the siege practice only in Antiquity"),
+        TestEqual(EraId + TEXT(" shows the ancient platform exercise only in Antiquity"),
             Range && !Range->bHistorical, EraId == TEXT("ancient"));
         const auto* StressTest = Algo::FindBy(Items, MissionWaterlooStressId, &FMissionPresetListItem::Id);
         TestEqual(EraId + TEXT(" shows the Waterloo benchmark only in the Napoleonic module"),
@@ -295,8 +295,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         }
         for (const auto& Item : Items)
         {
-            if (!Item.bBuiltIn || Item.Id == AncientPlatforms || Item.Id == MissionWaterlooStressId ||
-                Item.Id == MissionAntiqueFortressId || Item.Id == MissionAntiqueFortressAttackId)
+            if (!Item.bBuiltIn || Item.Id == AncientPlatforms || Item.Id == MissionWaterlooStressId)
                 continue;
             if (!TestTrue(Item.Name + TEXT(" is a historical battle"), Item.bHistorical))
                 continue;

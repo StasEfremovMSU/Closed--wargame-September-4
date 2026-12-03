@@ -282,6 +282,72 @@ void StageRegiment(World &world, const RegimentState &regiment, Vec3 target, flo
     SubmitOrder(world, order);
 }
 
+void StageFootRegiment(World &world, const NavigationService &nav, const RegimentState &regiment,
+                       const Approach &side, Pose preferred, bool short_range) {
+    preferred.position = ClearFortressRamApproach(world, nav, regiment, preferred);
+    const auto size = Footprint(regiment);
+    if (FormationTerrainFits(world, preferred, size)) {
+        StageRegiment(world, regiment, preferred.position, preferred.yaw);
+        return;
+    }
+
+    constexpr Tick RetryTicks = 40;
+    std::optional<Vec3> waiting_post;
+    if (regiment.order && regiment.order->priority == SiegeStagePriority &&
+        regiment.order->status <= OrderStatus::Completed &&
+        FormationTerrainFits(world, {regiment.order->point, preferred.yaw}, size)) {
+        const auto cleared = ClearFortressRamApproach(world, nav, regiment, {regiment.order->point, preferred.yaw});
+        StageRegiment(world, regiment, cleared, preferred.yaw);
+        // A short-range company can close again when a forward post opens.
+        if (!short_range || regiment.order->type != OrderType::HoldLine)
+            return;
+        waiting_post = cleared;
+    }
+    if (world.tick % RetryTicks != regiment.id.value % RetryTicks)
+        return;
+
+    const auto overlaps_post = [&](const Order &order, Pose post) {
+        if (order.recipient == regiment.id || order.priority != SiegeStagePriority ||
+            order.status > OrderStatus::Completed)
+            return false;
+        const auto *other = FindRegiment(world, order.recipient);
+        return other && !other->units.empty() &&
+            RectanglesOverlap(post, size, {order.point, order.facing.value_or(other->pose.yaw)}, Footprint(*other));
+    };
+    const float shoulder = .5f * size.width_m + .5f;
+    // Include rear ranks so echelons can advance even when the foremost posts
+    // are separated from them by a stone return or another company.
+    const std::array retreats{0.f, 2.f, .5f * size.depth_m + 2.f, size.depth_m + 2.f,
+                              2.f * size.depth_m + 2.f, 3.f * size.depth_m + 2.f};
+    const std::array offsets{0.f, -shoulder, shoulder};
+    const auto count = retreats.size() * offsets.size() - 1;
+    constexpr unsigned MaxRoutes = 2;
+    const auto start = world.tick / RetryTicks * MaxRoutes % count;
+    unsigned route_attempts = 0;
+    for (size_t step = 0; step < count; ++step) {
+        const auto index = 1 + (start + step) % count;
+        const float retreat = retreats[index / offsets.size()];
+        const float offset = offsets[index % offsets.size()];
+        Pose post{preferred.position - side.inward * retreat + side.lateral * offset, preferred.yaw};
+        if (!FormationTerrainFits(world, post, size))
+            continue;
+        post.position = ClearFortressRamApproach(world, nav, regiment, post);
+        if ((waiting_post && Dot(post.position - *waiting_post, side.inward) < .5f) ||
+            std::ranges::any_of(world.regiments, [&](const auto &other) {
+                return other.order && overlaps_post(*other.order, post);
+            }) || std::ranges::any_of(world.pending_orders, [&](const auto &order) {
+                return overlaps_post(order, post);
+            }))
+            continue;
+        if (FindFormationRoute(nav, world, regiment, post).status == Status::Ok) {
+            StageRegiment(world, regiment, post.position, post.yaw);
+            return;
+        }
+        if (++route_attempts == MaxRoutes)
+            return;
+    }
+}
+
 bool InBatteryRange(const World &world, const UnitState &gun) {
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if (!SiegeSegmentIntact(world, id))
@@ -486,6 +552,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         }
         const float half_depth = .5f * Footprint(regiment).depth_m;
         auto depth = std::max(10.f, half_depth + 6.f);
+        bool short_range = false;
         if (regiment.loose_skirmish) {
             const auto thrower = std::ranges::find_if(regiment.units, [&](UnitId id) {
                 const auto &unit = *FindUnit(world, id);
@@ -493,13 +560,13 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             });
             if (thrower != regiment.units.end()) {
                 // Short-range throwers have to close on the parapet while keeping their ranks outside it.
+                short_range = true;
                 const auto &unit = *FindUnit(world, *thrower);
                 depth = std::min(depth, std::max(half_depth + fort.wall_half_thickness + .5f,
                                                  .65f * unit.weapon.range));
             }
         }
-        const auto target = ClearFortressRamApproach(world, nav, regiment, {side.Position(fort, -depth, lane), side.yaw});
-        StageRegiment(world, regiment, target, side.yaw);
+        StageFootRegiment(world, nav, regiment, side, {side.Position(fort, -depth, lane), side.yaw}, short_range);
     }
 }
 } // namespace battle

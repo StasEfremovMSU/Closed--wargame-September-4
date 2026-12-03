@@ -645,6 +645,10 @@ PathResult FindFormationRoute(const NavigationService &navigation, const World &
     return route;
 }
 
+bool FormationTerrainFits(const World &world, Pose pose, FormationFootprint size) {
+    return ClearTerrain(pose, pose, size, world);
+}
+
 bool FormationRouteSegmentClear(const World &world, const RegimentState &moving, Pose goal) {
     const auto occupied = FormationBlocks(world, moving.id, {}, {}, RamHasTravelPriority(world, moving.id));
     const auto slope = HillConstraint(world, moving);

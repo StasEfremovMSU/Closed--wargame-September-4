@@ -2,7 +2,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/Count.h"
 #include "Engine/StaticMesh.h"
+#include "RegimentEraCatalog.h"
 #include "RegimentGameModules.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentOfficerOrders.h"
@@ -16,25 +18,62 @@ THIRD_PARTY_INCLUDES_START
 #include <map>
 THIRD_PARTY_INCLUDES_END
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockSiegePickupTest, "RegimentBattle.Eras.StockSiegePickup",
+namespace
+{
+bool MakeSiegeEngineeringFixture(FMissionPreset& Preset)
+{
+    const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));
+    if (!Era)
+        return false;
+    RegimentMissionPresets::ApplyEra(Preset, *Era);
+    Preset.Era.BlueFaction = TEXT("persia");
+    Preset.Era.OrangeFaction = TEXT("greece");
+    Preset.Terrain = battle::MarchTerrain::AntiqueFortress;
+    Preset.Field = {200, 122};
+    Preset.Objective.TimeLimitSeconds = MissionMaxTimeLimit;
+    Preset.bDirectDeployment = true;
+    for (auto& Entry : Preset.Roster)
+        Entry.bEnabled = false;
+    const auto Fort = battle::MarchFortressLayout(Preset.Field, Preset.Terrain);
+    const float West = Fort.center.x - Fort.half_width;
+    const auto Deploy = [&](int32 Slot, FMissionRosterEntry Entry, float X, float Y, int32 Group = 2)
+    {
+        Entry.Group = Group;
+        Entry.StartX = West + X;
+        Entry.StartY = Y;
+        Preset.Roster[Slot] = Entry;
+    };
+
+    Deploy(0, {17, 18, 8}, -44.f, 0.f);
+    Deploy(1, {20, 12, 10}, -47.f, -15.f);
+    Deploy(2, {18, 12, 10}, -47.f, 15.f);
+    Deploy(3, {0, 28, 0}, -40.f, -25.f);
+    FMissionRosterEntry Catapult;
+    Catapult.Platform = battle::BattlePlatform::Catapult;
+    Catapult.PlatformCount = 1;
+    Deploy(4, Catapult.Clamped(), -30.f, -13.f, 1);
+    Deploy(5, Catapult.Clamped(), -34.f, 13.f, 3);
+    Deploy(MissionRosterIndex(0, 6), {6, 0, 19}, -57.f, -16.f);
+    Deploy(MissionRosterIndex(0, 7), {23, 0, 7}, -57.f, 16.f);
+    Deploy(MissionRosterIndex(1, 0), {10, 13, 9}, 9.f, -8.f);
+    Deploy(MissionRosterIndex(1, 1), {12, 12, 6}, 9.f, 8.f);
+    return true;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeRamPickupTest, "RegimentBattle.Eras.SiegeRamPickup",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
-bool FRegimentStockSiegePickupTest::RunTest(const FString& Parameters)
+bool FRegimentSiegeRamPickupTest::RunTest(const FString& Parameters)
 {
     using namespace battle;
-    const auto Items = RegimentGameModules::PlayablePresets(TEXT("ancient"), FString{});
-    const auto* Item = Items.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionAntiqueFortressAttackId; });
-    if (!TestNotNull(TEXT("The stock Persian attack is listed"), Item))
-        return false;
     FMissionPreset Preset;
-    FText Error;
-    if (!TestTrue(TEXT("The stock Persian attack opens from the game module"),
-        RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *Item, Preset, Error)))
+    if (!TestTrue(TEXT("Ancient equipment is available for the test"), MakeSiegeEngineeringFixture(Preset)))
         return false;
     const auto Opening = MakeMissionOpening(Preset);
     const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
     auto Created = CreateWorld(Scenario, 42);
-    if (!TestTrue(TEXT("The stock attack creates a tactical world"), bool(Created)))
+    if (!TestTrue(TEXT("The fixture creates a tactical world"), bool(Created)))
         return false;
     auto& World = Created.value;
     if (!TestEqual(TEXT("Both ladder and ram are staged"), int32(World.siege_equipment.size()), 2))
@@ -57,7 +96,7 @@ bool FRegimentStockSiegePickupTest::RunTest(const FString& Parameters)
     Claim.unit = MainOfficer;
     Claim.regiment = LocalRegiments.front();
     Claim.siege_segment = RamId;
-    TestTrue(TEXT("The default Persian command panel enables taking the ram at stock spawn"),
+    TestTrue(TEXT("The default Persian command panel enables taking the ram at the authored start"),
         AssessFortressPickup(World, Claim) == FortressPickupStatus::Ready);
 
     const auto Other = std::ranges::find_if(World.officers, [&](const auto& Candidate)
@@ -74,7 +113,7 @@ bool FRegimentStockSiegePickupTest::RunTest(const FString& Parameters)
                 return Member && !Member->archer && Member->platform == BattlePlatform::None;
             }) >= 6;
     });
-    if (!TestTrue(TEXT("A real stock flank officer starts far enough to require the pickup march"),
+    if (!TestTrue(TEXT("A flank officer starts far enough to require the pickup march"),
         Other != World.officers.end()) ||
         !TestTrue(TEXT("The player can switch to that officer"), AcquireControl(World, Other->unit) == Status::Ok))
         return false;
@@ -94,83 +133,188 @@ bool FRegimentStockSiegePickupTest::RunTest(const FString& Parameters)
     for (int32 TickIndex = 0; TickIndex < 650 && Ram->phase == SiegeEquipmentPhase::Approaching; ++TickIndex)
         if (!Step(World, {}, {}, Grid))
             break;
-    TestTrue(TEXT("The actual stock regiment reaches its ram and assigns a crew"), Ram->phase == SiegeEquipmentPhase::Carrying);
-    TestEqual(TEXT("Four distinct actual infantrymen staff the stock ram"),
+    TestTrue(TEXT("The regiment reaches the ram and assigns a crew"), Ram->phase == SiegeEquipmentPhase::Carrying);
+    TestEqual(TEXT("Four infantrymen staff the ram"),
         int32(std::ranges::count_if(Ram->crew, [](auto Id) { return bool(Id); })), 4);
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockSiegeArtilleryTest, "RegimentBattle.Eras.StockSiegeArtillery",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeArtilleryTest, "RegimentBattle.Eras.SiegeArtillery",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
-bool FRegimentStockSiegeArtilleryTest::RunTest(const FString& Parameters)
+bool FRegimentSiegeArtilleryTest::RunTest(const FString& Parameters)
 {
     using namespace battle;
-    for (const auto Id : {MissionAntiqueFortressId, MissionAntiqueFortressAttackId})
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Ancient artillery is available for the test"), MakeSiegeEngineeringFixture(Preset)))
+        return false;
+    const auto Opening = MakeMissionOpening(Preset);
+    const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    if (!TestTrue(TEXT("The artillery fixture has fortress commands"), Scenario.fortress && Scenario.command_setup))
+        return false;
+    const auto& Fort = *Scenario.fortress;
+    const auto Gate = MarchFortressGatehouse(Fort);
+    const Vec3 GateCenter{.5f * (Gate.min_x + Gate.max_x), Fort.center.y + Fort.gate_y_offset, Fort.center.z};
+    const auto& Setup = *Scenario.command_setup;
+    TSet<uint64> BatteryGroups;
+    TSet<FVector> FiringStations;
+    for (const auto& Piece : Scenario.units)
     {
-        FMissionPreset Preset;
-        if (!TestTrue(TEXT("The stock fortress mission loads"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+        if (Piece.platform != BattlePlatform::Catapult)
+            continue;
+        const auto Leaf = std::ranges::find(Setup.hierarchy.nodes, Piece.regiment, &command::CommandNode::regiment);
+        if (!TestTrue(TEXT("Every catapult has a regiment command"), Leaf != Setup.hierarchy.nodes.end()))
             return false;
-        const auto Opening = MakeMissionOpening(Preset);
-        const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
-        auto Created = CreateWorld(Scenario, 42);
-        if (!TestTrue(TEXT("The stock fortress mission creates a tactical world"), bool(Created)))
+        const auto Group = std::ranges::find(Setup.hierarchy.nodes, Leaf->parent, &command::CommandNode::id);
+        if (!TestTrue(TEXT("Every battery belongs to an artillery group"), Group != Setup.hierarchy.nodes.end()))
             return false;
-        auto& World = Created.value;
-        auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
-        bool bBreached = false;
-        bool bCatapultShotAtPost = false;
-        bool bCatapultShotAtBallista = false;
-        bool bBallistaShotAtCatapult = false;
-        bool bBallistaShotAtInfantry = false;
-        for (int32 TickIndex = 0; TickIndex < 1400; ++TickIndex)
-        {
-            const auto Obstacles = World.scenario.obstacles.size();
-            if (!Step(World, {}, {}, Navigation))
-            {
-                AddError(Preset.Name + TEXT(" — the stock battle failed to advance"));
-                return false;
-            }
-            if (World.scenario.obstacles.size() != Obstacles)
-                Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
-            for (const auto& Event : World.events)
-            {
-                bBreached |= Event.kind == EventKind::SiegeBreached;
-                if (Event.kind != EventKind::AttackLaunched || !Event.projectile)
-                    continue;
-                const auto* Source = FindUnit(World, Event.source);
-                const auto* Target = FindUnit(World, Event.target);
-                if (!Source || !Target)
-                    continue;
-                if (bBreached && Source->platform == BattlePlatform::Catapult)
-                {
-                    const auto* Post = FindRegiment(World, Target->regiment);
-                    bCatapultShotAtPost |= Target->platform == BattlePlatform::None && Post && Post->wall_detachment;
-                    bCatapultShotAtBallista |= Target->platform == BattlePlatform::Ballista;
-                }
-                if (Source->platform == BattlePlatform::Ballista)
-                {
-                    bBallistaShotAtCatapult |= Target->platform == BattlePlatform::Catapult;
-                    bBallistaShotAtInfantry |= Target->platform == BattlePlatform::None && Target->troop == UnitTroop::Infantry;
-                }
-            }
-            if (bCatapultShotAtPost && bCatapultShotAtBallista && bBallistaShotAtCatapult && bBallistaShotAtInfantry)
-                break;
-        }
-        TestTrue(Preset.Name + TEXT(" — catapults attack occupied posts after a breach"), bCatapultShotAtPost);
-        TestTrue(Preset.Name + TEXT(" — catapults attack the tower artillery after a breach"), bCatapultShotAtBallista);
-        TestTrue(Preset.Name + TEXT(" — tower artillery has a clear shot at a catapult"), bBallistaShotAtCatapult);
-        TestTrue(Preset.Name + TEXT(" — tower artillery also shoots infantry"), bBallistaShotAtInfantry);
+        TestTrue(TEXT("The battery group is an independent command with only its own regiment"),
+            command::IsCommandRoot(*Group) && bool(Group->commander) && bool(Leaf->commander) &&
+            Group->children.size() == 1 && Group->children.front() == Leaf->id);
+        BatteryGroups.Add(Group->id.value);
+        const auto Task = std::ranges::find(Setup.missions, Group->id, &command::CommandTask::recipient);
+        if (!TestTrue(TEXT("The group has a firing-area hold task"),
+            Task != Setup.missions.end() && Task->action == command::TaskKind::HoldArea))
+            return false;
+        const auto At = Task->intent.objective_position;
+        FiringStations.Add(FVector(At.x, At.y, At.z));
+        const auto Regiment = std::ranges::find(Scenario.regiments, Piece.regiment, &RegimentSpec::id);
+        TestTrue(TEXT("The battery starts on its assigned station"),
+            Regiment != Scenario.regiments.end() && Distance(At, Regiment->pose.position) < .1f);
+        const float Range = Distance(At, GateCenter);
+        TestTrue(TEXT("The station has clearance from the catapult's range limits"), Range > 15.f && Range < 38.f);
     }
+    TestEqual(TEXT("Two catapults report to separate battery groups"), BatteryGroups.Num(), 2);
+    TestEqual(TEXT("The batteries occupy different firing stations"), FiringStations.Num(), 2);
+
+    auto Created = CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The artillery fixture creates a tactical world"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    bool bBreached = false;
+    bool bCatapultShotAtPost = false;
+    bool bCatapultShotAtBallista = false;
+    bool bBallistaShotAtCatapult = false;
+    bool bBallistaShotAtInfantry = false;
+    for (int32 TickIndex = 0; TickIndex < 1400; ++TickIndex)
+    {
+        const auto Obstacles = World.scenario.obstacles.size();
+        if (!Step(World, {}, {}, Navigation))
+        {
+            AddError(TEXT("The artillery test battle failed to advance"));
+            return false;
+        }
+        if (World.scenario.obstacles.size() != Obstacles)
+            Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        for (const auto& Event : World.events)
+        {
+            bBreached |= Event.kind == EventKind::SiegeBreached;
+            if (Event.kind != EventKind::AttackLaunched || !Event.projectile)
+                continue;
+            const auto* Source = FindUnit(World, Event.source);
+            const auto* Target = FindUnit(World, Event.target);
+            if (!Source || !Target)
+                continue;
+            if (bBreached && Source->platform == BattlePlatform::Catapult)
+            {
+                const auto* Post = FindRegiment(World, Target->regiment);
+                bCatapultShotAtPost |= Target->platform == BattlePlatform::None && Post && Post->wall_detachment;
+                bCatapultShotAtBallista |= Target->platform == BattlePlatform::Ballista;
+            }
+            if (Source->platform == BattlePlatform::Ballista)
+            {
+                bBallistaShotAtCatapult |= Target->platform == BattlePlatform::Catapult;
+                bBallistaShotAtInfantry |= Target->platform == BattlePlatform::None && Target->troop == UnitTroop::Infantry;
+            }
+        }
+        if (bCatapultShotAtPost && bCatapultShotAtBallista && bBallistaShotAtCatapult && bBallistaShotAtInfantry)
+            break;
+    }
+    TestTrue(TEXT("catapults attack occupied posts after a breach"), bCatapultShotAtPost);
+    TestTrue(TEXT("catapults attack the tower artillery after a breach"), bCatapultShotAtBallista);
+    TestTrue(TEXT("tower artillery has a clear shot at a catapult"), bBallistaShotAtCatapult);
+    TestTrue(TEXT("tower artillery also shoots infantry"), bBallistaShotAtInfantry);
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosSiegeTest, "RegimentBattle.Eras.PalaepaphosSiege",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosDeploymentTest, "RegimentBattle.Eras.PalaepaphosDeployment",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPalaepaphosDeploymentTest::RunTest(const FString&)
+{
+    using namespace battle;
+    const auto Items = RegimentGameModules::PlayablePresets(TEXT("ancient"), FString{});
+    const auto* Item = Items.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionPalaepaphosId; });
+    FMissionPreset Preset;
+    FText Error;
+    if (!TestTrue(TEXT("Palaepaphos opens from the Antiquity menu"),
+        Item && RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *Item, Preset, Error)))
+        return false;
+    auto Created = CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The battle spawns a valid world"), bool(Created)))
+        return false;
+    const auto& World = Created.value;
+    int32 Figures[2] = {};
+    int32 Bowmen[2] = {};
+    int32 Javelinmen[2] = {};
+    int32 Slingers = 0;
+    int32 Spears[2] = {};
+    for (const auto& Unit : World.units)
+    {
+        const int32 Team = UnitTeam(World, Unit);
+        if (!Unit.alive || Team < 0 || Team > 1)
+            continue;
+        ++Figures[Team];
+        Spears[Team] += Unit.troop == UnitTroop::Spearman;
+        Bowmen[Team] += Unit.archer && Unit.ranged_weapon == RangedWeapon::Bow;
+        Javelinmen[Team] += Unit.archer && Unit.ranged_weapon == RangedWeapon::Javelin && Unit.ammunition_remaining == 3;
+        Slingers += Team == 0 && Unit.archer && Unit.ranged_weapon == RangedWeapon::Sling && Unit.ammunition_remaining == 8;
+    }
+    const int32 Total = Figures[0] + Figures[1];
+    TestTrue(FString::Printf(TEXT("The siege fields 1,150–1,300 live figures (actual %d)"), Total),
+        Total >= 1150 && Total <= 1300);
+    TestTrue(FString::Printf(TEXT("Both the garrison and the assault force grow (blue %d, orange %d)"), Figures[0], Figures[1]),
+        Figures[0] >= 400 && Figures[1] >= 700);
+    TestTrue(TEXT("Both armies deploy substantial bow and spear contingents"),
+        Bowmen[0] >= 60 && Bowmen[1] >= 100 && Spears[0] >= 100 && Spears[1] >= 100);
+    TestTrue(TEXT("The Cypriot slingers and Persian javelinmen deploy in force"),
+        Javelinmen[0] >= 9 && Javelinmen[1] >= 50 && Slingers >= 50);
+
+    if (!TestTrue(TEXT("The field companies have a command hierarchy"), World.scenario.command_setup.has_value()))
+        return false;
+    const auto& Nodes = World.scenario.command_setup->hierarchy.nodes;
+    int32 FieldCompanies[2] = {};
+    for (const auto& Regiment : World.regiments)
+    {
+        if (Regiment.wall_detachment)
+            continue;
+        ++FieldCompanies[Regiment.team];
+        const auto Node = std::ranges::find(Nodes, Regiment.id, &command::CommandNode::regiment);
+        const auto Officer = Node == Nodes.end() ? World.scenario.officers.end()
+            : std::ranges::find(World.scenario.officers, Node->commander, &OfficerSpec::id);
+        const auto* Commander = Officer == World.scenario.officers.end() ? nullptr : FindUnit(World, Officer->unit);
+        TestTrue(FString::Printf(TEXT("Field company %llu deploys its own officer"), Regiment.id.value),
+            Commander && Commander->alive && Commander->regiment == Regiment.id);
+    }
+    TestTrue(FString::Printf(TEXT("Both teams command beyond the first block of roster slots (blue %d, orange %d)"),
+        FieldCompanies[0], FieldCompanies[1]), FieldCompanies[0] >= 10 && FieldCompanies[1] >= 14);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FRegimentPalaepaphosSiegeTest, "RegimentBattle.Eras.PalaepaphosSiege",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+void FRegimentPalaepaphosSiegeTest::GetTests(TArray<FString>& OutNames, TArray<FString>& OutCommands) const
+{
+    OutNames = {TEXT("FullGarrison"), TEXT("OriginalGarrison")};
+    OutCommands = OutNames;
+}
 
 bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
 {
     using namespace battle;
+    const bool bFullGarrison = Parameters == TEXT("FullGarrison");
     const auto Items = RegimentGameModules::PlayablePresets(TEXT("ancient"), FString{});
     const auto* Item = Items.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionPalaepaphosId; });
     if (!TestNotNull(TEXT("Palaepaphos has a separate Antiquity entry"), Item))
@@ -181,6 +325,16 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("The Palaepaphos battle loads from the menu"),
         RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *Item, Preset, Error)))
         return false;
+    if (!bFullGarrison)
+    {
+        // Retain the original gate-throughput check with its opening forces.
+        for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
+        {
+            const int32 OriginalCompanies = MissionTeam(Index) == 0 ? 4 : 6;
+            if (MissionTeamSlot(Index) >= OriginalCompanies)
+                Preset.Roster[Index].bEnabled = false;
+        }
+    }
     if (!RegimentMissionPresets::Validate(Preset, Error))
     {
         AddError(FString::Printf(TEXT("The Palaepaphos preset must pass runtime validation: %s"), *Error.ToString()));
@@ -223,7 +377,9 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
         bool bCrossedGate = false;
         bool bReachedCourt = false;
         bool bAdvancedInCourt = false;
-        bool bHitDefender = false;
+        bool bInCourt = false;
+        Tick FirstMeleeHit = 0;
+        bool bSustainedMelee = false;
     };
     struct FRegimentIngress
     {
@@ -246,7 +402,9 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     const auto& Fort = *Scenario.fortress;
     const float GatePlane = .5f * (Gate.min_x + Gate.max_x);
     int32 EngagedInfantry = 0;
-    for (int32 TickIndex = 0; TickIndex < 1600 && World.outcome == BattleOutcome::Running; ++TickIndex)
+    // Both armies field additional echelons, still entering through a two-file gate.
+    const int32 AssaultTicks = bFullGarrison ? 3600 : 1600;
+    for (int32 TickIndex = 0; TickIndex < AssaultTicks && World.outcome == BattleOutcome::Running; ++TickIndex)
     {
         if (!TestTrue(TEXT("Simulation advances after the breach"), bool(Step(World, {}, {}, Grid))))
             return false;
@@ -283,10 +441,10 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
             }
             // Count proven entrants while they fight in the court or on the
             // walls. Climbing inside the fort does not undo a successful entry.
-            const bool bStillInFort = bWithinCourt || CanStandOnFortressDeck(World, P);
-            if (Track.bReachedCourt && bStillInFort)
+            Track.bInCourt = bWithinCourt || CanStandOnFortressDeck(World, P);
+            if (Track.bReachedCourt && Track.bInCourt)
                 ++Regiment.InCourt;
-            if (Track.bReachedCourt && !Track.bAdvancedInCourt && bStillInFort &&
+            if (Track.bReachedCourt && !Track.bAdvancedInCourt && Track.bInCourt &&
                 (P.x > Gate.max_x + 10.f || FMath::Abs(P.y - GateY) > 6.f))
             {
                 Track.bAdvancedInCourt = true;
@@ -303,11 +461,15 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
             if (!Target || UnitTeam(World, *Target) != Fort.defending_team)
                 continue;
             auto* Track = Infantry.FindByPredicate([&](const FInfantryTrack& Figure) { return Figure.Unit == Event.source; });
-            if (Track && Track->bReachedCourt && !Track->bHitDefender)
+            if (!Track || !Track->bReachedCourt || (bFullGarrison && !Track->bInCourt))
+                continue;
+            if (!Track->FirstMeleeHit)
             {
-                Track->bHitDefender = true;
+                Track->FirstMeleeHit = World.tick;
                 ++EngagedInfantry;
             }
+            else if (World.tick >= Track->FirstMeleeHit + 20)
+                Track->bSustainedMelee = true;
         }
     }
     int32 CrossedGate = 0;
@@ -323,14 +485,33 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
         AddInfo(FString::Printf(TEXT("Persian regiment %u: through gate %d, into courtyard %d, peak together %d, continued inside %d"),
             Id.value, Regiment.CrossedGate, Regiment.ReachedCourt, Regiment.PeakInCourt, Regiment.AdvancedInCourt));
     }
-    TestTrue(FString::Printf(TEXT("At least twelve distinct infantry cross the gate and reach the courtyard (%d crossed, %d reached)"),
-        CrossedGate, ReachedCourt), CrossedGate >= 12 && ReachedCourt >= 12);
+    const int32 RequiredEntrants = bFullGarrison ? 24 : 12;
+    TestTrue(FString::Printf(TEXT("At least %d distinct infantry cross the gate and reach the courtyard (%d crossed, %d reached)"),
+        RequiredEntrants, CrossedGate, ReachedCourt), CrossedGate >= RequiredEntrants && ReachedCourt >= RequiredEntrants);
     TestTrue(FString::Printf(TEXT("At least two regiments each get six living entrants inside the fort together (%d regiments)"),
         FormedCompanies), FormedCompanies >= 2);
-    TestTrue(FString::Printf(TEXT("Most infantry entering the courtyard continue farther in or deploy to the flanks (%d of %d)"),
-        AdvancedInCourt, ReachedCourt), AdvancedInCourt > ReachedCourt / 2);
-    TestTrue(FString::Printf(TEXT("Multiple infantry who reached the courtyard deal melee damage to defenders (%d infantry)"),
-        EngagedInfantry), EngagedInfantry >= 2);
+    if (bFullGarrison)
+    {
+        const int32 Participating = Algo::CountIf(Infantry, [](const FInfantryTrack& Track)
+        {
+            return Track.bAdvancedInCourt || Track.bSustainedMelee;
+        });
+        const int32 SustainedFighters = Algo::CountIf(Infantry, &FInfantryTrack::bSustainedMelee);
+        TestTrue(FString::Printf(TEXT("Entrants fan out into the defended courtyard (%d advanced)"), AdvancedInCourt),
+            AdvancedInCourt >= 6);
+        TestTrue(FString::Printf(TEXT("At least three entrants land spaced melee hits (%d sustained fighters)"),
+            SustainedFighters), SustainedFighters >= 3);
+        TestTrue(FString::Printf(TEXT("Most entrants advance or repeatedly land melee hits (%d of %d)"),
+            Participating, ReachedCourt), Participating > ReachedCourt / 2);
+    }
+    else
+    {
+        TestTrue(FString::Printf(TEXT("Most infantry entering the courtyard continue farther in or deploy to the flanks (%d of %d)"),
+            AdvancedInCourt, ReachedCourt), AdvancedInCourt > ReachedCourt / 2);
+    }
+    const int32 RequiredFighters = bFullGarrison ? 8 : 2;
+    TestTrue(FString::Printf(TEXT("At least %d infantry who reach the courtyard deal melee damage to defenders (%d infantry)"),
+        RequiredFighters, EngagedInfantry), EngagedInfantry >= RequiredFighters);
     const auto Ram = std::ranges::find(World.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
     if (!TestTrue(TEXT("The ram has parked and released its crew"),
         Ram != World.siege_equipment.end() && Ram->phase == SiegeEquipmentPhase::Emplaced && !Ram->crew_regiment))

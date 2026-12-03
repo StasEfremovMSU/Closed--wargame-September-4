@@ -623,6 +623,42 @@ TEST_CASE("fortress.autonomous companies can use separate breaches at the same t
     CHECK(simultaneous);
 }
 
+TEST_CASE("fortress.a missile company finds a firing post when terrain blocks its staging lane") {
+    auto scenario = Siege();
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.siege_segments.push_back({scenario.obstacles[2], SiegeSegmentKind::Gate});
+    scenario.obstacles.push_back({-10.6f, -4.f, -9.4f, 4.f, false, TerrainFeature::River});
+    auto &attackers = scenario.regiments[1];
+    attackers.pose = {{-32.f, 0.f, 0.f}, 0.f};
+    attackers.speed = 3.f;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment == attackers.id) {
+            unit.archer = true;
+            unit.pose = attackers.pose;
+            unit.ranged_weapon = RangedWeapon::Bow;
+            unit.weapon.range = 21.f;
+            unit.ammunition = 6;
+        }
+    }
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    const GridNavigationService nav(world.scenario.obstacles, .8f, 100, 70, {-40.f, -28.f, 0.f});
+    bool fired = false;
+    for (unsigned tick = 0; tick < 220 && !fired; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        fired = std::ranges::any_of(world.events, [&](const auto &event) {
+            const auto *source = FindUnit(world, event.source);
+            return event.kind == EventKind::AttackLaunched && event.projectile &&
+                   source && source->regiment == attackers.id && event.target;
+        });
+    }
+    CHECK(FindRegiment(world, attackers.id)->pose.position.x > -23.f);
+    CHECK(fired);
+}
+
 TEST_CASE("fortress.Palaepaphos stages another assault ladder on the northern approach") {
     auto terrain = MarchTerrain::Palaepaphos;
     MarchField field{200, 122};
