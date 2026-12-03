@@ -1,6 +1,7 @@
 #include "battle/Terrain.h"
 #include "battle/Scenario.h"
 #include "battle/Formation.h"
+#include "battle/MarchMission.h"
 #include "HistoricalTerrainProfiles.h"
 
 namespace battle {
@@ -157,6 +158,30 @@ bool CrossesSteepSlope(const TerrainHill &hill, Vec3 from, Vec3 to) {
     return false;
 }
 } // namespace
+
+bool FortressHasLineOfFire(const MarchFortress &fort, Vec3 from, Vec3 to) {
+    const auto on_deck = [&](const Obstacle &wall, Vec3 point) {
+        return point.z >= fort.center.z + fort.walk_height - .05f &&
+               point.x >= wall.min_x && point.x <= wall.max_x &&
+               point.y >= wall.min_y && point.y <= wall.max_y;
+    };
+    for (const auto &wall : MarchFortressWalls(fort)) {
+        const auto crossing = ClipSegment(wall, from, to);
+        if (!crossing)
+            continue;
+        // Shots can leave or reach the deck over the near parapet. A full
+        // crossing of a separate wall still needs clearance above that wall.
+        if ((crossing->first == 0.f && on_deck(wall, from)) ||
+            (crossing->last == 1.f && on_deck(wall, to)))
+            continue;
+        constexpr float EyeHeight = 1.4f;
+        const float crossing_height = std::min(std::lerp(from.z, to.z, crossing->first),
+                                               std::lerp(from.z, to.z, crossing->last));
+        if (crossing_height + EyeHeight <= fort.center.z + fort.walk_height)
+            return false;
+    }
+    return true;
+}
 
 Vec3 TerrainFieldInset(const TerrainFieldBounds &bounds, float yaw, float half_depth, float half_width) {
     const Vec3 forward = Forward(yaw), right = Right(yaw);

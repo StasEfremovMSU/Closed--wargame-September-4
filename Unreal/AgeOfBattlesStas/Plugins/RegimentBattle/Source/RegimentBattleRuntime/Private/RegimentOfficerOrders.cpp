@@ -861,8 +861,9 @@ battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId)
 
 bool CanSelectRegiment(const battle::World& World, battle::UnitId Officer, battle::RegimentId Regiment)
 {
-    return battle::CanCommandRegiment(World, Officer, Regiment) ||
-        (World.scenario.rules.local_player_signals && battle::CanTemporarilyCommandRegiment(World, Officer, Regiment));
+    const auto* Target = battle::FindRegiment(World, Regiment);
+    return Target && !Target->wall_detachment && (battle::CanCommandRegiment(World, Officer, Regiment) ||
+        (World.scenario.rules.local_player_signals && battle::CanTemporarilyCommandRegiment(World, Officer, Regiment)));
 }
 
 std::vector<battle::RegimentId> Regiments(const battle::World& World, battle::UnitId Officer)
@@ -875,6 +876,31 @@ std::vector<battle::RegimentId> Regiments(const battle::World& World, battle::Un
             CanSelectRegiment(World, Officer, Regiment.id))
             Result.push_back(Regiment.id);
     return Result;
+}
+
+bool IsWallOrder(ERegimentPlayerOrder Order)
+{
+    using O = ERegimentPlayerOrder;
+    return Order == O::Hold || Order == O::HoldLine || Order == O::Attack ||
+        Order == O::FireAtWill || Order == O::ConserveFire || Order == O::CeaseFire ||
+        Order == O::ClearFireTarget || Order == O::FireSector;
+}
+
+std::vector<battle::RegimentId> WallPosts(const battle::World& World, battle::UnitId Officer)
+{
+    std::vector<std::pair<float, battle::RegimentId>> Nearby;
+    for (const auto& Post : World.regiments)
+        if (Post.wall_detachment && Post.team == 0)
+        {
+            const auto Signal = battle::AssessLocalSignal(World, Officer, Post.id);
+            if (Signal.status == battle::LocalSignalStatus::Ready)
+                Nearby.emplace_back(Signal.distance_m, Post.id);
+        }
+    std::ranges::sort(Nearby);
+    std::vector<battle::RegimentId> Posts;
+    for (const auto& [Distance, Id] : Nearby)
+        Posts.push_back(Id);
+    return Posts;
 }
 
 std::vector<battle::RegimentId> HoldRecipients(const battle::World& World, battle::RegimentId Selected, bool bWing)
@@ -1037,8 +1063,10 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     const auto* Regiment = battle::FindRegiment(World, RegimentId);
     if (!Regiment || !HasLivingUnit(World, *Regiment))
         return LOCTEXT("NeedLivingRegiment", "Выберите полк, в котором остались бойцы.");
-    if (Regiment->team != 0 || !CanSelectRegiment(World, Officer->id, RegimentId))
+    if (Regiment->team != 0 || (!Regiment->wall_detachment && !CanSelectRegiment(World, Officer->id, RegimentId)))
         return LOCTEXT("RegimentOutsideCommand", "Этот полк не подчиняется выбранному офицеру.");
+    if (Regiment->wall_detachment && (!World.scenario.rules.local_player_signals || !IsWallOrder(Order)))
+        return LOCTEXT("StationaryWallOrders", "Пост на стене принимает только приказы удержания и огня.");
 
     const auto Follow = IntendedFollow(World, *Regiment, Officer->id, Pending);
     const auto RequestedFollow = Order == ERegimentPlayerOrder::FollowRearRank

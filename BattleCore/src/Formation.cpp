@@ -426,7 +426,7 @@ Status SetRegimentRankPriority(World &w, RegimentId id, RankPriority priority) {
     auto *r = FindRegiment(w, id);
     if (!r)
         return Status::NotFound;
-    if (priority > RankPriority::MeleeFront ||
+    if (r->wall_detachment || priority > RankPriority::MeleeFront ||
         (priority != RankPriority::Automatic && !SupportsRankPriority(w, *r)))
         return Status::InvalidInput;
     r->rank_priority = priority;
@@ -685,6 +685,14 @@ std::vector<FormationTranslation> ActiveFormationTranslations(const World &w) {
 }
 void InitializeFormations(World &w) {
     for (auto &r : w.regiments) {
+        if (r.wall_detachment) {
+            for (const auto id : r.units) {
+                auto &unit = *FindUnit(w, id);
+                unit.slot_index = uint32_t(r.slots.size());
+                r.slots.push_back(unit.pose);
+            }
+            continue;
+        }
         const bool battery = IsArtilleryBattery(w, r);
         if (battery) {
             r.formation.columns = uint32_t(r.units.size());
@@ -764,7 +772,7 @@ FormationSpec EffectiveReform(const World &w, const RegimentState &r, FormationS
 } // namespace
 
 bool CanReformRegimentHere(const World &w, const RegimentState &r, FormationSpec formation) {
-    if (!ValidReformShape(formation))
+    if (r.wall_detachment || !ValidReformShape(formation))
         return false;
     RegimentState candidate;
     candidate.id = r.id;
@@ -803,6 +811,8 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
     auto *r = FindRegiment(w, id);
     if (!r)
         return Status::NotFound;
+    if (r->wall_detachment)
+        return Status::Conflict;
     if (s.shape != r->formation.shape && s.shape != FormationShape::Rectangle && (r->loose_skirmish ||
         std::ranges::any_of(w.scenario.units, [&](const UnitSpec &unit) {
             return unit.regiment == r->id && !CanUseFormationShape(s.shape, unit);
@@ -873,7 +883,7 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
 
 void CloseCasualtyGaps(World &w, RegimentState &r, bool preserve_march_lane) {
     // Moving a surviving gun off its post would interrupt its firing cycle.
-    if (std::ranges::any_of(r.units, [&](UnitId id) {
+    if (r.wall_detachment || std::ranges::any_of(r.units, [&](UnitId id) {
             return FindUnit(w, id)->platform == BattlePlatform::FieldGun;
         })) {
         r.ranged_gap_since = 0;
@@ -1506,7 +1516,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     }
     for (size_t index : order) {
         auto &r = w.regiments[index];
-        if (r.units.empty())
+        if (r.wall_detachment || r.units.empty())
             continue;
         const bool deploying = IsDeploying(w, r);
         const bool disordered = regiment_tactics && r.disordered;

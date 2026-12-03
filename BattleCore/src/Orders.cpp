@@ -22,6 +22,8 @@ Status SubmitOrder(World &w, const Order &input) {
     auto *r = FindRegiment(w, input.recipient);
     if (!r)
         return Status::NotFound;
+    if (r->wall_detachment && !IsHolding(input.type))
+        return Status::Conflict;
     if (!ValidOrderShape(input) || input.id.value == UINT64_MAX ||
         (!input.id && w.next_order_id == UINT64_MAX))
         return Status::InvalidInput;

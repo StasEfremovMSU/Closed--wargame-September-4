@@ -1,4 +1,5 @@
 #include "LocalMelee.h"
+#include "Fortress.h"
 #include "CavalryTuning.h"
 #include "ArmyStaff.h"
 #include "FieldCombat.h"
@@ -234,7 +235,9 @@ void LocalMelee::DetectCoarseCandidates(float dt) {
             group.min = {std::min(group.min.x, p.x), std::min(group.min.y, p.y), 0.f};
             group.max = {std::max(group.max.x, p.x), std::max(group.max.y, p.y), 0.f};
         }
-        group.max_range = std::max(group.max_range, std::max(u.weapon.range, u.archer ? .95f : 0.f));
+        const float weapon_range = u.archer && r && r->wall_detachment && u.ranged_weapon == RangedWeapon::Bow
+            ? u.weapon.range * WallBowRangeMultiplier : u.weapon.range;
+        group.max_range = std::max(group.max_range, std::max(weapon_range, u.archer ? .95f : 0.f));
         if (u.ranged_attack && u.ammunition_remaining)
             group.max_range = std::max(group.max_range, u.ranged_attack->range);
         group.max_step = std::max(group.max_step,
@@ -1582,7 +1585,9 @@ void LocalMelee::ShoveUnit(World &world, size_t index, Vec3 direction, float dis
                            bool pass_on) const {
     auto &unit = world.units[index];
     distance = std::min(distance, budget - shoved_[index]);
-    if (!unit.alive || distance < .0001f || IsSiegeEngine(unit.platform))
+    const auto *regiment = Regiment(unit);
+    if (!unit.alive || distance < .0001f || IsSiegeEngine(unit.platform) ||
+        (regiment && regiment->wall_detachment))
         return;
     auto clearance = SweepShove(unit, direction, distance);
     if (pass_on && clearance.blocker && clearance.distance < distance * .75f) {

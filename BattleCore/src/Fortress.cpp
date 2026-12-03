@@ -1,0 +1,87 @@
+#include "Fortress.h"
+
+namespace battle {
+bool WallPostProfileMatches(const UnitSpec &replacement, const UnitSpec &original) {
+    return replacement.platform == BattlePlatform::None && replacement.troop == original.troop &&
+        replacement.archer == original.archer && replacement.ranged_weapon == original.ranged_weapon &&
+        replacement.ranged_attack.has_value() == original.ranged_attack.has_value();
+}
+
+unsigned ReinforceWall(World &world, RegimentId reserve_id) {
+    auto *reserve = FindRegiment(world, reserve_id);
+    if (!reserve || reserve->wall_detachment || reserve->panic)
+        return 0;
+    const auto inside_courtyard = [&](Vec3 point) {
+        if (!world.scenario.fortress)
+            return true;
+        const auto &fort = *world.scenario.fortress;
+        const auto local = point - fort.center;
+        return std::abs(local.x) < fort.half_width - fort.wall_half_thickness &&
+               std::abs(local.y) < fort.half_height - fort.wall_half_thickness &&
+               std::abs(local.z) <= .1f;
+    };
+    if (!inside_courtyard(reserve->pose.position))
+        return 0;
+    std::vector<UnitState *> candidates;
+    for (const auto id : reserve->units) {
+        auto *unit = FindUnit(world, id);
+        if (unit && unit->alive && unit->control == ControlMode::FormationControlled &&
+            inside_courtyard(unit->pose.position) && !unit->skirmisher && !unit->skirmisher_returning &&
+            std::ranges::none_of(world.officers, [id](const OfficerSpec &officer) { return officer.unit == id; }))
+            candidates.push_back(unit);
+    }
+
+    unsigned assigned = 0;
+    for (auto &wall : world.regiments) {
+        if (!wall.wall_detachment || wall.team != reserve->team || wall.units.size() == wall.slots.size())
+            continue;
+        std::vector<bool> occupied(wall.slots.size());
+        for (const auto id : wall.units)
+            occupied[FindUnit(world, id)->slot_index] = true;
+        size_t slot_index = 0;
+        for (const auto &original : world.scenario.units) {
+            if (original.regiment != wall.id)
+                continue;
+            const auto post = slot_index++;
+            if (occupied[post])
+                continue;
+            const Pose destination = wall.slots[post];
+            auto chosen = candidates.end();
+            float nearest = WallReinforcementRadiusM * WallReinforcementRadiusM;
+            for (auto candidate = candidates.begin(); candidate != candidates.end(); ++candidate) {
+                if (!WallPostProfileMatches(**candidate, original))
+                    continue;
+                auto delta = (*candidate)->pose.position - destination.position;
+                delta.z = 0.f;
+                const float squared = Dot(delta, delta);
+                if (squared <= nearest && (chosen == candidates.end() || squared < nearest ||
+                    (*candidate)->id < (*chosen)->id)) {
+                    nearest = squared;
+                    chosen = candidate;
+                }
+            }
+            if (chosen == candidates.end())
+                continue;
+            auto &unit = **chosen;
+            candidates.erase(chosen);
+            unit.regiment = wall.id;
+            unit.pose = unit.slot = destination;
+            unit.slot_index = uint32_t(post);
+            unit.attack_target = {};
+            unit.desired_velocity = unit.contact_travel = {};
+            unit.skirmisher = unit.skirmisher_returning = unit.dagger_drawn = unit.bypassing = false;
+            unit.melee_bypass_retry_tick = 0;
+            unit.melee_bypass_side = 0;
+            wall.units.insert(std::ranges::lower_bound(wall.units, unit.id), unit.id);
+            std::erase(reserve->units, unit.id);
+            ++assigned;
+        }
+    }
+    reserve->initial_count -= assigned;
+    reserve->discipline_window_count -= std::min<uint64_t>(reserve->discipline_window_count, assigned);
+    reserve->panic_loss_count = std::min(reserve->panic_loss_count, reserve->initial_count);
+    if (reserve->units.empty())
+        reserve->ranged_gap_since = 0;
+    return assigned;
+}
+} // namespace battle

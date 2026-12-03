@@ -540,6 +540,12 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     return true;
                 if (Order == ERegimentPlayerOrder::NextRegiment)
                     return State.bAdditionalRegiments;
+                if (Order == ERegimentPlayerOrder::NextWallPost)
+                    return State.bNearbyWallPost;
+                if (Order == ERegimentPlayerOrder::ReinforceWall)
+                    return State.bCanReinforceWall;
+                if (Order == ERegimentPlayerOrder::AscendFortress || Order == ERegimentPlayerOrder::DescendFortress)
+                    return State.bCanUseLadder;
                 return State.bCanCommand || RegimentOrderCommandTier(Order) != 0 ||
                     Order == ERegimentPlayerOrder::StaffRelease || Order == ERegimentPlayerOrder::StaffRetry;
             })
@@ -896,6 +902,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
 {
     using O = ERegimentPlayerOrder;
     auto Regiment = SNew(SVerticalBox);
+    auto Fortress = SNew(SVerticalBox);
     auto Higher = SNew(SVerticalBox);
     auto Formation = SNew(SVerticalBox);
     auto Fire = SNew(SVerticalBox);
@@ -910,6 +917,30 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
             MakeOfficerOrder(Field, Order, Key, Label, Help)
         ];
     };
+
+    AddOrder(Fortress, O::AscendFortress, FText::GetEmpty(),
+        LOCTEXT("AscendFortressLabel", "Подняться на стену"),
+        LOCTEXT("AscendFortressHelp", "Пеший офицер поднимается со двора по ближайшей лестнице за 2 секунды боя."));
+    AddOrder(Fortress, O::DescendFortress, FText::GetEmpty(),
+        LOCTEXT("DescendFortressLabel", "Спуститься во двор"),
+        LOCTEXT("DescendFortressHelp", "Подойдите к верхней площадке внутренней лестницы."));
+    AddOrder(Fortress, O::NextWallPost, FText::GetEmpty(),
+        LOCTEXT("FortressNextPostLabel", "Выбрать пост на стене"),
+        LOCTEXT("FortressNextPostHelp", "Переключает между постами в радиусе сигнала. Знаменосец и музыкант увеличивают радиус."));
+    AddOrder(Fortress, O::ReinforceWall, FText::GetEmpty(),
+        LOCTEXT("ReinforceWallLabel", "Пополнить гарнизон"),
+        LOCTEXT("ReinforceWallHelp", "Совместимые бойцы выбранного пехотного полка во дворе займут свободные места на ближайших стенах."));
+    Fortress->AddSlot().AutoHeight().Padding(0, 3, 0, 0)
+    [
+        SNew(STextBlock)
+        .Text_Lambda([Field] { return OfficerState(Field).FortressStatus; })
+        .AutoWrapText(true)
+        .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+        .Visibility_Lambda([Field]
+        {
+            return OfficerState(Field).FortressStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+        })
+    ];
 
     AddOrder(Regiment, O::Maneuver, LOCTEXT("ManeuverKey", "M"),
         LOCTEXT("MoveButton", "Переместить полк"), LOCTEXT("MoveHelp", "Щёлкните по местности. Перетаскивание задаёт ширину и направление фронта."));
@@ -1201,6 +1232,16 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         SNew(SScrollBox).AllowOverscroll(EAllowOverscroll::No)
                         .ScrollBarThickness(FVector2D(5, 5))
                         .ConsumeMouseWheel(EConsumeMouseWheel::Always)
+                        + SScrollBox::Slot().Padding(0, 0, 4, 8)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).bFortress
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [MakeOfficerCommandGroup(LOCTEXT("FortressOrders", "Крепость"), Fortress)]
+                        ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
                             SNew(SVerticalBox)

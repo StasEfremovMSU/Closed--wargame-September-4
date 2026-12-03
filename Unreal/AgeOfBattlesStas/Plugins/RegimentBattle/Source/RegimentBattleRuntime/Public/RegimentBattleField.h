@@ -50,7 +50,8 @@ enum class ERegimentPlayerOrder : uint8
     GroupLine, GroupFocusFire, GroupAssault, GroupAssaultAdvance, GroupAssaultWait, GroupFlankLeft, GroupFlankRight, GroupReserve, GroupCommitReserve,
     GroupWithdraw, GroupAttackNearest,
     GeneralAdvanceLine, GeneralDefend, GeneralMainAttack, GeneralReinforce, GeneralWithdraw, GeneralAllAdvance,
-    StaffRelease, StaffRetry, OpenOrder
+    StaffRelease, StaffRetry, OpenOrder,
+    NextWallPost, ReinforceWall, AscendFortress, DescendFortress
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -189,6 +190,14 @@ struct FRegimentOfficerHudState
     bool bCanPossess = false;
     bool bCanCommand = false;
     bool bAdditionalRegiments = false;
+    bool bFortress = false;
+    bool bWallPost = false;
+    bool bNearbyWallPost = false;
+    bool bCanReinforceWall = false;
+    bool bCanUseLadder = false;
+    bool bOnFortressWall = false;
+    bool bLadderInUse = false;
+    FText FortressStatus;
     bool bPlanning = false;
     bool bBattery = false;
     bool bFieldBattery = false;

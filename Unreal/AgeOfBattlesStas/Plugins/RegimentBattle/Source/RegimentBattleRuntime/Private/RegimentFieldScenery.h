@@ -12,10 +12,12 @@ struct FRegimentFieldScenery
 {
     using FHeight = TFunctionRef<double(const FVector2D&)>;
     TMap<FName, TArray<FTransform>> Instances;
+    TOptional<FTransform> FortressGatehouse;
     std::vector<battle::SceneryCover> ScreenCover;
     void AddCover(const FVector& Position, double RadiusCm);
 
     void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
+    void Fortress(const battle::MarchFortress& Fort);
     void Crossing(const battle::MarchCrossing& Opening);
     bool TerrainArea(battle::MarchTerrain Map, const battle::Obstacle& Area, std::span<const battle::Obstacle> Areas,
                      FHeight Height);

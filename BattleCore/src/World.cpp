@@ -27,8 +27,17 @@ Result<Scenario> ValidateScenario(Scenario s) {
     if (s.objective && (!Finite(s.objective->center) || !std::isfinite(s.objective->radius_m) ||
                         s.objective->radius_m <= 0 || s.objective->defending_team < -1))
         return bad("invalid scenario objective");
+    if (const auto &fort = s.fortress; fort &&
+        (!Finite(fort->center) || !std::isfinite(fort->half_width) || !std::isfinite(fort->half_height) ||
+         !std::isfinite(fort->wall_half_thickness) || !std::isfinite(fort->walk_height) ||
+         fort->half_width <= fort->wall_half_thickness || fort->half_height <= fort->wall_half_thickness ||
+         fort->wall_half_thickness <= 0.f || fort->walk_height <= 0.f ||
+         !std::ranges::all_of(fort->ladder_feet, [](Vec3 p) { return Finite(p); }) ||
+         !std::ranges::all_of(fort->ladder_tops, [](Vec3 p) { return Finite(p); })))
+        return bad("invalid fortress layout");
     std::set<uint64_t> regs, units, offs, off_units, classified_cavalry_regiments;
     std::set<RegimentId> loose_regiments;
+    std::map<RegimentId, float> wall_elevations;
     std::map<RegimentId, FormationShape> shaped_regiments;
     for (const auto &r : s.regiments) {
         if (!r.id || !regs.insert(r.id.value).second || !Finite(r.pose) || !Finite(r.rally_point) ||
@@ -43,6 +52,12 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("regiment deployment exceeds 60 seconds or fatigue is outside [0,1]");
         if (r.loose_skirmish)
             loose_regiments.insert(r.id);
+        if (r.wall_detachment) {
+            if (r.formation.shape != FormationShape::Rectangle || r.loose_skirmish ||
+                r.deployment_ticks || r.skirmisher_count || r.pose.position.z <= 0.f)
+                return bad("wall detachments require a stationary elevated formation");
+            wall_elevations.emplace(r.id, r.pose.position.z);
+        }
         if (r.formation.shape != FormationShape::Rectangle) {
             if (r.loose_skirmish)
                 return bad("a loose skirmish formation cannot use a closed shape");
@@ -67,6 +82,10 @@ Result<Scenario> ValidateScenario(Scenario s) {
             u.field_gun_class > FieldGunClass::Light ||
             (u.field_gun_class != FieldGunClass::Heavy && u.platform != BattlePlatform::FieldGun))
             return bad("invalid unit troop profile");
+        if (const auto wall = wall_elevations.find(u.regiment); wall != wall_elevations.end() &&
+            (u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None ||
+             u.pose.position.z != wall->second))
+            return bad("wall detachments require elevated foot soldiers");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
             (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket) ||
             !u.ammunition || !ValidWeapon(*u.ranged_attack)))
@@ -110,6 +129,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("independent army staff require a support assignment");
     }
     for (const auto &u : s.units) {
+        if (wall_elevations.contains(u.regiment) && off_units.contains(u.id.value))
+            return bad("wall detachments cannot contain officers");
         if (!u.regiment && std::none_of(s.officers.begin(), s.officers.end(), [&](auto &officer) {
                 return officer.unit == u.id &&
                        (officer.role == 1 || officer.role == command::ArmyStaffOfficerRole);

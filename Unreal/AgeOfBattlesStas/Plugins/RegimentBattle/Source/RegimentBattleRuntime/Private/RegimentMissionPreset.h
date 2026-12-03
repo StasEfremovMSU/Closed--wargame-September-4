@@ -24,6 +24,7 @@ inline constexpr int32 MissionMaxFieldHeight = 700;
 inline constexpr int32 MissionStandardFigureTarget = 5000;
 inline constexpr int32 MissionMaxFigureTarget = 10000;
 inline const FGuid MissionSmokeExerciseId(0x8A5DF38B, 0x7650418A, 0x96349670, 0x0BAFEC20);
+inline const FGuid MissionAntiqueFortressId(0x10371F92, 0x7EAC4324, 0x9DEB6974, 0x0044B631);
 inline const FGuid MissionWaterlooStressId(0xB04051C2, 0x38784B79, 0xA4845C24, 0x8086264C);
 
 inline bool IsCrestObjective(EMissionGoal Goal) { return Goal == EMissionGoal::HillHold || Goal == EMissionGoal::HillDefense; }

@@ -1,6 +1,7 @@
 #include "battle/Snapshot.h"
 #include "battle/Control.h"
 #include "ArmyStaff.h"
+#include "Fortress.h"
 #include "battle/command/Services.h"
 #include <bit>
 #include <map>
@@ -60,9 +61,17 @@ Result<World> Restore(const Snapshot &s) {
             return bad("invalid or duplicate army staff transfer");
     }
     std::map<uint64_t, uint64_t> original_counts;
-    for (const auto &unit : w.scenario.units)
-        if (!recruited.contains(unit.id))
+    std::map<RegimentId, std::vector<const UnitSpec *>> wall_posts;
+    for (const auto &unit : w.scenario.units) {
+        const auto *initial_regiment = FindRegiment(w, unit.regiment);
+        const auto *actual = FindUnit(w, unit.id);
+        const auto *current_regiment = actual ? FindRegiment(w, actual->regiment) : nullptr;
+        if (initial_regiment && initial_regiment->wall_detachment)
+            wall_posts[unit.regiment].push_back(&unit);
+        if (!recruited.contains(unit.id) && (!current_regiment || !current_regiment->wall_detachment ||
+                                            current_regiment == initial_regiment))
             ++original_counts[unit.regiment.value];
+    }
     for (size_t i = 0; i < w.regiments.size(); ++i) {
         const auto &initial = w.scenario.regiments[i];
         RegimentSpec definition = w.regiments[i];
@@ -111,6 +120,19 @@ Result<World> Restore(const Snapshot &s) {
             expected.regiment = {};
             expected.independent_team = staff->second->team;
             expected.speed = command::RecruitedAdjutantSpeed(expected.speed);
+        }
+        const auto *wall = FindRegiment(w, u.regiment);
+        if (wall && wall->wall_detachment) {
+            const auto *origin = FindRegiment(w, initial->regiment);
+            const auto &posts = wall_posts[wall->id];
+            if (!origin || origin->team != wall->team || (origin->wall_detachment && origin != wall) ||
+                u.slot_index >= posts.size() || u.slot != posts[u.slot_index]->pose ||
+                u.pose != u.slot ||
+                (u.alive && u.control != ControlMode::FormationControlled) ||
+                !WallPostProfileMatches(u, *posts[u.slot_index]) ||
+                (origin == wall && initial->id != posts[u.slot_index]->id))
+                return bad("invalid wall post assignment");
+            expected.regiment = wall->id;
         }
         if (definition != expected)
             return bad("unit definitions differ from scenario");
@@ -161,6 +183,16 @@ Result<World> Restore(const Snapshot &s) {
             (r.pursuit_target && !FindRegiment(w, r.pursuit_target)) ||
             (r.melee_opponent && !FindRegiment(w, r.melee_opponent)))
             return bad("invalid runtime regiment");
+        std::set<uint32_t> occupied_posts;
+        if (r.wall_detachment) {
+            const auto &posts = wall_posts[r.id];
+            const auto initial = std::ranges::lower_bound(w.scenario.regiments, r.id, {}, &RegimentSpec::id);
+            if (r.pose != initial->pose || r.slots.size() != posts.size() || !r.route.empty() ||
+                r.panic || r.following_officer || (r.order && !IsHolding(r.order->type)) ||
+                !std::equal(r.slots.begin(), r.slots.end(), posts.begin(),
+                            [](Pose post, const UnitSpec *unit) { return post == unit->pose; }))
+                return bad("wall detachment moved from its original posts");
+        }
         for (auto p : r.slots)
             if (!Finite(p))
                 return bad("invalid formation slot");
@@ -199,6 +231,7 @@ Result<World> Restore(const Snapshot &s) {
         for (auto id : r.units) {
             auto *u = FindUnit(w, id);
             if (!u || !u->alive || u->regiment != r.id || u->slot_index >= r.slots.size() ||
+                (r.wall_detachment && !occupied_posts.insert(u->slot_index).second) ||
                 (r.individual_routing && !r.route.empty() && u->rout_waypoint > r.route.size()) ||
                 !members.insert(id.value).second)
                 return bad("duplicate or missing live membership");
@@ -261,7 +294,7 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetRegimentBatteryDeployed) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::UseFortressLadder) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
             e.command.formation.shape > FormationShape::OpenOrder ||
@@ -279,7 +312,7 @@ Result<World> Restore(const Snapshot &s) {
         if (e.command.kind == CommandKind::MoveControlledUnit ||
             e.command.kind == CommandKind::FaceControlledUnit ||
             e.command.kind == CommandKind::JumpControlledUnit ||
-            e.command.kind == CommandKind::ParryControlledUnit)
+            e.command.kind == CommandKind::ParryControlledUnit || e.command.kind == CommandKind::UseFortressLadder)
             movement[{e.tick, e.command.unit.value}] |= 1;
         if (e.command.kind == CommandKind::ExternalPoseSample) {
             if (e.command.sample_tick != e.tick)
@@ -486,6 +519,8 @@ uint64_t StateHash(const World &w) {
     const auto hash_regiment_profile = [&](const RegimentSpec &r) {
         if (r.loose_skirmish)
             h.text("loose skirmish");
+        if (r.wall_detachment)
+            h.text("wall detachment");
         if (r.deployment_ticks || r.initial_fatigue != 0.f) {
             h.text("regiment deployment");
             h.n(r.deployment_ticks);
@@ -834,6 +869,18 @@ uint64_t StateHash(const World &w) {
         h.text("battlefield bounds");
         h.f(bounds->half_width_m);
         h.f(bounds->half_height_m);
+    }
+    if (const auto &fort = w.scenario.fortress) {
+        h.text("fortress");
+        h.vec(fort->center);
+        h.f(fort->half_width);
+        h.f(fort->half_height);
+        h.f(fort->wall_half_thickness);
+        h.f(fort->walk_height);
+        for (const auto point : fort->ladder_feet)
+            h.vec(point);
+        for (const auto point : fort->ladder_tops)
+            h.vec(point);
     }
     if (!w.smoke.empty()) {
         h.text("gunpowder smoke");

@@ -12,7 +12,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::SetRegimentBatteryDeployed))
+    if (raw > uint8_t(CommandKind::UseFortressLadder))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -138,7 +138,7 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RegimentSpec, id, team, pose, formation, speed,
                                                 turn_rate, rally_point, name, skirmisher_count,
-                                                deployment_ticks, initial_fatigue, loose_skirmish)
+                                                deployment_ticks, initial_fatigue, loose_skirmish, wall_detachment)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(OfficerSpec, id, unit, role, charisma, tactic_mind,
                                                 lead_skill, lead_dist, legacy_id)
 inline void to_json(nlohmann::json &j, const Obstacle &o) {
@@ -251,6 +251,8 @@ inline void from_json(const nlohmann::json &j, ScenarioObjective &objective) {
     }
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SceneryCover, center, radius)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MarchFortress, center, half_width, half_height, wall_half_thickness,
+                                  walk_height, ladder_feet, ladder_tops)
 inline void to_json(nlohmann::json &j, const Scenario &s) {
     j = {{"schema_version", s.schema_version}, {"units", s.units}, {"regiments", s.regiments},
          {"officers", s.officers}, {"obstacles", s.obstacles}, {"rules", s.rules},
@@ -263,6 +265,8 @@ inline void to_json(nlohmann::json &j, const Scenario &s) {
         j["objective"] = *s.objective;
     if (s.field_bounds)
         j["field_bounds"] = *s.field_bounds;
+    if (s.fortress)
+        j["fortress"] = *s.fortress;
 }
 inline void from_json(const nlohmann::json &j, Scenario &s) {
     const Scenario defaults;
@@ -277,6 +281,7 @@ inline void from_json(const nlohmann::json &j, Scenario &s) {
     s.hill = j.value("hill", defaults.hill);
     s.objective = j.value("objective", defaults.objective);
     s.field_bounds = j.value("field_bounds", defaults.field_bounds);
+    s.fortress = j.value("fortress", defaults.fortress);
 }
 inline void to_json(nlohmann::json &j, const Order &o) {
     j = {{"id", o.id}, {"issuer", o.issuer}, {"recipient", o.recipient}, {"type", o.type},

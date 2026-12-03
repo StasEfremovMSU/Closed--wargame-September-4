@@ -18,7 +18,7 @@ const FGuid AncientRangeId(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
 bool IsEraMissionId(FGuid Id)
 {
     return Id.IsValid() && Id != StirlingId && Id != ReserveId && Id != TacticsId && Id != HillHoldId &&
-        Id != MissionSmokeExerciseId && Id != AncientRangeId;
+        Id != MissionSmokeExerciseId && Id != AncientRangeId && Id != MissionAntiqueFortressId;
 }
 
 void EmptyRoster(FMissionPreset& Preset)
@@ -191,6 +191,32 @@ FMissionPreset AncientRangePreset(const FRegimentEraDefinition& Era)
     return Preset;
 }
 
+FMissionPreset AntiqueFortressPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Era.BlueFaction = TEXT("greece");
+    Preset.Era.OrangeFaction = TEXT("persia");
+    Preset.Name = LOCTEXT("AntiqueFortressTitle", "Полигон · Осада античной крепости").ToString();
+    Preset.Terrain = battle::MarchTerrain::AntiqueFortress;
+    Preset.Field = {160, 108};
+    Preset.bDirectDeployment = true;
+    Preset.Briefing = LOCTEXT("AntiqueFortressBriefing",
+        "Вымышленный сценарий для проверки осады. Греки держат стены. Два пехотных полка ждут во дворе, "
+        "персы подходят с запада. Пеший офицер может подняться по внутренней лестнице. "
+        "Через панель Tab отдавайте приказы ближайшим постам и пополняйте их из резерва.").ToString();
+    EmptyRoster(Preset);
+    const auto Fortress = battle::MarchFortressLayout(Preset.Field);
+    const float West = Fortress.center.x - Fortress.half_width;
+    Place(Preset, 0, {10, 13, 9}, West + 9.f, -8.f);
+    Place(Preset, 1, {12, 12, 6}, West + 9.f, 8.f);
+    const int32 Orange = MissionRegimentsPerTeam;
+    Place(Preset, Orange, {17, 18, 8}, West - 11.f, 0.f);
+    Place(Preset, Orange + 1, {20, 12, 10}, West - 17.f, -15.f);
+    Place(Preset, Orange + 2, {18, 12, 10}, West - 17.f, 15.f);
+    return Preset;
+}
+
 struct FHistoricalPreset
 {
     FMissionPresetListItem Item;
@@ -260,6 +286,9 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
     if (RegimentEraCatalog::Find(TEXT("ancient")))
         Presets.Add({AncientRangeId, LOCTEXT("AncientRangeTitle", "Полигон · катапульты, баллисты и колесницы").ToString(),
             true, TEXT("ancient"), false, false, true});
+    if (const auto* Era = RegimentEraCatalog::Find(TEXT("ancient")))
+        Presets.Add({MissionAntiqueFortressId, AntiqueFortressPreset(*Era).Name,
+            true, TEXT("ancient"), false, false, true});
     for (const auto& Historical : HistoricalPresets())
         Presets.Add(Historical.Item);
     return Presets;
@@ -286,6 +315,13 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         if (!Era)
             return false;
         OutPreset = AncientRangePreset(*Era);
+    }
+    else if (Id == MissionAntiqueFortressId)
+    {
+        const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));
+        if (!Era)
+            return false;
+        OutPreset = AntiqueFortressPreset(*Era);
     }
     else if (!Id.IsValid())
     {

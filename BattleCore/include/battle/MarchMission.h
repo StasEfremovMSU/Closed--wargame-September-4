@@ -11,7 +11,8 @@ enum class MarchTerrain { River, OpenField, StoneWalls, StirlingBridge, Cannae, 
                           Kawanakajima, Narva, Lesnaya, Austerlitz, Borodino,
                           Thermopylae, Issus, Alesia, Chaeronea, Hydaspes, Granicus,
                           Fraustadt, Kliszow, Bouvines, Hastings, Patay, Bosworth, Castillon,
-                          Jena, Marengo, Wachau, Nordlingen, Rocroi, Mikatagahara, Okehazama };
+                          Jena, Marengo, Wachau, Nordlingen, Rocroi, Mikatagahara, Okehazama,
+                          AntiqueFortress };
 enum class MarchPosture { TravelColumn, BattleLine };
 
 struct MarchCrossing {
@@ -71,6 +72,11 @@ bool MarchUsesDetailedTerrain(MarchTerrain);
 bool MarchHasWaterCrossings(MarchTerrain);
 std::span<const MarchCrossing> MarchCrossingsFor(MarchTerrain);
 std::optional<TerrainHill> MarchHill(MarchTerrain, MarchField field = {});
+MarchFortress MarchFortressLayout(MarchField field = {});
+std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &);
+Obstacle MarchFortressGatehouse(const MarchFortress &);
+float MarchFortressTowerHalfWidth(const MarchFortress &);
+std::array<Vec3, 4> MarchFortressTowers(const MarchFortress &);
 bool MarchStartWalkable(const MarchRegiment &, MarchTerrain, bool regiment_tactics, MarchField field = {});
 
 class MarchMission {

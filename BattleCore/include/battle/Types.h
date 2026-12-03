@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <compare>
 #include <cstdint>
@@ -38,6 +39,18 @@ template <class T> struct Result {
 struct Vec3 {
     float x{}, y{}, z{};
     auto operator<=>(const Vec3 &) const = default;
+};
+struct MarchFortress {
+    Vec3 center;
+    float half_width{};
+    float half_height{};
+    float wall_half_thickness{};
+    float walk_height{};
+    // West, east, south, north. The feet are in the courtyard.
+    std::array<Vec3, 4> ladder_feet{};
+    std::array<Vec3, 4> ladder_tops{};
+
+    bool operator==(const MarchFortress &) const = default;
 };
 struct Pose {
     Vec3 position{};

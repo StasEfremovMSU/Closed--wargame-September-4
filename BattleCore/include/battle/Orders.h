@@ -66,7 +66,9 @@ enum class CommandKind : uint8_t {
     RecruitArmyAdjutant,
     SetRegimentFireDirective,
     ResumeRegimentInitiative,
-    SetRegimentBatteryDeployed
+    SetRegimentBatteryDeployed,
+    ReinforceWall,
+    UseFortressLadder
 };
 // A tagged wire record; only fields belonging to kind are consumed.
 struct Command {

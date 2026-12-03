@@ -435,6 +435,9 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
     const auto* Orange = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.OrangeFaction) : nullptr;
     auto Opening = MakeOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget, IncludesArmyStaff(Preset, Era),
         MissionInfantrySetup(Preset.Roster, Blue, Orange));
+    if (Preset.Terrain == battle::MarchTerrain::AntiqueFortress)
+        for (auto& Regiment : Opening)
+            Regiment.pose.yaw = Regiment.team == 0 ? battle::Pi : 0.f;
     if (Preset.Objective.Goal == EMissionGoal::HillDefense)
     {
         double SumX[2] = {};
@@ -750,6 +753,105 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
     return Scenario;
 }
 
+namespace
+{
+void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset, const FRegimentEraFaction& Defenders)
+{
+    const auto& Fortress = Scenario.fortress.emplace(battle::MarchFortressLayout(Preset.Field));
+    struct FWallFace
+    {
+        FText Name;
+        float Yaw;
+    };
+    const FWallFace Sides[] = {
+        {NSLOCTEXT("RegimentMission", "FortressSouthPost", "Южная стена"), -.5f * battle::Pi},
+        {NSLOCTEXT("RegimentMission", "FortressNorthPost", "Северная стена"), .5f * battle::Pi},
+        {NSLOCTEXT("RegimentMission", "FortressWestPost", "Западная стена"), battle::Pi},
+        {NSLOCTEXT("RegimentMission", "FortressEastPost", "Восточная стена"), 0.f}
+    };
+    uint64 NextUnit = 1;
+    for (const auto& Unit : Scenario.units)
+        NextUnit = FMath::Max(NextUnit, Unit.id.value + 1);
+    uint64 NextPost = MissionRosterCapacity + 1;
+    const auto Walls = battle::MarchFortressWalls(Fortress);
+    for (int32 Side = 0; Side < UE_ARRAY_COUNT(Sides); ++Side)
+    {
+        const auto& Wall = Walls[Side];
+        const bool bAlongX = Side < 2;
+        const float Length = 2.f * ((bAlongX ? Fortress.half_width : Fortress.half_height) -
+            battle::MarchFortressTowerHalfWidth(Fortress));
+        const int32 Segments = FMath::Max(1, FMath::RoundToInt(Length / 5.f));
+        const float SegmentLength = Length / Segments;
+        const battle::Vec3 Center{.5f * (Wall.min_x + Wall.max_x), .5f * (Wall.min_y + Wall.max_y), Fortress.walk_height};
+        int32 PostNumber = 0;
+        for (int32 Segment = 0; Segment < Segments; ++Segment)
+        {
+            const float Along = (Segment + .5f) * SegmentLength - .5f * Length;
+            // Keep the access landings clear and concentrate the garrison on the western approach.
+            if (FMath::Abs(Along) < 4.5f || (Side < 2 && (Along > -5.f || Along < -16.f)) ||
+                (Side == 3 && FMath::Abs(Along) > 10.f))
+                continue;
+            const int32 Count = Side == 2 ? 5 : 4;
+            battle::RegimentSpec Regiment;
+            Regiment.id = {NextPost++};
+            Regiment.team = 0;
+            Regiment.name = TCHAR_TO_UTF8(*FText::Format(
+                NSLOCTEXT("RegimentMission", "FortressPostNumber", "{0} · пост {1}"),
+                Sides[Side].Name, ++PostNumber).ToString());
+            Regiment.pose = {Center + (bAlongX ? battle::Vec3{Along, 0.f, 0.f} : battle::Vec3{0.f, Along, 0.f}),
+                Sides[Side].Yaw};
+            Regiment.formation.columns = uint32(Count);
+            Regiment.formation.spacing_m = FMath::Min(1.05f, .84f * SegmentLength / (Count - 1));
+            Regiment.wall_detachment = true;
+            Scenario.regiments.push_back(Regiment);
+            for (int32 Member = 0; Member < Count; ++Member)
+            {
+                battle::UnitSpec Unit;
+                Unit.id = {NextUnit++};
+                Unit.regiment = Regiment.id;
+                Unit.pose = Regiment.pose;
+                const float Offset = (float(Member) - .5f * (Count - 1)) * Regiment.formation.spacing_m;
+                Unit.pose.position = Unit.pose.position + battle::Right(Regiment.pose.yaw) * Offset;
+                Unit.archer = Member > 0;
+                const auto& Troop = Defenders.Troops[int32(Unit.archer ? ERegimentEraRole::Archers : ERegimentEraRole::Swords)];
+                Unit.name = TCHAR_TO_UTF8(*Troop.Name);
+                Unit.ranged_weapon = Troop.RangedWeapon;
+                Unit.ammunition = Troop.Ammunition;
+                Unit.health = Troop.Health;
+                Unit.speed = Troop.Speed;
+                Unit.armour = Troop.Armour;
+                Unit.weapon = Troop.Weapon;
+                Scenario.units.push_back(Unit);
+            }
+        }
+    }
+
+    auto& Setup = *Scenario.command_setup;
+    for (auto& Task : Setup.missions)
+    {
+        const auto Node = std::ranges::find(Setup.hierarchy.nodes, Task.recipient, &battle::command::CommandNode::id);
+        if (Node == Setup.hierarchy.nodes.end())
+            continue;
+        Task.intent.target_regiment = {};
+        Task.intent.objective_position = Fortress.center;
+        if (Node->team == 0)
+        {
+            Task.action = battle::command::TaskKind::Defend;
+            Task.intent.objective_radius_m = 15.f;
+        }
+        else
+        {
+            Task.action = battle::command::TaskKind::MoveToArea;
+            Task.intent.objective_position.x = battle::MarchFortressGatehouse(Fortress).min_x - 2.5f;
+            Task.intent.objective_radius_m = 4.f;
+        }
+        Task.authority.may_pursue = false;
+        Task.authority.pursuit_limit_m.reset();
+    }
+    Scenario.rules.local_player_signals = true;
+}
+}
+
 battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const battle::MarchRegiment> Opening,
     EMissionDeployment Deployment, std::span<const battle::SceneryCover> ScreenCover)
 {
@@ -775,7 +877,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     const auto InfantrySetup = MissionInfantrySetup(Preset.Roster, Factions[0], Factions[1]);
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
-    const bool bReverseFacing = bDefendingCrest && BlueLead != Opening.end() && battle::Forward(BlueLead->pose.yaw).x < 0.f;
+    const bool bFortress = Preset.Terrain == battle::MarchTerrain::AntiqueFortress;
+    const bool bReverseFacing = (bDefendingCrest || bFortress) && BlueLead != Opening.end() && battle::Forward(BlueLead->pose.yaw).x < 0.f;
     auto Scenario = BuildMissionBattle(Preset.Roster, Opening, Preset.Terrain, Deployment,
         Preset.bRegimentTactics, Preset.Field, Preset.FigureTarget,
         Preset.bRegimentTactics && Era && Era->Rules.linear_infantry, IncludesArmyStaff(Preset, Era), InfantrySetup, bReverseFacing);
@@ -1018,6 +1121,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         Preset.Tutorial == ERegimentTutorial::None && !Preset.bSmokeExercise;
     Scenario.rules.risky_volley = Preset.bRiskyVolley;
     Scenario.rules.adaptive_battle = Preset.bAdaptiveBattle;
+    if (bFortress && Era && Era->Id == TEXT("ancient") && Factions[0]->Id == TEXT("greece"))
+    {
+        Scenario.rules.meeting_engagement = false;
+        PrepareFortress(Scenario, Preset, *Factions[0]);
+    }
     RegimentCommanderProfiles::Apply(Scenario, Preset);
     RegimentMissionTutorial::PrepareScenario(Preset.Tutorial, Scenario);
     return Scenario;

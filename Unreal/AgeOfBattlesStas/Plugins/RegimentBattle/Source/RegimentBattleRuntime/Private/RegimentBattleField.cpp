@@ -1396,6 +1396,13 @@ struct FRegimentBattleSession
     battle::ManualFieldGunAim GunAim;
     battle::UnitId GunAimOfficer;
     float GunAimSeconds = 0.f;
+    struct FPendingLadder
+    {
+        battle::UnitId Officer;
+        battle::Vec3 Destination;
+        battle::Tick EndsAt;
+    };
+    TOptional<FPendingLadder> Ladder;
     std::vector<battle::CommandEnvelope> PendingCommands;
     FRegimentBattleTrace Trace;
     std::optional<battle::NavigationGridGeometry> TraceGrid;
@@ -3770,6 +3777,18 @@ bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) con
 {
     using O = ERegimentPlayerOrder;
     const auto& State = OfficerHudState;
+    switch (Order)
+    {
+    case O::NextWallPost: return State.bFortress;
+    case O::ReinforceWall: return State.bFortress && State.bCanCommand && !State.bWallPost;
+    case O::AscendFortress: return State.bFortress && !State.bOnFortressWall;
+    case O::DescendFortress: return State.bFortress && State.bOnFortressWall;
+    case O::Release: return true;
+    case O::NextRegiment: return State.bAdditionalRegiments;
+    default: break;
+    }
+    if (State.bWallPost && !RegimentOfficerOrders::IsWallOrder(Order))
+        return false;
     if (const int32 Tier = RegimentOrderCommandTier(Order))
         return State.CommandTier == Tier;
     if (Order == O::StaffRelease || Order == O::StaffRetry || Order == O::CommandHold ||
@@ -3783,7 +3802,6 @@ bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) con
         return State.Order.bCanSetRanks;
     switch (Order)
     {
-    case O::NextRegiment: return State.bAdditionalRegiments;
     case O::GroupManeuver:
         return State.CommandTier == 2 && State.bAdditionalRegiments && !State.bTemporaryCommand;
     case O::MeleeAssault: case O::Brace: case O::Pursue: return !State.bBattery;
@@ -3847,6 +3865,50 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         ShowOfficerNotice(IsBattlePaused()
             ? LOCTEXT("ReleaseWhilePaused", "Выход при продолжении боя.")
             : LOCTEXT("ReleaseQueued", "Возвращаюсь к свободной камере."));
+        return;
+    }
+    using O = ERegimentPlayerOrder;
+    if (Order == O::AscendFortress || Order == O::DescendFortress)
+    {
+        const auto Destination = battle::FortressLadderDestination(World, World.controlled, Order == O::AscendFortress);
+        if (!Destination || Session->Ladder)
+            return;
+        CancelOfficerTarget();
+        ClearOfficerDirectInput();
+        constexpr auto ClimbDuration = 2 * FRegimentBattlePlayback::StepsPerSecond;
+        Session->Ladder = FRegimentBattleSession::FPendingLadder{
+            World.controlled, *Destination, World.tick + ClimbDuration};
+        return;
+    }
+    if (Order == O::NextWallPost)
+    {
+        const auto Posts = RegimentOfficerOrders::WallPosts(World, World.controlled);
+        if (Posts.empty())
+            return;
+        auto Current = std::ranges::find(Posts, battle::RegimentId{SelectedOfficerRegiment});
+        if (Current == Posts.end() || ++Current == Posts.end())
+            Current = Posts.begin();
+        CancelOfficerTarget();
+        SelectedOfficerRegiment = Current->value;
+        ShowOfficerNotice(FText::GetEmpty());
+        return;
+    }
+    if (Order == O::ReinforceWall)
+    {
+        if (!OfficerHudState.bCanReinforceWall)
+            return;
+        const auto Signal = battle::AssessLocalSignal(World, World.controlled, {SelectedOfficerRegiment});
+        const auto Blocker = RegimentOfficerOrders::LocalSignalBlocker(Signal.status);
+        if (!Blocker.IsEmpty())
+        {
+            ShowOfficerNotice(Blocker);
+            return;
+        }
+        battle::Command Command;
+        Command.kind = battle::CommandKind::ReinforceWall;
+        Command.unit = World.controlled;
+        Command.regiment = {SelectedOfficerRegiment};
+        Session->QueueCommand(Command);
         return;
     }
     const bool bStaff = RegimentStaffOrders::IsStaffOrder(Order);
@@ -4067,7 +4129,7 @@ void ARegimentBattleField::RefreshRegimentCards()
     const FVector Origin = GetBattleOrigin();
     for (const auto& Regiment : World.regiments)
     {
-        if (Regiment.team != 0)
+        if (Regiment.team != 0 || Regiment.wall_detachment)
             continue;
         auto& Card = Cards.AddDefaulted_GetRef();
         Card.Id = Regiment.id.value;
@@ -4753,7 +4815,31 @@ void ARegimentBattleField::QueueOfficerMotion()
     auto& World = Session->Simulation;
     const auto* Unit = battle::FindUnit(World, World.controlled);
     if (!Controller || !Unit || !Unit->alive || std::ranges::any_of(Session->PendingCommands, ChangesControlledUnit))
+    {
+        Session->Ladder.Reset();
         return;
+    }
+    if (Session->Ladder)
+    {
+        const auto& Ladder = Session->Ladder.GetValue();
+        if (Ladder.Officer == Unit->id)
+        {
+            ClearOfficerDirectInput();
+            battle::Command Command;
+            Command.unit = Unit->id;
+            if (World.tick >= Ladder.EndsAt)
+            {
+                Command.kind = battle::CommandKind::UseFortressLadder;
+                Command.pose.position = Ladder.Destination;
+                Session->Ladder.Reset();
+            }
+            else
+                Command.kind = battle::CommandKind::MoveControlledUnit;
+            Session->QueueCommand(Command);
+            return;
+        }
+        Session->Ladder.Reset();
+    }
 
     const bool bMovingAllowed = CanDirectControlOfficer();
     const auto Axis = [Controller, bMovingAllowed](const FKey& Positive, const FKey& Negative, int32 Tap)
@@ -5110,6 +5196,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->LastStatusOfficer = {};
         OfficerHudState.StaffOrderStatus = OfficerHudState.FireActivity = OfficerHudState.BatteryActivity = FText::GetEmpty();
         OfficerHudState.bActive = OfficerHudState.bCanCommand = OfficerHudState.bAdditionalRegiments = false;
+        OfficerHudState.bFortress = false;
+        Session->Ladder.Reset();
         OfficerHudState.ContextHint = ERegimentContextHint::None;
         Session->ContextHintMotion.Reset();
         Session->ContextHintSampleTick = 0;
@@ -5227,7 +5315,11 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             }
     }
     const auto Regiments = RegimentOfficerOrders::Regiments(World, Unit->id);
-    if (std::ranges::find(Regiments, battle::RegimentId{SelectedOfficerRegiment}) == Regiments.end())
+    const auto Posts = World.scenario.fortress ? RegimentOfficerOrders::WallPosts(World, Unit->id)
+        : std::vector<battle::RegimentId>{};
+    const battle::RegimentId Selected{SelectedOfficerRegiment};
+    OfficerHudState.bWallPost = std::ranges::find(Posts, Selected) != Posts.end();
+    if (!OfficerHudState.bWallPost && std::ranges::find(Regiments, Selected) == Regiments.end())
     {
         if (SelectedOfficerRegiment)
             ShowOfficerNotice(FText::GetEmpty());
@@ -5285,7 +5377,45 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 : LOCTEXT("BatteryStatusDeployed", "Батарея развёрнута");
         }
     }
-    OfficerHudState.bAdditionalRegiments = Regiments.size() > 1;
+    OfficerHudState.bFortress = World.scenario.fortress.has_value();
+    OfficerHudState.bNearbyWallPost = !Posts.empty();
+    OfficerHudState.bOnFortressWall = OfficerHudState.bFortress &&
+        Unit->pose.position.z >= World.scenario.fortress->walk_height - .05f;
+    OfficerHudState.bLadderInUse = Session->Ladder.IsSet();
+    OfficerHudState.bCanUseLadder = bool(battle::FortressLadderDestination(World, Unit->id,
+        !OfficerHudState.bOnFortressWall)) && !OfficerHudState.bLadderInUse;
+    OfficerHudState.bCanReinforceWall = false;
+    OfficerHudState.FortressStatus = FText::GetEmpty();
+    if (const auto& Fortress = World.scenario.fortress)
+    {
+        const auto Offset = Regiment ? Regiment->pose.position - Fortress->center : battle::Vec3{};
+        const bool bInside = Regiment && !Regiment->wall_detachment && !Regiment->panic &&
+            FMath::Abs(Offset.x) < Fortress->half_width - Fortress->wall_half_thickness &&
+            FMath::Abs(Offset.y) < Fortress->half_height - Fortress->wall_half_thickness;
+        const bool bVacancies = std::ranges::any_of(World.regiments, [](const auto& Post)
+        {
+            return Post.wall_detachment && Post.team == 0 && Post.units.size() < Post.slots.size();
+        });
+        OfficerHudState.bCanReinforceWall = bInside && bVacancies &&
+            battle::AssessLocalSignal(World, Unit->id, Regiment->id).status == battle::LocalSignalStatus::Ready;
+        if (OfficerHudState.bLadderInUse)
+            OfficerHudState.FortressStatus = OfficerHudState.bOnFortressWall
+                ? LOCTEXT("FortressDescending", "Офицер спускается…")
+                : LOCTEXT("FortressAscending", "Офицер поднимается…");
+        else if (Unit->troop == battle::UnitTroop::Mounted)
+            OfficerHudState.FortressStatus = LOCTEXT("FortressClimbOnFoot", "Лестница доступна пешему офицеру.");
+        else if (!OfficerHudState.bCanUseLadder)
+            OfficerHudState.FortressStatus = OfficerHudState.bOnFortressWall
+                ? LOCTEXT("FortressApproachLadderTop", "Подойдите к верхней площадке внутренней лестницы.")
+                : LOCTEXT("FortressApproachLadderBottom", "Подойдите к подножию внутренней лестницы.");
+        if (!bVacancies)
+        {
+            const FText Full = LOCTEXT("FortressGarrisonFull", "Все посты укомплектованы.");
+            OfficerHudState.FortressStatus = OfficerHudState.FortressStatus.IsEmpty() ? Full :
+                FText::Format(LOCTEXT("FortressStatusWithFull", "{0}\n{1}"), OfficerHudState.FortressStatus, Full);
+        }
+    }
+    OfficerHudState.bAdditionalRegiments = Regiments.size() > 1 || (OfficerHudState.bWallPost && !Regiments.empty());
     OfficerHudState.CommandScope = FText::Format(LOCTEXT("OfficerScope", "{0} · полков доступно: {1}"),
         Entry ? Entry->Name : OfficerHudState.Officer, int32(Regiments.size()));
     const auto PreviousSignalWarning = MoveTemp(OfficerHudState.SignalWarning);
@@ -5316,7 +5446,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             &Session->PlayerOrderJournal)
         : FRegimentOrderPresentation{};
     OfficerHudState.ContextHint = ERegimentContextHint::None;
-    const bool bCanSuggest = Regiment && RegimentOfficerSettings().ShowContextHints() &&
+    const bool bCanSuggest = Regiment && !Regiment->wall_detachment && RegimentOfficerSettings().ShowContextHints() &&
         OfficerHudState.CommandTier == 1 && !OfficerHudState.bPlanning && !Regiment->panic &&
         !Regiment->melee_engaged && !Regiment->following_officer && !IsSelectedArtillery(World, Regiment) &&
         (!Mission || Mission->GetPreset().Tutorial == ERegimentTutorial::None) &&
@@ -5696,6 +5826,16 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                         ShowOfficerNotice(FText::Format(LOCTEXT("AdjutantEnRoute", "Новый адъютант едет к штабу · {0}"), RegimentName(*Donor)));
                 }
             }
+            if (Event.kind == battle::EventKind::OrderChanged && Event.source == Simulation.controlled)
+            {
+                if (Event.reason == battle::FortressLadderAscended)
+                    ShowOfficerNotice(LOCTEXT("FortressLadderTop", "Офицер на стене."));
+                else if (Event.reason == battle::FortressLadderDescended)
+                    ShowOfficerNotice(LOCTEXT("FortressLadderBottom", "Офицер во дворе."));
+                else if (Event.reason == "wall detachment reinforced")
+                    ShowOfficerNotice(FText::Format(LOCTEXT("FortressReinforced", "На стену направлено бойцов: {0}."),
+                        FText::AsNumber(FMath::RoundToInt(Event.amount))));
+            }
             if (Event.kind != battle::EventKind::CommandRejected || Event.source != Simulation.controlled)
                 continue;
             const auto RejectRegimentOrder = [&](const FText& Reason)
@@ -5711,6 +5851,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             }
             else if (Event.reason == battle::FieldGunRejectedReason)
                 ShowOfficerNotice(LOCTEXT("FieldGunBlocked", "Огонь невозможен · проверьте сектор, препятствия и положение орудия"));
+            else if (Event.reason == "no nearby compatible wall vacancies")
+                RejectRegimentOrder(LOCTEXT("FortressNoAvailableVacancy", "У ближайших постов нет мест для бойцов этого резерва."));
             else if (Event.reason == battle::PlayerReformBlockedReason)
                 RejectRegimentOrder(LOCTEXT("LateReformBlocker", "Перестроение отменено. Полк уже не может занять этот строй."));
             else if (Event.regiment && Event.reason == "unavailable or invalid command target")

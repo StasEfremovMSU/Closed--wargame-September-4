@@ -8,6 +8,7 @@
 #include "LocalMelee.h"
 #include "RegimentDiscipline.h"
 #include "FieldCombat.h"
+#include "Fortress.h"
 #include <chrono>
 #include <map>
 namespace battle {
@@ -34,6 +35,8 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         return Status::NotFound;
     if (packet.unit != w.controlled ||
         (!w.scenario.rules.local_player_signals && !CanCommandRegiment(w, packet.unit, packet.regiment)))
+        return Status::Conflict;
+    if (regiment->wall_detachment && packet.kind == CommandKind::SetRegimentBatteryDeployed)
         return Status::Conflict;
     if (packet.kind == CommandKind::SetRegimentBatteryDeployed) {
         const bool has_light = std::ranges::any_of(regiment->units, [&](UnitId id) {
@@ -175,7 +178,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         auto kind = e.command.kind;
         if (kind == CommandKind::MoveControlledUnit || kind == CommandKind::FaceControlledUnit ||
             kind == CommandKind::JumpControlledUnit ||
-            kind == CommandKind::ParryControlledUnit)
+            kind == CommandKind::ParryControlledUnit || kind == CommandKind::UseFortressLadder)
             movement_sources[{e.tick, e.command.unit.value}] |= 1;
         if (kind == CommandKind::ExternalPoseSample)
             movement_sources[{e.tick, e.command.unit.value}] |= 2;
@@ -187,7 +190,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::SetRegimentBatteryDeployed) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::UseFortressLadder) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
             e.command.formation.shape > FormationShape::OpenOrder ||
@@ -319,6 +322,16 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }
         } else if (e.command.kind == CommandKind::RecruitArmyAdjutant) {
             status = command::RecruitArmyAdjutant(w, e.command.unit, nav);
+        } else if (packet.kind == CommandKind::ReinforceWall) {
+            if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                                               packet.unit, packet.regiment))
+                continue;
+            const auto count = ReinforceWall(w, packet.regiment);
+            w.events.push_back({EventId{w.next_event_id++}, w.tick,
+                                count ? EventKind::OrderChanged : EventKind::CommandRejected,
+                                packet.unit, {}, packet.regiment, float(count),
+                                count ? "wall detachment reinforced" : "no nearby compatible wall vacancies"});
+            continue;
         } else if (packet.kind == CommandKind::SetRegimentFireDirective ||
                    packet.kind == CommandKind::ResumeRegimentInitiative ||
                    packet.kind == CommandKind::SetRegimentBatteryDeployed) {

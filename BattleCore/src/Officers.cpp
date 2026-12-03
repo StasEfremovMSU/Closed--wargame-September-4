@@ -727,6 +727,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             shared_maneuver[FindRegiment(w, id) - w.regiments.data()] = true;
     }
     for (auto &r : w.regiments) {
+        if (r.wall_detachment) {
+            if (r.order && r.order->status == OrderStatus::Active)
+                r.order->status = OrderStatus::Completed;
+            continue;
+        }
         const bool follow_replan_due = w.tick >= r.follow_replan_tick;
         if (r.following_officer && UpdateRegimentFollowing(w, r, nav)) {
             UpdateManeuverRanks(w, r, follow_replan_due);

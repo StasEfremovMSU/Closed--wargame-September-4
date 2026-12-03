@@ -33,6 +33,7 @@ std::optional<Pose> TerrainCoverPosition(const Obstacle &, Pose desired, float h
 void AssignCoverGuardSlots(const World &, RegimentState &);
 TerrainShot EvaluateTerrainShot(Vec3 from, Vec3 to, std::span<const Obstacle>,
                                bool hard_projectile_cover = false);
+bool FortressHasLineOfFire(const MarchFortress &, Vec3 from, Vec3 to);
 
 enum class TerrainRelief : uint8_t {
     CentralHill, Waterloo, Sekigahara,

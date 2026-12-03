@@ -8,6 +8,7 @@
 #include "RegimentWallPresentation.h"
 
 #include "Algo/BinarySearch.h"
+#include "Animation/AnimSequence.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
@@ -18,6 +19,7 @@
 #include "Components/LocalFogVolumeComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
@@ -26,6 +28,7 @@
 #include "Engine/Level.h"
 #include "Engine/LocalFogVolume.h"
 #include "Engine/SkyLight.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
@@ -147,10 +150,14 @@ struct FBoardVisual
     TWeakObjectPtr<USceneComponent> Root;
     TArray<TWeakObjectPtr<UDynamicMeshComponent>> Surfaces;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
+    TWeakObjectPtr<USkeletalMeshComponent> Gatehouse;
     TWeakObjectPtr<UTextRenderComponent> Label;
 
     void Destroy()
     {
+        if (auto* Gate = Gatehouse.Get())
+            Gate->DestroyComponent();
+        Gatehouse.Reset();
         if (UTextRenderComponent* Text = Label.Get())
             Text->DestroyComponent();
         Label.Reset();
@@ -503,6 +510,12 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     const double Basement = Hill && Hill->relief >= battle::TerrainRelief::HistoricalFirst
         ? -225.0 - Cm * Hill->height_m : -225.0;
     AddBox(Batches, EBoardColor::Earth, {0.0, 0.0, Basement}, {Width, Depth, 300.0});
+    if (Terrain == battle::MarchTerrain::AntiqueFortress)
+    {
+        if (Scenery)
+            Scenery->Fortress(battle::MarchFortressLayout(Field));
+        return Batches;
+    }
 
     const auto Ground = [&](double X, double Y)
     {
@@ -2406,7 +2419,10 @@ struct FRegimentMarchBoard::FScene
         for (const auto& Entry : Layout.Instances)
         {
             const FString Name = Entry.Key.ToString();
-            const FString Path = FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *Name);
+            const FString AssetName = Name.RightChop(Name.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1);
+            const bool bPaving = Entry.Key == TEXT("AntiqueFortressPaving");
+            const FString Path = bPaving ? TEXT("/Engine/BasicShapes/Cube.Cube")
+                : FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *AssetName);
             UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path);
             if (!ensureMsgf(Mesh, TEXT("Missing field scenery %s"), *Path))
                 continue;
@@ -2417,11 +2433,40 @@ struct FRegimentMarchBoard::FScene
             if (bDistant)
                 ConfigureLandscapePrimitive(*Component);
             Component->SetStaticMesh(Mesh);
+            if (bPaving)
+            {
+                if (auto* Material = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving")))
+                    Component->SetMaterial(0, Material);
+            }
             Actor->AddInstanceComponent(Component);
             Component->SetupAttachment(&Parent);
             Component->AddInstances(Entry.Value, false, false, false);
             Component->RegisterComponent();
             Visual.Meshes.Add(Component);
+        }
+        if (Layout.FortressGatehouse)
+        {
+            auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+                TEXT("/BattleScenery/Meshes/AntiqueFortress/FortGatehouse.FortGatehouse"));
+            auto* Closed = LoadObject<UAnimSequence>(nullptr,
+                TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose"));
+            if (ensureMsgf(Mesh && Closed, TEXT("Missing closed fortress gatehouse assets")))
+            {
+                auto* Gate = NewObject<USkeletalMeshComponent>(Actor, NAME_None, RF_Transient);
+                Gate->SetMobility(EComponentMobility::Movable);
+                Gate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Gate->SetCanEverAffectNavigation(false);
+                Gate->SetSkeletalMeshAsset(Mesh);
+                Actor->AddInstanceComponent(Gate);
+                Gate->SetupAttachment(&Parent);
+                Gate->SetRelativeTransform(Layout.FortressGatehouse.GetValue());
+                Gate->RegisterComponent();
+                Gate->PlayAnimation(Closed, false);
+                Gate->SetPosition(Closed->GetPlayLength(), false);
+                Gate->Stop();
+                Visual.Gatehouse = Gate;
+            }
         }
     }
 
@@ -2762,10 +2807,11 @@ struct FRegimentMarchBoard::FScene
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Survey = PrepareGround(Choice, Field, Areas, *Actor);
         FRegimentFieldScenery Scenery;
+        const bool bFortress = Choice == battle::MarchTerrain::AntiqueFortress;
         const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
         Terrain = CreateVisual(Actor->GetRootComponent(),
             MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake,
-                bStockMap ? &Scenery : nullptr, bPaintedRiver), false, Survey);
+                bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
         ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());

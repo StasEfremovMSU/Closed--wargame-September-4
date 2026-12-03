@@ -2,6 +2,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentEraCatalog.h"
+#include "RegimentGameModules.h"
+#include "RegimentOfficerOrders.h"
+#include "battle/Control.h"
 #include "RegimentMissionScenario.h"
 #include "battle/Simulation.h"
 
@@ -184,5 +187,110 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The exercise catapult deals real damage"), HitsByPlatform[0] > 0);
     TestTrue(TEXT("The exercise ballista deals real damage"), HitsByPlatform[1] > 0);
     return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAntiqueFortressTest, "RegimentBattle.Eras.AntiqueFortress",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
+{
+    const auto Items = RegimentGameModules::PlayablePresets(TEXT("ancient"), FString{});
+    const auto* Item = Items.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionAntiqueFortressId; });
+    if (!TestNotNull(TEXT("Siege is selectable among Antiquity scenarios"), Item))
+        return false;
+    TestTrue(TEXT("Siege is a fictional exercise"), Item->bPlayableExercise && !Item->bHistorical);
+    FMissionPreset Preset;
+    FText Error;
+    if (!TestTrue(TEXT("Menu preset loads"), RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *Item, Preset, Error)))
+        return false;
+    TestTrue(*Error.ToString(), RegimentMissionPresets::Validate(Preset, Error));
+    TestEqual(TEXT("Greek defenders"), Preset.Era.BlueFaction, FString(TEXT("greece")));
+    TestEqual(TEXT("Persian attackers"), Preset.Era.OrangeFaction, FString(TEXT("persia")));
+    const auto Opening = MakeMissionOpening(Preset);
+    const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    if (!TestTrue(TEXT("Scenario declares the navigable fortress"), Scenario.fortress.has_value()))
+        return false;
+    const auto& Fortress = *Scenario.fortress;
+    int32 ReserveCount = 0, PostCount = 0;
+    for (const auto& Regiment : Scenario.regiments)
+    {
+        const auto Offset = Regiment.pose.position - Fortress.center;
+        if (Regiment.wall_detachment)
+        {
+            ++PostCount;
+            TSet<FVector> Stations;
+            int32 Count = 0;
+            for (const auto& Unit : Scenario.units)
+                if (Unit.regiment == Regiment.id)
+                {
+                    const auto& P = Unit.pose.position;
+                    Stations.Add(FVector(P.x, P.y, P.z));
+                    ++Count;
+                }
+            TestTrue(TEXT("One 4–6 person detachment per occupied wall section"), Count >= 4 && Count <= 6);
+            TestEqual(TEXT("Every garrison member has their own physical station"), Stations.Num(), Count);
+            TestEqual(TEXT("Garrison uses wall height"), Offset.z, Fortress.walk_height);
+            TestTrue(TEXT("Wall garrison belongs to Greeks"), Regiment.team == 0);
+        }
+        else if (Regiment.team == 0)
+        {
+            ++ReserveCount;
+            TestTrue(TEXT("Greek reserve stations lie in the courtyard"),
+                FMath::Abs(Offset.x) < Fortress.half_width && FMath::Abs(Offset.y) < Fortress.half_height);
+        }
+        else
+            TestTrue(TEXT("Persian formations deploy outside the western wall"), Offset.x < -Fortress.half_width);
+    }
+    TestEqual(TEXT("There are exactly two reserve regiments"), ReserveCount, 2);
+    TestTrue(TEXT("Several wall sections have independent posts"), PostCount >= 8);
+    auto World = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("BattleCore can load the opening"), bool(World)))
+        return false;
+    auto& Battle = World.value;
+    const auto OfficerId = Scenario.officers.front().unit;
+    if (!TestTrue(TEXT("Greek infantry officer can be possessed"),
+        battle::AcquireControl(Battle, OfficerId) == battle::Status::Ok))
+        return false;
+    auto* Officer = battle::FindUnit(Battle, OfficerId);
+    Officer->pose.position = Fortress.ladder_feet.front();
+    const auto Post = std::ranges::find_if(Battle.regiments, [](const auto& Regiment) { return Regiment.wall_detachment; });
+    if (Post != Battle.regiments.end())
+        TestFalse(TEXT("Garrison stays out of normal regiment selection"),
+            RegimentOfficerOrders::CanSelectRegiment(Battle, OfficerId, Post->id));
+    TestTrue(TEXT("A nearby officer can address station orders to the western posts"),
+        !RegimentOfficerOrders::WallPosts(Battle, OfficerId).empty());
+    const auto Climb = battle::FortressLadderDestination(Battle, OfficerId, true);
+    if (!TestTrue(TEXT("Officer can use an interior ladder on foot"), Climb.has_value()))
+        return false;
+    battle::Command Traverse;
+    Traverse.kind = battle::CommandKind::UseFortressLadder;
+    Traverse.unit = OfficerId;
+    Traverse.pose.position = *Climb;
+    TestTrue(TEXT("Climb is executed through BattleCore"), battle::ApplyControlCommand(Battle, Traverse) == battle::Status::Ok);
+    Officer->desired_velocity = {-Officer->speed, 0.f, 0.f};
+    for (int32 Step = 0; Step < 100; ++Step)
+        battle::AdvanceControlled(Battle, .05f);
+    TestEqual(TEXT("Walking never drops the officer through the wall"), Officer->pose.position.z, Fortress.walk_height);
+    TestTrue(TEXT("The outer parapet prevents walking off"), Officer->pose.position.x >=
+        Fortress.center.x - Fortress.half_width - Fortress.wall_half_thickness);
+    const auto Descent = battle::FortressLadderDestination(Battle, OfficerId, false);
+    if (!TestTrue(TEXT("Officer can descend from the wall"), Descent.has_value()))
+        return false;
+    Traverse.pose.position = *Descent;
+    TestTrue(TEXT("Descent restores ground level"), battle::ApplyControlCommand(Battle, Traverse) == battle::Status::Ok &&
+        Officer->pose.position == Fortress.ladder_feet.front());
+    const auto Persian = std::ranges::find_if(Battle.officers, [&](const auto& Record)
+    {
+        const auto* Figure = battle::FindUnit(Battle, Record.unit);
+        return Figure && Figure->troop != battle::UnitTroop::Mounted && battle::UnitTeam(Battle, *Figure) == 1;
+    });
+    if (!TestTrue(TEXT("Scenario deploys a Persian foot officer"), Persian != Battle.officers.end()))
+        return false;
+    TestTrue(TEXT("Test can take core control of the attacker"),
+        battle::AcquireControl(Battle, Persian->unit) == battle::Status::Ok);
+    battle::FindUnit(Battle, Persian->unit)->pose.position = Fortress.ladder_feet.front();
+    TestFalse(TEXT("Persian officers cannot use a defender's ladder"),
+        battle::FortressLadderDestination(Battle, Persian->unit, true).has_value());
+    return true;
 }
 #endif

@@ -9,6 +9,7 @@
 #include "CavalryTuning.h"
 #include "LocalMelee.h"
 #include "FieldCombat.h"
+#include "Fortress.h"
 #include <array>
 #include <map>
 #include <set>
@@ -110,8 +111,14 @@ constexpr float FieldGunCanisterRange = 28.f;
 constexpr float SiegeArcCosine = .70710678f;
 constexpr float InfantryArcCosine = .5735764f;
 
-float EffectiveFireRange(const UnitState &unit, FireDiscipline discipline) {
-    return FiringWeapon(unit).range * (discipline == FireDiscipline::Conserve ? .5f : 1.f);
+bool ElevatedWallBow(const UnitState &unit, const RegimentState *regiment) {
+    return regiment && regiment->wall_detachment && unit.archer && unit.ranged_weapon == RangedWeapon::Bow;
+}
+
+float EffectiveFireRange(const UnitState &unit, FireDiscipline discipline,
+                         const RegimentState *regiment = nullptr) {
+    return FiringWeapon(unit).range * (discipline == FireDiscipline::Conserve ? .5f : 1.f) *
+           (ElevatedWallBow(unit, regiment) ? WallBowRangeMultiplier : 1.f);
 }
 
 ManualFieldGunStatus FieldGunTargetGeometry(const UnitState &gun, const UnitState &target) {
@@ -277,6 +284,7 @@ class TacticalArchery {
         // The existing lofting rule clears friendly ranks. It models no terrain
         // trajectory, so a crest must be visible for both shot types.
         return !EvaluateTerrainShot(from, to, cover_).blocked &&
+               (!world_.scenario.fortress || FortressHasLineOfFire(*world_.scenario.fortress, from, to)) &&
                (!world_.scenario.hill || HillHasLineOfSight(*world_.scenario.hill, from, to));
     }
 
@@ -405,7 +413,9 @@ class TacticalArchery {
         const bool field_gun = shooter.platform == BattlePlatform::FieldGun;
         const bool round_shot = field_gun && length > FieldGunCanisterRange;
         const auto terrain = EvaluateTerrainShot(shooter.pose.position, point, cover_, field_gun);
-        if (terrain.blocked || (world_.scenario.hill &&
+        if (terrain.blocked || (world_.scenario.fortress &&
+                                !FortressHasLineOfFire(*world_.scenario.fortress, shooter.pose.position, point)) ||
+                               (world_.scenario.hill &&
                                 !HillHasLineOfSight(*world_.scenario.hill, shooter.pose.position, point))) {
             NoteFireObstruction(obstruction, RegimentFireStatus::TerrainObstruction);
             return FireLaneMask::Terrain;
@@ -464,6 +474,12 @@ class TacticalArchery {
             const bool ordered_area = field_gun && require_safe && !target;
             if (t <= 0.f || (!ordered_area && t >= 1.f) || Dot(separation, separation) >= radius * radius)
                 continue;
+            if (world_.scenario.fortress && !field_gun && shooter.pose.position.z != point.z) {
+                const float shot_height = std::lerp(shooter.pose.position.z, point.z, t) + 1.4f;
+                if (shot_height > friendly.pose.position.z + 1.8f ||
+                    shot_height < friendly.pose.position.z)
+                    continue;
+            }
             if (!ally) {
                 if ((round_shot || ordered_area) && (!tactical_contact || !InContact(friendly)))
                     continue;
@@ -770,7 +786,8 @@ class TacticalArchery {
             return {};
         const bool directed = UsesDirectedFire(shooter, regiment);
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
-        const float range = EffectiveFireRange(shooter, directed ? regiment->fire_discipline : FireDiscipline::AtWill);
+        const float range = EffectiveFireRange(shooter, directed ? regiment->fire_discipline : FireDiscipline::AtWill,
+                                               regiment);
         if (shooter.control == ControlMode::PlayerControlled) {
             const auto *target = FindUnit(world_, shooter.attack_target);
             if (target &&
@@ -1290,7 +1307,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     std::optional<TacticalArchery> archery;
     if (std::ranges::any_of(shooters, [&](auto s) {
             const auto &u = w.units[s.index];
-            return s.projectile && (tactics || IsSiegeEngine(u.platform) || IsMusket(u) ||
+            return s.projectile && (tactics || w.scenario.fortress || ElevatedWallBow(u, s.regiment) ||
+                                    IsSiegeEngine(u.platform) || IsMusket(u) ||
                                     UsesDirectedFire(u, s.regiment));
         })) {
         if (!contact)
@@ -1323,8 +1341,9 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         if (!shooter.manual && manual_shooter && manual_shooter->index == shooter.index)
             continue;
         const bool directed = !shooter.manual && UsesDirectedFire(u, shooter.regiment);
-        const bool aimed_fire = tactics || siege || IsMusket(u) || directed;
-        const auto *regiment = tactics || siege || directed ? shooter.regiment : nullptr;
+        const bool wall_bow = ElevatedWallBow(u, shooter.regiment);
+        const bool aimed_fire = tactics || w.scenario.fortress || wall_bow || siege || IsMusket(u) || directed;
+        const auto *regiment = tactics || siege || directed || wall_bow ? shooter.regiment : nullptr;
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
         if (contact && regiment && u.platform == BattlePlatform::ScythedChariot &&
             u.control == ControlMode::FormationControlled && IsAttacking(regiment->ai_action)) {
@@ -1465,8 +1484,11 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (SmokeObscures(w, u.pose.position, target->pose.position))
                 accuracy *= .55f;
         }
+        if (projectile && wall_bow)
+            accuracy *= 1.f + .04f * std::clamp(u.pose.position.z - target->pose.position.z, 0.f, 5.f);
+        const float range = projectile && wall_bow ? weapon.range * WallBowRangeMultiplier : weapon.range;
         const float hit_chance = siege ? accuracy * u.archer_skill :
-            HitProbability(accuracy, u.archer_skill, distance, weapon.range);
+            HitProbability(accuracy, u.archer_skill, distance, range);
         const bool hit = !projectile || Roll(w.seed, w.tick, u.id) < hit_chance;
         constexpr uint64_t friendly_fire_roll = 0x564f4c4c4559ull;
         if (hit && aim.friendly &&
@@ -1858,7 +1880,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
 }
 void UpdateMorale(World &w) {
     for (auto &r : w.regiments) {
-        if (r.units.empty())
+        if (r.wall_detachment || r.units.empty())
             continue;
         const auto effects = GetStaffEffects(w, r);
         uint64_t count = r.units.size();

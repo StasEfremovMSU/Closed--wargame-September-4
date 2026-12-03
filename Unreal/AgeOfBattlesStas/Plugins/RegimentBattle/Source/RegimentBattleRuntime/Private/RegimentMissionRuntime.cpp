@@ -79,6 +79,7 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
             : Workload.Equals(TEXT("WaterlooStress40"), ESearchCase::IgnoreCase) ? MissionWaterlooStressId
             : Workload.Equals(TEXT("Borodino"), ESearchCase::IgnoreCase) ? Borodino
             : Workload.Equals(TEXT("Sekigahara"), ESearchCase::IgnoreCase) ? Sekigahara
+            : Workload.Equals(TEXT("AntiqueFortress"), ESearchCase::IgnoreCase) ? MissionAntiqueFortressId
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};
         FMissionPreset Benchmark;
         FString FixtureDirectory;
@@ -770,7 +771,18 @@ void FRegimentMissionRuntime::BeginTactical()
         Pitch = -29.5;
     }
     FRotator Rotation(Pitch, 90, 0);
-    if (Preset.Terrain == battle::MarchTerrain::Borodino && Preset.StartsInBattle())
+    if (TacticalScenario && TacticalScenario->fortress)
+    {
+        const auto& Fortress = *TacticalScenario->fortress;
+        auto SceneCenter = Fortress.center;
+        SceneCenter.x -= .32f * Fortress.half_width;
+        Focus = PointOnBoard(SceneCenter, Origin, Preset);
+        const double Span = 200.0 * Fortress.half_width;
+        CameraScale = 1.0;
+        CameraOffset = FVector(-.70, -1.10, .95) * Span;
+        Rotation = (-CameraOffset).Rotation();
+    }
+    else if (Preset.Terrain == battle::MarchTerrain::Borodino && Preset.StartsInBattle())
     {
         const auto Areas = battle::MarchTerrainAreas(Preset.Terrain, Preset.Field);
         const auto Interior = std::ranges::find(Areas, battle::TerrainFeature::RedoubtInterior, &battle::Obstacle::feature);

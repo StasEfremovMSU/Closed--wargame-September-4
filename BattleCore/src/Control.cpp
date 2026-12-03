@@ -22,6 +22,23 @@ float GroundDistanceSquared(Vec3 a, Vec3 b) {
     return delta.x * delta.x + delta.y * delta.y;
 }
 
+bool OnFortressDeck(const World &w, const UnitState &unit) {
+    if (!w.scenario.fortress)
+        return false;
+    const auto &fortress = *w.scenario.fortress;
+    const float z = unit.jump_started_tick ? unit.jump_base_z : unit.pose.position.z;
+    return std::abs(z - fortress.ladder_tops.front().z) <= .05f;
+}
+
+bool FortressDeckContains(const MarchFortress &fortress, Vec3 point) {
+    const auto local = point - fortress.center;
+    const float x = std::abs(local.x) - fortress.half_width;
+    const float y = std::abs(local.y) - fortress.half_height;
+    const float walk_half_width = std::max(.15f, fortress.wall_half_thickness - .28f);
+    return x <= walk_half_width && y <= walk_half_width &&
+        (x >= -walk_half_width || y >= -walk_half_width);
+}
+
 void FindLocalSignalStaff(const World &w, const UnitState &sender, LocalSignalAssessment &signal) {
     float nearest_standard = SignalStaffDistanceM * SignalStaffDistanceM;
     float nearest_music = nearest_standard;
@@ -32,7 +49,9 @@ void FindLocalSignalStaff(const World &w, const UnitState &sender, LocalSignalAs
         const auto *unit = FindUnit(w, record.unit);
         if (!unit || !unit->alive || UnitTeam(w, *unit) != team)
             return;
-        const auto distance = GroundDistanceSquared(sender.pose.position, unit->pose.position);
+        const auto offset = sender.pose.position - unit->pose.position;
+        const auto distance = w.scenario.fortress ? Dot(offset, offset) :
+            GroundDistanceSquared(sender.pose.position, unit->pose.position);
         auto &nearest = role == 3 ? nearest_standard : nearest_music;
         auto &staff = role == 3 ? signal.standard_bearer : signal.musician;
         if (distance < nearest || (distance == nearest && (!staff || unit->id < staff))) {
@@ -189,7 +208,9 @@ LocalSignalAssessment AssessLocalSignal(const World &w, UnitId unit, RegimentId 
         if (!receiver || !receiver->alive)
             continue;
         ++signal.sampled_units;
-        const float distance = GroundDistanceSquared(sender->pose.position, receiver->pose.position);
+        const auto offset = sender->pose.position - receiver->pose.position;
+        const float distance = target->wall_detachment ? Dot(offset, offset) :
+            GroundDistanceSquared(sender->pose.position, receiver->pose.position);
         if (distance < nearest || (distance == nearest && (!signal.receiver || id < signal.receiver))) {
             nearest = distance;
             signal.receiver = id;
@@ -382,6 +403,8 @@ Status AcquireControl(World &w, UnitId id) {
     auto *u = FindUnit(w, id);
     if (!u || !u->alive)
         return Status::NotFound;
+    if (const auto *regiment = FindRegiment(w, u->regiment); regiment && regiment->wall_detachment)
+        return Status::Conflict;
     if (w.controlled == id)
         return Status::Ok;
     if (w.controlled)
@@ -411,6 +434,30 @@ Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
     u->rear_rank_march = false;
     return Status::Ok;
 }
+std::optional<Vec3> FortressLadderDestination(const World &w, UnitId id, bool ascend) {
+    const auto *officer = FindUnit(w, id);
+    if (!w.scenario.fortress || !officer || !officer->alive || w.controlled != id ||
+        officer->control != ControlMode::PlayerControlled || officer->troop == UnitTroop::Mounted ||
+        officer->platform != BattlePlatform::None ||
+        officer->jump_started_tick || UnitTeam(w, *officer) != 0 || !CommandingOfficer(w, id) ||
+        OnFortressDeck(w, *officer) == ascend)
+        return {};
+    const auto &fortress = *w.scenario.fortress;
+    const auto &entries = ascend ? fortress.ladder_feet : fortress.ladder_tops;
+    const auto &exits = ascend ? fortress.ladder_tops : fortress.ladder_feet;
+    float nearest = 1.45f * 1.45f;
+    std::optional<Vec3> destination;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto offset = officer->pose.position - entries[i];
+        const auto distance = Dot(offset, offset);
+        if (distance < nearest) {
+            nearest = distance;
+            destination = exits[i];
+        }
+    }
+    return destination;
+}
+
 Status ApplyControlCommand(World &w, const Command &c) {
     if (c.kind == CommandKind::AcquireControl)
         return AcquireControl(w, c.unit);
@@ -423,6 +470,20 @@ Status ApplyControlCommand(World &w, const Command &c) {
         return Status::NotFound;
     if (w.controlled != c.unit || u->control != ControlMode::PlayerControlled)
         return Status::Conflict;
+    if (c.kind == CommandKind::UseFortressLadder) {
+        const bool ascend = !OnFortressDeck(w, *u);
+        const auto destination = FortressLadderDestination(w, u->id, ascend);
+        if (!destination || *destination != c.pose.position)
+            return Status::Conflict;
+        ClearRegimentFollowing(w, u->id);
+        u->desired_velocity = {};
+        u->attack_target = {};
+        u->rear_rank_march = false;
+        u->pose.position = *destination;
+        w.events.push_back({{w.next_event_id++}, w.tick, EventKind::OrderChanged,
+            u->id, {}, {}, 0.f, std::string(ascend ? FortressLadderAscended : FortressLadderDescended)});
+        return Status::Ok;
+    }
     if (c.kind == CommandKind::FaceControlledUnit) {
         if (!std::isfinite(c.pose.yaw))
             return Status::InvalidInput;
@@ -437,6 +498,8 @@ Status ApplyControlCommand(World &w, const Command &c) {
         auto *r = FindRegiment(w, c.regiment);
         if (!r || r->units.empty())
             return Status::NotFound;
+        if (r->wall_detachment)
+            return Status::Conflict;
         if (r->following_officer == c.unit && w.scenario.rules.local_player_signals &&
             (!c.follow_enabled || r->follow_position == c.follow_position)) {
             if (!c.follow_enabled)
@@ -481,8 +544,11 @@ Status ApplyControlCommand(World &w, const Command &c) {
         return Status::Ok;
     }
     if (c.kind == CommandKind::MoveControlledUnit) {
-        float n = Length(c.velocity);
-        u->desired_velocity = n > u->speed ? c.velocity * (u->speed / n) : c.velocity;
+        auto velocity = c.velocity;
+        if (w.scenario.fortress)
+            velocity.z = 0.f;
+        const float speed = Length(velocity);
+        u->desired_velocity = speed > u->speed ? velocity * (u->speed / speed) : velocity;
         u->rear_rank_march = c.rear_rank_march && Length(u->desired_velocity) > .01f &&
             std::ranges::any_of(w.regiments, [&](const auto &r) {
             return r.following_officer == u->id && r.follow_position == RegimentFollowPosition::RearRank;
@@ -534,13 +600,23 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank) {
     const auto *regiment = FindRegiment(w, u->regiment);
     float radius = regiment ? regiment->formation.body_radius_m : .3f;
     float fraction = 1;
-    for (auto &box : w.scenario.obstacles) {
-        if (!TerrainBlocksMovement(box))
-            continue;
-        Pose p{{(box.min_x + box.max_x) * .5f, (box.min_y + box.max_y) * .5f, u->pose.position.z},
-               0};
-        fraction = std::min(fraction, SweepLimit(u->pose, next, {radius * 2, radius * 2}, p,
-                                                 {box.max_y - box.min_y, box.max_x - box.min_x}));
+    if (OnFortressDeck(w, *u)) {
+        const auto &fortress = *w.scenario.fortress;
+        if (!FortressDeckContains(fortress, next.position)) {
+            const Vec3 x_only{next.position.x, u->pose.position.y, next.position.z};
+            const Vec3 y_only{u->pose.position.x, next.position.y, next.position.z};
+            next.position = FortressDeckContains(fortress, x_only) ? x_only :
+                FortressDeckContains(fortress, y_only) ? y_only : u->pose.position;
+        }
+    } else {
+        for (const auto &box : w.scenario.obstacles) {
+            if (!TerrainBlocksMovement(box))
+                continue;
+            const Pose p{{(box.min_x + box.max_x) * .5f, (box.min_y + box.max_y) * .5f, u->pose.position.z},
+                         0};
+            fraction = std::min(fraction, SweepLimit(u->pose, next, {radius * 2, radius * 2}, p,
+                                                     {box.max_y - box.min_y, box.max_x - box.min_x}));
+        }
     }
     u->pose.position = u->pose.position + (next.position - u->pose.position) * fraction;
     u->pose.yaw = next.yaw;

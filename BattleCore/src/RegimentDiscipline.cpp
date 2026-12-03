@@ -542,7 +542,7 @@ void UpdateRegimentDiscipline(World &world) {
     bool regiment_left = false;
     for (size_t i = 0; i < world.regiments.size(); ++i) {
         auto &regiment = world.regiments[i];
-        if (!regiment.units.empty()) {
+        if (!regiment.wall_detachment && !regiment.units.empty()) {
             UpdateRegiment(world, regiment, pressures[i]);
             regiment_left |= regiment.units.empty();
         }

@@ -88,6 +88,8 @@ battle::UnitId PendingOfficer(const battle::World&, std::span<const battle::Comm
 std::vector<battle::RegimentId> HoldRecipients(const battle::World&, battle::RegimentId Selected, bool bWing);
 bool CanSelectRegiment(const battle::World&, battle::UnitId Officer, battle::RegimentId Regiment);
 std::vector<battle::RegimentId> Regiments(const battle::World& World, battle::UnitId Officer);
+bool IsWallOrder(ERegimentPlayerOrder);
+std::vector<battle::RegimentId> WallPosts(const battle::World&, battle::UnitId Officer);
 FText LocalSignalBlocker(battle::LocalSignalStatus);
 FText LocalSignalText(const battle::LocalSignalAssessment&);
 FText QueueOrder(const battle::World& World, const battle::NavigationService& Navigation,

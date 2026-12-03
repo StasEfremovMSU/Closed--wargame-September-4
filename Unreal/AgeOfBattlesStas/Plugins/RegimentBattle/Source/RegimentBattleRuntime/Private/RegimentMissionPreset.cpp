@@ -85,6 +85,7 @@ constexpr FPresetTerrain PresetTerrains[] =
     {battle::MarchTerrain::Rocroi, TEXT("Rocroi")},
     {battle::MarchTerrain::Mikatagahara, TEXT("Mikatagahara")},
     {battle::MarchTerrain::Okehazama, TEXT("Okehazama")},
+    {battle::MarchTerrain::AntiqueFortress, TEXT("AntiqueFortress")},
 };
 
 struct FPresetGoal

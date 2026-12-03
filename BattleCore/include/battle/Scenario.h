@@ -78,6 +78,7 @@ struct RegimentSpec {
     Tick deployment_ticks{}; // Hold in a travel column through the opening tactical ticks.
     float initial_fatigue{};
     bool loose_skirmish{};
+    bool wall_detachment{};
 };
 struct OfficerSpec {
     bool operator==(const OfficerSpec &) const = default;
@@ -136,6 +137,7 @@ struct Scenario {
     std::optional<ScenarioObjective> objective;
     std::optional<TerrainFieldBounds> field_bounds;
     std::vector<SceneryCover> skirmisher_cover;
+    std::optional<MarchFortress> fortress;
 };
 Result<Scenario> ValidateScenario(Scenario input);
 } // namespace battle
