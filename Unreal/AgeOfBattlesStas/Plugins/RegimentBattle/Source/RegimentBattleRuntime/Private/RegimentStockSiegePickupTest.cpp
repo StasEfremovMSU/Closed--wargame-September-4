@@ -2,14 +2,18 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Engine/StaticMesh.h"
 #include "RegimentGameModules.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentOfficerOrders.h"
+#include "RegimentSiegePresentation.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Control.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Simulation.h"
+#include <map>
 THIRD_PARTY_INCLUDES_END
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockSiegePickupTest, "RegimentBattle.Eras.StockSiegePickup",
@@ -201,22 +205,148 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     const auto& Gate = Scenario.siege_segments[GateId - 1].bounds;
     const float GateY = .5f * (Gate.min_y + Gate.max_y);
     TestTrue(TEXT("The gate is offset toward one flank"), GateY > Scenario.fortress->center.y + 3.f);
-    const auto Grid = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
-    bool bEntered = false;
-    for (int32 TickIndex = 0; TickIndex < 2400 && !bEntered; ++TickIndex)
+    auto Grid = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
+    for (int32 TickIndex = 0; TickIndex < 2400 && SiegeSegmentIntact(World, GateId); ++TickIndex)
     {
         if (!TestTrue(TEXT("The ordinary siege simulation advances"), bool(Step(World, {}, {}, Grid))))
             return false;
-        if (!SiegeSegmentIntact(World, GateId))
-            bEntered = std::ranges::any_of(World.units, [&](const auto& Unit)
-            {
-                const auto P = Unit.pose.position;
-                return Unit.alive && UnitTeam(World, Unit) == 1 && P.z < .25f && P.x > Gate.max_x + 1.f &&
-                    FMath::Abs(P.y - GateY) < 8.f && P.x < Scenario.fortress->center.x + Scenario.fortress->half_width;
-            });
     }
-    TestFalse(TEXT("The autonomous Persian ram breaks this gate"), SiegeSegmentIntact(World, GateId));
-    TestTrue(TEXT("Persian soldiers reach the near courtyard after the gate opens"), bEntered);
+    if (!TestFalse(TEXT("The autonomous Persian ram breaks this gate"), SiegeSegmentIntact(World, GateId)))
+        return false;
+    Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+
+    struct FInfantryTrack
+    {
+        UnitId Unit;
+        RegimentId Regiment;
+        Vec3 Previous;
+        bool bCrossedGate = false;
+        bool bReachedCourt = false;
+        bool bAdvancedInCourt = false;
+        bool bHitDefender = false;
+    };
+    struct FRegimentIngress
+    {
+        int32 CrossedGate = 0;
+        int32 ReachedCourt = 0;
+        int32 AdvancedInCourt = 0;
+        int32 InCourt = 0;
+        int32 PeakInCourt = 0;
+    };
+    TArray<FInfantryTrack> Infantry;
+    std::map<RegimentId, FRegimentIngress> Regiments;
+    for (const auto& Unit : World.units)
+        if (Unit.alive && Unit.regiment && UnitTeam(World, Unit) == 1 && Unit.troop != UnitTroop::Mounted &&
+            Unit.platform == BattlePlatform::None && !Unit.archer)
+        {
+            Infantry.Add({Unit.id, Unit.regiment, Unit.pose.position});
+            Regiments.try_emplace(Unit.regiment);
+        }
+
+    const auto& Fort = *Scenario.fortress;
+    const float GatePlane = .5f * (Gate.min_x + Gate.max_x);
+    int32 EngagedInfantry = 0;
+    for (int32 TickIndex = 0; TickIndex < 1600 && World.outcome == BattleOutcome::Running; ++TickIndex)
+    {
+        if (!TestTrue(TEXT("Simulation advances after the breach"), bool(Step(World, {}, {}, Grid))))
+            return false;
+        for (auto& [Id, Regiment] : Regiments)
+            Regiment.InCourt = 0;
+        for (auto& Track : Infantry)
+        {
+            const auto* Unit = FindUnit(World, Track.Unit);
+            if (!Unit->alive)
+                continue;
+            auto& Regiment = Regiments.at(Track.Regiment);
+            const auto P = Unit->pose.position;
+            const auto Previous = Track.Previous;
+            Track.Previous = P;
+            if (!Track.bCrossedGate && Previous.x < GatePlane && P.x >= GatePlane)
+            {
+                const float Fraction = (GatePlane - Previous.x) / (P.x - Previous.x);
+                const float Y = std::lerp(Previous.y, P.y, Fraction);
+                const float Z = std::lerp(Previous.z, P.z, Fraction);
+                if (Y > Gate.min_y && Y < Gate.max_y && FMath::Abs(Z - Fort.center.z) < .25f)
+                {
+                    Track.bCrossedGate = true;
+                    ++Regiment.CrossedGate;
+                }
+            }
+            const bool bWithinCourt = P.x > GatePlane + Fort.wall_half_thickness &&
+                P.x < Fort.center.x + Fort.half_width - Fort.wall_half_thickness &&
+                FMath::Abs(P.y - Fort.center.y) < Fort.half_height - Fort.wall_half_thickness;
+            if (!Track.bReachedCourt && Track.bCrossedGate && bWithinCourt && P.x > Gate.max_x + 5.f &&
+                FMath::Abs(P.z - Fort.center.z) < .25f)
+            {
+                Track.bReachedCourt = true;
+                ++Regiment.ReachedCourt;
+            }
+            // Count proven entrants while they fight in the court or on the
+            // walls. Climbing inside the fort does not undo a successful entry.
+            const bool bStillInFort = bWithinCourt || CanStandOnFortressDeck(World, P);
+            if (Track.bReachedCourt && bStillInFort)
+                ++Regiment.InCourt;
+            if (Track.bReachedCourt && !Track.bAdvancedInCourt && bStillInFort &&
+                (P.x > Gate.max_x + 10.f || FMath::Abs(P.y - GateY) > 6.f))
+            {
+                Track.bAdvancedInCourt = true;
+                ++Regiment.AdvancedInCourt;
+            }
+        }
+        for (auto& [Id, Regiment] : Regiments)
+            Regiment.PeakInCourt = FMath::Max(Regiment.PeakInCourt, Regiment.InCourt);
+        for (const auto& Event : World.events)
+        {
+            if (Event.kind != EventKind::Hit || Event.projectile || Event.amount <= 0.f)
+                continue;
+            const auto* Target = FindUnit(World, Event.target);
+            if (!Target || UnitTeam(World, *Target) != Fort.defending_team)
+                continue;
+            auto* Track = Infantry.FindByPredicate([&](const FInfantryTrack& Figure) { return Figure.Unit == Event.source; });
+            if (Track && Track->bReachedCourt && !Track->bHitDefender)
+            {
+                Track->bHitDefender = true;
+                ++EngagedInfantry;
+            }
+        }
+    }
+    int32 CrossedGate = 0;
+    int32 ReachedCourt = 0;
+    int32 AdvancedInCourt = 0;
+    int32 FormedCompanies = 0;
+    for (const auto& [Id, Regiment] : Regiments)
+    {
+        CrossedGate += Regiment.CrossedGate;
+        ReachedCourt += Regiment.ReachedCourt;
+        AdvancedInCourt += Regiment.AdvancedInCourt;
+        FormedCompanies += Regiment.PeakInCourt >= 6;
+        AddInfo(FString::Printf(TEXT("Persian regiment %u: through gate %d, into courtyard %d, peak together %d, continued inside %d"),
+            Id.value, Regiment.CrossedGate, Regiment.ReachedCourt, Regiment.PeakInCourt, Regiment.AdvancedInCourt));
+    }
+    TestTrue(FString::Printf(TEXT("At least twelve distinct infantry cross the gate and reach the courtyard (%d crossed, %d reached)"),
+        CrossedGate, ReachedCourt), CrossedGate >= 12 && ReachedCourt >= 12);
+    TestTrue(FString::Printf(TEXT("At least two regiments each get six living entrants inside the fort together (%d regiments)"),
+        FormedCompanies), FormedCompanies >= 2);
+    TestTrue(FString::Printf(TEXT("Most infantry entering the courtyard continue farther in or deploy to the flanks (%d of %d)"),
+        AdvancedInCourt, ReachedCourt), AdvancedInCourt > ReachedCourt / 2);
+    TestTrue(FString::Printf(TEXT("Multiple infantry who reached the courtyard deal melee damage to defenders (%d infantry)"),
+        EngagedInfantry), EngagedInfantry >= 2);
+    const auto Ram = std::ranges::find(World.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+    if (!TestTrue(TEXT("The ram has parked and released its crew"),
+        Ram != World.siege_equipment.end() && Ram->phase == SiegeEquipmentPhase::Emplaced && !Ram->crew_regiment))
+        return false;
+    const auto* RamMesh = LoadObject<UStaticMesh>(nullptr,
+        TEXT("/BattleScenery/Meshes/AntiqueFortress/FortRam.FortRam"));
+    if (!TestNotNull(TEXT("The ram mesh is available for the clearance check"), RamMesh))
+        return false;
+    const auto MeshBounds = RamMesh->GetBoundingBox();
+    const auto P = Ram->pose.position;
+    const auto ParkedBounds = MeshBounds.TransformBy(RegimentSiegePresentation::DeviceTransform(
+        World, *Ram, FVector::ZeroVector, FVector(100. * P.x, 100. * P.y, 100. * P.z), 0., MeshBounds,
+        [](const FVector&) { return 0.; }));
+    TestTrue(FString::Printf(TEXT("The parked mesh clears the full gate lane (mesh %.2f..%.2f m, gate %.2f..%.2f m)"),
+        ParkedBounds.Min.Y * .01, ParkedBounds.Max.Y * .01, Gate.min_y, Gate.max_y),
+        ParkedBounds.Min.Y > 100. * Gate.max_y || ParkedBounds.Max.Y < 100. * Gate.min_y);
     return !HasAnyErrors();
 }
 

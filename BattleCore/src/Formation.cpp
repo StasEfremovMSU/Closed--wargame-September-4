@@ -1469,6 +1469,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     const float headway = body_radius * 2.f + .35f;
     const auto lane_index = [&](float offset) { return lane_gap > 0.f && offset > 0.f ? 1u : 0u; };
     const auto lane_offset = [&](unsigned index) { return index ? lane_gap : -lane_gap; };
+    const bool inward_assault = IsInwardAssaultTransit(world, regiment);
     std::array<UnitId, 2> next_in_file{};
     std::array<bool, 2> entry_occupied{};
     std::array<float, 2> approach_distance{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
@@ -1489,7 +1490,9 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             entry_occupied[index] = true;
         if (along < -.025f || (along < headway && std::abs(offset - lane_offset(index)) >= .07f)) {
             const float distance = std::hypot(along, offset - lane_offset(index));
-            if (distance < approach_distance[index]) {
+            const auto entrance = transit.entry + lateral * lane_offset(index);
+            if (distance < approach_distance[index] &&
+                (!inward_assault || UnitTerrainLimit(world, unit.pose.position, entrance, body_radius) >= 1.f)) {
                 approach_distance[index] = distance;
                 next_in_file[index] = id;
             }
@@ -1498,13 +1501,17 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     const float pace = PaceMultiplier(world, regiment);
     const float fatigue = 1.f - .35f * regiment.fatigue;
     const auto posts = BuildFormationSlots(regiment.formation, transit.destination, uint32_t(regiment.slots.size()));
-    const bool inward_assault = IsInwardAssaultTransit(world, regiment);
     std::vector<UnitId> courtyard_files;
     // Keep the files straight past the jamb. Give them room to fan out without
     // either head immediately cutting across the other at the end of the tunnel.
-    float clear_run = std::max(2.f, 4.f * body_radius);
+    constexpr float AssaultClearance = 5.5f;
+    float post_clearance = std::numeric_limits<float>::max();
     for (const auto post : posts)
-        clear_run = std::min(clear_run, std::max(0.f, Dot(post.position - transit.exit, axis) - .1f));
+        post_clearance = std::min(post_clearance, std::max(0.f, Dot(post.position - transit.exit, axis) - .1f));
+    // When the courtyard has depth for it, keep that first engagement clear of
+    // the tunnel mouth. In shallow courtyards, fan out before the rear posts.
+    const float clear_run = inward_assault && post_clearance >= AssaultClearance
+        ? AssaultClearance : std::min(post_clearance, std::max(2.f, 4.f * body_radius));
     float remaining = 0.f;
     bool cleared = true;
     for (const auto id : regiment.units) {
@@ -1557,7 +1564,18 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             else if (next_in_file[index] == id && (!entry_occupied[index] || along >= -.025f))
                 target = UnitTerrainLimit(world, from, entry, radius) >= 1.f ? entry :
                     transit.entry - axis * .1f + lateral * offset;
-            else
+            else if (inward_assault) {
+                // Close up behind the lead file while it is in the passage.
+                target = entry - axis * holding_distance;
+                if (UnitTerrainLimit(world, from, target, radius) < 1.f) {
+                    // An earthwork can block the diagonal while leaving the
+                    // lateral approach and middle of the gate road open.
+                    const auto lined_up = from + lateral * Dot(target - from, lateral);
+                    if (UnitTerrainLimit(world, from, lined_up, radius) >= 1.f &&
+                        UnitTerrainLimit(world, lined_up, target, radius) >= 1.f)
+                        target = lined_up;
+                }
+            } else
                 target = from + axis * std::max(0.f, -holding_distance - along);
         }
         remaining += crossed ? Distance(from, station) : Distance(exit, station) +
@@ -1576,7 +1594,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             TerrainSpeedMultiplier(from, destination, world.scenario.obstacles, unit.troop, speed));
         destination = from + (destination - from) * UnitTerrainLimit(world, from, destination, radius);
         if (contact) {
-            unit.pose.position = contact->Constrain(unit, destination, in_file && !crossed ? 0.f : speed, dt);
+            const bool inside_tunnel = in_file && along < length;
+            unit.pose.position = contact->Constrain(unit, destination, inside_tunnel ? 0.f : speed, dt);
         } else {
             const FormationFootprint body{2.f * radius, 2.f * radius};
             const float clear = FormationMotionLimit(world, regiment, {from, 0.f},
@@ -2036,6 +2055,13 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             u->slot = r.slots[u->slot_index];
             if (!w.siege_equipment.empty() && IsSiegeEquipmentCrew(w, u->id))
                 continue;
+            if (contact && !locked && !w.siege_equipment.empty()) {
+                const auto yield = FortressRamClearanceGoal(w, r, *u, u->slot.position);
+                if (yield != u->slot.position) {
+                    contact->AdvanceEscort(*u, {yield, u->pose.yaw}, u->speed, dt);
+                    continue;
+                }
+            }
             if (contact && (u->skirmisher || u->skirmisher_returning)) {
                 contact->AdvanceSkirmisher(*u, r, dt);
                 continue;
@@ -2056,8 +2082,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 contact->AdvanceEscort(*u, station, escort_speed, dt);
                 continue;
             }
-            const auto goal = yield_for_officer && !escort ? contact->OfficerClearanceGoal(*u, r)
-                                                         : station.position;
+            auto goal = yield_for_officer && !escort ? contact->OfficerClearanceGoal(*u, r)
+                                                    : station.position;
+            if (!contact && !locked && !escort && !w.siege_equipment.empty())
+                goal = FortressRamClearanceGoal(w, r, *u, goal);
             if (locked)
                 refill_speed *= .65f;
             // A unit already in place has no terrain segment to traverse. Preserve the

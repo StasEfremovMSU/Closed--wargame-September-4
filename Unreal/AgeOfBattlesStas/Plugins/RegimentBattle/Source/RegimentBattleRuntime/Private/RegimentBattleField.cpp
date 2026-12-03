@@ -1396,7 +1396,8 @@ struct FRegimentBattleSession
                 const auto& Device = Simulation.siege_equipment[Index];
                 const auto Ground = WorldLocation(Device.pose.position, Origin);
                 Component->SetWorldTransform(RegimentSiegePresentation::DeviceTransform(
-                    Simulation, Device, Ground, Playback.RenderAlpha(), Component->GetStaticMesh()->GetBoundingBox()));
+                    Simulation, Device, Origin, Ground, Playback.RenderAlpha(), Component->GetStaticMesh()->GetBoundingBox(),
+                    [&](const FVector& Point) { return TerrainZAt(Point, Origin); }));
             }
     }
     TMap<uint64, ECommandFigure> OfficerUnits;

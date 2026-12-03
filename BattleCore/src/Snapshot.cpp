@@ -972,6 +972,8 @@ uint64_t StateHash(const World &w) {
             h.n(equipment.siege_segment);
             if (equipment.approach_order)
                 h.n(equipment.approach_order.value);
+            if (equipment.withdrawal_target)
+                h.pose(*equipment.withdrawal_target);
         }
     }
     if (!w.smoke.empty()) {

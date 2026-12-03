@@ -577,13 +577,16 @@ TEST_CASE("fortress.infantry files through a narrow gate in both directions") {
 }
 
 TEST_CASE("fortress.autonomous companies can use separate breaches at the same time") {
+    auto southern_breach = SiegeSegmentKind::Wall;
+    SUBCASE("two collapsed walls") {}
+    SUBCASE("a gate and a collapsed wall") { southern_breach = SiegeSegmentKind::Gate; }
     auto scenario = test::Duel(12);
     InstallFortress(scenario);
     const auto west = scenario.obstacles[2];
     scenario.obstacles.erase(scenario.obstacles.begin() + 2);
     const Obstacle south{west.min_x, -8.f, west.max_x, -5.f, false};
     const Obstacle north{west.min_x, 5.f, west.max_x, 8.f, false};
-    scenario.siege_segments = {{south, SiegeSegmentKind::Wall}, {north, SiegeSegmentKind::Wall}};
+    scenario.siege_segments = {{south, southern_breach}, {north, SiegeSegmentKind::Wall}};
     scenario.obstacles.push_back({west.min_x, west.min_y, west.max_x, south.min_y, false});
     scenario.obstacles.push_back({west.min_x, south.max_y, west.max_x, north.min_y, false});
     scenario.obstacles.push_back({west.min_x, north.max_y, west.max_x, west.max_y, false});
@@ -604,7 +607,8 @@ TEST_CASE("fortress.autonomous companies can use separate breaches at the same t
     auto created = CreateWorld(scenario, 460);
     REQUIRE(created);
     auto &world = created.value;
-    REQUIRE(DamageSiegeSegment(world, 1, {1}, SiegeWallHits));
+    world.siege_equipment.clear();
+    REQUIRE(DamageSiegeSegment(world, 1, {1}, southern_breach == SiegeSegmentKind::Gate ? SiegeGateHits : SiegeWallHits));
     REQUIRE(DamageSiegeSegment(world, 2, {1}, SiegeWallHits));
     const GridNavigationService nav(world.scenario.obstacles, .8f, 100, 70, {-40.f, -28.f, 0.f});
     bool simultaneous = false;
@@ -617,6 +621,59 @@ TEST_CASE("fortress.autonomous companies can use separate breaches at the same t
         });
     }
     CHECK(simultaneous);
+}
+
+TEST_CASE("fortress.two infantry companies clear the Palaepaphos gate in turn") {
+    auto scenario = test::Duel(12);
+    constexpr MarchField field{200, 122};
+    constexpr auto terrain = MarchTerrain::Palaepaphos;
+    scenario.fortress = MarchFortressLayout(field, terrain);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(terrain, field);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose.position = {14.f, -11.f, 0.f};
+    scenario.regiments[1].pose.position = {-12.f, 21.f, 0.f};
+    for (auto &regiment : scenario.regiments) {
+        regiment.team = 1;
+        regiment.formation = {.columns = 6, .spacing_m = 1.1f, .body_radius_m = .25f};
+    }
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.speed = 4.f;
+    }
+    // Keep an opposing army present without fire or melee deciding when a
+    // company has enough survivors to test traffic through the gate.
+    UnitSpec defender;
+    defender.id = {100};
+    defender.pose.position = {90.f, -50.f, 0.f};
+    defender.independent_team = 0;
+    defender.speed = 0.f;
+    scenario.units.push_back(defender);
+    scenario.officers.push_back({{1}, defender.id, 1});
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate_id = FortressGateSegment(world);
+    REQUIRE(gate_id);
+    const auto gate = scenario.siege_segments[gate_id - 1].bounds;
+    world.siege_equipment.clear();
+    REQUIRE(DamageSiegeSegment(world, gate_id, {1}, SiegeGateHits));
+    const GridNavigationService navigation(world.scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
+    std::array<unsigned, 2> deepest_ranks{};
+    for (unsigned tick = 0; tick < 1600 && std::ranges::min(deepest_ranks) < 6; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        for (size_t group = 0; group < deepest_ranks.size(); ++group) {
+            const auto &regiment = world.regiments[group];
+            const auto deep = std::ranges::count_if(regiment.units, [&](UnitId id) {
+                const auto &unit = *FindUnit(world, id);
+                return unit.pose.position.x > gate.max_x + 10.f && unit.pose.position.x < 60.f &&
+                    std::abs(unit.pose.position.y) < 24.f && unit.pose.position.z == 0.f;
+            });
+            deepest_ranks[group] = std::max(deepest_ranks[group], unsigned(deep));
+        }
+    }
+    CHECK(deepest_ranks[0] >= 6);
+    CHECK(deepest_ranks[1] >= 6);
 }
 
 TEST_CASE("fortress.AI replenishes a gate roof with a compatible courtyard reserve after the doors breach") {

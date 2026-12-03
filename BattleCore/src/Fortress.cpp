@@ -498,10 +498,16 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                 const bool stairs = !routes->HasCourtyardEnemy() || (regiment.units.size() > 1 && file % 2);
                 ++file;
                 goal = CourtyardEnemy(*routes, from, radius, stairs);
+            } else if (autonomous && unit.archer) {
+                // Transit finishes once the last file clears the passage. Bows
+                // still moving to their courtyard posts must clear the approach
+                // for the next company before settling to fire.
+                goal = {unit.slot.position, Distance(from, unit.slot.position), false};
             }
             MoveCourtyardFile(world, unit, *routes, goal, radius, dt, contact);
             if ((autonomous || targeted) && unit.slot_index < regiment.slots.size()) {
-                unit.slot = regiment.slots[unit.slot_index] = unit.pose;
+                if (!autonomous || !unit.archer)
+                    unit.slot = regiment.slots[unit.slot_index] = unit.pose;
                 if (unit.control == ControlMode::Returning)
                     unit.control = ControlMode::FormationControlled;
             }

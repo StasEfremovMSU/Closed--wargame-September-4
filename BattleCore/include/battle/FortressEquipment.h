@@ -7,6 +7,10 @@
 namespace battle {
 inline constexpr Tick SiegeLadderRaiseTicks = 32;
 inline constexpr float SiegeExteriorLadderRunM = 2.45f;
+inline float SiegeExteriorLadderWallRise(const MarchFortress &fort) {
+    // The highest merlons on the full-size FortWall rise 1.055 m above the 4.8 m deck.
+    return fort.walk_height * (5.855f / 4.8f) + .10f;
+}
 inline constexpr Tick SiegeRamPeriodTicks = 40;
 inline constexpr Tick SiegeRamImpactTicks = 14;
 
@@ -16,6 +20,9 @@ bool CanClaimFortressEquipment(const World &, const Command &);
 bool CanOperateFortressEquipment(const World &, const Command &);
 class NavigationService;
 void PlanFortressRam(World &, const NavigationService &, const std::set<RegimentId> &player_regiments);
+void PlanFortressLadder(World &, const NavigationService &, const std::set<RegimentId> &player_regiments);
+Vec3 ClearFortressRamApproach(const World &, const NavigationService &, const RegimentState &, Pose staging);
+Vec3 FortressRamClearanceGoal(const World &, const RegimentState &, const UnitState &, Vec3 station);
 enum class FortressPickupStatus : uint8_t { Ready, NeedInfantry, SignalBlocked, Unavailable };
 FortressPickupStatus AssessFortressPickup(const World &, const Command &);
 Status HandleFortressEquipmentCommand(World &, const Command &, const NavigationService *nav = nullptr);

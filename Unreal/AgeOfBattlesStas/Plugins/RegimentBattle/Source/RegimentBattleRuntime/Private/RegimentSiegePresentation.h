@@ -12,27 +12,15 @@ namespace RegimentSiegePresentation
 inline constexpr const TCHAR* LadderAsset =
     TEXT("/BattleScenery/Meshes/AntiqueFortress/FortLadder.FortLadder");
 
-struct FLadderEnds
-{
-    FVector Foot;
-    FVector Tip;
-    double RailRadius;
-};
-
-inline FLadderEnds BoundLadder(const FBox& Bounds)
-{
-    // At each end the cedar rails project past their centre line by their radius.
-    const double RailRadius = FMath::Clamp(Bounds.GetExtent().X * .18, 5., 10.);
-    const double CenterX = Bounds.GetCenter().X;
-    return {
-        {CenterX, Bounds.Max.Y - RailRadius, Bounds.Min.Z + RailRadius},
-        {CenterX, Bounds.Min.Y + RailRadius, Bounds.Max.Z - RailRadius},
-        RailRadius
-    };
-}
+// Centre line of the authored FortLadder rails in imported Unreal coordinates.
+inline const FVector LadderRailFoot(0., 0., 1.2);
+inline const FVector LadderRailTip(0., -164., 612.);
+inline constexpr double LadderRailWidth = 38.;
+inline constexpr double LadderRailEnvelope = 8.2;
 
 inline FTransform DeviceTransform(const battle::World& World, const battle::SiegeEquipmentState& Device,
-    const FVector& Ground, double Alpha, const FBox& MeshBounds)
+    const FVector& Origin, const FVector& Ground, double Alpha, const FBox& MeshBounds,
+    TFunctionRef<double(const FVector&)> GroundZ)
 {
     using Phase = battle::SiegeEquipmentPhase;
     const auto& Fort = *World.scenario.fortress;
@@ -46,21 +34,42 @@ inline FTransform DeviceTransform(const battle::World& World, const battle::Sieg
         const double Raised = Device.phase == Phase::Emplaced ? 1. :
             Device.phase == Phase::Raising
                 ? FMath::SmoothStep(0., double(battle::SiegeLadderRaiseTicks) / 20., Seconds) : 0.;
-        const FLadderEnds Ends = BoundLadder(MeshBounds);
-        const double Height = Fort.walk_height * 100.;
-        const double Lean = (battle::SiegeExteriorLadderRunM - Fort.wall_half_thickness) * 100.;
-        const auto Run = Ends.Tip - Ends.Foot;
-        const FVector Scale(1., Lean / FMath::Max(1., -Run.Y), Height / FMath::Max(1., Run.Z));
-        // Align the slanted centre line with the ground in the portable pose.
-        const double Horizontal = FMath::Atan2(Height, Lean);
-        const FQuat Lift(FVector::ForwardVector, Horizontal * (1. - Raised));
+        const double WallRun = (battle::SiegeExteriorLadderRunM - Fort.wall_half_thickness) * 100.;
+        const double Lean = WallRun + 6.;
+        const double WallZ = Origin.Z + 100. * battle::SiegeExteriorLadderWallRise(Fort);
+        const double FootHeight = LadderRailEnvelope;
+        const double GradeOrigin = Raised > 0. ? Ground.Z : Origin.Z;
+        const double Height = FMath::Max(1., WallZ - GradeOrigin - FootHeight) * Lean / WallRun;
+        const auto Run = LadderRailTip - LadderRailFoot;
+        const FVector Scale(1., Lean / -Run.Y, Height / Run.Z);
+        const double Length = FMath::Sqrt(Height * Height + Lean * Lean);
+        const double HalfLength = .5 * Length;
+        const double PortableGrade = Raised >= 1. ? 0. :
+            FMath::Atan2(GroundZ(Ground + Forward * HalfLength) - GroundZ(Ground - Forward * HalfLength), Length);
+        const FQuat Lift(FVector::ForwardVector, (FMath::Atan2(Height, Lean) - PortableGrade) * (1. - Raised));
         const FQuat Rotation = Facing * Lift;
+        const FVector Axis = Rotation.RotateVector(Run * Scale);
+        At -= Axis * (.5 * (1. - Raised));
+        const double RailThickness = LadderRailEnvelope * Scale.GetMax();
+        double Clearance = FootHeight;
+        if (Raised < 1.)
+        {
+            const FVector Side = Rotation.GetAxisX() * LadderRailWidth;
+            // A whole laid-down ladder can bridge a ditch. Check the soil under
+            // both rails along its length so the ends stay above rising ground.
+            constexpr int32 Samples = 12;
+            for (int32 Part = 0; Part <= Samples; ++Part)
+            {
+                const FVector Point = At + Axis * (double(Part) / Samples);
+                const double Soil = FMath::Max(GroundZ(Point - Side), GroundZ(Point + Side));
+                Clearance = FMath::Max(Clearance, Soil - Point.Z + RailThickness + 6.);
+            }
+        }
         const bool bCarrying = Device.phase == Phase::Carrying || Device.phase == Phase::Raising;
         const double Bob = Device.phase == Phase::Carrying ? 4. * FMath::Sin(Seconds * 11.) : 0.;
-        const double PortableHeight = bCarrying ? 108. + Bob : Ends.RailRadius;
-        At -= Forward * (.5 * FMath::Sqrt(Height * Height + Lean * Lean) * (1. - Raised));
-        At.Z += FMath::Lerp(PortableHeight, Ends.RailRadius, Raised);
-        At -= Rotation.RotateVector(Ends.Foot * Scale);
+        const double HandHeight = FMath::Lerp(108. + Bob, FootHeight, Raised);
+        At.Z += bCarrying ? FMath::Max(Clearance, HandHeight) : Clearance;
+        At -= Rotation.RotateVector(LadderRailFoot * Scale);
         return FTransform(Rotation, At, Scale);
     }
 

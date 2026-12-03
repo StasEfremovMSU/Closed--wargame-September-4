@@ -805,6 +805,8 @@ inline void to_json(nlohmann::json &j, const SiegeEquipmentState &equipment) {
          {"siege_segment", equipment.siege_segment}};
     if (equipment.approach_order)
         j["approach_order"] = equipment.approach_order;
+    if (equipment.withdrawal_target)
+        j["withdrawal_target"] = *equipment.withdrawal_target;
 }
 inline void from_json(const nlohmann::json &j, SiegeEquipmentState &equipment) {
     j.at("kind").get_to(equipment.kind);
@@ -816,6 +818,8 @@ inline void from_json(const nlohmann::json &j, SiegeEquipmentState &equipment) {
     j.at("impact_tick").get_to(equipment.impact_tick);
     j.at("siege_segment").get_to(equipment.siege_segment);
     equipment.approach_order = j.value("approach_order", OrderId{});
+    equipment.withdrawal_target =
+        j.contains("withdrawal_target") ? std::optional(j.at("withdrawal_target").get<Pose>()) : std::nullopt;
 }
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},

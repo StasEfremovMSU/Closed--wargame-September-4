@@ -139,7 +139,7 @@ struct SiegeSegmentState {
     unsigned remaining_hits{};
 };
 enum class SiegeEquipmentKind : uint8_t { Ladder, Ram };
-enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking, Approaching };
+enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking, Approaching, Withdrawing };
 struct SiegeEquipmentState {
     SiegeEquipmentKind kind{};
     SiegeEquipmentPhase phase{};
@@ -149,6 +149,7 @@ struct SiegeEquipmentState {
     Tick phase_started{}, impact_tick{};
     uint32_t siege_segment{};
     OrderId approach_order{};
+    std::optional<Pose> withdrawal_target;
 };
 struct World {
     Tick tick{};
