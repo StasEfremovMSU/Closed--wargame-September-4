@@ -416,14 +416,14 @@ class TacticalArchery {
             index_.IndexedPointInSegment(from, Ground(point), lane_padding, Ground((*last_frontage)->pose.position)))
             return friendly_blocked();
         index_.QuerySegmentPayloadsInto(from, Ground(point), lane_padding, lane_);
-        const auto *regiment = world_.scenario.rules.mixed_rank_tactics && !siege &&
-            shooter.archer && shooter.platform == BattlePlatform::None &&
+        const auto *regiment = shooter.archer && shooter.platform == BattlePlatform::None &&
             shooter.troop != UnitTroop::Mounted && shooter.control == ControlMode::FormationControlled &&
             (shooter.ranged_weapon == RangedWeapon::Bow || shooter.ranged_weapon == RangedWeapon::None)
             ? FindRegiment(world_, shooter.regiment) : nullptr;
         const bool rear_bow = regiment && regiment->formation.shape == FormationShape::Rectangle &&
             !IsFormationFrontRank(*regiment, shooter) && IsAtFormationPost(*regiment, shooter);
-        const bool protected_ranks = rear_bow && regiment->rank_layout == RankPriority::MeleeFront;
+        const bool protected_ranks = rear_bow && world_.scenario.rules.mixed_rank_tactics &&
+                                     regiment->rank_layout == RankPriority::MeleeFront;
         const float rank_depth = rear_bow
             ? float(shooter.slot_index / regiment->formation.columns) * regiment->formation.spacing_m : 0.f;
         const bool bow_can_loft = rear_bow && length >= std::max(6.f, rank_depth + 4.f);
@@ -464,7 +464,7 @@ class TacticalArchery {
                     first = t;
                 }
             } else if (shooter.regiment && friendly.regiment == shooter.regiment &&
-                       (can_arc || (bow_can_loft && (!friendly.archer || protected_ranks)))) {
+                       (can_arc || (bow_can_loft && (friendly.archer || world_.scenario.rules.mixed_rank_tactics)))) {
                 // A lofted shot can clear ranks from the shooter's own formation at range.
                 arced = true;
                 bow_loft |= bow_can_loft && (!friendly.archer || protected_ranks);
@@ -489,8 +489,11 @@ class TacticalArchery {
         if (!target.alive || units_[UnitIndex(target)].team == team)
             return false;
         if (target.skirmisher && !explicit_screen && !shooter.skirmisher && !IsSiegeEngine(shooter.platform) &&
-            !world_.scenario.rules.formed_fire_on_skirmishers)
-            return false;
+            !world_.scenario.rules.formed_fire_on_skirmishers) {
+            const auto *regiment = FindRegiment(world_, shooter.regiment);
+            if (!regiment || !regiment->loose_skirmish)
+                return false;
+        }
         return target.regiment || !world_.scenario.rules.local_melee ||
                contact_.RangedTargetAllowed(target, shooter.skirmisher);
     }
@@ -686,10 +689,11 @@ class TacticalArchery {
 
     RangedAim PickForFile(const UnitState &shooter, const RegimentState *regiment, int32_t team,
                          uint64_t *checks, StepProfile *profile) {
-        // A straight, formed front shares one sightline. Detached shooters, crews and
-        // rear ranks (including lofted bows) retain their own weapon and lane rules.
+        // A formed musket front shares one target search. Bows, horsemen, detached
+        // shooters and rear ranks choose targets from their own positions.
         if (!regiment || regiment->formation.shape != FormationShape::Rectangle || regiment->loose_skirmish ||
-            shooter.platform != BattlePlatform::None || !IsFormationFrontRank(*regiment, shooter) ||
+            !IsMusket(shooter) || shooter.platform != BattlePlatform::None || shooter.troop == UnitTroop::Mounted ||
+            !IsFormationFrontRank(*regiment, shooter) ||
             !IsAtFormationPost(*regiment, shooter))
             return Pick(shooter, regiment, team, checks);
         if (InContact(shooter))
@@ -733,18 +737,19 @@ class TacticalArchery {
                 ++profile->front_rank_aim_searches;
             file.aim = Pick(*file.shooter, regiment, team, checks);
         }
-        if (file.shooter == &shooter || !UsesDirectedFire(shooter, regiment))
+        if (file.shooter == &shooter)
             return *file.aim;
+        const bool directed = UsesDirectedFire(shooter, regiment);
         const auto *selected = file.aim->target;
-        if (selected && Distance(shooter.pose.position, selected->pose.position) <=
-                            EffectiveFireRange(shooter, regiment->fire_discipline)) {
+        const auto discipline = directed ? regiment->fire_discipline : FireDiscipline::AtWill;
+        if (selected && Distance(shooter.pose.position, selected->pose.position) <= EffectiveFireRange(shooter, discipline)) {
             const bool screen = ActiveFireDesignation(regiment).mode == RegimentFireMode::TargetScreen;
-            if (const auto aim = AimAt(shooter, *selected, team, nullptr, true, screen); aim.target)
+            if (const auto aim = AimAt(shooter, *selected, team, nullptr, directed, screen); aim.target)
                 return aim;
         }
         // A shared bearing is a useful candidate. A directed file can search the
         // same designation again when its own lane differs from the section's.
-        return Pick(shooter, regiment, team, checks);
+        return directed ? Pick(shooter, regiment, team, checks) : RangedAim{};
     }
 
     RangedAim Pick(const UnitState &shooter, const RegimentState *regiment, int32_t team,

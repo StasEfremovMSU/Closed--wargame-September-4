@@ -529,9 +529,10 @@ void AppendHistoricalAreas(std::vector<Obstacle> &areas, MarchTerrain terrain, M
         return;
     }
     using T = TerrainFeature;
-    const auto redoubt = [&](float front, float back, float low, float high) {
+    const auto redoubt = [&](float front, float back, float low, float high, float bank_width = 0.f) {
         const float ramp_depth = .25f * (back - front);
-        const float bank_width = .075f * (high - low);
+        if (bank_width <= 0.f)
+            bank_width = .075f * (high - low);
         add(front - ramp_depth, low, front, high, T::RedoubtRamp);
         add(front, low, back, low + bank_width, T::RedoubtBank, true);
         add(front, high - bank_width, back, high, T::RedoubtBank, true);
@@ -634,14 +635,42 @@ void AppendHistoricalAreas(std::vector<Obstacle> &areas, MarchTerrain terrain, M
         add(.20f, .09f, .58f, .34f, T::PloughedField);
         add(.41f, -.96f, .92f, -.72f, T::Forest);
         break;
-    case MarchTerrain::Narva:
-        for (const auto span : {std::pair{-1.f, -.52f}, std::pair{.52f, 1.f}})
-            add(-.028f, span.first, .003f, span.second, T::StoneWall, true);
-        redoubt(-.041f, .052f, -.295f, -.119f);
-        redoubt(-.041f, .052f, .119f, .295f);
-        add(.80f, -.99f, 1.f, -.26f, T::River);
+    case MarchTerrain::Narva: {
+        // The curtain and forward ditch stop at the two wing approaches.
+        for (const auto &[low, high] : {std::pair{-1.f, -.47f}, std::pair{.47f, 1.f}}) {
+            add(-.032f, low, .006f, high, T::RedoubtBank, true);
+            add(-.058f, low, -.032f, high, T::RedoubtRamp);
+        }
+        // Traversable ramps face the assault between the projecting shoulders.
+        // Each redoubt is open behind the line so defenders can enter and leave.
+        for (const auto &[low, high] : {std::pair{-.295f, -.119f}, std::pair{.119f, .295f}}) {
+            add(-.051f, low, -.029f, low + .044f, T::RedoubtFrontBank, true);
+            add(-.051f, high - .044f, -.029f, high, T::RedoubtFrontBank, true);
+            redoubt(-.041f, .052f, low, high, .025f);
+        }
+
+        // Continuous field-scale bend. Adjacent spans overlap across their seams
+        // and the end spans meet the southern and eastern landscape sections.
+        struct RiverSpan {
+            float low, high, west, east;
+        };
+        constexpr RiverSpan river[] = {
+            {-1.f, -.87f, .69f, .79f}, {-.87f, -.76f, .70f, .808f},
+            {-.76f, -.675f, .72f, .831f}, {-.675f, -.605f, .752f, .87f},
+            {-.605f, -.55f, .79f, .92f}, {-.55f, -.505f, .815f, .97f},
+            {-.505f, -.382f, .852f, 1.f}
+        };
+        for (const auto &[low, high, west, east] : river)
+            add(west, low, east, high, T::River);
+        for (const auto &[low, high, west, east] : river) {
+            add(west - .018f, low, west, high, T::Marsh);
+            if (east < 1.f)
+                add(east, low, std::min(east + .018f, 1.f), high, T::Marsh);
+        }
+        add(.852f, -.382f, 1.f, -.363f, T::Marsh);
         add(.58f, .36f, .71f, .54f, T::Barrier, true);
         break;
+    }
     case MarchTerrain::Lesnaya:
         add(-.69f, -.98f, -.03f, -.62f, T::Forest);
         add(-.49f, .51f, -.05f, .99f, T::Forest);

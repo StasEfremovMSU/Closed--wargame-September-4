@@ -82,6 +82,9 @@ struct FMissionPreset
     bool bSmokeExercise = false;
     ERegimentTutorial Tutorial = ERegimentTutorial::None;
     FGuid HistoricalIdentity; // Assigned by the built-in catalogue.
+    bool bReadOnlyPreset = false; // Menu policy, never serialized into player copies.
+
+    bool IsReadOnly() const { return bReadOnlyPreset || HistoricalIdentity.IsValid(); }
 
     bool StartsInBattle() const { return bDirectDeployment || Objective.Goal != EMissionGoal::Eliminate; }
 };

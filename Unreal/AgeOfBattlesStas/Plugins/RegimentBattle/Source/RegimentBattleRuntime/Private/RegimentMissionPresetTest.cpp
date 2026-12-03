@@ -608,8 +608,15 @@ bool FRegimentNapoleonicBayonetFireTest::RunTest(const FString&)
         if (!RegimentShowsBayonetMusket(Unit, Faction))
             continue;
         bSawBayonetInfantry = true;
-        TestTrue(TEXT("Bayonet infantry receives a loaded musket alongside its melee weapon"),
-            Unit.ranged_weapon == battle::RangedWeapon::Musket && Unit.ammunition > 0 && Unit.ranged_attack &&
+        const auto Role = Unit.troop == battle::UnitTroop::Spearman ? ERegimentEraRole::Spearmen : ERegimentEraRole::Swords;
+        const auto& Profile = Faction->Troops[int32(Role)];
+        if (!TestTrue(TEXT("The bayonet kit declares its own firearm"), Profile.SecondaryFirearm.IsSet()))
+            continue;
+        TestTrue(TEXT("The individual inherits the bayonet kit's own firearm and ammunition"),
+            Unit.ranged_weapon == battle::RangedWeapon::Musket && Unit.ranged_attack &&
+            Unit.ammunition == Profile.SecondaryFirearm->Ammunition &&
+            Unit.ranged_attack->range == Profile.SecondaryFirearm->Weapon.range &&
+            Unit.ranged_attack->cooldown_ticks == Profile.SecondaryFirearm->Weapon.cooldown_ticks &&
             Unit.ranged_attack->range > Unit.weapon.range);
     }
     TestTrue(TEXT("The roster includes infantry with a bayonet kit"), bSawBayonetInfantry);
@@ -631,15 +638,25 @@ bool FRegimentMissionHistoricalCavalryTest::RunTest(const FString&)
         battle::CavalryClass Cavalry;
         const TCHAR* Name;
         uint32 Javelins;
+        uint32 FirearmRounds;
+        ERegimentFirearmKind FirearmKind = ERegimentFirearmKind::Musket;
+        float FirearmRange = 0.f;
+        battle::Tick ReloadTicks = 0;
     } Cases[] = {
         {TEXT("ancient"), TEXT("carthage"), 8, ERegimentMountClass::Light, battle::CavalryClass::Light,
-            TEXT("Нумидийская лёгкая конница"), 3},
+            TEXT("Нумидийская лёгкая конница"), 3, 0},
         {TEXT("high_medieval"), TEXT("livonian_order"), 8, ERegimentMountClass::Heavy, battle::CavalryClass::Heavy,
-            TEXT("Ливонские орденские рыцари"), 0},
+            TEXT("Ливонские орденские рыцари"), 0, 0},
         {TEXT("napoleonic"), TEXT("france"), 3, ERegimentMountClass::Heavy, battle::CavalryClass::Heavy,
-            TEXT("Французские кирасиры"), 0},
+            TEXT("Французские кирасиры"), 0, 0},
         {TEXT("napoleonic"), TEXT("russia"), 9, ERegimentMountClass::Light, battle::CavalryClass::Light,
-            TEXT("Донские казаки"), 0}
+            TEXT("Донские казаки"), 0, 0},
+        {TEXT("napoleonic"), TEXT("britain"), 3, ERegimentMountClass::Light, battle::CavalryClass::Light,
+            TEXT("Британские лёгкие драгуны"), 0, 8, ERegimentFirearmKind::Carbine, 45.f, 320},
+        {TEXT("napoleonic"), TEXT("britain"), 3, ERegimentMountClass::Heavy, battle::CavalryClass::Heavy,
+            TEXT("Шотландские серые драгуны"), 0, 6, ERegimentFirearmKind::Pistol, 30.f, 280},
+        {TEXT("napoleonic"), TEXT("portugal"), 3, ERegimentMountClass::Heavy, battle::CavalryClass::Heavy,
+            TEXT("Драгуны Энтре-Дору-и-Минью"), 0, 8, ERegimentFirearmKind::Carbine, 45.f, 320}
     };
     for (const auto& Case : Cases)
     {
@@ -653,6 +670,8 @@ bool FRegimentMissionHistoricalCavalryTest::RunTest(const FString&)
 
         const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget);
         const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+        const auto* Faction = RegimentEraCatalog::FindFaction(*Era, Case.Faction);
+        const auto* Profile = Faction ? RegimentEraCatalog::MountedTroop(*Faction, Case.Selection) : nullptr;
         const auto Regiment = battle::RegimentId{uint64(Case.Slot + 1)};
         int32 Riders = 0;
         for (const auto& Unit : Scenario.units)
@@ -667,11 +686,25 @@ bool FRegimentMissionHistoricalCavalryTest::RunTest(const FString&)
             TestTrue(TEXT("The profile supplies the selected cavalry class"), Unit.cavalry == Case.Cavalry);
             TestTrue(TEXT("Classified riders retain their mounted melee role"),
                 Unit.troop == battle::UnitTroop::Mounted && !Unit.archer && Unit.weapon.range < 4.f);
-            TestEqual(TEXT("Only the Numidians carry the finite javelin stock"), Unit.ammunition, Case.Javelins);
-            TestTrue(TEXT("Javelins have a separate longer-range weapon"), Case.Javelins
-                ? Unit.ranged_weapon == battle::RangedWeapon::Javelin && Unit.ranged_attack &&
-                    Unit.ranged_attack->range > Unit.weapon.range
-                : !Unit.ranged_attack);
+            TestEqual(TEXT("Each rider carries the ammunition from its own profile"),
+                Unit.ammunition, Case.Javelins + Case.FirearmRounds);
+            if (Case.Javelins)
+                TestTrue(TEXT("Javelins have a separate longer-range weapon"),
+                    Unit.ranged_weapon == battle::RangedWeapon::Javelin && Unit.ranged_attack &&
+                    Unit.ranged_attack->range > Unit.weapon.range);
+            else if (Case.FirearmRounds)
+            {
+                TestTrue(TEXT("The dragoon keeps its blade and carries a distinct secondary firearm"),
+                    Unit.ranged_weapon == battle::RangedWeapon::Musket && Unit.ranged_attack &&
+                    Unit.ranged_attack->range == Case.FirearmRange && Unit.ranged_attack->cooldown_ticks == Case.ReloadTicks);
+                const auto* Firearm = RegimentMountedFirearm(Unit, Profile);
+                TestTrue(TEXT("The deployed rider selects the configured handgun model and label"),
+                    Firearm && Firearm->Kind == Case.FirearmKind && !Firearm->Name.IsEmpty());
+                TestFalse(TEXT("The dragoon firearm carries no bayonet"), RegimentShowsBayonetMusket(Unit, Faction));
+            }
+            else
+                TestTrue(TEXT("Melee cavalry has no firearm or ammunition"), !Unit.ranged_attack &&
+                    Unit.ranged_weapon == battle::RangedWeapon::None && !RegimentMountedFirearm(Unit, Profile));
         }
         TestTrue(TEXT("The player can field the selected riders"), Riders > 0 && bool(battle::CreateWorld(Scenario, 42)));
     }

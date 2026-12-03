@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "UObject/StrongObjectPtr.h"
+#include "battle/Types.h"
 
 class UAudioComponent;
 class USoundAttenuation;
@@ -11,7 +12,7 @@ struct FRegimentEraFaction;
 struct FMissionRosterEntry;
 namespace battle { struct UnitSpec; }
 
-namespace battle { struct BattleEvent; struct UnitState; struct World; }
+namespace battle { struct UnitState; struct World; }
 enum class ERegimentHistoricalFigure : uint8;
 
 class FRegimentPhalanxAudioContacts
@@ -35,12 +36,14 @@ enum class ERegimentSound : uint8
     March, HorseWalk, HorseGallop,
     KettleSignal, CornuSignal, AulosSignal, FifeSignal, ConchSignal, CarnyxSignal, ZurnaSignal,
     FlintlockMusket, BakerRifle, SixPounder, TwelvePounder,
-    PhalanxImpact,
+    PhalanxImpact, CasualtyVoice,
     Count
 };
 
 bool RegimentUsesBakerRifles(const FRegimentEraFaction& Faction, const FMissionRosterEntry& Entry);
 ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerRifles);
+const battle::UnitState* RegimentCasualtyVoiceTarget(const battle::World& World, const battle::BattleEvent& Event,
+    battle::RegimentId PracticeTargets);
 
 class FRegimentBattleAudio
 {

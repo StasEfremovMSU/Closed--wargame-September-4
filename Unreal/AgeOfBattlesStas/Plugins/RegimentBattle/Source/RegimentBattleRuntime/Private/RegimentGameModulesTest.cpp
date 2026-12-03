@@ -250,6 +250,8 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         {TEXT("napoleonic"), 5, Jena, FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33)},
     };
     TSet<FGuid> HistoricalIds;
+    TSet<FString> HistoricalNames;
+    TSet<FString> HistoricalBriefings;
     for (const auto& Case : Cases)
     {
         const FString EraId(Case.EraId);
@@ -307,7 +309,12 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
                 continue;
             TestTrue(Item.Name + TEXT(" has an authored briefing and sources"),
                 !Preset.Briefing.IsEmpty() && !Preset.Sources.IsEmpty());
+            TestFalse(Item.Name + TEXT(" has a unique menu title"), HistoricalNames.Contains(Item.Name));
+            TestFalse(Item.Name + TEXT(" has a unique briefing"), HistoricalBriefings.Contains(Preset.Briefing));
+            HistoricalNames.Add(Item.Name);
+            HistoricalBriefings.Add(Preset.Briefing);
             TestTrue(Item.Name + TEXT(" opens at authored positions"), Preset.StartsInBattle());
+            TestTrue(Item.Name + TEXT(" opens read-only"), Preset.IsReadOnly());
             const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget);
             const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
             TestTrue(Item.Name + TEXT(" declares a playable historical scale"),

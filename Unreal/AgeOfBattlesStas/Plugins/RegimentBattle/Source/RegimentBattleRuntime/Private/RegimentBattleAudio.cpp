@@ -124,7 +124,9 @@ constexpr FCue Cues[] = {
     {TEXT("twelve_pounder"), EBus::Combat, .69f, 21, 3, 1050., Distant,
         {TEXT("Combat/Twelve_Pounder_01"), TEXT("Combat/Twelve_Pounder_02")}},
     {TEXT("phalanx_impact"), EBus::Combat, .68f, 0, 2, 650., Distant,
-        {TEXT("Combat/Phalanx_Impact_01")}}
+        {TEXT("Combat/Phalanx_Impact_01")}},
+    {TEXT("casualty_voice"), EBus::Combat, .32f, 14, 2, 650., Close,
+        {TEXT("Combat/Casualty_Voice_01"), TEXT("Combat/Casualty_Voice_02"), TEXT("Combat/Casualty_Voice_03")}}
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -251,6 +253,18 @@ ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerR
 }
 
 FRegimentBattleAudio::FRegimentBattleAudio() = default;
+
+const battle::UnitState* RegimentCasualtyVoiceTarget(const battle::World& World, const battle::BattleEvent& Event,
+    battle::RegimentId PracticeTargets)
+{
+    if (Event.kind != battle::EventKind::Died)
+        return nullptr;
+    const auto* Victim = battle::FindUnit(World, Event.target);
+    if (!Victim || Victim->alive || Victim->platform != battle::BattlePlatform::None ||
+        (PracticeTargets && Victim->regiment == PracticeTargets))
+        return nullptr;
+    return Victim;
+}
 
 void FRegimentPhalanxAudioContacts::Refresh(const battle::World& World)
 {
@@ -656,6 +670,36 @@ bool FRegimentPhalanxAudioContactTest::RunTest(const FString&)
     Contacts.Refresh(World);
     Right.melee_engaged = true;
     TestTrue(TEXT("A fresh charge after sustained separation can be heard"), Hit(A, B, E::Hoplite, E::Sarissa));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCasualtyVoiceTest, "RegimentAudio.CasualtyVoice",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCasualtyVoiceTest::RunTest(const FString&)
+{
+    battle::World World;
+    auto& Victim = World.units.emplace_back();
+    Victim.id = {1};
+    Victim.regiment = {3};
+    battle::BattleEvent Event;
+    Event.target = Victim.id;
+    Event.kind = battle::EventKind::Hit;
+    TestNull(TEXT("A combat impact alone never triggers the casualty voice"), RegimentCasualtyVoiceTarget(World, Event, {}));
+    Event.kind = battle::EventKind::Died;
+    Victim.alive = true;
+    TestNull(TEXT("A living figure never triggers the casualty voice"), RegimentCasualtyVoiceTarget(World, Event, {}));
+    Victim.alive = false;
+    TestTrue(TEXT("A confirmed death anchors the sound on the casualty"), RegimentCasualtyVoiceTarget(World, Event, {}) == &Victim);
+    TestNull(TEXT("Practice targets have no voices"), RegimentCasualtyVoiceTarget(World, Event, Victim.regiment));
+    Victim.platform = battle::BattlePlatform::FieldGun;
+    TestNull(TEXT("Destroyed guns have no human voice"), RegimentCasualtyVoiceTarget(World, Event, {}));
+    const auto& Cue = Cues[int32(ERegimentSound::CasualtyVoice)];
+    TestTrue(TEXT("Nearby voices use the combat bus with a two-voice budget and regiment cooldown"),
+        Cue.Bus == EBus::Combat && Cue.Range == Close && Cue.VoiceLimit == 2 && Cue.Cooldown >= 10);
+    for (const TCHAR* Asset : Cue.Assets)
+        if (const auto* Wave = LoadWave(Asset); TestNotNull(Asset, Wave))
+            TestTrue(TEXT("The casualty variation is a spatial one-shot"), Wave->NumChannels == 1 && !Wave->bLooping);
     return !HasAnyErrors();
 }
 

@@ -41,6 +41,7 @@ public:
 
 private:
     void Finish(battle::World& World, int32 Winner, FText Explanation);
+    void UpdateElimination(battle::World& World, battle::Tick Deadline);
     void UpdateHillHold(battle::World& World, battle::Tick Deadline);
     void ObserveReserve(const battle::World& World);
     void UpdateBreakthrough(battle::World& World, battle::Tick Deadline);

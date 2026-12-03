@@ -122,7 +122,7 @@ private:
     bool IsCurrentScenario(const FMissionPresetListItem& Option) const;
     const FMissionPreset& PreviewedPreset() const;
     FReply SaveActivePreset();
-    FReply SavePresetCopy();
+    FReply SavePresetCopy(bool bFromBriefing = false);
     FReply StartMission();
     FReply SelectModule(FString Id);
     FReply SwitchScenarioEra(FString Id);
@@ -160,6 +160,7 @@ private:
     TSharedPtr<SWidgetSwitcher> CampaignScreen;
     TArray<TSharedRef<SButton>> SetupStepButtons;
     TSharedPtr<SEditableTextBox> PresetName;
+    TSharedPtr<SEditableTextBox> BriefingCopyName;
     TSharedPtr<SVerticalBox> BriefingSources;
     TSharedPtr<SVerticalBox> CampaignSources;
     FText PresetStatus;

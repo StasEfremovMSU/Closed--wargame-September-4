@@ -240,17 +240,23 @@ bool ReachedFieldEdge(const World &world, const RegimentState &regiment) {
 bool RallyAreaClear(const World &world, const RegimentState &regiment) {
     const auto &rules = world.scenario.rules;
     if (regiment.cannot_rally || !regiment.order || regiment.order->type != OrderType::Rally ||
-        regiment.order->status != OrderStatus::Active ||
-        Distance(regiment.pose.position, regiment.rally_point) > rules.rally_tolerance_m)
+        regiment.order->status != OrderStatus::Active)
         return false;
-    if (regiment.individual_routing &&
-        (!regiment.rout_to_rally || regiment.route.empty() ||
-         std::ranges::any_of(regiment.units, [&](UnitId id) {
-             const auto &unit = *FindUnit(world, id);
-             return unit.control != ControlMode::PlayerControlled &&
-                 (unit.rout_waypoint < regiment.route.size() ||
-                  Distance(unit.pose.position, unit.slot.position) > RallySlotArrivalM);
-         })))
+    Vec3 center = regiment.pose.position;
+    if (regiment.individual_routing) {
+        if (!regiment.rout_to_rally || regiment.route.empty() ||
+            std::ranges::any_of(regiment.units, [&](UnitId id) {
+                const auto &unit = *FindUnit(world, id);
+                return unit.control != ControlMode::PlayerControlled &&
+                    (unit.rout_waypoint < regiment.route.size() ||
+                     Distance(unit.pose.position, unit.slot.position) > RallySlotArrivalM);
+            }))
+            return false;
+        // Flank casualties shift the live centroid away from the rally point
+        // even after every survivor reaches their assigned slot.
+        center = regiment.route.back().position;
+    }
+    if (Distance(center, regiment.rally_point) > rules.rally_tolerance_m)
         return false;
     if (std::any_of(world.regiments.begin(), world.regiments.end(), [&](const auto &enemy) {
             return enemy.pursuit_target == regiment.id && !enemy.units.empty() && !enemy.panic;
@@ -258,7 +264,7 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
         return false;
     return std::none_of(world.units.begin(), world.units.end(), [&](const auto &unit) {
         return unit.alive && UnitTeam(world, unit) != regiment.team &&
-               Distance(unit.pose.position, regiment.pose.position) < rules.rally_safe_radius_m;
+               Distance(unit.pose.position, center) < rules.rally_safe_radius_m;
     });
 }
 

@@ -15,6 +15,30 @@ constexpr battle::Tick DeliveryDelay = FRegimentBattlePlayback::StepsPerSecond;
 constexpr float ExitX = battle::MarchRiverHalfWidth + 2.f;
 constexpr battle::Tick HillHoldTicks = MissionHillHoldSeconds * FRegimentBattlePlayback::StepsPerSecond;
 
+uint64 HalfInitialStrength(const battle::RegimentState& Regiment)
+{
+    return (Regiment.initial_count + 1) / 2;
+}
+
+bool CanFieldHalfInitialStrength(const battle::RegimentState& Regiment)
+{
+    return !Regiment.units.empty() && Regiment.units.size() >= HalfInitialStrength(Regiment);
+}
+
+bool DeployedTeamEliminated(const battle::World& World, int32 Team)
+{
+    bool bDeployed = false;
+    for (const auto& Regiment : World.regiments)
+    {
+        if (Regiment.team != Team)
+            continue;
+        if (!Regiment.units.empty())
+            return false;
+        bDeployed |= Regiment.initial_count != 0;
+    }
+    return bDeployed;
+}
+
 FText SideName(battle::MarchTerrain Terrain, int32 Side)
 {
     if (Terrain == battle::MarchTerrain::StirlingBridge)
@@ -180,12 +204,77 @@ void FRegimentMissionProgress::Finish(battle::World& World, int32 Winner, FText 
     World.winner_team = Winner;
 }
 
+void FRegimentMissionProgress::UpdateElimination(battle::World& World, battle::Tick Deadline)
+{
+    struct FStrength
+    {
+        uint64 Initial = 0;
+        uint64 OnField = 0;
+        uint64 Ready = 0;
+    };
+    FStrength Strength[2];
+    for (const auto& Regiment : World.regiments)
+    {
+        if (Regiment.team != 0 && Regiment.team != 1)
+            continue;
+        auto& Side = Strength[Regiment.team];
+        Side.Initial += Regiment.initial_count;
+        Side.OnField += Regiment.units.size();
+        if (!Regiment.panic)
+            Side.Ready += Regiment.units.size();
+    }
+    const auto& Blue = Strength[0];
+    const auto& Orange = Strength[1];
+    if (!Blue.Initial || !Orange.Initial)
+        return;
+
+    const bool bBlueDefeated = Blue.OnField * 50 <= Blue.Initial;
+    const bool bOrangeDefeated = Orange.OnField * 50 <= Orange.Initial;
+    if (bBlueDefeated || bOrangeDefeated)
+    {
+        if (bBlueDefeated && bOrangeDefeated)
+        {
+            World.outcome = battle::BattleOutcome::Draw;
+            World.winner_team = 0;
+            Result = LOCTEXT("MutualRout", "Обе армии разгромлены. Ничья.");
+        }
+        else
+        {
+            const FText Reason = bBlueDefeated
+                ? LOCTEXT("BlueArmyBroken", "Синие потеряли не менее 98 % исходного состава.")
+                : LOCTEXT("OrangeArmyBroken", "Оранжевые потеряли не менее 98 % исходного состава.");
+            Finish(World, bBlueDefeated ? 1 : 0, Reason);
+        }
+        return;
+    }
+    if (World.outcome != battle::BattleOutcome::Running || World.tick < Deadline)
+        return;
+
+    const uint64 BlueShare = Blue.Ready * Orange.Initial;
+    const uint64 OrangeShare = Orange.Ready * Blue.Initial;
+    if (BlueShare == OrangeShare)
+    {
+        World.outcome = battle::BattleOutcome::Draw;
+        World.winner_team = 0;
+        Result = LOCTEXT("EliminationDeadlineDraw", "Время вышло. Доли войск в строю равны. Ничья.");
+    }
+    else
+        Finish(World, BlueShare > OrangeShare ? 0 : 1,
+            LOCTEXT("EliminationDeadlineWinner", "Время вышло. Победила сторона, сохранившая большую долю войск в строю."));
+}
+
 void FRegimentMissionProgress::UpdateHillHold(battle::World& World, battle::Tick Deadline)
 {
-    if (World.outcome == battle::BattleOutcome::Draw ||
+    if (DeployedTeamEliminated(World, 0) ||
         (World.outcome == battle::BattleOutcome::Victory && World.winner_team != 0))
     {
         Finish(World, 1, LOCTEXT("HillBlueDefeated", "Синие полки разгромлены. Высота не удержана."));
+        return;
+    }
+    if (!IsHillDefense() && std::ranges::none_of(World.regiments, [](const auto& Regiment)
+        { return Regiment.team == 0 && CanFieldHalfInitialStrength(Regiment); }))
+    {
+        Finish(World, 1, LOCTEXT("HillInsufficientStrength", "Синим не хватает бойцов, чтобы занять вершину."));
         return;
     }
     if (!World.scenario.hill)
@@ -207,7 +296,7 @@ void FRegimentMissionProgress::UpdateHillHold(battle::World& World, battle::Tick
             // Staff in formation count. A possessed or returning officer and detached
             // skirmishers cannot hold or contest the crest on behalf of their formation.
             const uint64 Required = IsHillDefense() ? (Regiment.units.size() + 1) / 2
-                : Regiment.team == 0 ? (Regiment.initial_count + 1) / 2 : 1;
+                : Regiment.team == 0 ? HalfInitialStrength(Regiment) : 1;
             if (Regiment.units.size() < Required)
                 continue;
             uint64 InCrest = 0;
@@ -249,6 +338,8 @@ void FRegimentMissionProgress::UpdateHillHold(battle::World& World, battle::Tick
     {
         if (HillLostTicks >= HillHoldTicks)
             Finish(World, 1, LOCTEXT("SenlacLost", "Противник закрепился на гребне."));
+        else if (bBlueOnCrest && DeployedTeamEliminated(World, 1))
+            Finish(World, 0, LOCTEXT("SenlacAttackDefeated", "Наступающие разгромлены. Гребень удержан."));
         else if (World.tick >= Deadline)
         {
             if (bBlueOnCrest)
@@ -277,9 +368,22 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
         Tutorial->Update(World, bOfficerCommandsOpen);
         return;
     }
-    if (!Result.IsEmpty() || Objective.Goal == EMissionGoal::Eliminate)
+    if (!Result.IsEmpty())
         return;
+    if (!IsReserveExercise() && (World.outcome == battle::BattleOutcome::Draw ||
+        (Objective.Goal != EMissionGoal::Eliminate && DeployedTeamEliminated(World, 0) && DeployedTeamEliminated(World, 1))))
+    {
+        World.outcome = battle::BattleOutcome::Draw;
+        World.winner_team = 0;
+        Result = LOCTEXT("HistoricalMutualDefeat", "Обе армии уничтожены. Ничья.");
+        return;
+    }
     const auto Deadline = battle::Tick(Objective.TimeLimitSeconds) * FRegimentBattlePlayback::StepsPerSecond;
+    if (Objective.Goal == EMissionGoal::Eliminate)
+    {
+        UpdateElimination(World, Deadline);
+        return;
+    }
     if (IsCrestObjective(Objective.Goal))
     {
         if (IsHillDefense())
@@ -296,11 +400,18 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
     {
         const float Direction = Objective.CrossingTeam == 0 ? 1.f : -1.f;
         const auto Crossings = battle::MarchCrossingsFor(Terrain);
-        const auto& Crossing = Crossings[Terrain == battle::MarchTerrain::StirlingBridge ? 0 : Objective.Crossing];
+        const int32 CrossingIndex = Terrain == battle::MarchTerrain::StirlingBridge ? 0 : Objective.Crossing;
+        if (CrossingIndex < 0 || size_t(CrossingIndex) >= Crossings.size())
+        {
+            Finish(World, 1 - Objective.CrossingTeam, LOCTEXT("CrossingMissing", "Выбранная переправа отсутствует."));
+            return;
+        }
+        const auto& Crossing = Crossings[CrossingIndex];
+        int32 CanStillCross = 0;
         for (const auto Id : StartsOnAttackingBank)
         {
             const auto* Regiment = battle::FindRegiment(World, Id);
-            if (!Regiment || Passed.Contains(Id.value))
+            if (!Regiment || Passed.Contains(Id.value) || !CanFieldHalfInitialStrength(*Regiment))
                 continue;
             uint64 Beyond = 0;
             for (const auto Fighter : Regiment->units)
@@ -319,13 +430,18 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
             }
             if (!Regiment->panic && Regiment->pose.position.x * Direction >= ExitX &&
                 FMath::Abs(Regiment->pose.position.y - Crossing.y) <= Crossing.half_width + 5.f &&
-                Beyond * 2 >= Regiment->initial_count)
+                Beyond >= HalfInitialStrength(*Regiment))
                 Passed.Add(Id.value);
+            else
+                ++CanStillCross;
         }
         if (Passed.Num() >= Objective.RequiredRegiments)
             Finish(World, Objective.CrossingTeam, LOCTEXT("Crossed", "Нужное число полков вышло на другой берег."));
         else if (World.outcome == battle::BattleOutcome::Victory && World.winner_team == Objective.CrossingTeam)
             Finish(World, Objective.CrossingTeam, LOCTEXT("OpenedBridge", "Оборона разгромлена. Выход к переправе открыт."));
+        else if (Passed.Num() + CanStillCross < Objective.RequiredRegiments)
+            Finish(World, 1 - Objective.CrossingTeam,
+                LOCTEXT("CrossingInsufficientStrength", "У наступающих осталось слишком мало полков, способных завершить переправу."));
         else if (World.tick >= Deadline || World.outcome != battle::BattleOutcome::Running)
             Finish(World, 1 - Objective.CrossingTeam, LOCTEXT("Held", "Выход к переправе удержан. Цель наступающих не выполнена."));
         return;
@@ -383,7 +499,7 @@ FLinearColor FRegimentMissionProgress::CrestTint() const
 
 void FRegimentMissionProgress::UpdateBreakthrough(battle::World& World, battle::Tick Deadline)
 {
-    if (!World.scenario.objective || World.outcome == battle::BattleOutcome::Draw ||
+    if (!World.scenario.objective ||
         (World.outcome == battle::BattleOutcome::Victory && World.winner_team != 0))
     {
         Finish(World, 1, LOCTEXT("BreakthroughDefeated", "Наступление сорвано. Рубеж не пройден."));
@@ -397,13 +513,17 @@ void FRegimentMissionProgress::UpdateBreakthrough(battle::World& World, battle::
             FMath::Square(Zone.radius_m);
     };
     InBreakthrough = 0;
+    int32 CanStillBreakThrough = 0;
     for (const auto Id : BreakthroughInfantry)
     {
         const auto* Regiment = battle::FindRegiment(World, Id);
-        if (!Regiment || Regiment->panic || Regiment->disordered || battle::IsDeploying(World, *Regiment) ||
+        if (!Regiment || !CanFieldHalfInitialStrength(*Regiment))
+            continue;
+        ++CanStillBreakThrough;
+        if (Regiment->panic || Regiment->disordered || battle::IsDeploying(World, *Regiment) ||
             !Inside(Regiment->pose.position))
             continue;
-        const uint64 Required = (Regiment->initial_count + 1) / 2;
+        const uint64 Required = HalfInitialStrength(*Regiment);
         uint64 InsideCount = 0;
         for (const auto Fighter : Regiment->units)
         {
@@ -420,6 +540,8 @@ void FRegimentMissionProgress::UpdateBreakthrough(battle::World& World, battle::
 
     if (InBreakthrough >= Objective.RequiredRegiments)
         Finish(World, 0, LOCTEXT("BreakthroughReached", "Пехота прошла через рубеж прорыва."));
+    else if (CanStillBreakThrough < Objective.RequiredRegiments)
+        Finish(World, 1, LOCTEXT("BreakthroughInsufficientStrength", "У наступающих осталось слишком мало полков для прорыва."));
     else if (World.tick >= Deadline)
         Finish(World, 1, LOCTEXT("BreakthroughExpired", "Время вышло. Нужные полки не прошли рубеж."));
     else if (World.outcome == battle::BattleOutcome::Victory)
@@ -432,11 +554,11 @@ FText FRegimentMissionProgress::Status(const battle::World& World) const
         return Tutorial->Status();
     if (!Result.IsEmpty())
         return Result;
-    if (Objective.Goal == EMissionGoal::Eliminate)
-        return FText::GetEmpty();
     const uint64 Elapsed = World.tick / FRegimentBattlePlayback::StepsPerSecond;
     const int32 Remaining = FMath::Max(0, Objective.TimeLimitSeconds -
         int32(FMath::Min<uint64>(Elapsed, uint64(Objective.TimeLimitSeconds))));
+    if (Objective.Goal == EMissionGoal::Eliminate)
+        return FText::Format(LOCTEXT("HistoricalEliminationClock", "Разгром противника · осталось {0} с"), Remaining);
     if (Objective.Goal == EMissionGoal::Breakthrough && Objective.Breakthrough)
         return FText::Format(LOCTEXT("BreakthroughProgress",
             "Прорыв · пехота синей группы {0}\nНа рубеже {1}/{2} · осталось {3} с"),

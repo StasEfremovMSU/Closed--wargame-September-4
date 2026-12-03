@@ -41,10 +41,12 @@ FMissionPreset StirlingPreset()
     Preset.Name = LOCTEXT("StirlingTitle", "Стерлингский мост, 1297").ToString();
     Preset.Terrain = battle::MarchTerrain::StirlingBridge;
     Preset.Objective = { EMissionGoal::Crossing, 120, 1, 1, 1 };
+    Preset.bDirectDeployment = true;
     Preset.Briefing = LOCTEXT("StirlingBriefing",
         "11 сентября 1297 года шотландцы атаковали английские силы у узкого моста через Форт. "
-        "Синие — Шотландия, оранжевые — Англия. За 120 секунд Англии нужно провести один полк через мост или разгромить оборону. Шотландия удерживает выход. "
-        "Игровой участок занимает 120 × 76 м. Река спрямлена, ширина моста, численность, позиции и время заданы для упражнения. "
+        "Синие — Шотландия, оранжевые — Англия. Держите шотландских копейщиков у выхода с моста, "
+        "пока английский авангард отделён от остальной армии. "
+        "Река спрямлена, ширина моста, численность, позиции и время заданы для игрового эпизода. "
         "Источники — реестр полей сражений Historic Environment Scotland (BTL28) и запись об остатках моста (SM8264).").ToString();
     Preset.Sources = {
         TEXT("https://portal.historicenvironment.scot/apex/f?p=1505:300:::::VIEWTYPE,VIEWREF:designation,BTL28"),

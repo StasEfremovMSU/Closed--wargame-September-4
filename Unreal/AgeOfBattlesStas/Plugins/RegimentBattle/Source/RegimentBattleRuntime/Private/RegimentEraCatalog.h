@@ -13,6 +13,7 @@
 enum class ERegimentEraRole : uint8 { Swords, Archers, Spearmen, Mounted, Count };
 enum class ERegimentEraShield : uint8 { Round, Rectangular, Kite };
 enum class ERegimentMountedWeapon : uint8 { Default, Blade, Lance };
+enum class ERegimentFirearmKind : uint8 { Musket, Carbine, Pistol };
 enum class ERegimentEraVisual : uint8
 {
     Classic, Plate, PikeShot, Eastern, Sengoku, Tricorn, Shako,
@@ -23,6 +24,14 @@ struct FRegimentMountedJavelin
 {
     battle::WeaponSpec Weapon;
     uint32 Stock = 0;
+};
+
+struct FRegimentEraFirearm
+{
+    battle::WeaponSpec Weapon;
+    uint32 Ammunition = 0;
+    ERegimentFirearmKind Kind = ERegimentFirearmKind::Musket;
+    FString Name;
 };
 
 struct FRegimentEraTroop
@@ -42,6 +51,7 @@ struct FRegimentEraTroop
     bool bKneelingFire = false;
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
     TOptional<FRegimentMountedJavelin> MountedJavelin;
+    TOptional<FRegimentEraFirearm> SecondaryFirearm;
 };
 
 struct FRegimentEraInfantryProfile

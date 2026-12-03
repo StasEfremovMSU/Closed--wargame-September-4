@@ -74,6 +74,8 @@ struct FRegimentFigureMotion
     ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
     float KneelingMusket = 0.f;
     float MusketRecoil = 0.f;
+    float MountedFirearmAim = 0.f;
+    bool bMountedPistol = false;
 };
 
 class FRegimentFigureRig

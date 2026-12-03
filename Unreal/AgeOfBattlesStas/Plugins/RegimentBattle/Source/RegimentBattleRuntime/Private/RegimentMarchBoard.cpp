@@ -48,6 +48,7 @@ namespace
 {
 constexpr double Cm = 100.0;
 constexpr double DefaultViewDistance = 21100.0;
+constexpr double LandscapeReach = 280000.0;
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
 constexpr double CrossingHalfWidth = 100.0 * battle::MarchCrossings[0].half_width;
 
@@ -884,16 +885,18 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
     uint32 AlongXMask = 0, FordMask = 0;
     FBox2D Extent(ForceInit);
     const double HalfX = Cm * Field.HalfWidth(), HalfY = Cm * Field.HalfHeight();
-    constexpr double BeyondField = 29000.0;
-    const auto AddRegion = [&](FVector2D Low, FVector2D High, bool bFord, bool bExtendAcrossField = true)
+    const double BeyondField = Terrain == T::Narva ? LandscapeReach : 29000.0;
+    const auto AddRegion = [&](FVector2D Low, FVector2D High, bool bFord, bool bExtendAcrossField = true,
+        bool bNarvaEastReach = false)
     {
         const uint32 Bit = 1u << Regions.Num();
-        if (High.X - Low.X >= High.Y - Low.Y)
+        if (Terrain == T::Narva ? bNarvaEastReach : High.X - Low.X >= High.Y - Low.Y)
             AlongXMask |= Bit;
         if (bFord)
             FordMask |= Bit;
         if (Low.X <= -HalfX + .1) Low.X -= BeyondField;
-        if (High.X >= HalfX - .1) High.X += BeyondField;
+        if (High.X >= HalfX - .1 && (Terrain != T::Narva || bNarvaEastReach))
+            High.X += BeyondField;
         if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord) Low.Y -= BeyondField;
         if (bExtendAcrossField && High.Y >= HalfY - .1 && !bFord) High.Y += BeyondField;
         Extent += Low;
@@ -906,6 +909,8 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         AddRegion({-HalfX, -HalfY - 1765.0}, {HalfX, -HalfY - 235.0}, false, false);
     }
     else
+    {
+        const battle::Obstacle* EastMouth = nullptr;
         for (const auto& Area : Areas)
         {
             if (Area.feature != F::River && Area.feature != F::Ford)
@@ -914,7 +919,19 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
                 return false;
             AddRegion({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y},
                 Area.feature == F::Ford);
+            if (Terrain == T::Narva && Area.feature == F::River && Cm * Area.max_x >= HalfX - .1)
+                EastMouth = &Area;
         }
+        // Narva's seven transverse slices form one longitudinal reach. Let the
+        // short finishing reach turn east while overlapping the last slice.
+        if (EastMouth)
+        {
+            if (Regions.Num() == SurveyRiverRegionLimit)
+                return false;
+            const double JoinX = Cm * FMath::Lerp(EastMouth->min_x, EastMouth->max_x, .38f);
+            AddRegion({JoinX, Cm * EastMouth->min_y}, {HalfX, Cm * EastMouth->max_y}, false, false, true);
+        }
+    }
     if (Regions.IsEmpty())
         return false;
 
@@ -976,7 +993,6 @@ struct FSurroundingLandscape
     UE::Geometry::FDynamicMesh3 VillageRoads;
 };
 
-constexpr double LandscapeReach = 280000.0;
 
 EBoardColor ExteriorFieldColor(battle::MarchTerrain Terrain)
 {
@@ -1328,25 +1344,37 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     const double ChannelSamples[] = {-RiverHalfWidth, -RiverHalfWidth + 90.0,
         RiverHalfWidth - 90.0, RiverHalfWidth};
     const double CannaeSamples[] = {-HalfExtent.Y - 1765.0, -HalfExtent.Y - 235.0};
-    TConstArrayView<double> WaterEdgeSamples;
-    double NarvaSamples[2] = {};
+    TConstArrayView<double> WaterXSamples, WaterYSamples;
+    double EastRiverMouth[2] = {}, SouthRiverMouth[2] = {};
+    if (bChannel)
+        WaterXSamples = ChannelSamples;
     if (Terrain == T::Cannae)
-        WaterEdgeSamples = CannaeSamples;
+        WaterYSamples = CannaeSamples;
     else if (Terrain == T::Narva)
+    {
         for (const auto& Area : Areas)
-            if (Area.feature == battle::TerrainFeature::River && Cm * Area.max_x >= HalfExtent.X)
+        {
+            if (Area.feature != battle::TerrainFeature::River)
+                continue;
+            if (Cm * Area.max_x >= HalfExtent.X - .01)
             {
-                NarvaSamples[0] = Cm * Area.min_y;
-                NarvaSamples[1] = Cm * Area.max_y;
-                WaterEdgeSamples = NarvaSamples;
-                break;
+                EastRiverMouth[0] = Cm * Area.min_y;
+                EastRiverMouth[1] = Cm * Area.max_y;
+                WaterYSamples = EastRiverMouth;
             }
-    const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX),
-        bChannel ? TConstArrayView<double>(ChannelSamples) : TConstArrayView<double>());
+            if (Cm * Area.min_y <= -HalfExtent.Y + .01)
+            {
+                SouthRiverMouth[0] = Cm * Area.min_x;
+                SouthRiverMouth[1] = Cm * Area.max_x;
+                WaterXSamples = SouthRiverMouth;
+            }
+        }
+    }
+    const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX), WaterXSamples);
     if (bThermopylae)
         for (const double Offset : {450., 900., 2100., 3150., 5700., 6900., 10200., 12900., 18100., 22300., 37000.})
             InnerY.Add(HalfExtent.Y + Offset);
-    const TArray<double> YAxis = ExteriorAxis(HalfExtent.Y, MoveTemp(InnerY), WaterEdgeSamples);
+    const TArray<double> YAxis = ExteriorAxis(HalfExtent.Y, MoveTemp(InnerY), WaterYSamples);
     const auto CliffWeight = [HalfExtent](FVector2D Point)
     {
         const double Side = FMath::Max(0.0, FMath::Abs(Point.X) - HalfExtent.X);
@@ -1369,8 +1397,14 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (Terrain == T::Cannae)
             return Point.Y < -HalfExtent.Y - 235.0 && Point.Y > -HalfExtent.Y - 1765.0;
         if (Terrain == T::Narva)
-            return !WaterEdgeSamples.IsEmpty() && Point.X >= HalfExtent.X &&
-                Point.Y >= WaterEdgeSamples[0] - .001 && Point.Y <= WaterEdgeSamples[1] + .001;
+        {
+            const auto WithinMouth = [](double Value, TConstArrayView<double> Banks)
+            {
+                return Banks.Num() == 2 && Value >= Banks[0] - .001 && Value <= Banks[1] + .001;
+            };
+            return (Point.X >= HalfExtent.X && WithinMouth(Point.Y, WaterYSamples)) ||
+                (Point.Y <= -HalfExtent.Y && WithinMouth(Point.X, WaterXSamples));
+        }
         return false;
     };
     const bool bSnow = HasWinterSurroundings(Terrain);
@@ -1416,6 +1450,18 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             const double Detail = (5200.0 * Fold - 2250.0 * Fissure) * FMath::SmoothStep(0., 7800., Up);
             const double Blend = CliffWeight(Point) * FMath::SmoothStep(0., 3150., Up);
             return FMath::Lerp(OrdinaryHeight, EdgeHeight + Scarp + Detail, Blend);
+        }
+        if (Terrain == T::Narva)
+        {
+            const auto Gap = [](double Value, TConstArrayView<double> Mouth)
+            {
+                return Mouth.Num() == 2 ? FMath::Max(Mouth[0] - Value, Value - Mouth[1])
+                                         : TNumericLimits<double>::Max();
+            };
+            const double BankDistance = FMath::Min(
+                Point.X >= HalfExtent.X ? Gap(Point.Y, WaterYSamples) : TNumericLimits<double>::Max(),
+                Point.Y <= -HalfExtent.Y ? Gap(Point.X, WaterXSamples) : TNumericLimits<double>::Max());
+            return OrdinaryHeight * FMath::SmoothStep(0.0, 9000.0, BankDistance);
         }
         return OrdinaryHeight;
     };
@@ -2064,6 +2110,15 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
 FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FLinearColor& Base)
 {
     using B = EBoardColor;
+    if (Terrain == battle::MarchTerrain::Narva)
+    {
+        if (Color == B::BankTurf)
+            return LinearColor(0x8B968D);
+        if (Color == B::EarthBank)
+            return LinearColor(0x816D55);
+        if (Color == B::Ditch)
+            return LinearColor(0x524A40);
+    }
     if (Color == B::Dust || Color == B::Rut)
         return FMath::Lerp(Base, LinearColor(0x6D6149), .72f);
     if (Color == B::Meadow || Color == B::Lawn || Color == B::Harvest || Color == B::Plain ||
@@ -2411,7 +2466,10 @@ struct FRegimentMarchBoard::FScene
             {
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
                 Material->SetVectorParameterValue(TEXT("EarthTone"), EarthTone(Color, Choice, BaseColor));
-                const float Pattern = Color == EBoardColor::Dust || Color == EBoardColor::Rut ? .0080f
+                const bool bNarvaEarthwork = Choice == battle::MarchTerrain::Narva &&
+                    (Color == EBoardColor::BankTurf || Color == EBoardColor::EarthBank || Color == EBoardColor::Ditch);
+                const float Pattern = bNarvaEarthwork ? .0017f
+                    : Color == EBoardColor::Dust || Color == EBoardColor::Rut ? .0080f
                     : Choice == battle::MarchTerrain::Borodino
                         ? (Color == EBoardColor::Meadow || Color == EBoardColor::Lawn ? .00032f : .00066f)
                         : bLongBattlefield ? .00022f : .00070f;
@@ -2423,6 +2481,7 @@ struct FRegimentMarchBoard::FScene
                     Choice == battle::MarchTerrain::Borodino || Choice == battle::MarchTerrain::Narva;
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
                 Material->SetVectorParameterValue(TEXT("FlowDirection"),
+                    Choice == battle::MarchTerrain::Narva ? FLinearColor(.6f, .8f, 0) :
                     bAcross ? FLinearColor(1, 0, 0) : FLinearColor(0, 1, 0));
                 Material->SetVectorParameterValue(TEXT("Sheen"), LinearColor(0x709DAD));
                 Material->SetScalarParameterValue(TEXT("Speed"), 66.f);
@@ -2446,8 +2505,9 @@ struct FRegimentMarchBoard::FScene
         for (int32 Index = 0; Index < Materials.Num(); ++Index)
         {
             UMaterialInterface* Material = Colors[int32(Materials[Index])].Get();
+            const bool bNarvaShore = ActiveTerrain == battle::MarchTerrain::Narva && Materials[Index] == EBoardColor::Bank;
             if ((Survey.bSurveyCoast && UsesCoastalSurvey(Materials[Index])) ||
-                (Survey.bSurveyRiver && IsRiverColor(Materials[Index])))
+                (Survey.bSurveyRiver && (IsRiverColor(Materials[Index]) || bNarvaShore)))
                 Material = Survey.Ground;
             else if (Survey.bExterior)
             {
@@ -2692,7 +2752,7 @@ struct FRegimentMarchBoard::FScene
                 Choice == T::OpenField || Choice == T::Cannae)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
-                    Choice == T::Thermopylae);
+                    Choice == T::Thermopylae, Choice == T::Narva);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
                         Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
@@ -3437,9 +3497,10 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         const auto Hill = battle::MarchHill(Terrain, Field);
         const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
-        const auto Core = Hill ? BuildRegimentHillMesh(*Hill, HalfExtent.X, HalfExtent.Y, Areas)
-            : UE::Geometry::FDynamicMesh3{};
-        const auto Surroundings = MakeSurroundingLandscape(Terrain, HalfExtent, Hill ? &Core : nullptr, Areas);
+        const bool bDetailedCore = Hill.has_value() || Terrain == T::Narva;
+        const auto Core = bDetailedCore ? BuildRegimentGroundMesh(Hill ? &*Hill : nullptr,
+            HalfExtent.X, HalfExtent.Y, Areas, false, Terrain == T::Narva) : UE::Geometry::FDynamicMesh3{};
+        const auto Surroundings = MakeSurroundingLandscape(Terrain, HalfExtent, bDetailedCore ? &Core : nullptr, Areas);
         if (!TestTrue(TEXT("The surroundings contain a bounded exterior mesh"),
             Surroundings.Ground.TriangleCount() > 0 && Surroundings.Ground.TriangleCount() <= 10000))
             return false;
@@ -3459,15 +3520,22 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
             if (!TestTrue(TEXT("Narva's river continues beyond the bank"), Water != INDEX_NONE))
                 return false;
             const auto& Mesh = Surroundings.Ground;
+            bool bEastWater = false, bSouthWater = false;
             for (const int32 Id : Mesh.TriangleIndicesItr())
             {
                 if (Mesh.Attributes()->GetMaterialID()->GetValue(Id) != Water)
                     continue;
                 const auto Face = Mesh.GetTriangle(Id);
                 for (const int32 Corner : {Face.A, Face.B, Face.C})
-                    if (!FMath::IsNearlyZero(Mesh.GetVertex(Corner).Z))
+                {
+                    const auto Vertex = Mesh.GetVertex(Corner);
+                    bEastWater |= Vertex.X > HalfExtent.X;
+                    bSouthWater |= Vertex.Y < -HalfExtent.Y;
+                    if (!FMath::IsNearlyZero(Vertex.Z))
                         return TestTrue(TEXT("Narva's exterior river stays level with its playable water"), false);
+                }
             }
+            TestTrue(TEXT("Narva's water continues through both landscape edges"), bEastWater && bSouthWater);
         }
         int32 Instances = 0;
         for (const auto& Batch : Surroundings.Groves)

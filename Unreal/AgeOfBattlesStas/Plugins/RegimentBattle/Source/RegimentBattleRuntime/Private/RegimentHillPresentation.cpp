@@ -206,7 +206,7 @@ UE::Geometry::FDynamicMesh3 BuildRegimentHillMesh(const battle::TerrainHill& Hil
 }
 
 UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* Hill, double HalfWidthCm,
-    double HalfDepthCm, std::span<const battle::Obstacle> Areas, bool bCoastalEscarpment)
+    double HalfDepthCm, std::span<const battle::Obstacle> Areas, bool bCoastalEscarpment, bool bJoinEarthworks)
 {
     using namespace UE::Geometry;
     FDynamicMesh3 Mesh;
@@ -237,9 +237,21 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
     const auto Height = [&](double Xcm, double Ycm)
     {
         double HeightCm = HillHeightCm(Hill, Xcm, Ycm);
+        double Crest = 0.0, Ditch = 0.0;
         for (const auto* Area : Earthworks)
-            HeightCm += EarthworkHeightCm(*Area, Xcm, Ycm);
-        return HeightCm;
+        {
+            const double Height = EarthworkHeightCm(*Area, Xcm, Ycm);
+            if (bJoinEarthworks)
+            {
+                // Both banks share the same crown at a corner. Stacking the
+                // profiles would create a tall block above the joined rampart.
+                Crest = FMath::Max(Crest, Height);
+                Ditch = FMath::Min(Ditch, Height);
+            }
+            else
+                HeightCm += Height;
+        }
+        return HeightCm + Crest + Ditch;
     };
     const auto AddVertex = [&](double Xcm, double Ycm, double SurfaceOffset = 0.0)
     {

@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "RegimentHillPresentation.h"
+#include "RegimentFieldScenery.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
@@ -250,6 +251,53 @@ bool FRegimentRoundedWaterTest::RunTest(const FString&)
                 Closest = FMath::Min(Closest, FVector::Distance(Mesh.GetVertex(Vertex), Corner));
         }
     TestTrue(TEXT("The visible bank rounds the tactical rectangle's corner"), Closest > 70.0 && Closest < 350.0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNarvaEarthworksTest, "RegimentBattle.Presentation.NarvaEarthworks",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentNarvaEarthworksTest::RunTest(const FString&)
+{
+    constexpr auto Terrain = battle::MarchTerrain::Narva;
+    constexpr battle::MarchField Field{790, 510};
+    const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+    const auto Mesh = BuildRegimentGroundMesh(nullptr, 100.0 * Field.HalfWidth(), 100.0 * Field.HalfHeight(),
+        Areas, false, true);
+    const auto Bounds = Mesh.GetBounds();
+    TestTrue(TEXT("Earthwork profiles turn at the same elevation as their banks"), Bounds.Max.Z > 170.0 && Bounds.Max.Z < 225.0);
+    TestTrue(TEXT("A ditch is cut into the snow plain"), Bounds.Min.Z < -30.0);
+
+    const auto* Materials = Mesh.Attributes()->GetMaterialID();
+    bool bSnowCrest = false, bEarthSlope = false;
+    for (const int32 Face : Mesh.TriangleIndicesItr())
+    {
+        bSnowCrest |= Materials->GetValue(Face) == int32(ERegimentGroundMaterial::BankTurf);
+        bEarthSlope |= Materials->GetValue(Face) == int32(ERegimentGroundMaterial::EarthBank);
+    }
+    TestTrue(TEXT("Both the turf crest and the outer earth slope are rendered"), bSnowCrest && bEarthSlope);
+
+    FRegimentFieldScenery Layout;
+    for (const auto& Area : Areas)
+        Layout.TerrainArea(Terrain, Area, Areas, [](const FVector2D&) { return 0.0; });
+    TestEqual(TEXT("The camp contains separate structures"), Layout.Instances.FindRef(TEXT("FarmPlinth")).Num(), 6);
+    TestFalse(TEXT("The earthwork mesh does not have protruding corner models"), Layout.Instances.Contains(TEXT("RedoubtCorner")));
+    const auto* Rails = Layout.Instances.Find(TEXT("TimberRail"));
+    if (!TestTrue(TEXT("A single short timber mesh is instanced along the internal faces"),
+        Rails && Rails->Num() > 30 && Rails->Num() < 140))
+        return false;
+    for (const auto& Rail : *Rails)
+    {
+        const auto Point = Rail.GetLocation() / 100.0;
+        TestTrue(TEXT("Timber roots stay within a bank and away from the dry lanes"),
+            std::ranges::any_of(Areas, [&](const auto& Area)
+            {
+                return (Area.feature == battle::TerrainFeature::RedoubtBank ||
+                    Area.feature == battle::TerrainFeature::RedoubtFrontBank) &&
+                    Point.X > Area.min_x && Point.X < Area.max_x && Point.Y > Area.min_y && Point.Y < Area.max_y;
+            }));
+    }
+    TestTrue(TEXT("The decorative banks add no screening collision"), Layout.ScreenCover.empty());
     return !HasAnyErrors();
 }
 

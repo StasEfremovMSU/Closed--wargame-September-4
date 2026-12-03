@@ -11,8 +11,8 @@ namespace battle {
 namespace {
 constexpr float RegimentSightRange = 60.f;
 
-PathResult FindRoutExit(const NavigationService &navigation, const RegimentState &regiment,
-                        PathRequest request, Vec3 limit) {
+PathResult FindRoutExit(const NavigationService &navigation, const World &world,
+                        const RegimentState &regiment, PathRequest request, Vec3 limit) {
     const auto current = request.start.position;
     const float x = std::clamp(current.x, -limit.x, limit.x);
     const float y = std::clamp(current.y, -limit.y, limit.y);
@@ -37,8 +37,12 @@ PathResult FindRoutExit(const NavigationService &navigation, const RegimentState
             return route;
     }
 
-    std::array<Vec3, 4> goals{{{-limit.x, y, current.z}, {limit.x, y, current.z},
-                               {x, -limit.y, current.z}, {x, limit.y, current.z}}};
+    struct Exit {
+        Vec3 point;
+        bool vertical;
+    };
+    std::array<Exit, 4> goals{{{{-limit.x, y, current.z}, true}, {{limit.x, y, current.z}, true},
+                              {{x, -limit.y, current.z}, false}, {{x, limit.y, current.z}, false}}};
     // With no viable attack vector, prefer the edge nearest the regiment's home
     // rally point, then the nearest remaining reachable edge.
     const std::array<float, 4> home_distances{
@@ -46,13 +50,60 @@ PathResult FindRoutExit(const NavigationService &navigation, const RegimentState
         std::abs(regiment.rally_point.y + limit.y), std::abs(regiment.rally_point.y - limit.y)};
     const auto first = std::ranges::min_element(home_distances) - home_distances.begin();
     std::swap(goals.front(), goals[first]);
-    std::stable_sort(goals.begin() + 1, goals.end(), [&](const Vec3 &a, const Vec3 &b) {
-        return Distance(current, a) < Distance(current, b);
+    std::stable_sort(goals.begin() + 1, goals.end(), [&](const Exit &a, const Exit &b) {
+        return Distance(current, a.point) < Distance(current, b.point);
     });
     for (const auto &goal : goals) {
-        auto route = path_to(goal);
+        auto route = path_to(goal.point);
         if (route.status == Status::Ok)
             return route;
+    }
+    if (request.preserve_facing) {
+        // The four projections can all hit walls although there is an open exit.
+        const float radius = request.footprint.width_m * .5f;
+        for (const auto &[edge, vertical] : goals) {
+            const float along = vertical ? edge.y : edge.x;
+            const float across = vertical ? edge.x : edge.y;
+            const float extent = vertical ? limit.y : limit.x;
+            std::vector<std::pair<float, float>> blocked;
+            for (const auto &obstacle : world.scenario.obstacles) {
+                if (!TerrainBlocksMovement(obstacle))
+                    continue;
+                const float near = vertical ? obstacle.min_x : obstacle.min_y;
+                const float far = vertical ? obstacle.max_x : obstacle.max_y;
+                if (across < near - radius || across > far + radius)
+                    continue;
+                const float begin = vertical ? obstacle.min_y : obstacle.min_x;
+                const float end = vertical ? obstacle.max_y : obstacle.max_x;
+                blocked.emplace_back(begin - radius, end + radius);
+            }
+            std::ranges::sort(blocked);
+            std::vector<float> candidates;
+            float clear_from = -extent;
+            const auto consider_gap = [&](float clear_to) {
+                if (clear_to - clear_from > .01f) {
+                    const float margin = std::min(.2f, (clear_to - clear_from) * .5f);
+                    candidates.push_back(std::clamp(along, clear_from + margin, clear_to - margin));
+                }
+            };
+            for (const auto &[begin, end] : blocked) {
+                consider_gap(std::min(begin, extent));
+                clear_from = std::max(clear_from, end);
+                if (clear_from >= extent)
+                    break;
+            }
+            consider_gap(extent);
+            std::stable_sort(candidates.begin(), candidates.end(),
+                [along](float a, float b) { return std::abs(a - along) < std::abs(b - along); });
+            for (const float candidate : candidates) {
+                if (candidate == along)
+                    continue;
+                auto route = path_to(vertical ? Vec3{across, candidate, current.z}
+                                              : Vec3{candidate, across, current.z});
+                if (route.status == Status::Ok)
+                    return route;
+            }
+        }
     }
     return {Status::NoPath, {}};
 }
@@ -65,7 +116,7 @@ PathResult FindRoutExit(const NavigationService &navigation, const World &world,
         request.segment_clear = [hill = *world.scenario.hill](Pose from, Pose to) {
             return HillSegmentPassable(hill, from.position, to.position, UnitTroop::Mounted);
         };
-    return FindRoutExit(navigation, regiment, request, limit);
+    return FindRoutExit(navigation, world, regiment, request, limit);
 }
 
 void PlanIndividualRout(World &world, const NavigationService &navigation, RegimentState &regiment,
@@ -118,7 +169,7 @@ void PlanIndividualRout(World &world, const NavigationService &navigation, Regim
         if (rallying || !world.scenario.field_bounds)
             return navigation.FindPath(request);
         const auto limit = TerrainFieldInset(*world.scenario.field_bounds, 0.f, radius, radius);
-        return FindRoutExit(navigation, regiment, request, limit);
+        return FindRoutExit(navigation, world, regiment, request, limit);
     }();
     regiment.decision_tick = world.tick + 30;
     if (path.status != Status::Ok && !changed_goal && !regiment.route.empty())

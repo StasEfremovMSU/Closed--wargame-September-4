@@ -335,3 +335,65 @@ TEST_CASE("combat.mounted_rout_respects_steep_shoulders_without_stalling") {
         [](const auto &rider) { return rider.pose.position.y > 39.5f; });
     CHECK(escaped == Riders);
 }
+
+TEST_CASE("combat.a_rout_uses_an_open_section_between_blocked_boundary_targets") {
+    auto scenario = test::Duel();
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.individual_rout = true;
+    scenario.field_bounds = TerrainFieldBounds{16.f, 12.f};
+    scenario.regiments[0].pose.position = {};
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.regiments[1].pose.position = {8.f, -8.f, 0.f};
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    scenario.regiments[1].speed = scenario.units[1].speed = 0.f;
+    scenario.obstacles = {{-3.f, 10.f, 3.f, 12.f}, {-3.f, -12.f, 3.f, -10.f},
+                          {-16.f, -3.f, -14.f, 3.f}, {14.f, -3.f, 16.f, 3.f}};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    regiment.panic = regiment.cannot_rally = true;
+    regiment.individual_routing = true;
+    regiment.rout_direction = {0.f, 1.f, 0.f};
+    const GridNavigationService navigation(scenario.obstacles, 1.f, 33, 25, {-16, -12, 0});
+    for (unsigned tick = 0; tick < 300 && !regiment.units.empty(); ++tick)
+        REQUIRE(Step(world, {}, {}, navigation));
+    CHECK(regiment.units.empty());
+    const auto position = world.units.front().pose.position;
+    CHECK((std::abs(position.x) > 15.5f || std::abs(position.y) > 11.5f));
+    CHECK(world.outcome == BattleOutcome::Victory);
+    CHECK(world.winner_team == 1);
+}
+
+TEST_CASE("combat.an_individual_rout_rallies_with_losses_on_one_flank") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.individual_rout = true;
+    scenario.rules.calm_ticks = 1;
+    scenario.field_bounds = TerrainFieldBounds{35.f, 30.f};
+    scenario.regiments[0].rally_point = {-20.f, 0.f, 0.f};
+    scenario.regiments[1].speed = 0.f;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    for (const auto id : std::span(regiment.units).first(10)) {
+        auto &unit = *FindUnit(world, id);
+        unit.health = 0.f;
+        unit.alive = false;
+        unit.control = ControlMode::Dead;
+    }
+    regiment.units.erase(regiment.units.begin(), regiment.units.begin() + 10);
+    regiment.panic = regiment.individual_routing = true;
+    Order rally;
+    rally.recipient = regiment.id;
+    rally.type = OrderType::Rally;
+    rally.point = regiment.rally_point;
+    REQUIRE(SubmitOrder(world, rally) == Status::Ok);
+    const GridNavigationService navigation({}, 1.f, 71, 61, {-35, -30, 0});
+    for (int tick = 0; tick < 480 && regiment.panic; ++tick)
+        REQUIRE(Step(world, {}, {}, navigation));
+    CHECK_FALSE(regiment.panic);
+    CHECK(regiment.units.size() == 2);
+    CHECK(Distance(regiment.pose.position, regiment.rally_point) <= .1f);
+    REQUIRE(regiment.order);
+    CHECK(regiment.order->status == OrderStatus::Completed);
+}

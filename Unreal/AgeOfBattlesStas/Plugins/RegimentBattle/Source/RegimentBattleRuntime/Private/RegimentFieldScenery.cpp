@@ -1,4 +1,5 @@
 #include "RegimentFieldScenery.h"
+#include "RegimentHillPresentation.h"
 #include <algorithm>
 
 namespace
@@ -26,6 +27,44 @@ void PlaceRun(FRegimentFieldScenery& Layout, FName Middle, FName Tip, FVector2D 
         Layout.Instances.FindOrAdd(End ? Tip : Middle)
             .Emplace(Rotation, FVector(P, (A + B) * .5 + OffsetZ),
                      FVector(Span * Axis.Length() / ModelLength, CrossScale.Y, CrossScale.Z));
+    }
+}
+
+void NarvaRevetment(FRegimentFieldScenery& Layout, const battle::Obstacle& Area,
+    std::span<const battle::Obstacle> Areas, FVector2D Center, FVector2D Size,
+    FRegimentFieldScenery::FHeight Height)
+{
+    const bool bAlongX = Area.feature == Feature::RedoubtBank && Size.X > Size.Y;
+    FVector2D Inward(1.0, 0.0);
+    if (bAlongX)
+    {
+        const bool bInteriorNorth = std::ranges::any_of(Areas, [&](const auto& Court)
+        {
+            return Court.feature == Feature::RedoubtInterior && FMath::IsNearlyEqual(Court.min_y, Area.max_y) &&
+                Court.min_x < Area.max_x && Court.max_x > Area.min_x;
+        });
+        Inward = FVector2D(0.0, bInteriorNorth ? 1.0 : -1.0);
+    }
+
+    const double Length = bAlongX ? Size.X : Size.Y;
+    const double Width = bAlongX ? Size.Y : Size.X;
+    const double EndClearance = FMath::Min(135.0, .16 * Length);
+    const double StartClearance = bAlongX ? FMath::Min(510.0, .23 * Length) : EndClearance;
+    const double Run = Length - StartClearance - EndClearance;
+    const int32 Count = FMath::Clamp(FMath::RoundToInt(Run / 390.0), 1, 120);
+    const double Span = Run / Count;
+    const double Yaw = bAlongX ? (Inward.Y > 0.0 ? 180.0 : 0.0) : 90.0;
+    const FVector2D Axis = bAlongX ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+    FRandomStream Random(GetTypeHash(Center));
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        const double Along = -.5 * Length + StartClearance + (Index + .5) * Span;
+        const double Across = Width * Random.FRandRange(.285f, .315f);
+        const FVector2D At = Center + Axis * Along + Inward * Across;
+        const double Soil = Height(At) + RegimentEarthworkHeightCm(Area, At.X, At.Y);
+        const double SetIn = Random.FRandRange(25.f, 33.f);
+        Layout.Place(TEXT("TimberRail"), FVector(At, Soil - SetIn), Yaw + Random.FRandRange(-1.1f, 1.1f),
+            {Span * Random.FRandRange(.94f, .985f) / 400.0, 1.0, Random.FRandRange(.66f, .77f)});
     }
 }
 
@@ -148,6 +187,12 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
     }
     case Feature::RedoubtBank:
     case Feature::RedoubtFrontBank:
+        // Seat the timbers in the inner slope of the continuous earthwork.
+        if (MapId == Map::Narva)
+        {
+            NarvaRevetment(*this, Area, Areas, Center, Size, Height);
+            return true;
+        }
         // Alesia has its own timber palisade over the shaped bank.
         if (MapId == Map::Alesia)
             return false;
@@ -200,6 +245,8 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
             return true;
         }
     case Feature::RedoubtRamp: {
+        if (MapId == Map::Narva)
+            return true;
         // Only the forward, recessed portion of this native profile carries the ditch lining.
         const FVector2D Cut(100. * Area.min_x + .255 * Size.X, Center.Y);
         PlaceRun(*this, TEXT("Ditch"), TEXT("DitchEnd"), Cut, false, Size.Y, 600., {1., Size.X * .30 / 380., .48},
@@ -225,6 +272,20 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         return true;
     }
     case Feature::Barrier:
+        if (MapId == Map::Narva)
+        {
+            // Keep a yard and a lane through the occupied camp footprint.
+            const FVector2D Cabin(FMath::Min(820.0, Size.X * .19), FMath::Min(520.0, Size.Y * .15));
+            for (const double Face : {-.31, .29})
+                for (const double Row : {-.28, -.02, .25})
+                {
+                    const FVector2D Location = Center + Size * FVector2D(Face, Row + (Face > 0. ? .035 : 0.));
+                    const bool bStorehouse = Face > 0. && Row < 0.;
+                    Farm(*this, Location, bStorehouse ? Cabin * 1.18 : Cabin, Height,
+                        bStorehouse, bStorehouse ? TEXT("RoofHipped") : TEXT("RoofSlate"));
+                }
+            return true;
+        }
         if (MapId == Map::Waterloo || MapId == Map::Pavia || MapId == Map::Wachau)
         {
             FName Roof = TEXT("RoofTile");

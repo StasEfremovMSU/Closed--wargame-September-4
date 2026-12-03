@@ -1,6 +1,12 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "RegimentBattleField.h"
 #include "RegimentMissionProgress.h"
 #include "RegimentMissionScenario.h"
 
@@ -26,6 +32,19 @@ auto CreateAuthoredWorld(const FMissionPreset& Preset)
 {
     const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain);
     return battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+}
+
+void RemoveCasualties(battle::World& World, battle::RegimentState& Regiment, size_t Survivors)
+{
+    while (Regiment.units.size() > Survivors)
+    {
+        if (auto* Unit = battle::FindUnit(World, Regiment.units.back()))
+        {
+            Unit->alive = false;
+            Unit->control = battle::ControlMode::Dead;
+        }
+        Regiment.units.pop_back();
+    }
 }
 }
 
@@ -478,6 +497,242 @@ bool FRegimentSenlacDefenseTest::RunTest(const FString&)
     ++Loss.value.tick;
     Contest.Update(Loss.value);
     TestEqual(TEXT("The attackers win after twenty seconds in sole control"), Loss.value.winner_team, 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentEliminationTest, "RegimentBattle.MissionObjectives.Elimination",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentEliminationTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    Preset.HistoricalIdentity = FGuid(1, 2, 3, 4);
+    Preset.Objective.TimeLimitSeconds = 120;
+    const auto FreshWorld = []
+    {
+        battle::World World;
+        World.regiments.resize(2);
+        for (int32 Team = 0; Team < 2; ++Team)
+        {
+            auto& Regiment = World.regiments[Team];
+            Regiment.id = {uint64(Team + 1)};
+            Regiment.team = Team;
+            Regiment.initial_count = Team == 0 ? 100 : 200;
+            Regiment.units.resize(Regiment.initial_count);
+        }
+        return World;
+    };
+
+    for (int32 Losing = 0; Losing < 2; ++Losing)
+    {
+        auto World = FreshWorld();
+        FRegimentMissionProgress Progress(Preset, World);
+        auto& Regiment = World.regiments[Losing];
+        const auto Survivors = Regiment.initial_count / 50;
+        Regiment.units.resize(Survivors + 1);
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("Battle continues above two percent survivors"), World.outcome, battle::BattleOutcome::Running);
+        Regiment.units.resize(Survivors);
+        ++World.tick;
+        Progress.Update(World);
+        TestEqual(TEXT("Two percent survivors resolves the mission"), World.outcome, battle::BattleOutcome::Victory);
+        TestEqual(TEXT("Both sides can win by attrition"), World.winner_team, 1 - Losing);
+    }
+
+    auto Deadline = FreshWorld();
+    FRegimentMissionProgress Decision(Preset, Deadline);
+    Deadline.regiments[0].units.resize(60);
+    Deadline.regiments[1].units.resize(100);
+    Deadline.tick = Preset.Objective.TimeLimitSeconds * 20 - 1;
+    Decision.Update(Deadline);
+    TestEqual(TEXT("The clock does not finish early"), Deadline.outcome, battle::BattleOutcome::Running);
+    ++Deadline.tick;
+    Decision.Update(Deadline);
+    TestEqual(TEXT("Time resolves a contested elimination mission"), Deadline.outcome, battle::BattleOutcome::Victory);
+    TestEqual(TEXT("The side with a higher share of combat-ready troops wins"), Deadline.winner_team, 0);
+
+    auto Rout = FreshWorld();
+    FRegimentMissionProgress RoutDecision(Preset, Rout);
+    Rout.regiments[0].panic = true;
+    Rout.regiments[1].units.resize(20);
+    Rout.tick = Deadline.tick;
+    RoutDecision.Update(Rout);
+    TestEqual(TEXT("The remaining organized force wins when time expires"), Rout.outcome, battle::BattleOutcome::Victory);
+    TestEqual(TEXT("Fugitives do not count as combat-ready at the deadline"), Rout.winner_team, 1);
+
+    auto Tie = FreshWorld();
+    FRegimentMissionProgress TieDecision(Preset, Tie);
+    Tie.tick = Deadline.tick;
+    TieDecision.Update(Tie);
+    TestEqual(TEXT("Equal remaining shares produce a draw"), Tie.outcome, battle::BattleOutcome::Draw);
+
+    auto Mutual = FreshWorld();
+    FRegimentMissionProgress MutualDecision(Preset, Mutual);
+    Mutual.regiments[0].units.resize(2);
+    Mutual.regiments[1].units.resize(4);
+    Mutual.tick = 1;
+    MutualDecision.Update(Mutual);
+    TestEqual(TEXT("Both sides crossing the loss threshold together produce a draw"), Mutual.outcome, battle::BattleOutcome::Draw);
+
+    auto NonHistorical = FreshWorld();
+    Preset.HistoricalIdentity.Invalidate();
+    FRegimentMissionProgress NoDeadline(Preset, NonHistorical);
+    NonHistorical.regiments[0].units.resize(2);
+    NonHistorical.tick = Deadline.tick;
+    NoDeadline.Update(NonHistorical);
+    TestEqual(TEXT("A user preset resolves by the same attrition rule"), NonHistorical.outcome, battle::BattleOutcome::Victory);
+    TestEqual(TEXT("The user preset selects the surviving side"), NonHistorical.winner_team, 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalMutualLossTest, "RegimentBattle.MissionObjectives.HistoricalMutualLoss",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalMutualLossTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    Preset.HistoricalIdentity = FGuid(1, 2, 3, 4);
+    Preset.Terrain = battle::MarchTerrain::StirlingBridge;
+    for (const auto Goal : {EMissionGoal::Crossing, EMissionGoal::Breakthrough, EMissionGoal::HillHold, EMissionGoal::HillDefense})
+    {
+        Preset.Objective.Goal = Goal;
+        battle::World World;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.outcome = battle::BattleOutcome::Draw;
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("Mutual destruction remains a draw with a special objective"), World.outcome, battle::BattleOutcome::Draw);
+        TestFalse(TEXT("The objective reports the reason the battle ended"), Progress.Status(World).IsEmpty());
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentEliminationStartsWithBattleTest, "RegimentBattle.MissionObjectives.EliminationStartsWithBattle",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentEliminationStartsWithBattleTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Loads a small authored deployment"), RegimentMissionPresets::LoadBuiltIn(MissionSmokeExerciseId, Preset)))
+        return false;
+    Preset.Name = TEXT("Elimination Fixture");
+    Preset.bSmokeExercise = false;
+    Preset.Objective.Goal = EMissionGoal::Eliminate;
+    Preset.Objective.TimeLimitSeconds = 120;
+    const FString Folder = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir()) /
+        TEXT("MissionStartTests") / FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    FGuid Copy;
+    FText Error;
+    if (!TestTrue(TEXT("Writes the standalone battle fixture"), RegimentMissionPresets::SaveCopy(Folder, Preset, Copy, Error)))
+        return false;
+    const FString Saved = Folder / (Copy.ToString(EGuidFormats::Digits) + TEXT(".json"));
+    const FString Fixture = Folder / (MissionSmokeExerciseId.ToString(EGuidFormats::Digits) + TEXT(".json"));
+    auto& Files = IFileManager::Get();
+    ON_SCOPE_EXIT
+    {
+        Files.Delete(*Saved);
+        Files.Delete(*Fixture);
+        Files.DeleteDirectory(*Folder);
+    };
+    if (!TestTrue(TEXT("Makes the fixture available to the normal direct-start loader"), Files.Move(*Fixture, *Saved)))
+        return false;
+    const FString OriginalCommandLine = FCommandLine::Get();
+    FCommandLine::Set(*FString::Printf(TEXT("-RegimentPerfPreset=Smoke -RegimentPerfPresetDirectory=\"%s\""), *Folder));
+    ON_SCOPE_EXIT { FCommandLine::Set(*OriginalCommandLine); };
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Test world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    if (!TestNotNull(TEXT("Battlefield actor"), Field))
+        return false;
+    Field->DispatchBeginPlay();
+    Field->Tick(0.f);
+    TestTrue(TEXT("The tactical session uses the authored mission"), Field->CanReturnToMissionSetup());
+    TestTrue(TEXT("An ordinary Eliminate mission shows its running objective on the battlefield"),
+        Field->GetMissionObjectiveText().ToString().Contains(TEXT("120")));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentObjectiveFeasibilityTest, "RegimentBattle.MissionObjectives.Feasibility",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentObjectiveFeasibilityTest::RunTest(const FString&)
+{
+    for (const auto Goal : {EMissionGoal::HillHold, EMissionGoal::Breakthrough, EMissionGoal::Crossing})
+    {
+        const auto Preset = FindBuiltIn(Goal);
+        auto Created = CreateAuthoredWorld(Preset);
+        if (!TestTrue(TEXT("The objective has a deployed historical fixture"), Preset.Objective.Goal == Goal && bool(Created)))
+            return false;
+        auto& World = Created.value;
+        FRegimentMissionProgress Progress(Preset, World);
+        const int32 AttackingSide = Goal == EMissionGoal::Crossing ? Preset.Objective.CrossingTeam : 0;
+        const int32 Required = Goal == EMissionGoal::HillHold ? 1 : Preset.Objective.RequiredRegiments;
+        TArray<battle::RegimentState*> Eligible;
+        for (auto& Regiment : World.regiments)
+        {
+            if (Regiment.team != AttackingSide || Regiment.units.empty())
+                continue;
+            if (Goal == EMissionGoal::Breakthrough && (!Preset.Objective.Breakthrough ||
+                !IsMissionBreakthroughInfantry(int32(Regiment.id.value - 1), Preset.Roster[Regiment.id.value - 1],
+                    Preset.Objective.Breakthrough->Group)))
+                continue;
+            if (Goal == EMissionGoal::Crossing && Regiment.pose.position.x * (AttackingSide == 0 ? 1.f : -1.f) >
+                -(battle::MarchRiverHalfWidth + 2.f))
+                continue;
+            Eligible.Add(&Regiment);
+        }
+        if (!TestTrue(TEXT("The original deployment can meet the objective"), Required > 0 && Eligible.Num() >= Required))
+            return false;
+
+        for (int32 Index = 0; Index < Eligible.Num(); ++Index)
+        {
+            auto& Regiment = *Eligible[Index];
+            const size_t Half = (Regiment.initial_count + 1) / 2;
+            RemoveCasualties(World, Regiment, Index < Required ? Half : Half - 1);
+            Regiment.panic = true;
+        }
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("Enough survivors can still rally and approach the objective"), World.outcome, battle::BattleOutcome::Running);
+
+        auto& LastPossible = *Eligible[Required - 1];
+        RemoveCasualties(World, LastPossible, LastPossible.units.size() - 1);
+        ++World.tick;
+        Progress.Update(World);
+        TestEqual(TEXT("The battle stops immediately after the final eligible regiment becomes too small"),
+            World.outcome, battle::BattleOutcome::Victory);
+        TestEqual(TEXT("The defenders win when the attackers can no longer field the required force"),
+            World.winner_team, 1 - AttackingSide);
+    }
+
+    const auto Defense = FindBuiltIn(EMissionGoal::HillDefense);
+    for (const int32 Survivors : {0, 1, -1})
+    {
+        auto Created = CreateAuthoredWorld(Defense);
+        if (!TestTrue(TEXT("Hastings deploys a defending line"), bool(Created) && Created.value.scenario.hill.has_value()))
+            return false;
+        auto& World = Created.value;
+        FRegimentMissionProgress Progress(Defense, World);
+        const auto Crest = battle::HillObjectiveCrest(*World.scenario.hill);
+        if (!TestTrue(TEXT("Hastings has a crest"), Crest.has_value()))
+            return false;
+        for (auto& Regiment : World.regiments)
+            if (Regiment.team != Survivors)
+                RemoveCasualties(World, Regiment, 0);
+            else if (Regiment.team == 0)
+                for (const auto Id : Regiment.units)
+                    battle::FindUnit(World, Id)->pose.position = Crest->center;
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("A decisive loss ends the crest defense before the deadline"), World.outcome,
+            Survivors < 0 ? battle::BattleOutcome::Draw : battle::BattleOutcome::Victory);
+        if (Survivors >= 0)
+            TestEqual(TEXT("The surviving side wins the crest defense"), World.winner_team, Survivors);
+    }
     return !HasAnyErrors();
 }
 

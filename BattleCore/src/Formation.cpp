@@ -959,7 +959,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r) {
     const float speed = FormationSpeedAtPace(w, r, PaceMultiplier(w, r));
-    if (r.follow_position == RegimentFollowPosition::RearRank)
+    if (!r.panic && r.follow_position == RegimentFollowPosition::RearRank)
         if (const auto *officer = FindUnit(w, r.following_officer); officer && officer->alive) {
             const float sustainable = std::min(speed, .85f * officer->speed);
             return officer->rear_rank_march ? std::min(sustainable, Length(officer->desired_velocity))
@@ -1606,7 +1606,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             float movement_budget = speed * dt;
             float wheel_radius = 0.f;
             float rank_budget = movement_budget;
-            if (r.follow_position == RegimentFollowPosition::RearRank) {
+            if (!r.panic && r.follow_position == RegimentFollowPosition::RearRank) {
                 const float post_radius = Distance(r.pose.position, RearRankCommandPost(r).position);
                 turn_limit = std::min(turn_limit, movement_budget / post_radius);
             }

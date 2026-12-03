@@ -5,6 +5,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureAppearance.h"
+#include "RegimentFigureEquipment.h"
 #include "RegimentFigureRig.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 
@@ -310,13 +311,21 @@ bool FRegimentSarissaRanksTest::RunTest(const FString&)
         ((Strike.GetLocation() - Second.GetLocation()) | Forward) > 6.0 &&
         Strike.GetRotation().Equals(Second.GetRotation(), .001));
     Motion.StrikeWeapon = ERegimentStrikeWeapon::Pike;
-    Motion.StrikeVariant = ERegimentStrikeVariant::Second;
-    const auto SecondHigh = Grip(R::Second);
-    Motion.StrikeVariant = ERegimentStrikeVariant::Third;
-    const auto ThirdLow = Grip(R::Third);
-    TestTrue(TEXT("The third rank's low thrust stays above the second rank's high thrust"),
-        ThirdLow.GetLocation().Z > SecondHigh.GetLocation().Z &&
-        ThirdLow.GetRotation().GetAxisZ().Z > SecondHigh.GetRotation().GetAxisZ().Z);
+    const FVector Across = FVector::CrossProduct(FVector::UpVector, Forward);
+    for (const float Phase : {.22f, .35f, .5f, .62f, .74f, .9f})
+    {
+        Motion.AttackPhase = Phase;
+        Motion.StrikeVariant = ERegimentStrikeVariant::Second;
+        const auto SecondHigh = Grip(R::Second);
+        Motion.StrikeVariant = ERegimentStrikeVariant::Third;
+        const auto ThirdLow = Grip(R::Third);
+        TestTrue(FString::Printf(TEXT("At %.2f the third rank's low thrust stays above the second rank's high thrust"), Phase),
+            ThirdLow.GetLocation().Z > SecondHigh.GetLocation().Z &&
+            ThirdLow.GetRotation().GetAxisZ().Z > SecondHigh.GetRotation().GetAxisZ().Z);
+        TestTrue(FString::Printf(TEXT("At %.2f both spear shafts stay aligned with their files"), Phase),
+            FMath::Abs(SecondHigh.GetRotation().GetAxisZ() | Across) < .001 &&
+            FMath::Abs(ThirdLow.GetRotation().GetAxisZ() | Across) < .001);
+    }
     for (const auto Rank : {R::Front, R::Second, R::Third, R::Carry})
     {
         const auto Proxy = BuildRegimentHistoricalProxy(ERegimentHistoricalFigure::Sarissa, Rank);
@@ -427,8 +436,21 @@ bool FRegimentMeleeStrikeVariationTest::RunTest(const FString&)
             Grips[Variant] = Rig.Evaluate(Motion, Local, &Anchors);
             Shoulders[Variant] = Anchors.At(ERegimentFigureAnchor::RightShoulder).GetRotation();
             if (Weapon.Rank != R::None)
+            {
                 TestTrue(TEXT("An engaged sarissa points down its own file during the strike"),
                     (Grips[Variant].GetRotation().GetAxisZ() | Rig.GetMeshForward()) > .9);
+                TestTrue(TEXT("Every sarissa thrust advances the grip visibly along the file"),
+                    ((Grips[Variant].GetLocation() - Rest.GetLocation()) | Rig.GetMeshForward()) > 15.0);
+            }
+            if (Weapon.Weapon == W::Spear || Weapon.Weapon == W::Pike)
+            {
+                Motion.AttackPhase = .22f;
+                const FTransform Draw = Rig.Evaluate(Motion, Local);
+                TestTrue(TEXT("The extended spear moves forward from the drawn position"),
+                    ((Grips[Variant].GetLocation() - Draw.GetLocation()) | Rig.GetMeshForward()) > 20.0);
+                Motion.AttackPhase = 1.f;
+                TestTrue(TEXT("The spear returns to its original guard"), Rig.Evaluate(Motion, Local).Equals(Rest, .001));
+            }
             for (int32 Previous = 0; Previous < Variant; ++Previous)
             {
                 const double HandDifference = FVector::Dist(Grips[Variant].GetLocation(), Grips[Previous].GetLocation());
@@ -442,6 +464,51 @@ bool FRegimentMeleeStrikeVariationTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMountedFirearmPoseTest, "RegimentBattle.Graphics.MountedFirearm",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMountedFirearmPoseTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Swordsman"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    if (!TestTrue(TEXT("The rider rig is valid"), Rig.IsValid()))
+        return false;
+    FRegimentEraFirearm Firearm;
+    Firearm.Kind = ERegimentFirearmKind::Pistol;
+    TestFalse(TEXT("A melee launch keeps the blade"), RegimentShowsMountedFirearm(&Firearm, false, 1));
+    TestFalse(TEXT("A spent animation returns to the blade"),
+        RegimentShowsMountedFirearm(&Firearm, true, RegimentMountedFirearmPoseTicks));
+    TestFalse(TEXT("A rider without a profile cannot display a firearm"), RegimentShowsMountedFirearm(nullptr, true, 1));
+    TestTrue(TEXT("A projectile launch displays the firearm even if this was the last cartridge"),
+        RegimentShowsMountedFirearm(&Firearm, true, 1));
+    const auto& PistolModel = RegimentMountedFirearmModel(ERegimentFirearmKind::Pistol);
+    const auto& CarbineModel = RegimentMountedFirearmModel(ERegimentFirearmKind::Carbine);
+    TestTrue(TEXT("The pistol is shorter and has no long shoulder stock"),
+        PistolModel.Muzzle + 20 < CarbineModel.Muzzle && PistolModel.Parts[2].Size.X < CarbineModel.Parts[2].Size.X);
+
+    TArray<FTransform> Local;
+    FRegimentFigureAnchors Idle, Pistol, Carbine;
+    FRegimentFigureMotion Motion;
+    Motion.bMounted = true;
+    Rig.Evaluate(Motion, Local, &Idle);
+    Motion.MountedFirearmAim = 1.f;
+    const auto CarbineGrip = Rig.Evaluate(Motion, Local, &Carbine);
+    Motion.bMountedPistol = true;
+    const auto PistolGrip = Rig.Evaluate(Motion, Local, &Pistol);
+    const auto Forward = Rig.GetMeshForward();
+    TestTrue(TEXT("Both gun barrels aim forward from the right hand"),
+        (CarbineGrip.GetRotation().GetAxisZ() | Forward) > .98 && (PistolGrip.GetRotation().GetAxisZ() | Forward) > .98);
+    TestTrue(TEXT("The one-handed pistol extends ahead of the supported carbine"),
+        ((PistolGrip.GetLocation() - CarbineGrip.GetLocation()) | Forward) > 5.0);
+    TestTrue(TEXT("Only the carbine calls the left hand off the reins"),
+        Pistol.At(ERegimentFigureAnchor::LeftForearm).Equals(Idle.At(ERegimentFigureAnchor::LeftForearm), .001) &&
+        !Carbine.At(ERegimentFigureAnchor::LeftForearm).Equals(Idle.At(ERegimentFigureAnchor::LeftForearm), .001));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentKneelingMusketTest, "RegimentBattle.Graphics.KneelingMusket",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

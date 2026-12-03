@@ -946,15 +946,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
-            if (!Unit.archer && Troop.bBayonetMusket && Era->Id == TEXT("napoleonic"))
+            if (Troop.SecondaryFirearm)
             {
-                const auto& Musket = Troops.Faction->Troops[int32(ERegimentEraRole::Archers)];
-                if (Musket.RangedWeapon == battle::RangedWeapon::Musket && Musket.Ammunition > 0)
-                {
-                    Unit.ranged_weapon = Musket.RangedWeapon;
-                    Unit.ammunition = Musket.Ammunition;
-                    Unit.ranged_attack = Musket.Weapon;
-                }
+                Unit.ranged_weapon = battle::RangedWeapon::Musket;
+                Unit.ammunition = Troop.SecondaryFirearm->Ammunition;
+                Unit.ranged_attack = Troop.SecondaryFirearm->Weapon;
             }
             if (Infantry && Infantry->Pilum)
             {

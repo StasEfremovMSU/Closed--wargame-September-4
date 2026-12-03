@@ -126,21 +126,25 @@ FStrikeClip SarissaStrike(const FRegimentSarissaStance& Stance, ERegimentStrikeV
 {
     // Keep every shaft in its file. Adjacent raised ranks differ by four degrees.
     constexpr double PitchVariation = 1.5;
-    const auto Frame = [&Stance](double Reach, double Height, double Tilt)
+    const auto Frame = [&Stance](double Reach, double Height, double Tilt, double GripOffset)
     {
-        return FStrikeFrame{Stance.HandOffset + FVector(Reach, 0, Height),
+        return FStrikeFrame{Stance.HandOffset + FVector(Reach, GripOffset, Height),
             FRotator(Stance.Pitch + Tilt, 0.0, 0.0).Vector()};
     };
     switch (Variant)
     {
     case ERegimentStrikeVariant::Second:
-        return {Frame(-8, 5, PitchVariation), Frame(23, 6, PitchVariation), Frame(10, 4, PitchVariation * .5)};
+        // The higher grip moves outside the shoulder. Increasing reach alone
+        // converges on the straight grip when the arm reaches full extension.
+        return {Frame(-8, 5, PitchVariation, 4), Frame(29, 6, PitchVariation, 9),
+            Frame(12, 4, PitchVariation * .5, 5)};
     case ERegimentStrikeVariant::Third:
-        return {Frame(-9, -4, -PitchVariation), Frame(10, -6, -PitchVariation), Frame(6, -4, -PitchVariation * .5)};
+        return {Frame(-9, -4, -PitchVariation, -3), Frame(23, -6, -PitchVariation, -4),
+            Frame(9, -4, -PitchVariation * .5, -2)};
     default:
         const FVector Axis = FRotator(Stance.Pitch, 0.0, 0.0).Vector();
-        return {{Stance.HandOffset - Axis * 6.0, Axis}, {Stance.HandOffset + Axis * 13.0, Axis},
-            {Stance.HandOffset + Axis * 8.0, Axis}};
+        return {{Stance.HandOffset - Axis * 8.0, Axis}, {Stance.HandOffset + Axis * 26.0, Axis},
+            {Stance.HandOffset + Axis * 11.0, Axis}};
     }
 }
 }
@@ -381,6 +385,31 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         Directions[RightForearm] = Arm.End - Arm.Joint;
     }
 
+    const bool bMountedShot = Motion.bMounted && Motion.MountedFirearmAim > 0.f && !Motion.bParrying;
+    if (bMountedShot)
+    {
+        const auto BoneAt = [&](ERegimentFigureAnchor Anchor) { return RestSpace[AnchorBones[int32(Anchor)]].GetLocation(); };
+        const auto AimArm = [&](ERegimentFigureAnchor Anchor, EJoint Arm, EJoint Forearm, FVector Target, FVector Bend)
+        {
+            const FVector Shoulder = BoneAt(Anchor);
+            const FVector Carry = Shoulder + Directions[Arm].GetSafeNormal() * BoneLength[Arm] +
+                Directions[Forearm].GetSafeNormal() * BoneLength[Forearm];
+            const auto Pose = SolveRegimentLimb(Shoulder, FMath::Lerp(Carry, Target, Motion.MountedFirearmAim),
+                BoneLength[Arm], BoneLength[Forearm], Bend);
+            Directions[Arm] = Pose.Joint - Shoulder;
+            Directions[Forearm] = Pose.End - Pose.Joint;
+            return Pose.End;
+        };
+        const double Reach = Motion.bMountedPistol ? 1.65 : 1.08;
+        const double Scale = BoneLength[RightForearm];
+        const FVector Trigger = BoneAt(ERegimentFigureAnchor::RightShoulder) +
+            (Forward * (Reach - .15 * Motion.MusketRecoil) + Right * (Motion.bMountedPistol ? .07 : -.18) - Up * .16) * Scale;
+        const auto Grip = AimArm(ERegimentFigureAnchor::RightShoulder, RightArm, RightForearm, Trigger, Right - Up);
+        WeaponAxis = (Forward + Up * (.12 * Motion.MusketRecoil - .18 * (1.0 - Motion.MountedFirearmAim))).GetSafeNormal();
+        if (!Motion.bMountedPistol)
+            AimArm(ERegimentFigureAnchor::LeftShoulder, LeftArm, LeftForearm, Grip + (WeaponAxis * .90 - Up * .13) * Scale, -Up);
+    }
+
     const double Kneel = PelvisBone != INDEX_NONE && !Motion.bMounted && !Motion.bAirborne && !Motion.bParrying
         ? Motion.KneelingMusket : 0.0;
     double PelvisDrop = 0.0;
@@ -463,7 +492,7 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         // Preserve the sampled pose for the exposed face and headwear before collapsing the stock hood/helmet.
         LocalPose[AnchorBones[int32(ERegimentFigureAnchor::Head)]].SetScale3D(FVector::ZeroVector);
 
-    if (Kneel > 0.0)
+    if (Kneel > 0.0 || bMountedShot)
         return FTransform(FQuat::FindBetweenNormals(Up, WeaponAxis), MeshPose[RightHand].GetLocation());
     if (Motion.bArcher)
     {

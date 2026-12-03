@@ -15,7 +15,7 @@
   "archetypes": {
     "bayonet_line": {
       "bayonet_musket": true,
-      "name": "Линейная пехота со штыками",
+      "name": "Линейная пехота",
       "health": 20,
       "speed": 3.85,
       "armour": 0,
@@ -25,7 +25,16 @@
       "windup_ticks": 4,
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
-      "description": "Поддерживает стрелков в штыковом бою."
+      "description": "Линейная пехота с кремнёвым мушкетом и штыком. Стреляет из развёрнутой линии, в ближнем бою действует штыком.",
+      "secondary_firearm": {
+        "damage": 12,
+        "range": 80,
+        "cooldown_ticks": 312,
+        "windup_ticks": 10,
+        "projectile_speed_mps": 405,
+        "base_accuracy": 0.56,
+        "ammunition": 12
+      }
     },
     "grenadiers": {
       "bayonet_musket": true,
@@ -39,7 +48,16 @@
       "windup_ticks": 4,
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
-      "description": "Отборные роты линейной пехоты. В игре усиливают полк в ближнем бою."
+      "description": "Отборная пехота с кремнёвым мушкетом и штыком. Сильнее обычной линейной пехоты в ближнем бою.",
+      "secondary_firearm": {
+        "damage": 12,
+        "range": 80,
+        "cooldown_ticks": 312,
+        "windup_ticks": 10,
+        "projectile_speed_mps": 405,
+        "base_accuracy": 0.56,
+        "ammunition": 12
+      }
     },
     "landwehr": {
       "bayonet_musket": true,
@@ -53,7 +71,16 @@
       "windup_ticks": 5,
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
-      "description": "Ополчение Пруссии. В игре поддерживает линейные полки в ближнем бою."
+      "description": "Прусское ополчение с кремнёвым мушкетом и штыком. Уступает регулярной пехоте в штыковом бою.",
+      "secondary_firearm": {
+        "damage": 12.1,
+        "range": 82,
+        "cooldown_ticks": 306,
+        "windup_ticks": 10,
+        "projectile_speed_mps": 404,
+        "base_accuracy": 0.58,
+        "ammunition": 12
+      }
     },
     "imperial_fusiliers": {
       "name": "Французские фузилёры",
@@ -418,8 +445,19 @@
       "windup_ticks": 4,
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
-      "description": "Лёгкие кавалерийские полки с саблями для прикрытия фланга.",
-      "cavalry_class": "light"
+      "description": "Лёгкая кавалерия для прикрытия фланга. Стреляет из карабинов и атакует саблями.",
+      "cavalry_class": "light",
+      "secondary_firearm": {
+        "kind": "carbine",
+        "name": "Конный карабин",
+        "damage": 9,
+        "range": 45,
+        "cooldown_ticks": 320,
+        "windup_ticks": 8,
+        "projectile_speed_mps": 350,
+        "base_accuracy": 0.45,
+        "ammunition": 8
+      }
     },
     "scots_greys": {
       "mounted_weapon": "blade",
@@ -433,8 +471,19 @@
       "windup_ticks": 4,
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
-      "description": "2-й драгунский полк британской армии, ударная тяжёлая конница с палашами.",
-      "cavalry_class": "heavy"
+      "description": "2-й драгунский полк британской армии. Тяжёлая кавалерия с палашами и кремнёвыми пистолетами.",
+      "cavalry_class": "heavy",
+      "secondary_firearm": {
+        "kind": "pistol",
+        "name": "Кремнёвый пистолет образца 1796 года",
+        "damage": 7.5,
+        "range": 30,
+        "cooldown_ticks": 280,
+        "windup_ticks": 8,
+        "projectile_speed_mps": 300,
+        "base_accuracy": 0.4,
+        "ammunition": 6
+      }
     },
     "prussian_hussars": {
       "mounted_weapon": "blade",
@@ -553,8 +602,19 @@
       "windup_ticks": 4,
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
-      "description": "6-й кавалерийский полк Португалии. В игре служит ударной конницей.",
-      "cavalry_class": "heavy"
+      "description": "6-й кавалерийский полк Португалии. Тяжёлая кавалерия с карабинами и саблями для ударной атаки.",
+      "cavalry_class": "heavy",
+      "secondary_firearm": {
+        "kind": "carbine",
+        "name": "Конный карабин",
+        "damage": 9,
+        "range": 45,
+        "cooldown_ticks": 320,
+        "windup_ticks": 8,
+        "projectile_speed_mps": 350,
+        "base_accuracy": 0.45,
+        "ammunition": 8
+      }
     },
     "field_gun": {
       "name": "Полевая пушка",

@@ -364,6 +364,10 @@ TEST_CASE("combat.formed_bows_can_target_detached_screens_of_an_engaged_regiment
         });
     };
     CHECK_FALSE(fires_at_screen());
+    // A dedicated loose-order regiment acts as a screen without detaching figures.
+    world.regiments[2].loose_skirmish = true;
+    CHECK(fires_at_screen());
+    world.regiments[2].loose_skirmish = false;
     world.scenario.rules.formed_fire_on_skirmishers = true;
     CHECK(fires_at_screen());
     const auto rules = nlohmann::json(world.scenario.rules).get<Rules>();

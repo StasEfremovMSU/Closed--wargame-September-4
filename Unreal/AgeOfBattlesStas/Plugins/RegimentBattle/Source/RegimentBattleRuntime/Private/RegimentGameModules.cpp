@@ -171,10 +171,10 @@ bool RegimentGameModules::OpenPlayable(FStringView Id, FMissionPreset& Out)
     FText Error;
     if (const auto* Module = FindModule(Id))
         if (const auto* Preferred = Algo::FindBy(Items, Module->OpeningBattle, &FMissionPresetListItem::Id))
-            if (Load(Id, Directory, *Preferred, Out, Error))
+            if (LoadPlayable(Id, Directory, *Preferred, Out, Error))
                 return true;
     for (const auto& Item : Items)
-        if (Item.bHistorical && Load(Id, Directory, Item, Out, Error))
+        if (Item.bHistorical && LoadPlayable(Id, Directory, Item, Out, Error))
             return true;
     return false;
 }
@@ -184,7 +184,10 @@ bool RegimentGameModules::LoadPlayable(FStringView Id, const FString& Directory,
 {
     if (Id.IsEmpty() && Item.bBuiltIn && !Item.Id.IsValid())
         return OpenPlayable(Id, Out);
-    return Load(Id, Directory, Item, Out, Error);
+    if (!Load(Id, Directory, Item, Out, Error))
+        return false;
+    Out.bReadOnlyPreset = Item.bBuiltIn;
+    return true;
 }
 
 bool RegimentGameModules::Load(FStringView Id, const FString& Directory, const FMissionPresetListItem& Item,

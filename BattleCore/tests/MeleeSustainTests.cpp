@@ -372,6 +372,40 @@ TEST_CASE("combat.engaged_cavalry_circulates_past_the_initial_horse_files") {
     CHECK(StateHash(world) == StateHash(replay));
 }
 
+TEST_CASE("combat.mounted_contact_turns_gradually_and_continues_during_a_windup") {
+    auto world = ContactRows(.88f, true);
+    for (auto &unit : world.units)
+        if (unit.troop == UnitTroop::Mounted)
+            unit.weapon.windup_ticks = 7;
+    FlatNavigationService nav;
+    for (int tick = 0; tick < 40; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.regiments.front().melee_engaged);
+    float windup_distance = 0.f;
+    float max_turn = 0.f;
+    for (int tick = 0; tick < 100; ++tick) {
+        std::array<Pose, 14> before;
+        std::array<bool, 14> winding_up{};
+        for (size_t i = 0; i < before.size(); ++i) {
+            before[i] = world.units[i].pose;
+            winding_up[i] = std::ranges::any_of(world.attacks, [&](const auto &attack) {
+                return attack.source == world.units[i].id && !attack.projectile && attack.due_tick > world.tick;
+            });
+        }
+        REQUIRE(Step(world, {}, {}, nav));
+        for (size_t i = 0; i < before.size(); ++i) {
+            const auto pose = world.units[i].pose;
+            if (winding_up[i])
+                windup_distance += Distance(before[i].position, pose.position);
+            max_turn = std::max(max_turn, std::abs(std::remainder(pose.yaw - before[i].yaw, 2.f * Pi)));
+        }
+    }
+    CAPTURE(windup_distance);
+    CAPTURE(max_turn);
+    CHECK(windup_distance > .6f);
+    CHECK(max_turn < .25f);
+}
+
 TEST_CASE("combat.an_attacking_wedge_feeds_its_interior_ranks_into_contact") {
     auto scenario = test::Duel(28);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.sustained_melee = true;

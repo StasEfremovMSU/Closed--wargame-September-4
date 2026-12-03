@@ -769,3 +769,40 @@ TEST_CASE("terrain.granicus_has_a_traversable_ford_and_impassable_river_banks") 
     CHECK(nav.CanTraverse({{-22.f, 0.f, 0.f}, 0.f}, {{22.f, 0.f, 0.f}, 0.f}, {8.f, 8.f}));
     CHECK_FALSE(nav.CanTraverse({{-22.f, 42.f, 0.f}, 0.f}, {{22.f, 42.f, 0.f}, 0.f}, {8.f, 8.f}));
 }
+
+TEST_CASE("terrain.narva_has_a_connected_river_and_three_dry_approaches") {
+    using namespace battle;
+    const MarchField field{790, 510};
+    const auto areas = MarchTerrainAreas(MarchTerrain::Narva, field);
+    std::vector<Obstacle> water;
+    for (const auto &area : areas)
+        if (area.feature == TerrainFeature::River)
+            water.push_back(area);
+    REQUIRE(water.size() > 2);
+    std::ranges::sort(water, {}, &Obstacle::min_y);
+    CHECK(water.front().min_y == -field.HalfHeight());
+    CHECK(water.front().max_x < field.HalfWidth());
+    CHECK(water.back().max_x == field.HalfWidth());
+    CHECK(water.back().min_y > -field.HalfHeight());
+    for (size_t i = 1; i < water.size(); ++i) {
+        const auto &prior = water[i - 1];
+        const auto &next = water[i];
+        CHECK(next.min_y <= prior.max_y);
+        CHECK(std::min(prior.max_x, next.max_x) > std::max(prior.min_x, next.min_x));
+    }
+    const GridNavigationService navigation(areas, 2.5f, 317, 205, {-395, -255, 0});
+    for (const auto &band : water) {
+        CHECK(TerrainBlocksMovement(band));
+        CHECK_FALSE(navigation.CanTraverse({{band.min_x - 8.f, (band.min_y + band.max_y) * .5f, 0.f}, 0.f},
+                                            {{band.max_x + 8.f, (band.min_y + band.max_y) * .5f, 0.f}, 0.f},
+                                            {4.f, 4.f}));
+    }
+    CHECK(std::ranges::count(areas, TerrainFeature::RedoubtInterior, &Obstacle::feature) == 2);
+    CHECK(std::ranges::count(areas, TerrainFeature::RedoubtFrontBank, &Obstacle::feature) == 4);
+    CHECK(std::ranges::count(areas, TerrainFeature::RedoubtRamp, &Obstacle::feature) == 4);
+    CHECK_FALSE(navigation.CanTraverse({{-50.f, 188.f, 0.f}, 0.f}, {{25.f, 188.f, 0.f}, 0.f}, {14.f, 10.f}));
+    for (const float y : {-98.f, 0.f, 98.f})
+        CHECK(navigation.CanTraverse({{-74.f, y, 0.f}, 0.f}, {{115.f, y, 0.f}, 0.f}, {26.f, 14.f}));
+    for (const float y : {-53.f, 53.f})
+        CHECK(navigation.CanTraverse({{38.f, y, 0.f}, Pi}, {{7.f, y, 0.f}, Pi}, {20.f, 12.f}));
+}

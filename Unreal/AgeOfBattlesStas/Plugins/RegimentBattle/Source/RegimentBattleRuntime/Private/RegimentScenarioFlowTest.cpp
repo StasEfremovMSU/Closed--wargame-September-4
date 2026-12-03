@@ -1,26 +1,31 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "HAL/FileManager.h"
 #include "Layout/Children.h"
 #include "RegimentGameModules.h"
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionTutorial.h"
 #include "SRegimentMissionHud.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Text/STextBlock.h"
 
 namespace
 {
-bool HasCaption(const TSharedRef<SWidget>& Widget, const FString& Caption, bool bVisibleOnly = false)
+bool HasCaption(const TSharedRef<SWidget>& Widget, const FString& Caption, bool bVisibleOnly = false, bool bContains = false)
 {
     if (bVisibleOnly && !Widget->GetVisibility().IsVisible())
         return false;
-    if (Widget->GetType() == FName(TEXT("STextBlock")) &&
-        StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString() == Caption)
-        return true;
+    if (Widget->GetType() == FName(TEXT("STextBlock")))
+    {
+        const FString Text = StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString();
+        if (bContains ? Text.Contains(Caption) : Text == Caption)
+            return true;
+    }
     if (auto* Children = Widget->GetChildren())
         for (int32 Index = 0; Index < Children->Num(); ++Index)
-            if (HasCaption(Children->GetChildAt(Index), Caption, bVisibleOnly))
+            if (HasCaption(Children->GetChildAt(Index), Caption, bVisibleOnly, bContains))
                 return true;
     return false;
 }
@@ -121,27 +126,66 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->SetSetupStep(EStep::Launch);
     TestTrue(TEXT("Navigation cannot accidentally launch the old draft"), Hud->SetupStep == EStep::Scenario);
 
+    Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("A ready scenario has a direct launch action"), HasCaption(Hud, TEXT("Начать битву"), true));
+    TestTrue(TEXT("A ready scenario offers an editable copy directly"), HasCaption(Hud, TEXT("Создать копию"), true));
+    TestFalse(TEXT("A historical preview hides wizard navigation"), HasCaption(Hud, TEXT("2. Карта и цель"), true));
+    TestFalse(TEXT("A historical preview hides the template and its dimensions"),
+        HasCaption(Hud, TEXT("Шаблон карты"), true, true));
+    const auto HistoricalTerrain = Hud->PreviewedPreset().Terrain;
+    const auto HistoricalIdentity = Hud->PreviewedPreset().HistoricalIdentity;
+    TOptional<FMissionPreset> HistoricalLaunch;
+    Hud->OnStart = [&HistoricalLaunch](const FMissionPreset& Preset) { HistoricalLaunch = Preset; };
     Hud->AdvanceSetup();
-    TestTrue(TEXT("Applying continues to the battlefield"), Hud->SetupStep == EStep::Battlefield);
-    TestEqual(TEXT("Applying uses the selected scenario"), Hud->Draft.Name, Alternate->Name);
-    const float InitialWidth = Hud->Draft.Field.width_m;
-    Hud->Draft.Field.width_m += 20.f;
-    Hud->SetSetupStep(EStep::Scenario);
-    TestTrue(TEXT("Returning to the briefing refreshes edited terrain and deployment"),
-        Hud->ScenarioBriefingMap && Hud->ScenarioBriefingMap->Field.width_m == InitialWidth + 20.f);
-    Hud->Draft.Field.width_m = InitialWidth;
-    Hud->SetSetupStep(EStep::Deployment);
-    TestFalse(TEXT("Opening the deployment step does not build over thousands of figures"), Hud->DeploymentPreview.IsSet());
-    Hud->RefreshDeploymentPreview();
-    TestTrue(TEXT("The game deployment step checks and previews the current draft"), Hud->DeploymentPreview.IsSet());
-    Hud->Draft.Roster[0].StartX = 5000.f;
-    Hud->ClearPresetNotice();
-    TestFalse(TEXT("Editing invalidates the old preview snapshot"), Hud->DeploymentPreview.IsSet());
-    Hud->RefreshDeploymentPreview();
-    TestFalse(TEXT("An invalid new draft does not reuse old map geometry"), Hud->DeploymentPreview.IsSet());
-    TestTrue(TEXT("The deployment step names the invalid coordinate"),
-        Hud->DeploymentReport.ToString().Contains(TEXT("regiments[0].start_x")));
-    Hud->SetPreset(Draft);
+    TestTrue(TEXT("The primary action launches the selected scenario without entering the wizard"),
+        Hud->SetupStep == EStep::Scenario && HistoricalLaunch && HistoricalLaunch->HistoricalIdentity == HistoricalIdentity &&
+        HistoricalLaunch->StartsInBattle());
+    Hud->ChooseTerrain(battle::MarchTerrain::OpenField);
+    TestTrue(TEXT("An edit callback cannot change historical terrain"), Hud->Draft.Terrain == HistoricalTerrain);
+
+    Hud->SetModuleContext(TEXT("sengoku"), Draft);
+    Hud->PreviewScenario(*Alternate);
+    Hud->BriefingCopyName->SetText(FText::FromString(TEXT("Scenario Flow ") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    Hud->SavePresetCopy(true);
+    TestTrue(TEXT("The copy action opens the custom battlefield editor"), Hud->SetupStep == EStep::Battlefield);
+    TestTrue(TEXT("Creating a copy uses the previewed scenario"), Hud->Draft.Terrain == HistoricalTerrain);
+    const auto CopyId = Hud->Draft.EditableCopyId;
+    if (TestTrue(TEXT("Saving a historical scenario creates an editable copy"), CopyId.IsValid()))
+    {
+        const auto PresetDirectory = RegimentMissionPresets::Directory();
+        FMissionPreset Reloaded;
+        FText Error;
+        TestTrue(TEXT("The copy can be reloaded as a custom scenario"),
+            RegimentMissionPresets::Load(PresetDirectory, CopyId, Reloaded, Error) && !Reloaded.IsReadOnly());
+        IFileManager::Get().Delete(*(PresetDirectory / (CopyId.ToString(EGuidFormats::Digits) + TEXT(".json"))));
+        TestFalse(TEXT("The copy drops the historical identity and read-only state"), Hud->Draft.IsReadOnly());
+        FMissionPreset Original;
+        TestTrue(TEXT("The built-in remains read-only"), RegimentMissionPresets::LoadBuiltIn(HistoricalIdentity, Original) &&
+            Original.IsReadOnly() && Original.Terrain == HistoricalTerrain);
+        const float InitialWidth = Hud->Draft.Field.width_m;
+        auto Field = Hud->Draft.Field;
+        Field.width_m += 20.f;
+        Hud->ChooseFieldSize(Field);
+        Hud->SetSetupStep(EStep::Scenario);
+        TestTrue(TEXT("Returning to the briefing refreshes the edited copy"),
+            Hud->ScenarioBriefingMap && Hud->ScenarioBriefingMap->Field.width_m == InitialWidth + 20.f);
+        Hud->SetSetupStep(EStep::Deployment);
+        TestFalse(TEXT("Opening the deployment editor is lazy"), Hud->DeploymentPreview.IsSet());
+        Hud->RefreshDeploymentPreview();
+        TestTrue(TEXT("The deployment editor previews the editable copy"), Hud->DeploymentPreview.IsSet());
+        Hud->Draft.Roster[0].StartX = 5000.f;
+        Hud->ClearPresetNotice();
+        TestFalse(TEXT("Editing invalidates the old preview snapshot"), Hud->DeploymentPreview.IsSet());
+        Hud->RefreshDeploymentPreview();
+        TestFalse(TEXT("An invalid new draft does not reuse old map geometry"), Hud->DeploymentPreview.IsSet());
+        TestTrue(TEXT("The deployment step names the invalid coordinate"),
+            Hud->DeploymentReport.ToString().Contains(TEXT("regiments[0].start_x")));
+    }
+
+    FMissionPreset Custom;
+    if (!TestTrue(TEXT("The custom scenario is available"), RegimentGameModules::OpenPlayable(FStringView{}, Custom)))
+        return false;
+    Hud->SetModuleContext(FString(), Custom);
     Hud->SetSetupStep(EStep::Launch);
     Hud->SlatePrepass(1.f);
     TestTrue(TEXT("Starting mode is on its own step"), HasCaption(Hud, TEXT("Способ начала")));
@@ -151,7 +195,7 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     {
         StartsOnPositions.Add(Preset.StartsInBattle());
     };
-    Hud->SetPreset(Draft);
+    Hud->SetPreset(Custom);
     Hud->Draft.bDirectDeployment = false;
     Hud->AdvanceSetup();
     Hud->Draft.bDirectDeployment = true;
@@ -163,7 +207,7 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         TestTrue(TEXT("Direct opening starts on the chosen positions"), StartsOnPositions[1]);
     }
 
-    Hud->SetSetupStep(EStep::Scenario);
+    Hud->SetModuleContext(TEXT("sengoku"), Draft);
     TOptional<FMissionPreset> Archived;
     Hud->OnReturnToModules = [&Hud, &Archived](const FMissionPreset& Preset)
     {
@@ -184,6 +228,19 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     const auto Artillery = Hud->MakeEraTroopCatalogue();
     TestTrue(TEXT("Light and heavy field guns have actual separate catalogue rows"),
         HasCaption(Artillery, TEXT("6-фунтовая конная пушка")) && HasCaption(Artillery, TEXT("12-фунтовая пушка")));
+    const auto FrenchRoster = Hud->MakeRosterTable(0);
+    TestTrue(TEXT("Napoleonic counts use actual troop types"),
+        HasCaption(FrenchRoster, TEXT("Гренадеры"), true) && HasCaption(FrenchRoster, TEXT("Линейная пехота"), true) &&
+        HasCaption(FrenchRoster, TEXT("Стрелки"), true));
+    TestFalse(TEXT("Napoleonic counts are not grouped by bayonets"), HasCaption(FrenchRoster, TEXT("Штыки"), true));
+    FMissionPreset Prussian = Hud->Draft;
+    Prussian.Era.BlueFaction = TEXT("prussia");
+    Hud->SetPreset(Prussian);
+    FrenchRoster->SlatePrepass(1.f);
+    TestTrue(TEXT("Changing faction updates the real infantry category"),
+        HasCaption(FrenchRoster, TEXT("Прусский ландвер"), true));
+    TestFalse(TEXT("One count column never keeps the previous faction's label"),
+        HasCaption(FrenchRoster, TEXT("Линейная пехота"), true));
     TestTrue(TEXT("Era switches archive the former draft before loading"), Archived.IsSet() &&
         Archived->Era.Id == TEXT("sengoku") && !Archived->bDirectDeployment);
     TestTrue(TEXT("The switched catalogue exposes the new era's opening battle"),
@@ -201,6 +258,9 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->PreviewCampaignStage(0, 0);
     TestTrue(TEXT("Opening a campaign stage presents its briefing first"),
         Hud->CampaignPreview.IsSet() && Hud->CampaignBriefingMap.IsSet());
+    Hud->SlatePrepass(1.f);
+    TestFalse(TEXT("A campaign briefing hides the template and its dimensions"),
+        HasCaption(Hud, TEXT("Шаблон карты"), true, true));
     TestEqual(TEXT("Viewing the stage never launches the mission"), Launches, 0);
     Hud->LaunchCampaignStage();
     TestEqual(TEXT("The launch action starts the selected campaign stage"), Launches, 1);

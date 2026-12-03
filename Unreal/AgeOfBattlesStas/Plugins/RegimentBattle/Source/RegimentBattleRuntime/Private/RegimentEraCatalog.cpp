@@ -347,6 +347,36 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
         {
             return Data.Invalid(TEXT("ammunition"), TEXT("requires a ranged weapon"));
         }
+        if (Data.Json.HasField(TEXT("secondary_firearm")))
+        {
+            if (Troop.Platform != battle::BattlePlatform::None || Troop.RangedWeapon != battle::RangedWeapon::None ||
+                Data.Json.HasField(TEXT("mounted_javelin")))
+                return Data.Invalid(TEXT("secondary_firearm"), TEXT("requires a melee troop without another projectile weapon"));
+            const TSharedPtr<FJsonObject>* FirearmObject;
+            if (!Data.Object(TEXT("secondary_firearm"), FirearmObject))
+                return false;
+            const FManifestObject Firearm{**FirearmObject, Path + TEXT(".secondary_firearm"), Root.Error};
+            FRegimentEraFirearm Sidearm;
+            if (Troop.Cavalry != battle::CavalryClass::None)
+            {
+                FString Kind;
+                if (!Firearm.Id(TEXT("kind"), Kind) || !Firearm.DisplayText(TEXT("name"), Sidearm.Name, MaxNameLength))
+                    return false;
+                if (Kind == TEXT("carbine"))
+                    Sidearm.Kind = ERegimentFirearmKind::Carbine;
+                else if (Kind == TEXT("pistol"))
+                    Sidearm.Kind = ERegimentFirearmKind::Pistol;
+                else
+                    return Firearm.Invalid(TEXT("kind"), TEXT("expected carbine or pistol for mounted troops"));
+            }
+            int32 Stock;
+            if (!ReadWeapon(Firearm, Sidearm.Weapon) || !Firearm.Integer(TEXT("ammunition"), 1, 1000, Stock))
+                return false;
+            if (Sidearm.Weapon.range <= Troop.Weapon.range)
+                return Firearm.Invalid(TEXT("range"), TEXT("must exceed the melee weapon's reach"));
+            Sidearm.Ammunition = static_cast<uint32>(Stock);
+            Troop.SecondaryFirearm = Sidearm;
+        }
         if (Data.Json.HasField(TEXT("mounted_javelin")))
         {
             if (Troop.Cavalry != battle::CavalryClass::Light || Troop.RangedWeapon != battle::RangedWeapon::None)
@@ -479,7 +509,7 @@ bool ReadInfantryProfiles(const FManifestObject& Data, const TMap<FString, FRegi
             if (!Profile.Id(TEXT("pilum"), PilumRef))
                 return false;
             const auto* Pilum = Archetypes.Find(PilumRef);
-            if (bRanged || !Pilum || Pilum->RangedWeapon != battle::RangedWeapon::Javelin ||
+            if (bRanged || Troop->SecondaryFirearm || !Pilum || Pilum->RangedWeapon != battle::RangedWeapon::Javelin ||
                 Pilum->Cavalry != battle::CavalryClass::None || Pilum->Platform != battle::BattlePlatform::None)
                 return Profile.Invalid(TEXT("pilum"), TEXT("expected a throwing profile for formed infantry"));
             Entry.Pilum = *Pilum;
@@ -540,7 +570,11 @@ bool ReadFactions(const FManifestObject& Root, const TMap<FString, FRegimentEraT
             if (Role == int32(ERegimentEraRole::Mounted) && Troop.Cavalry == battle::CavalryClass::None)
                 Troop.Cavalry = LegacyCavalryClass(Ref);
             if (Role == int32(ERegimentEraRole::Archers) && Troop.RangedWeapon == battle::RangedWeapon::None)
+            {
+                if (Troop.SecondaryFirearm)
+                    return Troops.Invalid(Key, TEXT("a secondary firearm requires a melee role"));
                 Troop.RangedWeapon = battle::RangedWeapon::Bow;
+            }
             if (Troop.Platform != battle::BattlePlatform::None ||
                 (Troop.Cavalry != battle::CavalryClass::None) != (Role == int32(ERegimentEraRole::Mounted)) ||
                 (Troop.RangedWeapon != battle::RangedWeapon::None) != (Role == int32(ERegimentEraRole::Archers)))

@@ -173,6 +173,117 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
         const std::map<UnitId, UnitId> expected{{{1}, {24}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}}};
         CHECK(shots() == expected);
     }
+    SUBCASE("a clear section cannot fire through cover in front of one file") {
+        const auto p = first_file.pose.position;
+        world.scenario.obstacles.push_back({p.x + .4f, p.y - .3f, p.x + .6f, p.y + .3f, true});
+        const auto targets = shots();
+        CHECK(targets.contains(first_center.id));
+        CHECK_FALSE(targets.contains(first_file.id));
+    }
+}
+
+TEST_CASE("combat.bow_files_use_their_own_clear_lanes_beside_a_blocked_center") {
+    auto scenario = test::Duel(5);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{1})
+            continue;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.weapon.range = 30.f;
+        unit.ammunition = 3;
+    }
+    // At x=-9.5, cover the center file's full view while leaving the outer files clear.
+    scenario.obstacles.push_back({-9.6f, -.3f, -9.4f, .3f, true});
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(created.value, launches);
+    const auto fires = [&](UnitId id) {
+        return std::ranges::any_of(launches, [&](const auto &event) {
+            return event.source == id && event.projectile;
+        });
+    };
+    CHECK(fires({1}));
+    CHECK(fires({5}));
+    CHECK_FALSE(fires({3}));
+}
+
+TEST_CASE("combat.loose_bow_ranks_loft_over_their_own_files_at_moderate_range") {
+    auto scenario = test::Duel(4);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    auto &bows = scenario.regiments[0];
+    bows.formation.columns = 2;
+    bows.loose_skirmish = true;
+    scenario.units.resize(5);
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{1})
+            continue;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.weapon.range = 60.f;
+        unit.ammunition = 3;
+    }
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &target = *FindUnit(world, {5});
+    target.pose.position.y = FindUnit(world, {3})->pose.position.y;
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    CHECK(std::ranges::any_of(launches, [](const auto &event) {
+        return event.source == UnitId{3} && event.target == UnitId{5} && event.projectile && event.high_arc;
+    }));
+}
+
+TEST_CASE("combat.a_dragoon_uses_only_its_own_stock_and_keeps_its_blade") {
+    auto scenario = test::Duel(2);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.linear_infantry = true;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{1})
+            continue;
+        unit.troop = UnitTroop::Mounted;
+        unit.cavalry = CavalryClass::Light;
+        unit.weapon = {3.f, 2.1f, 19, 4};
+        unit.ranged_weapon = RangedWeapon::Musket;
+        unit.ranged_attack = WeaponSpec{9.f, 45.f, 320, 8, 350.f, .45f};
+        unit.ammunition = unit.id == UnitId{1} ? 1 : 8;
+    }
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &first = *FindUnit(world, {1});
+    auto &neighbor = *FindUnit(world, {2});
+    const auto launch = [&] {
+        std::vector<BattleEvent> events;
+        BuildCombatEvents(world, events);
+        CommitCombatEvents(world, events);
+        return events;
+    };
+    const auto fire_from = [](const auto &events, UnitId id) {
+        return std::ranges::any_of(events, [&](const auto &event) {
+            return event.source == id && event.projectile;
+        });
+    };
+    CHECK(fire_from(launch(), first.id));
+    CHECK(first.ammunition_remaining == 0);
+    CHECK(first.ready_tick == 0);
+    CHECK(first.ranged_ready_tick == 320);
+    CHECK(neighbor.ammunition_remaining == 7);
+    world.tick = 320;
+    const auto second = launch();
+    CHECK_FALSE(fire_from(second, first.id));
+    CHECK(fire_from(second, neighbor.id));
+    CHECK(neighbor.ammunition_remaining == 6);
+
+    ++world.tick;
+    FindUnit(world, {3})->pose.position = first.pose.position + Vec3{1.f, 0.f, 0.f};
+    const auto melee = launch();
+    CHECK(std::ranges::any_of(melee, [&](const auto &event) {
+        return event.source == first.id && !event.projectile && event.target == UnitId{3};
+    }));
+    CHECK(first.ammunition_remaining == 0);
 }
 
 TEST_CASE("combat.muskets_hold_fire_when_a_friendly_regiment_spans_the_lane") {

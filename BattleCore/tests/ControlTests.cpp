@@ -1141,3 +1141,33 @@ TEST_CASE("control.parry_cancels_one_frontal_melee_hit_and_allows_a_counter") {
         }));
     }
 }
+
+TEST_CASE("control.a_panicking_rear_rank_formation_flees_at_its_own_pace") {
+    auto scenario = OfficerDuel();
+    scenario.rules.regiment_tactics = true;
+    scenario.field_bounds = TerrainFieldBounds{24.f, 18.f};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    REQUIRE(SetExternalPose(world, {1}, RearRankCommandPost(regiment), world.tick) == Status::Ok);
+    auto follow = Follow({1}, regiment.id);
+    follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    Command creep;
+    creep.kind = CommandKind::MoveControlledUnit;
+    creep.unit = {1};
+    creep.velocity = {.08f, 0.f, 0.f};
+    creep.rear_rank_march = true;
+    REQUIRE(ApplyControlCommand(world, creep) == Status::Ok);
+    REQUIRE(FindUnit(world, {1})->rear_rank_march);
+
+    regiment.panic = regiment.cannot_rally = true;
+    regiment.rout_direction = {-1.f, 0.f, 0.f};
+    const auto start = regiment.pose.position;
+    const GridNavigationService navigation({}, 1.f, 49, 37, {-24, -18, 0});
+    for (int tick = 0; tick < 60; ++tick)
+        REQUIRE(Step(world, {}, {}, navigation));
+    CHECK(regiment.pose.position.x < start.x - 2.f);
+}

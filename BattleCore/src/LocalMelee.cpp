@@ -1171,12 +1171,22 @@ void LocalMelee::AdvanceSupport(UnitState &u, const UnitState &lead, const Regim
 }
 
 void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const MountedContact &contact, float dt) const {
-    if (HoldForWindup(u))
-        return;
-    const auto *target = StrikeTarget(u, r.team);
+    const auto *windup = WindupTarget(u);
+    const auto *target = windup ? windup : StrikeTarget(u, r.team);
     const float spacing = r.formation.spacing_m;
     const float leash = std::clamp(5.f * spacing, 4.f, 8.f);
-    const float stride = u.speed * .85f * dt;
+    const float stride = u.speed * (windup ? .55f : .85f) * dt;
+    const float yaw = u.pose.yaw;
+    const float turn = 3.2f * dt * HorseCavalryTuning(u).turn_scale;
+    const auto limit_facing = [&] {
+        u.pose.yaw = yaw + std::clamp(std::remainder(u.pose.yaw - yaw, 2.f * Pi), -turn, turn);
+    };
+    const auto move = [&](Vec3 goal, float step, bool detour) {
+        if (!MoveTowards(u, goal, step, detour ? dt : 0.f, detour))
+            return false;
+        limit_facing();
+        return true;
+    };
     if (!target) {
         // A settled shoulder is only a circulation waypoint. A live opponent just outside
         // weapon reach should draw the rider into contact even if its nominal rank did not move.
@@ -1190,7 +1200,7 @@ void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const Moun
                 const auto goal = u.pose.position + offset * (1.f - FightingDistance(u, *nearby) / distance);
                 if (Distance(goal, u.slot.position) <= leash) {
                     const auto heading = u.contact_travel;
-                    if (MoveTowards(u, goal, stride, dt, true))
+                    if (move(goal, stride, true))
                         return;
                     u.contact_travel = heading;
                 }
@@ -1199,11 +1209,11 @@ void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const Moun
     }
     const float clearance = BodyRadius(u) + contact.body_radius + .24f;
     const float lane = Dot(u.slot.position - contact.centre, contact.right);
-    const float side = std::abs(lane) > .20f * spacing ? (lane < 0.f ? -1.f : 1.f)
-                                                       : ((u.id.value & 1u) ? -1.f : 1.f);
-    // Files on the same half take the same shoulder instead of crossing lanes.
-    const float turn = side;
-    const float shoulder = std::clamp(lane + turn * std::max(.85f * spacing, clearance),
+    const float nominal_lane = Dot(u.slot.position - r.pose.position, Right(r.pose.yaw));
+    // Keep the side of the rider's own file as the enemy moves or changes facing.
+    const float side = std::abs(nominal_lane) > .20f * spacing ? (nominal_lane < 0.f ? -1.f : 1.f)
+                                                               : ((u.id.value & 1u) ? -1.f : 1.f);
+    const float shoulder = std::clamp(lane + side * std::max(.85f * spacing, clearance),
                                      -contact.half_width - clearance, contact.half_width + clearance);
     auto goal = contact.centre + contact.right * shoulder -
                 contact.forward * (contact.front_depth + clearance);
@@ -1212,24 +1222,25 @@ void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const Moun
     goal = u.slot.position + offset * (distance > leash ? leash / distance : 1.f);
     if (Distance(u.pose.position, goal) < .30f * spacing) {
         // Continue around the shoulder instead of settling at a fixed melee post.
-        const auto tangent = contact.right * turn;
+        const auto tangent = contact.right * side;
         auto next = u.pose.position + tangent * (.8f * spacing) + contact.forward * (.65f * spacing);
-        if (Distance(next, u.slot.position) <= leash && MoveTowards(u, next, stride, dt, true))
+        if (Distance(next, u.slot.position) <= leash && move(next, stride, true))
             return;
     }
-    if (MoveTowards(u, goal, stride, dt, true))
+    if (move(goal, stride, true))
         return;
     // If noses and flanks are blocked, open space behind the rider before circling.
     // The swept collision still applies to every candidate.
-    const auto fallback = u.pose.position + contact.right * (turn * .7f * spacing) -
+    const auto fallback = u.pose.position + contact.right * (side * .7f * spacing) -
         contact.forward * (1.1f * spacing);
-    if (Distance(fallback, u.slot.position) <= leash &&
-        MoveTowards(u, fallback, stride * .75f, 0.f)) {
+    if (Distance(fallback, u.slot.position) <= leash && move(fallback, stride * .75f, false)) {
         u.contact_travel = Forward(u.pose.yaw);
         return;
     }
-    if (target)
+    if (target) {
         Face(u, target->pose.position);
+        limit_facing();
+    }
 }
 
 void LocalMelee::AdvanceEscort(UnitState &member, Pose station, float speed, float dt) const {
