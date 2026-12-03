@@ -16,6 +16,9 @@ struct FRegimentPresentationCounts
     int32 Proxy = 0;
     int32 Culled = 0;
     int32 Regiments = 0;
+    int32 ArchivedFallen = 0;
+    int32 FallenInstances = 0;
+    bool bKeepFallen = false;
 };
 
 struct FRegimentPresentationProfile
@@ -23,6 +26,7 @@ struct FRegimentPresentationProfile
     double VisibilityMs = 0.0;
     double InstanceSubmitMs = 0.0;
     double ProjectilesMs = 0.0;
+    double FallenMs = 0.0;
     double HudMs = 0.0;
     int32 MassUpdates = 0;
     int32 MassUnchanged = 0;

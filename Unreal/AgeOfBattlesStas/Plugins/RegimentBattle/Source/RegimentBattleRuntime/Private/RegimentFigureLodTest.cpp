@@ -3,8 +3,74 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentFigureLod.h"
 #include "RegimentFallenPresentation.h"
+#include "RegimentFallenArchive.h"
 #include "RegimentAncientFigures.h"
 #include "RegimentInstanceUpdates.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SceneComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Misc/ScopeExit.h"
+#include "StaticMeshResources.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFallenArchiveTest, "RegimentBattle.Presentation.PersistentFallen",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFallenArchiveTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("A world for real instance components"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    if (!TestNotNull(TEXT("A battlefield actor owns the batches"), Owner))
+        return false;
+    auto* Root = NewObject<USceneComponent>(Owner);
+    Owner->SetRootComponent(Root);
+    Root->RegisterComponent();
+    ON_SCOPE_EXIT { Root->DestroyComponent(); };
+
+    FRegimentFallenArchive Archive;
+    ON_SCOPE_EXIT { Archive.Destroy(); };
+    constexpr int32 Losses = 6000;
+    for (int32 Index = 0; Index < Losses; ++Index)
+        Archive.Add({200. * (Index % 100), 200. * (Index / 100), 40.}, .4 * Index,
+            Index % 2, Index % 5 == 0);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr);
+    TestEqual(TEXT("Off archives casualties without allocating corpse instances"), Archive.RenderedCount(), 0);
+    TestEqual(TEXT("Old casualties can be recovered when switching the mode on"), Archive.Count(), Losses);
+    Archive.SetEnabled(true);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr);
+    TestEqual(TEXT("Every mass-casualty silhouette gets a real instance"), Archive.RenderedCount(), Losses);
+
+    TArray<UInstancedStaticMeshComponent*> Batches;
+    Owner->GetComponents(Batches);
+    TestEqual(TEXT("The load is only four shared corpse components"), Batches.Num(), 4);
+    for (const auto* Batch : Batches)
+    {
+        const auto* Mesh = Batch->GetStaticMesh().Get();
+        if (TestNotNull(TEXT("A real static corpse mesh backs each batch"), Mesh))
+        {
+            TestEqual(TEXT("The persistent figure has a lower detail mesh"), Mesh->GetNumLODs(), 2);
+            TestTrue(TEXT("Distant bodies are cheap"), Mesh->GetNumTriangles(1) <= 400 &&
+                Mesh->GetNumTriangles(1) < Mesh->GetNumTriangles(0));
+        }
+        TestFalse(TEXT("The corpse components have no tick"), Batch->IsComponentTickEnabled());
+        TestEqual(TEXT("Corpses do not collide"), Batch->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+    }
+    Archive.SetEnabled(false);
+    TestEqual(TEXT("Toggling off hides existing bodies immediately"), Archive.RenderedCount(), 0);
+    Archive.Add({145., 235., 40.}, 0., 0, false);
+    Archive.SetEnabled(true);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr);
+    TestEqual(TEXT("Old and new bodies are visible exactly once"), Archive.RenderedCount(), Losses + 1);
+    Archive.Destroy();
+    TestEqual(TEXT("Restart discards the old battlefield's losses"), Archive.Count(), 0);
+    TestEqual(TEXT("Restart releases all instances"), Archive.RenderedCount(), 0);
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFigureLodBudgetTest, "RegimentBattle.Presentation.FigureBudget",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

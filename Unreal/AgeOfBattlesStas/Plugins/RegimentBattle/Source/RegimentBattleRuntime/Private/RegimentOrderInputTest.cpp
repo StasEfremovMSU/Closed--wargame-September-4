@@ -28,6 +28,16 @@ bool FRegimentOfficerTargetInputTest::RunTest(const FString&)
         RegimentOrderCommandTier(Order::GroupLine) == 2 && RegimentOrderCommandTier(Order::GeneralReinforce) == 3);
     TestTrue(TEXT("Immediate orders do not arm the picker"),
         RegimentOrderTarget(Order::Hold) == Target::None && RegimentOrderTarget(Order::CeaseFire) == Target::None);
+    TestTrue(TEXT("The maneuver hotkey opens the map for generals and keeps the group maneuver for group commanders"),
+        RegimentHigherManeuverShortcut(3) == Order::GeneralAdvanceLine &&
+        RegimentUsesOrderOverview(3, RegimentHigherManeuverShortcut(3)) &&
+        RegimentHigherManeuverShortcut(2) == Order::GroupManeuver &&
+        !RegimentUsesOrderOverview(2, RegimentHigherManeuverShortcut(2)));
+    TestTrue(TEXT("Terrain and frontage orders use the map while immediate orders and enemy picking keep the officer view"),
+        RegimentUsesOrderOverview(3, Order::GeneralDefend) && RegimentUsesOrderOverview(3, Order::GeneralReinforce) &&
+        RegimentUsesOrderOverview(3, Order::GeneralWithdraw) && RegimentUsesOrderOverview(3, Order::GeneralAllAdvance) &&
+        RegimentUsesOrderOverview(3, Order::Maneuver) && !RegimentUsesOrderOverview(1, Order::Maneuver) &&
+        !RegimentUsesOrderOverview(3, Order::Hold) && !RegimentUsesOrderOverview(3, Order::GeneralMainAttack));
     return true;
 }
 #endif

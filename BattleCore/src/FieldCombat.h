@@ -3,6 +3,7 @@
 #include "battle/World.h"
 
 namespace battle {
+inline constexpr float RegimentSightRange = 60.f;
 void UpdateFieldPosture(World &);
 bool ChargeReady(const World &, const RegimentState &, const UnitState &, const UnitState &);
 void RegisterCharge(World &, RegimentState &);

@@ -1,0 +1,152 @@
+#include "RegimentFallenArchive.h"
+
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/Actor.h"
+#include "Misc/ConfigCacheIni.h"
+#include "RegimentAncientFigures.h"
+
+namespace RegimentFallenSettings
+{
+namespace
+{
+constexpr const TCHAR* Section = TEXT("RegimentPresentation");
+constexpr const TCHAR* Key = TEXT("KeepFallen");
+
+bool& Choice()
+{
+    static bool bKeep = []
+    {
+        bool bValue = false;
+        if (GConfig && !GGameUserSettingsIni.IsEmpty())
+            GConfig->GetBool(Section, Key, bValue, GGameUserSettingsIni);
+        return bValue;
+    }();
+    return bKeep;
+}
+}
+
+bool KeepFallen()
+{
+    return Choice();
+}
+
+void SetKeepFallen(bool bKeep)
+{
+    Choice() = bKeep;
+    if (GConfig && !GGameUserSettingsIni.IsEmpty())
+    {
+        GConfig->SetBool(Section, Key, bKeep, GGameUserSettingsIni);
+        GConfig->Flush(false, GGameUserSettingsIni);
+    }
+}
+}
+
+bool FRegimentFallenArchive::SetEnabled(bool bKeep)
+{
+    if (bEnabled == bKeep)
+        return false;
+    bEnabled = bKeep;
+    bNeedsPresent = bKeep;
+    if (!bEnabled)
+        RemoveComponents();
+    return true;
+}
+
+void FRegimentFallenArchive::Add(const FVector& Location, double Yaw, int32 Side, bool bMounted)
+{
+    Placements[int32(bMounted)][Side].Add({FVector3f(Location), float(Yaw)});
+    bNeedsPresent = true;
+}
+
+void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
+    UMaterialInterface* Blue, UMaterialInterface* Orange)
+{
+    if (!bEnabled || !bNeedsPresent)
+        return;
+    bNeedsPresent = false;
+    for (int32 Type = 0; Type < Types; ++Type)
+        for (int32 Side = 0; Side < Sides; ++Side)
+        {
+            const auto& Poses = Placements[Type][Side];
+            if (Poses.IsEmpty())
+                continue;
+            auto* Component = Components[Type][Side].Get();
+            if (!Component)
+            {
+                auto& Mesh = Meshes[Type];
+                if (!Mesh)
+                    Mesh.Reset(MakeRegimentAncientMesh(Owner, BuildRegimentArchivedFallen(Type != 0), Base, PaintSlots[Type]));
+                if (!Mesh)
+                    continue;
+                Component = NewObject<UInstancedStaticMeshComponent>(&Owner);
+                Owner.AddInstanceComponent(Component);
+                Component->SetupAttachment(Owner.GetRootComponent());
+                Component->SetStaticMesh(Mesh.Get());
+                Component->SetCastShadow(false);
+                Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Component->SetCanEverAffectNavigation(false);
+                Component->SetMobility(EComponentMobility::Movable);
+                Component->PrimaryComponentTick.bCanEverTick = false;
+                if (auto* Paint = Side == 0 ? Blue : Orange; Paint && PaintSlots[Type] != INDEX_NONE)
+                    Component->SetMaterial(PaintSlots[Type], Paint);
+                Component->RegisterComponent();
+                Components[Type][Side] = Component;
+            }
+            const int32 Uploaded = Component->GetInstanceCount();
+            if (Uploaded < Poses.Num())
+            {
+                // Settled bodies never change transforms. Unreal handles culling and mesh LOD on these instances.
+                TArray<FTransform> Added;
+                Added.Reserve(Poses.Num() - Uploaded);
+                for (int32 Index = Uploaded; Index < Poses.Num(); ++Index)
+                {
+                    const auto& Pose = Poses[Index];
+                    Added.Emplace(FQuat(FVector::UpVector, Pose.Yaw), FVector(Pose.Location));
+                }
+                Component->AddInstances(Added, false, true, false);
+            }
+        }
+}
+
+int32 FRegimentFallenArchive::Count() const
+{
+    int32 Result = 0;
+    for (const auto& Teams : Placements)
+        for (const auto& Poses : Teams)
+            Result += Poses.Num();
+    return Result;
+}
+
+int32 FRegimentFallenArchive::RenderedCount() const
+{
+    int32 Result = 0;
+    for (const auto& Teams : Components)
+        for (const auto& Entry : Teams)
+            if (const auto* Component = Entry.Get())
+                Result += Component->GetInstanceCount();
+    return Result;
+}
+
+void FRegimentFallenArchive::RemoveComponents()
+{
+    for (auto& Teams : Components)
+        for (auto& Entry : Teams)
+        {
+            if (auto* Component = Entry.Get())
+                Component->DestroyComponent();
+            Entry.Reset();
+        }
+}
+
+void FRegimentFallenArchive::Destroy()
+{
+    RemoveComponents();
+    for (auto& Mesh : Meshes)
+        Mesh.Reset();
+    for (auto& Teams : Placements)
+        for (auto& Poses : Teams)
+            Poses.Empty();
+    bEnabled = false;
+    bNeedsPresent = false;
+}

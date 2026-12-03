@@ -24,7 +24,7 @@ bool FRegimentBattlefieldGrassTest::RunTest(const FString&)
     const auto Hill = battle::MarchHill(T::Hill, SmallField);
     const auto Grass = BuildRegimentGrassTransforms(T::Hill, SmallField, &Hill.value(), Areas);
     const auto Repeated = BuildRegimentGrassTransforms(T::Hill, SmallField, &Hill.value(), Areas);
-    TestTrue(TEXT("The meadow receives ample grass"), Grass.Num() > 850);
+    TestTrue(TEXT("The meadow receives ample grass"), Grass.Num() > 650);
     TestEqual(TEXT("Repeat generation yields the same count"), Repeated.Num(), Grass.Num());
 
     bool bRaised = false;
@@ -47,6 +47,21 @@ bool FRegimentBattlefieldGrassTest::RunTest(const FString&)
     }
     TestTrue(TEXT("Grass follows the rising terrain"), bRaised);
 
+    auto RenderedGround = BuildRegimentGroundMesh(nullptr, 6000.0, 3800.0, {});
+    for (const int32 Id : RenderedGround.VertexIndicesItr())
+    {
+        const auto Point = RenderedGround.GetVertex(Id);
+        RenderedGround.SetVertex(Id, FVector(Point.X, Point.Y, 125.0 + Point.X * .012));
+    }
+    const auto SurveyGrass = BuildRegimentGrassTransforms(T::Borodino, SmallField, nullptr, {}, {}, &RenderedGround);
+    TestTrue(TEXT("The surveyed meadow received grass"), !SurveyGrass.IsEmpty());
+    for (const auto& Tuft : SurveyGrass)
+    {
+        const double Depth = 125.0 + Tuft.GetLocation().X * .012 - Tuft.GetLocation().Z;
+        if (Depth < 0.0 || Depth > 7.0)
+            return TestTrue(TEXT("Grass roots sit just inside the rendered triangles"), false);
+    }
+
     const auto RiverAreas = battle::MarchTerrainAreas(T::River, SmallField);
     const auto River = BuildRegimentGrassTransforms(T::River, SmallField, nullptr, RiverAreas);
     TestTrue(TEXT("Grass grows on the river meadows"), !River.IsEmpty());
@@ -57,21 +72,36 @@ bool FRegimentBattlefieldGrassTest::RunTest(const FString&)
     for (const auto Winter : {T::Peipus, T::Narva})
         TestTrue(TEXT("Snow and ice have no green grass"),
             BuildRegimentGrassTransforms(Winter, {600, 400}, nullptr, {}).IsEmpty());
+    TestTrue(TEXT("Fraustadt's winter terrain also stays clear of green grass"),
+        BuildRegimentGrassTransforms(T::Fraustadt, {600, 400}, nullptr, {}).IsEmpty());
     const auto Large = BuildRegimentGrassTransforms(T::Waterloo, {600, 400}, nullptr, {});
-    TestTrue(TEXT("A large battlefield stays under the 12,000-clump budget"),
-        Large.Num() > 9000 && Large.Num() <= 12000);
+    TestTrue(TEXT("A large battlefield has gaps and stays under the 12,000-clump budget"),
+        Large.Num() > 6500 && Large.Num() < 11000);
     TestTrue(TEXT("Grass is culled outside the near camera view"), RegimentGrassCullDistanceCm <= 5200);
+    const auto Details = BuildRegimentMeadowDetails(T::Waterloo, Large, {});
+    TestTrue(TEXT("Grassland has sparse, budgeted seed heads"),
+        Details.SeedHeads.Num() > 100 && Details.SeedHeads.Num() <= 720);
+    TestTrue(TEXT("Warm terrain receives a small batch of butterflies"),
+        Details.Butterflies.Num() > 10 && Details.Butterflies.Num() <= 48);
+    TestTrue(TEXT("Autumn Borodino receives seed heads with no butterflies"),
+        BuildRegimentMeadowDetails(T::Borodino, Large, {}).Butterflies.IsEmpty() &&
+        !BuildRegimentMeadowDetails(T::Borodino, Large, {}).SeedHeads.IsEmpty());
+    const battle::Obstacle Flood{-310.f, -210.f, 310.f, 210.f, true, F::River};
+    const auto Wet = BuildRegimentMeadowDetails(T::Waterloo, Large, {&Flood, 1});
+    TestTrue(TEXT("The meadow detail layer skips flooded ground"),
+        Wet.Butterflies.IsEmpty() && Wet.SeedHeads.IsEmpty());
 
     auto* Material = LoadObject<UMaterialInterface>(nullptr,
-        TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMeadow.M_RegimentMeadow"));
     if (!TestNotNull(TEXT("The bundled grass material is available"), Material))
         return false;
     UStaticMesh* Mesh = MakeRegimentGrassMesh(*GetTransientPackage(), *Material);
     if (!TestNotNull(TEXT("The single opaque tuft mesh builds"), Mesh))
         return false;
     const auto& Lods = Mesh->GetRenderData()->LODResources;
-    return TestTrue(TEXT("Each clump uses one section and at most 16 triangles"),
+    return TestTrue(TEXT("The single-section clump covers a metre with varied silhouettes under a low triangle budget"),
         Lods.Num() == 1 && Lods[0].Sections.Num() == 1 &&
-        Lods[0].GetNumTriangles() > 0 && Lods[0].GetNumTriangles() <= 16);
+        Lods[0].GetNumTriangles() >= 20 && Lods[0].GetNumTriangles() <= 28 &&
+        Mesh->GetBounds().BoxExtent.X >= 55.0 && Mesh->GetBounds().BoxExtent.Z >= 28.0);
 }
 #endif

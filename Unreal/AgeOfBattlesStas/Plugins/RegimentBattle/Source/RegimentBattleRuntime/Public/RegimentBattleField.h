@@ -76,6 +76,17 @@ constexpr ERegimentOrderTarget RegimentOrderTarget(ERegimentPlayerOrder Order)
     }
 }
 
+constexpr ERegimentPlayerOrder RegimentHigherManeuverShortcut(int32 CommandTier)
+{
+    return CommandTier == 3 ? ERegimentPlayerOrder::GeneralAdvanceLine : ERegimentPlayerOrder::GroupManeuver;
+}
+
+constexpr bool RegimentUsesOrderOverview(int32 CommandTier, ERegimentPlayerOrder Order)
+{
+    const auto Target = RegimentOrderTarget(Order);
+    return CommandTier == 3 && (Target == ERegimentOrderTarget::Point || Target == ERegimentOrderTarget::Frontage);
+}
+
 constexpr int32 RegimentOrderCommandTier(ERegimentPlayerOrder Order)
 {
     using O = ERegimentPlayerOrder;
@@ -402,6 +413,7 @@ private:
     void ShowOfficerNotice(FText Notice);
     void QueueOfficerMotion();
     void UpdateOfficerCamera(float DeltaSeconds);
+    bool IsGeneralOrderOverview() const;
     void UpdateOfficerViewBlade(ACameraActor& Camera, double Swing);
     void UpdateOfficerCombatEvents();
     void UpdateManeuverInput(APlayerController& Controller);

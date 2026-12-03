@@ -768,7 +768,10 @@ const CommandNode *GroupLead(const World &world, const CommandHierarchy &hierarc
                 (lead && lead->id < child))
                 continue;
             const auto *regiment = FindRegiment(world, node->regiment);
-            if (regiment && !regiment->panic && !regiment->units.empty())
+            if (regiment && !regiment->panic && !regiment->units.empty() &&
+                std::ranges::none_of(regiment->units, [&](UnitId id) {
+                    return FindUnit(world, id)->platform == BattlePlatform::FieldGun;
+                }))
                 lead = node;
         }
     return lead;
@@ -853,8 +856,10 @@ ChildStatus StatusOf(const World &world, const CommandHierarchy &hierarchy,
         if (const auto *regiment = FindRegiment(world, regiment_id)) {
             uint32_t alive = 0;
             for (auto unit_id : regiment->units)
-                if (const auto *unit = FindUnit(world, unit_id); unit && unit->alive)
+                if (const auto *unit = FindUnit(world, unit_id); unit && unit->alive) {
                     ++alive;
+                    result.field_battery |= unit->platform == BattlePlatform::FieldGun;
+                }
             living += alive;
             formation_center = formation_center + regiment->pose.position * float(alive);
             initial += regiment->initial_count;
@@ -1656,7 +1661,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 context.observe_order = [&](const CommandTask &task) -> std::optional<ChildOrderObservation> {
                     const auto *lead = GroupLead(world, state.hierarchy, task.recipient);
                     const auto *regiment = lead ? FindRegiment(world, lead->regiment) : nullptr;
-                    if (!regiment || task.action != TaskKind::MoveToArea)
+                    if (!regiment || (task.action != TaskKind::Screen && task.action != TaskKind::MoveToArea))
                         return {};
                     const float distance_ahead = Dot(task.intent.objective_position - regiment->pose.position,
                                                     Forward(situation.own.pose.yaw));

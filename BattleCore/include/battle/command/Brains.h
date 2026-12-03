@@ -109,6 +109,7 @@ struct ChildStatus {
     bool melee_engaged{};
     RegimentId attack_target{};
     std::optional<Vec3> formation_center;
+    bool field_battery{};
 };
 struct ChildOrderObservation {
     bool pending{}, executing{};

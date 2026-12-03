@@ -84,6 +84,7 @@ void FRegimentPerfCapture::RecordFrame(
     Samples.PresentationTotals.VisibilityMs += Profile.VisibilityMs;
     Samples.PresentationTotals.InstanceSubmitMs += Profile.InstanceSubmitMs;
     Samples.PresentationTotals.ProjectilesMs += Profile.ProjectilesMs;
+    Samples.PresentationTotals.FallenMs += Profile.FallenMs;
     Samples.PresentationTotals.HudMs += Profile.HudMs;
     Samples.PresentationTotals.MassUpdates += Profile.MassUpdates;
     Samples.PresentationTotals.MassUnchanged += Profile.MassUnchanged;
@@ -154,6 +155,8 @@ FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash)
             Presentation.VisibilityMs / PresentCount, Presentation.InstanceSubmitMs / PresentCount,
             Presentation.ProjectilesMs / PresentCount, Presentation.HudMs / PresentCount,
             Presentation.MassUpdates, Presentation.MassUnchanged);
+        Summary += FString::Printf(TEXT(" keep_fallen=%d fallen_archived=%d fallen_drawn=%d fallen_avg_ms=%.3f"),
+            int32(Counts.bKeepFallen), Counts.ArchivedFallen, Counts.FallenInstances, Presentation.FallenMs / PresentCount);
         if (bScripted)
         {
             Summary += FString::Printf(TEXT(" scripted=1 first_melee_tick=%llu first_artillery_tick=%llu orbit_camera_ticks=%d"),

@@ -974,7 +974,7 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Higher, O::GroupAttackNearest, FText::GetEmpty(),
         LOCTEXT("GroupAttackNearestLabel", "Атаковать ближайшего"), LOCTEXT("GroupAttackNearestHelp", "Быстрый приказ группе атаковать ближайшего известного противника."));
 
-    AddOrder(Higher, O::GeneralAdvanceLine, FText::GetEmpty(),
+    AddOrder(Higher, O::GeneralAdvanceLine, LOCTEXT("GeneralAdvanceLineKey", "H"),
         LOCTEXT("GeneralAdvanceLineLabel", "Группе выйти на рубеж"), LOCTEXT("GeneralAdvanceLineHelp", "Выберите полк нужной группы и укажите рубеж выдвижения."));
     AddOrder(Higher, O::GeneralDefend, FText::GetEmpty(),
         LOCTEXT("GeneralDefendLabel", "Группе оборонять сектор"), LOCTEXT("GeneralDefendHelp", "Выберите группу и укажите центр её обороняемого сектора."));

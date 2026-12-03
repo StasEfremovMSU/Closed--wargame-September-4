@@ -23,6 +23,25 @@ TEST_CASE("group_fsm.deploys_then_attacks") {
     CHECK(result.value->subordinate_tasks[1].action == c::TaskKind::Support);
     CHECK(result.value->subordinate_tasks[1].intent.target_regiment.value == 100);
 }
+TEST_CASE("group_fsm.a_battery_holds_during_assault_but_can_take_an_assigned_position") {
+    test::UpperBrainFixture f;
+    f.statuses[0].field_battery = true;
+    f.situation.contacts[0].estimated_pose.position = {8.f, 0.f, 0.f};
+    f.tasks[0].intent.objective_position = f.situation.contacts[0].estimated_pose.position;
+    const auto assault = c::GroupBrain{}.Think(f.Context());
+    REQUIRE(assault.value);
+    CHECK(assault.value->subordinate_tasks[0].action == c::TaskKind::HoldArea);
+    CHECK(assault.value->subordinate_tasks[0].intent.objective_position == f.statuses[0].pose.position);
+    CHECK(assault.value->subordinate_tasks[1].action == c::TaskKind::Attack);
+
+    f.tasks[0].action = c::TaskKind::MoveToArea;
+    f.tasks[0].intent = {};
+    f.tasks[0].intent.objective_position = {-24.f, 6.f, 0.f};
+    const auto reposition = c::GroupBrain{}.Think(f.Context());
+    REQUIRE(reposition.value);
+    CHECK(reposition.value->subordinate_tasks[0].action == c::TaskKind::MoveToArea);
+    CHECK(reposition.value->subordinate_tasks[0].intent.objective_position.x == -24.f);
+}
 TEST_CASE("group_fsm.reserve_support_and_withdraw") {
     test::UpperBrainFixture f;
     f.memory.state = c::FsmState::Deploying;

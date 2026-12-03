@@ -54,6 +54,7 @@
 #include "RegimentFieldGunFigure.h"
 #include "RegimentFigureLod.h"
 #include "RegimentFallenPresentation.h"
+#include "RegimentFallenArchive.h"
 #include "RegimentArtilleryCameraKick.h"
 #include "RegimentInstanceUpdates.h"
 #include "RegimentOfficerOrders.h"
@@ -738,6 +739,16 @@ FPresentationCamera PlayerPresentationCamera(const APlayerController* Controller
                     Projection.ViewOrigin = Camera.Location;
                     Projection.ViewRotationMatrix = FInverseRotationMatrix(Camera.Rotation) *
                         FMatrix(FPlane(0, 0, 1, 0), FPlane(1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+                    auto* Component = CurrentCamera->GetCameraComponent();
+                    if (Component->bOverrideAspectRatioAxisConstraint || (Controller->PlayerCameraManager &&
+                        Controller->PlayerCameraManager->GetCameraCacheView().AspectRatioAxisConstraint.IsSet()))
+                    {
+                        // Keep the visibility test in sync when the order camera changes projection on a paused frame.
+                        FMinimalViewInfo UpdatedView;
+                        Component->GetCameraView(0.f, UpdatedView);
+                        FMinimalViewInfo::CalculateProjectionMatrixGivenViewRectangle(UpdatedView,
+                            Player->AspectRatioAxisConstraint, Projection.GetConstrainedViewRect(), Projection);
+                    }
                 }
                 else
                     Camera.Location = Projection.ViewOrigin;
@@ -1460,11 +1471,13 @@ struct FRegimentBattleSession
     TWeakObjectPtr<ACameraActor> PerfCamera;
     FTransform PerfOverview;
     TOptional<FRegimentPerfCapture> Perf;
+    TOptional<bool> PerfKeepFallen;
     TMap<uint64, FMassEntityHandle> InitialHandles;
     TUniquePtr<FRegimentFigureRig> Rigs[FigureRoleCount];
     TMap<uint64, FAttackVisual> Attacks;
     TMap<uint64, TPair<battle::UnitId, battle::Tick>> PersonalGunShots;
     TMap<uint64, FFallenFigure> Fallen;
+    FRegimentFallenArchive FallenArchive;
     FRegimentFallenProxies FallenProxies[2];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FallenBodies;
     FAncientMeshBatch FallenCoveredFallback;
@@ -1816,7 +1829,7 @@ struct FRegimentBattleSession
         return Target ? battle::AssessManualFieldGun(Simulation, Simulation.controlled, Target) : Aim;
     }
 
-    void RecordCombatEvents(UWorld& World, const FVector& Origin, const FVector& CameraLocation)
+    void RecordCombatEvents(UWorld& World, const FVector& Origin, const FVector& CameraLocation, bool bTrainingInfantry)
     {
         Notices.Expire(Simulation.tick);
         for (const auto& Event : Simulation.events)
@@ -1879,6 +1892,13 @@ struct FRegimentBattleSession
                 if (!Target)
                     continue;
                 const FVector GroundLocation = WorldLocation(Target->pose.position, Origin);
+                if (Event.kind == battle::EventKind::Died && Target->platform == battle::BattlePlatform::None &&
+                    !(bTrainingInfantry && Target->regiment == battle::RegimentId{MissionRegimentsPerTeam + 1}))
+                {
+                    const double Turn = (int32(Target->id.value % 11) - 5) * .17;
+                    FallenArchive.Add(GroundLocation, Target->pose.yaw + Turn,
+                        battle::UnitTeam(Simulation, *Target) == 0 ? 0 : 1, Target->troop == battle::UnitTroop::Mounted);
+                }
                 if (!bParried)
                     Notices.ObserveHit(Simulation, Event, *Target, GroundLocation);
                 if (!View)
@@ -2543,6 +2563,23 @@ struct FRegimentBattleSession
             FallenProxies[Side].Add(MoveTemp(Body), Simulation.tick);
     }
 
+    bool UpdateFallenMode(bool bKeep)
+    {
+        const bool bChanged = FallenArchive.SetEnabled(bKeep);
+        if (bChanged && bKeep)
+        {
+            for (auto& Entry : Fallen)
+                Entry.Value.Components.DestroyFigure();
+            Fallen.Reset();
+            for (auto& Entry : FallenDraw)
+                Entry.Value.Destroy();
+            FallenDraw.Reset();
+            for (auto& Proxies : FallenProxies)
+                Proxies = FRegimentFallenProxies{};
+        }
+        return bChanged;
+    }
+
     bool HasFallen() const
     {
         return bGunWrecksSettling || !Fallen.IsEmpty() ||
@@ -2916,6 +2953,9 @@ bool ARegimentBattleField::StartBattle()
             FParse::Param(CommandLine, TEXT("RegimentPerfDisableLod"));
         Session->Perf.Emplace(FMath::Clamp(PerfTicks, 1, 10000), MoveTemp(OutputPath), Session->bPerfFullDetail,
             bScripted);
+        int32 KeepFallen = -1;
+        if (FParse::Value(CommandLine, TEXT("RegimentPerfKeepFallen="), KeepFallen) && (KeepFallen == 0 || KeepFallen == 1))
+            Session->PerfKeepFallen = KeepFallen == 1;
         Session->bQueueInitialPossession = !bScripted && FParse::Param(CommandLine, TEXT("RegimentPerfOfficer"));
     }
     else if (bCampaign && Mission->GetPreset().FigureTarget >= MissionMaxFigureTarget)
@@ -3766,8 +3806,14 @@ FText ARegimentBattleField::GetStaffOrderPreview(ERegimentPlayerOrder Order) con
     return RegimentStaffOrders::Describe(Session->Simulation, Order, {SelectedOfficerRegiment}, {}, {});
 }
 
+bool ARegimentBattleField::IsGeneralOrderOverview() const
+{
+    return Session && Session->PlotOrder && RegimentUsesOrderOverview(OfficerHudState.CommandTier, *Session->PlotOrder);
+}
+
 void ARegimentBattleField::CancelOfficerTarget()
 {
+    bOfficerPresentationDirty |= IsGeneralOrderOverview();
     Session->PlotOrder.Reset();
     Session->DragAnchor.Reset();
     Session->FieldLines.Reset();
@@ -3882,6 +3928,7 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         }
         CancelOfficerTarget();
         Session->PlotOrder = Order;
+        bOfficerPresentationDirty |= IsGeneralOrderOverview();
         OfficerHudState.bPlanning = true;
         OfficerInput.bCommandsOpen = false;
         ClearOfficerDirectInput();
@@ -4114,6 +4161,17 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     {
         const auto Mode = *Session->PlotOrder;
         const auto Target = RegimentOrderTarget(Mode);
+        const bool bOrderOverview = IsGeneralOrderOverview();
+        FVector ViewOrigin = FVector::ZeroVector;
+        if (bOrderOverview)
+        {
+            // Mouse deprojection uses the controller's last rendered view. A command hotkey and a mouse
+            // press can arrive together before that view has moved from the officer to the map.
+            FRotator ViewRotation;
+            Controller.GetPlayerViewPoint(ViewOrigin, ViewRotation);
+            if (!FMath::IsNearlyEqual(ViewRotation.Pitch, -90.0, 2.0))
+                return;
+        }
         const auto MarkFormation = [&](const battle::RegimentState& Unit, ERegimentFieldLineKind Kind)
         {
             const auto Size = battle::Footprint(Unit);
@@ -4156,7 +4214,19 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 Session->DragAnchor.Reset();
             return;
         }
-        const auto Cursor = Hit ? TOptional<FVector>((*Hit - BattleOrigin) / CentimetersPerMeter) : TOptional<FVector>();
+        auto Cursor = Hit ? TOptional<FVector>((*Hit - BattleOrigin) / CentimetersPerMeter) : TOptional<FVector>();
+        if (bOrderOverview && Cursor && World.scenario.field_bounds)
+        {
+            int32 Width = 0, Height = 0;
+            Controller.GetViewportSize(Width, Height);
+            Cursor = RegimentOrderOverviewCursor(*Hit, BattleOrigin, *World.scenario.field_bounds, ViewOrigin.Z, Width);
+            if (!Cursor)
+            {
+                if (bRelease)
+                    Session->DragAnchor.Reset();
+                return;
+            }
+        }
         battle::Vec3 Point = Cursor ? battle::Vec3{float(Cursor->X), float(Cursor->Y), 0.f} : battle::Vec3{};
         if (bStaff || bEnemy || Mode == ERegimentPlayerOrder::FireArea)
         {
@@ -4174,9 +4244,11 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             if (EnemyPick || Hit)
             {
                 const auto Marker = GroundAt(Point);
+                const double ArmLength = bOrderOverview && OfficerCamera.IsValid()
+                    ? FMath::Max(68.0, (OfficerCamera->GetActorLocation().Z - Marker.Z) * .007) : 68.0;
                 for (float Sign : {-1.f, 1.f})
                 {
-                    const FVector Arm(68, 68 * Sign, 0);
+                    const FVector Arm(ArmLength, ArmLength * Sign, 0);
                     Session->FieldLines.Add({Marker - Arm, Marker + Arm, bCanAim
                         ? ERegimentFieldLineKind::OrderTarget : ERegimentFieldLineKind::Blocked});
                 }
@@ -4590,7 +4662,7 @@ void ARegimentBattleField::ProcessOfficerInput()
         {EKeys::Five, ERegimentPlayerOrder::Withdraw}, {EKeys::Six, ERegimentPlayerOrder::Skirmishers},
         {EKeys::Seven, ERegimentPlayerOrder::HoldLine}, {EKeys::Eight, ERegimentPlayerOrder::Brace},
         {EKeys::Nine, ERegimentPlayerOrder::Pursue}, {EKeys::M, ERegimentPlayerOrder::Maneuver},
-        {EKeys::H, ERegimentPlayerOrder::GroupManeuver}, {EKeys::T, ERegimentPlayerOrder::Pace},
+        {EKeys::H, RegimentHigherManeuverShortcut(OfficerHudState.CommandTier)}, {EKeys::T, ERegimentPlayerOrder::Pace},
         {EKeys::B, ERegimentPlayerOrder::Cover}, {EKeys::Y, ERegimentPlayerOrder::FireSector},
         {EKeys::F, bShift ? ERegimentPlayerOrder::FollowRearRank : ERegimentPlayerOrder::Follow}, {EKeys::R, ERegimentPlayerOrder::NextRegiment},
         {EKeys::J, ERegimentPlayerOrder::CommandHold}, {EKeys::K, ERegimentPlayerOrder::WingHold}
@@ -4617,7 +4689,7 @@ void ARegimentBattleField::ProcessOfficerInput()
         }
         ToggleBattlePause();
     }
-    if (bDirectAtStart || Controller->IsInputKeyDown(EKeys::RightMouseButton))
+    if (bDirectAtStart || (!IsGeneralOrderOverview() && Controller->IsInputKeyDown(EKeys::RightMouseButton)))
     {
         float X = 0.f, Y = 0.f;
         Controller->GetInputMouseDelta(X, Y);
@@ -5303,6 +5375,27 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     }
     if (auto* Camera = OfficerCamera.Get())
     {
+        auto* View = Camera->GetCameraComponent();
+        if (IsGeneralOrderOverview())
+        {
+            const auto Field = Mission ? Mission->GetPreset().Field : battle::MarchField{};
+            const auto Bounds = World.scenario.field_bounds.value_or(battle::TerrainFieldBounds{Field.HalfWidth(), Field.HalfHeight()});
+            int32 Width = 0, Height = 0;
+            Controller->GetViewportSize(Width, Height);
+            const double Aspect = Width > 0 && Height > 0 ? double(Width) / Height : 16.0 / 9.0;
+            const auto Overview = RegimentOrderOverviewView(GetBattleOrigin(), Bounds, World.scenario.hill, Aspect);
+            View->bOverrideAspectRatioAxisConstraint = true;
+            View->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
+            View->SetFieldOfView(RegimentOrderOverviewFov);
+            Camera->SetActorLocationAndRotation(Overview.Location, Overview.Rotation);
+            if (auto* Blade = OfficerViewBlade.Get())
+                Blade->SetVisibility(false);
+            OfficerHudState.AimPoint.Reset();
+            OfficerAimSeconds = 0.f;
+            UpdateArtilleryAim(DeltaSeconds, *Camera);
+            return;
+        }
+        View->bOverrideAspectRatioAxisConstraint = false;
         const FRotator Rotation(OfficerCameraPitch, OfficerCameraYaw, 0.0);
         const bool bMounted = Unit->troop == battle::UnitTroop::Mounted;
         const FVector Origin = GetBattleOrigin();
@@ -5311,7 +5404,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         const FVector Footing = Session->PreviousControlledOfficer == Unit->id && !bNewOfficer
             ? FMath::Lerp(Session->WorldLocation(Session->PreviousOfficerPosition, Origin), CurrentFooting, Alpha)
             : CurrentFooting;
-        Camera->GetCameraComponent()->SetFieldOfView(RegimentOfficerView::FieldOfView(bFirstPerson));
+        View->SetFieldOfView(RegimentOfficerView::FieldOfView(bFirstPerson));
 
         OfficerAimSeconds -= DeltaSeconds;
         if (!CanDirectControlOfficer())
@@ -5456,6 +5549,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     }
     if (!Session)
         return;
+    const bool bFallenModeChanged = Session->UpdateFallenMode(!bSmokeRun && !(Mission && Mission->bSmoke) &&
+        Session->PerfKeepFallen.Get(RegimentFallenSettings::KeepFallen()));
     if (PresentedTick.IsSet() && Session->Perf && Session->Perf->IsMeasuring())
         Session->Perf->RecordGameFrame(Session->IsPerfOfficerView(), FPlatformTime::Seconds(), Session->Simulation.tick);
     if (!Session->IsScriptedPerf() && !bSmokeRun && !(Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
@@ -5695,7 +5790,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->Smoke.ObserveStep(Simulation, Origin,
                 Mission ? Mission->GetPreset().Terrain : battle::MarchTerrain::StoneWalls, CameraLocation);
         }
-        Session->RecordCombatEvents(*GetWorld(), Origin, CameraLocation);
+        Session->RecordCombatEvents(*GetWorld(), Origin, CameraLocation,
+            Mission && Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry);
         UpdateOfficerCombatEvents();
         if (!bSmokeRun && !(Mission && Mission->bSmoke))
             Session->PlayBattleSounds(*GetWorld(), Origin, RearRankBeforeStep,
@@ -5731,7 +5827,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         bCameraFrame = Session->bRichPromotionPending || !Camera.Location.Equals(Previous.Location, 35.0) ||
             !Camera.Rotation.Equals(Previous.Rotation, .65) || !FMath::IsNearlyEqual(Camera.FieldOfView, Previous.FieldOfView, .2f);
     }
-    if ((bSimulationFrame || bCameraFrame || bOfficerPresentationDirty) && !PresentFrame())
+    if ((bSimulationFrame || bCameraFrame || bOfficerPresentationDirty || bFallenModeChanged) && !PresentFrame())
         return;
     Session->PresentOfficerMotion(Session->Playback.RenderAlpha());
     bOfficerPresentationDirty = false;
@@ -5919,7 +6015,7 @@ bool ARegimentBattleField::PresentFrame()
     const bool bCacheLocations = !bAllRich && !Session->bPerfBaselinePresentation;
     const bool bTrainingInfantry = Mission && Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry;
     constexpr battle::RegimentId PracticeTargets{MissionRegimentsPerTeam + 1};
-    const auto HiddenOfficer = OfficerCamera.IsValid() && OfficerHudState.bFirstPerson
+    const auto HiddenOfficer = OfficerCamera.IsValid() && OfficerHudState.bFirstPerson && !IsGeneralOrderOverview()
         ? Simulation.controlled : battle::UnitId{};
     if (bCacheLocations)
         Session->PresentationLocations.SetNumUninitialized(int32(Simulation.units.size()));
@@ -5973,7 +6069,7 @@ bool ARegimentBattleField::PresentFrame()
         const auto& Camera = Session->LastPresentationCamera;
         const battle::UnitId CameraUnit = Session->IsScriptedPerf() ? Session->PerfOfficer : Simulation.controlled;
         const auto* Officer = battle::FindUnit(Simulation, CameraUnit);
-        const bool bOfficerView = Officer && Officer->alive &&
+        const bool bOfficerView = Officer && Officer->alive && !IsGeneralOrderOverview() &&
             (Session->IsScriptedPerf() ? Session->PerfCamera.IsValid() : OfficerCamera.IsValid());
         const FVector DetailOrigin = bOfficerView ? Session->WorldLocation(Officer->pose.position, Origin) : Camera.Location;
         const int32 FigureCount = int32(Simulation.units.size());
@@ -6075,7 +6171,8 @@ bool ARegimentBattleField::PresentFrame()
                     Mass.Defer().DestroyEntity(Removed.Entity);
                     bHasLifecycleCommands = true;
                 }
-                if (Removed.Death && Removed.Figure.IsValid() && (bAllRich || Session->Fallen.Num() < RichFallenLimit))
+                if (!Session->FallenArchive.IsEnabled() && Removed.Death && Removed.Figure.IsValid() &&
+                    (bAllRich || Session->Fallen.Num() < RichFallenLimit))
                 {
                     const auto& Rig = Session->Rigs[Session->FigureRole(Unit)];
                     const FQuat Upright(FVector::UpVector,
@@ -6087,7 +6184,8 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 else
                 {
-                    if (!bTrainingTarget && Removed.Death)
+                    if (!bTrainingTarget && Removed.Death &&
+                        (!Session->FallenArchive.IsEnabled() || Unit.platform != battle::BattlePlatform::None))
                         Session->AddFallenProxy(*this, TimberMaterial ? TimberMaterial->GetMaterial() : nullptr,
                             bBlue ? 0 : 1, Index, Removed, Origin);
                     Removed.DestroyFigure();
@@ -7044,9 +7142,11 @@ bool ARegimentBattleField::PresentFrame()
         const auto* Camera = bAllRich ? nullptr : &Session->LastPresentationCamera;
         Session->PresentArrows(*ArrowVisuals, Camera);
         MeasurePhase(Profile.ProjectilesMs);
-        Session->PresentFallen(*this, Camera, Origin,
-            FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
-            FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get(), FigurePartMaterial.Get());
+        auto* Blue = FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get();
+        auto* Orange = FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get();
+        Session->PresentFallen(*this, Camera, Origin, Blue, Orange, FigurePartMaterial.Get());
+        Session->FallenArchive.Present(*this, TimberMaterial ? TimberMaterial->GetMaterial() : nullptr, Blue, Orange);
+        MeasurePhase(Profile.FallenMs);
         if (const auto* Controller = GetWorld()->GetFirstPlayerController())
         {
             const auto Fallback = Camera ? FPresentationCamera{} : PlayerPresentationCamera(Controller, true);
@@ -7080,7 +7180,10 @@ bool ARegimentBattleField::PresentFrame()
     if (bMeasureFrame)
         Session->Perf->RecordFrame(Session->IsPerfOfficerView(), (FPlatformTime::Seconds() - StartTime) * 1000.0,
             {int32(Simulation.units.size()), BlueAlive + OrangeAlive, Rich, Proxy, Culled,
-                int32(Simulation.regiments.size())}, Simulation.tick, Profile);
+                int32(Simulation.regiments.size()), Session->FallenArchive.Count(),
+                Session->FallenArchive.IsEnabled() ? Session->FallenArchive.RenderedCount() :
+                    Session->Fallen.Num() + Session->FallenProxies[0].GetBodies().Num() + Session->FallenProxies[1].GetBodies().Num(),
+                Session->FallenArchive.IsEnabled()}, Simulation.tick, Profile);
     return true;
 }
 
@@ -7194,6 +7297,7 @@ void ARegimentBattleField::ClearBattle()
             Entry.Value.Components.DestroyFigure();
         for (const auto& Entry : Session->FallenDraw)
             Entry.Value.Destroy();
+        Session->FallenArchive.Destroy();
         for (const auto& Mesh : Session->ProxyMeshes)
             if (auto* Component = Mesh.Get())
                 Component->DestroyComponent();

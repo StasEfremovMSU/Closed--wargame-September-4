@@ -348,12 +348,12 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                     Distance(position, p.task->intent.objective_position) <=
                         *p.task->authority.pursuit_limit_m;
             };
-            const bool has_probe = old && old->action == TaskKind::MoveToArea &&
+            const bool has_probe = old && (old->action == TaskKind::Screen || old->action == TaskKind::MoveToArea) &&
                                    within_search_area(old->intent.objective_position);
             bool extend_probe = false, replace_stalled_probe = false;
             if (has_probe) {
                 goal = old->intent.objective_position;
-                child_action = TaskKind::MoveToArea;
+                child_action = TaskKind::Screen;
                 if (meeting_probe || Dot(option.destination - goal, search_forward) > 1.f) {
                     const auto observed = c.observe_order ? c.observe_order(*old) : std::nullopt;
                     extend_probe = observed ? observed->progress >= 1.f :
@@ -377,7 +377,7 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                         (c.can_stage && !c.can_stage(child->id, candidate)))
                         return false;
                     goal = candidate;
-                    child_action = TaskKind::MoveToArea;
+                    child_action = TaskKind::Screen;
                     return true;
                 };
                 bool staged = false;
@@ -396,7 +396,7 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                                 break;
                 }
             }
-            probe_issued |= child_action == TaskKind::MoveToArea;
+            probe_issued |= child_action == TaskKind::Screen;
         } else if (center && child->level == Level::Group && child->commander) {
             auto task = ChildTask(c, p, *child, TaskKind::Attack, goal, target_id);
             // Keep the original objective while this group pursues the same regiment.

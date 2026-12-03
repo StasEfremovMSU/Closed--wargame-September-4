@@ -4,6 +4,7 @@
 #include "Math/Quat.h"
 #include "Math/Rotator.h"
 #include "Math/Vector.h"
+#include "Misc/Optional.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
@@ -14,6 +15,36 @@ struct FRegimentView
     FVector Location;
     FRotator Rotation;
 };
+
+inline constexpr float RegimentOrderOverviewFov = 90.f;
+
+inline FRegimentView RegimentOrderOverviewView(const FVector& Origin, const battle::TerrainFieldBounds& Field,
+    const std::optional<battle::TerrainHill>& Hill, double AspectRatio)
+{
+    // The camera maintains horizontal FOV. Convert height into the same units to fit both axes.
+    constexpr double UsableScreenFraction = .8;
+    const double HalfSpan = 100.0 * FMath::Max(double(Field.half_width_m), Field.half_height_m * AspectRatio);
+    const double HalfFovTangent = FMath::Tan(FMath::DegreesToRadians(double(RegimentOrderOverviewFov) * .5));
+    const double Clearance = Hill ? double(Hill->height_m) * 150.0 : 0.0;
+    const double Altitude = HalfSpan / (UsableScreenFraction * HalfFovTangent) + Clearance;
+    return {Origin + FVector(0, 0, Altitude), FRotator(-90, -90, 0)};
+}
+
+inline TOptional<FVector> RegimentOrderOverviewCursor(const FVector& Hit, const FVector& Origin,
+    const battle::TerrainFieldBounds& Field, double CameraZ, int32 ViewWidth)
+{
+    constexpr double CentimetersPerMeter = 100.0;
+    const FVector Point = (Hit - Origin) / CentimetersPerMeter;
+    const double HalfWidth = Field.half_width_m;
+    const double HalfHeight = Field.half_height_m;
+    const double HalfFovTangent = FMath::Tan(FMath::DegreesToRadians(double(RegimentOrderOverviewFov) * .5));
+    // Deprojection rounds to whole pixels, which can put a click on the visible edge just outside the field.
+    const double PixelMargin = ViewWidth > 0 ?
+        2.0 * (CameraZ - Hit.Z) * HalfFovTangent / (CentimetersPerMeter * ViewWidth) + .01 : 0.0;
+    if (FMath::Abs(Point.X) > HalfWidth + PixelMargin || FMath::Abs(Point.Y) > HalfHeight + PixelMargin)
+        return {};
+    return FVector(FMath::Clamp(Point.X, -HalfWidth, HalfWidth), FMath::Clamp(Point.Y, -HalfHeight, HalfHeight), Point.Z);
+}
 
 class FRegimentMapFlight
 {

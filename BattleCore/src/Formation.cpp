@@ -1738,21 +1738,36 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                                              back, shoulder, shoulder * -1.f};
                 if (Dot(back, retreat_goal - r.pose.position) <= 0.f)
                     std::swap(escape_directions[1], escape_directions[2]);
+                const auto threats = regiment_tactics ? RetreatThreats(w, r) : RetreatThreats{};
                 // Clear enough space for the navigation grid to snap to a new cell.
                 // Commit to the full step before letting the planner choose another route.
                 const float reach = std::clamp(r.formation.spacing_m * 1.5f, 1.5f, 3.f);
-                for (const auto direction : escape_directions) {
+                const auto take_step = [&](Vec3 direction) {
                     if (Length(direction) < .5f)
-                        continue;
-                    const Pose withdrawal{r.pose.position + direction * reach, r.pose.yaw};
+                        return false;
+                    Pose withdrawal{r.pose.position + direction * reach, r.pose.yaw};
+                    if (const auto &field = w.scenario.field_bounds) {
+                        const auto limit = TerrainFieldInset(*field, r.pose.yaw, .5f * footprint.depth_m,
+                                                             .5f * footprint.width_m);
+                        withdrawal.position.x = std::clamp(withdrawal.position.x, -limit.x, limit.x);
+                        withdrawal.position.y = std::clamp(withdrawal.position.y, -limit.y, limit.y);
+                    }
                     const float clear = sweep(withdrawal);
-                    if (reach * clear < .85f)
-                        continue;
-                    r.retreat_waypoint = r.pose.position + direction * (reach * clear);
+                    const auto step = (withdrawal.position - r.pose.position) * clear;
+                    if (Length(step) < .85f || !threats.Clears(r.pose.position, r.pose.position + step))
+                        return false;
+                    r.retreat_waypoint = r.pose.position + step;
                     r.route.clear();
                     r.waypoint = 0;
-                    break;
-                }
+                    return true;
+                };
+                const auto away = threats.Away();
+                const bool stepped_away = Length(away) > .01f &&
+                    std::ranges::any_of(RetreatDirections(away), take_step);
+                if (!stepped_away)
+                    for (const auto direction : escape_directions)
+                        if (take_step(direction))
+                            break;
             }
         }
         const float advance = Dot(r.pose.position - previous.position, Forward(r.pose.yaw));

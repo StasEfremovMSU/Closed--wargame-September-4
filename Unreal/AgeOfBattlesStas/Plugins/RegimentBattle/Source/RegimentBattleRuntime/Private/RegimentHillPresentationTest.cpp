@@ -169,15 +169,29 @@ bool FRegimentRoadSurfaceTest::RunTest(const FString&)
     const auto* Materials = Mesh.Attributes()->GetMaterialID();
     const auto* UVs = Mesh.Attributes()->PrimaryUV();
     bool bLeft = false, bRight = false;
+    double CenterZ = -1.0, RutZ = -1.0, ShoulderZ = -1.0;
     for (const int32 Id : UVs->ElementIndicesItr())
     {
-        const float Across = UVs->GetElement(Id).X;
+        const auto UV = UVs->GetElement(Id);
+        const float Across = UV.X;
         if (Across < 0.f || Across > 1.f)
             return TestTrue(TEXT("Road UV coordinates span the lane, independent of world location"), false);
         bLeft |= Across == 0.f;
         bRight |= Across == 1.f;
+        if (FMath::IsNearlyZero(UV.Y))
+        {
+            const double Height = Mesh.GetVertex(Id).Z;
+            if (FMath::IsNearlyEqual(Across, .5f))
+                CenterZ = Height;
+            if (FMath::IsNearlyEqual(Across, .28f))
+                RutZ = Height;
+            if (Across == 0.f)
+                ShoulderZ = Height;
+        }
     }
     TestTrue(TEXT("The material can distinguish both shoulders"), bLeft && bRight);
+    TestTrue(TEXT("The road crown, recessed wheel ruts and low verges have distinct physical elevations"),
+        CenterZ > RutZ + 2.0 && RutZ > ShoulderZ + 2.0 && ShoulderZ > 0.0);
     for (const int32 Id : Mesh.TriangleIndicesItr())
         if (Materials->GetValue(Id) != 0)
             return TestTrue(TEXT("The lane uses one continuous surface without parallel color strips"), false);

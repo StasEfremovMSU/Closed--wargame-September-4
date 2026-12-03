@@ -1666,8 +1666,12 @@ struct FRegimentSkyProfile
     float DirectIntensity = 8.f;
     float AmbientIntensity = 1.38f;
     float SourceAngle = 1.4f;
-    float CloudShadowStrength = .28f;
+    float CloudShadowBaseStrength = .28f;
 };
+
+// Mean coverage of the mip-2 cloud mask after the light function's smoothstep, rounded from .2695.
+constexpr float MeanProjectedCloudCoverage = .27f;
+constexpr float CloudShadowContrast = 2.f;
 
 const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
 {
@@ -1877,7 +1881,7 @@ struct FRegimentDaylight
         }
     }
 
-    void ApplySunProjection(UDirectionalLightComponent& Light, float Strength)
+    void ApplySunProjection(UDirectionalLightComponent& Light, float Strength, float UnprojectedBrightness)
     {
         if (!CloudProjection.IsValid())
         {
@@ -1887,9 +1891,9 @@ struct FRegimentDaylight
                 return;
             CloudProjection.Reset(UMaterialInstanceDynamic::Create(Material, &Light));
             Light.SetLightFunctionFadeDistance(750000.f);
-            Light.SetLightFunctionDisabledBrightness(1.f);
         }
         CloudProjection->SetScalarParameterValue(TEXT("CloudShadowStrength"), Strength);
+        Light.SetLightFunctionDisabledBrightness(UnprojectedBrightness);
         Light.SetLightFunctionMaterial(CloudProjection.Get());
     }
 
@@ -1906,10 +1910,15 @@ struct FRegimentDaylight
             Light->SetWorldRotation(LightingAngle);
             Light->SetTemperature(SkyProfile.Temperature);
             Light->SetUseTemperature(true);
-            Light->SetIntensity(SkyProfile.DirectIntensity);
             Light->SetLightSourceAngle(SkyProfile.SourceAngle);
+            const float BaseStrength = SkyProfile.CloudShadowBaseStrength;
+            const float StrongerShadow = BaseStrength * CloudShadowContrast;
+            // Balance the deeper shadows with brighter gaps across the moving cloud pattern.
+            const float ClearSunBoost = (1.f - MeanProjectedCloudCoverage * BaseStrength) /
+                (1.f - MeanProjectedCloudCoverage * StrongerShadow);
             if (ActiveSkyProfile != &SkyProfile)
-                ApplySunProjection(*Light, SkyProfile.CloudShadowStrength);
+                ApplySunProjection(*Light, StrongerShadow, 1.f / ClearSunBoost);
+            Light->SetIntensity(SkyProfile.DirectIntensity * (CloudProjection.IsValid() ? ClearSunBoost : 1.f));
         }
         if (Terrain == battle::MarchTerrain::Sekigahara)
             PlaceValleyMist(Field);
@@ -2295,8 +2304,18 @@ struct FRegimentMarchBoard::FScene
             if (bStockMap)
             {
                 Daylight.Initialize(*World, InOwner, BoardOrigin);
-                if (Basic && !FParse::Param(FCommandLine::Get(), TEXT("RegimentNoGrass")))
-                    GrassMesh.Reset(MakeRegimentGrassMesh(InOwner, *Basic));
+                if (!FParse::Param(FCommandLine::Get(), TEXT("RegimentNoGrass")))
+                {
+                    auto* Meadow = LoadObject<UMaterialInterface>(nullptr,
+                        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMeadow.M_RegimentMeadow"));
+                    if (auto* GrassMaterial = Meadow ? Meadow : Basic)
+                        GrassMesh.Reset(MakeRegimentGrassMesh(InOwner, *GrassMaterial));
+                    if (Meadow)
+                    {
+                        SeedHeadMesh.Reset(MakeRegimentMeadowMesh(InOwner, *Meadow, false));
+                        ButterflyMesh.Reset(MakeRegimentMeadowMesh(InOwner, *Meadow, true));
+                    }
+                }
             }
 
             const FRotator View(-80.0, -90.0, 0.0);
@@ -2443,7 +2462,7 @@ struct FRegimentMarchBoard::FScene
             using B = EBoardColor;
             const bool bWaterloo = Choice == battle::MarchTerrain::Waterloo;
             Road->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
-            Road->SetScalarParameterValue(TEXT("RoadTrackDetail"), bWaterloo ? 1.f : 0.f);
+            Road->SetScalarParameterValue(TEXT("RoadTrackDetail"), bWaterloo ? 1.f : .78f);
             Road->SetVectorParameterValue(TEXT("RoadSoil"),
                 FMath::Lerp(LinearColor(TerrainColor(B::Dust, Choice)),
                     LinearColor(bWaterloo ? 0xAD9473 : 0x86745B), .35f));
@@ -2529,30 +2548,37 @@ struct FRegimentMarchBoard::FScene
         Visual.Surfaces.Add(Component);
     }
 
-    void AddGrass(USceneComponent& Parent, battle::MarchTerrain Choice, const battle::MarchField& Field,
-        const battle::TerrainHill* Hill, std::span<const battle::Obstacle> Areas,
-        TConstArrayView<FRegimentScenicTrack> ScenicTracks)
+    void AddGrass(USceneComponent& Parent, battle::MarchTerrain Choice, const TArray<FTransform>& Instances,
+        std::span<const battle::Obstacle> Areas)
     {
         AActor* Actor = Owner.Get();
         UStaticMesh* Mesh = GrassMesh.Get();
         if (!Actor || !Mesh)
             return;
 
-        const TArray<FTransform> Instances = BuildRegimentGrassTransforms(Choice, Field, Hill, Areas, ScenicTracks);
-        const auto AddGrassLayer = [&](const TArray<FTransform>& Layer, FLinearColor Tint, int32 CullDistance)
+        const auto AddGrassLayer = [&](UStaticMesh* LayerMesh, const TArray<FTransform>& Layer,
+            FLinearColor Tint, int32 CullDistance, FLinearColor Accent = FLinearColor::Transparent, bool bFlight = false)
         {
-            if (Layer.IsEmpty())
+            if (!LayerMesh || Layer.IsEmpty())
                 return;
             auto* Component = NewObject<UHierarchicalInstancedStaticMeshComponent>(Actor, NAME_None, RF_Transient);
             Component->SetMobility(EComponentMobility::Movable);
             ConfigureLandscapePrimitive(*Component);
             Component->SetGenerateOverlapEvents(false);
             Component->SetCullDistances(0, CullDistance);
-            Component->SetStaticMesh(Mesh);
-            if (auto* Material = UMaterialInstanceDynamic::Create(Mesh->GetMaterial(0), Component))
+            Component->SetStaticMesh(LayerMesh);
+            if (!bFlight)
+                Component->SetWorldPositionOffsetDisableDistance(2500);
+            if (auto* Material = UMaterialInstanceDynamic::Create(LayerMesh->GetMaterial(0), Component))
             {
                 Material->SetVectorParameterValue(TEXT("Color"), Tint);
-                Material->SetScalarParameterValue(TEXT("Roughness"), .94f);
+                if (Accent.A > 0.f)
+                {
+                    Material->SetVectorParameterValue(TEXT("Accent"), Accent);
+                    Material->SetScalarParameterValue(TEXT("HeadTint"), 1.f);
+                }
+                if (bFlight)
+                    Material->SetScalarParameterValue(TEXT("Flight"), 1.f);
                 Component->SetMaterial(0, Material);
             }
             Actor->AddInstanceComponent(Component);
@@ -2566,17 +2592,28 @@ struct FRegimentMarchBoard::FScene
 
         const EBoardColor Floor = Choice == battle::MarchTerrain::Cannae ? EBoardColor::Plain : EBoardColor::Meadow;
         const FLinearColor Ground = LinearColor(TerrainColor(Floor, Choice));
-        if (Choice == battle::MarchTerrain::Borodino)
+        const bool bBorodino = Choice == battle::MarchTerrain::Borodino;
+        const bool bDried = bBorodino || HasDrySurroundings(Choice);
+        if (bBorodino)
         {
             TArray<FTransform> Short, Tall;
             for (const auto& Instance : Instances)
-                (Instance.GetScale3D().Z < .6 ? Short : Tall).Add(Instance);
-            AddGrassLayer(Short, FMath::Lerp(Ground, LinearColor(0xAF9C67), .70f), 2950);
-            AddGrassLayer(Tall, FMath::Lerp(Ground, LinearColor(0x626946), .67f), RegimentGrassCullDistanceCm);
-            return;
+                (Instance.GetScale3D().Z < .96 ? Short : Tall).Add(Instance);
+            AddGrassLayer(Mesh, Short, FMath::Lerp(Ground, LinearColor(0x77633C), .80f), 3350,
+                LinearColor(0xBB9E5E));
+            AddGrassLayer(Mesh, Tall, FMath::Lerp(Ground, LinearColor(0x545834), .77f),
+                RegimentGrassCullDistanceCm, LinearColor(0xA6A566));
         }
-        AddGrassLayer(Instances, FMath::Lerp(Ground, LinearColor(HasDrySurroundings(Choice) ? 0x827342 : 0x526641),
-            .63f), RegimentGrassCullDistanceCm);
+        else
+            AddGrassLayer(Mesh, Instances, FMath::Lerp(Ground, LinearColor(bDried ? 0x76633B : 0x425632),
+                .75f), RegimentGrassCullDistanceCm, LinearColor(bDried ? 0xB49B5E : 0x98A563));
+
+        const auto Details = BuildRegimentMeadowDetails(Choice, Instances, Areas);
+        AddGrassLayer(SeedHeadMesh.Get(), Details.SeedHeads,
+            LinearColor(bDried ? 0x87744E : 0x566744), RegimentMeadowCullDistanceCm,
+            LinearColor(bDried ? 0xB9A16B : 0xCDB984));
+        AddGrassLayer(ButterflyMesh.Get(), Details.Butterflies, LinearColor(0x665440), RegimentButterflyCullDistanceCm,
+            LinearColor(bDried ? 0xBC9152 : 0xD4C28D), true);
     }
 
     void AddMarkerLabel(FBoardVisual& Visual, uint64 Id, float Height, float OffsetY, FColor Color) const
@@ -2748,11 +2785,21 @@ struct FRegimentMarchBoard::FScene
             AddFieldScenery(*Root, Terrain, Scenery);
             using B = EBoardColor;
             using T = battle::MarchTerrain;
-            if (Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
-                Choice == T::OpenField || Choice == T::Cannae)
+            const auto Tracks = Choice == T::Borodino ? BuildRegimentBorodinoTracks(Field)
+                : TArray<FRegimentScenicTrack>{};
+            const auto PlantMeadow = [&](const UE::Geometry::FDynamicMesh3* Surface)
+            {
+                if (bStockMap && GrassMesh.Get())
+                    AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
+                        Areas, Tracks, Surface), Areas);
+            };
+            const bool bHasGroundMesh = Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
+                Choice == T::OpenField || Choice == T::Cannae;
+            if (bHasGroundMesh)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
                     Choice == T::Thermopylae, Choice == T::Narva);
+                PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
                         Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
@@ -2788,10 +2835,11 @@ struct FRegimentMarchBoard::FScene
                 }
             }
             else if (bStockMap)
+            {
                 SetExterior(*Root,
-                            MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas, Survey.Ground != nullptr,
-                                                     Survey.bSurveyLake, Survey.bSurveyRiver, true),
-                            Survey);
+                    MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas, Survey.Ground != nullptr,
+                        Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
+            }
 
             if (Choice == T::StoneWalls || Choice == T::Thermopylae)
             {
@@ -2827,15 +2875,13 @@ struct FRegimentMarchBoard::FScene
             AddSurface(*Root, Terrain,
                 BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
                 RoadMaterials, true, {}, RoadMaterial.Get());
-            const auto Tracks = Choice == T::Borodino ? BuildRegimentBorodinoTracks(Field)
-                : TArray<FRegimentScenicTrack>{};
             if (!Tracks.IsEmpty())
             {
                 AddSurface(*Root, Terrain, BuildRegimentScenicTrackMesh(Hill ? &*Hill : nullptr, Tracks),
                     RoadMaterials, true, {}, RoadMaterial.Get());
             }
-            if (!Survey.Ground || Choice != T::Borodino)
-                AddGrass(*Root, Choice, Field, Hill ? &*Hill : nullptr, Areas, Tracks);
+            if (!bHasGroundMesh)
+                PlantMeadow(nullptr);
         }
     }
 
@@ -2961,6 +3007,8 @@ struct FRegimentMarchBoard::FScene
     const FVector BoardOrigin;
     TWeakObjectPtr<ACameraActor> OverviewCamera;
     TStrongObjectPtr<UStaticMesh> GrassMesh;
+    TStrongObjectPtr<UStaticMesh> SeedHeadMesh;
+    TStrongObjectPtr<UStaticMesh> ButterflyMesh;
     TStrongObjectPtr<UMaterialInstanceDynamic> RoadMaterial;
     TStrongObjectPtr<UStaticMesh> Shapes[int32(EShape::Count)];
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
@@ -3367,21 +3415,37 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
         TestTrue(TEXT("The light function material defines cloud shadow strength"), Projection &&
             Projection->GetScalarParameterDefaultValue(StrengthParameter, DefaultStrength) &&
             FMath::IsNearlyEqual(DefaultStrength, .28f));
-        float WachauStrength = 0.f;
-        TestTrue(TEXT("Wachau has a stronger cloud shadow"), Projection &&
-            Projection->GetScalarParameterValue(StrengthParameter, WachauStrength) &&
-            FMath::IsNearlyEqual(WachauStrength, .32f));
         using T = battle::MarchTerrain;
-        const TPair<T, float> ShadowProfiles[] = {{T::River, .28f}, {T::Thermopylae, .23f}, {T::Waterloo, .28f},
-            {T::Borodino, .27f}, {T::Nagashino, .22f}, {T::Alesia, .28f}, {T::Narva, .24f}};
-        for (const auto& [Terrain, ExpectedStrength] : ShadowProfiles)
+        struct FCloudBaseline
         {
-            Daylight.UseProfile(Terrain, {780, 520});
+            T Terrain;
+            float Strength;
+            float Sun;
+            float Ambient;
+        };
+        const FCloudBaseline CloudBaselines[] = {
+            {T::Wachau, .32f, 7.6f, 1.60f}, {T::River, .28f, 8.f, 1.38f},
+            {T::Thermopylae, .23f, 8.5f, 1.24f}, {T::Waterloo, .28f, 8.f, 1.38f},
+            {T::Borodino, .27f, 8.1f, 1.70f}, {T::Nagashino, .22f, 5.7f, 1.95f},
+            {T::Alesia, .28f, 7.65f, 1.66f}, {T::Narva, .24f, 7.2f, 1.50f}
+        };
+        constexpr float MeasuredCloudCoverage = .27f;
+        for (const auto& Baseline : CloudBaselines)
+        {
+            Daylight.UseProfile(Baseline.Terrain, {780, 520});
             auto* Material = Light->LightFunctionMaterial.Get();
             float Strength = 0.f;
-            TestTrue(FString::Printf(TEXT("%s projects clouds with its own daylight settings"),
-                RegimentMissionPresets::TerrainKey(Terrain)), Material && Material == Projection &&
-                Material->GetScalarParameterValue(StrengthParameter, Strength) && FMath::IsNearlyEqual(Strength, ExpectedStrength));
+            const TCHAR* Key = RegimentMissionPresets::TerrainKey(Baseline.Terrain);
+            TestTrue(FString::Printf(TEXT("%s projects double the cloud contrast with the same material"), Key),
+                Material && Material == Projection && Material->GetScalarParameterValue(StrengthParameter, Strength) &&
+                FMath::IsNearlyEqual(Strength, 2.f * Baseline.Strength));
+            const float MeanProjectedSun = Light->Intensity * (1.f - MeasuredCloudCoverage * Strength);
+            const float OriginalMeanSun = Baseline.Sun * (1.f - MeasuredCloudCoverage * Baseline.Strength);
+            TestTrue(FString::Printf(TEXT("%s preserves average daylight and ambient fill"), Key),
+                FMath::IsNearlyEqual(MeanProjectedSun, OriginalMeanSun, .01f) &&
+                Daylight.StockSky.IsValid() && FMath::IsNearlyEqual(Daylight.StockSky->Intensity, Baseline.Ambient));
+            TestTrue(FString::Printf(TEXT("%s keeps its distant unprojected sun"), Key),
+                FMath::IsNearlyEqual(Light->Intensity * Light->DisabledBrightness, Baseline.Sun, .01f));
         }
         if (SkyMaterial)
         {

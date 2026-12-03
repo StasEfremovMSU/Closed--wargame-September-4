@@ -150,7 +150,7 @@ TEST_CASE("runtime.meeting_attacker_replaces_a_probe_route_blocked_after_dispatc
     REQUIRE(world.regiments[0].pose.position.x < -7.f);
     REQUIRE(world.command_state->nodes.front().sent_tasks.size() == 1);
     const auto original = world.command_state->nodes.front().sent_tasks.front();
-    REQUIRE(original.action == c::TaskKind::MoveToArea);
+    REQUIRE(original.action == c::TaskKind::Screen);
     REQUIRE(std::abs(original.intent.objective_position.x) < .01f);
 
     world.scenario.obstacles.push_back({-2.f, -3.f, 3.f, 3.f});
@@ -161,7 +161,7 @@ TEST_CASE("runtime.meeting_attacker_replaces_a_probe_route_blocked_after_dispatc
         REQUIRE(Step(world, {}, {}, detour));
         const auto &tasks = world.command_state->nodes.front().sent_tasks;
         if (!tasks.empty())
-            replaced |= tasks.front().id != original.id && tasks.front().action == c::TaskKind::MoveToArea &&
+            replaced |= tasks.front().id != original.id && tasks.front().action == c::TaskKind::Screen &&
                         tasks.front().intent.objective_position.x > original.intent.objective_position.x + 1.f;
         contact = world.regiments[0].melee_engaged;
     }

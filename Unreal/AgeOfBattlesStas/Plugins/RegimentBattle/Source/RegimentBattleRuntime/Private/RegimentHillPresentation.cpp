@@ -353,6 +353,17 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
         double HalfWidth;
         bool bAlongX;
     };
+    struct FRoadProfilePoint
+    {
+        double Across;
+        double Lift;
+    };
+    constexpr FRoadProfilePoint Profile[] = {
+        {-1.0, -7.0}, {-.72, 0.0}, {-.44, -3.1}, {-.22, 1.0},
+        {0.0, 3.0},
+        {.22, 1.0}, {.44, -3.1}, {.72, 0.0}, {1.0, -7.0}
+    };
+    constexpr int32 ProfilePoints = UE_ARRAY_COUNT(Profile);
     TArray<FRoadSegment> Segments;
     for (const auto& Road : Areas)
     {
@@ -434,22 +445,28 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
                 HalfWidth = FMath::Lerp(HalfWidth, Next.HalfWidth, T);
             }
             // Footprints encode the navigation benefit. The visible dirt is a single narrower lane.
-            const double Width = FMath::Min(HalfWidth * .76, 280.0);
-            const double Drift = FMath::Min(220.0, .65 * (HalfWidth - Width));
-            const double Meander = Drift * (.72 * FMath::Sin(Along / 4060.0) + .28 * FMath::Sin(Along / 1790.0));
+            const double Width = FMath::Min(HalfWidth * .80, 295.0);
+            const double Drift = FMath::Min(300.0, .86 * (HalfWidth - Width));
+            const double Meander = Drift * (.72 * FMath::Sin(Along / 3550.0) + .28 * FMath::Sin(Along / 1770.0));
             const double StartBlend = Start <= -AlongLimit + 1.0 ? 1.0 : FMath::SmoothStep(0.0, 1100.0, Along - Start);
             const double EndBlend = End >= AlongLimit - 1.0 ? 1.0 : FMath::SmoothStep(0.0, 1100.0, End - Along);
             const double Cap = .18 + .82 * FMath::Min(StartBlend, EndBlend);
-            const double Edge = Width * (.955 + .035 * FMath::Sin(Along / 1270.0)) * Cap;
-            for (double Side : {-1.0, 1.0})
+            const double Edge = Width * (.94 + .05 * FMath::Sin(Along / 1210.0)) * Cap;
+            const int32 First = Mesh.VertexCount();
+            for (const auto& Band : Profile)
             {
-                const double Across = FMath::Clamp(Center + Meander + Side * Edge, -CrossLimit, CrossLimit);
-                const int32 Last = AddVertex(bAlongX ? Along : Across, bAlongX ? Across : Along,
-                    Lift, float(.5 * (Side + 1.0)), Along);
-                if (Section > 0 && Side > 0.0)
+                const double Across = FMath::Clamp(Center + Meander + Band.Across * Edge, -CrossLimit, CrossLimit);
+                AddVertex(bAlongX ? Along : Across, bAlongX ? Across : Along,
+                    Lift + Cap * Band.Lift, float(.5 * (Band.Across + 1.0)), Along);
+            }
+            if (Section > 0)
+            {
+                for (int32 Band = 0; Band + 1 < ProfilePoints; ++Band)
                 {
-                    AddFace(Last - 3, Last - 1, Last, bAlongX);
-                    AddFace(Last - 3, Last, Last - 2, bAlongX);
+                    const int32 CurrentVertex = First + Band;
+                    const int32 PreviousVertex = CurrentVertex - ProfilePoints;
+                    AddFace(PreviousVertex, CurrentVertex, CurrentVertex + 1, bAlongX);
+                    AddFace(PreviousVertex, CurrentVertex + 1, PreviousVertex + 1, bAlongX);
                 }
             }
         }

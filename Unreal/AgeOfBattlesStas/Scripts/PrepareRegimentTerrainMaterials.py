@@ -1,4 +1,4 @@
-"""Generate the shared, opaque terrain and river materials for RegimentField.
+"""Generate the shared terrain, road, meadow and river materials for RegimentField.
 
 Run via UnrealEditor-Cmd -run=pythonscript -script=<this file>.
 """
@@ -32,49 +32,73 @@ return lerp(Color, EarthTone, Exposed) * (0.93 + 0.14 * Broad);
 """
 
 ROAD_SURFACE = """
-float2 P = World.xy - Origin.xy;
-float Across = abs(UV.x * 2.0 - 1.0);
-float Patch = .53 * sin(P.x * .0087 + P.y * .0067)
-            + .31 * sin(P.y * .017 - P.x * .011)
-            + .16 * sin(P.x * .035 + P.y * .027);
-float BrokenEdge = Across + Patch * .105;
-float Shoulder = smoothstep(.58, .97, BrokenEdge);
-float RutOffset = (Across - .40 - Patch * .03) * 12.0;
-float Rut = exp(-RutOffset * RutOffset);
-float Center = 1.0 - smoothstep(.06, .23, Across);
-float2 Grains = P / 6.0;
-float Grain = (sin(Grains.x + sin(Grains.y)) * cos(Grains.y * 1.22));
-Grain *= 1.0 - smoothstep(.28, 1.25, length(fwidth(Grains)));
-float3 Dirt = Soil * (.96 + .095 * Patch + .065 * Grain - .15 * Rut);
-float3 Color = lerp(Dirt, Verge * (.89 + .14 * Patch), max(Shoulder, Center * .24));
-if (TrackDetail > .5)
+struct FSoilNoise
 {
-    // Wide compacted lanes retain their tone after the narrow wheel ruts become subpixel.
-    float TrackOffset = abs(Across - (.43 + .035 * Patch));
-    float EdgeAA = max(.018, fwidth(Across));
-    float Worn = 1.0 - smoothstep(.105, .205 + EdgeAA, TrackOffset);
-    float RutLine = (1.0 - smoothstep(.023, .074 + EdgeAA, TrackOffset)) *
-                    (1.0 - smoothstep(.055, .23, EdgeAA));
-    float2 Pebble = P * .048;
-    float2 Cell = floor(Pebble);
-    float2 Blend = frac(Pebble);
-    Blend *= Blend * (3.0 - 2.0 * Blend);
-    float4 Hash = frac(sin(dot(Cell, float2(127.1, 311.7)) + float4(0., 127.1, 311.7, 438.8)) * 43758.5453);
-    float Gravel = lerp(lerp(Hash.x, Hash.y, Blend.x), lerp(Hash.z, Hash.w, Blend.x), Blend.y) - .5;
-    Gravel *= 1.0 - smoothstep(.30, 1.32, length(fwidth(Pebble)));
-    float3 Roadbed = Soil * (.97 + .13 * Patch + .19 * Gravel + .06 * Grain);
-    Roadbed *= 1.14 - .22 * Worn - .20 * RutLine;
-    float GrassStrip = (1.0 - smoothstep(.05, .20, Across)) * (.26 + .15 * Patch);
-    Color = lerp(Roadbed, Verge * (.86 + .15 * Patch), max(Shoulder, GrassStrip));
-}
-return float4(Color, 1.0 - smoothstep(.84, 1.03, BrokenEdge));
+    float Sample(float2 P)
+    {
+        float2 Cell = floor(P);
+        float2 Blend = frac(P);
+        Blend = Blend * Blend * (3.0 - 2.0 * Blend);
+        float4 X = Cell.x + float4(0., 1., 0., 1.);
+        float4 Y = Cell.y + float4(0., 0., 1., 1.);
+        float4 Seed = frac(X * .1031 + Y * .11369 + .17);
+        Seed *= Seed + 19.19;
+        float4 Corners = frac(Seed * (Seed + 4.77));
+        return lerp(lerp(Corners.x, Corners.y, Blend.x),
+                    lerp(Corners.z, Corners.w, Blend.x), Blend.y) - .5;
+    }
+
+    float Filtered(float2 P, float Frequency, float Footprint)
+    {
+        return Sample(P * Frequency) * (1.0 - smoothstep(.33, 1.15, Footprint * Frequency));
+    }
+};
+FSoilNoise Noise;
+float2 XY = World.xy - Origin.xy;
+float2 P = float2(dot(XY, float2(.813, .582)), dot(XY, float2(-.582, .813)));
+float Footprint = max(length(ddx(P)), length(ddy(P)));
+float Weathering = Noise.Filtered(P, .0045, Footprint);
+float Clods = Noise.Filtered(P + float2(29, -71), .033, Footprint);
+float Grit = Noise.Filtered(P + float2(-45, 93), .17, Footprint);
+float Across = abs(UV.x * 2.0 - 1.0);
+float BrokenEdge = Across + .16 * Weathering + .14 * Clods;
+float Shoulder = smoothstep(.55, .91, BrokenEdge);
+float TrackOffset = abs(Across - (.44 + .048 * Weathering + .024 * Clods));
+float EdgeAA = fwidth(Across);
+float Worn = 1.0 - smoothstep(.078, .22 + EdgeAA, TrackOffset);
+float Rut = (1.0 - smoothstep(.025, .086 + EdgeAA, TrackOffset)) *
+            (1.0 - smoothstep(.046, .20, EdgeAA));
+float3 Dirt = Soil * float3(.68, .59, .48) *
+    (1.0 + .44 * Weathering + .31 * Clods + .22 * Grit);
+Dirt *= 1.0 - TrackDetail * (.24 * Worn + .15 * Rut) * (.90 + .25 * Weathering);
+float GrassStrip = (1.0 - smoothstep(.025, .21, Across)) * (.29 + .34 * Weathering);
+float3 Turf = Verge * (1.04 + .28 * Weathering + .20 * Clods + .10 * Grit);
+float3 Color = lerp(Dirt, Turf, max(Shoulder, GrassStrip));
+// The irregular world-space boundary fades to turf before the masked cut.
+return float4(Color, 1.0 - smoothstep(.87, 1.03, BrokenEdge));
 """
 
-ROAD_NORMAL = """
-float2 P = (World.xy - Origin.xy) / 6.0;
-float Detail = 1.0 - smoothstep(.24, 1.15, length(fwidth(P)));
-float2 Bump = .13 * Detail * float2(cos(P.x + .51 * P.y), sin(P.y - .28 * P.x));
-return normalize(float3(Bump, 1.0));
+MEADOW_WIND = """
+float2 P = World.xy * .0031;
+float Ripple = sin(Time * 2.41 + dot(P, float2(1.0, .72)) + Random * 3.8);
+float Gust = sin(Time * .89 + dot(P, float2(.31, -.54)));
+float3 Sway = float3(Ripple * 2.9 + Gust * 3.1, Ripple * 1.2 + Gust * 2.2, 0);
+Sway *= saturate(UV.y) * saturate(UV.y);
+float Phase = Time * 1.9 + Random * 6.28318;
+float3 Hover = float3(sin(Phase) * 37.0, cos(Phase * 1.16) * 29.0, sin(Phase * 1.67) * 17.0);
+float Flap = sin(Time * (33.0 + Random * 9.0) + Random * 10.0);
+Hover.z += abs(UV.x * 2.0 - 1.0) * Flap * 6.0;
+return lerp(Sway, Hover, Flight);
+"""
+
+MEADOW_COLOR = """
+float BladeTip = smoothstep(.12, 1.0, UV.y);
+float3 Blade = lerp(Color * .59, lerp(Color, Accent, .55 * HeadTint), BladeTip);
+Blade *= .92 + .16 * UV.x;
+float Head = smoothstep(.60, .98, UV.x) * HeadTint;
+float3 Surface = lerp(Blade, Accent, Head);
+Surface = lerp(Surface, lerp(Color, Accent, Head), Flight);
+return Surface * (.86 + .24 * Random);
 """
 
 RIVER_SURFACE = """
@@ -152,7 +176,7 @@ def road(material):
         ("Origin", origin, "RGB"),
         ("Soil", vector(material, "RoadSoil", (.29, .24, .16), 410), "RGB"),
         ("Verge", vector(material, "RoadVerge", (.22, .26, .13), 550), "RGB"),
-        ("TrackDetail", scalar(material, "RoadTrackDetail", 0., 650), ""),
+        ("TrackDetail", scalar(material, "RoadTrackDetail", .82, 650), ""),
     ])
     rgb = expression(material, unreal.MaterialExpressionComponentMask, 0, -25, r=True, g=True, b=True, a=False)
     alpha = expression(material, unreal.MaterialExpressionComponentMask, 0, 175, r=False, g=False, b=False, a=True)
@@ -161,12 +185,34 @@ def road(material):
             raise RuntimeError("Could not connect the road color and shoulder mask")
     connect(rgb, unreal.MaterialProperty.MP_BASE_COLOR)
     connect(alpha, unreal.MaterialProperty.MP_OPACITY_MASK)
-    normal = custom(material, ROAD_NORMAL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [
-        ("World", world, "XYZ"), ("Origin", origin, "RGB"),
+    connect(scalar(material, "Roughness", .97, 730), unreal.MaterialProperty.MP_ROUGHNESS)
+    connect(scalar(material, "Specular", .04, 830), unreal.MaterialProperty.MP_SPECULAR)
+
+
+def meadow(material):
+    material.set_editor_property("two_sided", True)
+    uv = expression(material, unreal.MaterialExpressionTextureCoordinate, -640, 90)
+    instance_random = expression(material, unreal.MaterialExpressionPerInstanceRandom, -640, 175)
+    flight = scalar(material, "Flight", 0., 340)
+    motion = custom(material, MEADOW_WIND, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [
+        ("World", expression(material, unreal.MaterialExpressionWorldPosition, -640, 0), "XYZ"),
+        ("UV", uv, ""),
+        ("Random", instance_random, ""),
+        ("Time", expression(material, unreal.MaterialExpressionTime, -640, 260), ""),
+        ("Flight", flight, ""),
     ])
-    connect(normal, unreal.MaterialProperty.MP_NORMAL)
-    connect(scalar(material, "Roughness", .91, 730), unreal.MaterialProperty.MP_ROUGHNESS)
-    connect(scalar(material, "Specular", .13, 830), unreal.MaterialProperty.MP_SPECULAR)
+    tint = custom(material, MEADOW_COLOR, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [
+        ("UV", uv, ""),
+        ("Random", instance_random, ""),
+        ("Color", vector(material, "Color", (.16, .21, .075), 420), "RGB"),
+        ("Accent", vector(material, "Accent", (.48, .41, .21), 550), "RGB"),
+        ("HeadTint", scalar(material, "HeadTint", 0., 670), ""),
+        ("Flight", flight, ""),
+    ])
+    connect(motion, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    connect(tint, unreal.MaterialProperty.MP_BASE_COLOR)
+    connect(scalar(material, "Roughness", .94, 750), unreal.MaterialProperty.MP_ROUGHNESS)
+    connect(scalar(material, "Specular", .11, 850), unreal.MaterialProperty.MP_SPECULAR)
 
 
 def river(material):
@@ -199,7 +245,7 @@ def prepare(name, build, base_color_code=None, *, rebuild=False):
                 raise RuntimeError(f"Expected the terrain color expression on {path}")
             if node.get_editor_property("code") != base_color_code:
                 node.set_editor_property("code", base_color_code)
-                EDITOR.recompile_material(material)
+                compile_material(material)
                 if not ASSETS.save_loaded_asset(material):
                     raise RuntimeError(f"Could not save {path}")
         return
@@ -217,13 +263,20 @@ def prepare(name, build, base_color_code=None, *, rebuild=False):
     EDITOR.set_base_material_usage(material, usage)
     if not EDITOR.has_material_usage(material, usage):
         raise RuntimeError(f"Could not enable instanced mesh usage on {path}")
-    EDITOR.recompile_material(material)
+    compile_material(material)
     if not ASSETS.save_loaded_asset(material):
         raise RuntimeError(f"Could not save {path}")
     unreal.log(f"Prepared battlefield material {path}")
+
+
+def compile_material(material):
+    errors = EDITOR.recompile_material(material)
+    if errors:
+        raise RuntimeError(f"Could not compile {material.get_name()}: " + "\n".join(errors))
 
 
 if __name__ == "__main__":
     prepare("M_RegimentTerrain", ground, GROUND_COLOR)
     prepare("M_RegimentRiver", river)
     prepare("M_RegimentRoad", road, rebuild=True)
+    prepare("M_RegimentMeadow", meadow, rebuild=True)

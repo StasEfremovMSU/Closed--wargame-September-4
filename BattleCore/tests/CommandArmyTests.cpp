@@ -190,7 +190,7 @@ TEST_CASE("army_fsm.an_authorized_area_attack_searches_assigned_lanes_for_contac
     REQUIRE(first.value->subordinate_tasks.size() == 3);
     const auto &center = first.value->subordinate_tasks[0];
     const auto &wing = first.value->subordinate_tasks[1];
-    CHECK(center.action == (searches ? c::TaskKind::MoveToArea : c::TaskKind::HoldArea));
+    CHECK(center.action == (searches ? c::TaskKind::Screen : c::TaskKind::HoldArea));
     CHECK(wing.action == center.action);
     CHECK_FALSE(center.intent.target_regiment);
     CHECK_FALSE(wing.intent.target_regiment);
@@ -258,7 +258,7 @@ TEST_CASE("army_fsm.an_unassigned_attack_respects_its_area_and_target_authority"
         const auto result = c::ArmyBrain{}.Think(f.Context());
         REQUIRE(result.value);
         REQUIRE(result.value->subordinate_tasks.size() == 3);
-        CHECK(result.value->subordinate_tasks[0].action == c::TaskKind::MoveToArea);
+        CHECK(result.value->subordinate_tasks[0].action == c::TaskKind::Screen);
         CHECK(result.value->subordinate_tasks[1].action == c::TaskKind::HoldArea);
         CHECK(result.value->subordinate_tasks[1].intent.objective_position == f.statuses[1].pose.position);
     }
@@ -315,7 +315,7 @@ TEST_CASE("army_fsm.a_large_meeting_formation_stages_short_of_an_occupied_checkp
     const auto result = c::ArmyBrain{}.Think(context);
     REQUIRE(result.value);
     const auto &order = result.value->subordinate_tasks.front();
-    CHECK(order.action == c::TaskKind::MoveToArea);
+    CHECK(order.action == c::TaskKind::Screen);
     CHECK(order.intent.objective_position.x == -12.f);
 }
 

@@ -13,7 +13,8 @@ param(
     [ValidateRange(480, 4320)][int] $Height = 740,
     [switch] $Offscreen,
     [switch] $Legacy,
-    [switch] $ComparePresentation
+    [switch] $ComparePresentation,
+    [switch] $CompareFallen
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,8 +22,11 @@ $gamePath = (Resolve-Path -LiteralPath $Game).Path
 if ($gamePath -notlike '*-Win64-Shipping.exe') {
     throw 'Pass the actual Win64 Shipping executable from the package Binaries folder.'
 }
-if ($Legacy -and ($FixtureDirectory -or $ComparePresentation)) {
+if ($Legacy -and ($FixtureDirectory -or $ComparePresentation -or $CompareFallen)) {
     throw 'Legacy packages cannot load an external fixture or toggle the new presentation change.'
+}
+if ($ComparePresentation -and $CompareFallen) {
+    throw 'Compare one presentation setting at a time.'
 }
 if ($Legacy -and 'WaterlooStress40' -in $Workload) {
     throw 'WaterlooStress40 needs a build with the expanded roster.'
@@ -71,6 +75,7 @@ $manifest = [ordered]@{
     repeats = $Repeats
     legacy = [bool]$Legacy
     compare_presentation = [bool]$ComparePresentation
+    compare_fallen = [bool]$CompareFallen
     fixture_directory = $fixtures
     fixture_sha256 = if ($fixtures) {
         Get-ChildItem -LiteralPath $fixtures -Filter '*.json' -File |
@@ -97,7 +102,8 @@ $signatures = @{}
 $rows = foreach ($iteration in 1..$Repeats) {
     foreach ($scenario in $Workload) {
         $expectedUnits = $figureBudgets[$scenario]
-        $versions = if ($ComparePresentation) { @('previous', 'current') } else { @('current') }
+        $versions = if ($CompareFallen) { @('fallen-off', 'fallen-on') }
+            elseif ($ComparePresentation) { @('previous', 'current') } else { @('current') }
         foreach ($presentation in $versions) {
             foreach ($camera in @('overview', 'officer')) {
                 $mode = if ($camera -eq 'officer') { 'possessed' } else { 'overview' }
@@ -112,6 +118,7 @@ $rows = foreach ($iteration in 1..$Repeats) {
                     $switches += "-RegimentPerfCamera=$camera"
                 }
                 if ($presentation -eq 'previous') { $switches += '-RegimentPerfBaselinePresentation' }
+                if ($CompareFallen) { $switches += "-RegimentPerfKeepFallen=$([int]($presentation -eq 'fallen-on'))" }
                 if ($fixtures) { $switches += ('-RegimentPerfPresetDirectory="{0}"' -f $fixtures) }
 
                 $profile = Join-Path $outputPath "$iteration-$scenario-$presentation-$camera-profile"
@@ -145,6 +152,15 @@ $rows = foreach ($iteration in 1..$Repeats) {
                 }
 
                 $statistics = Read-Result $sample
+                if ($CompareFallen) {
+                    $enabled = [int]($presentation -eq 'fallen-on')
+                    if ($statistics.keep_fallen -ne [string]$enabled -or [int]$statistics.fallen_archived -le 0) {
+                        throw "Corpse retention is missing or no casualties were produced in $file. Use a longer battle sample."
+                    }
+                    if ($enabled -and $statistics.fallen_drawn -ne $statistics.fallen_archived) {
+                        throw "A retained casualty has no submitted corpse instance in $file."
+                    }
+                }
                 if ($statistics.units -ne [string]$expectedUnits -or [int]$statistics.frames -le 0) {
                     throw "$scenario returned the wrong workload or recorded no rendered frames."
                 }
@@ -194,6 +210,9 @@ $rows = foreach ($iteration in 1..$Repeats) {
                         window = $windowName
                         front_rank_aim_requests = if ($windowName -eq 'overall') { $statistics.front_rank_aim_requests }
                         front_rank_aim_searches = if ($windowName -eq 'overall') { $statistics.front_rank_aim_searches }
+                        fallen_archived = if ($windowName -eq 'overall') { $statistics.fallen_archived }
+                        fallen_drawn = if ($windowName -eq 'overall') { $statistics.fallen_drawn }
+                        fallen_avg_ms = if ($windowName -eq 'overall') { $statistics.fallen_avg_ms }
                         steps = $window.steps
                         frames = $window.frames
                         frame_p50_ms = $window.frame_p50_ms

@@ -89,6 +89,78 @@ struct NoPathNavigation final : NavigationService {
 };
 } // namespace
 
+TEST_CASE("runtime.army_contact_probe_leaves_field_guns_at_their_firing_post") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.adaptive_battle = scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    auto &setup = *scenario.command_setup;
+    auto &group = setup.hierarchy.nodes.front();
+    group.parent = {1};
+    group.sector_role = c::SectorRole::Center;
+    c::CommandNode army;
+    army.id = {1};
+    army.level = c::Level::Army;
+    army.commander = {4};
+    army.children = {group.id};
+    setup.hierarchy.nodes.insert(setup.hierarchy.nodes.begin(), army);
+    auto general = setup.hierarchy.officers.front();
+    general.officer = army.commander;
+    setup.hierarchy.officers.push_back(general);
+    c::CommandTask mission;
+    mission.id = {1};
+    mission.recipient = army.id;
+    mission.action = c::TaskKind::Attack;
+    mission.status = c::TaskStatus::Active;
+    mission.intent.objective_position = {24.f, 0.f, 0.f};
+    mission.authority.initiative = c::InitiativePolicy::WithinIntent;
+    mission.authority.may_change_target = mission.authority.may_pursue = true;
+    setup.missions.push_back(mission);
+    scenario.regiments[0].pose.position = {-65.f, -6.f, 0.f};
+    scenario.regiments[1].pose.position = {49.f, 0.f, 0.f};
+    scenario.regiments[1].speed = 0.f;
+    scenario.regiments[2].pose.position = {-58.f, 3.f, 0.f};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment == RegimentId{2})
+            unit.speed = 0.f;
+    }
+    auto &gun = scenario.units.back();
+    gun.platform = BattlePlatform::FieldGun;
+    gun.archer = true;
+    gun.weapon.range = 210.f;
+    gun.ammunition = 20;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const GridNavigationService nav({}, 2.f, 121, 71, {-120.f, -70.f, 0.f});
+    const auto &battery = *FindRegiment(world, {3});
+    const auto opening = battery.pose.position;
+    for (unsigned tick = 0; tick < 100; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto &infantry = *FindRegiment(world, {1});
+    REQUIRE(infantry.order);
+    CHECK(infantry.order->type == OrderType::MoveTo);
+    CHECK(infantry.pose.position.x > -61.f);
+    REQUIRE(battery.order);
+    CHECK(battery.order->type == OrderType::Hold);
+    CHECK(battery.pose.position == opening);
+
+    Order move;
+    move.recipient = battery.id;
+    move.type = OrderType::MoveTo;
+    move.point = opening + Vec3{5.f, 0.f, 0.f};
+    move.facing = 0.f;
+    move.priority = PlayerOrderPriority;
+    move.player_direct = true;
+    REQUIRE(SubmitOrder(world, move) == Status::Ok);
+    for (unsigned tick = 0; tick < 230 && (!battery.order || !battery.order->player_direct ||
+            battery.order->status == OrderStatus::Active); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(battery.order);
+    CHECK(battery.order->player_direct);
+    CHECK(battery.order->status == OrderStatus::Completed);
+    CHECK(Distance(battery.pose.position, move.point) < .05f);
+}
+
 TEST_CASE("runtime.hill_crest_occludes_officer_observation") {
     auto scenario = CommandDuel(false);
     const c::NodeId regiment_node{4};

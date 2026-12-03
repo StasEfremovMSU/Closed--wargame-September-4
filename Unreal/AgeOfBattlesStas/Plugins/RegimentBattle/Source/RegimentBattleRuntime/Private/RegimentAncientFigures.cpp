@@ -1,5 +1,6 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentFallenPresentation.h"
+#include "RegimentFallenArchive.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFieldGunFigure.h"
@@ -9,6 +10,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MeshDescription.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshResources.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Simulation.h"
@@ -244,7 +246,7 @@ FRegimentAncientFigure Elephant(bool bAfrican)
     return Model;
 }
 
-void Horse(FRegimentAncientFigure& Model, FVector Location, M Coat, double Stride, bool bHarness = true)
+void Horse(FRegimentAncientFigure& Model, FVector Location, M Coat, double Stride, bool bDraftHorse = true)
 {
     const auto Add = [&](P Shape, M Surface, FVector Position, FVector Size, double Pitch = 0, F Feature = F::None)
     {
@@ -252,16 +254,40 @@ void Horse(FRegimentAncientFigure& Model, FVector Location, M Coat, double Strid
     };
     Add(P::Ellipsoid, Coat, {-10, 0, 103}, {133, 50, 61}, 0, F::Horse);
     Add(P::Ellipsoid, Coat, {36, 0, 103}, {59, 53, 61});
-    Add(P::BeveledBlock, Coat, {53, 0, 131}, {40, 36, 72}, 31);
-    Add(P::BeveledBlock, M::Dark, {42, 0, 146}, {14, 26, 64}, 28);
-    Add(P::BeveledBlock, Coat, {75, 0, 164}, {49, 30, 36}, -21);
-    Add(P::BeveledBlock, M::Leather, {89, 0, 154}, {23, 31, 18}, -19);
-    if (bHarness)
-        Add(P::BeveledBlock, M::Bronze, {54, 0, 120}, {44, 52, 12}, 12);
+    if (bDraftHorse)
+    {
+        const FVector Shoulder(36, 0, 107);
+        const FVector Poll(64, 0, 160);
+        const FVector NeckAxis = Shoulder - Poll;
+        // The broad end sits inside the shoulder and the tapered end enters the head.
+        Part(Model, P::Frustum, Coat, Location + (Shoulder + Poll) * .5, {43, 38, NeckAxis.Size()},
+            FRotationMatrix::MakeFromZY(NeckAxis, FVector::RightVector).Rotator(), F::HorseNeck);
+        const FVector ManeAxis(25, 0, 46);
+        Part(Model, P::Ellipsoid, M::Dark, Location + FVector(42, 0, 145), {12, 14, ManeAxis.Size()},
+            FRotationMatrix::MakeFromZY(ManeAxis, FVector::RightVector).Rotator());
+        Add(P::Ellipsoid, Coat, {76, 0, 157}, {42, 29, 34}, -25, F::HorseHead);
+        Add(P::Ellipsoid, M::Dark, {89, 0, 147}, {22, 24, 18}, -22);
+        Add(P::BeveledBlock, M::Bronze, {52, 0, 117}, {34, 52, 10}, 19);
+    }
+    else
+    {
+        Add(P::BeveledBlock, Coat, {53, 0, 131}, {40, 36, 72}, 31);
+        Add(P::BeveledBlock, M::Dark, {42, 0, 146}, {14, 26, 64}, 28);
+        Add(P::BeveledBlock, Coat, {75, 0, 164}, {49, 30, 36}, -21);
+        Add(P::BeveledBlock, M::Leather, {89, 0, 154}, {23, 31, 18}, -19);
+    }
     for (double Side : {-1.0, 1.0})
     {
-        Add(P::Taper, Coat, {63, Side * 10, 185}, {14, 13, 26}, 13);
-        Add(P::Ellipsoid, M::Dark, {78, Side * 15, 170}, {8, 6, 7});
+        if (bDraftHorse)
+        {
+            Add(P::Taper, Coat, {66, Side * 8, 174}, {10, 10, 19}, -12);
+            Add(P::Ellipsoid, M::Dark, {75, Side * 13.5, 162}, {5, 5, 5});
+        }
+        else
+        {
+            Add(P::Taper, Coat, {63, Side * 10, 185}, {14, 13, 26}, 13);
+            Add(P::Ellipsoid, M::Dark, {78, Side * 15, 170}, {8, 6, 7});
+        }
         for (double X : {-54.0, 33.0})
         {
             const double Step = (X < 0 ? -1 : 1) * Side * Stride;
@@ -694,7 +720,7 @@ FTransform RegimentFieldGun::TrainPose(ETrainVehicle Vehicle, const FVector& Gun
 FRegimentAncientFigure RegimentFieldGun::BuildTrainVehicle(ETrainVehicle Vehicle)
 {
     FRegimentAncientFigure Model;
-    Model.bSimplified = true;
+    Model.bGenerateSimplifiedLod = true;
     const bool bCaisson = Vehicle == ETrainVehicle::Caisson;
     constexpr double AxleHeight = 55.0;
     const auto AddAxle = [&](double X)
@@ -2059,6 +2085,42 @@ FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure St
     return HistoricalProxy(Style, false, Sarissa);
 }
 
+FRegimentAncientFigure BuildRegimentArchivedFallen(bool bMounted)
+{
+    FRegimentAncientFigure Model;
+    Model.bGenerateSimplifiedLod = true;
+    const FVector Offset(0, bMounted ? 70.0 : 0.0, 0);
+    const auto Limb = [&](M Material, FVector Start, FVector End, double Width)
+    {
+        Bar(Model, Material, Offset + Start, Offset + End, Width);
+    };
+    Part(Model, P::BeveledBlock, M::Paint, Offset + FVector(16, 0, 15), {65, 41, 28}, FRotator(0, -4, 0));
+    Part(Model, P::BeveledBlock, M::Dark, Offset + FVector(-19, 0, 12), {25, 36, 22});
+    Part(Model, P::Ellipsoid, M::Hide, Offset + FVector(58, 0, 14), {28, 24, 25});
+    Limb(M::Paint, {40, -17, 15}, {18, -38, 11}, 16);
+    Limb(M::Paint, {32, 19, 14}, {51, 35, 10}, 16);
+    Limb(M::Dark, {-22, -9, 12}, {-49, -19, 11}, 18);
+    Limb(M::Dark, {-49, -19, 11}, {-81, -18, 9}, 16);
+    Limb(M::Dark, {-22, 10, 12}, {-51, 21, 17}, 18);
+    Limb(M::Dark, {-51, 21, 17}, {-79, 32, 9}, 15);
+    Part(Model, P::Block, M::Leather, Offset + FVector(-87, -18, 8), {18, 16, 13});
+    Part(Model, P::Block, M::Leather, Offset + FVector(-84, 34, 8), {17, 16, 13});
+
+    if (bMounted)
+    {
+        Part(Model, P::Ellipsoid, M::Leather, {-23, -25, 26}, {132, 61, 50}, FRotator(0, 13, 0));
+        Part(Model, P::Ellipsoid, M::Leather, {48, -30, 20}, {61, 37, 37}, FRotator(0, -23, 0));
+        Part(Model, P::BeveledBlock, M::Hide, {82, -45, 16}, {42, 27, 24}, FRotator(0, -24, 0));
+        Part(Model, P::BeveledBlock, M::Dark, {-26, -28, 47}, {36, 48, 10}, FRotator(0, 13, 0));
+        for (const double X : {-68.0, 18.0})
+        {
+            Bar(Model, M::Leather, {X, -2, 20}, {X - 18, 43, 9}, 14);
+            Bar(Model, M::Leather, {X - 11, -9, 18}, {X + 9, 38, 8}, 11);
+        }
+    }
+    return Model;
+}
+
 FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style, bool bFallbackFaceCovered)
 {
     auto Model = HistoricalProxy(Style, true);
@@ -2360,17 +2422,6 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
     if (Figure.Parts.IsEmpty())
         return nullptr;
     auto* Mesh = NewObject<UStaticMesh>(&Owner, NAME_None, RF_Transient);
-    FMeshDescription Description;
-    FStaticMeshAttributes Attributes(Description);
-    Attributes.Register();
-    auto Positions = Attributes.GetVertexPositions();
-    auto Normals = Attributes.GetVertexInstanceNormals();
-    auto Tangents = Attributes.GetVertexInstanceTangents();
-    auto Signs = Attributes.GetVertexInstanceBinormalSigns();
-    Attributes.GetVertexInstanceUVs().SetNumChannels(1);
-    auto SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
-    TMap<M, FPolygonGroupID> Groups;
-    TMap<P, FAncientPrimitiveMesh> Geometry;
     const FColor Colors[] = {FColor(115, 79, 139), FColor(185, 129, 65), FColor(121, 77, 43),
         FColor(86, 48, 37), FColor(238, 220, 174), FColor(103, 111, 121), FColor(41, 39, 40),
         FColor(192, 137, 97), FColor(159, 169, 178), FColor(209, 201, 176), FColor(176, 42, 37), FColor(42, 91, 55),
@@ -2378,73 +2429,100 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
         FColor(109, 106, 98), FColor(177, 130, 72), FColor(110, 62, 34), FColor(143, 72, 38),
         FColor(162, 153, 138), FColor(159, 130, 84)};
     static_assert(UE_ARRAY_COUNT(Colors) == int32(M::Count));
-    for (const auto& Part : Figure.Parts)
+    const auto BuildDescription = [&](FMeshDescription& Description, bool bSimplified, bool bCreateMaterials)
     {
-        if (!Groups.Contains(Part.Material))
+        FStaticMeshAttributes Attributes(Description);
+        Attributes.Register();
+        auto Positions = Attributes.GetVertexPositions();
+        auto Normals = Attributes.GetVertexInstanceNormals();
+        auto Tangents = Attributes.GetVertexInstanceTangents();
+        auto Signs = Attributes.GetVertexInstanceBinormalSigns();
+        Attributes.GetVertexInstanceUVs().SetNumChannels(1);
+        auto SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
+        TMap<M, FPolygonGroupID> Groups;
+        TMap<P, FAncientPrimitiveMesh> Geometry;
+        for (const auto& Part : Figure.Parts)
         {
-            const auto Group = Description.CreatePolygonGroup();
-            const FName Name = FName(*FString::Printf(TEXT("Ancient_%d"), int32(Part.Material)));
-            SlotNames[Group] = Name;
-            auto* Material = MaterialParent ? UMaterialInstanceDynamic::Create(MaterialParent, Mesh) : nullptr;
-            if (Material)
+            if (!Groups.Contains(Part.Material))
             {
-                Material->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Colors[int32(Part.Material)]));
-                Material->SetScalarParameterValue(TEXT("Roughness"), .88f);
+                const auto Group = Description.CreatePolygonGroup();
+                const FName Name = FName(*FString::Printf(TEXT("Ancient_%d"), int32(Part.Material)));
+                SlotNames[Group] = Name;
+                if (bCreateMaterials)
+                {
+                    auto* Material = MaterialParent ? UMaterialInstanceDynamic::Create(MaterialParent, Mesh) : nullptr;
+                    if (Material)
+                    {
+                        Material->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Colors[int32(Part.Material)]));
+                        Material->SetScalarParameterValue(TEXT("Roughness"), .88f);
+                    }
+                    const int32 Index = Mesh->GetStaticMaterials().Emplace(Material, Name);
+                    if (Part.Material == M::Paint)
+                        PaintSlot = Index;
+                    if (HideSlot && Part.Material == M::Hide)
+                        *HideSlot = Index;
+                }
+                Groups.Add(Part.Material, Group);
             }
-            const int32 Index = Mesh->GetStaticMaterials().Emplace(Material, Name);
-            if (Part.Material == M::Paint)
-                PaintSlot = Index;
-            if (HideSlot && Part.Material == M::Hide)
-                *HideSlot = Index;
-            Groups.Add(Part.Material, Group);
-        }
-        if (!Geometry.Contains(Part.Primitive))
-            Geometry.Add(Part.Primitive, Primitive(Part.Primitive, Figure.bSimplified));
-        const auto& PrimitiveGeometry = Geometry.FindChecked(Part.Primitive);
-        TArray<FVertexID, TInlineAllocator<64>> Vertices;
-        for (const FVector& Point : PrimitiveGeometry.Points)
-        {
-            const auto Vertex = Description.CreateVertex();
-            Positions[Vertex] = FVector3f(Part.Transform.TransformPosition(Point));
-            Vertices.Add(Vertex);
-        }
-        const FPolygonGroupID Group = Groups.FindChecked(Part.Material);
-        for (const FIntVector& Face : PrimitiveGeometry.Faces)
-        {
-            const FVector A(Positions[Vertices[Face.X]]);
-            const FVector B(Positions[Vertices[Face.Y]]);
-            const FVector C(Positions[Vertices[Face.Z]]);
-            FVector Normal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
-            // The inner wall of a rim faces its opening. All other primitives face away from their centers.
-            const bool bInnerWall = Part.Primitive == P::Ring &&
-                FMath::Min3(Face.X, Face.Y, Face.Z) >= PrimitiveGeometry.Points.Num() / 2;
-            const bool bOutward = (FVector::DotProduct(Normal,
-                (A + B + C) / 3 - Part.Transform.GetLocation()) > 0) != bInnerWall;
-            if (!bOutward)
-                Normal = -Normal;
-            const FVector3f Tangent((B - A).GetSafeNormal());
-            const FVertexInstanceID Corners[] = {
-                Description.CreateVertexInstance(Vertices[Face.X]),
-                Description.CreateVertexInstance(Vertices[bOutward ? Face.Z : Face.Y]),
-                Description.CreateVertexInstance(Vertices[bOutward ? Face.Y : Face.Z])
-            };
-            for (const auto Corner : Corners)
+            if (!Geometry.Contains(Part.Primitive))
+                Geometry.Add(Part.Primitive, Primitive(Part.Primitive, bSimplified));
+            const auto& PrimitiveGeometry = Geometry.FindChecked(Part.Primitive);
+            TArray<FVertexID, TInlineAllocator<64>> Vertices;
+            for (const FVector& Point : PrimitiveGeometry.Points)
             {
-                Normals[Corner] = FVector3f(Normal);
-                Tangents[Corner] = Tangent;
-                Signs[Corner] = 1.f;
+                const auto Vertex = Description.CreateVertex();
+                Positions[Vertex] = FVector3f(Part.Transform.TransformPosition(Point));
+                Vertices.Add(Vertex);
             }
-            Description.CreateTriangle(Group, Corners);
+            const FPolygonGroupID Group = Groups.FindChecked(Part.Material);
+            for (const FIntVector& Face : PrimitiveGeometry.Faces)
+            {
+                const FVector A(Positions[Vertices[Face.X]]);
+                const FVector B(Positions[Vertices[Face.Y]]);
+                const FVector C(Positions[Vertices[Face.Z]]);
+                FVector Normal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
+                // The inner wall of a rim faces its opening. All other primitives face away from their centers.
+                const bool bInnerWall = Part.Primitive == P::Ring &&
+                    FMath::Min3(Face.X, Face.Y, Face.Z) >= PrimitiveGeometry.Points.Num() / 2;
+                const bool bOutward = (FVector::DotProduct(Normal,
+                    (A + B + C) / 3 - Part.Transform.GetLocation()) > 0) != bInnerWall;
+                if (!bOutward)
+                    Normal = -Normal;
+                const FVector3f Tangent((B - A).GetSafeNormal());
+                const FVertexInstanceID Corners[] = {
+                    Description.CreateVertexInstance(Vertices[Face.X]),
+                    Description.CreateVertexInstance(Vertices[bOutward ? Face.Z : Face.Y]),
+                    Description.CreateVertexInstance(Vertices[bOutward ? Face.Y : Face.Z])
+                };
+                for (const auto Corner : Corners)
+                {
+                    Normals[Corner] = FVector3f(Normal);
+                    Tangents[Corner] = Tangent;
+                    Signs[Corner] = 1.f;
+                }
+                Description.CreateTriangle(Group, Corners);
+            }
         }
+    };
+    FMeshDescription NearDescription;
+    BuildDescription(NearDescription, Figure.bSimplified, true);
+    FMeshDescription FarDescription;
+    TArray<const FMeshDescription*> Descriptions{&NearDescription};
+    if (Figure.bGenerateSimplifiedLod)
+    {
+        BuildDescription(FarDescription, true, false);
+        Descriptions.Add(&FarDescription);
     }
     UStaticMesh::FBuildMeshDescriptionsParams Params;
     Params.bFastBuild = true;
     Params.bCommitMeshDescription = false;
     Params.bMarkPackageDirty = false;
-    if (!Mesh->BuildFromMeshDescriptions({&Description}, Params))
+    if (!Mesh->BuildFromMeshDescriptions(Descriptions, Params))
     {
         PaintSlot = INDEX_NONE;
         return nullptr;
     }
+    if (Figure.bGenerateSimplifiedLod)
+        Mesh->GetRenderData()->ScreenSize[1].Default = .12f;
     return Mesh;
 }

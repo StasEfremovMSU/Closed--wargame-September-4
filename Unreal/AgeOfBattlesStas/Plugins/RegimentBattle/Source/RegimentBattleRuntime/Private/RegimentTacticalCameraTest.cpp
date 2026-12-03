@@ -1,10 +1,69 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Camera/CameraTypes.h"
+#include "Math/RotationMatrix.h"
 #include "RegimentArtilleryCameraKick.h"
+#include "RegimentBattleGround.h"
 #include "RegimentFigureLod.h"
 #include "RegimentOfficerView.h"
 #include "RegimentTacticalCamera.h"
+#include "SceneView.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrderOverviewTest, "RegimentBattle.Presentation.GeneralOrderOverview",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrderOverviewTest::RunTest(const FString&)
+{
+    const FVector Origin(350, -630, 200);
+    const std::optional<battle::TerrainHill> Hill{battle::TerrainHill{24.f, 24.f, 16.f}};
+    for (const battle::TerrainFieldBounds Field : {battle::TerrainFieldBounds{420, 40}, {40, 420}, {60, 38}})
+        for (const FIntPoint Size : {FIntPoint(1920, 1080), FIntPoint(1024, 1024), FIntPoint(720, 1280)})
+        {
+            const FIntRect Rect(FIntPoint::ZeroValue, Size);
+            const auto View = RegimentOrderOverviewView(Origin, Field, Hill, double(Size.X) / Size.Y);
+            FMinimalViewInfo Camera;
+            Camera.FOV = RegimentOrderOverviewFov;
+            FSceneViewProjectionData Projection;
+            Projection.ViewOrigin = View.Location;
+            Projection.ViewRotationMatrix = FInverseRotationMatrix(View.Rotation) * FMatrix(
+                FPlane(0, 0, 1, 0), FPlane(1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+            Projection.SetViewRectangle(Rect);
+            FMinimalViewInfo::CalculateProjectionMatrixGivenViewRectangle(Camera, AspectRatio_MaintainXFOV, Rect, Projection);
+            const FMatrix ViewProjection = Projection.ComputeViewProjectionMatrix();
+            for (const double X : {-1., 1.})
+                for (const double Y : {-1., 1.})
+                {
+                    const FVector Point = Origin + FVector(X * Field.half_width_m * 100.,
+                        Y * Field.half_height_m * 100., 0.);
+                    FVector2D Pixel;
+                    TestTrue(TEXT("A distant playable corner fits inside the usable screen"),
+                        FSceneView::ProjectWorldToScreen(Point, Rect, ViewProjection, Pixel) &&
+                        Pixel.X >= .08 * Size.X && Pixel.X <= .92 * Size.X &&
+                        Pixel.Y >= .08 * Size.Y && Pixel.Y <= .92 * Size.Y);
+                    FVector RayOrigin, Direction;
+                    FSceneView::DeprojectScreenToWorld(Pixel, Rect, ViewProjection.Inverse(), RayOrigin, Direction);
+                    const auto Pick = RegimentGroundPoint(RayOrigin, Direction, Origin, Hill);
+                    // UE truncates each screen coordinate to a whole pixel when constructing the ray.
+                    const double PixelWidth = 2.0 * (View.Location.Z - Point.Z) /
+                        (Projection.ProjectionMatrix.M[0][0] * Size.X);
+                    TestTrue(TEXT("The same screen point picks the distant corner on the battlefield"),
+                        Pick && Pick->Equals(Point, PixelWidth + 1.0));
+                    const auto Cursor = Pick ? RegimentOrderOverviewCursor(*Pick, Origin, Field, View.Location.Z, Size.X)
+                        : TOptional<FVector>();
+                    TestTrue(TEXT("A distant corner stays selectable within the playable area"), Cursor &&
+                        FMath::Abs(Cursor->X) <= Field.half_width_m && FMath::Abs(Cursor->Y) <= Field.half_height_m);
+
+                    const FVector Outward(X * PixelWidth, Y * PixelWidth, 0.);
+                    const auto Edge = RegimentOrderOverviewCursor(Point + Outward * .5, Origin, Field, View.Location.Z, Size.X);
+                    TestTrue(TEXT("The edge pixel snaps to the battlefield boundary"),
+                        Edge && Edge->Equals((Point - Origin) / 100., .001));
+                    TestFalse(TEXT("The margin of blank space outside the field remains unselectable"),
+                        RegimentOrderOverviewCursor(Point + Outward * 2., Origin, Field, View.Location.Z, Size.X).IsSet());
+                }
+        }
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerViewTest, "RegimentBattle.Presentation.OfficerFirstPerson",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

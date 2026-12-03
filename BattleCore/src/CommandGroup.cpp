@@ -201,9 +201,15 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
             attack = true;
             action = TaskKind::Attack;
         }
+    // Field artillery provides fire from its post while the line scouts, assaults
+    // or takes a flank. An ordinary movement task can still reposition the battery.
+    const bool line_maneuver = attack || action == TaskKind::Screen;
+    const auto fire_support = [&](const CommandNode *child) {
+        return line_maneuver && status_of(child->id).field_battery;
+    };
     const auto select_lead = [&](bool require_commander) -> const CommandNode * {
         for (auto *child : children)
-            if (child->sector_role != SectorRole::Reserve && !status_of(child->id).panic &&
+            if (!fire_support(child) && child->sector_role != SectorRole::Reserve && !status_of(child->id).panic &&
                 (!require_commander || child->commander))
                 return child;
         return nullptr;
@@ -211,8 +217,11 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
     const CommandNode *lead = select_lead(true);
     if (!lead)
         lead = select_lead(false);
-    if (!lead && !children.empty())
-        lead = children.front();
+    if (!lead) {
+        const auto candidate = std::ranges::find_if_not(children, fire_support);
+        if (candidate != children.end())
+            lead = *candidate;
+    }
     const auto planned_flank = p.task && action == TaskKind::Flank ? p.task->intent.flank_waypoint
                                                                  : std::nullopt;
     float yaw = c.situation->own.pose.yaw;
@@ -264,11 +273,11 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
         bool ready = true;
         float width = 0;
         for (auto *child : children)
-            if (child->sector_role != SectorRole::Reserve)
+            if (child->sector_role != SectorRole::Reserve && !fire_support(child))
                 width += status_of(child->id).width_m + 2;
         float offset = -width * .5f;
         for (auto *child : children)
-            if (child->sector_role != SectorRole::Reserve) {
+            if (child->sector_role != SectorRole::Reserve && !fire_support(child)) {
                 const auto &s = status_of(child->id);
                 const Vec3 goal = staging + Right(yaw) * (offset + s.width_m * .5f + 1);
                 offset += s.width_m + 2;
@@ -326,7 +335,7 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
     option.target_regiment = out.next_memory->target;
     float width = 0;
     for (auto *child : children)
-        if (child->sector_role != SectorRole::Reserve)
+        if (child->sector_role != SectorRole::Reserve && !fire_support(child))
             width += status_of(child->id).width_m + 2;
     float offset = -width * .5f;
     const bool defend_objective = lead && p.task && p.task->intent.objective_radius_m > 0.f &&
@@ -405,6 +414,10 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
         } else if (s.panic) {
             kind = TaskKind::Rally;
             goal = c.situation->rally_point;
+            child_target = {};
+        } else if (fire_support(child)) {
+            kind = TaskKind::HoldArea;
+            goal = s.pose.position;
             child_target = {};
         } else if (reserve && !release) {
             kind = TaskKind::Reserve;

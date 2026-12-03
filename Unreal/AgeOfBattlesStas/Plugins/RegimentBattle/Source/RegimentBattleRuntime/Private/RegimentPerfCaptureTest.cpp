@@ -40,7 +40,9 @@ bool FRegimentPerfWindowsTest::RunTest(const FString& Parameters)
             Event.kind = battle::EventKind::DecisionTrace;
         Capture.ObserveCombat(Tick, {&Event, 1});
         Capture.RecordStep(false, Tick == 45 ? 91.0 : Tick == 80 ? 41.0 : 1.0, {}, Tick);
-        Capture.RecordFrame(false, 1.0, {5000, 4999, 0, 4999, 0}, Tick);
+        FRegimentPresentationProfile Presentation;
+        Presentation.FallenMs = .125;
+        Capture.RecordFrame(false, 1.0, {5000, 4700, 0, 4700, 0, 12, 300, 300, true}, Tick, Presentation);
         Capture.RecordGameFrame(false, double(Tick) * .01, Tick);
     }
 
@@ -56,6 +58,8 @@ bool FRegimentPerfWindowsTest::RunTest(const FString& Parameters)
         Report.Contains(TEXT("name=quick_orbit mode=overview steps=26")));
     TestTrue(TEXT("The report counts unique observed camera motions in the orbit window"),
         Report.Contains(TEXT("orbit_camera_ticks=2")));
+    TestTrue(TEXT("The benchmark exposes the retention mode, deaths, and visual overhead"),
+        Report.Contains(TEXT("keep_fallen=1 fallen_archived=300 fallen_drawn=300 fallen_avg_ms=0.125")));
     return !HasAnyErrors();
 }
 #endif

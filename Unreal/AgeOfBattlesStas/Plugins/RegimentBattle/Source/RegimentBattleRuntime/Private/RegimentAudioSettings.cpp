@@ -1,5 +1,6 @@
 #include "RegimentAudioSettings.h"
 #include "RegimentOfficerSettings.h"
+#include "RegimentFallenArchive.h"
 
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/AudioComponent.h"
@@ -186,6 +187,20 @@ TSharedRef<SWidget> MakeVolumeMenu(TWeakObjectPtr<UWorld> World, const FButtonSt
                     PlayMenuSound(World, EMenuSound::Click);
                 })
                 [SNew(STextBlock).Text(LOCTEXT("ContextHintSetting", "Подсказки в бою")).ColorAndOpacity(Ink)]
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+            [
+                SNew(SCheckBox)
+                .IsChecked_Lambda([]
+                {
+                    return RegimentFallenSettings::KeepFallen() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+                })
+                .OnCheckStateChanged_Lambda([World](ECheckBoxState Check)
+                {
+                    RegimentFallenSettings::SetKeepFallen(Check == ECheckBoxState::Checked);
+                    PlayMenuSound(World, EMenuSound::Click);
+                })
+                [SNew(STextBlock).Text(LOCTEXT("KeepFallenSetting", "Оставлять павших на поле")).ColorAndOpacity(Ink)]
             ]
         ];
 }

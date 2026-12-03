@@ -26,7 +26,7 @@ enum class ERegimentAncientFeature : uint8
     None, Driver, TowerCrew, EngineCrew, Ear, Tusk, Horse, Scythe, ThrowingArm, BowArm,
     Quiver, Greatcoat, Kilt, SlingPouch, Kabuto, Jingasa, Sode, Lamellar, Sashimono, Matchlock,
     WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel, CrewSpear, Reins, BreastStrap,
-    TorsionBundle, Winch, LaunchPoint
+    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead
 };
 enum class ERegimentAncientShield : uint8
 {
@@ -65,6 +65,7 @@ struct FRegimentAncientFigure
     TArray<FRegimentAncientPart> Parts;
     FBox Bounds{ForceInit};
     bool bSimplified = false;
+    bool bGenerateSimplifiedLod = false;
 
     int32 Count(ERegimentAncientFeature Feature) const;
 };

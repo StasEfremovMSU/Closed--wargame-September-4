@@ -1,8 +1,135 @@
 #include "Routing.h"
+#include "FieldCombat.h"
 #include "LocalMelee.h"
 #include "battle/Formation.h"
+#include "battle/command/Services.h"
+#include <array>
 
 namespace battle {
+namespace {
+Vec3 FootprintGap(Pose own, FormationFootprint own_size, Pose enemy, FormationFootprint enemy_size) {
+    own.position.z = enemy.position.z = 0.f;
+    if (RectanglesOverlap(own, own_size, enemy, enemy_size))
+        return {};
+    const auto closest = [](Vec3 corner, Pose pose, FormationFootprint size) {
+        const auto forward = Forward(pose.yaw), right = Right(pose.yaw);
+        const auto delta = corner - pose.position;
+        return pose.position +
+            forward * std::clamp(Dot(delta, forward), -.5f * size.depth_m, .5f * size.depth_m) +
+            right * std::clamp(Dot(delta, right), -.5f * size.width_m, .5f * size.width_m);
+    };
+    auto best = own.position - enemy.position;
+    const auto test_corners = [&](Pose a, FormationFootprint a_size, Pose b, FormationFootprint b_size, float sign) {
+        for (const float front : {-.5f, .5f})
+            for (const float side : {-.5f, .5f}) {
+                const auto point = a.position + Forward(a.yaw) * (front * a_size.depth_m) +
+                                                Right(a.yaw) * (side * a_size.width_m);
+                const auto direction = (point - closest(point, b, b_size)) * sign;
+                if (Dot(direction, direction) < Dot(best, best))
+                    best = direction;
+            }
+    };
+    test_corners(own, own_size, enemy, enemy_size, 1.f);
+    test_corners(enemy, enemy_size, own, own_size, -1.f);
+    return best;
+}
+}
+
+RetreatThreats::RetreatThreats(const World &world, const RegimentState &regiment, bool notice_distant)
+    : origin(regiment.pose.position) {
+    constexpr float CloseGap = 6.f;
+    const float body = 2.f * regiment.formation.body_radius_m;
+    // The center of a broken regiment steers loose files, which narrow independently at gates.
+    const auto friendly = regiment.individual_routing ? FormationFootprint{body, body} : Footprint(regiment);
+    const float friendly_radius = .5f * std::hypot(friendly.depth_m, friendly.width_m);
+    float nearest_distance = RegimentSightRange;
+    for (const auto &enemy : world.regiments) {
+        if (enemy.team == regiment.team || enemy.units.empty() || enemy.panic)
+            continue;
+        auto delta = origin - enemy.pose.position;
+        delta.z = 0.f;
+        const float distance = Length(delta);
+        const auto size = Footprint(enemy);
+        if (distance <= CloseGap + friendly_radius + .5f * std::hypot(size.depth_m, size.width_m)) {
+            const auto separation = FootprintGap(regiment.pose, friendly, enemy.pose, size);
+            const float gap = Length(separation);
+            if (gap <= CloseGap) {
+                // Track the near files, so an attacker off the end of a long line pushes it
+                // away from the contact rather than away from the attacker's center bearing.
+                const auto away_from = gap > .001f ? separation : delta;
+                const float clearance = Length(away_from);
+                threats.push_back({origin - away_from, clearance, std::max(0.f, clearance - .015f), true});
+                continue;
+            }
+        }
+        if (!notice_distant || distance > RegimentSightRange ||
+            (world.scenario.hill && !HillHasLineOfSight(*world.scenario.hill, origin, enemy.pose.position)) ||
+            !command::HasLineOfSight(origin, enemy.pose.position, world.scenario.obstacles) ||
+            SmokeObscures(world, origin, enemy.pose.position))
+            continue;
+        // A visible regiment only blocks routes passing close to it. Only the nearest
+        // influences the preferred heading, so distant opponents cannot pin it in place.
+        threats.push_back({enemy.pose.position, distance, CloseGap, false});
+        if (!nearest_visible || distance < nearest_distance) {
+            nearest_visible = enemy.pose.position;
+            nearest_distance = distance;
+        }
+    }
+}
+
+bool RetreatThreats::Clears(Vec3 from, Vec3 to) const {
+    auto travel = to - from;
+    travel.z = 0.f;
+    const float squared = Dot(travel, travel);
+    if (squared <= .000001f)
+        return true;
+    return std::ranges::all_of(threats, [&](const auto &threat) {
+        auto toward = threat.position - from;
+        toward.z = 0.f;
+        const float fraction = std::clamp(Dot(toward, travel) / squared, 0.f, 1.f);
+        const auto gap = toward - travel * fraction;
+        return Dot(gap, gap) >= threat.clearance * threat.clearance;
+    });
+}
+
+bool RetreatThreats::Clears(Vec3 from, std::span<const Pose> route) const {
+    if (Empty())
+        return true;
+    for (const auto &knot : route) {
+        if (!Clears(from, knot.position))
+            return false;
+        from = knot.position;
+    }
+    return true;
+}
+
+Vec3 RetreatThreats::Away() const {
+    Vec3 away{};
+    bool immediate = false;
+    for (const auto &threat : threats) {
+        if (!threat.immediate)
+            continue;
+        immediate = true;
+        auto delta = origin - threat.position;
+        delta.z = 0.f;
+        const float distance = std::max(1.f, threat.distance);
+        away = away + delta * (1.f / (distance * distance));
+    }
+    if (!immediate && nearest_visible)
+        away = origin - *nearest_visible;
+    return away;
+}
+
+std::array<Vec3, 8> RetreatDirections(Vec3 preferred) {
+    preferred.z = 0.f;
+    const float length = Length(preferred);
+    const auto front = length > .001f ? preferred * (1.f / length) : Vec3{1.f, 0.f, 0.f};
+    const Vec3 side{-front.y, front.x, 0.f};
+    constexpr float Diagonal = .70710678f;
+    return {front, (front + side) * Diagonal, (front - side) * Diagonal, side, side * -1.f,
+            (side - front) * Diagonal, (side + front) * -Diagonal, front * -1.f};
+}
+
 namespace {
 constexpr float WaypointTolerance = .07f;
 constexpr uint32_t RoutLookahead = 4;

@@ -155,6 +155,41 @@ bool FRegimentFieldGunTrainTest::RunTest(const FString&)
         TrainPose(ETrainVehicle::Caisson, Start + Step, GunPose.GetRotation()).GetTranslation().Equals(
             CaissonPose.GetTranslation() + Step, .01));
 
+    for (const auto* Figure : {&Limber, &Caisson, &LimberedGun})
+        for (const double Lane : {-39., 39.})
+        {
+            const auto* Neck = Figure->Parts.FindByPredicate([Lane](const auto& Piece)
+            {
+                return Piece.Feature == F::HorseNeck && FMath::IsNearlyEqual(Piece.Transform.GetLocation().Y, Lane);
+            });
+            const auto* Head = Figure->Parts.FindByPredicate([Lane](const auto& Piece)
+            {
+                return Piece.Feature == F::HorseHead && FMath::IsNearlyEqual(Piece.Transform.GetLocation().Y, Lane);
+            });
+            if (!TestNotNull(TEXT("Both draft horses have a neck"), Neck) ||
+                !TestNotNull(TEXT("Both draft horses have a head"), Head))
+                continue;
+
+            const auto Shoulder = FVector(TrainHorseCenterCm + 36., Lane, 103.);
+            const auto NeckBase = Neck->Transform.TransformPosition(FVector(0, 0, .5));
+            const auto Poll = Neck->Transform.TransformPosition(FVector(0, 0, -.5));
+            TestTrue(TEXT("The base of the neck overlaps the shoulder and leans forward towards the poll"),
+                FVector::Dist(Shoulder, NeckBase) < 20. && Poll.X > NeckBase.X + 20. &&
+                Poll.Z > NeckBase.Z + 40. && Poll.Z < NeckBase.Z + 66.);
+            TestTrue(TEXT("The top of the neck sits inside the head where the two mesh shapes join"),
+                Head->Transform.InverseTransformPosition(Poll).SizeSquared() < .16);
+            TestTrue(TEXT("The draft neck is wider in the crest-to-throat direction than across the horse"),
+                Neck->Transform.GetScale3D().X > Neck->Transform.GetScale3D().Y);
+            for (const double Scale : {.72, 1.0})
+            {
+                // Supply wagons are reduced copies of the caisson and travel over graded ground.
+                const FTransform Moving(FRotator(19., 63., 0.), Start + Step, FVector(Scale));
+                const FVector MovingPoll = Moving.TransformPosition(Poll);
+                TestTrue(TEXT("Moving and scaled teams keep the same neck-to-head overlap"),
+                    Head->Transform.InverseTransformPosition(Moving.InverseTransformPosition(MovingPoll)).SizeSquared() < .16);
+            }
+        }
+
     auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     for (const auto* Figure : {&Limber, &Caisson, &LightGun, &LimberedGun})
     {
@@ -165,12 +200,21 @@ bool FRegimentFieldGunTrainTest::RunTest(const FString&)
                 Mesh->GetStaticMaterials().IsValidIndex(Paint) && Mesh->GetRenderData() &&
                 Mesh->GetRenderData()->LODResources.IsValidIndex(0)))
             continue;
-        const auto& Sections = Mesh->GetRenderData()->LODResources[0].Sections;
-        uint32 Triangles = 0;
-        for (const auto& Section : Sections)
-            Triangles += Section.NumTriangles;
-        TestTrue(TEXT("The wagon and its paired horses have a bounded triangle and material count"),
-            Triangles > 0 && Triangles <= 3500 && Sections.Num() <= 8);
+        const auto& LodResources = Mesh->GetRenderData()->LODResources;
+        TestEqual(TEXT("The train has near and far geometry"), LodResources.Num(), Figure == &LightGun ? 1 : 2);
+        uint32 PreviousTriangles = 0;
+        for (int32 LodIndex = 0; LodIndex < LodResources.Num(); ++LodIndex)
+        {
+            const auto& Sections = LodResources[LodIndex].Sections;
+            uint32 Triangles = 0;
+            for (const auto& Section : Sections)
+                Triangles += Section.NumTriangles;
+            TestTrue(TEXT("Close and distant wagon meshes respect their triangle and material budgets"),
+                Triangles > 0 && Triangles <= (LodIndex == 0 ? 6000u : 3500u) && Sections.Num() <= 8);
+            if (LodIndex > 0)
+                TestTrue(TEXT("Distant geometry reduces the train triangle count"), Triangles < PreviousTriangles);
+            PreviousTriangles = Triangles;
+        }
     }
     return !HasAnyErrors();
 }

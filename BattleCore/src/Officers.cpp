@@ -9,10 +9,9 @@
 #include <limits>
 namespace battle {
 namespace {
-constexpr float RegimentSightRange = 60.f;
-
 PathResult FindRoutExit(const NavigationService &navigation, const World &world,
-                        const RegimentState &regiment, PathRequest request, Vec3 limit) {
+                        const RegimentState &regiment, PathRequest request, Vec3 limit,
+                        const RetreatThreats &threats) {
     const auto current = request.start.position;
     const float x = std::clamp(current.x, -limit.x, limit.x);
     const float y = std::clamp(current.y, -limit.y, limit.y);
@@ -20,10 +19,12 @@ PathResult FindRoutExit(const NavigationService &navigation, const World &world,
     // and the formation's movement sweep still govern the route around obstacles.
     const auto path_to = [&](Vec3 goal) {
         request.goal = goal;
-        return navigation.FindPath(request);
+        auto route = navigation.FindPath(request);
+        if (route.status == Status::Ok && !threats.Clears(current, route.waypoints))
+            return PathResult{Status::NoPath, {}};
+        return route;
     };
-    if (Length(regiment.rout_direction) > .01f) {
-        const auto ray = regiment.rout_direction;
+    const auto along_ray = [&](Vec3 ray) {
         const auto reach = [&](float component, float from, float edge) {
             return std::abs(component) > .0001f
                 ? (std::copysign(edge, component) - from) / component
@@ -32,9 +33,24 @@ PathResult FindRoutExit(const NavigationService &navigation, const World &world,
         const float distance = std::min(reach(ray.x, x, limit.x), reach(ray.y, y, limit.y));
         const Vec3 goal{std::clamp(x + distance * ray.x, -limit.x, limit.x),
                         std::clamp(y + distance * ray.y, -limit.y, limit.y), current.z};
-        auto route = path_to(goal);
+        if (!threats.Clears(current, goal))
+            return PathResult{Status::NoPath, {}};
+        return path_to(goal);
+    };
+    if (Length(regiment.rout_direction) > .01f) {
+        auto route = along_ray(regiment.rout_direction);
         if (route.status == Status::Ok)
             return route;
+    }
+    if (!threats.Empty()) {
+        auto away = threats.Away();
+        if (Length(away) <= .01f)
+            away = regiment.rally_point - current;
+        for (const auto direction : RetreatDirections(away)) {
+            auto route = along_ray(direction);
+            if (route.status == Status::Ok)
+                return route;
+        }
     }
 
     struct Exit {
@@ -109,18 +125,48 @@ PathResult FindRoutExit(const NavigationService &navigation, const World &world,
 }
 
 PathResult FindRoutExit(const NavigationService &navigation, const World &world,
-                        const RegimentState &regiment, Vec3 limit) {
+                        const RegimentState &regiment, Vec3 limit, const RetreatThreats &threats) {
     PathRequest request{.start = regiment.pose, .footprint = Footprint(regiment), .face_travel = true};
     const auto *lead = FindUnit(world, regiment.units.front());
     if (world.scenario.hill && lead && lead->troop == UnitTroop::Mounted)
         request.segment_clear = [hill = *world.scenario.hill](Pose from, Pose to) {
             return HillSegmentPassable(hill, from.position, to.position, UnitTroop::Mounted);
         };
-    return FindRoutExit(navigation, world, regiment, request, limit);
+    return FindRoutExit(navigation, world, regiment, request, limit, threats);
+}
+
+// Choose a nearby point to disengage when the desired destination lies across a live enemy line.
+// The caller commits to that point for the rest of the order unless the situation changes again.
+PathResult FindSaferWithdrawal(const World &world, const RegimentState &regiment,
+                              const RetreatThreats &threats, Vec3 preferred, const auto &path_to,
+                              bool short_fallback = false) {
+    const auto at = regiment.pose.position;
+    const auto away = threats.Away();
+    const auto size = Footprint(regiment);
+    // At close quarters the line can step away while facing the threat. A long
+    // diversion would make a wide line wheel in place before it can disengage.
+    const float reach = short_fallback ? 3.9f : std::clamp(std::hypot(size.depth_m, size.width_m), 6.f, 18.f);
+    for (const float distance : {reach, reach * .5f}) {
+        for (const auto direction : RetreatDirections(Length(away) > .01f ? away : preferred - at)) {
+            auto goal = at + direction * distance;
+            if (world.scenario.field_bounds) {
+                const auto limit = TerrainFieldInset(*world.scenario.field_bounds, regiment.pose.yaw,
+                                                     .5f * size.depth_m, .5f * size.width_m);
+                goal.x = std::clamp(goal.x, -limit.x, limit.x);
+                goal.y = std::clamp(goal.y, -limit.y, limit.y);
+            }
+            if (Distance(at, goal) < .25f || !threats.Clears(at, goal))
+                continue;
+            auto path = path_to(goal);
+            if (path.status == Status::Ok && !path.waypoints.empty() && threats.Clears(at, path.waypoints))
+                return path;
+        }
+    }
+    return {Status::NoPath, {}};
 }
 
 void PlanIndividualRout(World &world, const NavigationService &navigation, RegimentState &regiment,
-                        bool rallying) {
+                        bool rallying, const RetreatThreats &threats) {
     const bool changed_goal = regiment.rout_to_rally != rallying;
     if (!changed_goal && !regiment.route.empty() && world.tick < regiment.rout_progress_tick + 30)
         return;
@@ -147,9 +193,10 @@ void PlanIndividualRout(World &world, const NavigationService &navigation, Regim
     const auto *hill = world.scenario.hill ? &*world.scenario.hill : nullptr;
     PathRequest request{.start = {start, 0.f}, .goal = regiment.rally_point,
                         .footprint = {2.f * radius, 2.f * radius}, .preserve_facing = true};
-    request.segment_clear = [&world, hill, radius, troop = lead->troop](Pose from, Pose to) {
+    request.segment_clear = [&world, hill, radius, troop = lead->troop, rallying, &threats](Pose from, Pose to) {
         return UnitTerrainLimit(world, from.position, to.position, radius) >= 1.f &&
-            (!hill || HillSegmentPassable(*hill, from.position, to.position, troop));
+            (!hill || HillSegmentPassable(*hill, from.position, to.position, troop)) &&
+            (!rallying || threats.Clears(from.position, to.position));
     };
     // The static graph is shared by all fugitives. Include live enemy formations only after
     // a previously valid escape stalled, so a regiment can still break from an existing contact.
@@ -166,10 +213,19 @@ void PlanIndividualRout(World &world, const NavigationService &navigation, Regim
         request.occupied = enemies;
     }
     const auto path = [&] {
-        if (rallying || !world.scenario.field_bounds)
+        if (rallying)
             return navigation.FindPath(request);
+        if (!world.scenario.field_bounds) {
+            auto path = navigation.FindPath(request);
+            if (threats.Empty() || (path.status == Status::Ok && threats.Clears(start, path.waypoints)))
+                return path;
+            return FindSaferWithdrawal(world, regiment, threats, request.goal, [&](Vec3 goal) {
+                request.goal = goal;
+                return navigation.FindPath(request);
+            });
+        }
         const auto limit = TerrainFieldInset(*world.scenario.field_bounds, 0.f, radius, radius);
-        return FindRoutExit(navigation, world, regiment, request, limit);
+        return FindRoutExit(navigation, world, regiment, request, limit, threats);
     }();
     regiment.decision_tick = world.tick + 30;
     if (path.status != Status::Ok && !changed_goal && !regiment.route.empty())
@@ -631,6 +687,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             }
         }
         o.status = OrderStatus::Active;
+        if (w.scenario.rules.regiment_tactics && o.type == OrderType::Withdraw)
+            o.point = r->rally_point;
         r->order = o;
         if (o.type == OrderType::FallBack && !r->order->facing && PreserveFallbackFacing(w, *r, o.point))
             r->order->facing = r->pose.yaw;
@@ -704,6 +762,40 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             emergency = true;
         }
         const bool active_order = r.order && r.order->status == OrderStatus::Active;
+        const bool rallying = active_order && r.order->type == OrderType::Rally && !r.cannot_rally;
+        const bool withdrawing = active_order ? r.order->type == OrderType::Withdraw ||
+                                                r.order->type == OrderType::FallBack
+                                              : IsWithdrawing(r.ai_action);
+        const auto threats = w.scenario.rules.regiment_tactics && (r.panic || withdrawing || rallying)
+            ? RetreatThreats(w, r, !rallying) : RetreatThreats{};
+        if (!threats.Empty()) {
+            if (r.retreat_waypoint && !threats.Clears(r.pose.position, *r.retreat_waypoint)) {
+                r.retreat_waypoint.reset();
+                emergency = true;
+            }
+            auto next = r.waypoint;
+            if (r.panic && r.individual_routing && !r.route.empty()) {
+                // Individual files advance independently. Test the route forward from the live center
+                // so a trailing file's already-traversed knots do not invalidate the escape.
+                const auto closest = std::ranges::min_element(r.route, {}, [&](const auto &knot) {
+                    return Distance(r.pose.position, knot.position);
+                });
+                next = uint32_t(closest - r.route.begin());
+                if (next + 1 < r.route.size() && Dot(r.pose.position - closest->position,
+                        r.route[next + 1].position - closest->position) >= 0.f)
+                    ++next;
+            }
+            if (next < r.route.size() &&
+                !threats.Clears(r.pose.position, std::span(r.route).subspan(next))) {
+                r.route.clear();
+                r.waypoint = 0;
+                for (const auto id : r.units)
+                    FindUnit(w, id)->rout_waypoint = 0;
+                emergency = true;
+            }
+            if (emergency)
+                r.decision_tick = 0;
+        }
         if (adaptive && active_order && IsAttacking(r.order->type) &&
             (r.order->target_unit || r.order->player_direct)) {
             const auto *target = r.order->target_unit ? FindUnit(w, r.order->target_unit) : nullptr;
@@ -831,11 +923,14 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.point = r.rally_point;
             d.reason = "panic: withdraw";
             emergency = true;
-            const bool rallying = active && r.order->type == OrderType::Rally && !r.cannot_rally;
             if (w.scenario.rules.individual_rout && r.individual_routing) {
-                PlanIndividualRout(w, nav, r, rallying);
+                PlanIndividualRout(w, nav, r, rallying, threats);
                 continue;
             }
+            if (w.scenario.rules.regiment_tactics && !w.scenario.field_bounds && !rallying &&
+                r.ai_action == OrderType::Withdraw && !r.route.empty() &&
+                (r.waypoint < r.route.size() || threats.Empty()))
+                continue;
             if (w.scenario.rules.regiment_tactics && w.scenario.field_bounds && !rallying) {
                 if (r.retreat_waypoint)
                     continue;
@@ -849,11 +944,11 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 }
                 if (r.ai_action == OrderType::Withdraw && w.tick < r.decision_tick)
                     continue;
-                d.path = FindRoutExit(nav, w, r, limit);
+                d.path = FindRoutExit(nav, w, r, limit, threats);
                 if (w.scenario.rules.individual_rout && d.path.status != Status::Ok) {
                     r.individual_routing = true;
                     r.decision_tick = 0;
-                    PlanIndividualRout(w, nav, r, false);
+                    PlanIndividualRout(w, nav, r, false, threats);
                     continue;
                 }
                 d.reason = "panic: flee to the battlefield edge";
@@ -867,7 +962,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         if (IsWithdrawing(d.action)) {
             if (r.retreat_waypoint)
                 continue;
-            if (d.action != OrderType::FallBack)
+            if (d.action != OrderType::FallBack &&
+                !(w.scenario.rules.regiment_tactics && active && !r.panic && d.action == OrderType::Withdraw))
                 d.point = r.rally_point;
         }
         if (!emergency && !active && w.tick < r.decision_until && d.action != r.ai_action) {
@@ -1009,6 +1105,48 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                                : approach_report ? "wait for a clear route to the reported position"
                                                : "wait for a clear route to the supporting position";
                 }
+            } else if (rallying && !threats.Empty()) {
+                if (!existing_route) {
+                    d.path = nav.FindPath({.start = r.pose, .goal = r.rally_point, .footprint = Footprint(r),
+                        .segment_clear = [&threats](Pose from, Pose to) {
+                            return threats.Clears(from.position, to.position);
+                        }, .face_travel = r.panic});
+                    if (d.path.status != Status::Ok) {
+                        d.path = {Status::Ok, {}};
+                        d.reason = "wait for a clear route to the rally point";
+                    }
+                }
+            } else if (!threats.Empty() && (d.action == OrderType::Withdraw || d.action == OrderType::FallBack)) {
+                existing_route = r.ai_action == d.action && r.waypoint < r.route.size() &&
+                    (r.panic || existing_route) &&
+                    (r.panic || FormationRouteSegmentClear(w, r, r.route[r.waypoint]));
+                if (!existing_route) {
+                    const auto path_to = [&](Vec3 point) {
+                        const auto delta = point - r.pose.position;
+                        const float yaw = Length(delta) > .01f ? std::atan2(delta.y, delta.x) : r.pose.yaw;
+                        const bool back_step = d.action == OrderType::FallBack && PreserveFallbackFacing(w, r, point);
+                        return FindFormationRoute(nav, w, r,
+                            {point, resolved.facing.value_or(back_step ? r.pose.yaw : yaw)}, back_step);
+                    };
+                    const auto desired = d.point;
+                    if (Distance(r.pose.position, desired) >= .25f && threats.Clears(r.pose.position, desired))
+                        d.path = path_to(desired);
+                    if (d.path.status != Status::Ok || d.path.waypoints.empty() ||
+                        !threats.Clears(r.pose.position, d.path.waypoints)) {
+                        const bool short_fallback = d.action == OrderType::FallBack &&
+                            PreserveFallbackFacing(w, r, r.pose.position);
+                        d.path = FindSaferWithdrawal(w, r, threats, desired, path_to, short_fallback);
+                        if (d.path.status == Status::Ok) {
+                            d.point = d.path.waypoints.back().position;
+                            if (active && !r.panic)
+                                r.order->point = d.point;
+                            d.reason = "withdraw away from nearby enemies";
+                        }
+                    }
+                    // A regiment in physical contact may need a short swept step before it can plot a route.
+                    if (d.path.status != Status::Ok && r.melee_engaged)
+                        d.path = {Status::Ok, {}};
+                }
             } else if (active && d.action == OrderType::FallBack) {
                 const bool back_step = PreserveFallbackFacing(w, r, d.point);
                 const auto delta = d.point - r.pose.position;
@@ -1075,7 +1213,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             !d.keep_route && d.path.status != Status::Ok) {
             r.individual_routing = true;
             r.decision_tick = 0;
-            PlanIndividualRout(w, nav, r, active && r.order->type == OrderType::Rally && !r.cannot_rally);
+            PlanIndividualRout(w, nav, r, rallying, threats);
             continue;
         }
         if (emergency || !active || w.tick >= r.decision_tick || r.route.empty()) {
