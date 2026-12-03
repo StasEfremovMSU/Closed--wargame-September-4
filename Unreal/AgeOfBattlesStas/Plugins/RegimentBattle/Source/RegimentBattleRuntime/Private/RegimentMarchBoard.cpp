@@ -1,4 +1,5 @@
 #include "RegimentMarchBoard.h"
+#include "RegimentBattlePlayback.h"
 #include "RegimentFieldScenery.h"
 #include "RegimentGrassPresentation.h"
 #include "RegimentHillPresentation.h"
@@ -45,6 +46,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
+#include "battle/World.h"
 THIRD_PARTY_INCLUDES_END
 
 namespace
@@ -54,6 +56,14 @@ constexpr double DefaultViewDistance = 21100.0;
 constexpr double LandscapeReach = 280000.0;
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
 constexpr double CrossingHalfWidth = 100.0 * battle::MarchCrossings[0].half_width;
+
+FTransform FortressCollapsePose(FTransform Wall, double Progress)
+{
+    const double Angle = FMath::DegreesToRadians(-54. * Progress);
+    Wall.SetRotation(Wall.GetRotation() * FQuat(FVector::ForwardVector, Angle));
+    Wall.AddToTranslation(FVector(0, 0, Progress >= 1. ? -1500. : -680. * Progress * Progress));
+    return Wall;
+}
 
 UTexture2D* LoadGroundSurvey(battle::MarchTerrain Terrain)
 {
@@ -151,6 +161,14 @@ struct FBoardVisual
     TArray<TWeakObjectPtr<UDynamicMeshComponent>> Surfaces;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     TWeakObjectPtr<USkeletalMeshComponent> Gatehouse;
+    TWeakObjectPtr<UInstancedStaticMeshComponent> FortressWalls;
+    TArray<FTransform> FortressIntactWalls;
+    TArray<int32> FortressWallSegments;
+    TBitArray<> CollapsedWalls;
+    TMap<int32, battle::Tick> ActiveWallCollapses;
+    TOptional<battle::Tick> FortressDamageTick;
+    int32 FortressGateSegment = INDEX_NONE;
+    bool bGateOpen = false;
     TWeakObjectPtr<UTextRenderComponent> Label;
 
     void Destroy()
@@ -2420,9 +2438,7 @@ struct FRegimentMarchBoard::FScene
         {
             const FString Name = Entry.Key.ToString();
             const FString AssetName = Name.RightChop(Name.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1);
-            const bool bPaving = Entry.Key == TEXT("AntiqueFortressPaving");
-            const FString Path = bPaving ? TEXT("/Engine/BasicShapes/Cube.Cube")
-                : FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *AssetName);
+            const FString Path = FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *AssetName);
             UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path);
             if (!ensureMsgf(Mesh, TEXT("Missing field scenery %s"), *Path))
                 continue;
@@ -2433,17 +2449,18 @@ struct FRegimentMarchBoard::FScene
             if (bDistant)
                 ConfigureLandscapePrimitive(*Component);
             Component->SetStaticMesh(Mesh);
-            if (bPaving)
-            {
-                if (auto* Material = LoadObject<UMaterialInterface>(nullptr,
-                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving")))
-                    Component->SetMaterial(0, Material);
-            }
             Actor->AddInstanceComponent(Component);
             Component->SetupAttachment(&Parent);
             Component->AddInstances(Entry.Value, false, false, false);
             Component->RegisterComponent();
             Visual.Meshes.Add(Component);
+            if (Entry.Key == FRegimentFieldScenery::FortressWallMesh)
+            {
+                Visual.FortressWalls = Component;
+                Visual.FortressIntactWalls = Entry.Value;
+                Visual.FortressWallSegments = Layout.FortressWallSegments;
+                Visual.CollapsedWalls.Init(false, Entry.Value.Num());
+            }
         }
         if (Layout.FortressGatehouse)
         {
@@ -2466,6 +2483,68 @@ struct FRegimentMarchBoard::FScene
                 Gate->SetPosition(Closed->GetPlayLength(), false);
                 Gate->Stop();
                 Visual.Gatehouse = Gate;
+                Visual.FortressGateSegment = Layout.FortressGateSegment;
+            }
+        }
+    }
+
+    void SetFortressDamage(const battle::World* World)
+    {
+        if (World && Terrain.FortressDamageTick && World->tick == Terrain.FortressDamageTick.GetValue())
+            return;
+        if (World)
+            Terrain.FortressDamageTick = World->tick;
+        else
+            Terrain.FortressDamageTick.Reset();
+        const auto Collapsed = [World](int32 Segment)
+        {
+            return World && Segment >= 0 && std::size_t(Segment) < World->siege_segments.size() &&
+                World->siege_segments[Segment].remaining_hits == 0;
+        };
+        if (auto* Walls = Terrain.FortressWalls.Get())
+        {
+            for (int32 Index = 0; Index < Terrain.FortressWallSegments.Num(); ++Index)
+            {
+                const bool bCollapsed = Collapsed(Terrain.FortressWallSegments[Index]);
+                if (Terrain.CollapsedWalls[Index] == bCollapsed)
+                    continue;
+                if (bCollapsed)
+                    Terrain.ActiveWallCollapses.Add(Index, World->tick);
+                else
+                {
+                    Terrain.ActiveWallCollapses.Remove(Index);
+                    Walls->UpdateInstanceTransform(Index, Terrain.FortressIntactWalls[Index], false, true, true);
+                }
+                Terrain.CollapsedWalls[Index] = bCollapsed;
+            }
+            if (World)
+                for (auto It = Terrain.ActiveWallCollapses.CreateIterator(); It; ++It)
+                {
+                    constexpr double CollapseTicks = .75 * FRegimentBattlePlayback::StepsPerSecond;
+                    const double Progress = FMath::Clamp((double(World->tick) - double(It.Value())) / CollapseTicks, 0., 1.);
+                    const int32 Index = It.Key();
+                    Walls->UpdateInstanceTransform(Index, FortressCollapsePose(Terrain.FortressIntactWalls[Index], Progress),
+                        false, true, true);
+                    if (Progress >= 1.)
+                        It.RemoveCurrent();
+                }
+        }
+        if (auto* Gate = Terrain.Gatehouse.Get())
+        {
+            const bool bOpen = Collapsed(Terrain.FortressGateSegment);
+            if (bOpen == Terrain.bGateOpen)
+                return;
+            const TCHAR* Path = bOpen ? TEXT("/BattleScenery/Meshes/AntiqueFortress/GateOpen.GateOpen")
+                : TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose");
+            if (auto* Pose = LoadObject<UAnimSequence>(nullptr, Path))
+            {
+                Gate->PlayAnimation(Pose, false);
+                if (!bOpen)
+                {
+                    Gate->SetPosition(Pose->GetPlayLength(), false);
+                    Gate->Stop();
+                }
+                Terrain.bGateOpen = bOpen;
             }
         }
     }
@@ -3095,6 +3174,11 @@ void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle:
     Scene->SetTerrain(Terrain, Field);
 }
 
+void FRegimentMarchBoard::SetFortressDamage(const battle::World* World)
+{
+    Scene->SetFortressDamage(World);
+}
+
 void FRegimentMarchBoard::Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected)
 {
     Scene->Update(Markers, Selected);
@@ -3116,6 +3200,22 @@ ACameraActor* FRegimentMarchBoard::GetOverviewCamera() const
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFortressCollapseTest, "RegimentBattle.Presentation.FortressCollapse",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFortressCollapseTest::RunTest(const FString&)
+{
+    const FTransform Wall(FRotator(0., 90., 0.), FVector(60., 180., 0.));
+    TestTrue(TEXT("At the breach tick the module is intact"), FortressCollapsePose(Wall, 0.).Equals(Wall));
+    const auto Falling = FortressCollapsePose(Wall, .5);
+    TestTrue(TEXT("Halfway through the collapse the wall sinks and tilts"),
+        Falling.GetTranslation().Z < 0. && Falling.GetTranslation().Z > -300. &&
+        !Falling.GetRotation().Equals(Wall.GetRotation()));
+    TestTrue(TEXT("The collapsed wall is entirely below the battlefield"),
+        FortressCollapsePose(Wall, 1.).GetTranslation().Z < -1400.);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSurveyCatalogTest, "RegimentBattle.Presentation.SurveyCatalog",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

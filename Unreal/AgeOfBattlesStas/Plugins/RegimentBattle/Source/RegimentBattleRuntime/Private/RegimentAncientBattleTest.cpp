@@ -206,12 +206,13 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
     TestTrue(*Error.ToString(), RegimentMissionPresets::Validate(Preset, Error));
     TestEqual(TEXT("Greek defenders"), Preset.Era.BlueFaction, FString(TEXT("greece")));
     TestEqual(TEXT("Persian attackers"), Preset.Era.OrangeFaction, FString(TEXT("persia")));
+    TestEqual(TEXT("The objective gives both armies ten minutes"), Preset.Objective.TimeLimitSeconds, 600);
     const auto Opening = MakeMissionOpening(Preset);
     const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
     if (!TestTrue(TEXT("Scenario declares the navigable fortress"), Scenario.fortress.has_value()))
         return false;
     const auto& Fortress = *Scenario.fortress;
-    int32 ReserveCount = 0, PostCount = 0;
+    int32 ReserveCount = 0, PostCount = 0, TowerBowPosts = 0, Ballistas = 0, Catapults = 0;
     for (const auto& Regiment : Scenario.regiments)
     {
         const auto Offset = Regiment.pose.position - Fortress.center;
@@ -226,10 +227,21 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
                     const auto& P = Unit.pose.position;
                     Stations.Add(FVector(P.x, P.y, P.z));
                     ++Count;
+                    Ballistas += Unit.platform == battle::BattlePlatform::Ballista;
                 }
-            TestTrue(TEXT("One 4–6 person detachment per occupied wall section"), Count >= 4 && Count <= 6);
             TestEqual(TEXT("Every garrison member has their own physical station"), Stations.Num(), Count);
-            TestEqual(TEXT("Garrison uses wall height"), Offset.z, Fortress.walk_height);
+            if (Offset.z > Fortress.walk_height)
+            {
+                TowerBowPosts += Count == 4;
+                TestEqual(TEXT("High garrisons use the tower roof rather than the gallery"),
+                    Offset.z, battle::MarchFortressTowerWalkHeight(Fortress));
+                TestTrue(TEXT("A tower has a bow post or one emplaced engine"), Count == 4 || Count == 1);
+            }
+            else
+            {
+                TestTrue(TEXT("One 4–6 person detachment per occupied wall section"), Count >= 4 && Count <= 6);
+                TestEqual(TEXT("The ordinary garrison uses wall height"), Offset.z, Fortress.walk_height);
+            }
             TestTrue(TEXT("Wall garrison belongs to Greeks"), Regiment.team == 0);
         }
         else if (Regiment.team == 0)
@@ -239,8 +251,13 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
                 FMath::Abs(Offset.x) < Fortress.half_width && FMath::Abs(Offset.y) < Fortress.half_height);
         }
         else
-            TestTrue(TEXT("Persian formations deploy outside the western wall"), Offset.x < -Fortress.half_width);
+            TestTrue(TEXT("Persian formations deploy well outside the western wall"), Offset.x < -Fortress.half_width - 25.f);
     }
+    for (const auto& Unit : Scenario.units)
+        Catapults += Unit.platform == battle::BattlePlatform::Catapult;
+    TestEqual(TEXT("All corner towers have four archers"), TowerBowPosts, 4);
+    TestEqual(TEXT("Two Greek ballistas defend the western towers"), Ballistas, 2);
+    TestEqual(TEXT("Two Persian catapults deploy for the siege"), Catapults, 2);
     TestEqual(TEXT("There are exactly two reserve regiments"), ReserveCount, 2);
     TestTrue(TEXT("Several wall sections have independent posts"), PostCount >= 8);
     auto World = battle::CreateWorld(Scenario, 42);
@@ -291,6 +308,27 @@ bool FRegimentAntiqueFortressTest::RunTest(const FString& Parameters)
     battle::FindUnit(Battle, Persian->unit)->pose.position = Fortress.ladder_feet.front();
     TestFalse(TEXT("Persian officers cannot use a defender's ladder"),
         battle::FortressLadderDestination(Battle, Persian->unit, true).has_value());
+
+    const auto* AttackItem = Items.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionAntiqueFortressAttackId; });
+    FMissionPreset Attack;
+    if (!TestNotNull(TEXT("The Persian playable attack is selectable"), AttackItem) ||
+        !TestTrue(TEXT("The Persian attack preset loads"),
+            RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *AttackItem, Attack, Error)))
+        return false;
+    TestTrue(*Error.ToString(), RegimentMissionPresets::Validate(Attack, Error));
+    TestEqual(TEXT("The attacker is playable as Persia"), Attack.Era.BlueFaction, FString(TEXT("persia")));
+    TestEqual(TEXT("Greek defenders remain in the fortress"), Attack.Era.OrangeFaction, FString(TEXT("greece")));
+    const auto AttackOpening = MakeMissionOpening(Attack);
+    const auto AttackScenario = BuildPresetBattle(Attack, AttackOpening, EMissionDeployment::AuthoredStart);
+    if (!TestTrue(TEXT("The attack uses the same siege terrain"), AttackScenario.fortress.has_value()))
+        return false;
+    TestEqual(TEXT("Greek side owns the fortress in the attack variant"), AttackScenario.fortress->defending_team, 1);
+    TestTrue(TEXT("The Persian approach faces the fortress"), std::ranges::all_of(AttackOpening, [](const auto& Regiment)
+    {
+        return Regiment.team == 0 ? battle::Forward(Regiment.pose.yaw).x > 0.f
+            : battle::Forward(Regiment.pose.yaw).x < 0.f;
+    }));
+    TestTrue(TEXT("Persian attack opening loads into BattleCore"), bool(battle::CreateWorld(AttackScenario, 42)));
     return true;
 }
 #endif

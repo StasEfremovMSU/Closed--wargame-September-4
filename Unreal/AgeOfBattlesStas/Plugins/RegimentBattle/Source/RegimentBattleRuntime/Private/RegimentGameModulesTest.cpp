@@ -296,7 +296,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         for (const auto& Item : Items)
         {
             if (!Item.bBuiltIn || Item.Id == AncientPlatforms || Item.Id == MissionWaterlooStressId ||
-                Item.Id == MissionAntiqueFortressId)
+                Item.Id == MissionAntiqueFortressId || Item.Id == MissionAntiqueFortressAttackId)
                 continue;
             if (!TestTrue(Item.Name + TEXT(" is a historical battle"), Item.bHistorical))
                 continue;

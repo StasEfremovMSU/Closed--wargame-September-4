@@ -546,6 +546,14 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     return State.bCanReinforceWall;
                 if (Order == ERegimentPlayerOrder::AscendFortress || Order == ERegimentPlayerOrder::DescendFortress)
                     return State.bCanUseLadder;
+                if (Order == ERegimentPlayerOrder::ClaimSiegeLadder)
+                    return State.bCanClaimLadder;
+                if (Order == ERegimentPlayerOrder::RaiseSiegeLadder)
+                    return State.bCanRaiseLadder;
+                if (Order == ERegimentPlayerOrder::ClaimSiegeRam)
+                    return State.bCanClaimRam;
+                if (Order == ERegimentPlayerOrder::StrikeSiegeGate)
+                    return State.bCanStrikeGate;
                 return State.bCanCommand || RegimentOrderCommandTier(Order) != 0 ||
                     Order == ERegimentPlayerOrder::StaffRelease || Order == ERegimentPlayerOrder::StaffRetry;
             })
@@ -930,6 +938,21 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Fortress, O::ReinforceWall, FText::GetEmpty(),
         LOCTEXT("ReinforceWallLabel", "Пополнить гарнизон"),
         LOCTEXT("ReinforceWallHelp", "Совместимые бойцы выбранного пехотного полка во дворе займут свободные места на ближайших стенах."));
+    AddOrder(Fortress, O::ClaimSiegeLadder, FText::GetEmpty(),
+        LOCTEXT("SiegeClaimLadder", "Взять лестницу"),
+        LOCTEXT("SiegeClaimLadderHelp", "Подойдите к лестнице с пехотным полком. Два бойца понесут её вместе с полком."));
+    AddOrder(Fortress, O::RaiseSiegeLadder, FText::GetEmpty(),
+        LOCTEXT("SiegeRaiseLadder", "Приставить лестницу"),
+        LOCTEXT("SiegeRaiseLadderHelp", "Подведите полк с лестницей к целому участку крепостной стены."));
+    AddOrder(Fortress, O::ClaimSiegeRam, FText::GetEmpty(),
+        LOCTEXT("SiegeClaimRam", "Взять таран"),
+        LOCTEXT("SiegeClaimRamHelp", "Подойдите к тарану с пехотным полком. Для расчёта нужны четыре бойца этого полка."));
+    AddOrder(Fortress, O::StrikeSiegeGate, FText::GetEmpty(),
+        LOCTEXT("SiegeStrikeGate", "Бить ворота тараном"),
+        LOCTEXT("SiegeStrikeGateHelp", "Подведите таран к воротам. Расчёт будет бить, пока держатся ворота."));
+    AddOrder(Fortress, O::AttackSiegeSegment, FText::GetEmpty(),
+        LOCTEXT("SiegeBombard", "Обстрелять стену или ворота"),
+        LOCTEXT("SiegeBombardHelp", "Укажите ворота или один из участков стены для катапульт выбранной батареи."));
     Fortress->AddSlot().AutoHeight().Padding(0, 3, 0, 0)
     [
         SNew(STextBlock)

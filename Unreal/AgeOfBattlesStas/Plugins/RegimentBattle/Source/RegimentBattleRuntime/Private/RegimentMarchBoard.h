@@ -6,7 +6,7 @@ class AActor;
 class ACameraActor;
 class UCameraComponent;
 #include <span>
-namespace battle { enum class MarchTerrain; struct MarchField; struct SceneryCover; }
+namespace battle { enum class MarchTerrain; struct MarchField; struct SceneryCover; struct World; }
 
 void ApplyRegimentBattleCameraExposure(UCameraComponent& Camera);
 
@@ -40,6 +40,7 @@ public:
     static TUniquePtr<FRegimentMarchBoard> CreateStandalone(AActor& Owner, const FVector& Origin);
 
     void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field);
+    void SetFortressDamage(const battle::World* World);
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);
     void SetRoutePreview(TConstArrayView<FMarchBoardRouteSegment> Segments);
     void ClearMarkers();

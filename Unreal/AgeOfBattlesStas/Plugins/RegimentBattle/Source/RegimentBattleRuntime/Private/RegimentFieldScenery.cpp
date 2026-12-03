@@ -128,22 +128,25 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
     const auto ToCentimetres = [](battle::Vec3 Point) { return FVector(Point.x, Point.y, Point.z) * 100.; };
     const double DepthScale = Fort.wall_half_thickness / .8;
     const double HeightScale = Fort.walk_height / 4.8;
-    const auto Walls = battle::MarchFortressWalls(Fort);
-    const double TowerHalfWidth = battle::MarchFortressTowerHalfWidth(Fort);
+    const auto Segments = battle::MarchFortressSegments(Fort);
     // The authored wall segment is 5 m long with its parapet on local +Y.
-    constexpr double Yaws[] = {180., 0., 90., -90.};
-    for (std::size_t Side = 0; Side < Walls.size(); ++Side)
+    for (std::size_t Index = 0; Index < Segments.size(); ++Index)
     {
-        const auto& Wall = Walls[Side];
-        const bool bAlongX = Side < 2;
-        const double Length = 200. * ((bAlongX ? Fort.half_width : Fort.half_height) - TowerHalfWidth);
+        const auto& Wall = Segments[Index].bounds;
         const FVector Center(50. * (Wall.min_x + Wall.max_x), 50. * (Wall.min_y + Wall.max_y), 0.);
-        const FVector Along = bAlongX ? FVector::ForwardVector : FVector::RightVector;
-        const int32 Count = FMath::Max(1, FMath::RoundToInt(Length / 500.));
-        const double Segment = Length / Count;
-        for (int32 Index = 0; Index < Count; ++Index)
-            Place(TEXT("AntiqueFortress/FortWall"), Center + Along * ((Index + .5) * Segment - .5 * Length),
-                  Yaws[Side], {Segment / 500., DepthScale, HeightScale});
+        if (Segments[Index].kind == battle::SiegeSegmentKind::Gate)
+        {
+            FortressGatehouse.Emplace(FRotator(0., 90., 0.), Center, FVector(DepthScale, DepthScale, HeightScale));
+            FortressGateSegment = int32(Index);
+            continue;
+        }
+        const bool bAlongX = FMath::IsNearlyEqual(FMath::Abs(Center.Y - 100. * Fort.center.y),
+                                                 100. * Fort.half_height, 1.);
+        const double Length = bAlongX ? Wall.max_x - Wall.min_x : Wall.max_y - Wall.min_y;
+        const double Yaw = bAlongX ? (Center.Y < 100. * Fort.center.y ? 180. : 0.)
+            : (Center.X < 100. * Fort.center.x ? 90. : -90.);
+        Place(FortressWallMesh, Center, Yaw, {Length / 5., DepthScale, HeightScale});
+        FortressWallSegments.Add(int32(Index));
     }
 
     const auto Towers = battle::MarchFortressTowers(Fort);
@@ -153,25 +156,8 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         Place(TEXT("AntiqueFortress/FortTowerCorner"), ToCentimetres(Towers[Corner]), TowerYaws[Corner],
               {DepthScale, DepthScale, HeightScale});
 
-    const auto Gate = battle::MarchFortressGatehouse(Fort);
-    FortressGatehouse.Emplace(FRotator(0., 90., 0.),
-        FVector(50. * (Gate.min_x + Gate.max_x), 50. * (Gate.min_y + Gate.max_y), 0.),
-        FVector(DepthScale, DepthScale, HeightScale));
-
-    const FVector Court = ToCentimetres(Fort.center);
-    const double CourtWidth = 200. * (Fort.half_width - Fort.wall_half_thickness);
-    const double CourtDepth = 200. * (Fort.half_height - Fort.wall_half_thickness);
-    const int32 TilesX = FMath::Max(1, FMath::RoundToInt(CourtWidth / 500.));
-    const int32 TilesY = FMath::Max(1, FMath::RoundToInt(CourtDepth / 500.));
-    const double TileX = CourtWidth / TilesX, TileY = CourtDepth / TilesY;
-    for (int32 X = 0; X < TilesX; ++X)
-        for (int32 Y = 0; Y < TilesY; ++Y)
-            Place(TEXT("AntiqueFortressPaving"),
-                  Court + FVector((X + .5) * TileX - .5 * CourtWidth, (Y + .5) * TileY - .5 * CourtDepth, 0.),
-                  0., {TileX / 100., TileY / 100., .04});
-
     // The authored ladder leans 164 cm toward local -Y and rises 612 cm.
-    // Bring it down to the inside lip, leaving 32 cm of rail above the paving.
+    // Bring it down to the inside lip, leaving 32 cm of rail above the walk.
     constexpr double LadderYaws[] = {-90., 90., 0., 180.};
     for (std::size_t Side = 0; Side < Fort.ladder_feet.size(); ++Side)
     {

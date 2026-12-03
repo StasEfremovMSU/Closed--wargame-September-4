@@ -214,6 +214,12 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
         const auto Headwear = RegimentHistoricalDressSegment(Dress, ERegimentFigureAnchor::Head);
         TestFalse(FString::Printf(TEXT("Historical headwear %d is explicitly attached to the head"), Index),
             Headwear.Parts.IsEmpty());
+        if ((Style == H::LooseBow || Style == H::PersianArcher) && !Headwear.Parts.IsEmpty())
+        {
+            const auto Crown = Headwear.Parts[0].Transform.GetTranslation();
+            TestTrue(TEXT("The archer cap sits forward around the head"), Crown.X > 0.);
+            TestTrue(TEXT("The fitted archer crown is lower with open eyes"), Crown.Z < 168.);
+        }
         TestTrue(FString::Printf(TEXT("Historical proxy %d includes a living face only when its helmet is open"), Index),
             (Head != nullptr) == !bVisoredHelm);
         const bool bFallenHasFace = Fallen.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)

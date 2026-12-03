@@ -2,6 +2,8 @@
 #include "battle/Control.h"
 #include "ArmyStaff.h"
 #include "Fortress.h"
+#include "battle/FortressSiege.h"
+#include "battle/FortressEquipment.h"
 #include "battle/command/Services.h"
 #include <bit>
 #include <map>
@@ -27,8 +29,19 @@ Result<World> Restore(const Snapshot &s) {
         return {valid.status, {}, valid.diagnostics};
     World w = s.state;
     w.scenario = std::move(valid.value);
+    if (w.siege_segments.size() != w.scenario.siege_segments.size())
+        return bad("siege segment state does not match the scenario");
+    for (size_t i = 0; i < w.siege_segments.size(); ++i) {
+        const auto &spec = w.scenario.siege_segments[i];
+        const auto max_hits = spec.kind == SiegeSegmentKind::Gate ? SiegeGateHits : SiegeWallHits;
+        const auto hits = w.siege_segments[i].remaining_hits;
+        if (hits > max_hits || std::ranges::count(w.scenario.obstacles, spec.bounds) != (hits ? 1 : 0))
+            return bad("siege segment geometry does not match its damage");
+    }
     std::sort(w.units.begin(), w.units.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::sort(w.regiments.begin(), w.regiments.end(), [](auto &a, auto &b) { return a.id < b.id; });
+    if (!ValidateFortressEquipment(w))
+        return bad("invalid siege equipment state");
     if (w.units.size() != w.scenario.units.size() ||
         w.regiments.size() != w.scenario.regiments.size() ||
         w.officers.size() < w.scenario.officers.size())
@@ -125,10 +138,12 @@ Result<World> Restore(const Snapshot &s) {
         if (wall && wall->wall_detachment) {
             const auto *origin = FindRegiment(w, initial->regiment);
             const auto &posts = wall_posts[wall->id];
+            const auto segment = SiegeSegmentAt(w, u.slot.position);
             if (!origin || origin->team != wall->team || (origin->wall_detachment && origin != wall) ||
                 u.slot_index >= posts.size() || u.slot != posts[u.slot_index]->pose ||
                 u.pose != u.slot ||
-                (u.alive && u.control != ControlMode::FormationControlled) ||
+                (u.alive && (u.control != ControlMode::FormationControlled ||
+                             (segment && !SiegeSegmentIntact(w, segment)))) ||
                 !WallPostProfileMatches(u, *posts[u.slot_index]) ||
                 (origin == wall && initial->id != posts[u.slot_index]->id))
                 return bad("invalid wall post assignment");
@@ -193,6 +208,11 @@ Result<World> Restore(const Snapshot &s) {
                             [](Pose post, const UnitSpec *unit) { return post == unit->pose; }))
                 return bad("wall detachment moved from its original posts");
         }
+        if (r.siege_target && (r.siege_target > w.siege_segments.size() || !IsSiegeAttacker(w, r.team) ||
+            std::ranges::none_of(w.scenario.units, [&](const UnitSpec &unit) {
+                return unit.regiment == r.id && unit.platform == BattlePlatform::Catapult;
+            })))
+            return bad("invalid catapult target order");
         for (auto p : r.slots)
             if (!Finite(p))
                 return bad("invalid formation slot");
@@ -270,10 +290,14 @@ Result<World> Restore(const Snapshot &s) {
     std::set<uint64_t> attacks;
     for (auto &a : w.attacks)
         if (!a.id || !attacks.insert(a.id.value).second || a.id.value > w.last_launch_id ||
-            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target || !a.round_shot)) ||
+            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target || (!a.round_shot && !a.siege_segment))) ||
             a.due_tick <= w.tick ||
             !std::isfinite(a.damage) || a.damage < 0 || !std::isfinite(a.range_m) || a.range_m <= 0 ||
             ((a.charge || a.pursuit) && a.projectile) || (a.charge && a.pursuit) ||
+            (a.siege_segment && (a.siege_segment > w.siege_segments.size() || a.target || !a.projectile ||
+                                 a.round_shot || a.officer_arrow ||
+                                 FindUnit(w, a.source)->platform != BattlePlatform::Catapult ||
+                                 !IsSiegeAttacker(w, UnitTeam(w, *FindUnit(w, a.source))))) ||
             (a.round_shot && (!a.projectile || FindUnit(w, a.source)->platform != BattlePlatform::FieldGun ||
                               !Finite(a.round_shot->origin) || !Finite(a.round_shot->aim))) ||
             (a.officer_arrow && (!w.scenario.rules.controlled_arrow_aim || !a.projectile || a.round_shot ||
@@ -294,7 +318,7 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::UseFortressLadder) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::OperateSiegeEquipment) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
             e.command.formation.shape > FormationShape::OpenOrder ||
@@ -461,6 +485,9 @@ struct Hash {
         }
         if (c.kind == CommandKind::SetRegimentBatteryDeployed)
             n(c.battery_deployed);
+        if (c.kind == CommandKind::OrderSiegeAttack || c.kind == CommandKind::ClaimSiegeEquipment ||
+            c.kind == CommandKind::OperateSiegeEquipment)
+            n(c.siege_segment);
     }
     void unit(const UnitSpec &u) {
         n(u.id.value);
@@ -580,6 +607,10 @@ uint64_t StateHash(const World &w) {
     h.n(w.regiments.size());
     for (const auto &r : w.regiments) {
         h.n(r.id.value);
+        if (r.siege_target) {
+            h.text("catapult target");
+            h.n(r.siege_target);
+        }
         h.n(uint64_t(r.team));
         h.text(r.name);
         h.pose(r.pose);
@@ -784,6 +815,10 @@ uint64_t StateHash(const World &w) {
             h.vec(a.officer_arrow->origin);
             h.vec(a.officer_arrow->aim);
         }
+        if (a.siege_segment) {
+            h.text("catapult stone at fortress");
+            h.n(a.siege_segment);
+        }
     }
     h.n(w.pending_orders.size());
     for (auto &o : w.pending_orders)
@@ -877,10 +912,42 @@ uint64_t StateHash(const World &w) {
         h.f(fort->half_height);
         h.f(fort->wall_half_thickness);
         h.f(fort->walk_height);
+        if (fort->defending_team) {
+            h.text("fortress defending team");
+            h.n(uint64_t(fort->defending_team));
+        }
         for (const auto point : fort->ladder_feet)
             h.vec(point);
         for (const auto point : fort->ladder_tops)
             h.vec(point);
+    }
+    if (!w.siege_segments.empty()) {
+        h.text("siege segments");
+        h.n(w.siege_segments.size());
+        for (size_t i = 0; i < w.siege_segments.size(); ++i) {
+            const auto &spec = w.scenario.siege_segments[i];
+            h.n(uint8_t(spec.kind));
+            h.f(spec.bounds.min_x);
+            h.f(spec.bounds.min_y);
+            h.f(spec.bounds.max_x);
+            h.f(spec.bounds.max_y);
+            h.n(w.siege_segments[i].remaining_hits);
+        }
+    }
+    if (!w.siege_equipment.empty()) {
+        h.text("siege equipment");
+        h.n(w.siege_equipment.size());
+        for (const auto &equipment : w.siege_equipment) {
+            h.n(uint8_t(equipment.kind));
+            h.n(uint8_t(equipment.phase));
+            h.pose(equipment.pose);
+            h.n(equipment.crew_regiment.value);
+            for (const auto unit : equipment.crew)
+                h.n(unit.value);
+            h.n(equipment.phase_started);
+            h.n(equipment.impact_tick);
+            h.n(equipment.siege_segment);
+        }
     }
     if (!w.smoke.empty()) {
         h.text("gunpowder smoke");

@@ -1611,12 +1611,13 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
             Add(P::Ellipsoid, M::Paint, {-4, 0, 174}, {38, 9, 17}, FRotator(-12, 0, 0));
         FitHeadgear(Model, 0);
     };
-    const auto SoftCap = [&](M Cloth)
+    const auto SoftCap = [&](M Cloth, bool bBowCap)
     {
-        Add(P::Ellipsoid, Cloth, {-3, 0, 155}, {36, 35, 23});
-        Add(P::Taper, Cloth, {-6, 0, 167}, {32, 30, 26}, FRotator(-29, 0, 0));
-        Add(P::BeveledBlock, Cloth, {-12, 0, 145}, {15, 33, 25});
-        FitHeadgear(Model, 0);
+        const FVector Seat = bBowCap ? FVector(4., 0., -3.) : FVector::ZeroVector;
+        Add(P::Ellipsoid, Cloth, FVector(-3, 0, 155) + Seat, {36, 35, 23});
+        Add(P::Taper, Cloth, FVector(-6, 0, 167) + Seat, {32, 30, 26}, FRotator(-29, 0, 0));
+        Add(P::BeveledBlock, Cloth, FVector(-12, 0, 145) + Seat, {15, 33, 25});
+        FitHeadgear(Model, 0, 150. + Seat.Z);
     };
 
     switch (Style)
@@ -1675,7 +1676,7 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
         return Model;
     case S::Sparabara:
     case S::PersianArcher:
-        SoftCap(Style == S::PersianArcher ? M::Ochre : M::Paint);
+        SoftCap(Style == S::PersianArcher ? M::Ochre : M::Paint, Style == S::PersianArcher);
         Add(P::BeveledBlock, M::Paint, {0, 0, 104}, {40, 52, 51});
         Add(P::BeveledBlock, M::Ochre, {0, 0, 84}, {42, 53, 8});
         Bar(Model, M::Ochre, {22, -21, 124}, {22, 20, 90}, 5);
@@ -1702,7 +1703,7 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
             FitHeadgear(Model, 0);
         }
         else
-            SoftCap(Style == S::LooseJavelin ? M::Linen : M::Paint);
+            SoftCap(Style == S::LooseJavelin ? M::Linen : M::Paint, Style == S::LooseBow);
         Add(P::BeveledBlock, M::Linen, {0, 0, 103}, {37, 47, 43});
         Add(P::BeveledBlock, M::Paint, {0, 0, 88}, {39, 48, 7});
         if (Style == S::LooseJavelin)

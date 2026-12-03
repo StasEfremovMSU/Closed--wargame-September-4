@@ -9,6 +9,8 @@
 #include "RegimentDiscipline.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
+#include "battle/FortressSiege.h"
+#include "battle/FortressEquipment.h"
 #include <chrono>
 #include <map>
 namespace battle {
@@ -58,6 +60,7 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         if (regiment->order && regiment->order->player_direct)
             regiment->order->status = OrderStatus::Cancelled;
         regiment->fire_directive = {};
+        regiment->siege_target = 0;
         regiment->fire_discipline = FireDiscipline::AtWill;
         regiment->manual_fire_control = false;
         SetBatteryDeployment(w, *regiment, true);
@@ -190,7 +193,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::UseFortressLadder) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::OperateSiegeEquipment) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
             e.command.formation.shape > FormationShape::OpenOrder ||
@@ -322,6 +325,24 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }
         } else if (e.command.kind == CommandKind::RecruitArmyAdjutant) {
             status = command::RecruitArmyAdjutant(w, e.command.unit, nav);
+        } else if (packet.kind == CommandKind::OrderSiegeAttack) {
+            if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                                               packet.unit, packet.regiment))
+                continue;
+            auto *battery = FindRegiment(w, packet.regiment);
+            if (battery && IsSiegeAttacker(w, battery->team) && SiegeSegmentIntact(w, packet.siege_segment) &&
+                std::ranges::any_of(battery->units, [&](UnitId id) {
+                    return FindUnit(w, id)->platform == BattlePlatform::Catapult;
+                })) {
+                battery->siege_target = packet.siege_segment;
+                battery->fire_discipline = FireDiscipline::AtWill;
+                w.events.push_back({{w.next_event_id++}, w.tick, EventKind::OrderChanged,
+                                    packet.unit, {}, packet.regiment, 0.f, "catapult target designated"});
+                status = Status::Ok;
+            }
+        } else if (packet.kind == CommandKind::ClaimSiegeEquipment ||
+                   packet.kind == CommandKind::OperateSiegeEquipment) {
+            status = HandleFortressEquipmentCommand(w, packet);
         } else if (packet.kind == CommandKind::ReinforceWall) {
             if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
                                                packet.unit, packet.regiment))
@@ -374,6 +395,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     auto command = command::UpdateCommand(w, nav, o.group_policy, o.group_order_commitment);
     if (command.status != command::StubStatus::Ready)
         return {Status::InvalidInput, {}, {{"command.runtime", 0, "command update rejected"}}};
+    PlanFortressAssault(w);
     UpdateFieldPosture(w);
     UpdateOfficers(w, nav);
     mark(&StepProfile::orders_ms);
@@ -387,8 +409,10 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
     AdvanceControlled(w, .05f, rear_rank);
+    AdvanceFortressEquipment(w);
     if (contact) {
-        if (controlled && controlled->alive) {
+        if (controlled && controlled->alive &&
+            !FortressDeckMeleePath(w, controlled->pose.position, controlled->pose.position)) {
             const Vec3 destination = controlled->pose.position;
             controlled->pose.position = contact->Constrain(*controlled, destination);
             if (jumping)

@@ -100,6 +100,7 @@ struct RegimentState : RegimentSpec {
     bool individual_routing{}, rout_to_rally{};
     Tick rout_progress_tick{};
     std::optional<ArtillerySupply> artillery_supply;
+    uint32_t siege_target{};
 };
 struct SmokeCloud {
     Vec3 center{};
@@ -123,6 +124,21 @@ struct PendingAttack {
     bool charge{}, pursuit{};
     std::optional<RoundShotTrajectory> round_shot;
     std::optional<OfficerArrowTrajectory> officer_arrow;
+    uint32_t siege_segment{};
+};
+struct SiegeSegmentState {
+    unsigned remaining_hits{};
+};
+enum class SiegeEquipmentKind : uint8_t { Ladder, Ram };
+enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking };
+struct SiegeEquipmentState {
+    SiegeEquipmentKind kind{};
+    SiegeEquipmentPhase phase{};
+    Pose pose{};
+    RegimentId crew_regiment{};
+    std::array<UnitId, 4> crew{};
+    Tick phase_started{}, impact_tick{};
+    uint32_t siege_segment{};
 };
 struct World {
     Tick tick{};
@@ -142,6 +158,8 @@ struct World {
     int32_t winner_team{};
     std::optional<command::CommandState> command_state;
     std::vector<SmokeCloud> smoke;
+    std::vector<SiegeSegmentState> siege_segments;
+    std::vector<SiegeEquipmentState> siege_equipment;
 };
 struct WorldStats {
     uint64_t living_units{}, dead_units{}, regiment_count{}, rank_and_file_count{},

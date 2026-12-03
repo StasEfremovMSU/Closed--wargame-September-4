@@ -74,8 +74,12 @@ std::span<const MarchCrossing> MarchCrossingsFor(MarchTerrain);
 std::optional<TerrainHill> MarchHill(MarchTerrain, MarchField field = {});
 MarchFortress MarchFortressLayout(MarchField field = {});
 std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &);
+std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &);
 Obstacle MarchFortressGatehouse(const MarchFortress &);
+std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &);
 float MarchFortressTowerHalfWidth(const MarchFortress &);
+float MarchFortressTowerWalkHeight(const MarchFortress &);
+float MarchFortressGateWalkHeight(const MarchFortress &);
 std::array<Vec3, 4> MarchFortressTowers(const MarchFortress &);
 bool MarchStartWalkable(const MarchRegiment &, MarchTerrain, bool regiment_tactics, MarchField field = {});
 

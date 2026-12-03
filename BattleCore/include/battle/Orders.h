@@ -68,7 +68,10 @@ enum class CommandKind : uint8_t {
     ResumeRegimentInitiative,
     SetRegimentBatteryDeployed,
     ReinforceWall,
-    UseFortressLadder
+    UseFortressLadder,
+    OrderSiegeAttack,
+    ClaimSiegeEquipment,
+    OperateSiegeEquipment
 };
 // A tagged wire record; only fields belonging to kind are consumed.
 struct Command {
@@ -88,6 +91,7 @@ struct Command {
     bool stationary_threat_facing{true};
     RegimentFireDirective fire_directive{};
     bool battery_deployed{true};
+    uint32_t siege_segment{};
 };
 struct CommandEnvelope {
     Tick tick{};

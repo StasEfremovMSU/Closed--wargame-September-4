@@ -1,5 +1,7 @@
 #include "TestSupport.h"
 #include "JsonBindings.h"
+#include "battle/Control.h"
+#include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
@@ -181,4 +183,127 @@ TEST_CASE("fortress.attackers on both sides can target the deck but cannot shoot
     }));
     CHECK_FALSE(FortressHasLineOfFire(*scenario.fortress, {-10.f, 0.f, 0.f}, {10.f, 0.f, 0.f}));
     CHECK_FALSE(FortressHasLineOfFire(*scenario.fortress, {30.f, 0.f, 0.f}, {10.f, 0.f, 0.f}));
+}
+
+TEST_CASE("fortress.five catapult stones open only the ordered wall segment") {
+    auto scenario = Siege();
+    const Obstacle section{-.8f, 4.f, .8f, 10.f, false};
+    scenario.obstacles[2] = {-.8f, -11.2f, .8f, 4.f, false};
+    scenario.obstacles.push_back(section);
+    scenario.obstacles.push_back({-.8f, 10.f, .8f, 11.2f, false});
+    scenario.siege_segments = {{section, SiegeSegmentKind::Wall}};
+    scenario.units[0].pose.position.y = 6.f;
+    auto &catapult = scenario.units[4];
+    catapult.pose = {{-13.f, 7.f, 0.f}, 0.f};
+    catapult.platform = BattlePlatform::Catapult;
+    catapult.archer = true;
+    catapult.weapon.range = 30.f;
+    catapult.ammunition = 12;
+    scenario.regiments[1].pose = catapult.pose;
+    scenario.units.resize(5);
+    auto marchers = scenario.regiments[1];
+    marchers.id = {3};
+    marchers.formation.columns = 1;
+    marchers.formation.spacing_m = 1.f;
+    marchers.pose.position = {-5.f, 7.f, 0.f};
+    marchers.speed = 3.f;
+    scenario.regiments.push_back(marchers);
+    UnitSpec infantry;
+    infantry.id = {6};
+    infantry.regiment = marchers.id;
+    infantry.pose = marchers.pose;
+    infantry.speed = 3.f;
+    infantry.health = 100.f;
+    scenario.units.push_back(infantry);
+    auto created = CreateWorld(scenario, 6);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto navigation = [&] {
+        return GridNavigationService(world.scenario.obstacles, .5f, 121, 81, {-25.f, -20.f, 0.f});
+    };
+    const Pose outside{{-5.f, 7.f, 0.f}, 0.f};
+    const Pose inside{{5.f, 7.f, 0.f}, 0.f};
+    CHECK_FALSE(navigation().CanTraverse(outside, inside, {1.f, 1.f}));
+    CHECK_FALSE(FortressAllowsShot(world, outside.position, inside.position));
+    const CommandEnvelope order{0, 1, {.kind = CommandKind::OrderSiegeAttack,
+                                     .regiment = RegimentId{2}, .siege_segment = 1}};
+    REQUIRE(Step(world, std::span(&order, 1), {}, navigation()));
+    REQUIRE(std::ranges::any_of(world.attacks, [](const auto &attack) { return attack.siege_segment == 1; }));
+    const auto midflight = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    REQUIRE(midflight);
+    CHECK(StateHash(midflight.value) == StateHash(world));
+    unsigned wall_hits = 0;
+    unsigned wall_misses = 0;
+    for (unsigned i = 0; i < 950 && SiegeSegmentIntact(world, 1); ++i) {
+        REQUIRE(Step(world, {}, {}, navigation()));
+        for (const auto &event : world.events) {
+            wall_hits += event.kind == EventKind::SiegeDamaged && event.siege_segment == 1;
+            wall_misses += event.kind == EventKind::Miss && event.siege_segment == 1;
+        }
+        if (wall_hits < 5)
+            CHECK_FALSE(navigation().CanTraverse(outside, inside, {1.f, 1.f}));
+    }
+    CHECK(wall_hits == 5);
+    CHECK(wall_misses > 0);
+    CHECK_FALSE(FindUnit(world, {1})->alive);
+    CHECK(FindUnit(world, {2})->alive);
+    CHECK(navigation().CanTraverse(outside, inside, {1.f, 1.f}));
+    CHECK(FortressAllowsShot(world, outside.position, inside.position));
+    CHECK_FALSE(navigation().CanTraverse({{-5.f, 1.f, 0.f}, 0.f}, {{5.f, 1.f, 0.f}, 0.f},
+                                         {1.f, 1.f}));
+    CHECK(FindUnit(world, {5})->ammunition_remaining == 12 - (wall_hits + wall_misses));
+    const auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+
+    const auto open_nav = navigation();
+    for (unsigned tick = 0; tick < 120; ++tick)
+        REQUIRE(Step(world, {}, {}, open_nav));
+    CHECK(FindUnit(world, infantry.id)->pose.position.x > 2.f);
+}
+
+TEST_CASE("fortress.a climbed officer can strike on an intact deck, but not from below it") {
+    auto scenario = Siege();
+    scenario.rules.local_melee = true;
+    scenario.siege_segments.push_back({scenario.obstacles[2], SiegeSegmentKind::Wall});
+    scenario.units.resize(1);
+    auto &defender = scenario.units.front();
+    defender.pose = {{0.f, 6.f, 4.8f}, Pi * .5f};
+    defender.archer = false;
+    defender.ranged_weapon = RangedWeapon::None;
+    defender.ammunition = 0;
+    defender.weapon.range = 1.5f;
+    scenario.regiments[0].pose = defender.pose;
+    UnitSpec officer;
+    officer.id = {5};
+    officer.regiment = {2};
+    officer.pose = {{0.f, 6.8f, 4.8f}, -Pi * .5f};
+    officer.health = 100.f;
+    officer.weapon.range = 6.f;
+    scenario.regiments[1].pose = officer.pose;
+    scenario.regiments[1].formation.columns = 1;
+    scenario.officers.push_back({{1}, officer.id, 2});
+    scenario.units.push_back(officer);
+    FlatNavigationService nav;
+    const auto execute = [&](Scenario input) {
+        auto result = CreateWorld(input, 321);
+        REQUIRE(result);
+        auto &world = result.value;
+        REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+        const CommandEnvelope strike{0, 1, {.kind = CommandKind::AttackControlledUnit,
+                                            .unit = officer.id, .target = UnitId{1}}};
+        REQUIRE(Step(world, std::span(&strike, 1), {}, nav));
+        bool hit = false;
+        for (unsigned i = 0; i < 12; ++i) {
+            REQUIRE(Step(world, {}, {}, nav));
+            hit |= std::ranges::any_of(world.events, [&](const auto &event) {
+                return event.kind == EventKind::Hit && event.source == officer.id && event.target == UnitId{1};
+            });
+        }
+        return hit;
+    };
+    CHECK(execute(scenario));
+    scenario.units.back().pose.position.z = 0.f;
+    scenario.regiments[1].pose.position.z = 0.f;
+    CHECK_FALSE(execute(scenario));
 }

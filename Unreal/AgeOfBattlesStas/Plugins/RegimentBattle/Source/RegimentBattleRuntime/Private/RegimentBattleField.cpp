@@ -58,6 +58,7 @@
 #include "RegimentArtilleryCameraKick.h"
 #include "RegimentInstanceUpdates.h"
 #include "RegimentOfficerOrders.h"
+#include "RegimentSiegePresentation.h"
 #include "RegimentStaffOrders.h"
 #include "RegimentCommanderProfiles.h"
 #include "Engine/Texture2D.h"
@@ -1337,6 +1338,33 @@ struct FRegimentBattleSession
     bool bAncient = false;
     TOptional<FRegimentBattleOpening> Opening;
     TUniquePtr<battle::NavigationService> Navigation;
+    TArray<TWeakObjectPtr<UStaticMeshComponent>> SiegeMeshes;
+
+    void PresentSiegeEquipment(AActor& Owner, const FVector& Origin)
+    {
+        if (Simulation.siege_equipment.empty())
+            return;
+        const int32 Count = int32(Simulation.siege_equipment.size());
+        if (SiegeMeshes.IsEmpty())
+        {
+            SiegeMeshes.SetNum(Count);
+            static const TCHAR* LadderAsset =
+                TEXT("/BattleScenery/Meshes/AntiqueFortress/FortLadder.FortLadder");
+            static const TCHAR* RamAsset =
+                TEXT("/BattleScenery/Meshes/AntiqueFortress/FortRam.FortRam");
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                const auto Kind = Simulation.siege_equipment[Index].kind;
+                if (auto* Mesh = LoadObject<UStaticMesh>(nullptr, Kind == battle::SiegeEquipmentKind::Ladder
+                    ? LadderAsset : RamAsset))
+                    SiegeMeshes[Index] = NewFigureProp(Owner, *Owner.GetRootComponent(), *Mesh, nullptr);
+            }
+        }
+        for (int32 Index = 0; Index < Count; ++Index)
+            if (auto* Mesh = SiegeMeshes[Index].Get())
+                Mesh->SetWorldTransform(RegimentSiegePresentation::DeviceTransform(
+                    Simulation, Simulation.siege_equipment[Index], Origin, Playback.RenderAlpha()));
+    }
     TMap<uint64, ECommandFigure> OfficerUnits;
     struct FRecentMelee
     {
@@ -2235,6 +2263,11 @@ struct FRegimentBattleSession
                     Audio.Play(World, ERegimentSound::CasualtyVoice, WorldLocation(Victim->pose.position, Origin) +
                         FVector(0, 0, Victim->troop == battle::UnitTroop::Mounted ? 205.0 : 125.0),
                         Victim->regiment ? Victim->regiment.value : (uint64(1) << 63) | Victim->id.value, Event.tick);
+                continue;
+            case EventKind::SiegeDamaged:
+                if (Event.aim_point)
+                    Audio.Play(World, ERegimentSound::ElephantImpact, WorldLocation(*Event.aim_point, Origin),
+                        Event.siege_segment, Event.tick, bPersonal);
                 continue;
             case EventKind::AttackLaunched:
                 if (!Event.projectile)
@@ -3779,8 +3812,11 @@ bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) con
     const auto& State = OfficerHudState;
     switch (Order)
     {
-    case O::NextWallPost: return State.bFortress;
-    case O::ReinforceWall: return State.bFortress && State.bCanCommand && !State.bWallPost;
+    case O::NextWallPost: return State.bFortress && !State.bSiegeAttacker;
+    case O::ReinforceWall: return State.bFortress && !State.bSiegeAttacker && State.bCanCommand && !State.bWallPost;
+    case O::ClaimSiegeLadder: case O::RaiseSiegeLadder: case O::ClaimSiegeRam: case O::StrikeSiegeGate:
+        return State.bSiegeAttacker;
+    case O::AttackSiegeSegment: return State.bSiegeAttacker && State.bCatapult;
     case O::AscendFortress: return State.bFortress && !State.bOnFortressWall;
     case O::DescendFortress: return State.bFortress && State.bOnFortressWall;
     case O::Release: return true;
@@ -3911,6 +3947,22 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         Session->QueueCommand(Command);
         return;
     }
+    const bool bClaim = Order == O::ClaimSiegeLadder || Order == O::ClaimSiegeRam;
+    const bool bOperate = Order == O::RaiseSiegeLadder || Order == O::StrikeSiegeGate;
+    if (bClaim || bOperate)
+    {
+        battle::Command Command;
+        Command.kind = bClaim ? battle::CommandKind::ClaimSiegeEquipment : battle::CommandKind::OperateSiegeEquipment;
+        Command.unit = World.controlled;
+        Command.regiment = {SelectedOfficerRegiment};
+        Command.siege_segment = Order == O::ClaimSiegeLadder || Order == O::RaiseSiegeLadder ? 1 : 2;
+        if (!(bClaim ? battle::CanClaimFortressEquipment(World, Command)
+                     : battle::CanOperateFortressEquipment(World, Command)))
+            return;
+        CancelOfficerTarget();
+        Session->QueueCommand(Command);
+        return;
+    }
     const bool bStaff = RegimentStaffOrders::IsStaffOrder(Order);
     if (!bStaff && !OfficerHudState.bCanCommand)
         return;
@@ -4002,6 +4054,8 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
             ? LOCTEXT("ChooseFortification", "Выберите редут, стену или изгородь · Esc — отмена")
             : Order == ERegimentPlayerOrder::Withdraw
             ? LOCTEXT("ChooseFallback", "Укажите рубеж отхода позади полка · Esc — отмена")
+            : Order == O::AttackSiegeSegment
+            ? LOCTEXT("ChooseSiegeTarget", "Щёлкните по воротам или участку стены · Esc — отмена")
             : Order == ERegimentPlayerOrder::FireArea
             ? LOCTEXT("ChooseFireArea", "Укажите точку обстрела · Esc — отмена")
             : Target == ERegimentOrderTarget::Frontage
@@ -4267,6 +4321,45 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
 
         FVector RayOrigin, Ray;
         const bool bHasRay = Controller.DeprojectMousePositionToWorld(RayOrigin, Ray);
+        if (Mode == ERegimentPlayerOrder::AttackSiegeSegment)
+        {
+            const uint32 Segment = bHasRay
+                ? RegimentSiegePresentation::PointedSegment(World, BattleOrigin, RayOrigin, Ray) : 0;
+            if (Segment)
+            {
+                const auto& Section = World.scenario.siege_segments[Segment - 1];
+                const auto& Box = Section.bounds;
+                const float Z = World.scenario.fortress->walk_height;
+                const FVector Corners[] = {
+                    GroundAt({Box.min_x, Box.min_y, Z}), GroundAt({Box.min_x, Box.max_y, Z}),
+                    GroundAt({Box.max_x, Box.max_y, Z}), GroundAt({Box.max_x, Box.min_y, Z})
+                };
+                for (int32 Corner = 0; Corner < UE_ARRAY_COUNT(Corners); ++Corner)
+                    Session->FieldLines.Add({Corners[Corner], Corners[(Corner + 1) % UE_ARRAY_COUNT(Corners)],
+                        ERegimentFieldLineKind::OrderTarget});
+                OfficerHudState.TargetPreview = Section.kind == battle::SiegeSegmentKind::Gate
+                    ? LOCTEXT("SiegeGateTarget", "Цель · ворота") : LOCTEXT("SiegeWallTarget", "Цель · участок стены");
+            }
+            else
+                OfficerHudState.TargetPreview = FText::GetEmpty();
+            if (bStart)
+            {
+                if (!Segment)
+                {
+                    ShowOfficerNotice(LOCTEXT("SiegeSelectTarget", "Наведите указатель на целые ворота или стену."));
+                    return;
+                }
+                battle::Command Command;
+                Command.kind = battle::CommandKind::OrderSiegeAttack;
+                Command.unit = World.controlled;
+                Command.regiment = Regiment->id;
+                Command.siege_segment = Segment;
+                Session->QueueCommand(Command);
+                ShowOfficerNotice(LOCTEXT("SiegeAttackQueued", "Цель передана расчётам катапульт."));
+                CancelOfficerTarget();
+            }
+            return;
+        }
         const auto Hit = bHasRay ? RegimentGroundPoint(RayOrigin, Ray, BattleOrigin, World.scenario.hill)
             : TOptional<FVector>();
         const bool bEnemy = Target == ERegimentOrderTarget::Enemy;
@@ -5378,6 +5471,27 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         }
     }
     OfficerHudState.bFortress = World.scenario.fortress.has_value();
+    OfficerHudState.bSiegeAttacker = battle::IsSiegeAttacker(World, battle::UnitTeam(World, *Unit));
+    OfficerHudState.bCatapult = OfficerHudState.bSiegeAttacker && Regiment &&
+        std::ranges::any_of(Regiment->units, [&](const auto Id)
+        {
+            const auto* Engine = battle::FindUnit(World, Id);
+            return Engine && Engine->alive && Engine->platform == battle::BattlePlatform::Catapult;
+        });
+    OfficerHudState.bCanClaimLadder = OfficerHudState.bCanRaiseLadder = false;
+    OfficerHudState.bCanClaimRam = OfficerHudState.bCanStrikeGate = false;
+    if (OfficerHudState.bSiegeAttacker && Regiment)
+    {
+        battle::Command Device;
+        Device.unit = Unit->id;
+        Device.regiment = Regiment->id;
+        Device.siege_segment = 1;
+        OfficerHudState.bCanClaimLadder = battle::CanClaimFortressEquipment(World, Device);
+        OfficerHudState.bCanRaiseLadder = battle::CanOperateFortressEquipment(World, Device);
+        Device.siege_segment = 2;
+        OfficerHudState.bCanClaimRam = battle::CanClaimFortressEquipment(World, Device);
+        OfficerHudState.bCanStrikeGate = battle::CanOperateFortressEquipment(World, Device);
+    }
     OfficerHudState.bNearbyWallPost = !Posts.empty();
     OfficerHudState.bOnFortressWall = OfficerHudState.bFortress &&
         Unit->pose.position.z >= World.scenario.fortress->walk_height - .05f;
@@ -5408,7 +5522,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             OfficerHudState.FortressStatus = OfficerHudState.bOnFortressWall
                 ? LOCTEXT("FortressApproachLadderTop", "Подойдите к верхней площадке внутренней лестницы.")
                 : LOCTEXT("FortressApproachLadderBottom", "Подойдите к подножию внутренней лестницы.");
-        if (!bVacancies)
+        if (OfficerHudState.bSiegeAttacker && !OfficerHudState.bLadderInUse && !OfficerHudState.bCanUseLadder)
+            OfficerHudState.FortressStatus = LOCTEXT("FortressUseExteriorLadder",
+                "Поднимите приставную лестницу у стены. Затем подойдите к её основанию.");
+        if (!bVacancies && !OfficerHudState.bSiegeAttacker)
         {
             const FText Full = LOCTEXT("FortressGarrisonFull", "Все посты укомплектованы.");
             OfficerHudState.FortressStatus = OfficerHudState.FortressStatus.IsEmpty() ? Full :
@@ -5767,6 +5884,11 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     }
 
     auto& Simulation = Session->Simulation;
+    if (Mission && Simulation.scenario.fortress)
+    {
+        Mission->PresentFortressDamage(Simulation);
+        Session->PresentSiegeEquipment(*this, GetBattleOrigin());
+    }
     const bool bLargeBattle = Simulation.units.size() > 1000;
     const int32 StepsPerFrame = bLargeBattle ? 1 : 8;
     if (Simulation.outcome == battle::BattleOutcome::Running && HudState.Status != ERegimentBattleStatus::Failed)
@@ -5865,6 +5987,15 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                         RejectRegimentOrder(RegimentOfficerOrders::LocalSignalBlocker(Status));
                         break;
                     }
+        }
+        if (Mission && Simulation.scenario.fortress &&
+            std::ranges::any_of(Simulation.events, [](const auto& Event) { return Event.kind == battle::EventKind::SiegeBreached; }))
+        {
+            auto Grid = MakeMissionNavigation(Simulation.scenario.obstacles, Mission->GetPreset().Field);
+            Session->Navigation = MakeUnique<battle::GridNavigationService>(std::move(Grid));
+            if (const auto* Officer = battle::FindUnit(Simulation, Simulation.controlled);
+                Officer && battle::IsSiegeAttacker(Simulation, battle::UnitTeam(Simulation, *Officer)))
+                ShowOfficerNotice(LOCTEXT("FortressBreachColumn", "Открыт проход. Постройте пехоту в колонну (2), затем укажите точку за проломом (M)."));
         }
         const battle::io::BattleTraceOutcome StepOutcome{Simulation.outcome, Simulation.winner_team};
         if (Session->MissionProgress)
@@ -7485,6 +7616,9 @@ void ARegimentBattleField::ClearBattle()
         if (auto* Arcane = Session->ArcaneVisuals.Get())
             Arcane->DestroyComponent();
         ArrowVisuals->ClearInstances();
+        for (const auto& Mesh : Session->SiegeMeshes)
+            if (auto* Component = Mesh.Get())
+                Component->DestroyComponent();
         Session.Reset();
     }
 }

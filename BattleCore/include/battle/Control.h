@@ -24,6 +24,7 @@ Status AcquireControl(World &, UnitId);
 Status ReleaseControl(World &, UnitId);
 Status SetExternalPose(World &, UnitId, Pose, Tick);
 Status ApplyControlCommand(World &, const Command &);
+bool CanStandOnFortressDeck(const World &, Vec3);
 std::optional<Vec3> FortressLadderDestination(const World &, UnitId, bool ascend);
 inline constexpr std::string_view FortressLadderAscended = "fortress ladder ascended";
 inline constexpr std::string_view FortressLadderDescended = "fortress ladder descended";

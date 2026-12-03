@@ -526,7 +526,10 @@ MarchFortress MarchFortressLayout(MarchField field) {
     MarchFortress fort{{.44f * field.HalfWidth(), 0.f, 0.f}, half_x, half_y, .8f * scale, 4.8f * scale};
     constexpr std::array<Vec3, 4> outward{{{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}}};
     for (std::size_t i = 0; i < outward.size(); ++i) {
-        const auto wall = fort.center + outward[i] * (i < 2 ? half_x : half_y);
+        auto wall = fort.center + outward[i] * (i < 2 ? half_x : half_y);
+        // The west ladder reaches the first intact wall module south of the gatehouse.
+        if (i == 0)
+            wall.y -= std::min(5.f * scale, .5f * half_y);
         fort.ladder_feet[i] = wall - outward[i] * (2.45f * scale);
         fort.ladder_tops[i] = wall + Vec3{0.f, 0.f, fort.walk_height};
     }
@@ -535,6 +538,13 @@ MarchFortress MarchFortressLayout(MarchField field) {
 
 float MarchFortressTowerHalfWidth(const MarchFortress &fort) {
     return 2.5f * (fort.wall_half_thickness / .8f);
+}
+
+float MarchFortressTowerWalkHeight(const MarchFortress &fort) {
+    return 7.58f * (fort.walk_height / 4.8f);
+}
+float MarchFortressGateWalkHeight(const MarchFortress &fort) {
+    return 7.75f * (fort.walk_height / 4.8f);
 }
 
 std::array<Vec3, 4> MarchFortressTowers(const MarchFortress &fort) {
@@ -560,24 +570,67 @@ std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &fort) {
 
 Obstacle MarchFortressGatehouse(const MarchFortress &fort) {
     const float scale = fort.wall_half_thickness / .8f;
-    const float west = fort.center.x - fort.half_width - fort.wall_half_thickness;
-    const float center = west - 2.4f * scale;
+    const float center = fort.center.x - fort.half_width;
     return {center - 2.93f * scale, fort.center.y - 2.5f * scale,
             center + 2.93f * scale, fort.center.y + 2.5f * scale, false, TerrainFeature::Barrier};
+}
+
+std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &fort) {
+    const auto gatehouse = MarchFortressGatehouse(fort);
+    const float opening_half_width = 1.46f * (fort.wall_half_thickness / .8f);
+    auto south = gatehouse;
+    auto north = gatehouse;
+    south.max_y = fort.center.y - opening_half_width;
+    north.min_y = fort.center.y + opening_half_width;
+    return {south, north};
+}
+
+std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
+    std::vector<SiegeSegmentSpec> segments;
+    const auto append_run = [&](const Obstacle &wall, bool along_x, float first, float last) {
+        const int count = std::max(1, int(std::round((last - first) / 5.f)));
+        for (int i = 0; i < count; ++i) {
+            const float near = std::lerp(first, last, float(i) / count);
+            const float far = std::lerp(first, last, float(i + 1) / count);
+            auto section = wall;
+            if (along_x) {
+                section.min_x = near;
+                section.max_x = far;
+            } else {
+                section.min_y = near;
+                section.max_y = far;
+            }
+            segments.push_back({section, SiegeSegmentKind::Wall});
+        }
+    };
+    const auto walls = MarchFortressWalls(fort);
+    const float tower_half = MarchFortressTowerHalfWidth(fort);
+    const float half_x = fort.half_width - tower_half;
+    const float half_y = fort.half_height - tower_half;
+    const float x = fort.center.x, y = fort.center.y;
+    append_run(walls[0], true, x - half_x, x + half_x);
+    append_run(walls[1], true, x - half_x, x + half_x);
+    const auto gatehouse = MarchFortressGatehouse(fort);
+    const auto piers = MarchFortressGatePiers(fort);
+    append_run(walls[2], false, y - half_y, gatehouse.min_y);
+    auto gate = gatehouse;
+    gate.min_y = piers[0].max_y;
+    gate.max_y = piers[1].min_y;
+    segments.push_back({gate, SiegeSegmentKind::Gate});
+    append_run(walls[2], false, gatehouse.max_y, y + half_y);
+    append_run(walls[3], false, y - half_y, y + half_y);
+    return segments;
 }
 
 namespace {
 std::vector<Obstacle> FortressAreas(MarchField field) {
     const auto fort = MarchFortressLayout(field);
-    const auto walls = MarchFortressWalls(fort);
-    std::vector<Obstacle> areas(walls.begin(), walls.end());
-    const auto &south_wall = walls[0];
-    const auto &north_wall = walls[1];
-    const auto &west_wall = walls[2];
-    const auto &east_wall = walls[3];
+    std::vector<Obstacle> areas;
+    for (const auto& segment : MarchFortressSegments(fort))
+        areas.push_back(segment.bounds);
     using F = TerrainFeature;
-    areas.push_back({west_wall.max_x, south_wall.max_y, east_wall.min_x, north_wall.min_y, false, F::Road});
-    areas.push_back(MarchFortressGatehouse(fort));
+    const auto piers = MarchFortressGatePiers(fort);
+    areas.insert(areas.end(), piers.begin(), piers.end());
     const float tower_half = MarchFortressTowerHalfWidth(fort);
     for (const Vec3 p : MarchFortressTowers(fort))
         areas.push_back({p.x - tower_half, p.y - tower_half, p.x + tower_half, p.y + tower_half, false, F::Barrier});

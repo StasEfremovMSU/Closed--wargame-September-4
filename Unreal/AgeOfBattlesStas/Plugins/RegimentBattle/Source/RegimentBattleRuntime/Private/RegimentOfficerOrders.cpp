@@ -10,6 +10,7 @@
 THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/FortressSiege.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
 #include "battle/Terrain.h"
@@ -1252,6 +1253,8 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
             Formation = Order == ERegimentPlayerOrder::Column
                 ? battle::TravelColumnFormation(Authored->formation) : Authored->formation;
             Formation.columns = std::min(Formation.columns, uint32(Living));
+            if (Order == ERegimentPlayerOrder::Column && battle::IsSiegeAttacker(World, Regiment->team))
+                Formation.columns = std::min(Formation.columns, 2u);
             if (Shape == ShapeType::Testudo)
                 Formation.columns = uint32(FMath::CeilToInt(FMath::Sqrt(double(Living))));
             if (Shape == ShapeType::OpenOrder || (!Special && battle::UsesLinearInfantry(World, *Regiment)))

@@ -1,4 +1,7 @@
 #include "battle/Control.h"
+#include "battle/FortressEquipment.h"
+#include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "battle/command/Services.h"
@@ -30,7 +33,18 @@ bool OnFortressDeck(const World &w, const UnitState &unit) {
     return std::abs(z - fortress.ladder_tops.front().z) <= .05f;
 }
 
-bool FortressDeckContains(const MarchFortress &fortress, Vec3 point) {
+bool FortressDeckContains(const World &w, Vec3 point) {
+    const auto &fortress = *w.scenario.fortress;
+    if (!w.siege_segments.empty()) {
+        const auto gatehouse = MarchFortressGatehouse(fortress);
+        if (point.x >= gatehouse.min_x && point.x <= gatehouse.max_x &&
+            point.y >= gatehouse.min_y && point.y <= gatehouse.max_y)
+            return false;
+    }
+    const auto segment = SiegeSegmentAt(w, point);
+    if (segment && w.scenario.siege_segments[segment - 1].kind == SiegeSegmentKind::Wall &&
+        !SiegeSegmentIntact(w, segment))
+        return false;
     const auto local = point - fortress.center;
     const float x = std::abs(local.x) - fortress.half_width;
     const float y = std::abs(local.y) - fortress.half_height;
@@ -434,20 +448,29 @@ Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
     u->rear_rank_march = false;
     return Status::Ok;
 }
+bool CanStandOnFortressDeck(const World &w, Vec3 point) {
+    return w.scenario.fortress && FortressDeckContains(w, point);
+}
+
 std::optional<Vec3> FortressLadderDestination(const World &w, UnitId id, bool ascend) {
     const auto *officer = FindUnit(w, id);
     if (!w.scenario.fortress || !officer || !officer->alive || w.controlled != id ||
         officer->control != ControlMode::PlayerControlled || officer->troop == UnitTroop::Mounted ||
         officer->platform != BattlePlatform::None ||
-        officer->jump_started_tick || UnitTeam(w, *officer) != 0 || !CommandingOfficer(w, id) ||
+        officer->jump_started_tick || !CommandingOfficer(w, id) ||
         OnFortressDeck(w, *officer) == ascend)
         return {};
     const auto &fortress = *w.scenario.fortress;
+    if (UnitTeam(w, *officer) != fortress.defending_team)
+        return IsSiegeAttacker(w, UnitTeam(w, *officer))
+            ? ExternalFortressLadderDestination(w, officer->pose.position, ascend) : std::nullopt;
     const auto &entries = ascend ? fortress.ladder_feet : fortress.ladder_tops;
     const auto &exits = ascend ? fortress.ladder_tops : fortress.ladder_feet;
     float nearest = 1.45f * 1.45f;
     std::optional<Vec3> destination;
     for (size_t i = 0; i < entries.size(); ++i) {
+        if (!FortressDeckContains(w, fortress.ladder_tops[i]))
+            continue;
         const auto offset = officer->pose.position - entries[i];
         const auto distance = Dot(offset, offset);
         if (distance < nearest) {
@@ -601,12 +624,11 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank) {
     float radius = regiment ? regiment->formation.body_radius_m : .3f;
     float fraction = 1;
     if (OnFortressDeck(w, *u)) {
-        const auto &fortress = *w.scenario.fortress;
-        if (!FortressDeckContains(fortress, next.position)) {
+        if (!FortressDeckContains(w, next.position)) {
             const Vec3 x_only{next.position.x, u->pose.position.y, next.position.z};
             const Vec3 y_only{u->pose.position.x, next.position.y, next.position.z};
-            next.position = FortressDeckContains(fortress, x_only) ? x_only :
-                FortressDeckContains(fortress, y_only) ? y_only : u->pose.position;
+            next.position = FortressDeckContains(w, x_only) ? x_only :
+                FortressDeckContains(w, y_only) ? y_only : u->pose.position;
         }
     } else {
         for (const auto &box : w.scenario.obstacles) {

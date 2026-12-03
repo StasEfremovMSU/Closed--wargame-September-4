@@ -49,6 +49,7 @@ struct MarchFortress {
     // West, east, south, north. The feet are in the courtyard.
     std::array<Vec3, 4> ladder_feet{};
     std::array<Vec3, 4> ladder_tops{};
+    int32_t defending_team{};
 
     bool operator==(const MarchFortress &) const = default;
 };
@@ -104,7 +105,9 @@ enum class EventKind : uint8_t {
     OfficerSucceeded,
     SmokeCreated,
     CommandVacant,
-    Parried
+    Parried,
+    SiegeDamaged,
+    SiegeBreached
 };
 enum class AttackAspect : uint8_t { Front, Flank, Rear };
 struct BattleEvent {
@@ -121,6 +124,7 @@ struct BattleEvent {
     AttackAspect aspect{AttackAspect::Front};
     bool high_arc{};
     std::optional<Vec3> aim_point{};
+    uint32_t siege_segment{};
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {

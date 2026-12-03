@@ -1,4 +1,5 @@
 #include "battle/Combat.h"
+#include "battle/FortressEquipment.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
@@ -10,6 +11,7 @@
 #include "LocalMelee.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
+#include "battle/FortressSiege.h"
 #include <array>
 #include <map>
 #include <set>
@@ -110,6 +112,32 @@ constexpr float CatapultMinimumRange = 10.f;
 constexpr float FieldGunCanisterRange = 28.f;
 constexpr float SiegeArcCosine = .70710678f;
 constexpr float InfantryArcCosine = .5735764f;
+
+uint32_t SelectSiegeTarget(const World &world, const UnitState &unit, const RegimentState &regiment) {
+    if (!IsSiegeAttacker(world, regiment.team))
+        return 0;
+    const auto distance = [&](uint32_t id) {
+        return Distance(Ground(unit.pose.position), Ground(SiegeSegmentAimPoint(world, id)));
+    };
+    if (regiment.siege_target) {
+        const auto id = regiment.siege_target;
+        const float gap = distance(id);
+        return SiegeSegmentIntact(world, id) && gap >= CatapultMinimumRange && gap <= unit.weapon.range ? id : 0;
+    }
+
+    uint32_t best = 0;
+    float nearest = unit.weapon.range;
+    for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+        if (!SiegeSegmentIntact(world, id))
+            continue;
+        const float gap = distance(id);
+        if (gap >= CatapultMinimumRange && (gap < nearest || (!best && gap == nearest))) {
+            nearest = gap;
+            best = id;
+        }
+    }
+    return best;
+}
 
 bool ElevatedWallBow(const UnitState &unit, const RegimentState *regiment) {
     return regiment && regiment->wall_detachment && unit.archer && unit.ranged_weapon == RangedWeapon::Bow;
@@ -284,7 +312,7 @@ class TacticalArchery {
         // The existing lofting rule clears friendly ranks. It models no terrain
         // trajectory, so a crest must be visible for both shot types.
         return !EvaluateTerrainShot(from, to, cover_).blocked &&
-               (!world_.scenario.fortress || FortressHasLineOfFire(*world_.scenario.fortress, from, to)) &&
+               FortressAllowsShot(world_, from, to) &&
                (!world_.scenario.hill || HillHasLineOfSight(*world_.scenario.hill, from, to));
     }
 
@@ -413,8 +441,7 @@ class TacticalArchery {
         const bool field_gun = shooter.platform == BattlePlatform::FieldGun;
         const bool round_shot = field_gun && length > FieldGunCanisterRange;
         const auto terrain = EvaluateTerrainShot(shooter.pose.position, point, cover_, field_gun);
-        if (terrain.blocked || (world_.scenario.fortress &&
-                                !FortressHasLineOfFire(*world_.scenario.fortress, shooter.pose.position, point)) ||
+        if (terrain.blocked || !FortressAllowsShot(world_, shooter.pose.position, point) ||
                                (world_.scenario.hill &&
                                 !HillHasLineOfSight(*world_.scenario.hill, shooter.pose.position, point))) {
             NoteFireObstruction(obstruction, RegimentFireStatus::TerrainObstruction);
@@ -1243,7 +1270,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     float closest_gun = FieldGunOfficerReachM;
     for (size_t i = 0; i < w.units.size(); ++i) {
         const auto &u = w.units[i];
-        if (!u.alive)
+        if (!u.alive || (!w.siege_equipment.empty() && IsSiegeEquipmentCrew(w, u.id) && !IsFortressAssaultTrooper(w, u)))
             continue;
         // A closed rank can prevent use of the secondary weapon while still allowing a melee strike.
         const auto *secondary_regiment = u.ranged_attack ? FindRegiment(w, u.regiment) : nullptr;
@@ -1252,7 +1279,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             CanFireFromRank(w, u, secondary_regiment) &&
             (!contact || !u.regiment || contact->RangedTargetAllowed(u, false));
         if ((!alternate_available && u.ready_tick > w.tick && (!u.archer || u.dagger_ready_tick > w.tick)) ||
-            (contact && !contact->CanAcquire(u)))
+            (contact && !contact->CanAcquire(u) &&
+             !(u.platform == BattlePlatform::Catapult && IsSiegeAttacker(w, UnitTeam(w, u)))))
             continue;
         const auto *r = u.ranged_attack ? secondary_regiment : FindRegiment(w, u.regiment);
         if (r && (r->panic || IsDeploying(w, *r)))
@@ -1338,6 +1366,33 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     for (const auto &shooter : shooters) {
         const auto &u = w.units[shooter.index];
         const bool siege = IsSiegeEngine(u.platform);
+        if (shooter.projectile && u.platform == BattlePlatform::Catapult && shooter.regiment &&
+            u.control != ControlMode::PlayerControlled && shooter.regiment->fire_discipline != FireDiscipline::Cease) {
+            const auto id = SelectSiegeTarget(w, u, *shooter.regiment);
+            if (id) {
+                const Vec3 point = SiegeSegmentAimPoint(w, id);
+                BattleEvent stone;
+                stone.id = {w.next_event_id + out.size()};
+                stone.tick = w.tick;
+                stone.kind = EventKind::AttackLaunched;
+                stone.source = u.id;
+                stone.regiment = u.regiment;
+                stone.due_tick = w.tick + ProjectileFlightTicks(Distance(u.pose.position, point),
+                                                               u.weapon.projectile_speed_mps, false);
+                stone.reason = "catapult stone at fortress";
+                stone.projectile = stone.high_arc = true;
+                // Fixed masonry is easier to range than a moving target, while
+                // the standard seeded shot roll still allows imperfect releases.
+                const float accuracy = .84f + .14f * u.weapon.base_accuracy * u.archer_skill;
+                stone.hit = Roll(w.seed, w.tick, u.id) < accuracy;
+                stone.aim_point = point;
+                stone.siege_segment = id;
+                out.push_back(std::move(stone));
+                continue;
+            }
+            if (shooter.regiment->siege_target)
+                continue;
+        }
         if (!shooter.manual && manual_shooter && manual_shooter->index == shooter.index)
             continue;
         const bool directed = !shooter.manual && UsesDirectedFire(u, shooter.regiment);
@@ -1404,7 +1459,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const UnitState *target = nullptr;
         if (projectile && u.ranged_attack) {
             target = pick_target(false, u.weapon.range);
-            if (target && !contact && UnitTerrainLimit(w, u.pose.position, target->pose.position, .002f) < 1.f)
+            if (target && !contact && UnitTerrainLimit(w, u.pose.position, target->pose.position, .002f) < 1.f &&
+                !FortressDeckMeleePath(w, u.pose.position, target->pose.position))
                 target = nullptr;
             if (target) {
                 if (u.ready_tick > w.tick)
@@ -1438,7 +1494,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         if (!target)
             target = pick_target(projectile, weapon.range);
         if (!target || (!projectile && !contact &&
-                        UnitTerrainLimit(w, u.pose.position, target->pose.position, .002f) < 1.f))
+                        UnitTerrainLimit(w, u.pose.position, target->pose.position, .002f) < 1.f &&
+                        !FortressDeckMeleePath(w, u.pose.position, target->pose.position)))
             continue;
         const bool pursuit = tactics && !projectile && regiment &&
                              regiment->pursuit_target == target->regiment &&
@@ -1482,6 +1539,12 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         if (projectile && aimed_fire) {
             accuracy = std::max(0.f, accuracy + .1f * aim.cover_modifier);
             if (SmokeObscures(w, u.pose.position, target->pose.position))
+                accuracy *= .55f;
+        }
+        if (projectile && !w.siege_segments.empty() &&
+            target->pose.position.z - u.pose.position.z > 1.f) {
+            const auto *post = FindRegiment(w, target->regiment);
+            if (post && post->wall_detachment)
                 accuracy *= .55f;
         }
         if (projectile && wall_bow)
@@ -1565,7 +1628,10 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         const bool canister = field_gun && e.reason == FieldGunCanisterReason && e.due_tick == w.tick + 1;
         const bool area_fire = !e.target && e.hit && e.aim_point && Finite(*e.aim_point) &&
                                (round_shot || canister);
-        if (!u || (!t && !area_fire))
+        const bool structure_fire = u && u->platform == BattlePlatform::Catapult && e.projectile &&
+            !e.target && e.aim_point && SiegeSegmentIntact(w, e.siege_segment) &&
+            IsSiegeAttacker(w, UnitTeam(w, *u)) && *e.aim_point == SiegeSegmentAimPoint(w, e.siege_segment);
+        if (!u || (!t && !area_fire && !structure_fire))
             continue;
         w.last_launch_id = e.id.value;
         w.next_event_id = std::max(w.next_event_id, e.id.value + 1);
@@ -1584,6 +1650,11 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         const bool pursuit = e.reason.starts_with("pursuit");
         auto &attack = w.attacks.emplace_back(PendingAttack{e.id, e.source, e.target, e.due_tick,
             e.amount, e.hit, weapon.range, e.projectile, charge, pursuit, {}, {}});
+        if (structure_fire) {
+            const auto delta = *e.aim_point - u->pose.position;
+            u->pose.yaw = std::atan2(delta.y, delta.x);
+            attack.siege_segment = e.siege_segment;
+        }
         if (e.hit && round_shot) {
             attack.round_shot = RoundShotTrajectory{u->pose.position, area_fire ? *e.aim_point : t->pose.position};
             attack.damage = weapon.damage;
@@ -1673,6 +1744,18 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         }
         auto *t = FindUnit(w, a.target);
         auto *s = FindUnit(w, a.source);
+        if (a.siege_segment) {
+            if ((!a.hit || !s || !DamageSiegeSegment(w, a.siege_segment, a.source, 1, a.id))) {
+                BattleEvent miss{{w.next_event_id++}, w.tick + 1, EventKind::Miss, a.source, {},
+                                 s ? s->regiment : RegimentId{}, 0.f, "catapult stone missed fortress"};
+                miss.cause = a.id;
+                miss.projectile = true;
+                miss.siege_segment = a.siege_segment;
+                miss.aim_point = SiegeSegmentAimPoint(w, a.siege_segment);
+                w.events.push_back(std::move(miss));
+            }
+            continue;
+        }
         if (a.hit && a.round_shot && s) {
             bool connected = false;
             for (const auto &impact : artillery().RoundShot(*s, a, a.damage)) {
@@ -1740,7 +1823,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             const float reach = contact ? contact->MeleeReach(*s, *t, a.range_m) : a.range_m;
             hit = s->alive && Distance(s->pose.position, t->pose.position) <= reach + .0001f &&
                   (contact ? contact->CanStrike(*s, *t, a.range_m) :
-                             UnitTerrainLimit(w, s->pose.position, t->pose.position, .002f) >= 1.f);
+                             (UnitTerrainLimit(w, s->pose.position, t->pose.position, .002f) >= 1.f ||
+                              FortressDeckMeleePath(w, s->pose.position, t->pose.position)));
         }
         if (hit && !a.projectile && !a.charge && w.tick + 1 < t->parry_until) {
             constexpr float ParryArcCosine = .57357644f; // 55 degrees on each side.

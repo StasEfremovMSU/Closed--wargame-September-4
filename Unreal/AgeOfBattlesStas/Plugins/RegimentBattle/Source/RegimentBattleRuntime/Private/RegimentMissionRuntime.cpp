@@ -80,6 +80,7 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
             : Workload.Equals(TEXT("Borodino"), ESearchCase::IgnoreCase) ? Borodino
             : Workload.Equals(TEXT("Sekigahara"), ESearchCase::IgnoreCase) ? Sekigahara
             : Workload.Equals(TEXT("AntiqueFortress"), ESearchCase::IgnoreCase) ? MissionAntiqueFortressId
+            : Workload.Equals(TEXT("AntiqueFortressAttack"), ESearchCase::IgnoreCase) ? MissionAntiqueFortressAttackId
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};
         FMissionPreset Benchmark;
         FString FixtureDirectory;
@@ -469,6 +470,11 @@ void FRegimentMissionRuntime::StartMission(FMissionPreset Setup)
     }
 }
 
+void FRegimentMissionRuntime::PresentFortressDamage(const battle::World& World)
+{
+    Board.SetFortressDamage(&World);
+}
+
 void FRegimentMissionRuntime::ReturnToSetup()
 {
     BeginBattleReport(nullptr);
@@ -476,6 +482,7 @@ void FRegimentMissionRuntime::ReturnToSetup()
     March.reset();
     DirectOpening.reset();
     TacticalScenario.reset();
+    Board.SetFortressDamage(nullptr);
     Board.ClearMarkers();
     bMapCameraApplied = false;
     PlayerOrders.Reset();

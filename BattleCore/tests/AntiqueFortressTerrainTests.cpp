@@ -30,6 +30,26 @@ TEST_CASE("navigation.antique_fortress_cannot_walk_under_the_corner_tower") {
     CHECK_FALSE(navigation.CanTraverse({under_tower, 0}, {under_tower, 0}, {1, 1}));
 }
 
+TEST_CASE("navigation.antique_fortress_gate_is_the_only_barrier_in_its_opening") {
+    using namespace battle;
+    const MarchField field{160, 108};
+    const auto layout = MarchFortressLayout(field);
+    auto obstacles = MarchObstacles(MarchTerrain::AntiqueFortress, field);
+    const auto segments = MarchFortressSegments(layout);
+    const auto closed = std::ranges::find(segments, SiegeSegmentKind::Gate, &SiegeSegmentSpec::kind);
+    REQUIRE(closed != segments.end());
+    const auto gate = closed->bounds;
+    CHECK(std::erase(obstacles, gate) == 1);
+    const GridNavigationService navigation(obstacles, .5f, 321, 217, {-80, -54, 0});
+    CHECK(navigation.CanTraverse({{gate.min_x - 2.f, layout.center.y, 0.f}, 0.f},
+                                 {layout.center, 0.f}, {1.f, 1.f}));
+    CHECK_FALSE(navigation.CanTraverse({{gate.min_x - 2.f, layout.center.y + 3.f, 0.f}, 0.f},
+                                       {{layout.center.x, layout.center.y + 3.f, 0.f}, 0.f}, {1.f, 1.f}));
+    CHECK(std::ranges::none_of(MarchTerrainAreas(MarchTerrain::AntiqueFortress, field), [](const auto &area) {
+        return area.feature == TerrainFeature::Road;
+    }));
+}
+
 TEST_CASE("terrain.antique_fortress_ladders_reach_the_walk_from_the_courtyard") {
     using namespace battle;
     const MarchField field{300, 180};

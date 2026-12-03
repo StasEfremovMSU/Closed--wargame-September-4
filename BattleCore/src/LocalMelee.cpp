@@ -1,5 +1,6 @@
 #include "LocalMelee.h"
 #include "Fortress.h"
+#include "battle/FortressSiege.h"
 #include "CavalryTuning.h"
 #include "ArmyStaff.h"
 #include "FieldCombat.h"
@@ -337,7 +338,8 @@ void LocalMelee::DetectContact() {
             const float pair_reach = u.platform == BattlePlatform::None && other.platform == BattlePlatform::None
                 ? reach : std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin);
             if (distance > pair_reach ||
-                UnitTerrainLimit(world_, u.pose.position, other.pose.position, .002f) < 1.f)
+                (UnitTerrainLimit(world_, u.pose.position, other.pose.position, .002f) < 1.f &&
+                 !FortressDeckMeleePath(world_, u.pose.position, other.pose.position)))
                 continue;
             if (!with_formation[UnitIndex(u)] || !with_formation[index]) {
                 // A detached or straggling soldier can defend itself without stopping the main body.
@@ -676,7 +678,8 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
 
 bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
                             std::span<const size_t> neighbors) const {
-    if (UnitTerrainLimit(world_, u.pose.position, target.pose.position, .002f) < 1.f)
+    const bool on_deck = FortressDeckMeleePath(world_, u.pose.position, target.pose.position);
+    if (!on_deck && UnitTerrainLimit(world_, u.pose.position, target.pose.position, .002f) < 1.f)
         return false;
     const Vec3 line = Ground(target.pose.position - u.pose.position);
     const float length_squared = Dot(line, line);
@@ -690,6 +693,8 @@ bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
         if (j == source || j == destination)
             continue;
         const auto &other = world_.units[j];
+        if (on_deck && std::abs(other.pose.position.z - u.pose.position.z) > .18f)
+            continue;
         const Vec3 offset = Ground(other.pose.position - u.pose.position);
         const float t = Dot(offset, line) / length_squared;
         if (t <= 0.f || t >= 1.f)

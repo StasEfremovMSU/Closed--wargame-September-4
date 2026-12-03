@@ -12,7 +12,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::UseFortressLadder))
+    if (raw > uint8_t(CommandKind::OperateSiegeEquipment))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -251,8 +251,24 @@ inline void from_json(const nlohmann::json &j, ScenarioObjective &objective) {
     }
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SceneryCover, center, radius)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MarchFortress, center, half_width, half_height, wall_half_thickness,
-                                  walk_height, ladder_feet, ladder_tops)
+inline void to_json(nlohmann::json &j, const MarchFortress &fort) {
+    j = {{"center", fort.center}, {"half_width", fort.half_width}, {"half_height", fort.half_height},
+         {"wall_half_thickness", fort.wall_half_thickness}, {"walk_height", fort.walk_height},
+         {"ladder_feet", fort.ladder_feet}, {"ladder_tops", fort.ladder_tops}};
+    if (fort.defending_team)
+        j["defending_team"] = fort.defending_team;
+}
+inline void from_json(const nlohmann::json &j, MarchFortress &fort) {
+    j.at("center").get_to(fort.center);
+    j.at("half_width").get_to(fort.half_width);
+    j.at("half_height").get_to(fort.half_height);
+    j.at("wall_half_thickness").get_to(fort.wall_half_thickness);
+    j.at("walk_height").get_to(fort.walk_height);
+    j.at("ladder_feet").get_to(fort.ladder_feet);
+    j.at("ladder_tops").get_to(fort.ladder_tops);
+    fort.defending_team = j.value("defending_team", 0);
+}
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentSpec, bounds, kind)
 inline void to_json(nlohmann::json &j, const Scenario &s) {
     j = {{"schema_version", s.schema_version}, {"units", s.units}, {"regiments", s.regiments},
          {"officers", s.officers}, {"obstacles", s.obstacles}, {"rules", s.rules},
@@ -267,6 +283,8 @@ inline void to_json(nlohmann::json &j, const Scenario &s) {
         j["field_bounds"] = *s.field_bounds;
     if (s.fortress)
         j["fortress"] = *s.fortress;
+    if (!s.siege_segments.empty())
+        j["siege_segments"] = s.siege_segments;
 }
 inline void from_json(const nlohmann::json &j, Scenario &s) {
     const Scenario defaults;
@@ -282,6 +300,7 @@ inline void from_json(const nlohmann::json &j, Scenario &s) {
     s.objective = j.value("objective", defaults.objective);
     s.field_bounds = j.value("field_bounds", defaults.field_bounds);
     s.fortress = j.value("fortress", defaults.fortress);
+    s.siege_segments = j.value("siege_segments", defaults.siege_segments);
 }
 inline void to_json(nlohmann::json &j, const Order &o) {
     j = {{"id", o.id}, {"issuer", o.issuer}, {"recipient", o.recipient}, {"type", o.type},
@@ -368,6 +387,8 @@ inline void to_json(nlohmann::json &j, const Command &c) {
         j["fire_directive"] = c.fire_directive;
     if (c.kind == CommandKind::SetRegimentBatteryDeployed)
         j["battery_deployed"] = c.battery_deployed;
+    if (c.siege_segment)
+        j["siege_segment"] = c.siege_segment;
 }
 inline void from_json(const nlohmann::json &j, Command &c) {
     const Command defaults;
@@ -394,6 +415,7 @@ inline void from_json(const nlohmann::json &j, Command &c) {
         ? j.at("fire_directive").get<RegimentFireDirective>() : defaults.fire_directive;
     c.battery_deployed = c.kind == CommandKind::SetRegimentBatteryDeployed
         ? j.at("battery_deployed").get<bool>() : defaults.battery_deployed;
+    c.siege_segment = j.value("siege_segment", defaults.siege_segment);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CommandEnvelope, tick, sequence, command)
 inline void to_json(nlohmann::json &j, const BattleEvent &e) {
@@ -403,6 +425,8 @@ inline void to_json(nlohmann::json &j, const BattleEvent &e) {
          {"high_arc", e.high_arc}};
     if (e.aim_point)
         j["aim_point"] = *e.aim_point;
+    if (e.siege_segment)
+        j["siege_segment"] = e.siege_segment;
 }
 inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.id = j.value("id", EventId{});
@@ -419,10 +443,15 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.cause = j.value("cause", EventId{});
     e.aspect = j.value("aspect", AttackAspect::Front);
     e.high_arc = j.value("high_arc", false);
+    e.siege_segment = j.value("siege_segment", uint32_t{});
     e.aim_point.reset();
     if (const auto point = j.find("aim_point"); point != j.end()) {
         e.aim_point = point->get<Vec3>();
-        if (!Finite(*e.aim_point) || e.target || e.kind != EventKind::AttackLaunched || !e.projectile)
+        const bool structure_event = e.siege_segment &&
+            (e.kind == EventKind::SiegeDamaged || e.kind == EventKind::SiegeBreached ||
+             (e.kind == EventKind::Miss && e.projectile));
+        if (!Finite(*e.aim_point) || e.target ||
+            (!structure_event && (e.kind != EventKind::AttackLaunched || !e.projectile)))
             throw std::invalid_argument("invalid event aim point");
     }
 }
@@ -536,6 +565,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["march_lane"] = *r.march_lane;
     if (r.artillery_supply)
         j["artillery_supply"] = *r.artillery_supply;
+    if (r.siege_target)
+        j["siege_target"] = r.siege_target;
     if (r.retreat_waypoint)
         j["retreat_waypoint"] = *r.retreat_waypoint;
     j["order"] = r.order ? nlohmann::json(*r.order) : nlohmann::json(nullptr);
@@ -643,6 +674,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.artillery_supply.reset();
     if (const auto cart = j.find("artillery_supply"); cart != j.end())
         r.artillery_supply = cart->get<ArtillerySupply>();
+    r.siege_target = j.value("siege_target", uint32_t{});
     r.units = j.at("units").get<std::vector<UnitId>>();
     r.slots = j.at("slots").get<std::vector<Pose>>();
     r.route = j.at("route").get<std::vector<Pose>>();
@@ -731,6 +763,8 @@ inline void to_json(nlohmann::json &j, const PendingAttack &a) {
         j["round_shot"] = {{"origin", a.round_shot->origin}, {"aim", a.round_shot->aim}};
     if (a.officer_arrow)
         j["officer_arrow"] = {{"origin", a.officer_arrow->origin}, {"aim", a.officer_arrow->aim}};
+    if (a.siege_segment)
+        j["siege_segment"] = a.siege_segment;
 }
 inline void from_json(const nlohmann::json &j, PendingAttack &a) {
     const PendingAttack defaults;
@@ -744,6 +778,7 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
     a.projectile = j.value("projectile", defaults.projectile);
     a.charge = j.value("charge", defaults.charge);
     a.pursuit = j.value("pursuit", defaults.pursuit);
+    a.siege_segment = j.value("siege_segment", defaults.siege_segment);
     a.round_shot.reset();
     if (const auto shot = j.find("round_shot"); shot != j.end())
         a.round_shot = RoundShotTrajectory{shot->at("origin").get<Vec3>(), shot->at("aim").get<Vec3>()};
@@ -752,6 +787,9 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
         a.officer_arrow = OfficerArrowTrajectory{arrow->at("origin").get<Vec3>(), arrow->at("aim").get<Vec3>()};
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SmokeCloud, center, radius_m, expires_tick)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentState, remaining_hits)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeEquipmentState, kind, phase, pose, crew_regiment, crew,
+                                  phase_started, impact_tick, siege_segment)
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},
          {"next_order_id", w.next_order_id}, {"last_launch_id", w.last_launch_id}, {"scenario", w.scenario},
@@ -762,6 +800,10 @@ inline void to_json(nlohmann::json &j, const World &w) {
          {"winner_team", w.winner_team}, {"command_state", w.command_state}};
     if (!w.smoke.empty())
         j["smoke"] = w.smoke;
+    if (!w.siege_segments.empty())
+        j["siege_segments"] = w.siege_segments;
+    if (!w.siege_equipment.empty())
+        j["siege_equipment"] = w.siege_equipment;
 }
 inline void from_json(const nlohmann::json &j, World &w) {
     const World defaults;
@@ -786,6 +828,8 @@ inline void from_json(const nlohmann::json &j, World &w) {
     w.winner_team = j.value("winner_team", defaults.winner_team);
     w.command_state = j.value("command_state", defaults.command_state);
     w.smoke = j.value("smoke", defaults.smoke);
+    w.siege_segments = j.value("siege_segments", defaults.siege_segments);
+    w.siege_equipment = j.value("siege_equipment", defaults.siege_equipment);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Snapshot, schema_version, state)
 } // namespace battle

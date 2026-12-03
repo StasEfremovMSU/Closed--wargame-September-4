@@ -437,7 +437,8 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
         MissionInfantrySetup(Preset.Roster, Blue, Orange));
     if (Preset.Terrain == battle::MarchTerrain::AntiqueFortress)
         for (auto& Regiment : Opening)
-            Regiment.pose.yaw = Regiment.team == 0 ? battle::Pi : 0.f;
+            Regiment.pose.yaw = Regiment.team == (Preset.Era.BlueFaction == TEXT("greece") ? 0 : 1)
+                ? battle::Pi : 0.f;
     if (Preset.Objective.Goal == EMissionGoal::HillDefense)
     {
         double SumX[2] = {};
@@ -755,9 +756,12 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
 
 namespace
 {
-void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset, const FRegimentEraFaction& Defenders)
+void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
+    const FRegimentEraFaction& Defenders, int32 DefendingTeam)
 {
-    const auto& Fortress = Scenario.fortress.emplace(battle::MarchFortressLayout(Preset.Field));
+    auto& Fortress = Scenario.fortress.emplace(battle::MarchFortressLayout(Preset.Field));
+    Fortress.defending_team = DefendingTeam;
+    Scenario.siege_segments = battle::MarchFortressSegments(Fortress);
     struct FWallFace
     {
         FText Name;
@@ -773,57 +777,79 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset, c
     for (const auto& Unit : Scenario.units)
         NextUnit = FMath::Max(NextUnit, Unit.id.value + 1);
     uint64 NextPost = MissionRosterCapacity + 1;
-    const auto Walls = battle::MarchFortressWalls(Fortress);
-    for (int32 Side = 0; Side < UE_ARRAY_COUNT(Sides); ++Side)
+    const auto AddPost = [&](FText Name, battle::Pose Pose, int32 Count, float StationSpacing,
+                             int32 BowmanCount, battle::BattlePlatform Platform = battle::BattlePlatform::None)
     {
-        const auto& Wall = Walls[Side];
-        const bool bAlongX = Side < 2;
-        const float Length = 2.f * ((bAlongX ? Fortress.half_width : Fortress.half_height) -
-            battle::MarchFortressTowerHalfWidth(Fortress));
-        const int32 Segments = FMath::Max(1, FMath::RoundToInt(Length / 5.f));
-        const float SegmentLength = Length / Segments;
-        const battle::Vec3 Center{.5f * (Wall.min_x + Wall.max_x), .5f * (Wall.min_y + Wall.max_y), Fortress.walk_height};
-        int32 PostNumber = 0;
-        for (int32 Segment = 0; Segment < Segments; ++Segment)
+        const auto* PlatformTroop = RegimentEraCatalog::PlatformTroop(Defenders, Platform);
+        battle::RegimentSpec Post;
+        Post.id = {NextPost++};
+        Post.team = DefendingTeam;
+        Post.name = TCHAR_TO_UTF8(*Name.ToString());
+        Post.pose = Pose;
+        Post.formation.columns = uint32(Count);
+        Post.formation.spacing_m = StationSpacing;
+        Post.wall_detachment = true;
+        Scenario.regiments.push_back(Post);
+        for (int32 Member = 0; Member < Count; ++Member)
         {
-            const float Along = (Segment + .5f) * SegmentLength - .5f * Length;
-            // Keep the access landings clear and concentrate the garrison on the western approach.
-            if (FMath::Abs(Along) < 4.5f || (Side < 2 && (Along > -5.f || Along < -16.f)) ||
-                (Side == 3 && FMath::Abs(Along) > 10.f))
-                continue;
-            const int32 Count = Side == 2 ? 5 : 4;
-            battle::RegimentSpec Regiment;
-            Regiment.id = {NextPost++};
-            Regiment.team = 0;
-            Regiment.name = TCHAR_TO_UTF8(*FText::Format(
-                NSLOCTEXT("RegimentMission", "FortressPostNumber", "{0} · пост {1}"),
-                Sides[Side].Name, ++PostNumber).ToString());
-            Regiment.pose = {Center + (bAlongX ? battle::Vec3{Along, 0.f, 0.f} : battle::Vec3{0.f, Along, 0.f}),
-                Sides[Side].Yaw};
-            Regiment.formation.columns = uint32(Count);
-            Regiment.formation.spacing_m = FMath::Min(1.05f, .84f * SegmentLength / (Count - 1));
-            Regiment.wall_detachment = true;
-            Scenario.regiments.push_back(Regiment);
-            for (int32 Member = 0; Member < Count; ++Member)
-            {
-                battle::UnitSpec Unit;
-                Unit.id = {NextUnit++};
-                Unit.regiment = Regiment.id;
-                Unit.pose = Regiment.pose;
-                const float Offset = (float(Member) - .5f * (Count - 1)) * Regiment.formation.spacing_m;
-                Unit.pose.position = Unit.pose.position + battle::Right(Regiment.pose.yaw) * Offset;
-                Unit.archer = Member > 0;
-                const auto& Troop = Defenders.Troops[int32(Unit.archer ? ERegimentEraRole::Archers : ERegimentEraRole::Swords)];
-                Unit.name = TCHAR_TO_UTF8(*Troop.Name);
-                Unit.ranged_weapon = Troop.RangedWeapon;
-                Unit.ammunition = Troop.Ammunition;
-                Unit.health = Troop.Health;
-                Unit.speed = Troop.Speed;
-                Unit.armour = Troop.Armour;
-                Unit.weapon = Troop.Weapon;
-                Scenario.units.push_back(Unit);
-            }
+            battle::UnitSpec Unit;
+            Unit.id = {NextUnit++};
+            Unit.regiment = Post.id;
+            Unit.pose = Pose;
+            const float Offset = (float(Member) - .5f * (Count - 1)) * StationSpacing;
+            Unit.pose.position = Unit.pose.position + battle::Right(Pose.yaw) * Offset;
+            Unit.platform = Platform;
+            Unit.archer = Member >= Count - BowmanCount || PlatformTroop;
+            const auto& Troop = PlatformTroop ? *PlatformTroop
+                : Defenders.Troops[int32(Unit.archer ? ERegimentEraRole::Archers : ERegimentEraRole::Swords)];
+            Unit.name = TCHAR_TO_UTF8(*Troop.Name);
+            Unit.ranged_weapon = Troop.RangedWeapon;
+            Unit.ammunition = Troop.Ammunition;
+            Unit.health = Troop.Health;
+            Unit.speed = Troop.Speed;
+            Unit.armour = Troop.Armour;
+            Unit.weapon = Troop.Weapon;
+            Scenario.units.push_back(Unit);
         }
+    };
+
+    int32 PostNumber[4] = {};
+    for (const auto& Segment : Scenario.siege_segments)
+    {
+        if (Segment.kind != battle::SiegeSegmentKind::Wall)
+            continue;
+        const auto& Wall = Segment.bounds;
+        const battle::Vec3 Center{.5f * (Wall.min_x + Wall.max_x), .5f * (Wall.min_y + Wall.max_y), Fortress.walk_height};
+        const auto Local = Center - Fortress.center;
+        const bool bAlongX = FMath::IsNearlyEqual(FMath::Abs(Local.y), Fortress.half_height, .002f);
+        const int32 Side = bAlongX ? (Local.y < 0.f ? 0 : 1) : (Local.x < 0.f ? 2 : 3);
+        const float Along = bAlongX ? Local.x : Local.y;
+        const float Length = bAlongX ? Wall.max_x - Wall.min_x : Wall.max_y - Wall.min_y;
+        // Guard the western approach, leaving room where the ladders meet the wall.
+        if ((bAlongX && (Along > -4.9f || Along < -16.f)) ||
+            (Side == 3 && (FMath::Abs(Along) < 4.5f || FMath::Abs(Along) > 10.1f)) ||
+            (Side == 2 && FMath::Abs(Center.y - Fortress.ladder_tops[0].y) < Length * .5f))
+            continue;
+        const int32 Count = Side == 2 ? 5 : 4;
+        AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressPostNumber", "{0} · пост {1}"),
+                    Sides[Side].Name, ++PostNumber[Side]), {Center, Sides[Side].Yaw}, Count,
+                FMath::Min(1.05f, .84f * Length / (Count - 1)), Count - 1);
+    }
+
+    const auto Towers = battle::MarchFortressTowers(Fortress);
+    for (std::size_t Index = 0; Index < Towers.size(); ++Index)
+    {
+        auto Center = Towers[Index];
+        Center.z = battle::MarchFortressTowerWalkHeight(Fortress);
+        const bool bWest = Center.x < Fortress.center.x;
+        const float Yaw = bWest ? battle::Pi : 0.f;
+        const float TowerScale = battle::MarchFortressTowerHalfWidth(Fortress) / 2.5f;
+        const auto Archers = Center + battle::Forward(Yaw) * (1.85f * TowerScale);
+        AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerArchers", "Башня {0} · лучники"),
+                    int32(Index + 1)), {Archers, Yaw}, 4, 1.15f * TowerScale, 4);
+        if (bWest && RegimentEraCatalog::PlatformTroop(Defenders, battle::BattlePlatform::Ballista))
+            AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerBallista", "Башня {0} · баллиста"),
+                        int32(Index + 1)), {Center, Yaw}, 1, 1.f, 1, battle::BattlePlatform::Ballista);
     }
 
     auto& Setup = *Scenario.command_setup;
@@ -834,7 +860,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset, c
             continue;
         Task.intent.target_regiment = {};
         Task.intent.objective_position = Fortress.center;
-        if (Node->team == 0)
+        if (Node->team == DefendingTeam)
         {
             Task.action = battle::command::TaskKind::Defend;
             Task.intent.objective_radius_m = 15.f;
@@ -842,7 +868,11 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset, c
         else
         {
             Task.action = battle::command::TaskKind::MoveToArea;
-            Task.intent.objective_position.x = battle::MarchFortressGatehouse(Fortress).min_x - 2.5f;
+            const bool bCatapult = Node->regiment && std::ranges::any_of(Scenario.units, [&](const auto& Unit) {
+                return Unit.regiment == Node->regiment && Unit.platform == battle::BattlePlatform::Catapult;
+            });
+            Task.intent.objective_position.x = battle::MarchFortressGatehouse(Fortress).min_x -
+                (bCatapult ? 17.f : 3.5f);
             Task.intent.objective_radius_m = 4.f;
         }
         Task.authority.may_pursue = false;
@@ -1121,10 +1151,12 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         Preset.Tutorial == ERegimentTutorial::None && !Preset.bSmokeExercise;
     Scenario.rules.risky_volley = Preset.bRiskyVolley;
     Scenario.rules.adaptive_battle = Preset.bAdaptiveBattle;
-    if (bFortress && Era && Era->Id == TEXT("ancient") && Factions[0]->Id == TEXT("greece"))
+    if (bFortress && Era && Era->Id == TEXT("ancient") &&
+        (Factions[0]->Id == TEXT("greece") || Factions[1]->Id == TEXT("greece")))
     {
         Scenario.rules.meeting_engagement = false;
-        PrepareFortress(Scenario, Preset, *Factions[0]);
+        const int32 Defender = Factions[0]->Id == TEXT("greece") ? 0 : 1;
+        PrepareFortress(Scenario, Preset, *Factions[Defender], Defender);
     }
     RegimentCommanderProfiles::Apply(Scenario, Preset);
     RegimentMissionTutorial::PrepareScenario(Preset.Tutorial, Scenario);

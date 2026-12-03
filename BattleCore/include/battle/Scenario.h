@@ -92,6 +92,12 @@ struct Obstacle {
     float min_x{}, min_y{}, max_x{}, max_y{};
     bool blocks_projectiles{};
     TerrainFeature feature{TerrainFeature::Barrier};
+    bool operator==(const Obstacle &) const = default;
+};
+enum class SiegeSegmentKind : uint8_t { Wall, Gate };
+struct SiegeSegmentSpec {
+    Obstacle bounds{};
+    SiegeSegmentKind kind{};
 };
 struct Rules {
     float panic_fraction{0.5f};
@@ -138,6 +144,7 @@ struct Scenario {
     std::optional<TerrainFieldBounds> field_bounds;
     std::vector<SceneryCover> skirmisher_cover;
     std::optional<MarchFortress> fortress;
+    std::vector<SiegeSegmentSpec> siege_segments;
 };
 Result<Scenario> ValidateScenario(Scenario input);
 } // namespace battle

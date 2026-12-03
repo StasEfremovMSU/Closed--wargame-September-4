@@ -38,6 +38,7 @@ struct FRegimentMissionRuntime
     void RecordCampaignOutcome(battle::BattleOutcome Outcome, int32 Winner);
     void BeginBattleReport(const battle::World* World);
     void ObserveBattleReport(const battle::World& World, const FRegimentMissionProgress* Progress);
+    void PresentFortressDamage(const battle::World& World);
     bool IsBattleReportOpen() const { return bDebriefOpen && StatisticsOverlay.IsValid(); }
     const FMissionPreset& GetPreset() const { return Preset; }
 

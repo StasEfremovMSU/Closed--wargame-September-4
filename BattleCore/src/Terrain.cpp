@@ -160,27 +160,84 @@ bool CrossesSteepSlope(const TerrainHill &hill, Vec3 from, Vec3 to) {
 } // namespace
 
 bool FortressHasLineOfFire(const MarchFortress &fort, Vec3 from, Vec3 to) {
-    const auto on_deck = [&](const Obstacle &wall, Vec3 point) {
-        return point.z >= fort.center.z + fort.walk_height - .05f &&
-               point.x >= wall.min_x && point.x <= wall.max_x &&
-               point.y >= wall.min_y && point.y <= wall.max_y;
-    };
-    for (const auto &wall : MarchFortressWalls(fort)) {
+    return FortressHasLineOfFire(fort, from, to, MarchFortressWalls(fort));
+}
+
+bool FortressHasLineOfFire(const MarchFortress &fort, Vec3 from, Vec3 to, std::span<const Obstacle> obstacles) {
+    const auto towers = MarchFortressTowers(fort);
+    const float tower_half = MarchFortressTowerHalfWidth(fort);
+    const auto gatehouse = MarchFortressGatehouse(fort);
+    for (const auto &wall : obstacles) {
+        if (wall.feature != TerrainFeature::Barrier)
+            continue;
         const auto crossing = ClipSegment(wall, from, to);
         if (!crossing)
             continue;
+        const bool tower = std::ranges::any_of(towers, [&](Vec3 center) {
+            return wall.min_x == center.x - tower_half && wall.max_x == center.x + tower_half &&
+                   wall.min_y == center.y - tower_half && wall.max_y == center.y + tower_half;
+        });
+        const bool gate = wall.min_x == gatehouse.min_x && wall.max_x == gatehouse.max_x &&
+                          wall.min_y >= gatehouse.min_y && wall.max_y <= gatehouse.max_y;
+        const float walk_height = tower ? MarchFortressTowerWalkHeight(fort) :
+                                  gate ? MarchFortressGateWalkHeight(fort) : fort.walk_height;
+        const float deck = fort.center.z + walk_height;
+        const auto on_deck = [&](Vec3 point) {
+            return point.z >= deck - .05f && point.x >= wall.min_x && point.x <= wall.max_x &&
+                   point.y >= wall.min_y && point.y <= wall.max_y;
+        };
         // Shots can leave or reach the deck over the near parapet. A full
         // crossing of a separate wall still needs clearance above that wall.
-        if ((crossing->first == 0.f && on_deck(wall, from)) ||
-            (crossing->last == 1.f && on_deck(wall, to)))
+        if ((crossing->first == 0.f && on_deck(from)) ||
+            (crossing->last == 1.f && on_deck(to)))
             continue;
         constexpr float EyeHeight = 1.4f;
         const float crossing_height = std::min(std::lerp(from.z, to.z, crossing->first),
                                                std::lerp(from.z, to.z, crossing->last));
-        if (crossing_height + EyeHeight <= fort.center.z + fort.walk_height)
+        if (crossing_height + EyeHeight <= deck)
             return false;
     }
     return true;
+}
+
+bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
+    const auto &fort = world.scenario.fortress;
+    if (!fort || std::abs(from.z - to.z) > .18f)
+        return false;
+    const float z = from.z - fort->center.z;
+    const bool wall_level = std::abs(z - fort->walk_height) <= .18f;
+    const bool tower_level = std::abs(z - MarchFortressTowerWalkHeight(*fort)) <= .18f;
+    if (!wall_level && !tower_level)
+        return false;
+
+    std::vector<SegmentInterval> intervals;
+    const auto add = [&](const Obstacle &area) {
+        if (const auto interval = ClipSegment(area, from, to))
+            intervals.push_back(*interval);
+    };
+    if (tower_level) {
+        const float half = MarchFortressTowerHalfWidth(*fort);
+        for (const Vec3 p : MarchFortressTowers(*fort))
+            add({p.x - half, p.y - half, p.x + half, p.y + half});
+    } else if (world.siege_segments.empty()) {
+        for (const auto &wall : MarchFortressWalls(*fort))
+            add(wall);
+    } else {
+        for (size_t i = 0; i < world.siege_segments.size(); ++i)
+            if (world.siege_segments[i].remaining_hits &&
+                world.scenario.siege_segments[i].kind == SiegeSegmentKind::Wall)
+                add(world.scenario.siege_segments[i].bounds);
+    }
+    std::ranges::sort(intervals, {}, &SegmentInterval::first);
+    float covered = 0.f;
+    for (const auto interval : intervals) {
+        if (interval.first > covered + .00001f)
+            return false;
+        covered = std::max(covered, interval.last);
+        if (covered >= 1.f)
+            return true;
+    }
+    return false;
 }
 
 Vec3 TerrainFieldInset(const TerrainFieldBounds &bounds, float yaw, float half_depth, float half_width) {

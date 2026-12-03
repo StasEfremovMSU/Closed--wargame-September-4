@@ -51,7 +51,8 @@ enum class ERegimentPlayerOrder : uint8
     GroupWithdraw, GroupAttackNearest,
     GeneralAdvanceLine, GeneralDefend, GeneralMainAttack, GeneralReinforce, GeneralWithdraw, GeneralAllAdvance,
     StaffRelease, StaffRetry, OpenOrder,
-    NextWallPost, ReinforceWall, AscendFortress, DescendFortress
+    NextWallPost, ReinforceWall, AscendFortress, DescendFortress,
+    ClaimSiegeLadder, RaiseSiegeLadder, ClaimSiegeRam, StrikeSiegeGate, AttackSiegeSegment
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -67,6 +68,7 @@ constexpr ERegimentOrderTarget RegimentOrderTarget(ERegimentPlayerOrder Order)
     case O::GroupFlankLeft: case O::GroupFlankRight: case O::GeneralMainAttack:
         return Target::Enemy;
     case O::FireArea: case O::Cover: case O::Withdraw: case O::GroupLine: case O::GroupWithdraw:
+    case O::AttackSiegeSegment:
     case O::GeneralAdvanceLine: case O::GeneralDefend: case O::GeneralReinforce:
     case O::GeneralWithdraw: case O::GeneralAllAdvance:
         return Target::Point;
@@ -198,6 +200,12 @@ struct FRegimentOfficerHudState
     bool bOnFortressWall = false;
     bool bLadderInUse = false;
     FText FortressStatus;
+    bool bSiegeAttacker = false;
+    bool bCanClaimLadder = false;
+    bool bCanRaiseLadder = false;
+    bool bCanClaimRam = false;
+    bool bCanStrikeGate = false;
+    bool bCatapult = false;
     bool bPlanning = false;
     bool bBattery = false;
     bool bFieldBattery = false;

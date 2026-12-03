@@ -1,5 +1,7 @@
 #include "battle/World.h"
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
+#include "battle/FortressEquipment.h"
 #include <map>
 #include <set>
 namespace battle {
@@ -10,6 +12,12 @@ bool ValidWeapon(const WeaponSpec &weapon) {
            weapon.base_accuracy >= 0 && weapon.base_accuracy <= 1 &&
            std::isfinite(weapon.projectile_speed_mps) && weapon.projectile_speed_mps > 0 &&
            weapon.cooldown_ticks != 0;
+}
+bool ValidObstacle(const Obstacle &obstacle) {
+    return std::isfinite(obstacle.min_x) && std::isfinite(obstacle.min_y) &&
+        std::isfinite(obstacle.max_x) && std::isfinite(obstacle.max_y) &&
+        obstacle.min_x < obstacle.max_x && obstacle.min_y < obstacle.max_y &&
+        obstacle.feature <= TerrainFeature::RedoubtFrontBank;
 }
 } // namespace
 
@@ -32,9 +40,24 @@ Result<Scenario> ValidateScenario(Scenario s) {
          !std::isfinite(fort->wall_half_thickness) || !std::isfinite(fort->walk_height) ||
          fort->half_width <= fort->wall_half_thickness || fort->half_height <= fort->wall_half_thickness ||
          fort->wall_half_thickness <= 0.f || fort->walk_height <= 0.f ||
+         fort->defending_team < 0 || fort->defending_team > 1 ||
          !std::ranges::all_of(fort->ladder_feet, [](Vec3 p) { return Finite(p); }) ||
          !std::ranges::all_of(fort->ladder_tops, [](Vec3 p) { return Finite(p); })))
         return bad("invalid fortress layout");
+    if ((!s.fortress && !s.siege_segments.empty()) || s.siege_segments.size() > 256)
+        return bad("invalid siege segment layout");
+    unsigned gates = 0;
+    for (size_t i = 0; i < s.siege_segments.size(); ++i) {
+        const auto &segment = s.siege_segments[i];
+        if (segment.kind > SiegeSegmentKind::Gate || !ValidObstacle(segment.bounds) ||
+            segment.bounds.feature != TerrainFeature::Barrier || segment.bounds.blocks_projectiles ||
+            std::ranges::count(s.obstacles, segment.bounds) > 1 ||
+            (segment.kind == SiegeSegmentKind::Gate && ++gates > 1) ||
+            std::ranges::any_of(std::span(s.siege_segments).first(i), [&](const auto &other) {
+                return other.bounds == segment.bounds;
+            }))
+            return bad("invalid or duplicate siege segment");
+    }
     std::set<uint64_t> regs, units, offs, off_units, classified_cavalry_regiments;
     std::set<RegimentId> loose_regiments;
     std::map<RegimentId, float> wall_elevations;
@@ -83,7 +106,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
             (u.field_gun_class != FieldGunClass::Heavy && u.platform != BattlePlatform::FieldGun))
             return bad("invalid unit troop profile");
         if (const auto wall = wall_elevations.find(u.regiment); wall != wall_elevations.end() &&
-            (u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None ||
+            (u.troop == UnitTroop::Mounted ||
+             (u.platform != BattlePlatform::None && u.platform != BattlePlatform::Ballista) ||
              u.pose.position.z != wall->second))
             return bad("wall detachments require elevated foot soldiers");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
@@ -140,10 +164,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
     for (const auto &cover : s.skirmisher_cover)
         if (!Finite(cover.center) || !std::isfinite(cover.radius) || cover.radius <= 0.f)
             return bad("invalid skirmisher cover");
-    for (auto o : s.obstacles)
-        if (!std::isfinite(o.min_x) || !std::isfinite(o.min_y) || !std::isfinite(o.max_x) ||
-            !std::isfinite(o.max_y) || o.min_x >= o.max_x || o.min_y >= o.max_y ||
-            uint8_t(o.feature) > uint8_t(TerrainFeature::RedoubtFrontBank))
+    for (const auto &o : s.obstacles)
+        if (!ValidObstacle(o))
             return bad("invalid obstacle");
     const auto &r = s.rules;
     if (r.ranged_cohorts == 0 || r.ranged_cohorts > 64)
@@ -161,6 +183,12 @@ Result<World> CreateWorld(const Scenario &s, uint64_t seed) {
     World w;
     w.scenario = std::move(valid.value);
     w.seed = seed;
+    for (const auto &segment : w.scenario.siege_segments) {
+        if (std::ranges::find(w.scenario.obstacles, segment.bounds) == w.scenario.obstacles.end())
+            w.scenario.obstacles.push_back(segment.bounds);
+        const auto hits = segment.kind == SiegeSegmentKind::Gate ? SiegeGateHits : SiegeWallHits;
+        w.siege_segments.push_back({hits});
+    }
     auto canonical = [](auto &a, auto &b) { return a.id < b.id; };
     std::sort(w.scenario.units.begin(), w.scenario.units.end(), canonical);
     std::sort(w.scenario.regiments.begin(), w.scenario.regiments.end(), canonical);
@@ -189,6 +217,7 @@ Result<World> CreateWorld(const Scenario &s, uint64_t seed) {
     for (auto &r : w.regiments)
         r.initial_count = r.units.size();
     InitializeFormations(w);
+    InitializeFortressEquipment(w);
     auto command = command::InitializeCommand(w);
     if (command.status != command::StubStatus::Ready)
         return {Status::InvalidInput,

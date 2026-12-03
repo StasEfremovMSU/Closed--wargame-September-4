@@ -1,4 +1,5 @@
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/Control.h"
 #include "CavalryTuning.h"
 #include "LocalMelee.h"
@@ -968,6 +969,8 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
         }
     }
     speed = std::min(speed * pace, engine_limit);
+    if (!r.panic && !w.siege_equipment.empty())
+        speed = std::min(speed, SiegeEquipmentTravelLimit(w, r.id));
     if (!r.panic) {
         switch (r.formation.shape) {
         case FormationShape::Square: speed *= .60f; break;
@@ -1859,6 +1862,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             if (u->slot_index >= r.slots.size())
                 continue;
             u->slot = r.slots[u->slot_index];
+            if (!w.siege_equipment.empty() && IsSiegeEquipmentCrew(w, u->id))
+                continue;
             if (contact && (u->skirmisher || u->skirmisher_returning)) {
                 contact->AdvanceSkirmisher(*u, r, dt);
                 continue;

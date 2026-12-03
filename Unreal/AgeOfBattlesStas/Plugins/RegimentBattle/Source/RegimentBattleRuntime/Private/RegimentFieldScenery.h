@@ -11,8 +11,11 @@ THIRD_PARTY_INCLUDES_END
 struct FRegimentFieldScenery
 {
     using FHeight = TFunctionRef<double(const FVector2D&)>;
+    static inline const FName FortressWallMesh = TEXT("AntiqueFortress/FortWall");
     TMap<FName, TArray<FTransform>> Instances;
+    TArray<int32> FortressWallSegments;
     TOptional<FTransform> FortressGatehouse;
+    int32 FortressGateSegment = INDEX_NONE;
     std::vector<battle::SceneryCover> ScreenCover;
     void AddCover(const FVector& Position, double RadiusCm);
 

@@ -1,8 +1,9 @@
 #include "Fortress.h"
+#include "battle/FortressSiege.h"
 
 namespace battle {
 bool WallPostProfileMatches(const UnitSpec &replacement, const UnitSpec &original) {
-    return replacement.platform == BattlePlatform::None && replacement.troop == original.troop &&
+    return replacement.platform == original.platform && replacement.troop == original.troop &&
         replacement.archer == original.archer && replacement.ranged_weapon == original.ranged_weapon &&
         replacement.ranged_attack.has_value() == original.ranged_attack.has_value();
 }
@@ -25,7 +26,8 @@ unsigned ReinforceWall(World &world, RegimentId reserve_id) {
     std::vector<UnitState *> candidates;
     for (const auto id : reserve->units) {
         auto *unit = FindUnit(world, id);
-        if (unit && unit->alive && unit->control == ControlMode::FormationControlled &&
+        if (unit && unit->alive && unit->platform == BattlePlatform::None &&
+            unit->control == ControlMode::FormationControlled &&
             inside_courtyard(unit->pose.position) && !unit->skirmisher && !unit->skirmisher_returning &&
             std::ranges::none_of(world.officers, [id](const OfficerSpec &officer) { return officer.unit == id; }))
             candidates.push_back(unit);
@@ -46,6 +48,9 @@ unsigned ReinforceWall(World &world, RegimentId reserve_id) {
             if (occupied[post])
                 continue;
             const Pose destination = wall.slots[post];
+            const auto segment = SiegeSegmentAt(world, destination.position);
+            if (segment && !SiegeSegmentIntact(world, segment))
+                continue;
             auto chosen = candidates.end();
             float nearest = WallReinforcementRadiusM * WallReinforcementRadiusM;
             for (auto candidate = candidates.begin(); candidate != candidates.end(); ++candidate) {
