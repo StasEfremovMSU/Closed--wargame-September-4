@@ -395,7 +395,9 @@ Vec3 AttackPosition(Vec3 from, Vec3 target, float range) {
 bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationService &navigation,
                                Perception &perception, Decision &decision, bool active_order,
                                bool free_to_halt) {
-    if (r.formation.shape != FormationShape::Rectangle || !UsesLinearInfantry(w, r) || r.panic ||
+    const bool open_order = r.formation.shape == FormationShape::OpenOrder;
+    if ((!open_order && r.formation.shape != FormationShape::Rectangle) ||
+        (open_order && decision.action == OrderType::MeleeAssault) || !UsesLinearInfantry(w, r) || r.panic ||
         (!IsHolding(decision.action) && !IsAttacking(decision.action) && !free_to_halt))
         return false;
 
@@ -411,7 +413,7 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
         range = std::max(range, musket.range * .6f);
     }
     if (free_to_halt) {
-        if (!IsLinearFiringLine(r) || r.disordered || r.melee_engaged)
+        if ((!open_order && !IsLinearFiringLine(r)) || r.disordered || r.melee_engaged)
             return false;
         const auto march = decision.point - r.pose.position;
         const auto forward = Forward(r.pose.yaw);
@@ -429,12 +431,13 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
         decision.action = OrderType::HoldLine;
         decision.target = target->id;
         decision.point = r.pose.position;
-        decision.reason = "halt the advancing line to fire";
+        decision.reason = open_order ? "halt the advancing open order to fire" :
+                                       "halt the advancing line to fire";
         return true;
     }
     const bool attacking = decision.action == OrderType::Attack;
     const bool direct = active_order && r.order->player_direct;
-    if (!r.manual_frontage && !r.melee_engaged && !r.disordered &&
+    if (!open_order && !r.manual_frontage && !r.melee_engaged && !r.disordered &&
         (IsHolding(decision.action) || (attacking && !direct))) {
         const bool hold_existing_line = IsHolding(decision.action) && IsLinearFiringLine(r);
         const bool ordered_line = decision.action == OrderType::HoldLine && range > 0.f;
@@ -456,11 +459,12 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
     const auto target = std::ranges::find(perception.enemies, decision.target, &Contact::id);
     if (target == perception.enemies.end())
         return false;
-    const bool firing_line = IsLinearFiringLine(r) && range > 0.f;
+    const bool firing_line = (open_order || IsLinearFiringLine(r)) && range > 0.f;
     perception.preferred_range = firing_line ? std::min(range, RegimentSightRange - 2.f)
                                              : Perception{}.preferred_range;
     decision.point = AttackPosition(r.pose.position, target->position, perception.preferred_range);
-    decision.reason = firing_line ? "deploy in line and fire from range"
+    decision.reason = firing_line ? (open_order ? "fire from open order at range" :
+                                                   "deploy in line and fire from range")
                                   : "close with the enemy in a bayonet assault";
     return firing_line;
 }

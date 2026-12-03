@@ -14,6 +14,17 @@ ERegimentStrikeVariant RegimentStrikeVariant(uint64 AttackId)
     return ERegimentStrikeVariant(RegimentFigureHash(AttackId) % uint32(ERegimentStrikeVariant::Count));
 }
 
+FRegimentKneelingMusketPose RegimentKneelingMusketPose(double AgeSeconds, float Gait)
+{
+    const double Settling = FMath::SmoothStep(0.0, .60, AgeSeconds);
+    const double Standing = FMath::SmoothStep(1.80, RegimentKneelingMusketDurationSeconds, AgeSeconds);
+    const float Recoil = float(1.0 - FMath::SmoothStep(.05, .25, AgeSeconds));
+    const float Hold = float(1.0 - Standing) * (1.f - FMath::SmoothStep(.05f, .32f, Gait));
+    // The shot has already left the barrel when the animation receives its release event.
+    // Aim and recoil at once while the legs settle into the slower kneeling stance.
+    return { float(Settling) * Hold, FMath::Max(Hold, Recoil), Recoil };
+}
+
 FRotator RegimentStandardFlutter(double Seconds, float Phase, double DistanceSquared)
 {
     const double Weight = 1.0 - FMath::SmoothStep(FMath::Square(2600.0), FMath::Square(5400.0), DistanceSquared);
@@ -410,12 +421,13 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
             AimArm(ERegimentFigureAnchor::LeftShoulder, LeftArm, LeftForearm, Grip + (WeaponAxis * .90 - Up * .13) * Scale, -Up);
     }
 
-    const double Kneel = PelvisBone != INDEX_NONE && !Motion.bMounted && !Motion.bAirborne && !Motion.bParrying
-        ? Motion.KneelingMusket : 0.0;
+    const bool bCanKneel = PelvisBone != INDEX_NONE && !Motion.bMounted && !Motion.bAirborne && !Motion.bParrying;
+    const double Kneel = bCanKneel ? Motion.KneelingMusket : 0.0;
+    const double MusketAim = bCanKneel ? FMath::Max(Motion.KneelingMusket, Motion.KneelingMusketAim) : 0.0;
+    const auto BoneAt = [&](ERegimentFigureAnchor Anchor) { return RestSpace[AnchorBones[int32(Anchor)]].GetLocation(); };
     double PelvisDrop = 0.0;
     if (Kneel > 0.0)
     {
-        const auto BoneAt = [&](ERegimentFigureAnchor Anchor) { return RestSpace[AnchorBones[int32(Anchor)]].GetLocation(); };
         const FVector RearThigh = (-Up - Forward * .13 + Right * .07).GetSafeNormal();
         const double KneeZ = RestSpace[RightFoot].GetLocation().Z;
         PelvisDrop = (BoneAt(ERegimentFigureAnchor::RightThigh).Z + RearThigh.Z * BoneLength[RightThigh] - KneeZ) * Kneel;
@@ -431,7 +443,10 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
             BoneLength[LeftThigh], BoneLength[LeftShin], Forward);
         Directions[LeftThigh] = Leg.Joint - LoweredHip;
         Directions[LeftShin] = Leg.End - Leg.Joint;
+    }
 
+    if (MusketAim > 0.0)
+    {
         const double ArmScale = BoneLength[RightForearm];
         const FVector RightShoulder = BoneAt(ERegimentFigureAnchor::RightShoulder);
         const auto CarryHand = [&](FVector Shoulder, EJoint Arm, EJoint Forearm)
@@ -441,14 +456,14 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         };
         const FVector Trigger = RightShoulder + (Forward * (.77 - .19 * Motion.MusketRecoil) - Right * .19 - Up * .24) * ArmScale;
         const auto ShootingArm = SolveRegimentLimb(RightShoulder,
-            FMath::Lerp(CarryHand(RightShoulder, RightArm, RightForearm), Trigger, Kneel),
-            BoneLength[RightArm], BoneLength[RightForearm], FMath::Lerp(Directions[RightArm], Right - Up * .57, Kneel));
-        WeaponAxis = (Forward + Up * (.07 * Motion.MusketRecoil * Kneel)).GetSafeNormal();
+            FMath::Lerp(CarryHand(RightShoulder, RightArm, RightForearm), Trigger, MusketAim),
+            BoneLength[RightArm], BoneLength[RightForearm], FMath::Lerp(Directions[RightArm], Right - Up * .57, MusketAim));
+        WeaponAxis = (Forward + Up * (.07 * Motion.MusketRecoil * MusketAim)).GetSafeNormal();
         const FVector SupportGrip = ShootingArm.End + (WeaponAxis * .96 - Up * .10) * ArmScale;
         const FVector LeftShoulder = BoneAt(ERegimentFigureAnchor::LeftShoulder);
         const auto SupportingArm = SolveRegimentLimb(LeftShoulder,
-            FMath::Lerp(CarryHand(LeftShoulder, LeftArm, LeftForearm), SupportGrip, FMath::SmoothStep(0.0, .7, Kneel)),
-            BoneLength[LeftArm], BoneLength[LeftForearm], FMath::Lerp(Directions[LeftArm], -Up, Kneel));
+            FMath::Lerp(CarryHand(LeftShoulder, LeftArm, LeftForearm), SupportGrip, FMath::SmoothStep(0.0, .7, MusketAim)),
+            BoneLength[LeftArm], BoneLength[LeftForearm], FMath::Lerp(Directions[LeftArm], -Up, MusketAim));
         Directions[RightArm] = ShootingArm.Joint - RightShoulder;
         Directions[RightForearm] = ShootingArm.End - ShootingArm.Joint;
         Directions[LeftArm] = SupportingArm.Joint - LeftShoulder;
@@ -492,7 +507,7 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         // Preserve the sampled pose for the exposed face and headwear before collapsing the stock hood/helmet.
         LocalPose[AnchorBones[int32(ERegimentFigureAnchor::Head)]].SetScale3D(FVector::ZeroVector);
 
-    if (Kneel > 0.0 || bMountedShot)
+    if (MusketAim > 0.0 || bMountedShot)
         return FTransform(FQuat::FindBetweenNormals(Up, WeaponAxis), MeshPose[RightHand].GetLocation());
     if (Motion.bArcher)
     {

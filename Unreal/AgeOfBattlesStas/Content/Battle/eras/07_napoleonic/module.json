@@ -32,7 +32,7 @@
         "cooldown_ticks": 312,
         "windup_ticks": 10,
         "projectile_speed_mps": 405,
-        "base_accuracy": 0.56,
+"base_accuracy": 0.644,
         "ammunition": 12
       }
     },
@@ -55,7 +55,7 @@
         "cooldown_ticks": 312,
         "windup_ticks": 10,
         "projectile_speed_mps": 405,
-        "base_accuracy": 0.56,
+"base_accuracy": 0.644,
         "ammunition": 12
       }
     },
@@ -78,7 +78,7 @@
         "cooldown_ticks": 306,
         "windup_ticks": 10,
         "projectile_speed_mps": 404,
-        "base_accuracy": 0.58,
+"base_accuracy": 0.667,
         "ammunition": 12
       }
     },
@@ -92,7 +92,7 @@
       "cooldown_ticks": 302,
       "windup_ticks": 10,
       "projectile_speed_mps": 408,
-      "base_accuracy": 0.56,
+"base_accuracy": 0.644,
       "description": "Линейная пехота с кремнёвым ружьём образца 1777 года и штыком.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -108,7 +108,7 @@
       "cooldown_ticks": 318,
       "windup_ticks": 9,
       "projectile_speed_mps": 398,
-      "base_accuracy": 0.63,
+"base_accuracy": 0.7245,
       "description": "Лёгкие роты для прикрытия линии. В игре быстрее передвигаются и точнее стреляют, но несут меньше патронов.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -123,7 +123,7 @@
       "cooldown_ticks": 324,
       "windup_ticks": 11,
       "projectile_speed_mps": 401,
-      "base_accuracy": 0.54,
+"base_accuracy": 0.621,
       "description": "Пехотные полки с кремнёвым ружьём образца 1808 года и штыком.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -139,7 +139,7 @@
       "cooldown_ticks": 324,
       "windup_ticks": 10,
       "projectile_speed_mps": 394,
-      "base_accuracy": 0.63,
+"base_accuracy": 0.7245,
       "description": "Лёгкие стрелки с кремнёвыми ружьями. В игре точнее линейной пехоты и быстрее передвигаются.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -154,7 +154,7 @@
       "cooldown_ticks": 312,
       "windup_ticks": 10,
       "projectile_speed_mps": 399,
-      "base_accuracy": 0.57,
+"base_accuracy": 0.6555,
       "description": "Саксонские фузилёры с кремнёвыми мушкетами и штыками.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -169,7 +169,7 @@
       "cooldown_ticks": 308,
       "windup_ticks": 10,
       "projectile_speed_mps": 401,
-      "base_accuracy": 0.56,
+"base_accuracy": 0.644,
       "description": "Линейная пехота герцогства Варшавского с кремнёвыми ружьями и штыками.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -184,7 +184,7 @@
       "cooldown_ticks": 280,
       "windup_ticks": 10,
       "projectile_speed_mps": 402,
-      "base_accuracy": 0.59,
+"base_accuracy": 0.6785,
       "description": "Красномундирная пехота с гладкоствольным мушкетом «Браун-Бесс» и штыком.",
       "ranged_weapon": "musket",
       "ammunition": 13
@@ -200,7 +200,7 @@
       "cooldown_ticks": 440,
       "windup_ticks": 14,
       "projectile_speed_mps": 365,
-      "base_accuracy": 0.67,
+"base_accuracy": 0.7705,
       "description": "Стрелки с нарезной винтовкой Бейкера и штыком. Она точнее и дальнобойнее линейного мушкета и медленнее перезаряжается.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -215,7 +215,7 @@
       "cooldown_ticks": 306,
       "windup_ticks": 10,
       "projectile_speed_mps": 404,
-      "base_accuracy": 0.58,
+"base_accuracy": 0.667,
       "description": "Регулярная пехота с кремнёвыми мушкетами и штыками.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -230,7 +230,7 @@
       "cooldown_ticks": 316,
       "windup_ticks": 11,
       "projectile_speed_mps": 400,
-      "base_accuracy": 0.57,
+"base_accuracy": 0.6555,
       "description": "Фузилёры габсбургской армии с кремнёвыми ружьями и штыками.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -246,7 +246,7 @@
       "cooldown_ticks": 329,
       "windup_ticks": 10,
       "projectile_speed_mps": 392,
-      "base_accuracy": 0.63,
+"base_accuracy": 0.7245,
       "description": "Лёгкая пехота Военной границы. В игре быстрее линейной пехоты и точнее стреляет.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -261,7 +261,7 @@
       "cooldown_ticks": 326,
       "windup_ticks": 11,
       "projectile_speed_mps": 390,
-      "base_accuracy": 0.54,
+"base_accuracy": 0.621,
       "description": "Испанские пехотные полки с гладкоствольными кремнёвыми ружьями и штыками.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -277,7 +277,7 @@
       "cooldown_ticks": 344,
       "windup_ticks": 10,
       "projectile_speed_mps": 384,
-      "base_accuracy": 0.61,
+"base_accuracy": 0.7015,
       "description": "Лёгкая пехота с кремнёвыми ружьями. Прикрывает линейные части.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -292,7 +292,7 @@
       "cooldown_ticks": 315,
       "windup_ticks": 10,
       "projectile_speed_mps": 395,
-      "base_accuracy": 0.56,
+"base_accuracy": 0.644,
       "description": "Регулярная пехота Португалии с кремнёвыми мушкетами и штыками.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -308,7 +308,7 @@
       "cooldown_ticks": 346,
       "windup_ticks": 11,
       "projectile_speed_mps": 385,
-      "base_accuracy": 0.64,
+"base_accuracy": 0.736,
       "description": "Португальские лёгкие батальоны. В игре мобильнее и точнее линейной пехоты.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -455,7 +455,7 @@
         "cooldown_ticks": 320,
         "windup_ticks": 8,
         "projectile_speed_mps": 350,
-        "base_accuracy": 0.45,
+"base_accuracy": 0.5175,
         "ammunition": 8
       }
     },
@@ -481,7 +481,7 @@
         "cooldown_ticks": 280,
         "windup_ticks": 8,
         "projectile_speed_mps": 300,
-        "base_accuracy": 0.4,
+"base_accuracy": 0.46,
         "ammunition": 6
       }
     },
@@ -612,7 +612,7 @@
         "cooldown_ticks": 320,
         "windup_ticks": 8,
         "projectile_speed_mps": 350,
-        "base_accuracy": 0.45,
+"base_accuracy": 0.5175,
         "ammunition": 8
       }
     },
@@ -626,7 +626,7 @@
       "cooldown_ticks": 208,
       "windup_ticks": 14,
       "projectile_speed_mps": 84,
-      "base_accuracy": 0.6,
+"base_accuracy": 0.69,
       "description": "Полевая артиллерия с расчётом. Ядро может пройти сквозь несколько шеренг, вблизи картечь поражает несколько целей. Попадания снижают сплочённость и мешают перестроению.",
       "platform": "field_gun",
       "ammunition": 10
@@ -641,7 +641,7 @@
       "cooldown_ticks": 302,
       "windup_ticks": 10,
       "projectile_speed_mps": 408,
-      "base_accuracy": 0.56,
+"base_accuracy": 0.644,
       "description": "Отборная пехота с красным плюмажем и кремнёвым ружьём.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -657,7 +657,7 @@
       "cooldown_ticks": 318,
       "windup_ticks": 9,
       "projectile_speed_mps": 398,
-      "base_accuracy": 0.63,
+"base_accuracy": 0.7245,
       "description": "Лёгкая пехота в киверах с зелёным отличительным плюмажем.",
       "ranged_weapon": "musket",
       "ammunition": 11
@@ -672,7 +672,7 @@
       "cooldown_ticks": 302,
       "windup_ticks": 10,
       "projectile_speed_mps": 408,
-      "base_accuracy": 0.61,
+"base_accuracy": 0.7015,
       "description": "Ветераны Императорской гвардии в высоких медвежьих шапках.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -688,7 +688,7 @@
       "cooldown_ticks": 302,
       "windup_ticks": 10,
       "projectile_speed_mps": 408,
-      "base_accuracy": 0.56,
+"base_accuracy": 0.644,
       "description": "Подвижная пехота Молодой гвардии. По силуэту кивера отличается от ветеранов.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -703,7 +703,7 @@
       "cooldown_ticks": 324,
       "windup_ticks": 11,
       "projectile_speed_mps": 401,
-      "base_accuracy": 0.54,
+"base_accuracy": 0.621,
       "description": "Тяжёлая пехота с высоким чёрным султаном и свёрнутой через плечо шинелью.",
       "ranged_weapon": "musket",
       "ammunition": 12
@@ -718,7 +718,7 @@
       "cooldown_ticks": 280,
       "windup_ticks": 10,
       "projectile_speed_mps": 402,
-      "base_accuracy": 0.59,
+"base_accuracy": 0.6785,
       "description": "Гренадерские роты в красных мундирах с белым отделением плюмажа.",
       "ranged_weapon": "musket",
       "ammunition": 13
@@ -733,7 +733,7 @@
       "cooldown_ticks": 280,
       "windup_ticks": 10,
       "projectile_speed_mps": 402,
-      "base_accuracy": 0.59,
+"base_accuracy": 0.6785,
       "description": "Горская пехота в красной куртке, клетчатом килте и перьевой шапке.",
       "ranged_weapon": "musket",
       "ammunition": 13

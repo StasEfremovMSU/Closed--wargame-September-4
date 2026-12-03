@@ -131,6 +131,42 @@ TEST_CASE("combat.symmetric_outer_files_do_not_break_ranks_on_the_same_tick") {
     CHECK(std::max(left_bypass, right_bypass) - std::min(left_bypass, right_bypass) >= 3);
 }
 
+TEST_CASE("combat.infantry_facing_follows_contact_while_working_around_its_own_ranks") {
+    auto world = ContactRows(.35f, false, true);
+    FlatNavigationService nav;
+    unsigned bypassing_samples = 0;
+    unsigned facing_contact_samples = 0;
+    for (unsigned tick = 0; tick < 190; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        if (!world.regiments.front().melee_engaged)
+            continue;
+        for (const auto &unit : world.units) {
+            if (!unit.alive || unit.regiment != RegimentId{1} || !unit.bypassing)
+                continue;
+            Vec3 contact_offset{};
+            float closest = 4.f;
+            for (const auto &opponent : world.units) {
+                if (!opponent.alive || opponent.regiment != RegimentId{2})
+                    continue;
+                const auto offset = opponent.pose.position - unit.pose.position;
+                const float distance = Length(offset);
+                if (distance < closest) {
+                    contact_offset = offset;
+                    closest = distance;
+                }
+            }
+            if (contact_offset == Vec3{})
+                continue;
+            ++bypassing_samples;
+            facing_contact_samples += Dot(Forward(unit.pose.yaw), contact_offset) > .25f * closest;
+        }
+    }
+    CAPTURE(bypassing_samples);
+    CAPTURE(facing_contact_samples);
+    REQUIRE(bypassing_samples >= 50);
+    CHECK(facing_contact_samples * 100 >= bypassing_samples * 90);
+}
+
 TEST_CASE("combat.short_weapons_keep_body_clearance_and_still_land_hits") {
     auto world = CloseLines();
     for (auto &unit : world.units)

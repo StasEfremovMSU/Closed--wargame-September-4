@@ -55,6 +55,16 @@ struct FRegimentSarissaStance
 inline const FVector RegimentSarissaProxyShoulder(4.0, 25.0, 121.0);
 FRegimentSarissaStance RegimentSarissaStance(ERegimentSarissaRank Rank);
 
+struct FRegimentKneelingMusketPose
+{
+    float Kneel;
+    float Aim;
+    float Recoil;
+};
+
+inline constexpr double RegimentKneelingMusketDurationSeconds = 2.7;
+FRegimentKneelingMusketPose RegimentKneelingMusketPose(double AgeSeconds, float Gait);
+
 struct FRegimentFigureMotion
 {
     float StridePhase = 0.f;
@@ -73,6 +83,7 @@ struct FRegimentFigureMotion
     ERegimentStrikeWeapon StrikeWeapon = ERegimentStrikeWeapon::None;
     ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
     float KneelingMusket = 0.f;
+    float KneelingMusketAim = 0.f;
     float MusketRecoil = 0.f;
     float MountedFirearmAim = 0.f;
     bool bMountedPistol = false;

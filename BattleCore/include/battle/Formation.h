@@ -25,6 +25,7 @@ PathResult FindFormationGroupRoute(const NavigationService &, const World &,
                                    std::span<const RegimentId>, Vec3 delta);
 std::vector<FormationTranslation> ActiveFormationTranslations(const World &);
 void OpenSkirmishSpacing(FormationSpec &);
+float OpenOrderSlotSpacing(const FormationSpec &);
 std::vector<Pose> BuildFormationSlots(const FormationSpec &, Pose centre, uint32_t count);
 FormationFootprint Footprint(const FormationSpec &, uint32_t count);
 FormationFootprint Footprint(const RegimentState &);

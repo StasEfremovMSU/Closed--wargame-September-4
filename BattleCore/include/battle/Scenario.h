@@ -3,7 +3,7 @@
 #include "Terrain.h"
 #include "battle/command/Setup.h"
 namespace battle {
-enum class FormationShape : uint8_t { Rectangle, Wedge, Square, Testudo, Circle };
+enum class FormationShape : uint8_t { Rectangle, Wedge, Square, Testudo, Circle, OpenOrder };
 struct FormationSpec {
     bool operator==(const FormationSpec &) const = default;
     uint32_t columns{5};

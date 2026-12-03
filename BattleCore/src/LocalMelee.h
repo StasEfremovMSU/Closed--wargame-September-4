@@ -23,6 +23,7 @@ class LocalMelee {
     bool CanCloseAssaultGap(const RegimentState &) const;
     bool DaggerDrawn(const UnitState &) const;
     bool CanAcquire(const UnitState &) const;
+    float ForwardMovement(const UnitState &, Vec3 forward) const;
     bool RangedTargetAllowed(const UnitState &, bool skirmisher_shooter) const;
     void Refresh(World &);
     void AdvanceSkirmisher(UnitState &, const RegimentState &, float dt) const;
@@ -30,6 +31,7 @@ class LocalMelee {
                      std::span<const RegimentEscort> escorts = {}, bool closing_gap = false) const;
     void AdvanceEscort(UnitState &, Pose station, float speed, float dt) const;
     bool HoldForWindup(UnitState &) const;
+    void FaceNearbyContact(UnitState &, const RegimentState &) const;
     bool CanYieldForOfficer(const RegimentState &) const;
     Vec3 OfficerClearanceGoal(const UnitState &, const RegimentState &) const;
     Vec3 Constrain(const UnitState &, Vec3 destination, float march_speed = 0.f, float dt = 0.f,

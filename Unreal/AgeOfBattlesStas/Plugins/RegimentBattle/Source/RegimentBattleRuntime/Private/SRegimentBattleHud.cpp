@@ -1015,6 +1015,9 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("TestudoOrder", "Черепаха"), LOCTEXT("TestudoHelp", "Легионеры поднимают щиты и медленнее идут под обстрелом."));
     AddOrder(Formation, ERegimentPlayerOrder::Circle, FText::GetEmpty(),
         LOCTEXT("CircleOrder", "Круг"), LOCTEXT("CircleHelp", "Копейщики разворачиваются наружу по всей окружности."));
+    AddOrder(Formation, ERegimentPlayerOrder::OpenOrder, FText::GetEmpty(),
+        LOCTEXT("OpenOrder", "Рассыпной строй"),
+        LOCTEXT("OpenOrderHelp", "Стрелки увеличивают интервалы. Каждая шеренга может стрелять через свободные промежутки."));
     Formation->AddSlot().AutoHeight().Padding(0, 5, 0, 4)
     [
         SNew(STextBlock)

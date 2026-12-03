@@ -50,7 +50,7 @@ enum class ERegimentPlayerOrder : uint8
     GroupLine, GroupFocusFire, GroupAssault, GroupAssaultAdvance, GroupAssaultWait, GroupFlankLeft, GroupFlankRight, GroupReserve, GroupCommitReserve,
     GroupWithdraw, GroupAttackNearest,
     GeneralAdvanceLine, GeneralDefend, GeneralMainAttack, GeneralReinforce, GeneralWithdraw, GeneralAllAdvance,
-    StaffRelease, StaffRetry
+    StaffRelease, StaffRetry, OpenOrder
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -110,6 +110,7 @@ constexpr uint8 RegimentSpecialFormationBit(ERegimentPlayerOrder Order)
     case ERegimentPlayerOrder::Square: return 2;
     case ERegimentPlayerOrder::Testudo: return 4;
     case ERegimentPlayerOrder::Circle: return 8;
+    case ERegimentPlayerOrder::OpenOrder: return 16;
     default: return 0;
     }
 }

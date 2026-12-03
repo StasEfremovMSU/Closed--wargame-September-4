@@ -85,6 +85,8 @@ bool CanFireFromRank(const World &world, const UnitState &unit, const RegimentSt
         if (HasOutwardRanks(regiment->formation.shape) && unit.platform == BattlePlatform::None)
             return IsFormationFrontRank(*regiment, unit) && IsAtFormationPost(*regiment, unit) &&
                    regiment->waypoint >= regiment->route.size();
+        if (regiment->formation.shape == FormationShape::OpenOrder && UsesGunpowder(unit.ranged_weapon))
+            return IsAtFormationPost(*regiment, unit) && regiment->waypoint >= regiment->route.size();
         if (regiment->formation.shape == FormationShape::Rectangle &&
             regiment->rank_layout != RankPriority::Automatic &&
             unit.control != ControlMode::PlayerControlled && !IsAtFormationPost(*regiment, unit))
@@ -180,7 +182,8 @@ bool SteadySpearFront(const RegimentState *line, const UnitState &rider, const U
 constexpr std::string_view ChariotScythe = "chariot scythe";
 
 float MeleeDamage(const World &world, const UnitState &attacker, const UnitState &defender,
-                  const WeaponSpec &weapon, AttackAspect aspect, bool charge, bool pursuit) {
+                  const WeaponSpec &weapon, AttackAspect aspect, bool charge, bool pursuit,
+                  bool defended_square) {
     if (pursuit)
         return defender.health;
     float attack = weapon.damage * AttackStrength(FindRegiment(world, attacker.regiment));
@@ -202,11 +205,13 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
         attack *= 1.18f;
         guard *= .55f;
     }
+    if (defended_square && !charge)
+        attack *= .85f;
     if (charge) {
         if (SteadySpearFront(regiment, attacker, defender, aspect))
             attack *= regiment->braced ? .28f : 1.12f;
-        else if (regiment && regiment->braced && aspect == AttackAspect::Front &&
-            (regiment->formation.shape != FormationShape::Square || IsAtFormationPost(*regiment, defender)))
+        else if (defended_square || (regiment && regiment->braced && aspect == AttackAspect::Front &&
+            (regiment->formation.shape != FormationShape::Square || IsAtFormationPost(*regiment, defender))))
             attack *= .65f;
         else if (attacker.platform == BattlePlatform::IndianElephant)
             attack *= 2.2f;
@@ -221,6 +226,11 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
             float momentum = HorseCavalryTuning(attacker).charge_momentum;
             if (formation && formation->formation.shape == FormationShape::Wedge && formation->cohesion >= .8f)
                 momentum *= 1.12f;
+            if (regiment && defender.troop != UnitTroop::Mounted && defender.platform == BattlePlatform::None &&
+                (regiment->formation.shape == FormationShape::OpenOrder || regiment->loose_skirmish ||
+                 regiment->disordered || regiment->cohesion < .55f || regiment->formation.slot_stagger >= .5f ||
+                 regiment->units.size() * 3 < regiment->slots.size() * 2))
+                momentum *= 1.25f;
             attack *= 1.f + momentum * readiness;
         }
     }
@@ -281,7 +291,8 @@ class TacticalArchery {
         std::vector<const UnitState *> rank_members;
         for (const auto &regiment : world_.regiments) {
             const auto columns = regiment.formation.columns;
-            if (!columns || regiment.loose_skirmish || regiment.panic || regiment.units.size() < 2)
+            if (!columns || regiment.loose_skirmish || regiment.formation.shape == FormationShape::OpenOrder ||
+                regiment.panic || regiment.units.size() < 2)
                 continue;
             rank_members.assign(regiment.slots.size(), nullptr);
             for (const auto id : regiment.units)
@@ -1492,11 +1503,16 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             e.aspect = aspects.Classify(u, *target);
         if (tactics) {
             if (!e.projectile) {
+                const auto *defending = FindRegiment(w, target->regiment);
+                const bool defended_square = defending && IsHorseCavalry(u) &&
+                    SquareResistsCavalry(*defending, u, *target);
+                if (defended_square)
+                    e.aspect = AttackAspect::Front;
                 if (charge)
                     e.reason = "cavalry impact";
                 else if (pursuit)
                     e.reason = "pursuit";
-                e.amount = MeleeDamage(w, u, *target, weapon, e.aspect, charge, pursuit);
+                e.amount = MeleeDamage(w, u, *target, weapon, e.aspect, charge, pursuit, defended_square);
                 e.reason = MeleeReason(e.reason, e.aspect);
             }
         }
@@ -1737,13 +1753,18 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 if (!a.projectile) {
                     const auto weapon = s->archer ? DaggerWeapon(*s) : s->weapon;
                     const auto *defending = FindRegiment(w, t->regiment);
+                    const bool defended_square = defending && IsHorseCavalry(*s) &&
+                        SquareResistsCavalry(*defending, *s, *t);
+                    if (defended_square)
+                        aspect = AttackAspect::Front;
                     const bool pursuit = a.pursuit && defending && defending->panic;
-                    amount = MeleeDamage(w, *s, *t, weapon, aspect, a.charge, pursuit);
+                    amount = MeleeDamage(w, *s, *t, weapon, aspect, a.charge, pursuit, defended_square);
                     reason = MeleeReason(a.charge ? "cavalry impact" :
                                          pursuit ? "pursuit" : "melee hit", aspect);
                     if (a.charge) {
                         Emit(w, EventKind::CavalryImpact, a.source, a.target, t->regiment, amount,
-                             reason, a.id, aspect);
+                             defended_square ? MeleeReason(CavalryImpactAbsorbedBySquare, aspect) : reason,
+                             a.id, aspect);
                         if (SteadySpearFront(defending, *s, *t, aspect) && defending->braced) {
                             auto counter = a;
                             counter.source = t->id;

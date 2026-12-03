@@ -41,7 +41,7 @@ inline void from_json(const nlohmann::json &j, CavalryClass &value) {
 }
 inline void to_json(nlohmann::json &j, FormationShape value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, FormationShape &value) {
-    value = FormationShape(ReadJsonUnsigned(j, uint8_t(FormationShape::Circle), "invalid FormationShape value"));
+    value = FormationShape(ReadJsonUnsigned(j, uint8_t(FormationShape::OpenOrder), "invalid FormationShape value"));
 }
 inline void to_json(nlohmann::json &j, RangedWeapon value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, RangedWeapon &value) {
@@ -607,6 +607,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["discipline_window_count"] = r.discipline_window_count;
     if (r.discipline_window_until)
         j["discipline_window_until"] = r.discipline_window_until;
+    if (r.breach_rearm_tick)
+        j["breach_rearm_tick"] = r.breach_rearm_tick;
     if (r.ranged_losses)
         j["ranged_losses"] = r.ranged_losses;
     if (r.melee_losses)
@@ -697,6 +699,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.braced = j.value("braced", false);
     r.discipline_window_count = j.value("discipline_window_count", uint64_t{});
     r.discipline_window_until = j.value("discipline_window_until", Tick{});
+    r.breach_rearm_tick = j.value("breach_rearm_tick", Tick{});
     r.ranged_losses = j.value("ranged_losses", uint32_t{});
     r.melee_losses = j.value("melee_losses", uint32_t{});
     r.melee_kills = j.value("melee_kills", uint32_t{});

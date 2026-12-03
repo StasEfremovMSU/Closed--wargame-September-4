@@ -922,6 +922,7 @@ ERegimentPlayerOrder FormationOrder(battle::FormationShape Shape)
     case ShapeType::Square: return ERegimentPlayerOrder::Square;
     case ShapeType::Testudo: return ERegimentPlayerOrder::Testudo;
     case ShapeType::Circle: return ERegimentPlayerOrder::Circle;
+    case ShapeType::OpenOrder: return ERegimentPlayerOrder::OpenOrder;
     default: return ERegimentPlayerOrder::Line;
     }
 }
@@ -935,6 +936,7 @@ FText FormationName(battle::FormationShape Shape)
     case ShapeType::Square: return LOCTEXT("FormationSquare", "Каре");
     case ShapeType::Testudo: return LOCTEXT("FormationTestudo", "Черепаха");
     case ShapeType::Circle: return LOCTEXT("FormationCircle", "Круг");
+    case ShapeType::OpenOrder: return LOCTEXT("FormationOpenOrder", "Рассыпной строй");
     default: return FText::GetEmpty();
     }
 }
@@ -945,7 +947,9 @@ uint8 SpecialFormations(const battle::World& World, const battle::RegimentState&
     const bool bMedieval = Context.Era == TEXT("high_medieval") || Context.Era == TEXT("late_medieval");
     const bool bColumnOfHorse = bMedieval || (bAncient && (Context.Faction == TEXT("macedon") || Context.Faction == TEXT("diadochi")));
     const bool bRoman = bAncient && Context.Faction == TEXT("rome");
-    const bool bSquare = World.scenario.rules.linear_infantry || Context.Era == TEXT("great_northern_war");
+    const bool bNapoleonic = Context.Era == TEXT("napoleonic");
+    const bool bSquare = World.scenario.rules.linear_infantry || bNapoleonic ||
+        Context.Era == TEXT("great_northern_war");
     if (Regiment.loose_skirmish || (!bAncient && !bMedieval && !bSquare))
         return 0;
 
@@ -972,8 +976,17 @@ uint8 SpecialFormations(const battle::World& World, const battle::RegimentState&
     uint8 Mask = 0;
     if (bColumnOfHorse && Living >= 3 && HeavyHorse == Living)
         Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::Wedge);
-    if (bSquare && Living >= 4 && Muskets > Living / 2)
-        Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::Square);
+    if (bSquare && Living >= 2 && Muskets > Living / 2 &&
+        std::ranges::none_of(World.scenario.units, [&](const battle::UnitSpec& Unit)
+        {
+            return Unit.regiment == Regiment.id && !battle::CanUseFormationShape(battle::FormationShape::Square, Unit);
+        }))
+    {
+        if (Living >= 4)
+            Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::Square);
+        if (bNapoleonic)
+            Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::OpenOrder);
+    }
     if (bRoman && Living >= 4 && Swords > Living / 2)
         Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::Testudo);
     if ((bAncient || bMedieval) && Living >= 4 && Spears > Living / 2)
@@ -1155,6 +1168,7 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     case ERegimentPlayerOrder::Square:
     case ERegimentPlayerOrder::Testudo:
     case ERegimentPlayerOrder::Circle:
+    case ERegimentPlayerOrder::OpenOrder:
     {
         if (Regiment->panic)
             return LOCTEXT("ReformDuringPanic", "Сначала соберите паникующий полк.");
@@ -1178,8 +1192,8 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         auto Formation = Current;
         if (bAdjustFrontage)
         {
-            if (Current.shape != ShapeType::Rectangle)
-                return LOCTEXT("FrontageRequiresRectangle", "Для изменения ширины сначала постройте полк в линию или колонну.");
+            if (Current.shape != ShapeType::Rectangle && Current.shape != ShapeType::OpenOrder)
+                return LOCTEXT("FrontageRequiresRectangle", "Ширину можно менять в линии, колонне и рассыпном строю.");
             if (std::ranges::any_of(Regiment->units, [&](battle::UnitId Id)
                 {
                     const auto* Unit = battle::FindUnit(World, Id);
@@ -1205,14 +1219,16 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
             const auto Shape = Order == ERegimentPlayerOrder::Wedge ? ShapeType::Wedge
                 : Order == ERegimentPlayerOrder::Square ? ShapeType::Square
                 : Order == ERegimentPlayerOrder::Testudo ? ShapeType::Testudo
-                : Order == ERegimentPlayerOrder::Circle ? ShapeType::Circle : ShapeType::Rectangle;
+                : Order == ERegimentPlayerOrder::Circle ? ShapeType::Circle
+                : Order == ERegimentPlayerOrder::OpenOrder ? ShapeType::OpenOrder : ShapeType::Rectangle;
             Formation = Order == ERegimentPlayerOrder::Column
                 ? battle::TravelColumnFormation(Authored->formation) : Authored->formation;
             Formation.columns = std::min(Formation.columns, uint32(Living));
             if (Shape == ShapeType::Testudo)
                 Formation.columns = uint32(FMath::CeilToInt(FMath::Sqrt(double(Living))));
-            if (!Special && battle::UsesLinearInfantry(World, *Regiment))
-                Formation = battle::LinearInfantryFormation(Authored->formation, uint32(Living), bLine);
+            if (Shape == ShapeType::OpenOrder || (!Special && battle::UsesLinearInfantry(World, *Regiment)))
+                Formation = battle::LinearInfantryFormation(Authored->formation, uint32(Living),
+                    bLine || Shape == ShapeType::OpenOrder);
             Formation.shape = Shape;
         }
         if (Formation == Current)

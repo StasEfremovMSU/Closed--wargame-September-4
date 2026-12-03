@@ -133,6 +133,8 @@ Result<World> Restore(const Snapshot &s) {
             (r.ranged_gap_since && (r.ranged_gap_since > w.tick ||
              !w.scenario.rules.close_ranged_casualty_gaps || !w.scenario.rules.regiment_tactics ||
              r.units.empty() || r.units.size() >= r.slots.size())) ||
+            (r.breach_rearm_tick && (!w.scenario.rules.regiment_tactics ||
+                                   !w.scenario.rules.linear_infantry || !w.scenario.rules.local_melee)) ||
             r.artillery_pressure < 0.f || r.artillery_pressure > 1.f ||
             !normalized(r.morale) || !normalized(r.cohesion) || !normalized(r.fatigue) ||
             !normalized(r.march_launch_age) ||
@@ -262,7 +264,7 @@ Result<World> Restore(const Snapshot &s) {
             e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetRegimentBatteryDeployed) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
-            e.command.formation.shape > FormationShape::Circle ||
+            e.command.formation.shape > FormationShape::OpenOrder ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
              e.command.rank_priority > RankPriority::MeleeFront) ||
@@ -606,6 +608,10 @@ uint64_t StateHash(const World &w) {
         if (r.ranged_gap_since) {
             h.text("ranged_gap_since");
             h.n(r.ranged_gap_since);
+        }
+        if (r.breach_rearm_tick) {
+            h.text("breach_rearm_tick");
+            h.n(r.breach_rearm_tick);
         }
         h.n(r.panic_loss_count);
         h.n(r.decision_tick);

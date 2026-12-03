@@ -8,6 +8,109 @@
 #include <set>
 using namespace battle;
 
+TEST_CASE("formation.open_order_spreads_staggered_ranks_and_preserves_a_round_trip") {
+    constexpr auto open_order = FormationShape::OpenOrder;
+    auto scenario = test::Duel(6);
+    auto &authored = scenario.regiments.front().formation;
+    authored = {3, 1.f, .3f, open_order};
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{1}) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Musket;
+        }
+    const auto world = CreateWorld(scenario, 42);
+    REQUIRE(world);
+    const auto &regiment = world.value.regiments.front();
+    const auto &slots = regiment.slots;
+    REQUIRE(slots.size() == 6);
+    CHECK(slots[1].position.y - slots[0].position.y > authored.spacing_m);
+    CHECK(slots[0].position.x - slots[3].position.x > authored.spacing_m);
+    CHECK(slots[3].position.y > slots[0].position.y);
+    CHECK(slots[3].position.y < slots[1].position.y);
+    const auto footprint = Footprint(regiment);
+    for (const auto &slot : slots)
+        CHECK(std::abs(slot.position.y - regiment.pose.position.y) + authored.body_radius_m <=
+              footprint.width_m * .5f + .001f);
+    CHECK(nlohmann::json(authored).get<FormationSpec>() == authored);
+}
+
+TEST_CASE("combat.open_order_rear_ranks_fire_through_gaps_and_stop_for_real_allies") {
+    constexpr auto open_order = FormationShape::OpenOrder;
+    auto scenario = test::Duel(6);
+    scenario.rules.regiment_tactics = scenario.rules.linear_infantry = true;
+    scenario.regiments[0].formation = {3, 1.f, .3f, open_order};
+    scenario.regiments[1].pose.position.x = 35.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment == RegimentId{1}) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Musket;
+            unit.weapon = {1.f, 80.f, 20, 1, 200.f};
+        }
+    }
+    const auto ally_regiment = scenario.regiments[0].id;
+    auto reserve = scenario.regiments.front();
+    reserve.id = {3};
+    reserve.pose.position = {-25.f, 0.f, 0.f};
+    reserve.formation = {1, 1.f, .75f};
+    scenario.regiments.push_back(reserve);
+    auto ally = scenario.units.back();
+    ally.id = {13};
+    ally.regiment = reserve.id;
+    ally.pose = reserve.pose;
+    scenario.units.push_back(ally);
+    auto created = CreateWorld(scenario, 37);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &regiment = *FindRegiment(world, ally_regiment);
+    const auto selected = *std::ranges::find_if(regiment.units, [&](UnitId id) {
+        return FindUnit(world, id)->slot_index == 4;
+    });
+    const auto shoots = [&](UnitId shooter) {
+        std::vector<BattleEvent> events;
+        BuildCombatEvents(world, events);
+        return std::ranges::any_of(events, [&](const BattleEvent &event) {
+            return event.source == shooter && event.projectile;
+        });
+    };
+    for (auto id : regiment.units)
+        CHECK(shoots(id));
+    auto &blocker = *FindUnit(world, ally.id);
+    blocker.pose.position = FindUnit(world, selected)->pose.position + Vec3{.8f, 0.f, 0.f};
+    CHECK_FALSE(shoots(selected));
+}
+
+TEST_CASE("formation.open_order_attack_uses_secondary_muskets_but_a_melee_assault_closes") {
+    auto scenario = test::Duel(6);
+    scenario.rules.regiment_tactics = scenario.rules.linear_infantry = true;
+    scenario.regiments[0].formation = {3, 1.f, .3f, FormationShape::OpenOrder};
+    scenario.regiments[1].pose.position.x = 32.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment == RegimentId{1}) {
+            unit.ranged_weapon = RangedWeapon::Musket;
+            unit.ranged_attack = WeaponSpec{1.f, 80.f, 20, 1, 200.f};
+            unit.ammunition = 10;
+        }
+    }
+    auto created = CreateWorld(scenario, 37);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    Order order;
+    order.recipient = regiment.id;
+    order.target_regiment = RegimentId{2};
+    order.type = OrderType::Attack;
+    order.player_direct = true;
+    SUBCASE("ranged attack holds at musket range") {}
+    SUBCASE("explicit melee assault advances") { order.type = OrderType::MeleeAssault; }
+    const auto start = regiment.pose.position;
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    CHECK(regiment.formation.shape == FormationShape::OpenOrder);
+    CHECK((regiment.pose.position.x > start.x) == (order.type == OrderType::MeleeAssault));
+}
+
 TEST_CASE("formation.opt_in_rectangle_stagger_is_stable_within_the_existing_footprint") {
     constexpr uint32_t count = 23;
     const FormationSpec tight{7, 1.2f, .32f};
@@ -131,6 +234,11 @@ TEST_CASE("replay.formation_shapes_roundtrip_with_legacy_rectangle_defaults") {
     auto scenario = test::Duel(12);
     auto shape = scenario.regiments[0].formation;
     shape.shape = FormationShape::Circle;
+    SUBCASE("circular perimeter") {}
+    SUBCASE("open order") {
+        shape.shape = FormationShape::OpenOrder;
+        shape.columns = 6;
+    }
     CommandEnvelope envelope;
     envelope.sequence = 1;
     envelope.command.kind = CommandKind::ReformRegiment;

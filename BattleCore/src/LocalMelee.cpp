@@ -1,6 +1,7 @@
 #include "LocalMelee.h"
 #include "CavalryTuning.h"
 #include "ArmyStaff.h"
+#include "FieldCombat.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
 #include <limits>
@@ -364,6 +365,10 @@ bool LocalMelee::DaggerDrawn(const UnitState &u) const {
 
 bool LocalMelee::CanAcquire(const UnitState &u) const {
     return coarse_groups_.empty() || coarse_groups_[unit_groups_[UnitIndex(u)]].can_acquire;
+}
+
+float LocalMelee::ForwardMovement(const UnitState &unit, Vec3 forward) const {
+    return Dot(unit.pose.position - start_[UnitIndex(unit)], forward);
 }
 
 bool LocalMelee::RangedTargetAllowed(const UnitState &u, bool skirmisher_shooter) const {
@@ -776,6 +781,11 @@ bool LocalMelee::MoveTowards(UnitState &u, Vec3 goal, float step, float turn_dt,
             const float max_turn = 8.f * turn_dt * turn_scale;
             heading = Forward(current + std::clamp(std::remainder(wanted - current, 2.f * Pi),
                                                    -max_turn, max_turn));
+            const auto *r = Regiment(u);
+            if (world_.scenario.rules.sustained_melee && r && r->melee_engaged && HoldsContact(*r) &&
+                u.troop != UnitTroop::Mounted && u.platform == BattlePlatform::None &&
+                !u.skirmisher && !u.skirmisher_returning && Dot(heading, direct) <= 0.f)
+                heading = direct;
         }
         u.contact_travel = heading;
     }
@@ -840,6 +850,29 @@ bool LocalMelee::HoldForWindup(UnitState &u) const {
         return false;
     Face(u, target->pose.position);
     return true;
+}
+
+void LocalMelee::FaceNearbyContact(UnitState &u, const RegimentState &r) const {
+    if (!world_.scenario.rules.sustained_melee || u.troop == UnitTroop::Mounted ||
+        u.platform != BattlePlatform::None)
+        return;
+    const float range = std::clamp(3.f * r.formation.spacing_m, 4.f, 6.f);
+    Neighbors(u.pose.position, range, r.team);
+    const UnitState *nearest = nullptr;
+    float best = range * range;
+    for (const auto index : nearby_) {
+        const auto &target = world_.units[index];
+        const auto offset = Ground(target.pose.position - u.pose.position);
+        const float distance = Dot(offset, offset);
+        if (distance < best && UnitTerrainLimit(world_, u.pose.position, target.pose.position, .002f) >= 1.f) {
+            nearest = &target;
+            best = distance;
+        }
+    }
+    if (nearest)
+        Face(u, nearest->pose.position);
+    else
+        u.pose.yaw = r.pose.yaw;
 }
 
 const UnitState *LocalMelee::EnemyAhead(const UnitState &u, const RegimentState &r,
@@ -992,8 +1025,10 @@ const UnitState *LocalMelee::AdvanceLead(
     const auto *in_lane = EnemyAhead(u, r, lane);
     const bool holding_line = r.ai_action == OrderType::HoldLine || r.ai_action == OrderType::Brace;
     if (!holding_line && front && (!in_lane || (wing != 0.f && looseness > 0.f)) &&
-        AdvanceWing(u, r, lane, *front, dt, looseness, wing))
+        AdvanceWing(u, r, lane, *front, dt, looseness, wing)) {
+        FaceNearbyContact(u, r);
         return nullptr;
+    }
     if (u.bypassing) {
         u.bypassing = false;
         u.contact_travel = {};
@@ -1124,8 +1159,10 @@ void LocalMelee::AdvanceSupport(UnitState &u, const UnitState &lead, const Regim
     }
     const bool room_to_press = !target ||
         Distance(u.pose.position, target->pose.position) > BodyRadius(u) + BodyRadius(*target) + .18f;
-    if (!flank && looseness > 0.f && room_to_press && AdvanceGap(u, lead, r, dt, looseness))
+    if (!flank && looseness > 0.f && room_to_press && AdvanceGap(u, lead, r, dt, looseness)) {
+        FaceNearbyContact(u, r);
         return;
+    }
     if (target) {
         Face(u, target->pose.position);
         return;
@@ -1147,10 +1184,13 @@ void LocalMelee::AdvanceSupport(UnitState &u, const UnitState &lead, const Regim
                 MoveTowards(u, waypoint, step, dt, true, &made_progress);
         };
         if (flank) {
-            if (FollowSupportBypass(u, world_.tick, edge, u.bypassing, around_edge))
+            if (FollowSupportBypass(u, world_.tick, edge, u.bypassing, around_edge)) {
+                FaceNearbyContact(u, r);
                 return;
+            }
         } else if (bool made_progress = false; around_edge(edge, made_progress)) {
             u.bypassing = true;
+            FaceNearbyContact(u, r);
             return;
         }
     }
@@ -1163,11 +1203,14 @@ void LocalMelee::AdvanceSupport(UnitState &u, const UnitState &lead, const Regim
     const float space_ahead = Dot(queue - u.pose.position, forward);
     const bool continuing_flank = flank && u.bypassing;
     if (!continuing_flank && space_ahead > .03f &&
-        MoveTowards(u, queue, step, dt, space_ahead > .45f * r.formation.spacing_m))
+        MoveTowards(u, queue, step, dt, space_ahead > .45f * r.formation.spacing_m)) {
+        FaceNearbyContact(u, r);
         return;
+    }
     // Sample idle files across ticks. Follow an existing lane on every tick.
     if (flank && (continuing_flank || ((world_.tick + u.id.value) % 4 == 0 && !StrikeTarget(lead, r.team))))
         AdvanceFlankSupport(u, r, *flank, dt);
+    FaceNearbyContact(u, r);
 }
 
 void LocalMelee::AdvanceMounted(UnitState &u, const RegimentState &r, const MountedContact &contact, float dt) const {
@@ -1493,7 +1536,10 @@ void LocalMelee::QueueCavalryShove(const UnitState &source, const UnitState &tar
     const auto &initial = world_.scenario.units[UnitIndex(target)];
     const float weight = std::min(1.f, damage / initial.health);
     const float shove = HorseCavalryTuning(source).shove_scale;
-    const float brace = defending && defending->braced && aspect == AttackAspect::Front ? .20f : 1.f;
+    const bool resisted = defending && (defending->formation.shape == FormationShape::Square && IsHorseCavalry(source)
+        ? SquareResistsCavalry(*defending, source, target)
+        : defending->braced && aspect == AttackAspect::Front);
+    const float brace = resisted ? .20f : 1.f;
     shoves_.push_back({UnitIndex(source), UnitIndex(target),
                       std::min(.55f, (.18f + weight * .55f) * shove * brace), true});
 }

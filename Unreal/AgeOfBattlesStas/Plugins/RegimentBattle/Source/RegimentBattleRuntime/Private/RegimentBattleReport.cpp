@@ -114,6 +114,9 @@ void FRegimentBattleReportAccumulator::ObserveOrderMoment(const battle::BattleEv
             LOCTEXT("Encircled", "«{0}»: полк окружён и выбыл из боя."));
     else if (Reason == "panic: attacked from the rear")
         RememberMoment(EKind::Panic, Event.tick, *Row, LOCTEXT("RearPanic", "«{0}»: паника после удара с тыла."));
+    else if (Reason == "panic: enemy column broke through the line")
+        RememberMoment(EKind::Panic, Event.tick, *Row,
+            LOCTEXT("BreachPanic", "«{0}»: вражеская колонна прорвала строй и вызвала панику."));
     else if (Reason == "panic: lost over half the regiment to shooting" || Reason == "panic: sustained shooting losses")
         RememberMoment(EKind::Panic, Event.tick, *Row,
             LOCTEXT("ShootingPanic", "«{0}»: потери от обстрела привели к панике."));

@@ -190,7 +190,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             uint8_t(e.command.kind) > uint8_t(CommandKind::SetRegimentBatteryDeployed) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
-            e.command.formation.shape > FormationShape::Circle ||
+            e.command.formation.shape > FormationShape::OpenOrder ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
              e.command.rank_priority > RankPriority::MeleeFront) ||

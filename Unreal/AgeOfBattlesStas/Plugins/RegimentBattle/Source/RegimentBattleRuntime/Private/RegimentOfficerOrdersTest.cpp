@@ -142,7 +142,7 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
     const battle::RegimentId Friendly{1};
     const battle::FlatNavigationService Navigation;
     const auto Check = [&](ERegimentPlayerOrder Action, FormationShape Shape, FFormationContext Context,
-        UnitTroop Troop, battle::CavalryClass Cavalry = {}, bool bLinear = false)
+        UnitTroop Troop, battle::CavalryClass Cavalry = {}, bool bMuskets = false, bool bLinear = false)
     {
         auto Scenario = MakeOfficerOrderWorld().scenario;
         Scenario.rules.linear_infantry = bLinear;
@@ -151,8 +151,8 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
         auto Unit = Scenario.units.front();
         Unit.troop = Troop;
         Unit.cavalry = Cavalry;
-        Unit.ranged_weapon = bLinear ? battle::RangedWeapon::Musket : battle::RangedWeapon::None;
-        Unit.archer = bLinear;
+        Unit.ranged_weapon = bMuskets ? battle::RangedWeapon::Musket : battle::RangedWeapon::None;
+        Unit.archer = bMuskets;
         Scenario.units[0] = Unit;
         Unit.id = {11};
         Scenario.units[1] = Unit;
@@ -187,11 +187,15 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
     };
     Check(Order::Wedge, FormationShape::Wedge, {TEXT("high_medieval"), TEXT("livonian_order")}, UnitTroop::Mounted, battle::CavalryClass::Heavy);
     Check(Order::Wedge, FormationShape::Rectangle, {TEXT("ancient"), TEXT("carthage")}, UnitTroop::Mounted, battle::CavalryClass::Light);
-    Check(Order::Square, FormationShape::Square, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true);
+    Check(Order::Square, FormationShape::Square, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true, true);
+    Check(Order::Square, FormationShape::Square, {TEXT("great_northern_war"), TEXT("russia")}, UnitTroop::Infantry, {}, true);
+    Check(Order::OpenOrder, FormationShape::OpenOrder, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true, true);
+    Check(Order::OpenOrder, FormationShape::OpenOrder, {TEXT("napoleonic"), TEXT("russia")}, UnitTroop::Infantry, {}, true, true);
+    Check(Order::OpenOrder, FormationShape::Rectangle, {TEXT("great_northern_war"), TEXT("russia")}, UnitTroop::Infantry, {}, true);
     Check(Order::Testudo, FormationShape::Testudo, {TEXT("ancient"), TEXT("rome")}, UnitTroop::Infantry);
     Check(Order::Testudo, FormationShape::Rectangle, {TEXT("ancient"), TEXT("rome")}, UnitTroop::Spearman);
     Check(Order::Circle, FormationShape::Circle, {TEXT("high_medieval"), TEXT("rus")}, UnitTroop::Spearman);
-    Check(Order::Circle, FormationShape::Rectangle, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true);
+    Check(Order::Circle, FormationShape::Rectangle, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true, true);
     return !HasAnyErrors();
 }
 

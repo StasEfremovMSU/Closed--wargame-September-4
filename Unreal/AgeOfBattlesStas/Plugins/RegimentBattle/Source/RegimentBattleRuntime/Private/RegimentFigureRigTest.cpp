@@ -560,13 +560,35 @@ bool FRegimentKneelingMusketTest::RunTest(const FString&)
         const auto RecoilGrip = Rig.Evaluate(Motion, Firing);
         TestTrue(TEXT("Recoil brings the musket back into the shoulder"),
             ((Grip.GetLocation() - RecoilGrip.GetLocation()) | Forward) > LegLength * .025);
-        Motion.KneelingMusket = .74f;
+        const auto Release = RegimentKneelingMusketPose(.05, 0.f);
+        Motion.KneelingMusket = Release.Kneel;
+        Motion.KneelingMusketAim = Release.Aim;
+        Motion.MusketRecoil = Release.Recoil;
         const auto ReleaseGrip = Rig.Evaluate(Motion, Firing);
         TestTrue(TEXT("The trigger grip is attached at the first displayed release sample"),
             ReleaseGrip.GetLocation().Equals(At(Firing, TEXT("hand_R")), .01));
         TestTrue(TEXT("The support hand reaches under the barrel during the release blend"),
             ((At(Firing, TEXT("hand_L")) - ReleaseGrip.GetLocation()) | Forward) > LegLength * .16);
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentKneelingFireTimingTest, "RegimentBattle.Graphics.KneelingFireTiming",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentKneelingFireTimingTest::RunTest(const FString&)
+{
+    const auto Release = RegimentKneelingMusketPose(.05, 0.f);
+    TestTrue(TEXT("At release the gun is shouldered while the knees are only starting to bend"),
+        Release.Kneel < .08f && Release.Aim > .95f && Release.Recoil > .9f);
+    TestTrue(TEXT("The descent is still in progress at three tenths of a second"),
+        FMath::IsNearlyEqual(RegimentKneelingMusketPose(.30, 0.f).Kneel, .5f));
+    TestTrue(TEXT("The shooter remains fully kneeling through the recovery pause"),
+        RegimentKneelingMusketPose(.65, 0.f).Kneel == 1.f && RegimentKneelingMusketPose(1.75, 0.f).Kneel == 1.f);
+    TestTrue(TEXT("Standing back up takes nearly a second"),
+        FMath::IsNearlyEqual(RegimentKneelingMusketPose(2.25, 0.f).Kneel, .5f));
+    TestEqual(TEXT("The pose returns to the standing carry"), RegimentKneelingMusketPose(2.80, 0.f).Kneel, 0.f);
+    TestEqual(TEXT("A jogging skirmisher keeps the feet under the body"), RegimentKneelingMusketPose(.8, .45f).Kneel, 0.f);
     return !HasAnyErrors();
 }
 

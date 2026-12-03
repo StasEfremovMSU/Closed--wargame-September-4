@@ -92,6 +92,7 @@ struct RegimentState : RegimentSpec {
     bool braced{};
     uint64_t discipline_window_count{};
     Tick discipline_window_until{};
+    Tick breach_rearm_tick{}; // Requires a full unbroken interval before the next penetration check.
     uint32_t ranged_losses{}, melee_losses{}, melee_kills{};
     bool ranged_checked{}, rear_checked{}, retreat_overlap{}, cannot_rally{};
     uint8_t melee_attack_aspects{};

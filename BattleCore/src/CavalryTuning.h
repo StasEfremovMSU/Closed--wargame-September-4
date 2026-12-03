@@ -10,6 +10,10 @@ struct CavalryTuning {
     float shove_scale;
 };
 
+constexpr bool IsHorseCavalry(const UnitSpec &unit) {
+    return unit.troop == UnitTroop::Mounted && unit.platform == BattlePlatform::None;
+}
+
 constexpr CavalryTuning HorseCavalryTuning(const UnitSpec &rider) {
     if (rider.platform != BattlePlatform::None)
         return {1.f, 1.45f, 3.f, 1.f, 1.f};

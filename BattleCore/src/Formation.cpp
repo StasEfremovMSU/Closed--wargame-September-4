@@ -121,6 +121,14 @@ float TestudoSpacing(const FormationSpec &formation) {
                     std::max(.60f * formation.spacing_m, 2.f * formation.body_radius_m + .04f));
 }
 
+float GridSpacing(const FormationSpec &formation) {
+    switch (formation.shape) {
+    case FormationShape::Testudo: return TestudoSpacing(formation);
+    case FormationShape::OpenOrder: return OpenOrderSlotSpacing(formation);
+    default: return formation.spacing_m;
+    }
+}
+
 void SetOutwardSlots(std::vector<Pose> &slots, const FormationSpec &formation, Pose centre,
                      uint32_t count) {
     if (count == 1) {
@@ -186,18 +194,19 @@ void SetFormationSlots(std::vector<Pose> &slots, const FormationSpec &formation,
         return;
     }
     const uint32_t rows = (count - 1) / formation.columns + 1;
-    const float spacing = formation.shape == FormationShape::Testudo ? TestudoSpacing(formation)
-                                                                     : formation.spacing_m;
+    const float spacing = GridSpacing(formation);
+    const float rank_offset = formation.shape == FormationShape::OpenOrder && rows > 1 ? .25f * spacing : 0.f;
     const float free_gap = std::max(0.f, spacing - 2.f * formation.body_radius_m);
     const float rout_gap = routing ? free_gap * .42f : 0.f;
     const float stagger = formation.shape == FormationShape::Rectangle && !routing
         ? free_gap * .4f * formation.slot_stagger : 0.f;
     const float half_depth = float(rows - 1) * .5f * spacing;
-    const float half_width = float(formation.columns - 1) * .5f * spacing;
+    const float half_width = float(formation.columns - 1) * .5f * spacing + rank_offset;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t rank = i / formation.columns;
         float x = (float(rows - 1) * .5f - float(rank)) * spacing;
-        float y = (float(i % formation.columns) - float(formation.columns - 1) * .5f) * spacing;
+        float y = (float(i % formation.columns) - float(formation.columns - 1) * .5f) * spacing +
+                  (rank % 2 ? rank_offset : -rank_offset);
         if (rout_gap > 0.f) {
             // Break the standing alignment within the existing swept footprint and body clearance.
             x = std::clamp(x + ((i + rank) % 2 ? rout_gap : -rout_gap), -half_depth, half_depth);
@@ -230,6 +239,9 @@ bool IsArtilleryBattery(const World &world, const RegimentState &regiment) {
 void OpenSkirmishSpacing(FormationSpec &formation) {
     formation.spacing_m = std::max({formation.spacing_m, 1.8f, 4.f * formation.body_radius_m});
 }
+float OpenOrderSlotSpacing(const FormationSpec &formation) {
+    return std::max({1.8f, 1.5f * formation.spacing_m, 5.f * formation.body_radius_m});
+}
 std::vector<Pose> BuildFormationSlots(const FormationSpec &formation, Pose centre, uint32_t count) {
     std::vector<Pose> slots;
     SetFormationSlots(slots, formation, centre, count);
@@ -253,9 +265,10 @@ FormationFootprint Footprint(const FormationSpec &formation, uint32_t count) {
                 float(rows - 1) * formation.spacing_m + body_width};
     }
     const uint32_t rows = (count - 1) / formation.columns + 1;
-    const float spacing = formation.shape == FormationShape::Testudo ? TestudoSpacing(formation)
-                                                                     : formation.spacing_m;
-    return {(formation.columns - 1) * spacing + body_width, float(rows - 1) * spacing + body_width};
+    const float spacing = GridSpacing(formation);
+    const float extra_width = formation.shape == FormationShape::OpenOrder && rows > 1 ? .5f * spacing : 0.f;
+    return {(formation.columns - 1) * spacing + extra_width + body_width,
+            float(rows - 1) * spacing + body_width};
 }
 
 FormationFootprint Footprint(const RegimentState &r) {
@@ -729,7 +742,7 @@ namespace {
 bool ValidReformShape(FormationSpec s) {
     return s.columns && std::isfinite(s.spacing_m) && s.spacing_m > 0 &&
            std::isfinite(s.body_radius_m) && s.body_radius_m > 0 &&
-           s.shape <= FormationShape::Circle && ValidSlotStagger(s.slot_stagger);
+           s.shape <= FormationShape::OpenOrder && ValidSlotStagger(s.slot_stagger);
 }
 
 FormationSpec EffectiveReform(const World &w, const RegimentState &r, FormationSpec s) {
@@ -1776,10 +1789,21 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 return FindUnit(w, id)->platform == BattlePlatform::ScythedChariot;
             });
             const float wheeling = std::abs(Angle(r.pose.yaw - previous.yaw));
-            if (wheeling > .05f || (wheeling > .0001f && advance <= 0.f) || advance < 0.f ||
+            const float minimum_charge_step = std::max(.5f, std::min(r.speed, lead.speed) *
+                                                               .55f * fatigue_factor) * dt;
+            // Contact freezes the anchor before the front riders are within striking reach.
+            const bool riders_still_closing = locked && r.charge_runup_m > 0.f &&
+                std::ranges::any_of(r.units, [&](UnitId id) {
+                    const auto &rider = *FindUnit(w, id);
+                    return IsHorseCavalry(rider) && IsFormationFrontRank(r, rider) &&
+                        contact->ForwardMovement(rider, Forward(r.pose.yaw)) >= minimum_charge_step;
+                });
+            const bool lost_momentum = IsHorseCavalry(lead) && advance < minimum_charge_step &&
+                !riders_still_closing;
+            if (lost_momentum || wheeling > .05f || (wheeling > .0001f && advance <= 0.f) || advance < 0.f ||
                 TerrainForbidsCharge(previous.position, r.pose.position, w.scenario.obstacles, wheeled))
                 r.charge_runup_m = 0.f;
-            else if (advance > 0.f)
+            else if (advance > 0.f && (!IsHorseCavalry(lead) || !r.melee_engaged))
                 r.charge_runup_m = std::min(12.f, r.charge_runup_m + advance);
         }
         if (regiment_tactics && advance > 0.f && r.order &&

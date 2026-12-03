@@ -2,6 +2,7 @@
 #include "doctest.h"
 #include "battle/Combat.h"
 #include "battle/Formation.h"
+#include "../src/RegimentDiscipline.h"
 
 using namespace battle;
 
@@ -114,6 +115,112 @@ TEST_CASE("combat.a_coherent_cavalry_wedge_adds_shock_to_a_ready_charge") {
     const float loose_line = impact_damage(FormationShape::Rectangle, .65f);
     REQUIRE(loose_line > 0.f);
     CHECK(impact_damage(FormationShape::Wedge, .65f) == doctest::Approx(loose_line));
+}
+
+TEST_CASE("combat.stationary_cavalry_cannot_spend_an_old_runup_in_contact") {
+    auto scenario = MountedDuel(CavalryClass::Heavy);
+    scenario.regiments[0].pose.position.x = 8.9f;
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    riders.cavalry_phase = CavalryPhase::Approach;
+    riders.cavalry_target = {2};
+    riders.charge_runup_m = 8.f;
+    AdvanceFormations(world, .05f);
+    std::vector<BattleEvent> attacks;
+    BuildCombatEvents(world, attacks);
+    CHECK(std::ranges::any_of(attacks, [](const auto &event) { return event.source == UnitId{1}; }));
+    CHECK(std::ranges::none_of(attacks, [](const auto &event) {
+        return event.reason.starts_with("cavalry impact");
+    }));
+}
+
+TEST_CASE("combat.mounted_impact_is_harder_on_loose_foot_than_on_formed_foot") {
+    const auto impact = [](FormationShape shape, bool skirmish, bool disordered) {
+        auto scenario = MountedDuel(CavalryClass::Heavy);
+        scenario.regiments[0].pose.position.x = 8.9f;
+        scenario.units[0].pose = scenario.regiments[0].pose;
+        scenario.units[0].weapon.windup_ticks = 1;
+        scenario.regiments[1].formation.shape = shape;
+        scenario.regiments[1].loose_skirmish = skirmish;
+        auto created = CreateWorld(scenario, 7);
+        REQUIRE(created);
+        auto &world = created.value;
+        auto &riders = world.regiments.front();
+        auto &defenders = world.regiments.back();
+        riders.cavalry_phase = CavalryPhase::Approach;
+        riders.cavalry_target = {2};
+        riders.charge_runup_m = 8.f;
+        defenders.disordered = disordered;
+        std::vector<BattleEvent> attacks;
+        BuildCombatEvents(world, attacks);
+        CommitCombatEvents(world, attacks);
+        REQUIRE(std::ranges::any_of(world.events, [](const auto &event) {
+            return event.source == UnitId{1} && event.kind == EventKind::CavalryImpact;
+        }));
+        UpdateRegimentDiscipline(world);
+        return std::pair{100.f - world.units.back().health, defenders.morale};
+    };
+    const auto [formed_damage, formed_morale] = impact(FormationShape::Rectangle, false, false);
+    const auto [disordered_damage, disordered_morale] = impact(FormationShape::Rectangle, false, true);
+    const auto [skirmish_damage, skirmish_morale] = impact(FormationShape::Rectangle, true, false);
+    const auto [open_damage, open_morale] = impact(FormationShape::OpenOrder, false, false);
+    CHECK(disordered_damage > formed_damage);
+    CHECK(disordered_morale < formed_morale);
+    CHECK(skirmish_damage > formed_damage);
+    CHECK(skirmish_morale < formed_morale);
+    CHECK(open_damage > formed_damage);
+    CHECK(open_morale < formed_morale);
+}
+
+TEST_CASE("combat.an_occupied_square_protects_against_oblique_cavalry_impact") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].formation = {4, 1.1f, .3f, FormationShape::Square};
+    for (auto &unit : scenario.units) {
+        unit.health = 100.f;
+        unit.weapon.damage = 10.f;
+        if (unit.regiment == RegimentId{2})
+            unit.troop = UnitTroop::Mounted;
+    }
+    bool charge = true;
+    bool lethal = false;
+    SUBCASE("first impact") {}
+    SUBCASE("ordinary melee strike") { charge = false; }
+    SUBCASE("fatal hits still absorb part of the charge shock") {
+        lethal = true;
+        scenario.units[12].weapon.damage = 200.f;
+    }
+    const auto impact = [&](bool at_post) {
+        auto created = CreateWorld(scenario, 7);
+        REQUIRE(created);
+        auto &world = created.value;
+        auto &square = world.regiments.front();
+        square.braced = true;
+        auto &target = world.units.front();
+        if (!at_post)
+            target.pose.position.x -= 2.f;
+        auto &rider = world.units[12];
+        rider.pose.position = target.pose.position + Forward(target.slot.yaw + Pi / 3.f) * 1.1f;
+        if (at_post)
+            REQUIRE(ClassifyAttackAspect(world, rider, target) == AttackAspect::Flank);
+        world.attacks.push_back({{world.next_event_id++}, rider.id, target.id, world.tick + 1,
+                                 10.f, true, 1.5f, false, charge});
+        CommitCombatEvents(world, {});
+        UpdateRegimentDiscipline(world);
+        return std::pair{100.f - target.health, square.morale};
+    };
+    const auto [protected_damage, protected_morale] = impact(true);
+    const auto [exposed_damage, exposed_morale] = impact(false);
+    if (lethal) {
+        CHECK(protected_damage == 100.f);
+        CHECK(exposed_damage == 100.f);
+    } else {
+        CHECK(protected_damage < exposed_damage);
+    }
+    CHECK(protected_morale > exposed_morale);
 }
 
 TEST_CASE("combat.light_riders_throw_finite_javelins_and_keep_their_melee_weapon") {

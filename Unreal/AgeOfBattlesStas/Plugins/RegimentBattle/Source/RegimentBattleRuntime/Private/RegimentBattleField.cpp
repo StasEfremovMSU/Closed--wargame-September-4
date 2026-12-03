@@ -6690,11 +6690,11 @@ bool ARegimentBattleField::PresentFrame()
             const auto* Attack = Session->Attacks.Find(Id);
             const bool bLightInfantry = Unit.archer && Unit.regiment && Unit.regiment.value <= MissionRosterCapacity &&
                 Session->bKneelingFireProfiles[Unit.regiment.value - 1];
-            const bool bKneelingCarry = bMusket && !bMounted && !bDagger && !Unit.skirmisher_returning &&
+            const bool bKneelingCarry = bMusket && !bMounted && !bDagger &&
                 Unit.ranged_weapon == battle::RangedWeapon::Musket && Session->EraId == TEXT("napoleonic") &&
-                (bLightInfantry || Unit.skirmisher);
+                (bLightInfantry || Unit.skirmisher || Unit.skirmisher_returning);
             const bool bKneelingShot = bKneelingCarry && Attack && Attack->bProjectile;
-            constexpr double KneelingShotTicks = 14.0;
+            constexpr double KneelingShotTicks = RegimentKneelingMusketDurationSeconds / FRegimentBattlePlayback::StepSeconds;
             const bool bThrustTiming = bPolearm && Attack && Attack->MeleeImpactTick != 0;
             const bool bTelegraphTiming = Attack && Attack->TargetId == Simulation.controlled && Attack->MeleeImpactTick != 0;
             const double WindupTicks = bThrustTiming || bTelegraphTiming
@@ -6752,6 +6752,7 @@ bool ARegimentBattleField::PresentFrame()
             float AttackPhase = 0.f;
             float Windup = 0.f;
             float KneelingMusket = 0.f;
+            float KneelingMusketAim = 0.f;
             float MusketRecoil = 0.f;
             float MountedFirearmAim = 0.f;
             ERegimentStrikeWeapon StrikeWeapon = ERegimentStrikeWeapon::None;
@@ -6787,11 +6788,10 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 if (bKneelingShot && !bAirborne && !bParrying)
                 {
-                    // Releases arrive on the current simulation step, with age one when first presented.
-                    const double Settle = FMath::SmoothStep(-1.0, 2.0, Age);
-                    const double Rise = FMath::SmoothStep(5.0, KneelingShotTicks, Age);
-                    KneelingMusket = float(Settle * (1.0 - Rise));
-                    MusketRecoil = float(1.0 - FMath::SmoothStep(1.0, 5.0, Age));
+                    const auto Pose = RegimentKneelingMusketPose(Age * FRegimentBattlePlayback::StepSeconds, Gait);
+                    KneelingMusket = Pose.Kneel;
+                    KneelingMusketAim = Pose.Aim;
+                    MusketRecoil = Pose.Recoil;
                 }
                 else if (Age < WindupTicks && bThrustTiming)
                     AttackPhase = float(.5 * Age / WindupTicks);
@@ -6804,7 +6804,7 @@ bool ARegimentBattleField::PresentFrame()
                 const FVector AimPosition = Target ? Session->WorldLocation(Target->pose.position, Origin)
                                                    : Attack->Target;
                 const FVector Aim = (AimPosition - Location).GetSafeNormal2D();
-                if (!bMounted && !bFormedSarissa && !Aim.IsNearlyZero())
+                if (!bMounted && !bFormedSarissa && (!bKneelingShot || KneelingMusketAim > 0.f) && !Aim.IsNearlyZero())
                     DesiredFacing = FMath::RadiansToDegrees(FMath::Atan2(Aim.Y, Aim.X));
             }
             if (bShowMountedGun)
@@ -6813,7 +6813,7 @@ bool ARegimentBattleField::PresentFrame()
                 MountedFirearmAim = float(1.0 - .52 * FMath::SmoothStep(3.0, double(RegimentMountedFirearmPoseTicks), Age));
                 MusketRecoil = float(1.0 - FMath::SmoothStep(1.0, 4.0, Age));
             }
-            if (bControlled && !bShowMountedGun && AttackPhase == 0.f && Windup == 0.f && KneelingMusket == 0.f && Session->OfficerSwing)
+            if (bControlled && !bShowMountedGun && AttackPhase == 0.f && Windup == 0.f && KneelingMusketAim == 0.f && Session->OfficerSwing)
             {
                 const auto& Swing = *Session->OfficerSwing;
                 const double Age = Swing.Age(Simulation.tick, 1.0);
@@ -6855,7 +6855,7 @@ bool ARegimentBattleField::PresentFrame()
             Figure->SetWorldTransform(FigureTransform);
             if (Motion)
                 Motion->Sample(FigureTransform, HorseTransform, bNewRich);
-            const bool bPoseIsMoving = Gait > 0.f || AttackPhase > 0.f || Windup > 0.f || KneelingMusket > 0.f ||
+            const bool bPoseIsMoving = Gait > 0.f || AttackPhase > 0.f || Windup > 0.f || KneelingMusketAim > 0.f ||
                 bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0);
             if ((bPoseIsMoving || View.bPoseWasMoving || !View.bPoseInitialized || bWeaponChanged ||
@@ -6878,6 +6878,7 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.StrikeWeapon = StrikeWeapon;
                 Pose.StrikeVariant = StrikeVariant;
                 Pose.KneelingMusket = KneelingMusket;
+                Pose.KneelingMusketAim = KneelingMusketAim;
                 Pose.MusketRecoil = MusketRecoil;
                 Pose.MountedFirearmAim = MountedFirearmAim;
                 Pose.bMountedPistol = bShowMountedGun && MountedFirearm->Kind == ERegimentFirearmKind::Pistol;
@@ -6939,13 +6940,13 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 else if (bGunpowder && !bDagger && View.Weapon.IsValid())
                 {
-                    const auto Forward = bGunSwing || KneelingMusket > 0.f ? Grip.GetRotation().GetAxisZ() : Rig->GetMeshForward();
+                    const auto Forward = bGunSwing || KneelingMusketAim > 0.f ? Grip.GetRotation().GetAxisZ() : Rig->GetMeshForward();
                     const auto GunRotation = FRotationMatrix::MakeFromXZ(Forward, FVector::UpVector).ToQuat();
                     if (bMusket)
                     {
                         View.Weapon->SetRelativeTransform(FTransform(GunRotation, Grip.GetLocation(),
                             FVector(1.0 / View.MeshScale)));
-                        if (KneelingMusket > 0.f && bKneelingShot && Simulation.tick - Attack->StartTick <= FrameTicks)
+                        if (KneelingMusketAim > 0.f && bKneelingShot && Simulation.tick - Attack->StartTick <= FrameTicks)
                         {
                             const FTransform& Gun = View.Weapon->GetComponentTransform();
                             Session->Smoke.PlaceMusketMuzzle(Id, Attack->StartTick + 1,

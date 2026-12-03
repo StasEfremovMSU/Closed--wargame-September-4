@@ -1,5 +1,6 @@
 #include "RegimentDiscipline.h"
 #include "FieldCombat.h"
+#include "LocalMelee.h"
 #include "Routing.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
@@ -53,8 +54,11 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                                                                ? depth : width);
                     const auto &original = world.scenario.units[target - world.units.data()];
                     const float force = std::min(1.f, event.amount / original.health);
-                    const float resistance = defending->braced && event.aspect == AttackAspect::Front
-                                                 ? .25f : 1.f;
+                    const bool resisted = defending->formation.shape == FormationShape::Square &&
+                        attacker->platform == BattlePlatform::None
+                        ? event.reason.starts_with(CavalryImpactAbsorbedBySquare)
+                        : defending->braced && event.aspect == AttackAspect::Front;
+                    const float resistance = resisted ? .25f : 1.f;
                     pressure.cavalry_disruption += 1.35f * force * resistance / float(exposed);
                 }
             }
@@ -171,6 +175,83 @@ void CollectRetreats(const World &world, std::vector<Pressure> &pressures) {
     }
 }
 
+bool FormedFootSoldier(const UnitState &unit) {
+    return unit.alive && unit.control == ControlMode::FormationControlled &&
+           unit.troop != UnitTroop::Mounted && unit.platform == BattlePlatform::None &&
+           !unit.skirmisher && !unit.skirmisher_returning;
+}
+
+bool ColumnInsideLine(const World &world, const RegimentState &line) {
+    const bool open = line.formation.shape == FormationShape::OpenOrder;
+    if (!world.scenario.rules.linear_infantry || !world.scenario.rules.local_melee ||
+        (!open && !IsLinearFiringLine(line)) || !line.melee_engaged || line.panic)
+        return false;
+    const auto *column = FindRegiment(world, line.melee_opponent);
+    if (!column || column->team == line.team || column->panic || column->loose_skirmish ||
+        column->formation.shape != FormationShape::Rectangle ||
+        column->units.size() / column->formation.columns < 3)
+        return false;
+
+    const auto forward = Forward(line.pose.yaw);
+    const auto right = Right(line.pose.yaw);
+    if (Dot(forward, Forward(column->pose.yaw)) > -.5f)
+        return false;
+    const float spacing = open ? OpenOrderSlotSpacing(line.formation) : line.formation.spacing_m;
+    const auto size = Footprint(line);
+    const float front = size.depth_m * .5f - line.formation.body_radius_m;
+    const float clearance = line.formation.body_radius_m + column->formation.body_radius_m + .04f;
+
+    struct File { float lateral, depth; };
+    std::vector<File> frontage;
+    for (const auto id : line.units) {
+        const auto &unit = *FindUnit(world, id);
+        if (!FormedFootSoldier(unit) || unit.slot_index >= line.formation.columns)
+            continue;
+        const auto offset = unit.pose.position - line.pose.position;
+        const float depth = Dot(offset, forward);
+        if (std::abs(depth - front) <= spacing)
+            frontage.push_back({Dot(offset, right), depth});
+    }
+    if (frontage.size() < 2)
+        return false;
+    std::ranges::sort(frontage, {}, &File::lateral);
+
+    const float column_spacing = column->formation.spacing_m;
+    for (const auto id : column->units) {
+        const auto &unit = *FindUnit(world, id);
+        if (!FormedFootSoldier(unit) || !IsFormationFrontRank(*column, unit))
+            continue;
+        const auto offset = unit.pose.position - line.pose.position;
+        const float depth = Dot(offset, forward);
+        if (depth < -size.depth_m * .5f - spacing || depth > front + spacing)
+            continue;
+        const float lateral = Dot(offset, right);
+        const auto next = std::ranges::upper_bound(frontage, lateral, {}, &File::lateral);
+        if (next == frontage.begin() || next == frontage.end())
+            continue; // An advance around the end of the line is a flank, not a breach.
+        const auto &left = *(next - 1);
+        const auto &right_file = *next;
+        if (lateral - left.lateral < clearance || right_file.lateral - lateral < clearance)
+            continue;
+        const float crossing = std::lerp(left.depth, right_file.depth,
+            (lateral - left.lateral) / (right_file.lateral - left.lateral));
+        if (depth > crossing - .3f * spacing)
+            continue;
+        if (std::ranges::any_of(column->units, [&](UnitId support_id) {
+            const auto &support = *FindUnit(world, support_id);
+            if (!FormedFootSoldier(support) || IsFormationFrontRank(*column, support))
+                return false;
+            const auto delta = support.pose.position - unit.pose.position;
+            const float distance = Dot(delta, forward);
+            return distance >= crossing - depth && distance <= 2.5f * column_spacing &&
+                   std::abs(Dot(delta, right)) <= column_spacing &&
+                   UnitTerrainLimit(world, unit.pose.position, support.pose.position, .002f) >= 1.f;
+        }))
+            return true;
+    }
+    return false;
+}
+
 void Emit(World &world, const RegimentState &regiment, std::string reason,
           EventKind kind = EventKind::OrderChanged) {
     world.events.push_back({{world.next_event_id++},
@@ -271,20 +352,30 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
 void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &pressure) {
     const auto staff = GetStaffEffects(world, regiment);
     const auto count = regiment.units.size();
-    const float steadiness = 1.f - .15f * staff.leadership - .2f * staff.standard;
+    const bool open = regiment.formation.shape == FormationShape::OpenOrder;
+    const bool inside_line = ColumnInsideLine(world, regiment);
+    const bool new_breach = inside_line && world.tick >= regiment.breach_rearm_tick;
+    if (inside_line)
+        regiment.breach_rearm_tick = std::min(world.tick, std::numeric_limits<Tick>::max() - DisciplineWindowTicks) +
+                                     DisciplineWindowTicks;
+    else if (world.tick >= regiment.breach_rearm_tick)
+        regiment.breach_rearm_tick = 0;
+    const float steadiness = open ? 1.f : 1.f - .15f * staff.leadership - .2f * staff.standard;
     const bool retreat_through = pressure.retreat_size >= count;
     const float disruption = retreat_through ? .35f * TickSeconds : 0.f;
     const float cavalry_disruption = std::min(.55f, pressure.cavalry_disruption);
     regiment.morale = std::max(0.f, regiment.morale -
-        (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness);
+        (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness -
+        (new_breach ? .30f : 0.f));
     const float shell_shock = std::min(4u, pressure.artillery_shots) * .06f;
     regiment.cohesion = std::max(0.f, regiment.cohesion - pressure.cohesion -
-                                     disruption - shell_shock - cavalry_disruption);
+                                     disruption - shell_shock - cavalry_disruption - (new_breach ? .48f : 0.f));
     regiment.artillery_pressure = std::min(1.f, std::max(0.f, regiment.artillery_pressure - .25f * TickSeconds) +
                                                std::min(4u, pressure.artillery_shots) * .24f);
+    const float panic_fraction = open ? world.scenario.rules.panic_fraction : staff.panic_fraction;
     const bool fresh_attrition =
         pressure.casualties &&
-        double(count) < double(regiment.initial_count) * double(staff.panic_fraction);
+        double(count) < double(regiment.initial_count) * double(panic_fraction);
     if (!regiment.discipline_window_until) {
         regiment.discipline_window_until = world.tick + DisciplineWindowTicks;
         regiment.discipline_window_count = count + pressure.casualties;
@@ -295,8 +386,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     regiment.melee_attack_aspects |= pressure.melee_aspects;
     const bool encircled = regiment.melee_attack_aspects == (FrontAttack | RearAttack) &&
                             (pressure.melee_aspects || regiment.melee_engaged);
-    const float resolve = std::clamp(.65f + .15f * (regiment.morale - 1.f) +
-        .15f * staff.leadership + .05f * staff.standard, 0.f, .95f);
+    const float leadership_resolve = open ? 0.f : .15f * staff.leadership + .05f * staff.standard;
+    const float resolve = std::clamp(.65f + .15f * (regiment.morale - 1.f) + leadership_resolve, 0.f, .95f);
     bool fails = false;
     std::string_view cause;
     const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason) {
@@ -319,6 +410,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         regiment.rear_checked = true;
         check(true, .15f, 0x52454152ull, "panic: attacked from the rear");
     }
+    check(new_breach, .45f, 0x425245414348ull, "panic: enemy column broke through the line");
     check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander");
     if (check(pressure.army_commander_lost, .10f, 0x41524d59ull,
               "panic: lost the army commander"))
@@ -356,8 +448,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
             return;
         }
         const float escape_length = Length(pressure.escape);
-        regiment.rout_direction = escape_length > .1f ? pressure.escape * (1.f / escape_length) :
-                                                        Vec3{};
+        regiment.rout_direction = escape_length > .1f ? pressure.escape * (1.f / escape_length)
+            : new_breach ? Forward(regiment.pose.yaw) * -1.f : Vec3{};
         command::WakeCommandForPanicChange(world, regiment.id);
         regiment.calm_counter = 0;
         regiment.cohesion = std::min(regiment.cohesion, .38f);
@@ -368,7 +460,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         Emit(world, regiment, cause.empty() ? "panic: withdraw to rally point" : std::string(cause));
     }
 
-    const bool undisturbed = !retreat_through && !regiment.melee_engaged &&
+    const bool undisturbed = !inside_line && !retreat_through && !regiment.melee_engaged &&
                              regiment.last_damage_tick <= world.tick;
     if (regiment.panic) {
         if (regiment.individual_routing && !regiment.rout_to_rally &&
@@ -434,7 +526,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
              retreat_through ? "formation disordered: allied retreat"
              : pressure.artillery_shots ? "formation disordered: artillery fire"
              : cavalry_disruption > 0.f ? "formation disordered: cavalry impact"
-                                        : "formation disordered: combat shock");
+             : new_breach ? "formation disordered: enemy column broke through the line"
+                          : "formation disordered: combat shock");
     } else if (regiment.disordered && !regiment.panic && regiment.cohesion >= ReformThreshold) {
         regiment.disordered = false;
         Emit(world, regiment, "formation reformed", EventKind::FormationReformed);

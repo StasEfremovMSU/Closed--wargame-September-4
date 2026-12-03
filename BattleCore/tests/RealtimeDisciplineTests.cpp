@@ -27,6 +27,65 @@ Scenario ImpactScenario(Vec3 attacker) {
 }
 } // namespace
 
+TEST_CASE("combat.a_formed_column_that_enters_a_gap_between_live_flanks_shocks_the_line_once") {
+    auto scenario = test::Duel(12);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.linear_infantry = true;
+    scenario.regiments[0].pose = {};
+    scenario.regiments[0].formation = {6, 1.2f, .3f};
+    scenario.regiments[1].pose.position.x = 2.4f;
+    scenario.regiments[1].formation = {2, 1.2f, .3f};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &line = world.regiments.front();
+    line.melee_engaged = true;
+    line.melee_opponent = RegimentId{2};
+    auto &column = world.regiments.back();
+    for (auto id : column.units)
+        FindUnit(world, id)->pose.position.x += 3.f; // The order and regiment anchor stay the same.
+    UpdateRegimentDiscipline(world);
+    CHECK(line.morale == 1.f);
+    for (auto id : column.units)
+        FindUnit(world, id)->pose = FindUnit(world, id)->slot;
+    SUBCASE("intact front files at the pass") {
+        UpdateRegimentDiscipline(world);
+        CHECK(line.morale == 1.f);
+    }
+    SUBCASE("a real interior opening") {
+        for (auto id : {UnitId{3}, UnitId{4}}) {
+            auto &fallen = *FindUnit(world, id);
+            fallen.alive = false;
+            fallen.control = ControlMode::Dead;
+            fallen.health = 0.f;
+            std::erase(line.units, id);
+        }
+        bool holds = false;
+        SUBCASE("the line breaks under the shock") {}
+        SUBCASE("a line that holds takes the shock only once") {
+            world.seed = 8;
+            holds = true;
+        }
+        ++world.tick;
+        UpdateRegimentDiscipline(world);
+        CHECK(line.morale < .85f);
+        CHECK(line.cohesion < .8f);
+        CHECK(line.panic != holds);
+        if (!holds) {
+            CHECK(std::ranges::any_of(world.events, [](const BattleEvent &event) {
+                return event.reason == "panic: enemy column broke through the line";
+            }));
+        }
+        const float after_breach = line.morale;
+        for (int tick = 0; tick < 45; ++tick) {
+            ++world.tick;
+            UpdateRegimentDiscipline(world);
+        }
+        CHECK(line.morale == after_breach);
+    }
+}
+
 TEST_CASE("combat.rear_shock_can_break_an_intact_regiment") {
     auto front = CreateWorld(ImpactScenario({1, 0, 0}), 42);
     auto flank = CreateWorld(ImpactScenario({0, 1, 0}), 42);

@@ -178,6 +178,13 @@ bool ChargeReady(const World &world, const RegimentState &regiment, const UnitSt
                                  world.scenario.obstacles, chariot);
 }
 
+bool SquareResistsCavalry(const RegimentState &regiment, const UnitState &rider,
+                         const UnitState &defender) {
+    return regiment.formation.shape == FormationShape::Square && regiment.braced &&
+        !regiment.panic && !regiment.disordered && IsAtFormationPost(regiment, defender) &&
+        Dot(rider.pose.position - defender.pose.position, Forward(defender.slot.yaw)) > 0.f;
+}
+
 void RegisterCharge(World &world, RegimentState &regiment) {
     if (regiment.cavalry_phase != CavalryPhase::Approach)
         return;
