@@ -16,6 +16,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HAL/PlatformProcess.h"
 #include "InputCoreTypes.h"
+#include "Internationalization/Regex.h"
 #include "Misc/Char.h"
 #include "Misc/Paths.h"
 #include "Styling/CoreStyle.h"
@@ -346,7 +347,7 @@ FText PlayerBriefing(const FMissionPreset& Preset)
 FText OpeningBriefing(const FMissionPreset& Preset)
 {
     if (Preset.StartsInBattle())
-        return LOCTEXT("DirectOpeningBrief", "Начало на позициях. Управление офицерами доступно сразу.");
+        return FText::GetEmpty();
     return LOCTEXT("MarchOpeningBrief", "Марш → уточнение приказов → бой. Задавайте маршруты с начала марша. После обнаружения противника движение приостановится.");
 }
 
@@ -361,6 +362,35 @@ FText BriefingStrength(const FMissionPreset& Preset)
     return FText::Format(LOCTEXT("ScenarioStrength", "Численность в игре · {0} фигур с командным составом"),
         FText::AsNumber(Preset.FigureTarget > 0 ? Preset.FigureTarget :
             MissionFigureCount(Preset.Roster, Preset.Era.IsSet())));
+}
+
+FText BriefingHistory(const FMissionPreset& Preset)
+{
+    if (!Preset.IsReadOnly())
+        return FText::FromString(Preset.Briefing);
+
+    // Source access dates are editorial notes. Leave the historical dates and narrative intact.
+    static const FRegexPattern AccessDate(TEXT(
+        "(?m)(?:^[\\t ]*|[\\t ]+)(?:Источники (?:сверены|просмотрены)|Источник свер[её]н) [^\\r\\n]*?\\.(?=\\s|$)"));
+    FRegexMatcher Matches(AccessDate, Preset.Briefing);
+    FString History;
+    int32 Start = 0;
+    while (Matches.FindNext())
+    {
+        History += Preset.Briefing.Mid(Start, Matches.GetMatchBeginning() - Start);
+        Start = Matches.GetMatchEnding();
+    }
+    History += Preset.Briefing.Mid(Start);
+    History.ReplaceInline(TEXT("\r"), TEXT(""));
+    while (History.ReplaceInline(TEXT("\n\n\n"), TEXT("\n\n")) > 0) {}
+    return FText::FromString(History.TrimStartAndEnd());
+}
+
+TSharedRef<SWidget> MakeBriefingHistory(TAttribute<FText> Text)
+{
+    return SNew(STextBlock).Text(Text).ColorAndOpacity(Ink)
+        .Font(FCoreStyle::GetDefaultFontStyle("Regular", 18))
+        .LineHeightPercentage(1.19f).AutoWrapText(true);
 }
 
 TSharedRef<SWidget> MakeBriefingMaps(const TOptional<FMissionAuthoringPreview>* Preview)
@@ -843,7 +873,7 @@ void SRegimentMissionHud::Construct(const FArguments& InArgs)
             ]
         ]
     ];
-    RefreshBriefingSources();
+    RefreshScenarioBriefing();
 }
 
 void SRegimentMissionHud::ShowModuleMenu()
@@ -1060,7 +1090,7 @@ void SRegimentMissionHud::ResetScenarioPreview()
 {
     ScenarioPreview.Reset();
     PreviewId.Invalidate();
-    RefreshBriefingSources();
+    RefreshScenarioBriefing();
 }
 
 void SRegimentMissionHud::RefreshPresetOptions()
@@ -1198,7 +1228,7 @@ FReply SRegimentMissionHud::PreviewScenario(FMissionPresetListItem Option)
 
     ScenarioPreview = MoveTemp(Preview);
     PreviewId = Option.Id;
-    RefreshBriefingSources();
+    RefreshScenarioBriefing();
     PlayMenuSound(World, EMenuSound::Click);
     return FReply::Handled();
 }
@@ -1408,7 +1438,7 @@ void SRegimentMissionHud::SetSetupStep(ESetupStep Step)
     {
         SetupStep = Step;
         if (SetupStep == ESetupStep::Scenario)
-            RefreshBriefingSources();
+            RefreshScenarioBriefing();
         else
             Invalidate(EInvalidateWidgetReason::Layout);
     }
@@ -1700,10 +1730,6 @@ static void FillBriefingSources(const TSharedPtr<SVerticalBox>& BriefingSources,
     if (!BriefingSources)
         return;
     BriefingSources->ClearChildren();
-    if (Sources.IsEmpty())
-        return;
-    BriefingSources->AddSlot().AutoHeight().Padding(0, 10, 0, 6)
-    [MakeText(LOCTEXT("BriefingSources", "Источники"), 15, FSlateColor(Brass), true)];
     for (const FString& Source : Sources)
     {
         const FText UrlText = FText::FromString(Source);
@@ -1729,15 +1755,25 @@ static void FillBriefingSources(const TSharedPtr<SVerticalBox>& BriefingSources,
                 .OnNavigate_Lambda([Source] { FPlatformProcess::LaunchURL(*Source, nullptr, nullptr); })
             ];
         }
-        else
-        {
-            BriefingSources->AddSlot().AutoHeight()
-            [MakeText(UrlText, 13, FSlateColor(Muted))];
-        }
     }
 }
 
-void SRegimentMissionHud::RefreshBriefingSources()
+static TSharedRef<SWidget> MakeBriefingSources(TSharedPtr<SExpandableArea>& Area, TSharedPtr<SVerticalBox>& Links)
+{
+    using namespace MissionHudSlate;
+    return SAssignNew(Area, SExpandableArea)
+        .InitiallyCollapsed(true)
+        .Visibility_Lambda([&Links]
+        {
+            return Links && Links->GetChildren()->Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed;
+        })
+        .HeaderContent()
+        [MakeText(LOCTEXT("BriefingSources", "Источники"), 14, FSlateColor(Brass), true)]
+        .BodyContent()
+        [SAssignNew(Links, SVerticalBox)];
+}
+
+void SRegimentMissionHud::RefreshScenarioBriefing()
 {
     const auto& Preset = PreviewedPreset();
     ScenarioBriefingMap.Reset();
@@ -1746,7 +1782,12 @@ void SRegimentMissionHud::RefreshBriefingSources()
         FText Error;
         ScenarioBriefingMap = BuildMissionAuthoringPreview(Preset, Error);
     }
+    ScenarioBriefingHistory = MissionHudSlate::BriefingHistory(Preset);
     FillBriefingSources(BriefingSources, Preset.Sources);
+    if (ScenarioSourcesArea)
+        ScenarioSourcesArea->SetExpanded(false);
+    if (ScenarioBriefingScroll)
+        ScenarioBriefingScroll->ScrollToStart();
     Invalidate(EInvalidateWidgetReason::Layout);
 }
 
@@ -1756,9 +1797,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioStep()
     return SNew(SHorizontalBox)
         + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 17, 0)
         [
-            SNew(SBox).WidthOverride(215.f)[MakeScenarioEras()]
+            SNew(SBox).WidthOverride(196.f)[MakeScenarioEras()]
         ]
-        + SHorizontalBox::Slot().FillWidth(.92f).Padding(0, 0, 16, 0)
+        + SHorizontalBox::Slot().FillWidth(.76f).Padding(0, 0, 16, 0)
         [
             SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 9)
@@ -1783,11 +1824,11 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioStep()
                 [SAssignNew(ScenarioList, SVerticalBox)]
             ]
         ]
-        + SHorizontalBox::Slot().FillWidth(1.08f)
+        + SHorizontalBox::Slot().FillWidth(1.24f)
         [
-            SNew(SBorder).BorderImage(&AtlasBriefing).Padding(FMargin(17, 15))
+            SNew(SBorder).BorderImage(&AtlasBriefing).Padding(FMargin(22, 16))
             [
-                SNew(SScrollBox)
+                SAssignNew(ScenarioBriefingScroll, SScrollBox)
                 + SScrollBox::Slot().Padding(0, 0, 12, 12)
                 [
                     SNew(STextBlock)
@@ -1802,6 +1843,15 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioStep()
                 [MakeText(LOCTEXT("ScenarioGoal", "Ваша цель"), 17, FSlateColor(Ink), true)]
                 + SScrollBox::Slot().Padding(0, 0, 12, 8)
                 [Readout(TAttribute<FText>::CreateLambda([this] { return MissionInstruction(PreviewedPreset()); }))]
+                + SScrollBox::Slot().Padding(0, 5, 12, 14)
+                [
+                    SNew(SBox)
+                    .Visibility_Lambda([this]
+                    {
+                        return ScenarioBriefingHistory.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+                    })
+                    [MakeBriefingHistory(TAttribute<FText>::CreateLambda([this] { return ScenarioBriefingHistory; }))]
+                ]
                 + SScrollBox::Slot().Padding(0, 0, 12, 7)
                 [
                     SNew(SExpandableArea)
@@ -1816,22 +1866,31 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioStep()
                     .BodyContent()
                     [Readout(GoalDescription(EMissionGoal::Eliminate))]
                 ]
-                + SScrollBox::Slot().Padding(0, 0, 12, 5)
+                + SScrollBox::Slot().Padding(0, 0, 12, 8)
                 [
-                    SNew(SBox).Visibility_Lambda([this]
-                        { return PreviewedPreset().IsReadOnly() ? EVisibility::Collapsed : EVisibility::Visible; })
+                    SNew(SVerticalBox)
+                    .Visibility_Lambda([this]
+                    {
+                        return PreviewedPreset().IsReadOnly() ? EVisibility::Collapsed : EVisibility::Visible;
+                    })
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
                     [Readout(TAttribute<FText>::CreateLambda([this] { return BriefingField(PreviewedPreset()); }))]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [Readout(TAttribute<FText>::CreateLambda([this] { return BriefingStrength(PreviewedPreset()); }))]
                 ]
-                + SScrollBox::Slot().Padding(0, 0, 12, 5)
-                [Readout(TAttribute<FText>::CreateLambda([this] { return BriefingStrength(PreviewedPreset()); }))]
                 + SScrollBox::Slot().Padding(0, 0, 12, 10)
-                [Readout(TAttribute<FText>::CreateLambda([this] { return OpeningBriefing(PreviewedPreset()); }))]
-                + SScrollBox::Slot().Padding(0, 0, 12, 14)
-                [Readout(TAttribute<FText>::CreateLambda([this] { return FText::FromString(PreviewedPreset().Briefing); }))]
+                [
+                    SNew(SBox)
+                    .Visibility_Lambda([this]
+                    {
+                        return PreviewedPreset().StartsInBattle() ? EVisibility::Collapsed : EVisibility::Visible;
+                    })
+                    [Readout(TAttribute<FText>::CreateLambda([this] { return OpeningBriefing(PreviewedPreset()); }))]
+                ]
                 + SScrollBox::Slot().Padding(0, 4, 0, 14)
                 [MakeBriefingMaps(&ScenarioBriefingMap)]
                 + SScrollBox::Slot()
-                [SAssignNew(BriefingSources, SVerticalBox)]
+                [MakeBriefingSources(ScenarioSourcesArea, BriefingSources)]
             ]
         ];
 }
@@ -2576,8 +2635,13 @@ FReply SRegimentMissionHud::PreviewCampaignStage(int32 Campaign, int32 Mission)
     CampaignMission = Mission;
     FText Error;
     CampaignBriefingMap = BuildMissionAuthoringPreview(Preview, Error);
+    CampaignBriefingHistory = MissionHudSlate::BriefingHistory(Preview);
     CampaignPreview = MoveTemp(Preview);
     FillBriefingSources(CampaignSources, CampaignPreview->Sources);
+    if (CampaignSourcesArea)
+        CampaignSourcesArea->SetExpanded(false);
+    if (CampaignBriefingScroll)
+        CampaignBriefingScroll->ScrollToStart();
     CampaignScreen->SetActiveWidgetIndex(1);
     if (CampaignLaunchButton)
         return FReply::Handled().SetUserFocus(CampaignLaunchButton.ToSharedRef(), EFocusCause::SetDirectly);
@@ -2609,9 +2673,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignBriefing()
             + SVerticalBox::Slot().FillHeight(1.f)
             [
                 SNew(SHorizontalBox)
-                + SHorizontalBox::Slot().FillWidth(.93f).Padding(0, 0, 18, 0)
+                + SHorizontalBox::Slot().FillWidth(1.16f).Padding(0, 0, 18, 0)
                 [
-                    SNew(SScrollBox)
+                    SAssignNew(CampaignBriefingScroll, SScrollBox)
                     + SScrollBox::Slot().Padding(0, 0, 0, 10)
                     [
                         SNew(SBorder).BorderImage(&CampaignPlate).Padding(FMargin(14, 11))
@@ -2621,18 +2685,22 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignBriefing()
                     + SScrollBox::Slot().Padding(0, 0, 0, 8)
                     [Readout(TAttribute<FText>::CreateLambda([this]
                         { return CampaignPreview ? PlayerBriefing(*CampaignPreview) : FText::GetEmpty(); }))]
-                    + SScrollBox::Slot().Padding(0, 0, 0, 13)
-                    [Readout(TAttribute<FText>::CreateLambda([this]
-                        { return CampaignPreview ? OpeningBriefing(*CampaignPreview) : FText::GetEmpty(); }))]
-                    + SScrollBox::Slot().Padding(0, 0, 0, 12)
-                    [Readout(TAttribute<FText>::CreateLambda([this]
-                        { return CampaignPreview ? FText::FromString(CampaignPreview->Briefing) : FText::GetEmpty(); }))]
-                    + SScrollBox::Slot().Padding(0, 0, 0, 12)
-                    [Readout(TAttribute<FText>::CreateLambda([this]
-                        { return CampaignPreview ? BriefingStrength(*CampaignPreview) : FText::GetEmpty(); }))]
-                    + SScrollBox::Slot()[SAssignNew(CampaignSources, SVerticalBox)]
+                    + SScrollBox::Slot().Padding(0, 4, 10, 12)
+                    [MakeBriefingHistory(TAttribute<FText>::CreateLambda([this] { return CampaignBriefingHistory; }))]
+                    + SScrollBox::Slot().Padding(0, 0, 10, 12)
+                    [
+                        SNew(SBox)
+                        .Visibility_Lambda([this]
+                        {
+                            return CampaignPreview && !CampaignPreview->StartsInBattle()
+                                ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                        [Readout(TAttribute<FText>::CreateLambda([this]
+                            { return CampaignPreview ? OpeningBriefing(*CampaignPreview) : FText::GetEmpty(); }))]
+                    ]
+                    + SScrollBox::Slot()[MakeBriefingSources(CampaignSourcesArea, CampaignSources)]
                 ]
-                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Top)
+                + SHorizontalBox::Slot().FillWidth(.84f).VAlign(VAlign_Top)
                 [MakeBriefingMaps(&CampaignBriefingMap)]
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 8)

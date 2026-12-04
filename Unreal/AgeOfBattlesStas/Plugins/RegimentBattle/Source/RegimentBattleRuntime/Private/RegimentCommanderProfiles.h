@@ -1,7 +1,8 @@
 #pragma once
 
 #include "Containers/UnrealString.h"
-#include "Internationalization/Text.h"
+#include "Containers/Array.h"
+#include "RegimentCommanderTraits.h"
 THIRD_PARTY_INCLUDES_START
 #include "battle/Types.h"
 THIRD_PARTY_INCLUDES_END
@@ -16,7 +17,7 @@ struct FCommanderCard
 {
     FString Name;
     FString RoleIcon;
-    FText Effects;
+    TArray<FRegimentCommanderTrait> Traits;
     FText TacticalSkill;
     UTexture2D* Portrait = nullptr;
 };
