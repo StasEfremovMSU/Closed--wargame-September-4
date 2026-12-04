@@ -9,13 +9,14 @@ Profile MedievalProfile(MarchTerrain terrain) {
     case MarchTerrain::Fraustadt: {
         // The Swedish left crosses ice near Geyersdorf. The field between the villages is open.
         static constexpr Obstacle areas[] = {
-            {-.41f, -.74f, .13f, -.47f, false, Feature::Ford},
-            {-.08f, -.85f, .22f, -.74f, false, Feature::Ford},
+            {-1.f, -.745f, -.60f, -.655f, false, Feature::Ford},
+            {-.60f, -.725f, -.23f, -.625f, false, Feature::Ford},
+            {-.23f, -.737f, .09f, -.633f, false, Feature::Ford},
+            {.09f, -.765f, .32f, -.657f, false, Feature::Ford},
+            {.32f, -.787f, .50f, -.678f, false, Feature::Ford},
             {.11f, -.82f, .51f, -.58f, false, Feature::Marsh},
             {-.18f, -.92f, .66f, -.87f, false, Feature::Road},
             {-.49f, .77f, .70f, .82f, false, Feature::Road},
-            {.21f, .70f, .50f, .76f, false, Feature::PloughedField},
-            {.51f, .60f, .87f, .75f, false, Feature::PloughedField},
             {.44f, -.98f, .79f, -.87f, false, Feature::Forest},
             {.62f, -.84f, .97f, -.67f, false, Feature::Forest},
         };

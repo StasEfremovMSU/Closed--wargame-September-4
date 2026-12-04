@@ -806,3 +806,53 @@ TEST_CASE("terrain.narva_has_a_connected_river_and_three_dry_approaches") {
     for (const float y : {-53.f, 53.f})
         CHECK(navigation.CanTraverse({{38.f, y, 0.f}, Pi}, {{7.f, y, 0.f}, Pi}, {20.f, 12.f}));
 }
+
+TEST_CASE("terrain.fraustadt_frozen_crossing_reaches_the_wetland_without_a_dry_gap") {
+    using namespace battle;
+    const MarchField field{790, 510};
+    const auto areas = MarchTerrainAreas(MarchTerrain::Fraustadt, field);
+    auto ice = areas;
+    std::erase_if(ice, [](const Obstacle &area) { return area.feature != TerrainFeature::Ford; });
+    std::ranges::sort(ice, {}, &Obstacle::min_x);
+    REQUIRE(ice.size() > 1);
+    CHECK(ice.front().min_x == -field.HalfWidth());
+    CHECK(ice.back().max_x >= .40f * field.HalfWidth());
+    for (size_t i = 1; i < ice.size(); ++i) {
+        CHECK(ice[i].min_x <= ice[i - 1].max_x);
+        CHECK(std::min(ice[i].max_y, ice[i - 1].max_y) > std::max(ice[i].min_y, ice[i - 1].min_y));
+    }
+}
+
+TEST_CASE("terrain.pratzen_road_reaches_the_ford_without_flooding_the_villages") {
+    using namespace battle;
+    const MarchField field{790, 510};
+    const auto areas = MarchTerrainAreas(MarchTerrain::Austerlitz, field);
+    auto route = areas;
+    std::erase_if(route, [](const Obstacle &area) { return area.feature != TerrainFeature::Road; });
+    std::ranges::sort(route, {}, &Obstacle::min_x);
+    REQUIRE(route.size() > 1);
+    CHECK(route.front().min_x == -field.HalfWidth());
+    CHECK(route.back().max_x == field.HalfWidth());
+    bool crosses_ford = false;
+    for (size_t i = 0; i < route.size(); ++i) {
+        const auto &road = route[i];
+        if (i > 0) {
+            CHECK(road.min_x == route[i - 1].max_x);
+            CHECK(std::min(road.max_y, route[i - 1].max_y) > std::max(road.min_y, route[i - 1].min_y));
+        }
+        for (const auto &water : areas) {
+            if (water.feature == TerrainFeature::Ford && road.min_x <= water.min_x && road.max_x >= water.max_x &&
+                road.min_y > water.min_y && road.max_y < water.max_y)
+                crosses_ford = true;
+        }
+    }
+    CHECK(crosses_ford);
+    for (const auto &area : areas) {
+        if (area.feature != TerrainFeature::Barrier)
+            continue;
+        for (const auto &water : areas)
+            if (water.feature == TerrainFeature::River || water.feature == TerrainFeature::Ford)
+                CHECK((area.min_x >= water.max_x || area.max_x <= water.min_x ||
+                       area.min_y >= water.max_y || area.max_y <= water.min_y));
+    }
+}

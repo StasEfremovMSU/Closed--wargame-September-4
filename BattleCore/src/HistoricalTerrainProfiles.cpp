@@ -19,13 +19,18 @@ Profile RevisedRelief(MarchTerrain terrain) {
         {-.141f, .28f, -.093f, .45f, false, T::Ford},
         {-.129f, .45f, -.097f, .85f, false, T::River},
         {-.143f, .85f, -.090f, 1.f, false, T::Ford},
-        {-.180f, -.49f, -.149f, -.41f, true, T::Barrier},
-        {-.212f, -.42f, -.173f, -.35f, true, T::Barrier},
-        {-.110f, .54f, -.066f, .63f, true, T::Barrier},
-        {.12f, .67f, .51f, .71f, false, T::Road},
+        {-.198f, -.49f, -.167f, -.41f, true, T::Barrier},
+        {-.232f, -.42f, -.193f, -.35f, true, T::Barrier},
+        {-.081f, .54f, -.037f, .63f, true, T::Barrier},
+        // The road ascends from the valley crossing onto the plateau.
+        {-1.f, .300f, -.60f, .360f, false, T::Road},
+        {-.60f, .318f, -.29f, .378f, false, T::Road},
+        {-.29f, .338f, .075f, .396f, false, T::Road},
+        {.075f, .370f, .38f, .428f, false, T::Road},
+        {.38f, .414f, .67f, .472f, false, T::Road},
+        {.67f, .450f, 1.f, .508f, false, T::Road},
         {.36f, .75f, .42f, .83f, true, T::Barrier},
         {.46f, .78f, .94f, 1.f, false, T::River},
-        {-.76f, -.66f, -.35f, -.43f, false, T::PloughedField},
     };
     static constexpr HeightLobe pratzen_height[] = {
         {.215f, -.12f, .43f, .72f, 24.f},
