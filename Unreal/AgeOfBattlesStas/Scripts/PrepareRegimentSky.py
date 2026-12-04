@@ -26,13 +26,18 @@ Sky += SunGlow * (2.3 * smoothstep(0.99975, 0.99994, TowardSun));
 
 if (Ray.z > 0.0)
 {
-    // Perspective-stretch cloud texture toward the horizon and mix in a finer layer.
-    float2 UV = Ray.xy * (0.20 / (Height + 0.21)) + CloudLayout.zw;
+    // Stereographic projection maps the upper hemisphere to a disk without an azimuth seam.
+    float2 Disk = Ray.xy / (1.0 + Height);
+    // The mask tiles horizontally. Keep both samples inside its vertical edges.
+    float Phase = 0.18 * (CloudLayout.w - 0.5);
+    float2 UV = Disk * float2(0.62, 0.32) + float2(CloudLayout.z, 0.52 + Phase);
+    float2 DetailUV = float2(Disk.x + Disk.y, Disk.y - Disk.x) * float2(0.94, 0.19)
+                      + float2(CloudLayout.z + 0.43, 0.52 - Phase);
     float Body = Texture2DSample(CloudMask, CloudMaskSampler, UV).r;
-    float Detail = Texture2DSample(CloudMask, CloudMaskSampler, UV * 2.17 + float2(0.43, 0.27)).r;
+    float Detail = Texture2DSample(CloudMask, CloudMaskSampler, DetailUV).r;
     float Field = Body * 0.78 + Detail * 0.22;
     float Amount = smoothstep(CloudLayout.x - 0.05, CloudLayout.x + 0.09, Field)
-                   * smoothstep(0.015, 0.14, Height) * CloudLayout.y;
+                   * smoothstep(0.008, 0.07, Height) * CloudLayout.y;
     float Edge = saturate(1.0 - (Field - CloudLayout.x) * 3.1);
     float3 Clouds = lerp(CloudShade, CloudLight, saturate(0.20 + Edge * 0.58 + Detail * 0.18));
     Clouds += SunGlow * (0.40 * Edge * pow(TowardSun, 12.0));

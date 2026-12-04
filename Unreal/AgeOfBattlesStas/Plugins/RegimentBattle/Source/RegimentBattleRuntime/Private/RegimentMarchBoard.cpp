@@ -40,10 +40,13 @@
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "MeshDescription.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "StaticMeshResources.h"
 #endif
 #include "UObject/StrongObjectPtr.h"
 
@@ -116,7 +119,7 @@ void MarkScenicFieldsForSurvey(UE::Geometry::FDynamicMesh3& Mesh, std::span<cons
     }
 }
 
-enum class EShape : uint8 { Box, Cylinder, Cone, Sphere, Canopy, Count };
+enum class EShape : uint8 { Box, Cylinder, Cone, Sphere, Canopy, HorizonBroadleaf, HorizonConifer, Count };
 
 enum class EBoardColor : uint8
 {
@@ -154,6 +157,97 @@ constexpr uint32 BoardColors[] =
 
 static_assert(UE_ARRAY_COUNT(ShapePaths) == int32(EShape::Canopy));
 static_assert(UE_ARRAY_COUNT(BoardColors) == int32(EBoardColor::Count));
+
+UStaticMesh* MakeHorizonTreeMesh(UObject& Owner, UMaterialInterface& Material, bool bConifer)
+{
+    FMeshDescription Description;
+    FStaticMeshAttributes Attributes(Description);
+    Attributes.Register();
+    auto Positions = Attributes.GetVertexPositions();
+    auto Normals = Attributes.GetVertexInstanceNormals();
+    auto Tangents = Attributes.GetVertexInstanceTangents();
+    auto Signs = Attributes.GetVertexInstanceBinormalSigns();
+    Attributes.GetVertexInstanceUVs().SetNumChannels(1);
+    const auto Group = Description.CreatePolygonGroup();
+    const FName Slot(TEXT("Tree"));
+    Attributes.GetPolygonGroupMaterialSlotNames()[Group] = Slot;
+
+    const auto Vertex = [&](FVector3f Position)
+    {
+        const auto Id = Description.CreateVertex();
+        Positions[Id] = Position;
+        return Id;
+    };
+    const auto Face = [&](FVertexID A, FVertexID B, FVertexID C)
+    {
+        const auto Edge = Positions[B] - Positions[A];
+        const auto Normal = FVector3f::CrossProduct(Positions[C] - Positions[A], Edge).GetSafeNormal();
+        const FVertexInstanceID Corners[] = {Description.CreateVertexInstance(A),
+            Description.CreateVertexInstance(B), Description.CreateVertexInstance(C)};
+        for (const auto Corner : Corners)
+        {
+            Normals[Corner] = Normal;
+            Tangents[Corner] = Edge.GetSafeNormal();
+            Signs[Corner] = 1.f;
+        }
+        Description.CreateTriangle(Group, Corners);
+    };
+
+    // The trunk ends inside the crown, so neither end needs a cap.
+    constexpr int32 TrunkSides = 3;
+    FVertexID Root[TrunkSides], TrunkTop[TrunkSides];
+    for (int32 Side = 0; Side < TrunkSides; ++Side)
+    {
+        const float Angle = Side * (2.f * UE_PI / TrunkSides);
+        const FVector3f Base(5.f * FMath::Cos(Angle), 5.f * FMath::Sin(Angle), 0.f);
+        Root[Side] = Vertex(Base);
+        TrunkTop[Side] = Vertex(FVector3f(.7f * Base.X, .7f * Base.Y, 50.f));
+    }
+    for (int32 Side = 0; Side < TrunkSides; ++Side)
+    {
+        const int32 Next = (Side + 1) % TrunkSides;
+        Face(Root[Side], TrunkTop[Next], Root[Next]);
+        Face(Root[Side], TrunkTop[Side], TrunkTop[Next]);
+    }
+
+    constexpr int32 CrownSides = 5;
+    constexpr float Radii[] = {48.f, 42.f, 50.f, 43.f, 47.f};
+    const auto Bottom = Vertex(FVector3f(0.f, 0.f, bConifer ? 23.f : 29.f));
+    const auto Tip = Vertex(bConifer ? FVector3f(3.f, -1.f, 100.f) : FVector3f(-8.f, 5.f, 100.f));
+    FVertexID Lower[CrownSides], Upper[CrownSides];
+    for (int32 Side = 0; Side < CrownSides; ++Side)
+    {
+        const float Angle = Side * (2.f * UE_PI / CrownSides);
+        const float Radius = Radii[Side];
+        Lower[Side] = Vertex(FVector3f(Radius * FMath::Cos(Angle), Radius * FMath::Sin(Angle),
+            (bConifer ? 36.f : 53.f) + 2.f * (Side % 3)));
+        if (!bConifer)
+            Upper[Side] = Vertex(FVector3f(.73f * Radius * FMath::Cos(Angle + .24f),
+                .73f * Radius * FMath::Sin(Angle + .24f), 80.f + 3.f * (Side % 3)));
+    }
+    for (int32 Side = 0; Side < CrownSides; ++Side)
+    {
+        const int32 Next = (Side + 1) % CrownSides;
+        Face(Bottom, Lower[Side], Lower[Next]);
+        if (bConifer)
+            Face(Lower[Side], Tip, Lower[Next]);
+        else
+        {
+            Face(Lower[Side], Upper[Next], Lower[Next]);
+            Face(Lower[Side], Upper[Side], Upper[Next]);
+            Face(Upper[Side], Tip, Upper[Next]);
+        }
+    }
+
+    auto* Mesh = NewObject<UStaticMesh>(&Owner, NAME_None, RF_Transient);
+    Mesh->bSupportRayTracing = false;
+    Mesh->GetStaticMaterials().Emplace(&Material, Slot);
+    UStaticMesh::FBuildMeshDescriptionsParams Params;
+    Params.bFastBuild = true;
+    Params.bCommitMeshDescription = false;
+    Params.bMarkPackageDirty = false;
+    return Mesh->BuildFromMeshDescriptions({&Description}, Params) ? Mesh : nullptr;
+}
 
 struct FShapeBatch
 {
@@ -1094,6 +1188,77 @@ bool HasWinterSurroundings(battle::MarchTerrain Terrain)
         Terrain == battle::MarchTerrain::Fraustadt;
 }
 
+template <typename FSurfaceHeight>
+void AddHorizonForest(TArray<FShapeBatch>& Groves, battle::MarchTerrain Terrain, FVector2D HalfExtent,
+    std::span<const battle::Obstacle> Areas, FSurfaceHeight GroundAt)
+{
+    using T = battle::MarchTerrain;
+    const bool bWinter = HasWinterSurroundings(Terrain);
+    const bool bDry = HasDrySurroundings(Terrain);
+    const bool bNeedles = bWinter || Terrain == T::Sekigahara || Terrain == T::Nagashino ||
+        Terrain == T::Kawanakajima || Terrain == T::Mikatagahara || Terrain == T::Okehazama;
+    const auto Color = bWinter ? EBoardColor::WinterTrees : bDry ? EBoardColor::Pine : EBoardColor::DistantTrees;
+
+    TArray<FBox2D, TInlineAllocator<8>> RoadCorridors;
+    for (const auto& Area : Areas)
+    {
+        if (Area.feature != battle::TerrainFeature::Road)
+            continue;
+        FBox2D Corridor({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y});
+        // Continue roads that cross the board edge through the distant groves.
+        if (Corridor.GetSize().X > Corridor.GetSize().Y)
+        {
+            if (Corridor.Min.X <= -HalfExtent.X + .1)
+                Corridor.Min.X -= LandscapeReach;
+            if (Corridor.Max.X >= HalfExtent.X - .1)
+                Corridor.Max.X += LandscapeReach;
+        }
+        else
+        {
+            if (Corridor.Min.Y <= -HalfExtent.Y + .1)
+                Corridor.Min.Y -= LandscapeReach;
+            if (Corridor.Max.Y >= HalfExtent.Y - .1)
+                Corridor.Max.Y += LandscapeReach;
+        }
+        RoadCorridors.Add(Corridor.ExpandBy(850.));
+    }
+
+    FRandomStream Forest(85417 + int32(Terrain));
+    const int32 GroveCount = bDry ? 13 : 17;
+    const bool bKeepRiverOpen = battle::MarchHasWaterCrossings(Terrain);
+    for (int32 Grove = 0; Grove < GroveCount; ++Grove)
+    {
+        // Stagger copse positions and depths so they don't read as a continuous ring.
+        const double Angle = (Grove + Forest.FRandRange(.05f, .95f)) * (2. * UE_DOUBLE_PI / GroveCount);
+        const FVector2D Out(FMath::Cos(Angle), FMath::Sin(Angle));
+        const FVector2D Along(-Out.Y, Out.X);
+        const double Beyond = Forest.FRandRange(68000.f, 100000.f);
+        const double Radius = FMath::Min((HalfExtent.X + Beyond) / FMath::Max(.001, FMath::Abs(Out.X)),
+            (HalfExtent.Y + Beyond) / FMath::Max(.001, FMath::Abs(Out.Y)));
+        const FVector2D Center = Out * Radius;
+        const float Spread = Forest.FRandRange(3150.f, 7400.f);
+        const bool bConifer = bNeedles || (!bDry && Grove % 5 == 2);
+        const auto Shape = bConifer ? EShape::HorizonConifer : EShape::HorizonBroadleaf;
+        const int32 TreeCount = Forest.RandRange(7, bDry ? 9 : 10);
+        for (int32 Tree = 0; Tree < TreeCount; ++Tree)
+        {
+            const FVector2D Point = Center + Along * Forest.FRandRange(-Spread, Spread) +
+                Out * Forest.FRandRange(-2400.f, 2400.f);
+            if ((bKeepRiverOpen && FMath::Abs(Point.Y) >= HalfExtent.Y && FMath::Abs(Point.X) < RiverHalfWidth + 850.) ||
+                RoadCorridors.ContainsByPredicate([&](const FBox2D& Corridor) { return Corridor.IsInside(Point); }))
+                continue;
+            if (const auto HeightAtPoint = GroundAt(Point))
+            {
+                const double Height = bDry ? Forest.FRandRange(540.f, 925.f) : Forest.FRandRange(670.f, 1230.f);
+                const double Width = Height * (bConifer ? .65 : .95) * Forest.FRandRange(.83f, 1.13f);
+                const double Yaw = Forest.FRandRange(-180.f, 180.f);
+                AddShape(Groves, Shape, Color, FVector(Point, *HeightAtPoint - 18.),
+                    {Width, Width * .93, Height}, FRotator(0., Yaw, 0.), false);
+            }
+        }
+    }
+}
+
 FVector2D ScenicVillageCenter(battle::MarchTerrain Terrain, FVector2D HalfExtent)
 {
     if (Terrain == battle::MarchTerrain::Wachau)
@@ -1666,7 +1831,16 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         return Sample ? Sample.GetValue() : GroundHeight(Point);
     };
     if (bFieldScenery)
+    {
         Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
+        AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
+        {
+            if (IsWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
+                (bSnow && CellColor(Point) == EBoardColor::Ice))
+                return {};
+            return SampleExteriorHeight(Point);
+        });
+    }
     else
         Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
     const bool bVillage = Terrain == T::Borodino || Terrain == T::Wachau;
@@ -2629,6 +2803,11 @@ struct FRegimentMarchBoard::FScene
             bStockMap = IsStockBattleMap(*World);
             if (bStockMap)
             {
+                if (Basic)
+                {
+                    Shapes[int32(EShape::HorizonBroadleaf)].Reset(MakeHorizonTreeMesh(InOwner, *Basic, false));
+                    Shapes[int32(EShape::HorizonConifer)].Reset(MakeHorizonTreeMesh(InOwner, *Basic, true));
+                }
                 Daylight.Initialize(*World, InOwner, BoardOrigin);
                 if (!FParse::Param(FCommandLine::Get(), TEXT("RegimentNoGrass")))
                 {
@@ -2708,7 +2887,8 @@ struct FRegimentMarchBoard::FScene
             Component->SetCanEverAffectNavigation(false);
             if (bBackground || !Batch.bCastShadow)
                 ConfigureLandscapePrimitive(*Component);
-            if (bBackground)
+            const bool bHorizon = Batch.Shape == EShape::HorizonBroadleaf || Batch.Shape == EShape::HorizonConifer;
+            if (bBackground && !bHorizon)
                 Component->SetCullDistances(0, ActiveTerrain == battle::MarchTerrain::Sekigahara ? 162000 : 85000);
             Component->SetStaticMesh(Mesh);
             UMaterialInterface* Material = PaintedShapeMaterial(Batch.Color, Survey);
@@ -4330,6 +4510,100 @@ bool FRegimentExteriorConiferGrovesTest::RunTest(const FString&)
                 for (const auto& Tree : Batch.Instances)
                     TestTrue(TEXT("Winter grove silhouettes leave the frozen lake open"), Tree.GetLocation().Y <= .18 * Half.Y);
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHorizonForestTest, "RegimentBattle.Presentation.HorizonForest",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHorizonForestTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    auto* Basic = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (!TestNotNull(TEXT("Stock tree material"), Basic))
+        return false;
+    for (const bool bConifer : {false, true})
+    {
+        const auto* Mesh = MakeHorizonTreeMesh(*GetTransientPackage(), *Basic, bConifer);
+        if (!TestNotNull(TEXT("The horizon tree mesh builds"), Mesh))
+            return false;
+        const auto& Lods = Mesh->GetRenderData()->LODResources;
+        if (!TestEqual(TEXT("Each horizon tree has a single LOD"), Lods.Num(), 1))
+            return false;
+        const auto& Lod = Lods[0];
+        TestTrue(TEXT("A whole horizon tree uses one mesh section and at most 26 triangles"),
+            Lod.Sections.Num() == 1 && Lod.GetNumTriangles() > 0 && Lod.GetNumTriangles() <= 26);
+    }
+
+    constexpr battle::MarchField Field{560, 380};
+    const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+    const auto BeyondField = [&](const FVector& Point)
+    {
+        return FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y);
+    };
+    const auto GroundAt = [](const UE::Geometry::FDynamicMesh3& Ground, const FVector& P) -> TOptional<double>
+    {
+        const auto Cross = [](FVector2D A, FVector2D B) { return A.X * B.Y - A.Y * B.X; };
+        for (const int32 Id : Ground.TriangleIndicesItr())
+        {
+            const auto Triangle = Ground.GetTriangle(Id);
+            const FVector A = Ground.GetVertex(Triangle.A), B = Ground.GetVertex(Triangle.B), C = Ground.GetVertex(Triangle.C);
+            const auto AB = FVector2D(B - A), AC = FVector2D(C - A), AP = FVector2D(P - A);
+            const double Area = Cross(AB, AC);
+            const double U = Cross(AP, AC) / Area, V = Cross(AB, AP) / Area;
+            if (U >= 0. && V >= 0. && U + V <= 1.)
+                return A.Z + U * (B.Z - A.Z) + V * (C.Z - A.Z);
+        }
+        return {};
+    };
+    for (const T Terrain : {T::Borodino, T::Peipus, T::Sekigahara, T::Palaepaphos, T::Thermopylae, T::River})
+    {
+        const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+        const bool bFrozenLake = Terrain == T::Peipus;
+        const auto Layout = MakeSurroundingLandscape(Terrain, Half, nullptr, Areas, false, bFrozenLake, false, true);
+        int32 FarTrees = 0, FarBatches = 0;
+        for (const auto& Batch : Layout.Groves)
+        {
+            bool bHorizon = false;
+            for (const auto& Instance : Batch.Instances)
+            {
+                const FVector Point = Instance.GetLocation();
+                if (BeyondField(Point) < 60000.)
+                    continue;
+                ++FarTrees;
+                bHorizon = true;
+                const auto Ground = GroundAt(Layout.Ground, Point);
+                TestTrue(TEXT("Horizon silhouettes are rooted in the rendered terrain"),
+                    Ground && FMath::Abs(Point.Z - *Ground) < 50.);
+                if (bFrozenLake)
+                    TestTrue(TEXT("The horizon forest leaves the frozen lake open"), Point.Y <= .18 * Half.Y);
+                if (Terrain == T::River)
+                    TestTrue(TEXT("The horizon forest leaves the river corridor open"),
+                        FMath::Abs(Point.X) > RiverHalfWidth || FMath::Abs(Point.Y) < Half.Y);
+                if (Terrain == T::Thermopylae)
+                    TestTrue(TEXT("The horizon forest stays on the landward side of the coast"), Point.Y > -Half.Y);
+            }
+            if (bHorizon)
+            {
+                ++FarBatches;
+                TestFalse(TEXT("Horizon silhouettes request no shadows"), Batch.bCastShadow);
+            }
+        }
+        TestTrue(FString::Printf(TEXT("Map %d has a bounded population of distant tree silhouettes"), int32(Terrain)),
+            FarTrees >= 30 && FarTrees <= 180);
+        TestTrue(TEXT("Horizon trees share at most two instance batches"), FarBatches <= 2);
+        TestFalse(TEXT("Horizon trees add no tactical cover"),
+            std::ranges::any_of(Layout.Scenery.ScreenCover, [&](const battle::SceneryCover& Cover)
+            {
+                return BeyondField(FVector(Cover.center.x, Cover.center.y, Cover.center.z) * Cm) >= 60000.;
+            }));
+    }
+
+    const auto Areas = battle::MarchTerrainAreas(T::Borodino, Field);
+    const auto NonStock = MakeSurroundingLandscape(T::Borodino, Half, nullptr, Areas);
+    for (const auto& Batch : NonStock.Groves)
+        for (const auto& Instance : Batch.Instances)
+            TestTrue(TEXT("Non-stock exteriors keep their original tree range"), BeyondField(Instance.GetLocation()) < 60000.);
     return !HasAnyErrors();
 }
 
