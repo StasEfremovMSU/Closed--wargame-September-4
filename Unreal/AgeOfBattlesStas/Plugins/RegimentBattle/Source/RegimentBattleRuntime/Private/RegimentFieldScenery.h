@@ -20,10 +20,12 @@ struct FRegimentFieldScenery
     void AddCover(const FVector& Position, double RadiusCm);
 
     void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
+    void PlaceDecoration(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void Fortress(const battle::MarchFortress& Fort);
     void Crossing(const battle::MarchCrossing& Opening);
     bool TerrainArea(battle::MarchTerrain Map, const battle::Obstacle& Area, std::span<const battle::Obstacle> Areas,
-                     FHeight Height);
+                     FHeight Height, TFunctionRef<bool(FVector2D, double)> IsScenicTrack =
+                         [](FVector2D, double) { return false; });
     void Horizon(battle::MarchTerrain Map, FVector2D Half, FHeight Height,
                  TFunctionRef<bool(const FVector2D&)> IsWater);
 };

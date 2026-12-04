@@ -5,27 +5,25 @@
 #include "Engine/Texture2D.h"
 #include "TextureResource.h"
 
-namespace
+TArray<FPalaepaphosRoadSection> BuildPalaepaphosApproachTracks(std::span<const battle::Obstacle> Areas)
 {
-struct FApproachTrack
-{
-    FVector2D Start;
-    FVector2D End;
-    double HalfWidth;
-};
+    TArray<FPalaepaphosRoadSection> Tracks;
+    for (const auto& Area : Areas)
+    {
+        if (Area.feature != battle::TerrainFeature::Road)
+            continue;
+        const FVector2D Size(Area.max_x - Area.min_x, Area.max_y - Area.min_y);
+        const FVector2D Center(.5 * (Area.min_x + Area.max_x), .5 * (Area.min_y + Area.max_y));
+        const FVector2D Direction = Size.X >= Size.Y ? FVector2D(Size.X * .5, 0.) : FVector2D(0., Size.Y * .5);
+        if (Direction.SizeSquared() > UE_DOUBLE_SMALL_NUMBER)
+            Tracks.Add({Center - Direction, Center + Direction, .80 * FMath::Min(Size.X, Size.Y) * .5});
+    }
+    return Tracks;
+}
 
-struct FCivicLane
+TArray<FPalaepaphosRoadSection> BuildPalaepaphosCivicLanes(battle::MarchField Field, const battle::MarchFortress& Fort)
 {
-    FVector2D Start;
-    FVector2D End;
-    double HalfWidth;
-    double StartWear;
-    double EndWear;
-};
-
-TArray<FCivicLane> CivicLanes(battle::MarchField Field, const battle::MarchFortress& Fort)
-{
-    TArray<FCivicLane> Lanes;
+    TArray<FPalaepaphosRoadSection> Lanes;
     const auto Street = [&](TConstArrayView<FVector2D> Knots, double HalfWidth, double Wear,
                             bool bFadeStart = false, bool bFadeEnd = true)
     {
@@ -78,6 +76,8 @@ TArray<FCivicLane> CivicLanes(battle::MarchField Field, const battle::MarchFortr
     return Lanes;
 }
 
+namespace
+{
 struct FGroundPalette
 {
     FVector3d Earth{153, 138, 116};
@@ -92,8 +92,8 @@ struct FGroundPalette
 // Macro colour comes from wind-dried grasses and calcareous soil. The cooked
 // mapped-ground material adds metre-scale grain and camera-dependent detail.
 FColor GroundColor(FVector2D P, const battle::MarchFortress& Fort,
-    TConstArrayView<FApproachTrack> Tracks, TConstArrayView<const battle::Obstacle*> Earthworks,
-    TConstArrayView<FCivicLane> Lanes, const FGroundPalette& Palette)
+    TConstArrayView<FPalaepaphosRoadSection> Tracks, TConstArrayView<const battle::Obstacle*> Earthworks,
+    TConstArrayView<FPalaepaphosRoadSection> Lanes, const FGroundPalette& Palette)
 {
     const double Broad = FMath::PerlinNoise2D(P / 44. + FVector2D(7.5, 3.2));
     const double Sward = FMath::PerlinNoise2D(P / 15. + FVector2D(5.3, -6.9));
@@ -117,7 +117,7 @@ FColor GroundColor(FVector2D P, const battle::MarchFortress& Fort,
     const double Apron = 1. - FMath::SmoothStep(.26, 1.08,
         FVector2D((P.X - GateX + 6.) / 20., (P.Y - GateY - 1.) / 15.).Size() + .12 * Stones);
     double Track = 0., WheelWear = 0.;
-    for (const FApproachTrack& Section : Tracks)
+    for (const auto& Section : Tracks)
     {
         const auto Line = Section.End - Section.Start;
         const double Along = FMath::Clamp(FVector2D::DotProduct(P - Section.Start, Line) / Line.SizeSquared(), 0., 1.);
@@ -134,7 +134,7 @@ FColor GroundColor(FVector2D P, const battle::MarchFortress& Fort,
     Color = FMath::Lerp(Color, Palette.Court, Worn);
     Color = FMath::Lerp(Color, Palette.Track, (.78 + .13 * Sward) * Track);
     double Dust = 0.;
-    for (const FCivicLane& Lane : Lanes)
+    for (const auto& Lane : Lanes)
     {
         const auto Line = Lane.End - Lane.Start;
         const FVector2D Offset = P - Lane.Start;
@@ -192,25 +192,15 @@ UTexture2D* BuildRegimentPalaepaphosSurvey(battle::MarchField Field, std::span<c
     constexpr int32 MacroHeight = 512;
     using F = battle::TerrainFeature;
     const auto Fort = battle::MarchFortressLayout(Field, battle::MarchTerrain::Palaepaphos);
-    TArray<FApproachTrack, TInlineAllocator<8>> Tracks;
+    const auto Tracks = BuildPalaepaphosApproachTracks(Areas);
     TArray<const battle::Obstacle*, TInlineAllocator<2>> Earthworks;
     for (const auto& Area : Areas)
-    {
         if (Area.feature == F::RedoubtRamp || Area.feature == F::RedoubtBank)
             Earthworks.Add(&Area);
-        if (Area.feature != F::Road)
-            continue;
-        const FVector2D Size(Area.max_x - Area.min_x, Area.max_y - Area.min_y);
-        const FVector2D Center(.5 * (Area.min_x + Area.max_x), .5 * (Area.min_y + Area.max_y));
-        const bool bAlongX = Size.X >= Size.Y;
-        const FVector2D Direction = bAlongX ? FVector2D(Size.X * .5, 0.) : FVector2D(0., Size.Y * .5);
-        if (Direction.SizeSquared() > UE_DOUBLE_SMALL_NUMBER)
-            Tracks.Add({Center - Direction, Center + Direction, .80 * FMath::Min(Size.X, Size.Y) * .5});
-    }
 
     const FVector2D Span(Field.width_m * RegimentPalaepaphosSurveyScale,
         Field.height_m * RegimentPalaepaphosSurveyScale);
-    const auto Lanes = CivicLanes(Field, Fort);
+    const auto Lanes = BuildPalaepaphosCivicLanes(Field, Fort);
     const FGroundPalette Palette;
     TArray<FColor> Macro;
     Macro.SetNumUninitialized(MacroWidth * MacroHeight);

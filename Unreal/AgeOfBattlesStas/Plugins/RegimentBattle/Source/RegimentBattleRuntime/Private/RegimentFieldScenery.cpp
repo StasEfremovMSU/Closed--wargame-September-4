@@ -92,6 +92,11 @@ void Farm(FRegimentFieldScenery& Layout, FVector2D P, FVector2D Size, FRegimentF
 }
 } // namespace
 
+void FRegimentFieldScenery::PlaceDecoration(FName Mesh, const FVector& Position, double Yaw, FVector Scale)
+{
+    Instances.FindOrAdd(Mesh).Emplace(FRotator(0, Yaw, 0), Position, Scale);
+}
+
 void FRegimentFieldScenery::Place(FName Mesh, const FVector& Position, double Yaw, FVector Scale)
 {
     const FTransform Transform(FRotator(0, Yaw, 0), Position, Scale);
@@ -201,7 +206,8 @@ void FRegimentFieldScenery::Crossing(const battle::MarchCrossing& Opening)
 }
 
 bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
-                                        std::span<const battle::Obstacle> Areas, FHeight Height)
+                                        std::span<const battle::Obstacle> Areas, FHeight Height,
+                                        TFunctionRef<bool(FVector2D, double)> IsScenicTrack)
 {
     const FVector2D Center((Area.min_x + Area.max_x) * 50., (Area.min_y + Area.max_y) * 50.);
     const FVector2D Size((Area.max_x - Area.min_x) * 100., (Area.max_y - Area.min_y) * 100.);
@@ -209,13 +215,28 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
     const double Long = FMath::Max(Size.X, Size.Y), Short = FMath::Min(Size.X, Size.Y);
     if (Long <= 0. || Short <= 0.)
         return false;
+    const bool Dry = MapId == Map::Thermopylae || MapId == Map::Issus || MapId == Map::Granicus ||
+                     MapId == Map::Gaugamela || MapId == Map::Zama || MapId == Map::Dorylaeum ||
+                     MapId == Map::Chaeronea || MapId == Map::Cannae;
+    const bool Winter = MapId == Map::Narva || MapId == Map::Fraustadt || MapId == Map::Peipus;
+    const bool BoulderMap = MapId == Map::Waterloo || MapId == Map::Borodino || MapId == Map::Jena ||
+                            MapId == Map::Marengo || MapId == Map::Wachau || MapId == Map::Austerlitz;
+    const FName Shrub = Dry ? TEXT("DryThorn") : TEXT("HazelShrub");
+    const FName Stone = Dry ? TEXT("ShaleChips") : TEXT("FieldFlints");
+    const auto ClearOfOtherFeatures = [&](const FVector2D& Site, double Clearance) {
+        return std::ranges::none_of(Areas, [&](const battle::Obstacle& Other) {
+            return &Area != &Other && Other.feature != Feature::Forest &&
+                Site.X >= 100. * Other.min_x - Clearance && Site.X <= 100. * Other.max_x + Clearance &&
+                Site.Y >= 100. * Other.min_y - Clearance && Site.Y <= 100. * Other.max_y + Clearance;
+        });
+    };
+    const auto Decorate = [&](FName Mesh, FVector2D Site, float Scale, float Yaw, double Clearance) {
+        if (ClearOfOtherFeatures(Site, Clearance) && !IsScenicTrack(Site, Clearance))
+            PlaceDecoration(Mesh, FVector(Site, Height(Site) - 2.), Yaw, FVector(Scale));
+    };
     switch (Area.feature)
     {
     case Feature::Forest: {
-        const bool Dry = MapId == Map::Thermopylae || MapId == Map::Issus || MapId == Map::Granicus ||
-                         MapId == Map::Gaugamela || MapId == Map::Zama || MapId == Map::Dorylaeum ||
-                         MapId == Map::Chaeronea || MapId == Map::Cannae;
-        const bool Winter = MapId == Map::Narva || MapId == Map::Fraustadt || MapId == Map::Peipus;
         const int32 Count = FMath::Clamp(FMath::RoundToInt(Long / 370.), 3, 22);
         FRandomStream Random(GetTypeHash(Center) ^ uint32(MapId));
         for (int32 I = 0; I < Count; ++I)
@@ -230,8 +251,6 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
             });
             if (Occupied)
                 continue;
-            const bool BoulderMap = MapId == Map::Waterloo || MapId == Map::Borodino || MapId == Map::Jena ||
-                                    MapId == Map::Marengo || MapId == Map::Wachau || MapId == Map::Austerlitz;
             const FName Mesh = BoulderMap && I % 9 == 4 ? TEXT("FieldBoulder")
                              : Winter || I % 3 == 1 ? (Dry ? TEXT("ShaleChips") : TEXT("FieldFlints"))
                                                     : (Dry ? TEXT("DryThorn") : TEXT("HazelShrub"));
@@ -239,7 +258,51 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
             const double Yaw = Random.FRandRange(-180.f, 180.f);
             Place(Mesh, FVector(P, Height(P) - 1.), Yaw, FVector(Scale));
         }
+        // Fill small clearings along the edge without adding simulation cover points.
+        FRandomStream Edge(GetTypeHash(Center) ^ uint32(MapId) ^ 0x266F);
+        const int32 Patches = FMath::Clamp(FMath::RoundToInt(Long / 410.), 3, 12);
+        const FVector2D Axis = AlongX ? FVector2D(1., 0.) : FVector2D(0., 1.);
+        const FVector2D Across(-Axis.Y, Axis.X);
+        for (int32 Index = 0; Index < Patches; ++Index)
+        {
+            const double T = ((Index + Edge.FRandRange(.18f, .82f)) / Patches - .5) * .87;
+            const double Side = Index % 2 ? 1. : -1.;
+            const FVector2D Site = Center + Axis * (T * Long) +
+                Across * (Side * Short * Edge.FRandRange(.32f, .44f));
+            const double Spacing = FMath::Min(170., Long / Patches * .33);
+            const float Yaw = Edge.FRandRange(-180.f, 180.f);
+            const float Scale = Edge.FRandRange(1.25f, 1.65f);
+            if (!Winter)
+                Decorate(Shrub, Site, Scale, Yaw, 180.);
+            Decorate(Stone, Site + Axis * Spacing, Scale, Yaw + 43.f, 140.);
+            Decorate(Stone, Site - Axis * Spacing, Scale * .77f, Yaw - 79.f, 140.);
+            if ((Dry || BoulderMap) && Index % 4 == 2)
+                Decorate(TEXT("FieldBoulder"), Site + Across * (Side * 140.), Scale * .76f, Yaw + 21.f, 200.);
+        }
         return false; // Continue with the existing trees in this grove.
+    }
+    case Feature::Road: {
+        // Palaepaphos uses its surveyed curved lane edges.
+        if (MapId == Map::Palaepaphos || Long < 1400. || Short > 1300.)
+            return false;
+        FRandomStream Verge(GetTypeHash(Center) ^ uint32(MapId) ^ 0x71A3);
+        const FVector2D Axis = AlongX ? FVector2D(1., 0.) : FVector2D(0., 1.);
+        const FVector2D Across(-Axis.Y, Axis.X);
+        const int32 Patches = FMath::Clamp(FMath::RoundToInt(Long / 1350.), 2, 14);
+        for (int32 Index = 0; Index < Patches; ++Index)
+        {
+            const double T = ((Index + Verge.FRandRange(.19f, .81f)) / Patches - .5) * .96;
+            const double Side = Index % 2 ? 1. : -1.;
+            const FVector2D Site = Center + Axis * (T * Long) +
+                Across * (Side * (Short * .5 + Verge.FRandRange(210.f, 510.f)));
+            const float Yaw = Verge.FRandRange(-180.f, 180.f);
+            const float Scale = Verge.FRandRange(1.28f, 1.86f);
+            Decorate(Stone, Site, Scale, Yaw, 170.);
+            Decorate(Stone, Site + Axis * 130., Scale * .70f, Yaw + 59.f, 140.);
+            if (!Winter && Index % 3 != 1)
+                Decorate(Shrub, Site - Axis * 185. + Across * (Side * 75.), Scale, Yaw - 42.f, 185.);
+        }
+        return false;
     }
     case Feature::RedoubtBank:
     case Feature::RedoubtFrontBank:

@@ -566,7 +566,17 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         AddPalaepaphosArchitecture(Batches, BuildPalaepaphosRearHouses(Field,
             [&](const FVector2D& P) { return Ground(P.X, P.Y); }));
         AddPalaepaphosArchitecture(Batches, BuildPalaepaphosGatePiers(battle::MarchFortressLayout(Field, Terrain)));
+        if (Scenery)
+            AddPalaepaphosDressing(*Scenery, Field, Areas, [&](const FVector2D& P)
+            {
+                return Ground(P.X, P.Y) + RegimentPalaepaphosReliefCm(Areas, P);
+            }, false);
     }
+    const auto ScenicTracks = Scenery && bBorodino ? BuildRegimentBorodinoTracks(Field) : TArray<FRegimentScenicTrack>{};
+    const auto IsScenicTrack = [&](FVector2D Point, double Margin)
+    {
+        return RegimentNearScenicTrack(Point, ScenicTracks, Margin);
+    };
     FRandomStream Random(8609 + int32(Terrain));
     for (const auto& Area : Areas)
     {
@@ -580,7 +590,8 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         const double SizeX = Cm * (Area.max_x - Area.min_x);
         const double SizeY = Cm * (Area.max_y - Area.min_y);
         const double Z = Ground(X, Y);
-        if (Scenery && Scenery->TerrainArea(Terrain, Area, Areas, [&](const FVector2D& P) { return Ground(P.X, P.Y); }))
+        if (Scenery && Scenery->TerrainArea(Terrain, Area, Areas, [&](const FVector2D& P) { return Ground(P.X, P.Y); },
+            IsScenicTrack))
             continue;
         switch (Area.feature)
         {
@@ -1666,6 +1677,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     if (bPalaepaphos)
     {
         AddPalaepaphosArchitecture(Result.Village, BuildPalaepaphosExteriorSettlement(HalfExtent, RenderedHeight));
+        if (bFieldScenery)
+            AddPalaepaphosDressing(Result.Scenery,
+                {FMath::RoundToInt32(2. * HalfExtent.X / Cm), FMath::RoundToInt32(2. * HalfExtent.Y / Cm)},
+                Areas, RenderedHeight, true);
         FRandomStream Garden(4531);
         const FVector2D CourtyardTrees[] = {{HalfExtent.X + 717., 1401.},
             {HalfExtent.X + 1172., -1534.}, HalfExtent + FVector2D(-297., 2078.)};
@@ -1685,32 +1700,54 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             {HalfExtent.X + 23900., -HalfExtent.Y - 12500.},
             {HalfExtent.X + 21900., HalfExtent.Y + 8600.},
         };
-        for (const FVector2D Center : GroveCenters)
+        const auto PlantGrove = [&](const FVector2D& Center, float Reach, float Width,
+                                    int32 MinCount, int32 MaxCount, float MinHeight, float MaxHeight)
         {
             const double Angle = Cyprus.FRandRange(-UE_PI, UE_PI);
             const FVector2D Axis(FMath::Cos(Angle), FMath::Sin(Angle));
             const FVector2D Across(-Axis.Y, Axis.X);
-            const int32 Count = Cyprus.RandRange(4, 8);
+            const int32 Count = Cyprus.RandRange(MinCount, MaxCount);
             for (int32 Index = 0; Index < Count; ++Index)
             {
-                const FVector2D Point = Center + Axis * Cyprus.FRandRange(-2100.f, 2100.f) +
-                    Across * Cyprus.FRandRange(-840.f, 840.f);
+                const FVector2D Point = Center + Axis * Cyprus.FRandRange(-Reach, Reach) +
+                    Across * Cyprus.FRandRange(-Width, Width);
                 const auto TreeGround = SampleExteriorHeight(Point);
                 if (!TreeGround)
                     continue;
                 AddTree(Result.Groves, Cyprus, FVector(Point, TreeGround.GetValue() - 16.),
-                    Cyprus.FRandRange(310.f, 535.f), false, false, true);
+                    Cyprus.FRandRange(MinHeight, MaxHeight), false, false, true);
                 if (!bFieldScenery || ExteriorDistance(Point) > 16000.)
                     continue;
                 const FVector2D Shrub = Point + Axis * Cyprus.FRandRange(240.f, 520.f) + Across * 155.;
                 if (const auto ShrubGround = SampleExteriorHeight(Shrub))
-                    Result.Scenery.Place(Index % 3 ? TEXT("DryThorn") : TEXT("ShaleChips"),
+                    Result.Scenery.PlaceDecoration(Index % 3 ? TEXT("DryThorn") : TEXT("ShaleChips"),
                         FVector(Shrub, ShrubGround.GetValue() - 4.),
                         Cyprus.FRandRange(-180.f, 180.f), FVector(Cyprus.FRandRange(.62f, 1.18f)));
             }
-        }
+        };
+        for (const FVector2D Center : GroveCenters)
+            PlantGrove(Center, 2100.f, 840.f, 4, 8, 310.f, 535.f);
+
+        // Shorter stands frame the plateau and rear district. Keep the low ground
+        // around the gates, the open east street and the built-up plots clear.
+        const FVector2D FoothillGroves[] = {
+            {-.76 * HalfExtent.X, HalfExtent.Y + 2230.},
+            { .38 * HalfExtent.X, HalfExtent.Y + 5290.},
+            { HalfExtent.X + 5620., HalfExtent.Y + 1930.},
+            { HalfExtent.X + 5960., -HalfExtent.Y - 910.},
+            { .52 * HalfExtent.X, -HalfExtent.Y - 2060.},
+            {-.44 * HalfExtent.X, -HalfExtent.Y - 3200.},
+            {-HalfExtent.X - 3200., .66 * HalfExtent.Y},
+        };
+        for (const FVector2D Center : FoothillGroves)
+            PlantGrove(Center, 1160.f, 660.f, 6, 8, 245.f, 407.f);
         return Result;
     }
+
+    TArray<FVector2D, TInlineAllocator<24>> LandmarkPivots;
+    for (const auto& Entry : Result.Scenery.Instances)
+        for (const FTransform& Instance : Entry.Value)
+            LandmarkPivots.Emplace(Instance.GetLocation());
 
     const bool bConifers = bSnow || Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Kawanakajima;
     const int32 NumberOfGroves = bDry ? 12 : bValley ? 20 : 23;
@@ -1767,6 +1804,89 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 {Point.X, Point.Y, Root + Height * .34}, {Crown, Crown * Random.FRandRange(.70f, 1.0f), Height * 1.04},
                 FRotator(Random.FRandRange(-9.f, 9.f), Random.FRandRange(0.f, 360.f), Random.FRandRange(-7.f, 7.f)));
         }
+    }
+    if (!bFieldScenery)
+        return Result;
+
+    // Keep the approaches and distant horizon open, with small copses between the near landmarks.
+    const FVector2D CopseCenters[] = {
+        {-.76 * HalfExtent.X, -HalfExtent.Y - 3650.}, {.26 * HalfExtent.X, -HalfExtent.Y - 10500.},
+        {.74 * HalfExtent.X, -HalfExtent.Y - 4250.}, {-.79 * HalfExtent.X, HalfExtent.Y + 7100.},
+        {.67 * HalfExtent.X, HalfExtent.Y + 4650.}, {-HalfExtent.X - 6300., -.58 * HalfExtent.Y},
+        {HalfExtent.X + 7900., -.68 * HalfExtent.Y}, {HalfExtent.X + 10300., .67 * HalfExtent.Y},
+    };
+    TArray<FBox2D, TInlineAllocator<12>> EdgeCorridors;
+    for (const auto& Area : Areas)
+    {
+        using F = battle::TerrainFeature;
+        if (Area.feature != F::River && Area.feature != F::Ford && Area.feature != F::Road)
+            continue;
+        FBox2D Corridor({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y});
+        if (Corridor.Min.X <= -HalfExtent.X + .1) Corridor.Min.X -= 14000.;
+        if (Corridor.Min.Y <= -HalfExtent.Y + .1) Corridor.Min.Y -= 14000.;
+        if (Corridor.Max.X >= HalfExtent.X - .1) Corridor.Max.X += 14000.;
+        if (Corridor.Max.Y >= HalfExtent.Y - .1) Corridor.Max.Y += 14000.;
+        EdgeCorridors.Add(Corridor.ExpandBy(850.));
+    }
+    const auto CopseGround = [&](FVector2D Point) -> TOptional<double>
+    {
+        const auto VillageOffset = Point - VillageCenter;
+        if (ExteriorDistance(Point) < 2200. || IsWater(Point) ||
+            (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
+            (bSnow && CellColor(Point) == EBoardColor::Ice) ||
+            (battle::MarchHasWaterCrossings(Terrain) && FMath::Abs(Point.Y) >= HalfExtent.Y &&
+                FMath::Abs(Point.X) < RiverHalfWidth + 850.) ||
+            (bVillage && FMath::Abs(VillageOffset.X) < 5400. && FMath::Abs(VillageOffset.Y) < 3550.) ||
+            EdgeCorridors.ContainsByPredicate([&](const FBox2D& Corridor) { return Corridor.IsInside(Point); }) ||
+            LandmarkPivots.ContainsByPredicate([&](FVector2D Pivot) { return (Point - Pivot).SizeSquared() < FMath::Square(2200.); }))
+            return {};
+        return SampleExteriorHeight(Point);
+    };
+    const bool bCopseConifers = bConifers || Terrain == T::Mikatagahara || Terrain == T::Okehazama;
+    const FName Shrub = bDry ? TEXT("DryThorn") : TEXT("HazelShrub");
+    const FName Stone = bDry ? TEXT("ShaleChips") : TEXT("FieldBoulder");
+    FRandomStream Copses(40291 + int32(Terrain));
+    for (const FVector2D Anchor : CopseCenters)
+    {
+        const FVector2D Center = Anchor + FVector2D(Copses.FRandRange(-880.f, 880.f), Copses.FRandRange(-810.f, 810.f));
+        if (!CopseGround(Center))
+            continue;
+        const int32 Trees = bCopseConifers ? 3 : bDry ? 2 : 1;
+        for (int32 Index = 0; Index < Trees; ++Index)
+        {
+            const FVector2D Point = Center + FVector2D((Index - (Trees - 1) * .5) * 570. + Copses.FRandRange(-155.f, 155.f),
+                Copses.FRandRange(-460.f, 460.f));
+            const auto Ground = CopseGround(Point);
+            if (!Ground)
+                continue;
+            const double Height = Copses.FRandRange(420.f, 705.f);
+            const double Yaw = Copses.FRandRange(-180.f, 180.f);
+            if (bCopseConifers)
+                AddShape(Result.Groves, EShape::Cone, bSnow ? EBoardColor::WinterTrees : EBoardColor::Pine,
+                    FVector(Point, *Ground + .38 * Height), {Height * .55, Height * .49, Height}, FRotator(2., Yaw, -3.));
+            else if (bDry)
+                AddTree(Result.Groves, Copses, FVector(Point, *Ground - 10.), .75 * Height, false, false, true);
+            else
+                Result.Scenery.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(Point, *Ground - 14.), Yaw,
+                    FVector(Height / 500.));
+        }
+
+        const FVector2D Inward = -Center.GetSafeNormal();
+        const FVector2D Along(-Inward.Y, Inward.X);
+        const auto Understory = [&](FName Model, FVector2D Point, double Scale)
+        {
+            if (const auto Ground = CopseGround(Point))
+                Result.Scenery.PlaceDecoration(Model, FVector(Point, *Ground - 8.), Copses.FRandRange(-180.f, 180.f),
+                    FVector(Scale));
+        };
+        if (!bSnow)
+        {
+            Understory(Shrub, Center + Inward * 550. + Along * 315., Copses.FRandRange(1.05f, 1.65f));
+            if (!bDry)
+                Understory(Shrub, Center + Inward * 460. - Along * 380., Copses.FRandRange(.85f, 1.32f));
+        }
+        Understory(Stone, Center + Inward * 925. - Along * 205.,
+            bDry ? Copses.FRandRange(1.5f, 2.45f) : Copses.FRandRange(.75f, 1.28f));
     }
     return Result;
 }
@@ -3442,6 +3562,61 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSurveyCatalogTest, "RegimentBattle.Pre
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosGroundTest, "RegimentBattle.Presentation.PalaepaphosGround",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosDressingTest, "RegimentBattle.Presentation.PalaepaphosDressing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPalaepaphosDressingTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    constexpr battle::MarchField Field{200, 122};
+    const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+    const auto Areas = RegimentVisualTerrainAreas(T::Palaepaphos, Field);
+    const auto Ground = BuildRegimentGroundMesh(nullptr, HalfExtent.X, HalfExtent.Y, Areas, false, false, true);
+    const auto Exterior = MakeSurroundingLandscape(T::Palaepaphos, HalfExtent, &Ground, Areas,
+        true, false, false, true);
+    FRegimentFieldScenery Playable;
+    MakeTerrain(T::Palaepaphos, Field, true, false, &Playable);
+
+    const auto Near = [](const FRegimentFieldScenery& Layout, FName Mesh, const FBox2D& Zone)
+    {
+        const auto* Instances = Layout.Instances.Find(Mesh);
+        return Instances && Instances->ContainsByPredicate([&](const FTransform& Instance)
+        {
+            return Zone.IsInside(FVector2D(Instance.GetLocation()));
+        });
+    };
+    const auto HasStones = [&](const FRegimentFieldScenery& Layout, const FBox2D& Zone)
+    {
+        return Near(Layout, TEXT("FieldFlints"), Zone) || Near(Layout, TEXT("ShaleChips"), Zone);
+    };
+    for (const auto& House : battle::MarchPalaepaphosHouses(Field))
+    {
+        const FVector2D Low(Cm * House.min_x, Cm * House.min_y);
+        const FVector2D High(Cm * House.max_x, Cm * House.max_y);
+        TestTrue(TEXT("A shrub grows beside each rear house"),
+            Near(Playable, TEXT("DryThorn"), FBox2D(Low - FVector2D(230.), High + FVector2D(230.))));
+        TestFalse(TEXT("Shrubs stay outside rear house foundations"),
+            Near(Playable, TEXT("DryThorn"), FBox2D(Low, High)));
+    }
+    TestTrue(TEXT("Shrubs border the first house in the exterior district"),
+        Near(Exterior.Scenery, TEXT("DryThorn"), FBox2D({10200., -4820.}, {11320., -3740.})));
+    TestTrue(TEXT("Small stones border the uphill siege road"),
+        HasStones(Playable, FBox2D({-1600., 160.}, {-750., 420.})) ||
+        HasStones(Playable, FBox2D({-1600., 980.}, {-750., 1240.})));
+    TestFalse(TEXT("The middle of the siege road is clear of stones"),
+        HasStones(Playable, FBox2D({-1600., 540.}, {-750., 860.})));
+    TestTrue(TEXT("Small stones follow the painted east street past the board rim"),
+        HasStones(Exterior.Scenery, FBox2D({11300., 245.}, {13000., 530.})) ||
+        HasStones(Exterior.Scenery, FBox2D({11300., 975.}, {13000., 1320.})));
+    int32 Trees = 0;
+    for (const auto& Batch : Exterior.Groves)
+        if (Batch.Shape == EShape::Canopy)
+            Trees += Batch.Instances.Num();
+    TestTrue(TEXT("The surrounding hills have additional tree stands"), Trees > 72);
+    TestTrue(TEXT("Exterior scenery has no tactical cover"), Exterior.Scenery.ScreenCover.empty());
+    return !HasAnyErrors();
+}
+
 bool FRegimentPalaepaphosGroundTest::RunTest(const FString&)
 {
     using T = battle::MarchTerrain;
@@ -4043,6 +4218,119 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
         }
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBorodinoScenicTrackDressingTest, "RegimentBattle.Presentation.BorodinoScenicTrackDressing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentBorodinoScenicTrackDressingTest::RunTest(const FString&)
+{
+    constexpr auto Terrain = battle::MarchTerrain::Borodino;
+    for (const battle::MarchField Field : {battle::MarchField{560, 380}, {690, 460}, {240, 160}})
+    {
+        FRegimentFieldScenery Scenery;
+        MakeTerrain(Terrain, Field, true, false, &Scenery);
+        const auto Tracks = BuildRegimentBorodinoTracks(Field);
+        const auto Hill = battle::MarchHill(Terrain, Field);
+        int32 Decorated = 0;
+        for (const FName Mesh : {FName(TEXT("HazelShrub")), FName(TEXT("FieldFlints")), FName(TEXT("FieldBoulder"))})
+        {
+            const auto* Instances = Scenery.Instances.Find(Mesh);
+            if (!Instances)
+                continue;
+            for (const FTransform& Instance : *Instances)
+            {
+                const FVector P = Instance.GetLocation();
+                const double Soil = Cm * battle::HillHeight(*Hill, {float(P.X / Cm), float(P.Y / Cm), 0.f});
+                // Baseline cover props sit 1 cm below the analytic soil, while the added dressing sits 2 cm below.
+                if (!FMath::IsNearlyEqual(P.Z, Soil - 2., .01))
+                    continue;
+                ++Decorated;
+                const double Clearance = Mesh == TEXT("FieldBoulder") ? 200. : Mesh == TEXT("HazelShrub") ? 180. : 140.;
+                if (!TestFalse(FString::Printf(TEXT("%s clears the painted cart track on the %d m field"),
+                                   *Mesh.ToString(), Field.width_m),
+                               RegimentNearScenicTrack(FVector2D(P), Tracks, Clearance)))
+                    return false;
+            }
+        }
+        TestTrue(TEXT("The surveyed layout still has substantial decorative cover along woodland edges"), Decorated >= 8);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentExteriorUnderstoryTest, "RegimentBattle.Presentation.ExteriorUnderstory",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentExteriorUnderstoryTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    const FVector2D Half(28000., 19000.);
+    struct FCase
+    {
+        T Terrain;
+        FName Shrub;
+        FName Stone;
+    };
+    const FCase Cases[] = {
+        {T::Waterloo, TEXT("HazelShrub"), TEXT("FieldBoulder")},
+        {T::Cannae, TEXT("DryThorn"), TEXT("ShaleChips")},
+        {T::Sekigahara, TEXT("HazelShrub"), TEXT("FieldBoulder")},
+    };
+    for (const FCase& Case : Cases)
+    {
+        const auto Areas = battle::MarchTerrainAreas(Case.Terrain, {560, 380});
+        const auto Layout = MakeSurroundingLandscape(Case.Terrain, Half, nullptr, Areas, false, false, false, true);
+        for (const FName Mesh : {Case.Shrub, Case.Stone})
+        {
+            const auto* Instances = Layout.Scenery.Instances.Find(Mesh);
+            if (!TestTrue(FString::Printf(TEXT("Several %s instances dress the exterior groves on map %d"),
+                              *Mesh.ToString(), int32(Case.Terrain)),
+                          Instances && Instances->Num() >= 3 && Instances->Num() <= 16))
+                continue;
+            for (const auto& Instance : *Instances)
+            {
+                const FVector P = Instance.GetLocation();
+                const double Beyond = FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y);
+                TestTrue(TEXT("Exterior detail stays in the near countryside"), Beyond >= 2200. && Beyond <= 14000.);
+            }
+        }
+        if (Case.Terrain == T::Sekigahara)
+            TestTrue(TEXT("The Japanese exterior dressing contributes no tactical cover"), Layout.Scenery.ScreenCover.empty());
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentExteriorConiferGrovesTest, "RegimentBattle.Presentation.ExteriorConiferGroves",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentExteriorConiferGrovesTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    const FVector2D Half(28000., 19000.);
+    for (const T Terrain : {T::Peipus, T::Sekigahara})
+    {
+        const bool bLake = Terrain == T::Peipus;
+        const auto Areas = battle::MarchTerrainAreas(Terrain, {560, 380});
+        const auto Baseline = MakeSurroundingLandscape(Terrain, Half, nullptr, Areas, true, bLake);
+        const auto Layout = MakeSurroundingLandscape(Terrain, Half, nullptr, Areas, true, bLake, false, true);
+        const auto Count = [&](const FSurroundingLandscape& Landscape)
+        {
+            int32 Instances = 0;
+            for (const auto& Batch : Landscape.Groves)
+                if (Batch.Shape == EShape::Cone &&
+                    (bLake ? Batch.Color == EBoardColor::WinterTrees : Batch.Color == EBoardColor::Pine))
+                    Instances += Batch.Instances.Num();
+            return Instances;
+        };
+        const int32 ExtraTrees = Count(Layout) - Count(Baseline);
+        TestTrue(FString::Printf(TEXT("Map %d adds a bounded set of regional conifer silhouettes"), int32(Terrain)),
+            ExtraTrees >= 8 && ExtraTrees <= 24);
+        if (bLake)
+            for (const auto& Batch : Layout.Groves)
+                for (const auto& Tree : Batch.Instances)
+                    TestTrue(TEXT("Winter grove silhouettes leave the frozen lake open"), Tree.GetLocation().Y <= .18 * Half.Y);
+    }
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSekigaharaValleyTest, "RegimentBattle.Presentation.SekigaharaValley",

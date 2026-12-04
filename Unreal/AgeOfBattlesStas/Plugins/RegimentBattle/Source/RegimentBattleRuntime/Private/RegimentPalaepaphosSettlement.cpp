@@ -1,8 +1,12 @@
 #include "RegimentPalaepaphosSettlement.h"
+#include "RegimentPalaepaphosGround.h"
+
+#include <algorithm>
 
 namespace
 {
 using Finish = EPalaepaphosFinish;
+constexpr double YardDepth = 424.;
 
 struct FPlot
 {
@@ -12,6 +16,7 @@ struct FPlot
     double WallHeight;
     Finish Wall;
     bool bUpperRoom = false;
+    bool bYard = false;
 };
 
 struct FPalaepaphosMasonry
@@ -179,7 +184,7 @@ void Yard(TArray<FPalaepaphosBox>& Boxes, FRegimentFieldScenery::FHeight Height,
     const auto YardWorld = [&](FVector2D Point) { return House.Center + Point.GetRotated(House.Yaw); };
     const double HalfWidth = .5 * House.Size.X - 12.;
     const double Near = -.5 * House.Size.Y;
-    const double Far = Near - 424.;
+    const double Far = Near - YardDepth;
     // Build the garden enclosure in short level runs that step with the terrace.
     const auto Wall = [&](FVector2D Start, FVector2D End)
     {
@@ -227,11 +232,9 @@ void Yard(TArray<FPalaepaphosBox>& Boxes, FRegimentFieldScenery::FHeight Height,
         Vessel.Block(Finish::Shadow, {}, 65. * Scale, FVector(20., 20., 2.) * Scale, 0., true);
     }
 }
-} // namespace
-
-TArray<FPalaepaphosBox> BuildPalaepaphosRearHouses(battle::MarchField Field, FRegimentFieldScenery::FHeight Height)
+TArray<FPlot> RearPlots(battle::MarchField Field)
 {
-    TArray<FPalaepaphosBox> Boxes;
+    TArray<FPlot> Plots;
     for (const auto& Bounds : battle::MarchPalaepaphosHouses(Field))
     {
         const FVector2D Center(50. * (Bounds.min_x + Bounds.max_x), 50. * (Bounds.min_y + Bounds.max_y));
@@ -239,9 +242,18 @@ TArray<FPalaepaphosBox> BuildPalaepaphosRearHouses(battle::MarchField Field, FRe
         const bool bFarSide = Bounds.min_y > 0.f;
         const bool bWest = Bounds.max_x - Bounds.min_x < 8.f;
         const bool bLarge = Size.X > 790.;
-        Dwelling(Boxes, Height, {Center, Size, bFarSide ? 0. : 180., bWest ? 278. : 319.,
+        Plots.Add({Center, Size, bFarSide ? 0. : 180., bWest ? 278. : 319.,
             bWest ? Finish::ClayPlaster : Finish::Plaster, bLarge});
     }
+    return Plots;
+}
+} // namespace
+
+TArray<FPalaepaphosBox> BuildPalaepaphosRearHouses(battle::MarchField Field, FRegimentFieldScenery::FHeight Height)
+{
+    TArray<FPalaepaphosBox> Boxes;
+    for (const FPlot& Plan : RearPlots(Field))
+        Dwelling(Boxes, Height, Plan);
     return Boxes;
 }
 
@@ -275,9 +287,11 @@ TArray<FPalaepaphosBox> BuildPalaepaphosGatePiers(const battle::MarchFortress& F
     return Boxes;
 }
 
-TArray<FPalaepaphosBox> BuildPalaepaphosExteriorSettlement(FVector2D Half, FRegimentFieldScenery::FHeight Height)
+namespace
 {
-    TArray<FPalaepaphosBox> Boxes;
+TArray<FPlot> ExteriorPlots(FVector2D Half)
+{
+    TArray<FPlot> Plots;
     // The street behind the garrison broadens into two small quarters, divided
     // by the continuation of the open east-west lane through the playable town.
     const FPlot East[] = {
@@ -302,9 +316,8 @@ TArray<FPalaepaphosBox> BuildPalaepaphosExteriorSettlement(FVector2D Half, FRegi
     {
         FPlot Plan = East[Index];
         Plan.Center.X += Half.X;
-        Dwelling(Boxes, Height, Plan);
-        if (Index % 3 != 1 || Index == 4 || Index == 7)
-            Yard(Boxes, Height, Plan);
+        Plan.bYard = Index % 3 != 1 || Index == 4 || Index == 7;
+        Plots.Add(Plan);
     }
 
     const FPlot North[] = {
@@ -323,9 +336,121 @@ TArray<FPalaepaphosBox> BuildPalaepaphosExteriorSettlement(FVector2D Half, FRegi
     {
         FPlot Plan = North[Index];
         Plan.Center += Half;
+        Plan.bYard = Index % 3 == 1;
+        Plots.Add(Plan);
+    }
+    return Plots;
+}
+
+bool OccupiesPlot(const FPlot& Plan, const FVector2D& Point, double Radius)
+{
+    const FVector2D Local = (Point - Plan.Center).GetRotated(-Plan.Yaw);
+    const FVector2D Half = Plan.Size * .5;
+    const double CourtFront = -Half.Y - (Plan.bYard ? YardDepth : 0.);
+    if (FMath::Abs(Local.X) < Half.X + Radius && Local.Y > CourtFront - Radius && Local.Y < Half.Y + Radius)
+        return true;
+    const double EntryX = Plan.bYard ? -88.5 : -.13 * (Plan.Size.X - 24.);
+    return Local.Y <= CourtFront && Local.Y > CourtFront - 220. - Radius &&
+        FMath::Abs(Local.X - EntryX) < 70. + Radius;
+}
+} // namespace
+
+TArray<FPalaepaphosBox> BuildPalaepaphosExteriorSettlement(FVector2D Half, FRegimentFieldScenery::FHeight Height)
+{
+    TArray<FPalaepaphosBox> Boxes;
+    for (const FPlot& Plan : ExteriorPlots(Half))
+    {
         Dwelling(Boxes, Height, Plan);
-        if (Index % 3 == 1)
+        if (Plan.bYard)
             Yard(Boxes, Height, Plan);
     }
     return Boxes;
+}
+
+void AddPalaepaphosDressing(FRegimentFieldScenery& Scenery, battle::MarchField Field,
+    std::span<const battle::Obstacle> Areas, FRegimentFieldScenery::FHeight Height, bool bExterior)
+{
+    using Feature = battle::TerrainFeature;
+    const FVector2D Half(100. * Field.HalfWidth(), 100. * Field.HalfHeight());
+    const auto Fort = battle::MarchFortressLayout(Field, battle::MarchTerrain::Palaepaphos);
+    auto Roads = BuildPalaepaphosApproachTracks(Areas);
+    Roads.Append(BuildPalaepaphosCivicLanes(Field, Fort));
+    const auto Rear = RearPlots(Field);
+    const auto Exterior = ExteriorPlots(Half);
+    const auto IsClear = [&](const FVector2D& Point, double Radius)
+    {
+        const bool bOutside = FMath::Abs(Point.X) >= Half.X || FMath::Abs(Point.Y) >= Half.Y;
+        if (bOutside != bExterior)
+            return false;
+        const auto Occupies = [&](const FPlot& Plan) { return OccupiesPlot(Plan, Point, Radius); };
+        if (Rear.ContainsByPredicate(Occupies) || Exterior.ContainsByPredicate(Occupies))
+            return false;
+        if (std::ranges::any_of(Areas, [&](const battle::Obstacle& Area)
+        {
+            const auto Type = Area.feature;
+            return (Type == Feature::Barrier || Type == Feature::StoneWall ||
+                    Type == Feature::RedoubtRamp || Type == Feature::RedoubtBank) &&
+                Point.X > 100. * Area.min_x - Radius && Point.X < 100. * Area.max_x + Radius &&
+                Point.Y > 100. * Area.min_y - Radius && Point.Y < 100. * Area.max_y + Radius;
+        }))
+            return false;
+        return !Roads.ContainsByPredicate([&](const FPalaepaphosRoadSection& Road)
+        {
+            const FVector2D Start = Road.Start * 100.;
+            const FVector2D Delta = (Road.End - Road.Start) * 100.;
+            const double Progress = FMath::Clamp(FVector2D::DotProduct(Point - Start, Delta) / Delta.SizeSquared(),
+                0., 1.);
+            return FVector2D::DistSquared(Point, Start + Delta * Progress) <
+                FMath::Square(100. * Road.HalfWidth + Radius);
+        });
+    };
+
+    FRandomStream Garden(bExterior ? 15619 : 25601);
+    TArray<FVector2D> Shrubs;
+    for (const FPlot& Plan : bExterior ? Exterior : Rear)
+    {
+        const FVector2D Wall = Plan.Size * .5;
+        const auto Plant = [&](const FVector2D& Offset, double Scale)
+        {
+            const FVector2D Point = Plan.Center + Offset.GetRotated(Plan.Yaw);
+            if (!IsClear(Point, 114. * Scale) || Shrubs.ContainsByPredicate([&](const FVector2D& Other)
+                { return FVector2D::DistSquared(Other, Point) < FMath::Square(175.); }))
+                return;
+            Shrubs.Add(Point);
+            Scenery.PlaceDecoration(TEXT("DryThorn"), FVector(Point, Height(Point) - 3.),
+                Garden.FRandRange(-180.f, 180.f), FVector(Scale));
+        };
+        for (const double Side : {-1., 1.})
+        {
+            Plant({Side * (Wall.X + Garden.FRandRange(143.f, 188.f)), Wall.Y * Garden.FRandRange(-.55f, .52f)},
+                Garden.FRandRange(.88f, 1.22f));
+            Plant({Side * Wall.X * Garden.FRandRange(.35f, .85f), Wall.Y + Garden.FRandRange(125.f, 194.f)},
+                Garden.FRandRange(.78f, 1.08f));
+        }
+    }
+
+    FRandomStream Gravel(63019);
+    TArray<FVector2D> Stones;
+    for (const auto& Road : Roads)
+    {
+        const FVector2D Delta = (Road.End - Road.Start) * 100.;
+        const double Length = Delta.Size();
+        const FVector2D Side(-Delta.Y / Length, Delta.X / Length);
+        const int32 Count = FMath::Max(1, FMath::RoundToInt(Length / 435.));
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            const double Along = (Index + Gravel.FRandRange(.15f, .86f)) / Count;
+            const double Scale = Gravel.FRandRange(.76f, 1.22f);
+            const double Shoulder = 100. * Road.HalfWidth + Gravel.FRandRange(96.f, 164.f);
+            const double Sign = Gravel.RandRange(0, 1) ? 1. : -1.;
+            const FVector2D Point = Road.Start * 100. + Delta * Along + Side * (Sign * Shoulder);
+            const FName Mesh = Gravel.RandRange(0, 3) ? TEXT("FieldFlints") : TEXT("ShaleChips");
+            const double Yaw = Gravel.FRandRange(-180.f, 180.f);
+            if (!IsClear(Point, 70. * Scale) || Stones.ContainsByPredicate([&](const FVector2D& Other)
+                { return FVector2D::DistSquared(Other, Point) < FMath::Square(110.); }))
+                continue;
+            Stones.Add(Point);
+            Scenery.PlaceDecoration(Mesh, FVector(Point, Height(Point) - 2.), Yaw, FVector(Scale));
+        }
+    }
 }
