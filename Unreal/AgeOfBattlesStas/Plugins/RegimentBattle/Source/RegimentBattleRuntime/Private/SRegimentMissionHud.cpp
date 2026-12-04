@@ -1755,6 +1755,14 @@ static void FillBriefingSources(const TSharedPtr<SVerticalBox>& BriefingSources,
                 .OnNavigate_Lambda([Source] { FPlatformProcess::LaunchURL(*Source, nullptr, nullptr); })
             ];
         }
+        else
+        {
+            BriefingSources->AddSlot().AutoHeight().Padding(0, 0, 0, 4)
+            [
+                SNew(STextBlock).Text(UrlText).AutoWrapText(true).ColorAndOpacity(Muted)
+                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+            ];
+        }
     }
 }
 

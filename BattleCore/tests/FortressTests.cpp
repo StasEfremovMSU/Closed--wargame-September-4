@@ -332,6 +332,40 @@ TEST_CASE("fortress.five catapult stones open only the ordered wall segment") {
     CHECK(FindUnit(world, infantry.id)->pose.position.x > 2.f);
 }
 
+TEST_CASE("fortress.autonomous catapults leave a wall section assigned to a ladder intact") {
+    bool explicit_target = false;
+    SUBCASE("automatic targeting changes to an unassigned section") {}
+    SUBCASE("a specific order still fires on the named section") { explicit_target = true; }
+    auto scenario = Siege();
+    const Obstacle near{-.8f, 4.f, .8f, 10.f, false};
+    const Obstacle far{-.8f, -8.f, .8f, -2.f, false};
+    scenario.siege_segments = {{near, SiegeSegmentKind::Wall}, {far, SiegeSegmentKind::Wall}};
+    auto &catapult = scenario.units[4];
+    catapult.pose = {{-13.f, 7.f, 0.f}, 0.f};
+    catapult.platform = BattlePlatform::Catapult;
+    catapult.archer = true;
+    catapult.weapon.range = 30.f;
+    catapult.ammunition = 12;
+    scenario.regiments[1].pose = catapult.pose;
+    scenario.units.resize(5);
+    auto created = CreateWorld(scenario, 6);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Raising;
+    ladder.siege_segment = 1;
+    if (explicit_target)
+        FindRegiment(world, {2})->siege_target = 1;
+    std::vector<BattleEvent> events;
+    BuildCombatEvents(world, events);
+    const auto shot = std::ranges::find_if(events, [](const BattleEvent &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == UnitId{5};
+    });
+    REQUIRE(shot != events.end());
+    CHECK(shot->siege_segment == (explicit_target ? 1u : 2u));
+}
+
 TEST_CASE("fortress.a climbed officer can strike on an intact deck, but not from below it") {
     auto scenario = Siege();
     scenario.rules.local_melee = true;
@@ -621,6 +655,97 @@ TEST_CASE("fortress.autonomous companies can use separate breaches at the same t
         });
     }
     CHECK(simultaneous);
+}
+
+TEST_CASE("fortress.a screened company lines up for an open gate despite another breach") {
+    auto scenario = test::Duel(12);
+    InstallFortress(scenario);
+    const auto west = scenario.obstacles[2];
+    const auto east = scenario.obstacles[3];
+    const Obstacle gate{west.min_x, -1.5f, west.max_x, 1.5f, false};
+    scenario.obstacles.erase(scenario.obstacles.begin() + 2);
+    scenario.obstacles.push_back({west.min_x, west.min_y, west.max_x, gate.min_y, false});
+    scenario.obstacles.push_back(gate);
+    scenario.obstacles.push_back({west.min_x, gate.max_y, west.max_x, west.max_y, false});
+    scenario.obstacles.push_back({-6.f, -3.4f, -4.f, -1.6f, false, TerrainFeature::Barrier});
+    scenario.siege_segments = {{gate, SiegeSegmentKind::Gate}, {east, SiegeSegmentKind::Wall}};
+    auto &attackers = scenario.regiments.front();
+    attackers.team = 1;
+    attackers.formation.columns = 4;
+    attackers.pose = {{-13.f, -6.f, 0.f}, 0.f};
+    auto &defenders = scenario.regiments.back();
+    defenders.team = 0;
+    defenders.pose.position = {30.f, 10.f, 0.f};
+    defenders.speed = 0.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment == defenders.id)
+            unit.speed = 0.f;
+    }
+
+    auto created = CreateWorld(scenario, 460);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    REQUIRE(DamageSiegeSegment(world, 1, {1}, SiegeGateHits));
+    REQUIRE(DamageSiegeSegment(world, 2, {1}, SiegeWallHits));
+    const GridNavigationService nav(world.scenario.obstacles, .8f, 100, 70, {-40.f, -28.f, 0.f});
+    bool entered = false;
+    for (unsigned tick = 0; tick < 650 && !entered; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        entered = std::ranges::any_of(FindRegiment(world, attackers.id)->units, [&](UnitId id) {
+            const auto point = FindUnit(world, id)->pose.position;
+            return point.x > gate.max_x + 2.f && point.x < 10.f && std::abs(point.y) < 3.f;
+        });
+    }
+    const auto &company = *FindRegiment(world, attackers.id);
+    CAPTURE(company.pose.position.x);
+    CAPTURE(company.pose.position.y);
+    REQUIRE(company.order);
+    CAPTURE(company.order->point.x);
+    CAPTURE(company.order->point.y);
+    CAPTURE(int(company.order->status));
+    CHECK(entered);
+}
+
+TEST_CASE("fortress.a distant wall assault cannot reserve an open gate ahead of a nearby company") {
+    auto scenario = test::Duel();
+    constexpr MarchField field{200, 122};
+    constexpr auto terrain = MarchTerrain::Palaepaphos;
+    scenario.fortress = MarchFortressLayout(field, terrain);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(terrain, field);
+    const auto &fort = *scenario.fortress;
+    const float west = fort.center.x - fort.half_width;
+    for (auto &regiment : scenario.regiments) {
+        regiment.team = 1;
+        const float distance = regiment.id == RegimentId{1} ? 9.f : 30.f;
+        regiment.pose = {{west - distance, fort.gate_y_offset, 0.f}, 0.f};
+        scenario.units[regiment.id.value - 1].pose = regiment.pose;
+    }
+    UnitSpec defender;
+    defender.id = {3};
+    defender.pose.position = {90.f, -50.f, 0.f};
+    defender.speed = 0.f;
+    scenario.units.push_back(defender);
+    scenario.officers.push_back({{1}, defender.id, 1});
+    auto created = CreateWorld(scenario, 460);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.tick = 2;
+    const auto gate = FortressGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {1}, SiegeGateHits));
+    REQUIRE(DamageSiegeSegment(world, 7, {1}, SiegeWallHits));
+    const GridNavigationService nav(world.scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
+    RegimentId first{};
+    while (world.tick < 22 && !first) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &regiment : world.regiments)
+            if (regiment.fortress_transit && regiment.fortress_transit->segment == gate)
+                first = regiment.id;
+    }
+    CHECK(first == RegimentId{1});
 }
 
 TEST_CASE("fortress.a missile company finds a firing post when terrain blocks its staging lane") {

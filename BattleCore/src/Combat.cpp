@@ -138,13 +138,21 @@ uint32_t SelectSiegeTarget(const World &world, const UnitState &unit, const Regi
 
     uint32_t best = 0;
     float nearest = unit.weapon.range;
+    bool best_reserved = true;
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if (!SiegeSegmentIntact(world, id))
             continue;
         const float gap = distance(id);
-        if (gap >= CatapultMinimumRange && (gap < nearest || (!best && gap == nearest))) {
+        if (gap < CatapultMinimumRange || gap > unit.weapon.range)
+            continue;
+        const bool reserved = std::ranges::any_of(world.siege_equipment, [&](const SiegeEquipmentState &equipment) {
+            return equipment.kind == SiegeEquipmentKind::Ladder && equipment.siege_segment == id &&
+                equipment.phase != SiegeEquipmentPhase::Parked;
+        });
+        if (!best || reserved < best_reserved || (reserved == best_reserved && gap < nearest)) {
             nearest = gap;
             best = id;
+            best_reserved = reserved;
         }
     }
     return best;
