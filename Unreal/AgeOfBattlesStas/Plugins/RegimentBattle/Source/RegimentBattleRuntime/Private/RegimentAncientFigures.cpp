@@ -1236,6 +1236,7 @@ bool IsHistoricalRider(HistoricalFigure Style)
     case S::WingedHussar: case S::EarlyModernHorse: case S::NorthernHorse:
     case S::NapoleonicHussar: case S::NapoleonicCuirassier: case S::NapoleonicLancer: case S::CossackRider:
     case S::RenaissanceCuirassier: case S::NorthernCuirassier: case S::LivonianRetainer:
+    case S::CamelRider:
         return true;
     default:
         return false;
@@ -1321,6 +1322,7 @@ FFieldOutfit FieldOutfit(HistoricalFigure Style)
     case S::WesternMail: return {H::Conical, C::Mail, M::Linen};
     case S::EasternMail: return {H::Conical, C::Lamellar, M::Bronze};
     case S::SteppeMedieval: case S::MedievalSteppeHorse: return {H::Fur, C::Lamellar, M::Leather};
+    case S::CamelRider: return {H::Conical, C::Tunic, M::Linen};
     case S::MedievalKnight: case S::LivonianKnight: return {H::GreatHelm, C::Mail, M::Iron};
     case S::LivonianRetainer: return {H::Conical, C::Tunic, M::GreyWool};
     case S::GothicPlate: case S::LateKnight: return {H::Sallet, C::Plate, M::Iron};
@@ -1795,6 +1797,8 @@ FRegimentRiderTack RegimentHistoricalRiderTack(ERegimentHistoricalFigure Style)
         return {{-5, 0, RegimentSengokuSaddleHeight}, {11, 29, 110}};
     if (Style == S::Numidian)
         return {{-5, 0, 119}, {11, 28, 59}};
+    if (Style == S::CamelRider)
+        return {{-20, 0, 173}, {1, 34, 128}};
     if (const auto Proportions = HistoricalMountProportions(Style))
         return {FVector(-8, 0, 141) * Proportions->Scale, FVector(13, 31, 96) * Proportions->Scale};
     if (UsesClassicalHorseBarrel(Style))
@@ -1886,6 +1890,19 @@ FRegimentAncientFigure BuildRegimentHistoricalTack(ERegimentHistoricalFigure Sty
 {
     using S = ERegimentHistoricalFigure;
     FRegimentAncientFigure Model;
+    if (Style == S::CamelRider)
+    {
+        Part(Model, P::BeveledBlock, M::Paint, {-20, 0, 156}, {76, 62, 16}, FRotator(6, 0, 0));
+        Part(Model, P::BeveledBlock, M::Leather, {-20, 0, 169}, {53, 42, 10});
+        for (const double Side : {-1., 1.})
+        {
+            Part(Model, P::BeveledBlock, M::Paint, {-23, Side * 30, 144}, {68, 9, 29});
+            Bar(Model, M::Leather, {99, Side * 11, 197}, {1, Side * 23, 172}, 2.4, P::BeveledBlock, F::Reins);
+            Bar(Model, M::Leather, {2, Side * 27, 159}, {1, Side * 33, 129}, 3.2);
+            Part(Model, P::BeveledBlock, M::Leather, {1, Side * 34, 127}, {17, 8, 4});
+        }
+        return Model;
+    }
     if (const auto Proportions = HistoricalMountProportions(Style); Proportions && Style != S::SengokuCavalry)
     {
         FRegimentAncientFigure Tack;
@@ -1976,6 +1993,38 @@ FRegimentAncientFigure BuildRegimentHistoricalTack(ERegimentHistoricalFigure Sty
 FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure Style)
 {
     FRegimentAncientFigure Model;
+    if (Style == ERegimentHistoricalFigure::CamelRider)
+    {
+        Part(Model, P::Ellipsoid, M::Ochre, {-4, 0, 118}, {156, 56, 70});
+        Part(Model, P::Ellipsoid, M::Ochre, {-20, 0, 144}, {83, 49, 57});
+        Bar(Model, M::Ochre, {53, 0, 122}, {82, 0, 166}, 32, P::Ellipsoid, F::HorseNeck);
+        Bar(Model, M::Ochre, {77, 0, 158}, {80, 0, 197}, 22, P::Ellipsoid, F::HorseNeck);
+        Part(Model, P::Ellipsoid, M::Ochre, {89, 0, 198}, {47, 29, 28}, FRotator(-8, 0, 0), F::HorseHead);
+        Part(Model, P::Ellipsoid, M::Leather, {110, 0, 192}, {29, 25, 16}, FRotator(-8, 0, 0));
+        Bar(Model, M::Ochre, {-77, 0, 133}, {-92, 0, 85}, 8, P::Ellipsoid);
+        Part(Model, P::Ellipsoid, M::Leather, {-92, 0, 84}, {11, 9, 20});
+        for (const double Side : {-1., 1.})
+        {
+            const double Y = Side * 20.0;
+            Part(Model, P::Ellipsoid, M::Ochre, {77, Side * 13, 213}, {12, 8, 15},
+                FRotator(-20, 0, Side * 20), F::Ear);
+            Part(Model, P::Ellipsoid, M::Dark, {94, Side * 12.5, 204}, {5, 3, 5});
+            const FVector FrontKnee(50 + Side * 6, Y, 60);
+            const FVector RearKnee(-67 + Side * 6, Y, 62);
+            const FVector FrontFoot(50 + Side * 14, Y, 5);
+            const FVector RearFoot(-59 + Side * 15, Y, 5);
+            Bar(Model, M::Ochre, {51, Y, 110}, FrontKnee, 17, P::Ellipsoid);
+            Bar(Model, M::Ochre, FrontKnee, FrontFoot, 11);
+            Bar(Model, M::Ochre, {-57, Y, 110}, RearKnee, 19, P::Ellipsoid);
+            Bar(Model, M::Ochre, RearKnee, RearFoot, 11);
+            Part(Model, P::Ellipsoid, M::Leather, FrontFoot + FVector(3, 0, 1), {20, 13, 12});
+            Part(Model, P::Ellipsoid, M::Leather, RearFoot + FVector(3, 0, 1), {20, 13, 12});
+        }
+        auto Tack = BuildRegimentHistoricalTack(Style);
+        Model.Bounds += Tack.Bounds;
+        Model.Parts.Append(MoveTemp(Tack.Parts));
+        return Model;
+    }
     if (const auto Proportions = HistoricalMountProportions(Style); Proportions || UsesClassicalHorseBarrel(Style))
     {
         FRegimentAncientFigure HorseBody;

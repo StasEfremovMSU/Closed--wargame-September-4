@@ -58,7 +58,8 @@ void UpdateCavalry(World &world, RegimentState &regiment) {
         return;
     const auto target = regiment.pursuit_target ? regiment.pursuit_target : regiment.ai_target;
     if (!IsAttacking(regiment.ai_action) || !target || regiment.disordered ||
-        IsDeploying(world, regiment) || !IsMountedRegiment(world, regiment)) {
+        IsDeploying(world, regiment) || !IsMountedRegiment(world, regiment) ||
+        (regiment.ai_action == OrderType::Attack && UsesMountedBowSkirmish(world, regiment))) {
         phase = CavalryPhase::None;
         regiment.cavalry_target = {};
         regiment.charge_runup_m = 0.f;

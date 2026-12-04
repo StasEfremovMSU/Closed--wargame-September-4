@@ -25,7 +25,7 @@ inline constexpr int32 MissionMaxPlatforms = 6;
 inline constexpr int32 MissionMaxFormationFiles = 100;
 inline constexpr int32 MissionPlatformTypeCount = int32(battle::BattlePlatform::FieldGun) + 1;
 
-enum class ERegimentMountClass : uint8 { FactionDefault, Light, Heavy, Count };
+enum class ERegimentMountClass : uint8 { FactionDefault, Light, Heavy, Camel, Count };
 enum class ERegimentRangedClass : uint8 { FactionDefault, Bow, Crossbow, Sling, Javelin, Gunpowder, Musket, Arcane, Count };
 
 struct FMissionRosterEntry

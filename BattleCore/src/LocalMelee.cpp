@@ -919,7 +919,8 @@ bool LocalMelee::CanCloseAssaultGap(const RegimentState &r) const {
         return false;
     // Range orders and firing lines retain their chosen distance from the target.
     if (r.ai_action != OrderType::MeleeAssault &&
-        ((UsesLinearInfantry(world_, r) && IsLinearFiringLine(r)) ||
+        (UsesMountedBowSkirmish(world_, r) ||
+         (UsesLinearInfantry(world_, r) && IsLinearFiringLine(r)) ||
          std::ranges::none_of(r.units, [&](UnitId id) {
             const auto *unit = FindUnit(world_, id);
             return unit && !unit->archer && !IsSiegeEngine(unit->platform);

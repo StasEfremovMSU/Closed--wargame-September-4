@@ -305,8 +305,10 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
                 return false;
             const int32 Index = ReadClassId(Class, MountedClassIds);
             if (!Index)
-                return Data.Invalid(TEXT("cavalry_class"), TEXT("expected light or heavy"));
-            Troop.Cavalry = static_cast<battle::CavalryClass>(Index);
+                return Data.Invalid(TEXT("cavalry_class"), TEXT("expected light, heavy or camel"));
+            Troop.MountClass = static_cast<ERegimentMountClass>(Index);
+            Troop.Cavalry = Troop.MountClass == ERegimentMountClass::Heavy
+                ? battle::CavalryClass::Heavy : battle::CavalryClass::Light;
         }
         if (Data.Json.HasField(TEXT("mounted_weapon")))
         {
@@ -350,7 +352,7 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
         if (Data.Json.HasField(TEXT("secondary_firearm")))
         {
             if (Troop.Platform != battle::BattlePlatform::None || Troop.RangedWeapon != battle::RangedWeapon::None ||
-                Data.Json.HasField(TEXT("mounted_javelin")))
+                Data.Json.HasField(TEXT("mounted_javelin")) || Data.Json.HasField(TEXT("mounted_bow")))
                 return Data.Invalid(TEXT("secondary_firearm"), TEXT("requires a melee troop without another projectile weapon"));
             const TSharedPtr<FJsonObject>* FirearmObject;
             if (!Data.Object(TEXT("secondary_firearm"), FirearmObject))
@@ -377,22 +379,28 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
             Sidearm.Ammunition = static_cast<uint32>(Stock);
             Troop.SecondaryFirearm = Sidearm;
         }
-        if (Data.Json.HasField(TEXT("mounted_javelin")))
+        for (const TCHAR* Key : {TEXT("mounted_javelin"), TEXT("mounted_bow")})
         {
-            if (Troop.Cavalry != battle::CavalryClass::Light || Troop.RangedWeapon != battle::RangedWeapon::None)
-                return Data.Invalid(TEXT("mounted_javelin"), TEXT("requires a light cavalry melee profile"));
-            const TSharedPtr<FJsonObject>* JavelinObject;
-            if (!Data.Object(TEXT("mounted_javelin"), JavelinObject))
+            if (!Data.Json.HasField(Key))
+                continue;
+            if (Troop.Cavalry != battle::CavalryClass::Light || Troop.RangedWeapon != battle::RangedWeapon::None ||
+                Troop.MountedJavelin)
+                return Data.Invalid(Key, TEXT("requires a light cavalry melee profile without another projectile"));
+            const TSharedPtr<FJsonObject>* ProjectileObject;
+            if (!Data.Object(Key, ProjectileObject))
                 return false;
-            const FManifestObject Javelin{**JavelinObject, Path + TEXT(".mounted_javelin"), Root.Error};
-            FRegimentMountedJavelin Sidearm;
+            const FManifestObject Projectile{**ProjectileObject, Path + TEXT(".") + Key, Root.Error};
+            FRegimentMountedProjectile Sidearm;
             int32 Stock;
-            if (!ReadWeapon(Javelin, Sidearm.Weapon) || !Javelin.Integer(TEXT("ammunition"), 1, 1000, Stock))
+            if (!ReadWeapon(Projectile, Sidearm.Weapon) || !Projectile.Integer(TEXT("ammunition"), 1, 1000, Stock))
                 return false;
             if (Sidearm.Weapon.range <= Troop.Weapon.range)
-                return Javelin.Invalid(TEXT("range"), TEXT("must exceed the melee weapon's reach"));
+                return Projectile.Invalid(TEXT("range"), TEXT("must exceed the melee weapon's reach"));
             Sidearm.Stock = static_cast<uint32>(Stock);
-            Troop.MountedJavelin = Sidearm;
+            if (FStringView(Key) == TEXT("mounted_bow"))
+                Troop.MountedBow = Sidearm;
+            else
+                Troop.MountedJavelin = Sidearm;
         }
         Archetypes.Add(Id, MoveTemp(Troop));
     }
@@ -581,7 +589,7 @@ bool ReadFactions(const FManifestObject& Root, const TMap<FString, FRegimentEraT
                 return Troops.Invalid(Key, TEXT("archetype does not match its faction role"));
         }
         if (!ReadVariants(Data, TEXT("mounted_variants"), Archetypes, MountedClassIds,
-                &FRegimentEraTroop::Cavalry, Faction.MountVariants) ||
+                &FRegimentEraTroop::MountClass, Faction.MountVariants) ||
             !ReadVariants(Data, TEXT("ranged_variants"), Archetypes, RangedClassIds,
                 &FRegimentEraTroop::RangedWeapon, Faction.RangedVariants) ||
             !ReadVariants(Data, TEXT("platforms"), Archetypes, PlatformIds,

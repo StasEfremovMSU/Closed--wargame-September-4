@@ -48,7 +48,7 @@ enum class ERegimentHistoricalFigure : uint8
     PikeAndShot, PikeAndShotMissile, EasternEarlyModern, WingedHussar, EarlyModernHorse,
     NorthernInfantry, NorthernHorse, NapoleonicCentral, NapoleonicPolish, NapoleonicAustrian,
     NapoleonicIberian, NapoleonicHussar, NapoleonicCuirassier, NapoleonicLancer,
-    LivonianKnight, CossackRider, RenaissanceCuirassier, NorthernCuirassier, LivonianRetainer
+    LivonianKnight, CossackRider, RenaissanceCuirassier, NorthernCuirassier, LivonianRetainer, CamelRider
 };
 
 struct FRegimentAncientPart

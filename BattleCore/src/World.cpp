@@ -127,7 +127,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
              u.pose.position.z != wall->second))
             return bad("wall detachments require elevated foot soldiers");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
-            (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket) ||
+            (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket &&
+             !IsMountedBow(u)) ||
             !u.ammunition || !ValidWeapon(*u.ranged_attack)))
             return bad("invalid secondary ranged profile");
         if (u.kneeling_fire && (!u.archer || u.ranged_weapon != RangedWeapon::Musket ||

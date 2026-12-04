@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentMissionScenario.h"
+#include "RegimentAncientFigures.h"
 #include "battle/Formation.h"
 #include "battle/Simulation.h"
 #include "battle/Terrain.h"
@@ -418,6 +419,61 @@ bool FRegimentAuthoredMissionTest::RunTest(const FString& Parameters)
         &battle::command::CommandNode::id);
     if (TestTrue(TEXT("The blue center is present"), Center != ConcentratedNodes.end()))
         TestEqual(TEXT("All six regiments report to the same commander"), int32(Center->children.size()), 6);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalCavalryTest, "RegimentBattle.Mission.HistoricalCavalry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalCavalryTest::RunTest(const FString&)
+{
+    const auto Build = [&](const FGuid& Id)
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("Historical cavalry preset loads"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+            return battle::Scenario{};
+        TestFalse(TEXT("The scaled cavalry deployment fits"), FindInvalidScaledDeployment(Preset).IsSet());
+        auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        TestTrue(TEXT("The battle world accepts its cavalry profiles"), bool(battle::CreateWorld(Scenario, 42)));
+        return Scenario;
+    };
+    const auto Count = [](const battle::Scenario& Scenario, battle::RegimentId Id, auto Predicate)
+    {
+        return std::ranges::count_if(Scenario.units, [&](const auto& Unit) {
+            return Unit.regiment == Id && Predicate(Unit);
+        });
+    };
+    const auto Kalka = Build(FGuid(0xBDCCF79A, 0x853D4A07, 0x920E1FAF, 0x8D6CB005));
+    for (const battle::RegimentId Id : {battle::RegimentId{7}, battle::RegimentId{8}, battle::RegimentId{10}})
+    {
+        const auto Line = std::ranges::find(Kalka.regiments, Id, &battle::RegimentSpec::id);
+        TestTrue(TEXT("The Mongol bow wing starts in open order"),
+            Line != Kalka.regiments.end() && Line->formation.shape == battle::FormationShape::OpenOrder);
+        TestTrue(TEXT("The wing fields mounted archers with ammunition"),
+            Count(Kalka, Id, [](const auto& Unit) { return battle::IsMountedBow(Unit) && Unit.ammunition > 0; }) > 3);
+    }
+    const auto Peipus = Build(FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8));
+    const auto Wedge = std::ranges::find(Peipus.regiments, battle::RegimentId{7}, &battle::RegimentSpec::id);
+    TestTrue(TEXT("The Livonian heavy cavalry starts in a wedge"),
+        Wedge != Peipus.regiments.end() && Wedge->formation.shape == battle::FormationShape::Wedge &&
+        Count(Peipus, {7}, [](const auto& Unit) { return Unit.cavalry == battle::CavalryClass::Heavy; }) > 3);
+    for (const battle::RegimentId Id : {battle::RegimentId{4}, battle::RegimentId{10}})
+        TestTrue(TEXT("The opposing flanks field light cavalry"),
+            Count(Peipus, Id, [](const auto& Unit) { return Unit.cavalry == battle::CavalryClass::Light; }) > 3);
+    const auto Dorylaeum = Build(FGuid(0x115D6F1C, 0x63C940E8, 0x8FE9C6BD, 0x3E612001));
+    TestTrue(TEXT("A separate camel detachment uses the mounted combat simulation"),
+        Count(Dorylaeum, {11}, [](const auto& Unit) {
+            return Unit.name == TCHAR_TO_UTF8(TEXT("Верблюжьи всадники")) && Unit.troop == battle::UnitTroop::Mounted;
+        }) > 3);
+    using Figure = ERegimentHistoricalFigure;
+    const auto Camel = BuildRegimentHistoricalMount(Figure::CamelRider);
+    const auto Horse = BuildRegimentHistoricalMount(Figure::LivonianKnight);
+    TestTrue(TEXT("The camel has its own taller neck, body, and riding position"),
+        Camel.Bounds.IsValid && Horse.Bounds.IsValid && Camel.Bounds.Max.Z > 210.0 &&
+        RegimentHistoricalRiderTack(Figure::CamelRider).Seat.Z >
+        RegimentHistoricalRiderTack(Figure::LivonianKnight).Seat.Z);
+    TestTrue(TEXT("The camel also renders as a baked mounted figure"),
+        BuildRegimentHistoricalProxy(Figure::CamelRider).Bounds.Max.Z > Camel.Bounds.Max.Z);
     return true;
 }
 #endif

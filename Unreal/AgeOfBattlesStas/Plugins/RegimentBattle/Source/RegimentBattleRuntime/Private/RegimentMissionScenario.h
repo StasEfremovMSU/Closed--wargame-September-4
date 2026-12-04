@@ -9,10 +9,12 @@ THIRD_PARTY_INCLUDES_END
 
 enum class EMissionDeployment { MarchContact, AuthoredStart };
 struct FRegimentEraInfantryProfile;
+struct FRegimentEraTroop;
 struct FRegimentMissionInfantry
 {
     const FRegimentEraInfantryProfile* Profile = nullptr;
     bool bLooseOrder = false;
+    const FRegimentEraTroop* Mounted = nullptr;
 };
 
 int32 MissionFigureCount(const FMissionRoster&, bool bArmyStaff = false);

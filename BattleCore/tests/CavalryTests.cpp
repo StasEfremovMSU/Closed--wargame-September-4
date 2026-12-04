@@ -261,3 +261,97 @@ TEST_CASE("combat.light_riders_throw_finite_javelins_and_keep_their_melee_weapon
     }
     CHECK(struck);
 }
+
+TEST_CASE("combat.mounted_bowmen_loose_arrows_while_evading_pursuing_foot") {
+    auto scenario = test::Duel(4);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.adaptive_battle = true;
+    scenario.regiments[0].pose.position.x = -6.f;
+    scenario.regiments[0].formation.shape = FormationShape::OpenOrder;
+    scenario.regiments[0].speed = 5.f;
+    scenario.regiments[1].pose.position.x = 2.f;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.health = 100.f;
+        if (unit.regiment != RegimentId{1})
+            continue;
+        unit.troop = UnitTroop::Mounted;
+        unit.cavalry = CavalryClass::Light;
+        unit.speed = 6.f;
+        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.ranged_attack = WeaponSpec{2.f, 24.f, 14, 0, 40.f, 1.f};
+        unit.ammunition = 20;
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order pursue;
+    pursue.recipient = {2};
+    pursue.type = OrderType::MeleeAssault;
+    pursue.target_regiment = {1};
+    REQUIRE(SubmitOrder(world, pursue) == Status::Ok);
+    const auto nav = CavalryNavigation();
+    bool moving_shot = false;
+    bool contact = false;
+    for (int tick = 0; tick < 80; ++tick) {
+        const float before = world.regiments.front().pose.position.x;
+        REQUIRE(Step(world, {}, {}, nav));
+        contact |= world.regiments.front().melee_engaged;
+        if (world.regiments.front().pose.position.x < before - .02f) {
+            moving_shot |= std::ranges::any_of(world.events, [](const auto &event) {
+                return event.kind == EventKind::AttackLaunched && event.projectile &&
+                       event.regiment == RegimentId{1};
+            });
+        }
+    }
+    CHECK(moving_shot);
+    CHECK_FALSE(contact);
+}
+
+TEST_CASE("combat.a_heavy_wedge_keeps_its_approach_until_its_lances_reach") {
+    auto scenario = test::Duel(15);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.sustained_melee = true;
+    auto &charge = scenario.regiments.front();
+    charge.pose.position.x = -20.f;
+    charge.formation = {5, 1.2f, .32f, FormationShape::Wedge};
+    charge.speed = 5.2f;
+    scenario.regiments.back().formation = {15, 1.1f, .25f};
+    for (auto &unit : scenario.units) {
+        const bool rider = unit.regiment == RegimentId{1};
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.troop = rider ? UnitTroop::Mounted : UnitTroop::Spearman;
+        unit.cavalry = rider ? CavalryClass::Heavy : CavalryClass::None;
+        unit.weapon = {rider ? 2.f : 0.f, rider ? 2.15f : 2.65f, 20, 2};
+        unit.health = 100.f;
+        unit.speed = rider ? 6.4f : 4.f;
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order order;
+    order.recipient = {1};
+    order.type = OrderType::MeleeAssault;
+    order.target_regiment = {2};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    order.recipient = {2};
+    order.type = OrderType::HoldLine;
+    order.target_regiment = {};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    FlatNavigationService nav;
+    bool advanced_in_contact_margin = false;
+    bool charged = false;
+    for (int tick = 0; tick < 140; ++tick) {
+        const auto &wedge = world.regiments.front();
+        const auto &tip = *FindUnit(world, {1});
+        const float gap = scenario.regiments.back().pose.position.x - tip.pose.position.x;
+        const bool outer_contact = wedge.melee_engaged && gap > tip.weapon.range + .08f;
+        const float before = wedge.pose.position.x;
+        REQUIRE(Step(world, {}, {}, nav));
+        if (outer_contact && wedge.pose.position.x > before + .05f)
+            advanced_in_contact_margin = true;
+        charged |= std::ranges::any_of(world.events, [](const auto &event) {
+            return event.kind == EventKind::CavalryImpact && event.source.value <= 15;
+        });
+    }
+    CHECK(advanced_in_contact_margin);
+    CHECK(charged);
+}

@@ -63,9 +63,13 @@ struct UnitSpec {
     uint32_t ammunition{}; // A zero starting stock preserves unlimited fire in legacy scenarios.
     BattlePlatform platform{};
     FieldGunClass field_gun_class{};
-    std::optional<WeaponSpec> ranged_attack{}; // Finite javelins or musket ammunition carried alongside a melee weapon.
+    std::optional<WeaponSpec> ranged_attack{}; // Finite ammunition for a projectile weapon carried alongside a melee weapon.
     bool kneeling_fire{}; // Foot musket profiles trained to fire kneeling, including in formed ranks.
 };
+constexpr bool IsMountedBow(const UnitSpec &unit) {
+    return unit.troop == UnitTroop::Mounted && unit.cavalry == CavalryClass::Light &&
+           unit.platform == BattlePlatform::None && unit.ranged_weapon == RangedWeapon::Bow && unit.ranged_attack;
+}
 struct RegimentSpec {
     bool operator==(const RegimentSpec &) const = default;
     RegimentId id{};
