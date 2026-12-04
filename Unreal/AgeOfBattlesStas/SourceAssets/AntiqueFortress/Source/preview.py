@@ -6,7 +6,7 @@ import bpy
 from mathutils import Vector
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from court_layout import COURT, PROPS, fit_towers
+from court_layout import COURT, PROPS, ASSEMBLY, fit_towers
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'Previews'
@@ -97,6 +97,15 @@ def render(path,frame):
     scene.render.filepath=str(path)
     bpy.ops.render.render(write_still=True)
 
+display=Vector((78,0,0))
+for name,x,y,yaw in ASSEMBLY:
+    place(bpy.data.objects[name],display+Vector((x,y,0)),yaw)
+for x,y,z in ((-2.5,-8,0),(1.4,.15,.06),(2.5,8,0),(-10,1.52,4.8),(10,4.35,3.52)):
+    place(figure,display+Vector((x,y,z)),0,100)
+camera(display+Vector((16,37,24)),display+Vector((0,1.2,3.35)),44,1440,840)
+render(OUT/'GateCourt.png',61)
+camera(display+Vector((-4,-16,28)),display+Vector((0,0,3)),23.7,1050,940)
+render(OUT/'BentGate.png',61)
 camera((22,-48,32),(0,2.75,4.4),44,1408,864)
 render(OUT/'Courtyard.png',61)
 camera((6.4,-12,21),(5,0,4.9),8.6,1000,720)

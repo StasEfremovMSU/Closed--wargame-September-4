@@ -4,7 +4,7 @@ import unreal as ue
 
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from court_layout import COURT, PROPS, fit_towers
+from court_layout import COURT, PROPS, ASSEMBLY, fit_towers
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE='/BattleScenery/Meshes/AntiqueFortress'
@@ -121,8 +121,13 @@ def review(meshes,gate,cycle):
     data.saved_looping=True
     data.saved_playing=True
     comp.set_editor_property('animation_data',data)
-    ground=put(ue.load_asset('/Engine/BasicShapes/Cube'),'Review ground',(0,-750,-60))
-    ground.set_actor_scale3d(ue.Vector(100,85,1.2))
+    finish_level(world,'AntiqueFortressCourt',ue.Vector(-2000,3100,2060),ue.Vector(0,-360,360))
+
+
+def finish_level(world,name,eye,target,paved_floor=None):
+    ground=spawn(ue.StaticMeshActor,'Review ground',(0,-750,-120 if paved_floor else -60))
+    ground.static_mesh_component.set_static_mesh(paved_floor or ue.load_asset('/Engine/BasicShapes/Cube'))
+    ground.set_actor_scale3d(ue.Vector(20,53.125,.25) if paved_floor else ue.Vector(100,85,1.2))
     ground.static_mesh_component.set_material(0,ue.load_asset(MAT+'/M_FortLimestone'))
     sun=spawn(ue.DirectionalLight,'Afternoon',(0,0,3200),ue.Rotator(pitch=-45,yaw=-135))
     light=sun.get_component_by_class(ue.DirectionalLightComponent)
@@ -135,14 +140,21 @@ def review(meshes,gate,cycle):
     sc.set_editor_property('cubemap',ue.load_asset('/Engine/MapTemplates/Sky/DaylightAmbientCubemap'))
     sc.set_editor_property('intensity',1.25)
     spawn(ue.SkyAtmosphere,'Sky',(0,0,0))
-    eye=ue.Vector(-2000,3100,2060)
-    rotation=ue.MathLibrary.find_look_at_rotation(eye,ue.Vector(0,-360,360))
+    rotation=ue.MathLibrary.find_look_at_rotation(eye,target)
     camera=spawn(ue.CameraActor,'Fortress overview',(eye.x,eye.y,eye.z),rotation)
     camera.set_editor_property('auto_activate_for_player',ue.AutoReceiveInput.PLAYER0)
     spawn(ue.PlayerStart,'Review start',(eye.x,eye.y,eye.z),rotation)
     ue.get_editor_subsystem(ue.UnrealEditorSubsystem).set_level_viewport_camera_info(eye,rotation)
-    if not ue.EditorLoadingAndSavingUtils.save_map(world,'/BattleScenery/Maps/AntiqueFortressCourt'):
+    if not ue.EditorLoadingAndSavingUtils.save_map(world,'/BattleScenery/Maps/'+name):
         raise RuntimeError('Review level could not be saved')
+
+
+def gate_court(meshes):
+    world=ue.EditorLoadingAndSavingUtils.new_blank_map(False)
+    for name,x,y,yaw in ASSEMBLY:
+        a=spawn(ue.StaticMeshActor,name,(x*100,-y*100,0),ue.Rotator(yaw=-yaw))
+        a.static_mesh_component.set_static_mesh(meshes[name])
+    finish_level(world,'PalaepaphosGateCourt',ue.Vector(2100,-3300,2450),ue.Vector(0,-160,320),meshes['FortWallPlain'])
 
 
 def main():
@@ -167,7 +179,7 @@ def main():
         body.set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
         ASSETS.save_loaded_asset(obj,False)
         box=obj.get_bounding_box()
-        if file.stem not in {p[0] for p in PROPS}:
+        if file.stem not in {p[0] for p in PROPS} | {'FortGateBent','FortStairStone','FortStairWood'}:
             expected=586 if file.stem.startswith('FortTower') and file.stem!='FortTowerLift' else 500
             assert abs(box.max.x-box.min.x-expected)<2,(file,box)
         meshes[file.stem]=obj
@@ -194,7 +206,8 @@ def main():
         clips[name]=clip
     ASSETS.save_loaded_asset(gate,False)
     review(meshes,gate,clips['GateCycle'])
+    gate_court(meshes)
     print('FORTRESS_INSTALL_OK',len(meshes),[(k,v.get_play_length()) for k,v in clips.items()])
 
-main()
-
+if __name__=='__main__':
+    main()

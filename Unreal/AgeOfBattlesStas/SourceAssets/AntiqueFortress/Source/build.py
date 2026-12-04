@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from court_layout import TOWER_FACES
 import siege_props
+import gatecourt
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT/'Models'
@@ -417,6 +418,8 @@ for label,height in (('FortTower',7.2),('FortTowerHigh',9.6)):
         parts[label+suffix]=tower(height,faces=faces)
 parts.update(FortSiegeTower=siege_props.siege_tower(Part()),FortRam=siege_props.ram(Part()),
              FortLadder=siege_props.ladder(Part()))
+parts.update(FortGateBent=gatecourt.bent_gate(Part()),FortWallPlain=wall(4.8,WALL_DEPTH,extension=True),
+             FortStairStone=gatecourt.stairs(Part(),False),FortStairWood=gatecourt.stairs(Part(),True))
 library={}
 for name,part in parts.items():
     obj=part.finish(name)
