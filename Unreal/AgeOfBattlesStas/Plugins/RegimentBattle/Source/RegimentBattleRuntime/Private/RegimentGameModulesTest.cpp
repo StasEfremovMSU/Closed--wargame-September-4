@@ -111,7 +111,7 @@ bool FRegimentGameModuleScopeTest::RunTest(const FString& Parameters)
     TestNull(TEXT("Ancient excludes Stirling"), Find(AncientMissions, Stirling));
     TestNull(TEXT("Medieval excludes Stirling"), Find(MedievalMissions, Stirling));
     TestNotNull(TEXT("Ancient includes Cannae"), Find(AncientMissions, Cannae));
-    TestNotNull(TEXT("Ancient includes the platform exercise"), Find(AncientMissions, AncientPlatforms));
+    TestNull(TEXT("Ancient excludes the retired platform exercise"), Find(AncientMissions, AncientPlatforms));
     TestNull(TEXT("Medieval excludes the Ancient platform exercise"), Find(MedievalMissions, AncientPlatforms));
     TestNull(TEXT("Generic excludes the Ancient platform exercise"), Find(GenericMissions, AncientPlatforms));
     TestNotNull(TEXT("Medieval includes Peipus"), Find(MedievalMissions, Peipus));
@@ -275,8 +275,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
 
         int32 ModuleHistoricalCount = 0;
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
-        TestEqual(EraId + TEXT(" shows the ancient platform exercise only in Antiquity"),
-            Range && !Range->bHistorical, EraId == TEXT("ancient"));
+        TestNull(EraId + TEXT(" excludes the retired platform exercise"), Range);
         const auto* StressTest = Algo::FindBy(Items, MissionWaterlooStressId, &FMissionPresetListItem::Id);
         TestEqual(EraId + TEXT(" shows the Waterloo benchmark only in the Napoleonic module"),
             StressTest && StressTest->bPlayableExercise && !StressTest->bHistorical, EraId == TEXT("napoleonic"));
@@ -295,7 +294,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         }
         for (const auto& Item : Items)
         {
-            if (!Item.bBuiltIn || Item.Id == AncientPlatforms || Item.Id == MissionWaterlooStressId)
+            if (!Item.bBuiltIn || Item.Id == MissionWaterlooStressId)
                 continue;
             if (!TestTrue(Item.Name + TEXT(" is a historical battle"), Item.bHistorical))
                 continue;
@@ -314,6 +313,7 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
             HistoricalNames.Add(Item.Name);
             HistoricalBriefings.Add(Preset.Briefing);
             TestTrue(Item.Name + TEXT(" opens at authored positions"), Preset.StartsInBattle());
+            TestTrue(Item.Name + TEXT(" allows at least eight minutes"), Preset.Objective.TimeLimitSeconds >= 480);
             TestTrue(Item.Name + TEXT(" opens read-only"), Preset.IsReadOnly());
             const auto Opening = MakeMissionOpening(Preset);
             const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);

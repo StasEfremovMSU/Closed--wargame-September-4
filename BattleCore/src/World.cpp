@@ -46,15 +46,18 @@ Result<Scenario> ValidateScenario(Scenario s) {
          !std::ranges::all_of(fort->ladder_feet, [](Vec3 p) { return Finite(p); }) ||
          !std::ranges::all_of(fort->ladder_tops, [](Vec3 p) { return Finite(p); })))
         return bad("invalid fortress layout");
-    if (s.fortress && s.fortress->additional_attack_ladder) {
+    if (s.fortress) {
         const auto &fort = *s.fortress;
-        const auto start = *fort.additional_attack_ladder;
-        const auto offset = start - fort.center;
-        if (!Finite(start) || offset.z != 0.f ||
-            (std::abs(offset.x) <= fort.half_width + fort.wall_half_thickness &&
-             std::abs(offset.y) <= fort.half_height + fort.wall_half_thickness) ||
-            (s.field_bounds && (std::abs(start.x) >= s.field_bounds->half_width_m ||
-                                std::abs(start.y) >= s.field_bounds->half_height_m)))
+        const auto valid_staging = [&](Vec3 start) {
+            const auto offset = start - fort.center;
+            return Finite(start) && offset.z == 0.f &&
+                (std::abs(offset.x) > fort.half_width + fort.wall_half_thickness ||
+                 std::abs(offset.y) > fort.half_height + fort.wall_half_thickness) &&
+                (!s.field_bounds || (std::abs(start.x) < s.field_bounds->half_width_m &&
+                                     std::abs(start.y) < s.field_bounds->half_height_m));
+        };
+        if ((fort.additional_attack_ladder && !valid_staging(*fort.additional_attack_ladder)) ||
+            !std::ranges::all_of(fort.extra_attack_ladders, valid_staging))
             return bad("invalid exterior ladder staging position");
     }
     if ((!s.fortress && !s.siege_segments.empty()) || s.siege_segments.size() > 256)
@@ -127,6 +130,9 @@ Result<Scenario> ValidateScenario(Scenario s) {
             (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket) ||
             !u.ammunition || !ValidWeapon(*u.ranged_attack)))
             return bad("invalid secondary ranged profile");
+        if (u.kneeling_fire && (!u.archer || u.ranged_weapon != RangedWeapon::Musket ||
+            u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None))
+            return bad("kneeling fire requires a foot musket");
         if ((u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None) &&
             loose_regiments.contains(u.regiment))
             return bad("loose skirmish formations require foot troops");

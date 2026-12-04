@@ -53,9 +53,17 @@ bool FRegimentSiegeEquipmentPoseTest::RunTest(const FString& Parameters)
     const auto Middle = Transform();
     Battle.tick = SiegeLadderRaiseTicks;
     const auto Top = Transform();
-    TestTrue(TEXT("Ladder half-way orientation is between carry and wall positions"),
-        Start.GetRotation().GetAxisZ().Z < Middle.GetRotation().GetAxisZ().Z &&
-        Middle.GetRotation().GetAxisZ().Z < Top.GetRotation().GetAxisZ().Z);
+    const auto StartedRail = Start.TransformPosition(LadderRailTip) - Start.TransformPosition(LadderRailFoot);
+    const auto SettledRail = Top.TransformPosition(LadderRailTip) - Top.TransformPosition(LadderRailFoot);
+    TestTrue(TEXT("The crew raises the tip from behind the foot through an obtuse arc"),
+        StartedRail.X < -300. && StartedRail.Z >= 0. && FVector::DotProduct(StartedRail, SettledRail) < 0.);
+    TestTrue(TEXT("The tip passes above its final wall contact before leaning forward"),
+        Middle.TransformPosition(LadderRailTip).Z > Top.TransformPosition(LadderRailTip).Z);
+    TestTrue(TEXT("The grounded rail foot is fixed throughout the lift"),
+        Start.TransformPosition(LadderRailFoot).Equals(Top.TransformPosition(LadderRailFoot), .01) &&
+        Middle.TransformPosition(LadderRailFoot).Equals(Top.TransformPosition(LadderRailFoot), .01));
+    Ladder.phase = SiegeEquipmentPhase::Emplaced;
+    TestTrue(TEXT("The final phase preserves the exact rail tip position"), Top.Equals(Transform(), .001));
     TestTrue(TEXT("Upright ladder's foot ends at the simulation placement"),
         Top.TransformPosition(LadderRailFoot).Equals(Ground + FVector(0., 0., LadderRailEnvelope), 1.));
 
@@ -202,7 +210,7 @@ bool FRegimentPalaepaphosLadderAssaultTest::RunTest(const FString&)
         if (Device.kind == SiegeEquipmentKind::Ladder && Device.phase == SiegeEquipmentPhase::Parked)
             Ladders.push_back({Index, Device.pose.position});
     }
-    if (!TestEqual(TEXT("Two exterior ladders start parked in Palaepaphos"), int32(Ladders.size()), 2))
+    if (!TestEqual(TEXT("Four exterior ladders start parked in Palaepaphos"), int32(Ladders.size()), 4))
         return false;
     auto Grid = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
     const auto& Fort = *Scenario.fortress;
@@ -293,8 +301,17 @@ bool FRegimentPalaepaphosLadderAssaultTest::RunTest(const FString&)
             Scenario.siege_segments[Track.Segment - 1].kind == SiegeSegmentKind::Wall);
         TestFalse(TEXT("Other infantry follow the original carriers up this ladder"), Track.FollowOnSoldiers.IsEmpty());
     }
-    TestTrue(TEXT("The ladders use different wall segments"), Ladders[0].Segment != Ladders[1].Segment);
-    TestTrue(TEXT("Different Persian companies carry the two ladders"), Ladders[0].CarrierCompany != Ladders[1].CarrierCompany);
+    TSet<uint32> WallSegments;
+    TSet<uint64> CarrierCompanies;
+    for (const auto& Track : Ladders)
+    {
+        if (Track.Segment)
+            WallSegments.Add(Track.Segment);
+        if (Track.CarrierCompany)
+            CarrierCompanies.Add(Track.CarrierCompany.value);
+    }
+    TestEqual(TEXT("Four ladders reach different wall segments"), WallSegments.Num(), 4);
+    TestTrue(TEXT("Multiple Persian infantry companies carry the ladders"), CarrierCompanies.Num() >= 2);
     TestTrue(TEXT("Infantry use a ladder carried by another company"), std::ranges::any_of(Ladders,
         [](const FLadderTrack& Track) { return !Track.OtherCompanies.IsEmpty(); }));
     TestTrue(TEXT("A Persian ladder climber damages a defender on the deck"), bDeckStrike);

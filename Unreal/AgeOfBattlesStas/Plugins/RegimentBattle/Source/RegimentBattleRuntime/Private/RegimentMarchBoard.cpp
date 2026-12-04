@@ -340,7 +340,7 @@ void AddPalaepaphosArchitecture(TArray<FShapeBatch>& Batches, TConstArrayView<FP
     static_assert(UE_ARRAY_COUNT(Finishes) == int32(EPalaepaphosFinish::Count));
     for (const auto& Box : Boxes)
         AddShape(Batches, Box.bRound ? EShape::Cylinder : EShape::Box, Finishes[int32(Box.Finish)],
-                 Box.Position, Box.Size, FRotator(0., Box.Yaw, 0.));
+                 Box.Position, Box.Size, FRotator(Box.Pitch, Box.Yaw, 0.));
 }
 
 void AddBridge(TArray<FShapeBatch>& Batches, double Y)

@@ -588,3 +588,59 @@ TEST_CASE("combat.tactical_melee_damage_depends_on_defender_facing_at_impact") {
     CHECK(flank.reason.find("flank") != std::string::npos);
     CHECK(rear.reason.find("rear") != std::string::npos);
 }
+
+TEST_CASE("combat.a detached Napoleonic skirmisher plants his feet, fires and resumes the screen") {
+    auto scenario = TacticalBattle();
+    scenario.rules.local_melee = scenario.rules.linear_infantry = true;
+    scenario.rules.ranged_cohorts = 4;
+    const auto shooter = AddFighter(scenario, 0, {}, 0.f, true);
+    AddFighter(scenario, 1, {12.f, 0.f, 0.f}, Pi);
+    scenario.units.front().ranged_weapon = RangedWeapon::Musket;
+    scenario.units.front().ammunition = 1;
+    auto world = CreateBattle(scenario);
+    auto &unit = *FindUnit(world, shooter);
+    unit.skirmisher = true;
+    const FlatNavigationService nav;
+    const auto launch = [&](const BattleEvent &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == shooter && event.projectile;
+    };
+
+    Tick shot_tick = 0;
+    for (; world.tick < 20 && !shot_tick;) {
+        const auto before = unit.pose.position;
+        REQUIRE(Step(world, {}, {}, nav));
+        if (std::ranges::any_of(world.events, launch)) {
+            shot_tick = world.tick;
+            CHECK(unit.pose.position == before);
+        }
+    }
+    REQUIRE(shot_tick > 1);
+    const auto firing_position = unit.pose.position;
+    for (int i = 0; i < 40; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(unit.pose.position == firing_position);
+    }
+    for (int i = 0; i < 40 && unit.pose.position == firing_position; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(unit.pose.position != firing_position);
+}
+
+TEST_CASE("combat.a bowman's dagger is ineffective against a spear from the front") {
+    auto scenario = TacticalBattle();
+    scenario.rules.local_melee = true;
+    const auto bowman = AddFighter(scenario, 0, {}, 0.f, true);
+    const auto spearman = AddFighter(scenario, 1, {.7f, 0.f, 0.f}, Pi);
+    scenario.units[0].ranged_weapon = RangedWeapon::Bow;
+    scenario.units[0].weapon.damage = 2.35f;
+    scenario.units[1].troop = UnitTroop::Spearman;
+    scenario.units[1].weapon = {2.7f, 1.8f};
+    const auto world = CreateBattle(scenario);
+    std::vector<BattleEvent> attacks;
+    BuildCombatEvents(world, attacks);
+    REQUIRE(attacks.size() == 2);
+    REQUIRE(attacks[0].source == bowman);
+    REQUIRE(attacks[1].source == spearman);
+    CHECK_FALSE(attacks[0].projectile);
+    CHECK_FALSE(attacks[1].projectile);
+    CHECK(attacks[0].amount < .2f * attacks[1].amount);
+}

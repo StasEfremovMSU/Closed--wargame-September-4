@@ -31,6 +31,15 @@ bool IsMusket(const UnitSpec &unit) {
     return unit.ranged_weapon == RangedWeapon::Musket && !IsSiegeEngine(unit.platform);
 }
 
+bool CanKneelToFire(const World &world, const UnitState &unit, const RegimentState *regiment) {
+    return world.scenario.rules.linear_infantry && unit.alive &&
+        unit.control == ControlMode::FormationControlled && unit.archer &&
+        unit.ranged_weapon == RangedWeapon::Musket && unit.platform == BattlePlatform::None &&
+        unit.troop != UnitTroop::Mounted && (unit.kneeling_fire || unit.skirmisher) &&
+        !unit.skirmisher_returning && !unit.dagger_drawn &&
+        regiment && !regiment->panic && !IsWithdrawing(regiment->ai_action);
+}
+
 RegimentFireDirective ActiveFireDesignation(const RegimentState *regiment) {
     if (!regiment)
         return {};
@@ -60,6 +69,8 @@ bool HoldsFormationPosition(const UnitState &unit) {
 
 bool RangedReadyThisTick(const World &world, const UnitState &unit, Tick ready) {
     if (unit.control == ControlMode::PlayerControlled)
+        return true;
+    if (unit.kneeling_fire_tick && unit.kneeling_fire_tick == world.tick)
         return true;
     if (unit.platform == BattlePlatform::FieldGun) {
         const auto *battery = FindRegiment(world, unit.regiment);
@@ -141,6 +152,21 @@ uint32_t SelectSiegeTarget(const World &world, const UnitState &unit, const Regi
 
 bool ElevatedWallBow(const UnitState &unit, const RegimentState *regiment) {
     return regiment && regiment->wall_detachment && unit.archer && unit.ranged_weapon == RangedWeapon::Bow;
+}
+
+constexpr float WallJavelinRangeMultiplier = 1.15f;
+
+bool IsWallThrower(const World &world, const UnitState &unit) {
+    return unit.platform == BattlePlatform::None && unit.troop != UnitTroop::Mounted &&
+           unit.ranged_weapon == RangedWeapon::Javelin && !world.siege_segments.empty();
+}
+
+bool FiresUpToWallPost(const World &world, const UnitState &shooter, const UnitState &target) {
+    if (world.siege_segments.empty() || target.pose.position.z - shooter.pose.position.z <= 1.f ||
+        (shooter.ranged_weapon != RangedWeapon::Bow && !IsWallThrower(world, shooter)))
+        return false;
+    const auto *post = FindRegiment(world, target.regiment);
+    return post && post->wall_detachment;
 }
 
 bool UsesFortressArrowSupply(const World &world, const UnitState &unit) {
@@ -256,6 +282,11 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
     }
     if (defended_square && !charge)
         attack *= .85f;
+    // A dagger has little leverage while facing the reach of a spear.
+    if (aspect == AttackAspect::Front && attacker.archer && attacker.ranged_weapon == RangedWeapon::Bow &&
+        attacker.troop != UnitTroop::Mounted && attacker.platform == BattlePlatform::None &&
+        defender.troop == UnitTroop::Spearman && defender.platform == BattlePlatform::None)
+        attack *= .6f;
     if (charge) {
         if (SteadySpearFront(regiment, attacker, defender, aspect))
             attack *= regiment->braced ? .28f : 1.12f;
@@ -832,11 +863,15 @@ class TacticalArchery {
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
         const float range = EffectiveFireRange(world_, shooter,
             directed ? regiment->fire_discipline : FireDiscipline::AtWill, regiment);
+        const float wall_range = IsWallThrower(world_, shooter) ? WallJavelinRangeMultiplier * range : range;
         if (shooter.control == ControlMode::PlayerControlled) {
             const auto *target = FindUnit(world_, shooter.attack_target);
-            if (target &&
-                Distance(shooter.pose.position, target->pose.position) <= range)
-                return AimAt(shooter, *target, team);
+            if (target) {
+                const auto delta = target->pose.position - shooter.pose.position;
+                const bool wall_post = FiresUpToWallPost(world_, shooter, *target);
+                if (Length(wall_post ? Ground(delta) : delta) <= (wall_post ? wall_range : range))
+                    return AimAt(shooter, *target, team);
+            }
             return {};
         }
 
@@ -866,7 +901,7 @@ class TacticalArchery {
         if (field_gun)
             artillery_targets_.clear();
         // World units are ID-sorted, so dense payload order preserves target and blocker ties.
-        index_.QueryRadiusPayloadsUnorderedInto(Ground(shooter.pose.position), range, candidates_);
+        index_.QueryRadiusPayloadsUnorderedInto(Ground(shooter.pose.position), wall_range, candidates_);
         bool target_in_range = false;
         for (auto index : candidates_) {
             if (checks)
@@ -894,8 +929,9 @@ class TacticalArchery {
             const bool outside_arc = field_gun ? !(angle >= width) : angle < width;
             if (outside_arc && !obstruction)
                 continue;
-            const float distance = delta.z == 0.f ? ground_distance : Length(delta);
-            if (distance > range)
+            const bool wall_post = FiresUpToWallPost(world_, shooter, target);
+            const float distance = delta.z == 0.f || wall_post ? ground_distance : Length(delta);
+            if (distance > (wall_post ? wall_range : range))
                 continue;
             target_in_range = true;
             if (outside_arc) {
@@ -1339,6 +1375,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             continue;
         const bool alternate_ready = alternate_available && !assault;
         const bool projectile = (u.archer && !dagger) || alternate_ready;
+        if (projectile && u.kneeling_fire_tick && u.kneeling_fire_tick != w.tick)
+            continue;
         const Tick ready = alternate_ready ? u.ranged_ready_tick : dagger ? u.dagger_ready_tick : u.ready_tick;
         if (ready > w.tick ||
             (projectile && (!HasProjectileAmmunition(w, u) || !CanFireFromRank(w, u, r))))
@@ -1586,17 +1624,23 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (SmokeObscures(w, u.pose.position, target->pose.position))
                 accuracy *= .55f;
         }
+        const bool uphill_wall_shot = projectile && FiresUpToWallPost(w, u, *target);
         if (projectile && !w.siege_segments.empty() &&
             target->pose.position.z - u.pose.position.z > 1.f) {
             const auto *post = FindRegiment(w, target->regiment);
             if (post && post->wall_detachment)
-                accuracy *= .55f;
+                accuracy *= uphill_wall_shot ? .72f : .55f;
         }
         if (projectile && wall_bow)
             accuracy *= 1.f + .04f * std::clamp(u.pose.position.z - target->pose.position.z, 0.f, 5.f);
-        const float range = projectile && wall_bow ? weapon.range * WallBowRangeMultiplier : weapon.range;
+        // Arrows and javelins can arc onto the deck. Apply cover to accuracy and retain the
+        // true flight distance for travel time. The ordinary range still governs level shots.
+        const float range = weapon.range * (projectile && wall_bow ? WallBowRangeMultiplier :
+            uphill_wall_shot && IsWallThrower(w, u) ? WallJavelinRangeMultiplier : 1.f);
+        const float accuracy_distance = uphill_wall_shot ?
+            Distance(Ground(u.pose.position), Ground(target->pose.position)) : distance;
         const float hit_chance = siege ? accuracy * u.archer_skill :
-            HitProbability(accuracy, u.archer_skill, distance, range);
+            HitProbability(accuracy, u.archer_skill, accuracy_distance, range);
         const bool hit = !projectile || Roll(w.seed, w.tick, u.id) < hit_chance;
         constexpr uint64_t friendly_fire_roll = 0x564f4c4c4559ull;
         if (hit && aim.friendly &&
@@ -1649,6 +1693,34 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         out.push_back(std::move(e));
     }
 }
+void UpdateKneelingFire(World &world) {
+    for (auto &unit : world.units) {
+        const auto fire_tick = unit.kneeling_fire_tick;
+        if (!fire_tick)
+            continue;
+        const bool released_or_cancelled = world.tick > fire_tick;
+        if (!CanKneelToFire(world, unit, FindRegiment(world, unit.regiment)) ||
+            (released_or_cancelled && (world.tick - fire_tick >= KneelingFireRecoveryTicks ||
+                                       unit.ready_tick <= fire_tick)))
+            unit.kneeling_fire_tick = 0;
+    }
+}
+
+void PrepareKneelingFire(World &world, std::vector<BattleEvent> &launches) {
+    constexpr Tick PlantFeetTicks = 5;
+    std::erase_if(launches, [&](const BattleEvent &launch) {
+        if (!launch.projectile)
+            return false;
+        auto &unit = *FindUnit(world, launch.source);
+        if (unit.kneeling_fire_tick && unit.kneeling_fire_tick == world.tick)
+            return false;
+        if (!CanKneelToFire(world, unit, FindRegiment(world, unit.regiment)))
+            return false;
+        unit.kneeling_fire_tick = world.tick + PlantFeetTicks;
+        return true;
+    });
+}
+
 void CommitCombatEvents(World &w, std::span<const BattleEvent> launches) {
     std::optional<LocalMelee> contact;
     if (w.scenario.rules.local_melee)

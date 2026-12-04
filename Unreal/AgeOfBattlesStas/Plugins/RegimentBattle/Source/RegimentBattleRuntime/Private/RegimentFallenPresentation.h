@@ -22,12 +22,14 @@ FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentFallenMount(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentFallenEquipment(ERegimentFallenEquipment Equipment);
 
-inline FTransform RegimentGroundedFallenPose(const FBox& Bounds, FVector Location, const FQuat& Rotation, FVector Scale)
+inline FTransform RegimentGroundedFallenPose(const FBox& Bounds, FVector Location, const FQuat& Rotation,
+    FVector Scale, const FVector& Normal = FVector::UpVector)
 {
-    FTransform Pose(Rotation, Location, Scale);
-    const double Bottom = Bounds.TransformBy(Pose).Min.Z;
-    Pose.AddToTranslation(FVector(0, 0, Location.Z - Bottom + 2.0));
-    return Pose;
+    // Fit the bounds in the plane's own frame to avoid pinning an uphill
+    // corner of a world-aligned box and leaving the rest above the ground.
+    const FQuat Tilt = FQuat::FindBetweenNormals(FVector::UpVector, Normal);
+    const double Bottom = Bounds.TransformBy(FTransform(Rotation, FVector::ZeroVector, Scale)).Min.Z;
+    return FTransform(Tilt * Rotation, Location + Normal * (2. - Bottom), Scale);
 }
 
 struct FRegimentFallenPiece

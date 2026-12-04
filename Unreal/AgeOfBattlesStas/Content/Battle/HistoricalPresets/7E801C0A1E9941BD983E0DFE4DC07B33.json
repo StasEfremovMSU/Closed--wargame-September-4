@@ -13,7 +13,7 @@
   "direct_deployment": true,
   "objective": {
     "goal": "HillHold",
-    "time_limit_seconds": 165,
+    "time_limit_seconds": 480,
     "crossing": 1,
     "required_regiments": 1,
     "crossing_team": 0

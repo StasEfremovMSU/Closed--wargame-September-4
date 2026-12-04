@@ -406,8 +406,11 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     UpdateOfficers(w, nav);
     mark(&StepProfile::orders_ms);
     std::optional<LocalMelee> contact;
-    if (w.scenario.rules.local_melee) {
+    if (w.scenario.rules.local_melee)
         UpdateSkirmishers(w);
+    if (w.scenario.rules.linear_infantry)
+        UpdateKneelingFire(w);
+    if (w.scenario.rules.local_melee) {
         contact.emplace(w, .05f);
     }
     const auto *rear_rank = ReadyRearRankRegiment(w);
@@ -446,6 +449,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     std::vector<BattleEvent> attacks;
     BuildCombatEvents(w, attacks, &w.neighbor_checks, contact ? &*contact : nullptr, moving_siege,
                       field_gun_shot ? &*field_gun_shot : nullptr, profile);
+    if (w.scenario.rules.linear_infantry)
+        PrepareKneelingFire(w, attacks);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
     for (auto &regiment : w.regiments) {

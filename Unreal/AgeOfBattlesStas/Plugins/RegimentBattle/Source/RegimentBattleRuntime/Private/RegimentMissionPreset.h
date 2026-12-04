@@ -16,7 +16,8 @@ inline constexpr float MissionStartMaxX = battle::MarchHalfWidth - 4.f;
 inline constexpr float MissionStartMaxY = battle::MarchHalfHeight - 4.f;
 inline constexpr int32 MissionMinTimeLimit = 10;
 inline constexpr int32 MissionHillHoldSeconds = 20;
-inline constexpr int32 MissionMaxTimeLimit = 600;
+inline constexpr int32 MissionDefaultTimeLimit = 8 * 60;
+inline constexpr int32 MissionMaxTimeLimit = 1200;
 inline constexpr int32 MissionMinFieldWidth = 80;
 inline constexpr int32 MissionMaxFieldWidth = 1000;
 inline constexpr int32 MissionMinFieldHeight = 60;
@@ -40,7 +41,7 @@ struct FMissionBreakthrough
 struct FMissionObjective
 {
     EMissionGoal Goal = EMissionGoal::Eliminate;
-    int32 TimeLimitSeconds = 90;
+    int32 TimeLimitSeconds = MissionDefaultTimeLimit;
     int32 Crossing = 1;
     int32 RequiredRegiments = 1;
     int32 CrossingTeam = 0;

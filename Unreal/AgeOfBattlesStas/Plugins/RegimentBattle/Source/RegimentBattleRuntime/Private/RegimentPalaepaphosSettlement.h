@@ -14,6 +14,7 @@ struct FPalaepaphosBox
     FVector Size;
     double Yaw;
     bool bRound = false;
+    double Pitch = 0.;
 };
 
 TArray<FPalaepaphosBox> BuildPalaepaphosRearHouses(battle::MarchField Field, FRegimentFieldScenery::FHeight Height);

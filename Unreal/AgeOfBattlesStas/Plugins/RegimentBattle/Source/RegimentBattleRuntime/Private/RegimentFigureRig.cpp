@@ -523,8 +523,10 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     if (Motion.bArcher)
     {
         const FVector BowUp = (Up - Right * (0.44 * (1.0 - Attack))).GetSafeNormal();
-        const FQuat BowFacing(FRotationMatrix::MakeFromYZ(-Forward, BowUp));
-        return FTransform(BowFacing, MeshPose[LeftHand].GetLocation(), FVector(0.83));
+        const FQuat BowFacing = Motion.bAncientBow ? FRotationMatrix::MakeFromXZ(Forward, BowUp).ToQuat()
+                                                   : FRotationMatrix::MakeFromYZ(-Forward, BowUp).ToQuat();
+        return FTransform(BowFacing, MeshPose[LeftHand].GetLocation(),
+            FVector(Motion.bAncientBow ? RegimentAncientBowScale : .83));
     }
 
     if (bSarissa || bMeleeStrike)

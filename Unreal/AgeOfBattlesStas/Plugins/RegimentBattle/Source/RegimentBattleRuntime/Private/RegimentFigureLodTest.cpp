@@ -206,6 +206,15 @@ bool FRegimentFallenSilhouetteTest::RunTest(const FString&)
     TestTrue(TEXT("A casualty lies horizontally at the casualty's terrain level"),
         FMath::IsNearlyEqual(Settled.Min.Z, Grade.Z + 2.0, .01) &&
         Settled.GetSize().X > Settled.GetSize().Z * 2.0);
+    const FVector Normal = FVector(-.23, .11, 1.).GetSafeNormal();
+    const FQuat Prone(FVector::RightVector, HALF_PI);
+    const auto SlopedPose = RegimentGroundedFallenPose(Pikeman.Bounds, Grade, Prone, FVector::OneVector, Normal);
+    TestTrue(TEXT("The fallen body's long axis follows the slope"),
+        FMath::Abs(FVector::DotProduct(SlopedPose.GetRotation().GetAxisZ(), Normal)) < .001);
+    const FQuat Flatten = FQuat::FindBetweenNormals(Normal, FVector::UpVector);
+    const FTransform LevelPose(Flatten * SlopedPose.GetRotation(), Flatten.RotateVector(SlopedPose.GetLocation() - Grade));
+    TestTrue(TEXT("The lowest point touches the local sloping plane"),
+        FMath::IsNearlyEqual(Pikeman.Bounds.TransformBy(LevelPose).Min.Z, 2., .01));
     return !HasAnyErrors();
 }
 

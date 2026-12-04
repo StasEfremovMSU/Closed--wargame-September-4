@@ -14,7 +14,7 @@
   "adaptive_battle": true,
   "objective": {
     "goal": "HillDefense",
-    "time_limit_seconds": 160,
+    "time_limit_seconds": 480,
     "crossing": 1,
     "required_regiments": 1,
     "crossing_team": 0

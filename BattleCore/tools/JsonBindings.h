@@ -107,6 +107,8 @@ inline void to_json(nlohmann::json &j, const UnitSpec &u) {
         j["field_gun_class"] = u.field_gun_class;
     if (u.ranged_attack)
         j["ranged_attack"] = *u.ranged_attack;
+    if (u.kneeling_fire)
+        j["kneeling_fire"] = true;
 }
 inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     const UnitSpec defaults;
@@ -131,6 +133,7 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     u.ranged_attack.reset();
     if (const auto attack = j.find("ranged_attack"); attack != j.end())
         u.ranged_attack = attack->get<WeaponSpec>();
+    u.kneeling_fire = j.value("kneeling_fire", defaults.kneeling_fire);
     u.ammunition = defaults.ammunition;
     if (auto it = j.find("ammunition"); it != j.end())
         u.ammunition = uint32_t(ReadJsonUnsigned(*it, std::numeric_limits<uint32_t>::max(),
@@ -261,6 +264,8 @@ inline void to_json(nlohmann::json &j, const MarchFortress &fort) {
         j["gate_y_offset"] = fort.gate_y_offset;
     if (fort.additional_attack_ladder)
         j["additional_attack_ladder"] = *fort.additional_attack_ladder;
+    if (!fort.extra_attack_ladders.empty())
+        j["extra_attack_ladders"] = fort.extra_attack_ladders;
 }
 inline void from_json(const nlohmann::json &j, MarchFortress &fort) {
     j.at("center").get_to(fort.center);
@@ -274,6 +279,7 @@ inline void from_json(const nlohmann::json &j, MarchFortress &fort) {
     fort.gate_y_offset = j.value("gate_y_offset", 0.f);
     fort.additional_attack_ladder = j.contains("additional_attack_ladder")
         ? std::optional(j.at("additional_attack_ladder").get<Vec3>()) : std::nullopt;
+    fort.extra_attack_ladders = j.value("extra_attack_ladders", std::vector<Vec3>{});
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentSpec, bounds, kind)
 inline void to_json(nlohmann::json &j, const Scenario &s) {
@@ -496,6 +502,8 @@ inline void to_json(nlohmann::json &j, const UnitState &u) {
         j["ammunition_remaining"] = u.ammunition_remaining;
     if (u.ranged_ready_tick)
         j["ranged_ready_tick"] = u.ranged_ready_tick;
+    if (u.kneeling_fire_tick)
+        j["kneeling_fire_tick"] = u.kneeling_fire_tick;
     if (u.field_gun_deploy_until)
         j["field_gun_deploy_until"] = u.field_gun_deploy_until;
     if (u.rout_waypoint)
@@ -533,6 +541,9 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     u.parry_yaw = j.value("parry_yaw", defaults.parry_yaw);
     u.ammunition_remaining = defaults.ammunition_remaining;
     u.ranged_ready_tick = j.value("ranged_ready_tick", defaults.ranged_ready_tick);
+    u.kneeling_fire_tick = defaults.kneeling_fire_tick;
+    if (const auto tick = j.find("kneeling_fire_tick"); tick != j.end())
+        u.kneeling_fire_tick = ReadJsonUnsigned(*tick, std::numeric_limits<Tick>::max(), "invalid kneeling fire tick");
     u.field_gun_deploy_until = j.value("field_gun_deploy_until", defaults.field_gun_deploy_until);
     u.rout_waypoint = j.value("rout_waypoint", defaults.rout_waypoint);
     if (const auto count = j.find("ammunition_remaining"); count != j.end())

@@ -121,6 +121,9 @@ Result<World> Restore(const Snapshot &s) {
             (u.parry_ready_tick && !u.alive) ||
             u.ammunition_remaining > initial->ammunition ||
             (u.ranged_ready_tick && !u.ranged_attack) ||
+            (u.kneeling_fire_tick && (!w.scenario.rules.linear_infantry || !u.archer ||
+                u.ranged_weapon != RangedWeapon::Musket || u.troop == UnitTroop::Mounted ||
+                u.platform != BattlePlatform::None)) ||
             (u.field_gun_deploy_until && u.field_gun_class != FieldGunClass::Light) ||
             ((u.dagger_drawn || u.skirmisher || u.skirmisher_returning) && (!u.archer || !u.alive)) ||
             (u.skirmisher && u.skirmisher_returning))
@@ -535,6 +538,8 @@ struct Hash {
             text("secondary javelin attack");
             weapon(*u.ranged_attack);
         }
+        if (u.kneeling_fire)
+            text("kneeling fire");
         n(u.equipment.size());
         for (auto i : u.equipment)
             n(i);
@@ -588,6 +593,10 @@ uint64_t StateHash(const World &w) {
         if (u.ranged_ready_tick) {
             h.text("secondary javelin cooldown");
             h.n(u.ranged_ready_tick);
+        }
+        if (u.kneeling_fire_tick) {
+            h.text("kneeling fire tick");
+            h.n(u.kneeling_fire_tick);
         }
         if (u.field_gun_deploy_until) {
             h.text("field gun deployment");
@@ -942,6 +951,12 @@ uint64_t StateHash(const World &w) {
         if (fort->additional_attack_ladder) {
             h.text("additional attack ladder");
             h.vec(*fort->additional_attack_ladder);
+        }
+        if (!fort->extra_attack_ladders.empty()) {
+            h.text("extra attack ladders");
+            h.n(fort->extra_attack_ladders.size());
+            for (const auto point : fort->extra_attack_ladders)
+                h.vec(point);
         }
         for (const auto point : fort->ladder_feet)
             h.vec(point);

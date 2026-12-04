@@ -1317,6 +1317,7 @@ void InitializeFortressEquipment(World &w) {
     const RegimentState *lead = nullptr;
     for (const auto &regiment : w.regiments)
         if (regiment.team != fort.defending_team && regiment.pose.position.x < gate.min_x &&
+            (fort.extra_attack_ladders.empty() || std::abs(regiment.pose.position.y - .5f * (gate.min_y + gate.max_y)) <= 16.f) &&
             AvailableCrewCount(w, regiment) >= CrewSize(SiegeEquipmentKind::Ram) &&
             (!lead || regiment.pose.position.x > lead->pose.position.x))
             lead = &regiment;
@@ -1329,15 +1330,19 @@ void InitializeFortressEquipment(World &w) {
     w.siege_equipment[0].pose.position = {x, y - 4.5f, 0.f};
     w.siege_equipment[1].kind = SiegeEquipmentKind::Ram;
     w.siege_equipment[1].pose.position = {x, y + 2.5f, 0.f};
-    if (fort.additional_attack_ladder) {
-        const Pose staging{*fort.additional_attack_ladder, 0.f};
+    const auto stage_ladder = [&](Vec3 position) {
+        const Pose staging{position, 0.f};
         if (GroundSweep(w, staging, staging, .70f) >= .999f) {
             SiegeEquipmentState ladder;
             ladder.kind = SiegeEquipmentKind::Ladder;
             ladder.pose = staging;
             w.siege_equipment.push_back(ladder);
         }
-    }
+    };
+    if (fort.additional_attack_ladder)
+        stage_ladder(*fort.additional_attack_ladder);
+    for (const Vec3 position : fort.extra_attack_ladders)
+        stage_ladder(position);
 }
 
 bool ValidateFortressEquipment(const World &w) {

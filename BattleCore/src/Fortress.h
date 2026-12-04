@@ -23,6 +23,9 @@ void ReplenishFortressDefenders(World &, const std::set<RegimentId> &player_regi
 bool InFortressCourtyard(const MarchFortress &, Vec3);
 std::optional<int32_t> LivingCourtyardArmyCommand(const World &);
 bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
+std::optional<Pose> FortressGateDefensePost(const World &);
+bool CanGuardFortressGate(const UnitState &);
+bool UsesFortressGateDefense(const World &, const RegimentState &);
 std::optional<Vec3> FortressLadderDeckClearance(const World &, const UnitState &, float step);
 bool UsesCourtyardAssault(const World &, const RegimentState &);
 bool IsInwardAssaultTransit(const World &, const RegimentState &);

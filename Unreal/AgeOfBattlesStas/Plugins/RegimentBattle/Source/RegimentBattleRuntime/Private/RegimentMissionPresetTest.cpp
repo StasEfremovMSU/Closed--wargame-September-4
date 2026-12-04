@@ -978,7 +978,7 @@ bool FRegimentHillHoldPresetTest::RunTest(const FString&)
         return false;
     TestEqual(TEXT("The exercise uses the hill map"), Preset.Terrain, battle::MarchTerrain::Hill);
     TestEqual(TEXT("The exercise uses the hill objective"), Preset.Objective.Goal, Goal);
-    TestEqual(TEXT("The exercise allows 90 seconds"), Preset.Objective.TimeLimitSeconds, 90);
+    TestEqual(TEXT("The exercise allows eight minutes"), Preset.Objective.TimeLimitSeconds, MissionDefaultTimeLimit);
     TestTrue(TEXT("The exercise starts from the authored deployment"), Preset.StartsInBattle());
 
     const FMissionPresetTestFolder Folder;
@@ -1029,24 +1029,30 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAncientSpecialistPresetTest, "Regiment
 bool FRegimentAncientSpecialistPresetTest::RunTest(const FString&)
 {
     const FMissionPresetTestFolder Folder;
-    const FGuid Exercise(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
-    const auto Choices = RegimentGameModules::Presets(TEXT("ancient"), Folder.Path);
-    const auto* Choice = Choices.FindByPredicate([&](const auto& Item) { return Item.Id == Exercise; });
-    if (!TestNotNull(TEXT("Ancient missions include the specialist exercise"), Choice))
+    const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));
+    if (!TestNotNull(TEXT("The Ancient custom game is installed"), Era))
         return false;
-
     FMissionPreset Preset;
-    FText Error;
-    if (!TestTrue(TEXT("The exercise launches from the Ancient module"),
-            RegimentGameModules::Load(TEXT("ancient"), Folder.Path, *Choice, Preset, Error)))
-        return false;
-    TestTrue(TEXT("Starts from the test positions"), Preset.StartsInBattle());
+    RegimentMissionPresets::ApplyEra(Preset, *Era);
+    Preset.Era.BlueFaction = TEXT("persia");
+    Preset.Era.OrangeFaction = TEXT("carthage");
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    for (auto& Entry : Preset.Roster)
+        Entry.bEnabled = false;
+
     using enum battle::BattlePlatform;
-    const battle::BattlePlatform Expected[] =
-        {None, IndianElephant, ScythedChariot, Catapult, Ballista, None, None, AfricanElephant};
+    const battle::BattlePlatform Expected[] = {IndianElephant, ScythedChariot, Catapult, Ballista, AfricanElephant};
+    const int32 Slots[] = {1, 2, 3, 4, MissionRegimentsPerTeam + 1};
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Expected); ++Index)
-        TestTrue(TEXT("The demonstration fields the intended platform"), Preset.Roster[Index].Platform == Expected[Index]);
-    TestTrue(TEXT("The exercise roster is valid"), RegimentMissionPresets::Validate(Preset, Error));
+    {
+        auto& Entry = Preset.Roster[Slots[Index]];
+        Entry.bEnabled = true;
+        Entry.Platform = Expected[Index];
+        Entry.PlatformCount = 2;
+        Entry = Entry.Clamped();
+    }
+    FText Error;
+    TestTrue(TEXT("A custom roster can use all five specialists"), RegimentMissionPresets::Validate(Preset, Error));
 
     Preset.Name = TEXT("Ancient specialist test copy");
     Preset.Roster[1].PlatformCount = 6;
@@ -1057,7 +1063,8 @@ bool FRegimentAncientSpecialistPresetTest::RunTest(const FString&)
     FMissionPreset Loaded;
     if (!TestTrue(TEXT("Reloads the specialist copy"), RegimentMissionPresets::Load(Folder.Path, Copy, Loaded, Error)))
         return false;
-    TestTrue(TEXT("Keeps the platform"), Loaded.Roster[1].Platform == IndianElephant);
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Expected); ++Index)
+        TestTrue(TEXT("The custom copy preserves each chosen platform"), Loaded.Roster[Slots[Index]].Platform == Expected[Index]);
     TestEqual(TEXT("Keeps the platform count"), Loaded.Roster[1].PlatformCount, 6);
     TestEqual(TEXT("Keeps both support staff and platforms in the total"), Loaded.Roster[1].Total(), 9);
     TestEqual(TEXT("Artillery roster includes one commander and one musician"),

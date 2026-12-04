@@ -741,14 +741,15 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         else if (UpdateFortressTransit(w, r))
             continue;
         const bool courtyard_assault = UsesCourtyardAssault(w, r);
-        if (courtyard_assault || CourtyardAttackTarget(w, r)) {
+        const bool gate_defense = UsesFortressGateDefense(w, r);
+        if (courtyard_assault || gate_defense || CourtyardAttackTarget(w, r)) {
             if (courtyard_assault && r.formation.shape != FormationShape::OpenOrder) {
                 auto loose = r.formation;
                 loose.shape = FormationShape::OpenOrder;
                 OpenSkirmishSpacing(loose);
                 ReformRegiment(w, r.id, loose);
             }
-            r.ai_action = courtyard_assault ? OrderType::HoldLine : r.order->type;
+            r.ai_action = courtyard_assault || gate_defense ? OrderType::HoldLine : r.order->type;
             r.ai_target = {};
             r.route.clear();
             r.waypoint = 0;

@@ -64,6 +64,7 @@ struct UnitSpec {
     BattlePlatform platform{};
     FieldGunClass field_gun_class{};
     std::optional<WeaponSpec> ranged_attack{}; // Finite javelins or musket ammunition carried alongside a melee weapon.
+    bool kneeling_fire{}; // Foot musket profiles trained to fire kneeling, including in formed ranks.
 };
 struct RegimentSpec {
     bool operator==(const RegimentSpec &) const = default;

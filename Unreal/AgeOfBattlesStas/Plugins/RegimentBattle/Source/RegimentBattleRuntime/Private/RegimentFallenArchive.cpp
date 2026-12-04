@@ -5,6 +5,7 @@
 #include "GameFramework/Actor.h"
 #include "Misc/ConfigCacheIni.h"
 #include "RegimentAncientFigures.h"
+#include "RegimentFallenPresentation.h"
 
 namespace RegimentFallenSettings
 {
@@ -53,9 +54,10 @@ bool FRegimentFallenArchive::SetEnabled(bool bKeep)
     return true;
 }
 
-void FRegimentFallenArchive::Add(const FVector& Location, double Yaw, int32 Side, bool bMounted)
+void FRegimentFallenArchive::Add(const FVector& Location, double Yaw, int32 Side, bool bMounted,
+    const FVector& Normal)
 {
-    Placements[int32(bMounted)][Side].Add({FVector3f(Location), float(Yaw)});
+    Placements[int32(bMounted)][Side].Add({FVector3f(Location), FVector3f(Normal), float(Yaw)});
     bNeedsPresent = true;
 }
 
@@ -102,7 +104,9 @@ void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
                 for (int32 Index = Uploaded; Index < Poses.Num(); ++Index)
                 {
                     const auto& Pose = Poses[Index];
-                    Added.Emplace(FQuat(FVector::UpVector, Pose.Yaw), FVector(Pose.Location));
+                    Added.Add(RegimentGroundedFallenPose(Component->GetStaticMesh()->GetBoundingBox(),
+                        FVector(Pose.Location), FQuat(FVector::UpVector, Pose.Yaw), FVector::OneVector,
+                        FVector(Pose.Normal).GetSafeNormal()));
                 }
                 Component->AddInstances(Added, false, true, false);
             }

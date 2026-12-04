@@ -1603,17 +1603,18 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
     };
     const auto Helmet = [&](M Metal, bool bCrest)
     {
-        Add(P::Ellipsoid, Metal, {-2, 0, 157}, {37, 34, 27});
-        Add(P::BeveledBlock, Metal, {-15, 0, 144}, {23, 37, 7}, FRotator(-13, 0, 0));
+        const double Seat = Style == S::Hoplite ? 4. : 0.;
+        Add(P::Ellipsoid, Metal, {Seat - 2, 0, 157}, {37, 34, 27});
+        Add(P::BeveledBlock, Metal, {Seat - 15, 0, 144}, {23, 37, 7}, FRotator(-13, 0, 0));
         for (double Side : {-1., 1.})
-            Add(P::BeveledBlock, Metal, {1, Side * 13, 144}, {18, 8, 21}, FRotator(-15, 0, Side * 13));
+            Add(P::BeveledBlock, Metal, {Seat + 1, Side * 13, 144}, {18, 8, 21}, FRotator(-15, 0, Side * 13));
         if (bCrest)
-            Add(P::Ellipsoid, M::Paint, {-4, 0, 174}, {38, 9, 17}, FRotator(-12, 0, 0));
+            Add(P::Ellipsoid, M::Paint, {Seat - 4, 0, 174}, {38, 9, 17}, FRotator(-12, 0, 0));
         FitHeadgear(Model, 0);
     };
     const auto SoftCap = [&](M Cloth, bool bBowCap)
     {
-        const FVector Seat = bBowCap ? FVector(4., 0., -3.) : FVector::ZeroVector;
+        const FVector Seat(bBowCap ? 4. : Style == S::Sparabara ? 4. : 0., 0., bBowCap ? -3. : 0.);
         Add(P::Ellipsoid, Cloth, FVector(-3, 0, 155) + Seat, {36, 35, 23});
         Add(P::Taper, Cloth, FVector(-6, 0, 167) + Seat, {32, 30, 26}, FRotator(-29, 0, 0));
         Add(P::BeveledBlock, Cloth, FVector(-12, 0, 145) + Seat, {15, 33, 25});
@@ -1652,7 +1653,7 @@ FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure St
         Helmet(M::Bronze, true);
         if (Style == S::Hoplite)
         {
-            Add(P::BeveledBlock, M::Bronze, {16, 0, 149}, {7, 5, 19});
+            Add(P::BeveledBlock, M::Bronze, {20, 0, 149}, {7, 5, 19});
             Model.Parts.Last().Anchor = ERegimentFigureAnchor::Head;
             Add(P::BeveledBlock, M::Bronze, {0, 0, 107}, {41, 52, 46});
         }

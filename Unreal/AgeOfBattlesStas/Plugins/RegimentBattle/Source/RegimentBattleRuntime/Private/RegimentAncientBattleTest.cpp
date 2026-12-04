@@ -20,17 +20,18 @@ bool FRegimentAncientSiegeCatalogTest::RunTest(const FString& Parameters)
     const FGuid RetiredIds[] = {
         FGuid(0x10371F92, 0x7EAC4324, 0x9DEB6974, 0x0044B631),
         FGuid(0x65FD15EB, 0x15464DAF, 0xB29F8DDE, 0x90395C87),
+        FGuid(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F),
     };
     for (const FGuid Id : RetiredIds)
     {
         const auto Matches = [Id](const FMissionPresetListItem& Item) { return Item.Id == Id; };
-        TestFalse(TEXT("The retired siege is absent from the editor's built-in catalog"), BuiltIns.ContainsByPredicate(Matches));
-        TestFalse(TEXT("The retired siege is absent from the Antiquity menu"), Playable.ContainsByPredicate(Matches));
+        TestFalse(TEXT("The retired scenario is absent from the editor's built-in catalog"), BuiltIns.ContainsByPredicate(Matches));
+        TestFalse(TEXT("The retired scenario is absent from the Antiquity menu"), Playable.ContainsByPredicate(Matches));
         FMissionPreset Preset;
-        TestFalse(TEXT("The retired siege cannot be loaded by built-in ID"), RegimentMissionPresets::LoadBuiltIn(Id, Preset));
+        TestFalse(TEXT("The retired scenario cannot be loaded by built-in ID"), RegimentMissionPresets::LoadBuiltIn(Id, Preset));
         FText Error;
         const FMissionPresetListItem StaleMenuItem{Id, FString{}, true, TEXT("ancient"), false, false, true};
-        TestFalse(TEXT("A stale menu item cannot open a retired siege"),
+        TestFalse(TEXT("A stale menu item cannot open a retired scenario"),
             RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, StaleMenuItem, Preset, Error));
     }
 
@@ -45,6 +46,7 @@ bool FRegimentAncientSiegeCatalogTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Palaepaphos opens as a historical mission"), Paphos->bHistorical &&
         RegimentGameModules::LoadPlayable(TEXT("ancient"), FString{}, *Paphos, Preset, Error));
     TestEqual(TEXT("Palaepaphos opens on its historical terrain"), Preset.Terrain, battle::MarchTerrain::Palaepaphos);
+    TestEqual(TEXT("The siege lasts up to twenty minutes"), Preset.Objective.TimeLimitSeconds, 1200);
     return !HasAnyErrors();
 }
 
@@ -144,9 +146,37 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("BattleCore accepts all five platforms in the same scenario"), bool(World));
     }
 
-    constexpr FGuid ExerciseId(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
-    if (!TestTrue(TEXT("The Ancient specialist exercise loads"), RegimentMissionPresets::LoadBuiltIn(ExerciseId, Preset)))
-        return false;
+    // Keep the platforms' original firing lanes in this test fixture.
+    Preset.FigureTarget = 0;
+    Preset.Field = {};
+    for (auto& Entry : Preset.Roster)
+        Entry.bEnabled = false;
+    const auto Place = [](FMissionPreset& Target, int32 Slot, FMissionRosterEntry Entry, float X, float Y)
+    {
+        Entry.Group = 2;
+        Entry.StartX = X;
+        Entry.StartY = Y;
+        Target.Roster[Slot] = Entry;
+    };
+    const auto PlacePlatform = [&](int32 Slot, battle::BattlePlatform Type, int32 Count, float X, float Y, int32 Group)
+    {
+        FMissionRosterEntry Entry;
+        Entry.Platform = Type;
+        Entry.PlatformCount = Count;
+        Place(Preset, Slot, Entry.Clamped(), X, Y);
+        Preset.Roster[Slot].Group = Group;
+    };
+    using enum battle::BattlePlatform;
+    Place(Preset, 0, {18, 5, 10}, -11.f, 0.f);
+    PlacePlatform(1, IndianElephant, 2, -18.f, -9.f, 2);
+    PlacePlatform(2, ScythedChariot, 3, -15.f, 11.f, 3);
+    PlacePlatform(3, Catapult, 2, -20.f, -23.f, 1);
+    PlacePlatform(4, Ballista, 2, -12.f, 23.f, 3);
+    const int32 Orange = MissionRegimentsPerTeam;
+    Place(Preset, Orange, {22, 6, 10}, 12.f, 0.f);
+    PlacePlatform(Orange + 1, AfricanElephant, 2, 12.f, -21.f, 1);
+    Place(Preset, Orange + 2, {16, 0, 8}, 9.f, 23.f);
+    Preset.Roster[Orange + 2].Group = 3;
     const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
     const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
     const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);

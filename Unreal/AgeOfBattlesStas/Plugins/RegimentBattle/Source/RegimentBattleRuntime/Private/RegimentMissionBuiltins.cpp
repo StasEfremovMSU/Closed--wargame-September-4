@@ -13,12 +13,12 @@ const FGuid ReserveId(0x3EAF8C19, 0x7A714ABD, 0x8F0107C4, 0x1C947D41);
 const FGuid TacticsId(0x2C6CDE24, 0x1F8F47C4, 0x8A20B991, 0x284BDC14);
 const FGuid HillHoldId(0xA16D79C4, 0xB2474F66, 0x98D7143E, 0x622FCE91);
 const FGuid CannaeBenchmarkId(0x39FA5E9A, 0x273F4DCE, 0xB950627B, 0xFA9D8921);
-const FGuid AncientRangeId(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
+const FGuid RetiredAncientRangeId(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
 
 bool IsEraMissionId(FGuid Id)
 {
     return Id.IsValid() && Id != StirlingId && Id != ReserveId && Id != TacticsId && Id != HillHoldId &&
-        Id != MissionSmokeExerciseId && Id != AncientRangeId && Id != MissionPalaepaphosId;
+        Id != MissionSmokeExerciseId && Id != RetiredAncientRangeId && Id != MissionPalaepaphosId;
 }
 
 void EmptyRoster(FMissionPreset& Preset)
@@ -40,7 +40,7 @@ FMissionPreset StirlingPreset()
     FMissionPreset Preset;
     Preset.Name = LOCTEXT("StirlingTitle", "Стерлингский мост, 1297").ToString();
     Preset.Terrain = battle::MarchTerrain::StirlingBridge;
-    Preset.Objective = { EMissionGoal::Crossing, 120, 1, 1, 1 };
+    Preset.Objective = { EMissionGoal::Crossing, MissionDefaultTimeLimit, 1, 1, 1 };
     Preset.bDirectDeployment = true;
     Preset.Briefing = LOCTEXT("StirlingBriefing",
         "11 сентября 1297 года шотландцы атаковали английские силы у узкого моста через Форт. "
@@ -70,7 +70,7 @@ FMissionPreset ReservePreset()
     FMissionPreset Preset;
     Preset.Name = LOCTEXT("ReserveTitle", "Учение · когда вводить резерв").ToString();
     Preset.Terrain = battle::MarchTerrain::OpenField;
-    Preset.Objective = { EMissionGoal::ReserveExercise, 60, 1, 1, 0 };
+    Preset.Objective = { EMissionGoal::ReserveExercise, MissionDefaultTimeLimit, 1, 1, 0 };
     Preset.Briefing = LOCTEXT("ReserveBriefing",
         "Под твоим командованием два синих полка. Передовой идёт в бой, второй ждёт приказа. "
         "Нажми «Ввести резерв», когда посчитаешь нужным. Цель — довести резерв до ближнего боя, "
@@ -91,13 +91,12 @@ FMissionPreset HillHoldPreset()
     Preset.Terrain = battle::MarchTerrain::Hill;
     Preset.bDirectDeployment = true;
     Preset.Objective.Goal = EMissionGoal::HillHold;
-    Preset.Objective.TimeLimitSeconds = 90;
     Preset.Briefing = FText::Format(LOCTEXT("HillHoldBriefing",
-        "За 90 секунд займите вершину и удерживайте её {0} секунд подряд. "
+        "Займите вершину за {0} мин и удерживайте её {1} секунд подряд. "
         "На вершине должна оставаться хотя бы половина исходного состава одного синего полка. "
         "Оранжевые бойцы в строю прерывают отсчёт. "
         "Возьмите управление офицером, отдайте приказ «За мной», а на вершине прикажите полку «Стоять»."),
-        MissionHillHoldSeconds).ToString();
+        Preset.Objective.TimeLimitSeconds / 60, MissionHillHoldSeconds).ToString();
     EmptyRoster(Preset);
     Place(Preset, 0, {20, 0, 6}, -20.f, 0.f);
     Place(Preset, 1, {14, 0, 4}, -26.f, -18.f);
@@ -152,45 +151,6 @@ FMissionPreset SmokeExercisePreset()
     return Preset;
 }
 
-FMissionPreset AncientRangePreset(const FRegimentEraDefinition& Era)
-{
-    FMissionPreset Preset;
-    RegimentMissionPresets::ApplyEra(Preset, Era);
-    Preset.Era.BlueFaction = TEXT("persia");
-    Preset.Era.OrangeFaction = TEXT("carthage");
-    Preset.Name = LOCTEXT("AncientRangeTitle", "Полигон · катапульты, баллисты и колесницы").ToString();
-    Preset.Terrain = battle::MarchTerrain::OpenField;
-    Preset.bDirectDeployment = true;
-    Preset.Briefing = LOCTEXT("AncientRangeBriefing",
-        "Учебный бой Персии и Карфагена. Слева у персов стоят две катапульты, справа две баллисты. "
-        "Карфаген выставил против катапульт африканских слонов, а против баллист пехоту. "
-        "Персидские индийские слоны и серпоносные колесницы поддерживают свои полки. "
-        "Катапульта стреляет по дуге на 10–40 м. Баллиста остаётся на месте и стреляет по прямой до 30 м. "
-        "Экипаж слона стреляет из лука. Для удара колесницам нужен разгон.").ToString();
-
-    EmptyRoster(Preset);
-    const auto PlacePlatform = [&Preset](int32 Slot, battle::BattlePlatform Type, int32 Count, float X, float Y, int32 Group)
-    {
-        FMissionRosterEntry Entry;
-        Entry.Platform = Type;
-        Entry.PlatformCount = Count;
-        Place(Preset, Slot, Entry.Clamped(), X, Y);
-        Preset.Roster[Slot].Group = Group;
-    };
-    using enum battle::BattlePlatform;
-    Place(Preset, 0, {18, 5, 10}, -11.f, 0.f);
-    PlacePlatform(1, IndianElephant, 2, -18.f, -9.f, 2);
-    PlacePlatform(2, ScythedChariot, 3, -15.f, 11.f, 3);
-    PlacePlatform(3, Catapult, 2, -20.f, -23.f, 1);
-    PlacePlatform(4, Ballista, 2, -12.f, 23.f, 3);
-    const int32 Orange = MissionRegimentsPerTeam;
-    Place(Preset, Orange, {22, 6, 10}, 12.f, 0.f);
-    PlacePlatform(Orange + 1, AfricanElephant, 2, 12.f, -21.f, 1);
-    Place(Preset, Orange + 2, {16, 0, 8}, 9.f, 23.f);
-    Preset.Roster[Orange + 2].Group = 3;
-    return Preset;
-}
-
 FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
 {
     FMissionPreset Preset;
@@ -200,7 +160,7 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     Preset.Name = LOCTEXT("PalaepaphosTitle", "Палайпафос · осада, ок. 498 до н. э.").ToString();
     Preset.Terrain = battle::MarchTerrain::Palaepaphos;
     Preset.Field = {200, 122};
-    Preset.Objective.TimeLimitSeconds = MissionMaxTimeLimit;
+    Preset.Objective.TimeLimitSeconds = 20 * 60;
     Preset.bDirectDeployment = true;
     Preset.HistoricalIdentity = MissionPalaepaphosId;
     Preset.Briefing = LOCTEXT("PalaepaphosSkirmisherBriefing",
@@ -208,14 +168,14 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
         "персидские силы подходят к укреплениям Марчелло. Вы командуете киприотами. Держите ворота "
         "и прикройте двор, если таран проломит створки. Копейщики прикрывают фланги, а лучники и пращники "
         "стоят в глубине двора. "
-        "Персы наступают несколькими линиями и могут подняться на стены с двух направлений. "
-        "На бой отведено десять минут.\n\n"
+        "Персы наступают несколькими линиями, поднимаются на стены по четырём лестницам и обстреливают укрепления из двух катапульт. "
+        "На бой отведено двадцать минут.\n\n"
         "У обеих сторон есть отряды метателей дротиков. Кипрские пращники прикрывают ворота со стены и из двора.\n\n"
         "Карта в сжатом масштабе передаёт раскопанный северо-восточный участок. Он обращён к игровому "
         "западу. Численность отрядов условна. Излом подхода, ров и насыпь схематично показаны в пределах игрового поля. Двор, "
         "тыльные стены и жилые кварталы за ними воссозданы условно. Ров и насыпь основаны на интерпретации "
         "швейцарско-германской экспедиции, которую пересматривают исследователи Университета Кипра. Греческие модели "
-        "представляют киприотов. Таран и лестницы "
+        "представляют киприотов. Таран, лестницы и катапульты "
         "служат игровой механике.").ToString();
     Preset.Sources = {
         TEXT("https://mc.dlib.nyu.edu/files/books/brill_awdl000095/brill_awdl000095_lo.pdf#page=145"),
@@ -273,6 +233,21 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     PlacePersians(12, {0, 60}, 94.f, -20.f, 1);
     PlacePersians(13, {26, 0, 36}, 96.f, 16.f, 3);
     PlacePersians(14, {34, 0, 29}, 109.f, GateY - 4.f);
+
+    FMissionRosterEntry Battery;
+    Battery.Platform = battle::BattlePlatform::Catapult;
+    Battery.PlatformCount = 2;
+    PlacePersians(15, Battery.Clamped(), 29.f, 44.f, 3);
+
+    // Reinforcements fill out the second line and extend the assault to the south wall.
+    PlacePersians(16, {42, 0, 33}, 7.f, -49.f, 1);
+    PlacePersians(17, {24, 0, 44}, 32.f, -51.f, 1);
+    PlacePersians(18, {0, 74}, 58.f, -51.f, 1);
+    PlacePersians(19, {32, 0, 42}, 58.f, 48.f, 3);
+    PlacePersians(20, {0, 76}, 81.f, 52.f, 3);
+    PlacePersians(21, {44, 0, 27}, 112.f, -47.f, 1);
+    PlacePersians(22, {0, 75}, 113.f, 48.f, 3);
+    PlacePersians(23, {40, 0, 35}, 115.f, 23.f, 3);
     return Preset;
 }
 
@@ -342,9 +317,6 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
     for (const FRegimentEraDefinition& Era : RegimentEraCatalog::All())
         if (IsEraMissionId(Era.MissionId))
             Presets.Add({Era.MissionId, Era.MissionName, true, Era.Id});
-    if (RegimentEraCatalog::Find(TEXT("ancient")))
-        Presets.Add({AncientRangeId, LOCTEXT("AncientRangeTitle", "Полигон · катапульты, баллисты и колесницы").ToString(),
-            true, TEXT("ancient"), false, false, true});
     if (const auto* Era = RegimentEraCatalog::Find(TEXT("ancient")))
     {
         Presets.Add({MissionPalaepaphosId, PalaepaphosPreset(*Era).Name,
@@ -370,13 +342,6 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         OutPreset = HillHoldPreset();
     else if (Id == MissionSmokeExerciseId)
         OutPreset = SmokeExercisePreset();
-    else if (Id == AncientRangeId)
-    {
-        const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));
-        if (!Era)
-            return false;
-        OutPreset = AncientRangePreset(*Era);
-    }
     else if (Id == MissionPalaepaphosId)
     {
         const auto* Era = RegimentEraCatalog::Find(TEXT("ancient"));

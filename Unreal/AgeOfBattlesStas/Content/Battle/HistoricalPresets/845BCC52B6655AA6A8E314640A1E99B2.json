@@ -14,7 +14,7 @@
   "adaptive_battle": true,
   "objective": {
     "goal": "Breakthrough",
-    "time_limit_seconds": 245,
+    "time_limit_seconds": 490,
     "crossing": 1,
     "required_regiments": 1,
     "crossing_team": 0,

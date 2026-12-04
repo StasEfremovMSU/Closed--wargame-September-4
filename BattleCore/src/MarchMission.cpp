@@ -533,6 +533,11 @@ MarchFortress MarchFortressLayout(MarchField field, MarchTerrain terrain) {
         const float west = fort.center.x - fort.half_width;
         const float offset = std::min(43.f, .65f * field.HalfWidth());
         fort.additional_attack_ladder = {west - offset, fort.center.y + .92f * half_y, fort.center.z};
+        fort.extra_attack_ladders = {
+            {west - .91f * offset, fort.center.y - .77f * half_y, fort.center.z},
+            {west + 4.f * scale, fort.center.y - std::min(16.f * scale, .55f * (field.HalfHeight() - half_y)) - half_y,
+             fort.center.z},
+        };
     }
     constexpr std::array<Vec3, 4> outward{{{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}}};
     for (std::size_t i = 0; i < outward.size(); ++i) {

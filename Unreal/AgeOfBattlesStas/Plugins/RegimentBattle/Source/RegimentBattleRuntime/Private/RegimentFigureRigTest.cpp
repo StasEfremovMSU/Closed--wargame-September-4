@@ -35,6 +35,21 @@ bool FRegimentFigureRigTest::RunTest(const FString& Parameters)
         const FTransform IdleGrip = Rig.Evaluate({ 0.f, 0.f, 0.f, bArcher }, Idle);
         Rig.Evaluate({ HALF_PI, 1.f, 0.f, bArcher }, Walking);
         const FTransform AttackGrip = Rig.Evaluate({ 0.f, 0.f, 0.55f, bArcher }, Attacking);
+        if (bArcher)
+        {
+            FRegimentFigureMotion Ancient{0.f, 0.f, .55f, true};
+            Ancient.bAncientBow = true;
+            const auto Bow = Rig.Evaluate(Ancient, Attacking);
+            int32 Bone = Skeleton.FindBoneIndex(TEXT("hand_L"));
+            FTransform Hand = Attacking[Bone];
+            while ((Bone = Skeleton.GetParentIndex(Bone)) != INDEX_NONE)
+                Hand *= Attacking[Bone];
+            const double Scale = Bow.GetScale3D().Z / IdleGrip.GetScale3D().Z;
+            TestTrue(TEXT("An ancient bow is enlarged around the actual left-hand grip"),
+                Scale >= 1.5 && Scale <= 2. && Bow.GetLocation().Equals(Hand.GetLocation(), .01));
+            TestTrue(TEXT("The ancient bow string faces back toward the archer"),
+                FVector::DotProduct(Bow.GetRotation().GetAxisX(), Rig.GetMeshForward()) > .95);
+        }
         const int32 Arm = Skeleton.FindBoneIndex(TEXT("upper_arm_R"));
         const int32 Leg = Skeleton.FindBoneIndex(TEXT("thigh_L"));
         TestFalse(TEXT("Idle lowers the arms from rest pose"), Idle[Arm].Equals(Skeleton.GetRefBonePose()[Arm]));

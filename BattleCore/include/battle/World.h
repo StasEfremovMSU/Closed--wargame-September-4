@@ -24,6 +24,7 @@ struct UnitState : UnitSpec {
     Tick field_gun_deploy_until{};
     Tick melee_bypass_retry_tick{};
     int8_t melee_bypass_side{};
+    Tick kneeling_fire_tick{}; // Scheduled release while the formation-controlled musket is planted.
 };
 enum class CavalryPhase : uint8_t { None, Approach, Impact, Reform };
 enum class ArtillerySupplyStatus : uint8_t { EnRoute, Delivered, Destroyed };

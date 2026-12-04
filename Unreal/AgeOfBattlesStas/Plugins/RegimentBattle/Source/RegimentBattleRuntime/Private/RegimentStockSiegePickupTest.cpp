@@ -271,11 +271,9 @@ bool FRegimentPalaepaphosDeploymentTest::RunTest(const FString&)
         Javelinmen[Team] += Unit.archer && Unit.ranged_weapon == RangedWeapon::Javelin && Unit.ammunition_remaining == 3;
         Slingers += Team == 0 && Unit.archer && Unit.ranged_weapon == RangedWeapon::Sling && Unit.ammunition_remaining == 8;
     }
-    const int32 Total = Figures[0] + Figures[1];
-    TestTrue(FString::Printf(TEXT("The siege fields 1,150–1,300 live figures (actual %d)"), Total),
-        Total >= 1150 && Total <= 1300);
-    TestTrue(FString::Printf(TEXT("Both the garrison and the assault force grow (blue %d, orange %d)"), Figures[0], Figures[1]),
-        Figures[0] >= 400 && Figures[1] >= 700);
+    TestEqual(TEXT("The original garrison is intact"), Figures[0], 463);
+    TestTrue(FString::Printf(TEXT("Persia fields a reinforced army (actual %d)"), Figures[1]),
+        Figures[1] >= 1300 && Figures[1] <= 1500);
     TestTrue(TEXT("Both armies deploy substantial bow and spear contingents"),
         Bowmen[0] >= 60 && Bowmen[1] >= 100 && Spears[0] >= 100 && Spears[1] >= 100);
     TestTrue(TEXT("The Cypriot slingers and Persian javelinmen deploy in force"),
@@ -349,10 +347,16 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("Blue defends the fortress and orange starts outside"),
         Scenario.fortress && Scenario.fortress->defending_team == 0))
         return false;
-    TestFalse(TEXT("No siege artillery deploys circa 498 BCE"), std::ranges::any_of(Scenario.units, [](const auto& Unit)
-    {
-        return Unit.platform == BattlePlatform::Catapult || Unit.platform == BattlePlatform::Ballista;
-    }));
+    TSet<uint64> BatteryRegiments;
+    int32 Catapults = 0;
+    for (const auto& Unit : World.units)
+        if (Unit.platform == BattlePlatform::Catapult && UnitTeam(World, Unit) == 1)
+        {
+            ++Catapults;
+            BatteryRegiments.Add(Unit.regiment.value);
+        }
+    TestEqual(TEXT("The full siege deploys two Persian catapults"), Catapults, bFullGarrison ? 2 : 0);
+    TestEqual(TEXT("The catapults share their own regiment"), BatteryRegiments.Num(), bFullGarrison ? 1 : 0);
     const uint32 GateId = FortressGateSegment(World);
     if (!TestTrue(TEXT("The offset gate starts closed and damageable"), GateId && SiegeSegmentIntact(World, GateId)))
         return false;
@@ -360,11 +364,24 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     const float GateY = .5f * (Gate.min_y + Gate.max_y);
     TestTrue(TEXT("The gate is offset toward one flank"), GateY > Scenario.fortress->center.y + 3.f);
     auto Grid = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
-    for (int32 TickIndex = 0; TickIndex < 2400 && SiegeSegmentIntact(World, GateId); ++TickIndex)
+    bool bBatteryHitWall = false;
+    for (int32 TickIndex = 0; TickIndex < 2400 &&
+        (SiegeSegmentIntact(World, GateId) || (bFullGarrison && !bBatteryHitWall)); ++TickIndex)
     {
+        const auto ObstacleCount = World.scenario.obstacles.size();
         if (!TestTrue(TEXT("The ordinary siege simulation advances"), bool(Step(World, {}, {}, Grid))))
             return false;
+        if (World.scenario.obstacles.size() != ObstacleCount)
+            Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        bBatteryHitWall |= std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            return Event.kind == EventKind::SiegeDamaged && Event.projectile && Event.siege_segment &&
+                Scenario.siege_segments[Event.siege_segment - 1].kind == SiegeSegmentKind::Wall &&
+                BatteryRegiments.Contains(Event.regiment.value);
+        });
     }
+    if (bFullGarrison)
+        TestTrue(TEXT("The Persian battery lands a stone on the wall from outside the fortress"), bBatteryHitWall);
     if (!TestFalse(TEXT("The autonomous Persian ram breaks this gate"), SiegeSegmentIntact(World, GateId)))
         return false;
     Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);

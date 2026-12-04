@@ -67,6 +67,8 @@ FRegimentKneelingMusketPose RegimentKneelingMusketPose(double AgeSeconds, float 
 
 enum class ERegimentLooseThrow : uint8 { None, Javelin, Sling };
 
+inline constexpr double RegimentAncientBowScale = .83 * 1.7;
+
 struct FRegimentFigureMotion
 {
     float StridePhase = 0.f;
@@ -91,6 +93,7 @@ struct FRegimentFigureMotion
     bool bMountedPistol = false;
     ERegimentLooseThrow LooseWeapon = ERegimentLooseThrow::None;
     bool bLooseRelease = false;
+    bool bAncientBow = false;
 };
 
 class FRegimentFigureRig

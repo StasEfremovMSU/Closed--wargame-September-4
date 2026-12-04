@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "RegimentPalaepaphosGround.h"
 #include <algorithm>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalaepaphosSettlementTest, "RegimentBattle.Presentation.PalaepaphosSettlement",
@@ -40,6 +41,25 @@ bool FPalaepaphosSettlementTest::RunTest(const FString&)
         TestTrue(TEXT("Exterior dwellings and yard props stay outside playable terrain"),
             Box.Position.X - Radius >= Half.X || Box.Position.Y - Radius >= Half.Y);
     }
+    const auto Fort = battle::MarchFortressLayout(Field, battle::MarchTerrain::Palaepaphos);
+    const auto Lanes = BuildPalaepaphosCivicLanes(Field, Fort);
+    int32 Columns = 0;
+    for (const auto& Box : Exterior)
+    {
+        if (!Box.bRound || Box.Size.Z < 150.)
+            continue;
+        ++Columns;
+        for (const auto& Lane : Lanes)
+        {
+            const FVector2D Start = Lane.Start * 100.;
+            const FVector2D Delta = (Lane.End - Lane.Start) * 100.;
+            const auto Point = FVector2D(Box.Position);
+            const double Along = FMath::Clamp(FVector2D::DotProduct(Point - Start, Delta) / Delta.SizeSquared(), 0., 1.);
+            TestTrue(TEXT("The temple colonnade leaves the civic lanes open"),
+                FVector2D::Distance(Point, Start + Delta * Along) > Lane.HalfWidth * 100. + .5 * Box.Size.X);
+        }
+    }
+    TestEqual(TEXT("The exterior quarter has a four-column temple porch"), Columns, 4);
     const auto Foundation = Rear.FindByPredicate([](const FPalaepaphosBox& Box)
     {
         return Box.Size.X >= 650. && Box.Size.Y >= 550. && Box.Finish == EPalaepaphosFinish::StoneShade;

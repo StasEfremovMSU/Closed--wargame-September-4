@@ -144,6 +144,7 @@ TEST_CASE("fortress.emplaced ladders carry successive waves from nearby allied c
     auto scenario = test::Duel(6);
     const MarchField field{200, 122};
     scenario.fortress = MarchFortressLayout(field, MarchTerrain::Palaepaphos);
+    scenario.fortress->extra_attack_ladders.clear();
     const auto &fort = *scenario.fortress;
     scenario.fortress->defending_team = 1;
     scenario.siege_segments = MarchFortressSegments(fort);
@@ -1131,8 +1132,10 @@ TEST_CASE("fortress.exterior ladder infantry reach and strike a tower defender a
     bool player_hold = false;
     bool ordered_attack = false;
     bool target_company = false;
+    bool occupied_roof_landing = false;
     SUBCASE("the adjacent tower is reachable") {}
     SUBCASE("the gatehouse roof is reachable") { gatehouse = true; }
+    SUBCASE("a roof defender occupies the ladder head") { occupied_roof_landing = true; }
     SUBCASE("a breach cuts off the tower") { broken_walk = true; }
     SUBCASE("a player hold stops the advance from the landing") { player_hold = true; }
     SUBCASE("a player melee order names the roof archer") { ordered_attack = true; }
@@ -1143,7 +1146,7 @@ TEST_CASE("fortress.exterior ladder infantry reach and strike a tower defender a
     const Vec3 landing{tower.x, foot.y, fort.center.z + fort.walk_height};
     scenario.regiments[0].pose = {foot - Vec3{1.f, 0.f, 0.f}, 0.f};
     scenario.regiments[1].wall_detachment = true;
-    const Vec3 defender_post = gatehouse
+    const Vec3 defender_post = occupied_roof_landing ? FortressRoofLadders(fort)[3].second : gatehouse
         ? Vec3{tower.x, fort.center.y + fort.gate_y_offset, fort.center.z + MarchFortressGateWalkHeight(fort)}
         : tower + Vec3{.5f, .5f, MarchFortressTowerWalkHeight(fort)};
     scenario.regiments[1].pose = {defender_post, Pi};

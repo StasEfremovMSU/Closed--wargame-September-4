@@ -220,6 +220,9 @@ bool FRegimentHeadgearClearanceTest::RunTest(const FString&)
             TestTrue(TEXT("The archer cap sits forward around the head"), Crown.X > 0.);
             TestTrue(TEXT("The fitted archer crown is lower with open eyes"), Crown.Z < 168.);
         }
+        if ((Style == H::Hoplite || Style == H::Sparabara) && !Headwear.Parts.IsEmpty())
+            TestTrue(TEXT("The hoplite and Persian spear headpieces sit forward over the crown"),
+                Headwear.Parts[0].Transform.GetLocation().X >= 1.);
         TestTrue(FString::Printf(TEXT("Historical proxy %d includes a living face only when its helmet is open"), Index),
             (Head != nullptr) == !bVisoredHelm);
         const bool bFallenHasFace = Fallen.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)

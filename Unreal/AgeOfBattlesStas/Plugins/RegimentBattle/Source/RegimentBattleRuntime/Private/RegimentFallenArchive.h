@@ -24,7 +24,8 @@ class FRegimentFallenArchive
 public:
     bool IsEnabled() const { return bEnabled; }
     bool SetEnabled(bool bKeep);
-    void Add(const FVector& Location, double Yaw, int32 Side, bool bMounted);
+    void Add(const FVector& Location, double Yaw, int32 Side, bool bMounted,
+        const FVector& Normal = FVector::UpVector);
     void Present(AActor& Owner, UMaterialInterface* Base, UMaterialInterface* Blue, UMaterialInterface* Orange);
     void Destroy();
     int32 Count() const;
@@ -38,6 +39,7 @@ private:
     struct FPlacement
     {
         FVector3f Location;
+        FVector3f Normal;
         float Yaw;
     };
     TArray<FPlacement> Placements[Types][Sides];

@@ -17,6 +17,7 @@ struct FPlot
     Finish Wall;
     bool bUpperRoom = false;
     bool bYard = false;
+    bool bTemple = false;
 };
 
 struct FPalaepaphosMasonry
@@ -30,9 +31,9 @@ struct FPalaepaphosMasonry
     FVector2D World(FVector2D Point) const { return Origin + Point.GetRotated(Yaw); }
 
     void Block(Finish Surface, FVector2D Point, double Base, const FVector& Size, double Turn = 0.,
-               bool bRound = false) const
+               bool bRound = false, double Pitch = 0.) const
     {
-        Boxes.Add({Surface, FVector(World(Point), Z + Base + .5 * Size.Z), Size, Yaw + Turn, bRound});
+        Boxes.Add({Surface, FVector(World(Point), Z + Base + .5 * Size.Z), Size, Yaw + Turn, bRound, Pitch});
     }
 
     FVector2D ElevationRange(FVector2D Size) const
@@ -179,6 +180,57 @@ void Dwelling(TArray<FPalaepaphosBox>& Boxes, FRegimentFieldScenery::FHeight Hei
     }
 }
 
+void Temple(TArray<FPalaepaphosBox>& Boxes, FRegimentFieldScenery::FHeight Height, const FPlot& Plan)
+{
+    FPalaepaphosMasonry Shrine{Boxes, Height, Plan.Center, Plan.Yaw};
+    Shrine.Footing({544., 540.});
+    Shrine.Block(Finish::StoneShade, {}, 0., {544., 540., 16.});
+    Shrine.Block(Finish::Limestone, {0., 11.}, 16., {522., 518., 15.});
+    Shrine.Block(Finish::RoofLight, {0., 22.}, 31., {498., 496., 14.});
+
+    constexpr double Deck = 45.;
+    constexpr double Cornice = 337.;
+    constexpr double PorchY = -162.;
+    for (const double X : {-186., -62., 62., 186.})
+    {
+        Shrine.Block(Finish::Limestone, {X, PorchY}, Deck, {53., 53., 16.});
+        Shrine.Block(Finish::Limestone, {X, PorchY}, Deck + 16., {39., 39., 248.}, 0., true);
+        Shrine.Block(Finish::RoofLight, {X, PorchY}, Cornice - 30., {48., 48., 14.}, 0., true);
+        Shrine.Block(Finish::Limestone, {X, PorchY}, Cornice - 16., {55., 55., 16.});
+    }
+
+    // The shaded doorway opens onto the porch. Two thick flank walls support
+    // the roof behind the colonnade.
+    const double WallHeight = Cornice - Deck;
+    for (const double Side : {-1., 1.})
+    {
+        Shrine.Block(Finish::Plaster, {Side * 195., 83.}, Deck, {38., 285., WallHeight});
+        Shrine.Block(Finish::Limestone, {Side * 130., -46.}, Deck, {135., 39., WallHeight});
+        Shrine.Block(Finish::RoofLight, {Side * 65., -69.}, Deck, {19., 21., 209.});
+    }
+    Shrine.Block(Finish::Plaster, {0., 217.}, Deck, {428., 40., WallHeight});
+    Shrine.Block(Finish::Limestone, {0., -46.}, Deck + 208., {126., 43., WallHeight - 208.});
+    Shrine.Block(Finish::Shadow, {0., 37.}, Deck, {128., 10., 210.});
+    Shrine.Block(Finish::Limestone, {0., 20.}, Cornice, {487., 486., 35.});
+    Shrine.Block(Finish::RoofLight, {0., 20.}, Cornice + 35., {509., 502., 15.});
+
+    constexpr double Eaves = Cornice + 50.;
+    constexpr double RoofPitch = 24.;
+    const double Slope = FMath::Tan(FMath::DegreesToRadians(RoofPitch));
+    constexpr double Run = 248.;
+    for (int32 Course = 0; Course < 8; ++Course)
+    {
+        constexpr double Rise = 13.;
+        const double Width = 2. * (Run - (Course + 1.) * Rise / Slope);
+        for (const double Side : {-1., 1.})
+            Shrine.Block(Finish::Limestone, {0., 20. + Side * 238.}, Eaves + Course * Rise, {Width, 24., Rise});
+    }
+    for (const double Side : {-1., 1.})
+        Shrine.Block(Finish::Terracotta, {Side * Run * .5, 20.}, Eaves + Run * .5 * Slope,
+            {Run / FMath::Cos(FMath::DegreesToRadians(RoofPitch)), 522., 21.}, 0., false, -Side * RoofPitch);
+    Shrine.Block(Finish::RoofLight, {0., 20.}, Eaves + Run * Slope + 12., {33., 527., 17.});
+}
+
 void Yard(TArray<FPalaepaphosBox>& Boxes, FRegimentFieldScenery::FHeight Height, const FPlot& House)
 {
     const auto YardWorld = [&](FVector2D Point) { return House.Center + Point.GetRotated(House.Yaw); };
@@ -298,7 +350,7 @@ TArray<FPlot> ExteriorPlots(FVector2D Half)
         {{ 760., -4280.}, {700., 610.},   -7., 315., Finish::Plaster, true},
         {{1690., -3940.}, {692., 498.},    6., 269., Finish::ClayPlaster},
         {{2690., -4660.}, {763., 570.},   12., 284., Finish::Plaster},
-        {{3580., -3730.}, {570., 575.},  175., 297., Finish::Plaster},
+        {{3580., -3730.}, {570., 575.},  175., 337., Finish::Plaster, false, false, true},
         {{ 920., -2020.}, {810., 570.},  174., 290., Finish::ClayPlaster},
         {{1950., -1740.}, {718., 522.},  174., 323., Finish::Plaster, true},
         {{2840., -2240.}, {590., 512.}, -165., 272., Finish::ClayPlaster},
@@ -316,7 +368,7 @@ TArray<FPlot> ExteriorPlots(FVector2D Half)
     {
         FPlot Plan = East[Index];
         Plan.Center.X += Half.X;
-        Plan.bYard = Index % 3 != 1 || Index == 4 || Index == 7;
+        Plan.bYard = !Plan.bTemple && (Index % 3 != 1 || Index == 4 || Index == 7);
         Plots.Add(Plan);
     }
 
@@ -360,6 +412,11 @@ TArray<FPalaepaphosBox> BuildPalaepaphosExteriorSettlement(FVector2D Half, FRegi
     TArray<FPalaepaphosBox> Boxes;
     for (const FPlot& Plan : ExteriorPlots(Half))
     {
+        if (Plan.bTemple)
+        {
+            Temple(Boxes, Height, Plan);
+            continue;
+        }
         Dwelling(Boxes, Height, Plan);
         if (Plan.bYard)
             Yard(Boxes, Height, Plan);

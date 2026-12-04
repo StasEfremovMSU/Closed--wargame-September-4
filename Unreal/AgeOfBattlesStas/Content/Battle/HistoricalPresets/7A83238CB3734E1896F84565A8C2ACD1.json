@@ -19,7 +19,7 @@
   "adaptive_battle": true,
   "objective": {
     "goal": "Eliminate",
-    "time_limit_seconds": 240,
+    "time_limit_seconds": 480,
     "crossing": 1,
     "required_regiments": 1,
     "crossing_team": 0

@@ -453,6 +453,8 @@ struct FDeathVisual
     uint64 Tick;
     FVector LeanAxis;
     FVector GroundLocation;
+    FVector GroundNormal;
+    bool bElevated;
 };
 
 struct FFieldGunWreck
@@ -1718,6 +1720,19 @@ struct FRegimentBattleSession
         return WorldLocation({float(Point.X), float(Point.Y), 0.f}, Origin).Z;
     }
 
+    FVector FallenGroundNormal(const FVector& Point, const FVector& Origin) const
+    {
+        if (!GetHill() && PalaepaphosEarthworks.IsEmpty())
+            return FVector::UpVector;
+        constexpr double Reach = 55.;
+        const auto Grade = [&](const FVector& Offset)
+        {
+            return FMath::Clamp((TerrainZAt(Point + Offset, Origin) - TerrainZAt(Point - Offset, Origin)) /
+                (2. * Reach), -2., 2.);
+        };
+        return FVector(-Grade(FVector(Reach, 0, 0)), -Grade(FVector(0, Reach, 0)), 1.).GetSafeNormal();
+    }
+
     FAncientMeshBatch* PlatformModel(const battle::UnitState& Unit)
     {
         if (Unit.field_gun_class == battle::FieldGunClass::Light && LightGunCarriage.Mesh)
@@ -1993,12 +2008,16 @@ struct FRegimentBattleSession
                 if (!Target)
                     continue;
                 const FVector GroundLocation = WorldLocation(Target->pose.position, Origin);
+                const bool bElevated = Simulation.scenario.fortress && Target->pose.position.z > .15f;
+                const FVector GroundNormal = Event.kind != battle::EventKind::Died || bElevated
+                    ? FVector::UpVector : FallenGroundNormal(GroundLocation, Origin);
                 if (Event.kind == battle::EventKind::Died && Target->platform == battle::BattlePlatform::None &&
                     !(bTrainingInfantry && Target->regiment == battle::RegimentId{MissionRegimentsPerTeam + 1}))
                 {
                     const double Turn = (int32(Target->id.value % 11) - 5) * .17;
                     FallenArchive.Add(GroundLocation, Target->pose.yaw + Turn,
-                        battle::UnitTeam(Simulation, *Target) == 0 ? 0 : 1, Target->troop == battle::UnitTroop::Mounted);
+                        battle::UnitTeam(Simulation, *Target) == 0 ? 0 : 1, Target->troop == battle::UnitTroop::Mounted,
+                        GroundNormal);
                 }
                 if (!bParried)
                     Notices.ObserveHit(Simulation, Event, *Target, GroundLocation);
@@ -2015,7 +2034,7 @@ struct FRegimentBattleSession
                     Away = -FRotator(0, View->Facing, 0).Vector();
                 const FVector Axis = FVector::CrossProduct(FVector::UpVector, Away);
                 if (Event.kind == battle::EventKind::Died)
-                    View->Death = FDeathVisual{ Event.tick, Axis, GroundLocation };
+                    View->Death = FDeathVisual{Event.tick, Axis, GroundLocation, GroundNormal, bElevated};
                 else
                     View->Hit = FHitVisual{ Event.tick, Axis };
                 if (!bParried && MeleeSmoke && Source && !Source->archer)
@@ -2538,14 +2557,16 @@ struct FRegimentBattleSession
         const auto GroundAt = [&](FVector Offset)
         {
             FVector Site = Body.Location + Facing.RotateVector(Offset);
-            Site.Z = TerrainZAt(Site, Origin) + Body.Location.Z - TerrainZAt(Body.Location, Origin);
+            if (!Death.bElevated)
+                Site.Z = TerrainZAt(Site, Origin);
             return Site;
         };
         const auto Grounded = [&](const FAncientMeshBatch* Asset, FVector At, const FQuat& Rotation, FVector Scale,
             const FLinearColor& Tint = FLinearColor::White)
         {
             if (Asset && Asset->Mesh)
-                Place(Asset, RegimentGroundedFallenPose(Asset->Mesh->GetBounds().GetBox(), At, Rotation, Scale), Tint);
+                Place(Asset, RegimentGroundedFallenPose(Asset->Mesh->GetBounds().GetBox(), At, Rotation, Scale,
+                    Death.GroundNormal), Tint);
         };
         if (Unit.platform != battle::BattlePlatform::None)
         {
@@ -2578,7 +2599,7 @@ struct FRegimentBattleSession
                 FittedBounds += Hat->Mesh->GetBounds().GetBox().TransformBy(HatLocal);
             const FVector At = bMounted ? GroundAt({-14, 60, 0}) : Body.Location;
             const FTransform Posed = RegimentGroundedFallenPose(FittedBounds, At,
-                FQuat(Axis, FMath::DegreesToRadians(88.0)) * Facing, BodyScale);
+                FQuat(Axis, FMath::DegreesToRadians(88.0)) * Facing, BodyScale, Death.GroundNormal);
             Place(&BodyMesh, Posed, Former.Appearance.Skin);
             Place(Hat, HatLocal * Posed);
             Place(CommandKit(Command), Posed);
@@ -2739,19 +2760,13 @@ struct FRegimentBattleSession
             Fall.bSettled = Progress == 1.0;
             const double Angle = FMath::DegreesToRadians(86.0 * FMath::SmoothStep(0.0, 1.0, Progress));
             const FQuat Lean(Fall.Death.LeanAxis, Angle);
-            FTransform Transform(Lean * Fall.UprightRotation, Fall.Death.GroundLocation, FVector(Fall.Scale));
-            const auto Bounds = Body->GetSkinnedAsset()->GetBounds().TransformBy(Transform);
-            Transform.AddToTranslation(FVector(0, 0, Fall.Death.GroundLocation.Z + Bounds.BoxExtent.Z - Bounds.Origin.Z));
-            Body->SetWorldTransform(Transform);
+            const FVector Normal = FMath::Lerp(FVector::UpVector, Fall.Death.GroundNormal, Progress).GetSafeNormal();
+            Body->SetWorldTransform(RegimentGroundedFallenPose(Body->GetSkinnedAsset()->GetBounds().GetBox(),
+                Fall.Death.GroundLocation, Lean * Fall.UprightRotation, FVector(Fall.Scale), Normal));
             if (auto* Horse = Fall.Components.Mount.Get())
-            {
-                FTransform MountTransform(Lean * Fall.MountRotation, Fall.Death.GroundLocation,
-                    Horse->GetComponentTransform().GetScale3D());
-                const auto MountBounds = Horse->CalcBounds(MountTransform);
-                const double Clearance = Fall.Death.GroundLocation.Z + MountBounds.BoxExtent.Z - MountBounds.Origin.Z;
-                MountTransform.AddToTranslation(FVector(0, 0, Clearance));
-                Horse->SetWorldTransform(MountTransform);
-            }
+                Horse->SetWorldTransform(RegimentGroundedFallenPose(Horse->GetStaticMesh()->GetBoundingBox(),
+                    Fall.Death.GroundLocation, Lean * Fall.MountRotation,
+                    Horse->GetComponentTransform().GetScale3D(), Normal));
         }
         const double Tick = double(Simulation.tick) + PostBattleTicks;
         const bool bBlueChanged = FallenProxies[0].TakeChanges(Tick);
@@ -6962,7 +6977,8 @@ bool ARegimentBattleField::PresentFrame()
                 const FVector Grip = Transform.TransformPositionNoScale(FVector(22, bBowProp ? -29 : 29, 92 + RiderHeight));
                 const double CarryPitch = HandWeapon == battle::RangedWeapon::Sling ? -156.0 : bBowProp ? 13.0 : -33.0;
                 const FQuat Pitch = FRotator(CarryPitch, 0, 0).Quaternion();
-                HandProp->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip, FVector(EraScale));
+                HandProp->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip,
+                    FVector(EraScale * (bBowProp ? RegimentAncientBowScale : 1.)));
             }
             if (bShowSengokuWeapon)
             {
@@ -7403,6 +7419,7 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.bMountedPistol = bShowMountedGun && MountedFirearm->Kind == ERegimentFirearmKind::Pistol;
                 Pose.LooseWeapon = LooseWeapon;
                 Pose.bLooseRelease = bLooseRelease;
+                Pose.bAncientBow = bHandProp && HandWeapon == battle::RangedWeapon::Bow;
                 if (!View.Anchors && (HistoricalDress || View.Shield.IsValid() || Pose.bHideStockHead))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
                 auto Grip = Rig->Evaluate(Pose, Figure->BoneSpaceTransforms, View.Anchors.Get());
@@ -7507,6 +7524,8 @@ bool ARegimentBattleField::PresentFrame()
                 {
                     if (bDagger)
                         Grip.SetScale3D(Grip.GetScale3D() * .42);
+                    else if (Pose.bAncientBow)
+                        Grip.SetScale3D(FVector(RegimentAncientBowScale * EraScale / View.MeshScale));
                     Props->SetRelativeTransform(Grip);
                 }
                 View.bPoseInitialized = true;

@@ -1124,6 +1124,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 continue;
             Unit.ranged_weapon = Troop.RangedWeapon;
             Unit.ammunition = Troop.Ammunition;
+            Unit.kneeling_fire = Troop.bKneelingFire && Unit.archer && !bPlatform &&
+                Troop.RangedWeapon == battle::RangedWeapon::Musket && Unit.troop != battle::UnitTroop::Mounted;
             Unit.name = TCHAR_TO_UTF8(*Troop.Name);
             Unit.health = Troop.Health;
             Unit.speed = Troop.Speed;

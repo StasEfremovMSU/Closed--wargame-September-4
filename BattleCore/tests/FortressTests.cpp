@@ -659,7 +659,7 @@ TEST_CASE("fortress.a missile company finds a firing post when terrain blocks it
     CHECK(fired);
 }
 
-TEST_CASE("fortress.Palaepaphos stages another assault ladder on the northern approach") {
+TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct approaches") {
     auto terrain = MarchTerrain::Palaepaphos;
     MarchField field{200, 122};
     SUBCASE("stock Palaepaphos") {}
@@ -679,7 +679,7 @@ TEST_CASE("fortress.Palaepaphos stages another assault ladder on the northern ap
     const auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
     const auto &world = created.value;
-    REQUIRE(world.siege_equipment.size() == (terrain == MarchTerrain::Palaepaphos ? 3 : 2));
+    REQUIRE(world.siege_equipment.size() == (terrain == MarchTerrain::Palaepaphos ? 5 : 2));
     CHECK(world.siege_equipment[0].kind == SiegeEquipmentKind::Ladder);
     CHECK(world.siege_equipment[1].kind == SiegeEquipmentKind::Ram);
     if (terrain == MarchTerrain::Palaepaphos) {
@@ -690,6 +690,10 @@ TEST_CASE("fortress.Palaepaphos stages another assault ladder on the northern ap
         CHECK(ladder.pose.position.y > fort.gate_y_offset + 8.f);
         CHECK(std::abs(ladder.pose.position.x) < field.HalfWidth());
         CHECK(std::abs(ladder.pose.position.y) < field.HalfHeight());
+        CHECK(world.siege_equipment[3].kind == SiegeEquipmentKind::Ladder);
+        CHECK(world.siege_equipment[3].pose.position.y < fort.center.y - .5f * fort.half_height);
+        CHECK(world.siege_equipment[4].kind == SiegeEquipmentKind::Ladder);
+        CHECK(world.siege_equipment[4].pose.position.y < fort.center.y - fort.half_height);
     }
     const auto reloaded = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
     REQUIRE(reloaded);
@@ -869,6 +873,64 @@ TEST_CASE("fortress.courtyard infantry reaches and hits the independent army gen
     CHECK_FALSE(FindUnit(world, {1})->alive);
     CHECK(world.outcome == BattleOutcome::Victory);
     CHECK(world.winner_team == 1);
+}
+
+TEST_CASE("fortress.courtyard infantry reaches the tower before engaging a nearer ground defender") {
+    auto scenario = CourtyardAssault({1.f, -20.5f, 7.58f}, true);
+    auto &attacker = scenario.units[1];
+    attacker.pose.position = {6.f, -5.f, 0.f};
+    scenario.regiments[1].pose = attacker.pose;
+    auto guard = scenario.units.front();
+    guard.id = {3};
+    guard.regiment = {3};
+    guard.pose.position = {9.f, -5.f, 0.f};
+    guard.archer = false;
+    guard.ranged_weapon = RangedWeapon::None;
+    scenario.units.push_back(guard);
+    auto reserve = scenario.regiments.front();
+    reserve.id = guard.regiment;
+    reserve.wall_detachment = false;
+    reserve.pose = guard.pose;
+    scenario.regiments.push_back(reserve);
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FlatNavigationService nav;
+    UnitId first_target{};
+    for (unsigned tick = 0; tick < 480 && !first_target; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events)
+            if (event.kind == EventKind::Hit && event.source == UnitId{2} && !event.projectile)
+                first_target = event.target;
+    }
+    CHECK(first_target == UnitId{1});
+}
+
+TEST_CASE("fortress.a courtyard infantry reserve secures the open gate") {
+    auto scenario = CourtyardAssault({12.f, 0.f, 0.f}, false);
+    scenario.regiments[0].speed = scenario.units[0].speed = 4.f;
+    scenario.regiments[1].pose.position = {-20.f, 0.f, 0.f};
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressGateSegment(world);
+    REQUIRE(gate);
+    const auto mouth = scenario.siege_segments[gate - 1].bounds;
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, SiegeGateHits));
+    REQUIRE(SubmitOrder(world, {.recipient = {2}, .type = OrderType::HoldLine,
+        .priority = PlayerOrderPriority, .point = scenario.regiments[1].pose.position,
+        .player_direct = true}) == Status::Ok);
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 180; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto post = FindUnit(world, {1})->pose;
+    CHECK(post.position.x >= mouth.min_x - 2.f);
+    CHECK(post.position.x <= mouth.max_x);
+    CHECK(post.position.y > mouth.min_y);
+    CHECK(post.position.y < mouth.max_y);
+    CHECK(Forward(post.yaw).x < -.99f);
 }
 
 TEST_CASE("fortress.direct courtyard assault routes around masonry toward the selected general") {
@@ -1180,4 +1242,62 @@ TEST_CASE("fortress.inward files fight before their regiment finishes clearing t
     CHECK(FindUnit(world, {3})->pose.position.x < 0.f);
     if (struck && on_wall)
         CHECK(FindUnit(world, {2})->pose.position.z == doctest::Approx(4.8f));
+}
+
+namespace {
+Scenario PalaepaphosFiringLane(RangedWeapon weapon, float gap) {
+    auto scenario = Siege();
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    const auto fort = MarchFortressLayout({120, 100}, MarchTerrain::Palaepaphos);
+    const float west = fort.center.x - fort.half_width;
+    scenario.fortress = fort;
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.obstacles = MarchObstacles(MarchTerrain::Palaepaphos, {120, 100});
+    scenario.units = {scenario.units[0], scenario.units[4]};
+    auto &defender = scenario.units[0];
+    defender.pose = {{west, -8.f, fort.walk_height}, Pi};
+    defender.archer = true;
+    auto &shooter = scenario.units[1];
+    shooter.pose = {{west - gap, -8.f, 0.f}, 0.f};
+    shooter.archer = true;
+    shooter.ranged_weapon = weapon;
+    shooter.weapon = weapon == RangedWeapon::Bow ? WeaponSpec{2.35f, 18.f, 23, 4, 25.f, .77f} :
+                                                   WeaponSpec{3.05f, 9.f, 22, 3, 15.f, .79f};
+    scenario.regiments[0].pose = defender.pose;
+    scenario.regiments[1].pose = shooter.pose;
+    return scenario;
+}
+} // namespace
+
+TEST_CASE("fortress.Palaepaphos parapets reduce incoming arrows without stopping the volley") {
+    const auto scenario = PalaepaphosFiringLane(RangedWeapon::Bow, 14.f);
+    auto result = CreateWorld(scenario, 123);
+    REQUIRE(result);
+    auto &world = result.value;
+    world.units[0].ready_tick = 1000;
+    int hits = 0;
+    for (Tick tick = 0; tick < 1000; ++tick) {
+        world.tick = tick;
+        std::vector<BattleEvent> attacks;
+        BuildCombatEvents(world, attacks);
+        REQUIRE(attacks.size() == 1);
+        CHECK(attacks.front().target == world.units[0].id);
+        hits += attacks.front().hit;
+    }
+    CAPTURE(hits);
+    CHECK(hits >= 105);
+    CHECK(hits <= 145);
+}
+
+TEST_CASE("fortress.Palaepaphos throwers within nine metres can aim at the exposed deck") {
+    const auto scenario = PalaepaphosFiringLane(RangedWeapon::Javelin, 8.5f);
+    auto result = CreateWorld(scenario, 123);
+    REQUIRE(result);
+    auto &world = result.value;
+    world.units[0].ready_tick = 1000;
+    std::vector<BattleEvent> attacks;
+    BuildCombatEvents(world, attacks);
+    REQUIRE(attacks.size() == 1);
+    CHECK(attacks.front().source == world.units[1].id);
+    CHECK(attacks.front().target == world.units[0].id);
 }
