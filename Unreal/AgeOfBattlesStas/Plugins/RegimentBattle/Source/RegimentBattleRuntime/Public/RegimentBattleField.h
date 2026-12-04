@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "MassEntityTypes.h"
+#include "RegimentCommanderTraits.h"
 #include "RegimentOfficerInput.h"
 #include "UObject/StrongObjectPtr.h"
 #include "RegimentBattleField.generated.h"
@@ -244,7 +245,7 @@ struct FRegimentOfficerHudState
     FText IncomingOrderAction;
     FText IncomingOrderSender;
     bool bTemporaryCommand = false;
-    FText ProfileEffects;
+    TArray<FRegimentCommanderTrait> Traits;
     FText TacticalSkill;
     FText FieldGunStatus;
     FText FieldGunName;
@@ -280,7 +281,7 @@ struct FRegimentDecisionHudEntry
     FText Name;
     FText CommanderName;
     FText Duty;
-    FText Effects;
+    TArray<FRegimentCommanderTrait> Traits;
     FText TacticalSkill;
     FString RankIcon;
     TWeakObjectPtr<class UTexture2D> Portrait;

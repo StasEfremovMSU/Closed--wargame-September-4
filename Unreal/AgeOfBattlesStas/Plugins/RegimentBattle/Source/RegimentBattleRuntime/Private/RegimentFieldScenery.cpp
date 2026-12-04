@@ -384,7 +384,7 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         return true;
     case Feature::Hedge: {
         if (MapId == Map::Nagashino)
-            return false; // Preserve the distinctive timber palisades.
+            return false; // The board places the open timber palisades on the authored fence line.
         const bool ShortHedge = Long < 390.;
         PlaceRun(*this, ShortHedge ? TEXT("HedgeShort") : TEXT("HedgeLong"), NAME_None, Center, AlongX, Long,
                  ShortHedge ? 240. : 600., {1., FMath::Clamp(Short / 170., .65, 1.8), 1.}, Height, -3.);

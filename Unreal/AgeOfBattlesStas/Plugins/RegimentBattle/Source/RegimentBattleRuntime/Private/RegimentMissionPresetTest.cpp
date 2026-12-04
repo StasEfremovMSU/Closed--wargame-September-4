@@ -743,6 +743,73 @@ bool FRegimentMissionPresetEraInvalidTest::RunTest(const FString& Parameters)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRedoubtOpeningTest, "RegimentBattle.MissionPresets.RedoubtOpening",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
+{
+    using namespace battle;
+    for (const bool bNarva : {true, false})
+    {
+        FGuid Id;
+        FGuid::ParseExact(bNarva ? TEXT("845BCC52B6655AA6A8E314640A1E99B2") :
+            TEXT("655310A048854A4ABDE3DE489EE8DA84"), EGuidFormats::Digits, Id);
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The historical redoubt preset loads"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+            continue;
+        const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        const auto World = CreateWorld(Scenario, 42);
+        if (!TestTrue(TEXT("The full authored armies deploy"), bool(World)))
+            continue;
+
+        TSet<const Obstacle*> InfantryWorks;
+        int32 GunsInWorks = 0;
+        bool bCentralLaneOpen = true;
+        for (const auto& Regiment : World.value.regiments)
+        {
+            if (Regiment.team != 1)
+                continue;
+            const auto& Entry = Preset.Roster[Regiment.id.value - 1];
+            const auto Foot = Footprint(Regiment);
+            const auto Position = Regiment.pose.position;
+            const auto FitsInside = [&](const Obstacle& Work)
+            {
+                return Work.feature == TerrainFeature::RedoubtInterior &&
+                    Position.x - Foot.depth_m * .5f >= Work.min_x && Position.x + Foot.depth_m * .5f <= Work.max_x &&
+                    Position.y - Foot.width_m * .5f >= Work.min_y && Position.y + Foot.width_m * .5f <= Work.max_y;
+            };
+            const auto Station = std::ranges::find_if(Scenario.obstacles, FitsInside);
+            if (Station == Scenario.obstacles.end())
+                continue;
+            TestTrue(TEXT("Redoubt defenders face the attack from the west"), Forward(Regiment.pose.yaw).x < -.99f);
+            if (Entry.Platform == BattlePlatform::FieldGun)
+                GunsInWorks += int32(std::ranges::count_if(World.value.units, [&](const UnitState& Unit)
+                {
+                    return Unit.regiment == Regiment.id && Unit.platform == BattlePlatform::FieldGun &&
+                        Unit.pose.position.x >= Station->min_x && Unit.pose.position.x <= Station->max_x &&
+                        Unit.pose.position.y >= Station->min_y && Unit.pose.position.y <= Station->max_y;
+                }));
+            else if (!Entry.bCavalry)
+                InfantryWorks.Add(&*Station);
+            if (bNarva && FMath::Abs(Position.y) - Foot.width_m * .5f < 18.f)
+                bCentralLaneOpen = false;
+        }
+        TestEqual(TEXT("Russian infantry wholly occupies different redoubt interiors"), InfantryWorks.Num(),
+            bNarva ? 2 : 4);
+        if (bNarva)
+        {
+            TestTrue(TEXT("The Swedish center keeps its lane through the two works"), bCentralLaneOpen);
+            TestTrue(TEXT("Breakthrough still belongs to Swedish group two and ends behind the line"),
+                Preset.Objective.Goal == EMissionGoal::Breakthrough && Preset.Objective.CrossingTeam == 0 &&
+                Preset.Objective.Breakthrough && Preset.Objective.Breakthrough->Group == 2 &&
+                Scenario.objective && Scenario.objective->center.x == 115.f);
+        }
+        else
+            TestEqual(TEXT("Two Russian guns physically deploy in a Poltava redoubt"), GunsInWorks, 2);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDedicatedHistoricalTerrainTest, "RegimentBattle.MissionPresets.DedicatedHistoricalTerrain",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

@@ -3,6 +3,7 @@
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "RegimentBattleField.h"
 #include "SRegimentCommanderAvatar.h"
+#include "SRegimentCommanderTraits.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
@@ -101,13 +102,11 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 10)
                     [
-                        SNew(STextBlock).Text_Lambda([this]
+                        MakeRegimentCommanderTraits(FRegimentCommanderTraitsAttribute::CreateLambda([this]
                         {
                             const auto* Entry = SelectedEntry();
-                            return Entry ? Entry->Effects : FText::GetEmpty();
-                        })
-                        .AutoWrapText(true).LineHeightPercentage(1.17f)
-                        .ColorAndOpacity(PickerInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+                            return Entry ? &Entry->Traits : nullptr;
+                        }), 14, PickerGold, PickerInk)
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
                     [

@@ -1,8 +1,11 @@
 #include "RegimentCommanderProfiles.h"
 
 #include "Engine/Texture2D.h"
+#include "HAL/FileManager.h"
+#include "ImageUtils.h"
 #include "Internationalization/Internationalization.h"
 #include "Misc/Crc.h"
+#include "Misc/Paths.h"
 #include "RegimentMissionPreset.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -129,6 +132,7 @@ struct FHistoricalCommander
     uint8 Personal;
     uint8 General;
     uint8 Rank;
+    const TCHAR* PortraitFile = nullptr;
 };
 
 // Historical roles use the Alexander Virtual Museum, Musée de l'Armée, and National Army Museum.
@@ -151,37 +155,38 @@ enum ECommander : uint8
 {
     Alexander, Philip, Darius, Porus, Napoleon, Kutuzov, Wellington, PhilipVI, EdwardIII,
     CharlesAlbret, HenryV, LaHire, Talbot, Bureau, Hannibal, Scipio, Varro, CharlesXII, PeterI,
-    Joan, Melas, Wallace, Warenne, WilliamNormandy, Harold, HenryTudor, RichardIII, Croy, NoCommander
+    Joan, Melas, Wallace, Warenne, WilliamNormandy, Harold, HenryTudor, RichardIII, Croy, AlexanderNevsky, NoCommander
 };
 const FHistoricalCommander Historical[] = {
-    {TEXT("Александр Македонский"), EHeadwear::Diadem, 0x424B69, 0xA1493C, 0x654331, 0xDEAD82, false, 9, 8, 2},
+    {TEXT("Александр Македонский"), EHeadwear::Diadem, 0x424B69, 0xA1493C, 0x654331, 0xDEAD82, false, 9, 8, 2, TEXT("alexander.png")},
     {TEXT("Филипп II Македонский"), EHeadwear::Helmet, 0x383E54, 0x684045, 0x3E3334, 0xC38C68, true, 3, 7, 6},
     {TEXT("Дарий III"), EHeadwear::Crown, 0x4C395A, 0x543B76, 0x231F25, 0xB77755, true, 2, 4, 8},
     {TEXT("Пор"), EHeadwear::Turban, 0x584037, 0x46765C, 0x252127, 0xAB7051, true, 6, 6, 9},
-    {TEXT("Наполеон Бонапарт"), EHeadwear::Bicorne, 0x33495C, 0x2D425D, 0x3D362F, 0xDFBA92, false, 5, 9, 1},
-    {TEXT("Михаил Кутузов"), EHeadwear::Hair, 0x374842, 0x364B38, 0xC8BBAB, 0xDBAC8D, false, 1, 8, 9},
-    {TEXT("Артур Уэлсли"), EHeadwear::Bicorne, 0x5C413C, 0x8F383E, 0x5C4638, 0xDDB595, false, 4, 7, 7},
+    {TEXT("Наполеон Бонапарт"), EHeadwear::Bicorne, 0x33495C, 0x2D425D, 0x3D362F, 0xDFBA92, false, 5, 9, 1, TEXT("napoleon.png")},
+    {TEXT("Михаил Кутузов"), EHeadwear::Hair, 0x374842, 0x364B38, 0xC8BBAB, 0xDBAC8D, false, 1, 8, 9, TEXT("kutuzov.png")},
+    {TEXT("Артур Уэлсли"), EHeadwear::Bicorne, 0x5C413C, 0x8F383E, 0x5C4638, 0xDDB595, false, 4, 7, 7, TEXT("wellington.png")},
     {TEXT("Филипп VI Валуа"), EHeadwear::Crown, 0x324166, 0x40598A, 0x64402D, 0xD6A37F, true, 5, 4, 7},
     {TEXT("Эдуард III"), EHeadwear::Crown, 0x633A3E, 0x7C333D, 0x8E6640, 0xE9BC96, true, 6, 8, 7},
     {TEXT("Шарль д’Альбре"), EHeadwear::Helmet, 0x424864, 0x54698F, 0x3F2D29, 0xD6AB88, true, 8, 4, 6},
-    {TEXT("Генрих V"), EHeadwear::Crown, 0x574245, 0x784049, 0x524133, 0xE2AB82, false, 5, 7, 9},
+    {TEXT("Генрих V"), EHeadwear::Crown, 0x574245, 0x784049, 0x524133, 0xE2AB82, false, 5, 7, 9, TEXT("henry-v.png")},
     {TEXT("Этьен де Виньоль"), EHeadwear::Helmet, 0x534554, 0x70455E, 0x582F2B, 0xC58B68, true, 9, 5, 1},
     {TEXT("Джон Толбот"), EHeadwear::Helmet, 0x4D3C39, 0x835037, 0xA2978A, 0xCD9D84, true, 3, 6, 3},
     {TEXT("Жан Бюро"), EHeadwear::Hair, 0x394449, 0x526266, 0x4B3934, 0xD6A281, false, 2, 7, 8},
-    {TEXT("Ганнибал Барка"), EHeadwear::Helmet, 0x66493C, 0x905E3E, 0x322827, 0xAF795A, true, 8, 9, 4},
+    {TEXT("Ганнибал Барка"), EHeadwear::Helmet, 0x66493C, 0x905E3E, 0x322827, 0xAF795A, true, 8, 9, 4, TEXT("hannibal.png")},
     {TEXT("Сципион Африканский"), EHeadwear::Diadem, 0x5C393E, 0x863743, 0x5F4538, 0xCFA17D, false, 5, 8, 5},
     {TEXT("Гай Теренций Варрон"), EHeadwear::Helmet, 0x53363D, 0x7F3541, 0x684636, 0xC49070, false, 8, 3, 2},
-    {TEXT("Карл XII"), EHeadwear::Bicorne, 0x2F4C65, 0x314D82, 0x775B43, 0xD9AA8C, false, 9, 6, 2},
-    {TEXT("Пётр I"), EHeadwear::Hair, 0x4A5041, 0x424B3B, 0x46372E, 0xCF997B, true, 7, 7, 5},
-    {TEXT("Жанна д’Арк"), EHeadwear::Hair, 0x414A69, 0x6E7B98, 0x432E2A, 0xE2AB89, false, 8, 9, 4},
+    {TEXT("Карл XII"), EHeadwear::Bicorne, 0x2F4C65, 0x314D82, 0x775B43, 0xD9AA8C, false, 9, 6, 2, TEXT("charles-xii.png")},
+    {TEXT("Пётр I"), EHeadwear::Hair, 0x4A5041, 0x424B3B, 0x46372E, 0xCF997B, true, 7, 7, 5, TEXT("peter-i.png")},
+    {TEXT("Жанна д’Арк"), EHeadwear::Hair, 0x414A69, 0x6E7B98, 0x432E2A, 0xE2AB89, false, 8, 9, 4, TEXT("joan-of-arc.png")},
     {TEXT("Михаэль фон Мелас"), EHeadwear::Bicorne, 0x494344, 0xA99B83, 0x988B7E, 0xD6AD91, false, 3, 6, 6},
     {TEXT("Уильям Уоллес"), EHeadwear::Hair, 0x3D5354, 0x365B55, 0x72523A, 0xD3A580, true, 8, 8, 1},
     {TEXT("Джон де Варенн"), EHeadwear::Helmet, 0x514642, 0x746141, 0x9B825E, 0xD3A07C, true, 4, 6, 6},
     {TEXT("Вильгельм Нормандский"), EHeadwear::Helmet, 0x4B414A, 0x6D4657, 0x8D6241, 0xDCAD85, false, 6, 8, 4},
     {TEXT("Гарольд II Годвинсон"), EHeadwear::Crown, 0x4F4241, 0x733F3D, 0x58423A, 0xD5A18A, true, 3, 6, 9},
     {TEXT("Генрих Тюдор"), EHeadwear::Crown, 0x3E4951, 0x476155, 0x704F33, 0xDEAF91, false, 4, 7, 8},
-    {TEXT("Ричард III"), EHeadwear::Crown, 0x474456, 0x4A3D53, 0x382C29, 0xCAA087, false, 9, 4, 3},
+    {TEXT("Ричард III"), EHeadwear::Crown, 0x474456, 0x4A3D53, 0x382C29, 0xCAA087, false, 9, 4, 3, TEXT("richard-iii.png")},
     {TEXT("Шарль Эжен де Круа"), EHeadwear::Hair, 0x55443F, 0x705242, 0xAAA093, 0xCEA483, false, 2, 7, 8},
+    {TEXT("Александр Невский"), EHeadwear::Helmet, 0x384B57, 0x714037, 0x614A37, 0xE2B38E, true, 4, 4, 2, TEXT("alexander-nevsky.png")},
 };
 static_assert(UE_ARRAY_COUNT(Historical) == NoCommander);
 
@@ -194,6 +199,7 @@ struct FHistoricalBattle
 };
 
 const FHistoricalBattle HistoricalBattles[] = {
+    {FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8), AlexanderNevsky, NoCommander},
     {FGuid(0x120A3C1B, 0x7539440E, 0x8D53A2A6, 0x71463891), Philip, NoCommander, Alexander},
     {FGuid(0x47EB0F39, 0xFBB54ECC, 0xA5CC7C97, 0x44028A40), Alexander, NoCommander},
     {FGuid(0x458A83AA, 0x2AFE423F, 0x8A6DE3E1, 0x7F556DBC), Alexander, Darius},
@@ -461,7 +467,16 @@ UTexture2D* FixedPortrait(const FHistoricalCommander& Commander)
     static TMap<const FHistoricalCommander*, TStrongObjectPtr<UTexture2D>> Cache;
     auto& Texture = Cache.FindOrAdd(&Commander);
     if (!Texture)
-        Texture.Reset(CreatePortrait(Commander));
+    {
+        if (Commander.PortraitFile)
+        {
+            const FString Path = FPaths::ProjectContentDir() / TEXT("Battle/UI/CommanderPortraits") / Commander.PortraitFile;
+            if (IFileManager::Get().FileExists(*Path))
+                Texture.Reset(FImageUtils::ImportFileAsTexture2D(Path));
+        }
+        if (!Texture)
+            Texture.Reset(CreatePortrait(Commander));
+    }
     return Texture.Get();
 }
 
@@ -589,41 +604,71 @@ FCommanderCard Describe(const battle::World& World, battle::OfficerId OfficerId,
     const auto Initial = std::ranges::lower_bound(World.scenario.units, Officer->unit, {}, &battle::UnitSpec::id);
     const auto& Starting = Initial != World.scenario.units.end() && Initial->id == Officer->unit
         ? *Initial : static_cast<const battle::UnitSpec&>(*Unit);
-    const FText Personal = Starting.armour > 0.f ?
-        FText::Format(NSLOCTEXT("RegimentCommanders", "Sturdy",
-            "Стойкий: + запас здоровья {0} · − темп {1} м/с"), Number(Starting.health), Number(Starting.speed)) :
-        FText::Format(NSLOCTEXT("RegimentCommanders", "Swift",
-            "Подвижный: + темп {0} м/с · − запас здоровья {1}"), Number(Starting.speed), Number(Starting.health));
-    const FText General = Profile->aggression < .6f ?
-        FText::Format(NSLOCTEXT("RegimentCommanders", "Inspiring",
-            "Вдохновитель · харизма {0}% · осторожнее контратакует"), Number(100.f * Officer->charisma)) :
-        FText::Format(NSLOCTEXT("RegimentCommanders", "Decisive",
-            "Решительный · харизма {0}% · охотнее контратакует"), Number(100.f * Officer->charisma));
-    FText Role;
+    using EIcon = ERegimentCommanderTraitIcon;
+    const bool bSturdy = Starting.armour > 0.f;
+    Card.Traits.Add({
+        bSturdy ? EIcon::Sturdy : EIcon::Swift,
+        bSturdy ? NSLOCTEXT("RegimentCommanders", "SturdyName", "Стойкий")
+                : NSLOCTEXT("RegimentCommanders", "SwiftName", "Подвижный"),
+        FText::Format(bSturdy
+                ? NSLOCTEXT("RegimentCommanders", "SturdyEffect", "Больше здоровья ({0}), ниже скорость ({1} м/с)")
+                : NSLOCTEXT("RegimentCommanders", "SwiftEffect", "Выше скорость ({1} м/с), меньше здоровья ({0})"),
+            Number(Starting.health), Number(Starting.speed))
+    });
+
+    const bool bInspiring = Profile->aggression < .6f;
+    Card.Traits.Add({
+        bInspiring ? EIcon::Inspiring : EIcon::Decisive,
+        bInspiring ? NSLOCTEXT("RegimentCommanders", "InspiringName", "Вдохновитель")
+                   : NSLOCTEXT("RegimentCommanders", "DecisiveName", "Решительный"),
+        FText::Format(bInspiring
+                ? NSLOCTEXT("RegimentCommanders", "InspiringEffect", "Высокая харизма ({0}%), осторожнее в контратаке")
+                : NSLOCTEXT("RegimentCommanders", "DecisiveEffect", "Чаще контратакует, ниже харизма ({0}%)"),
+            Number(100.f * Officer->charisma))
+    });
+
+    const bool bQuick = Rank == Level::Army
+        ? Profile->reevaluation_ticks <= QuickArmyInterval(World.scenario.rules.adaptive_battle)
+        : Profile->minimum_commitment_ticks <= QuickCommitmentMaximum;
+    const FText Commitment = FText::AsNumber(Profile->minimum_commitment_ticks);
+    const FText Radius = Number(Profile->command_radius_m.value_or(0.f));
     switch (Rank)
     {
     case Level::Regiment:
-        Role = FText::Format(Profile->minimum_commitment_ticks <= QuickCommitmentMaximum ?
-            NSLOCTEXT("RegimentCommanders", "QuickRegiment", "Быстрый манёвр: + смена замысла за {0} тактов · − поддержка до {1} м") :
-            NSLOCTEXT("RegimentCommanders", "RegimentAnchor", "Опора полка: + поддержка до {1} м · − смена замысла за {0} тактов"),
-            FText::AsNumber(Profile->minimum_commitment_ticks), Number(Officer->lead_dist));
+        Card.Traits.Add({
+            bQuick ? EIcon::QuickOrders : EIcon::Support,
+            bQuick ? NSLOCTEXT("RegimentCommanders", "QuickRegimentName", "Быстрый манёвр")
+                   : NSLOCTEXT("RegimentCommanders", "RegimentAnchorName", "Опора полка"),
+            FText::Format(bQuick
+                    ? NSLOCTEXT("RegimentCommanders", "QuickRegimentEffect", "Быстрее меняет замысел ({0} тактов), меньший радиус поддержки ({1} м)")
+                    : NSLOCTEXT("RegimentCommanders", "RegimentAnchorEffect", "Дальше поддерживает ({1} м), дольше держит замысел ({0} тактов)"),
+                Commitment, Number(Officer->lead_dist))
+        });
         break;
     case Level::Group:
     case Level::Part:
-        Role = FText::Format(Profile->minimum_commitment_ticks <= QuickCommitmentMaximum ?
-            NSLOCTEXT("RegimentCommanders", "QuickGroup", "Быстрый приказ: + смена замысла за {0} тактов · − обзор до {1} м") :
-            NSLOCTEXT("RegimentCommanders", "GroupObserver", "Наблюдатель: + обзор до {1} м · − смена замысла за {0} тактов"),
-            FText::AsNumber(Profile->minimum_commitment_ticks), Number(Profile->command_radius_m.value_or(0.f)));
+        Card.Traits.Add({
+            bQuick ? EIcon::QuickOrders : EIcon::Survey,
+            bQuick ? NSLOCTEXT("RegimentCommanders", "QuickGroupName", "Быстрый приказ")
+                   : NSLOCTEXT("RegimentCommanders", "GroupObserverName", "Наблюдатель"),
+            FText::Format(bQuick
+                    ? NSLOCTEXT("RegimentCommanders", "QuickGroupEffect", "Быстрее меняет замысел ({0} тактов), меньший обзор ({1} м)")
+                    : NSLOCTEXT("RegimentCommanders", "GroupObserverEffect", "Дальше видит ({1} м), дольше держит замысел ({0} тактов)"),
+                Commitment, Radius)
+        });
         break;
     case Level::Army:
-        Role = FText::Format(Profile->reevaluation_ticks <= QuickArmyInterval(World.scenario.rules.adaptive_battle) ?
-            NSLOCTEXT("RegimentCommanders", "QuickArmy", "Быстрый штаб: + оценка через {0} тактов · − обзор до {1} м") :
-            NSLOCTEXT("RegimentCommanders", "BroadArmy", "Дальний обзор: + обзор до {1} м · − оценка через {0} тактов"),
-            FText::AsNumber(Profile->reevaluation_ticks), Number(Profile->command_radius_m.value_or(0.f)));
+        Card.Traits.Add({
+            bQuick ? EIcon::QuickOrders : EIcon::Survey,
+            bQuick ? NSLOCTEXT("RegimentCommanders", "QuickArmyName", "Быстрый штаб")
+                   : NSLOCTEXT("RegimentCommanders", "BroadArmyName", "Дальний обзор"),
+            FText::Format(bQuick
+                    ? NSLOCTEXT("RegimentCommanders", "QuickArmyEffect", "Чаще оценивает обстановку ({0} тактов), меньший обзор ({1} м)")
+                    : NSLOCTEXT("RegimentCommanders", "BroadArmyEffect", "Дальше видит ({1} м), реже оценивает обстановку ({0} тактов)"),
+                FText::AsNumber(Profile->reevaluation_ticks), Radius)
+        });
         break;
     }
-    Card.Effects = FText::Format(NSLOCTEXT("RegimentCommanders", "CardEffects", "{0}\n{1}\n{2}"),
-        Personal, General, Role);
     Card.TacticalSkill = FText::Format(NSLOCTEXT("RegimentCommanders", "TacticalSkill", "Навык тактики · {0}"),
         FText::AsPercent(Profile->tactical_skill));
     return Card;

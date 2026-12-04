@@ -40,6 +40,7 @@
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/RotationMatrix.h"
 #include "MeshDescription.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -552,6 +553,45 @@ void AddHedge(TArray<FShapeBatch>& Batches, const battle::Obstacle& Hedge)
     }
 }
 
+void AddNagashinoPalisade(TArray<FShapeBatch>& Batches, const battle::Obstacle& Fence,
+    TFunctionRef<double(double, double)> Ground)
+{
+    const double X = Cm * .5 * (Fence.min_x + Fence.max_x);
+    const double Start = Cm * Fence.min_y, End = Cm * Fence.max_y;
+    const int32 Bays = FMath::Max(1, FMath::CeilToInt((End - Start) / 295.0));
+    FRandomStream Timber(GetTypeHash(Fence.min_y));
+    const auto Log = [&](FVector A, FVector B, double Diameter, EBoardColor Color)
+    {
+        const FVector Axis = B - A;
+        AddShape(Batches, EShape::Cylinder, Color, .5 * (A + B), {Diameter, Diameter, Axis.Size()},
+            FRotationMatrix::MakeFromZ(Axis).Rotator());
+    };
+    FVector Previous = FVector::ZeroVector;
+    for (int32 Post = 0; Post <= Bays; ++Post)
+    {
+        const double Y = FMath::Lerp(Start + 12.0, End - 12.0, double(Post) / Bays);
+        const double PostX = X + Timber.FRandRange(-17.f, 17.f);
+        const FVector Base(PostX, Y, Ground(PostX, Y));
+        const double Height = Timber.FRandRange(135.f, 166.f);
+        Log(Base - FVector(0., 0., 13.), Base + FVector(0., 0., Height),
+            Timber.FRandRange(21.f, 30.f), EBoardColor::Timber);
+        if (Post != 0)
+            for (const double Rail : {52.0, 112.0})
+            {
+                const FVector Offset(13.0, 0.0, Rail);
+                Log(Previous + Offset, Base + Offset, Timber.FRandRange(14.f, 20.f),
+                    Post % 4 == 2 ? EBoardColor::Bridge : EBoardColor::Timber);
+            }
+        if (Post % 3 == 0)
+        {
+            const double BraceX = PostX - Timber.FRandRange(66.f, 92.f);
+            Log({BraceX, Y, Ground(BraceX, Y) - 8.0}, Base + FVector(0., 0., 95.0),
+                16.0, EBoardColor::Timber);
+        }
+        Previous = Base;
+    }
+}
+
 TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::MarchField Field,
     bool bSurveyLake, bool bSurveyRiver, FRegimentFieldScenery* Scenery)
 {
@@ -844,7 +884,7 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         case T::StoneWall:
         {
             if (Terrain == battle::MarchTerrain::Thermopylae)
-                break; // The board places fitted masonry on the slope.
+                break; // These obstruction footprints are rendered by the rocky shoulders.
             const bool bRedoubt = Terrain == battle::MarchTerrain::Poltava ||
                 Terrain == battle::MarchTerrain::Narva || Terrain == battle::MarchTerrain::Borodino;
             const double Height = bRedoubt ? 145.0 : 245.0;
@@ -877,7 +917,7 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
         {
             if (Terrain == battle::MarchTerrain::Nagashino)
             {
-                AddHedge(Batches, Area);
+                AddNagashinoPalisade(Batches, Area, Ground);
                 break;
             }
             const bool bAlongX = SizeX > SizeY;
@@ -930,23 +970,26 @@ UE::Geometry::FDynamicMesh3 MakeThermopylaeOutcrops(const battle::TerrainHill& H
     };
     for (const auto& Area : Areas)
     {
-        // The boulders stay on inaccessible mountainside ground; their toes never cover a route.
-        if (Area.feature != battle::TerrainFeature::Forest)
+        // The rocky shoulders occupy the blocker footprints. Their bases follow
+        // the relief at each vertex so the rock emerges from the sides of the pass.
+        const bool bShoulder = Area.feature == battle::TerrainFeature::StoneWall;
+        if (!bShoulder && Area.feature != battle::TerrainFeature::Forest)
             continue;
         const FVector2D Min(Cm * Area.min_x, Cm * Area.min_y);
         const FVector2D Max(Cm * Area.max_x, Cm * Area.max_y);
         const FVector2D Size = Max - Min;
-        constexpr int32 Rows = 3;
-        const int32 Columns = FMath::Clamp(FMath::FloorToInt(Size.X / 1600.0), 4, 10);
+        const int32 Rows = bShoulder ? FMath::Clamp(FMath::CeilToInt(Size.Y / 540.0), 2, 20) : 3;
+        const int32 Columns = bShoulder ? 1 : FMath::Clamp(FMath::FloorToInt(Size.X / 1600.0), 4, 10);
         for (int32 Row = 0; Row < Rows; ++Row)
             for (int32 Column = 0; Column < Columns; ++Column)
             {
                 const double SpanX = Size.X / Columns, SpanY = Size.Y / Rows;
                 const double X = Min.X + (Column + .5 + Noise.FRandRange(-.14f, .14f)) * SpanX;
                 const double Y = Min.Y + (Row + .52 + Noise.FRandRange(-.16f, .16f)) * SpanY;
-                const double Rx = SpanX * Noise.FRandRange(.25f, .46f);
-                const double Ry = SpanY * Noise.FRandRange(.20f, .42f);
-                const double Height = FMath::Min(Rx, Ry) * Noise.FRandRange(.96f, 2.25f);
+                const double Rx = SpanX * Noise.FRandRange(bShoulder ? .34f : .25f, bShoulder ? .56f : .46f);
+                const double Ry = SpanY * Noise.FRandRange(bShoulder ? .56f : .20f, bShoulder ? .79f : .42f);
+                const double TipScale = bShoulder && (Row == 0 || Row == Rows - 1) ? .65 : 1.0;
+                const double Height = TipScale * FMath::Min(Rx, Ry) * Noise.FRandRange(.96f, 2.25f);
                 const double Bend = Noise.FRandRange(-.16f, .16f);
                 const double Azimuth = Noise.FRandRange(0.f, 2.f * UE_PI);
                 constexpr int32 Sides = 7;
@@ -3471,35 +3514,13 @@ struct FRegimentMarchBoard::FScene
                         Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
             }
 
-            if (Choice == T::StoneWalls || Choice == T::Thermopylae)
+            if (Choice == T::StoneWalls)
             {
                 constexpr B WallMaterials[] = {B::WallMortar, B::WallStone, B::WallPale, B::WallCap};
                 const auto Walls = battle::MarchObstacles(Choice, Field);
-                auto WallMesh = BuildRegimentWallMesh(Walls);
-                if (Choice == T::Thermopylae && Hill)
-                {
-                    for (const int32 Id : WallMesh.VertexIndicesItr())
-                    {
-                        FVector Vertex = WallMesh.GetVertex(Id);
-                        Vertex.Z += Cm * battle::HillHeight(*Hill, {float(Vertex.X / Cm), float(Vertex.Y / Cm), 0.f});
-                        WallMesh.SetVertex(Id, Vertex);
-                    }
-                    auto* Normals = WallMesh.Attributes()->PrimaryNormals();
-                    for (const int32 Id : WallMesh.TriangleIndicesItr())
-                    {
-                        const auto Triangle = WallMesh.GetTriangle(Id);
-                        const FVector A = WallMesh.GetVertex(Triangle.A);
-                        const FVector3f Normal(FVector::CrossProduct(WallMesh.GetVertex(Triangle.C) - A,
-                            WallMesh.GetVertex(Triangle.B) - A).GetSafeNormal());
-                        const auto Corners = Normals->GetTriangle(Id);
-                        for (const int32 Corner : {Corners.A, Corners.B, Corners.C})
-                            Normals->SetElement(Corner, Normal);
-                    }
-                }
-                AddSurface(*Root, Terrain, MoveTemp(WallMesh), WallMaterials);
-                if (Choice == T::StoneWalls)
-                    for (const auto& Crossing : battle::MarchCrossings)
-                        Areas.push_back({-19.5f, Crossing.y - 2.2f, 19.5f, Crossing.y + 2.2f, false, battle::TerrainFeature::Road});
+                AddSurface(*Root, Terrain, BuildRegimentWallMesh(Walls), WallMaterials);
+                for (const auto& Crossing : battle::MarchCrossings)
+                    Areas.push_back({-19.5f, Crossing.y - 2.2f, 19.5f, Crossing.y + 2.2f, false, battle::TerrainFeature::Road});
             }
             constexpr B RoadMaterials[] = {B::Dust};
             // The worn gate path is painted into the ground, including its soft verges.
@@ -4236,6 +4257,42 @@ bool FRegimentBattlefieldDaylightTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNagashinoPalisadeTest, "RegimentBattle.Presentation.NagashinoPalisade",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentNagashinoPalisadeTest::RunTest(const FString&)
+{
+    constexpr auto Terrain = battle::MarchTerrain::Nagashino;
+    const battle::MarchField Field{735, 480};
+    const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+    const auto Batches = MakeTerrain(Terrain, Field, true);
+    int32 RailCount = 0;
+    int32 SlabCount = 0;
+    for (const auto& Batch : Batches)
+    {
+        if (Batch.Color != EBoardColor::Timber && Batch.Color != EBoardColor::Bridge && Batch.Color != EBoardColor::Plank)
+            continue;
+        for (const auto& Instance : Batch.Instances)
+        {
+            const FVector Seat = Instance.GetLocation() / Cm;
+            if (!std::ranges::any_of(Areas, [&Seat](const auto& Area)
+            {
+                return Area.feature == battle::TerrainFeature::Hedge &&
+                    Seat.X >= Area.min_x - 1.f && Seat.X <= Area.max_x + 1.f &&
+                    Seat.Y >= Area.min_y && Seat.Y <= Area.max_y;
+            }))
+                continue;
+            if (Batch.Shape == EShape::Box)
+                ++SlabCount;
+            if (Batch.Shape == EShape::Cylinder && FMath::Abs(Instance.GetRotation().GetAxisZ().Z) < .45)
+                ++RailCount;
+        }
+    }
+    TestEqual(TEXT("The Nagashino fences have no solid timber slabs"), SlabCount, 0);
+    TestTrue(TEXT("Open timber rails follow the actual battle fence line"), RailCount >= 8);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentThermopylaeEscarpmentTest, "RegimentBattle.Presentation.ThermopylaeEscarpment",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -4250,17 +4307,23 @@ bool FRegimentThermopylaeEscarpmentTest::RunTest(const FString&)
         return false;
     const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
     const auto Outcrops = MakeThermopylaeOutcrops(*Hill, Areas);
-    TestTrue(TEXT("Near-field rocks use one bounded mesh"), Outcrops.TriangleCount() > 0 && Outcrops.TriangleCount() < 2400);
+    TestTrue(TEXT("Near-field rocks use one bounded mesh"), Outcrops.TriangleCount() > 0 && Outcrops.TriangleCount() < 3400);
+    TSet<const battle::Obstacle*> RockShoulders;
     for (const int32 Id : Outcrops.VertexIndicesItr())
     {
         const FVector Point = Outcrops.GetVertex(Id) / Cm;
-        if (!std::ranges::any_of(Areas, [&Point](const auto& Area)
-            {
-                return Area.feature == battle::TerrainFeature::Forest && Point.X >= Area.min_x && Point.X <= Area.max_x &&
-                    Point.Y >= Area.min_y && Point.Y <= Area.max_y;
-            }))
-            return TestTrue(TEXT("Near-field rocks stay inside inaccessible mountainside terrain"), false);
+        const auto Obstacle = std::ranges::find_if(Areas, [&Point](const auto& Area)
+        {
+            return (Area.feature == battle::TerrainFeature::Forest || Area.feature == battle::TerrainFeature::StoneWall) &&
+                Point.X >= Area.min_x && Point.X <= Area.max_x && Point.Y >= Area.min_y && Point.Y <= Area.max_y;
+        });
+        if (Obstacle == Areas.end())
+            return TestTrue(TEXT("Rocks fill inaccessible shoulders and leave the playable gorge clear"), false);
+        if (Obstacle->feature == battle::TerrainFeature::StoneWall &&
+            Point.Z > battle::HillHeight(*Hill, {float(Point.X), float(Point.Y), 0.f}) + 1.f)
+            RockShoulders.Add(&*Obstacle);
     }
+    TestEqual(TEXT("Exposed rock replaces both rectangular barriers at the pass"), RockShoulders.Num(), 2);
     const auto Core = BuildRegimentGroundMesh(&*Hill, Half.X, Half.Y, Areas, true);
     const auto Exterior = MakeSurroundingLandscape(Terrain, Half, &Core, Areas);
     TestTrue(TEXT("The mountain rises behind the pass in one bounded exterior mesh"),

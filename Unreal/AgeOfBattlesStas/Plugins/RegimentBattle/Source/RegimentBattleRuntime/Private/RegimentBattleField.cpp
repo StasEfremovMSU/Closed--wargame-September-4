@@ -3666,7 +3666,7 @@ void ARegimentBattleField::RefreshDecisionEntries()
             Entry.CommanderName = FText::FromString(Card->Name);
             Entry.RankIcon = Card->RoleIcon;
             Entry.Portrait = Card->Portrait;
-            Entry.Effects = Card->Effects;
+            Entry.Traits = Card->Traits;
             Entry.TacticalSkill = Card->TacticalSkill;
         }
         Entry.MeleeRegiments = EngagedRegiments.FindRef(Entry.Node);
@@ -5583,7 +5583,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         [Unit](const auto& Decision) { return Decision.Commander == Unit->id.value; });
     OfficerHudState.Officer = Entry ? FText::Format(LOCTEXT("OfficerIdentity", "{0} · {1}"), Entry->Duty, Entry->CommanderName)
         : LOCTEXT("RegimentOfficerCaption", "Командир полка");
-    OfficerHudState.ProfileEffects = Entry ? Entry->Effects : FText::GetEmpty();
+    if (Entry)
+        OfficerHudState.Traits = Entry->Traits;
+    else
+        OfficerHudState.Traits.Reset();
     OfficerHudState.TacticalSkill = Entry ? Entry->TacticalSkill : FText::GetEmpty();
     OfficerHudState.RankIcon = FText::FromString(Entry ? Entry->RankIcon : TEXT("◆"));
     OfficerHudState.Portrait = Entry ? Entry->Portrait : TWeakObjectPtr<UTexture2D>{};

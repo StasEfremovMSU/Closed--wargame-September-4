@@ -46,7 +46,17 @@ bool FRegimentCommanderProfilesTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("Every commander has a name"), Card.Name.IsEmpty());
         TestFalse(TEXT("Every commander has a rank icon"), Card.RoleIcon.IsEmpty());
         TestNotNull(TEXT("Every selectable commander already has a portrait"), Card.Portrait);
-        TestFalse(TEXT("Every commander has visible effects"), Card.Effects.IsEmpty());
+        if (!TestEqual(TEXT("Every commander has three distinct traits"), Card.Traits.Num(), 3))
+            return false;
+        TSet<ERegimentCommanderTraitIcon> Icons;
+        for (const auto& Trait : Card.Traits)
+        {
+            Icons.Add(Trait.Icon);
+            TestFalse(TEXT("Every trait is named"), Trait.Name.IsEmpty());
+            TestFalse(TEXT("Every trait explains its effect"), Trait.Effect.IsEmpty());
+        }
+        TestFalse(TEXT("Every trait has an icon"), Icons.Contains(ERegimentCommanderTraitIcon::None));
+        TestEqual(TEXT("Each trait has its own icon"), Icons.Num(), 3);
         TestFalse(TEXT("Every commander has a displayed tactical rating"), Card.TacticalSkill.IsEmpty());
         const auto Officer = std::ranges::find(Scenario.officers, Node.commander, &battle::OfficerSpec::id);
         if (!TestTrue(TEXT("Commander has a simulation officer"), Officer != Scenario.officers.end()))
@@ -56,17 +66,19 @@ bool FRegimentCommanderProfilesTest::RunTest(const FString& Parameters)
         auto* Figure = battle::FindUnit(World.value, Officer->unit);
         if (!TestTrue(TEXT("Commander has an original and a live figure"), Original != Baseline.units.end() && Figure))
             return false;
-        const FString Effects = Card.Effects.ToString();
+        const auto Personal = Card.Traits[0].Icon;
+        const auto Leadership = Card.Traits[1].Icon;
+        const bool bQuick = Card.Traits[2].Icon == ERegimentCommanderTraitIcon::QuickOrders;
         const bool bSwift = Figure->speed > Original->speed && Figure->health < Original->health;
         const bool bSturdy = Figure->speed < Original->speed && Figure->health > Original->health;
         TestTrue(TEXT("Personal trait grants one advantage and one penalty"), bSwift || bSturdy);
-        TestEqual(TEXT("Swift trait text matches movement"), Effects.Contains(TEXT("Подвижный")), bSwift);
-        TestEqual(TEXT("Sturdy trait text matches endurance"), Effects.Contains(TEXT("Стойкий")), bSturdy);
+        TestEqual(TEXT("Swift trait text matches movement"), Personal == ERegimentCommanderTraitIcon::Swift, bSwift);
+        TestEqual(TEXT("Sturdy trait text matches endurance"), Personal == ERegimentCommanderTraitIcon::Sturdy, bSturdy);
         bFoundSwift |= bSwift;
         bFoundSturdy |= bSturdy;
-        bFoundInspiring |= Effects.Contains(TEXT("Вдохновитель"));
-        bFoundDecisive |= Effects.Contains(TEXT("Решительный"));
-        ProfilesByRank[uint8(Node.level)].Add(Effects.Contains(TEXT("Быстрый")) ? TEXT("fast") : TEXT("deliberate"));
+        bFoundInspiring |= Leadership == ERegimentCommanderTraitIcon::Inspiring;
+        bFoundDecisive |= Leadership == ERegimentCommanderTraitIcon::Decisive;
+        ProfilesByRank[uint8(Node.level)].Add(bQuick ? TEXT("fast") : TEXT("deliberate"));
         if (Node.level == battle::command::Level::Regiment)
         {
             const auto* Regiment = battle::FindRegiment(World.value, Node.regiment);
@@ -90,7 +102,7 @@ bool FRegimentCommanderProfilesTest::RunTest(const FString& Parameters)
             if (!TestTrue(TEXT("Army chief has a runtime schedule"), NodeRuntime != Runtime.nodes.end()))
                 return false;
             TestEqual(TEXT("Named army chiefs have opposite reevaluation styles"),
-                Effects.Contains(TEXT("Быстрый штаб")), Card.Name == TEXT("Наполеон Бонапарт"));
+                bQuick, Card.Name == TEXT("Наполеон Бонапарт"));
             TestEqual(TEXT("Fast army trait uses a shorter runtime interval"),
                 NodeRuntime->schedule.interval_ticks <= (Scenario.rules.adaptive_battle ? 104u : 40u),
                 Card.Name == TEXT("Наполеон Бонапарт"));
@@ -112,6 +124,7 @@ bool FRegimentCommanderProfilesTest::RunTest(const FString& Parameters)
         const TCHAR* BlueCommander;
         const TCHAR* OrangeCommander = nullptr;
     } HistoricalFixtures[] = {
+        {FGuid(0x8E7D530F, 0x47E5433E, 0x92ED12CA, 0x13FD89C8), TEXT("Александр Невский")},
         {FGuid(0xB60CD12C, 0xBABE4FF6, 0x894C48EC, 0xB4F96421), TEXT("Филипп VI Валуа")},
         {FGuid(0x6DC62DF8, 0x9CFA521A, 0xB4829690, 0x956C5B22), TEXT("Наполеон Бонапарт")},
         {FGuid(0x845BCC52, 0xB6655AA6, 0xA8E31464, 0x0A1E99B2), TEXT("Карл XII"), TEXT("Шарль Эжен де Круа")},
@@ -158,7 +171,7 @@ bool FRegimentCommanderProfilesTest::RunTest(const FString& Parameters)
             continue;
         const auto Card = Describe(CustomBattle.value, Node.commander);
         TestNotNull(TEXT("A generated army commander has a portrait"), Card.Portrait);
-        TestFalse(TEXT("A generated army commander has trait effects"), Card.Effects.IsEmpty());
+        TestEqual(TEXT("A generated army commander has three traits"), Card.Traits.Num(), 3);
         TestEqual(TEXT("Generated portraits are stable on repeated reads"),
             Describe(CustomBattle.value, Node.commander).Portrait, Card.Portrait);
         CustomArmyPortraits.Add(Card.Portrait);

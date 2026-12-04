@@ -54,18 +54,18 @@ SURVEYS = {
     "Lutzen": (MEADOW, 11, -4, (-1, -5, -2)),
     "Kawanakajima": (JAPAN, 12, 17, (3, 2, -2)),
     "Narva": (SNOW, 2, -14, (-2, 0, 4)),
-    "Lesnaya": (WOODLAND, 3, 29, (4, -6, 1)),
-    "Austerlitz": (SNOW, 9, -18, (-20, -17, -20)),
+    "Lesnaya": (WOODLAND, 0, 0, (4, -6, 1)),
+    "Austerlitz": (SNOW, 0, 0, (-20, -17, -20)),
     "Thermopylae": (COAST, 0, 3, (0, -1, 4)),
     "Issus": (COAST, 4, 21, (3, -2, -1)),
     "Alesia": (MEADOW, 7, -27, (-5, 3, 2)),
     "Chaeronea": (STEPPE, 6, 22, (4, 2, -4)),
     "Hydaspes": (LOWLAND, 5, -10, (5, 8, -1)),
     "Granicus": (STEPPE, 6, -16, (5, 4, -2)),
-    "Fraustadt": (SNOW, 7, 15, (-6, -4, 0)),
+    "Fraustadt": (SNOW, 0, 0, (-6, -4, 0)),
     "Kliszow": (LOWLAND, 6, -28, (2, 6, 2)),
     "Bouvines": (LOWLAND, 10, 8, (3, -1, -2)),
-    "Hastings": (MEADOW, 4, 24, (-3, 4, 4)),
+    "Hastings": (MEADOW, 0, 0, (-3, 4, 4)),
     "Patay": (MEADOW, 11, -17, (5, 0, -5)),
     "Bosworth": (LOWLAND, 5, 13, (-3, 0, 4)),
     "Castillon": (MEADOW, 12, -29, (4, 0, -3)),
@@ -73,7 +73,7 @@ SURVEYS = {
     "Marengo": (LOWLAND, 14, 2, (6, 4, -3)),
     "Wachau": (MEADOW, 13, -7, (-1, -5, -4)),
     "Nordlingen": (MEADOW, 8, 35, (2, 1, 0)),
-    "Rocroi": (WOODLAND, 5, -26, (3, 3, -1)),
+    "Rocroi": (WOODLAND, 0, 0, (3, 3, -1)),
     "Mikatagahara": (JAPAN, 4, 26, (9, 0, -1)),
     "Okehazama": (JAPAN, 6, -35, (-4, 3, 0)),
     "Sekigahara": (JAPAN, 9, 7, (-1, 1, 0)),
@@ -378,8 +378,11 @@ def main():
     keys = set(re.findall(r'MarchTerrain::\w+,\s*TEXT\("([^"]+)"\)', table))
     core = (project.parent.parent / "BattleCore/include/battle/MarchMission.h").read_text(encoding="utf-8")
     order = [value.strip() for value in core.split("enum class MarchTerrain {")[1].split("}")[0].split(",")]
-    if keys != expected or set(order) != expected:
-        raise ValueError(f"Terrain palette coverage differs from the mission catalogue: {keys ^ expected}")
+    # These siege maps use their own ground art instead of an offline survey atlas.
+    catalogue = expected | {"AntiqueFortress", "Palaepaphos"}
+    if keys != catalogue or set(order) != catalogue:
+        raise ValueError(f"Terrain palette coverage differs from the mission catalogue: "
+                         f"{(keys ^ catalogue) | (set(order) ^ catalogue)}")
 
     fields = {}
     for path in sorted((project / "Content/Battle/HistoricalPresets").glob("*.json")):

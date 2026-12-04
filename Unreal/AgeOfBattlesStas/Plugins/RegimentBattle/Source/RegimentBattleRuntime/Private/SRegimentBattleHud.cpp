@@ -15,6 +15,7 @@
 #include "Rendering/SlateRenderer.h"
 #include "SRegimentCommandPanel.h"
 #include "SRegimentCommanderAvatar.h"
+#include "SRegimentCommanderTraits.h"
 #include "SRegimentFieldOverlay.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -1565,7 +1566,7 @@ TSharedRef<SWidget> MakeCompactOfficerHud(TWeakObjectPtr<ARegimentBattleField> F
                     .Visibility_Lambda([Field]
                     {
                         const auto* Battle = Field.Get();
-                        return Battle && Battle->OfficerCommandsOpen() && !OfficerState(Field).ProfileEffects.IsEmpty()
+                        return Battle && Battle->OfficerCommandsOpen() && !OfficerState(Field).Traits.IsEmpty()
                             ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
                     })
                     + SVerticalBox::Slot().AutoHeight()
@@ -1575,9 +1576,10 @@ TSharedRef<SWidget> MakeCompactOfficerHud(TWeakObjectPtr<ARegimentBattleField> F
                     ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
                     [
-                        SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).ProfileEffects; })
-                        .AutoWrapText(true).LineHeightPercentage(1.17f)
-                        .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                        MakeRegimentCommanderTraits(FRegimentCommanderTraitsAttribute::CreateLambda([Field]
+                        {
+                            return &OfficerState(Field).Traits;
+                        }), 13, Brass, Ink)
                     ]
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 0)

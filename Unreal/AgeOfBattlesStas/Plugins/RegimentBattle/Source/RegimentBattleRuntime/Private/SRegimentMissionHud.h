@@ -9,6 +9,8 @@
 class SEditableTextBox;
 class SButton;
 class SSearchBox;
+class SScrollBox;
+class SExpandableArea;
 class SVerticalBox;
 class SWidgetSwitcher;
 class UWorld;
@@ -117,7 +119,7 @@ private:
     void RebuildScenarioList();
     void ChangeScenarioSearch(const FText& Query);
     void ResetScenarioPreview();
-    void RefreshBriefingSources();
+    void RefreshScenarioBriefing();
     FReply PreviewScenario(FMissionPresetListItem Option);
     bool IsCurrentScenario(const FMissionPresetListItem& Option) const;
     const FMissionPreset& PreviewedPreset() const;
@@ -161,6 +163,12 @@ private:
     TArray<TSharedRef<SButton>> SetupStepButtons;
     TSharedPtr<SEditableTextBox> PresetName;
     TSharedPtr<SEditableTextBox> BriefingCopyName;
+    FText ScenarioBriefingHistory;
+    FText CampaignBriefingHistory;
+    TSharedPtr<SScrollBox> ScenarioBriefingScroll;
+    TSharedPtr<SScrollBox> CampaignBriefingScroll;
+    TSharedPtr<SExpandableArea> ScenarioSourcesArea;
+    TSharedPtr<SExpandableArea> CampaignSourcesArea;
     TSharedPtr<SVerticalBox> BriefingSources;
     TSharedPtr<SVerticalBox> CampaignSources;
     FText PresetStatus;
