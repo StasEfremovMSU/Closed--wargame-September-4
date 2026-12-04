@@ -970,26 +970,89 @@ UE::Geometry::FDynamicMesh3 MakeThermopylaeOutcrops(const battle::TerrainHill& H
     };
     for (const auto& Area : Areas)
     {
-        // The rocky shoulders occupy the blocker footprints. Their bases follow
-        // the relief at each vertex so the rock emerges from the sides of the pass.
+        // The coast has a short wave-cut shelf, while the inland bank widens as
+        // it climbs toward the scree. Both bury their outer edges in the ground.
         const bool bShoulder = Area.feature == battle::TerrainFeature::StoneWall;
         if (!bShoulder && Area.feature != battle::TerrainFeature::Forest)
             continue;
         const FVector2D Min(Cm * Area.min_x, Cm * Area.min_y);
         const FVector2D Max(Cm * Area.max_x, Cm * Area.max_y);
         const FVector2D Size = Max - Min;
-        const int32 Rows = bShoulder ? FMath::Clamp(FMath::CeilToInt(Size.Y / 540.0), 2, 20) : 3;
-        const int32 Columns = bShoulder ? 1 : FMath::Clamp(FMath::FloorToInt(Size.X / 1600.0), 4, 10);
+        const bool bInland = Area.min_y > 0.f;
+        const double LowY = Min.Y - (bShoulder && !bInland ? 150.0 : 0.0);
+        const double HighY = Max.Y + (bShoulder && bInland ? 2500.0 : 0.0);
+        const auto CrossSection = [&](double Y)
+        {
+            double Along = FMath::Clamp((Y - LowY) / (HighY - LowY), 0.0, 1.0);
+            if (!bInland)
+                Along = 1.0 - Along;
+            const double Fade = FMath::SmoothStep(0.0, .19, Along) *
+                (1.0 - FMath::SmoothStep(bInland ? .76 : .88, 1.0, Along));
+            const double Center = .5 * (Min.X + Max.X) + Size.X *
+                (.42 * FMath::Sin(9.0 * Along + .35) + (bInland ? 1.65 : -.48) * Along * Along);
+            const double Width = Size.X * (.93 + (bInland ? 1.06 : .55) * Along +
+                .32 * FMath::Sin(15.0 * Along)) * (.44 + .56 * Fade);
+            const double Height = Fade * (bInland ? 365.0 : 230.0) *
+                (.76 + .31 * FMath::Sin(11.0 * Along + .45) + .31 * Along);
+            return FVector(Center, Width, Height);
+        };
+        const auto BankHeight = [&](double X, double Y)
+        {
+            const FVector Section = CrossSection(Y);
+            const double Across = (X - Section.X) / Section.Y;
+            const double Edge = FMath::Abs(Across) * (Across < 0. ? 1.22 : 1.0);
+            const double Fracture = .86 + .15 * FMath::Sin(X / 205. + Y / 390.) +
+                .10 * FMath::Sin(Y / 135. - X / 240.);
+            return Ground(X, Y) - 25.0 +
+                Section.Z * Fracture * (1.0 - FMath::SmoothStep(.08, .96, Edge));
+        };
+        const auto AddVertex = [&](double X, double Y, double Z)
+        {
+            Mesh.AppendVertex({X, Y, Z});
+            UVs->AppendElement(FVector2f(float(X / 1000.0), float((Y + Z) / 1000.0)));
+        };
+        if (bShoulder)
+        {
+            constexpr int32 CrossSteps = 9;
+            const int32 Steps = bInland ? 24 : 15;
+            const int32 First = Mesh.VertexCount();
+            for (int32 Step = 0; Step <= Steps; ++Step)
+            {
+                const double Y = FMath::Lerp(LowY, HighY, double(Step) / Steps);
+                const FVector Section = CrossSection(Y);
+                for (int32 Cross = 0; Cross < CrossSteps; ++Cross)
+                {
+                    double Across = FMath::Lerp(-1.0, 1.0, double(Cross) / (CrossSteps - 1));
+                    if (Cross != 0 && Cross != CrossSteps - 1)
+                        Across += Noise.FRandRange(-.08f, .08f);
+                    const double X = Section.X + Across * Section.Y;
+                    AddVertex(X, Y, BankHeight(X, Y));
+                    if (Step == 0 || Cross == 0)
+                        continue;
+                    const int32 D = First + Step * CrossSteps + Cross;
+                    const int32 Material = FMath::Abs(Across - .07) < .57 && Step % 5 != 2 ? 1 : 0;
+                    AddFace(D - CrossSteps - 1, D - CrossSteps, D, Material);
+                    AddFace(D - CrossSteps - 1, D, D - 1, Material);
+                }
+            }
+        }
+        const int32 Rows = bShoulder ? (bInland ? 7 : 5) : 3;
+        const int32 Columns = bShoulder ? 2 : FMath::Clamp(FMath::FloorToInt(Size.X / 1600.0), 4, 10);
         for (int32 Row = 0; Row < Rows; ++Row)
             for (int32 Column = 0; Column < Columns; ++Column)
             {
-                const double SpanX = Size.X / Columns, SpanY = Size.Y / Rows;
-                const double X = Min.X + (Column + .5 + Noise.FRandRange(-.14f, .14f)) * SpanX;
-                const double Y = Min.Y + (Row + .52 + Noise.FRandRange(-.16f, .16f)) * SpanY;
-                const double Rx = SpanX * Noise.FRandRange(bShoulder ? .34f : .25f, bShoulder ? .56f : .46f);
-                const double Ry = SpanY * Noise.FRandRange(bShoulder ? .56f : .20f, bShoulder ? .79f : .42f);
-                const double TipScale = bShoulder && (Row == 0 || Row == Rows - 1) ? .65 : 1.0;
-                const double Height = TipScale * FMath::Min(Rx, Ry) * Noise.FRandRange(.96f, 2.25f);
+                if (bShoulder && (Row + 2 * Column) % 4 == 3)
+                    continue;
+                const double SpanX = Size.X / Columns, SpanY = (HighY - LowY) / Rows;
+                const double Y = LowY + (Row + .52 + Noise.FRandRange(-.24f, .24f)) * SpanY;
+                const FVector Section = CrossSection(Y);
+                const double X = bShoulder
+                    ? Section.X + Section.Y * ((Column == 0 ? -.38 : .47) + Noise.FRandRange(-.24f, .24f))
+                    : Min.X + (Column + .5 + Noise.FRandRange(-.14f, .14f)) * SpanX;
+                const double Rx = bShoulder ? Section.Y * Noise.FRandRange(.19f, .42f) : SpanX * Noise.FRandRange(.25f, .46f);
+                const double Ry = SpanY * Noise.FRandRange(bShoulder ? .10f : .20f, bShoulder ? .35f : .42f);
+                const double Height = FMath::Min(Rx, Ry) * (bShoulder ? Noise.FRandRange(.40f, 1.25f)
+                    : Noise.FRandRange(.96f, 2.25f));
                 const double Bend = Noise.FRandRange(-.16f, .16f);
                 const double Azimuth = Noise.FRandRange(0.f, 2.f * UE_PI);
                 constexpr int32 Sides = 7;
@@ -1001,13 +1064,13 @@ UE::Geometry::FDynamicMesh3 MakeThermopylaeOutcrops(const battle::TerrainHill& H
                     {
                         const double Angle = Azimuth + Side * (2.0 * UE_DOUBLE_PI / Sides);
                         const double Radius = Radii[Ring] * Noise.FRandRange(.83f, 1.f);
-                        const double Px = FMath::Clamp(X + Rx * (Radius * FMath::Cos(Angle) + Bend * Ring),
-                            Min.X + 5.0, Max.X - 5.0);
+                        const double RockX = X + Rx * (Radius * FMath::Cos(Angle) + Bend * Ring);
+                        const double Px = bShoulder ? RockX : FMath::Clamp(RockX, Min.X + 5.0, Max.X - 5.0);
                         const double Py = FMath::Clamp(Y + Ry * (Radius * FMath::Sin(Angle) + .08 * Ring),
-                            Min.Y + 5.0, Max.Y - 5.0);
-                        const double Z = Ground(Px, Py) + Height * (Heights[Ring] + Noise.FRandRange(-.08f, .08f));
-                        Mesh.AppendVertex({Px, Py, Z});
-                        UVs->AppendElement(FVector2f(float(Px / 1000.0), float((Py + Z) / 1000.0)));
+                            LowY + 5.0, HighY - 5.0);
+                        const double Base = bShoulder ? BankHeight(Px, Py) - .19 * Height : Ground(Px, Py);
+                        const double Z = Base + Height * (Heights[Ring] + Noise.FRandRange(-.08f, .08f));
+                        AddVertex(Px, Py, Z);
                     }
                 for (int32 Ring = 0; Ring < 2; ++Ring)
                     for (int32 Side = 0; Side < Sides; ++Side)
@@ -4308,22 +4371,33 @@ bool FRegimentThermopylaeEscarpmentTest::RunTest(const FString&)
     const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
     const auto Outcrops = MakeThermopylaeOutcrops(*Hill, Areas);
     TestTrue(TEXT("Near-field rocks use one bounded mesh"), Outcrops.TriangleCount() > 0 && Outcrops.TriangleCount() < 3400);
-    TSet<const battle::Obstacle*> RockShoulders;
+    TMap<const battle::Obstacle*, FBox2D> RockShoulders;
     for (const int32 Id : Outcrops.VertexIndicesItr())
     {
         const FVector Point = Outcrops.GetVertex(Id) / Cm;
         const auto Obstacle = std::ranges::find_if(Areas, [&Point](const auto& Area)
         {
-            return (Area.feature == battle::TerrainFeature::Forest || Area.feature == battle::TerrainFeature::StoneWall) &&
+            return Area.feature == battle::TerrainFeature::Forest &&
                 Point.X >= Area.min_x && Point.X <= Area.max_x && Point.Y >= Area.min_y && Point.Y <= Area.max_y;
         });
-        if (Obstacle == Areas.end())
-            return TestTrue(TEXT("Rocks fill inaccessible shoulders and leave the playable gorge clear"), false);
-        if (Obstacle->feature == battle::TerrainFeature::StoneWall &&
-            Point.Z > battle::HillHeight(*Hill, {float(Point.X), float(Point.Y), 0.f}) + 1.f)
-            RockShoulders.Add(&*Obstacle);
+        if (Obstacle != Areas.end())
+            continue;
+        const auto Shoulder = std::ranges::find_if(Areas, [&Point](const auto& Area)
+        {
+            return Area.feature == battle::TerrainFeature::StoneWall &&
+                Point.Y >= Area.min_y - (Area.min_y < 0.f ? 4. : 0.) &&
+                Point.Y <= Area.max_y + (Area.min_y > 0.f ? 30. : 0.) &&
+                Point.X > Area.min_x - 20. && Point.X < Area.max_x + 30.;
+        });
+        if (Shoulder == Areas.end())
+            return TestTrue(TEXT("The rocky banks leave the playable gorge clear"), false);
+        if (Point.Z > battle::HillHeight(*Hill, {float(Point.X), float(Point.Y), 0.f}) + 1.f)
+            RockShoulders.FindOrAdd(&*Shoulder, FBox2D(ForceInit)) += FVector2D(Point.X, Point.Y);
     }
-    TestEqual(TEXT("Exposed rock replaces both rectangular barriers at the pass"), RockShoulders.Num(), 2);
+    TestEqual(TEXT("Both approaches have raised rocky banks"), RockShoulders.Num(), 2);
+    for (const auto& Shoulder : RockShoulders)
+        TestTrue(TEXT("Each bank is broader than a single row of rocks"),
+            Shoulder.Value.GetSize().X > 2. * (Shoulder.Key->max_x - Shoulder.Key->min_x));
     const auto Core = BuildRegimentGroundMesh(&*Hill, Half.X, Half.Y, Areas, true);
     const auto Exterior = MakeSurroundingLandscape(Terrain, Half, &Core, Areas);
     TestTrue(TEXT("The mountain rises behind the pass in one bounded exterior mesh"),
