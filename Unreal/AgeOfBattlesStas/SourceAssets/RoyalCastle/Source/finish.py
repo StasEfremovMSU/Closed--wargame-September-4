@@ -51,13 +51,17 @@ def check(name,ob):
         floor(tree,-5,2.5,17,15.16)
     if name=='KeepGabled':
         floor(tree,0,0,14,11.78)
-        floor(tree,-4.25,0,18,15.16)
+        floor(tree,-5,2.5,18,15.16)
+        floor(tree,-4.25,-1,18,10.93)
     if name=='BridgeRamp':
         for x in (-2.49,-1,0,1,2.49):floor(tree,x,0,4,.48*(x+2.5))
     if name=='BridgeArch':
         for x in (-2.49,-1,0,1,2.49):floor(tree,x,0,4,2.4)
         assert tree.ray_cast(Vector((0,-2,1.55)),Vector((0,1,0)),4)[0] is None
     if name=='BridgePier': floor(tree,0,0,2,.8)
+    if name=='WallBartizan':
+        tip=[v.co for v in ob.data.vertices if abs(v.co.z+1.49)<.001]
+        assert tip and abs(max(v.y for v in tip)+min(v.y for v in tip))<.001
     if name=='RoofTurret':
         assert tree.ray_cast(Vector((0,0,-.1)),Vector((0,0,1)),.64)[0] is None
         assert abs(ob.dimensions.z-5.75*.85)<.001
@@ -83,12 +87,12 @@ for file in sorted(raw.glob('*.glb')):
             n=(pts[1]-pts[0]).cross(pts[2]-pts[0]).normalized()
             if drum and n.z>.98 and pts[0].z>(7.19 if name.endswith('High') else 4.79):f.material_index=1
             polar=roundtower or name in ('RoofTurret','WallBartizan')
-            angles=[atan2(v.y+(.69 if name=='WallBartizan' else 0),v.x)/(2*pi) for v in pts]
+            angles=[atan2(v.y,v.x)/(2*pi) for v in pts]
             if max(angles)-min(angles)>.5:angles=[a+1 if a<0 else a for a in angles]
             for j,(i,v) in enumerate(zip(f.loop_indices,pts)):
                 if polar and shade in ('Clay','Slate'):u,t=angles[j]*(5 if roundtower else 2),v.z/2.4
                 elif polar and abs(n.z)<.72:u,t=angles[j]*(5 if roundtower else 2),v.z/3.2
-                elif shade=='Clay' and ob.name.startswith('HallRoof'):u,t=v.x/3.15,abs(v.y)/2.65
+                elif shade=='Clay' and ob.name.startswith('HallRoof') and abs(n.z)>.5:u,t=v.x/3.15,abs(v.y)/2.65
                 elif abs(n.z)>.65:u,t=v.x/3.2,v.y/3.2
                 elif abs(n.x)>abs(n.y):u,t=v.y/3.2,v.z/3.2
                 else:u,t=v.x/3.2,v.z/3.2
@@ -146,10 +150,21 @@ def render(title,span,pos,focus,w,h):
 place('KeepGabled',(-9,-5,0));place('KeepTerrace',(9,6,0))
 render('Keeps',47,(20,-55,36),(0,0,7.0),1500,990)
 # Same shoe seats over the 5 m roof and its 2.4 m raised counterpart.
-place('TowerRoundHigh',(2,1,0));place('RoofTurret',(2,1,13.92))
+def mount_turret(host, x, y, height):
+    roof=query(objs[host])
+    # At the outer edge, the tiles cover the cone up to its shoulder.
+    # Check the junction around both faceted meshes, including between vertices.
+    for i in range(192):
+        a=2*pi*i/192
+        origin=Vector((1.02*math.cos(a),1.02*math.sin(a),20))
+        hit=roof.ray_cast(origin,Vector((0,0,-1)),18)[0]
+        assert hit is not None and height+1.14 <= hit.z+.001 < height+1.20,(host,i,hit)
+    place(host,(x,y,0))
+    place('RoofTurret',(x,y,height))
+mount_turret('TowerRoundHigh',2,1,12.40)
 place('FortWallHigh',(-3,1,0));place('WallBartizan',(-3,.20,7.2))
 place('FortWallHigh',(2,6,0),90)
-place('TowerRound',(-9,-2,0));place('RoofTurret',(-9,-2,11.52))
+mount_turret('TowerRound',-9,-2,10.00)
 render('Towers',32,(13,-35,19),(-3,1.8,8.6),1400,1020)
 place('FortWall',(0,0,0))
 place('WallBartizan',(0,-.8,4.8))
