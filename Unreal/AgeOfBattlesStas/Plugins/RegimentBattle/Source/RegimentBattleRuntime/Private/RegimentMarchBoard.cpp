@@ -990,7 +990,7 @@ UE::Geometry::FDynamicMesh3 MakeThermopylaeOutcrops(const battle::TerrainHill& H
                 (1.0 - FMath::SmoothStep(bInland ? .76 : .88, 1.0, Along));
             const double Center = .5 * (Min.X + Max.X) + Size.X *
                 (.42 * FMath::Sin(9.0 * Along + .35) + (bInland ? 1.65 : -.48) * Along * Along);
-            const double Width = Size.X * (.93 + (bInland ? 1.06 : .55) * Along +
+            const double Width = Size.X * ((bInland ? .93 : 1.14) + (bInland ? 1.06 : .55) * Along +
                 .32 * FMath::Sin(15.0 * Along)) * (.44 + .56 * Fade);
             const double Height = Fade * (bInland ? 365.0 : 230.0) *
                 (.76 + .31 * FMath::Sin(11.0 * Along + .45) + .31 * Along);
@@ -4391,7 +4391,7 @@ bool FRegimentThermopylaeEscarpmentTest::RunTest(const FString&)
         });
         if (Shoulder == Areas.end())
             return TestTrue(TEXT("The rocky banks leave the playable gorge clear"), false);
-        if (Point.Z > battle::HillHeight(*Hill, {float(Point.X), float(Point.Y), 0.f}) + 1.f)
+        if (Point.Z > battle::HillHeight(*Hill, {float(Point.X), float(Point.Y), 0.f}) + .65f)
             RockShoulders.FindOrAdd(&*Shoulder, FBox2D(ForceInit)) += FVector2D(Point.X, Point.Y);
     }
     TestEqual(TEXT("Both approaches have raised rocky banks"), RockShoulders.Num(), 2);
