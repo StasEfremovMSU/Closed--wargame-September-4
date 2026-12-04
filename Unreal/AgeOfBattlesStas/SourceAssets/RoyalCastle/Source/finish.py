@@ -51,6 +51,7 @@ def check(name,ob):
         floor(tree,-5,2.5,17,15.16)
     if name=='KeepGabled':
         floor(tree,0,0,14,11.78)
+        floor(tree,-4.25,0,18,15.16)
     if name=='BridgeRamp':
         for x in (-2.49,-1,0,1,2.49):floor(tree,x,0,4,.48*(x+2.5))
     if name=='BridgeArch':
@@ -58,7 +59,8 @@ def check(name,ob):
         assert tree.ray_cast(Vector((0,-2,1.55)),Vector((0,1,0)),4)[0] is None
     if name=='BridgePier': floor(tree,0,0,2,.8)
     if name=='RoofTurret':
-        assert tree.ray_cast(Vector((0,0,-.1)),Vector((0,0,1)),1.53)[0] is None
+        assert tree.ray_cast(Vector((0,0,-.1)),Vector((0,0,1)),.64)[0] is None
+        assert abs(ob.dimensions.z-5.75*.85)<.001
 objs={}
 for file in sorted(raw.glob('*.glb')):
     name=file.stem
@@ -74,12 +76,14 @@ for file in sorted(raw.glob('*.glb')):
         drum=roundtower and ob.name.split('.')[0]=='Drum'
         if drum:mesh.materials.append(materials['Paving'])
         uv=mesh.uv_layers.active or mesh.uv_layers.new(name='SurfaceUV')
+        fine_masonry = name in ('KeepTerrace','KeepTerraceBase','KeepUpperTower') or (name=='KeepGabled' and ob.name.startswith('Upper'))
+        density = 3.5 if fine_masonry and shade in ('Ashlar','Paving') else 1
         for f in mesh.polygons:
             pts=[ob.matrix_world@mesh.vertices[mesh.loops[i].vertex_index].co for i in f.loop_indices]
             n=(pts[1]-pts[0]).cross(pts[2]-pts[0]).normalized()
             if drum and n.z>.98 and pts[0].z>(7.19 if name.endswith('High') else 4.79):f.material_index=1
-            polar=roundtower or name in ('RoofTurret','WallBartizan') and not ob.name.startswith('Console')
-            angles=[atan2(v.y+(.92 if name=='WallBartizan' else 0),v.x)/(2*pi) for v in pts]
+            polar=roundtower or name in ('RoofTurret','WallBartizan')
+            angles=[atan2(v.y+(.69 if name=='WallBartizan' else 0),v.x)/(2*pi) for v in pts]
             if max(angles)-min(angles)>.5:angles=[a+1 if a<0 else a for a in angles]
             for j,(i,v) in enumerate(zip(f.loop_indices,pts)):
                 if polar and shade in ('Clay','Slate'):u,t=angles[j]*(5 if roundtower else 2),v.z/2.4
@@ -88,7 +92,7 @@ for file in sorted(raw.glob('*.glb')):
                 elif abs(n.z)>.65:u,t=v.x/3.2,v.y/3.2
                 elif abs(n.x)>abs(n.y):u,t=v.y/3.2,v.z/3.2
                 else:u,t=v.x/3.2,v.z/3.2
-                uv.data[i].uv=(u,t)
+                uv.data[i].uv=(density*u,density*t)
     bpy.ops.object.select_all(action='DESELECT')
     for ob in parts:ob.select_set(True)
     bpy.context.view_layer.objects.active=parts[0]
@@ -142,11 +146,14 @@ def render(title,span,pos,focus,w,h):
 place('KeepGabled',(-9,-5,0));place('KeepTerrace',(9,6,0))
 render('Keeps',47,(20,-55,36),(0,0,7.0),1500,990)
 # Same shoe seats over the 5 m roof and its 2.4 m raised counterpart.
-place('TowerRoundHigh',(2,1,0));place('RoofTurret',(2,1,13.50))
+place('TowerRoundHigh',(2,1,0));place('RoofTurret',(2,1,13.92))
 place('FortWallHigh',(-3,1,0));place('WallBartizan',(-3,.20,7.2))
 place('FortWallHigh',(2,6,0),90)
-place('TowerRound',(-9,-2,0));place('RoofTurret',(-9,-2,11.10))
+place('TowerRound',(-9,-2,0));place('RoofTurret',(-9,-2,11.52))
 render('Towers',32,(13,-35,19),(-3,1.8,8.6),1400,1020)
+place('FortWall',(0,0,0))
+place('WallBartizan',(0,-.8,4.8))
+render('BartizanDetail',8.4,(6,-13,7.4),(0,-.6,5.75),980,940)
 for x in (-2.5,2.5):place('BridgeArch',(x,0,0))
 for x in (-5,0,5):place('BridgePier',(x,0,0))
 place('BridgeRamp',(-7.5,0,0));place('BridgeRamp',(7.5,0,0),180)

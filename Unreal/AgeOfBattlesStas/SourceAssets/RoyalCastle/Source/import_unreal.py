@@ -47,14 +47,13 @@ ui.import_mesh=True;ui.import_as_skeletal=False;ui.import_animations=False
 ui.import_textures=False;ui.import_materials=False
 ui.static_mesh_import_data.combine_meshes=True
 ui.static_mesh_import_data.auto_generate_collision=False
-expected={'KeepTerrace':(1530.5,1627.5),'KeepTerraceBase':(1524,869.5),'KeepUpperTower':(537,869.5),'KeepGabled':(1548,1306.2),'TowerRound':(600,1205),'TowerRoundHigh':(600,1445),'WallBartizan':(239.4,647),'RoofTurret':(277.4,575),'BridgeArch':(500,219),'BridgePier':(76,80),'BridgeRamp':(500,299)}
+expected={'KeepTerrace':(1530.5,1627.5),'KeepTerraceBase':(1524,869.5),'KeepUpperTower':(537,869.5),'KeepGabled':(1549,1627.5),'TowerRound':(600,1205),'TowerRoundHigh':(600,1445),'WallBartizan':(221.76,522),'RoofTurret':(257.04,488.75),'BridgeArch':(500,219),'BridgePier':(76,80),'BridgeRamp':(500,299)}
 for file in sorted((root/'Models').glob('*.fbx')):
     mesh=imported(file,folder,ui)
-    slots=mesh.get_editor_property('static_materials')
-    for s in slots:
-        name=str(s.get_editor_property('imported_material_slot_name'))
-        s.set_editor_property('material_interface',materials[name])
-    mesh.set_editor_property('static_materials',slots)
+    for index, slot in enumerate(mesh.static_materials):
+        label=str(slot.get_editor_property('imported_material_slot_name'))
+        mesh.set_material(index,materials[label])
+        assert mesh.get_material(index)==materials[label],(file,label)
     mesh.get_editor_property('body_setup').set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
     assets.save_loaded_asset(mesh,False)
     b=mesh.get_bounding_box()

@@ -13,7 +13,12 @@ folder='/BattleScenery/Meshes/RoyalCastle/'
 meshes={}
 for file in (root/'Models').glob('*.fbx'):
     m=ue.load_asset(folder+file.stem)
-    assert m and all(s.material_interface for s in m.static_materials),file
+    assert m,file
+    for slot in m.static_materials:
+        label=str(slot.get_editor_property('imported_material_slot_name'))
+        path=(folder+'Materials/M_'+label if label in ('Clay','Slate','Shadow','Glass')
+              else kit.BASE+'/Materials/M_Fort'+label)
+        assert slot.material_interface==ue.load_asset(path),(file,label,path)
     assert m.get_editor_property('body_setup').get_editor_property('collision_trace_flag')==ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE
     meshes[file.stem]=m
 assert len(meshes)==11
@@ -23,10 +28,10 @@ def place(name,x,y,z=0,yaw=0):
     actor=kit.spawn(ue.StaticMeshActor,name,(x*100,-y*100,z*100),ue.Rotator(yaw=-yaw))
     actor.static_mesh_component.set_static_mesh(mesh)
 place('KeepGabled',-17,7);place('KeepTerraceBase',4,7);place('KeepUpperTower',-1,9.5,7.58)
-place('TowerRoundHigh',19,-2);place('RoofTurret',19,-2,13.50)
+place('TowerRoundHigh',19,-2);place('RoofTurret',19,-2,13.92)
 place('FortWallHigh',14,-2);place('WallBartizan',14,-2.8,7.2)
 place('FortWallHigh',19,3,0,90)
-place('TowerRound',-17,-9);place('RoofTurret',-17,-9,11.10)
+place('TowerRound',-17,-9);place('RoofTurret',-17,-9,11.52)
 for x in (-2.5,2.5):place('BridgeArch',x,-8)
 for x in (-5,0,5):place('BridgePier',x,-8)
 place('BridgeRamp',-7.5,-8);place('BridgeRamp',7.5,-8,0,180)
