@@ -379,17 +379,17 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
             Sidearm.Ammunition = static_cast<uint32>(Stock);
             Troop.SecondaryFirearm = Sidearm;
         }
-        for (const TCHAR* Key : {TEXT("mounted_javelin"), TEXT("mounted_bow")})
+        for (const TCHAR* ProjectileKey : {TEXT("mounted_javelin"), TEXT("mounted_bow")})
         {
-            if (!Data.Json.HasField(Key))
+            if (!Data.Json.HasField(ProjectileKey))
                 continue;
             if (Troop.Cavalry != battle::CavalryClass::Light || Troop.RangedWeapon != battle::RangedWeapon::None ||
                 Troop.MountedJavelin)
-                return Data.Invalid(Key, TEXT("requires a light cavalry melee profile without another projectile"));
+                return Data.Invalid(ProjectileKey, TEXT("requires a light cavalry melee profile without another projectile"));
             const TSharedPtr<FJsonObject>* ProjectileObject;
-            if (!Data.Object(Key, ProjectileObject))
+            if (!Data.Object(ProjectileKey, ProjectileObject))
                 return false;
-            const FManifestObject Projectile{**ProjectileObject, Path + TEXT(".") + Key, Root.Error};
+            const FManifestObject Projectile{**ProjectileObject, Path + TEXT(".") + ProjectileKey, Root.Error};
             FRegimentMountedProjectile Sidearm;
             int32 Stock;
             if (!ReadWeapon(Projectile, Sidearm.Weapon) || !Projectile.Integer(TEXT("ammunition"), 1, 1000, Stock))
@@ -397,7 +397,7 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
             if (Sidearm.Weapon.range <= Troop.Weapon.range)
                 return Projectile.Invalid(TEXT("range"), TEXT("must exceed the melee weapon's reach"));
             Sidearm.Stock = static_cast<uint32>(Stock);
-            if (FStringView(Key) == TEXT("mounted_bow"))
+            if (FStringView(ProjectileKey) == TEXT("mounted_bow"))
                 Troop.MountedBow = Sidearm;
             else
                 Troop.MountedJavelin = Sidearm;
