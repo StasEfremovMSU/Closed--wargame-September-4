@@ -310,7 +310,15 @@ bool IsAtFormationPost(const RegimentState &regiment, const UnitState &unit) {
 bool CanUseFormationShape(FormationShape shape, const UnitSpec &unit) {
     return shape == FormationShape::Rectangle || (unit.platform == BattlePlatform::None &&
         (shape == FormationShape::Wedge ? unit.troop == UnitTroop::Mounted
-                                       : unit.troop != UnitTroop::Mounted));
+         : unit.troop != UnitTroop::Mounted || (shape == FormationShape::OpenOrder && unit.cavalry == CavalryClass::Light)));
+}
+bool UsesMountedBowSkirmish(const World &world, const RegimentState &regiment) {
+    if (regiment.units.empty() || FindUnit(world, regiment.units.front())->cavalry != CavalryClass::Light)
+        return false;
+    return std::ranges::count_if(regiment.units, [&](UnitId id) {
+        const auto &unit = *FindUnit(world, id);
+        return IsMountedBow(unit) && unit.ammunition_remaining;
+    }) > std::ssize(regiment.units) / 2;
 }
 bool UsesLinearInfantry(const World &w, const RegimentState &r) {
     return w.scenario.rules.regiment_tactics && w.scenario.rules.linear_infantry &&
@@ -1104,8 +1112,10 @@ bool ClearMarchStep(const World &, const RegimentState &, Pose from, Pose to,
                     UnitTroop, FormationFootprint);
 
 Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment, UnitTroop troop, float dt) {
-    if (!regiment.loose_skirmish || regiment.panic || regiment.disordered ||
+    const bool mounted = troop == UnitTroop::Mounted && UsesMountedBowSkirmish(world, regiment);
+    if ((!regiment.loose_skirmish && !mounted) || regiment.panic || regiment.disordered ||
         regiment.following_officer || IsDeploying(world, regiment) || IsWithdrawing(regiment.ai_action) ||
+        (mounted && (regiment.ai_action == OrderType::MeleeAssault || regiment.ai_action == OrderType::Pursue)) ||
         (regiment.order && regiment.order->status == OrderStatus::Active && regiment.order->player_direct))
         return {};
 
@@ -1147,7 +1157,8 @@ Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment, Unit
         const size_t melee = size_t(std::ranges::count_if(enemy.units, [&](UnitId id) {
             const auto *unit = FindUnit(world, id);
             return unit && unit->alive && unit->control != ControlMode::PlayerControlled &&
-                   !IsSiegeEngine(unit->platform) && (assault || !unit->archer || IsElephant(unit->platform));
+                   !IsSiegeEngine(unit->platform) && (assault || IsElephant(unit->platform) ||
+                       (!unit->archer && (!IsMountedBow(*unit) || !unit->ammunition_remaining)));
         }));
         if (melee <= enemy.units.size() / 2 || FormationTravelSpeed(world, enemy) <= 0.f)
             continue;
@@ -1734,7 +1745,22 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool closing_gap = !chariot && !deploying && contact && !r.panic && !withdrawing &&
             !contact->Engaged(r) && !r.following_officer && !r.march_lane && r.waypoint >= r.route.size() &&
             !IsRecoveringFromMelee(w, r) && contact->CanCloseAssaultGap(r);
-        const bool locked = !driving_past && !deploying && contact &&
+        // Long defensive weapons can register contact before a charging wedge can strike.
+        // Keep its formation moving until a forward rider has a target within reach.
+        const bool wedge_still_approaching = !deploying && !withdrawing && contact &&
+            r.formation.shape == FormationShape::Wedge && r.cavalry_phase == CavalryPhase::Approach &&
+            r.charge_runup_m >= HorseCavalryTuning(lead).charge_runup_m && IsHorseCavalry(lead) &&
+            contact->Engaged(r) && r.waypoint < r.route.size() &&
+            std::abs(Angle(r.route[r.waypoint].yaw - r.pose.yaw)) < .01f &&
+            Dot(r.route[r.waypoint].position - r.pose.position, Forward(r.pose.yaw)) > .05f &&
+            ClearMarchStep(w, r, r.pose, {r.pose.position + Forward(r.pose.yaw) * .05f, r.pose.yaw},
+                           troop, Footprint(r)) &&
+            std::ranges::none_of(r.units, [&](UnitId id) {
+                const auto &rider = *FindUnit(w, id);
+                return rider.control == ControlMode::FormationControlled && IsFormationFrontRank(r, rider) &&
+                       contact->StrikeTarget(rider, r.team);
+            });
+        const bool locked = !driving_past && !wedge_still_approaching && !deploying && contact &&
             (contact->Engaged(r) || closing_gap) && !r.panic && !withdrawing;
         std::span<const RegimentEscort> escorts;
         if (!escort_assignments.empty() && !deploying && !withdrawing && !r.panic) {

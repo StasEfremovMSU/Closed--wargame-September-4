@@ -20,7 +20,7 @@ enum class ERegimentEraVisual : uint8
     Elven, Orcish, Undead, Dwarven, Giant, Arcane, Count
 };
 
-struct FRegimentMountedJavelin
+struct FRegimentMountedProjectile
 {
     battle::WeaponSpec Weapon;
     uint32 Stock = 0;
@@ -44,13 +44,15 @@ struct FRegimentEraTroop
     float Armour = 0.f;
     battle::WeaponSpec Weapon;
     battle::CavalryClass Cavalry = battle::CavalryClass::None;
+    ERegimentMountClass MountClass = ERegimentMountClass::FactionDefault;
     ERegimentMountedWeapon MountedWeapon = ERegimentMountedWeapon::Default;
     battle::RangedWeapon RangedWeapon = battle::RangedWeapon::None;
     uint32 Ammunition = 0;
     bool bBayonetMusket = false;
     bool bKneelingFire = false;
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
-    TOptional<FRegimentMountedJavelin> MountedJavelin;
+    TOptional<FRegimentMountedProjectile> MountedJavelin;
+    TOptional<FRegimentMountedProjectile> MountedBow;
     TOptional<FRegimentEraFirearm> SecondaryFirearm;
 };
 
@@ -96,7 +98,7 @@ struct FRegimentEraDefinition
 
 namespace RegimentEraCatalog
 {
-inline constexpr const TCHAR* MountedClassIds[] = { TEXT("default"), TEXT("light"), TEXT("heavy") };
+inline constexpr const TCHAR* MountedClassIds[] = { TEXT("default"), TEXT("light"), TEXT("heavy"), TEXT("camel") };
 inline constexpr const TCHAR* RangedClassIds[] = { TEXT("default"), TEXT("bow"), TEXT("crossbow"), TEXT("sling"),
     TEXT("javelin"), TEXT("gunpowder"), TEXT("musket"), TEXT("arcane") };
 inline constexpr const TCHAR* PlatformIds[] = {

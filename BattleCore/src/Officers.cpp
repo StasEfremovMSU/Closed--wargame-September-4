@@ -255,12 +255,16 @@ Perception ObserveRegiment(const World &w, const RegimentState &r) {
     float range = 0;
     float siege_range = 0;
     for (auto id : r.units)
-        if (auto *u = FindUnit(w, id); u && u->alive && u->archer &&
-            (!u->ammunition || u->ammunition_remaining)) {
-            ++archers;
-            range = std::max(range, u->weapon.range * .6f);
-            if (IsSiegeEngine(u->platform))
-                siege_range = std::max(siege_range, u->weapon.range * .6f);
+        if (auto *u = FindUnit(w, id); u && u->alive && (!u->ammunition || u->ammunition_remaining)) {
+            if (u->archer) {
+                ++archers;
+                range = std::max(range, u->weapon.range * .6f);
+                if (IsSiegeEngine(u->platform))
+                    siege_range = std::max(siege_range, u->weapon.range * .6f);
+            } else if (IsMountedBow(*u) && u->ammunition_remaining) {
+                ++archers;
+                range = std::max(range, u->ranged_attack->range * .6f);
+            }
         }
     if (siege_range > 0.f)
         p.preferred_range = siege_range;
@@ -1024,7 +1028,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         });
         const bool fire_position = IsAttacking(d.action) && d.target &&
             (fixed_battery || (Distance(r.pose.position, d.point) < .01f &&
-                (line_fire || std::ranges::any_of(r.units, [&](UnitId id) {
+                (line_fire || (d.action == OrderType::Attack && UsesMountedBowSkirmish(w, r)) ||
+                 std::ranges::any_of(r.units, [&](UnitId id) {
                     const auto &unit = *FindUnit(w, id);
                     return IsSiegeEngine(unit.platform) && unit.ammunition_remaining;
                 }))));

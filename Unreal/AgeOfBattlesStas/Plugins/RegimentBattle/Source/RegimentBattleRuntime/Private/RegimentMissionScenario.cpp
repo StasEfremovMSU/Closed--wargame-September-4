@@ -267,7 +267,11 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     const int32 Columns = Entry.FormationFiles > 0 ? FMath::Min(Entry.FormationFiles, Count) : DefaultColumns;
     battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? 1.2f : Spacing,
         Entry.bCavalry ? .32f : FigureRadius};
-    if (Entry.bCavalry && Entry.bStartInWedge)
+    if (Infantry.Mounted && Infantry.Mounted->MountClass == ERegimentMountClass::Camel)
+        Formation.spacing_m = 1.65f;
+    if (Infantry.Mounted && Infantry.Mounted->MountedBow)
+        Formation.shape = battle::FormationShape::OpenOrder;
+    else if (Entry.bCavalry && Entry.bStartInWedge)
         Formation.shape = battle::FormationShape::Wedge;
     else if (Infantry.bLooseOrder)
         battle::OpenSkirmishSpacing(Formation);
@@ -283,8 +287,10 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
 FRegimentMissionInfantry MissionInfantry(const FRegimentEraFaction* Faction, const FMissionRosterEntry& Entry)
 {
     using battle::RangedWeapon;
-    if (!Faction || Entry.bCavalry || Entry.Platform != battle::BattlePlatform::None)
+    if (!Faction || Entry.Platform != battle::BattlePlatform::None)
         return {};
+    if (Entry.bCavalry)
+        return {nullptr, false, RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass)};
     if (const auto* Profile = Faction->InfantryProfiles.Find(Entry.InfantryProfile))
         return {Profile, Profile->bLooseOrder || (Profile->Role == ERegimentEraRole::Archers &&
             (Profile->Troop.RangedWeapon == RangedWeapon::Bow || Profile->Troop.RangedWeapon == RangedWeapon::Crossbow))};
@@ -1148,6 +1154,12 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 Unit.ranged_weapon = battle::RangedWeapon::Javelin;
                 Unit.ammunition = Troop.MountedJavelin->Stock;
                 Unit.ranged_attack = Troop.MountedJavelin->Weapon;
+            }
+            if (Troop.MountedBow)
+            {
+                Unit.ranged_weapon = battle::RangedWeapon::Bow;
+                Unit.ammunition = Troop.MountedBow->Stock;
+                Unit.ranged_attack = Troop.MountedBow->Weapon;
             }
         }
     }

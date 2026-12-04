@@ -247,6 +247,45 @@
       "base_accuracy": 0.8,
       "description": "Конный полк с копьями, щитами и усиленной защитой.",
       "cavalry_class": "heavy"
+    },
+    "steppe_horse_archers": {
+      "name": "Конные лучники",
+      "health": 21,
+      "speed": 7,
+      "armour": 0.25,
+      "damage": 2.7,
+      "range": 1.65,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.8,
+      "description": "Степные всадники с составными луками и саблями. Ведут огонь на ходу и отходят от наступающей пешей линии.",
+      "cavalry_class": "light",
+      "mounted_weapon": "blade",
+      "mounted_bow": {
+        "damage": 2.1,
+        "range": 26,
+        "cooldown_ticks": 24,
+        "windup_ticks": 3,
+        "projectile_speed_mps": 43,
+        "base_accuracy": 0.73,
+        "ammunition": 22
+      }
+    },
+    "camel_riders": {
+      "name": "Верблюжьи всадники",
+      "health": 24,
+      "speed": 5.8,
+      "armour": 0.25,
+      "damage": 3.1,
+      "range": 2.45,
+      "cooldown_ticks": 20,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.8,
+      "description": "Лёгкий отряд на одногорбых верблюдах. В Дорилейском сценарии это игровая реконструкция.",
+      "cavalry_class": "camel",
+      "mounted_weapon": "lance"
     }
   },
   "factions": [
@@ -262,7 +301,8 @@
         "mounted": "cavalry"
       },
       "mounted_variants": {
-        "heavy": "druzhina_horse"
+        "heavy": "druzhina_horse",
+        "light": "light_cavalry"
       }
     },
     {
@@ -274,10 +314,11 @@
         "swords": "swords",
         "archers": "composite",
         "spearmen": "levy",
-        "mounted": "light_cavalry"
+        "mounted": "steppe_horse_archers"
       },
       "mounted_variants": {
-        "heavy": "steppe_heavy_horse"
+        "heavy": "steppe_heavy_horse",
+        "light": "steppe_horse_archers"
       }
     },
     {
@@ -289,10 +330,11 @@
         "swords": "swords",
         "archers": "composite",
         "spearmen": "spear",
-        "mounted": "light_cavalry"
+        "mounted": "steppe_horse_archers"
       },
       "mounted_variants": {
-        "heavy": "steppe_heavy_horse"
+        "heavy": "steppe_heavy_horse",
+        "light": "steppe_horse_archers"
       }
     },
     {
@@ -362,7 +404,8 @@
         "mounted": "cavalry"
       },
       "mounted_variants": {
-        "heavy": "armoured_lancers"
+        "heavy": "armoured_lancers",
+        "camel": "camel_riders"
       }
     },
     {

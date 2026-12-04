@@ -904,6 +904,8 @@ double FigureStature(ECommandFigure Command, ERegimentHistoricalFigure Dress)
 battle::RangedWeapon HistoricalHandProp(bool bAncient, ERegimentHistoricalFigure Style, const battle::UnitSpec& Unit)
 {
     using W = battle::RangedWeapon;
+    if (battle::IsMountedBow(Unit))
+        return W::Bow;
     if (!bAncient)
         return W::None;
     if (Style == ERegimentHistoricalFigure::Numidian ||
@@ -3324,15 +3326,19 @@ bool ARegimentBattleField::StartBattle()
         {
             const auto Profile = Unit.regiment && Unit.regiment.value <= MissionRosterCapacity
                 ? HistoricalProfiles[Unit.regiment.value - 1] : ERegimentHistoricalFigure::None;
+            const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
+            const auto* MountedProfile = bMounted && Unit.regiment && Unit.regiment.value <= MissionRosterCapacity
+                ? Session->MountedProfiles[Unit.regiment.value - 1] : nullptr;
             const bool bSengoku = Faction->Visual == ERegimentEraVisual::Sengoku;
-            if (bSengoku)
+            if (MountedProfile && MountedProfile->MountClass == ERegimentMountClass::Camel)
+                Dress = ERegimentHistoricalFigure::CamelRider;
+            else if (bSengoku)
                 Dress = RegimentSengokuStyle(Unit);
             else if (Command == ECommandFigure::None)
                 Dress = RegimentHistoricalStyle(Profile, Faction->Id, Unit, EraId);
             else
                 Dress = RegimentHistoricalOfficerStyle(Faction->Id, Unit, EraId,
                     FigurePriority(Command) == ERegimentLodPriority::Command || Command == ECommandFigure::Bodyguard);
-            const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
             if (Dress != ERegimentHistoricalFigure::None && !Session->HistoricalDress.Contains(Dress))
             {
                 const auto Model = BuildRegimentHistoricalDress(Dress);
@@ -6862,6 +6868,7 @@ bool ARegimentBattleField::PresentFrame()
         auto* HandProp = Session->LooseWeapons.Find(HandWeapon);
         const bool bHandProp = HandProp && HandProp->Mesh && CommandFigure == ECommandFigure::None;
         const bool bPilum = bHandProp && Unit.ranged_attack && HandWeapon == battle::RangedWeapon::Javelin;
+        const bool bMountedBow = bHandProp && battle::IsMountedBow(Unit);
         const bool bHeldLoose = bHandProp && !bPilum && HandWeapon != battle::RangedWeapon::Bow;
         const bool bPrimaryJavelin = bHeldLoose && HandWeapon == battle::RangedWeapon::Javelin;
         const bool bHasJavelinReserve = !bPrimaryJavelin || Unit.ranged_weapon != battle::RangedWeapon::Javelin ||
@@ -6882,7 +6889,7 @@ bool ARegimentBattleField::PresentFrame()
         const auto ShieldStyle = Session->ShieldStyle(Side, Dress, bMounted, Unit.id.value);
         const bool bFallbackShield = !bMounted &&
             (Dress == ERegimentHistoricalFigure::None || Visual == ERegimentEraVisual::Sengoku);
-        const bool bUsesShield = (ShieldStyle.IsSet() || bFallbackShield) && !Unit.archer && !bMusket &&
+        const bool bUsesShield = (ShieldStyle.IsSet() || bFallbackShield) && !Unit.archer && !bMusket && !bMountedBow &&
             CommandFigure == ECommandFigure::None;
         auto* PaintedShield = bUsesShield && ShieldStyle ? Session->AncientShields.Find(*ShieldStyle) : nullptr;
         const FVector ShieldAt = bMounted ? FVector(17, -30, 106 + RiderHeight) : FVector(26, -24, 104);
@@ -6929,7 +6936,7 @@ bool ARegimentBattleField::PresentFrame()
                     Batch.AddPartData(View.Appearance.Coat.Body, ERegimentFigureSurface::Leather);
             }
             const bool bShowHandProp = bHandProp && !Unit.dagger_drawn &&
-                (!bPilum || Unit.ammunition_remaining > 0) && ShowsHeldJavelin(bHasJavelinReserve);
+                (!(bPilum || bMountedBow) || Unit.ammunition_remaining > 0) && ShowsHeldJavelin(bHasJavelinReserve);
             const bool bEmptyJavelinHand = bPrimaryJavelin && !Unit.dagger_drawn && !bHasJavelinReserve;
             const bool bShowSengokuWeapon = bSengokuWeapon && !Unit.dagger_drawn;
             AddProxyFigure(Session->ProxyBatches[Side], Transform, Unit, CommandFigure,
@@ -6977,7 +6984,9 @@ bool ARegimentBattleField::PresentFrame()
             if (bShowHandProp)
             {
                 const bool bBowProp = HandWeapon == battle::RangedWeapon::Bow;
-                const FVector Grip = Transform.TransformPositionNoScale(FVector(22, bBowProp ? -29 : 29, 92 + RiderHeight));
+                const double SeatX = bMounted ? MountedTack.Seat.X * MountScale : 0.;
+                const FVector Grip = Transform.TransformPositionNoScale(
+                    FVector(22 + SeatX, bBowProp ? -29 : 29, 92 + RiderHeight));
                 const double CarryPitch = HandWeapon == battle::RangedWeapon::Sling ? -156.0 : bBowProp ? 13.0 : -33.0;
                 const FQuat Pitch = FRotator(CarryPitch, 0, 0).Quaternion();
                 HandProp->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip,
@@ -7189,7 +7198,7 @@ bool ARegimentBattleField::PresentFrame()
                                          : UnitRole == Swordsman ? SwordsmanWeapon.Get() : nullptr)
                             View.Weapon = NewFigureProp(*this, *Figure, *Sword, WeaponMaterial);
                     }
-                    if (bPilum && !bPolearm)
+                    if ((bPilum || bMountedBow) && !bPolearm)
                         View.Insignia = NewFigureProp(*this, *Figure, *HandProp->Mesh, nullptr);
                 }
             }
@@ -7234,21 +7243,25 @@ bool ARegimentBattleField::PresentFrame()
             const double AttackDuration = WindupTicks > 0.0
                 ? WindupTicks + RecoverTicks : bKneelingShot ? KneelingShotTicks : AttackPoseTicks;
             const bool bRecentAttack = Attack && Simulation.tick - Attack->StartTick < AttackDuration;
-            const bool bShowPilum = bPilum && !bPolearm && (bRecentAttack ? Attack->bProjectile : Unit.ammunition_remaining > 0);
+            const bool bRangedSidearm = (bPilum || bMountedBow) && !bPolearm;
+            const bool bShowSidearm = bRangedSidearm &&
+                (bRecentAttack ? Attack->bProjectile : Unit.ammunition_remaining > 0);
+            const bool bShowPilum = bShowSidearm && bPilum;
+            const bool bShowMountedBow = bShowSidearm && bMountedBow;
             bool bWeaponChanged = bDagger != View.bDagger;
-            if (auto* Pilum = bPilum && !bPolearm ? View.Insignia.Get() : nullptr;
-                Pilum && Pilum->IsVisible() != bShowPilum)
+            if (auto* Sidearm = bRangedSidearm ? View.Insignia.Get() : nullptr;
+                Sidearm && Sidearm->IsVisible() != bShowSidearm)
             {
-                Pilum->SetVisibility(bShowPilum);
+                Sidearm->SetVisibility(bShowSidearm);
                 bWeaponChanged = true;
             }
-            if (auto* Sword = bPilum ? View.Weapon.Get() : nullptr)
-                Sword->SetVisibility(!bShowPilum);
+            if (auto* Sword = bRangedSidearm ? View.Weapon.Get() : nullptr)
+                Sword->SetVisibility(!bShowSidearm);
             if (bDagger && !View.Dagger.IsValid() && SwordsmanWeapon)
                 View.Dagger = NewFigureProp(*this, *Figure, *SwordsmanWeapon, WeaponMaterial);
             if (bWeaponChanged)
             {
-                if (auto* Bow = bPilum ? nullptr : View.Weapon.Get())
+                if (auto* Bow = bRangedSidearm ? nullptr : View.Weapon.Get())
                     Bow->SetVisibility(!bDagger);
                 if ((bArcane || bMusket) && View.Insignia.IsValid())
                     View.Insignia->SetVisibility(!bDagger);
@@ -7296,7 +7309,7 @@ bool ARegimentBattleField::PresentFrame()
             const bool bFormedSarissa = SarissaRank == ERegimentSarissaRank::Front ||
                 SarissaRank == ERegimentSarissaRank::Second || SarissaRank == ERegimentSarissaRank::Third;
             double DesiredFacing = FMath::RadiansToDegrees(double(bFormedSarissa ? Unit.slot.yaw : Unit.pose.yaw));
-            const bool bBow = Unit.archer && !bDagger;
+            const bool bBow = (Unit.archer && !bDagger) || bShowMountedBow;
             const bool bGunStrike = !bDagger && (bGunpowder || bSengokuGun);
             const auto MeleeWeapon = [&]
             {
@@ -7434,7 +7447,7 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.bMountedPistol = bShowMountedGun && MountedFirearm->Kind == ERegimentFirearmKind::Pistol;
                 Pose.LooseWeapon = LooseWeapon;
                 Pose.bLooseRelease = bLooseRelease;
-                Pose.bAncientBow = bHandProp && HandWeapon == battle::RangedWeapon::Bow;
+                Pose.bAncientBow = bBow && bHandProp && HandWeapon == battle::RangedWeapon::Bow;
                 if (!View.Anchors && (HistoricalDress || View.Shield.IsValid() || Pose.bHideStockHead))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
                 auto Grip = Rig->Evaluate(Pose, Figure->BoneSpaceTransforms, View.Anchors.Get());
@@ -7526,9 +7539,10 @@ bool ARegimentBattleField::PresentFrame()
                     View.Insignia->SetRelativeTransform(FTransform(FQuat::Identity,
                         Hand + Axis * (83.0 / View.MeshScale), FVector(.16 / View.MeshScale)));
                 }
-                else if (bShowPilum && View.Insignia.IsValid())
+                else if (bShowSidearm && View.Insignia.IsValid())
                 {
-                    Grip.SetScale3D(FVector(EraScale / View.MeshScale));
+                    const double Scale = bShowMountedBow ? RegimentAncientBowScale : 1.0;
+                    Grip.SetScale3D(FVector(Scale * EraScale / View.MeshScale));
                     View.Insignia->SetRelativeTransform(Grip);
                 }
                 else if (bHeldLoose && !bDagger && View.Weapon.IsValid())
