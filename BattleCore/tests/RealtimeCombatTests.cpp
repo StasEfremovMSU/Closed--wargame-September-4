@@ -606,7 +606,8 @@ TEST_CASE("combat.a detached Napoleonic skirmisher plants his feet, fires and re
     };
 
     Tick shot_tick = 0;
-    for (; world.tick < 20 && !shot_tick;) {
+    // Let the screen clear the flank and turn back toward the enemy before its firing windup.
+    for (; world.tick < 40 && !shot_tick;) {
         const auto before = unit.pose.position;
         REQUIRE(Step(world, {}, {}, nav));
         if (std::ranges::any_of(world.events, launch)) {
