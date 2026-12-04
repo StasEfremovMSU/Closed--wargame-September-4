@@ -76,28 +76,47 @@ bool FPalaepaphosSettlementTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalaepaphosGatePiersTest, "RegimentBattle.Presentation.PalaepaphosGatePiers",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPalaepaphosGateCourtTest, "RegimentBattle.Presentation.PalaepaphosGateCourt",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
-bool FPalaepaphosGatePiersTest::RunTest(const FString&)
+bool FPalaepaphosGateCourtTest::RunTest(const FString&)
 {
-    const auto Fort = battle::MarchFortressLayout({200, 122}, battle::MarchTerrain::Palaepaphos);
-    const auto Piers = battle::MarchFortressGatePiers(Fort);
-    const auto Masonry = BuildPalaepaphosGatePiers(Fort);
-    if (!TestTrue(TEXT("Stonework articulates the two exterior cheeks"), Masonry.Num() >= 4))
+    constexpr auto Map = battle::MarchTerrain::Palaepaphos;
+    const battle::MarchField Field{200, 122};
+    const auto Fort = battle::MarchFortressLayout(Field, Map);
+    const auto Areas = battle::MarchTerrainAreas(Map, Field);
+    const auto Court = battle::ActivePalaepaphosCourt(Fort, Areas);
+    if (!TestTrue(TEXT("The mission contains the simulated gate court"), Court.has_value()))
         return false;
-    for (const auto& Box : Masonry)
-    {
-        const auto Low = Box.Position - .5 * Box.Size;
-        const auto High = Box.Position + .5 * Box.Size;
-        TestTrue(TEXT("Permanent accents stay inside the piers and beneath the occupied roof"),
-            High.Z < 100. * battle::MarchFortressGateWalkHeight(Fort) &&
-            std::ranges::any_of(Piers, [&](const auto& Pier)
-            {
-                return Low.X >= 100. * Pier.min_x - .01 && High.X <= 100. * Pier.max_x + .01 &&
-                       Low.Y >= 100. * Pier.min_y - .01 && High.Y <= 100. * Pier.max_y + .01;
-            }));
-    }
+    FRegimentFieldScenery Layout;
+    Layout.Fortress(Fort);
+    TestTrue(TEXT("Only the moving gate parts are mounted in the new masonry"), Layout.bSeparateGateMechanism);
+    TestEqual(TEXT("Both adjoining wall sections are plain"), Layout.FortressPlainWallSegments.Num(), 2);
+    TestEqual(TEXT("The court is centered on the west curtain"), Court->center.x, Fort.center.x - Fort.half_width);
+    const auto Gate = Layout.Instances.Find(TEXT("AntiqueFortress/FortGateBent"));
+    if (!TestTrue(TEXT("Exactly one gate court is placed on the playable field"), Gate && Gate->Num() == 1))
+        return false;
+    const auto Free = [&](battle::Vec3 P) {
+        return std::ranges::none_of(Areas, [&](const auto& Area) {
+            return battle::TerrainBlocksMovement(Area) && battle::TerrainAreaOverlaps(Area, {P, 0.f}, .32f, .32f);
+        });
+    };
+    // Trace a figure down the two aisles and across the central court in model coordinates.
+    for (const float Along : {-2.5f, 2.5f})
+        for (int32 I = 0; I <= 30; ++I)
+        {
+            const float Inward = FMath::Sign(Along) * .24f * I;
+            if (Along < 0.f && Inward <= -2.25f)
+                continue; // The intact movable gate closes the entrance.
+            const auto World = (*Gate)[0].TransformPosition(FVector(100. * Along, -100. * Inward, 0.)) / 100.;
+            TestTrue(TEXT("Rendered passage agrees with the movement footprint"),
+                Free({float(World.X), float(World.Y), 0.f}));
+        }
+    for (int32 I = -10; I <= 10; ++I)
+        TestTrue(TEXT("The cross passage allows the turn"), Free(Court->Point(.25f * I, 0.f)));
+    TestFalse(TEXT("The rear pier blocks a straight continuation"), Free(Court->Point(-2.5f, 5.f)));
+    TestFalse(TEXT("The ordinary fortress has no inner court"), battle::MarchPalaepaphosCourt(battle::MarchFortressLayout()).has_value());
+    TestFalse(TEXT("Original snapshots keep their straight gate approach"), battle::ActivePalaepaphosCourt(Fort, {}).has_value());
     return !HasAnyErrors();
 }
 #endif

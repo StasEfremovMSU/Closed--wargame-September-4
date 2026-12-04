@@ -309,35 +309,6 @@ TArray<FPalaepaphosBox> BuildPalaepaphosRearHouses(battle::MarchField Field, FRe
     return Boxes;
 }
 
-TArray<FPalaepaphosBox> BuildPalaepaphosGatePiers(const battle::MarchFortress& Fort)
-{
-    TArray<FPalaepaphosBox> Boxes;
-    const double DepthScale = Fort.wall_half_thickness / .8;
-    const double HeightScale = Fort.walk_height / 4.8;
-    const auto Gate = battle::MarchFortressGatehouse(Fort);
-    const double OuterFace = 100. * Gate.min_x;
-    const double Ground = 100. * Fort.center.z;
-    for (const auto& Pier : battle::MarchFortressGatePiers(Fort))
-    {
-        const double Y = 50. * (Pier.min_y + Pier.max_y);
-        const auto Stone = [&](Finish Surface, double BehindFace, double Depth, double Width,
-                               double Base, double Height)
-        {
-            Boxes.Add({Surface, {OuterFace + (BehindFace + .5 * Depth) * DepthScale, Y,
-                                Ground + (Base + .5 * Height) * HeightScale},
-                       {Depth * DepthScale, Width * DepthScale, Height * HeightScale}, 0.});
-        };
-        // Plate 85 shows the gate as two vertical masses. The cooked gate has
-        // a shared roof; keep it, and articulate its cheeks below the cornice.
-        // All of this stonework remains in the piers after the gate opens.
-        Stone(Finish::StoneShade, 5., 74., 84., 0., 628.);
-        for (int32 Course = 0; Course < 12; ++Course)
-            Stone(Course % 4 == 2 ? Finish::RoofLight : Finish::Limestone,
-                Course < 2 ? 1. : 3., 72., Course < 2 ? 96. : 88., 1. + 52. * Course, 50.);
-        Stone(Finish::Limestone, 1., 79., 100., 625., 19.);
-    }
-    return Boxes;
-}
 
 namespace
 {

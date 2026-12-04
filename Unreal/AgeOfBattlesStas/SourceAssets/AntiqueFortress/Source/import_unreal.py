@@ -171,7 +171,7 @@ def main():
     ui.static_mesh_import_data.auto_generate_collision=False
     meshes={}
     for file in sorted((ROOT/'Models').glob('Fort*.fbx')):
-        if file.stem=='FortGatehouse':
+        if file.stem in ('FortGatehouse','FortGateMechanism'):
             continue
         obj=imported(file,BASE,ui)
         apply(obj,mats)
@@ -193,6 +193,9 @@ def main():
     apply(gate,mats,True)
     assert gate.skeleton and ASSETS.save_loaded_asset(gate.skeleton,False), 'Missing gate skeleton'
     print('FORT_GATE_SKELETON',gate.skeleton.get_path_name())
+    ui.skeleton=gate.skeleton
+    mechanism=imported(ROOT/'Models'/'FortGateMechanism.fbx',BASE,ui)
+    apply(mechanism,mats,True)
     ui=options(ue.FBXImportType.FBXIT_ANIMATION)
     ui.import_as_skeletal=True
     ui.import_mesh=False

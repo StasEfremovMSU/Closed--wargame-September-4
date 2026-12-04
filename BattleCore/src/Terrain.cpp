@@ -224,7 +224,14 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
         for (const Vec3 p : MarchFortressTowers(*fort))
             add({p.x - half, p.y - half, p.x + half, p.y + half});
     } else if (gate_level) {
-        add(MarchFortressGatehouse(*fort));
+        if (const auto court = ActivePalaepaphosCourt(*fort, world.scenario.obstacles)) {
+            for (const auto [left, right] : {std::pair{-7.5f, -3.75f}, std::pair{-1.25f, 3.75f}}) {
+                const auto a = court->Point(left, -7.5f), b = court->Point(right, -2.5f);
+                add({a.x, a.y, b.x, b.y});
+            }
+        } else {
+            add(MarchFortressGatehouse(*fort));
+        }
     } else if (world.siege_segments.empty()) {
         for (const auto &wall : MarchFortressWalls(*fort))
             add(wall);
@@ -233,6 +240,18 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
             if (world.siege_segments[i].remaining_hits &&
                 world.scenario.siege_segments[i].kind == SiegeSegmentKind::Wall)
                 add(world.scenario.siege_segments[i].bounds);
+    }
+    if (wall_level) {
+        if (const auto court = ActivePalaepaphosCourt(*fort, world.scenario.obstacles)) {
+            const auto shoulder = [&](float left, float near, float right, float far) {
+                const auto a = court->Point(left, near), b = court->Point(right, far);
+                add({a.x, a.y, b.x, b.y});
+            };
+            shoulder(3.75f, -7.5f, 7.5f, -2.5f);
+            shoulder(-7.5f, 2.5f, -3.75f, 7.5f);
+            shoulder(-7.5f, -2.5f, -5.5f, 2.5f);
+            shoulder(5.5f, -2.5f, 7.5f, 2.5f);
+        }
     }
     std::ranges::sort(intervals, {}, &SegmentInterval::first);
     float covered = 0.f;

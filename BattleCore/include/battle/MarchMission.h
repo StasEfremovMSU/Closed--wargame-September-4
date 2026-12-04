@@ -81,6 +81,17 @@ std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &);
 std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &);
 Obstacle MarchFortressGatehouse(const MarchFortress &);
 std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &);
+struct PalaepaphosCourt {
+    Vec3 center;
+    float scale;
+    std::optional<Vec3> StairLanding(const Obstacle &) const;
+    std::array<Vec3, 3> Passage() const { return {Point(-2.5f, 0.f), Point(2.5f, 0.f), Point(2.5f, 8.5f)}; }
+    // Module coordinates in metres: along the wall, then inward from the gate.
+    Vec3 Point(float along, float inward) const { return center + Vec3{inward * scale, along * scale, 0.f}; }
+};
+std::optional<PalaepaphosCourt> MarchPalaepaphosCourt(const MarchFortress &);
+std::optional<PalaepaphosCourt> ActivePalaepaphosCourt(const MarchFortress &, std::span<const Obstacle>);
+
 float MarchFortressTowerHalfWidth(const MarchFortress &);
 float MarchFortressTowerWalkHeight(const MarchFortress &);
 float MarchFortressGateWalkHeight(const MarchFortress &);

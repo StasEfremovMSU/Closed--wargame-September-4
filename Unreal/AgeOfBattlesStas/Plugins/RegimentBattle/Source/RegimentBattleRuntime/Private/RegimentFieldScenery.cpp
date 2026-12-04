@@ -135,6 +135,9 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
     const double DepthScale = Fort.wall_half_thickness / .8;
     const double HeightScale = Fort.walk_height / 4.8;
     const auto Segments = battle::MarchFortressSegments(Fort);
+    const auto Court = battle::MarchPalaepaphosCourt(Fort);
+    if (Court)
+        Place(TEXT("AntiqueFortress/FortGateBent"), ToCentimetres(Court->center), 90., FVector(Court->scale));
     // The authored wall segment is 5 m long with its parapet on local +Y.
     for (std::size_t Index = 0; Index < Segments.size(); ++Index)
     {
@@ -142,7 +145,12 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         const FVector Center(50. * (Wall.min_x + Wall.max_x), 50. * (Wall.min_y + Wall.max_y), 0.);
         if (Segments[Index].kind == battle::SiegeSegmentKind::Gate)
         {
-            FortressGatehouse.Emplace(FRotator(0., 90., 0.), Center, FVector(DepthScale, DepthScale, HeightScale));
+            bSeparateGateMechanism = Court.has_value();
+            if (Court)
+                FortressGatehouse.Emplace(FRotator(0., 90., 0.), ToCentimetres(Court->Point(-2.5f, -4.95f)),
+                    FVector(.81 * Court->scale, Court->scale, Court->scale));
+            else
+                FortressGatehouse.Emplace(FRotator(0., 90., 0.), Center, FVector(DepthScale, DepthScale, HeightScale));
             FortressGateSegment = int32(Index);
             continue;
         }
@@ -151,6 +159,17 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         const double Length = bAlongX ? Wall.max_x - Wall.min_x : Wall.max_y - Wall.min_y;
         const double Yaw = bAlongX ? (Center.Y < 100. * Fort.center.y ? 180. : 0.)
             : (Center.X < 100. * Fort.center.x ? 90. : -90.);
+        if (Court)
+        {
+            if (const auto Landing = Court->StairLanding(Wall))
+            {
+                Place(TEXT("AntiqueFortress/FortWallPlain"), Center, Yaw, {Length / 5., DepthScale, HeightScale});
+                FortressPlainWallSegments.Add(int32(Index));
+                Place(Landing->y < Court->center.y ? TEXT("AntiqueFortress/FortStairStone") : TEXT("AntiqueFortress/FortStairWood"),
+                    ToCentimetres(*Landing), 90., FVector(Court->scale));
+                continue;
+            }
+        }
         Place(FortressWallMesh, Center, Yaw, {Length / 5., DepthScale, HeightScale});
         FortressWallSegments.Add(int32(Index));
     }

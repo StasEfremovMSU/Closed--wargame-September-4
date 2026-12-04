@@ -663,7 +663,7 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
         crowded = true;
         RegimentSpec blocker = scenario.regiments.front();
         blocker.id = {3};
-        blocker.pose.position = {west - 10.f, gate_y, 0.f};
+        blocker.pose.position = {gate.min_x - 7.f, gate_y, 0.f};
         scenario.regiments.push_back(blocker);
         for (uint32_t id = 25; id <= 44; ++id) {
             UnitSpec soldier;
@@ -1142,12 +1142,12 @@ TEST_CASE("fortress.exterior ladder infantry reach and strike a tower defender a
     SUBCASE("a player melee order names the roof garrison") { ordered_attack = target_company = true; }
 
     const Vec3 tower = MarchFortressTowers(fort)[1];
-    const Vec3 foot{tower.x - SiegeExteriorLadderRunM, tower.y - 9.f, fort.center.z};
+    const Vec3 foot{tower.x - SiegeExteriorLadderRunM, tower.y - 6.f, fort.center.z};
     const Vec3 landing{tower.x, foot.y, fort.center.z + fort.walk_height};
     scenario.regiments[0].pose = {foot - Vec3{1.f, 0.f, 0.f}, 0.f};
     scenario.regiments[1].wall_detachment = true;
     const Vec3 defender_post = occupied_roof_landing ? FortressRoofLadders(fort)[3].second : gatehouse
-        ? Vec3{tower.x, fort.center.y + fort.gate_y_offset, fort.center.z + MarchFortressGateWalkHeight(fort)}
+        ? MarchPalaepaphosCourt(fort)->Point(1.25f, -5.f) + Vec3{0.f, 0.f, MarchFortressGateWalkHeight(fort)}
         : tower + Vec3{.5f, .5f, MarchFortressTowerWalkHeight(fort)};
     scenario.regiments[1].pose = {defender_post, Pi};
 
@@ -1251,7 +1251,7 @@ TEST_CASE("fortress.deck files remain separate from ground formation movement") 
     scenario.rules.regiment_tactics = true;
     scenario.rules.individual_rout = true;
     const Vec3 corner = MarchFortressTowers(fort)[1];
-    const Vec3 deck{corner.x, corner.y - 9.f, fort.walk_height};
+    const Vec3 deck{corner.x, corner.y - 6.f, fort.walk_height};
     const Vec3 ground{deck.x - 4.f, deck.y, fort.center.z};
     scenario.regiments[0].pose = {ground, Pi};
     scenario.regiments[0].formation.columns = 1;

@@ -18,7 +18,6 @@ struct FPalaepaphosBox
 };
 
 TArray<FPalaepaphosBox> BuildPalaepaphosRearHouses(battle::MarchField Field, FRegimentFieldScenery::FHeight Height);
-TArray<FPalaepaphosBox> BuildPalaepaphosGatePiers(const battle::MarchFortress& Fort);
 TArray<FPalaepaphosBox> BuildPalaepaphosExteriorSettlement(FVector2D Half, FRegimentFieldScenery::FHeight Height);
 void AddPalaepaphosDressing(FRegimentFieldScenery& Scenery, battle::MarchField Field,
     std::span<const battle::Obstacle> Areas, FRegimentFieldScenery::FHeight Height, bool bExterior);

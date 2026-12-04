@@ -14,6 +14,8 @@ struct FRegimentFieldScenery
     static inline const FName FortressWallMesh = TEXT("AntiqueFortress/FortWall");
     TMap<FName, TArray<FTransform>> Instances;
     TArray<int32> FortressWallSegments;
+    TArray<int32> FortressPlainWallSegments;
+    bool bSeparateGateMechanism = false;
     TOptional<FTransform> FortressGatehouse;
     int32 FortressGateSegment = INDEX_NONE;
     std::vector<battle::SceneryCover> ScreenCover;

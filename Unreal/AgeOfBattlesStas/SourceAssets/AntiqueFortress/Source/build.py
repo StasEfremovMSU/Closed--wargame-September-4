@@ -327,6 +327,10 @@ def gatehouse():
         ends=[tuple(reversed(range(12))),tuple(range(12,24))]
         sides=[(i,(i+1)%12,12+(i+1)%12,12+i) for i in range(12)]
         m.solid(points,ends+sides,'Iron')
+    return moving_gate(m,r,spring)
+
+
+def moving_gate(m,r,spring):
     m.bone='Bridge'
     for i in range(13):
         m.block(0,GATE_Y-.15-i*.272,.12,2.78,.26,.15,'Cedar')
@@ -429,6 +433,13 @@ gate=gatehouse().finish('FortGatehouse',True)
 # Bind pose is deliberately the lowered bridge with the other parts closed.
 rig=rig_gate(gate)
 export('FortGatehouse',[gate,rig],False)
+# The bent gate supplies its own masonry. Only mount the working leaves, grille and bridge.
+mechanism=moving_gate(Part(),1.46,2.02).finish('FortGateMechanism',True)
+mechanism.parent=rig
+mechanism.modifiers.new('Gate mechanisms','ARMATURE').object=rig
+export('FortGateMechanism',[mechanism,rig],False)
+mechanism.hide_render=True
+mechanism.hide_set(True)
 # Keep the saved modelling library easy to inspect and all source mesh origins local in FBX.
 for i,obj in enumerate(library.values()):
     obj.location=((i%4-1.5)*1440,(i//4)*1540,0)

@@ -2,6 +2,7 @@
 #include "Fortress.h"
 #include "LocalMelee.h"
 #include "battle/Control.h"
+#include "battle/MarchMission.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/command/Services.h"
@@ -191,6 +192,17 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
             UnitTerrainLimit(world, entry, exit, radius) < 1.f ||
             UnitTerrainLimit(world, regiment.pose.position, entry, radius) < 1.f)
             continue;
+        // A file can turn inside the open court before spreading into formation.
+        auto fan_out = exit;
+        if (inward && id == FortressGateSegment(world)) {
+            if (const auto court = ActivePalaepaphosCourt(*fort, world.scenario.obstacles); court && goal.position.x >= court->Passage().back().x) {
+                for (const auto p : court->Passage()) {
+                    if (UnitTerrainLimit(world, fan_out, p, radius) < 1.f)
+                        break;
+                    fan_out = p;
+                }
+            }
+        }
         const float distance = Distance(regiment.pose.position, entry) + Distance(exit, goal.position);
         if (distance >= best_distance || std::ranges::any_of(posts, [&](Pose post) {
                 if (const auto &field = world.scenario.field_bounds;
@@ -198,7 +210,8 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
                               std::abs(post.position.y) + radius > field->half_height_m))
                     return true;
                 return Dot(post.position - exit, axis) < 0.f ||
-                       UnitTerrainLimit(world, exit, post.position, radius) < 1.f;
+                       (UnitTerrainLimit(world, exit, post.position, radius) < 1.f &&
+                        (fan_out == exit || UnitTerrainLimit(world, fan_out, post.position, radius) < 1.f));
             }))
             continue;
         best_distance = distance;
@@ -387,8 +400,15 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
             return false;
         lane_point = *gate_point;
     }
-    const Pose goal{side.Position(fort, side.half_depth, std::clamp(
+    Pose goal{side.Position(fort, side.half_depth, std::clamp(
         Dot(lane_point - fort.center, side.lateral), -lane_room, lane_room)), side.yaw};
+    if (gate_point) {
+        if (const auto court = ActivePalaepaphosCourt(fort, world.scenario.obstacles)) {
+            const auto outlet = court->Passage().back();
+            goal.position.x = std::max(goal.position.x, outlet.x + .5f * size.depth_m + 2.f);
+            goal.position.y = outlet.y;
+        }
+    }
     const auto transit = FindTransit(world, regiment, goal);
     if (!transit || occupied_breaches.contains(transit->segment))
         return false;
@@ -413,11 +433,11 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
 std::array<Pose, 4> GateApproachPosts(const MarchFortress &fort, Vec3 gate, const RegimentState &regiment) {
     const auto side = ForSide(fort, gate);
     const float depth = std::max(7.5f, .5f * Footprint(regiment).depth_m + 3.5f);
-    const float lane = Dot(gate - fort.center, side.lateral);
-    return {{{side.Position(fort, -depth, lane), side.yaw},
-             {side.Position(fort, -depth - 2.f, lane), side.yaw},
-             {side.Position(fort, -depth - 4.f, lane), side.yaw},
-             {side.Position(fort, -depth - 6.f, lane), side.yaw}}};
+    gate.z = fort.center.z;
+    return {{{gate - side.inward * depth, side.yaw},
+             {gate - side.inward * (depth + 2.f), side.yaw},
+             {gate - side.inward * (depth + 4.f), side.yaw},
+             {gate - side.inward * (depth + 6.f), side.yaw}}};
 }
 
 void PlanGateDefense(World &world, const std::set<RegimentId> &players) {
@@ -480,6 +500,8 @@ std::optional<Pose> FortressGateDefensePost(const World &world) {
     if (!world.scenario.fortress || !gate || SiegeSegmentIntact(world, gate))
         return {};
     const auto &fort = *world.scenario.fortress;
+    if (const auto court = ActivePalaepaphosCourt(fort, world.scenario.obstacles))
+        return Pose{court->Point(2.5f, 9.5f), Pi};
     auto point = SiegeSegmentAimPoint(world, gate);
     point.z = fort.center.z;
     const auto side = ForSide(fort, point);
@@ -510,7 +532,18 @@ PathResult FindFortressTransitRoute(const World &world, const RegimentState &reg
         return {Status::NoPath, {}};
     const auto heading = transit->exit - transit->entry;
     const float yaw = std::atan2(heading.y, heading.x);
-    return {Status::Ok, {{transit->entry, yaw}, {transit->exit, yaw}, goal}};
+    PathResult path{Status::Ok, {{transit->entry, yaw}, {transit->exit, yaw}}};
+    if (heading.x > 0.f && transit->segment == FortressGateSegment(world)) {
+        const auto court = ActivePalaepaphosCourt(*world.scenario.fortress, world.scenario.obstacles);
+        if (court && goal.position.x >= court->Passage().back().x) {
+            for (const Vec3 turn : court->Passage()) {
+                const auto leg = turn - path.waypoints.back().position;
+                path.waypoints.push_back({turn, std::atan2(leg.y, leg.x)});
+            }
+        }
+    }
+    path.waypoints.push_back(goal);
+    return path;
 }
 
 bool UpdateFortressTransit(World &world, RegimentState &regiment, const NavigationService *new_order_navigation) {

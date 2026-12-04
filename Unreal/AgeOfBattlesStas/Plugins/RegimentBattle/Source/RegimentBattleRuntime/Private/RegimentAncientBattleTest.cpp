@@ -316,15 +316,21 @@ bool FRegimentPalaepaphosGarrisonTest::RunTest(const FString& Parameters)
     const UnitId AttackerId = Attacker->unit;
 
     std::vector<UnitId> RoofBowmen;
-    UnitId AbovePassage;
+    UnitId FlankingBowman;
+    const auto Court = MarchPalaepaphosCourt(Fort);
+    if (!TestTrue(TEXT("The four towers enclose an open court"), Court.has_value()))
+        return false;
     const float Roof = MarchFortressGateWalkHeight(Fort);
     for (const auto& Figure : World.units)
     {
         if (Figure.alive && Figure.archer && Figure.pose.position.z == Roof && UnitTeam(World, Figure) == Fort.defending_team)
         {
             RoofBowmen.push_back(Figure.id);
-            if (SiegeSegmentAt(World, Figure.pose.position) == GateId)
-                AbovePassage = Figure.id;
+            const auto Low = Court->Point(-1.25f, -7.5f), High = Court->Point(3.75f, -2.5f);
+            const auto& P = Figure.pose.position;
+            TestTrue(TEXT("The post stands on masonry beside the entrance"),
+                P.x > Low.x && P.x < High.x && P.y > Low.y && P.y < High.y && SiegeSegmentAt(World, P) != GateId);
+            FlankingBowman = Figure.id;
         }
     }
     TestEqual(TEXT("The gate roof has four defenders with bows"), int32(RoofBowmen.size()), 4);
@@ -337,8 +343,8 @@ bool FRegimentPalaepaphosGarrisonTest::RunTest(const FString& Parameters)
             return Figure && Figure->alive && Figure->pose.position.z == Roof;
         }));
 
-    auto* Vacated = FindUnit(World, AbovePassage);
-    if (!TestNotNull(TEXT("A garrison station lies directly above the open passage"), Vacated))
+    auto* Vacated = FindUnit(World, FlankingBowman);
+    if (!TestNotNull(TEXT("A garrison station is available on the flanking tower"), Vacated))
         return false;
     const auto RoofPostId = Vacated->regiment;
     const auto Station = Vacated->pose;
@@ -363,7 +369,7 @@ bool FRegimentPalaepaphosGarrisonTest::RunTest(const FString& Parameters)
                 Event.regiment == Refill.regiment && Event.amount == 1.f;
         }));
     const auto* RoofPost = FindRegiment(World, RoofPostId);
-    TestTrue(TEXT("A reserve bowman now occupies the vacant station over the open gate"),
+    TestTrue(TEXT("A reserve bowman now occupies the vacant station on the flanking tower"),
         RoofPost && std::ranges::any_of(RoofPost->units, [&](UnitId Id)
         {
             const auto* Figure = FindUnit(World, Id);

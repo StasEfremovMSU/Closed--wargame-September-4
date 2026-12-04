@@ -1316,7 +1316,7 @@ void InitializeFortressEquipment(World &w) {
     const auto &fort = *w.scenario.fortress;
     const RegimentState *lead = nullptr;
     for (const auto &regiment : w.regiments)
-        if (regiment.team != fort.defending_team && regiment.pose.position.x < gate.min_x &&
+        if (regiment.team != fort.defending_team && regiment.pose.position.x < fort.center.x - fort.half_width - fort.wall_half_thickness &&
             (fort.extra_attack_ladders.empty() || std::abs(regiment.pose.position.y - .5f * (gate.min_y + gate.max_y)) <= 16.f) &&
             AvailableCrewCount(w, regiment) >= CrewSize(SiegeEquipmentKind::Ram) &&
             (!lead || regiment.pose.position.x > lead->pose.position.x))

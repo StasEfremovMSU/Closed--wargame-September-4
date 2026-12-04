@@ -223,6 +223,12 @@ std::array<std::pair<Vec3, Vec3>, 10> FortressRoofLadders(const MarchFortress &f
             ladders[index++] = {corner + inward * (half + .02f) + walk,
                                 corner + inward * (.45f * half) + roof};
     }
+    if (const auto court = MarchPalaepaphosCourt(fort)) {
+        const Vec3 roof_rise{0.f, 0.f, MarchFortressGateWalkHeight(fort)};
+        ladders[index++] = {court->Point(-6.48f, -2.35f) + walk, court->Point(-6.48f, -3.55f) + roof_rise};
+        ladders[index++] = {court->Point(4.5f, -4.5f) + walk, court->Point(3.05f, -4.5f) + roof_rise};
+        return ladders;
+    }
     const auto gate = MarchFortressGatehouse(fort);
     for (const float side : {-1.f, 1.f}) {
         const Vec3 edge{fort.center.x - fort.half_width, side < 0.f ? gate.min_y : gate.max_y, fort.center.z};

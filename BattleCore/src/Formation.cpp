@@ -1,6 +1,7 @@
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
 #include "battle/Control.h"
 #include "CavalryTuning.h"
 #include "Fortress.h"
@@ -1482,6 +1483,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     const auto lane_index = [&](float offset) { return lane_gap > 0.f && offset > 0.f ? 1u : 0u; };
     const auto lane_offset = [&](unsigned index) { return index ? lane_gap : -lane_gap; };
     const bool inward_assault = IsInwardAssaultTransit(world, regiment);
+    const auto court = axis.x > .99f && transit.segment == FortressGateSegment(world)
+        ? ActivePalaepaphosCourt(*world.scenario.fortress, world.scenario.obstacles) : std::nullopt;
     std::array<UnitId, 2> next_in_file{};
     std::array<bool, 2> entry_occupied{};
     std::array<float, 2> approach_distance{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
@@ -1498,7 +1501,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         const auto from = unit.pose.position - transit.entry;
         const float along = Dot(from, axis);
         const float offset = Dot(from, lateral);
-        const auto index = lane_index(offset);
+        const auto index = court && lane_gap > 0.f ? unsigned(unit.slot_index % 2) : lane_index(offset);
         if (along >= -.025f && along < headway && std::abs(offset - lane_offset(index)) < headway)
             entry_occupied[index] = true;
         if (along < -.025f || (along < headway && std::abs(offset - lane_offset(index)) >= .07f)) {
@@ -1536,17 +1539,36 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         const auto offset = Dot(from - transit.entry, lateral);
         // Two lanes only when both bodies and the jamb clearance fit. Once in the
         // passage, keep to the same lane until the whole body clears the exit.
-        const auto index = lane_index(offset);
+        const auto index = court && lane_gap > 0.f ? unsigned(unit.slot_index % 2) : lane_index(offset);
         const auto lane = lateral * lane_offset(index);
         const float along = Dot(from - transit.entry, axis);
         const auto entry = transit.entry + lane;
         const auto mouth = transit.exit + lane;
         const auto clear_point = mouth + axis * clear_run;
         const auto exit = UnitTerrainLimit(world, mouth, clear_point, radius) >= 1.f ? clear_point : mouth;
+        const bool passes_court = court && transit.destination.position.x >= court->Passage().back().x;
+        const Vec3 rear = passes_court ? court->Passage().back() : exit;
+        const float spread_run = passes_court ? std::clamp(transit.destination.position.x - rear.x, 0.f, 4.f) : 0.f;
+        float court_lane = lane_offset(index);
+        // Keep the file selected at the jamb while the middle leg runs sideways.
+        if (passes_court && Dot(from - mouth, axis) >= -.025f) {
+            const auto prior = unit.slot.position;
+            if (std::abs(std::abs(prior.x - court->center.x) - lane_gap) < .02f)
+                court_lane = prior.x > court->center.x ? -lane_gap : lane_gap;
+            else if (prior.x >= rear.x - .02f)
+                court_lane = prior.y < rear.y ? -lane_gap : lane_gap;
+        }
+        const Vec3 bend{-court_lane, court_lane, 0.f};
+        const auto outlet = passes_court ? rear + Vec3{spread_run, court_lane * (1.f + spread_run), 0.f} : exit;
+        std::array<Vec3, 4> stops{};
+        if (passes_court)
+            stops = {court->Point(-2.5f, 0.f) + bend, court->Point(2.5f, 0.f) + bend,
+                     rear + Vec3{0.f, court_lane, 0.f}, outlet};
+        size_t leg = 0;
         // A post is assigned beyond the jamb only after the file physically crosses.
         // Keep letting these soldiers fight if they turn back along the inside wall for a ladder.
         const bool already_inside = inward_assault && !unit.archer && unit.slot == posts[unit.slot_index];
-        const bool crossed = already_inside || Dot(from - exit, axis) >= -.025f;
+        const bool crossed = already_inside || Dot(from - outlet, axis) >= -.025f;
         const bool in_file = along >= -.025f && std::abs(offset - lane_offset(index)) < .07f;
         if (crossed && unit.slot != posts[unit.slot_index]) {
             // Fill the foremost posts first. A parked rear rank would obstruct
@@ -1572,8 +1594,20 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         }
         auto target = station;
         if (!crossed) {
-            if (in_file || along >= headway)
-                target = exit;
+            if (passes_court && Dot(from - mouth, axis) >= -.025f) {
+                // A waiting neighbour can prevent a figure reaching an exact point.
+                // Advance when its body is in the turning area and the next leg is clear.
+                for (size_t i = 1; i < stops.size(); ++i)
+                    if (Distance(unit.slot.position, stops[i]) < .02f)
+                        leg = i;
+                while (leg + 1 < stops.size() &&
+                       (Distance(from, stops[leg]) <= radius * 2.f + .18f ||
+                        (leg == 0 ? from.x >= stops[0].x : leg == 1 ? from.y >= stops[1].y : from.x >= stops[2].x)) &&
+                       UnitTerrainLimit(world, from, stops[leg + 1], radius) >= 1.f)
+                    ++leg;
+                target = stops[leg];
+            } else if (in_file || along >= headway)
+                target = passes_court ? mouth : exit;
             else if (next_in_file[index] == id && (!entry_occupied[index] || along >= -.025f))
                 target = UnitTerrainLimit(world, from, entry, radius) >= 1.f ? entry :
                     transit.entry - axis * .1f + lateral * offset;
@@ -1591,7 +1625,16 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             } else
                 target = from + axis * std::max(0.f, -holding_distance - along);
         }
-        remaining += crossed ? Distance(from, station) : Distance(exit, station) +
+        if (passes_court && !crossed) {
+            remaining += Distance(outlet, station);
+            if (Dot(from - mouth, axis) < -.025f)
+                remaining += Distance(from, mouth) + Distance(mouth, stops[0]);
+            else
+                remaining += Distance(from, stops[leg]);
+            for (size_t i = leg + 1; i < stops.size(); ++i)
+                remaining += Distance(stops[i - 1], stops[i]);
+        } else
+            remaining += crossed ? Distance(from, station) : Distance(exit, station) +
             (in_file ? Distance(from, exit) : length + Distance(from, entry));
         cleared = cleared && crossed;
         unit.slot = {target, transit.destination.yaw};

@@ -559,7 +559,7 @@ float MarchFortressTowerWalkHeight(const MarchFortress &fort) {
     return 7.58f * (fort.walk_height / 4.8f);
 }
 float MarchFortressGateWalkHeight(const MarchFortress &fort) {
-    return 7.75f * (fort.walk_height / 4.8f);
+    return (MarchPalaepaphosCourt(fort) ? 7.36f : 7.75f) * (fort.walk_height / 4.8f);
 }
 
 std::array<Vec3, 4> MarchFortressTowers(const MarchFortress &fort) {
@@ -584,6 +584,10 @@ std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &fort) {
 }
 
 Obstacle MarchFortressGatehouse(const MarchFortress &fort) {
+    if (const auto court = MarchPalaepaphosCourt(fort)) {
+        const auto a = court->Point(-4.4f, -8.05f), b = court->Point(-.6f, -2.52f);
+        return {a.x, a.y, b.x, b.y, false, TerrainFeature::Barrier};
+    }
     const float scale = fort.wall_half_thickness / .8f;
     const float center = fort.center.x - fort.half_width;
     const float y = fort.center.y + fort.gate_y_offset;
@@ -593,7 +597,7 @@ Obstacle MarchFortressGatehouse(const MarchFortress &fort) {
 
 std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &fort) {
     const auto gatehouse = MarchFortressGatehouse(fort);
-    const float opening_half_width = 1.46f * (fort.wall_half_thickness / .8f);
+    const float opening_half_width = (MarchPalaepaphosCourt(fort) ? 1.19f : 1.46f) * (fort.wall_half_thickness / .8f);
     auto south = gatehouse;
     auto north = gatehouse;
     const float y = fort.center.y + fort.gate_y_offset;
@@ -604,8 +608,8 @@ std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &fort) {
 
 std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     std::vector<SiegeSegmentSpec> segments;
-    const auto append_run = [&](const Obstacle &wall, bool along_x, float first, float last) {
-        const int count = std::max(1, int(std::round((last - first) / 5.f)));
+    const auto append_run = [&](const Obstacle &wall, bool along_x, float first, float last, float nominal_length = 0.f) {
+        const int count = std::max(1, int(std::round((nominal_length > 0.f ? nominal_length : last - first) / 5.f)));
         for (int i = 0; i < count; ++i) {
             const float near = std::lerp(first, last, float(i) / count);
             const float far = std::lerp(first, last, float(i + 1) / count);
@@ -629,14 +633,50 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     append_run(walls[1], true, x - half_x, x + half_x);
     const auto gatehouse = MarchFortressGatehouse(fort);
     const auto piers = MarchFortressGatePiers(fort);
-    append_run(walls[2], false, y - half_y, gatehouse.min_y);
+    const auto court = MarchPalaepaphosCourt(fort);
+    const float south = court ? court->Point(-7.5f, 0.f).y : gatehouse.min_y;
+    const float north = court ? court->Point(7.5f, 0.f).y : gatehouse.max_y;
+    // Keep distinct breachable bays and garrison posts on the adjoining curtains.
+    const float old_half = MarchFortressTowerHalfWidth(fort);
+    append_run(walls[2], false, y - half_y, south, half_y + fort.gate_y_offset - old_half);
     auto gate = gatehouse;
     gate.min_y = piers[0].max_y;
     gate.max_y = piers[1].min_y;
     segments.push_back({gate, SiegeSegmentKind::Gate});
-    append_run(walls[2], false, gatehouse.max_y, y + half_y);
+    append_run(walls[2], false, north, y + half_y, half_y - fort.gate_y_offset - old_half);
     append_run(walls[3], false, y - half_y, y + half_y);
     return segments;
+}
+
+std::optional<PalaepaphosCourt> MarchPalaepaphosCourt(const MarchFortress &fort) {
+    if (fort.gate_y_offset <= 0.f)
+        return {};
+    const float scale = fort.wall_half_thickness / .8f;
+    if (fort.gate_y_offset + 10.f * scale >= fort.half_height - MarchFortressTowerHalfWidth(fort))
+        return {};
+    return PalaepaphosCourt{{fort.center.x - fort.half_width,
+        fort.center.y + fort.gate_y_offset + 2.5f * scale, fort.center.z}, scale};
+}
+
+std::optional<Vec3> PalaepaphosCourt::StairLanding(const Obstacle &wall) const {
+    if (std::abs(.5f * (wall.min_x + wall.max_x) - center.x) > .01f ||
+        (std::abs(wall.max_y - Point(-7.5f, 0.f).y) > .01f && std::abs(wall.min_y - Point(7.5f, 0.f).y) > .01f))
+        return {};
+    return Vec3{wall.max_x, .5f * (wall.min_y + wall.max_y), center.z};
+}
+
+std::optional<PalaepaphosCourt> ActivePalaepaphosCourt(const MarchFortress &fort, std::span<const Obstacle> areas) {
+    const auto court = MarchPalaepaphosCourt(fort);
+    if (!court)
+        return {};
+    // Older saved battles contain the offset gate but no courtyard masonry.
+    const auto corner = court->Point(-7.5f, -7.5f);
+    const auto far = court->Point(-3.75f, -2.5f);
+    const auto present = std::ranges::any_of(areas, [&](const Obstacle &a) {
+        return a.feature == TerrainFeature::Barrier && std::abs(a.min_x - corner.x) < .01f &&
+               std::abs(a.min_y - corner.y) < .01f && std::abs(a.max_x - far.x) < .01f && std::abs(a.max_y - far.y) < .01f;
+    });
+    return present ? court : std::nullopt;
 }
 
 std::vector<Obstacle> MarchPalaepaphosHouses(MarchField field) {
@@ -671,7 +711,8 @@ std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
         areas.push_back(segment.bounds);
     using F = TerrainFeature;
     const auto piers = MarchFortressGatePiers(fort);
-    areas.insert(areas.end(), piers.begin(), piers.end());
+    if (!MarchPalaepaphosCourt(fort))
+        areas.insert(areas.end(), piers.begin(), piers.end());
     const float tower_half = MarchFortressTowerHalfWidth(fort);
     for (const Vec3 p : MarchFortressTowers(fort))
         areas.push_back({p.x - tower_half, p.y - tower_half, p.x + tower_half, p.y + tower_half, false, F::Barrier});
@@ -687,6 +728,25 @@ std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
             if (area.min_x < area.max_x && area.min_y < area.max_y)
                 areas.push_back(area);
         };
+        if (const auto court = MarchPalaepaphosCourt(fort)) {
+            const auto solid = [&](float left, float near, float right, float far) {
+                const auto a = court->Point(left, near), b = court->Point(right, far);
+                areas.push_back({a.x, a.y, b.x, b.y, false, F::Barrier});
+            };
+            // Staggered doorways and open court match the FortGateBent mesh.
+            solid(-7.5f, -7.5f, -3.75f, -2.5f);
+            solid(-1.25f, -7.5f, 7.5f, -2.5f);
+            solid(-7.5f, 2.5f, 1.25f, 7.5f);
+            solid(3.75f, 2.5f, 7.5f, 7.5f);
+            solid(-7.5f, -2.5f, -5.5f, 2.5f);
+            solid(5.5f, -2.5f, 7.5f, 2.5f);
+            for (const auto &part : MarchFortressSegments(fort)) {
+                if (const auto foot = court->StairLanding(part.bounds)) {
+                    const float along = (foot->y - court->center.y) / court->scale;
+                    solid(along - .92f, .8f, along + .92f, 10.8f);
+                }
+            }
+        }
         // The bent entrance lane follows two low limestone returns. Leave the ram axis
         // and a frontage strip beside the towers clear of permanent approach obstacles.
         add(-26.f, -8.5f, -10.f, -7.5f, F::StoneWall, true);

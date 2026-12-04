@@ -823,6 +823,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     };
 
     const auto Gate = battle::MarchFortressGatehouse(Fortress);
+    const auto Court = bPalaepaphos ? battle::MarchPalaepaphosCourt(Fortress) : std::nullopt;
     const auto* Slingers = bPalaepaphos ? RegimentEraCatalog::RangedTroop(Defenders, ERegimentRangedClass::Sling) : nullptr;
     int32 PostNumber[4] = {};
     for (const auto& Segment : Scenario.siege_segments)
@@ -846,7 +847,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
                     Sides[Side].Name, ++PostNumber[Side]), {Center, Sides[Side].Yaw}, Count,
                 FMath::Min(1.05f, .84f * Length / (Count - 1)), Count - 1);
         // The west section just south of the gate has space between its end and the standing guards.
-        if (Slingers && Side == 2 && FMath::IsNearlyEqual(Wall.max_y, Gate.min_y))
+        if (Slingers && Side == 2 && FMath::IsNearlyEqual(Wall.max_y, Court ? Court->Point(-7.5f, 0.f).y : Gate.min_y))
             AddPost(NSLOCTEXT("RegimentMission", "FortressGateSlingers", "Западная стена · пращники"),
                 {Center, Sides[Side].Yaw}, 2, .75f * Length, 2, battle::BattlePlatform::None, 0.f, Slingers);
     }
@@ -872,8 +873,10 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     }
 
     const float GateY = .5f * (Gate.min_y + Gate.max_y);
-    const battle::Vec3 GatePost{.5f * (Gate.min_x + Gate.max_x) - 1.85f * TowerScale,
+    battle::Vec3 GatePost{.5f * (Gate.min_x + Gate.max_x) - 1.85f * TowerScale,
         GateY, battle::MarchFortressGateWalkHeight(Fortress)};
+    if (Court)
+        GatePost = Court->Point(1.25f, -5.f) + battle::Vec3{0.f, 0.f, battle::MarchFortressGateWalkHeight(Fortress)};
     AddPost(NSLOCTEXT("RegimentMission", "FortressGateArchers", "Надвратная башня · лучники"),
         {GatePost, battle::Pi}, 4, 1.15f * TowerScale, 4);
 

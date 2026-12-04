@@ -264,7 +264,8 @@ struct FBoardVisual
     TArray<TWeakObjectPtr<UDynamicMeshComponent>> Surfaces;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     TWeakObjectPtr<USkeletalMeshComponent> Gatehouse;
-    TWeakObjectPtr<UInstancedStaticMeshComponent> FortressWalls;
+    TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> FortressWalls;
+    TArray<int32> FortressWallInstances;
     TArray<FTransform> FortressIntactWalls;
     TArray<int32> FortressWallSegments;
     TBitArray<> CollapsedWalls;
@@ -699,7 +700,6 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     {
         AddPalaepaphosArchitecture(Batches, BuildPalaepaphosRearHouses(Field,
             [&](const FVector2D& P) { return Ground(P.X, P.Y); }));
-        AddPalaepaphosArchitecture(Batches, BuildPalaepaphosGatePiers(battle::MarchFortressLayout(Field, Terrain)));
         if (Scenery)
             AddPalaepaphosDressing(*Scenery, Field, Areas, [&](const FVector2D& P)
             {
@@ -3035,18 +3035,25 @@ struct FRegimentMarchBoard::FScene
             Component->AddInstances(Entry.Value, false, false, false);
             Component->RegisterComponent();
             Visual.Meshes.Add(Component);
-            if (Entry.Key == FRegimentFieldScenery::FortressWallMesh)
+            if (Entry.Key == FRegimentFieldScenery::FortressWallMesh || Entry.Key == TEXT("AntiqueFortress/FortWallPlain"))
             {
-                Visual.FortressWalls = Component;
-                Visual.FortressIntactWalls = Entry.Value;
-                Visual.FortressWallSegments = Layout.FortressWallSegments;
-                Visual.CollapsedWalls.Init(false, Entry.Value.Num());
+                const auto& Segments = Entry.Key == FRegimentFieldScenery::FortressWallMesh
+                    ? Layout.FortressWallSegments : Layout.FortressPlainWallSegments;
+                for (int32 I = 0; I < Segments.Num(); ++I)
+                {
+                    Visual.FortressWalls.Add(Component);
+                    Visual.FortressWallInstances.Add(I);
+                    Visual.FortressIntactWalls.Add(Entry.Value[I]);
+                    Visual.FortressWallSegments.Add(Segments[I]);
+                    Visual.CollapsedWalls.Add(false);
+                }
             }
         }
         if (Layout.FortressGatehouse)
         {
             auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
-                TEXT("/BattleScenery/Meshes/AntiqueFortress/FortGatehouse.FortGatehouse"));
+                Layout.bSeparateGateMechanism ? TEXT("/BattleScenery/Meshes/AntiqueFortress/FortGateMechanism.FortGateMechanism")
+                    : TEXT("/BattleScenery/Meshes/AntiqueFortress/FortGatehouse.FortGatehouse"));
             auto* Closed = LoadObject<UAnimSequence>(nullptr,
                 TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose"));
             if (ensureMsgf(Mesh && Closed, TEXT("Missing closed fortress gatehouse assets")))
@@ -3082,7 +3089,7 @@ struct FRegimentMarchBoard::FScene
             return World && Segment >= 0 && std::size_t(Segment) < World->siege_segments.size() &&
                 World->siege_segments[Segment].remaining_hits == 0;
         };
-        if (auto* Walls = Terrain.FortressWalls.Get())
+        if (!Terrain.FortressWalls.IsEmpty())
         {
             for (int32 Index = 0; Index < Terrain.FortressWallSegments.Num(); ++Index)
             {
@@ -3094,7 +3101,8 @@ struct FRegimentMarchBoard::FScene
                 else
                 {
                     Terrain.ActiveWallCollapses.Remove(Index);
-                    Walls->UpdateInstanceTransform(Index, Terrain.FortressIntactWalls[Index], false, true, true);
+                    if (auto* Walls = Terrain.FortressWalls[Index].Get())
+                        Walls->UpdateInstanceTransform(Terrain.FortressWallInstances[Index], Terrain.FortressIntactWalls[Index], false, true, true);
                 }
                 Terrain.CollapsedWalls[Index] = bCollapsed;
             }
@@ -3104,7 +3112,8 @@ struct FRegimentMarchBoard::FScene
                     constexpr double CollapseTicks = .75 * FRegimentBattlePlayback::StepsPerSecond;
                     const double Progress = FMath::Clamp((double(World->tick) - double(It.Value())) / CollapseTicks, 0., 1.);
                     const int32 Index = It.Key();
-                    Walls->UpdateInstanceTransform(Index, FortressCollapsePose(Terrain.FortressIntactWalls[Index], Progress),
+                    if (auto* Walls = Terrain.FortressWalls[Index].Get())
+                        Walls->UpdateInstanceTransform(Terrain.FortressWallInstances[Index], FortressCollapsePose(Terrain.FortressIntactWalls[Index], Progress),
                         false, true, true);
                     if (Progress >= 1.)
                         It.RemoveCurrent();

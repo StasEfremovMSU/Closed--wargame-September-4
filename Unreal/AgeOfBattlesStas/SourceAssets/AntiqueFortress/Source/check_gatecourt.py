@@ -16,17 +16,20 @@ def sweep(a,b,exclude=()):
     return ue.SystemLibrary.capsule_trace_single(world,ue.Vector(*a),ue.Vector(*b),32,82,
         ue.TraceTypeQuery.TRACE_TYPE_QUERY1,True,list(exclude),ue.DrawDebugTrace.NONE,False)
 
-# Inspect the actual roof profile, including gaps between exterior merlons.
-def roof_height(x,y):
-    hit=ue.SystemLibrary.line_trace_single(world,ue.Vector(x,y,1000),ue.Vector(x,y,300),
+def top(x,y):
+    hit=ue.SystemLibrary.line_trace_single(world,ue.Vector(x,y,1000),ue.Vector(x,y,-10),
         ue.TraceTypeQuery.TRACE_TYPE_QUERY1,True,[],ue.DrawDebugTrace.NONE,False)
-    return hit.to_tuple()[5].z if hit else 0
+    assert hit,(x,y)
+    return hit.to_tuple()[5].z
 
-for x,y,deck in ((-250,742,736),(250,-742,665)):
-    for dx in (-84,0,84):
-        assert abs(roof_height(x+dx,y)-deck-93)<2,('merlon',x+dx,y)
-    assert abs(roof_height(x+42,y)-deck-44)<2,('parapet',x,y)
-assert abs(roof_height(0,0)-665)<2,'central roof'
+assert abs(top(0,0)-6)<2, 'court must be open to the sky'
+for side in (-1,1):
+    x,y=side*562.5,side*736
+    assert abs(top(x,y)-573)<2, ('missing low merlon',x,y)
+    assert abs(top(x+40,y)-524)<2, ('missing notch',x,y)
+    assert abs(top(side*741,0)-480)<2, 'wall joint must stay open'
+    assert abs(top(side*1000,63)-480)<2, 'separate wall must stay plain'
+
 # Positions are on the ground route, in Unreal centimetres. Sweep a figure both ways.
 route=[(-250,800,102),(-250,0,102),(250,0,102),(250,-800,102)]
 for a,b in zip(route,route[1:]):
