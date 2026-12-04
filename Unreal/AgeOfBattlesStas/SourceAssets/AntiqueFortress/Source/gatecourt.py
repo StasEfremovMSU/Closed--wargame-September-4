@@ -8,21 +8,52 @@ def pier(m,x,y,w,d,h):
     m.block(x,y,h-.30,w+.14,d+.14,.12,'Limestone')
     m.block(x,y,h-.18,w+.08,d+.08,.08,'Ochre')
     m.block(x,y,h-.10,w+.14,d+.14,.10,'Paving')
-    # Low parapet with merlons along its outer edge.
-    for side in (-1,1):
-        m.block(x,y+side*(d/2-.08),h,w+.14,.28,.44,'Ashlar')
-        m.block(x+side*(w/2-.08),y,h,.28,d-.42,.44,'Ashlar')
-    for axis,span,offset in ((0,w,d),(1,d,w)):
-        count=max(3,round(span/.84))
-        for i in range(count):
-            if axis==1 and i in (0,count-1):
-                continue
-            along=(i/(count-1)-.5)*(span-.25)
-            for side in (-1,1):
-                px,py=(x+along,y+side*(offset/2-.08)) if axis==0 else (x+side*(offset/2-.08),y+along)
-                bw,bd=(.41,.28) if axis==0 else (.28,.41)
-                m.block(px,py,h+.44,bw,bd,.42,'Ashlar')
-                m.block(px,py,h+.86,bw+.02,bd+.02,.07,'Limestone',.012)
+
+def battlement(m,x,y,h,length,axis):
+    # All runs use the same stone sizes, including the short spans over the gates.
+    count=max(1,round(length/.84))
+    pitch=length/count
+    horizontal=axis=='x'
+    def section(along,z,span,depth,rise,material,taper=0):
+        m.block(x+(along if horizontal else 0),y+(0 if horizontal else along),z,
+                span if horizontal else depth,depth if horizontal else span,rise,material,taper)
+    section(0,h,length,.28,.44,'Ashlar')
+    for i in range(count):
+        along=(i+.5-count/2)*pitch
+        section(along,h+.44,.41,.28,.42,'Ashlar')
+        section(along,h+.86,.43,.30,.07,'Limestone',.012)
+
+
+def joined_crown(m):
+    # Carry the front and rear roof walks across the two clear openings.
+    for x,y,h,side in ((-2.5,-5,7.36,-1),(2.5,5,6.65,1)):
+        edge=y+side*2.42
+        m.block(x,y,h-.42,2.5,5,.32,'Ashlar')
+        m.block(x,y,h-.10,2.5,5,.10,'Paving')
+        inner_beam=-6.78 if side<0 else 5.75
+        m.block(x,(edge+inner_beam)/2,4.37,2.5,abs(edge-inner_beam)+.28,.16,'Limestone')
+        m.block(x,edge-side*.15,4.37,2.5,.51,h-4.67,'Ashlar')
+        m.block(x,edge,h-.30,2.5,.28,.12,'Limestone')
+        m.block(x,edge,h-.18,2.5,.25,.08,'Ochre')
+        battlement(m,x,edge,h,2.5,'x')
+        for sign,w in ((-1,3.75 if side==-1 else 5),(1,5 if side==-1 else 3.75)):
+            cx=x+sign*(1.25+w/2)
+            battlement(m,cx,edge,h,w,'x')
+            battlement(m,cx+sign*(w/2-.08),y-side*.10,h,4.80,'y')
+    # Roof the turning court. Side supports sit on the masonry, clear of the doorway below.
+    for sign in (-1,1):
+        m.block(sign*5.61,0,4.8,.22,5,1.56,'Ashlar')
+    m.block(0,0,6.36,11.44,5,.19,'Limestone')
+    m.block(0,0,6.55,11.44,5,.10,'Paving')
+    for sign in (-1,1):
+        battlement(m,sign*5.58,0,6.65,5,'y')
+    # Close the ends of the set-backs where the roof outline changes width.
+    for x,y,h,length in ((-6.61,-2.61,7.36,1.78),(4.735,-2.39,6.65,1.97),
+                         (-4.735,2.39,6.65,1.97),(6.61,2.61,6.65,1.78)):
+        battlement(m,x,y,h,length,'x')
+    for i in range(4):
+        h=6.65+(i+1)*.1775
+        m.block(-2.5,-1.45-.30*i,6.65,2.0,.30,h-6.65,'Limestone')
 
 
 def lintel(m,x,y):
@@ -48,13 +79,14 @@ def open_leaves(m,x,y):
 
 
 def bent_gate(m):
-    # Four staggered masses frame an open central court. Lower shoulders meet the wall walk.
+    # Four staggered masses frame the covered turning court. Lower shoulders meet the wall walk.
     for x,y,w,h in ((-5.625,-5,3.75,7.36),(1.25,-5,5,7.36),
                     (-1.25,5,5,6.65),(5.625,5,3.75,6.65)):
         pier(m,x,y,w,5,h)
     for x,y,w,d in ((5.625,-5,3.75,5),(-5.625,5,3.75,5),(-6.5,0,2,5),(6.5,0,2,5)):
         m.block(x,y,0,w,d,4.70,'Ashlar')
         m.block(x,y,4.70,w,d,.10,'Paving')
+    joined_crown(m)
     lintel(m,-2.5,-6.78)
     lintel(m,2.5,5.75)
     open_leaves(m,2.5,5.76)
