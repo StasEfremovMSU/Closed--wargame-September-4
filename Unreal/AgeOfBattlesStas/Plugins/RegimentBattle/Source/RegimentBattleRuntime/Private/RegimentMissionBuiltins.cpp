@@ -193,7 +193,8 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     Slingers.InfantryProfile = TEXT("loose_sling");
     Place(Preset, 0, {13, 14, 6}, West + 12.f, -8.f);
     Place(Preset, 1, {12, 12, 6}, West + 12.f, 13.f);
-    Place(Preset, 2, Javelinmen, West + 7.f, GateY - 5.f);
+    // Keep the javelin reserve behind the gate where it can throw down the courtyard approach.
+    Place(Preset, 2, Javelinmen, West + 6.f, GateY);
     Place(Preset, 3, Slingers, West + 7.f, GateY + 12.f);
 
     // Spearmen cover the courtyard flanks, with a sword reserve south of the gate road.
