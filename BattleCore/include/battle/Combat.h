@@ -56,6 +56,7 @@ void BuildCombatEvents(const World &, std::vector<BattleEvent> &, uint64_t *neig
 void CommitCombatEvents(World &, std::span<const BattleEvent>);
 void UpdateKneelingFire(World &);
 void PrepareKneelingFire(World &, std::vector<BattleEvent> &);
+inline constexpr Tick KneelingFireWindupTicks = 12;
 inline constexpr Tick KneelingFireRecoveryTicks = 54;
 void UpdateMorale(World &);
 } // namespace battle

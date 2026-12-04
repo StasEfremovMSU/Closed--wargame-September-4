@@ -7272,6 +7272,8 @@ bool ARegimentBattleField::PresentFrame()
             const bool bControlled = Simulation.controlled == Unit.id;
             const bool bAirborne = Unit.jump_started_tick != 0;
             const bool bParrying = Simulation.tick < Unit.parry_until;
+            const bool bKneelingPreparing = bKneelingCarry && Unit.kneeling_fire_tick &&
+                Simulation.tick <= Unit.kneeling_fire_tick && !bAirborne && !bParrying;
             const double FullGaitSpeed = bControlled || bMounted ? FMath::Max(170.0, Unit.speed * 90.0) : 170.0;
             const float Gait = FrameSeconds > 0.0 && !bAirborne
                 ? FMath::Clamp(float(Distance / FrameSeconds / FullGaitSpeed), 0.f, 1.f) : 0.f;
@@ -7307,7 +7309,17 @@ bool ARegimentBattleField::PresentFrame()
                 return W::Blade;
             };
             const auto* Regiment = battle::FindRegiment(Simulation, Unit.regiment);
-            if (bRecentAttack && !(Regiment && Regiment->panic) &&
+            if (bKneelingPreparing && !(Regiment && Regiment->panic) &&
+                Simulation.outcome == battle::BattleOutcome::Running)
+            {
+                // Simulation.tick advances after processing; the scheduled tick has yet to fire.
+                const double TimeToShot = (double(Unit.kneeling_fire_tick - Simulation.tick) + 1.) *
+                    FRegimentBattlePlayback::StepSeconds;
+                const auto Pose = RegimentKneelingMusketPose(-TimeToShot, Gait);
+                KneelingMusket = Pose.Kneel;
+                KneelingMusketAim = Pose.Aim;
+            }
+            else if (bRecentAttack && !(Regiment && Regiment->panic) &&
                 (Attack->bProjectile ? (bBow || bShowPilum || bKneelingShot) : (!bBow || bGunStrike)) &&
                 Simulation.outcome == battle::BattleOutcome::Running)
             {
@@ -7484,7 +7496,8 @@ bool ARegimentBattleField::PresentFrame()
                     {
                         View.Weapon->SetRelativeTransform(FTransform(GunRotation, Grip.GetLocation(),
                             FVector(1.0 / View.MeshScale)));
-                        if (KneelingMusketAim > 0.f && bKneelingShot && Simulation.tick - Attack->StartTick <= FrameTicks)
+                        if (KneelingMusketAim > 0.f && !bKneelingPreparing && bKneelingShot &&
+                            Simulation.tick - Attack->StartTick <= FrameTicks)
                         {
                             const FTransform& Gun = View.Weapon->GetComponentTransform();
                             Session->Smoke.PlaceMusketMuzzle(Id, Attack->StartTick + 1,

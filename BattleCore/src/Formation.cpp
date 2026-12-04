@@ -2059,7 +2059,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             u->slot = r.slots[u->slot_index];
             if (IsSiegeEquipmentCrew(w, u->id))
                 continue;
-            if (u->kneeling_fire_tick && !locked && !withdrawing)
+            if (u->kneeling_fire_tick && (!locked || u->skirmisher) && !withdrawing)
                 continue;
             if (contact && !locked && !w.siege_equipment.empty()) {
                 const auto yield = FortressRamClearanceGoal(w, r, *u, u->slot.position);

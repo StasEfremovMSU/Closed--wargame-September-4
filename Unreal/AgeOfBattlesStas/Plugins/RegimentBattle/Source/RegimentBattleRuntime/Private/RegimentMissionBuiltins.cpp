@@ -221,13 +221,14 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     PlacePersians(4, {19, 14, 6}, 57.f, GateY);
     PlacePersians(5, Javelinmen, 31.f, GateY - 5.f);
 
-    // Flank infantry screens the bow and javelin companies in the rear echelons.
+    // The second javelin company deploys in the narrow lane between the gate road and the north ladder.
     FMissionRosterEntry SecondJavelinmen = Javelinmen;
     SecondJavelinmen.Archers = 57;
+    SecondJavelinmen.FormationFiles = 4;
     PlacePersians(6, {0, 0, 58}, 66.f, -36.f, 1);
     PlacePersians(7, {57, 0}, 68.f, 31.f, 3);
     PlacePersians(8, {0, 56}, 74.f, -18.f, 1);
-    PlacePersians(9, SecondJavelinmen, 76.f, 17.f, 3);
+    PlacePersians(9, SecondJavelinmen, 20.8f, 11.8f, 3);
     PlacePersians(10, {0, 0, 59}, 83.f, -40.f, 1);
     PlacePersians(11, {58, 0}, 84.f, 38.f, 3);
     PlacePersians(12, {0, 60}, 94.f, -20.f, 1);

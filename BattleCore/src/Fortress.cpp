@@ -342,32 +342,39 @@ public:
 
     DeckDestination ChooseGround(Vec3 from, float radius, const UnitState *ordered_target = nullptr,
                                  bool prefer_deck = false) const {
-        if (prefer_deck) {
-            std::vector<std::pair<Vec3, DeckDestination>> ladders;
-            for (size_t i = 0; i < ends_.size(); ++i)
-                if (OnGround(ends_[i]) && advance_[i].distance != NoRoute &&
-                    GroundLadderHasSpace(from, radius, ends_[i]))
-                    ladders.emplace_back(ends_[i], advance_[i]);
-            const auto onward = GroundRoute(from, radius, ladders);
-            if (onward.distance != NoRoute)
-                return onward;
-        }
-        std::vector<std::pair<Vec3, DeckDestination>> goals;
         if (ordered_target) {
             auto point = ordered_target->pose.position;
             point.z = fort_.center.z;
-            goals.emplace_back(point, DeckDestination{point, 0.f, false});
-        } else {
-            for (const auto *enemy : courtyard_) {
-                auto point = enemy->pose.position;
-                point.z = fort_.center.z;
-                goals.emplace_back(point, DeckDestination{point, 0.f, false});
-            }
-            if (!prefer_deck)
-                for (size_t i = 0; i < ends_.size(); ++i)
-                    if (OnGround(ends_[i]) && advance_[i].distance != NoRoute)
-                        goals.emplace_back(ends_[i], advance_[i]);
+            return GroundPost(from, radius, point);
         }
+
+        std::vector<std::pair<Vec3, DeckDestination>> goals;
+        const auto append_ladders = [&](bool need_space_nearby) {
+            for (size_t i = 0; i < ends_.size(); ++i)
+                if (OnGround(ends_[i]) && advance_[i].distance != NoRoute &&
+                    (!need_space_nearby || GroundLadderHasSpace(from, radius, ends_[i])))
+                    goals.emplace_back(ends_[i], advance_[i]);
+        };
+        if (prefer_deck) {
+            append_ladders(true);
+            const auto deck = GroundRoute(from, radius, goals);
+            if (deck.distance != NoRoute)
+                return deck;
+            goals.clear();
+        }
+        for (const auto *enemy : courtyard_) {
+            auto point = enemy->pose.position;
+            point.z = fort_.center.z;
+            goals.emplace_back(point, DeckDestination{point, 0.f, false});
+        }
+        if (prefer_deck) {
+            const auto court = GroundRoute(from, radius, goals);
+            if (court.distance != NoRoute)
+                return court;
+            goals.clear();
+        }
+        // When the courtyard offers no fight, any reachable deck route is worth taking.
+        append_ladders(false);
         return GroundRoute(from, radius, goals);
     }
 

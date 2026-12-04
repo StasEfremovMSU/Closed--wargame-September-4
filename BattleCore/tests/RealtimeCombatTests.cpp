@@ -592,7 +592,7 @@ TEST_CASE("combat.tactical_melee_damage_depends_on_defender_facing_at_impact") {
 TEST_CASE("combat.a detached Napoleonic skirmisher plants his feet, fires and resumes the screen") {
     auto scenario = TacticalBattle();
     scenario.rules.local_melee = scenario.rules.linear_infantry = true;
-    scenario.rules.ranged_cohorts = 4;
+    scenario.rules.ranged_cohorts = 5;
     const auto shooter = AddFighter(scenario, 0, {}, 0.f, true);
     AddFighter(scenario, 1, {12.f, 0.f, 0.f}, Pi);
     scenario.units.front().ranged_weapon = RangedWeapon::Musket;

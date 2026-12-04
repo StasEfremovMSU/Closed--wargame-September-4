@@ -593,11 +593,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentKneelingFireTimingTest, "RegimentBattl
 
 bool FRegimentKneelingFireTimingTest::RunTest(const FString&)
 {
+    const auto Preparing = RegimentKneelingMusketPose(-.30, 0.f);
+    TestTrue(TEXT("The shooter lowers a knee and raises the musket before release"),
+        FMath::IsNearlyEqual(Preparing.Kneel, .5f) && Preparing.Aim > .4f);
+    TestEqual(TEXT("The musket does not recoil before release"), Preparing.Recoil, 0.f);
     const auto Release = RegimentKneelingMusketPose(.05, 0.f);
-    TestTrue(TEXT("At release the gun is shouldered while the knees are only starting to bend"),
-        Release.Kneel < .08f && Release.Aim > .95f && Release.Recoil > .9f);
-    TestTrue(TEXT("The descent is still in progress at three tenths of a second"),
-        FMath::IsNearlyEqual(RegimentKneelingMusketPose(.30, 0.f).Kneel, .5f));
+    TestTrue(TEXT("At release the shooter is kneeling with the gun shouldered"),
+        Release.Kneel > .95f && Release.Aim > .95f && Release.Recoil > .9f);
     TestTrue(TEXT("The shooter remains fully kneeling through the recovery pause"),
         RegimentKneelingMusketPose(.65, 0.f).Kneel == 1.f && RegimentKneelingMusketPose(1.75, 0.f).Kneel == 1.f);
     TestTrue(TEXT("Standing back up takes nearly a second"),

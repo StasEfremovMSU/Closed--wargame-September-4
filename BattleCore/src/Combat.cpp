@@ -1707,7 +1707,6 @@ void UpdateKneelingFire(World &world) {
 }
 
 void PrepareKneelingFire(World &world, std::vector<BattleEvent> &launches) {
-    constexpr Tick PlantFeetTicks = 5;
     std::erase_if(launches, [&](const BattleEvent &launch) {
         if (!launch.projectile)
             return false;
@@ -1716,7 +1715,7 @@ void PrepareKneelingFire(World &world, std::vector<BattleEvent> &launches) {
             return false;
         if (!CanKneelToFire(world, unit, FindRegiment(world, unit.regiment)))
             return false;
-        unit.kneeling_fire_tick = world.tick + PlantFeetTicks;
+        unit.kneeling_fire_tick = world.tick + KneelingFireWindupTicks;
         return true;
     });
 }

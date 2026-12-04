@@ -907,6 +907,30 @@ TEST_CASE("fortress.courtyard infantry reaches the tower before engaging a neare
     CHECK(first_target == UnitId{1});
 }
 
+TEST_CASE("fortress.courtyard infantry advances to a distant ladder when only the deck is defended") {
+    auto scenario = CourtyardAssault({1.f, -20.5f, 7.58f}, true);
+    auto &fort = *scenario.fortress;
+    for (size_t i = 1; i < fort.ladder_feet.size(); ++i)
+        fort.ladder_tops[i] = fort.ladder_feet[i];
+    auto &attacker = scenario.units[1];
+    attacker.pose.position = {35.f, -5.f, 0.f};
+    scenario.regiments[1].pose = attacker.pose;
+    auto created = CreateWorld(scenario, 321);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(DamageSiegeSegment(world, FortressGateSegment(world), {2}, SiegeGateHits));
+    FlatNavigationService nav;
+    bool struck = false;
+    for (unsigned tick = 0; tick < 580 && !struck; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        struck = std::ranges::any_of(world.events, [](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && event.source == UnitId{2} &&
+                event.target == UnitId{1} && !event.projectile;
+        });
+    }
+    CHECK(struck);
+}
+
 TEST_CASE("fortress.a courtyard infantry reserve secures the open gate") {
     auto scenario = CourtyardAssault({12.f, 0.f, 0.f}, false);
     scenario.regiments[0].speed = scenario.units[0].speed = 4.f;

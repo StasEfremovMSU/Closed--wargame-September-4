@@ -2,6 +2,8 @@
 
 #include "ReferenceSkeleton.h"
 #include "RegimentFigureAppearance.h"
+#include "RegimentBattlePlayback.h"
+#include "battle/Combat.h"
 
 float RegimentInitialStridePhase(uint64 UnitId)
 {
@@ -16,13 +18,12 @@ ERegimentStrikeVariant RegimentStrikeVariant(uint64 AttackId)
 
 FRegimentKneelingMusketPose RegimentKneelingMusketPose(double AgeSeconds, float Gait)
 {
-    const double Settling = FMath::SmoothStep(0.0, .60, AgeSeconds);
+    constexpr double Windup = battle::KneelingFireWindupTicks * FRegimentBattlePlayback::StepSeconds;
+    const double Settling = FMath::SmoothStep(-Windup, 0.0, AgeSeconds);
     const double Standing = FMath::SmoothStep(1.80, RegimentKneelingMusketDurationSeconds, AgeSeconds);
-    const float Recoil = float(1.0 - FMath::SmoothStep(.05, .25, AgeSeconds));
-    const float Hold = float(1.0 - Standing) * (1.f - FMath::SmoothStep(.05f, .32f, Gait));
-    // The shot has already left the barrel when the animation receives its release event.
-    // Aim and recoil at once while the legs settle into the slower kneeling stance.
-    return { float(Settling) * Hold, FMath::Max(Hold, Recoil), Recoil };
+    const float Recoil = AgeSeconds < 0.0 ? 0.f : float(1.0 - FMath::SmoothStep(.05, .25, AgeSeconds));
+    const float Kneel = float(Settling * (1.0 - Standing)) * (1.f - FMath::SmoothStep(.05f, .32f, Gait));
+    return { Kneel, FMath::Max(Kneel, Recoil), Recoil };
 }
 
 FRotator RegimentStandardFlutter(double Seconds, float Phase, double DistanceSquared)

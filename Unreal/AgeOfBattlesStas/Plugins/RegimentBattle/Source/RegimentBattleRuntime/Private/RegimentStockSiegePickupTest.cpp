@@ -581,7 +581,8 @@ bool FRegimentPalaepaphosSkirmishersTest::RunTest(const FString&)
         {0, TEXT("Метатели дротиков"), RangedWeapon::Javelin, 3, false},
         {0, TEXT("Пращники"), RangedWeapon::Sling, 8, false},
         {0, TEXT("Западная стена · пращники"), RangedWeapon::Sling, 8, true},
-        {1, TEXT("Метатели дротиков"), RangedWeapon::Javelin, 3, false},
+        {1, TEXT("Метатели дротиков 6"), RangedWeapon::Javelin, 3, false},
+        {1, TEXT("Метатели дротиков 10"), RangedWeapon::Javelin, 3, false},
     };
     for (auto& Company : Skirmishers)
     {
