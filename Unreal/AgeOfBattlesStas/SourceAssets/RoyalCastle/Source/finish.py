@@ -47,17 +47,36 @@ def check_tower(name, tree):
     for i in range(13):
         radius=1.65+(.84*i/12)
         for offset in (-.43,0,.43):
-            floor(tree,-radius,offset,h+1.85,h)
-            floor(tree,offset,radius,h+1.85,h)
-    # A 64 cm standing footprint at each of the four positions has a floor
-    # and stands beyond the roof's projected eave.
+            floor(tree,-radius,offset,h+2.10,h)
+            floor(tree,offset,radius,h+2.10,h)
+    # Sample each 64 cm standing circle at the center and around the edge
+    # for a floor, clear headroom and the original eave overhead.
     for x,y in [(1.47,-1.47),(-1.47,-1.47),(-1.47,1.47),(1.47,1.47)]:
-        for angle in range(0,360,45):
+        footprint=[(x,y)]
+        for angle in range(0,360,15):
             a=math.radians(angle)
-            px,py=x+.32*math.cos(a),y+.32*math.sin(a)
-            floor(tree,px,py,h+1.85,h)
+            footprint.append((x+.32*math.cos(a),y+.32*math.sin(a)))
+        for px,py in footprint:
+            floor(tree,px,py,h+2.10,h)
             hit=tree.ray_cast(Vector((px,py,h+.02)),Vector((0,0,1)),18)[0]
-            assert hit is None,(name,'sky obstructed at standing position',px,py,hit)
+            assert hit is not None and h+2.10 < hit.z <= h+4.58,(
+                name,'standing position needs clear headroom under the eave',px,py,hit)
+    # The inner walkway connects both approaches and all four positions.
+    for i in range(96):
+        a=2*pi*i/96
+        x,y=math.cos(a),math.sin(a)
+        for radius in (1.65,1.90,2.15):
+            floor(tree,radius*x,radius*y,h+2.10,h)
+    # Sample the original full-width eave just inside the 32-sided
+    # silhouette and beyond the framing.
+    for i in range(64):
+        a=2*pi*i/64
+        x,y=math.cos(a),math.sin(a)
+        hit=tree.ray_cast(Vector((2.95*x,2.95*y,h+2.10)),Vector((0,0,1)),18)[0]
+        assert hit is not None and abs(hit.z-(h+4.648))<.015,(
+            name,'missing full-width eave',a,hit)
+    tip=tree.ray_cast(Vector((0,0,20)),Vector((0,0,-1)),18)[0]
+    assert tip is not None and abs(tip.z-(h+7.25))<.008,(name,'finial height',tip)
     # Crenellated walls secure the exterior arc at a continuous sill.
     for i in range(32):
         a=2*pi*(i+.5)/32
@@ -139,7 +158,7 @@ for file in sorted(raw.glob('*.glb')):
     ob.name=name;ob.data.name=name
     check(name,ob)
     if verify_only:
-        print('VERIFIED',name,'access, four exposed standing positions, guard, RoofTurret mount',flush=True)
+        print('VERIFIED',name,'access, four covered standing positions, canopy, guard, RoofTurret mount',flush=True)
         objs[name]=ob
         continue
     bpy.ops.export_scene.gltf(filepath=str(glbs/(name+'.glb')),export_format='GLB',use_selection=True)

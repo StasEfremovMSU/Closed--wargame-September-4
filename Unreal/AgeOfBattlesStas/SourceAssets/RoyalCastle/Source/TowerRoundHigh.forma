@@ -11,7 +11,7 @@ _north = box(1.60,0.65,6.90,at=(0,2.175,3.49))
 # Thin slots in the exposed field-facing side of the lower drum.
 _slit = box(0.16,0.74,0.95,at=(0,-2.36,3.54))
 Drum = _shaft | add(_west) | add(_north) | cut(_slit | rot(0,0,24)) | cut(_slit | rot(0,0,78)) | mat("Ashlar",color=(0.53,0.49,0.41))
-# Stone corbels carry an open upper deck on the same level as both wall walks.
+# Stone corbels carry a covered gallery on the same level as both wall walks.
 # The cuts in the landing return its paving to the original 2.50 m join plane.
 _westDeck = box(1.0,1.66,1.70,at=(-3,0,8.00))
 _deck = revolve([(2.40,6.84),(2.65,6.90),(2.99,7.02),(3.00,7.08),(3.00,7.20)],segs=48)
@@ -37,13 +37,26 @@ Merlon9 = stone(merlon() | rot(0,0,303.75))
 Merlon10 = stone(merlon() | rot(0,0,326.25))
 Merlon11 = stone(merlon() | rot(0,0,348.75))
 
-# The small stone turret supports the original upper slate courses and finial.
-# The roof ends inside the gallery so the four standing places have open sky.
+# The center masonry pier carries the radial roof ties.
 Foot = trim(revolve([(1.22,7.19),(1.22,7.32),(1.12,7.37)],segs=32))
-_core = revolve([(1.11,7.19),(1.11,11.09),(1.15,11.17),(1.15,12.97)],segs=32)
+_core = revolve([(1.11,7.19),(1.11,11.09),(1.15,11.17),(1.15,11.70)],segs=32)
 _light = extrude2d([(-0.15,10.32),(0.15,10.32),(0.15,11.15),(0,11.34),(-0.15,11.15)],0.87,1.29) | rot(90,0,0)
 Core = stone(_core | cut(_light) | cut(_light | rot(0,0,90)) | cut(_light | rot(0,0,180)) | cut(_light | rot(0,0,270)))
-Cornice = trim(revolve([(1.15,12.70),(1.19,12.72),(1.34,12.86),(1.34,12.93)],segs=32))
-Eaves = wood(revolve([(1.33,12.91),(1.47,12.97),(1.65,13.01),(1.65,13.05)],segs=32))
-Roof = slate(revolve([(1.65,13.04),(1.67,13.08),(1.40,13.21),(1.43,13.23),(1.00,13.52),(1.03,13.54),(0.60,13.83),(0.63,13.85),(0.13,14.19)],segs=32))
+Cornice = trim(revolve([(1.15,11.52),(1.19,11.54),(1.30,11.65),(1.30,11.80)],segs=32))
+
+# Each radial tie meets the center capital. Knee braces transfer the eave
+# load to narrow timber posts seated on the stone coping between the bays.
+def frame() = extrude2d([(2.65,7.87),(2.89,7.87),(2.89,11.84),(1.12,11.84),(1.12,11.64),(2.15,11.64),(2.65,11.07)],-0.11,0.11) | rot(90,0,0)
+Frame0 = wood(frame() | rot(0,0,22.5))
+Frame1 = wood(frame() | rot(0,0,67.5))
+Frame2 = wood(frame() | rot(0,0,112.5))
+Frame3 = wood(frame() | rot(0,0,157.5))
+Frame4 = wood(frame() | rot(0,0,202.5))
+Frame5 = wood(frame() | rot(0,0,247.5))
+Frame6 = wood(frame() | rot(0,0,292.5))
+Frame7 = wood(frame() | rot(0,0,337.5))
+
+Eaves = wood(revolve([(2.69,11.77),(2.83,11.8),(2.98,11.86),(2.98,11.94)],segs=32))
+# Overlapping concentric courses give the low roof a stepped silhouette.
+Roof = slate(revolve([(2.99,11.94),(3.00,12),(2.60,12.28),(2.63,12.3),(2.20,12.59),(2.23,12.61),(1.80,12.9),(1.83,12.92),(1.40,13.21),(1.43,13.23),(1.00,13.52),(1.03,13.54),(0.60,13.83),(0.63,13.85),(0.13,14.19)],segs=32))
 Finial = revolve([(0.13,14.18),(0.14,14.22),(0.08,14.31),(0.025,14.45)],segs=12) | mat("Iron",color=(0.17,0.18,0.19),metallic=0.65,roughness=0.49)
