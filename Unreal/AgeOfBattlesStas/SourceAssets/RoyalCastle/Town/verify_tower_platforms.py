@@ -1,4 +1,4 @@
-"""Verify soldier sockets and platform collision in a running CastleTown world."""
+"""Verify covered tower galleries and their garrison in a running CastleTown world."""
 from collections import defaultdict
 from itertools import combinations
 from math import ceil, cos, radians, sin
@@ -14,11 +14,12 @@ SOLDIER_RADIUS = 32
 SOLDIER_HALF_HEIGHT = 90
 FOOT_GAP = 3
 DECK_RADIUS = 208
+ROOF_TRACE_HEIGHT = 1300
 ROOF_TURRETS = {(-4500, 500, 1240), (0, -3000, 1240), (-4500, -3000, 1240)}
 GARRISON_TOWERS = {("TowerRound", 6500, 5000), ("TowerRoundHigh", 0, -3000)}
 
 
-def trace_floor(world, point, start_above, end_below):
+def trace_surface(world, point, start_above, end_below):
     return u.SystemLibrary.line_trace_single(
         world, point + u.Vector(0, 0, start_above),
         point - u.Vector(0, 0, end_below), u.TraceTypeQuery.TRACE_TYPE_QUERY1,
@@ -41,6 +42,22 @@ def hit_component(hit):
     return hit.to_tuple()[10]  # HitComponent in Unreal's BreakHitResult order.
 
 
+def roof_coverage_problem(world, component, foot):
+    # Trace down onto the outer roof surface at the center and around the
+    # edge of the standing footprint. A neighboring asset cannot supply cover.
+    offsets = [(0, 0)] + [
+        (SOLDIER_RADIUS * cos(radians(angle)), SOLDIER_RADIUS * sin(radians(angle)))
+        for angle in range(0, 360, 45)
+    ]
+    standing_height = 2 * SOLDIER_HALF_HEIGHT + FOOT_GAP
+    for x, y in offsets:
+        head = foot + u.Vector(x, y, standing_height)
+        roof = trace_surface(world, head, ROOF_TRACE_HEIGHT - standing_height, 0)
+        if roof is None or hit_component(roof) != component:
+            return f"lacks an overhead roof on its own tower at footprint offset ({x:.0f}, {y:.0f})"
+    return None
+
+
 def walk_problem(world, path, start_mesh=None, end_mesh=None):
     """Sweep a standing soldier and sample the supporting surface throughout."""
     for index, (start, end) in enumerate(zip(path, path[1:])):
@@ -52,7 +69,7 @@ def walk_problem(world, path, start_mesh=None, end_mesh=None):
         samples = ceil(delta.length() / 12)
         for step in range(samples + 1):
             point = start + delta * (step / max(1, samples))
-            support = trace_floor(world, point, 5, 5)
+            support = trace_surface(world, point, 5, 5)
             if support is None:
                 return f"segment {index} unsupported at ({point.x:.1f}, {point.y:.1f}, {point.z:.1f})"
             if index == 0 and step == 0 and start_mesh:
@@ -80,7 +97,7 @@ def check_routes(world, component, name, deck_height, label, positions, failures
         if problem:
             failures.append(f"{label} {axis} approach: {problem}")
 
-    # The annulus provides a connected path around the canopy from either wall.
+    # Confirm a continuous route around the gallery from either wall.
     ring = [
         waypoint(DECK_RADIUS * cos(radians(angle)), DECK_RADIUS * sin(radians(angle)))
         for angle in (step * 22.5 for step in range(17))
@@ -195,18 +212,15 @@ def check(world):
                     continue
                 point = component.get_socket_location(socket)
                 positions[socket] = point
-                support = trace_floor(world, point, 2, 4)
+                support = trace_surface(world, point, 2, 4)
                 if support is None or hit_component(support) != component:
                     failures.append(f"{label} {socket} lacks support at foot height")
                 center = center_at(point)
                 if sweep(world, center, center + u.Vector(0, 0, 1)) is not None:
                     failures.append(f"{label} {socket} lacks standing clearance")
-                sky = point + u.Vector(0, 0, 200)
-                if u.SystemLibrary.line_trace_single(
-                    world, sky, sky + u.Vector(0, 0, 1100), u.TraceTypeQuery.TRACE_TYPE_QUERY1,
-                    False, [], u.DrawDebugTrace.NONE, True,
-                ) is not None:
-                    failures.append(f"{label} {socket} is covered by overhead geometry")
+                problem = roof_coverage_problem(world, component, point)
+                if problem:
+                    failures.append(f"{label} {socket} {problem}")
             for (first, a), (second, b) in combinations(positions.items(), 2):
                 if (a.x - b.x) ** 2 + (a.y - b.y) ** 2 < (2 * SOLDIER_RADIUS) ** 2:
                     failures.append(f"{label} {first}/{second} overlap")
@@ -215,4 +229,4 @@ def check(world):
     check_garrison(world, failures)
     if failures:
         raise AssertionError("\n".join(failures))
-    u.log("CASTLE_TOWER_PLATFORMS_OK: 10 towers, 40 soldier sockets, 20 wall joins, 8 archers")
+    u.log("CASTLE_TOWER_PLATFORMS_OK: 10 galleries, 40 covered soldier sockets, 20 wall joins, 8 archers")
