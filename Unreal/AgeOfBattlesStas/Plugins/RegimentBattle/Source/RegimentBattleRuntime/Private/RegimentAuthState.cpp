@@ -18,6 +18,7 @@ FAdmission::FAttempt FAdmission::BeginLogin(bool bRemember)
 {
     if (CurrentPhase != EPhase::SignIn)
         return 0;
+    bCredentialSaveFailed = false;
     bRememberLogin = bRemember;
     return Begin(EPhase::SigningIn);
 }
@@ -45,7 +46,7 @@ EStore FAdmission::Complete(FAttempt Attempt, EResult Result)
     {
         CurrentPhase = EPhase::Admitted;
         if (CompletedPhase == EPhase::SigningIn)
-            return bRememberLogin ? EStore::Remember : EStore::Forget;
+            return bRememberLogin ? EStore::Remember : EStore::Preserve;
         return EStore::Preserve;
     }
 
@@ -65,6 +66,28 @@ EStore FAdmission::Complete(FAttempt Attempt, EResult Result)
         CurrentPhase = EPhase::RetryCheck;
     CurrentFeedback = Result == EResult::Throttled ? EFeedback::Throttled : EFeedback::Unavailable;
     return EStore::Preserve;
+}
+
+void FAdmission::RecordCredentialResult(EStore Operation, bool bSucceeded)
+{
+    if (Operation == EStore::Remember)
+    {
+        bCredentialSaveFailed = !bSucceeded;
+        if (bSucceeded)
+            bCredentialRemovalFailed = false;
+    }
+    else if (Operation == EStore::Forget)
+    {
+        bCredentialRemovalFailed = !bSucceeded;
+        bCredentialSaveFailed = false;
+    }
+}
+
+ECredentialIssue FAdmission::CredentialIssue() const
+{
+    if (bCredentialSaveFailed)
+        return ECredentialIssue::Save;
+    return bCredentialRemovalFailed ? ECredentialIssue::Remove : ECredentialIssue::None;
 }
 
 std::optional<bool> RegimentAuth::ConsumeStartup(bool bAdmitted, bool& bUsedLaunchArguments)

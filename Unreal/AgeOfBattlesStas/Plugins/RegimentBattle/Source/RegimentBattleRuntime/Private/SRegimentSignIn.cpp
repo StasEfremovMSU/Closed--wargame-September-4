@@ -118,6 +118,17 @@ void SRegimentSignIn::Construct(const FArguments&)
                         })
                         .OnClicked_Lambda([] { OnlineSession().Retry(); return FReply::Handled(); })
                     ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
+                    [
+                        SNew(SButton).HAlign(HAlign_Center).ContentPadding(FMargin(14, 8))
+                        .Text(LOCTEXT("RetryCredentialRemoval", "Повторить удаление сохранённого входа"))
+                        .Visibility_Lambda([]
+                        {
+                            return OnlineSession().CanRetryCredentialRemoval()
+                                ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                        .OnClicked_Lambda([] { OnlineSession().RetryCredentialRemoval(); return FReply::Handled(); })
+                    ]
                     + SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
                     [
                         SNew(SHorizontalBox)
@@ -171,10 +182,8 @@ FText SRegimentSignIn::Status() const
         case EPhase::SigningOut: return LOCTEXT("SigningOut", "Выполняется выход из аккаунта…");
         default: break;
     }
-    if (Session.HasCredentialError() && State.Feedback() == EFeedback::LogoutUnconfirmed)
-        return LOCTEXT("BothFailures", "Игра заблокирована. Не удалось удалить сохранённый вход Windows или подтвердить его завершение на сервере.");
-    if (Session.HasCredentialError())
-        return LOCTEXT("CredentialError", "Не удалось обновить сохранённый вход в диспетчере учётных данных Windows.");
+    if (Session.CanRetryCredentialRemoval() && State.Feedback() == EFeedback::LogoutUnconfirmed)
+        return LOCTEXT("BothFailures", "Не удалось удалить сохранённый вход Windows. Сервер не подтвердил завершение сеанса.");
     switch (State.Feedback())
     {
         case EFeedback::LoginRejected: return LOCTEXT("Rejected", "Не удалось войти. Проверьте данные и подтверждение почты.");
@@ -182,7 +191,9 @@ FText SRegimentSignIn::Status() const
         case EFeedback::Throttled: return LOCTEXT("Throttled", "Слишком много попыток. Подождите и повторите.");
         case EFeedback::Unavailable: return LOCTEXT("Unavailable", "Не удалось связаться с сервером. Проверьте подключение и повторите.");
         case EFeedback::LogoutUnconfirmed: return LOCTEXT("LogoutUnconfirmed", "Вы вышли на этом устройстве. Сервер не подтвердил завершение сеанса.");
-        default: return FText::GetEmpty();
+        default: return Session.CanRetryCredentialRemoval()
+            ? LOCTEXT("CredentialError", "Не удалось удалить сохранённый вход в диспетчере учётных данных Windows.")
+            : FText::GetEmpty();
     }
 }
 

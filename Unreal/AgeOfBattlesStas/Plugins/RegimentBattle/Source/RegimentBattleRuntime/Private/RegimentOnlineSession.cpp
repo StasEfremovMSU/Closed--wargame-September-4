@@ -36,8 +36,9 @@ void FOnlineSession::Tick()
     if (!bStarted)
     {
         bStarted = true;
-        Token = ReadCredential(TestPort());
-        if (!Token.IsEmpty())
+        Token = ReadCredential(CredentialTarget(TestPort()));
+        bTokenWasStored = !Token.IsEmpty();
+        if (bTokenWasStored)
             Retry();
         else
             LogPhase();
@@ -81,11 +82,29 @@ void FOnlineSession::SignOut()
 {
     if (const auto Attempt = State.BeginLogout())
     {
-        bCredentialError = !ClearCredential(TestPort());
+        if (bTokenWasStored)
+            ClearSavedCredential(CredentialFingerprint(Token));
+        bTokenWasStored = false;
         FString Revoking = MoveTemp(Token);
         Token.Reset();
         StartRequest(EOperation::Logout, Attempt, MoveTemp(Revoking));
     }
+}
+
+void FOnlineSession::RetryCredentialRemoval()
+{
+    if (CanRetryCredentialRemoval())
+        ClearSavedCredential(PendingRemoval.GetValue());
+}
+
+void FOnlineSession::ClearSavedCredential(FIoHash Expected)
+{
+    const bool bCleared = ClearCredential(CredentialTarget(TestPort()), Expected);
+    State.RecordCredentialResult(EStore::Forget, bCleared);
+    if (bCleared)
+        PendingRemoval.Reset();
+    else
+        PendingRemoval = Expected;
 }
 
 void FOnlineSession::StartRequest(EOperation Operation, FAdmission::FAttempt Attempt, FString RequestToken, FString LoginJson)
@@ -104,17 +123,21 @@ void FOnlineSession::StartRequest(EOperation Operation, FAdmission::FAttempt Att
 void FOnlineSession::CompleteRequest(FResponse Response)
 {
     Request.Reset();
-    const bool bWasChecking = State.Phase() == EPhase::Checking;
     const EStore Change = State.Complete(ActiveAttempt, Response.Result);
     if (Response.Result == EResult::Accepted && !Response.Token.IsEmpty())
         Token = MoveTemp(Response.Token);
     if (Change == EStore::Remember)
-        bCredentialError = !StoreCredential(TestPort(), Token);
+    {
+        bTokenWasStored = StoreCredential(CredentialTarget(TestPort()), Token);
+        State.RecordCredentialResult(EStore::Remember, bTokenWasStored);
+        if (bTokenWasStored)
+            PendingRemoval.Reset();
+    }
     else if (Change == EStore::Forget)
     {
-        bCredentialError = !ClearCredential(TestPort());
-        if (bWasChecking)
-            Token.Reset();
+        ClearSavedCredential(CredentialFingerprint(Token));
+        bTokenWasStored = false;
+        Token.Reset();
     }
     LogPhase();
 }

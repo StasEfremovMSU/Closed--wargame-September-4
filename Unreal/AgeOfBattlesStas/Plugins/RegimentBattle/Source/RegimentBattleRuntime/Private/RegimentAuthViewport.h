@@ -18,7 +18,11 @@ class URegimentAuthViewport : public UGameViewportClient
 private:
     void UpdateSignIn();
     void RemoveSignIn();
+    void ShowCredentialNotice();
+    void RemoveCredentialNotice();
 
     TSharedPtr<SRegimentSignIn> SignIn;
+    TSharedPtr<SWidget> CredentialNotice;
+    double CredentialNoticeExpires = 0.0;
     TWeakObjectPtr<APlayerController> LockedController;
 };

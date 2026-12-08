@@ -3,9 +3,11 @@
 #include "Containers/StringConv.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
+#include "Misc/Crc.h"
 #include "Misc/Parse.h"
 #include "Windows/WindowsHWrapper.h"
 #include "Windows/AllowWindowsPlatformTypes.h"
+#include <sddl.h>
 #include <wincred.h>
 #include <winhttp.h>
 
@@ -13,11 +15,59 @@ namespace RegimentAuth
 {
 namespace
 {
-FString TargetName(uint16 Port)
+FString CurrentUserSid()
 {
-    return Port == 0 ? TEXT("WargamesRealms/AgeOfBattles")
-        : FString::Printf(TEXT("WargamesRealms/AgeOfBattles/QA/%hu"), Port);
+    HANDLE ProcessToken = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &ProcessToken))
+        return {};
+    alignas(TOKEN_USER) uint8 Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD Bytes = 0;
+    const bool bRead = ::GetTokenInformation(ProcessToken, TokenUser, Buffer, sizeof(Buffer), &Bytes) != FALSE;
+    ::CloseHandle(ProcessToken);
+    LPWSTR Sid = nullptr;
+    if (!bRead || !::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(Buffer)->User.Sid, &Sid))
+        return {};
+    FString Value(Sid);
+    ::LocalFree(Sid);
+    return Value;
 }
+
+// Credential Manager is scoped to the Windows user. The same lock covers that
+// user's game instances, including instances in different desktop sessions.
+class FCredentialLock
+{
+public:
+    explicit FCredentialLock(const FString& Target)
+    {
+        static const FString UserSid = CurrentUserSid();
+        if (UserSid.IsEmpty())
+            return;
+        const FString Name = FString::Printf(TEXT("Global\\WargamesRealms.AgeOfBattles.%s.%08x"), *UserSid,
+            FCrc::StrCrc32(*Target));
+        Handle = ::CreateMutexW(nullptr, FALSE, *Name);
+        if (Handle)
+        {
+            const DWORD WaitResult = ::WaitForSingleObject(Handle, 200);
+            bAcquired = WaitResult == WAIT_OBJECT_0 || WaitResult == WAIT_ABANDONED;
+        }
+    }
+
+    ~FCredentialLock()
+    {
+        if (bAcquired)
+            ::ReleaseMutex(Handle);
+        if (Handle)
+            ::CloseHandle(Handle);
+    }
+
+    FCredentialLock(const FCredentialLock&) = delete;
+    FCredentialLock& operator=(const FCredentialLock&) = delete;
+    explicit operator bool() const { return bAcquired; }
+
+private:
+    HANDLE Handle = nullptr;
+    bool bAcquired = false;
+};
 
 class FHttpHandle
 {
@@ -61,10 +111,25 @@ uint16 TestPort()
 #endif
 }
 
-FString ReadCredential(uint16 Port)
+FString CredentialTarget(uint16 Port)
 {
+    return Port == 0 ? TEXT("WargamesRealms/AgeOfBattles")
+        : FString::Printf(TEXT("WargamesRealms/AgeOfBattles/QA/%hu"), Port);
+}
+
+FIoHash CredentialFingerprint(const FString& Token)
+{
+    const FTCHARToUTF8 Utf8(*Token);
+    return FIoHash::HashBuffer(Utf8.Get(), Utf8.Length());
+}
+
+FString ReadCredential(const FString& Target)
+{
+    const FCredentialLock Lock(Target);
+    if (!Lock)
+        return {};
     PCREDENTIALW Credential = nullptr;
-    if (!::CredReadW(*TargetName(Port), CRED_TYPE_GENERIC, 0, &Credential))
+    if (!::CredReadW(*Target, CRED_TYPE_GENERIC, 0, &Credential))
         return {};
     FString Token;
     if (Credential->CredentialBlobSize > 0 && Credential->CredentialBlobSize <= 512)
@@ -79,24 +144,35 @@ FString ReadCredential(uint16 Port)
     return Token;
 }
 
-bool StoreCredential(uint16 Port, const FString& Token)
+bool StoreCredential(const FString& Target, const FString& Token)
 {
     if (!IsToken(Token))
         return false;
-    FString Target = TargetName(Port);
+    const FCredentialLock Lock(Target);
+    if (!Lock)
+        return false;
     FTCHARToUTF8 Utf8(*Token);
     CREDENTIALW Credential{};
     Credential.Type = CRED_TYPE_GENERIC;
-    Credential.TargetName = Target.GetCharArray().GetData();
+    Credential.TargetName = const_cast<TCHAR*>(*Target);
     Credential.CredentialBlobSize = DWORD(Utf8.Length());
     Credential.CredentialBlob = reinterpret_cast<LPBYTE>(const_cast<ANSICHAR*>(Utf8.Get()));
     Credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
     return ::CredWriteW(&Credential, 0) != FALSE;
 }
 
-bool ClearCredential(uint16 Port)
+bool ClearCredential(const FString& Target, const FIoHash& Expected)
 {
-    return ::CredDeleteW(*TargetName(Port), CRED_TYPE_GENERIC, 0) != FALSE || ::GetLastError() == ERROR_NOT_FOUND;
+    const FCredentialLock Lock(Target);
+    if (!Lock)
+        return false;
+    PCREDENTIALW Credential = nullptr;
+    if (!::CredReadW(*Target, CRED_TYPE_GENERIC, 0, &Credential))
+        return ::GetLastError() == ERROR_NOT_FOUND;
+    const bool bMatches = Credential->CredentialBlobSize > 0 &&
+        FIoHash::HashBuffer(Credential->CredentialBlob, Credential->CredentialBlobSize) == Expected;
+    ::CredFree(Credential);
+    return !bMatches || ::CredDeleteW(*Target, CRED_TYPE_GENERIC, 0) != FALSE || ::GetLastError() == ERROR_NOT_FOUND;
 }
 
 FResponse SendRequest(EOperation Operation, uint16 Port, const FString& Token, const FString& LoginJson,

@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentAuthState.h"
 #include "RegimentAuthResponse.h"
+#include "RegimentAuthWindows.h"
 
 using namespace RegimentAuth;
 
@@ -62,7 +63,53 @@ bool FRegimentAuthSignOutTest::RunTest(const FString&)
     TestTrue(TEXT("Revocation failure remains visible"), State.Feedback() == EFeedback::LogoutUnconfirmed);
     const auto NewLogin = State.BeginLogin(false);
     TestTrue(TEXT("An unchecked Remember me keeps the new token off disk"),
-        State.Complete(NewLogin, EResult::Accepted) == EStore::Forget);
+        State.Complete(NewLogin, EResult::Accepted) == EStore::Preserve);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAuthCredentialFeedbackTest, "RegimentBattle.Auth.CredentialFeedback",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAuthCredentialFeedbackTest::RunTest(const FString&)
+{
+    FAdmission State;
+    const auto Login = State.BeginLogin(true);
+    State.Complete(Login, EResult::Accepted);
+    State.RecordCredentialResult(EStore::Remember, false);
+    TestTrue(TEXT("A failed write leaves a visible warning for an admitted player"),
+        State.CanPlay() && State.CredentialIssue() == ECredentialIssue::Save);
+
+    const auto Logout = State.BeginLogout();
+    State.RecordCredentialResult(EStore::Forget, false);
+    State.Complete(Logout, EResult::Unavailable);
+    TestTrue(TEXT("A failed local removal remains separate from remote revocation"),
+        !State.CanPlay() && State.CredentialIssue() == ECredentialIssue::Remove &&
+        State.Feedback() == EFeedback::LogoutUnconfirmed);
+    State.RecordCredentialResult(EStore::Forget, true);
+    TestTrue(TEXT("Retrying local removal never changes the remote revocation result"),
+        State.CredentialIssue() == ECredentialIssue::None && State.Feedback() == EFeedback::LogoutUnconfirmed);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAuthCredentialReplacementTest, "RegimentBattle.Auth.CredentialReplacement",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAuthCredentialReplacementTest::RunTest(const FString&)
+{
+    const FString Target = TEXT("WargamesRealms/AgeOfBattles/Automation/") + FGuid::NewGuid().ToString();
+    const FString OldToken = TEXT("temporary_old_test_token");
+    const FString NewToken = TEXT("temporary_new_test_token");
+    const bool bOldStored = StoreCredential(Target, OldToken);
+    const bool bNewStored = StoreCredential(Target, NewToken);
+    TestTrue(TEXT("WinCred test tokens are written to the disposable target"), bOldStored && bNewStored);
+    TestTrue(TEXT("Clearing a stale remembered session succeeds without removing anything"),
+        ClearCredential(Target, CredentialFingerprint(OldToken)));
+    TestTrue(TEXT("The replacement persisted by the other process survives"), ReadCredential(Target) == NewToken);
+    TestTrue(TEXT("A matching token can be removed"), ClearCredential(Target, CredentialFingerprint(NewToken)));
+    TestTrue(TEXT("The disposable target has been cleared"), ReadCredential(Target).IsEmpty());
+    // Both possible fixture values are safe to remove during cleanup.
+    ClearCredential(Target, CredentialFingerprint(OldToken));
+    ClearCredential(Target, CredentialFingerprint(NewToken));
     return true;
 }
 

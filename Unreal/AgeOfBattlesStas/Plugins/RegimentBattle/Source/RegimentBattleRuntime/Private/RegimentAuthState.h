@@ -9,6 +9,7 @@ enum class EPhase { SignIn, Checking, SigningIn, RetryCheck, SigningOut, Admitte
 enum class EResult { Accepted, Rejected, Throttled, Unavailable };
 enum class EStore { Preserve, Remember, Forget };
 enum class EFeedback { None, LoginRejected, SessionRejected, Throttled, Unavailable, LogoutUnconfirmed };
+enum class ECredentialIssue { None, Save, Remove };
 
 class FAdmission
 {
@@ -17,11 +18,13 @@ public:
 
     EPhase Phase() const { return CurrentPhase; }
     EFeedback Feedback() const { return CurrentFeedback; }
+    ECredentialIssue CredentialIssue() const;
     bool CanPlay() const { return CurrentPhase == EPhase::Admitted; }
     FAttempt BeginCheck();
     FAttempt BeginLogin(bool bRemember);
     FAttempt BeginLogout();
     EStore Complete(FAttempt Attempt, EResult Result);
+    void RecordCredentialResult(EStore Operation, bool bSucceeded);
 
 private:
     FAttempt Begin(EPhase Phase);
@@ -30,6 +33,8 @@ private:
     EFeedback CurrentFeedback = EFeedback::None;
     FAttempt ActiveAttempt = 0;
     bool bRememberLogin = false;
+    bool bCredentialSaveFailed = false;
+    bool bCredentialRemovalFailed = false;
 };
 
 // No value means startup remains locked. A value selects whether to use the
