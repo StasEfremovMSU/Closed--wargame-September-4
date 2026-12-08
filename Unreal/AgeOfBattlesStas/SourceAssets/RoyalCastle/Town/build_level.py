@@ -5,6 +5,7 @@ import unreal as u
 src=Path(__file__).resolve().parent
 sys.path.insert(0,str(src))
 from layout import INNER,OUTER,KEEP_GATE,TOWN_GATES,BARTIZANS,LOTS,ring,plantings,height
+from garrison import add_garrison
 common=src.parents[1]/'AntiqueFortress'/'Source'
 sys.path.insert(0,str(common))
 spec=importlib.util.spec_from_file_location('fortress_tools',common/'import_unreal.py')
@@ -82,6 +83,7 @@ for high,vertices,group in ((False,OUTER,'Outer curtain'),(True,INNER,'Citadel')
     for name,x,y,z,yaw in ring(vertices,high):
         if name=='FortGatehouse':open_gate(x,y,yaw,group)
         else:add(name,x,y,z,yaw,group=group)
+add_garrison(local)
 add('KeepGabled',-28,15,group='Citadel')
 add('CastlePennon',-33,17.5,15.16,18,group='Citadel')
 for x,y in sorted(TOWN_GATES|{KEEP_GATE}):add('CastlePennon',x,y,7.75,16,group='Standards')
