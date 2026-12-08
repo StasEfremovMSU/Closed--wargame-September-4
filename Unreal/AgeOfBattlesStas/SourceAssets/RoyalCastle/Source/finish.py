@@ -7,7 +7,11 @@ from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
 from math import atan2,pi
 root=Path(__file__).resolve().parents[1]
-raw,glbs=map(Path,sys.argv[sys.argv.index('--')+1:])
+args=sys.argv[sys.argv.index('--')+1:]
+raw,glbs=map(Path,args[:2])
+towers_only='--towers-only' in args[2:] or '--verify-towers' in args[2:]
+verify_only='--verify-towers' in args[2:]
+tower_names={'TowerRound','TowerRoundHigh'}
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc=bpy.context.scene
 with bpy.data.libraries.load(str(root.parent/'AntiqueFortress'/'AntiqueFortress.blend')) as (src,dst):
@@ -37,14 +41,41 @@ def query(ob):
 def floor(tree,x,y,start,height):
     p=tree.ray_cast(Vector((x,y,start)),Vector((0,0,-1)),18)[0]
     assert p is not None and abs(p.z-height)<.008,(x,y,start,height,p)
+def check_tower(name, tree):
+    h=4.8 if name=='TowerRound' else 7.2
+    # Both wall walk approaches support a standing soldier over the join.
+    for i in range(13):
+        radius=1.65+(.84*i/12)
+        for offset in (-.43,0,.43):
+            floor(tree,-radius,offset,h+1.85,h)
+            floor(tree,offset,radius,h+1.85,h)
+    # A 64 cm standing footprint at each of the four positions has a floor
+    # and stands beyond the roof's projected eave.
+    for x,y in [(1.47,-1.47),(-1.47,-1.47),(-1.47,1.47),(1.47,1.47)]:
+        for angle in range(0,360,45):
+            a=math.radians(angle)
+            px,py=x+.32*math.cos(a),y+.32*math.sin(a)
+            floor(tree,px,py,h+1.85,h)
+            hit=tree.ray_cast(Vector((px,py,h+.02)),Vector((0,0,1)),18)[0]
+            assert hit is None,(name,'sky obstructed at standing position',px,py,hit)
+    # Crenellated walls secure the exterior arc at a continuous sill.
+    for i in range(32):
+        a=2*pi*(i+.5)/32
+        x,y=math.cos(a),math.sin(a)
+        if (x<0 and abs(y)<.34) or (y>0 and abs(x)<.34):
+            continue
+        hit=tree.ray_cast(Vector((x*3.1,y*3.1,h+.42)),Vector((-x,-y,0)),.58)[0]
+        assert hit is not None,(name,'missing outer guard',a)
+    # Original RoofTurret mounting shoulder must remain seated all the way around.
+    height=h+5.20
+    for i in range(192):
+        a=2*pi*i/192
+        hit=tree.ray_cast(Vector((1.02*math.cos(a),1.02*math.sin(a),20)),Vector((0,0,-1)),18)[0]
+        assert hit is not None and height+1.14 <= hit.z+.001 < height+1.20,(name,i,hit)
 def check(name,ob):
     tree=query(ob)
-    if name in ('TowerRound','TowerRoundHigh'):
-        h=4.8 if name=='TowerRound' else 7.2
-        for i in range(25):
-            for d in (-.43,0,.43):
-                floor(tree,-2.49*i/24,d,h+1.80,h)
-                floor(tree,d,2.49*i/24,h+1.80,h)
+    if name in tower_names:
+        check_tower(name,tree)
     if name=='KeepTerrace':
         for x,y in [(-5,-2.5),(0,-2.5),(5,-2.5),(0,2.5),(5,2.5)]:
             for d in (-1.6,0,1.6): floor(tree,x+d,y,12,7.58)
@@ -68,6 +99,8 @@ def check(name,ob):
 objs={}
 for file in sorted(raw.glob('*.glb')):
     name=file.stem
+    if towers_only and name not in tower_names:
+        continue
     bpy.ops.import_scene.gltf(filepath=str(file))
     parts=[o for o in bpy.context.selected_objects if o.type=='MESH']
     for ob in parts:
@@ -76,16 +109,16 @@ for file in sorted(raw.glob('*.glb')):
         if shade not in materials: raise ValueError((ob.name,shade))
         mesh.materials.clear()
         mesh.materials.append(materials[shade])
-        roundtower=name.startswith('TowerRound')
-        drum=roundtower and ob.name.split('.')[0]=='Drum'
-        if drum:mesh.materials.append(materials['Paving'])
+        roundtower=name in tower_names
+        deck=roundtower and ob.name.split('.')[0]=='Deck'
+        if deck:mesh.materials.append(materials['Paving'])
         uv=mesh.uv_layers.active or mesh.uv_layers.new(name='SurfaceUV')
         fine_masonry = name in ('KeepTerrace','KeepTerraceBase','KeepUpperTower') or (name=='KeepGabled' and ob.name.startswith('Upper'))
         density = 3.5 if fine_masonry and shade in ('Ashlar','Paving') else 1
         for f in mesh.polygons:
             pts=[ob.matrix_world@mesh.vertices[mesh.loops[i].vertex_index].co for i in f.loop_indices]
             n=(pts[1]-pts[0]).cross(pts[2]-pts[0]).normalized()
-            if drum and n.z>.98 and pts[0].z>(7.19 if name.endswith('High') else 4.79):f.material_index=1
+            if deck and n.z>.98 and pts[0].z>(7.19 if name.endswith('High') else 4.79):f.material_index=1
             polar=roundtower or name in ('RoofTurret','WallBartizan')
             angles=[atan2(v.y,v.x)/(2*pi) for v in pts]
             if max(angles)-min(angles)>.5:angles=[a+1 if a<0 else a for a in angles]
@@ -105,6 +138,10 @@ for file in sorted(raw.glob('*.glb')):
     bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
     ob.name=name;ob.data.name=name
     check(name,ob)
+    if verify_only:
+        print('VERIFIED',name,'access, four exposed standing positions, guard, RoofTurret mount',flush=True)
+        objs[name]=ob
+        continue
     bpy.ops.export_scene.gltf(filepath=str(glbs/(name+'.glb')),export_format='GLB',use_selection=True)
     metre_mesh=ob.data
     cm_mesh=metre_mesh.copy()
@@ -119,6 +156,9 @@ for file in sorted(raw.glob('*.glb')):
     ob.data.calc_loop_triangles()
     print('VERIFIED',name,len(ob.data.loop_triangles),tuple(round(v,3) for v in ob.dimensions),flush=True)
     objs[name]=ob;sc.collection.objects.unlink(ob) if ob.name in sc.collection.objects else [c.objects.unlink(ob) for c in list(ob.users_collection)]
+if towers_only:
+    assert set(objs)==tower_names,set(objs)
+    sys.exit(0)
 sc.world=bpy.data.worlds.new('Studio')
 sc.world.use_nodes=True
 sky=sc.world.node_tree.nodes.get('Background')
@@ -151,14 +191,6 @@ place('KeepGabled',(-9,-5,0));place('KeepTerrace',(9,6,0))
 render('Keeps',47,(20,-55,36),(0,0,7.0),1500,990)
 # Same shoe seats over the 5 m roof and its 2.4 m raised counterpart.
 def mount_turret(host, x, y, height):
-    roof=query(objs[host])
-    # At the outer edge, the tiles cover the cone up to its shoulder.
-    # Check the junction around both faceted meshes, including between vertices.
-    for i in range(192):
-        a=2*pi*i/192
-        origin=Vector((1.02*math.cos(a),1.02*math.sin(a),20))
-        hit=roof.ray_cast(origin,Vector((0,0,-1)),18)[0]
-        assert hit is not None and height+1.14 <= hit.z+.001 < height+1.20,(host,i,hit)
     place(host,(x,y,0))
     place('RoofTurret',(x,y,height))
 mount_turret('TowerRoundHigh',2,1,12.40)
