@@ -43,48 +43,40 @@ def floor(tree,x,y,start,height):
     assert p is not None and abs(p.z-height)<.008,(x,y,start,height,p)
 def check_tower(name, tree):
     h=4.8 if name=='TowerRound' else 7.2
-    # Both wall walk approaches support a standing soldier over the join.
-    for i in range(13):
-        radius=1.65+(.84*i/12)
+    chamber = h+2.60
+    # The upper floor supports each standing position and the open center.
+    for i in range(72):
+        a=2*pi*(i+.5)/72
+        for radius in (0,1.00,1.55,1.90):
+            x,y=radius*math.cos(a),radius*math.sin(a)
+            floor(tree,x,y,chamber+1.80,chamber)
+            hit=tree.ray_cast(Vector((x,y,chamber+.02)),Vector((0,0,1)),2.10)[0]
+            assert hit is not None and abs(hit.z-(chamber+1.97))<.008,(name,'chamber ceiling',x,y,hit)
+    for yaw in (-54,-126,126,54):  # Blender mirrors Unreal's local Y.
+        a=math.radians(yaw)
+        x,y=math.cos(a),math.sin(a)
+        for offset in (-.13,0,.13):
+            sight=Vector((1.55*x-offset*y,1.55*y+offset*x,chamber+1.50))
+            direction=Vector((x,y,0))
+            hit=tree.ray_cast(sight,direction,1.65)[0]
+            assert hit is None,(name,'blocked embrasure',yaw,offset,hit)
+            hit=tree.ray_cast(sight-Vector((0,0,.45)),direction,1.65)[0]
+            assert hit is not None,(name,'missing masonry below the embrasure',yaw,offset)
+    # Both original arches still open onto the lower paved chamber.
+    for i in range(25):
+        radius=2.49*i/24
         for offset in (-.43,0,.43):
-            floor(tree,-radius,offset,h+2.10,h)
-            floor(tree,offset,radius,h+2.10,h)
-    # Sample each 64 cm standing circle at the center and around the edge
-    # for a floor, clear headroom and the original eave overhead.
-    for x,y in [(1.47,-1.47),(-1.47,-1.47),(-1.47,1.47),(1.47,1.47)]:
-        footprint=[(x,y)]
-        for angle in range(0,360,15):
-            a=math.radians(angle)
-            footprint.append((x+.32*math.cos(a),y+.32*math.sin(a)))
-        for px,py in footprint:
-            floor(tree,px,py,h+2.10,h)
-            hit=tree.ray_cast(Vector((px,py,h+.02)),Vector((0,0,1)),18)[0]
-            assert hit is not None and h+2.10 < hit.z <= h+4.58,(
-                name,'standing position needs clear headroom under the eave',px,py,hit)
-    # The inner walkway connects both approaches and all four positions.
-    for i in range(96):
-        a=2*pi*i/96
-        x,y=math.cos(a),math.sin(a)
-        for radius in (1.65,1.90,2.15):
-            floor(tree,radius*x,radius*y,h+2.10,h)
-    # Sample the original full-width eave just inside the 32-sided
-    # silhouette and beyond the framing.
+            floor(tree,-radius,offset,h+1.80,h)
+            floor(tree,offset,radius,h+1.80,h)
+    # The roof still reaches the original eave edge and finial tip.
     for i in range(64):
-        a=2*pi*i/64
+        a=2*pi*(i+.5)/64
         x,y=math.cos(a),math.sin(a)
-        hit=tree.ray_cast(Vector((2.95*x,2.95*y,h+2.10)),Vector((0,0,1)),18)[0]
+        hit=tree.ray_cast(Vector((2.95*x,2.95*y,chamber+1.00)),Vector((0,0,1)),18)[0]
         assert hit is not None and abs(hit.z-(h+4.648))<.015,(
             name,'missing full-width eave',a,hit)
     tip=tree.ray_cast(Vector((0,0,20)),Vector((0,0,-1)),18)[0]
     assert tip is not None and abs(tip.z-(h+7.25))<.008,(name,'finial height',tip)
-    # Crenellated walls secure the exterior arc at a continuous sill.
-    for i in range(32):
-        a=2*pi*(i+.5)/32
-        x,y=math.cos(a),math.sin(a)
-        if (x<0 and abs(y)<.34) or (y>0 and abs(x)<.34):
-            continue
-        hit=tree.ray_cast(Vector((x*3.1,y*3.1,h+.42)),Vector((-x,-y,0)),.58)[0]
-        assert hit is not None,(name,'missing outer guard',a)
     # Original RoofTurret mounting shoulder must remain seated all the way around.
     height=h+5.20
     for i in range(192):
@@ -129,15 +121,15 @@ for file in sorted(raw.glob('*.glb')):
         mesh.materials.clear()
         mesh.materials.append(materials[shade])
         roundtower=name in tower_names
-        deck=roundtower and ob.name.split('.')[0]=='Deck'
-        if deck:mesh.materials.append(materials['Paving'])
+        drum=roundtower and ob.name.split('.')[0]=='Drum'
+        if drum:mesh.materials.append(materials['Paving'])
         uv=mesh.uv_layers.active or mesh.uv_layers.new(name='SurfaceUV')
         fine_masonry = name in ('KeepTerrace','KeepTerraceBase','KeepUpperTower') or (name=='KeepGabled' and ob.name.startswith('Upper'))
         density = 3.5 if fine_masonry and shade in ('Ashlar','Paving') else 1
         for f in mesh.polygons:
             pts=[ob.matrix_world@mesh.vertices[mesh.loops[i].vertex_index].co for i in f.loop_indices]
             n=(pts[1]-pts[0]).cross(pts[2]-pts[0]).normalized()
-            if deck and n.z>.98 and pts[0].z>(7.19 if name.endswith('High') else 4.79):f.material_index=1
+            if drum and n.z>.98 and pts[0].z>(7.19 if name.endswith('High') else 4.79):f.material_index=1
             polar=roundtower or name in ('RoofTurret','WallBartizan')
             angles=[atan2(v.y,v.x)/(2*pi) for v in pts]
             if max(angles)-min(angles)>.5:angles=[a+1 if a<0 else a for a in angles]
@@ -158,7 +150,7 @@ for file in sorted(raw.glob('*.glb')):
     ob.name=name;ob.data.name=name
     check(name,ob)
     if verify_only:
-        print('VERIFIED',name,'access, four covered standing positions, canopy, guard, RoofTurret mount',flush=True)
+        print('VERIFIED',name,'lower arches, upper chamber floor and headroom, embrasure sightlines, canopy, RoofTurret mount',flush=True)
         objs[name]=ob
         continue
     bpy.ops.export_scene.gltf(filepath=str(glbs/(name+'.glb')),export_format='GLB',use_selection=True)

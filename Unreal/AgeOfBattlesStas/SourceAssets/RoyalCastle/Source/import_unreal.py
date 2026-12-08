@@ -4,7 +4,7 @@ import sys
 import unreal as ue
 root=Path(__file__).resolve().parents[1]
 folder='/BattleScenery/Meshes/RoyalCastle'
-tower_decks={'TowerRound':480,'TowerRoundHigh':720}
+tower_chamber_floors={'TowerRound':740,'TowerRoundHigh':980}
 towers_only='--towers-only' in sys.argv[1:]
 lib=ue.AssetToolsHelpers.get_asset_tools()
 assets=ue.get_editor_subsystem(ue.EditorAssetSubsystem)
@@ -49,7 +49,8 @@ for name,colour in [('Clay',None),('Slate',None),('Glass',(.055,.105,.115)),('Sh
     materials[name]=material
 
 def set_garrison_sockets(mesh,height):
-    positions=[(147,147,45),(-147,147,135),(-147,-147,-135),(147,-147,-45)]
+    # Stand inside the chamber facing four of the original embrasures.
+    positions=[(91.11,125.40,54),(-91.11,125.40,126),(-91.11,-125.40,-126),(91.11,-125.40,-54)]
     for index,(x,y,yaw) in enumerate(positions,1):
         name=f'Soldier{index:02}'
         socket=mesh.find_socket(name)
@@ -71,7 +72,7 @@ ui.static_mesh_import_data.combine_meshes=True
 ui.static_mesh_import_data.auto_generate_collision=False
 expected={'KeepTerrace':(1530.5,1627.5),'KeepTerraceBase':(1524,869.5),'KeepUpperTower':(537,869.5),'KeepGabled':(1549,1627.5),'TowerRound':(600,1205),'TowerRoundHigh':(600,1445),'WallBartizan':(221.76,522),'RoofTurret':(257.04,488.75),'BridgeArch':(500,219),'BridgePier':(76,80),'BridgeRamp':(500,299)}
 for file in sorted((root/'Models').glob('*.fbx')):
-    if towers_only and file.stem not in tower_decks:
+    if towers_only and file.stem not in tower_chamber_floors:
         continue
     mesh=imported(file,folder,ui)
     for index, slot in enumerate(mesh.static_materials):
@@ -79,12 +80,12 @@ for file in sorted((root/'Models').glob('*.fbx')):
         mesh.set_material(index,materials[label])
         assert mesh.get_material(index)==materials[label],(file,label)
     mesh.get_editor_property('body_setup').set_editor_property('collision_trace_flag',ue.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
-    if file.stem in tower_decks:
-        set_garrison_sockets(mesh,tower_decks[file.stem])
+    if file.stem in tower_chamber_floors:
+        set_garrison_sockets(mesh,tower_chamber_floors[file.stem])
     b=mesh.get_bounding_box()
     width,height=expected[file.stem]
     assert abs(b.max.x-b.min.x-width)<1 and abs(b.max.z-b.min.z-height)<1,(file,b,width,height)
-    if file.stem in tower_decks:
+    if file.stem in tower_chamber_floors:
         assert abs(b.max.y-b.min.y-width)<1,(file,b,width)
     assert all(s.material_interface for s in mesh.static_materials)
     assert assets.save_loaded_asset(mesh,False),file
