@@ -17,7 +17,7 @@ class FRegimentMissionProgress;
 
 struct FRegimentMissionRuntime
 {
-    FRegimentMissionRuntime(AActor& Owner, bool bSmoke);
+    FRegimentMissionRuntime(AActor& Owner, bool bSmoke, const TCHAR* StartupArguments = TEXT(""));
     ~FRegimentMissionRuntime();
 
     void TickMarch(float DeltaSeconds);

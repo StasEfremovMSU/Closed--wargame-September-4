@@ -11,5 +11,7 @@ public class RegimentBattleRuntime : ModuleRules
             "GeometryCore", "GeometryFramework", "MeshDescription", "StaticMeshDescription" });
         if (Target.bBuildEditor)
             PrivateDependencyModuleNames.Add("ToolMenus");
+        if (Target.Platform == UnrealTargetPlatform.Win64)
+            PublicSystemLibraries.AddRange(new[] { "Advapi32.lib", "Winhttp.lib" });
     }
 }

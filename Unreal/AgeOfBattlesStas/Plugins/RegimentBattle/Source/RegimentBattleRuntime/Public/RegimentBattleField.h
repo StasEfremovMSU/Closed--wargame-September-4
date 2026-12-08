@@ -420,6 +420,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    void StartAdmittedGameplay();
     bool StartBattle();
     void ClearBattle();
     void AttachHud();
@@ -451,6 +452,8 @@ private:
     TUniquePtr<FRegimentBattleSession, FRegimentBattleSessionDeleter> Session;
     TUniquePtr<FRegimentMissionRuntime, FRegimentMissionDeleter> Mission;
     TUniquePtr<FRegimentMarchBoard, FRegimentMarchBoardDeleter> StandaloneBoard;
+    bool bGameplayStarted = false;
+    bool bUsedLaunchArguments = false;
     TOptional<uint64> PresentedTick;
     FRegimentBattleHudState HudState;
     FRegimentOfficerHudState OfficerHudState;

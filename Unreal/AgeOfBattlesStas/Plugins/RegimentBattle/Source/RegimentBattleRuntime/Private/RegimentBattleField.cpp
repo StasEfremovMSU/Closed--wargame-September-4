@@ -48,6 +48,7 @@
 #include "RegimentMissionRuntime.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionProgress.h"
+#include "RegimentOnlineSession.h"
 #include "RegimentMusicians.h"
 #include "RegimentStandardPresentation.h"
 #include "RegimentBattlePlayback.h"
@@ -3094,7 +3095,6 @@ void ARegimentBattleField::BeginPlay()
         Timber->SetScalarParameterValue(TEXT("Roughness"), .90f);
         TimberMaterial = Timber;
     }
-    bSmokeRun = FParse::Param(FCommandLine::Get(), TEXT("RegimentBattleSmoke"));
     // These components are still serialized in older levels.
     for (auto* LegacyBase : {BlueMarkers.Get(), OrangeMarkers.Get()})
     {
@@ -3103,18 +3103,31 @@ void ARegimentBattleField::BeginPlay()
     }
     if (WeaponMaterial)
         ArrowVisuals->SetMaterial(0, WeaponMaterial);
-    if (bSmokeRun || FParse::Param(FCommandLine::Get(), TEXT("RegimentFieldOnly")))
+    StartAdmittedGameplay();
+}
+
+void ARegimentBattleField::StartAdmittedGameplay()
+{
+    const auto UseLaunchArguments = RegimentAuth::ConsumeStartup(RegimentAuth::CanPlay(), bUsedLaunchArguments);
+    if (!UseLaunchArguments)
+        return;
+    const TCHAR* CommandLine = *UseLaunchArguments ? FCommandLine::Get() : TEXT("");
+    bGameplayStarted = true;
+    bSmokeRun = FParse::Param(CommandLine, TEXT("RegimentBattleSmoke"));
+    if (bSmokeRun || FParse::Param(CommandLine, TEXT("RegimentFieldOnly")))
     {
         StandaloneBoard.Reset(FRegimentMarchBoard::CreateStandalone(*this, GetActorLocation()).Release());
         StartBattle();
     }
     else
         Mission.Reset(new FRegimentMissionRuntime(*this,
-            FParse::Param(FCommandLine::Get(), TEXT("RegimentMissionSmoke"))));
+            FParse::Param(CommandLine, TEXT("RegimentMissionSmoke")), CommandLine));
 }
 
 bool ARegimentBattleField::StartBattle()
 {
+    if (!RegimentAuth::CanPlay())
+        return false;
     const bool bCampaign = Mission && Mission->TacticalScenario.has_value();
     auto Scenario = bCampaign ? *Mission->TacticalScenario : MakeBattle();
     Scenario.rules.stationary_threat_facing = RegimentOfficerSettings().StationaryThreatFacing();
@@ -5968,6 +5981,21 @@ void ARegimentBattleField::AttachHud()
 void ARegimentBattleField::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (!RegimentAuth::CanPlay())
+    {
+        if (bGameplayStarted)
+        {
+            RemoveHud();
+            if (Session)
+                ClearBattle();
+            Mission.Reset();
+            StandaloneBoard.Reset();
+            bGameplayStarted = false;
+        }
+        return;
+    }
+    if (!bGameplayStarted)
+        StartAdmittedGameplay();
     if (OfficerNoticeSeconds > 0.f)
     {
         OfficerNoticeSeconds -= DeltaSeconds;

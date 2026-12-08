@@ -2302,6 +2302,19 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeModulePanel()
             [RegimentAudioSettings::MakeSettingsButton(World, &RowStyle(), Steel)]
             + SHorizontalBox::Slot().AutoWidth()
             [
+                SNew(SBox).Padding(0, 0, 7, 0)
+                .Visibility_Lambda([this] { return OnSignOut ? EVisibility::Visible : EVisibility::Collapsed; })
+                [
+                    Action(LOCTEXT("SignOut", "Выйти из аккаунта"), FOnClicked::CreateLambda([this]
+                    {
+                        if (OnSignOut)
+                            OnSignOut();
+                        return FReply::Handled();
+                    }))
+                ]
+            ]
+            + SHorizontalBox::Slot().AutoWidth()
+            [
                 Action(LOCTEXT("QuitGame", "Выйти"), FOnClicked::CreateLambda([this]
                 {
                     if (OnQuit)

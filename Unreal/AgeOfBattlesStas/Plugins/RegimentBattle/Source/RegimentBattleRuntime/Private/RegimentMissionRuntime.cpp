@@ -18,6 +18,7 @@
 #include "RegimentBattlePlayback.h"
 #include "RegimentGameModules.h"
 #include "RegimentMissionTutorial.h"
+#include "RegimentOnlineSession.h"
 #include "SRegimentBattleResults.h"
 #include "SRegimentMissionHud.h"
 
@@ -28,10 +29,10 @@ namespace
 constexpr double Cm = 100.0;
 constexpr int32 PlayerTeam = 0;
 
-battle::MarchTerrain RequestedTerrain()
+battle::MarchTerrain RequestedTerrain(const TCHAR* CommandLine)
 {
     FString Value;
-    if (FParse::Value(FCommandLine::Get(), TEXT("RegimentMissionTerrain="), Value))
+    if (FParse::Value(CommandLine, TEXT("RegimentMissionTerrain="), Value))
         if (const auto Choice = RegimentMissionPresets::FindTerrain(Value))
             return *Choice;
     return battle::MarchTerrain::River;
@@ -56,21 +57,21 @@ FVector FRegimentMissionRuntime::PointOnBoard(battle::Vec3 Position) const
     return Point;
 }
 
-FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
+FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke, const TCHAR* StartupArguments)
     : Owner(InOwner), Origin(InOwner.GetActorLocation() + FVector(0, 32000, 0)), bSmoke(bInSmoke),
       Board(Owner, Origin)
 {
     CampaignProgress.Load(RegimentHistoricalCampaign::SavePath());
     if (!bSmoke)
         PlayerStatistics.Load(FRegimentPlayerStats::SavePath());
-    Preset.Terrain = RequestedTerrain();
+    Preset.Terrain = RequestedTerrain(StartupArguments);
     Board.SetTerrain(Preset.Terrain, Preset.Field);
     FString Workload;
     int32 Tutorial = 0;
-    if (!bSmoke && FParse::Value(FCommandLine::Get(), TEXT("RegimentTutorial="), Tutorial) &&
+    if (!bSmoke && FParse::Value(StartupArguments, TEXT("RegimentTutorial="), Tutorial) &&
         Tutorial >= int32(ERegimentTutorial::Infantry) && Tutorial <= int32(ERegimentTutorial::Command))
         StartTutorial(ERegimentTutorial(Tutorial));
-    else if (FParse::Value(FCommandLine::Get(), TEXT("RegimentPerfPreset="), Workload))
+    else if (FParse::Value(StartupArguments, TEXT("RegimentPerfPreset="), Workload))
     {
         const FGuid Historic(0xBD8E7423, 0xCDA541E0, 0xAD6DAF78, 0xD4C9F547);
         const FGuid Large(0x39FA5E9A, 0x273F4DCE, 0xB950627B, 0xFA9D8921);
@@ -87,13 +88,13 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};
         FMissionPreset Benchmark;
         FString FixtureDirectory;
-        const bool bExternalFixture = FParse::Value(FCommandLine::Get(), TEXT("RegimentPerfPresetDirectory="),
+        const bool bExternalFixture = FParse::Value(StartupArguments, TEXT("RegimentPerfPresetDirectory="),
             FixtureDirectory);
         FText FixtureError;
         if (Id.IsValid() && (bExternalFixture ? RegimentMissionPresets::Load(FixtureDirectory, Id, Benchmark, FixtureError)
             : RegimentMissionPresets::LoadBuiltIn(Id, Benchmark)))
         {
-            if (FParse::Param(FCommandLine::Get(), TEXT("RegimentBaselineCore")))
+            if (FParse::Param(StartupArguments, TEXT("RegimentBaselineCore")))
                 Benchmark.bAdaptiveBattle = false;
             ModuleId = Benchmark.Era.Id;
             bChoosingModule = false;
@@ -141,6 +142,14 @@ void FRegimentMissionRuntime::AttachHud(APlayerController* Controller)
     Hud = SNew(SRegimentMissionHud).World(Controller->GetWorld());
     Hud->OnSelectModule = [this](const FString& Id) { SelectModule(Id); };
     Hud->OnShowStatistics = [this] { ShowPlayerStatistics(); };
+    if (RegimentAuth::RequiresAdmission())
+    {
+        Hud->OnSignOut = [this]
+        {
+            if (bChoosingModule && !March && !DirectOpening && !TacticalScenario)
+                RegimentAuth::OnlineSession().SignOut();
+        };
+    }
     Hud->OnQuit = [this]
     {
         FlushCampaignProgress();

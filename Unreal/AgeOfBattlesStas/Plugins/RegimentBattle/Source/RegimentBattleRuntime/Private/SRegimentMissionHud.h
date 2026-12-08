@@ -58,6 +58,7 @@ public:
     TFunction<void(const FString&)> OnSelectModule;
     TFunction<void()> OnShowStatistics;
     TFunction<void()> OnQuit;
+    TFunction<void()> OnSignOut;
     TFunction<void(const FMissionPreset&)> OnReturnToModules;
     TFunction<void(battle::MarchTerrain, battle::MarchField)> OnTerrainChanged;
     TFunction<void(uint64)> OnSelectRegiment;
