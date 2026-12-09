@@ -401,3 +401,28 @@ TEST_CASE("combat.magic_ai_ring_members_face_the_center_at_spawn_and_during_form
     CHECK(std::abs(FindUnit(world, {1})->pose.yaw) < .001f);
     check_ring({1}, {1});
 }
+
+
+TEST_CASE("combat.magic_ai_uses_power_ring_range_beyond_single_mage_contact") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[1].pose.position.x = 150.f;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{2})
+            unit.pose = scenario.regiments[1].pose;
+    MakeRing(scenario, {1}, MagicSchool::Fire);
+    AddMage(scenario, 11, MagicSchool::Fire, -10.f);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(PreviewSpellCast(world, {1}, SpellKind::FireBolt).power_ring);
+    REQUIRE_FALSE(PreviewSpellCast(world, {11}, SpellKind::FireBolt).power_ring);
+    Advance(world, 20);
+    const auto *cast = CastBy(world, {1});
+    REQUIRE(cast);
+    CHECK(cast->automatic);
+    CHECK(cast->circle == SpellCircle::Power);
+    CHECK(cast->spell == SpellKind::FireBolt);
+    CHECK(cast->target == RegimentId{2});
+    CHECK(CastBy(world, {11}) == nullptr);
+}

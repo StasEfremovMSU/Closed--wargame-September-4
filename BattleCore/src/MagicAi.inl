@@ -114,7 +114,8 @@ bool MagicAlreadyPlanned(const World &w, const Command &command) {
 
 float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpec &spec,
                          const BookSpellSpec *book, const RegimentState *regiment, const UnitState *hero,
-                         std::span<const MagicAiThreat> threats, Command &command) {
+                         std::span<const MagicAiThreat> threats, Command &command,
+                         Vec3 origin, bool power_ring) {
     const int team = UnitTeam(w, caster);
     const bool friendly = hero ? UnitTeam(w, *hero) == team : regiment && regiment->team == team;
     const auto *nearby = NearestMagicThreat(threats, command.pose.position, MagicAiSupportM);
@@ -174,9 +175,11 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
     case BookAction::ChainHit: {
         if (friendly)
             return 0.f;
-        const auto hits = hero || (regiment && SpellTargetsIndividual(book->spell)) ? std::size_t{1}
-            : regiment ? FireTargets(w, caster.pose.position, *regiment, spec.range_m).size() : 0;
-        const int expected = book->action == BookAction::ChainHit ? 3 : std::max(1, book->magnitude);
+        const bool fire_attack = IsFireAttack(command.spell);
+        const auto hits = hero || (regiment && SpellTargetsIndividual(command.spell))
+            ? std::size_t{1} : regiment ? FireTargets(w, origin, *regiment, spec.range_m).size() : 0;
+        const auto expected = fire_attack ? FrontHitCount(command.spell, power_ring) :
+            book->action == BookAction::ChainHit ? 3u : unsigned(std::max(1, book->magnitude));
         const float hero_value = hero && CasterSchool(w, hero->id) != MagicSchool::None ? 8.f : 0.f;
         return hits ? 16.f + hero_value + 5.f * float(std::min(hits, size_t(expected))) : 0.f;
     }
@@ -238,10 +241,34 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
     const int team = UnitTeam(w, caster);
     std::vector<MagicAiThreat> threats;
     std::vector<const UnitState *> heroes;
-    const float contact_range = grave_attack ? FindSpellSpec(SpellKind::BookGraveWeakness)->range_m : MagicAiContactM;
-    const auto local = [&](Vec3 point) { return Distance(point, caster.pose.position) <= contact_range; };
+    const auto spells = SpellsForSchool(CasterSchool(w, caster.id));
+    MagicCastState cast{};
+    SetCastCircle(w, caster, cast);
+    const auto origin = CastOrigin(cast, caster);
+    const bool power_ring = cast.circle == SpellCircle::Power;
+    const auto can_cast = [&](SpellKind spell, int cost) {
+        return CanAutoCast(w, caster.id, spell) && SpellAvailableMana(w, caster.id, spell) >= cost;
+    };
+    float contact_range = grave_attack ? FindSpellSpec(SpellKind::BookGraveWeakness)->range_m : MagicAiContactM;
+    if (power_ring) {
+        for (const auto spell : spells) {
+            const auto spec = CastingSpec(spell, 0.f, cast.circle);
+            const bool offensive = spec.target == SpellTarget::Enemy || spec.target == SpellTarget::HeroEnemy ||
+                spec.target == SpellTarget::ArmyEnemy || spell == SpellKind::BookFirePillar ||
+                spell == SpellKind::BookFireWall || spell == SpellKind::BookAirStrongWind;
+            if (offensive && spec.range_m < UnlimitedSpellRange && spec.range_m > contact_range &&
+                can_cast(spell, CastManaCost(w, caster, spec)))
+                contact_range = spec.range_m;
+        }
+    }
+    const auto local = [&](Vec3 point) { return Distance(point, origin) <= contact_range; };
+    const auto regiment_in_contact = [&](const RegimentState &regiment) {
+        return local(regiment.pose.position) || (power_ring && std::ranges::any_of(regiment.units, [&](UnitId id) {
+            return local(FindUnit(w, id)->pose.position);
+        }));
+    };
     for (const auto &regiment : w.regiments)
-        if (regiment.team != team && !regiment.units.empty() && local(regiment.pose.position))
+        if (regiment.team != team && !regiment.units.empty() && regiment_in_contact(regiment))
             threats.push_back({regiment.pose.position, &regiment, nullptr});
     const auto add_hero = [&](const UnitState &unit) {
         if (unit.alive && local(unit.pose.position))
@@ -264,18 +291,21 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
 
     std::optional<Command> best;
     float best_value = 0.f;
-    for (const auto spell : SpellsForSchool(CasterSchool(w, caster.id))) {
-        const auto &spec = *FindSpellSpec(spell);
+    for (const auto spell : spells) {
+        const auto spec = CastingSpec(spell, 0.f, cast.circle);
         const auto *book = FindBookSpell(spell);
         if (grave_attack && (!book || (spec.target != SpellTarget::Enemy && spec.target != SpellTarget::HeroEnemy) ||
                              book->action == BookAction::TakeMana))
             continue;
         const int cost = CastManaCost(w, caster, spec);
-        if (!CanAutoCast(w, caster.id, spell) || SpellAvailableMana(w, caster.id, spell) < cost)
+        if (!can_cast(spell, cost))
             continue;
         const auto consider = [&](RegimentId regiment, UnitId unit, Vec3 point, uint32_t segment, float ground_value) {
-            if (!local(point) || (spec.target != SpellTarget::FallenAlly &&
-                Distance(caster.pose.position, point) > spec.range_m))
+            const auto *formation = FindRegiment(w, regiment);
+            const bool cast_on_rank = power_ring && formation && !unit && IsFireAttack(spell);
+            if ((!local(point) && !(cast_on_rank && regiment_in_contact(*formation))) ||
+                (!power_ring && spec.target != SpellTarget::FallenAlly &&
+                 Distance(origin, point) > spec.range_m))
                 return;
             Command command{};
             command.kind = CommandKind::CastSpell;
@@ -287,13 +317,13 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             command.siege_segment = segment;
             float utility = ground_value;
             if (regiment || unit)
-                utility = MagicAiTargetValue(w, caster, spec, book, FindRegiment(w, regiment),
-                                             FindUnit(w, unit), threats, command);
+                utility = MagicAiTargetValue(w, caster, spec, book, formation,
+                                             FindUnit(w, unit), threats, command, origin, power_ring);
             if (utility <= 0.f)
                 return;
             const float distance_weight = grave_attack ? .02f : .07f;
             utility -= .7f * float(cost) + .5f * float(spec.upkeep) +
-                       distance_weight * Distance(caster.pose.position, point);
+                       distance_weight * Distance(origin, point);
             if (grave_attack)
                 utility = std::max(.01f, utility);
             if (utility > best_value && !MagicAlreadyPlanned(w, command) && CanTargetSpell(w, command)) {
