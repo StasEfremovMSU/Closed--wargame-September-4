@@ -10,6 +10,8 @@ class URegimentMagicRingCamera final : public UCameraModifier
     GENERATED_BODY()
 
 public:
+    void SetSpellTargeting(bool bActive) { bSpellTargeting = bActive; }
+
     void SetFeedback(const TSharedRef<FRegimentMagicRingFeedback>& InFeedback, URegimentArtilleryCameraKick* InArtillery)
     {
         Feedback = InFeedback;
@@ -20,8 +22,8 @@ public:
     {
         const auto* Kick = Artillery.Get();
         const auto State = Feedback.Pin();
-        // Keep top-down targeting rays aligned with the view while the pointer is active.
-        if (State && !FMath::IsNearlyEqual(FMath::Abs(InOutPOV.Rotation.Pitch), 90.) && (!Kick || !Kick->IsKickActive()))
+        if (!bSpellTargeting && State && !FMath::IsNearlyEqual(FMath::Abs(InOutPOV.Rotation.Pitch), 90.) &&
+            (!Kick || !Kick->IsKickActive()))
         {
             const double Pitch = State->PitchDegrees(InOutPOV.Location);
             if (Pitch != 0.)
@@ -33,4 +35,5 @@ public:
 private:
     TWeakPtr<FRegimentMagicRingFeedback> Feedback;
     TWeakObjectPtr<URegimentArtilleryCameraKick> Artillery;
+    bool bSpellTargeting = false;
 };

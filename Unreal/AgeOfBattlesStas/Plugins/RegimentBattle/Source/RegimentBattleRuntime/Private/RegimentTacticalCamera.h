@@ -34,86 +34,52 @@ inline FRegimentView RegimentOrderOverviewView(const FVector& Origin, const batt
 class FRegimentSpellTargetCamera
 {
 public:
-    FRegimentView View(const FRegimentView& Overview) const
-    {
-        if (TransitionStart)
-        {
-            const auto& Start = TransitionStart.GetValue();
-            if (TransitionSeconds <= 0.)
-                return Start;
-            const double Blend = FMath::SmoothStep(0., PullbackSeconds, TransitionSeconds);
-            return {FMath::Lerp(Start.Location, Overview.Location, Blend),
-                FQuat::Slerp(Start.Rotation.Quaternion(), Overview.Rotation.Quaternion(), Blend).Rotator(),
-                FMath::Lerp(Start.FieldOfView, Overview.FieldOfView, float(Blend))};
-        }
-        return {Location.Get(Overview.Location), Overview.Rotation, Overview.FieldOfView};
-    }
-
-    void BeginTransition(const FRegimentView& Start)
+    void Begin(FRegimentView PersonalView)
     {
         Reset();
-        TransitionStart = Start;
+        Personal = PersonalView;
     }
 
-    bool IsTransitioning() const { return TransitionStart.IsSet(); }
-    bool IsAtPersonalView() const { return IsTransitioning() && TransitionSeconds <= 0.; }
-
-    void AdvanceTransition(double DeltaSeconds)
+    FRegimentView Advance(const FRegimentView& Overview, const FVector& Origin, const battle::TerrainFieldBounds& Field,
+        double Wheel, FVector2D Movement, double DeltaSeconds)
     {
-        if (TransitionStart)
+        const auto& Start = Personal.Get(Overview);
+        DesiredZoom = FMath::Clamp(DesiredZoom - Wheel * .085, 0., 1.);
+        Zoom = FMath::Lerp(Zoom, DesiredZoom, 1. - FMath::Exp(-16. * DeltaSeconds));
+        if (FMath::IsNearlyEqual(Zoom, DesiredZoom, .0001))
+            Zoom = DesiredZoom;
+
+        // Ease the pullback so the first wheel step moves modestly from a close view.
+        const double Blend = Zoom * Zoom;
+        const FRotator Rotation = Blend == 0. ? Start.Rotation : Blend == 1. ? Overview.Rotation :
+            FQuat::Slerp(Start.Rotation.Quaternion(), Overview.Rotation.Quaternion(), Blend).Rotator();
+        const FVector Center = FMath::Lerp(Start.Location, Overview.Location, Blend);
+        if (!Movement.IsNearlyZero() || !PanOffset.IsNearlyZero())
         {
-            TransitionSeconds += DeltaSeconds;
-            if (TransitionSeconds >= PullbackSeconds)
-                TransitionStart.Reset();
+            const FRotator Heading(0., Rotation.Yaw, 0.);
+            const FVector Offset = Heading.RotateVector(
+                FVector(Movement.Y, Movement.X, 0.).GetClampedToMaxSize(1.));
+            const double Speed = FMath::Lerp(350., FMath::Max(1800., 1.15 * (Overview.Location.Z - Start.Location.Z)), Blend);
+            const FVector Next = Center + PanOffset + Offset * (Speed * FMath::Min(DeltaSeconds, .1));
+            const double HalfWidth = Field.half_width_m * 100.;
+            const double HalfHeight = Field.half_height_m * 100.;
+            PanOffset = FVector(
+                FMath::Clamp(Next.X, FMath::Min(Center.X, Origin.X - HalfWidth), FMath::Max(Center.X, Origin.X + HalfWidth)),
+                FMath::Clamp(Next.Y, FMath::Min(Center.Y, Origin.Y - HalfHeight), FMath::Max(Center.Y, Origin.Y + HalfHeight)),
+                Center.Z) - Center;
         }
+
+        return {Center + PanOffset, Rotation, FMath::Lerp(Start.FieldOfView, Overview.FieldOfView, float(Blend))};
     }
 
-    void Pan(const FRegimentView& Overview, const FVector& Origin, const battle::TerrainFieldBounds& Field,
-        FVector2D ScreenDirection, double DeltaSeconds)
-    {
-        if (IsTransitioning() || ScreenDirection.IsNearlyZero())
-            return;
-
-        const FRotator Heading(0., Overview.Rotation.Yaw, 0.);
-        const FVector ScreenOffset = Heading.RotateVector(
-            FVector(ScreenDirection.Y, ScreenDirection.X, 0.).GetClampedToMaxSize(1.));
-        const FVector Current = View(Overview).Location;
-        const double Speed = (Current.Z - Origin.Z) * .8;
-        const FVector Next = Current + ScreenOffset * Speed * FMath::Clamp(DeltaSeconds, 0., .1);
-        const double HalfWidth = Field.half_width_m * 100.;
-        const double HalfHeight = Field.half_height_m * 100.;
-        Location = FVector(FMath::Clamp(Next.X, Origin.X - HalfWidth, Origin.X + HalfWidth),
-            FMath::Clamp(Next.Y, Origin.Y - HalfHeight, Origin.Y + HalfHeight), Current.Z);
-    }
-
-    void Zoom(const FRegimentView& Overview, const FVector& Anchor, double HighestGroundZ, double Wheel)
-    {
-        const auto Current = View(Overview).Location;
-        const double Scale = FMath::Pow(.78, FMath::Clamp(Wheel, -10., 10.));
-        const double DesiredZ = Anchor.Z + (Current.Z - Anchor.Z) * Scale;
-        if (DesiredZ >= Overview.Location.Z - UE_KINDA_SMALL_NUMBER)
-        {
-            Reset();
-            return;
-        }
-        constexpr double GroundClearance = 400.;
-        const double MinZ = FMath::Min(Overview.Location.Z, FMath::Max(HighestGroundZ, Anchor.Z) + GroundClearance);
-        const double RayScale = (FMath::Max(DesiredZ, MinZ) - Anchor.Z) / (Current.Z - Anchor.Z);
-        Location = Anchor + (Current - Anchor) * RayScale;
-    }
-
-    void Reset()
-    {
-        Location.Reset();
-        TransitionStart.Reset();
-        TransitionSeconds = 0.;
-    }
+    bool IsAtPersonalView() const { return Personal.IsSet() && Zoom == 0. && PanOffset.IsNearlyZero(); }
+    void Reset() { *this = {}; }
 
 private:
-    static constexpr double PullbackSeconds = .6;
-    TOptional<FVector> Location;
-    TOptional<FRegimentView> TransitionStart;
-    double TransitionSeconds = 0.;
+    TOptional<FRegimentView> Personal;
+    double Zoom = 0.;
+    double DesiredZoom = 0.;
+    FVector PanOffset = FVector::ZeroVector;
 };
 
 inline double RegimentMetersPerHorizontalPixel(double Depth, float FieldOfView, int32 ViewWidth)

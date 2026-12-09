@@ -178,8 +178,18 @@ UnitId ResolveTimeCast(World &w, MagicCastState &cast, const BookSpellSpec &book
         figure->pose = {*position, death_pose.yaw};
         if (figure->time_skiff)
             figure->pose.position.z = FlightHeight(FlightAltitude::Low);
-        if (!figure->regiment)
+        if (figure->dragon_body_wound_limit && regiment) {
+            // The lone dragon's regiment still has its last flight pose after the fall.
+            regiment->pose = regiment->slots.front() = figure->slot = figure->pose;
+            regiment->flight_altitude = FlightAltitude::Ground;
+            regiment->manual_flight_control = false;
+            regiment->route.clear();
+            regiment->waypoint = 0;
+            regiment->march_lane.reset();
+            regiment->decision_tick = regiment->decision_until = 0;
+        } else if (!figure->regiment) {
             figure->slot = figure->pose;
+        }
         figure->ready_tick = now;
         figure->ranged_ready_tick = figure->ranged_attack ? now : 0;
         figure->magic_mana_adjustment = spent_crystals;

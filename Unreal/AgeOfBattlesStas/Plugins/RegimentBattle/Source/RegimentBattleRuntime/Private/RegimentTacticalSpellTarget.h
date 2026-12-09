@@ -6,6 +6,7 @@
 #include "Math/Box.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/Optional.h"
+#include "Templates/Function.h"
 #include "battle/Formation.h"
 #include "battle/Magic.h"
 #include "battle/Navigation.h"
@@ -29,14 +30,19 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
                 if (const auto* Unit = battle::FindUnit(World, Pending.caster); Unit && Unit->alive)
                     Visit(*Unit, true);
     }
+    else if (Spell == battle::SpellKind::BookTimeReturn)
+    {
+        for (const auto& Unit : World.units)
+            if (battle::IsTimeReturnTarget(World, Unit))
+                Visit(Unit, true);
+    }
     else if (IsHeroTarget(Kind))
     {
-        const bool bSelectLiving = Spell != battle::SpellKind::BookTimeReturn;
         for (const auto& Officer : World.officers)
-            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive == bSelectLiving)
+            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive)
                 Visit(*Unit, true);
         for (const auto& Unit : World.units)
-            if (Unit.alive == bSelectLiving && battle::IsElephant(Unit.platform))
+            if (Unit.alive && battle::IsElephant(Unit.platform))
                 Visit(Unit, true);
     }
     else if (Kind == Target::FallenAlly)
@@ -64,7 +70,8 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
 
 template <typename LocateFigure>
 const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World, battle::SpellKind Spell,
-    const FVector& Origin, const FVector& Ray, const TOptional<FVector>& Ground, LocateFigure Locate)
+    const FVector& Origin, const FVector& Ray, const TOptional<FVector>& Ground, LocateFigure Locate,
+    TFunction<FBox(const battle::UnitState&)> LocateCorpseBounds = {})
 {
     using Target = battle::SpellTarget;
     const auto* Profile = battle::FindSpellSpec(Spell);
@@ -77,21 +84,42 @@ const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World
     const battle::UnitState* Picked = nullptr;
     RegimentSpellTargets::ForEachFigure(World, Spell, Profile->target, [&](const battle::UnitState& Unit, bool)
     {
-        const auto Feet = Locate(Unit.pose.position);
-        const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
-        const bool bEngine = battle::IsSiegeEngine(Unit.platform);
-        const double Width = !Unit.alive ? 70. : bEngine || battle::IsElephant(Unit.platform) ? 105. : bMounted ? 68. : 42.;
-        const double Height = !Unit.alive ? 45. : bEngine ? 145. : battle::IsElephant(Unit.platform) ? 310. : bMounted ? 255. : 185.;
-        const FBox Body(Feet - FVector(Width, Width, 8.), Feet + FVector(Width, Width, Height));
+        FBox Body(ForceInit);
+        if (!Unit.alive && LocateCorpseBounds)
+            Body = LocateCorpseBounds(Unit);
+        if (!Body.IsValid)
+        {
+            const auto Feet = Locate(Unit.pose.position);
+            const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
+            const bool bEngine = battle::IsSiegeEngine(Unit.platform);
+            const double Width = !Unit.alive ? 70. : bEngine || battle::IsElephant(Unit.platform) ? 105. : bMounted ? 68. : 42.;
+            const double Height = !Unit.alive ? 45. : bEngine ? 145. : battle::IsElephant(Unit.platform) ? 310. : bMounted ? 255. : 185.;
+            Body = FBox(Feet - FVector(Width, Width, 8.), Feet + FVector(Width, Width, Height));
+        }
         if (Body.IsInsideOrOn(Origin))
             return;
-        const double Reach = FMath::Min(Closest, FVector::Dist(Origin, Feet) + (Width + Height));
+        // The box intersection reports its fraction as a float, even for double-precision rays.
+        constexpr double DepthTolerance = .01;
+        const bool bCompareDragonCorpses = Picked && !Picked->alive && Picked->dragon_body_wound_limit &&
+            !Unit.alive && Unit.dragon_body_wound_limit;
+        const double HitLimit = bCompareDragonCorpses ? FMath::Min(GroundDistance, Closest + DepthTolerance) : Closest;
+        const double Reach = FMath::Min(HitLimit, FVector::Dist(Origin, Body.GetCenter()) + Body.GetExtent().Size());
         FVector Hit, Normal;
         float Fraction = 0.f;
-        if (FMath::LineExtentBoxIntersection(Body, Origin, Origin + Direction * Reach,
-            FVector::ZeroVector, Hit, Normal, Fraction) && Fraction * Reach < Closest)
+        if (!FMath::LineExtentBoxIntersection(Body, Origin, Origin + Direction * Reach,
+            FVector::ZeroVector, Hit, Normal, Fraction))
+            return;
+        const double Depth = Fraction * Reach;
+        if (Depth >= GroundDistance)
+            return;
+        const bool bEqualDragonDepth = bCompareDragonCorpses && FMath::IsNearlyEqual(Depth, Closest, DepthTolerance);
+        const bool bPreferred = bEqualDragonDepth
+            ? FVector::DistSquared2D(Hit, Locate(Unit.pose.position)) <
+                FVector::DistSquared2D(Hit, Locate(Picked->pose.position))
+            : Depth < Closest;
+        if (bPreferred)
         {
-            Closest = Fraction * Reach;
+            Closest = Depth;
             Picked = &Unit;
         }
     });

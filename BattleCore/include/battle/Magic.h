@@ -67,6 +67,7 @@ SpellCastPreview PreviewSpellCast(const World &, UnitId, SpellKind, SpellBoost =
                                  int additional_range_mana = 0);
 bool SpellCanTargetHero(SpellKind);
 bool SpellTargetsIndividual(SpellKind);
+bool IsTimeReturnTarget(const World &, const UnitState &);
 bool IsInTimeCorridor(const World &, RegimentId);
 bool IsTimeSuspended(const World &, RegimentId, UnitId = {});
 // Finalize returned casualties after a caller sets a terminal battle outcome.

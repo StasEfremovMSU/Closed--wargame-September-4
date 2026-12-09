@@ -4,6 +4,8 @@
 #include "Camera/CameraTypes.h"
 #include "Math/RotationMatrix.h"
 #include "RegimentBattleGround.h"
+#include "RegimentFallenPresentation.h"
+#include "RegimentFantasyCreatures.h"
 #include "RegimentTacticalCamera.h"
 #include "RegimentTacticalSpellTarget.h"
 #include "SceneView.h"
@@ -251,6 +253,76 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalDragonReturnTest, "RegimentBattle.Presentation.TacticalDragonReturn",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTacticalDragonReturnTest::RunTest(const FString&)
+{
+    battle::World World;
+    World.units.resize(4);
+    auto& Sorceress = World.units[0];
+    Sorceress.id = {1};
+    auto& Officer = World.officers.emplace_back(battle::OfficerSpec{{1}, Sorceress.id});
+    Officer.magic_school = battle::MagicSchool::Time;
+    Officer.time_mana_crystals = 30;
+
+    for (int32 Index = 1; Index < 4; ++Index)
+    {
+        auto& Regiment = World.regiments.emplace_back();
+        Regiment.id = {uint64(Index)};
+        Regiment.team = Index % 2;
+        auto& Unit = World.units[Index];
+        Unit.id = {uint64(Index + 1)};
+        Unit.regiment = Regiment.id;
+        Unit.pose.position.x = Index * 15.f;
+        Unit.dragon_body_wound_limit = Index == 1 ? 4 : Index == 2 ? 3 : 0;
+        Unit.alive = false;
+    }
+
+    constexpr auto Return = battle::SpellKind::BookTimeReturn;
+    const auto FeetAt = [](battle::Vec3 Point) { return FVector(Point.x, Point.y, Point.z) * 100.; };
+    const auto CorpseBounds = [&](const battle::UnitState& Unit)
+    {
+        using Creature = ERegimentFantasyCreature;
+        if (!Unit.dragon_body_wound_limit)
+            return FBox(ForceInit);
+        const auto Bounds = BuildRegimentFallenCreature(
+            Unit.dragon_body_wound_limit == 4 ? Creature::FireDragon : Creature::IceDragon).Bounds;
+        return Bounds.TransformBy(RegimentGroundedFallenPose(Bounds, FeetAt(Unit.pose.position), FQuat::Identity,
+            FVector::OneVector));
+    };
+    const auto PointAt = [&](const battle::UnitState& Unit, FVector Offset = FVector::ZeroVector)
+    {
+        const auto Point = FeetAt(Unit.pose.position) + Offset;
+        return RegimentSpellTargetFigureRay(World, Return, Point + FVector(0., 0., 1200.),
+            FVector::DownVector, Point, FeetAt, CorpseBounds);
+    };
+    for (int32 Index : {1, 2})
+    {
+        auto& Dragon = World.units[Index];
+        const auto* Figure = PointAt(Dragon);
+        TestTrue(TEXT("A Return ray picks the exact dragon corpse on either side"), Figure == &Dragon);
+        TestTrue(TEXT("Return can pick the dragon's wing outside a human corpse's footprint"),
+            PointAt(Dragon, FVector(0., 250., 0.)) == &Dragon);
+        const auto Cast = RegimentTacticalSpellTarget(World, Sorceress, Return, Dragon.pose.position, .25f);
+        TestTrue(TEXT("A ground click confirms Return on the dragon corpse"), Cast && Cast->target == Dragon.id);
+        Dragon.alive = true;
+        TestNull(TEXT("A returned living dragon is no longer a corpse target"), PointAt(Dragon));
+        Dragon.alive = false;
+        Dragon.time_returned = true;
+        TestNull(TEXT("A dragon which has already returned is excluded after its next death"), PointAt(Dragon));
+    }
+    TestNull(TEXT("Return does not select an ordinary dead soldier"), PointAt(World.units[3]));
+
+    auto& FireDragon = World.units[1];
+    auto& IceDragon = World.units[2];
+    FireDragon.time_returned = IceDragon.time_returned = false;
+    IceDragon.pose.position = FireDragon.pose.position + battle::Vec3{0.f, 2.5f, 0.f};
+    TestTrue(TEXT("A Return click through overlapping dragon bounds picks the closer body"),
+        PointAt(IceDragon) == &IceDragon && PointAt(FireDragon) == &FireDragon);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalSpellZoomTest, "RegimentBattle.Presentation.TacticalSpellZoom",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -262,29 +334,42 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
     const auto Overview = RegimentOrderOverviewView(Origin, Field, {}, double(Rect.Width()) / Rect.Height());
     {
         FRegimentSpellTargetCamera Camera;
-        const FRegimentView CasterView{Origin + FVector(50., 2800., 400.), FRotator(-20., 45., 0.)};
-        Camera.BeginTransition(CasterView);
-        const auto Start = Camera.View(Overview);
-        TestTrue(TEXT("Targeting starts at the current officer view"),
-            Start.Location.Equals(CasterView.Location) && Start.Rotation.Equals(CasterView.Rotation));
-        TestTrue(TEXT("The opening starts the automatic pullback"), Camera.IsTransitioning());
-        Camera.AdvanceTransition(.3);
-        const auto Halfway = Camera.View(Overview);
-        TestTrue(TEXT("The pullback blends location and rotation before arriving"),
-            Halfway.Location.Equals(FMath::Lerp(CasterView.Location, Overview.Location, .5), .01) &&
-            !Halfway.Rotation.Equals(CasterView.Rotation) && !Halfway.Rotation.Equals(Overview.Rotation));
-        Camera.AdvanceTransition(.3);
-        TestTrue(TEXT("The pullback reaches the tactical projection in .6 seconds"),
-            !Camera.IsTransitioning() && Camera.View(Overview).Location.Equals(Overview.Location) &&
-            Camera.View(Overview).Rotation.Equals(Overview.Rotation));
-        Camera.Pan(Overview, Origin, Field, FVector2D(1., 1.), .1);
-        const auto Panned = Camera.View(Overview).Location;
+        const FRegimentView CasterView{Origin + FVector(50., 2800., 400.), FRotator(-20., 45., 0.), 72.f};
+        Camera.Begin(CasterView);
+        FRegimentView Waiting = Camera.Advance(Overview, Origin, Field, 0., FVector2D::ZeroVector, 0.);
+        for (int32 Frame = 0; Frame < 90; ++Frame)
+            Waiting = Camera.Advance(Overview, Origin, Field, 0., FVector2D::ZeroVector, 1. / 60.);
+        TestTrue(TEXT("Waiting to aim preserves the caster camera without input"),
+            Camera.IsAtPersonalView() && Waiting.Location.Equals(CasterView.Location) &&
+            Waiting.Rotation.Equals(CasterView.Rotation) &&
+            Waiting.FieldOfView == CasterView.FieldOfView);
+        const auto Step = Camera.Advance(Overview, Origin, Field, -1., FVector2D::ZeroVector, .5);
+        TestTrue(TEXT("One wheel step pulls back only a short distance"),
+            !Camera.IsAtPersonalView() && Step.Location.Z > CasterView.Location.Z &&
+            Step.Location.Z < FMath::Lerp(CasterView.Location.Z, Overview.Location.Z, .05));
+        const auto Returned = Camera.Advance(Overview, Origin, Field, 1., FVector2D::ZeroVector, 1.);
+        TestTrue(TEXT("Reversing the wheel restores the exact caster view"),
+            Camera.IsAtPersonalView() && Returned.Location.Equals(CasterView.Location) &&
+            Returned.Rotation.Equals(CasterView.Rotation) && Returned.FieldOfView == CasterView.FieldOfView);
+        const auto Far = Camera.Advance(Overview, Origin, Field, -12., FVector2D::ZeroVector, 1.);
+        TestTrue(TEXT("Scrolling all the way out reaches the tactical projection"),
+            Far.Location.Equals(Overview.Location) && Far.Rotation.Equals(Overview.Rotation));
+        const auto Panned = Camera.Advance(Overview, Origin, Field, 0., FVector2D(1., 1.), .1).Location;
         TestTrue(TEXT("Right and up pan along the projection axes at the same altitude"),
             Panned.X > Overview.Location.X && Panned.Y < Overview.Location.Y && Panned.Z == Overview.Location.Z);
+        FVector FarCorner;
         for (int32 Frame = 0; Frame < 180; ++Frame)
-            Camera.Pan(Overview, Origin, Field, FVector2D(1., 1.), .1);
-        TestTrue(TEXT("Panning remains within field limits"), Camera.View(Overview).Location.Equals(
+            FarCorner = Camera.Advance(Overview, Origin, Field, 0., FVector2D(1., 1.), .1).Location;
+        TestTrue(TEXT("Panning remains within field limits"), FarCorner.Equals(
             FVector(Origin.X + Field.half_width_m * 100., Origin.Y - Field.half_height_m * 100., Overview.Location.Z)));
+
+        const FRegimentView Outside{Origin + FVector(Field.half_width_m * 100. + 300., 0., 400.), FRotator::ZeroRotator};
+        Camera.Begin(Outside);
+        const auto Outward = Camera.Advance(Overview, Origin, Field, 0., FVector2D(0., 1.), .1);
+        const auto Inward = Camera.Advance(Overview, Origin, Field, 0., FVector2D(0., -1.), .1);
+        TestTrue(TEXT("Panning an outside caster camera enters the field without snapping to its boundary"),
+            Outward.Location.Equals(Outside.Location) && Inward.Location.X < Outside.Location.X &&
+            Inward.Location.X > Origin.X + Field.half_width_m * 100.);
     }
     const auto ProjectionAt = [&](const FRegimentView& View)
     {
@@ -334,19 +419,17 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
         const auto& Caster = World.units.front();
         const FRegimentView PersonalView{Origin + FVector(-200, 400, 290), FRotator(-6, 8, 0), 72.f};
         FRegimentSpellTargetCamera Camera;
-        Camera.BeginTransition(PersonalView);
-        const auto Initial = Camera.View(Overview);
+        Camera.Begin(PersonalView);
+        const auto Initial = Camera.Advance(Overview, Origin, Field, 0., FVector2D::ZeroVector, 1.);
         TestTrue(TEXT("Preparing a spell retains the exact position, orientation and FOV of the personal view"),
             Initial.Location.Equals(PersonalView.Location) && Initial.Rotation.Equals(PersonalView.Rotation) &&
             Initial.FieldOfView == PersonalView.FieldOfView);
 
-        Camera.AdvanceTransition(.24);
-        const auto Partial = Camera.View(Overview);
+        const auto Partial = Camera.Advance(Overview, Origin, Field, -7., FVector2D::ZeroVector, .24);
         TestTrue(TEXT("Pullback interpolates altitude and field of view"),
             Partial.Location.Z > PersonalView.Location.Z && Partial.Location.Z < Overview.Location.Z &&
             Partial.FieldOfView > PersonalView.FieldOfView && Partial.FieldOfView < Overview.FieldOfView);
-        Camera.AdvanceTransition(.4);
-        const auto Far = Camera.View(Overview);
+        const auto Far = Camera.Advance(Overview, Origin, Field, -5., FVector2D::ZeroVector, 1.);
 
         for (const auto& View : {Initial, Partial, Far})
         {
@@ -368,20 +451,13 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
                 Hit && Hit->regiment == Regiment.id);
         }
 
-        Camera.Pan(Overview, Origin, Field, {1., 1.}, .12);
-        const auto Panned = Camera.View(Overview);
+        const auto Panned = Camera.Advance(Overview, Origin, Field, 0., {1., 1.}, .12);
         TestTrue(TEXT("Movement pans the overview along its screen axes without changing height"),
             Panned.Location.X > Far.Location.X + 1. && Panned.Location.Y < Far.Location.Y - 1. &&
             FMath::IsNearlyEqual(Panned.Location.Z, Far.Location.Z, 1.));
-        FVector2D BeforeZoom, AfterZoom;
-        TestTrue(TEXT("The wheel anchor projects in the panned view"),
-            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Panned), BeforeZoom));
-        Camera.Zoom(Overview, Target, Origin.Z, 3.);
-        const auto Near = Camera.View(Overview);
-        TestTrue(TEXT("The wheel zoom holds the battlefield point under the cursor"),
-            Near.Location.Z < Panned.Location.Z &&
-            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Near), AfterZoom) &&
-            BeforeZoom.Equals(AfterZoom, .01));
+        const auto Near = Camera.Advance(Overview, Origin, Field, 3., FVector2D::ZeroVector, 1.);
+        TestTrue(TEXT("Scrolling in brings the panned camera closer to the battlefield"),
+            Near.Location.Z < Panned.Location.Z && Near.Location.Z > PersonalView.Location.Z);
         const FVector LandingPoint = Origin + FVector(1800, -550, 0);
         FVector2D LandingPixel;
         TestTrue(TEXT("The destination projects in the same zoomed view"),
@@ -396,13 +472,11 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
             Ground && FMath::IsNearlyEqual(Ground->pose.position.x, float(Landing->X)) &&
             FMath::IsNearlyEqual(Ground->pose.position.y, float(Landing->Y)));
 
-        Camera.Zoom(Overview, Target, Origin.Z, -3.);
-        TestTrue(TEXT("Wheel out returns to the complete overview"), Camera.View(Overview).Location.Equals(Overview.Location));
-        Camera.Zoom(Overview, Target, Origin.Z, 40.);
-        TestTrue(TEXT("Extreme zoom preserves terrain clearance"), Camera.View(Overview).Location.Z >= Origin.Z + 400.);
-        Camera.BeginTransition(PersonalView);
+        const auto FarAgain = Camera.Advance(Overview, Origin, Field, -3., FVector2D::ZeroVector, 1.);
+        TestTrue(TEXT("Wheel out returns to the panned overview"), FarAgain.Location.Equals(Panned.Location));
+        Camera.Begin(PersonalView);
         TestTrue(TEXT("Leaving targeting clears pan and zoom for the next spell"),
-            Camera.View(Overview).Location.Equals(PersonalView.Location));
+            Camera.Advance(Overview, Origin, Field, 0., FVector2D::ZeroVector, 1.).Location.Equals(PersonalView.Location));
     }
     return !HasAnyErrors();
 }

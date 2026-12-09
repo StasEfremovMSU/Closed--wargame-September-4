@@ -212,6 +212,69 @@ TEST_CASE("combat.magic_time_return_revives_an_officer_once") {
     CHECK_FALSE(CanTargetSpell(world, TimeCast(SpellKind::BookTimeReturn, {}, {1})));
 }
 
+TEST_CASE("combat.magic_time_return_restores_each_dragon_at_its_corpse") {
+    uint8_t torso_limit{};
+    SUBCASE("ice dragon") { torso_limit = 3; }
+    SUBCASE("fire dragon") { torso_limit = 4; }
+
+    auto scenario = TimeDuel();
+    auto &flight = scenario.regiments.emplace_back();
+    flight.id = {3};
+    flight.pose = {{-10.f, 18.f, 0.f}, .25f};
+    flight.flight_capable = true;
+    flight.autonomous_single_figure = true;
+    auto &spec = scenario.units.emplace_back();
+    spec.id = {6};
+    spec.regiment = flight.id;
+    spec.pose = flight.pose;
+    spec.health = 100.f;
+    spec.dragon_body_wound_limit = torso_limit;
+
+    auto built = CreateWorld(scenario, 101);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &dragon = *FindUnit(world, {6});
+    auto &regiment = *FindRegiment(world, {3});
+    regiment.flight_altitude = FlightAltitude::High;
+    regiment.manual_flight_control = true;
+    regiment.pose.position.z = FlightHeight(FlightAltitude::High);
+    dragon.pose.position = {-14.f, 15.f, regiment.pose.position.z};
+    dragon.dragon_wounds.torso = torso_limit - 1;
+
+    REQUIRE(AcquireControl(world, {5}) == Status::Ok);
+    const auto returning = TimeCast(SpellKind::BookTimeReturn, {}, dragon.id);
+    CHECK_FALSE(CanTargetSpell(world, returning));
+    ApplyMagicLethalHit(world, {3}, dragon);
+    REQUIRE_FALSE(dragon.alive);
+    REQUIRE(regiment.units.empty());
+    const Pose corpse = dragon.pose;
+    REQUIRE(corpse.position == Vec3{-14.f, 15.f, 0.f});
+
+    REQUIRE(CanTargetSpell(world, returning));
+    Cast(world, returning);
+    REQUIRE(dragon.alive);
+    CHECK(dragon.time_returned);
+    CHECK(dragon.health == 1.f);
+    CHECK(dragon.dragon_wounds == DragonWounds{});
+    CHECK(dragon.pose == corpse);
+    CHECK(dragon.slot == corpse);
+    CHECK(regiment.pose == corpse);
+    CHECK(regiment.flight_altitude == FlightAltitude::Ground);
+    CHECK_FALSE(regiment.manual_flight_control);
+    CHECK(regiment.units == std::vector<UnitId>{dragon.id});
+    CHECK(regiment.slots == std::vector<Pose>{corpse});
+    CHECK(Restore(nlohmann::json(Capture(world)).get<Snapshot>()));
+
+    ExpireTimeReturns(world);
+    CHECK(dragon.alive);
+    world.outcome = BattleOutcome::Victory;
+    world.winner_team = 0;
+    ExpireTimeReturns(world);
+    CHECK_FALSE(dragon.alive);
+    CHECK(regiment.units.empty());
+    CHECK_FALSE(CanTargetSpell(world, returning));
+}
+
 TEST_CASE("combat.magic_time_return_restores_a_fallen_circle_mage_independently") {
     auto scenario = TimeDuel();
     RegimentSpec circle;

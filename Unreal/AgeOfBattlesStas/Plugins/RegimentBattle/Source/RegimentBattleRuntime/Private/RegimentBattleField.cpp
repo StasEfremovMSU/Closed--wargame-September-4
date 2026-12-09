@@ -1227,7 +1227,12 @@ struct FCreatureMeshBatch : FAncientMeshBatch
         for (auto& Section : Sections)
             Section.Present(Owner, Parent, Blue, Orange);
     }
-    void Destroy() const { for (const auto& Section : Sections) Section.Destroy(); }
+    void Destroy() const
+    {
+        FAncientMeshBatch::Destroy();
+        for (const auto& Section : Sections)
+            Section.Destroy();
+    }
 };
 
 struct FHistoricalOutfitBatch
@@ -1766,6 +1771,8 @@ struct FRegimentBattleSession
     TOptional<ERegimentPlayerOrder> PlotOrder;
     std::optional<battle::Command> SpellDestinationTarget;
     FRegimentSpellTargetCamera SpellTargetCamera;
+    TOptional<EAspectRatioAxisConstraint> SpellTargetPersonalAspectConstraint;
+    bool bSpellTargeting = false;
     float SpellTargetWheel = 0.f;
     FVector2D SpellTargetMovement = FVector2D::ZeroVector;
     TOptional<battle::Vec3> DragAnchor;
@@ -1857,6 +1864,7 @@ struct FRegimentBattleSession
     TMap<battle::BattlePlatform, FAncientMeshBatch> Platforms;
     TMap<battle::BattlePlatform, FAnimatedPlatformBatch> PlatformIdle;
     TMap<ERegimentFantasyCreature, FCreatureMeshBatch> FantasyCreatures;
+    TArray<battle::UnitId> DragonFigures;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FantasyCrews;
     FAncientMeshBatch FieldGunTrain[int32(RegimentFieldGun::ETrainVehicle::Count)];
     FAnimatedPlatformBatch FieldGunTrainIdle[int32(RegimentFieldGun::ETrainVehicle::Count)];
@@ -1909,6 +1917,17 @@ struct FRegimentBattleSession
         FVector Normal;
         uint64 Tick;
         double HeightCm;
+
+        double Progress(double CurrentTick) const
+        {
+            constexpr double DropDurationTicks = .75 * FRegimentBattlePlayback::StepsPerSecond;
+            return FMath::Clamp((CurrentTick - double(Tick)) / DropDurationTicks, 0., 1.);
+        }
+
+        FVector Location(double Progress) const
+        {
+            return Landing + FVector(0., 0., HeightCm * (1. - Progress * Progress));
+        }
     };
     TMap<uint64, FWallFall> WallFalls;
     FRegimentFallenArchive FallenArchive;
@@ -2149,6 +2168,15 @@ struct FRegimentBattleSession
         RegimentMagicRing::SamplePhases(MagicRingCues, Simulation.tick, Fraction);
     }
 
+    void SetSpellTargeting(bool bActive)
+    {
+        bSpellTargeting = bActive;
+        if (auto* Modifier = MagicRingCamera.Get())
+            Modifier->SetSpellTargeting(bActive);
+        if (auto* Kick = ArtilleryKick.Get())
+            Kick->SetSpellTargeting(bActive);
+    }
+
     void UpdateMagicRingFeedback(UWorld& World)
     {
         const bool bPaused = Playback.IsPaused();
@@ -2166,7 +2194,10 @@ struct FRegimentBattleSession
                 MagicRingCamera = Cast<URegimentMagicRingCamera>(
                     Controller->PlayerCameraManager->AddNewCameraModifier(URegimentMagicRingCamera::StaticClass()));
         if (auto* Modifier = MagicRingCamera.Get())
+        {
+            Modifier->SetSpellTargeting(bSpellTargeting);
             Modifier->SetFeedback(MagicRingFeedback, ArtilleryKick.Get());
+        }
     }
 
     void PresentMagicRing()
@@ -2894,7 +2925,9 @@ struct FRegimentBattleSession
                 const bool bRaised = Cast != Simulation.magic_casts.end() &&
                     (Cast->spell == battle::SpellKind::GraveRaise || Cast->spell == battle::SpellKind::BookGraveRaiseCommander) &&
                     Event.hit && Affected && Affected->alive;
-                if (bRaised)
+                const bool bReturned = Cast != Simulation.magic_casts.end() &&
+                    Cast->spell == battle::SpellKind::BookTimeReturn && Event.hit && Affected && Affected->alive;
+                if (bRaised || bReturned)
                 {
                     if (auto* Body = Fallen.Find(Affected->id.value))
                         Body->Components.DestroyFigure();
@@ -3126,7 +3159,10 @@ struct FRegimentBattleSession
                             ArtilleryKick = Cast<URegimentArtilleryCameraKick>(
                                 Controller->PlayerCameraManager->AddNewCameraModifier(URegimentArtilleryCameraKick::StaticClass()));
                         if (auto* Kick = ArtilleryKick.Get())
+                        {
+                            Kick->SetSpellTargeting(bSpellTargeting);
                             Kick->KickFrom(WorldLocation(Source->pose.position, Origin));
+                        }
                     }
                 if (Source && !battle::UsesGunpowder(Source->ranged_weapon) &&
                     Event.reason != battle::FieldGunCanisterReason)
@@ -3780,16 +3816,69 @@ struct FRegimentBattleSession
             !FallenProxies[0].GetBodies().IsEmpty() || !FallenProxies[1].GetBodies().IsEmpty();
     }
 
+    FTransform FallenDragonPose(const battle::UnitState& Unit, const FBox& Bounds, const FVector& Origin) const
+    {
+        auto Location = WorldLocation(Unit.pose.position, Origin);
+        auto Normal = Unit.pose.position.z > .15f ? FVector::UpVector : FallenGroundNormal(Location, Origin);
+        if (const auto* Drop = WallFalls.Find(Unit.id.value))
+        {
+            const double Progress = Drop->Progress(double(Simulation.tick) + PostBattleTicks);
+            if (Progress < 1.)
+            {
+                Location = Drop->Location(Progress);
+                Normal = FVector::UpVector;
+            }
+        }
+        return RegimentGroundedFallenPose(Bounds, Location, FQuat(FVector::UpVector, Unit.pose.yaw),
+            FVector::OneVector, Normal);
+    }
+
+    FBox FallenDragonBounds(const battle::UnitState& Unit, const FVector& Origin) const
+    {
+        if (Unit.dragon_body_wound_limit)
+            if (const auto Creature = FantasyCreature(Unit))
+                if (const auto* Batch = FantasyCreatures.Find(*Creature); Batch && Batch->Mesh)
+                {
+                    const auto Bounds = Batch->Mesh->GetBounds().GetBox();
+                    return Bounds.TransformBy(FallenDragonPose(Unit, Bounds, Origin));
+                }
+        return FBox(ForceInit);
+    }
+
+    void PresentFallenDragons(AActor& Owner, const FVector& Origin, UMaterialInterface* Blue, UMaterialInterface* Orange)
+    {
+        if (DragonFigures.IsEmpty())
+            return;
+        for (auto& Entry : FantasyCreatures)
+            Entry.Value.FAncientMeshBatch::Reset();
+        // Dragon corpses follow the simulation instead of the temporary corpse budget.
+        for (const auto Id : DragonFigures)
+        {
+            const auto* Unit = battle::FindUnit(Simulation, Id);
+            if (!Unit || Unit->alive || PendingDemonDeaths.Contains(Id.value))
+                continue;
+            const auto Creature = FantasyCreature(*Unit);
+            auto* Batch = Creature ? FantasyCreatures.Find(*Creature) : nullptr;
+            if (Batch && Batch->Mesh)
+            {
+                const int32 Side = battle::UnitTeam(Simulation, *Unit) == 0 ? 0 : 1;
+                Batch->Batches[Side].Transforms.Add(FallenDragonPose(*Unit, Batch->Mesh->GetBounds().GetBox(), Origin));
+            }
+        }
+        for (auto& Entry : FantasyCreatures)
+            Entry.Value.FAncientMeshBatch::Present(Owner, *Owner.GetRootComponent(), Blue, Orange);
+    }
+
     void PresentFallen(AActor& Owner, const FPresentationCamera* Camera, const FVector& Origin,
         UMaterialInterface* Blue, UMaterialInterface* Orange, UMaterialInterface* PartMaterial)
     {
         PresentFieldGunWrecks(Owner, Camera, Origin, Blue, Orange);
+        PresentFallenDragons(Owner, Origin, Blue, Orange);
         for (auto It = WallFalls.CreateIterator(); It; ++It)
         {
             const auto& Drop = It.Value();
-            constexpr double SiegeCollapseTicks = .75 * FRegimentBattlePlayback::StepsPerSecond;
-            const double Progress = FMath::Clamp((double(Simulation.tick) - double(Drop.Tick) + PostBattleTicks) / SiegeCollapseTicks, 0., 1.);
-            const auto Location = Drop.Landing + FVector(0., 0., Drop.HeightCm * (1. - Progress * Progress));
+            const double Progress = Drop.Progress(double(Simulation.tick) + PostBattleTicks);
+            const auto Location = Drop.Location(Progress);
             const auto Normal = Progress < 1. ? FVector::UpVector : Drop.Normal;
             if (auto* Fall = Fallen.Find(It.Key()))
             {
@@ -4601,6 +4690,8 @@ bool ARegimentBattleField::StartBattle()
             ++(Side == 0 ? HudState.BlueStarting : HudState.OrangeStarting);
         const auto Creature = Session->FantasyCreature(Unit);
         const auto Crew = Session->FantasyCrew(Unit, Side);
+        if (Creature && Unit.dragon_body_wound_limit)
+            Session->DragonFigures.Add(Unit.id);
         if (Creature && !Session->FantasyCreatures.Contains(*Creature))
             Session->FantasyCreatures.Add(*Creature).CreateCreature(*this, *Creature, BaseMaterial);
         if (Crew && !Session->FantasyCrews.Contains(*Crew))
@@ -7079,12 +7170,25 @@ void ARegimentBattleField::SelectOfficerSpell(battle::SpellKind Spell)
 
     if (OfficerCommandsOpen())
         OfficerInput.ToggleCommands(false);
-    if (const auto* Controller = GetWorld()->GetFirstPlayerController(); Controller && OfficerCamera.IsValid())
+    if (const auto* Controller = GetWorld()->GetFirstPlayerController())
     {
         const auto Current = PlayerPresentationCamera(Controller, false);
-        Session->SpellTargetCamera.BeginTransition({Current.Location, Current.Rotation, Current.FieldOfView});
+        Session->SpellTargetCamera.Begin({Current.Location, Current.Rotation, Current.FieldOfView});
+        if (const auto* Camera = OfficerCamera.Get())
+        {
+            const auto* View = Camera->GetCameraComponent();
+            if (View->bOverrideAspectRatioAxisConstraint)
+                Session->SpellTargetPersonalAspectConstraint = EAspectRatioAxisConstraint(View->AspectRatioAxisConstraint);
+        }
+        else if (const auto* Manager = Controller->PlayerCameraManager.Get())
+        {
+            const auto& Constraint = Manager->GetCameraCacheView().AspectRatioAxisConstraint;
+            if (Constraint)
+                Session->SpellTargetPersonalAspectConstraint = EAspectRatioAxisConstraint(*Constraint);
+        }
     }
     PreparedSpell = Spell;
+    Session->SetSpellTargeting(true);
     OfficerHudState.PreparedMagic = MagicSpellName(Spell);
     OfficerHudState.PreparedSpellKind = Spell;
     OfficerHudState.PreparedOption = Spell == battle::SpellKind::BookTimeLoop
@@ -7296,7 +7400,8 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
         const bool bChoosingDestination = !bRequiresFigure && Session->SpellDestinationTarget.has_value();
         const auto* Figure = bChoosingDestination ? nullptr : RegimentSpellTargetFigureRay(
             World, Spell, RayOrigin, Ray, Ground,
-            [&](battle::Vec3 Point) { return Session->WorldLocation(Point, Origin); });
+            [&](battle::Vec3 Point) { return Session->WorldLocation(Point, Origin); },
+            [&](const battle::UnitState& Unit) { return Session->FallenDragonBounds(Unit, Origin); });
         if (Figure)
             Target = RegimentTacticalSpellTarget(World, *Caster, Spell, Figure->pose.position, 0.f, 0,
                 Boost, ExtraMana, RangeMana, Figure->id, OfficerHudState.PreparedOption);
@@ -7511,6 +7616,8 @@ void ARegimentBattleField::ClearPreparedMagic()
     {
         Session->SpellDestinationTarget.reset();
         Session->SpellTargetCamera.Reset();
+        Session->SpellTargetPersonalAspectConstraint.Reset();
+        Session->SetSpellTargeting(false);
         Session->SpellTargetWheel = 0.f;
         Session->SpellTargetMovement = FVector2D::ZeroVector;
     }
@@ -8836,39 +8943,21 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             {
                 auto& SpellCamera = Session->SpellTargetCamera;
                 const bool bWasPersonal = SpellCamera.IsAtPersonalView();
-                const float Wheel = Session->SpellTargetWheel;
+                TacticalView = SpellCamera.Advance(Overview, Origin, Bounds,
+                    Session->SpellTargetWheel, Session->SpellTargetMovement, DeltaSeconds);
                 Session->SpellTargetWheel = 0.f;
-                const FVector2D Pan = Session->SpellTargetMovement;
                 Session->SpellTargetMovement = FVector2D::ZeroVector;
-                if (!SpellCamera.IsTransitioning() && !FMath::IsNearlyZero(Wheel))
-                {
-                    const auto& Earthworks = Session->PalaepaphosEarthworks;
-                    const double HighestGroundZ = Origin.Z + (Hill ? Hill->height_m * CentimetersPerMeter : 0.) +
-                        (Earthworks.IsEmpty() ? 0. : RegimentPalaepaphosReliefLimitCm);
-                    const auto Current = SpellCamera.View(Overview);
-                    FVector Anchor(Current.Location.X, Current.Location.Y, Origin.Z);
-                    FVector RenderedOrigin, RayOrigin, Ray;
-                    FRotator RenderedRotation;
-                    Controller->GetPlayerViewPoint(RenderedOrigin, RenderedRotation);
-                    if (FMath::IsNearlyEqual(RenderedRotation.Pitch, Current.Rotation.Pitch, .1) &&
-                        Controller->DeprojectMousePositionToWorld(RayOrigin, Ray))
-                        if (const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, Hill,
-                            {Earthworks.GetData(), size_t(Earthworks.Num())});
-                            Ground && RegimentOrderOverviewCursor(*Ground, Origin, Bounds, RenderedOrigin.Z, Width))
-                            Anchor = *Ground;
-                    SpellCamera.Zoom(Overview, Anchor, HighestGroundZ, Wheel);
-                }
-                SpellCamera.Pan(Overview, Origin, Bounds, Pan, DeltaSeconds);
-                SpellCamera.AdvanceTransition(DeltaSeconds);
-                TacticalView = SpellCamera.View(Overview);
                 bOfficerPresentationDirty |= bWasPersonal != SpellCamera.IsAtPersonalView();
                 if (!SpellCamera.IsAtPersonalView())
                     TacticalView.Location.Z = FMath::Max(TacticalView.Location.Z,
                         Session->TerrainZAt(TacticalView.Location, Origin) + 85.);
             }
 
-            View->bOverrideAspectRatioAxisConstraint = !PreparedSpell || !Session->SpellTargetCamera.IsAtPersonalView();
-            View->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
+            const bool bAtSpellStart = PreparedSpell && Session->SpellTargetCamera.IsAtPersonalView();
+            const auto& PersonalConstraint = Session->SpellTargetPersonalAspectConstraint;
+            View->bOverrideAspectRatioAxisConstraint = !bAtSpellStart || PersonalConstraint.IsSet();
+            View->SetAspectRatioAxisConstraint(bAtSpellStart && PersonalConstraint
+                ? *PersonalConstraint : AspectRatio_MaintainXFOV);
             View->SetFieldOfView(TacticalView.FieldOfView);
             Camera->SetActorLocationAndRotation(TacticalView.Location, TacticalView.Rotation);
             if (auto* Blade = OfficerViewBlade.Get())
@@ -9820,7 +9909,8 @@ bool ARegimentBattleField::PresentFrame()
                     Deck->DestroyComponent();
                     Removed.Skiff.Reset();
                 }
-                if (!Session->FallenArchive.IsEnabled() && Removed.Death && Removed.Figure.IsValid() &&
+                const bool bDragon = Unit.dragon_body_wound_limit && Session->FantasyCreature(Unit);
+                if (!bDragon && !Session->FallenArchive.IsEnabled() && Removed.Death && Removed.Figure.IsValid() &&
                     (bAllRich || Session->Fallen.Num() < RichFallenLimit))
                 {
                     const auto& Rig = Session->Rigs[Session->FigureRole(Unit)];
@@ -9833,7 +9923,7 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 else
                 {
-                    if (!bTrainingTarget && Removed.Death &&
+                    if (!bDragon && !bTrainingTarget && Removed.Death &&
                         (!Session->FallenArchive.IsEnabled() || Unit.platform != battle::BattlePlatform::None ||
                             Session->FantasyCreature(Unit)))
                         Session->AddFallenProxy(*this, TimberMaterial ? TimberMaterial->GetMaterial() : nullptr,
@@ -11020,6 +11110,8 @@ bool ARegimentBattleField::PresentFrame()
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->FantasyCreatures)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    if (Simulation.tick == 0)
+        Session->PresentFallenDragons(*this, Origin, FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->FantasyCrews)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->StageSupplyWagons(Origin, bAllRich ? nullptr : &Session->LastPresentationCamera, ProxyIdleSeconds);

@@ -246,9 +246,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
     }
     if (cast.spell == SpellKind::BookTimeReturn) {
         const auto *fallen = FindUnit(w, cast.selected_unit);
-        const auto *group = fallen ? FindRegiment(w, fallen->regiment) : nullptr;
-        if (!fallen || fallen->alive || fallen->time_returned || !IsHero(w, *fallen) ||
-            (group && group->wall_detachment))
+        if (!fallen || !IsTimeReturnTarget(w, *fallen))
             return false;
         cast.target = fallen->regiment;
         return true;

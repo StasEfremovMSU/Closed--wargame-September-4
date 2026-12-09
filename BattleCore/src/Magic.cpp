@@ -1113,6 +1113,13 @@ bool IsInTimeCorridor(const World &w, RegimentId regiment) {
     });
 }
 
+bool IsTimeReturnTarget(const World &w, const UnitState &unit) {
+    if (unit.alive || unit.time_returned || (!unit.dragon_body_wound_limit && !IsHero(w, unit)))
+        return false;
+    const auto *regiment = FindRegiment(w, unit.regiment);
+    return !regiment || !regiment->wall_detachment;
+}
+
 bool IsTimeSuspended(const World &w, RegimentId regiment, UnitId unit) {
     if (w.magic_effects.empty())
         return false;
