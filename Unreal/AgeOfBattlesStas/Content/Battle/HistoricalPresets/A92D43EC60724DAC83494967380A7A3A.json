@@ -1,0 +1,184 @@
+{
+  "schema_version": 4,
+  "name": "Со-Лейл · Брод через Сухое море",
+  "terrain": "River",
+  "field": {
+    "width_m": 146,
+    "height_m": 104
+  },
+  "era": {
+    "id": "magical_medieval",
+    "version": 1,
+    "blue_faction": "orcs",
+    "orange_faction": "undead"
+  },
+  "regiment_tactics": true,
+  "risky_volley": false,
+  "direct_deployment": true,
+  "adaptive_battle": false,
+  "objective": {
+    "goal": "Crossing",
+    "time_limit_seconds": 480,
+    "crossing": 1,
+    "required_regiments": 2,
+    "crossing_team": 1
+  },
+  "briefing": "Проклятые выходят из Кровавых топей и идут вброд через Сухое море. Орочьи племена объединились и укрепили берег рвами и земляными валами. На этой карте показан участок обороны у центрального брода.\n\nВы командуете орками на западном берегу. Не дайте двум полкам Проклятых пройти через центральный брод до конца боя. Встречайте первые ряды у выхода из воды, держите лучников по обе стороны подхода и приберегите вторую линию для контратаки.",
+  "sources": [
+    "https://sites.google.com/physics.msu.ru/ringofrule/вики/значимые-сражения-new/нашествие-нежити-на-орков"
+  ],
+  "regiments": [
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -15,
+      "start_y": 0,
+      "formation_files": 8,
+      "swords": 48,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_veteran_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -21,
+      "start_y": -13,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 31,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -23,
+      "start_y": 13,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 30,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_veteran_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -37,
+      "start_y": 0,
+      "formation_files": 10,
+      "swords": 49,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -37,
+      "start_y": 28,
+      "formation_files": 8,
+      "swords": 34,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 17,
+      "start_y": 0,
+      "formation_files": 6,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 52,
+      "mounted": 0,
+      "infantry_profile": "undead_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 26,
+      "start_y": 12,
+      "formation_files": 6,
+      "swords": 49,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_zombies"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 30,
+      "start_y": -16,
+      "formation_files": 8,
+      "swords": 0,
+      "archers": 39,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 44,
+      "start_y": 0,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 52,
+      "mounted": 0,
+      "infantry_profile": "undead_veteran_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 47,
+      "start_y": 25,
+      "formation_files": 8,
+      "swords": 47,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 53,
+      "start_y": -25,
+      "formation_files": 8,
+      "swords": 48,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_plague_zombies"
+    }
+  ]
+}

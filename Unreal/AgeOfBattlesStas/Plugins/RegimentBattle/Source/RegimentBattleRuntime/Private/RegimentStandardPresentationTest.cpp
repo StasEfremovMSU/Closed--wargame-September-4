@@ -57,4 +57,33 @@ bool FRegimentNapoleonicStandardTest::RunTest(const FString&)
         Generic.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Paint; }));
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFantasyStandardTest, "RegimentBattle.Presentation.FantasyStandards",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFantasyStandardTest::RunTest(const FString&)
+{
+    TSet<ERegimentFieldStandard> Styles;
+    for (const TCHAR* Faction : {TEXT("humans"), TEXT("undead"), TEXT("orcs"), TEXT("elves")})
+    {
+        const auto Style = RegimentFieldStandard(TEXT("magical_medieval"), Faction);
+        Styles.Add(Style);
+        const auto Emblem = BuildRegimentFieldStandard(Style);
+        const auto Fallen = BuildRegimentFieldStandard(Style, true);
+        TestTrue(TEXT("Fantasy standard has visible geometry and a matching dropped pole"),
+            Emblem.Parts.Num() >= 4 && Fallen.Parts.Num() > Emblem.Parts.Num() && Fallen.Bounds.Min.Z < -100.);
+    }
+    TestEqual(TEXT("Each fantasy faction selects its own standard"), Styles.Num(), 4);
+    const auto Signum = BuildRegimentFieldStandard(RegimentFieldStandard(TEXT("magical_medieval"), TEXT("undead")));
+    TestTrue(TEXT("The signum has a narrow, upright profile centered on its shaft"),
+        Signum.Bounds.Min.X < 0 && Signum.Bounds.GetSize().X < 55. &&
+        Signum.Bounds.GetSize().Z > Signum.Bounds.GetSize().X * 1.5);
+    TestFalse(TEXT("The signum is rigid"), RegimentFieldStandardFlutters(ERegimentFieldStandard::Signum));
+    TestFalse(TEXT("The orc totem stays aligned with its shaft"),
+        RegimentFieldStandardFlutters(ERegimentFieldStandard::OrcTotem));
+    const auto Pennant = BuildRegimentFieldStandard(ERegimentFieldStandard::Elven);
+    TestTrue(TEXT("The elven finials extend the pennant past a conventional flag"),
+        Pennant.Bounds.GetSize().X > RegimentStandardClothWidth && Pennant.Bounds.GetSize().Z < RegimentStandardClothHeight);
+    return !HasAnyErrors();
+}
 #endif

@@ -6,6 +6,7 @@ inline constexpr std::string_view FieldGunCanisterReason = "field gun canister";
 inline constexpr std::string_view FieldGunRoundShotReason = "field gun round shot";
 inline constexpr std::string_view FieldGunRejectedReason = "field gun unavailable or target blocked";
 inline constexpr std::string_view OfficerArrowDodgeReason = "officer moved clear of arrow";
+inline constexpr std::string_view SiegeMantletImpactReason = "arrow struck siege mantlet";
 inline constexpr float FieldGunOfficerReachM = 14.f;
 inline constexpr float FieldGunSectorHalfAngle = Pi * .25f;
 enum class ManualFieldGunStatus : uint8_t {
@@ -31,6 +32,7 @@ enum class RegimentFireStatus : uint8_t {
     OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction
 };
 RegimentFireStatus AssessRegimentFireDirective(const World &, RegimentId);
+RegimentFireStatus AssessRegimentSiegeTarget(const World &, RegimentId, uint32_t segment);
 bool HasProjectileAmmunition(const World &, const UnitState &);
 enum class FireLaneMask : uint8_t { Clear, Cover, Terrain, Friendly, Melee, Risky };
 struct FireSectorSegment {

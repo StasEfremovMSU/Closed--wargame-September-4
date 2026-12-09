@@ -1,0 +1,307 @@
+#include "TestSupport.h"
+#include "JsonBindings.h"
+#include "../src/MagicRules.h"
+#include "battle/Combat.h"
+#include "battle/Control.h"
+#include "battle/FortressEquipment.h"
+#include "battle/MarchMission.h"
+#include "battle/Snapshot.h"
+#include "doctest.h"
+#include <map>
+
+using namespace battle;
+
+namespace {
+Scenario DaykanSiege(bool with_archers = true) {
+    auto scenario = test::Duel(12);
+    const MarchField field{360, 260};
+    const auto fort = MarchFortressLayout(field, MarchTerrain::EasternDaykan);
+    scenario.fortress = fort;
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.obstacles = MarchObstacles(MarchTerrain::EasternDaykan, field);
+    scenario.regiments[0].pose = {{-32.f, -35.f, 0.f}, Pi};
+    scenario.regiments[1].pose = {{-80.f, -35.f, 0.f}, 0.f};
+    for (auto &unit : scenario.units) {
+        unit.pose = unit.regiment == scenario.regiments[0].id ? scenario.regiments[0].pose : scenario.regiments[1].pose;
+        unit.archer = false;
+        unit.ammunition = 0;
+    }
+    if (!with_archers)
+        return scenario;
+    auto bow = scenario.regiments[1];
+    bow.id = {3};
+    bow.pose.position.y = -43.f;
+    scenario.regiments.push_back(bow);
+    for (unsigned index = 0; index < 8; ++index) {
+        auto archer = scenario.units.back();
+        archer.id = {100 + index};
+        archer.regiment = bow.id;
+        archer.pose = bow.pose;
+        archer.archer = true;
+        archer.ranged_weapon = RangedWeapon::Bow;
+        archer.ammunition = 100;
+        scenario.units.push_back(archer);
+    }
+    return scenario;
+}
+
+void StageLadderRecovery(World &world, SiegeEquipmentState &ladder) {
+    const float advance = ladder.outer_landing->x - SiegeExteriorLadderRunM - 2.f - ladder.pose.position.x;
+    ladder.pose.position.x += advance;
+    auto &company = *FindRegiment(world, ladder.crew_regiment);
+    company.pose.position.x += advance;
+    for (const auto id : company.units) {
+        if (!IsSiegeEquipmentCrew(world, id) || std::ranges::find(ladder.crew, id) != ladder.crew.end())
+            FindUnit(world, id)->pose.position.x += advance;
+    }
+}
+}
+
+TEST_CASE("fortress.Daykan attacking infantry carry their assigned ladder from deployment") {
+    auto created = CreateWorld(DaykanSiege(), 8513);
+    REQUIRE(created);
+    CHECK(std::ranges::any_of(created.value.siege_equipment, [](const auto &device) {
+        return device.kind == SiegeEquipmentKind::Ladder && device.phase == SiegeEquipmentPhase::Carrying &&
+               device.crew_regiment == RegimentId{2} && device.crew[0] && device.crew[1];
+    }));
+}
+
+TEST_CASE("fortress.Daykan replaces fallen ladder carriers while keeping both ladders") {
+    auto scenario = DaykanSiege(false);
+    auto infantry = scenario.regiments[1];
+    infantry.id = {4};
+    infantry.pose.position.y = -10.f;
+    scenario.regiments.push_back(infantry);
+    for (unsigned index = 0; index < 12; ++index) {
+        auto soldier = scenario.units[12 + index];
+        soldier.id = {200 + index};
+        soldier.regiment = infantry.id;
+        soldier.pose = infantry.pose;
+        scenario.units.push_back(soldier);
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    std::erase_if(world.siege_equipment, [](const auto &device) { return !device.outer_landing; });
+    std::vector<size_t> ladders;
+    for (size_t i = 0; i < world.siege_equipment.size(); ++i)
+        if (world.siege_equipment[i].outer_landing)
+            ladders.push_back(i);
+    REQUIRE(ladders.size() == 2);
+    for (const auto i : ladders)
+        StageLadderRecovery(world, world.siege_equipment[i]);
+    const auto index = ladders.front();
+    const auto start = world.siege_equipment[index];
+    const auto other_crew = world.siege_equipment[ladders.back()].crew;
+    const auto device_count = world.siege_equipment.size();
+    bool both_fallen = false;
+    SUBCASE("one carrier falls") {}
+    SUBCASE("both carriers fall") { both_fallen = true; }
+    const auto kill = [&](UnitId id) { ApplyMagicLethalHit(world, UnitId{1}, *FindUnit(world, id)); };
+    kill(start.crew[0]);
+    if (both_fallen)
+        kill(start.crew[1]);
+    std::map<UnitId, Vec3> before_pickup;
+    for (const auto &unit : world.units)
+        before_pickup.emplace(unit.id, unit.pose.position);
+    const FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto &ladder = world.siege_equipment[index];
+    CHECK(ladder.pose == start.pose);
+    REQUIRE(ladder.phase == SiegeEquipmentPhase::Carrying);
+    for (size_t slot = 0; slot < 2; ++slot) {
+        const auto *carrier = FindUnit(world, ladder.crew[slot]);
+        REQUIRE((carrier && carrier->alive));
+        CHECK(std::ranges::find(other_crew, carrier->id) == other_crew.end());
+        CHECK(Distance(carrier->pose.position, before_pickup.at(carrier->id)) <= .1f * carrier->speed + .01f);
+    }
+    CHECK(ladder.crew[0] != ladder.crew[1]);
+    if (!both_fallen)
+        CHECK(ladder.crew[1] == start.crew[1]);
+    auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    INFO((restored.diagnostics.empty() ? "" : restored.diagnostics.front().message));
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+    bool lifted = false;
+    for (unsigned tick = 0; tick < 125 && ladder.phase != SiegeEquipmentPhase::Emplaced; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(restored.value, {}, {}, nav));
+        CHECK(StateHash(restored.value) == StateHash(world));
+        lifted |= ladder.pose != start.pose;
+    }
+    CHECK(lifted);
+    CHECK(ladder.phase == SiegeEquipmentPhase::Emplaced);
+    CHECK(ladder.outer_landing == start.outer_landing);
+    CHECK(world.siege_equipment.size() == device_count);
+    CHECK(world.siege_equipment[ladders.back()].phase == SiegeEquipmentPhase::Emplaced);
+}
+
+TEST_CASE("fortress.Daykan leaves a dropped ladder in place until an eligible crew returns") {
+    auto created = CreateWorld(DaykanSiege(false), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    std::erase_if(world.siege_equipment, [](const auto &device) { return !device.outer_landing; });
+    auto ladder = std::ranges::find_if(world.siege_equipment, [](const auto &device) {
+        return device.outer_landing.has_value();
+    });
+    REQUIRE(ladder != world.siege_equipment.end());
+    StageLadderRecovery(world, *ladder);
+    const auto drop = ladder->pose;
+    const auto landing = ladder->outer_landing;
+    const auto original_crew = ladder->crew;
+    const auto company_units = FindRegiment(world, ladder->crew_regiment)->units;
+    std::vector<UnitId> reserves;
+    for (const auto id : company_units) {
+        auto &soldier = *FindUnit(world, id);
+        if (std::ranges::find(original_crew, id) != original_crew.end()) {
+            ApplyMagicLethalHit(world, UnitId{1}, soldier);
+        } else if (!IsSiegeEquipmentCrew(world, id)) {
+            soldier.control = ControlMode::Returning;
+            soldier.pose.position.x -= 45.f;
+            reserves.push_back(id);
+        }
+    }
+    REQUIRE(reserves.size() >= 2);
+    const FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 25; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(ladder->phase == SiegeEquipmentPhase::Parked);
+        CHECK(ladder->pose == drop);
+        CHECK(ladder->outer_landing == landing);
+    }
+    auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    INFO((restored.diagnostics.empty() ? "" : restored.diagnostics.front().message));
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+    for (const auto id : reserves) {
+        auto &soldier = *FindUnit(world, id);
+        soldier.control = ControlMode::FormationControlled;
+        soldier.pose.position = drop.position - Vec3{5.f, 0.f, 0.f};
+        *FindUnit(restored.value, id) = soldier;
+    }
+    for (unsigned tick = 0; tick < 145 && ladder->phase != SiegeEquipmentPhase::Emplaced; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(restored.value, {}, {}, nav));
+        CHECK(StateHash(restored.value) == StateHash(world));
+    }
+    CHECK(ladder->phase == SiegeEquipmentPhase::Emplaced);
+}
+
+TEST_CASE("fortress.Daykan archers walk behind a slower movable mantlet") {
+    auto created = CreateWorld(DaykanSiege(), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_mantlets.size() == 1);
+    const auto &mantlet = world.siege_mantlets.front();
+    CHECK(mantlet.regiment == RegimentId{3});
+    const auto &archers = *FindRegiment(world, mantlet.regiment);
+    CHECK(SiegeEquipmentTravelLimit(world, archers.id) == SiegeMantletSpeed);
+    const auto start = mantlet.pose.position;
+    FindRegiment(world, archers.id)->pose.position.x += 1.f;
+    AdvanceFortressEquipment(world);
+    CHECK(mantlet.pose.position.x > start.x);
+    CHECK(Distance(mantlet.pose.position, start) == doctest::Approx(.05f * SiegeMantletSpeed));
+    for (const auto id : mantlet.pushers) {
+        const auto *archer = FindUnit(world, id);
+        REQUIRE((archer && archer->alive && archer->archer));
+        CHECK(IsSiegeEquipmentCrew(world, id));
+        CHECK(archer->pose.position.x < mantlet.pose.position.x);
+        CHECK(archer->pose.position.x > archers.pose.position.x);
+    }
+}
+
+TEST_CASE("fortress.Daykan siege tower carries three levels, lowers its bridge and sends soldiers onto the deck") {
+    auto created = CreateWorld(DaykanSiege(), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_towers.size() == 1);
+    const auto &tower = world.siege_towers.front();
+    const auto passengers = tower.passengers;
+    const auto top = SiegeTowerBridgeElevation(*world.scenario.fortress, tower);
+    CHECK(tower.phase == SiegeTowerPhase::Advancing);
+    for (size_t i = 0; i < passengers.size(); ++i) {
+        const auto *unit = FindUnit(world, passengers[i]);
+        REQUIRE((unit && unit->alive));
+        CHECK(IsSiegeEquipmentCrew(world, unit->id));
+        CHECK(IsSiegeTowerArcher(world, unit->id) == (i >= 4));
+        const float model_deck = i < 2 ? .95f : i < 4 ? SiegeTowerBridgeHeightM : SiegeTowerRoofM;
+        CHECK(unit->pose.position.z == doctest::Approx(model_deck * top / SiegeTowerBridgeHeightM));
+    }
+    const auto start = tower.pose.position;
+    constexpr Tick Limit = 1400;
+    Tick lowering = 0;
+    for (; world.tick < Limit && tower.passengers[0]; ++world.tick) {
+        AdvanceFortressEquipment(world);
+        if (tower.phase == SiegeTowerPhase::Lowering && !lowering)
+            lowering = world.tick;
+        if (lowering && world.tick - lowering < SiegeTowerLowerTicks) {
+            REQUIRE(tower.phase == SiegeTowerPhase::Lowering);
+            CHECK(FindUnit(world, passengers[2])->pose.position.x < tower.pose.position.x + 1.f);
+        }
+    }
+    CHECK(tower.pose.position.x > start.x);
+    REQUIRE(lowering > 0);
+    CHECK(tower.phase == SiegeTowerPhase::Deployed);
+    for (size_t i = 0; i < 4; ++i) {
+        CHECK_FALSE(tower.passengers[i]);
+        const auto *unit = FindUnit(world, passengers[i]);
+        REQUIRE(unit);
+        CHECK(unit->pose.position.x == doctest::Approx(tower.landing.x));
+        CHECK(CanStandOnFortressDeck(world, unit->pose.position));
+    }
+    CHECK(tower.passengers[4] == passengers[4]);
+    CHECK(tower.passengers[5] == passengers[5]);
+    const auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+}
+
+TEST_CASE("fortress.Daykan tower ballista targets the tower and can destroy it before docking") {
+    auto scenario = DaykanSiege();
+    auto post = scenario.regiments.front();
+    post.id = {4};
+    post.pose = {{-50.f, -45.f, 7.58f}, Pi};
+    post.formation.columns = 1;
+    post.wall_detachment = true;
+    post.speed = 0.f;
+    scenario.regiments.push_back(post);
+    static constexpr UnitId Gun{200};
+    UnitSpec gun;
+    gun.id = Gun;
+    gun.regiment = post.id;
+    gun.pose = post.pose;
+    gun.platform = BattlePlatform::Ballista;
+    gun.archer = true;
+    gun.ammunition = 100;
+    gun.weapon.range = 90.f;
+    gun.weapon.damage = 10.f;
+    gun.weapon.base_accuracy = 1.f;
+    gun.weapon.cooldown_ticks = 40;
+    gun.weapon.projectile_speed_mps = 35.f;
+    scenario.units.push_back(gun);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_towers.size() == 1);
+    const auto &tower = world.siege_towers.front();
+    bool launched = false;
+    bool hit = false;
+    for (; world.tick < 500 && tower.remaining_hits; ++world.tick) {
+        world.events.clear();
+        std::vector<BattleEvent> shots;
+        BuildCombatEvents(world, shots);
+        launched |= std::ranges::any_of(shots, [](const auto &event) {
+            return event.source == Gun && event.siege_tower == 1 && event.projectile && !event.target;
+        });
+        CommitCombatEvents(world, shots);
+        hit |= std::ranges::any_of(world.events, [](const auto &event) {
+            return event.kind == EventKind::Hit && event.source == Gun && event.siege_tower == 1;
+        });
+    }
+    CHECK(launched);
+    CHECK(hit);
+    CHECK(tower.remaining_hits == 0);
+    CHECK(tower.phase == SiegeTowerPhase::Destroyed);
+    CHECK(std::ranges::none_of(tower.passengers, [](UnitId id) { return bool(id); }));
+    REQUIRE(Restore(nlohmann::json(Capture(world)).get<Snapshot>()));
+}

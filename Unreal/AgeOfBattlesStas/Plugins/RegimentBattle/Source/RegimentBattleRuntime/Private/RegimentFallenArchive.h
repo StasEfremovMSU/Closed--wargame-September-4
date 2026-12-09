@@ -25,7 +25,9 @@ public:
     bool IsEnabled() const { return bEnabled; }
     bool SetEnabled(bool bKeep);
     void Add(const FVector& Location, double Yaw, int32 Side, bool bMounted,
-        const FVector& Normal = FVector::UpVector);
+        const FVector& Normal = FVector::UpVector, uint64 UnitId = 0);
+    void Remove(uint64 UnitId);
+    void Relocate(uint64 UnitId, const FVector& Location, const FVector& Normal);
     void Present(AActor& Owner, UMaterialInterface* Base, UMaterialInterface* Blue, UMaterialInterface* Orange);
     void Destroy();
     int32 Count() const;
@@ -41,6 +43,7 @@ private:
         FVector3f Location;
         FVector3f Normal;
         float Yaw;
+        uint64 UnitId;
     };
     TArray<FPlacement> Placements[Types][Sides];
     TWeakObjectPtr<UInstancedStaticMeshComponent> Components[Types][Sides];

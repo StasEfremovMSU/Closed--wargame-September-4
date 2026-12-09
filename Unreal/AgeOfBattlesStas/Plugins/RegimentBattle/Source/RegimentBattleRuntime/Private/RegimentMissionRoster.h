@@ -47,6 +47,9 @@ struct FMissionRosterEntry
     ERegimentMountClass MountedClass = ERegimentMountClass::FactionDefault;
     ERegimentRangedClass RangedClass = ERegimentRangedClass::FactionDefault;
     FString InfantryProfile;
+    FString MountedProfile;
+    FString FactionOverride;
+    int32 ArrivalSeconds = 0;
 
     bool operator==(const FMissionRosterEntry&) const = default;
 
@@ -64,6 +67,7 @@ struct FMissionRosterEntry
             Entry.Swords = Entry.Archers = Entry.Spearmen = Entry.Mounted = 0;
             Entry.bCavalry = false;
             Entry.MountedClass = ERegimentMountClass::FactionDefault;
+            Entry.MountedProfile.Reset();
             Entry.RangedClass = ERegimentRangedClass::FactionDefault;
             Entry.InfantryProfile.Reset();
             Entry.PlatformCount = FMath::Clamp(PlatformCount, 1, MissionMaxPlatforms);
@@ -79,14 +83,24 @@ struct FMissionRosterEntry
             return Entry;
         }
         Entry.Swords = FMath::Clamp(Swords, 0, MissionMaxSwords);
-        Entry.Archers = FMath::Clamp(Archers, 0, MissionMaxSpecialists - Entry.Swords);
-        Entry.Spearmen = FMath::Clamp(Spearmen, 0, MissionMaxSpecialists - Entry.Swords - Entry.Archers);
+        const int32 TroopCapacity = MissionMaxRegiment - Entry.CommandStaffCount();
+        Entry.Archers = FMath::Clamp(Archers, 0, TroopCapacity - Entry.Swords);
+        Entry.Spearmen = FMath::Clamp(Spearmen, 0, TroopCapacity - Entry.Swords - Entry.Archers);
         Entry.Mounted = 0;
+        Entry.MountedProfile.Reset();
         return Entry;
+    }
+
+    bool HasZombieNecromancer() const
+    {
+        return Platform == battle::BattlePlatform::None && !bCavalry &&
+            (InfantryProfile == TEXT("undead_zombies") || InfantryProfile == TEXT("undead_plague_zombies"));
     }
 
     int32 CommandStaffCount() const
     {
+        if (HasZombieNecromancer())
+            return 1;
         return MissionCommandStaffCount - (battle::IsSiegeEngine(Platform) ? 1 : 0);
     }
 

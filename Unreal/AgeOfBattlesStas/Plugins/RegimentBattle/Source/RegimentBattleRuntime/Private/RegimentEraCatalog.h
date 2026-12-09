@@ -43,6 +43,7 @@ struct FRegimentEraTroop
     float Speed = 2.f;
     float Armour = 0.f;
     battle::WeaponSpec Weapon;
+    std::optional<battle::D20Profile> D20;
     battle::CavalryClass Cavalry = battle::CavalryClass::None;
     ERegimentMountClass MountClass = ERegimentMountClass::FactionDefault;
     ERegimentMountedWeapon MountedWeapon = ERegimentMountedWeapon::Default;
@@ -53,6 +54,7 @@ struct FRegimentEraTroop
     battle::BattlePlatform Platform = battle::BattlePlatform::None;
     TOptional<FRegimentMountedProjectile> MountedJavelin;
     TOptional<FRegimentMountedProjectile> MountedBow;
+    TOptional<FRegimentMountedProjectile> MountedCrossbow;
     TOptional<FRegimentEraFirearm> SecondaryFirearm;
 };
 
@@ -72,11 +74,13 @@ struct FRegimentEraFaction
     ERegimentEraShield Shield = ERegimentEraShield::Round;
     ERegimentEraVisual Visual = ERegimentEraVisual::Classic;
     FLinearColor Heraldry = FLinearColor::White;
+    TArray<battle::MagicSchool> MagicSchools;
     TStaticArray<FRegimentEraTroop, int32(ERegimentEraRole::Count)> Troops;
     TStaticArray<TOptional<FRegimentEraTroop>, int32(ERegimentMountClass::Count)> MountVariants;
     TStaticArray<TOptional<FRegimentEraTroop>, int32(ERegimentRangedClass::Count)> RangedVariants;
     TStaticArray<TOptional<FRegimentEraTroop>, MissionPlatformTypeCount> Platforms;
     TMap<FString, FRegimentEraInfantryProfile> InfantryProfiles;
+    TMap<FString, FRegimentEraTroop> MountedProfiles;
 };
 
 struct FRegimentEraDefinition
@@ -111,7 +115,12 @@ static_assert(UE_ARRAY_COUNT(RangedClassIds) == int32(battle::RangedWeapon::Arca
 TConstArrayView<FRegimentEraDefinition> All();
 const FRegimentEraDefinition* Find(FStringView Id);
 const FRegimentEraFaction* FindFaction(const FRegimentEraDefinition& Era, FStringView Id);
-const FRegimentEraTroop* MountedTroop(const FRegimentEraFaction& Faction, ERegimentMountClass Class);
+inline const FRegimentEraFaction* RosterFaction(const FRegimentEraDefinition* Era,
+    const FRegimentEraFaction* TeamFaction, const FMissionRosterEntry& Entry)
+{
+    return Era && !Entry.FactionOverride.IsEmpty() ? FindFaction(*Era, Entry.FactionOverride) : TeamFaction;
+}
+const FRegimentEraTroop* MountedTroop(const FRegimentEraFaction& Faction, ERegimentMountClass Class, const FString& Profile = FString());
 const FRegimentEraTroop* RangedTroop(const FRegimentEraFaction& Faction, ERegimentRangedClass Class);
 const FRegimentEraTroop* PlatformTroop(const FRegimentEraFaction& Faction, battle::BattlePlatform Platform);
 FRegimentEraTroop FieldGunProfile(const FRegimentEraTroop& Base, battle::FieldGunClass Class);

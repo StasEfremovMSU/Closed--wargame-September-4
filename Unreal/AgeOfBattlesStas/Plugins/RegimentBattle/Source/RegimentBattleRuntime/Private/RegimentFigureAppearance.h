@@ -27,6 +27,32 @@ inline uint32 RegimentFigureHash(uint64 Id)
     return uint32(Id);
 }
 
+inline FLinearColor RegimentZombieSkin(uint64 Id)
+{
+    static const FColor Tones[] = {
+        {178, 190, 163}, {188, 151, 129}, {113, 130, 151},
+        {156, 129, 158}, {102, 122, 103}, {206, 194, 166}
+    };
+    return FLinearColor::FromSRGBColor(Tones[RegimentFigureHash(Id) % UE_ARRAY_COUNT(Tones)]);
+}
+
+inline FLinearColor RegimentOrcSkin(uint64 Id, bool bArcher = false)
+{
+    if (bArcher)
+    {
+        static const FColor ArcherTones[] = {
+            {132, 155, 87}, {143, 162, 96}, {117, 146, 84},
+            {149, 156, 95}, {125, 150, 100}, {139, 158, 101}
+        };
+        return FLinearColor::FromSRGBColor(ArcherTones[RegimentFigureHash(Id) % UE_ARRAY_COUNT(ArcherTones)]);
+    }
+    static const FColor Tones[] = {
+        {52, 94, 60}, {94, 133, 57}, {54, 117, 94},
+        {128, 138, 72}, {49, 77, 54}, {109, 123, 86}
+    };
+    return FLinearColor::FromSRGBColor(Tones[RegimentFigureHash(Id) % UE_ARRAY_COUNT(Tones)]);
+}
+
 inline FRegimentFigureAppearance RegimentFigureAppearance(uint64 Id)
 {
     static const FLinearColor SkinTones[] = {

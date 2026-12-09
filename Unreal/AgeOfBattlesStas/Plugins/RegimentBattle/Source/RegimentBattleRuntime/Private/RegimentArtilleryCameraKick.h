@@ -53,6 +53,7 @@ public:
     }
 
     void ResetKick() { State.Reset(); }
+    bool IsKickActive() const { return State.HasKick() && State.PitchDegrees(FPlatformTime::Seconds()) > 0.; }
 
     bool ModifyCamera(float DeltaTime, FMinimalViewInfo& InOutPOV) override
     {

@@ -248,6 +248,8 @@ FText TerrainName(battle::MarchTerrain Terrain)
         case MarchTerrain::StoneWalls: return LOCTEXT("StoneWalls", "Каменные стены");
         case MarchTerrain::AntiqueFortress: return LOCTEXT("AntiqueFortressTerrain", "Античная крепость");
         case MarchTerrain::Palaepaphos: return LOCTEXT("PalaepaphosTerrain", "Палайпафос · Марчелло");
+        case MarchTerrain::EasternDaykan: return LOCTEXT("EasternDaykanTerrain", "Восточный Дайкан");
+        case MarchTerrain::ThirdOutpost: return LOCTEXT("ThirdOutpostTerrain", "Третья застава");
         case MarchTerrain::StirlingBridge: return LOCTEXT("StirlingBridge", "Стерлингский мост");
         case MarchTerrain::Cannae: return LOCTEXT("CannaeBanks", "Берег Ауфида");
         case MarchTerrain::Peipus: return LOCTEXT("PeipusShore", "Чудское озеро");
@@ -1054,8 +1056,12 @@ void SRegimentMissionHud::ChooseFaction(bool bBlue, FString Id)
         {
             const int32 Index = MissionRosterIndex(bBlue ? 0 : 1, Slot);
             auto& Row = Draft.Roster[Index];
+            if (!Row.FactionOverride.IsEmpty())
+                continue;
             if (Row.Platform != battle::BattlePlatform::None && !RegimentEraCatalog::PlatformTroop(*Faction, Row.Platform))
                 MissionHudSlate::ResetPlatformRow(Row, false);
+            if (!Faction->MountedProfiles.Contains(Row.MountedProfile))
+                Row.MountedProfile.Reset();
             if (!RegimentEraCatalog::MountedTroop(*Faction, Row.MountedClass))
                 Row.MountedClass = ERegimentMountClass::FactionDefault;
             if (!RegimentEraCatalog::RangedTroop(*Faction, Row.RangedClass))
@@ -1077,6 +1083,8 @@ void SRegimentMissionHud::ClearPresetNotice()
 
 bool SRegimentMissionHud::IsCurrentScenario(const FMissionPresetListItem& Option) const
 {
+    if (Draft.Id.IsValid())
+        return Draft.Id == Option.Id;
     return Draft.EditableCopyId.IsValid() ? Draft.EditableCopyId == Option.Id
         : Option.bBuiltIn && Draft.Name == Option.Name;
 }
@@ -1136,8 +1144,10 @@ void SRegimentMissionHud::RebuildScenarioList()
         HistoricalCount += Option.bHistorical ? 1 : 0;
         SavedCount += Option.bBuiltIn ? 0 : 1;
     }
-    ScenarioResultCount = FText::Format(LOCTEXT("ScenarioResultCount",
-        "Всего {0}  ·  Исторические {1}  ·  Мои {2}"),
+    const FText ResultCountFormat = ModuleId == MagicalMedievalEraId
+        ? LOCTEXT("ChronicleResultCount", "Всего {0}  ·  По хроникам {1}  ·  Мои {2}")
+        : LOCTEXT("ScenarioResultCount", "Всего {0}  ·  Исторические {1}  ·  Мои {2}");
+    ScenarioResultCount = FText::Format(ResultCountFormat,
         FText::AsNumber(Options.Num()), FText::AsNumber(HistoricalCount), FText::AsNumber(SavedCount));
 
     for (const bool bBuiltIn : {true, false})
@@ -1158,7 +1168,9 @@ void SRegimentMissionHud::RebuildScenarioList()
             }
 
             const FText Label = FText::FromString(Option.Name);
-            const FText Kind = Option.bHistorical ? LOCTEXT("HistoricalKind", "Историческая") :
+            const FText Kind = Option.bHistorical
+                ? (Option.EraId == MagicalMedievalEraId ? LOCTEXT("ChronicleKind", "По хроникам") :
+                    LOCTEXT("HistoricalKind", "Историческая")) :
                 Option.bPlayableExercise ? LOCTEXT("ExerciseKind", "Учебная") : FText::GetEmpty();
             auto Button = SNew(SButton)
                 .ButtonStyle(&AtlasRowStyle())
@@ -1261,6 +1273,7 @@ FReply SRegimentMissionHud::SavePresetCopy(bool bFromBriefing)
     bPresetError = !RegimentMissionPresets::SaveCopy(RegimentMissionPresets::Directory(), Copy, SavedId, PresetStatus);
     if (!bPresetError)
     {
+        Copy.Id.Invalidate();
         Copy.EditableCopyId = SavedId;
         Copy.HistoricalIdentity.Invalidate();
         Copy.bReadOnlyPreset = false;
@@ -1943,7 +1956,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioFilters()
 {
     using namespace MissionHudSlate;
     const auto Filters = SNew(SHorizontalBox);
-    const auto AddFilter = [this, &Filters](EScenarioFilter Filter, FText Label)
+    const auto AddFilter = [this, &Filters](EScenarioFilter Filter, TAttribute<FText> Label)
     {
         Filters->AddSlot().AutoWidth().Padding(0, 0, 5, 0)
         [
@@ -1965,7 +1978,11 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioFilters()
         ];
     };
     AddFilter(EScenarioFilter::All, LOCTEXT("AllScenarios", "Все"));
-    AddFilter(EScenarioFilter::Historical, LOCTEXT("HistoricalScenarios", "Исторические"));
+    AddFilter(EScenarioFilter::Historical, TAttribute<FText>::CreateLambda([this]
+    {
+        return ModuleId == MagicalMedievalEraId ? LOCTEXT("ChronicleScenarios", "По хроникам")
+            : LOCTEXT("HistoricalScenarios", "Исторические");
+    }));
     AddFilter(EScenarioFilter::Saved, LOCTEXT("OwnScenarios", "Мои"));
     return Filters;
 }
@@ -2794,7 +2811,12 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                         .ContentPadding(FMargin(12, 7))
                         .OnGetMenuContent(this, &SRegimentMissionHud::MakeEraTroopCatalogue)
                         .ButtonContent()
-                        [MakeText(LOCTEXT("EraTroops", "Войска эпохи"), 15, FSlateColor(Paper), true)]
+                        [MakeText(TAttribute<FText>::CreateLambda([this]
+                        {
+                            return ModuleId == TEXT("magical_medieval")
+                                ? LOCTEXT("D20TroopReference", "Справочник войск")
+                                : LOCTEXT("EraTroops", "Войска эпохи");
+                        }), 15, FSlateColor(Paper), true)]
                     ]
                     + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                     [
@@ -2936,8 +2958,9 @@ const FRegimentEraFaction* SRegimentMissionHud::RosterFaction(int32 Index) const
     const auto* Era = RegimentEraCatalog::Find(FStringView(ModuleId));
     if (!Era)
         return nullptr;
-    return RegimentEraCatalog::FindFaction(*Era,
+    const auto* Team = RegimentEraCatalog::FindFaction(*Era,
         FStringView(MissionTeam(Index) == 0 ? Draft.Era.BlueFaction : Draft.Era.OrangeFaction));
+    return RegimentEraCatalog::RosterFaction(Era, Team, Draft.Roster[Index]);
 }
 
 namespace
@@ -2992,6 +3015,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeEraTroopCatalogue()
     const auto* Era = RegimentEraCatalog::Find(ModuleId);
     if (!Era)
         return SNullWidget::NullWidget;
+    if (Era->Id == TEXT("magical_medieval"))
+        return MakeD20TroopCatalogue(*Era);
     auto List = SNew(SScrollBox);
     for (const auto& Faction : Era->Factions)
     {
@@ -3054,6 +3079,101 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeEraTroopCatalogue()
         [SNew(SBox).WidthOverride(540.f).HeightOverride(440.f)[List]];
 }
 
+TSharedRef<SWidget> SRegimentMissionHud::MakeD20TroopCatalogue(const FRegimentEraDefinition& Era)
+{
+    using namespace MainMenuSlate;
+    const auto Row = [](FText Name, FText Attack, FText Defense, FText Health, FText Range, bool bHeader)
+    {
+        const auto Color = FSlateColor(bHeader ? Gold : Paper);
+        const auto Number = [Color, bHeader](FText Text, float Width)
+        {
+            return SNew(SBox).WidthOverride(Width)[MakeText(Text, 14, Color, bHeader)];
+        };
+        return SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)
+            [
+                SNew(STextBlock).Text(Name).AutoWrapText(true).ColorAndOpacity(Color)
+                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+            ]
+            + SHorizontalBox::Slot().AutoWidth()[Number(Attack, 79.f)]
+            + SHorizontalBox::Slot().AutoWidth()[Number(Defense, 78.f)]
+            + SHorizontalBox::Slot().AutoWidth()[Number(Health, 65.f)]
+            + SHorizontalBox::Slot().AutoWidth()[Number(Range, 91.f)];
+    };
+    auto List = SNew(SScrollBox);
+    for (const auto& Faction : Era.Factions)
+    {
+        auto Rows = SNew(SVerticalBox);
+        Rows->AddSlot().AutoHeight().Padding(10, 4)
+        [
+            Row(LOCTEXT("D20Unit", "Подразделение"), LOCTEXT("D20Attack", "Атака D20"),
+                LOCTEXT("D20Defense", "Защита"), LOCTEXT("D20Health", "Здоровье"),
+                LOCTEXT("D20Range", "Дальность, м"), true)
+        ];
+        TSet<FString> Names;
+        const auto Add = [&Rows, &Names, &Row](const FRegimentEraTroop& Troop)
+        {
+            if (!Troop.D20 || Troop.Name.IsEmpty() || Names.Contains(Troop.Name))
+                return;
+            Names.Add(Troop.Name);
+            const auto Attack = FText::AsNumber(Troop.D20->attack_bonus);
+            Rows->AddSlot().AutoHeight().Padding(10, 4)
+            [
+                Row(FText::FromString(Troop.Name), Troop.D20->attack_bonus >= 0
+                    ? FText::Format(LOCTEXT("D20PositiveAttack", "+{0}"), Attack) : Attack,
+                    FText::AsNumber(Troop.D20->defense), FText::AsNumber(Troop.Health),
+                    FText::AsNumber(Troop.MountedBow ? Troop.MountedBow->Weapon.range :
+                        Troop.MountedCrossbow ? Troop.MountedCrossbow->Weapon.range : Troop.Weapon.range), false)
+            ];
+            if (!Troop.Description.IsEmpty())
+                Rows->AddSlot().AutoHeight().Padding(10, 0, 10, 5)
+                [
+                    SNew(STextBlock).Text(FText::FromString(Troop.Description))
+                    .AutoWrapText(true).ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                ];
+        };
+        TArray<FString> InfantryIds;
+        Faction.InfantryProfiles.GetKeys(InfantryIds);
+        InfantryIds.Sort();
+        for (const auto& Id : InfantryIds)
+            Add(Faction.InfantryProfiles.FindChecked(Id).Troop);
+        for (const auto& Troop : Faction.Troops)
+            Add(Troop);
+        for (const auto& Troop : Faction.RangedVariants)
+            if (Troop) Add(Troop.GetValue());
+        TArray<FString> MountedIds;
+        Faction.MountedProfiles.GetKeys(MountedIds);
+        MountedIds.Sort();
+        for (const auto& Id : MountedIds)
+            Add(Faction.MountedProfiles.FindChecked(Id));
+        for (const auto& Troop : Faction.MountVariants)
+            if (Troop) Add(Troop.GetValue());
+        for (const auto& Troop : Faction.Platforms)
+            if (Troop) Add(Troop.GetValue());
+        List->AddSlot().Padding(0, 0, 8, 7)
+        [
+            SNew(SExpandableArea).InitiallyCollapsed(Faction.Id != Draft.Era.BlueFaction)
+            .HeaderContent()[MakeText(FText::FromString(Faction.Name), 17, FSlateColor(Gold), true)]
+            .BodyContent()[Rows]
+        ];
+    }
+    return SNew(SBorder).BorderImage(&Shell).Padding(14)
+    [
+        SNew(SBox).WidthOverride(660.f).HeightOverride(486.f)
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+            [MakeText(LOCTEXT("D20TroopReference", "Справочник войск"), 20, FSlateColor(Gold), true)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)
+            [
+                SNew(STextBlock).Text(LOCTEXT("D20Rule", "Попадание: бросок D20 + бонус атаки ≥ защиты цели."))
+                .AutoWrapText(true).ColorAndOpacity(Muted)
+            ]
+            + SVerticalBox::Slot().FillHeight(1.f)[List]
+        ]
+    ];
+}
+
 TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
 {
     FMenuBuilder Menu(true, nullptr);
@@ -3087,6 +3207,30 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterProfileMenu(int32 Index)
                     ClearPresetNotice();
                 })));
         }
+    }
+    else if (Row.bCavalry && !Faction->MountedProfiles.IsEmpty())
+    {
+        Menu.BeginSection(TEXT("MountedProfiles"), LOCTEXT("MountedProfiles", "Тип конного полка"));
+        TArray<FString> Profiles;
+        Faction->MountedProfiles.GetKeys(Profiles);
+        Profiles.Sort();
+        const auto* Current = RegimentEraCatalog::MountedTroop(*Faction, Row.MountedClass, Row.MountedProfile);
+        for (const auto& Id : Profiles)
+        {
+            const auto& Profile = Faction->MountedProfiles.FindChecked(Id);
+            Menu.AddMenuEntry(FText::FromString(Profile.Name), DescribeTroop(Profile), FSlateIcon(),
+                FUIAction(FExecuteAction::CreateLambda([this, &Row, Id]
+                {
+                    Row.MountedProfile = Id;
+                    Row.MountedClass = ERegimentMountClass::FactionDefault;
+                    ClearPresetNotice();
+                }), FCanExecuteAction(), FIsActionChecked::CreateLambda([&Row, Id, Current, ProfileId = Profile.ArchetypeId]
+                {
+                    return Row.MountedProfile == Id ||
+                        (Row.MountedProfile.IsEmpty() && Current && Current->ArchetypeId == ProfileId);
+                })), NAME_None, EUserInterfaceActionType::RadioButton);
+        }
+        Menu.EndSection();
     }
     else if (Row.bCavalry)
         for (uint8 Type = 0; Type != uint8(ERegimentMountClass::Count); ++Type)
@@ -3183,7 +3327,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterRow(int32 RegimentIndex)
             return FText::FromString(Platform->Name);
         if (const auto* Infantry = Faction->InfantryProfiles.Find(Entry.InfantryProfile))
             return FText::FromString(Infantry->Troop.Name);
-        const auto* Profile = Entry.bCavalry ? RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass)
+        const auto* Profile = Entry.bCavalry ? RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass, Entry.MountedProfile)
             : Entry.Archers > 0 ? RegimentEraCatalog::RangedTroop(*Faction, Entry.RangedClass)
             : &Faction->Troops[int32(Entry.Spearmen > Entry.Swords ? ERegimentEraRole::Spearmen : ERegimentEraRole::Swords)];
         if (Profile)
@@ -3233,6 +3377,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeRosterRow(int32 RegimentIndex)
                             {
                                 Entry.bCavalry = !Entry.bCavalry;
                                 Entry.InfantryProfile.Reset();
+                                Entry.MountedProfile.Reset();
                             }
                             ClearPresetNotice();
                             return FReply::Handled();

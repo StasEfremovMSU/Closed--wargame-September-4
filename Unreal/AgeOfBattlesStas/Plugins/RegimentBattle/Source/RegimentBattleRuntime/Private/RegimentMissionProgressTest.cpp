@@ -7,6 +7,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "RegimentBattleField.h"
+#include "RegimentBattlePlayback.h"
 #include "RegimentMissionProgress.h"
 #include "RegimentMissionScenario.h"
 
@@ -583,6 +584,180 @@ bool FRegimentEliminationTest::RunTest(const FString&)
     NoDeadline.Update(NonHistorical);
     TestEqual(TEXT("A user preset resolves by the same attrition rule"), NonHistorical.outcome, battle::BattleOutcome::Victory);
     TestEqual(TEXT("The user preset selects the surviving side"), NonHistorical.winner_team, 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentEliminationArmyRoutTest, "RegimentBattle.MissionObjectives.EliminationArmyRout",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentEliminationArmyRoutTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    Preset.Objective.TimeLimitSeconds = 120;
+    const auto FreshWorld = [](int32 RoutedTeam)
+    {
+        battle::World World;
+        World.regiments.resize(3);
+        auto& Main = World.regiments[0];
+        Main.id = {1};
+        Main.team = RoutedTeam;
+        Main.initial_count = 120;
+        Main.units.resize(20);
+        Main.panic = true;
+        auto& Reserve = World.regiments[1];
+        Reserve.id = {2};
+        Reserve.team = RoutedTeam;
+        Reserve.initial_count = 20;
+        Reserve.units.resize(7);
+        auto& Opponent = World.regiments[2];
+        Opponent.id = {3};
+        Opponent.team = 1 - RoutedTeam;
+        Opponent.initial_count = 140;
+        Opponent.units.resize(100);
+        return World;
+    };
+
+    for (const int32 RoutedTeam : {0, 1})
+    {
+        auto World = FreshWorld(RoutedTeam);
+        FRegimentMissionProgress Progress(Preset, World);
+        auto& Reserve = World.regiments[1];
+        Reserve.disordered = true;
+        Reserve.cohesion = .25f;
+        Reserve.ai_action = battle::OrderType::Withdraw;
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("A disordered reserve withdrawing in good order keeps the battle alive"),
+            World.outcome, battle::BattleOutcome::Running);
+
+        Reserve.panic = true;
+        ++World.tick;
+        Progress.Update(World);
+        TestEqual(TEXT("An army with 27 of 140 troops remaining in rout loses before the deadline"),
+            World.outcome, battle::BattleOutcome::Victory);
+        TestEqual(TEXT("The opposing side wins regardless of team"), World.winner_team, 1 - RoutedTeam);
+        TestTrue(TEXT("The result names the rout"), Progress.Status(World).ToString().Contains(TEXT("бежал")));
+        TestEqual(TEXT("The fleeing figures remain on the field for casualty reporting"),
+            World.regiments[0].units.size() + Reserve.units.size(), size_t{27});
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[1].panic = true;
+        World.regiments[2].units.resize(27);
+        World.regiments[2].panic = true;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("Two routed armies draw"), World.outcome, battle::BattleOutcome::Draw);
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[1].panic = true;
+        battle::Order Rally;
+        Rally.type = battle::OrderType::Rally;
+        Rally.status = battle::OrderStatus::Active;
+        World.regiments[1].order = Rally;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("An army with a regiment actively rallying can still recover"),
+            World.outcome, battle::BattleOutcome::Running);
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[0].units.resize(60);
+        World.regiments[0].cannot_rally = true;
+        World.regiments[1].panic = true;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("With over 20 percent remaining, a regiment that can still rally keeps the battle alive"),
+            World.outcome, battle::BattleOutcome::Running);
+        World.regiments[1].cannot_rally = true;
+        ++World.tick;
+        Progress.Update(World);
+        TestEqual(TEXT("A complete irreversible rout settles the battle above the 20 percent threshold"),
+            World.outcome, battle::BattleOutcome::Victory);
+        TestEqual(TEXT("The enemy of the irreversibly routed army wins"), World.winner_team, 0);
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[1].panic = true;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.outcome = battle::BattleOutcome::Victory;
+        World.winner_team = 1;
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("A victory already recorded retains its winner"), World.winner_team, 1);
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[1].panic = true;
+        auto& Fortress = World.scenario.fortress.emplace();
+        Fortress.defending_team = 1;
+        Fortress.half_width = Fortress.half_height = 10.f;
+        World.siege_segments.emplace_back();
+        auto& General = World.units.emplace_back();
+        General.id = {1};
+        General.independent_team = 1;
+        auto& Officer = World.officers.emplace_back();
+        Officer.id = {1};
+        Officer.unit = General.id;
+        Officer.role = 1;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("A living defending general in the courtyard keeps resistance alive"),
+            World.outcome, battle::BattleOutcome::Running);
+        General.alive = false;
+        ++World.tick;
+        Progress.Update(World);
+        TestEqual(TEXT("Routed fortress defenders lose after the remaining army command falls"),
+            World.outcome, battle::BattleOutcome::Victory);
+        TestEqual(TEXT("The besiegers win once all resistance is gone"), World.winner_team, 0);
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[1].panic = true;
+        World.scenario.fortress.emplace().defending_team = 0;
+        World.siege_segments.emplace_back();
+        FRegimentMissionProgress Progress(Preset, World);
+        World.tick = 1;
+        Progress.Update(World);
+        TestEqual(TEXT("A routed besieging army loses just as it would in the field"),
+            World.outcome, battle::BattleOutcome::Victory);
+        TestEqual(TEXT("The garrison wins against routed besiegers"), World.winner_team, 0);
+    }
+
+    {
+        auto World = FreshWorld(1);
+        World.regiments[1].panic = true;
+        auto& Relief = World.regiments.emplace_back();
+        Relief.id = {4};
+        Relief.team = 1;
+        Relief.initial_count = 1;
+        Relief.units.push_back({1});
+        auto& Fighter = World.units.emplace_back();
+        Fighter.id = {1};
+        Fighter.regiment = Relief.id;
+        Preset.Roster[3].ArrivalSeconds = 60;
+        FRegimentMissionProgress Progress(Preset, World);
+        World.tick = 1;
+        Progress.Update(World);
+        TestTrue(TEXT("The relief regiment is still scheduled"), Progress.AwaitsReinforcement(Relief.id));
+        TestEqual(TEXT("A routed army awaiting scripted relief can continue"), World.outcome, battle::BattleOutcome::Running);
+        World.tick = 60 * FRegimentBattlePlayback::StepsPerSecond;
+        Progress.Update(World);
+        TestTrue(TEXT("The scheduled relief regiment enters the battlefield"), Fighter.alive && !Relief.units.empty());
+        TestEqual(TEXT("The organized relief keeps the battle alive"), World.outcome, battle::BattleOutcome::Running);
+    }
+
     return !HasAnyErrors();
 }
 

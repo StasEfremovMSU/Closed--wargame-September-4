@@ -47,7 +47,7 @@ public:
     void RecordFrame(bool bPossessed, double Milliseconds, FRegimentPresentationCounts Counts, uint64 Tick = 0,
         const FRegimentPresentationProfile& Profile = {});
     void RecordGameFrame(bool bPossessed, double TimeSeconds, uint64 Tick = 0);
-    FString Finish(uint64 Tick, TOptional<uint64> StateHash = {});
+    FString Finish(uint64 Tick, TOptional<uint64> StateHash = {}, TOptional<bool> DaykanSceneryLoaded = {});
 
 private:
     struct FSample

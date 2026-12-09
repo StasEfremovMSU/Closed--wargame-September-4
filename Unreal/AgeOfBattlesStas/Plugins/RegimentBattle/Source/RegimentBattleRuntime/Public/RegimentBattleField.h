@@ -19,9 +19,11 @@ class USkeletalMesh;
 class UStaticMesh;
 class UStaticMeshComponent;
 enum class ERegimentBattleSpeed : uint8;
+struct FKey;
 struct FRegimentBattleSession;
 struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
+namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; }
 
 enum class ERegimentBattleStatus : uint8
 {
@@ -53,7 +55,8 @@ enum class ERegimentPlayerOrder : uint8
     GeneralAdvanceLine, GeneralDefend, GeneralMainAttack, GeneralReinforce, GeneralWithdraw, GeneralAllAdvance,
     StaffRelease, StaffRetry, OpenOrder,
     NextWallPost, ReinforceWall, AscendFortress, DescendFortress,
-    ClaimSiegeLadder, RaiseSiegeLadder, ClaimSiegeRam, StrikeSiegeGate, AttackSiegeSegment
+    ClaimSiegeLadder, RaiseSiegeLadder, ClaimSiegeRam, StrikeSiegeGate, AttackSiegeSegment,
+    Avalanche, FlightGround, FlightLow, FlightHigh
 };
 
 enum class ERegimentOrderTarget : uint8 { None, Enemy, Point, Frontage };
@@ -115,6 +118,7 @@ constexpr uint8 RegimentSpecialFormationBit(ERegimentPlayerOrder Order)
     case ERegimentPlayerOrder::Testudo: return 4;
     case ERegimentPlayerOrder::Circle: return 8;
     case ERegimentPlayerOrder::OpenOrder: return 16;
+    case ERegimentPlayerOrder::Avalanche: return 32;
     default: return 0;
     }
 }
@@ -147,6 +151,11 @@ struct FRegimentFieldCard
     int32 Morale = 0;
     int32 Fatigue = 0;
     int32 Ammo = 0;
+    int32 Mana = 0;
+    int32 ManaCap = 0;
+    int32 LanternMana = 0;
+    int32 LanternManaCap = 0;
+    bool bMagic = false;
     bool bCanEnterOfficer = false;
     bool bInCommand = false;
     bool bTemporaryCommand = false;
@@ -187,8 +196,70 @@ enum class ERegimentOfficerCombatCue : uint8
 
 enum class ERegimentContextHint : uint8 { None, Maneuver, Enemy, OutsideSignal };
 
+struct FRegimentMagicHudSpell
+{
+    FText Name;
+    FText Details;
+    int32 ManaCost = 0;
+    int32 Difficulty = 0;
+    bool bHasMana = false;
+};
+
+struct FRegimentMagicCooldown
+{
+    FVector Location;
+    float Progress = 0.f;
+};
+
+struct FRegimentMagicCastResult
+{
+    FText Title;
+    FText Roll;
+    bool bSucceeded = false;
+};
+
+enum class ERegimentMagicPicker : uint8 { Closed, Schools, Spells, Recent };
+
+struct FRegimentMagicPickerEntry
+{
+    FText Name;
+    FText Detail;
+    bool bEnabled = true;
+};
+
 struct FRegimentOfficerHudState
 {
+    bool bMage = false;
+    static constexpr int32 SpellsPerPage = 3;
+    int32 MagicPage = 0;
+    int32 MagicPageCount = 0;
+    int32 Mana = 0;
+    int32 ManaCap = 0;
+    int32 LanternMana = 0;
+    int32 LanternManaCap = 0;
+    FText ManaPoolName;
+    FText MagicSchoolStatus;
+    FText MagicSchoolName;
+    TArray<FRegimentMagicHudSpell> MagicSpells;
+    FText MagicTarget;
+    FText MagicActivity;
+    FText MagicRoll;
+    FText MagicCircleStatus;
+    bool bMagicCircle = false;
+    ERegimentMagicPicker MagicPicker = ERegimentMagicPicker::Closed;
+    uint32 MagicPickerRevision = 0;
+    FText MagicPickerTitle;
+    TArray<FRegimentMagicPickerEntry> MagicPickerEntries;
+    FText PreparedMagic;
+    FText PreparedMagicDetails;
+    int32 PreparedPowerMana = 0;
+    int32 PreparedRangeMana = 0;
+    int32 PreparedExtraMana = 0;
+    bool bCanBoostPower = false;
+    bool bCanBoostRange = false;
+    bool bCanCastOnSelf = false;
+    bool bChoosingMagicDestination = false;
+    bool bChoosingMagicDirection = false;
     bool bActive = false;
     bool bCanPossess = false;
     bool bCanCommand = false;
@@ -197,7 +268,8 @@ struct FRegimentOfficerHudState
     bool bWallPost = false;
     bool bNearbyWallPost = false;
     bool bCanReinforceWall = false;
-    bool bCanUseLadder = false;
+    bool bCanAscendFortress = false;
+    bool bCanDescendFortress = false;
     bool bOnFortressWall = false;
     bool bLadderInUse = false;
     FText FortressStatus;
@@ -209,6 +281,8 @@ struct FRegimentOfficerHudState
     bool bCatapult = false;
     bool bPlanning = false;
     bool bBattery = false;
+    bool bFlightCapable = false;
+    ERegimentPlayerOrder FlightOrder = ERegimentPlayerOrder::FlightGround;
     bool bFieldBattery = false;
     bool bCanLimberBattery = false;
     bool bBatteryLimbered = false;
@@ -362,6 +436,18 @@ public:
     bool OfficerCommandsOpen() const { return OfficerInput.bCommandsOpen; }
     void ToggleOfficerCommands();
     void ToggleOfficerView();
+    static FKey OfficerSpellShortcut(int32 SpellIndex);
+    void CastOfficerSpell(int32 SpellIndex);
+    void ChangeOfficerSpellPage(int32 Delta);
+    FText GetOfficerSpellTargetPreview(int32 SpellIndex) const;
+    void ToggleMagicPicker(bool bRecent);
+    void ChooseMagicPickerEntry(int32 Index);
+    void BackMagicPicker();
+    void CloseMagicPicker();
+    void CastPreparedMagicOnSelf();
+    void AdjustPreparedMagicBoost(battle::SpellBoost Boost);
+    FRegimentMagicCastResult GetMagicCastResult() const;
+    void GatherMagicCooldowns(TArray<FRegimentMagicCooldown, TInlineAllocator<16>>& Cooldowns) const;
     bool CanPossessOfficer(uint64 NodeId) const;
     void PossessOfficer(uint64 NodeId = 0);
     bool IsChoosingOfficer() const;
@@ -427,12 +513,19 @@ private:
     FVector GetBattleOrigin() const;
     bool PresentFrame();
     void RefreshDecisionEntries();
+    void RefreshMagicPicker(ERegimentMagicPicker Mode);
+    void SelectOfficerSpell(battle::SpellKind Spell);
+    bool TryCastOfficerSpell(battle::SpellKind Spell, const APlayerController* TacticalController = nullptr,
+        bool bExplicitSelf = false);
+    void UpdatePreparedMagic();
+    void ClearPreparedMagic();
     void ProcessOfficerInput();
     void CancelOfficerTarget();
     void ShowOfficerNotice(FText Notice);
     void QueueOfficerMotion();
     void UpdateOfficerCamera(float DeltaSeconds);
     bool IsGeneralOrderOverview() const;
+    bool IsOfficerTacticalOverview() const;
     void UpdateOfficerViewBlade(ACameraActor& Camera, double Swing);
     void UpdateOfficerCombatEvents();
     void UpdateManeuverInput(APlayerController& Controller);
@@ -454,6 +547,14 @@ private:
     TOptional<uint64> PresentedTick;
     FRegimentBattleHudState HudState;
     FRegimentOfficerHudState OfficerHudState;
+    TArray<battle::MagicSchool> MagicPickerSchools;
+    TArray<battle::SpellKind> MagicPickerSpells;
+    TArray<battle::SpellKind> RecentMagicSpells;
+    TOptional<battle::MagicSchool> SelectedMagicSchool;
+    TOptional<battle::MagicSchool> PresentedMagicSchool;
+    TOptional<battle::SpellKind> PreparedSpell;
+    int32 PreparedPowerExtraMana = 0;
+    int32 PreparedRangeExtraMana = 0;
     uint32 OfficerPickerRevision = 0;
     uint64 PreferredOfficerNode = 0;
     uint64 PossessedOfficer = 0;

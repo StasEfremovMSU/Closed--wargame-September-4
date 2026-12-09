@@ -84,8 +84,14 @@ bool HasLineOfSight(Vec3 a, Vec3 b, std::span<const Obstacle> obstacles) {
                 leave = std::min(leave, y);
             }
         }
-        if (intersect && enter <= leave && leave >= 0 && enter <= 1)
-            return false;
+        if (intersect && enter <= leave && leave >= 0 && enter <= 1) {
+            if (std::max(a.z, b.z) < 5.f)
+                return false;
+            auto occluder = box;
+            occluder.blocks_projectiles = true;
+            if (EvaluateTerrainShot(a, b, std::span(&occluder, 1), true).blocked)
+                return false;
+        }
     }
     return true;
 }

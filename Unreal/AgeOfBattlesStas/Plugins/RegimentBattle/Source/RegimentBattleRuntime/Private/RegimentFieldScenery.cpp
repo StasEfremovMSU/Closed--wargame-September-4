@@ -132,8 +132,11 @@ void FRegimentFieldScenery::AddCover(const FVector& Position, double RadiusCm)
 void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
 {
     const auto ToCentimetres = [](battle::Vec3 Point) { return FVector(Point.x, Point.y, Point.z) * 100.; };
-    const double DepthScale = Fort.wall_half_thickness / .8;
+    const double DepthScale = Fort.wall_half_thickness / .8f;
     const double HeightScale = Fort.walk_height / 4.8;
+    const double WallHeightScale = Fort.castle_town ? DepthScale : HeightScale;
+    if (Fort.castle_town)
+        FortressWallAsset = TEXT("AntiqueFortress/FortWallHigh");
     const auto Segments = battle::MarchFortressSegments(Fort);
     const auto Court = battle::MarchPalaepaphosCourt(Fort);
     if (Court)
@@ -141,6 +144,9 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
     // The authored wall segment is 5 m long with its parapet on local +Y.
     for (std::size_t Index = 0; Index < Segments.size(); ++Index)
     {
+        // The streamed town supplies the two outer gatehouses, including their mechanisms.
+        if (Segments[Index].kind == battle::SiegeSegmentKind::OuterGate)
+            continue;
         const auto& Wall = Segments[Index].bounds;
         const FVector Center(50. * (Wall.min_x + Wall.max_x), 50. * (Wall.min_y + Wall.max_y), 0.);
         if (Segments[Index].kind == battle::SiegeSegmentKind::Gate)
@@ -150,7 +156,8 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
                 FortressGatehouse.Emplace(FRotator(0., 90., 0.), ToCentimetres(Court->Point(-2.5f, -4.95f)),
                     FVector(.81 * Court->scale, Court->scale, Court->scale));
             else
-                FortressGatehouse.Emplace(FRotator(0., 90., 0.), Center, FVector(DepthScale, DepthScale, HeightScale));
+                FortressGatehouse.Emplace(FRotator(0., 90., 0.), Center,
+                    FVector(DepthScale, DepthScale, WallHeightScale));
             FortressGateSegment = int32(Index);
             continue;
         }
@@ -170,16 +177,45 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
                 continue;
             }
         }
-        Place(FortressWallMesh, Center, Yaw, {Length / 5., DepthScale, HeightScale});
+        Place(FortressWallAsset, Center, Yaw, {Length / 5., DepthScale, WallHeightScale});
         FortressWallSegments.Add(int32(Index));
+        if (Fort.castle_town)
+        {
+            // These five authored bartizans share the collapse state of the curtain beneath them.
+            constexpr double BartizanBays[][2] = {{-5., -35.}, {-5., -10.}, {15., 0.}, {30., -20.}, {10., -45.}};
+            for (const auto& Bay : BartizanBays)
+            {
+                const double X = Bay[0] * DepthScale, Y = Bay[1] * DepthScale;
+                if (X < Wall.min_x || X > Wall.max_x || Y < Wall.min_y || Y > Wall.max_y)
+                    continue;
+                const FVector Inward = FRotator(0., Yaw - 90., 0.).Vector();
+                Place(CastleTownBartizanMesh, FVector(100. * X, 100. * Y, 720. * DepthScale) - 80. * DepthScale * Inward,
+                    Yaw, FVector(DepthScale));
+                FortressBartizanSegments.Add(int32(Index));
+            }
+        }
     }
 
     const auto Towers = battle::MarchFortressTowers(Fort);
     // The corner asset has open arches on local +X and -Y.
     constexpr double TowerYaws[] = {90., 0., 180., -90.};
+    constexpr double CastleTownTowerYaws[] = {180., 90., -90., 0.};
     for (std::size_t Corner = 0; Corner < Towers.size(); ++Corner)
-        Place(TEXT("AntiqueFortress/FortTowerCorner"), ToCentimetres(Towers[Corner]), TowerYaws[Corner],
-              {DepthScale, DepthScale, HeightScale});
+    {
+        const FVector At = ToCentimetres(Towers[Corner]);
+        if (Fort.castle_town)
+        {
+            Place(TEXT("RoyalCastle/TowerRoundHigh"), At, CastleTownTowerYaws[Corner], FVector(DepthScale));
+            if (Corner != 1)
+                Place(TEXT("RoyalCastle/RoofTurret"), At + FVector(0., 0., 1240. * DepthScale), 90., FVector(DepthScale));
+        }
+        else
+            Place(TEXT("AntiqueFortress/FortTowerCorner"), At, TowerYaws[Corner], {DepthScale, DepthScale, HeightScale});
+    }
+
+    if (Fort.castle_town)
+        Place(TEXT("AntiqueFortress/FortStairStone"), FVector(-420., -3500., 0.) * DepthScale, 90.,
+            FVector(1., 1., 1.5) * DepthScale);
 
     // The authored ladder leans 164 cm toward local -Y and rises 612 cm.
     // Bring it down to the inside lip, leaving 32 cm of rail above the walk.
@@ -200,6 +236,47 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         const double Yaw = Delta.Rotation().Yaw + 90.;
         Place(TEXT("AntiqueFortress/FortLadder"), ToCentimetres(Start), Yaw,
               {DepthScale, Delta.Size2D() / 164., Delta.Z / 612.});
+    }
+}
+
+void FRegimentFieldScenery::FortressSettlement(battle::MarchTerrain Map, battle::MarchField Field)
+{
+    using Kind = battle::MarchFortressLotKind;
+    for (const auto& Lot : battle::MarchFortressLots(Map, Field))
+    {
+        const auto& Bounds = Lot.bounds;
+        const FVector Center(50. * (Bounds.min_x + Bounds.max_x), 50. * (Bounds.min_y + Bounds.max_y), 0.);
+        const FVector2D Size(100. * (Bounds.max_x - Bounds.min_x), 100. * (Bounds.max_y - Bounds.min_y));
+        switch (Lot.kind)
+        {
+        case Kind::Road:
+            break; // The terrain road mesh uses the same bounds.
+        case Kind::TiledHouse:
+        case Kind::SlateHouse:
+            Farm(*this, FVector2D(Center), Size, [](const FVector2D&) { return 0.; }, false,
+                Lot.kind == Kind::TiledHouse ? TEXT("RoofTile") : TEXT("RoofSlate"));
+            break;
+        case Kind::Keep:
+            Place(Map == battle::MarchTerrain::EasternDaykan ? TEXT("RoyalCastle/KeepGabled") : TEXT("RoyalCastle/KeepTerrace"),
+                Center, 0., {Size.X / 1500., Size.Y / 1000., Size.X / 1500.});
+            break;
+        case Kind::Curtain:
+        {
+            const bool bAlongX = Size.X > Size.Y;
+            const FVector Axis = bAlongX ? FVector::XAxisVector : FVector::YAxisVector;
+            const double Length = bAlongX ? Size.X : Size.Y;
+            const double Depth = bAlongX ? Size.Y : Size.X;
+            const int32 Bays = FMath::Max(1, FMath::RoundToInt(Length / (500. * Depth / 160.)));
+            const double Run = Length / Bays;
+            for (int32 Bay = 0; Bay < Bays; ++Bay)
+                Place(TEXT("AntiqueFortress/FortWallPlain"), Center + Axis * ((Bay + .5) * Run - .5 * Length),
+                    bAlongX ? 180. : 90., {Run / 500., Depth / 160., Depth / 160.});
+            break;
+        }
+        case Kind::RoundTower:
+            Place(TEXT("RoyalCastle/TowerRound"), Center, Lot.yaw_degrees, FVector(Size.X / 500.));
+            break;
+        }
     }
 }
 

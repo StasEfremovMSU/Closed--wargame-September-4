@@ -1,0 +1,153 @@
+{
+  "schema_version": 4,
+  "name": "Случайная встреча",
+  "terrain": "StoneWalls",
+  "field": {
+    "width_m": 142,
+    "height_m": 92
+  },
+  "era": {
+    "id": "magical_medieval",
+    "version": 1,
+    "blue_faction": "undead",
+    "orange_faction": "humans"
+  },
+  "briefing": "У разорённой усадьбы Проклятый легион встретил дозор Медного Двора. Вы командуете легионом. Прикройте стрелков в проходах между каменными оградами, пока некромант поддерживает наступление.",
+  "sources": [],
+  "direct_deployment": true,
+  "regiment_tactics": true,
+  "objective": {
+    "goal": "Eliminate",
+    "time_limit_seconds": 480,
+    "crossing": 1,
+    "required_regiments": 1,
+    "crossing_team": 0
+  },
+  "regiments": [
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -25,
+      "start_y": 2,
+      "group": 2,
+      "swords": 28,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -29,
+      "start_y": 23,
+      "group": 1,
+      "swords": 0,
+      "archers": 23,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -37,
+      "start_y": -22,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 25,
+      "mounted": 0,
+      "infantry_profile": "undead_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 28,
+      "start_y": 3,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 26,
+      "mounted": 0,
+      "infantry_profile": "human_halberds"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 29,
+      "start_y": -22,
+      "group": 1,
+      "swords": 0,
+      "archers": 22,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_crossbows"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 38,
+      "start_y": 22,
+      "group": 3,
+      "swords": 25,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_veteran_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    }
+  ]
+}

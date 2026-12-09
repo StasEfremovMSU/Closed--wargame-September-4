@@ -6,12 +6,16 @@ struct FReferenceSkeleton;
 
 float RegimentInitialStridePhase(uint64 UnitId);
 FRotator RegimentStandardFlutter(double Seconds, float Phase, double DistanceSquared);
+FTransform RegimentStandingFigurePose(FTransform GroundPose, double Breath, double Amplitude);
 
 inline constexpr double RegimentFigureReferenceHeight = 165.0;
 FTransform RegimentHistoricalDressPose(const FTransform& FigureTransform, double MeshForwardYaw,
     double FeetOffset, double FigureHeight);
 
-enum class ERegimentFigureAnchor : uint8 { Torso, Head, LeftShoulder, RightShoulder, LeftForearm, LeftThigh, RightThigh, Count };
+enum class ERegimentFigureAnchor : uint8
+{
+    Torso, Head, LeftShoulder, RightShoulder, LeftForearm, LeftThigh, RightThigh, RightForearm, LeftShin, RightShin, Count
+};
 
 struct FRegimentFigureAnchors
 {
@@ -41,7 +45,7 @@ struct FRegimentMountedBoots
 };
 
 enum class ERegimentSarissaRank : uint8 { None, Front, Second, Third, Carry };
-enum class ERegimentStrikeWeapon : uint8 { None, Blade, Dagger, Spear, Pike, Bayonet, Count };
+enum class ERegimentStrikeWeapon : uint8 { None, Blade, Dagger, Spear, Pike, Bayonet, Club, Count };
 enum class ERegimentStrikeVariant : uint8 { First, Second, Third, Count };
 
 ERegimentStrikeVariant RegimentStrikeVariant(uint64 AttackId);
@@ -94,6 +98,14 @@ struct FRegimentFigureMotion
     ERegimentLooseThrow LooseWeapon = ERegimentLooseThrow::None;
     bool bLooseRelease = false;
     bool bAncientBow = false;
+    bool bOrcBow = false;
+    bool bOrcGait = false;
+    FVector CastingHand = FVector::ZeroVector; // Left hand, in the 165 cm costume's +X forward frame.
+    double CastWeight = 0.;
+    bool bCastingWithStaff = false;
+    double RisingKneel = 0.;
+    double IdleSway = 0.;
+    double IdleBreath = 0.;
 };
 
 class FRegimentFigureRig
@@ -128,6 +140,7 @@ private:
     FVector Forward = FVector::ForwardVector;
     FVector Right = FVector::RightVector;
     int32 PelvisBone = INDEX_NONE;
+    int32 UpperBodyBone = INDEX_NONE;
     int32 LeftHand = INDEX_NONE;
     int32 RightHand = INDEX_NONE;
     int32 LeftFoot = INDEX_NONE;

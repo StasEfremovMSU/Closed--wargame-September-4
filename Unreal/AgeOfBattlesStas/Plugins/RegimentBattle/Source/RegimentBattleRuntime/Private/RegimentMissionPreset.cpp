@@ -87,6 +87,8 @@ constexpr FPresetTerrain PresetTerrains[] =
     {battle::MarchTerrain::Okehazama, TEXT("Okehazama")},
     {battle::MarchTerrain::AntiqueFortress, TEXT("AntiqueFortress")},
     {battle::MarchTerrain::Palaepaphos, TEXT("Palaepaphos")},
+    {battle::MarchTerrain::EasternDaykan, TEXT("EasternDaykan")},
+    {battle::MarchTerrain::ThirdOutpost, TEXT("ThirdOutpost")},
 };
 
 struct FPresetGoal
@@ -235,7 +237,8 @@ bool ReadProfileClass(const FJsonObject& Object, const TCHAR* Key, const TCHAR* 
 bool HasSelectedTroopClass(const FMissionRosterEntry& Entry)
 {
     return Entry.MountedClass != ERegimentMountClass::FactionDefault ||
-        Entry.RangedClass != ERegimentRangedClass::FactionDefault || !Entry.InfantryProfile.IsEmpty();
+        Entry.RangedClass != ERegimentRangedClass::FactionDefault || !Entry.InfantryProfile.IsEmpty() ||
+        !Entry.MountedProfile.IsEmpty();
 }
 
 bool ReadRosterEntry(const TSharedPtr<FJsonValue>& Value, int32 Version, FMissionRosterEntry& Entry,
@@ -289,6 +292,23 @@ bool ReadRosterEntry(const TSharedPtr<FJsonValue>& Value, int32 Version, FMissio
         (Version < ProfilePresetSchemaVersion || !Object->HasTypedField<EJson::String>(Field) ||
             !Object->TryGetStringField(Field, Entry.InfantryProfile) ||
             Entry.InfantryProfile.IsEmpty() || Entry.InfantryProfile.Len() > 64))
+        return false;
+
+    Field = TEXT("faction_override");
+    if (Object->HasField(Field) &&
+        (!Object->HasTypedField<EJson::String>(Field) || !Object->TryGetStringField(Field, Entry.FactionOverride) ||
+            Entry.FactionOverride.IsEmpty() || Entry.FactionOverride.Len() > 64))
+        return false;
+
+    Field = TEXT("arrival_seconds");
+    if (Object->HasField(Field) && !ReadWholeNumber(*Object, Field, MissionMaxTimeLimit, Entry.ArrivalSeconds))
+        return false;
+
+    Field = TEXT("mounted_profile");
+    if (Object->HasField(Field) &&
+        (Version < ProfilePresetSchemaVersion || !Entry.bCavalry ||
+            !Object->HasTypedField<EJson::String>(Field) || !Object->TryGetStringField(Field, Entry.MountedProfile) ||
+            Entry.MountedProfile.IsEmpty() || Entry.MountedProfile.Len() > 64))
         return false;
 
     for (const FPresetCount& Count : PresetCounts)
@@ -410,6 +430,15 @@ bool ReadVersionTwoFields(const FJsonObject& Root, FMissionPreset& Preset, FStri
     if (Root.HasField(*Field) && !ReadWholeNumber(Root, *Field, MissionMaxFigureTarget, Preset.FigureTarget))
         return false;
 
+    Field = TEXT("encounter_seed");
+    if (Root.HasField(*Field))
+    {
+        int32 Seed;
+        if (!ReadWholeNumber(Root, *Field, MAX_int32, Seed))
+            return false;
+        Preset.EncounterSeed = Seed;
+    }
+
     for (int32 Index = 0; Index < Sources->Num(); ++Index)
     {
         const auto& Source = (*Sources)[Index];
@@ -523,13 +552,15 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
     }
 
     const FRegimentEraFaction* Factions[2] = {};
-    if (const auto* Era = RegimentEraCatalog::Find(Preset.Era.Id))
+    const auto* Era = RegimentEraCatalog::Find(Preset.Era.Id);
+    if (Era)
     {
         Factions[0] = RegimentEraCatalog::FindFaction(*Era, Preset.Era.BlueFaction);
         Factions[1] = RegimentEraCatalog::FindFaction(*Era, Preset.Era.OrangeFaction);
     }
     const auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
     int32 EnabledPerTeam[2] = {};
+    bool bStartsWithRegiment[2] = {};
     int32 BlueGroups[MissionGroupsPerTeam] = {};
     bool bHasEnabledPlatform = false;
     bool bHasFormationOverride = false;
@@ -537,7 +568,21 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
     {
         const FMissionRosterEntry& Entry = Preset.Roster[Index];
         const int32 Team = MissionTeam(Index);
-        const auto* Faction = Factions[Team];
+        const auto* Faction = RegimentEraCatalog::RosterFaction(Era, Factions[Team], Entry);
+        if (!Entry.FactionOverride.IsEmpty() && !Faction)
+        {
+            OutError = RosterFieldError(Index, TEXT("faction_override"),
+                LOCTEXT("UnknownRosterFaction", "Укажите фракцию из выбранной эпохи."));
+            return false;
+        }
+        if (Entry.ArrivalSeconds < 0 || (Entry.ArrivalSeconds > 0 &&
+            (!Preset.StartsInBattle() || Preset.Tutorial != ERegimentTutorial::None ||
+                Entry.ArrivalSeconds >= Preset.Objective.TimeLimitSeconds)))
+        {
+            OutError = RosterFieldError(Index, TEXT("arrival_seconds"),
+                LOCTEXT("InvalidReinforcementArrival", "Подкрепление должно прибыть до истечения времени миссии со стартом в бою."));
+            return false;
+        }
         if (Entry.FieldGunClass > battle::FieldGunClass::Light ||
             (Entry.FieldGunClass != battle::FieldGunClass::Heavy && Entry.Platform != battle::BattlePlatform::FieldGun))
         {
@@ -572,6 +617,14 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         {
             OutError = RosterFieldError(Index, TEXT("infantry_profile"),
                 LOCTEXT("UnavailableInfantryProfile", "Выберите пеший полк этой фракции или настройте смешанный состав."));
+            return false;
+        }
+        if (!Entry.MountedProfile.IsEmpty() &&
+            (!Entry.bCavalry || !Faction || !Faction->MountedProfiles.Contains(Entry.MountedProfile) ||
+                Entry.MountedClass != ERegimentMountClass::FactionDefault))
+        {
+            OutError = RosterFieldError(Index, TEXT("mounted_profile"),
+                LOCTEXT("UnavailableMountedProfile", "Выберите конный полк этой фракции."));
             return false;
         }
         if (HasSelectedTroopClass(Entry) &&
@@ -628,6 +681,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         bHasEnabledPlatform |= Entry.Platform != battle::BattlePlatform::None;
         bHasFormationOverride |= Entry.FormationFiles > 0 || (Entry.bCavalry && Entry.bStartInWedge);
         ++EnabledPerTeam[Team];
+        bStartsWithRegiment[Team] |= Entry.ArrivalSeconds == 0;
         if (Team == 0)
             ++BlueGroups[MissionGroup(Index, Entry) - 1];
 
@@ -655,6 +709,12 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
             OutError = FText::Format(LOCTEXT("EmptyTeam", "{0}. Включите хотя бы один полк."), TeamName(Team));
             return false;
         }
+        if (!bStartsWithRegiment[Team])
+        {
+            OutError = FText::Format(LOCTEXT("EmptyOpeningTeam",
+                "{0}. Хотя бы один полк должен начать бой до прибытия подкреплений."), TeamName(Team));
+            return false;
+        }
     }
 
     const bool bHasTroops = std::ranges::any_of(Preset.Roster, [](const auto& Entry)
@@ -678,7 +738,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         return false;
     }
 
-    if (Preset.FigureTarget > 0 || bHasEnabledPlatform || bHasFormationOverride)
+    if (Preset.Id.IsValid() || Preset.FigureTarget > 0 || bHasEnabledPlatform || bHasFormationOverride)
         if (const auto Invalid = FindInvalidScaledDeployment(Preset))
         {
             OutError = RosterEntryError(*Invalid,
@@ -980,6 +1040,25 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
         OutError = AtField(Field, LOCTEXT("IncompletePresetDetails", "Отсутствует обязательное значение или указанное значение недопустимо."));
         return false;
     }
+    if (Loaded.Era.Id == MagicalMedievalEraId)
+    {
+        static constexpr const TCHAR* Renames[][2] = {
+            {TEXT("orc_spears"), TEXT("orc_swords")},
+            {TEXT("orc_halberds"), TEXT("orc_swords")},
+            {TEXT("orc_veteran_halberds"), TEXT("orc_veteran_swords")},
+            {TEXT("elf_halberds"), TEXT("elf_spears")},
+            {TEXT("elf_veteran_halberds"), TEXT("elf_veteran_swords")},
+            {TEXT("undead_halberds"), TEXT("undead_spears")},
+            {TEXT("undead_veteran_halberds"), TEXT("undead_veteran_spears")},
+        };
+        for (auto& Row : Loaded.Roster)
+            for (const auto& Rename : Renames)
+                if (Row.InfantryProfile == Rename[0])
+                {
+                    Row.InfantryProfile = Rename[1];
+                    break;
+                }
+    }
     if (!Validate(Loaded, OutError))
         return false;
 
@@ -1032,6 +1111,12 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
             Object->SetStringField(TEXT("ranged_class"), RegimentEraCatalog::RangedClassIds[int32(Entry.RangedClass)]);
         if (!Entry.InfantryProfile.IsEmpty())
             Object->SetStringField(TEXT("infantry_profile"), Entry.InfantryProfile);
+        if (!Entry.MountedProfile.IsEmpty())
+            Object->SetStringField(TEXT("mounted_profile"), Entry.MountedProfile);
+        if (!Entry.FactionOverride.IsEmpty())
+            Object->SetStringField(TEXT("faction_override"), Entry.FactionOverride);
+        if (Entry.ArrivalSeconds != 0)
+            Object->SetNumberField(TEXT("arrival_seconds"), Entry.ArrivalSeconds);
         bHasSelectedTroopClass |= HasSelectedTroopClass(Entry);
         Object->SetNumberField(TEXT("group"), MissionGroup(Index, Entry));
         if (Entry.FormationFiles > 0)
@@ -1102,6 +1187,8 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         Root->SetBoolField(TEXT("smoke_exercise"), true);
     if (Preset.FigureTarget > 0)
         Root->SetNumberField(TEXT("figure_target"), Preset.FigureTarget);
+    if (Preset.EncounterSeed)
+        Root->SetNumberField(TEXT("encounter_seed"), *Preset.EncounterSeed);
     if (Preset.Era.IsSet())
     {
         const auto EraObject = MakeShared<FJsonObject>();
@@ -1205,7 +1292,7 @@ bool RegimentMissionPresets::SaveCopy(const FString& Directory, const FMissionPr
 
 bool RegimentMissionPresets::Save(const FString& Directory, FGuid Id, const FMissionPreset& Preset, FText& OutError)
 {
-    if (!Id.IsValid() || Algo::FindBy(BuiltIns(), Id, &FMissionPresetListItem::Id))
+    if (!Id.IsValid() || CurrentPlayableMissionId(Id) != Id || Algo::FindBy(BuiltIns(), Id, &FMissionPresetListItem::Id))
     {
         OutError = LOCTEXT("CannotUpdateBuiltIn", "Для встроенного пресета сохраните новую копию.");
         return false;

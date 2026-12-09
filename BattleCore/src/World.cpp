@@ -1,4 +1,5 @@
 #include "battle/World.h"
+#include "Fortress.h"
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
@@ -27,6 +28,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
     };
     if (s.schema_version != 1)
         return bad("unsupported scenario version");
+    if (s.rules.magic_cycle_seconds == 0 || s.rules.magic_cycle_seconds > 3600)
+        return bad("invalid magic cycle duration");
     if (s.hill && !ValidHill(*s.hill))
         return bad("invalid terrain hill");
     if (s.field_bounds && (!std::isfinite(s.field_bounds->half_width_m) || s.field_bounds->half_width_m <= 0.f ||
@@ -65,7 +68,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
     unsigned gates = 0;
     for (size_t i = 0; i < s.siege_segments.size(); ++i) {
         const auto &segment = s.siege_segments[i];
-        if (segment.kind > SiegeSegmentKind::Gate || !ValidObstacle(segment.bounds) ||
+        if (segment.kind > SiegeSegmentKind::OuterGate || !ValidObstacle(segment.bounds) ||
+            (segment.kind == SiegeSegmentKind::OuterGate && (!s.fortress || !s.fortress->castle_town)) ||
             segment.bounds.feature != TerrainFeature::Barrier || segment.bounds.blocks_projectiles ||
             std::ranges::count(s.obstacles, segment.bounds) > 1 ||
             (segment.kind == SiegeSegmentKind::Gate && ++gates > 1) ||
@@ -82,13 +86,17 @@ Result<Scenario> ValidateScenario(Scenario s) {
         if (!r.id || !regs.insert(r.id.value).second || !Finite(r.pose) || !Finite(r.rally_point) ||
             r.formation.columns == 0 || !std::isfinite(r.formation.spacing_m) ||
             r.formation.spacing_m <= 0 || !std::isfinite(r.formation.body_radius_m) ||
-            r.formation.body_radius_m <= 0 || r.formation.shape > FormationShape::OpenOrder ||
+            r.formation.body_radius_m <= 0 || r.formation.shape > FormationShape::Avalanche ||
             !ValidSlotStagger(r.formation.slot_stagger) ||
             !std::isfinite(r.speed) || r.speed < 0 ||
             !std::isfinite(r.turn_rate) || r.turn_rate <= 0)
             return bad("invalid or duplicate regiment");
         if (r.deployment_ticks > 1200 || !(r.initial_fatigue >= 0.f && r.initial_fatigue <= 1.f))
             return bad("regiment deployment exceeds 60 seconds or fatigue is outside [0,1]");
+        if (r.disallow_testudo && (r.formation.shape == FormationShape::Testudo || r.siege_testudo))
+            return bad("a regiment without testudo training cannot deploy in testudo");
+        if (r.flight_capable && r.wall_detachment)
+            return bad("a wall detachment cannot fly");
         if (r.loose_skirmish)
             loose_regiments.insert(r.id);
         if (r.wall_detachment) {
@@ -98,12 +106,19 @@ Result<Scenario> ValidateScenario(Scenario s) {
             wall_elevations.emplace(r.id, r.pose.position.z);
         }
         if (r.formation.shape != FormationShape::Rectangle) {
-            if (r.loose_skirmish)
+            if (r.loose_skirmish && !(s.fortress && r.formation.shape == FormationShape::OpenOrder))
                 return bad("a loose skirmish formation cannot use a closed shape");
             shaped_regiments.emplace(r.id, r.formation.shape);
         }
     }
     for (auto &u : s.units) {
+        if (u.raiseable_skeleton && (!u.regiment || u.troop == UnitTroop::Mounted ||
+                                     u.platform != BattlePlatform::None || wall_elevations.contains(u.regiment) ||
+                                     std::ranges::any_of(s.officers, [&](const auto &officer) {
+                                         return officer.unit == u.id &&
+                                                (officer.role != 2 || officer.magic_school != MagicSchool::None);
+                                     })))
+            return bad("invalid raiseable skeleton");
         if (!u.id || !units.insert(u.id.value).second ||
             (u.regiment && !regs.contains(u.regiment.value)) ||
             uint8_t(u.troop) > uint8_t(UnitTroop::Mounted) ||
@@ -112,6 +127,10 @@ Result<Scenario> ValidateScenario(Scenario s) {
             !std::isfinite(u.archer_skill) || u.archer_skill < 0 || u.archer_skill > 1 ||
             !ValidWeapon(u.weapon))
             return bad("invalid or duplicate unit");
+        if (u.d20 && (u.d20->attack_bonus < -20 || u.d20->attack_bonus > 20 ||
+                      u.d20->defense < 1 || u.d20->defense > 40 ||
+                      u.d20->magic_resistance < 0 || u.d20->magic_resistance > 20))
+            return bad("invalid D20 profile");
         if (uint8_t(u.cavalry) > uint8_t(CavalryClass::Heavy) ||
             (u.cavalry != CavalryClass::None && u.troop != UnitTroop::Mounted) ||
             uint8_t(u.ranged_weapon) > uint8_t(RangedWeapon::Arcane) ||
@@ -128,12 +147,14 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("wall detachments require elevated foot soldiers");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
             (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket &&
-             !IsMountedBow(u)) ||
+             !IsMountedArchery(u)) ||
             !u.ammunition || !ValidWeapon(*u.ranged_attack)))
             return bad("invalid secondary ranged profile");
         if (u.kneeling_fire && (!u.archer || u.ranged_weapon != RangedWeapon::Musket ||
             u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None))
             return bad("kneeling fire requires a foot musket");
+        if (s.fortress && wall_elevations.contains(u.regiment) && !u.ammunition && UsesFootBow(u))
+            u.ammunition = DefaultFortressBowAmmunition;
         if ((u.troop == UnitTroop::Mounted || u.platform != BattlePlatform::None) &&
             loose_regiments.contains(u.regiment))
             return bad("loose skirmish formations require foot troops");
@@ -162,7 +183,7 @@ Result<Scenario> ValidateScenario(Scenario s) {
     for (const auto &o : s.officers) {
         if (!o.id || !offs.insert(o.id.value).second || !units.contains(o.unit.value) ||
             !off_units.insert(o.unit.value).second || o.role < 1 ||
-            o.role > command::ArmyStaffOfficerRole ||
+            o.role > command::ArmyStaffOfficerRole || o.magic_school >= MagicSchool::Count ||
             !std::isfinite(o.charisma) || !std::isfinite(o.tactic_mind) ||
             !std::isfinite(o.lead_skill) || !std::isfinite(o.lead_dist))
             return bad("invalid officer reference");
@@ -184,6 +205,11 @@ Result<Scenario> ValidateScenario(Scenario s) {
     for (const auto &cover : s.skirmisher_cover)
         if (!Finite(cover.center) || !std::isfinite(cover.radius) || cover.radius <= 0.f)
             return bad("invalid skirmisher cover");
+    if ((!s.fortress && !s.siege_mantlets.empty()) || s.siege_mantlets.size() > MaxSiegeMantlets)
+        return bad("invalid siege mantlet count");
+    for (const auto &pose : s.siege_mantlets)
+        if (!Finite(pose))
+            return bad("invalid siege mantlet pose");
     for (const auto &o : s.obstacles)
         if (!ValidObstacle(o))
             return bad("invalid obstacle");

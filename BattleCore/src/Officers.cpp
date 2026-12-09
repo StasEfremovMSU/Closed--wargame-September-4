@@ -261,7 +261,7 @@ Perception ObserveRegiment(const World &w, const RegimentState &r) {
                 range = std::max(range, u->weapon.range * .6f);
                 if (IsSiegeEngine(u->platform))
                     siege_range = std::max(siege_range, u->weapon.range * .6f);
-            } else if (IsMountedBow(*u) && u->ammunition_remaining) {
+            } else if (IsMountedArchery(*u) && u->ammunition_remaining) {
                 ++archers;
                 range = std::max(range, u->ranged_attack->range * .6f);
             }
@@ -506,20 +506,34 @@ OfficerId Commander(const World &w, RegimentId reg) {
 }
 RegimentStaffEffects GetStaffEffects(const World &w, const RegimentState &regiment) {
     RegimentStaffEffects effects{w.scenario.rules.panic_fraction, w.scenario.rules.calm_ticks};
-    if (w.scenario.rules.regiment_tactics) {
+    if (w.scenario.rules.regiment_tactics || regiment.requires_undead_leadership) {
         for (const auto &officer : w.officers) {
             const auto *unit = FindUnit(w, officer.unit);
             if (!unit || !unit->alive || UnitTeam(w, *unit) != regiment.team)
                 continue;
             const bool embedded = unit->regiment == regiment.id;
-            const float reach = embedded ? std::max(regiment.formation.spacing_m, officer.lead_dist)
+            const float reach = embedded && !regiment.requires_undead_leadership
+                ? std::max(regiment.formation.spacing_m, officer.lead_dist)
                                          : officer.lead_dist;
-            if (reach <= 0.f || Distance(unit->pose.position, regiment.pose.position) > reach)
+            if (reach <= 0.f)
                 continue;
-            if (officer.role == 1 || officer.role == 2)
+            const bool commands = officer.role == 1 || officer.role == 2;
+            if (Distance(unit->pose.position, regiment.pose.position) > reach) {
+                // In deep formations the captain can command the front ranks from his
+                // station even when the centre of the formation is out of reach.
+                if (!commands || !embedded || !regiment.requires_undead_leadership ||
+                    !std::ranges::any_of(regiment.units, [&](UnitId id) {
+                        const auto *member = FindUnit(w, id);
+                        return member && member != unit && member->alive && member->control != ControlMode::Dead &&
+                            Distance(unit->pose.position, member->pose.position) <= reach;
+                    }))
+                    continue;
+            }
+            if (commands) {
+                effects.has_leadership = true;
                 effects.leadership = std::max(effects.leadership,
                     std::clamp(.35f + .65f * officer.charisma, 0.f, 1.f));
-            else if (embedded && !w.command_state && officer.role == 3)
+            } else if (embedded && !w.command_state && officer.role == 3)
                 effects.standard = std::max(effects.standard, std::clamp(officer.charisma, 0.f, 1.f));
             else if (embedded && !w.command_state && officer.role == 4)
                 effects.music = std::max(effects.music, std::clamp(officer.lead_skill, 0.f, 1.f));
@@ -646,6 +660,7 @@ void ApplyDecision(World &w, OfficerId officer, const Decision &d) {
         Emit(w, EventKind::DecisionTrace, r->id, d.reason);
 }
 void UpdateOfficers(World &w, const NavigationService &nav) {
+    const auto controlled_circle = ControlledMagicCircleRegiment(w);
     const bool adaptive = w.scenario.rules.adaptive_battle;
     std::sort(w.pending_orders.begin(), w.pending_orders.end(), [](auto &a, auto &b) {
         return a.delivery_tick != b.delivery_tick ? a.delivery_tick < b.delivery_tick : a.id < b.id;
@@ -717,6 +732,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
     }
     std::vector<bool> shared_maneuver(w.regiments.size());
     for (const auto &plan : ActiveFormationTranslations(w)) {
+        if (std::ranges::find(plan.members, controlled_circle) != plan.members.end())
+            continue;
         const bool new_plan = std::ranges::any_of(plan.members, [&](RegimentId id) {
             const auto &r = *FindRegiment(w, id);
             return !r.decision_tick || r.ai_action != OrderType::MoveTo ||
@@ -740,6 +757,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             shared_maneuver[FindRegiment(w, id) - w.regiments.data()] = true;
     }
     for (auto &r : w.regiments) {
+        if (r.id == controlled_circle)
+            continue;
         if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick)
             r.fortress_transit.reset();
         else if (UpdateFortressTransit(w, r))
@@ -747,7 +766,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         const bool courtyard_assault = UsesCourtyardAssault(w, r);
         const bool gate_defense = UsesFortressGateDefense(w, r);
         if (courtyard_assault || gate_defense || CourtyardAttackTarget(w, r)) {
-            if (courtyard_assault && r.formation.shape != FormationShape::OpenOrder) {
+            if (courtyard_assault && !HasStaggeredRanks(r.formation.shape)) {
                 auto loose = r.formation;
                 loose.shape = FormationShape::OpenOrder;
                 OpenSkirmishSpacing(loose);
@@ -849,10 +868,13 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 emergency = true;
             }
         }
+        auto ordered_point = active_order ? r.order->point : Vec3{};
+        if (r.flight_capable)
+            ordered_point.z = r.pose.position.z;
         const bool completing_move = active_order &&
             (r.order->type == OrderType::MoveTo || r.order->type == OrderType::Withdraw ||
              r.order->type == OrderType::FallBack) &&
-            Distance(r.pose.position, r.order->point) < .01f &&
+            Distance(r.pose.position, ordered_point) < .01f &&
             (!r.order->facing || std::abs(std::remainder(r.pose.yaw - *r.order->facing, 2 * Pi)) < .01f);
         if (adaptive && !emergency && !completing_move && w.tick < r.decision_tick)
             continue;
@@ -867,7 +889,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             if (r.order->move_columns) {
                 auto widened = r;
                 widened.formation.columns = std::min(*r.order->move_columns, uint32_t(r.units.size()));
-                widened.formation.shape = FormationShape::Rectangle;
+                if (widened.formation.shape != FormationShape::Avalanche)
+                    widened.formation.shape = FormationShape::Rectangle;
                 const auto plan = FindFormationRoute(nav, w, widened, r.pose);
                 fits = plan.status == Status::Ok &&
                        FormationRouteSegmentClear(w, widened, r.pose) &&
@@ -900,6 +923,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         Order resolved;
         if (active) {
             resolved = *r.order;
+            if (r.flight_capable && !IsAttacking(resolved.type))
+                resolved.point.z = r.pose.position.z;
             if (resolved.target_unit) {
                 if (auto *u = FindUnit(w, resolved.target_unit); u && u->alive)
                     resolved.target_regiment = u->regiment;

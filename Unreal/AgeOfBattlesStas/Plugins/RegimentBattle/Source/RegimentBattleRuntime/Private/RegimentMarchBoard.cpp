@@ -1,6 +1,7 @@
 #include "RegimentMarchBoard.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentFieldScenery.h"
+#include "RegimentRingMapScenery.h"
 #include "RegimentGrassPresentation.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentLandscapePresentation.h"
@@ -30,6 +31,7 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/Level.h"
+#include "Engine/LevelStreamingDynamic.h"
 #include "Engine/LocalFogVolume.h"
 #include "Engine/SkyLight.h"
 #include "Engine/SkeletalMesh.h"
@@ -63,6 +65,7 @@ constexpr double DefaultViewDistance = 21100.0;
 constexpr double LandscapeReach = 280000.0;
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
 constexpr double CrossingHalfWidth = 100.0 * battle::MarchCrossings[0].half_width;
+constexpr auto DaykanSceneryPath = TEXT("/BattleScenery/Maps/CastleTown/DaykanScenery.DaykanScenery");
 
 FTransform FortressCollapsePose(FTransform Wall, double Progress)
 {
@@ -687,8 +690,11 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
     if (battle::MarchHasFortress(Terrain))
     {
         if (Scenery)
+        {
             Scenery->Fortress(battle::MarchFortressLayout(Field, Terrain));
-        if (Terrain == battle::MarchTerrain::AntiqueFortress)
+            Scenery->FortressSettlement(Terrain, Field);
+        }
+        if (!bPalaepaphos)
             return Batches;
     }
 
@@ -1094,6 +1100,7 @@ struct FBoardSurfaceMaterials
     UMaterialInterface* Soil = nullptr;
     UMaterialInterface* River = nullptr;
     UMaterialInterface* Ice = nullptr;
+    UMaterialInterface* SaltCrust = nullptr;
     bool bExterior = false;
     bool bSurveyLake = false;
     bool bSurveyCoast = false;
@@ -1638,7 +1645,8 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
-    bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false)
+    bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
+    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -1938,14 +1946,18 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     };
     if (bFieldScenery)
     {
-        Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
-        AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
-        {
-            if (IsWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
-                (bSnow && CellColor(Point) == EBoardColor::Ice))
-                return {};
-            return SampleExteriorHeight(Point);
-        });
+        const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
+        if (!bSaltFlat)
+            Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
+        AddRegimentRingExteriorScenery(Result.Scenery, RingSite, HalfExtent, RenderedHeight);
+        if (!bSaltFlat)
+            AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
+            {
+                if (IsWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
+                    (bSnow && CellColor(Point) == EBoardColor::Ice))
+                    return {};
+                return SampleExteriorHeight(Point);
+            });
     }
     else
         Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
@@ -2956,6 +2968,7 @@ struct FRegimentMarchBoard::FScene
 
     ~FScene()
     {
+        ReleaseDaykanScenery();
         ClearMarkers();
         RoutePreview.Destroy();
         Exterior.Destroy();
@@ -2963,6 +2976,82 @@ struct FRegimentMarchBoard::FScene
         Terrain.Destroy();
         if (ACameraActor* Camera = OverviewCamera.Get())
             Camera->Destroy();
+    }
+
+    bool HasDaykanScenery() const
+    {
+        const auto* Level = DaykanScenery.Get();
+        return Level && Level->IsLevelVisible();
+    }
+
+    static bool PlayDaykanGate(USkeletalMeshComponent& Gate, bool bOpen)
+    {
+        const TCHAR* Path = bOpen ? TEXT("/BattleScenery/Meshes/AntiqueFortress/GateOpen.GateOpen")
+            : TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose");
+        auto* Animation = LoadObject<UAnimSequence>(nullptr, Path);
+        if (!Animation)
+            return false;
+        Gate.PlayAnimation(Animation, false);
+        if (!bOpen)
+        {
+            Gate.SetPosition(Animation->GetPlayLength(), false);
+            Gate.Stop();
+        }
+        return true;
+    }
+
+    void ReleaseDaykanScenery()
+    {
+        DaykanOuterGates.Reset();
+        if (auto* Level = DaykanScenery.Get())
+        {
+            Level->SetShouldBeVisible(false);
+            Level->SetShouldBeLoaded(false);
+            Level->SetIsRequestingUnloadAndRemoval(true);
+        }
+        DaykanScenery.Reset();
+    }
+
+    bool LoadDaykanScenery(AActor& Actor, const battle::MarchFortress& Fortress)
+    {
+        const double Scale = Fortress.wall_half_thickness / .8f;
+        if (HasDaykanScenery() && DaykanScenery->LevelTransform.GetScale3D().Equals(FVector(Scale)))
+            return true;
+        auto* World = Actor.GetWorld();
+        if (!World || !World->IsGameWorld())
+            return false;
+
+        // CastleTown was exported as (east, -north). The battle uses (north, east).
+        ReleaseDaykanScenery();
+        bool bRequested = false;
+        const FTransform LevelTransform(FRotator(0., 90., 0.), BoardOrigin, FVector(Scale));
+        DaykanScenery = ULevelStreamingDynamic::LoadLevelInstanceBySoftObjectPtr(
+            &Actor, TSoftObjectPtr<UWorld>(FSoftObjectPath(DaykanSceneryPath)), LevelTransform, bRequested);
+        if (bRequested)
+            World->FlushLevelStreaming();
+        if (!HasDaykanScenery())
+        {
+            ReleaseDaykanScenery();
+            return false;
+        }
+        const auto Sections = battle::MarchFortressSegments(Fortress);
+        for (AActor* GateActor : DaykanScenery->GetLoadedLevel()->Actors)
+        {
+            auto* Gate = GateActor ? GateActor->FindComponentByClass<USkeletalMeshComponent>() : nullptr;
+            if (!Gate || !Gate->GetSkeletalMeshAsset() || Gate->GetSkeletalMeshAsset()->GetFName() != FName(TEXT("FortGatehouse")))
+                continue;
+            const FVector Local = (Gate->GetComponentLocation() - BoardOrigin) / Cm;
+            const auto Segment = std::ranges::find_if(Sections, [&](const auto& Part)
+            {
+                return Part.kind == battle::SiegeSegmentKind::OuterGate &&
+                    FMath::IsNearlyEqual(Local.X, double(Part.bounds.min_x + Part.bounds.max_x) * .5, .15) &&
+                    FMath::IsNearlyEqual(Local.Y, double(Part.bounds.min_y + Part.bounds.max_y) * .5, .15);
+            });
+            if (Segment != Sections.end() && PlayDaykanGate(*Gate, false))
+                DaykanOuterGates.Add({Gate, int32(Segment - Sections.begin()), false});
+        }
+        ensureMsgf(DaykanOuterGates.Num() == 2, TEXT("Daykan's authored outer gates must match the siege segments"));
+        return true;
     }
 
     FBoardVisual CreateVisual(USceneComponent* Parent, const TArray<FShapeBatch>& Batches,
@@ -3019,7 +3108,8 @@ struct FRegimentMarchBoard::FScene
         {
             const FString Name = Entry.Key.ToString();
             const FString AssetName = Name.RightChop(Name.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromEnd) + 1);
-            const FString Path = FString::Printf(TEXT("/BattleScenery/Meshes/%s.%s"), *Name, *AssetName);
+            const TCHAR* Folder = Name.StartsWith(TEXT("CastleTown/")) ? TEXT("Maps") : TEXT("Meshes");
+            const FString Path = FString::Printf(TEXT("/BattleScenery/%s/%s.%s"), Folder, *Name, *AssetName);
             UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path);
             if (!ensureMsgf(Mesh, TEXT("Missing field scenery %s"), *Path))
                 continue;
@@ -3030,21 +3120,38 @@ struct FRegimentMarchBoard::FScene
             if (bDistant)
                 ConfigureLandscapePrimitive(*Component);
             Component->SetStaticMesh(Mesh);
+            if (ActiveRingSite == ERegimentRingMapScenery::CopperRoad && Entry.Key == TEXT("RoyalCastle/RoofTurret"))
+            {
+                for (int32 Slot = 0; Slot < Mesh->GetStaticMaterials().Num(); ++Slot)
+                    if (const auto* Slate = Mesh->GetMaterial(Slot); Slate && Slate->GetFName() == TEXT("M_Slate"))
+                        if (auto* CopperTile = LoadObject<UMaterialInterface>(nullptr,
+                            TEXT("/BattleScenery/Meshes/RoyalCastle/Materials/M_Clay.M_Clay")))
+                            Component->SetMaterial(Slot, CopperTile);
+            }
+            if (ActiveRingSite == ERegimentRingMapScenery::SaltPillars && Entry.Key == TEXT("CliffCorner"))
+                if (auto* SaltCrust = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Materials/MI_Field_Frost.MI_Field_Frost")))
+                    Component->SetMaterial(0, SaltCrust);
             Actor->AddInstanceComponent(Component);
             Component->SetupAttachment(&Parent);
             Component->AddInstances(Entry.Value, false, false, false);
             Component->RegisterComponent();
             Visual.Meshes.Add(Component);
-            if (Entry.Key == FRegimentFieldScenery::FortressWallMesh || Entry.Key == TEXT("AntiqueFortress/FortWallPlain"))
+            const TArray<int32>* Segments = nullptr;
+            if (Entry.Key == Layout.FortressWallAsset)
+                Segments = &Layout.FortressWallSegments;
+            else if (Entry.Key == TEXT("AntiqueFortress/FortWallPlain"))
+                Segments = &Layout.FortressPlainWallSegments;
+            else if (Entry.Key == FRegimentFieldScenery::CastleTownBartizanMesh)
+                Segments = &Layout.FortressBartizanSegments;
+            if (Segments)
             {
-                const auto& Segments = Entry.Key == FRegimentFieldScenery::FortressWallMesh
-                    ? Layout.FortressWallSegments : Layout.FortressPlainWallSegments;
-                for (int32 I = 0; I < Segments.Num(); ++I)
+                for (int32 I = 0; I < Segments->Num(); ++I)
                 {
                     Visual.FortressWalls.Add(Component);
                     Visual.FortressWallInstances.Add(I);
                     Visual.FortressIntactWalls.Add(Entry.Value[I]);
-                    Visual.FortressWallSegments.Add(Segments[I]);
+                    Visual.FortressWallSegments.Add((*Segments)[I]);
                     Visual.CollapsedWalls.Add(false);
                 }
             }
@@ -3119,6 +3226,12 @@ struct FRegimentMarchBoard::FScene
                         It.RemoveCurrent();
                 }
         }
+        for (auto& Outer : DaykanOuterGates)
+        {
+            const bool bOpen = Collapsed(Outer.Segment);
+            if (auto* Gate = Outer.Component.Get(); Gate && bOpen != Outer.bOpen && PlayDaykanGate(*Gate, bOpen))
+                Outer.bOpen = bOpen;
+        }
         if (auto* Gate = Terrain.Gatehouse.Get())
         {
             const bool bOpen = Collapsed(Terrain.FortressGateSegment);
@@ -3168,7 +3281,8 @@ struct FRegimentMarchBoard::FScene
         }
     }
 
-    void UpdateTerrainPalette(battle::MarchTerrain Choice, const battle::MarchField& Field) const
+    void UpdateTerrainPalette(battle::MarchTerrain Choice, const battle::MarchField& Field,
+        ERegimentRingMapScenery RingSite) const
     {
         const FLinearColor Origin(float(BoardOrigin.X), float(BoardOrigin.Y), float(BoardOrigin.Z), 1.f);
         if (auto* Road = RoadMaterial.Get())
@@ -3192,7 +3306,21 @@ struct FRegimentMarchBoard::FScene
             const auto Color = EBoardColor(Index);
             // A ford changes movement, but its surface belongs to the same body of water.
             const auto Shade = IsRiverColor(Color) ? EBoardColor::DeepWater : Color;
-            const FLinearColor BaseColor = LinearColor(TerrainColor(Shade, Choice));
+            FLinearColor BaseColor = LinearColor(TerrainColor(Shade, Choice));
+            using S = ERegimentRingMapScenery;
+            if (IsGroundColor(Color))
+            {
+                switch (RingSite)
+                {
+                case S::SoLeyl: BaseColor = FMath::Lerp(BaseColor, LinearColor(0x59644E), .60f); break;
+                case S::ThirdOutpost: BaseColor = FMath::Lerp(BaseColor, LinearColor(0x947854), .40f); break;
+                case S::SaltPillars: BaseColor = FMath::Lerp(BaseColor, LinearColor(0xB7ABA0), .78f); break;
+                case S::WatchHill: BaseColor = FMath::Lerp(BaseColor, LinearColor(0x647A55), .54f); break;
+                default: break;
+                }
+            }
+            else if (IsRiverColor(Color) && RingSite == S::SoLeyl)
+                BaseColor = LinearColor(0x454F39);
             Material->SetVectorParameterValue(TEXT("Color"), BaseColor);
             Material->SetScalarParameterValue(TEXT("Roughness"), .89f);
             if (IsGroundColor(Color))
@@ -3216,7 +3344,8 @@ struct FRegimentMarchBoard::FScene
                 Material->SetVectorParameterValue(TEXT("FlowDirection"),
                     Choice == battle::MarchTerrain::Narva ? FLinearColor(.6f, .8f, 0) :
                     bAcross ? FLinearColor(1, 0, 0) : FLinearColor(0, 1, 0));
-                Material->SetVectorParameterValue(TEXT("Sheen"), LinearColor(0x709DAD));
+                Material->SetVectorParameterValue(TEXT("Sheen"),
+                    LinearColor(RingSite == S::SoLeyl ? 0x7C8270 : 0x709DAD));
                 Material->SetScalarParameterValue(TEXT("Speed"), 66.f);
             }
         }
@@ -3239,7 +3368,9 @@ struct FRegimentMarchBoard::FScene
         {
             UMaterialInterface* Material = Colors[int32(Materials[Index])].Get();
             const bool bNarvaShore = ActiveTerrain == battle::MarchTerrain::Narva && Materials[Index] == EBoardColor::Bank;
-            if ((Survey.bSurveyCoast && UsesCoastalSurvey(Materials[Index])) ||
+            if (Survey.SaltCrust && IsGroundColor(Materials[Index]))
+                Material = Survey.SaltCrust;
+            else if ((Survey.bSurveyCoast && UsesCoastalSurvey(Materials[Index])) ||
                 (Survey.bSurveyRiver && (IsRiverColor(Materials[Index]) || bNarvaShore)))
                 Material = Survey.Ground;
             else if (Survey.bExterior)
@@ -3392,6 +3523,12 @@ struct FRegimentMarchBoard::FScene
                 const double Scale = bPalaepaphos ? RegimentPalaepaphosSurveyScale : 1.;
                 Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
                     FLinearColor(float(Scale * Cm * Field.width_m), float(Scale * Cm * Field.height_m), 0.f, 0.f));
+                if (ActiveRingSite == ERegimentRingMapScenery::SoLeyl)
+                {
+                    FLinearColor MarshTone = LinearColor(0x697663);
+                    MarshTone.A = .72f;
+                    Material->SetVectorParameterValue(TEXT("Accent"), MarshTone);
+                }
                 if (bPalaepaphos)
                 {
                     Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 290.f);
@@ -3477,10 +3614,12 @@ struct FRegimentMarchBoard::FScene
         return Result;
     }
 
-    void SetTerrain(battle::MarchTerrain Choice, const battle::MarchField& Field)
+    void SetTerrain(battle::MarchTerrain Choice, const battle::MarchField& Field, const FGuid& MissionId = {})
     {
         AActor* Actor = Owner.Get();
-        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && Terrain.Root.IsValid()))
+        using S = ERegimentRingMapScenery;
+        const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
+        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite && Terrain.Root.IsValid()))
             return;
 
         ClearMarkers();
@@ -3490,20 +3629,56 @@ struct FRegimentMarchBoard::FScene
         Terrain.Destroy();
         ActiveTerrain = Choice;
         ActiveField = Field;
-        UpdateTerrainPalette(Choice, Field);
+        ActiveRingSite = RingSite;
+        const bool bDaykan = Choice == battle::MarchTerrain::EasternDaykan;
+        if (!bDaykan && HasDaykanScenery())
+        {
+            ReleaseDaykanScenery();
+            Actor->GetWorld()->FlushLevelStreaming(EFlushLevelStreamingType::Visibility);
+        }
+        bool bAuthoredDaykan = false;
+        FRegimentFieldScenery Scenery;
+        if (bDaykan)
+        {
+            const auto Fortress = battle::MarchFortressLayout(Field, Choice);
+            bAuthoredDaykan = LoadDaykanScenery(*Actor, Fortress);
+            if (bAuthoredDaykan)
+                Scenery.Fortress(Fortress);
+        }
+        UpdateTerrainPalette(Choice, Field, RingSite);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         PalaepaphosEarthworks.Reset();
         if (Choice == battle::MarchTerrain::Palaepaphos)
             for (const auto& Area : Areas)
                 if (Area.feature == battle::TerrainFeature::RedoubtRamp || Area.feature == battle::TerrainFeature::RedoubtBank)
                     PalaepaphosEarthworks.Add(Area);
-        const auto Survey = PrepareGround(Choice, Field, Areas, *Actor);
-        FRegimentFieldScenery Scenery;
-        const bool bFortress = battle::MarchHasFortress(Choice);
-        const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
-        Terrain = CreateVisual(Actor->GetRootComponent(),
-            MakeTerrain(Choice, Field, Survey.Ground != nullptr, Survey.bSurveyLake,
-                bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
+        FBoardSurfaceMaterials Survey;
+        if (bAuthoredDaykan)
+            Terrain = CreateVisual(Actor->GetRootComponent(), {});
+        else
+        {
+            // These sites use their own ground palette. Their geometry still follows the mission terrain.
+            if (RingSite != S::SaltPillars && RingSite != S::WatchHill)
+                Survey = PrepareGround(Choice, Field, Areas, *Actor);
+            if (RingSite == S::SaltPillars)
+            {
+                if (auto* Salt = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/Game/Battle/Materials/Terrain/M_RegimentSaltCrust.M_RegimentSaltCrust")))
+                {
+                    if (auto* Material = UMaterialInstanceDynamic::Create(Salt, Actor))
+                    {
+                        Material->SetVectorParameterValue(TEXT("BoardOrigin"), FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z));
+                        Survey.SaltCrust = Material;
+                    }
+                }
+            }
+            const bool bFortress = battle::MarchHasFortress(Choice);
+            const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
+            Terrain = CreateVisual(Actor->GetRootComponent(),
+                MakeTerrain(Choice, Field, Survey.Ground != nullptr || RingSite == S::SaltPillars, Survey.bSurveyLake,
+                    bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
+            AddRegimentRingFieldScenery(Scenery, RingSite, Choice);
+        }
         ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
@@ -3512,7 +3687,7 @@ struct FRegimentMarchBoard::FScene
         if (auto* Camera = OverviewCamera.Get())
         {
             const double Distance = DefaultViewDistance * MissionCameraScale(Field);
-            const double FocusHeight = Hill ? Hill->height_m * 25.0 : 0.0;
+            const double FocusHeight = Hill && !bAuthoredDaykan ? Hill->height_m * 25.0 : 0.0;
             Camera->SetActorLocation(BoardOrigin + FVector(0, 0, FocusHeight) - Camera->GetActorForwardVector() * Distance);
         }
         if (USceneComponent* Root = Terrain.Root.Get())
@@ -3521,13 +3696,15 @@ struct FRegimentMarchBoard::FScene
             Root->SetWorldLocationAndRotation(BoardOrigin, FRotator::ZeroRotator);
             Root->SetWorldScale3D(FVector::OneVector);
             AddFieldScenery(*Root, Terrain, Scenery);
+            if (bAuthoredDaykan)
+                return;
             using B = EBoardColor;
             using T = battle::MarchTerrain;
             const auto Tracks = Choice == T::Borodino ? BuildRegimentBorodinoTracks(Field)
                 : TArray<FRegimentScenicTrack>{};
             const auto PlantMeadow = [&](const UE::Geometry::FDynamicMesh3* Surface)
             {
-                if (bStockMap && GrassMesh.Get())
+                if (bStockMap && GrassMesh.Get() && RingSite != S::SaltPillars)
                     AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
                         Areas, Tracks, Surface), Areas);
             };
@@ -3540,7 +3717,7 @@ struct FRegimentMarchBoard::FScene
                 PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
-                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
+                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
@@ -3567,7 +3744,7 @@ struct FRegimentMarchBoard::FScene
                     AddSurface(*Root, Terrain, MoveTemp(Mesh), BorodinoMaterials, true);
                 }
                 else
-                    AddSurface(*Root, Terrain, MoveTemp(Mesh), GroundMaterials);
+                    AddSurface(*Root, Terrain, MoveTemp(Mesh), GroundMaterials, false, Survey);
                 if (Choice == T::Thermopylae && Hill)
                 {
                     constexpr B RockMaterials[] = {B::Scree, B::Limestone, B::RockSeam};
@@ -3583,7 +3760,7 @@ struct FRegimentMarchBoard::FScene
             {
                 SetExterior(*Root,
                     MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas, Survey.Ground != nullptr,
-                        Survey.bSurveyLake, Survey.bSurveyRiver, true), Survey);
+                        Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
             }
 
             if (Choice == T::StoneWalls)
@@ -3735,6 +3912,14 @@ struct FRegimentMarchBoard::FScene
     TWeakObjectPtr<AActor> Owner;
     const FVector BoardOrigin;
     TWeakObjectPtr<ACameraActor> OverviewCamera;
+    struct FDaykanGateVisual
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Component;
+        int32 Segment;
+        bool bOpen;
+    };
+    TWeakObjectPtr<ULevelStreamingDynamic> DaykanScenery;
+    TArray<FDaykanGateVisual> DaykanOuterGates;
     TStrongObjectPtr<UStaticMesh> GrassMesh;
     TStrongObjectPtr<UStaticMesh> SeedHeadMesh;
     TStrongObjectPtr<UStaticMesh> ButterflyMesh;
@@ -3754,6 +3939,7 @@ struct FRegimentMarchBoard::FScene
     TArray<FMarchBoardRouteSegment> RouteSegments;
     battle::MarchTerrain ActiveTerrain = battle::MarchTerrain::River;
     battle::MarchField ActiveField;
+    ERegimentRingMapScenery ActiveRingSite = ERegimentRingMapScenery::None;
     TMap<uint64, FRegimentVisual> Regiments;
 };
 
@@ -3782,9 +3968,14 @@ TUniquePtr<FRegimentMarchBoard> FRegimentMarchBoard::CreateStandalone(AActor& Ow
         : TUniquePtr<FRegimentMarchBoard>();
 }
 
-void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field)
+void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId)
 {
-    Scene->SetTerrain(Terrain, Field);
+    Scene->SetTerrain(Terrain, Field, MissionId);
+}
+
+bool FRegimentMarchBoard::HasDaykanScenery() const
+{
+    return Scene->HasDaykanScenery();
 }
 
 void FRegimentMarchBoard::SetFortressDamage(const battle::World* World)
@@ -3813,6 +4004,39 @@ ACameraActor* FRegimentMarchBoard::GetOverviewCamera() const
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanSceneryTest, "RegimentBattle.Presentation.DaykanScenery",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDaykanSceneryTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    AActor* Owner = World->SpawnActor<AActor>();
+    const FVector Origin(300., 32000., 200.);
+    {
+        FRegimentMarchBoard Board(*Owner, Origin);
+        Board.SetTerrain(T::EasternDaykan, {360, 260});
+        TestTrue(TEXT("Daykan displays the authored level"), Board.HasDaykanScenery());
+        TestEqual(TEXT("Daykan has one streamed level instance"), World->GetStreamingLevels().Num(), 1);
+        if (World->GetStreamingLevels().Num() == 1)
+        {
+            const auto* Scenery = World->GetStreamingLevels()[0];
+            TestTrue(TEXT("The authored citadel gate overlaps the simulation gate"),
+                Scenery->LevelTransform.TransformPosition(FVector(-2000., 500., 0.)).Equals(
+                    Origin + FVector(-500., -2000., 0.)));
+        }
+        TestEqual(TEXT("The authored ground replaces the generated board surface"),
+            TInlineComponentArray<UDynamicMeshComponent*>(Owner).Num(), 0);
+        Board.SetTerrain(T::EasternDaykan, {360, 260});
+        TestEqual(TEXT("Reopening Daykan retains a single level"), World->GetStreamingLevels().Num(), 1);
+        Board.SetTerrain(T::OpenField, {360, 260});
+        World->FlushLevelStreaming();
+        TestEqual(TEXT("Leaving Daykan removes the streamed level"), World->GetStreamingLevels().Num(), 0);
+    }
+    World->DestroyWorld(false);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFortressCollapseTest, "RegimentBattle.Presentation.FortressCollapse",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

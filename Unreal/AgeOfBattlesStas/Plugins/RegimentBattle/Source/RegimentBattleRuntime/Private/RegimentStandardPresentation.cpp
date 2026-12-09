@@ -75,10 +75,84 @@ void LivonianCloth(FRegimentAncientFigure& Flag)
     Put(Flag, M::Scarlet, {Center, 0, 0}, {W - 5.6, 1.42, 9});
     Put(Flag, M::Scarlet, {Center, 0, 0}, {8, 1.45, H - 7.2});
 }
+
+void RoyalCloth(FRegimentAncientFigure& Flag)
+{
+    Put(Flag, M::Green, {Center, 0, 0}, {W, 1.05, H});
+    Edge(Flag);
+    // Three towers and a dark gate read as a gold castle from either face.
+    Put(Flag, M::Bronze, {Center, 0, -9}, {53, 2.4, 20});
+    for (double Side : {-1., 1.})
+    {
+        Put(Flag, M::Bronze, {Center + Side * 20., 0, 3}, {12, 2.4, 26});
+        for (double Tooth : {-3.5, 3.5})
+            Put(Flag, M::Bronze, {Center + Side * 20. + Tooth, 0, 17.}, {4.5, 2.4, 6});
+    }
+    Put(Flag, M::Bronze, {Center, 0, 7}, {15, 2.4, 34});
+    Put(Flag, M::Bronze, {Center, 0, 27}, {18, 2.4, 11}, P::Taper);
+    Put(Flag, M::Dark, {Center, 0, -13}, {10, 2.8, 13}, P::BeveledBlock);
+}
+
+void Signum(FRegimentAncientFigure& Flag)
+{
+    Put(Flag, M::Iron, {0, 0, -9}, {5, 5, 103}, P::Disc);
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        const double Z = -41. + Index * 24.;
+        const double Diameter = 20. + Index * 3.;
+        Put(Flag, M::Bronze, {0, 0, Z}, {Diameter, Diameter, 5.}, P::Disc, FRotator(0, 0, 90));
+        Put(Flag, M::Dark, {0, 0, Z}, {Diameter - 6, Diameter - 6, 5.8}, P::Disc, FRotator(0, 0, 90));
+        Put(Flag, M::Bronze, {0, 0, Z}, {7., 8., 7.5}, P::Ellipsoid);
+    }
+    Put(Flag, M::Bronze, {0, 0, 28}, {38, 6, 5}, P::BeveledBlock);
+    Put(Flag, M::Ivory, {0, 0, 37}, {17, 8, 21}, P::BeveledBlock);
+    for (double Side : {-1., 1.})
+    {
+        Put(Flag, M::Bronze, {Side * 14., 0, 39}, {10, 5, 19}, P::Taper, FRotator(Side * 28., 0, 0));
+        Put(Flag, M::Dark, {Side * 4., 0, 39}, {4, 8.5, 3});
+    }
+}
+
+void OrcTotem(FRegimentAncientFigure& Flag)
+{
+    Put(Flag, M::Wood, {0, 0, 25}, {82, 8, 9}, P::BeveledBlock, FRotator(5, 0, 0));
+    Put(Flag, M::Leather, {-5, 0, -10}, {61, 2.5, 66}, P::BeveledBlock, FRotator(-6, 0, 0));
+    Put(Flag, M::Scarlet, {-10, 0, -43}, {30, 2.5, 36}, P::Taper, FRotator(171, 0, 0));
+    Put(Flag, M::Scarlet, {13, 0, -36}, {20, 2.5, 26}, P::Taper, FRotator(188, 0, 0));
+    Put(Flag, M::Ivory, {0, 0, 19}, {35, 18, 29}, P::BeveledBlock);
+    Put(Flag, M::Ivory, {0, 0, 7}, {19, 16, 15}, P::BeveledBlock);
+    for (double Side : {-1., 1.})
+    {
+        Put(Flag, M::Ivory, {Side * 24., 0, 35}, {17, 10, 37}, P::Taper, FRotator(Side * 45., 0, 0));
+        Put(Flag, M::Dark, {Side * 8., 0, 19}, {8, 18.5, 6}, P::BeveledBlock, FRotator(Side * 17., 0, 0));
+    }
+}
+
+void ElvenPennant(FRegimentAncientFigure& Flag)
+{
+    Put(Flag, M::Navy, {38, 0, 0}, {76, 1.2, 48});
+    Put(Flag, M::Bronze, {2, 0, 0}, {4, 1.9, 48});
+    for (double Side : {-1., 1.})
+    {
+        Put(Flag, M::Navy, {104, 0, Side * 13.}, {22, 1.2, 58}, P::Taper, FRotator(-90, 0, 0));
+        Put(Flag, M::Bronze, {39, 0, Side * 23.}, {74, 1.8, 2.});
+        Put(Flag, M::Bronze, {43 + Side * 10., 0, 1}, {9, 2.4, 21},
+            P::Taper, FRotator(Side * 42., 0, 0));
+    }
+    Put(Flag, M::Ivory, {43, 0, 1}, {9, 2.7, 37}, P::Ellipsoid);
+    Put(Flag, M::Bronze, {43, 0, 1}, {2.3, 3., 25});
+}
 }
 
 ERegimentFieldStandard RegimentFieldStandard(FStringView Era, FStringView Faction)
 {
+    if (Era.Equals(TEXT("magical_medieval")))
+    {
+        if (Faction.Equals(TEXT("humans"))) return ERegimentFieldStandard::Royal;
+        if (Faction.Equals(TEXT("undead"))) return ERegimentFieldStandard::Signum;
+        if (Faction.Equals(TEXT("orcs"))) return ERegimentFieldStandard::OrcTotem;
+        if (Faction.Equals(TEXT("elves"))) return ERegimentFieldStandard::Elven;
+    }
     if (Era.Equals(TEXT("high_medieval")) && Faction.Equals(TEXT("livonian_order")))
         return ERegimentFieldStandard::Livonian;
     if (Era.Equals(TEXT("napoleonic")))
@@ -91,23 +165,31 @@ ERegimentFieldStandard RegimentFieldStandard(FStringView Era, FStringView Factio
     return ERegimentFieldStandard::Generic;
 }
 
+bool RegimentFieldStandardFlutters(ERegimentFieldStandard Style)
+{
+    return Style != ERegimentFieldStandard::Signum && Style != ERegimentFieldStandard::OrcTotem;
+}
+
 FRegimentAncientFigure BuildRegimentFieldStandard(ERegimentFieldStandard Style, bool bWithPole)
 {
     FRegimentAncientFigure Flag;
     Flag.bSimplified = true;
-    if (Style == ERegimentFieldStandard::Russian)
-        RussianCloth(Flag);
-    else if (Style == ERegimentFieldStandard::French)
-        FrenchCloth(Flag);
-    else if (Style == ERegimentFieldStandard::Livonian)
-        LivonianCloth(Flag);
-    else
-        Put(Flag, M::Paint, {Center, 0, 0}, {W, 1.05, H});
-    Edge(Flag);
+    switch (Style)
+    {
+    case ERegimentFieldStandard::Russian: RussianCloth(Flag); Edge(Flag); break;
+    case ERegimentFieldStandard::French: FrenchCloth(Flag); Edge(Flag); break;
+    case ERegimentFieldStandard::Livonian: LivonianCloth(Flag); Edge(Flag); break;
+    case ERegimentFieldStandard::Royal: RoyalCloth(Flag); break;
+    case ERegimentFieldStandard::Signum: Signum(Flag); break;
+    case ERegimentFieldStandard::OrcTotem: OrcTotem(Flag); break;
+    case ERegimentFieldStandard::Elven: ElvenPennant(Flag); break;
+    default: Put(Flag, M::Paint, {Center, 0, 0}, {W, 1.05, H}); Edge(Flag); break;
+    }
     if (bWithPole)
     {
         Put(Flag, M::Wood, {0, 0, -43}, {4.2, 4.2, 184}, P::Disc);
-        Put(Flag, M::Bronze, {0, 0, 50.5}, {7.4, 7.4, 13.3}, P::Taper);
+        if (RegimentFieldStandardFlutters(Style))
+            Put(Flag, M::Bronze, {0, 0, 50.5}, {7.4, 7.4, 13.3}, P::Taper);
     }
     return Flag;
 }

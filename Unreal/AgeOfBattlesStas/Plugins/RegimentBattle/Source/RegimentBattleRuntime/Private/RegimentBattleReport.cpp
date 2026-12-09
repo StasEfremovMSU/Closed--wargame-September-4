@@ -74,17 +74,30 @@ FRegimentBattleReportAccumulator::FRegimentBattleReportAccumulator(const battle:
             RowsByRegiment.Add(Regiment.id.value, Report.Rows.Add({Name, Regiment.team, {}}));
         }
     RowsByUnit.Reserve(int32(World.units.size()));
+    RegisterArrivals(World);
+}
+
+void FRegimentBattleReportAccumulator::RegisterArrivals(const battle::World& World)
+{
     int32 StaffRows[2] = {INDEX_NONE, INDEX_NONE};
     for (const auto& Unit : World.units)
     {
-        if (!Unit.alive)
+        if (!Unit.alive || RowsByUnit.Contains(Unit.id.value))
             continue;
         const int32 Team = battle::UnitTeam(World, Unit);
         if (Team != 0 && Team != 1)
             continue;
         const int32* RegimentRow = RowsByRegiment.Find(Unit.regiment.value);
         if (!RegimentRow && StaffRows[Team] == INDEX_NONE)
-            StaffRows[Team] = Report.Rows.Add({LOCTEXT("IndependentStaff", "Штаб и свита"), Team, {}});
+        {
+            const FText StaffName = LOCTEXT("IndependentStaff", "Штаб и свита");
+            StaffRows[Team] = Report.Rows.IndexOfByPredicate([&](const auto& Row)
+            {
+                return Row.Team == Team && Row.Name.EqualTo(StaffName);
+            });
+            if (StaffRows[Team] == INDEX_NONE)
+                StaffRows[Team] = Report.Rows.Add({StaffName, Team, {}});
+        }
         const int32 Row = RegimentRow ? *RegimentRow : StaffRows[Team];
         RowsByUnit.Add(Unit.id.value, Row);
         ++Report.Rows[Row].Count.Starting;
@@ -230,6 +243,7 @@ TOptional<FRegimentBattleReport> FRegimentBattleReportAccumulator::Finish(const 
     Report.Outcome = World.outcome;
     Report.Winner = World.winner_team;
     BuildTimeline(World, Milestones);
+    Report.Rows.RemoveAll([](const auto& Row) { return Row.Count.Starting == 0; });
     return MoveTemp(Report);
 }
 

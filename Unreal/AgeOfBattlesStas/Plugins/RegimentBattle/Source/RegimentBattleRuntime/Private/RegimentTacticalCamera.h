@@ -30,6 +30,36 @@ inline FRegimentView RegimentOrderOverviewView(const FVector& Origin, const batt
     return {Origin + FVector(0, 0, Altitude), FRotator(-90, -90, 0)};
 }
 
+class FRegimentSpellTargetCamera
+{
+public:
+    FRegimentView View(const FRegimentView& Overview) const
+    {
+        return {Location.Get(Overview.Location), Overview.Rotation};
+    }
+
+    void Zoom(const FRegimentView& Overview, const FVector& Anchor, double HighestGroundZ, double Wheel)
+    {
+        const auto Current = View(Overview).Location;
+        const double Scale = FMath::Pow(.78, FMath::Clamp(Wheel, -10., 10.));
+        const double DesiredZ = Anchor.Z + (Current.Z - Anchor.Z) * Scale;
+        if (DesiredZ >= Overview.Location.Z - UE_KINDA_SMALL_NUMBER)
+        {
+            Reset();
+            return;
+        }
+        constexpr double GroundClearance = 400.;
+        const double MinZ = FMath::Min(Overview.Location.Z, FMath::Max(HighestGroundZ, Anchor.Z) + GroundClearance);
+        const double RayScale = (FMath::Max(DesiredZ, MinZ) - Anchor.Z) / (Current.Z - Anchor.Z);
+        Location = Anchor + (Current - Anchor) * RayScale;
+    }
+
+    void Reset() { Location.Reset(); }
+
+private:
+    TOptional<FVector> Location;
+};
+
 inline TOptional<FVector> RegimentOrderOverviewCursor(const FVector& Hit, const FVector& Origin,
     const battle::TerrainFieldBounds& Field, double CameraZ, int32 ViewWidth)
 {

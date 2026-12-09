@@ -77,20 +77,29 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke)
         const FGuid Waterloo(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33);
         const FGuid Borodino(0x36FE71C7, 0x5AFD565A, 0xBB6E7B4A, 0x60281750);
         const FGuid Sekigahara(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD);
-        const FGuid Id = Workload.Equals(TEXT("Cannae10k"), ESearchCase::IgnoreCase) ? Large
+        FGuid Id = Workload.Equals(TEXT("Cannae10k"), ESearchCase::IgnoreCase) ? Large
             : Workload.Equals(TEXT("Cannae"), ESearchCase::IgnoreCase) ? Historic
             : Workload.Equals(TEXT("Waterloo"), ESearchCase::IgnoreCase) ? Waterloo
             : Workload.Equals(TEXT("WaterlooStress40"), ESearchCase::IgnoreCase) ? MissionWaterlooStressId
             : Workload.Equals(TEXT("Borodino"), ESearchCase::IgnoreCase) ? Borodino
             : Workload.Equals(TEXT("Sekigahara"), ESearchCase::IgnoreCase) ? Sekigahara
             : Workload.Equals(TEXT("Palaepaphos"), ESearchCase::IgnoreCase) ? MissionPalaepaphosId
+            : Workload.Equals(TEXT("EasternDaykan"), ESearchCase::IgnoreCase) ? MissionDaykanId
+            : Workload.Equals(TEXT("CopperRoadBridge"), ESearchCase::IgnoreCase) ? MissionLargeCopperRoadBridgeId
+            : Workload.Equals(TEXT("RandomEncounter"), ESearchCase::IgnoreCase) ? MissionRandomEncounterId
             : Workload.Equals(TEXT("Smoke"), ESearchCase::IgnoreCase) ? MissionSmokeExerciseId : FGuid{};
+        if (!Id.IsValid())
+            FGuid::Parse(Workload, Id);
         FMissionPreset Benchmark;
         FString FixtureDirectory;
         const bool bExternalFixture = FParse::Value(FCommandLine::Get(), TEXT("RegimentPerfPresetDirectory="),
             FixtureDirectory);
         FText FixtureError;
+        int32 EncounterSeed = 0;
+        if (Id == MissionRandomEncounterId)
+            FParse::Value(FCommandLine::Get(), TEXT("RegimentEncounterSeed="), EncounterSeed);
         if (Id.IsValid() && (bExternalFixture ? RegimentMissionPresets::Load(FixtureDirectory, Id, Benchmark, FixtureError)
+            : Id == MissionRandomEncounterId ? RegimentMissionPresets::LoadEncounter(EncounterSeed, Benchmark)
             : RegimentMissionPresets::LoadBuiltIn(Id, Benchmark)))
         {
             if (FParse::Param(FCommandLine::Get(), TEXT("RegimentBaselineCore")))
@@ -239,7 +248,7 @@ void FRegimentMissionRuntime::SelectModule(const FString& Id)
     ModuleId = Id;
     Preset = MoveTemp(Starter);
     bChoosingModule = false;
-    Board.SetTerrain(Preset.Terrain, Preset.Field);
+    Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id);
     if (Hud)
         Hud->SetModuleContext(ModuleId, Preset);
 }
@@ -250,6 +259,8 @@ void FRegimentMissionRuntime::ReturnToModules(const FMissionPreset& Draft)
         return;
     ModuleDrafts.Add(ModuleId, Draft);
     bChoosingModule = true;
+    if (Preset.Terrain == battle::MarchTerrain::EasternDaykan)
+        Board.SetTerrain(battle::MarchTerrain::OpenField, {});
     if (Hud)
         Hud->ShowModuleMenu();
 }
@@ -341,6 +352,8 @@ void FRegimentMissionRuntime::ObserveBattleReport(const battle::World& World, co
 {
     if (!BattleReport)
         return;
+    if (Progress && Progress->ReinforcementsArrivedAt(World.tick))
+        BattleReport->RegisterArrivals(World);
     if (World.outcome == battle::BattleOutcome::Running)
     {
         BattleReport->Observe(World);
@@ -432,7 +445,7 @@ void FRegimentMissionRuntime::StartMission(FMissionPreset Setup)
     }
     CampaignRun.Reset();
     Preset = MoveTemp(Setup);
-    Board.SetTerrain(Preset.Terrain, Preset.Field);
+    Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id);
     auto Opening = MakeMissionOpening(Preset);
     Accumulator = 0.0;
     Selected = Opening.front().id.value;

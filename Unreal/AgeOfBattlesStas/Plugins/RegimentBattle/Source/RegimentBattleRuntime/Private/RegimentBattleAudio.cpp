@@ -11,6 +11,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentAudioSettings.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentMagicRingFeedback.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWave.h"
 #include "Sound/SoundWaveProcedural.h"
@@ -29,7 +30,7 @@ using RegimentAudioSettings::GetVolume;
 constexpr int32 MaximumCombatVoices = 7;
 constexpr int32 MaximumVoices = 11;
 
-enum ERange : int32 { Close, Field, Distant, Water };
+enum ERange : int32 { Close, Field, Distant, Water, MagicRing };
 
 struct FRange
 {
@@ -37,7 +38,9 @@ struct FRange
     float Falloff;
 };
 
-constexpr FRange Ranges[] = {{240.f, 2200.f}, {650.f, 9400.f}, {1450.f, 32000.f}, {320.f, 3200.f}};
+constexpr FRange Ranges[] = {{240.f, 2200.f}, {650.f, 9400.f}, {1450.f, 32000.f}, {320.f, 3200.f},
+    {FRegimentMagicRingFeedback::FullStrengthCm,
+        FRegimentMagicRingFeedback::FarLimitCm - FRegimentMagicRingFeedback::FullStrengthCm}};
 
 enum class ESignalTone : uint8 { None, Kettle, Cornu, Aulos, Fife, Conch, Carnyx, Zurna };
 
@@ -126,7 +129,13 @@ constexpr FCue Cues[] = {
     {TEXT("phalanx_impact"), EBus::Combat, .68f, 0, 2, 650., Distant,
         {TEXT("Combat/Phalanx_Impact_01")}},
     {TEXT("casualty_voice"), EBus::Combat, .32f, 14, 2, 650., Close,
-        {TEXT("Combat/Casualty_Voice_01"), TEXT("Combat/Casualty_Voice_02"), TEXT("Combat/Casualty_Voice_03")}}
+        {TEXT("Combat/Casualty_Voice_01"), TEXT("Combat/Casualty_Voice_02"), TEXT("Combat/Casualty_Voice_03")}},
+    {TEXT("magic_ring_wind"), EBus::Combat, .43f, 0, 1, 0., MagicRing, {}},
+    {TEXT("spell_invocation"), EBus::Combat, .275f, 12, 2, 360., Field, {}},
+    {TEXT("spell_release"), EBus::Combat, .46f, 7, 2, 260., Field, {}},
+    {TEXT("spell_resisted"), EBus::Combat, .42f, 7, 2, 260., Field, {}},
+    {TEXT("spell_fire"), EBus::Combat, .76f, 9, 2, 330., Field, {}},
+    {TEXT("spell_tornado"), EBus::Combat, .82f, 9, 2, 450., Field, {}},
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -218,9 +227,119 @@ TArray<int16> GenerateSignal(ESignalTone Tone)
     return Samples;
 }
 
-USoundWaveProcedural* CreateSignalWave(UWorld& World, ESignalTone Tone)
+constexpr float RingWindDuration = .65f;
+
+TArray<int16> GenerateRingWind(float StartSeconds)
 {
-    const auto Data = GenerateSignal(Tone);
+    TArray<int16> Data;
+    const int32 TotalSamples = FMath::RoundToInt(SignalSampleRate * RingWindDuration);
+    const int32 FirstSample = FMath::Clamp(FMath::RoundToInt(StartSeconds * SignalSampleRate), 0, TotalSamples);
+    Data.Reserve(TotalSamples - FirstSample);
+    FRandomStream Breath(2067);
+    float SlowNoise = 0.f;
+    float FastNoise = 0.f;
+    double Phase = 0.;
+    for (int32 Sample = 0; Sample < TotalSamples; ++Sample)
+    {
+        const float Time = float(Sample) / SignalSampleRate;
+        const float Noise = Breath.FRandRange(-1.f, 1.f);
+        SlowNoise += .045f * (Noise - SlowNoise);
+        FastNoise += .28f * (Noise - FastNoise);
+        const float Frequency = 465.f + 420.f * FMath::Exp(-5.f * Time)
+            + 22.f * FMath::Sin(2.f * UE_PI * 11.f * Time);
+        Phase += 2. * UE_DOUBLE_PI * Frequency / SignalSampleRate;
+        if (Sample < FirstSample)
+            continue;
+        const float Attack = FMath::SmoothStep(0.f, .025f, Time - StartSeconds);
+        const float Tail = 1.f - FMath::SmoothStep(.37f, RingWindDuration, Time);
+        const float Whistle = .32f * float(FMath::Sin(Phase)) * FMath::Exp(-6.f * Time);
+        const float Gust = .83f * (FastNoise - SlowNoise) * FMath::Exp(-3.2f * Time);
+        Data.Add(int16(FMath::RoundToInt(FMath::Clamp(Attack * Tail * (Whistle + Gust), -1.f, 1.f) * 32767.f)));
+    }
+    return Data;
+}
+
+bool IsProceduralSpellCue(ERegimentSound Cue)
+{
+    return Cue >= ERegimentSound::SpellInvocation && Cue <= ERegimentSound::SpellTornado;
+}
+
+TArray<int16> GenerateSpellCue(ERegimentSound Cue, uint32 Variation)
+{
+    const bool bVoice = Cue == ERegimentSound::SpellInvocation;
+    const bool bFire = Cue == ERegimentSound::SpellFire;
+    const bool bTornado = Cue == ERegimentSound::SpellTornado;
+    const bool bFailed = Cue == ERegimentSound::SpellResisted;
+    const float Duration = bVoice ? .94f : bTornado ? 1.24f : bFire ? .83f : .45f;
+    TArray<int16> Data;
+    Data.SetNumUninitialized(FMath::RoundToInt(SignalSampleRate * Duration));
+    FRandomStream Noise(int32(Variation & 0x7fffffffu));
+    float Low = 0.f;
+    float Mid = 0.f;
+    double Phase = 0.;
+    const double Pitch = 104. + Variation % 32;
+    constexpr double Turn = 2. * UE_DOUBLE_PI;
+    for (int32 Index = 0; Index < Data.Num(); ++Index)
+    {
+        const float Time = float(Index) / SignalSampleRate;
+        const float Grain = Noise.FRandRange(-1.f, 1.f);
+        Low += .023f * (Grain - Low);
+        Mid += .22f * (Grain - Mid);
+        float Value;
+        if (bVoice)
+        {
+            // Two breathed syllables from a glottal pulse and moving vowel resonances.
+            const float Start = Time < .29f ? 0.f : .29f;
+            const float T = Time - Start;
+            const float Length = Start == 0.f ? .29f : .59f;
+            const float Shape = FMath::SmoothStep(.015f, .075f, T) *
+                (1.f - FMath::SmoothStep(Length * .70f, Length, T));
+            const double Frequency = Pitch + (Start == 0.f ? 7. : 26.) - 65. * T +
+                4.5 * FMath::Sin(Turn * 6.5 * Time);
+            Phase += Turn * Frequency / SignalSampleRate;
+            const double Formant1 = FMath::Lerp(380., 780., double(FMath::SmoothStep(.045f, .33f, T)));
+            const double Formant2 = FMath::Lerp(1440., 1050., double(FMath::SmoothStep(.02f, .45f, T)));
+            double Voiced = .17 * FMath::Sin(Phase);
+            for (int32 Partial = 2; Partial <= 18; ++Partial)
+            {
+                const double Harmonic = Frequency * Partial;
+                const double F1 = (Harmonic - Formant1) / 160.;
+                const double F2 = (Harmonic - Formant2) / 240.;
+                const double Filter = .34 * FMath::Exp(-F1 * F1) + .21 * FMath::Exp(-F2 * F2);
+                Voiced += Filter * FMath::Sin(Phase * Partial) * (Partial % 2 == 0 ? 1. : -.68);
+            }
+            Value = Shape * float(Voiced) + (.16f - .11f * Shape) * (Mid - Low);
+        }
+        else
+        {
+            const float Frequency = bFire ? 60.f + 155.f * FMath::Exp(-12.f * Time)
+                : bTornado ? 250.f + 520.f * FMath::Exp(-3.2f * Time)
+                : bFailed ? 200.f - 290.f * Time : 330.f + 580.f * Time;
+            Phase += Turn * Frequency / SignalSampleRate;
+            const float Core = float(FMath::Sin(Phase));
+            if (bFire)
+                Value = (.49f * Core + .24f * float(FMath::Sin(Phase * 1.41)) + 1.09f * (Mid - Low)) *
+                    FMath::Exp(-3.6f * Time);
+            else if (bTornado)
+            {
+                const float Surge = .68f + .32f * FMath::Sin(float(Turn) * (11.f * Time - 2.1f * Time * Time));
+                Value = Surge * (.22f * Core + 1.55f * (Mid - Low) + 1.28f * Low);
+            }
+            else
+                Value = (.44f * Core + .25f * float(FMath::Sin(Phase * (bFailed ? 1.53 : 1.99))) +
+                    .72f * (Mid - Low)) * FMath::Exp(-(bFailed ? 8.3f : 5.2f) * Time);
+        }
+        const float Envelope = FMath::SmoothStep(0.f, bVoice || bTornado ? .05f : .012f, Time) *
+            (1.f - FMath::SmoothStep(Duration * .63f, Duration - 1.f / SignalSampleRate, Time));
+        Data[Index] = int16(FMath::RoundToInt(FMath::Clamp(Value * Envelope, -.91f, .91f) * 32767.f));
+    }
+    return Data;
+}
+
+USoundWaveProcedural* CreateProceduralWave(UWorld& World, const TArray<int16>& Data)
+{
+    if (Data.IsEmpty())
+        return nullptr;
     auto* Wave = NewObject<USoundWaveProcedural>(&World);
     Wave->SetSampleRate(SignalSampleRate);
     Wave->NumChannels = 1;
@@ -376,12 +495,44 @@ USoundAttenuation* FRegimentBattleAudio::GetAttenuation(UWorld& World, int32 Ran
         Settings.bSpatialize = true;
         Settings.AttenuationShapeExtents = FVector(Ranges[Range].Inner);
         Settings.FalloffDistance = Ranges[Range].Falloff;
+        if (Range == MagicRing)
+        {
+            Settings.DistanceAlgorithm = EAttenuationDistanceModel::Custom;
+            auto& Curve = *Settings.CustomAttenuationCurve.GetRichCurve();
+            Curve.SetKeyInterpMode(Curve.AddKey(0.f, 1.f), RCIM_Cubic, false);
+            Curve.SetKeyInterpMode(Curve.AddKey(1.f, 0.f), RCIM_Cubic, false);
+        }
     }
     return Profile.Get();
 }
 
 void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source,
     uint64 Tick, bool bPersonal, bool bUseCooldown)
+{
+    PlayCue(World, Sound, Position, Source, Tick, bPersonal, bUseCooldown, 0.f);
+}
+
+void FRegimentBattleAudio::PlayMagicRingWind(UWorld& World, const FVector& Position, uint64 Caster,
+    uint64 DueTick, float Phase)
+{
+    if (Phase < RingWindDuration)
+        PlayCue(World, ERegimentSound::MagicRingWind, Position, Caster, DueTick, false, false, Phase);
+}
+
+void FRegimentBattleAudio::StopMagicRingWind()
+{
+    Voices.RemoveAll([](const FVoice& Voice)
+    {
+        if (Voice.Sound != ERegimentSound::MagicRingWind)
+            return false;
+        if (auto* Component = Voice.Component.Get())
+            Component->Stop();
+        return true;
+    });
+}
+
+void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source,
+    uint64 Tick, bool bPersonal, bool bUseCooldown, float Phase)
 {
     if (bPaused || !CanPlay(World))
         return;
@@ -405,14 +556,16 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
 
     Preload(World);
     const auto& Variants = Samples[Index];
-    const bool bGenerated = Cue.Tone != ESignalTone::None;
+    const bool bRingWind = Sound == ERegimentSound::MagicRingWind;
+    const bool bSpellCue = IsProceduralSpellCue(Sound);
+    const bool bGenerated = bRingWind || bSpellCue || Cue.Tone != ESignalTone::None;
     if (Variants.IsEmpty() && !bGenerated)
         return;
 
     Voices.RemoveAll([](const FVoice& Voice) { return !Voice.Component.IsValid() || !Voice.Component->IsPlaying(); });
     const bool bPriority = Cue.Bus == EBus::Commands || bPersonal ||
         Sound == ERegimentSound::OfficerHit || Sound == ERegimentSound::OfficerParry ||
-        Sound == ERegimentSound::PhalanxImpact;
+        Sound == ERegimentSound::PhalanxImpact || bRingWind;
     int32 CombatVoices = 0;
     int32 SameCueVoices = 0;
     int32 FurthestSame = INDEX_NONE;
@@ -468,8 +621,18 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
     const uint32 Choice = HashCombineFast(GetTypeHash(Source), GetTypeHash(Tick));
     const int32 VariantCount = bGenerated ? 1 : Variants.Num();
     const int32 Variant = Previous ? (Previous->Variant + 1) % VariantCount : int32(Choice % VariantCount);
-    USoundWave* Wave = bGenerated ? CreateSignalWave(World, Cue.Tone) : Variants[Variant].Get();
-    const float Pitch = Cue.Bus == EBus::Commands ? 1.f : .97f + float((Choice >> 8) % 7) * .01f;
+    USoundWave* Wave;
+    if (bRingWind)
+        Wave = CreateProceduralWave(World, GenerateRingWind(Phase));
+    else if (bSpellCue)
+        Wave = CreateProceduralWave(World, GenerateSpellCue(Sound, Choice));
+    else if (bGenerated)
+        Wave = CreateProceduralWave(World, GenerateSignal(Cue.Tone));
+    else
+        Wave = Variants[Variant].Get();
+    if (!Wave)
+        return;
+    const float Pitch = Cue.Bus == EBus::Commands || bRingWind ? 1.f : .97f + float((Choice >> 8) % 7) * .01f;
     const float Gain = Cue.Gain * (bPersonal ? 1.08f : 1.f);
     auto* Audio = UGameplayStatics::SpawnSoundAtLocation(&World, Wave, Position, FRotator::ZeroRotator,
         Gain * BusGain, Pitch, 0.f, GetAttenuation(World, Cue.Range));
@@ -491,6 +654,8 @@ void FRegimentBattleAudio::SetPaused(bool bInPaused)
     if (bPaused == bInPaused)
         return;
     bPaused = bInPaused;
+    if (bPaused)
+        StopMagicRingWind();
     for (const FVoice& Voice : Voices)
         if (auto* Component = Voice.Component.Get())
             Component->SetPaused(bPaused);
@@ -719,6 +884,58 @@ bool FRegimentBattleAudioCatalogTest::RunTest(const FString&)
     for (const TCHAR* Path : LoopAssets)
         if (const USoundWave* Wave = LoadWave(Path); TestNotNull(Path, Wave))
             TestTrue(FString(Path) + TEXT(" has enough material for a background loop"), Wave->GetDuration() > 8.f);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMagicRingWindTest, "RegimentBattle.Effects.MagicRing.Feedback.Wind",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMagicRingWindTest::RunTest(const FString&)
+{
+    const auto Samples = GenerateRingWind(0.f);
+    const auto LateSamples = GenerateRingWind(.25f);
+    TestEqual(TEXT("Wind has a 650 millisecond duration"), Samples.Num(), 15600);
+    TestEqual(TEXT("Late sampling plays only the remaining wind"), LateSamples.Num(), 9600);
+    if (Samples.Num() != 15600 || LateSamples.IsEmpty())
+        return false;
+
+    const auto Energy = [&Samples](int32 Start)
+    {
+        int64 Sum = 0;
+        for (int32 Index = Start; Index < Start + 1200; ++Index)
+            Sum += int64(Samples[Index]) * Samples[Index];
+        return Sum;
+    };
+    TestEqual(TEXT("Wind eases in without a click"), Samples[0], int16(0));
+    TestEqual(TEXT("A late start also eases in"), LateSamples[0], int16(0));
+    TestTrue(TEXT("The tail decays to silence"), Energy(14400) < Energy(1200) / 100);
+    TestTrue(TEXT("Wind repeats deterministically"), Samples == GenerateRingWind(0.f));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpellAudioTest, "RegimentAudio.GeneratedSpellCues",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSpellAudioTest::RunTest(const FString&)
+{
+    const auto& Invocation = Cues[int32(ERegimentSound::SpellInvocation)];
+    TestTrue(TEXT("Invocation speech plays roughly 8 dB below its original mix gain"),
+        FMath::IsNearlyEqual(Invocation.Gain, .275f, .002f));
+    TArray<TArray<int16>> Signals;
+    for (const ERegimentSound Cue : {ERegimentSound::SpellInvocation, ERegimentSound::SpellRelease,
+        ERegimentSound::SpellResisted, ERegimentSound::SpellFire, ERegimentSound::SpellTornado})
+    {
+        auto PCM = GenerateSpellCue(Cue, 7);
+        if (!TestTrue(TEXT("A bounded one-shot is generated"), PCM.Num() > 2000 && PCM.Num() <= 30000))
+            continue;
+        int32 Peak = 0;
+        for (const int16 Sample : PCM)
+            Peak = FMath::Max(Peak, FMath::Abs(int32(Sample)));
+        TestTrue(TEXT("Original cue uses the PCM headroom"), Peak > 3000 && Peak < 32767);
+        TestTrue(TEXT("Fade in and out avoids a click"), PCM[0] == 0 && FMath::Abs(PCM.Last()) < 2);
+        TestFalse(TEXT("Each spell cue has distinct audio"), Signals.Contains(PCM));
+        Signals.Add(MoveTemp(PCM));
+    }
     return !HasAnyErrors();
 }
 

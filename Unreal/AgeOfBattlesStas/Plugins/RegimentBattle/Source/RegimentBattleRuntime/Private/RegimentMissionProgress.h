@@ -23,8 +23,14 @@ public:
     bool ShowsCrest() const { return IsCrestObjective(Objective.Goal) && Result.IsEmpty(); }
     bool HidesRegiment(battle::RegimentId Regiment) const
     {
-        return Tutorial && Tutorial->HidesRegiment(Regiment);
+        return AwaitsReinforcement(Regiment) || (Tutorial && Tutorial->HidesRegiment(Regiment));
     }
+    bool AwaitsReinforcement(battle::RegimentId Regiment) const;
+    bool ReinforcementsArrivedAt(battle::Tick Tick) const
+    {
+        return LastReinforcementArrival && *LastReinforcementArrival == Tick;
+    }
+    int32 ArrivedFigureCount(int32 Team) const { return LastArrivalStrength[Team]; }
     std::optional<battle::ScenarioObjective> TutorialMarker() const
     {
         return Tutorial ? Tutorial->Marker() : std::nullopt;
@@ -40,6 +46,23 @@ public:
     TOptional<battle::Tick> FirstReserveContactTick() const { return FirstContact; }
 
 private:
+    struct FDeferredCommand
+    {
+        battle::command::CommandNode Node;
+        std::optional<battle::command::NodeRuntime> Brain;
+        std::vector<battle::command::SupportAssignment> Support;
+    };
+    struct FReinforcement
+    {
+        battle::Tick Arrival = 0;
+        battle::RegimentState Regiment;
+        std::vector<FDeferredCommand> Commands;
+        TArray<battle::UnitId> Staff;
+    };
+
+    void ScheduleReinforcements(const FMissionRoster& Roster, battle::World& World);
+    void ActivateReinforcements(battle::World& World);
+    FText ObjectiveStatus(const battle::World& World) const;
     void Finish(battle::World& World, int32 Winner, FText Explanation);
     void UpdateElimination(battle::World& World, battle::Tick Deadline);
     void UpdateHillHold(battle::World& World, battle::Tick Deadline);
@@ -50,6 +73,9 @@ private:
     battle::MarchTerrain Terrain;
     TOptional<FRegimentTutorialProgress> Tutorial;
     FText Result;
+    TArray<FReinforcement> Reinforcements;
+    TOptional<battle::Tick> LastReinforcementArrival;
+    int32 LastArrivalStrength[2] = {};
     TArray<battle::RegimentId> StartsOnAttackingBank;
     TSet<uint64> UsedCrossing;
     TSet<uint64> Passed;

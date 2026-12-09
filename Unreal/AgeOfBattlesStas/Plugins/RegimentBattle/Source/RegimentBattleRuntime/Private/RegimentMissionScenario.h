@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RegimentMissionPreset.h"
+#include "Containers/Map.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Navigation.h"
@@ -15,6 +16,7 @@ struct FRegimentMissionInfantry
     const FRegimentEraInfantryProfile* Profile = nullptr;
     bool bLooseOrder = false;
     const FRegimentEraTroop* Mounted = nullptr;
+    bool bAvalanche = false;
 };
 
 int32 MissionFigureCount(const FMissionRoster&, bool bArmyStaff = false);
@@ -31,3 +33,6 @@ battle::Scenario BuildMissionBattle(const FMissionRoster&, std::span<const battl
     std::span<const FRegimentMissionInfantry> InfantrySetup = {}, bool bReverseFacing = false);
 battle::Scenario BuildPresetBattle(const FMissionPreset&, std::span<const battle::MarchRegiment>, EMissionDeployment,
                                   std::span<const battle::SceneryCover> ScreenCover = {});
+battle::Scenario BuildPresetBattle(const FMissionPreset&, std::span<const battle::MarchRegiment>, EMissionDeployment,
+                                  std::span<const battle::SceneryCover> ScreenCover,
+                                  TMap<uint64, battle::RegimentId>* AuthoredCompanies);

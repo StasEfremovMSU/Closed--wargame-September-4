@@ -1,0 +1,1069 @@
+{
+  "schema_version": 1,
+  "id": "magical_medieval",
+  "name": "Магическое Средневековье",
+  "version": 1,
+  "rules": {
+    "id": "magical_medieval",
+    "local_melee": true,
+    "regiment_tactics": true,
+    "risky_volley": false,
+    "ranged_cohorts": 3,
+    "panic_fraction": 0.52
+  },
+  "archetypes": {
+    "human_swords": {
+      "name": "Щитоносцы Двора",
+      "description": "Удерживают линию за высокими щитами.",
+      "health": 22,
+      "speed": 4,
+      "armour": 0.62,
+      "damage": 3.8,
+      "range": 1.58,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 14
+      }
+    },
+    "human_spears": {
+      "name": "Копья Межевого сбора",
+      "description": "Перехватывают всадников на подступах к строю.",
+      "health": 20,
+      "speed": 4.1,
+      "armour": 0.42,
+      "damage": 3.2,
+      "range": 2.52,
+      "cooldown_ticks": 20,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 3,
+        "defense": 13
+      }
+    },
+    "human_halberds": {
+      "name": "Алебардщики Мостовой стражи",
+      "description": "Бьют с дистанции древкового оружия в опоре на строй.",
+      "health": 23,
+      "speed": 3.8,
+      "armour": 0.46,
+      "damage": 4.6,
+      "range": 2.27,
+      "cooldown_ticks": 23,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 13
+      }
+    },
+    "human_veteran_swords": {
+      "name": "Мечники Медной печати",
+      "description": "Прикрывают узкий проход тяжёлыми щитами.",
+      "health": 26,
+      "speed": 3.8,
+      "armour": 0.87,
+      "damage": 4.3,
+      "range": 1.66,
+      "cooldown_ticks": 19,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 16
+      }
+    },
+    "human_veteran_halberds": {
+      "name": "Алебарды Красной башни",
+      "description": "Ветераны с тяжёлыми секирами на длинных древках.",
+      "health": 26,
+      "speed": 3.6,
+      "armour": 0.69,
+      "damage": 5.2,
+      "range": 2.37,
+      "cooldown_ticks": 23,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 15
+      }
+    },
+    "human_archers": {
+      "name": "Луки Королевской межи",
+      "description": "Обстреливают подходы к пехотному строю.",
+      "health": 15,
+      "speed": 4.3,
+      "armour": 0.14,
+      "damage": 2.8,
+      "range": 22,
+      "cooldown_ticks": 22,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 28,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 11
+      },
+      "ranged_weapon": "bow",
+      "ammunition": 10
+    },
+    "human_crossbows": {
+      "name": "Арбалеты Южной заставы",
+      "description": "Прикрывают дорогу с дальних позиций. Перезаряжаются медленнее лучников.",
+      "health": 16,
+      "speed": 4.3,
+      "armour": 0.22,
+      "damage": 4.2,
+      "range": 24,
+      "cooldown_ticks": 35,
+      "windup_ticks": 6,
+      "projectile_speed_mps": 35,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 11
+      },
+      "ranged_weapon": "crossbow",
+      "ammunition": 8
+    },
+    "human_cavalry": {
+      "name": "Конная свита Медной печати",
+      "description": "Латные всадники с копьями для удара с разбега.",
+      "health": 29,
+      "speed": 6.1,
+      "armour": 0.98,
+      "damage": 4.9,
+      "range": 2.45,
+      "cooldown_ticks": 25,
+      "windup_ticks": 5,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 16
+      },
+      "cavalry_class": "heavy",
+      "mounted_weapon": "lance"
+    },
+    "human_heavy_swords": {
+      "name": "Клинки Медного седла",
+      "description": "Латные всадники с мечами для затяжного ближнего боя.",
+      "health": 29,
+      "speed": 5.9,
+      "armour": 0.98,
+      "damage": 4.4,
+      "range": 1.84,
+      "cooldown_ticks": 20,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 16
+      },
+      "cavalry_class": "heavy",
+      "mounted_weapon": "blade"
+    },
+    "human_veteran_heavy_swords": {
+      "name": "Клинки Коронной свиты",
+      "description": "Ветераны конной стражи держат строй в тесном бою.",
+      "health": 33,
+      "speed": 5.9,
+      "armour": 1.15,
+      "damage": 4.9,
+      "range": 1.84,
+      "cooldown_ticks": 20,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 17
+      },
+      "cavalry_class": "heavy",
+      "mounted_weapon": "blade"
+    },
+    "human_veteran_heavy_lances": {
+      "name": "Копья Коронной свиты",
+      "description": "Опытные латные всадники с длинными копьями для удара с разбега.",
+      "health": 33,
+      "speed": 6.1,
+      "armour": 1.1,
+      "damage": 5.5,
+      "range": 2.58,
+      "cooldown_ticks": 25,
+      "windup_ticks": 5,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 17
+      },
+      "cavalry_class": "heavy",
+      "mounted_weapon": "lance"
+    },
+    "human_light_swords": {
+      "name": "Межевые мечники",
+      "description": "Лёгкие всадники с мечами для обхода и преследования.",
+      "health": 21,
+      "speed": 6.9,
+      "armour": 0.31,
+      "damage": 3.4,
+      "range": 1.65,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 12
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade"
+    },
+    "human_light_lances": {
+      "name": "Копья Дорожного дозора",
+      "description": "Лёгкие всадники поражают противника копьём на подходе.",
+      "health": 21,
+      "speed": 6.9,
+      "armour": 0.31,
+      "damage": 3.7,
+      "range": 2.2,
+      "cooldown_ticks": 22,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 12
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "lance"
+    },
+    "human_mounted_archers": {
+      "name": "Луки Полевого разъезда",
+      "description": "Конные лучники беспокоят фланг и прикрывают отход.",
+      "health": 19,
+      "speed": 7.1,
+      "armour": 0.23,
+      "damage": 2.8,
+      "range": 1.65,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 12
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade",
+      "mounted_bow": {
+        "damage": 2.4,
+        "range": 20,
+        "cooldown_ticks": 25,
+        "windup_ticks": 4,
+        "projectile_speed_mps": 31,
+        "base_accuracy": 0.7,
+        "ammunition": 10
+      }
+    },
+    "human_mounted_crossbows": {
+      "name": "Арбалеты Дорожной свиты",
+      "description": "Всадники с арбалетами для редких, прицельных выстрелов с дистанции.",
+      "health": 20,
+      "speed": 6.9,
+      "armour": 0.3,
+      "damage": 2.9,
+      "range": 1.65,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 12
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade",
+      "mounted_crossbow": {
+        "damage": 3.6,
+        "range": 22,
+        "cooldown_ticks": 38,
+        "windup_ticks": 6,
+        "projectile_speed_mps": 36,
+        "base_accuracy": 0.72,
+        "ammunition": 7
+      }
+    },
+    "orc_swords": {
+      "name": "Рубаки Красной глины",
+      "description": "Бойцы с широкими клинками для открытой свалки.",
+      "health": 25,
+      "speed": 4.2,
+      "armour": 0.36,
+      "damage": 4.7,
+      "range": 1.61,
+      "cooldown_ticks": 19,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 12
+      }
+    },
+    "orc_veteran_swords": {
+      "name": "Клинки Трёх кострищ",
+      "description": "Опытные рубаки в широких бронзовых панцирях.",
+      "health": 30,
+      "speed": 3.9,
+      "armour": 0.64,
+      "damage": 5.4,
+      "range": 1.65,
+      "cooldown_ticks": 20,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 14
+      }
+    },
+    "orc_archers": {
+      "name": "Стрелки Яровых оврагов",
+      "description": "Лёгкие лучники с близким и сильным выстрелом.",
+      "health": 18,
+      "speed": 4.45,
+      "armour": 0.13,
+      "damage": 3.4,
+      "range": 18,
+      "cooldown_ticks": 24,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 28,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 3,
+        "defense": 11
+      },
+      "ranged_weapon": "bow",
+      "ammunition": 10
+    },
+    "orc_veteran_archers": {
+      "name": "Меткие луки Красной глины",
+      "description": "Опытные стрелки прикрывают бойцов на открытых подступах.",
+      "health": 19,
+      "speed": 4.45,
+      "armour": 0.13,
+      "damage": 3.35,
+      "range": 18,
+      "cooldown_ticks": 24,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 28,
+      "base_accuracy": 0.81,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 12
+      },
+      "ranged_weapon": "bow",
+      "ammunition": 11
+    },
+    "orc_trolls": {
+      "name": "Тролли Глинистого оврага",
+      "description": "Тяжёлые бойцы с дубинами. Долго замахиваются и наносят сильный удар.",
+      "health": 49,
+      "speed": 3.25,
+      "armour": 0.78,
+      "damage": 8.2,
+      "range": 1.98,
+      "cooldown_ticks": 32,
+      "windup_ticks": 8,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 14
+      }
+    },
+    "orc_cavalry": {
+      "name": "Всадники Глиняной косы",
+      "description": "Всадники на боевых турах обходят строй и атакуют открытый фланг.",
+      "health": 26,
+      "speed": 6.45,
+      "armour": 0.37,
+      "damage": 4.4,
+      "range": 1.91,
+      "cooldown_ticks": 22,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 13
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade"
+    },
+    "orc_veteran_cavalry": {
+      "name": "Всадники Тура Красной глины",
+      "description": "Ветераны на боевых турах держатся плотнее при ударе во фланг.",
+      "health": 31,
+      "speed": 6.45,
+      "armour": 0.64,
+      "damage": 5.1,
+      "range": 1.91,
+      "cooldown_ticks": 22,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 15
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade"
+    },
+    "orc_catapult": {
+      "name": "Осадная катапульта орков",
+      "description": "Забрасывает камни по дуге. Дальность 10–40 м, запас 12 выстрелов.",
+      "health": 38,
+      "speed": 0.9,
+      "armour": 0.55,
+      "damage": 8.5,
+      "range": 40,
+      "cooldown_ticks": 90,
+      "windup_ticks": 12,
+      "projectile_speed_mps": 17,
+      "base_accuracy": 0.5,
+      "platform": "catapult",
+      "ammunition": 12
+    },
+    "elf_swords": {
+      "name": "Клинки Ивовой просеки",
+      "description": "Скорые мечники с лёгкими щитами.",
+      "health": 18,
+      "speed": 4.65,
+      "armour": 0.33,
+      "damage": 3.6,
+      "range": 1.69,
+      "cooldown_ticks": 16,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 14
+      }
+    },
+    "elf_spears": {
+      "name": "Копья Белых стволов",
+      "description": "Тонкие длинные копья для боя вторым рядом.",
+      "health": 18,
+      "speed": 4.5,
+      "armour": 0.28,
+      "damage": 3.2,
+      "range": 2.83,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 13
+      }
+    },
+    "elf_veteran_swords": {
+      "name": "Клинки Старшего дома",
+      "description": "Ветераны на быстрых клинках с прочными нагрудниками.",
+      "health": 22,
+      "speed": 4.55,
+      "armour": 0.47,
+      "damage": 4.2,
+      "range": 1.74,
+      "cooldown_ticks": 16,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 7,
+        "defense": 15
+      }
+    },
+    "elf_archers": {
+      "name": "Луки Ивовой кромки",
+      "description": "Лучники дальнего боя с большим запасом стрел.",
+      "health": 14,
+      "speed": 4.62,
+      "armour": 0.12,
+      "damage": 2.65,
+      "range": 28,
+      "cooldown_ticks": 21,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 28,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 12
+      },
+      "ranged_weapon": "bow",
+      "ammunition": 12
+    },
+    "elf_veteran_archers": {
+      "name": "Луки Серебряной кроны",
+      "description": "Старшие лучники Межекроны ведут прицельную стрельбу с дальней позиции.",
+      "health": 17,
+      "speed": 4.62,
+      "armour": 0.12,
+      "damage": 3.35,
+      "range": 26,
+      "cooldown_ticks": 21,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 28,
+      "base_accuracy": 0.83,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 13
+      },
+      "ranged_weapon": "bow",
+      "ammunition": 12
+    },
+    "elf_cavalry": {
+      "name": "Гонцы Верхней тропы",
+      "description": "Всадники на пегасах атакуют копьями на открытом фланге.",
+      "health": 21,
+      "speed": 7,
+      "armour": 0.29,
+      "damage": 3.9,
+      "range": 2.18,
+      "cooldown_ticks": 19,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 13
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "lance"
+    },
+    "elf_mounted_archers": {
+      "name": "Луки Верхней тропы",
+      "description": "Лучники на пегасах обстреливают строй на открытом фланге.",
+      "health": 19,
+      "speed": 7.2,
+      "armour": 0.23,
+      "damage": 2.8,
+      "range": 1.63,
+      "cooldown_ticks": 19,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 13
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade",
+      "mounted_bow": {
+        "damage": 2.9,
+        "range": 22,
+        "cooldown_ticks": 23,
+        "windup_ticks": 3,
+        "projectile_speed_mps": 34,
+        "base_accuracy": 0.78,
+        "ammunition": 11
+      }
+    },
+    "undead_swords": {
+      "name": "Мечи Сумеречной когорты",
+      "description": "Доспех держит кости в строю под ударами.",
+      "health": 23,
+      "speed": 3.55,
+      "armour": 0.52,
+      "damage": 3.7,
+      "range": 1.55,
+      "cooldown_ticks": 20,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 3,
+        "defense": 13
+      }
+    },
+    "undead_spears": {
+      "name": "Копья Погребальной насыпи",
+      "description": "Вспомогательный строй с копьями прикрывает легион от всадников.",
+      "health": 23,
+      "speed": 3.48,
+      "armour": 0.46,
+      "damage": 3.15,
+      "range": 2.67,
+      "cooldown_ticks": 22,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 3,
+        "defense": 13
+      }
+    },
+    "undead_veteran_swords": {
+      "name": "Клинки Погасшего знамени",
+      "description": "Костяные ветераны носят потемневшие кольчуги.",
+      "health": 29,
+      "speed": 3.37,
+      "armour": 0.78,
+      "damage": 4.5,
+      "range": 1.63,
+      "cooldown_ticks": 20,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 15
+      }
+    },
+    "undead_archers": {
+      "name": "Лучники Тихого холма",
+      "description": "Костяные стрелки прикрывают тесный строй легиона.",
+      "health": 17,
+      "speed": 3.65,
+      "armour": 0.18,
+      "damage": 2.7,
+      "range": 21,
+      "cooldown_ticks": 25,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 28,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 11
+      },
+      "ranged_weapon": "bow",
+      "ammunition": 10
+    },
+    "undead_veteran_spears": {
+      "name": "Копья Последнего караула",
+      "description": "Ветераны вспомогательного строя удерживают проходы длинными копьями.",
+      "health": 30,
+      "speed": 3.17,
+      "armour": 0.82,
+      "damage": 4.4,
+      "range": 2.62,
+      "cooldown_ticks": 25,
+      "windup_ticks": 5,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 16
+      }
+    },
+    "undead_zombies": {
+      "name": "Восставшие с Чёрной низины",
+      "description": "Медленные и живучие мертвецы сближаются плотной толпой.",
+      "health": 29,
+      "speed": 3.05,
+      "armour": 0.09,
+      "damage": 3.75,
+      "range": 1.35,
+      "cooldown_ticks": 23,
+      "windup_ticks": 5,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 2,
+        "defense": 10
+      }
+    },
+    "undead_plague_zombies": {
+      "name": "Мертвецы Моровой заводи",
+      "description": "Изъеденные мором мертвецы выдерживают больше ударов и тяжело бьют вблизи.",
+      "health": 34,
+      "speed": 2.85,
+      "armour": 0.09,
+      "damage": 4.45,
+      "range": 1.35,
+      "cooldown_ticks": 25,
+      "windup_ticks": 6,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 3,
+        "defense": 10
+      }
+    },
+    "undead_cavalry": {
+      "name": "Ночной разъезд",
+      "description": "Тяжёлые всадники на костяных конях с длинными клинками.",
+      "health": 27,
+      "speed": 6.02,
+      "armour": 0.85,
+      "damage": 4.25,
+      "range": 2.02,
+      "cooldown_ticks": 23,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 14
+      },
+      "cavalry_class": "heavy",
+      "mounted_weapon": "blade"
+    },
+    "undead_veteran_cavalry": {
+      "name": "Клинки Ночного караула",
+      "description": "Ветераны легиона на костяных конях прорывают ослабленный строй.",
+      "health": 32,
+      "speed": 6.02,
+      "armour": 1.03,
+      "damage": 4.9,
+      "range": 2.02,
+      "cooldown_ticks": 23,
+      "windup_ticks": 4,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 16
+      },
+      "cavalry_class": "heavy",
+      "mounted_weapon": "blade"
+    },
+    "undead_mounted_archers": {
+      "name": "Луки Ночного разъезда",
+      "description": "Лёгкие всадники на костяных конях обстреливают противника с фланга.",
+      "health": 20,
+      "speed": 6.7,
+      "armour": 0.32,
+      "damage": 3.0,
+      "range": 1.73,
+      "cooldown_ticks": 20,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 4,
+        "defense": 12
+      },
+      "cavalry_class": "light",
+      "mounted_weapon": "blade",
+      "mounted_bow": {
+        "damage": 2.6,
+        "range": 21,
+        "cooldown_ticks": 26,
+        "windup_ticks": 4,
+        "projectile_speed_mps": 30,
+        "base_accuracy": 0.72,
+        "ammunition": 10
+      }
+    }
+  },
+  "factions": [
+    {
+      "id": "humans",
+      "name": "Королевская армия Медного Двора",
+      "visual": "plate",
+      "shield": "kite",
+      "heraldry": "B58047",
+      "magic_schools": ["fire", "nature", "air", "water", "illusion"],
+      "troops": {
+        "swords": "human_swords",
+        "spearmen": "human_spears",
+        "archers": "human_archers",
+        "mounted": "human_cavalry"
+      },
+      "infantry_profiles": {
+        "human_swords": {
+          "archetype": "human_swords",
+          "role": "swords"
+        },
+        "human_spears": {
+          "archetype": "human_spears",
+          "role": "spearmen"
+        },
+        "human_halberds": {
+          "archetype": "human_halberds",
+          "role": "spearmen"
+        },
+        "human_veteran_swords": {
+          "archetype": "human_veteran_swords",
+          "role": "swords"
+        },
+        "human_veteran_halberds": {
+          "archetype": "human_veteran_halberds",
+          "role": "spearmen"
+        },
+        "human_archers": {
+          "archetype": "human_archers",
+          "role": "archers"
+        },
+        "human_crossbows": {
+          "archetype": "human_crossbows",
+          "role": "archers"
+        }
+      },
+      "mounted_profiles": {
+        "human_cavalry": "human_cavalry",
+        "human_heavy_swords": "human_heavy_swords",
+        "human_veteran_heavy_swords": "human_veteran_heavy_swords",
+        "human_veteran_heavy_lances": "human_veteran_heavy_lances",
+        "human_light_swords": "human_light_swords",
+        "human_light_lances": "human_light_lances",
+        "human_mounted_archers": "human_mounted_archers",
+        "human_mounted_crossbows": "human_mounted_crossbows"
+      },
+      "mounted_variants": {
+        "light": "human_light_lances"
+      }
+    },
+    {
+      "id": "orcs",
+      "magic_schools": ["wolf", "tiger", "aurochs"],
+      "name": "Племена Круга Глины",
+      "visual": "orcish",
+      "shield": "round",
+      "heraldry": "96904F",
+      "troops": {
+        "swords": "orc_swords",
+        "spearmen": "orc_swords",
+        "archers": "orc_archers",
+        "mounted": "orc_cavalry"
+      },
+      "platforms": {
+        "catapult": "orc_catapult"
+      },
+      "infantry_profiles": {
+        "orc_swords": {
+          "archetype": "orc_swords",
+          "role": "swords"
+        },
+        "orc_veteran_swords": {
+          "archetype": "orc_veteran_swords",
+          "role": "swords"
+        },
+        "orc_archers": {
+          "archetype": "orc_archers",
+          "role": "archers"
+        },
+        "orc_veteran_archers": {
+          "archetype": "orc_veteran_archers",
+          "role": "archers"
+        },
+        "orc_trolls": {
+          "archetype": "orc_trolls",
+          "role": "swords"
+        }
+      },
+      "mounted_profiles": {
+        "orc_cavalry": "orc_cavalry",
+        "orc_veteran_cavalry": "orc_veteran_cavalry"
+      }
+    },
+    {
+      "id": "elves",
+      "name": "Эльфийские дома Межекроны",
+      "visual": "elven",
+      "shield": "kite",
+      "heraldry": "79A78D",
+      "troops": {
+        "swords": "elf_swords",
+        "spearmen": "elf_spears",
+        "archers": "elf_archers",
+        "mounted": "elf_cavalry"
+      },
+      "infantry_profiles": {
+        "elf_swords": {
+          "archetype": "elf_swords",
+          "role": "swords"
+        },
+        "elf_spears": {
+          "archetype": "elf_spears",
+          "role": "spearmen"
+        },
+        "elf_veteran_swords": {
+          "archetype": "elf_veteran_swords",
+          "role": "swords"
+        },
+        "elf_archers": {
+          "archetype": "elf_archers",
+          "role": "archers"
+        },
+        "elf_veteran_archers": {
+          "archetype": "elf_veteran_archers",
+          "role": "archers"
+        }
+      },
+      "mounted_profiles": {
+        "elf_cavalry": "elf_cavalry",
+        "elf_mounted_archers": "elf_mounted_archers"
+      }
+    },
+    {
+      "id": "undead",
+      "name": "Проклятый легион Долгой Ночи",
+      "visual": "undead",
+      "shield": "rectangular",
+      "heraldry": "7888A8",
+      "magic_school": "grave",
+      "troops": {
+        "swords": "undead_swords",
+        "spearmen": "undead_spears",
+        "archers": "undead_archers",
+        "mounted": "undead_cavalry"
+      },
+      "infantry_profiles": {
+        "undead_swords": {
+          "archetype": "undead_swords",
+          "role": "swords"
+        },
+        "undead_spears": {
+          "archetype": "undead_spears",
+          "role": "spearmen"
+        },
+        "undead_veteran_swords": {
+          "archetype": "undead_veteran_swords",
+          "role": "swords"
+        },
+        "undead_archers": {
+          "archetype": "undead_archers",
+          "role": "archers"
+        },
+        "undead_veteran_spears": {
+          "archetype": "undead_veteran_spears",
+          "role": "spearmen"
+        },
+        "undead_zombies": {
+          "archetype": "undead_zombies",
+          "role": "swords"
+        },
+        "undead_plague_zombies": {
+          "archetype": "undead_plague_zombies",
+          "role": "swords"
+        }
+      },
+      "mounted_profiles": {
+        "undead_cavalry": "undead_cavalry",
+        "undead_veteran_cavalry": "undead_veteran_cavalry",
+        "undead_mounted_archers": "undead_mounted_archers"
+      },
+      "mounted_variants": {
+        "light": "undead_mounted_archers"
+      }
+    }
+  ],
+  "mission": {
+    "id": "7d34a2ce-ccf1-4c09-9805-607a1419df84",
+    "name": "Мост Медного Тракта",
+    "briefing": "Медный Двор послал караул открыть тракт. Проклятый легион занял дальний берег и держит северную переправу. Проведите один полк через мост на дальний берег. Пусть лучники прикроют подход, пока королевский маг поддерживает передовой полк.",
+    "terrain": "River",
+    "blue_faction": "humans",
+    "orange_faction": "undead",
+    "blue": [
+      {
+        "x": -24,
+        "y": 24,
+        "group": 2,
+        "swords": 25,
+        "archers": 0,
+        "spearmen": 0,
+        "mounted": 0,
+        "infantry_profile": "human_veteran_swords"
+      },
+      {
+        "x": -33,
+        "y": 15,
+        "group": 2,
+        "swords": 0,
+        "archers": 19,
+        "spearmen": 0,
+        "mounted": 0,
+        "infantry_profile": "human_archers"
+      },
+      {
+        "x": -36,
+        "y": 29,
+        "group": 2,
+        "swords": 0,
+        "archers": 0,
+        "spearmen": 24,
+        "mounted": 0,
+        "infantry_profile": "human_halberds"
+      },
+      {
+        "x": -35,
+        "y": -12,
+        "group": 1,
+        "swords": 0,
+        "archers": 0,
+        "spearmen": 23,
+        "mounted": 0,
+        "infantry_profile": "human_spears"
+      },
+      {
+        "x": -50,
+        "y": 0,
+        "group": 3,
+        "swords": 0,
+        "archers": 0,
+        "spearmen": 0,
+        "mounted": 16,
+        "mounted_profile": "human_cavalry"
+      }
+    ],
+    "orange": [
+      {
+        "x": 20,
+        "y": 24,
+        "group": 2,
+        "swords": 0,
+        "archers": 0,
+        "spearmen": 25,
+        "mounted": 0,
+        "infantry_profile": "undead_veteran_spears"
+      },
+      {
+        "x": 30,
+        "y": 18,
+        "group": 2,
+        "swords": 0,
+        "archers": 19,
+        "spearmen": 0,
+        "mounted": 0,
+        "infantry_profile": "undead_archers"
+      },
+      {
+        "x": 34,
+        "y": 30,
+        "group": 2,
+        "swords": 25,
+        "archers": 0,
+        "spearmen": 0,
+        "mounted": 0,
+        "infantry_profile": "undead_swords"
+      },
+      {
+        "x": 31,
+        "y": -4,
+        "group": 1,
+        "swords": 0,
+        "archers": 0,
+        "spearmen": 22,
+        "mounted": 0,
+        "infantry_profile": "undead_spears"
+      }
+    ]
+  }
+}

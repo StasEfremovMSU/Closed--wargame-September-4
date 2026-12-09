@@ -190,11 +190,14 @@ def wall(h,d,both=False,extension=False):
 
 
 def corners(m, h):
+    # Keep the inner ends embedded, but project beyond the paving and plinth face.
+    relief = .018
     for sx in (-1,1):
         for sy in (-1,1):
             for i in range(int((h-.2)/.42)):
                 w,d = ((.56,.31) if i%2 else (.31,.56))
-                m.block(sx*(2.5-w/2),sy*(2.5-d/2),.20+i*.42,w,d,.405,'Limestone')
+                m.block(sx*(2.5+(relief-w)/2),sy*(2.5+(relief-d)/2),.20+i*.42,
+                        w+relief,d+relief,.405,'Limestone')
 
 
 def crown(m,h):
