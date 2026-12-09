@@ -37,6 +37,7 @@
 #include "RegimentGroupPolicy.h"
 #include "RegimentBattleGround.h"
 #include "RegimentAncientFigures.h"
+#include "RegimentFantasyCreatures.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentHillPresentation.h"
 #include "RegimentPalaepaphosEarthworks.h"
@@ -84,6 +85,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Magic.h"
+#include "battle/MagicCircle.h"
 #include "battle/Simulation.h"
 #include "RegimentMagicEffects.h"
 #include "RegimentMagicRingEffects.h"
@@ -103,6 +105,8 @@ namespace
 constexpr double OfficerDefaultCameraPitch = -13.0;
 constexpr double MagicCircleCameraPitch = -24.0;
 constexpr double MagicCircleCameraDistance = 570.0;
+constexpr double DragonCameraDistance = 1250.0;
+constexpr double DragonCameraPitch = -24.0;
 FText MagicSchoolName(battle::MagicSchool School);
 FText MagicSpellName(battle::SpellKind Spell);
 constexpr int32 RecentMagicLimit = 5;
@@ -474,6 +478,7 @@ struct FDeathVisual
     FVector GroundLocation;
     FVector GroundNormal;
     bool bElevated;
+    double PostBattleAge = 0.;
 };
 
 struct FFieldGunWreck
@@ -503,6 +508,7 @@ struct FFigureComponents
     TWeakObjectPtr<UStaticMeshComponent> Insignia;
     TWeakObjectPtr<UStaticMeshComponent> Shield;
     TWeakObjectPtr<UInstancedStaticMeshComponent> Mount;
+    TWeakObjectPtr<UStaticMeshComponent> Skiff;
     TArray<TWeakObjectPtr<UStaticMeshComponent>> AttachedOutfit;
     TWeakObjectPtr<UInstancedStaticMeshComponent> MountedGun;
 
@@ -517,6 +523,8 @@ struct FFigureComponents
     void DestroyFigure()
     {
         DestroyAttachedOutfit();
+        if (auto* Deck = Skiff.Get())
+            Deck->DestroyComponent();
         if (auto* Horse = Mount.Get())
             Horse->DestroyComponent();
         if (auto* Prop = Insignia.Get())
@@ -647,6 +655,34 @@ FQuat AncientArtilleryFacing(const FVector& Source, const FVector& Target, doubl
     return FQuat(FVector::UpVector, Aim.SizeSquared2D() <= UE_DOUBLE_SMALL_NUMBER ? Yaw : FMath::Atan2(Aim.Y, Aim.X));
 }
 
+enum class EDragonBreath : uint8 { Fire, Ice, Count };
+
+TOptional<ERegimentFantasyCreature> DragonProfile(FStringView Profile)
+{
+    if (Profile == TEXT("fire_dragon"))
+        return ERegimentFantasyCreature::FireDragon;
+    if (Profile == TEXT("ice_dragon"))
+        return ERegimentFantasyCreature::IceDragon;
+    return {};
+}
+
+TOptional<ERegimentHistoricalFigure> FantasyArtilleryCrew(FStringView Faction)
+{
+    using Figure = ERegimentHistoricalFigure;
+    if (Faction == TEXT("humans"))
+        return Figure::RoyalArtilleryCrew;
+    if (Faction == TEXT("undead"))
+        return Figure::GraveArtilleryCrew;
+    if (Faction == TEXT("elves"))
+        return Figure::ElfArtilleryCrew;
+    return {};
+}
+
+FColor DragonBreathColor(EDragonBreath Breath)
+{
+    return Breath == EDragonBreath::Fire ? FColor(255, 104, 24) : FColor(105, 226, 255);
+}
+
 struct FMeleeSmoke
 {
     int32 Hits = 0;
@@ -676,11 +712,20 @@ struct FArrowFlight
     battle::EventId Launch;
     FVector GroundDirection = FVector::ZeroVector;
     double LengthScale = 1.0;
+    EDragonBreath Breath = EDragonBreath::Count;
 
     FTransform At(double Tick, double TipOffset, double JavelinTipOffset) const
     {
         const double Alpha = FMath::Clamp((Tick - double(StartTick)) / double(EndTick - StartTick), 0.0, 1.0);
         const FVector Span = End - Start;
+        if (Breath != EDragonBreath::Count)
+        {
+            const FQuat Facing = FRotationMatrix::MakeFromX(Span.GetSafeNormal()).ToQuat();
+            const FVector Scale = Breath == EDragonBreath::Fire
+                ? FVector(.77, .24 + Alpha * .36, .24 + Alpha * .36)
+                : FVector(1.05, .19 + Alpha * .11, .19 + Alpha * .11);
+            return FTransform(Facing, FMath::Lerp(Start, End, Alpha), Scale);
+        }
         const bool bFieldGun = Platform == battle::BattlePlatform::FieldGun;
         const bool bBolt = Platform == battle::BattlePlatform::Ballista;
         const double Apex = bFieldGun || bBolt ? 0.0 : FMath::Max(HillClearanceApex,
@@ -1149,6 +1194,42 @@ struct FAncientMeshBatch
     }
 };
 
+struct FCreatureMeshBatch : FAncientMeshBatch
+{
+    FAncientMeshBatch Sections[int32(ERegimentCreaturePart::Count)];
+
+    void CreateCreature(AActor& Owner, ERegimentFantasyCreature Creature, UMaterialInterface* Material)
+    {
+        FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
+        for (int32 I = 0; I < int32(ERegimentCreaturePart::Count); ++I)
+        {
+            const auto Section = RegimentCreatureSection(Creature, ERegimentCreaturePart(I));
+            if (!Section.Parts.IsEmpty())
+                Sections[I].Create(Owner, Section, Material);
+        }
+    }
+
+    void AddPose(int32 Side, ERegimentFantasyCreature Creature, const FRegimentCreatureMotion& Motion, const FTransform& World)
+    {
+        for (int32 I = 0; I < int32(ERegimentCreaturePart::Count); ++I)
+        {
+            const auto Part = ERegimentCreaturePart(I);
+            if (Part == ERegimentCreaturePart::LoadedStone && Motion.ShotAge >= 0. && Motion.ShotAge < .85)
+                continue;
+            if (Sections[I].Mesh)
+                Sections[I].Batches[Side].Transforms.Add(RegimentCreaturePartPose(Creature, Part, Motion) * World);
+        }
+    }
+
+    void Reset() { for (auto& Section : Sections) Section.Reset(); }
+    void Present(AActor& Owner, USceneComponent& Parent, UMaterialInterface* Blue, UMaterialInterface* Orange)
+    {
+        for (auto& Section : Sections)
+            Section.Present(Owner, Parent, Blue, Orange);
+    }
+    void Destroy() const { for (const auto& Section : Sections) Section.Destroy(); }
+};
+
 struct FHistoricalOutfitBatch
 {
     FAncientMeshBatch Segments[int32(ERegimentFigureAnchor::Count)];
@@ -1371,6 +1452,9 @@ struct FRegimentMagicPulse
     FVector WallExtent = FVector::ZeroVector;
     battle::UnitId Caster;
     bool bContinueWindup = false;
+    battle::UnitId DemonVictim{};
+    bool bVictimKilled = false;
+    bool bResultShown = false;
 };
 
 struct FRegimentGraveHarvest
@@ -1382,6 +1466,21 @@ struct FRegimentGraveHarvest
 
 constexpr double MagicWindupTailTicks = battle::MagicWindupTicks * (RegimentMagicEffects::AnimationTimeScale - 1.);
 constexpr int32 MaxGraveHarvests = 128;
+
+static const auto& OfficerDigitKeys()
+{
+    static const FKey Keys[] = {EKeys::Zero, EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four,
+        EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine};
+    return Keys;
+}
+
+enum class EOfficerHotkeyAction { None, Saved, NoOfficerToSave, Queued, AlreadyControlled, Unavailable, PersonalKey };
+
+struct FOfficerHotkeyPress
+{
+    EOfficerHotkeyAction Action = EOfficerHotkeyAction::None;
+    int32 Digit = 0;
+};
 
 struct FRegimentBattleSession
 {
@@ -1468,6 +1567,19 @@ struct FRegimentBattleSession
             if (Entry.Value > 0)
                 MountedAudioRegiments.Add(Entry.Key);
         PreviousFormationAudioPositions.Reserve(int32(Simulation.regiments.size()));
+
+        if (Simulation.command_state)
+            for (const auto& Node : Simulation.command_state->hierarchy.nodes)
+            {
+                if (Node.level != battle::command::Level::Army || Node.team != 0 || !Node.commander)
+                    continue;
+                const auto General = std::ranges::find(Simulation.officers, Node.commander, &battle::OfficerSpec::id);
+                if (General != Simulation.officers.end() && IsOfficerAvailable(General->unit))
+                {
+                    OfficerHotkeys[1] = General->unit;
+                    break;
+                }
+            }
     }
 
     battle::World Simulation;
@@ -1492,6 +1604,7 @@ struct FRegimentBattleSession
         return {EraId, Faction ? FStringView(Faction->Id) : FStringView()};
     }
     const FRegimentEraTroop* MountedProfiles[MissionRosterCapacity] = {};
+    TOptional<ERegimentFantasyCreature> DragonProfiles[MissionRosterCapacity];
     bool BakerRifles[MissionRosterCapacity] = {};
     bool bKneelingFireProfiles[MissionRosterCapacity] = {};
     bool bAncient = false;
@@ -1611,6 +1724,7 @@ struct FRegimentBattleSession
     TMap<uint64, FIncomingStrike> IncomingStrikes;
     TMap<uint64, int32> FriendlyHits;
     TArray<FRegimentDecisionHudEntry> DecisionEntries;
+    battle::UnitId OfficerHotkeys[UE_ARRAY_COUNT(OfficerDigitKeys())]{};
     TOptional<battle::Tick> LastIncomingOrderTick;
     battle::Tick LastOfficerStatusTick = 0;
     battle::UnitId LastStatusOfficer;
@@ -1716,7 +1830,19 @@ struct FRegimentBattleSession
     TWeakObjectPtr<UInstancedStaticMeshComponent> JavelinVisuals;
     FInstanceBatch ArcaneBatch;
     TWeakObjectPtr<UInstancedStaticMeshComponent> ArcaneVisuals;
+    FInstanceBatch DragonBreathBatches[int32(EDragonBreath::Count)];
+    TWeakObjectPtr<UInstancedStaticMeshComponent> DragonBreathVisuals[int32(EDragonBreath::Count)];
     TArray<FRegimentMagicPulse> MagicPulses;
+    TMap<uint64, FDeathVisual> PendingDemonDeaths;
+    struct FSpellGrove
+    {
+        battle::UnitId Caster;
+        battle::Vec3 Site;
+        double FirstSeen;
+        double LastSeen;
+        bool bPowerRing;
+    };
+    TArray<FSpellGrove> SpellGroves;
     TArray<FRegimentGraveHarvest> GraveHarvests;
     TMap<uint64, TPair<battle::Tick, FVector>> EmberReleases;
     FInstanceBatch MagicPulseBatches[RegimentMagicEffects::BatchCount];
@@ -1730,6 +1856,8 @@ struct FRegimentBattleSession
     TWeakObjectPtr<UInstancedStaticMeshComponent> MagicRingMeshes[RegimentMagicRing::BatchCount];
     TMap<battle::BattlePlatform, FAncientMeshBatch> Platforms;
     TMap<battle::BattlePlatform, FAnimatedPlatformBatch> PlatformIdle;
+    TMap<ERegimentFantasyCreature, FCreatureMeshBatch> FantasyCreatures;
+    TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FantasyCrews;
     FAncientMeshBatch FieldGunTrain[int32(RegimentFieldGun::ETrainVehicle::Count)];
     FAnimatedPlatformBatch FieldGunTrainIdle[int32(RegimentFieldGun::ETrainVehicle::Count)];
     FAncientMeshBatch LightGunCarriage;
@@ -1752,6 +1880,7 @@ struct FRegimentBattleSession
     FAncientMeshBatch SarissaProxies[int32(ERegimentSarissaRank::Carry)];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> HistoricalMounts;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FlyingMounts;
+    FAncientMeshBatch TimeSkiff;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> HistoricalTack;
     TMap<battle::RangedWeapon, FAncientMeshBatch> LooseWeapons;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> RiggedWeapons;
@@ -1812,6 +1941,73 @@ struct FRegimentBattleSession
                 MissionProgress->AwaitsReinforcement(Command.order.recipient)))
             return;
         PendingCommands.push_back({Simulation.tick, NextCommandSequence++, Command});
+    }
+
+    bool IsOfficerAvailable(battle::UnitId Id) const
+    {
+        const auto* Unit = Id ? battle::FindUnit(Simulation, Id) : nullptr;
+        if (!Unit || !Unit->alive || battle::UnitTeam(Simulation, *Unit) != 0 ||
+            (!Unit->dragon_body_wound_limit &&
+                std::ranges::find(Simulation.officers, Id, &battle::OfficerSpec::unit) == Simulation.officers.end()))
+            return false;
+        const auto* Regiment = battle::FindRegiment(Simulation, Unit->regiment);
+        return (!Regiment || !Regiment->wall_detachment) &&
+            (!MissionProgress || !MissionProgress->AwaitsReserveRelease(Unit->regiment));
+    }
+
+    bool CanQueueOfficerPossession(battle::UnitId Candidate) const
+    {
+        return !IsOpening() && Simulation.outcome == battle::BattleOutcome::Running &&
+            Candidate != Simulation.controlled && IsOfficerAvailable(Candidate);
+    }
+
+    bool QueueOfficerPossession(battle::UnitId Candidate)
+    {
+        if (!CanQueueOfficerPossession(Candidate))
+            return false;
+        std::erase_if(PendingCommands, ChangesControlledUnit);
+        battle::Command Command;
+        Command.kind = battle::CommandKind::AcquireControl;
+        Command.unit = Candidate;
+        QueueCommand(Command);
+        bQueueInitialPossession = false;
+        return true;
+    }
+
+    FOfficerHotkeyPress PressOfficerHotkey(const FKey& Key, bool bControlHeld, bool bOrdersOpen,
+        const FRegimentOfficerSettings& Bindings)
+    {
+        using Action = EOfficerHotkeyAction;
+        if (bOrdersOpen && !bControlHeld)
+            return {};
+        const auto& Keys = OfficerDigitKeys();
+        const auto Found = std::ranges::find(Keys, Key);
+        if (Found == std::end(Keys))
+            return {};
+        const int32 Digit = int32(Found - std::begin(Keys));
+
+        if (Digit == 0)
+            for (int32 Index = 0; Index < FRegimentOfficerSettings::ActionCount; ++Index)
+                if (Bindings.Key(ERegimentOfficerInputAction(Index)) == Key)
+                    return {bControlHeld ? Action::PersonalKey : Action::None, Digit};
+
+        auto& Assigned = OfficerHotkeys[Digit];
+        if (bControlHeld)
+        {
+            if (!IsOfficerAvailable(Simulation.controlled))
+                return {Action::NoOfficerToSave, Digit};
+            Assigned = Simulation.controlled;
+            return {Action::Saved, Digit};
+        }
+        if (!Assigned)
+            return {};
+        if (Assigned == Simulation.controlled && IsOfficerAvailable(Assigned))
+        {
+            // A new selection made while paused can intentionally keep the current officer.
+            std::erase_if(PendingCommands, ChangesControlledUnit);
+            return {Action::AlreadyControlled, Digit};
+        }
+        return {QueueOfficerPossession(Assigned) ? Action::Queued : Action::Unavailable, Digit};
     }
 
     void PresentOfficerMotion(double Alpha)
@@ -2002,6 +2198,56 @@ struct FRegimentBattleSession
             (Pulse.bContinueWindup ? MagicWindupTailTicks : 0.);
     }
 
+    bool DemonDeathAwaitingContact(uint64 UnitId) const
+    {
+        return MagicPulses.ContainsByPredicate([&](const FRegimentMagicPulse& Pulse)
+        {
+            return Pulse.bVictimKilled && Pulse.DemonVictim.value == UnitId &&
+                MagicPulseAge(Pulse, PostBattleTicks) <
+                    RegimentMagicEffects::DemonContact * RegimentMagicEffects::PulseDuration(Pulse.Spell);
+        });
+    }
+
+    bool HasDemonDeathsReady() const
+    {
+        for (const auto& Entry : PendingDemonDeaths)
+            if (!DemonDeathAwaitingContact(Entry.Key))
+                return true;
+        return false;
+    }
+
+    void ArchiveFallen(const battle::UnitState& Unit, const FDeathVisual& Death, bool bTrainingInfantry)
+    {
+        if (Unit.platform != battle::BattlePlatform::None || FantasyCreature(Unit) ||
+            (bTrainingInfantry && Unit.regiment == battle::RegimentId{MissionRegimentsPerTeam + 1}))
+            return;
+        const double Turn = (int32(Unit.id.value % 11) - 5) * .17;
+        const int32 FigureIndex = int32(&Unit - Simulation.units.data());
+        const auto Style = HistoricalFigures.IsValidIndex(FigureIndex) ? HistoricalFigures[FigureIndex] : ERegimentHistoricalFigure::None;
+        FallenArchive.Add(Death.GroundLocation, Unit.pose.yaw + Turn,
+            battle::UnitTeam(Simulation, Unit) == 0 ? 0 : 1, Unit.troop == battle::UnitTroop::Mounted,
+            Death.GroundNormal, Unit.id.value, Style);
+    }
+
+    void ReleaseDemonDeathsAtContact(bool bTrainingInfantry)
+    {
+        for (auto Death = PendingDemonDeaths.CreateIterator(); Death; ++Death)
+        {
+            if (DemonDeathAwaitingContact(Death.Key()))
+                continue;
+            const auto* Unit = battle::FindUnit(Simulation, battle::UnitId{Death.Key()});
+            if (Unit && !Unit->alive)
+            {
+                Death.Value().Tick = Simulation.tick;
+                Death.Value().PostBattleAge = PostBattleTicks;
+                ArchiveFallen(*Unit, Death.Value(), bTrainingInfantry);
+                if (auto* View = Units.Find(Death.Key()))
+                    View->Death = Death.Value();
+            }
+            Death.RemoveCurrent();
+        }
+    }
+
     FVector SpellCenter(const battle::MagicCastState& Cast, const FVector& Origin) const
     {
         const auto* Profile = battle::FindSpellSpec(Cast.spell);
@@ -2073,14 +2319,19 @@ struct FRegimentBattleSession
 
     void PresentMagicEffects(const FVector& Origin)
     {
-        const auto IsGroundFeature = [](battle::SpellKind Spell)
+        const auto IsTotem = [](battle::SpellKind Spell)
         {
-            return Spell == battle::SpellKind::BookFireWall || Spell == battle::SpellKind::BookNatureForest ||
-                Spell == battle::SpellKind::BookAurochsStoneSquall;
+            const auto* Book = battle::FindBookSpell(Spell);
+            return Book && Book->check == battle::BookCheck::TotemD6;
+        };
+        const auto IsGroundFeature = [&](battle::SpellKind Spell)
+        {
+            return IsTotem(Spell) || Spell == battle::SpellKind::BookFireWall || Spell == battle::SpellKind::BookNatureForest ||
+                Spell == battle::SpellKind::BookAurochsStoneSquall || Spell == battle::SpellKind::BookTimeStasis;
         };
         const bool bGroundFeatures = std::ranges::any_of(Simulation.magic_effects, [&](const auto& Effect)
             { return IsGroundFeature(Effect.spell); });
-        if (HasAnimatedWindup() || bGroundFeatures || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
+        if (HasAnimatedWindup() || bGroundFeatures || !SpellGroves.IsEmpty() || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
             std::ranges::any_of(MagicPulseBatches, [](const auto& Batch)
             { return !Batch.Transforms.IsEmpty(); }))
         {
@@ -2109,6 +2360,7 @@ struct FRegimentBattleSession
                 RegimentMagicEffects::AppendGraveHarvest(MagicPulseBatches[RegimentMagicEffects::GraveHarvestBatch].Transforms,
                     Harvest.Body, At, HarvestAge(Harvest) / RegimentMagicEffects::GraveHarvestTicks);
             }
+            const double GroveTick = double(Simulation.tick) + PostBattleTicks;
             if (bGroundFeatures)
                 for (const auto& Effect : Simulation.magic_effects)
                 {
@@ -2117,10 +2369,47 @@ struct FRegimentBattleSession
                     const auto* Visual = RegimentMagicEffects::BookVisual(Effect.spell);
                     if (!Visual)
                         continue;
-                    const bool bForest = Effect.spell == battle::SpellKind::BookNatureForest;
-                    const bool bFire = Effect.spell == battle::SpellKind::BookFireWall;
+                    if (Effect.spell == battle::SpellKind::BookTimeStasis)
+                    {
+                        const int32 BatchIndex = RegimentMagicEffects::BatchIndex(Effect.spell);
+                        if (BatchIndex == INDEX_NONE)
+                            continue;
+                        const auto Forward = battle::Forward(Effect.time_yaw) * (Effect.time_length_m * .5f);
+                        const auto Right = battle::Right(Effect.time_yaw) * (Effect.time_width_m * .5f);
+                        for (const float Along : {-1.f, 1.f})
+                            for (const float Across : {-1.f, 1.f})
+                            {
+                                const auto At = WorldLocation(Effect.location + Forward * Along + Right * Across, Origin);
+                                MagicPulseBatches[BatchIndex].Transforms.Emplace(FQuat::Identity, At + FVector(0., 0., 65.),
+                                    FVector(.15, .15, 1.3));
+                            }
+                        continue;
+                    }
                     const bool bRing = Effect.circle == battle::SpellCircle::Power;
-                    const bool bWide = (bRing && (bFire || bForest)) ||
+                    if (Effect.spell == battle::SpellKind::BookNatureForest)
+                    {
+                        auto* Grove = SpellGroves.FindByPredicate([&](const FSpellGrove& G)
+                            { return G.Caster == Effect.caster && G.Site == Effect.location; });
+                        if (Grove)
+                            Grove->LastSeen = GroveTick;
+                        else
+                            SpellGroves.Add({Effect.caster, Effect.location, GroveTick, GroveTick, bRing});
+                        continue;
+                    }
+                    if (IsTotem(Effect.spell) && Effect.spell != battle::SpellKind::BookAurochsStoneSquall)
+                    {
+                        const auto* Unit = battle::FindUnit(Simulation, Effect.unit);
+                        const auto* Regiment = battle::FindRegiment(Simulation, Effect.target);
+                        const auto At = WorldLocation(Unit && Unit->alive ? Unit->pose.position :
+                            Regiment ? Regiment->pose.position : Effect.location, Origin);
+                        const double Phase = FMath::Fmod(GroveTick + double(Effect.caster.value % 31), 54.) / 20.;
+                        if (Phase < 1.)
+                            RegimentBookMagic::AppendPulse(MagicPulseBatches[RegimentMagicEffects::BatchIndex(Effect.spell)].Transforms,
+                                *Visual, At, At, Phase, Effect.result >= 0);
+                        continue;
+                    }
+                    const bool bFire = Effect.spell == battle::SpellKind::BookFireWall;
+                    const bool bWide = (bRing && bFire) ||
                         (Effect.spell == battle::SpellKind::BookAurochsStoneSquall && Effect.result > 0);
                     const int32 Count = bWide ? 12 : 8;
                     const double HalfWidth = bWide ? 950. : 470.;
@@ -2131,14 +2420,12 @@ struct FRegimentBattleSession
                     {
                         auto Point = Effect.location;
                         Point.x += float(FMath::Lerp(-HalfWidth, HalfWidth, double(Part) / (Count - 1)) / 100.);
-                        if (bForest)
-                            Point.y += (Part % 2 == 0 ? 1.f : -1.f) * (bRing ? 4.1f : 1.15f);
                         const double Wave = FMath::Sin(double(Simulation.tick) * .28 /
                             RegimentMagicEffects::AnimationTimeScale + Part * 1.7);
-                        const double Height = bFire ? 230. + 77. * Wave : bForest ? 200. + 35. * (Part % 3) : 140.;
+                        const double Height = bFire ? 230. + 77. * Wave : 140.;
                         const FVector Base = WorldLocation(Point, Origin);
                         Instances.Emplace(FQuat::Identity, Base + FVector(0, 0, Height * .46),
-                            FVector(bForest ? .98 : bWide ? 1.85 : 1.25, bForest ? 1.18 : .92, Height / 100.));
+                            FVector(bWide ? 1.85 : 1.25, .92, Height / 100.));
                         if (bFire)
                         {
                             const double CoreHeight = Height * (.83 + .23 * Wave);
@@ -2147,6 +2434,24 @@ struct FRegimentBattleSession
                         }
                     }
                 }
+            SpellGroves.RemoveAll([&](const FSpellGrove& G) { return GroveTick - G.LastSeen >= 18.; });
+            for (const auto& Grove : SpellGroves)
+            {
+                const double Lift = FMath::SmoothStep(0., 18., Grove.LastSeen - Grove.FirstSeen) *
+                    (1. - FMath::SmoothStep(0., 18., GroveTick - Grove.LastSeen));
+                if (Lift <= 0.) continue;
+                const int32 Count = Grove.bPowerRing ? 17 : 9;
+                for (int32 I = 0; I < Count; ++I)
+                {
+                    auto Site = Grove.Site;
+                    Site.x += (I - Count / 2) * 1.08f;
+                    Site.y += float((I * 5 % 7) - 3) * (Grove.bPowerRing ? 1.32f : .44f);
+                    const double Size = 2.45 + .22 * (I % 4);
+                    const FVector Root = WorldLocation(Site, Origin) - FVector::UpVector * ((1. - Lift) * Size * 100.);
+                    MagicPulseBatches[RegimentMagicEffects::ForestBatch].Transforms.Emplace(
+                        FRotator(0, I * 67., 0).Quaternion(), Root, FVector(Size));
+                }
+            }
             for (const auto& Cast : Simulation.magic_casts)
             {
                 if (!IsAnimatedWindup(Cast))
@@ -2165,8 +2470,11 @@ struct FRegimentBattleSession
                 if (Caster && Book)
                 {
                     if (const int32 Index = RegimentMagicEffects::BatchIndex(Preparing->spell); Index != INDEX_NONE)
-                        RegimentBookMagic::AppendWindup(MagicPulseBatches[Index].Transforms, *Book,
-                            CasterSource(*Caster, Preparing->spell, Progress, Origin), SpellCenter(*Preparing, Origin), Progress);
+                    {
+                        const FVector Source = CasterSource(*Caster, Preparing->spell, Progress, Origin);
+                        const FVector Aim = Preparing->spell == battle::SpellKind::BookGraveWingedDemon ? Source : SpellCenter(*Preparing, Origin);
+                        RegimentBookMagic::AppendWindup(MagicPulseBatches[Index].Transforms, *Book, Source, Aim, Progress);
+                    }
                 }
                 else if (Caster && (bInHand || Target))
                 {
@@ -2186,7 +2494,7 @@ struct FRegimentBattleSession
                         Preparing->spell, Source, Target ? WorldLocation(Target->pose.position, Origin) : FVector::ZeroVector, Progress);
                 }
             }
-            for (const auto& Pulse : MagicPulses)
+            for (auto& Pulse : MagicPulses)
             {
                 const double Age = MagicPulseAge(Pulse, PostBattleTicks);
                 if (Age < 0.)
@@ -2202,7 +2510,8 @@ struct FRegimentBattleSession
                             const auto* Book = RegimentMagicEffects::BookVisual(Pulse.Spell);
                             auto& Transforms = MagicPulseBatches[Index].Transforms;
                             if (Book)
-                                RegimentBookMagic::AppendWindup(Transforms, *Book, Pulse.Source, Pulse.Center, Windup);
+                                RegimentBookMagic::AppendWindup(Transforms, *Book, Pulse.Source,
+                                    Pulse.Spell == battle::SpellKind::BookGraveWingedDemon ? Pulse.Source : Pulse.Center, Windup);
                             else
                                 RegimentMagicEffects::AppendWindup(Transforms, Pulse.Spell, Pulse.Source, Pulse.Center, Windup);
                         }
@@ -2210,6 +2519,25 @@ struct FRegimentBattleSession
                     continue;
                 }
                 const double Progress = Age / RegimentMagicEffects::PulseDuration(Pulse.Spell);
+                if (RegimentMagicEffects::HasWingedDemon(Pulse.Spell, Pulse.bSucceeded))
+                {
+                    const FVector Aim = Pulse.Center;
+                    if (!Pulse.bResultShown && Progress >= RegimentMagicEffects::DemonContact)
+                    {
+                        Pulse.bResultShown = true;
+                        MagicCastResult.bSucceeded = true;
+                        MagicCastResult.Title = MagicSpellName(Pulse.Spell);
+                        MagicCastResult.Roll = Pulse.bVictimKilled ? LOCTEXT("WingedDemonVictimFell", "Цель погибла") :
+                            LOCTEXT("WingedDemonVictimHeld", "Цель пережила атаку");
+                        MagicCastResultEnd = FPlatformTime::Seconds() + 3.5;
+                    }
+                    RegimentMagicEffects::AppendWingedDemon(
+                        MagicPulseBatches[RegimentMagicEffects::DemonBodyBatch].Transforms,
+                        MagicPulseBatches[RegimentMagicEffects::DemonLeftWingBatch].Transforms,
+                        MagicPulseBatches[RegimentMagicEffects::DemonRightWingBatch].Transforms,
+                        MagicPulseBatches[RegimentMagicEffects::BatchIndex(Pulse.Spell)].Transforms, Pulse.Source, Aim, Progress);
+                    continue;
+                }
                 if (Pulse.bSucceeded && (Pulse.Spell == battle::SpellKind::BookFirePillar ||
                     Pulse.Spell == battle::SpellKind::BookAirTornado))
                 {
@@ -2257,8 +2585,35 @@ struct FRegimentBattleSession
         return FVector(-Grade(FVector(Reach, 0, 0)), -Grade(FVector(0, Reach, 0)), 1.).GetSafeNormal();
     }
 
+    TOptional<ERegimentFantasyCreature> FantasyCreature(const battle::UnitState& Unit) const
+    {
+        if (EraId != TEXT("magical_medieval"))
+            return {};
+        if (Unit.platform == battle::BattlePlatform::Catapult)
+        {
+            const auto* Faction = FigureFaction(Unit, battle::UnitTeam(Simulation, Unit));
+            if (Faction && Faction->Id == TEXT("orcs"))
+                return ERegimentFantasyCreature::OrcSiegeLizard;
+        }
+        if ((Unit.archer || Unit.ranged_attack) && Unit.ranged_weapon == battle::RangedWeapon::Arcane &&
+            Unit.regiment && Unit.regiment.value <= MissionRosterCapacity)
+            return DragonProfiles[Unit.regiment.value - 1];
+        return {};
+    }
+
+    TOptional<ERegimentHistoricalFigure> FantasyCrew(const battle::UnitState& Unit, int32 Side) const
+    {
+        if (EraId == TEXT("magical_medieval") && Unit.platform == battle::BattlePlatform::Ballista)
+            if (const auto* Faction = FigureFaction(Unit, Side))
+                return FantasyArtilleryCrew(Faction->Id);
+        return {};
+    }
+
     FAncientMeshBatch* PlatformModel(const battle::UnitState& Unit)
     {
+        if (const auto Creature = FantasyCreature(Unit))
+            if (auto* Figure = FantasyCreatures.Find(*Creature); Figure && Figure->Mesh)
+                return Figure;
         if (Unit.field_gun_class == battle::FieldGunClass::Light && LightGunCarriage.Mesh)
             return &LightGunCarriage;
         return Platforms.Find(Unit.platform);
@@ -2494,7 +2849,8 @@ struct FRegimentBattleSession
                 Audio.Play(World, ERegimentSound::SpellInvocation, Feet + FVector(0, 0, 146),
                     Cast.caster.value, Simulation.tick, Cast.caster == Simulation.controlled);
             const FVector Target = SpellCenter(Cast, Origin);
-            if (bFlight && FVector::DistSquared2D(Feet, Target) < FMath::Square(150.))
+            if (bFlight && (Cast.spell == battle::SpellKind::BookGraveWingedDemon ||
+                FVector::DistSquared2D(Feet, Target) < FMath::Square(150.)))
                 continue;
             FVector NoticeLocation = Feet;
             if (bFlight)
@@ -2546,12 +2902,21 @@ struct FRegimentBattleSession
                     for (auto& Proxies : FallenProxies)
                         Proxies.Remove(Affected->id.value);
                     FallenArchive.Remove(Affected->id.value);
+                    PendingDemonDeaths.Remove(Affected->id.value);
                     WallFalls.Remove(Affected->id.value);
                 }
                 if (Cast != Simulation.magic_casts.end())
                 {
                     const bool bTornado = Cast->spell == battle::SpellKind::BookAirTornado;
-                    const FVector At = Affected && !bTornado
+                    const bool bDemon = Cast->spell == battle::SpellKind::BookGraveWingedDemon;
+                    if (bDemon && !Event.hit)
+                    {
+                        MagicCastResult.bSucceeded = false;
+                        MagicCastResult.Title = MagicSpellName(Cast->spell);
+                        MagicCastResult.Roll = LOCTEXT("WingedDemonFailed", "Атака не удалась");
+                        MagicCastResultEnd = FPlatformTime::Seconds() + 3.5;
+                    }
+                    const FVector At = bDemon && Event.aim_point ? WorldLocation(*Event.aim_point, Origin) : Affected && !bTornado
                         ? WorldLocation(Affected->pose.position, Origin) : SpellCenter(*Cast, Origin);
                     const auto* Card = battle::FindBookSpell(Cast->spell);
                     if (!Card || !Card->circle_only)
@@ -2585,7 +2950,11 @@ struct FRegimentBattleSession
                                 Simulation.scenario.fortress->walk_height * 50.);
                         }
                         MagicPulses.Add({From, At, Simulation.tick, Cast->spell, Event.hit,
-                            bRaised ? Event.target : battle::UnitId{}, WallExtent, Event.source, bool(Event.due_tick)});
+                            bRaised ? Event.target : battle::UnitId{}, WallExtent, Event.source, bool(Event.due_tick),
+                            bDemon ? Event.target : battle::UnitId{}, bDemon && Affected &&
+                                std::ranges::any_of(Simulation.events, [&](const auto& Death) {
+                                    return Death.kind == battle::EventKind::Died && Death.source == Event.source && Death.target == Event.target;
+                                })});
                     }
 
                 }
@@ -2638,7 +3007,8 @@ struct FRegimentBattleSession
                 (Event.kind == battle::EventKind::Died && OfficerUnits.Contains(Event.target.value)))
                 if (const auto* FallenUnit = battle::FindUnit(Simulation, Event.target))
                     Notices.ObserveStaff(Simulation, Event, *FallenUnit, WorldLocation(FallenUnit->pose.position, Origin));
-            if (Event.kind == battle::EventKind::CavalryImpact && Event.amount > 0.f)
+            if ((Event.kind == battle::EventKind::CavalryImpact ||
+                 Event.kind == battle::EventKind::DirectionalMeleeShock) && Event.amount > 0.f)
                 if (const auto* Target = battle::FindUnit(Simulation, Event.target))
                     Notices.ObserveHit(Simulation, Event, *Target, WorldLocation(Target->pose.position, Origin));
             const bool bParried = Event.kind == battle::EventKind::Parried;
@@ -2649,22 +3019,12 @@ struct FRegimentBattleSession
                 const auto* Target = battle::FindUnit(Simulation, Event.target);
                 if (!Target)
                     continue;
-                const FVector GroundLocation = WorldLocation(Target->pose.position, Origin);
-                const bool bElevated = Simulation.scenario.fortress && Target->pose.position.z > .15f;
+                FVector GroundLocation = WorldLocation(Target->pose.position, Origin);
+                if (Target->time_skiff && Event.kind == battle::EventKind::Died)
+                    GroundLocation.Z = TerrainZAt(GroundLocation, Origin);
+                const bool bElevated = !Target->time_skiff && Simulation.scenario.fortress && Target->pose.position.z > .15f;
                 const FVector GroundNormal = Event.kind != battle::EventKind::Died || bElevated
                     ? FVector::UpVector : FallenGroundNormal(GroundLocation, Origin);
-                if (Event.kind == battle::EventKind::Died && Target->platform == battle::BattlePlatform::None &&
-                    !(bTrainingInfantry && Target->regiment == battle::RegimentId{MissionRegimentsPerTeam + 1}))
-                {
-                    const double Turn = (int32(Target->id.value % 11) - 5) * .17;
-                    FallenArchive.Add(GroundLocation, Target->pose.yaw + Turn,
-                        battle::UnitTeam(Simulation, *Target) == 0 ? 0 : 1, Target->troop == battle::UnitTroop::Mounted,
-                        GroundNormal, Target->id.value);
-                }
-                if (!bParried)
-                    Notices.ObserveHit(Simulation, Event, *Target, GroundLocation);
-                if (!View)
-                    continue;
                 const auto* Source = battle::FindUnit(Simulation, Event.source);
                 FVector Away = Source ? (GroundLocation - WorldLocation(Source->pose.position, Origin)).GetSafeNormal2D()
                                       : FVector::ZeroVector;
@@ -2673,12 +3033,37 @@ struct FRegimentBattleSession
                         { return Flight.Launch == Event.cause; }))
                         Away = Shot->GroundDirection;
                 if (Away.IsNearlyZero())
-                    Away = -FRotator(0, View->Facing, 0).Vector();
+                    Away = -FRotator(0, View ? View->Facing : FMath::RadiansToDegrees(double(Target->pose.yaw)), 0).Vector();
                 const FVector Axis = FVector::CrossProduct(FVector::UpVector, Away);
                 if (Event.kind == battle::EventKind::Died)
-                    View->Death = FDeathVisual{Event.tick, Axis, GroundLocation, GroundNormal, bElevated};
-                else
+                {
+                    const FDeathVisual Death{Event.tick, Axis, GroundLocation, GroundNormal, bElevated};
+                    const auto Cast = std::ranges::find(Simulation.magic_casts, Event.source, &battle::MagicCastState::caster);
+                    // The lethal spell records the casualty before SpellResolved adds its visual pulse.
+                    const bool bDemon = Cast != Simulation.magic_casts.end() &&
+                        Cast->spell == battle::SpellKind::BookGraveWingedDemon &&
+                        std::ranges::any_of(Simulation.events, [&](const auto& Result)
+                        {
+                            return Result.kind == battle::EventKind::SpellResolved && Result.hit &&
+                                Result.source == Event.source && Result.target == Event.target;
+                        });
+                    if (bDemon)
+                    {
+                        PendingDemonDeaths.Add(Target->id.value, Death);
+                        if (View)
+                            View->Hit.Reset();
+                    }
+                    else
+                    {
+                        ArchiveFallen(*Target, Death, bTrainingInfantry);
+                        if (View)
+                            View->Death = Death;
+                    }
+                }
+                else if (View)
                     View->Hit = FHitVisual{ Event.tick, Axis };
+                if (!View)
+                    continue;
                 if (!bParried && MeleeSmoke && Source && !Source->archer)
                 {
                     if (Event.kind == battle::EventKind::Died)
@@ -2759,7 +3144,19 @@ struct FRegimentBattleSession
                         Start = SourcePos + FVector(0, 0, 151) + Right * (bSling ? 48.0 : 30.0);
                         ForwardOffset = bSling ? 65.0 : 119.0;
                     }
-                    if (IsAncientArtillery(Source->platform))
+                    const auto Creature = FantasyCreature(*Source);
+                    auto Breath = EDragonBreath::Count;
+                    if (Creature)
+                    {
+                        Start = SourcePos + AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw)
+                            .RotateVector(RegimentCreatureLaunchAt(*Creature, {}));
+                        ForwardOffset = 0.0;
+                        if (*Creature == ERegimentFantasyCreature::FireDragon)
+                            Breath = EDragonBreath::Fire;
+                        else if (*Creature == ERegimentFantasyCreature::IceDragon)
+                            Breath = EDragonBreath::Ice;
+                    }
+                    else if (IsAncientArtillery(Source->platform))
                     {
                         const FQuat Facing = Simulation.siege_segments.empty()
                             ? FQuat(FVector::UpVector, Source->pose.yaw)
@@ -2811,7 +3208,7 @@ struct FRegimentBattleSession
                         Source->platform == battle::BattlePlatform::None && Source->ranged_weapon == battle::RangedWeapon::Bow;
                     Arrows.Add({ Start, End, Event.tick,
                         FMath::Max(Event.due_tick, Event.tick + 2), Event.high_arc, ClearanceApex, Source->platform,
-                        Source->ranged_weapon, Event.id, Aim, bOrcArrow ? RegimentOrcArrowLengthScale : 1. });
+                        Source->ranged_weapon, Event.id, Aim, bOrcArrow ? RegimentOrcArrowLengthScale : 1., Breath });
                 }
             }
         }
@@ -3001,6 +3398,14 @@ struct FRegimentBattleSession
             const battle::RegimentState* Regiment = nullptr;
             bool bPersonal = Simulation.controlled &&
                 (Event.source == Simulation.controlled || Event.target == Simulation.controlled);
+            if (const auto SiegeImpact = RegimentSiegeImpactSound(Simulation, Event); SiegeImpact.IsSet())
+            {
+                const uint64 Structure = Event.siege_tower ? (uint64(1) << 32) | Event.siege_tower : Event.siege_segment;
+                Audio.Play(World, SiegeImpact.GetValue(), WorldLocation(*Event.aim_point, Origin),
+                    Structure, Event.tick, bPersonal);
+                continue;
+            }
+
             ERegimentSound Sound;
             switch (Event.kind)
             {
@@ -3009,11 +3414,6 @@ struct FRegimentBattleSession
                     Audio.Play(World, ERegimentSound::CasualtyVoice, WorldLocation(Victim->pose.position, Origin) +
                         FVector(0, 0, Victim->troop == battle::UnitTroop::Mounted ? 205.0 : 125.0),
                         Victim->regiment ? Victim->regiment.value : (uint64(1) << 63) | Victim->id.value, Event.tick);
-                continue;
-            case EventKind::SiegeDamaged:
-                if (Event.aim_point)
-                    Audio.Play(World, ERegimentSound::ElephantImpact, WorldLocation(*Event.aim_point, Origin),
-                        Event.siege_segment, Event.tick, bPersonal);
                 continue;
             case EventKind::AttackLaunched:
                 if (!Event.projectile)
@@ -3102,8 +3502,6 @@ struct FRegimentBattleSession
                 break;
             case EventKind::OfficerSucceeded:
                 Unit = battle::FindUnit(Simulation, Event.source);
-                [[fallthrough]];
-            case EventKind::FormationReformed:
                 Regiment = battle::FindRegiment(Simulation, Event.regiment);
                 Sound = Regiment && Regiment->order && Regiment->order->type == battle::OrderType::Rally
                     ? ERegimentSound::Rally : ERegimentSound::RegimentSignal;
@@ -3129,13 +3527,13 @@ struct FRegimentBattleSession
                 {
                     const auto Type = Regiment->order->type;
                     bPersonal = Regiment->order->player_direct;
-                    if (Type == battle::OrderType::Rally)
+                    if (Type == battle::OrderType::Rally && bPersonal)
                         Sound = ERegimentSound::Rally;
                     else if (battle::IsWithdrawing(Type))
                         Sound = ERegimentSound::Retreat;
                     else if (battle::IsAttacking(Type))
                         Sound = ERegimentSound::AttackSignal;
-                    else if (bPersonal || Type == battle::OrderType::MoveTo || Type == battle::OrderType::HoldLine)
+                    else if (bPersonal)
                         Sound = ERegimentSound::RegimentSignal;
                     else
                         continue;
@@ -3216,7 +3614,12 @@ struct FRegimentBattleSession
                 Place(Asset, RegimentGroundedFallenPose(Asset->Mesh->GetBounds().GetBox(), At, Rotation, Scale,
                     Death.GroundNormal), Tint);
         };
-        if (Unit.platform != battle::BattlePlatform::None)
+        if (const auto Creature = FantasyCreature(Unit))
+        {
+            Body.Location.Z = TerrainZAt(Body.Location, Origin);
+            Grounded(FantasyCreatures.Find(*Creature), Body.Location, Facing, FVector::OneVector);
+        }
+        else if (Unit.platform != battle::BattlePlatform::None)
         {
             const double Angle = battle::IsElephant(Unit.platform) || Unit.platform == battle::BattlePlatform::ScythedChariot
                 ? 81.0 : 38.0;
@@ -3404,7 +3807,7 @@ struct FRegimentBattleSession
         for (auto It = Fallen.CreateIterator(); It; ++It)
         {
             auto& Fall = It.Value();
-            const double Age = double(Simulation.tick - Fall.Death.Tick) + PostBattleTicks;
+            const double Age = double(Simulation.tick - Fall.Death.Tick) + PostBattleTicks - Fall.Death.PostBattleAge;
             auto* Body = Fall.Components.Figure.Get();
             if (!Body || Age >= RegimentFallenLifetimeTicks)
             {
@@ -3466,14 +3869,16 @@ struct FRegimentBattleSession
         auto* SlingShots = SlingShotVisuals.Get();
         auto* Javelins = JavelinVisuals.Get();
         auto* Arcane = ArcaneVisuals.Get();
-        if (!Mesh && !Stones && !SlingShots && !Javelins && !Arcane)
+        auto* Fire = DragonBreathVisuals[int32(EDragonBreath::Fire)].Get();
+        auto* Ice = DragonBreathVisuals[int32(EDragonBreath::Ice)].Get();
+        if (!Mesh && !Stones && !SlingShots && !Javelins && !Arcane && !Fire && !Ice)
             return;
         if (Simulation.outcome != battle::BattleOutcome::Running)
         {
             Arrows.Reset();
             if (Visuals.GetInstanceCount() != 0)
                 Visuals.ClearInstances();
-            for (auto* Other : {Stones, SlingShots, Javelins, Arcane})
+            for (auto* Other : {Stones, SlingShots, Javelins, Arcane, Fire, Ice})
                 if (Other && Other->GetInstanceCount() != 0)
                     Other->ClearInstances();
             return;
@@ -3489,14 +3894,31 @@ struct FRegimentBattleSession
         SlingShotBatch.Transforms.Reset();
         JavelinBatch.Transforms.Reset();
         ArcaneBatch.Transforms.Reset();
+        for (auto& Breath : DragonBreathBatches)
+            Breath.Transforms.Reset();
         for (const FArrowFlight& Arrow : Arrows)
         {
-            const double Frame = Arrow.Platform == battle::BattlePlatform::FieldGun ? GunFrame : double(Simulation.tick);
+            const double Frame = Arrow.Platform == battle::BattlePlatform::FieldGun || Arrow.Breath != EDragonBreath::Count
+                ? GunFrame : double(Simulation.tick);
             const FTransform Transform = Arrow.At(Frame, TipOffset, JavelinTipOffset);
             const float Radius = Arrow.Platform == battle::BattlePlatform::Ballista ? 180.f : float(110. * Arrow.LengthScale);
             if (Camera && !Camera->Sees(Transform.GetTranslation(), Radius))
                 continue;
-            if (Arrow.Platform == battle::BattlePlatform::Catapult || Arrow.Platform == battle::BattlePlatform::FieldGun)
+            if (Arrow.Breath != EDragonBreath::Count)
+            {
+                auto& Trail = DragonBreathBatches[int32(Arrow.Breath)].Transforms;
+                Trail.Add(Transform);
+                for (int32 Segment = 1; Segment <= 6; ++Segment)
+                {
+                    const double Sample = Frame - Segment * 1.2;
+                    if (Sample < double(Arrow.StartTick))
+                        break;
+                    auto Plume = Arrow.At(Sample, 0., 0.);
+                    Plume.SetScale3D(Plume.GetScale3D() * (1. - Segment * .11));
+                    Trail.Add(Plume);
+                }
+            }
+            else if (Arrow.Platform == battle::BattlePlatform::Catapult || Arrow.Platform == battle::BattlePlatform::FieldGun)
                 StoneBatch.Transforms.Add(Transform);
             else if (Arrow.Weapon == battle::RangedWeapon::Sling)
                 SlingShotBatch.Transforms.Add(Transform);
@@ -3517,6 +3939,9 @@ struct FRegimentBattleSession
             JavelinBatch.Present(*Javelins);
         if (Arcane)
             ArcaneBatch.Present(*Arcane);
+        for (int32 Index = 0; Index < int32(EDragonBreath::Count); ++Index)
+            if (auto* Breath = DragonBreathVisuals[Index].Get())
+                DragonBreathBatches[Index].Present(*Breath);
     }
 
     bool IsScriptedPerf() const { return Perf && Perf->IsScripted(); }
@@ -3606,6 +4031,117 @@ struct FRegimentBattleSession
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerHotkeyTest, "RegimentBattle.Officer.PossessionHotkeys",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOfficerHotkeyTest::RunTest(const FString&)
+{
+    using Action = EOfficerHotkeyAction;
+    using Level = battle::command::Level;
+    const battle::UnitId Enemy{10}, General{21}, Mage{42}, WallOfficer{53};
+    battle::World World;
+    for (const auto Id : {Enemy, General, Mage, WallOfficer})
+    {
+        auto& Unit = World.units.emplace_back();
+        Unit.id = Id;
+        Unit.independent_team = Id == Enemy ? 1 : 0;
+        World.officers.push_back({{Id.value + 100}, Id, 1});
+    }
+    World.officers[2].magic_school = battle::MagicSchool::Fire;
+    auto& Wall = World.regiments.emplace_back();
+    Wall.id = {3};
+    Wall.wall_detachment = true;
+    World.units.back().regiment = Wall.id;
+    auto& Nodes = World.command_state.emplace().hierarchy.nodes;
+    const auto AddArmy = [&](uint64 NodeId, uint64 OfficerId, int32 Team)
+    {
+        auto& Node = Nodes.emplace_back();
+        Node.id = {NodeId};
+        Node.commander = {OfficerId};
+        Node.level = Level::Army;
+        Node.team = Team;
+    };
+    AddArmy(1, 110, 1);
+    AddArmy(2, 121, 0);
+
+    FRegimentBattleSession TestBattle(battle::World(World), false, {}, battle::MarchTerrain::OpenField);
+    FRegimentOfficerSettings Bindings;
+    auto Press = [&](const FKey& Key, bool bCtrl = false, bool bOrdersOpen = false)
+    {
+        return TestBattle.PressOfficerHotkey(Key, bCtrl, bOrdersOpen, Bindings).Action;
+    };
+    const auto ApplyPossession = [&](battle::UnitId Expected)
+    {
+        auto& Pending = TestBattle.PendingCommands;
+        if (!TestEqual(TEXT("One ordinary possession command is pending"), Pending.size(), size_t(1)))
+            return;
+        TestTrue(TEXT("Acquisition is deferred until the command runs"), TestBattle.Simulation.controlled != Expected);
+        const auto& Command = Pending.front().command;
+        TestTrue(TEXT("The queued control command uses the exact figure ID"),
+            Command.kind == battle::CommandKind::AcquireControl && Command.unit == Expected);
+        TestTrue(TEXT("The live control command acquires the officer"),
+            battle::ApplyControlCommand(TestBattle.Simulation, Command) == battle::Status::Ok &&
+                TestBattle.Simulation.controlled == Expected);
+        Pending.clear();
+    };
+
+    TestTrue(TEXT("Tab reserves plain 1 for orders"), Press(EKeys::One, false, true) == Action::None);
+    TestTrue(TEXT("Ctrl+2 without an officer is consumed even with Tab open"),
+        Press(EKeys::Two, true, true) == Action::NoOfficerToSave);
+    TestTrue(TEXT("Unassigned 2 still falls through"), Press(EKeys::Two) == Action::None);
+    TestTrue(TEXT("Unassigned 0 still falls through"), Press(EKeys::Zero) == Action::None);
+    TestBattle.bQueueInitialPossession = true;
+    TestTrue(TEXT("Plain 1 selects the allied general"), Press(EKeys::One) == Action::Queued);
+    TestFalse(TEXT("Explicit selection supersedes initial automatic possession"), TestBattle.bQueueInitialPossession);
+    ApplyPossession(General);
+
+    if (!TestTrue(TEXT("Possess a particular mage through the normal control command"),
+        battle::ApplyControlCommand(TestBattle.Simulation,
+            {.kind = battle::CommandKind::AcquireControl, .unit = Mage}) == battle::Status::Ok))
+        return false;
+    TestTrue(TEXT("Ctrl+2 stores the possessed mage while the order sheet is open"),
+        Press(EKeys::Two, true, true) == Action::Saved);
+    TestTrue(TEXT("Ctrl+0 stores the same exact mage in the zero slot"), Press(EKeys::Zero, true) == Action::Saved);
+    TestTrue(TEXT("Press 1 to switch away from the mage"), Press(EKeys::One) == Action::Queued);
+    ApplyPossession(General);
+    TestTrue(TEXT("Switching released the mage"),
+        battle::FindUnit(TestBattle.Simulation, Mage)->control != battle::ControlMode::PlayerControlled);
+
+    TestTrue(TEXT("Press 2 to queue returning to the bound mage"), Press(EKeys::Two) == Action::Queued);
+    TestTrue(TEXT("Reselecting the controlled general cancels the queued switch"),
+        Press(EKeys::One) == Action::AlreadyControlled && TestBattle.PendingCommands.empty());
+    TestTrue(TEXT("A personal action can still use 0"), Bindings.Bind(ERegimentOfficerInputAction::Attack, EKeys::Zero));
+    TestTrue(TEXT("A personal 0 takes precedence over a saved officer and refuses Ctrl+0"),
+        Press(EKeys::Zero) == Action::None && Press(EKeys::Zero, true) == Action::PersonalKey);
+    Bindings = {};
+    TestTrue(TEXT("Press 0 to return to the same mage"), Press(EKeys::Zero) == Action::Queued);
+    ApplyPossession(Mage);
+    TestTrue(TEXT("Slot 1 can also be overwritten"), Press(EKeys::One, true) == Action::Saved);
+    TestTrue(TEXT("Leave the mage through the ordinary release command"),
+        battle::ApplyControlCommand(TestBattle.Simulation,
+            {.kind = battle::CommandKind::ReleaseControl, .unit = Mage}) == battle::Status::Ok);
+    auto* BoundMage = battle::FindUnit(TestBattle.Simulation, Mage);
+    BoundMage->alive = false;
+    TestTrue(TEXT("An unavailable bound officer consumes 1 without queuing a command"),
+        Press(EKeys::One) == Action::Unavailable && TestBattle.PendingCommands.empty());
+    BoundMage->alive = true;
+    BoundMage->regiment = Wall.id;
+    TestTrue(TEXT("A bound officer assigned to the wall becomes unavailable"),
+        Press(EKeys::Two) == Action::Unavailable && TestBattle.PendingCommands.empty());
+
+    FRegimentBattleSession FreshBattle(battle::World(World), false, {}, battle::MarchTerrain::OpenField);
+    TestTrue(TEXT("A new battle resets the custom slot"),
+        FreshBattle.PressOfficerHotkey(EKeys::Two, false, false, Bindings).Action == Action::None);
+    TestTrue(TEXT("A new battle restores the allied general on 1"),
+        FreshBattle.PressOfficerHotkey(EKeys::One, false, false, Bindings).Action == Action::Queued &&
+            RegimentOfficerOrders::PendingOfficer(FreshBattle.Simulation, FreshBattle.PendingCommands) == General);
+    Nodes.pop_back();
+    FRegimentBattleSession NoGeneralBattle(std::move(World), false, {}, battle::MarchTerrain::OpenField);
+    TestTrue(TEXT("Without an allied general, 1 remains an ordinary number"),
+        NoGeneralBattle.PressOfficerHotkey(EKeys::One, false, false, Bindings).Action == Action::None);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcArrowFlightTest, "RegimentBattle.Presentation.OrcArrowFlight",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -3628,6 +4164,33 @@ bool FRegimentOrcArrowFlightTest::RunTest(const FString&)
         OrcRelease.GetLocation().Equals(OrdinaryRelease.GetLocation(), .001));
     TestTrue(TEXT("The arrowhead stays on the trajectory at impact"),
         Orc.At(24., TipOffset, 0.).TransformPosition(FVector(0, MeshTipY, 0)).Equals(Impact, .001));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonBreathFlightTest, "RegimentBattle.Presentation.DragonBreath",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
+{
+    const FVector Origin(210, 40, 28);
+    const FVector Target(1100, 60, 110);
+    FArrowFlight Flame{Origin + RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon), Target, 10, 24};
+    Flame.Breath = EDragonBreath::Fire;
+    FArrowFlight Frost = Flame;
+    Frost.Breath = EDragonBreath::Ice;
+    TestTrue(TEXT("Fire and ice share a muzzle"), RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon)
+        .Equals(RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::IceDragon)));
+    TestTrue(TEXT("The breath starts at the muzzle"), Flame.At(10., 0., 0.).GetLocation().Equals(Flame.Start));
+    TestTrue(TEXT("The breath arrives at the target"), Frost.At(24., 0., 0.).GetLocation().Equals(Target));
+    TestTrue(TEXT("Fire is warm and frost is cool"), DragonBreathColor(Flame.Breath).R > DragonBreathColor(Flame.Breath).B &&
+        DragonBreathColor(Frost.Breath).B > DragonBreathColor(Frost.Breath).R);
+    TestTrue(TEXT("The fire plume grows wider than the frost jet"),
+        Flame.At(21., 0., 0.).GetScale3D().Y > Frost.At(21., 0., 0.).GetScale3D().Y);
+    TSet<ERegimentHistoricalFigure> Crews;
+    for (const TCHAR* Faction : {TEXT("humans"), TEXT("undead"), TEXT("orcs"), TEXT("elves")})
+        if (const auto Crew = FantasyArtilleryCrew(Faction))
+            Crews.Add(*Crew);
+    TestEqual(TEXT("Three factions field separate artillery crews"), Crews.Num(), 3);
     return true;
 }
 
@@ -3954,6 +4517,8 @@ bool ARegimentBattleField::StartBattle()
                     Session->MountedProfiles[Slot] = RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass, Entry.MountedProfile);
                 if (Session->bAncient || bNapoleonic || EraId == TEXT("magical_medieval"))
                     HistoricalProfiles[Slot] = RegimentHistoricalProfile(Entry.InfantryProfile);
+                if (EraId == TEXT("magical_medieval"))
+                    Session->DragonProfiles[Slot] = DragonProfile(Entry.InfantryProfile);
                 if (EraId == TEXT("magical_medieval") && Session->MountedProfiles[Slot])
                     HistoricalProfiles[Slot] = RegimentHistoricalProfile(Session->MountedProfiles[Slot]->ArchetypeId.ToString());
                 if (Faction && bNapoleonic)
@@ -4034,9 +4599,17 @@ bool ARegimentBattleField::StartBattle()
         const int32 Side = battle::UnitTeam(Session->Simulation, Unit) == 0 ? 0 : 1;
         if (Unit.alive)
             ++(Side == 0 ? HudState.BlueStarting : HudState.OrangeStarting);
-        if (Unit.platform != battle::BattlePlatform::None && !Session->Platforms.Contains(Unit.platform))
+        const auto Creature = Session->FantasyCreature(Unit);
+        const auto Crew = Session->FantasyCrew(Unit, Side);
+        if (Creature && !Session->FantasyCreatures.Contains(*Creature))
+            Session->FantasyCreatures.Add(*Creature).CreateCreature(*this, *Creature, BaseMaterial);
+        if (Crew && !Session->FantasyCrews.Contains(*Crew))
+            Session->FantasyCrews.Add(*Crew).Create(*this, BuildRegimentHistoricalProxy(*Crew), BaseMaterial);
+        if (!Creature && Unit.platform != battle::BattlePlatform::None && !Session->Platforms.Contains(Unit.platform))
         {
-            const auto Model = BuildRegimentAncientPlatform(Unit.platform);
+            auto Model = BuildRegimentAncientPlatform(Unit.platform);
+            if (Crew)
+                Model = RegimentPlatformSection(Model, false);
             Session->Platforms.Add(Unit.platform).Create(*this, Model, BaseMaterial);
             if (battle::IsSiegeEngine(Unit.platform) || Unit.platform == battle::BattlePlatform::ScythedChariot)
                 Session->PlatformIdle.Add(Unit.platform).Create(*this, Model, BaseMaterial);
@@ -4064,7 +4637,9 @@ bool ARegimentBattleField::StartBattle()
             if (!Session->Instruments.Contains(Model))
                 Session->Instruments.Add(Model).Create(*this, RegimentMusicians::Build(Model), BaseMaterial);
         }
-        bArcane |= Unit.ranged_weapon == battle::RangedWeapon::Arcane;
+        if (Unit.time_skiff && !Session->TimeSkiff.Mesh)
+            Session->TimeSkiff.Create(*this, BuildRegimentElfTimeSkiff(), BaseMaterial, true);
+        bArcane |= !Creature && Unit.ranged_weapon == battle::RangedWeapon::Arcane;
         bSling |= Unit.ranged_weapon == battle::RangedWeapon::Sling;
         bJavelin |= Unit.ranged_weapon == battle::RangedWeapon::Javelin;
         auto Dress = ERegimentHistoricalFigure::None;
@@ -4104,6 +4679,8 @@ bool ARegimentBattleField::StartBattle()
                     Profile == ERegimentHistoricalFigure::GravePlagueZombie);
             if (bIndividualTroll)
                 Dress = ERegimentHistoricalFigure::OrcTroll;
+            else if (bMounted && Mage != Officers.end() && Faction->Id == TEXT("undead") && Mage->magic_school != battle::MagicSchool::None)
+                Dress = ERegimentHistoricalFigure::GraveMountedNecromancer;
             else if (bZombieNecromancer)
             {
                 Dress = RegimentGraveMageStyle(Unit.id.value);
@@ -4194,7 +4771,8 @@ bool ARegimentBattleField::StartBattle()
         Mesh->SetComponentTickEnabled(false);
         return Mesh;
     };
-    if (ProjectileSphere && (Session->Platforms.Contains(battle::BattlePlatform::Catapult) ||
+    if (ProjectileSphere && (Session->FantasyCreatures.Contains(ERegimentFantasyCreature::OrcSiegeLizard) ||
+        Session->Platforms.Contains(battle::BattlePlatform::Catapult) ||
         Session->Platforms.Contains(battle::BattlePlatform::FieldGun)))
         Session->StoneVisuals = AddProjectile(ProjectileSphere, FColor(117, 122, 128));
     if (ProjectileSphere && bSling)
@@ -4213,6 +4791,12 @@ bool ARegimentBattleField::StartBattle()
             Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
     if (ProjectileSphere && bArcane)
         Session->ArcaneVisuals = AddProjectile(ProjectileSphere, FColor(89, 183, 254));
+    if (ProjectileSphere && Session->FantasyCreatures.Contains(ERegimentFantasyCreature::FireDragon))
+        Session->DragonBreathVisuals[int32(EDragonBreath::Fire)] =
+            AddProjectile(ProjectileSphere, DragonBreathColor(EDragonBreath::Fire));
+    if (ProjectileSphere && Session->FantasyCreatures.Contains(ERegimentFantasyCreature::IceDragon))
+        Session->DragonBreathVisuals[int32(EDragonBreath::Ice)] =
+            AddProjectile(ProjectileSphere, DragonBreathColor(EDragonBreath::Ice));
     if (ProjectileSphere && Mission && Mission->GetPreset().Era.Id == TEXT("magical_medieval"))
     {
         FRegimentAncientFigure Ember;
@@ -4221,12 +4805,39 @@ bool ARegimentBattleField::StartBattle()
         Ember.Bounds = FBox(FVector(-42.5, -38, -50), FVector(42.5, 38, 50));
         int32 EmberSlot;
         auto* EmberMesh = MakeRegimentAncientMesh(*this, Ember, BaseMaterial, EmberSlot);
+        FRegimentAncientFigure Flame;
+        for (const double Side : {-1., 0., 1.})
+        {
+            const FVector Size(Side == 0. ? 60. : 35., Side == 0. ? 55. : 32., Side == 0. ? 100. : 66.);
+            const FTransform Tongue(FRotator(9. + Side * 18., 0, Side * 12.), FVector(Side * 22., Side * 9., Size.Z * .5 - 50.), Size);
+            Flame.Parts.Add({ERegimentAncientPrimitive::Taper, ERegimentAncientMaterial::Paint, Tongue, ERegimentAncientFeature::None});
+            Flame.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Tongue);
+        }
+        int32 FlameSlot;
+        auto* FlameMesh = MakeRegimentAncientMesh(*this, Flame, BaseMaterial, FlameSlot);
         auto* CrossingMaterial = LoadObject<UMaterialInterface>(nullptr,
             TEXT("/Engine/ArtTools/RenderToTexture/Materials/Debug/M_Emissive_Color.M_Emissive_Color"));
         for (int32 Index = 0; Index < RegimentMagicEffects::BatchCount; ++Index)
         {
+            if (Index == RegimentMagicEffects::DemonBodyBatch || Index == RegimentMagicEffects::DemonLeftWingBatch ||
+                Index == RegimentMagicEffects::DemonRightWingBatch)
+            {
+                const auto Figure = Index == RegimentMagicEffects::DemonBodyBatch ? BuildRegimentWingedDemonBody() :
+                    BuildRegimentWingedDemonWing(Index == RegimentMagicEffects::DemonLeftWingBatch ? -1. : 1.);
+                int32 PaintSlot;
+                if (auto* Shape = MakeRegimentAncientMesh(*this, Figure, BaseMaterial, PaintSlot))
+                    Session->MagicPulseMeshes[Index] = AddProjectile(Shape);
+                continue;
+            }
+            if (Index == RegimentMagicEffects::ForestBatch && BaseMaterial)
+            {
+                if (auto* Tree = MakeRegimentForestSpellTree(*this, *BaseMaterial))
+                    Session->MagicPulseMeshes[Index] = AddProjectile(Tree, FColor(65,107,48));
+                continue;
+            }
             const FLinearColor Color = RegimentMagicEffects::BatchColor(Index);
-            auto* Mesh = AddProjectile(Index == RegimentMagicEffects::EmberBatch && EmberMesh ? EmberMesh : ProjectileSphere.Get(),
+            auto* Mesh = AddProjectile(Index == RegimentMagicEffects::FireGlowBatch && FlameMesh ? FlameMesh :
+                Index == RegimentMagicEffects::EmberBatch && EmberMesh ? EmberMesh : ProjectileSphere.Get(),
                 Color.ToFColorSRGB());
             if (CrossingMaterial && (Index == RegimentMagicEffects::FireGlowBatch || Index == RegimentMagicEffects::EmberBatch))
             {
@@ -4753,7 +5364,9 @@ void ARegimentBattleField::RefreshDecisionEntries()
         Entry.Team = 0;
         Entry.CommandTier = 2;
         Entry.Name = bCircle ? LOCTEXT("IndependentCircleUnitType", "Магический отряд")
-            : bCaster ? MagicSchoolName(Officer.magic_school) : FText::AsCultureInvariant(UTF8_TO_TCHAR(Member->name.c_str()));
+            : !bCaster ? FText::AsCultureInvariant(UTF8_TO_TCHAR(Member->name.c_str()))
+            : Officer.magic_school == battle::MagicSchool::Time ? LOCTEXT("PickerTimeSorceress", "Волшебница времени")
+            : MagicSchoolName(Officer.magic_school);
         Entry.CommanderName = bCircle ? MagicCircleName(Officer.magic_school)
             : Member->name.empty() ? Entry.Name : FText::AsCultureInvariant(UTF8_TO_TCHAR(Member->name.c_str()));
         Entry.RankIcon = bCaster ? TEXT("✦") : TEXT("");
@@ -4764,19 +5377,34 @@ void ARegimentBattleField::RefreshDecisionEntries()
             : bCaster ? LOCTEXT("MagePickerDetail", "Доступные заклинания появятся после вселения.")
                       : LOCTEXT("IndividualPickerDetail", "Персонаж действует самостоятельно.");
     }
+    for (const auto& Dragon : Battle.units)
+    {
+        if (!Dragon.dragon_body_wound_limit || !Session->IsOfficerAvailable(Dragon.id))
+            continue;
+        auto& Entry = Entries.AddDefaulted_GetRef();
+        Entry.Node = RegimentOfficerOrders::DragonPickerNode(Dragon.id);
+        Entry.Commander = Dragon.id.value;
+        Entry.Regiment = Dragon.regiment.value;
+        Entry.Team = 0;
+        Entry.CommandTier = 1; // List with the individual units in the picker.
+        Entry.Name = Dragon.dragon_body_wound_limit == 4 ? LOCTEXT("PickerFireDragon", "Огненный дракон")
+                                                        : LOCTEXT("PickerIceDragon", "Ледяной дракон");
+        Entry.CommanderName = Entry.Name;
+        Entry.Duty = LOCTEXT("PickerDragonDuty", "Дракон");
+        Entry.Detail = LOCTEXT("PickerDragonDetail", "Управление драконом. Высота — Page Up / Page Down.");
+    }
 }
 
 bool ARegimentBattleField::CanPossessOfficer(uint64 NodeId) const
 {
     if (!Session || Session->IsOpening() || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return false;
-    const auto Candidate = RegimentOfficerOrders::ResolvePickerUnit(Session->Simulation, NodeId);
-    if (!Candidate || Candidate == Session->Simulation.controlled)
-        return false;
-    const auto* Officer = battle::FindUnit(Session->Simulation, Candidate);
-    const auto* Regiment = Officer ? battle::FindRegiment(Session->Simulation, Officer->regiment) : nullptr;
-    return Officer && (!Regiment || !Regiment->wall_detachment) &&
-        (!Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Officer->regiment));
+    if (Session->CanQueueOfficerPossession(RegimentOfficerOrders::ResolvePickerUnit(Session->Simulation, NodeId)))
+        return true;
+    return !NodeId && std::ranges::any_of(Session->Simulation.units, [this](const auto& Unit)
+    {
+        return Unit.dragon_body_wound_limit && Session->CanQueueOfficerPossession(Unit.id);
+    });
 }
 
 bool ARegimentBattleField::IsChoosingOfficer() const
@@ -4838,18 +5466,18 @@ void ARegimentBattleField::ChooseOfficer(uint64 NodeId)
 
 void ARegimentBattleField::PossessOfficer(uint64 NodeId)
 {
-    if (!CanPossessOfficer(NodeId))
-        return;
+    if (Session && Session->QueueOfficerPossession(RegimentOfficerOrders::ResolvePickerUnit(Session->Simulation, NodeId)))
+        OnOfficerPossessionQueued();
+}
+
+void ARegimentBattleField::OnOfficerPossessionQueued()
+{
     if (Mission)
         Mission->StopMapFlyover();
-    const auto Candidate = RegimentOfficerOrders::ResolvePickerUnit(Session->Simulation, NodeId);
+    CloseOfficerPicker();
+    CloseMagicPicker();
     ClearPreparedMagic();
     CancelOfficerTarget();
-    std::erase_if(Session->PendingCommands, ChangesControlledUnit);
-    battle::Command Command;
-    Command.kind = battle::CommandKind::AcquireControl;
-    Command.unit = Candidate;
-    Session->QueueCommand(Command);
     ShowOfficerNotice(IsBattlePaused()
         ? LOCTEXT("PossessWhilePaused", "Вселение при продолжении боя.")
         : LOCTEXT("PossessQueued", "Переключаюсь на офицера."));
@@ -4946,6 +5574,9 @@ bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) con
 {
     using O = ERegimentPlayerOrder;
     const auto& State = OfficerHudState;
+    if (State.DragonTorsoLimit)
+        return Order == O::Release || Order == O::FlightGround ||
+            ((Order == O::FlightLow || Order == O::FlightHigh) && State.DragonWoundCounts[3] < 2);
     if (State.bMagicCircle)
         return Order == O::Release || Order == O::Hold || Order == O::HoldLine ||
             Order == O::Maneuver || Order == O::Withdraw || Order == O::Follow || Order == O::Pace;
@@ -4981,7 +5612,8 @@ bool ARegimentBattleField::IsOfficerOrderVisible(ERegimentPlayerOrder Order) con
         return State.CommandTier == 2 && State.bAdditionalRegiments && !State.bTemporaryCommand;
     case O::MeleeAssault: case O::Brace: case O::Pursue: return !State.bBattery;
     case O::DeployBattery: case O::LimberBattery: return State.bCanLimberBattery;
-    case O::FlightGround: case O::FlightLow: case O::FlightHigh: return State.bFlightCapable;
+    case O::FlightGround: return State.bFlightCapable && !State.bTimeSkiff;
+    case O::FlightLow: case O::FlightHigh: return State.bFlightCapable;
     case O::FireArea: return State.bFieldBattery;
     case O::Attack: case O::MoveToFirePosition: case O::FireAtWill: case O::ConserveFire:
     case O::CeaseFire: case O::ClearFireTarget:
@@ -5052,6 +5684,28 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
     using O = ERegimentPlayerOrder;
     if (Order == O::FlightGround || Order == O::FlightLow || Order == O::FlightHigh)
     {
+        if (const auto* Unit = battle::FindUnit(World, World.controlled); Unit && Unit->dragon_body_wound_limit)
+        {
+            battle::Command Command;
+            Command.kind = battle::CommandKind::SetFlightAltitude;
+            Command.unit = Unit->id;
+            Command.regiment = Unit->regiment;
+            Command.flight_altitude = Order == O::FlightHigh ? battle::FlightAltitude::High :
+                Order == O::FlightLow ? battle::FlightAltitude::Low : battle::FlightAltitude::Ground;
+            Session->QueueCommand(Command);
+            return;
+        }
+        if (const auto* Unit = battle::FindUnit(World, World.controlled); Unit && Unit->time_skiff)
+        {
+            if (Order == O::FlightGround)
+                return;
+            battle::Command Command;
+            Command.kind = battle::CommandKind::SetFlightAltitude;
+            Command.unit = Unit->id;
+            Command.flight_altitude = Order == O::FlightHigh ? battle::FlightAltitude::High : battle::FlightAltitude::Low;
+            Session->QueueCommand(Command);
+            return;
+        }
         const auto Signal = battle::AssessLocalSignal(World, World.controlled, {SelectedOfficerRegiment});
         if (World.scenario.rules.local_player_signals && Signal.status != battle::LocalSignalStatus::Ready)
         {
@@ -6128,7 +6782,7 @@ void ARegimentBattleField::ToggleOfficerCommands()
 
 void ARegimentBattleField::ToggleOfficerView()
 {
-    if (!OfficerHudState.bActive || OfficerHudState.bPlanning || PreparedSpell)
+    if (!OfficerHudState.bActive || OfficerHudState.bPlanning || PreparedSpell || OfficerHudState.DragonTorsoLimit)
         return;
     auto& Settings = RegimentOfficerSettings();
     Settings.SetFirstPerson(!Settings.IsFirstPerson());
@@ -6278,6 +6932,7 @@ FText MagicSchoolName(battle::MagicSchool School)
     case battle::MagicSchool::Thunder: return LOCTEXT("MagicSchoolThunder", "Посох грома");
     case battle::MagicSchool::Absolute: return LOCTEXT("MagicSchoolAbsolute", "Посох абсолюта");
     case battle::MagicSchool::Crown: return LOCTEXT("MagicSchoolCrown", "Магия Медного Двора");
+    case battle::MagicSchool::Time: return LOCTEXT("MagicSchoolTime", "Магия времени");
     default: return FText::GetEmpty();
     }
 }
@@ -6290,6 +6945,19 @@ FText MagicRange(float Range)
 
 FText MagicSpellHelp(battle::SpellKind Spell)
 {
+    using S = battle::SpellKind;
+    switch (Spell)
+    {
+    case S::BookTimeRift: return LOCTEXT("TimeRiftHelp", "Выберите вражеского мага во время произнесения. Дальность его заклинания уменьшается на 10 шагов.");
+    case S::BookTimeLoop: return LOCTEXT("TimeLoopHelp", "Даёт союзной цели дополнительное действие: движение, выстрел или удар.");
+    case S::BookTimeStasis: return LOCTEXT("TimeStasisHelp", "Останавливает действия в области и блокирует выстрелы через неё. Нельзя накрыть бойца в рукопашной.");
+    case S::BookTimeGhostArrows: return LOCTEXT("TimeGhostArrowsHelp", "Позволяет стрелкам вести огонь навесом и из задних рядов без обычных штрафов.");
+    case S::BookTimeSlow: return LOCTEXT("TimeSlowHelp", "Уменьшает подвижность цели. Действие повторных замедлений складывается.");
+    case S::BookTimeWinds: return LOCTEXT("TimeWindsHelp", "До конца боя ослабляет рукопашный бой или стрельбу выбранного полка.");
+    case S::BookTimeReturn: return LOCTEXT("TimeReturnHelp", "Временно возвращает павшего героя или чудовище на поле боя.");
+    case S::BookTimeCorridor: return LOCTEXT("TimeCorridorHelp", "Временно скрывает союзный полк и возвращает его на прежнюю позицию.");
+    default: break;
+    }
     if (const auto* Card = battle::FindBookSpell(Spell); Card && Spell > battle::SpellKind::NatureBear)
     {
         using Action = battle::BookAction;
@@ -6414,10 +7082,13 @@ void ARegimentBattleField::SelectOfficerSpell(battle::SpellKind Spell)
     if (const auto* Controller = GetWorld()->GetFirstPlayerController(); Controller && OfficerCamera.IsValid())
     {
         const auto Current = PlayerPresentationCamera(Controller, false);
-        Session->SpellTargetCamera.Begin({Current.Location, Current.Rotation, Current.FieldOfView});
+        Session->SpellTargetCamera.BeginTransition({Current.Location, Current.Rotation, Current.FieldOfView});
     }
     PreparedSpell = Spell;
     OfficerHudState.PreparedMagic = MagicSpellName(Spell);
+    OfficerHudState.PreparedSpellKind = Spell;
+    OfficerHudState.PreparedOption = Spell == battle::SpellKind::BookTimeLoop
+        ? battle::SpellOption::TimeLoopMelee : battle::SpellOption::Default;
     UpdatePreparedMagic();
     bOfficerPresentationDirty = true;
     CloseMagicPicker();
@@ -6433,34 +7104,56 @@ void ARegimentBattleField::UpdatePreparedMagic()
         return;
     const auto& World = Session->Simulation;
     const auto Spell = *PreparedSpell;
-    const auto* Caster = SpellCaster(World, {}, Spell);
+    const auto* Profile = battle::FindSpellSpec(Spell);
+    const auto* Caster = Profile ? SpellCaster(World, {}, Spell) : nullptr;
     if (!Caster)
         return;
+    const bool bTime = Profile->school == battle::MagicSchool::Time;
     const auto PreviewAt = [&](int32 PowerMana, int32 RangeMana)
     {
+        if (bTime && RangeMana > 0)
+            return battle::PreviewSpellCast(World, Caster->id, Spell, battle::SpellBoost::Range, RangeMana);
         return battle::PreviewSpellCast(World, Caster->id, Spell,
             PowerMana ? battle::SpellBoost::Power : battle::SpellBoost::None, PowerMana, RangeMana);
     };
-    const auto Preview = PreviewAt(PreparedPowerExtraMana, PreparedRangeExtraMana);
+    const auto Preview = PreparedAreaExtraMana
+        ? battle::PreviewSpellCast(World, Caster->id, Spell, PreparedAreaBoost, PreparedAreaExtraMana)
+        : PreviewAt(PreparedPowerExtraMana, PreparedRangeExtraMana);
     const auto Power = PreviewAt(PreparedPowerExtraMana + Preview.minimum_power_mana, PreparedRangeExtraMana);
     const auto Range = PreviewAt(PreparedPowerExtraMana, PreparedRangeExtraMana + Preview.minimum_range_mana);
     State.PreparedPowerMana = Preview.minimum_power_mana;
     State.PreparedRangeMana = Preview.minimum_range_mana;
-    State.PreparedExtraMana = PreparedPowerExtraMana + PreparedRangeExtraMana;
+    State.PreparedAreaMana = Preview.minimum_area_mana;
+    State.PreparedExtraMana = PreparedPowerExtraMana + PreparedRangeExtraMana + PreparedAreaExtraMana;
+    const auto CanBoostArea = [&](battle::SpellBoost Boost)
+    {
+        if (State.bChoosingMagicDestination || State.PreparedAreaMana == 0)
+            return false;
+        const auto Next = battle::PreviewSpellCast(World, Caster->id, Spell, Boost,
+            (PreparedAreaBoost == Boost ? PreparedAreaExtraMana : 0) + State.PreparedAreaMana);
+        return Next.boost_valid && Next.mana >= Next.mana_cost;
+    };
+    State.bCanBoostLength = CanBoostArea(battle::SpellBoost::AreaLength);
+    State.bCanBoostWidth = CanBoostArea(battle::SpellBoost::AreaWidth);
     State.bCanBoostPower = !State.bChoosingMagicDestination && State.PreparedPowerMana > 0 &&
         Power.boost_valid && Power.mana >= Power.mana_cost;
     State.bCanBoostRange = !State.bChoosingMagicDestination && State.PreparedRangeMana > 0 &&
         Range.boost_valid && Range.mana >= Range.mana_cost;
     State.bCanCastOnSelf = !State.bChoosingMagicDestination &&
         RegimentTacticalSpellSelfTarget(World, *Caster, Spell,
-            PreparedPowerExtraMana ? battle::SpellBoost::Power : battle::SpellBoost::None,
-            PreparedPowerExtraMana, PreparedRangeExtraMana).has_value();
+            PreparedPowerExtraMana ? battle::SpellBoost::Power :
+                bTime && PreparedRangeExtraMana ? battle::SpellBoost::Range : battle::SpellBoost::None,
+            PreparedPowerExtraMana + (bTime ? PreparedRangeExtraMana : 0),
+            bTime ? 0 : PreparedRangeExtraMana, State.PreparedOption).has_value();
     State.PreparedMagicDetails = FText::Format(
         LOCTEXT("PreparedMagicDetails", "Мана {0} · Дальность {1}"),
         FText::AsNumber(Preview.mana_cost), MagicRange(Preview.range_m));
     if (Preview.power_ring)
         State.PreparedMagicDetails = FText::Format(LOCTEXT("PreparedPowerRing", "{0} · Кольцо Власти"),
             State.PreparedMagicDetails);
+    if (Preview.area_length_m > 0.f)
+        State.PreparedMagicDetails = FText::Format(LOCTEXT("TimeStasisDimensions", "{0} · {1} × {2} м"),
+            State.PreparedMagicDetails, FText::AsNumber(Preview.area_length_m), FText::AsNumber(Preview.area_width_m));
     if (PreparedPowerExtraMana > 0)
     {
         const auto Base = battle::PreviewSpellCast(World, Caster->id, Spell);
@@ -6479,12 +7172,36 @@ void ARegimentBattleField::AdjustPreparedMagicBoost(battle::SpellBoost Boost)
     {
         PreparedPowerExtraMana = 0;
         PreparedRangeExtraMana = 0;
+        PreparedAreaExtraMana = 0;
+        PreparedAreaBoost = battle::SpellBoost::None;
+    }
+    else if ((Boost == battle::SpellBoost::AreaLength && State.bCanBoostLength) ||
+        (Boost == battle::SpellBoost::AreaWidth && State.bCanBoostWidth))
+    {
+        if (Boost != PreparedAreaBoost)
+            PreparedAreaExtraMana = 0;
+        PreparedAreaBoost = Boost;
+        PreparedAreaExtraMana += State.PreparedAreaMana;
     }
     else if (Boost == battle::SpellBoost::Power && State.bCanBoostPower)
         PreparedPowerExtraMana += State.PreparedPowerMana;
     else if (Boost == battle::SpellBoost::Range && State.bCanBoostRange)
         PreparedRangeExtraMana += State.PreparedRangeMana;
     UpdatePreparedMagic();
+}
+
+void ARegimentBattleField::ChoosePreparedTimeOption(battle::SpellOption Option)
+{
+    using S = battle::SpellKind;
+    using O = battle::SpellOption;
+    if (!PreparedSpell)
+        return;
+    if ((*PreparedSpell == S::BookTimeLoop && (Option == O::TimeLoopMove || Option == O::TimeLoopRanged || Option == O::TimeLoopMelee)) ||
+        (*PreparedSpell == S::BookTimeWinds && (Option == O::Default || Option == O::TimeWindsRanged)))
+    {
+        OfficerHudState.PreparedOption = Option;
+        UpdatePreparedMagic();
+    }
 }
 
 void ARegimentBattleField::CastPreparedMagicOnSelf()
@@ -6542,9 +7259,13 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
         ShowOfficerNotice(LOCTEXT("MagicBusy", "Маг ещё занят предыдущим заклинанием."));
         return false;
     }
-    const auto Boost = PreparedPowerExtraMana ? battle::SpellBoost::Power : battle::SpellBoost::None;
-    const auto Preview = battle::PreviewSpellCast(World, Caster->id, Spell, Boost, PreparedPowerExtraMana,
-        PreparedRangeExtraMana);
+    const bool bTime = Profile->school == battle::MagicSchool::Time;
+    const auto Boost = PreparedAreaExtraMana ? PreparedAreaBoost
+        : PreparedPowerExtraMana ? battle::SpellBoost::Power
+        : bTime && PreparedRangeExtraMana ? battle::SpellBoost::Range : battle::SpellBoost::None;
+    const int32 ExtraMana = PreparedAreaExtraMana + PreparedPowerExtraMana + (bTime ? PreparedRangeExtraMana : 0);
+    const int32 RangeMana = bTime ? 0 : PreparedRangeExtraMana;
+    const auto Preview = battle::PreviewSpellCast(World, Caster->id, Spell, Boost, ExtraMana, RangeMana);
     if (!Preview.boost_valid || Preview.mana < Preview.mana_cost)
     {
         const auto* Card = battle::FindBookSpell(Spell);
@@ -6557,8 +7278,8 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
     }
     std::optional<battle::Command> Target;
     if (Profile->target == battle::SpellTarget::Self || bExplicitSelf)
-        Target = RegimentTacticalSpellSelfTarget(World, *Caster, Spell, Boost, PreparedPowerExtraMana,
-            PreparedRangeExtraMana);
+        Target = RegimentTacticalSpellSelfTarget(World, *Caster, Spell, Boost, ExtraMana,
+            RangeMana, OfficerHudState.PreparedOption);
     else if (TacticalController)
     {
         FVector RayOrigin, Ray;
@@ -6578,7 +7299,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
             [&](battle::Vec3 Point) { return Session->WorldLocation(Point, Origin); });
         if (Figure)
             Target = RegimentTacticalSpellTarget(World, *Caster, Spell, Figure->pose.position, 0.f, 0,
-                Boost, PreparedPowerExtraMana, PreparedRangeExtraMana, Figure->id);
+                Boost, ExtraMana, RangeMana, Figure->id, OfficerHudState.PreparedOption);
         else if (Ground && !bRequiresFigure)
         {
             const auto Field = Mission->GetPreset().Field;
@@ -6599,7 +7320,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
                     const float Radius = float(FMath::Clamp(
                         PickPixels * RegimentSpellTargetMetersPerPixel(*Ground, View, Width), .7, 3.0));
                     Target = RegimentTacticalSpellTarget(World, *Caster, Spell, Point, Radius, Segment,
-                        Boost, PreparedPowerExtraMana, PreparedRangeExtraMana);
+                        Boost, ExtraMana, RangeMana, {}, OfficerHudState.PreparedOption);
                 }
             }
         }
@@ -6803,6 +7524,12 @@ void ARegimentBattleField::ClearPreparedMagic()
     OfficerHudState.PreparedPowerMana = 0;
     OfficerHudState.PreparedRangeMana = 0;
     OfficerHudState.PreparedExtraMana = 0;
+    OfficerHudState.PreparedAreaMana = 0;
+    OfficerHudState.bCanBoostLength = OfficerHudState.bCanBoostWidth = false;
+    OfficerHudState.PreparedSpellKind = {};
+    OfficerHudState.PreparedOption = {};
+    PreparedAreaExtraMana = 0;
+    PreparedAreaBoost = {};
     OfficerHudState.bChoosingMagicDestination = false;
     OfficerHudState.bChoosingMagicDirection = false;
 }
@@ -6818,14 +7545,15 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
 {
     const auto Actions = OfficerInput.ConsumeActions(bDirect);
     const auto& World = Session->Simulation;
-    if (Actions.bJump)
+    const bool bDragon = OfficerHudState.DragonTorsoLimit > 0;
+    if (Actions.bJump && !bDragon)
     {
         battle::Command Jump;
         Jump.kind = battle::CommandKind::JumpControlledUnit;
         Jump.unit = World.controlled;
         Session->QueueCommand(Jump);
     }
-    if (Actions.bParry)
+    if (Actions.bParry && !bDragon)
     {
         battle::Command Parry;
         Parry.kind = battle::CommandKind::ParryControlledUnit;
@@ -6835,7 +7563,7 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
     }
     if (Actions.Attack != FRegimentOfficerInput::EAttack::None)
     {
-        if (const auto* Camera = OfficerCamera.Get(); Camera && Actions.Attack == FRegimentOfficerInput::EAttack::Strike)
+        if (const auto* Camera = OfficerCamera.Get(); !bDragon && Camera && Actions.Attack == FRegimentOfficerInput::EAttack::Strike)
         {
             using Status = battle::ManualFieldGunStatus;
             const auto Aim = Session->AimFieldGun(Camera->GetActorLocation(), Camera->GetActorForwardVector(), GetBattleOrigin());
@@ -6861,7 +7589,7 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
         {
             Attack.target = RegimentOfficerOrders::PersonalTarget(World, AimYaw);
             const auto* Officer = battle::FindUnit(World, World.controlled);
-            if (Officer && (!Officer->archer || Officer->dagger_drawn) && OfficerHudState.bAttackReady)
+            if (!bDragon && Officer && (!Officer->archer || Officer->dagger_drawn) && OfficerHudState.bAttackReady)
                 Session->AttemptedMeleeWindup = FMath::Max<battle::Tick>(1, Officer->weapon.windup_ticks);
         }
         Session->QueueCommand(Attack);
@@ -6873,6 +7601,44 @@ void ARegimentBattleField::ProcessOfficerInput()
     auto* Controller = GetWorld()->GetFirstPlayerController();
     if (!Controller || Session->IsOpening() || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
+
+    const auto& Bindings = RegimentOfficerSettings();
+    const bool bControlHeld = Controller->IsInputKeyDown(EKeys::LeftControl) ||
+        Controller->IsInputKeyDown(EKeys::RightControl);
+    const bool bOrdersOpen = OfficerCommandsOpen() || Controller->WasInputKeyJustPressed(EKeys::Tab);
+    for (const auto& Key : OfficerDigitKeys())
+    {
+        if (!Controller->WasInputKeyJustPressed(Key))
+            continue;
+        const auto Press = Session->PressOfficerHotkey(Key, bControlHeld, bOrdersOpen, Bindings);
+        switch (Press.Action)
+        {
+        case EOfficerHotkeyAction::None:
+            continue;
+        case EOfficerHotkeyAction::Saved:
+            ShowOfficerNotice(FText::Format(LOCTEXT("OfficerHotkeySaved", "Офицер назначен на клавишу {0}."),
+                FText::AsNumber(Press.Digit)));
+            break;
+        case EOfficerHotkeyAction::NoOfficerToSave:
+            ShowOfficerNotice(LOCTEXT("OfficerHotkeyNoOfficer", "Сначала возьмите управление офицером."));
+            break;
+        case EOfficerHotkeyAction::Queued:
+            OnOfficerPossessionQueued();
+            break;
+        case EOfficerHotkeyAction::AlreadyControlled:
+            CloseOfficerPicker();
+            ShowOfficerNotice(LOCTEXT("OfficerHotkeyAlreadyControlled", "Этот офицер уже под вашим управлением."));
+            break;
+        case EOfficerHotkeyAction::Unavailable:
+            ShowOfficerNotice(FText::Format(LOCTEXT("OfficerHotkeyUnavailable", "Офицер на клавише {0} недоступен."),
+                FText::AsNumber(Press.Digit)));
+            break;
+        case EOfficerHotkeyAction::PersonalKey:
+            ShowOfficerNotice(LOCTEXT("OfficerHotkeyPersonalZero", "Клавиша 0 занята в настройках управления."));
+            break;
+        }
+        return;
+    }
 
     if (IsChoosingOfficer())
     {
@@ -6920,10 +7686,12 @@ void ARegimentBattleField::ProcessOfficerInput()
     {
         Session->SpellTargetWheel = Wheel;
         using Action = ERegimentOfficerInputAction;
-        const auto& Bindings = RegimentOfficerSettings();
-        const auto Held = [&](Action Key) { return int32(Controller->IsInputKeyDown(Bindings.Key(Key))); };
-        Session->SpellTargetMovement = {double(Held(Action::Forward) - Held(Action::Backward)),
-            double(Held(Action::Right) - Held(Action::Left))};
+        const auto Held = [&](Action Key, const FKey& Arrow)
+        {
+            return int32(Controller->IsInputKeyDown(Bindings.Key(Key)) || Controller->IsInputKeyDown(Arrow));
+        };
+        Session->SpellTargetMovement = FVector2D(Held(Action::Right, EKeys::Right) - Held(Action::Left, EKeys::Left),
+            Held(Action::Forward, EKeys::Up) - Held(Action::Backward, EKeys::Down));
         const bool bCancel = Controller->WasInputKeyJustPressed(EKeys::Escape) ||
             Controller->WasInputKeyJustPressed(EKeys::RightMouseButton);
         if (bCancel || (Controller->WasInputKeyJustPressed(EKeys::LeftMouseButton) &&
@@ -6942,7 +7710,28 @@ void ARegimentBattleField::ProcessOfficerInput()
         return;
     }
     using InputAction = ERegimentOfficerInputAction;
-    const auto& Bindings = RegimentOfficerSettings();
+    if (OfficerHudState.DragonTorsoLimit)
+    {
+        const bool bClimb = Controller->WasInputKeyJustPressed(EKeys::PageUp);
+        const bool bDescend = Controller->WasInputKeyJustPressed(EKeys::PageDown);
+        if (bClimb || bDescend)
+        {
+            using O = ERegimentPlayerOrder;
+            const auto Current = OfficerHudState.FlightOrder;
+            IssueOfficerOrder(bClimb ? (Current == O::FlightGround ? O::FlightLow : O::FlightHigh)
+                : (Current == O::FlightHigh ? O::FlightLow : O::FlightGround));
+            return;
+        }
+    }
+    if (OfficerHudState.bTimeSkiff)
+    {
+        const bool bClimb = Controller->WasInputKeyJustPressed(EKeys::PageUp);
+        if (bClimb || Controller->WasInputKeyJustPressed(EKeys::PageDown))
+        {
+            IssueOfficerOrder(bClimb ? ERegimentPlayerOrder::FlightHigh : ERegimentPlayerOrder::FlightLow);
+            return;
+        }
+    }
     if (OfficerHudState.bMage)
     {
         if (Controller->WasInputKeyJustPressed(EKeys::PageUp))
@@ -7100,17 +7889,20 @@ void ARegimentBattleField::QueueOfficerMotion()
     using InputAction = ERegimentOfficerInputAction;
     const auto& Bindings = RegimentOfficerSettings();
     const int32 Turn = Axis(Bindings.Key(InputAction::TurnRight), Bindings.Key(InputAction::TurnLeft), OfficerMotionTap.Z);
-    const bool bFirstPerson = Bindings.IsFirstPerson();
+    const bool bDragon = Unit->dragon_body_wound_limit > 0;
+    const bool bFirstPerson = Bindings.IsFirstPerson() && !bDragon;
+    const bool bIntactMagicCircle = bool(battle::ControlledMagicCircleRegiment(World));
     const double TurnDegrees = double(Turn) * 180.0 * FRegimentBattlePlayback::StepSeconds;
-    if (bFirstPerson && Turn)
+    if ((bFirstPerson || bIntactMagicCircle || bDragon) && Turn)
         OfficerCameraYaw = FMath::UnwindDegrees(OfficerCameraYaw + TurnDegrees);
-    const float Yaw = OfficerCamera.IsValid() ? float(FMath::DegreesToRadians(OfficerCameraYaw)) : Unit->pose.yaw;
+    const float Yaw = OfficerCamera.IsValid() || bIntactMagicCircle
+        ? float(FMath::DegreesToRadians(OfficerCameraYaw)) : Unit->pose.yaw;
     QueueOfficerActions(Yaw, bMovingAllowed);
     const auto Follower = std::ranges::find(World.regiments, Unit->id, &battle::RegimentState::following_officer);
     const bool bFollowing = Follower != World.regiments.end() && !Follower->panic && !Follower->melee_engaged &&
         !battle::IsDeploying(World, *Follower);
     const bool bRearRank = bFollowing && Follower->follow_position == battle::RegimentFollowPosition::RearRank;
-    const float CommandYaw = bRearRank && !bFirstPerson
+    const float CommandYaw = bRearRank && !bFirstPerson && !bIntactMagicCircle
         ? std::remainder(Unit->pose.yaw + float(FMath::DegreesToRadians(TurnDegrees)), 2.f * battle::Pi)
         : Yaw;
     const int32 Advance = Axis(Bindings.Key(InputAction::Forward), Bindings.Key(InputAction::Backward), OfficerMotionTap.X);
@@ -7134,10 +7926,10 @@ void ARegimentBattleField::QueueOfficerMotion()
         Command.velocity = Direction * (Speed / battle::Length(Direction));
         Command.rear_rank_march = bRearRank && Advance > 0;
     }
-    else if (Turn)
+    else if (Turn && !bIntactMagicCircle)
     {
         Command.kind = battle::CommandKind::FaceControlledUnit;
-        Command.pose.yaw = bFirstPerson ? Yaw : std::remainder(Unit->pose.yaw +
+        Command.pose.yaw = bFirstPerson || bDragon ? Yaw : std::remainder(Unit->pose.yaw +
             float(FMath::DegreesToRadians(TurnDegrees)), 2.f * battle::Pi);
     }
     else if (Unit->rear_rank_march || battle::Length(Unit->desired_velocity) > .01f)
@@ -7443,6 +8235,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     auto& World = Session->Simulation;
     OfficerHudState.bCanPossess = CanPossessOfficer(0);
     OfficerHudState.bMage = false;
+    OfficerHudState.bTimeSpellBook = false;
+    OfficerHudState.DragonTorsoLimit = 0;
     const auto* Unit = battle::FindUnit(World, World.controlled);
     if (!Unit || !Unit->alive || World.outcome != battle::BattleOutcome::Running)
     {
@@ -7460,6 +8254,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         SelectedMagicSchool.Reset();
         PresentedMagicSchool.Reset();
         OfficerHudState.bMage = false;
+        OfficerHudState.bFlightCapable = OfficerHudState.bTimeSkiff = false;
         OfficerHudState.bMagicCircle = false;
         OfficerHudState.MagicCircleStatus = FText::GetEmpty();
         CancelOfficerTarget();
@@ -7492,7 +8287,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     }
 
     auto* Controller = GetWorld()->GetFirstPlayerController();
-    const bool bFirstPerson = RegimentOfficerSettings().IsFirstPerson();
+    const bool bDragon = Unit->dragon_body_wound_limit > 0;
+    const bool bFirstPerson = RegimentOfficerSettings().IsFirstPerson() && !bDragon;
     const bool bNewOfficer = PossessedOfficer != Unit->id.value;
     const auto MagicRoster = battle::MagicCircleRoster(World, Unit->id);
     const bool bBrokenCircle = battle::MagicCircleHasCasualties(World, MagicRoster);
@@ -7513,9 +8309,9 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         ClearOfficerDirectInput();
         SelectedOfficerRegiment = Unit->regiment.value;
         OfficerCameraYaw = FMath::RadiansToDegrees(double(Unit->pose.yaw));
-        OfficerCameraPitch = bFirstPerson ? 0.0 :
+        OfficerCameraPitch = bDragon ? DragonCameraPitch : bFirstPerson ? 0.0 :
             (OfficerHudState.bMagicCircle ? MagicCircleCameraPitch : OfficerDefaultCameraPitch);
-        OfficerCameraDistance = OfficerCameraZoom = OfficerHudState.bMagicCircle ?
+        OfficerCameraDistance = OfficerCameraZoom = bDragon ? DragonCameraDistance : OfficerHudState.bMagicCircle ?
             MagicCircleCameraDistance : OfficerDefaultCameraDistance;
         OfficerInput = {};
         Session->OfficerSwing.Reset();
@@ -7533,6 +8329,18 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     }
     OfficerHudState.bActive = true;
     OfficerHudState.bFirstPerson = bFirstPerson;
+    if (bDragon)
+    {
+        OfficerHudState.DragonTorsoLimit = Unit->dragon_body_wound_limit;
+        OfficerHudState.DragonWoundCounts[0] = Unit->dragon_wounds.head;
+        OfficerHudState.DragonWoundCounts[1] = Unit->dragon_wounds.torso;
+        OfficerHudState.DragonWoundCounts[2] = Unit->dragon_wounds.forelegs;
+        OfficerHudState.DragonWoundCounts[3] = Unit->dragon_wounds.wings;
+        OfficerHudState.DragonWoundCounts[4] = Unit->dragon_wounds.tail;
+        OfficerHudState.DragonBreaths = int32(Unit->ammunition_remaining);
+        OfficerHudState.DragonBreathCapacity = int32(Unit->ammunition);
+        OfficerHudState.DragonHeight = Unit->pose.position.z;
+    }
     if (bNewOfficer || !Session->LastIncomingOrderTick.IsSet() || *Session->LastIncomingOrderTick != World.tick)
     {
         Session->LastIncomingOrderTick = World.tick;
@@ -7565,7 +8373,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         : Session->Pace == battle::MovementPace::March ? LOCTEXT("PaceMarch", "Марш") : LOCTEXT("PaceRun", "Бег");
     const auto* Entry = Session->DecisionEntries.FindByPredicate(
         [Unit](const auto& Decision) { return Decision.Commander == Unit->id.value; });
-    OfficerHudState.Officer = OfficerHudState.bMagicCircle ? MagicCircleName(ControlledMagicSchool(World))
+    OfficerHudState.Officer = bDragon && Entry ? Entry->Name
+        : OfficerHudState.bMagicCircle ? MagicCircleName(ControlledMagicSchool(World))
         : Entry ? FText::Format(LOCTEXT("OfficerIdentity", "{0} · {1}"), Entry->Duty, Entry->CommanderName)
         : LOCTEXT("RegimentOfficerCaption", "Командир полка");
     if (Entry)
@@ -7597,7 +8406,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 OfficerHudState.bCanRequestAdjutant = Donor && World.outcome == battle::BattleOutcome::Running;
             }
     }
-    const auto Regiments = RegimentOfficerOrders::Regiments(World, Unit->id);
+    const auto Regiments = bDragon ? std::vector<battle::RegimentId>{Unit->regiment} :
+        RegimentOfficerOrders::Regiments(World, Unit->id);
     const auto Posts = World.scenario.fortress && !OfficerHudState.bMagicCircle
         ? RegimentOfficerOrders::WallPosts(World, Unit->id)
         : std::vector<battle::RegimentId>{};
@@ -7627,6 +8437,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             }
         }
         const auto LeaderSchool = ControlledMagicSchool(World);
+        OfficerHudState.bTimeSpellBook = LeaderSchool == battle::MagicSchool::Time;
         auto School = SelectedMagicSchool.Get(LeaderSchool);
         const auto* Caster = SpellCaster(World, School);
         if (!Caster)
@@ -7660,6 +8471,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             }
             const bool bSharedMana = OfficerHudState.bMagicCircle && Caster && HasSharedMagicMana(World, Caster->id, School);
             OfficerHudState.ManaPoolName = bSharedMana ? LOCTEXT("SharedMagePool", "Общая мана")
+                : School == battle::MagicSchool::Time ? LOCTEXT("TimeCrystalReserve", "Кристаллы маны")
                 : LOCTEXT("SoloMagePool", "Личная мана");
             OfficerHudState.MagicCircleStatus = bBrokenCircle
                 ? LOCTEXT("BrokenCircle", "Кольцо разомкнуто") : FText::GetEmpty();
@@ -7759,11 +8571,14 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 OfficerHudState.MagicRoll = LOCTEXT("MagicAutomaticResult", "Заклинание сработало без броска");
         }
     }
-    OfficerHudState.bCanCommand = Regiment != nullptr;
+    OfficerHudState.bCanCommand = Regiment != nullptr && !bDragon;
     OfficerHudState.bBattery = IsSelectedArtillery(World, Regiment);
-    OfficerHudState.bFlightCapable = Regiment && Regiment->flight_capable;
-    OfficerHudState.FlightOrder = !Regiment || Regiment->flight_altitude == battle::FlightAltitude::Ground
-        ? ERegimentPlayerOrder::FlightGround : Regiment->flight_altitude == battle::FlightAltitude::Low
+    OfficerHudState.bTimeSkiff = Unit->time_skiff;
+    OfficerHudState.bFlightCapable = Unit->time_skiff || (Regiment && Regiment->flight_capable);
+    const auto Altitude = Unit->time_skiff ? (Unit->pose.position.z > 3.f ? battle::FlightAltitude::High : battle::FlightAltitude::Low)
+        : Regiment ? Regiment->flight_altitude : battle::FlightAltitude::Ground;
+    OfficerHudState.FlightOrder = Altitude == battle::FlightAltitude::Ground
+        ? ERegimentPlayerOrder::FlightGround : Altitude == battle::FlightAltitude::Low
             ? ERegimentPlayerOrder::FlightLow : ERegimentPlayerOrder::FlightHigh;
     OfficerHudState.bFieldBattery = Regiment && std::ranges::any_of(Regiment->units, [&](const auto Id)
     {
@@ -8021,9 +8836,31 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             {
                 auto& SpellCamera = Session->SpellTargetCamera;
                 const bool bWasPersonal = SpellCamera.IsAtPersonalView();
-                TacticalView = SpellCamera.Advance(Overview, Session->SpellTargetWheel,
-                    Session->SpellTargetMovement, DeltaSeconds);
+                const float Wheel = Session->SpellTargetWheel;
                 Session->SpellTargetWheel = 0.f;
+                const FVector2D Pan = Session->SpellTargetMovement;
+                Session->SpellTargetMovement = FVector2D::ZeroVector;
+                if (!SpellCamera.IsTransitioning() && !FMath::IsNearlyZero(Wheel))
+                {
+                    const auto& Earthworks = Session->PalaepaphosEarthworks;
+                    const double HighestGroundZ = Origin.Z + (Hill ? Hill->height_m * CentimetersPerMeter : 0.) +
+                        (Earthworks.IsEmpty() ? 0. : RegimentPalaepaphosReliefLimitCm);
+                    const auto Current = SpellCamera.View(Overview);
+                    FVector Anchor(Current.Location.X, Current.Location.Y, Origin.Z);
+                    FVector RenderedOrigin, RayOrigin, Ray;
+                    FRotator RenderedRotation;
+                    Controller->GetPlayerViewPoint(RenderedOrigin, RenderedRotation);
+                    if (FMath::IsNearlyEqual(RenderedRotation.Pitch, Current.Rotation.Pitch, .1) &&
+                        Controller->DeprojectMousePositionToWorld(RayOrigin, Ray))
+                        if (const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, Hill,
+                            {Earthworks.GetData(), size_t(Earthworks.Num())});
+                            Ground && RegimentOrderOverviewCursor(*Ground, Origin, Bounds, RenderedOrigin.Z, Width))
+                            Anchor = *Ground;
+                    SpellCamera.Zoom(Overview, Anchor, HighestGroundZ, Wheel);
+                }
+                SpellCamera.Pan(Overview, Origin, Bounds, Pan, DeltaSeconds);
+                SpellCamera.AdvanceTransition(DeltaSeconds);
+                TacticalView = SpellCamera.View(Overview);
                 bOfficerPresentationDirty |= bWasPersonal != SpellCamera.IsAtPersonalView();
                 if (!SpellCamera.IsAtPersonalView())
                     TacticalView.Location.Z = FMath::Max(TacticalView.Location.Z,
@@ -8090,13 +8927,14 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         }
         if (auto* Blade = OfficerViewBlade.Get())
             Blade->SetVisibility(false);
-        const FVector Pivot = Footing + FVector(0, 0, bMounted ? 207.0 : 143.0);
+        const FVector Pivot = Footing + (bDragon ? FVector(0, 0, 370.0)
+                                                : FVector(0, 0, bMounted ? 207.0 : 143.0));
         const double Follow = bSnapCamera ? 1.0 : 1.0 - FMath::Exp(-18.0 * DeltaSeconds);
         OfficerCameraPivot = FMath::Lerp(OfficerCameraPivot, Pivot, Follow);
         OfficerCameraZoom = FMath::Lerp(OfficerCameraZoom, OfficerCameraDistance, Follow);
         const double Far = FMath::SmoothStep(650.0, 2700.0, OfficerCameraZoom);
         const FRotator Orbit(FMath::Lerp(Rotation.Pitch, FMath::Min(Rotation.Pitch, -30.0), Far), Rotation.Yaw, 0.0);
-        const FVector Shoulder = FRotationMatrix(Orbit).GetScaledAxis(EAxis::Y) *
+        const FVector Shoulder = bDragon ? FVector::ZeroVector : FRotationMatrix(Orbit).GetScaledAxis(EAxis::Y) *
             (OfficerShoulderOffsetCm * (1.0 - Far));
         const FVector Focus = OfficerCameraPivot + Shoulder;
         FVector Wanted = Focus - Orbit.Vector() * (OfficerCameraZoom + (bMounted ? 80.0 : 0.0));
@@ -8368,7 +9206,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                             Cast->last_roll_is_resistance ? LOCTEXT("MagicRollDefender", "Бросок цели") : LOCTEXT("MagicRollCaster", "Бросок мага"),
                             FText::AsNumber(Cast->last_die == 6 ? 6 : 20), FText::AsNumber(Cast->last_roll))
                         : bCancelled ? FText::GetEmpty() : LOCTEXT("MagicCastCenterNoRoll", "Без броска");
-                    Session->MagicCastResultEnd = FPlatformTime::Seconds() + 3.5;
+                    Session->MagicCastResultEnd = Cast->spell == battle::SpellKind::BookGraveWingedDemon && Event.hit
+                        ? 0. : FPlatformTime::Seconds() + 3.5;
                     if (bCancelled)
                     {
                         ShowOfficerNotice(LOCTEXT("SpellCancelled", "Заклинание прервано. Проверьте дальность до цели."));
@@ -8483,6 +9322,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         if (Session->MissionProgress)
         {
             Session->MissionProgress->Update(Simulation, OfficerCommandsOpen());
+            if (StepOutcome.outcome == battle::BattleOutcome::Running &&
+                Simulation.outcome != battle::BattleOutcome::Running)
+                battle::ExpireTimeReturns(Simulation);
             if (Session->MissionProgress->ReinforcementsArrivedAt(Simulation.tick))
             {
                 HudState.BlueStarting += Session->MissionProgress->ArrivedFigureCount(0);
@@ -8706,8 +9548,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 return (Pulse.RaisedUnit && PreviousAge < RegimentMagicEffects::DurationTicks) || PreviousAge < 0.;
             });
         Session->Notices.Expire(GetBattleNoticeTick());
-        // Sample the final upright pose before PresentEffects retires the raise pulse.
-        if (bSpellPoseFrame)
+        // Finish the demon's impact and the raise animation even after the battle ends.
+        const bool bResampleFigures = bSpellPoseFrame || Session->HasDemonDeathsReady();
+        if (bResampleFigures)
         {
             if (!PresentFrame())
                 return;
@@ -8715,7 +9558,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         else if (bLingeringEffects)
             if (const auto* Controller = GetWorld()->GetFirstPlayerController())
                 Session->PresentEffects(*this, GetBattleOrigin(), PlayerPresentationCamera(Controller, true), OfficerCamera.IsValid());
-        if (!bSpellPoseFrame && !bSimulationFrame && !bCameraFrame && Session->HasFallen())
+        if (!bResampleFigures && !bSimulationFrame && !bCameraFrame && Session->HasFallen())
             Session->PresentFallen(*this, nullptr, GetBattleOrigin(),
                 FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
                 FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get(), FigurePartMaterial.Get());
@@ -8803,6 +9646,7 @@ bool ARegimentBattleField::PresentFrame()
     const bool bCacheLocations = !bAllRich && !Session->bPerfBaselinePresentation;
     const bool bTrainingInfantry = Mission && Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry;
     constexpr battle::RegimentId PracticeTargets{MissionRegimentsPerTeam + 1};
+    Session->ReleaseDemonDeathsAtContact(bTrainingInfantry);
     const auto HiddenOfficer = OfficerCamera.IsValid() && OfficerHudState.bFirstPerson && !IsOfficerTacticalOverview()
         ? Simulation.controlled : battle::UnitId{};
     if (bCacheLocations)
@@ -8811,12 +9655,17 @@ bool ARegimentBattleField::PresentFrame()
         Entry.Value.Reset();
     for (auto& Entry : Session->PlatformIdle)
         Entry.Value.Reset();
+    for (auto& Entry : Session->FantasyCreatures)
+        Entry.Value.Reset();
+    for (auto& Entry : Session->FantasyCrews)
+        Entry.Value.Reset();
     for (auto& Vehicle : Session->FieldGunTrain)
         Vehicle.Reset();
     for (auto& Vehicle : Session->FieldGunTrainIdle)
         Vehicle.Reset();
     Session->LightGunCarriage.Reset();
     Session->LightGunCrew.Reset();
+    Session->TimeSkiff.Reset();
     for (auto& Entry : Session->AncientShields)
         Entry.Value.Reset();
     for (auto& Entry : Session->Instruments)
@@ -8870,7 +9719,7 @@ bool ARegimentBattleField::PresentFrame()
         for (int32 Index = 0; Index < int32(Simulation.units.size()); ++Index)
         {
             const auto& Unit = Simulation.units[Index];
-            if (!Unit.alive)
+            if (!Unit.alive && !Session->PendingDemonDeaths.Contains(Unit.id.value))
                 continue;
             const bool bControlled = CameraUnit == Unit.id;
             const FVector Ground = Session->WorldLocation(Unit.pose.position, Origin);
@@ -8884,8 +9733,9 @@ bool ARegimentBattleField::PresentFrame()
                 const FQuat Facing(FVector::UpVector, Unit.pose.yaw);
                 const double RecoilPadding = Unit.platform == battle::BattlePlatform::FieldGun
                     ? (Unit.field_gun_class == battle::FieldGunClass::Light ? 330.0 : RegimentFieldGun::MaxRecoilCm) : 0.0;
+                const double CrewPadding = Session->FantasyCrew(Unit, battle::UnitTeam(Simulation, Unit)) ? 115.0 : 0.0;
                 Session->VisibleUnits[Index] = bControlled || Camera.Sees(
-                    Ground + Facing.RotateVector(Bounds.Origin), Bounds.SphereRadius + RecoilPadding);
+                    Ground + Facing.RotateVector(Bounds.Origin), Bounds.SphereRadius + RecoilPadding + CrewPadding);
                 continue;
             }
             const auto Command = Session->CommandFigure(Unit.id);
@@ -8893,7 +9743,7 @@ bool ARegimentBattleField::PresentFrame()
             const FVector Center = Ground + FVector(0, 0, bTall ? 150.0 : 105.0);
             const auto* Previous = Session->Units.Find(Unit.id.value);
             const bool bAlreadyRich = Previous && Previous->Figure.IsValid();
-            const float Radius = (bAlreadyRich ? 300.f : 225.f) + (bTall ? 30.f : 0.f);
+            const float Radius = Unit.time_skiff ? 440.f : (bAlreadyRich ? 300.f : 225.f) + (bTall ? 30.f : 0.f);
             if (!bControlled && !Camera.Sees(Center, Radius))
                 continue;
 
@@ -8902,7 +9752,7 @@ bool ARegimentBattleField::PresentFrame()
                 : FVector::DistSquared(Center, DetailOrigin);
             const bool bCloseEscort = bOfficerView && DistanceSquared < FMath::Square(2200.0) &&
                 Session->OfficerMotion.Contains(Unit.id.value);
-            const auto Priority = bControlled ? ERegimentLodPriority::Controlled : bCloseEscort
+            const auto Priority = bControlled ? ERegimentLodPriority::Controlled : bCloseEscort || Unit.time_skiff
                 ? ERegimentLodPriority::Escort : FigurePriority(Command);
             const double NearDistance = RegimentRichFigureDistance(FigureCount, Priority);
             const double Limit = bAlreadyRich ? NearDistance * 1.19 : NearDistance;
@@ -8952,10 +9802,10 @@ bool ARegimentBattleField::PresentFrame()
         if (bTrainingInfantry && Session->MissionProgress && Session->MissionProgress->HidesRegiment(Unit.regiment))
             continue;
         const uint64 Id = Unit.id.value;
-        auto* Motion = Session->OfficerMotion.IsEmpty() ? nullptr : Session->OfficerMotion.Find(Id);
+        auto* Motion = Unit.time_skiff && Unit.alive ? &Session->OfficerMotion.FindOrAdd(Id) : Session->OfficerMotion.Find(Id);
         const bool bBlue = battle::UnitTeam(Simulation, Unit) == 0;
         const bool bTrainingTarget = bTrainingInfantry && Unit.regiment == PracticeTargets;
-        if (!Unit.alive)
+        if (!Unit.alive && !Session->PendingDemonDeaths.Contains(Id))
         {
             FUnitView Removed;
             if (Session->Units.RemoveAndCopyValue(Id, Removed))
@@ -8964,6 +9814,11 @@ bool ARegimentBattleField::PresentFrame()
                 {
                     Mass.Defer().DestroyEntity(Removed.Entity);
                     bHasLifecycleCommands = true;
+                }
+                if (auto* Deck = Removed.Skiff.Get())
+                {
+                    Deck->DestroyComponent();
+                    Removed.Skiff.Reset();
                 }
                 if (!Session->FallenArchive.IsEnabled() && Removed.Death && Removed.Figure.IsValid() &&
                     (bAllRich || Session->Fallen.Num() < RichFallenLimit))
@@ -8979,7 +9834,8 @@ bool ARegimentBattleField::PresentFrame()
                 else
                 {
                     if (!bTrainingTarget && Removed.Death &&
-                        (!Session->FallenArchive.IsEnabled() || Unit.platform != battle::BattlePlatform::None))
+                        (!Session->FallenArchive.IsEnabled() || Unit.platform != battle::BattlePlatform::None ||
+                            Session->FantasyCreature(Unit)))
                         Session->AddFallenProxy(*this, TimberMaterial ? TimberMaterial->GetMaterial() : nullptr,
                             bBlue ? 0 : 1, Index, Removed, Origin);
                     Removed.DestroyFigure();
@@ -8989,10 +9845,8 @@ bool ARegimentBattleField::PresentFrame()
             continue;
         }
 
-        if (bBlue)
-            ++BlueAlive;
-        else
-            ++OrangeAlive;
+        if (Unit.alive)
+            ++(bBlue ? BlueAlive : OrangeAlive);
         FUnitView& View = Session->Units.FindOrAdd(Id);
         View.bLastDaggerDrawn = Unit.dagger_drawn;
         const auto& Position = Unit.pose.position;
@@ -9052,7 +9906,7 @@ bool ARegimentBattleField::PresentFrame()
             Transform = FTransform(Rotation, Location);
         }
 
-        if (Unit.id == HiddenOfficer)
+        if (Unit.id == HiddenOfficer || battle::IsInTimeCorridor(Simulation, Unit.regiment))
         {
             if (View.Figure.IsValid())
                 View.ReleaseRichFigure();
@@ -9122,12 +9976,54 @@ bool ARegimentBattleField::PresentFrame()
                         const double Recoil = RegimentFieldGun::RecoilAt(double(DisplayTick - Shot->StartTick));
                         ModelPose.AddToTranslation(-Rotation.GetForwardVector() * Recoil);
                     }
-                const bool bAncientShot = !Simulation.siege_segments.empty() && IsAncientArtillery(Unit.platform) &&
+                const auto Creature = Session->FantasyCreature(Unit);
+                const bool bAimModel = Creature || (!Simulation.siege_segments.empty() && IsAncientArtillery(Unit.platform));
+                const bool bAncientShot = bAimModel &&
                     FigureAttack && FigureAttack->bProjectile && DisplayTick >= FigureAttack->StartTick &&
                     DisplayTick <= FigureAttack->ProjectileImpactTick;
                 if (bAncientShot)
                     ModelPose.SetRotation(AncientArtilleryFacing(Location, FigureAttack->Target, Unit.pose.yaw));
-                auto* IdleModel = !bLight && IdleBreath && !bAncientShot ? Session->PlatformIdle.Find(Unit.platform) : nullptr;
+                if (Creature)
+                {
+                    FRegimentCreatureMotion CreatureMotion;
+                    CreatureMotion.Phase = IdleSeconds * 5.2 + View.IdlePhase;
+                    CreatureMotion.Flight = FMath::SmoothStep(.05, 2.8, double(Position.z));
+                    CreatureMotion.Walk = View.bIdleWalking ? 1. - CreatureMotion.Flight : 0.;
+                    if (FigureAttack && DisplayTick >= FigureAttack->StartTick)
+                    {
+                        const double Age = double(DisplayTick - FigureAttack->StartTick);
+                        if (FigureAttack->bProjectile)
+                            CreatureMotion.ShotAge = Age * FRegimentBattlePlayback::StepSeconds;
+                        else
+                        {
+                            const double Windup = FMath::Max(1., double(FigureAttack->MeleeImpactTick) - double(FigureAttack->StartTick));
+                            CreatureMotion.StrikePhase = Age <= Windup ? .5 * Age / Windup :
+                                FMath::Min(1., .5 + (Age - Windup) / 12.);
+                        }
+                    }
+                    Session->FantasyCreatures.FindChecked(*Creature).AddPose(Side, *Creature, CreatureMotion, ModelPose);
+                    ++Proxy;
+                    continue;
+                }
+                const auto Crew = Session->FantasyCrew(Unit, Side);
+                if (auto* Personnel = Crew ? Session->FantasyCrews.Find(*Crew) : nullptr)
+                {
+                    const FTransform Stations[] = {
+                        FTransform(FRotator(0, 38, 0), FVector(-127, -79, 0)),
+                        FTransform(FRotator(0, -96, 0), FVector(57, 95, 0)),
+                    };
+                    for (const auto& Station : Stations)
+                    {
+                        auto Pose = Station * ModelPose;
+                        auto Feet = Pose.GetLocation();
+                        if (Position.z < .1f)
+                            Feet.Z = Session->TerrainZAt(Feet, Origin);
+                        Pose.SetLocation(Feet);
+                        Personnel->Batches[Side].Transforms.Add(RegimentStandingFigurePose(Pose, IdleBreath.Get(0.), .018));
+                    }
+                }
+                auto* IdleModel = !Creature && !bLight && IdleBreath && !bAncientShot
+                    ? Session->PlatformIdle.Find(Unit.platform) : nullptr;
                 if (!IdleModel || !IdleModel->AddIdle(Side, ModelPose, *IdleBreath, .018))
                 {
                     if (battle::IsElephant(Unit.platform))
@@ -9274,7 +10170,7 @@ bool ARegimentBattleField::PresentFrame()
         }
         const auto AddProxy = [&]
         {
-            const FTransform ProxyPose = RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
+            const FTransform ProxyPose = Unit.time_skiff ? Transform : RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
             const auto Stretch = ProxyPose.GetScale3D();
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
                 ? (bPegasusFlying ? Session->FlyingProxies : Session->HistoricalProxies).Find(Dress)
@@ -9360,10 +10256,15 @@ bool ARegimentBattleField::PresentFrame()
             {
                 const FVector Grip = ProxyPose.TransformPosition(
                     bOrcChief ? RegimentOrcProxyAxeGrip * (EraScale * Stature) :
+                    Dress == ERegimentHistoricalFigure::ElfSorceress ? FVector(21, 28, 93) * (EraScale * Stature) :
                     (bBareHands ? FVector(19, 29, 93) : FVector(21, bSengokuYumi ? -28 : 28, 94)) * Stature);
-                const auto Pitch = FRotator(bSengokuGun ? 8.0 : bSengokuYumi ? -12.0 : -35.0, 0, 0).Quaternion();
+                const auto Pitch = Dress == ERegimentHistoricalFigure::ElfSorceress
+                    ? FQuat::FindBetweenNormals(FVector::UpVector, RegimentHourglassCarryAxis())
+                    : FRotator(bSengokuGun ? 8.0 : bSengokuYumi ? -12.0 : -35.0, 0, 0).Quaternion();
                 RiggedWeapon->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip, FVector(EraScale * Stature) * Stretch);
             }
+            if (Unit.time_skiff && Session->TimeSkiff.Mesh)
+                Session->TimeSkiff.Batches[Side].Transforms.Add(Transform);
             AddOutfitPart(Sashimono, FTransform(Rotation,
                 ProxyPose.TransformPosition(FVector(bMounted ? MountedTack.Seat.X * MountScale : 0.0, 0, RiderHeight)),
                 FVector(EraScale) * Stretch));
@@ -9441,6 +10342,18 @@ bool ARegimentBattleField::PresentFrame()
                     Figure->SetCastShadow(false);
                 }
                 View.Figure = Figure;
+                if (Unit.time_skiff && Session->TimeSkiff.Mesh)
+                {
+                    auto* Deck = NewFigureComponent<UStaticMeshComponent>(*this, *Figure);
+                    Deck->SetStaticMesh(Session->TimeSkiff.Mesh.Get());
+                    if (Session->TimeSkiff.PaintSlot != INDEX_NONE && FactionMaterials[Side])
+                        Deck->SetMaterial(Session->TimeSkiff.PaintSlot, FactionMaterials[Side].Get());
+                    Deck->SetRelativeTransform(FTransform(FQuat(FVector::UpVector, Rig->GetMeshForwardYaw()),
+                        FVector(0., 0., -View.FeetOffset / View.MeshScale), FVector(1. / View.MeshScale)));
+                    Deck->RegisterComponent();
+                    Deck->SetComponentTickEnabled(false);
+                    View.Skiff = Deck;
+                }
                 if (bHistoricalMount)
                 {
                     View.Mount = NewHistoricalMount(*this, *GetRootComponent(), *HistoricalMount,
@@ -9615,11 +10528,11 @@ bool ARegimentBattleField::PresentFrame()
             const bool bKneelingShot = bKneelingCarry && Attack && Attack->bProjectile;
             constexpr double KneelingShotTicks = RegimentKneelingMusketDurationSeconds / FRegimentBattlePlayback::StepSeconds;
             const bool bClub = bOrcTroll;
-            const bool bTimedMelee = (bPolearm || bClub) && Attack && Attack->MeleeImpactTick != 0;
+            const bool bTimedMelee = (bPolearm || bClub || bOrcChief) && Attack && Attack->MeleeImpactTick != 0;
             const bool bTelegraphTiming = Attack && Attack->TargetId == Simulation.controlled && Attack->MeleeImpactTick != 0;
             const double WindupTicks = bTimedMelee || bTelegraphTiming
                 ? double(Attack->MeleeImpactTick - Attack->StartTick) : 0.0;
-            const double RecoverTicks = bClub ? 12.0 : bTimedMelee ? 7.0 : 5.0;
+            const double RecoverTicks = bClub ? 12.0 : bOrcChief ? 5.0 : bTimedMelee ? 7.0 : 5.0;
             const double AttackDuration = WindupTicks > 0.0
                 ? WindupTicks + RecoverTicks : bKneelingShot ? KneelingShotTicks : AttackPoseTicks;
             const bool bRecentAttack = Attack && Simulation.tick - Attack->StartTick < AttackDuration;
@@ -9666,12 +10579,12 @@ bool ARegimentBattleField::PresentFrame()
             const double Distance = FVector::Dist2D(Location, View.LastLocation);
             View.LastLocation = Location;
             const bool bControlled = Simulation.controlled == Unit.id;
-            const bool bAirborne = Unit.jump_started_tick != 0;
+            const bool bAirborne = !Unit.time_skiff && Unit.jump_started_tick != 0;
             const bool bParrying = Simulation.tick < Unit.parry_until;
             const bool bKneelingPreparing = bKneelingCarry && Unit.kneeling_fire_tick &&
                 Simulation.tick <= Unit.kneeling_fire_tick && !bAirborne && !bParrying;
             const double FullGaitSpeed = bControlled || bMounted ? FMath::Max(170.0, Unit.speed * 90.0) : 170.0;
-            const float Gait = FrameSeconds > 0.0 && !bAirborne
+            const float Gait = FrameSeconds > 0.0 && !bAirborne && !Unit.time_skiff
                 ? FMath::Clamp(float(Distance / FrameSeconds / FullGaitSpeed), 0.f, 1.f) : 0.f;
             const double StrideLength = bClub ? 130.0 * EraScale * Stature : 130.0;
             View.StridePhase = FMath::Fmod(View.StridePhase + float(Distance * (2.0 * PI / StrideLength)), 2.0f * UE_PI);
@@ -9771,7 +10684,10 @@ bool ARegimentBattleField::PresentFrame()
             }
             if (bParrying)
                 DesiredFacing = FMath::RadiansToDegrees(double(Unit.parry_yaw));
-            View.Facing = FMath::FixedTurn(View.Facing, DesiredFacing, FrameSeconds * (bMounted ? 180.0 : 450.0));
+            const bool bRingMage = RegimentFantasyMageFigure(Dress) && Regiment &&
+                battle::IsIntactMagicCircleRegiment(Simulation, *Regiment);
+            View.Facing = bRingMage ? FMath::RadiansToDegrees(double(Unit.pose.yaw))
+                : FMath::FixedTurn(View.Facing, DesiredFacing, FrameSeconds * (bMounted ? 180.0 : 450.0));
             const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running ? View.HitWeight(Simulation.tick) : 0.0;
             const auto* Finishing = Preparing ? nullptr : Session->MagicPulses.FindByPredicate([&](const FRegimentMagicPulse& Pulse)
             {
@@ -9829,6 +10745,13 @@ bool ARegimentBattleField::PresentFrame()
                 const bool bBowPose = bBow && !bHeldLoose && !bSengokuGun && !bGunSwing && !bKneelingCarry;
                 FRegimentFigureMotion Pose{ View.StridePhase, Gait, AttackPhase, bBowPose,
                     bMounted, bThrust, bAirborne, bParrying, Windup };
+                Pose.bElfTimeSorceress = Dress == ERegimentHistoricalFigure::ElfSorceress;
+                Pose.bGreatsword = Dress == ERegimentHistoricalFigure::BerserkerGreatsword && !bDagger;
+                if (Unit.time_skiff)
+                {
+                    Pose.GaitWeight = 0.f;
+                    Pose.bAirborne = false;
+                }
                 if (bMounted && View.Mount.IsValid())
                     Pose.MountedBoots = Rig->MountedBoots(HorseTransform, FigureTransform, MountedTack.RightAnkle);
                 if (bCastGesture)
@@ -9840,6 +10763,8 @@ bool ARegimentBattleField::PresentFrame()
                     Pose.CastingHand = Book ? RegimentBookMagic::CastingHand(Book->Gesture, Progress)
                         : RegimentMagicEffects::CastingHand(Spell, Progress);
                     Pose.CastWeight = FMath::SmoothStep(0., .18, Progress);
+                    if (Pose.bElfTimeSorceress)
+                        Pose.CastWeight *= 1. - FMath::SmoothStep(.67, 1., Progress);
                     Pose.bCastingWithStaff = bRiggedWeapon && RegimentFantasyMageFigure(Dress);
                 }
                 Pose.IdleSway = Idle.Sway;
@@ -10040,8 +10965,10 @@ bool ARegimentBattleField::PresentFrame()
                 PresentPart(CostumeFace, HeadPose, FigurePose, false, &View.Appearance.Skin);
             }
             PresentPart(Headgear, RegimentEraHeadgearPose(HeadPose), FigurePose);
-            PresentPart(Sashimono, Dressed, FigurePose);
-            PresentPart(CommandKit, Dressed, FigurePose);
+            const FTransform TorsoPose = View.Anchors
+                ? (Dressed.GetRelativeTransform(FigurePose) * View.Anchors->At(ERegimentFigureAnchor::Torso)) * FigurePose : Dressed;
+            PresentPart(Sashimono, TorsoPose, FigurePose);
+            PresentPart(CommandKit, TorsoPose, FigurePose);
             if (Horse && !bHistoricalMount && Tack)
             {
                 const auto MountPose = bInterpolated ? Motion->Mount : Horse->GetComponentTransform();
@@ -10091,6 +11018,10 @@ bool ARegimentBattleField::PresentFrame()
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->PlatformIdle)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    for (auto& Entry : Session->FantasyCreatures)
+        Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    for (auto& Entry : Session->FantasyCrews)
+        Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->StageSupplyWagons(Origin, bAllRich ? nullptr : &Session->LastPresentationCamera, ProxyIdleSeconds);
     for (auto& Vehicle : Session->FieldGunTrain)
         Vehicle.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
@@ -10098,6 +11029,7 @@ bool ARegimentBattleField::PresentFrame()
         Vehicle.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->LightGunCarriage.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->LightGunCrew.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    Session->TimeSkiff.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->AncientShields)
         Entry.Value.Present(*this, *GetRootComponent(),
             Session->ShieldPaint[0] ? Session->ShieldPaint[0].Get() : FactionMaterials[0].Get(),
@@ -10312,6 +11244,10 @@ void ARegimentBattleField::ClearBattle()
             Entry.Value.Destroy();
         for (const auto& Entry : Session->PlatformIdle)
             Entry.Value.Destroy();
+        for (const auto& Entry : Session->FantasyCreatures)
+            Entry.Value.Destroy();
+        for (const auto& Entry : Session->FantasyCrews)
+            Entry.Value.Destroy();
         for (const auto& Vehicle : Session->FieldGunTrain)
             Vehicle.Destroy();
         for (const auto& Vehicle : Session->FieldGunTrainIdle)
@@ -10358,6 +11294,9 @@ void ARegimentBattleField::ClearBattle()
             Javelins->DestroyComponent();
         if (auto* Arcane = Session->ArcaneVisuals.Get())
             Arcane->DestroyComponent();
+        for (const auto& Breath : Session->DragonBreathVisuals)
+            if (auto* Component = Breath.Get())
+                Component->DestroyComponent();
         for (const auto& Mesh : Session->MagicRingMeshes)
             if (auto* Component = Mesh.Get())
                 Component->DestroyComponent();

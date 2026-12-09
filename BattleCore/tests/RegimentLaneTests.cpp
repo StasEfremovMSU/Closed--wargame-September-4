@@ -553,8 +553,14 @@ TEST_CASE("navigation.a_player_march_reaches_the_enemy_that_enters_its_destinati
 
     intercept.point.y = -6.f;
     REQUIRE(SubmitOrder(world, intercept) == Status::Ok);
-    for (int tick = 0; tick < 140; ++tick)
+    unsigned passing_shocks = 0;
+    for (int tick = 0; tick < 140; ++tick) {
         REQUIRE(Step(world, {}, {}, navigation));
+        passing_shocks += unsigned(std::ranges::count_if(world.events, [&](const BattleEvent &event) {
+            return event.kind == EventKind::DirectionalMeleeShock && event.regiment == marching.id;
+        }));
+    }
+    CHECK(passing_shocks == 0);
     CHECK(Distance(marching.pose.position, march.point) < .01f);
     CHECK(marching.order->status == OrderStatus::Completed);
 }

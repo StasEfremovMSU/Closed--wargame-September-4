@@ -360,11 +360,9 @@ TEST_CASE("combat.magic_ai_ring_members_face_the_center_at_spawn_and_during_form
     auto built = CreateWorld(scenario, 42);
     REQUIRE(built);
     auto &world = built.value;
-    const auto check_ring = [&](RegimentId id, UnitId controlled = {}) {
+    const auto check_ring = [&](RegimentId id) {
         const auto &ring = *FindRegiment(world, id);
         for (auto member : ring.units) {
-            if (member == controlled)
-                continue;
             const auto &mage = *FindUnit(world, member);
             CAPTURE(member.value);
             const auto inward = ring.pose.position - mage.pose.position;
@@ -395,11 +393,13 @@ TEST_CASE("combat.magic_ai_ring_members_face_the_center_at_spawn_and_during_form
     const CommandEnvelope input{world.tick, 1, movement};
     FlatNavigationService nav;
     REQUIRE(Step(world, {&input, 1}, {}, nav));
-    const auto before = FindRegiment(world, {1})->pose.position.x;
+    const auto before = FindRegiment(world, {1})->pose.position;
     Advance(world, 20);
-    CHECK(FindRegiment(world, {1})->pose.position.x > before + 1.f);
-    CHECK(std::abs(FindUnit(world, {1})->pose.yaw) < .001f);
-    check_ring({1}, {1});
+    const auto after = FindRegiment(world, {1})->pose.position;
+    CHECK(after.x > before.x + 1.f);
+    CHECK(after.y == doctest::Approx(before.y));
+    CHECK(FindUnit(world, {1})->desired_velocity == movement.velocity);
+    check_ring({1});
 }
 
 
@@ -425,4 +425,68 @@ TEST_CASE("combat.magic_ai_uses_power_ring_range_beyond_single_mage_contact") {
     CHECK(cast->spell == SpellKind::FireBolt);
     CHECK(cast->target == RegimentId{2});
     CHECK(CastBy(world, {11}) == nullptr);
+}
+
+TEST_CASE("combat.magic_ai_grave_uses_winged_demon_before_approaching") {
+    auto scenario = test::Duel(3);
+    scenario.rules.automatic_magic = true;
+    const auto base_range = FindSpellSpec(SpellKind::BookGraveWingedDemon)->range_m;
+    AddMage(scenario, 7, MagicSchool::Grave, 4.f - base_range);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto *mage = FindUnit(world, {7});
+    mage->magic_mana_adjustment = 2;
+    const auto origin = mage->pose.position;
+    Advance(world, 8);
+    const auto *cast = CastBy(world, {7});
+    REQUIRE(cast);
+    CHECK(cast->spell == SpellKind::BookGraveWingedDemon);
+    CHECK(cast->range_bonus_m == 10.f);
+    CHECK(mage->pose.position == origin);
+}
+
+TEST_CASE("combat.magic_ai_grave_picks_an_independent_enemy_commander") {
+    auto scenario = test::Duel(3);
+    scenario.rules.automatic_magic = true;
+    AddMage(scenario, 7, MagicSchool::Grave, -34.f);
+    AddMage(scenario, 8, MagicSchool::None, 2.f);
+    scenario.units.back().independent_team = 1;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FindUnit(world, {7})->magic_mana_adjustment = 2;
+    Advance(world, 8);
+    const auto *cast = CastBy(world, {7});
+    REQUIRE(cast);
+    CHECK(cast->spell == SpellKind::BookGraveWingedDemon);
+    CHECK(cast->selected_unit == UnitId{8});
+    CHECK(cast->range_bonus_m == 0.f);
+    const Tick due = cast->due_tick;
+    Advance(world, int(due - world.tick));
+    CHECK_FALSE(FindUnit(world, {8})->alive);
+    const auto resolved = std::ranges::find(world.events, EventKind::SpellResolved, &BattleEvent::kind);
+    REQUIRE(resolved != world.events.end());
+    CHECK(resolved->target == UnitId{8});
+    CHECK(resolved->aim_point == FindUnit(world, {8})->pose.position);
+}
+
+TEST_CASE("combat.magic_ai_grave_buffs_allied_archers_before_approaching") {
+    auto scenario = test::Duel(3);
+    scenario.rules.automatic_magic = true;
+    auto &archer = scenario.units.front();
+    archer.archer = true;
+    archer.ranged_weapon = RangedWeapon::Bow;
+    archer.weapon.range = 40.f;
+    AddMage(scenario, 7, MagicSchool::Grave, -43.f);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto origin = FindUnit(world, {7})->pose.position;
+    Advance(world, 8);
+    const auto *cast = CastBy(world, {7});
+    REQUIRE(cast);
+    CHECK(cast->spell == SpellKind::BookGravePoisonWeapon);
+    CHECK(cast->target == RegimentId{1});
+    CHECK(FindUnit(world, {7})->pose.position == origin);
 }

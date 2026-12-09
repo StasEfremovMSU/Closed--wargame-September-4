@@ -57,6 +57,23 @@ struct FMissionRosterEntry
     FMissionRosterEntry(int32 InSwords, int32 InArchers, int32 InSpearmen = 0)
         : Swords(InSwords), Archers(InArchers), Spearmen(InSpearmen) {}
 
+    bool IsDragon() const
+    {
+        return Platform == battle::BattlePlatform::None && !bCavalry &&
+            (InfantryProfile == TEXT("fire_dragon") || InfantryProfile == TEXT("ice_dragon"));
+    }
+
+    bool IsSoloFigure() const
+    {
+        if (Platform == battle::BattlePlatform::Catapult && FactionOverride == TEXT("orcs"))
+            return true;
+        if (Platform != battle::BattlePlatform::None || bCavalry)
+            return false;
+        return IsDragon() || InfantryProfile == TEXT("berserker_dual_swords") ||
+            InfantryProfile == TEXT("berserker_sword_shield") || InfantryProfile == TEXT("berserker_dual_axes") ||
+            InfantryProfile == TEXT("berserker_axe_shield") || InfantryProfile == TEXT("berserker_greatsword");
+    }
+
     FMissionRosterEntry Clamped() const
     {
         auto Entry = *this;
@@ -70,7 +87,7 @@ struct FMissionRosterEntry
             Entry.MountedProfile.Reset();
             Entry.RangedClass = ERegimentRangedClass::FactionDefault;
             Entry.InfantryProfile.Reset();
-            Entry.PlatformCount = FMath::Clamp(PlatformCount, 1, MissionMaxPlatforms);
+            Entry.PlatformCount = IsSoloFigure() ? 1 : FMath::Clamp(PlatformCount, 1, MissionMaxPlatforms);
             return Entry;
         }
         Entry.Platform = battle::BattlePlatform::None;
@@ -80,6 +97,13 @@ struct FMissionRosterEntry
             Entry.Swords = Entry.Archers = Entry.Spearmen = 0;
             Entry.Mounted = FMath::Clamp(Mounted, 0, MissionMaxSpecialists);
             Entry.InfantryProfile.Reset();
+            return Entry;
+        }
+        if (IsSoloFigure())
+        {
+            Entry.Swords = 1;
+            Entry.Archers = Entry.Spearmen = Entry.Mounted = 0;
+            Entry.MountedProfile.Reset();
             return Entry;
         }
         Entry.Swords = FMath::Clamp(Swords, 0, MissionMaxSwords);
@@ -99,6 +123,8 @@ struct FMissionRosterEntry
 
     int32 CommandStaffCount() const
     {
+        if (IsSoloFigure())
+            return 0;
         if (HasZombieNecromancer())
             return 1;
         return MissionCommandStaffCount - (battle::IsSiegeEngine(Platform) ? 1 : 0);

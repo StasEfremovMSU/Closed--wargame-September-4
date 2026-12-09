@@ -893,6 +893,7 @@ battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId)
 namespace
 {
 constexpr uint64 MagicPickerFlag = uint64(1) << 63;
+constexpr uint64 DragonPickerFlag = uint64(1) << 62;
 }
 
 uint64 MagicPickerNode(battle::UnitId Caster)
@@ -900,8 +901,18 @@ uint64 MagicPickerNode(battle::UnitId Caster)
     return MagicPickerFlag | Caster.value;
 }
 
+uint64 DragonPickerNode(battle::UnitId Dragon)
+{
+    return DragonPickerFlag | Dragon.value;
+}
+
 battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId)
 {
+    if ((NodeId & (MagicPickerFlag | DragonPickerFlag)) == DragonPickerFlag)
+    {
+        const auto* Dragon = LivingBlueUnit(World, {NodeId & ~DragonPickerFlag});
+        return Dragon && Dragon->dragon_body_wound_limit ? Dragon->id : battle::UnitId{};
+    }
     if (!(NodeId & MagicPickerFlag))
         return FindOfficer(World, NodeId);
     const battle::UnitId Caster{NodeId & ~MagicPickerFlag};
@@ -1991,9 +2002,12 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
-    if (!Officer || !OfficerRecord(World, Officer->id) || !std::isfinite(AimYaw))
+    if (!Officer || (!Officer->dragon_body_wound_limit && !OfficerRecord(World, Officer->id)) || !std::isfinite(AimYaw))
         return {};
-    const float Range = Officer->weapon.range;
+    float Range = Officer->weapon.range;
+    if (Officer->dragon_body_wound_limit && Officer->pose.position.z <= battle::FlightHeight(battle::FlightAltitude::Low) &&
+        Officer->ranged_attack && Officer->ammunition_remaining)
+        Range = std::max(Range, Officer->ranged_attack->range);
     if (Range <= 0.f)
         return {};
     const auto Forward = battle::Forward(AimYaw);

@@ -623,6 +623,16 @@ bool InDaykanOuterCurtain(const MarchFortress &fort, Vec3 point, float clearance
         (point.x <= -5.f * scale - clearance || point.y <= 15.f * scale - clearance);
 }
 
+std::vector<Vec3> MarchFortressRallyFlags(const MarchFortress &fort) {
+    if (!fort.castle_town)
+        return {fort.center};
+    const float scale = fort.wall_half_thickness / .8f;
+    // Daykan's keep occupies the geometric centre of the inner enclosure.
+    // The flags stand on the open inner parade ground and the outer west road.
+    return {fort.center + Vec3{8.5f * scale, 9.5f * scale, 0.f},
+            {-29.f * scale, -20.f * scale, fort.center.z}};
+}
+
 std::span<const MarchFortressDeck> MarchAuxiliaryFortressDecks(const MarchFortress &fort) {
     using Kind = MarchFortressDeckKind;
     static constexpr MarchFortressDeck keep[] = {

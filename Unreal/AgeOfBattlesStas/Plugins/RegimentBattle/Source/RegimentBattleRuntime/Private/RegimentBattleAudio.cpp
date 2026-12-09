@@ -131,11 +131,14 @@ constexpr FCue Cues[] = {
     {TEXT("casualty_voice"), EBus::Combat, .32f, 14, 2, 650., Close,
         {TEXT("Combat/Casualty_Voice_01"), TEXT("Combat/Casualty_Voice_02"), TEXT("Combat/Casualty_Voice_03")}},
     {TEXT("magic_ring_wind"), EBus::Combat, .43f, 0, 1, 0., MagicRing, {}},
-    {TEXT("spell_invocation"), EBus::Combat, .275f, 12, 2, 360., Field, {}},
+    {TEXT("spell_invocation"), EBus::Combat, .145f, 12, 2, 360., Field, {}},
     {TEXT("spell_release"), EBus::Combat, .46f, 7, 2, 260., Field, {}},
     {TEXT("spell_resisted"), EBus::Combat, .42f, 7, 2, 260., Field, {}},
     {TEXT("spell_fire"), EBus::Combat, .76f, 9, 2, 330., Field, {}},
     {TEXT("spell_tornado"), EBus::Combat, .82f, 9, 2, 450., Field, {}},
+    {TEXT("siege_stone_impact"), EBus::Combat, .59f, 9, 2, 450., Field, {}},
+    {TEXT("siege_wood_impact"), EBus::Combat, .47f, 9, 2, 450., Field,
+        {TEXT("Siege/Wood_Resonance_01"), TEXT("Siege/Wood_Resonance_02")}},
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -336,6 +339,33 @@ TArray<int16> GenerateSpellCue(ERegimentSound Cue, uint32 Variation)
     return Data;
 }
 
+TArray<int16> GenerateStoneImpact(uint32 Seed)
+{
+    // A short body impact followed by a faster-decaying grit transient.
+    constexpr float Duration = .28f;
+    TArray<int16> Data;
+    Data.SetNumUninitialized(FMath::RoundToInt(SignalSampleRate * Duration));
+    FRandomStream Random(int32(Seed & 0x7fffffffu));
+    const float Resonance = 72.f + 13.f * Random.GetFraction();
+    float Body = 0.f;
+    float Previous = 0.f;
+    for (int32 Index = 0; Index < Data.Num(); ++Index)
+    {
+        const float Time = float(Index) / SignalSampleRate;
+        const float Noise = Random.FRandRange(-1.f, 1.f);
+        Body += .11f * (Noise - Body);
+        const float Grit = Noise - Previous;
+        Previous = Noise;
+        const float Thud = (.62f * FMath::Sin(2.f * PI * Resonance * Time) + .52f * Body) *
+            FMath::Exp(-22.f * Time);
+        const float Crack = .34f * Grit * FMath::Exp(-85.f * Time);
+        const float Edge = FMath::SmoothStep(0.f, .002f, Time) *
+            (1.f - FMath::SmoothStep(.18f, Duration - 1.f / SignalSampleRate, Time));
+        Data[Index] = int16(FMath::RoundToInt(FMath::Clamp((Thud + Crack) * Edge, -.96f, .96f) * 32767.f));
+    }
+    return Data;
+}
+
 USoundWaveProcedural* CreateProceduralWave(UWorld& World, const TArray<int16>& Data)
 {
     if (Data.IsEmpty())
@@ -369,6 +399,20 @@ ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerR
     if (Unit.platform == battle::BattlePlatform::FieldGun)
         return Unit.field_gun_class == battle::FieldGunClass::Light ? ERegimentSound::SixPounder : ERegimentSound::TwelvePounder;
     return bBakerRifles ? ERegimentSound::BakerRifle : ERegimentSound::FlintlockMusket;
+}
+
+TOptional<ERegimentSound> RegimentSiegeImpactSound(const battle::World& World, const battle::BattleEvent& Event)
+{
+    using battle::EventKind;
+    if (!Event.aim_point || Event.amount <= 0.f)
+        return {};
+    if (Event.kind == EventKind::Hit && Event.siege_tower)
+        return ERegimentSound::SiegeWoodImpact;
+    if (Event.kind != EventKind::SiegeDamaged || !Event.siege_segment ||
+        Event.siege_segment > World.scenario.siege_segments.size())
+        return {};
+    return World.scenario.siege_segments[Event.siege_segment - 1].kind == battle::SiegeSegmentKind::Wall
+        ? ERegimentSound::SiegeStoneImpact : ERegimentSound::SiegeWoodImpact;
 }
 
 FRegimentBattleAudio::FRegimentBattleAudio() = default;
@@ -558,7 +602,8 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     const auto& Variants = Samples[Index];
     const bool bRingWind = Sound == ERegimentSound::MagicRingWind;
     const bool bSpellCue = IsProceduralSpellCue(Sound);
-    const bool bGenerated = bRingWind || bSpellCue || Cue.Tone != ESignalTone::None;
+    const bool bStoneImpact = Sound == ERegimentSound::SiegeStoneImpact;
+    const bool bGenerated = bRingWind || bSpellCue || bStoneImpact || Cue.Tone != ESignalTone::None;
     if (Variants.IsEmpty() && !bGenerated)
         return;
 
@@ -626,6 +671,8 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
         Wave = CreateProceduralWave(World, GenerateRingWind(Phase));
     else if (bSpellCue)
         Wave = CreateProceduralWave(World, GenerateSpellCue(Sound, Choice));
+    else if (bStoneImpact)
+        Wave = CreateProceduralWave(World, GenerateStoneImpact(Choice));
     else if (bGenerated)
         Wave = CreateProceduralWave(World, GenerateSignal(Cue.Tone));
     else
@@ -887,6 +934,35 @@ bool FRegimentBattleAudioCatalogTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeImpactAudioTest, "RegimentAudio.SiegeImpacts",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeImpactAudioTest::RunTest(const FString&)
+{
+    battle::World World;
+    auto& Wall = World.scenario.siege_segments.emplace_back();
+    Wall.kind = battle::SiegeSegmentKind::Wall;
+    auto& Gate = World.scenario.siege_segments.emplace_back();
+    Gate.kind = battle::SiegeSegmentKind::OuterGate;
+    battle::BattleEvent Impact;
+    Impact.kind = battle::EventKind::SiegeDamaged;
+    Impact.amount = 1.f;
+    Impact.aim_point = battle::Vec3{1.f, 2.f, 3.f};
+    Impact.siege_segment = 1;
+    TestTrue(TEXT("Wall impacts choose stone"), RegimentSiegeImpactSound(World, Impact).Get(ERegimentSound::Count) == ERegimentSound::SiegeStoneImpact);
+    Impact.siege_segment = 2;
+    TestTrue(TEXT("Gate impacts choose wood"),
+        RegimentSiegeImpactSound(World, Impact).Get(ERegimentSound::Count) == ERegimentSound::SiegeWoodImpact);
+    Impact.kind = battle::EventKind::SiegeBreached;
+    TestFalse(TEXT("The breach notification does not repeat the preceding impact"), RegimentSiegeImpactSound(World, Impact).IsSet());
+    Impact.kind = battle::EventKind::Hit;
+    Impact.siege_segment = 0;
+    Impact.siege_tower = 1;
+    TestTrue(TEXT("Siege tower impacts choose wood"),
+        RegimentSiegeImpactSound(World, Impact).Get(ERegimentSound::Count) == ERegimentSound::SiegeWoodImpact);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMagicRingWindTest, "RegimentBattle.Effects.MagicRing.Feedback.Wind",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -919,8 +995,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpellAudioTest, "RegimentAudio.Generat
 bool FRegimentSpellAudioTest::RunTest(const FString&)
 {
     const auto& Invocation = Cues[int32(ERegimentSound::SpellInvocation)];
-    TestTrue(TEXT("Invocation speech plays roughly 8 dB below its original mix gain"),
-        FMath::IsNearlyEqual(Invocation.Gain, .275f, .002f));
+    TestTrue(TEXT("Invocation speech stays below the spell release"),
+        Invocation.Gain <= .16f && Invocation.Gain < Cues[int32(ERegimentSound::SpellRelease)].Gain);
     TArray<TArray<int16>> Signals;
     for (const ERegimentSound Cue : {ERegimentSound::SpellInvocation, ERegimentSound::SpellRelease,
         ERegimentSound::SpellResisted, ERegimentSound::SpellFire, ERegimentSound::SpellTornado})

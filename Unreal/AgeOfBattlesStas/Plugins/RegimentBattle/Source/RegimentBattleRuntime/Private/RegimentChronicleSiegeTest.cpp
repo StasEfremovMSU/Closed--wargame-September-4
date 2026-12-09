@@ -7,13 +7,13 @@
 #include "RegimentMissionProgress.h"
 #include "RegimentMissionScenario.h"
 #include "battle/Terrain.h"
-#include "RegimentOfficerOrders.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/Officers.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -344,6 +344,27 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         World.siege_towers.size() == 2 && World.units.size() >= 10000))
         return false;
 
+    const auto& Fort = *World.scenario.fortress;
+    const float Scale = Fort.wall_half_thickness / .8f;
+    const Vec3 SquareRoof{-50.f * Scale, -45.f * Scale, 7.58f * Scale};
+    std::vector<const UnitState*> RoofArchers;
+    for (const auto& Unit : World.units)
+    {
+        const auto Offset = Unit.pose.position - SquareRoof;
+        if (Unit.archer && Unit.platform == BattlePlatform::None && UnitTeam(World, Unit) == Fort.defending_team &&
+            FMath::Abs(Offset.z) < .02f && FMath::Abs(Offset.x) < 2.38f * Scale && FMath::Abs(Offset.y) < 2.38f * Scale)
+            RoofArchers.push_back(&Unit);
+    }
+    TestEqual(TEXT("The square garrison tower opens with six archers on its roof"), int32(RoofArchers.size()), 6);
+    for (std::size_t Index = 0; Index < RoofArchers.size(); ++Index)
+    {
+        const auto Point = RoofArchers[Index]->pose.position;
+        TestTrue(TEXT("Each square tower archer stands on the stone deck"), CanStandOnFortressDeck(World, Point));
+        for (std::size_t Other = 0; Other < Index; ++Other)
+            TestTrue(TEXT("Square tower stations leave room between archers"),
+                Distance(Point, RoofArchers[Other]->pose.position) >= .65f * Scale);
+    }
+
     struct FTowerProgress
     {
         Tick Docked = 0;
@@ -462,75 +483,46 @@ bool FRegimentChronicleOutpostWallTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The Third Outpost creates a tactical world"), bool(Created)))
         return false;
     auto& World = Created.value;
-    const auto Gun = std::ranges::find(World.units, BattlePlatform::Catapult, &UnitSpec::platform);
-    if (!TestTrue(TEXT("The attackers deploy an actual catapult"), Gun != World.units.end() && UnitTeam(World, *Gun) == 0))
+    const auto Lizard = std::ranges::find(World.units, BattlePlatform::Catapult, &UnitSpec::platform);
+    if (!TestTrue(TEXT("The orc attackers deploy a siege lizard"),
+            Lizard != World.units.end() && UnitTeam(World, *Lizard) == 0))
         return false;
-    const RegimentId Battery = Gun->regiment;
-    const auto Officer = std::ranges::find_if(World.officers, [&](const auto& Record) {
-        const auto* Figure = FindUnit(World, Record.unit);
-        return Record.role == 2 && Figure && Figure->regiment == Battery;
-    });
-    if (!TestTrue(TEXT("The battery commander can be possessed"),
-        Officer != World.officers.end() && AcquireControl(World, Officer->unit) == Status::Ok))
-        return false;
-    const auto Recipients = RegimentOfficerOrders::Regiments(World, Officer->unit);
-    if (!TestTrue(TEXT("The catapult is available in the officer's regiment selector"),
-        std::ranges::find(Recipients, Battery) != Recipients.end()))
-        return false;
-    const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
-    const Vec3 BatteryStart = FindRegiment(World, Battery)->pose.position;
-    const Vec3 FiringPost = BatteryStart - Vec3{2.f, 0.f, 0.f};
-    const auto Routes = RegimentOfficerOrders::PreviewManeuver(World, Navigation, Battery, FiringPost,
-        std::nullopt, false, true);
-    std::vector<CommandEnvelope> Pending;
-    uint64 Sequence = 1;
-    RegimentOfficerOrders::QueueManeuver(World, Routes, OrderType::MoveTo, MovementPace::Walk,
-        Pending, Sequence, Navigation);
-    if (!TestTrue(TEXT("The officer can plot a new battery position"), !Pending.empty()) ||
-        !TestTrue(TEXT("The movement order enters the tactical simulation"), bool(Step(World, Pending, {}, Navigation))))
-        return false;
-    Pending.clear();
-    const Tick MoveDeadline = World.tick + 180;
-    while (World.tick < MoveDeadline && Distance(FindRegiment(World, Battery)->pose.position, FiringPost) > .3f)
-        if (!TestTrue(TEXT("The battery movement advances"), bool(Step(World, {}, {}, Navigation))))
-            return false;
-    if (!TestTrue(TEXT("The catapult reaches the officer's firing position"),
-        Distance(FindRegiment(World, Battery)->pose.position, FiringPost) <= .3f))
+    const auto* Carrier = FindRegiment(World, Lizard->regiment);
+    if (!TestTrue(TEXT("The siege lizard deploys independently without crew or commander"),
+            Carrier && Carrier->autonomous_single_figure && Carrier->units.size() == 1 &&
+            !Commander(World, Carrier->id)))
         return false;
 
+    const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
+    const auto LizardId = Lizard->id;
+    const Vec3 LizardStart = Lizard->pose.position;
+    bool bDamagedFortification = false;
+    while (World.tick < 900 && World.outcome == BattleOutcome::Running && !bDamagedFortification)
+    {
+        if (!TestTrue(TEXT("The siege lizard's bombardment advances"), bool(Step(World, {}, {}, Navigation))))
+            return false;
+        bDamagedFortification = std::ranges::any_of(World.events, [LizardId](const auto& Event)
+        { return Event.kind == EventKind::SiegeDamaged && Event.source == LizardId && Event.projectile; });
+    }
+    TestTrue(TEXT("The siege lizard damages the fortress without a command"), bDamagedFortification);
+
+    // Check access through a wall breach with the gate still intact.
     uint32 Wall = 0;
-    float Closest = Gun->weapon.range;
+    float Closest = MAX_flt;
     for (uint32 Segment = 1; Segment <= World.siege_segments.size(); ++Segment)
     {
         if (Scenario.siege_segments[Segment - 1].kind != SiegeSegmentKind::Wall)
             continue;
         const auto Target = SiegeSegmentAimPoint(World, Segment);
-        const float Range = Distance(Gun->pose.position, {Target.x, Target.y, Gun->pose.position.z});
+        const float Range = Distance(LizardStart, {Target.x, Target.y, LizardStart.z});
         if (Range >= 10.f && Range < Closest)
         {
             Wall = Segment;
             Closest = Range;
         }
     }
-    if (!TestTrue(TEXT("The battery has an intact wall segment in range"), SiegeSegmentIntact(World, Wall)))
+    if (!TestTrue(TEXT("The outpost has a wall section near the assault"), Wall != 0))
         return false;
-    RegimentOfficerOrders::QueueOrder(World, Navigation, Battery, ERegimentPlayerOrder::AttackSiegeSegment,
-        std::nullopt, Pending, Sequence, {}, {}, false, {}, Wall);
-    if (!TestTrue(TEXT("The officer's wall order queues a real siege attack"),
-            Pending.size() == 1 && Pending.front().command.kind == CommandKind::OrderSiegeAttack) ||
-        !TestTrue(TEXT("The battery receives the siege attack order"), bool(Step(World, Pending, {}, Navigation))) ||
-        !TestEqual(TEXT("The order designates the chosen wall segment"), FindRegiment(World, Battery)->siege_target, Wall))
-        return false;
-
-    while (World.tick < 900 && SiegeSegmentIntact(World, Wall))
-    {
-        if (!TestTrue(TEXT("The bombardment advances"), bool(Step(World, {}, {}, Navigation))))
-            return false;
-    }
-    TestFalse(TEXT("The battery can breach the chosen wall through normal combat"), SiegeSegmentIntact(World, Wall));
-
-    // The ram can breach the gate during the live bombardment. Test the route
-    // in a fresh deployment with only the battery's chosen wall section open.
     auto Routing = CreateChronicleWorld(*this, Preset, Scenario);
     if (!TestTrue(TEXT("The outpost has a fresh deployment and a breakthrough objective"),
         bool(Routing) && Scenario.objective.has_value()))

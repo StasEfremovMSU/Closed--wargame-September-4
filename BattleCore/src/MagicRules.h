@@ -10,6 +10,7 @@ inline void FaceMagicCircleCenter(Pose &member, Vec3 center) {
 }
 Status StartMagicCast(World &, const Command &);
 void UpdateAutomaticMagic(World &, std::span<const UnitId> requested);
+bool GraveMagicActionInRange(const World &, const UnitState &);
 class NavigationService;
 void AdvanceAutomaticMagicSupport(World &, float dt, const NavigationService &);
 void ResolveMagicCasts(World &);

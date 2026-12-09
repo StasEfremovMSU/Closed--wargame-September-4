@@ -2,6 +2,10 @@
 #include "Orders.h"
 #include "battle/command/Runtime.h"
 namespace battle {
+struct DragonWounds {
+    bool operator==(const DragonWounds &) const = default;
+    uint8_t head{}, torso{}, forelegs{}, wings{}, tail{};
+};
 struct UnitState : UnitSpec {
     bool alive{true};
     ControlMode control{ControlMode::FormationControlled};
@@ -29,7 +33,17 @@ struct UnitState : UnitSpec {
     Tick shaman_mana_spent_cycle{}; // One-based cycle associated with the shaman's adjustment.
     Tick soul_lantern_spent_cycle{}; // One-based cycle of the last spent charge, or zero when unused.
     Tick fallen_magic_tick{};
+    bool time_returned{};
+    Tick time_skiff_climb_until{};
+    bool fortress_descending{};
+    DragonWounds dragon_wounds{};
 };
+inline constexpr float DragonGroundSpeedScale(const UnitState &unit) {
+    return 1.f - .5f * unit.dragon_wounds.forelegs;
+}
+inline constexpr float DragonFlightSpeedScale(const UnitState &unit) {
+    return 1.f - .5f * unit.dragon_wounds.wings;
+}
 enum class CavalryPhase : uint8_t { None, Approach, Impact, Reform };
 enum class ArtillerySupplyStatus : uint8_t { EnRoute, Delivered, Destroyed };
 struct ArtillerySupply {
@@ -102,6 +116,7 @@ struct RegimentState : RegimentSpec {
     Tick cavalry_phase_until{}, brace_ready_tick{}, pursuit_check_tick{}, separate_since{};
     Tick contact_end_tick{};
     Tick melee_contact_since{}, melee_recovery_until{};
+    Tick melee_shock_contact_tick{}, last_melee_shock_tick{};
     float march_launch_age{};
     bool braced{};
     uint64_t discipline_window_count{};
@@ -115,6 +130,8 @@ struct RegimentState : RegimentSpec {
     Tick rout_progress_tick{};
     std::optional<ArtillerySupply> artillery_supply;
     uint32_t siege_target{};
+    std::optional<Tick> siege_assault_release;
+    std::optional<Pose> siege_firing_post;
     FlightAltitude flight_altitude{};
     bool manual_flight_control{};
 };
@@ -203,6 +220,9 @@ struct MagicCastState {
     float range_bonus_m{};
     SpellCircle circle{};
     Vec3 circle_origin{};
+    SpellOption time_option{};
+    float time_yaw{}, time_length_m{}, time_width_m{};
+    bool time_rift{};
 };
 struct MagicEffectState {
     UnitId caster{};
@@ -214,6 +234,8 @@ struct MagicEffectState {
     UnitId unit{};
     int32_t power_bonus{};
     SpellCircle circle{};
+    float time_yaw{}, time_length_m{}, time_width_m{};
+    Tick next_upkeep_tick{}; // Zero preserves the original one-cycle cadence for older effects.
 };
 struct World {
     Tick tick{};

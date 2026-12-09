@@ -3,6 +3,7 @@
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
+#include "battle/MagicCircle.h"
 #include <map>
 #include <set>
 namespace battle {
@@ -79,7 +80,7 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("invalid or duplicate siege segment");
     }
     std::set<uint64_t> regs, units, offs, off_units, classified_cavalry_regiments;
-    std::set<RegimentId> loose_regiments;
+    std::set<RegimentId> loose_regiments, solitary_flyers, solitary_regiments;
     std::map<RegimentId, float> wall_elevations;
     std::map<RegimentId, FormationShape> shaped_regiments;
     for (const auto &r : s.regiments) {
@@ -93,10 +94,16 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("invalid or duplicate regiment");
         if (r.deployment_ticks > 1200 || !(r.initial_fatigue >= 0.f && r.initial_fatigue <= 1.f))
             return bad("regiment deployment exceeds 60 seconds or fatigue is outside [0,1]");
+        if (!(r.initial_morale >= 0.f && r.initial_morale <= 1.f))
+            return bad("regiment initial morale must be in [0,1]");
         if (r.disallow_testudo && (r.formation.shape == FormationShape::Testudo || r.siege_testudo))
             return bad("a regiment without testudo training cannot deploy in testudo");
         if (r.flight_capable && r.wall_detachment)
             return bad("a wall detachment cannot fly");
+        if (r.flight_capable && r.autonomous_single_figure)
+            solitary_flyers.insert(r.id);
+        if (r.autonomous_single_figure)
+            solitary_regiments.insert(r.id);
         if (r.loose_skirmish)
             loose_regiments.insert(r.id);
         if (r.wall_detachment) {
@@ -127,6 +134,13 @@ Result<Scenario> ValidateScenario(Scenario s) {
             !std::isfinite(u.archer_skill) || u.archer_skill < 0 || u.archer_skill > 1 ||
             !ValidWeapon(u.weapon))
             return bad("invalid or duplicate unit");
+        if (u.time_skiff && (u.regiment || u.platform != BattlePlatform::None ||
+                             u.pose.position.z != FlightHeight(FlightAltitude::Low)))
+            return bad("invalid flying skiff placement");
+        if (u.dragon_body_wound_limit && (u.dragon_body_wound_limit > 4 ||
+            !solitary_flyers.contains(u.regiment) || u.platform != BattlePlatform::None ||
+            u.raiseable_skeleton || u.troop != UnitTroop::Infantry))
+            return bad("invalid dragon wound profile");
         if (u.d20 && (u.d20->attack_bonus < -20 || u.d20->attack_bonus > 20 ||
                       u.d20->defense < 1 || u.d20->defense > 40 ||
                       u.d20->magic_resistance < 0 || u.d20->magic_resistance > 20))
@@ -147,7 +161,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("wall detachments require elevated foot soldiers");
         if (u.ranged_attack && (u.archer || u.platform != BattlePlatform::None ||
             (u.ranged_weapon != RangedWeapon::Javelin && u.ranged_weapon != RangedWeapon::Musket &&
-             !IsMountedArchery(u)) ||
+             !IsMountedArchery(u) &&
+             !(u.ranged_weapon == RangedWeapon::Arcane && solitary_flyers.contains(u.regiment))) ||
             !u.ammunition || !ValidWeapon(*u.ranged_attack)))
             return bad("invalid secondary ranged profile");
         if (u.kneeling_fire && (!u.archer || u.ranged_weapon != RangedWeapon::Musket ||
@@ -165,11 +180,12 @@ Result<Scenario> ValidateScenario(Scenario s) {
             const bool catapult = u.platform == BattlePlatform::Catapult;
             const bool field_gun = u.platform == BattlePlatform::FieldGun;
             if (!u.archer || u.ranged_weapon != RangedWeapon::None || u.cavalry != CavalryClass::None ||
-                (catapult && u.weapon.range < 10.f))
+                (catapult && u.weapon.range < (solitary_regiments.contains(u.regiment) ? 16.f : 10.f)))
                 return bad("invalid siege engine profile");
             const uint32_t stock = field_gun ? 10u : catapult ? 12u : 14u;
             u.ammunition = u.ammunition ? std::min(u.ammunition, stock) : stock;
-            u.weapon.range = std::min(u.weapon.range, field_gun ? 220.f : catapult ? 40.f : 30.f);
+            const float catapult_limit = solitary_regiments.contains(u.regiment) ? 55.f : 40.f;
+            u.weapon.range = std::min(u.weapon.range, field_gun ? 220.f : catapult ? catapult_limit : 30.f);
             u.weapon.cooldown_ticks = std::max(u.weapon.cooldown_ticks, field_gun ? Tick{160} : catapult ? Tick{80} : Tick{60});
             u.speed = std::min(u.speed, SiegeTravelLimit(u.platform, u.field_gun_class));
         }
@@ -184,6 +200,9 @@ Result<Scenario> ValidateScenario(Scenario s) {
         if (!o.id || !offs.insert(o.id.value).second || !units.contains(o.unit.value) ||
             !off_units.insert(o.unit.value).second || o.role < 1 ||
             o.role > command::ArmyStaffOfficerRole || o.magic_school >= MagicSchool::Count ||
+            o.time_mana_crystals > 30 || o.time_ring > TimeRing::Area ||
+            (o.magic_school == MagicSchool::Time ? o.magic_circle :
+             (o.time_mana_crystals != 0 || o.time_ring != TimeRing::None)) ||
             !std::isfinite(o.charisma) || !std::isfinite(o.tactic_mind) ||
             !std::isfinite(o.lead_skill) || !std::isfinite(o.lead_dist))
             return bad("invalid officer reference");
@@ -244,6 +263,7 @@ Result<World> CreateWorld(const Scenario &s, uint64_t seed) {
     for (const auto &r : w.scenario.regiments) {
         RegimentState x;
         static_cast<RegimentSpec &>(x) = r;
+        x.morale = r.initial_morale;
         x.skirmishers_enabled = w.scenario.rules.local_melee && r.skirmisher_count > 0;
         if (w.scenario.rules.regiment_tactics)
             x.fatigue = r.initial_fatigue;
@@ -266,6 +286,7 @@ Result<World> CreateWorld(const Scenario &s, uint64_t seed) {
         r.initial_count = r.units.size();
     InitializeFormations(w);
     InitializeFortressEquipment(w);
+    UpdateMagicCircleFacing(w);
     auto command = command::InitializeCommand(w);
     if (command.status != command::StubStatus::Ready)
         return {Status::InvalidInput,

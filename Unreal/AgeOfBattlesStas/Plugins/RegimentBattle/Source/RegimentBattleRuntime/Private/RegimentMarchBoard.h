@@ -3,6 +3,9 @@
 #include "CoreMinimal.h"
 
 class AActor;
+class UMaterialInterface;
+class UStaticMesh;
+UStaticMesh* MakeRegimentForestSpellTree(UObject& Owner, UMaterialInterface& Material);
 class ACameraActor;
 class UCameraComponent;
 #include <span>

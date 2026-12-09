@@ -684,41 +684,41 @@ FText FRegimentTutorialProgress::Instruction() const
     case EStep::InfantryFollow:
         return LOCTEXT("Follow", "Нажмите F, чтобы полк пошёл за вами.");
     case EStep::InfantryColumn:
-        return LOCTEXT("Column", "Нажмите 2, чтобы перестроить полк в колонну перед мостом.");
+        return LOCTEXT("Column", "В панели приказов (Tab) нажмите 2, чтобы перестроить полк в колонну. Закройте панель клавишей Tab перед переправой.");
     case EStep::InfantryCross:
         return TargetZone && TargetZone->center == BridgeEntry
             ? LOCTEXT("BridgeApproach", "Встаньте на золотую метку перед мостом, чтобы вывести колонну точно к началу переправы.")
             : LOCTEXT("Cross", "Идите прямо по мосту к золотой метке на дальнем берегу. Подождите, пока полк переправится.");
     case EStep::InfantryLine:
-        return LOCTEXT("Line", "Нажмите 1, чтобы развернуть полк в широкую огневую линию.");
+        return LOCTEXT("Line", "В панели приказов (Tab) нажмите 1, чтобы развернуть полк в широкую огневую линию.");
     case EStep::InfantryShoot:
-        return LOCTEXT("ShootTargets", "Нажмите 3, чтобы остановить линию и зарядить ружья. Полк откроет огонь по отмеченным мишеням.");
+        return LOCTEXT("ShootTargets", "В панели приказов (Tab) нажмите 3, чтобы остановить линию и зарядить ружья. Полк откроет огонь по отмеченным мишеням.");
     case EStep::InfantryEnemyApproaches:
         return LOCTEXT("WaitEnemy", "Мишени отходят. К переправе движется полк противника.");
     case EStep::InfantryAttack:
-        return LOCTEXT("MeleeAssaultEnemy", "Наведите прицел на отмеченный полк и нажмите 4 «В рукопашную». Дождитесь удара по противнику в ближнем бою.");
+        return LOCTEXT("MeleeAssaultEnemy", "В панели приказов (Tab) нажмите 4 «В рукопашную», затем щёлкните по отмеченному полку. Дождитесь удара по противнику в ближнем бою.");
     case EStep::InfantryWithdraw:
-        return LOCTEXT("WithdrawAfterMelee", "Нажмите 5 для отхода. Если появится указатель цели, щёлкните позади строя. Дождитесь, пока полк отойдёт.");
+        return LOCTEXT("WithdrawAfterMelee", "В панели приказов (Tab) нажмите 5 для отхода. Если появится указатель цели, щёлкните позади строя. Дождитесь, пока полк отойдёт.");
     case EStep::CavalryPossess:
         return LOCTEXT("ChooseCavalry", "На тактической карте нажмите G, выберите офицера учебного кавалерийского полка и нажмите «Вселиться». Резервная пехота ждёт.");
     case EStep::CavalryFlank:
         return LOCTEXT("CavalryFlank", "Нажмите M и щёлкните по золотой метке сбоку от противника. Доведите до неё конный полк.");
     case EStep::CavalryFlankAttack:
-        return LOCTEXT("CavalryFlankMelee", "С фланговой позиции наведите прицел на пехоту и нажмите 4 «В рукопашную». Дождитесь, пока кавалерия начнёт сближение.");
+        return LOCTEXT("CavalryFlankMelee", "С фланговой позиции нажмите 4 «В рукопашную» в панели приказов (Tab) и щёлкните по пехоте. Дождитесь, пока кавалерия начнёт сближение.");
     case EStep::CavalryRear:
         return LOCTEXT("CavalryRear", "Первый заход остановлен перед строем. Нажмите M и обойдите противника до золотой метки в тылу.");
     case EStep::CavalryAttack:
-        return LOCTEXT("CavalryMeleeCharge", "Наведите прицел на отмеченную пехоту и нажмите 4 «В рукопашную». Дождитесь, пока кавалерия вступит в бой.");
+        return LOCTEXT("CavalryMeleeCharge", "В панели приказов (Tab) нажмите 4 «В рукопашную», затем щёлкните по отмеченной пехоте. Дождитесь, пока кавалерия вступит в бой.");
     case EStep::CavalryWithdraw:
-        return LOCTEXT("CavalryWithdraw", "Нажмите 5 для отхода. Если появится указатель цели, щёлкните позади конного полка. Дождитесь выхода из боя.");
+        return LOCTEXT("CavalryWithdraw", "В панели приказов (Tab) нажмите 5 для отхода. Если появится указатель цели, щёлкните позади конного полка. Дождитесь выхода из боя.");
     case EStep::CavalryLoss:
         return LOCTEXT("CavalryLost", "По сценарию упражнения кавалерия выбыла. Полк покидает поле. Приготовьтесь взять резерв.");
     case EStep::ReservePossess:
         return LOCTEXT("ChooseReserve", "Кавалерия вышла из боя. Нажмите G на карте и возьмите офицера пехотного резерва.");
     case EStep::ReserveLine:
-        return LOCTEXT("ReserveLine", "Нажмите 1, чтобы развернуть резерв в широкую огневую линию.");
+        return LOCTEXT("ReserveLine", "В панели приказов (Tab) нажмите 1, чтобы развернуть резерв в широкую огневую линию.");
     case EStep::ReserveShoot:
-        return LOCTEXT("ReserveShoot", "Нажмите 3, чтобы удерживать рубеж, и дождитесь первого залпа резервной пехоты.");
+        return LOCTEXT("ReserveShoot", "В панели приказов (Tab) нажмите 3, чтобы удерживать рубеж, и дождитесь первого залпа резервной пехоты.");
     case EStep::ArtilleryShoot:
         return FText::Format(LOCTEXT("ArtilleryShoot", "Оставайтесь у своей пушки. Наведите прицел на отмеченный полк вдали и нажмите {0}. Зачёт после попадания ядра."),
             TutorialKey(Keys.Key(Action::Attack)));

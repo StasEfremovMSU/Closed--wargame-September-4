@@ -72,6 +72,8 @@ PathResult FindRedoubtRoute(const NavigationService &, const World &, const Regi
                             std::optional<uint32_t> arrival_columns = {});
 PathResult FindFlankRoute(const NavigationService &, const World &, const RegimentState &, Pose goal,
                           RegimentId target);
+bool UsesPegasusMelee(const World &, const RegimentState &);
+std::optional<Pose> PegasusRearLanding(const World &, const RegimentState &, const RegimentState &enemy);
 PathResult FindAttackRoute(const NavigationService &, const World &, const RegimentState &,
                            Pose observed_enemy, RegimentId enemy);
 PathResult FindSupportRoute(const NavigationService &, const World &, const RegimentState &,

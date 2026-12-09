@@ -1,11 +1,16 @@
 #include "MagicRules.h"
+#include "LocalMelee.h"
+#include "battle/Combat.h"
+#include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
 #include <limits>
+#include "battle/MagicCircle.h"
 #include <map>
 #include "battle/command/Services.h"
 
 namespace battle {
+static RegimentId DissolvedMagicCircleOrigin(const World &, const UnitState &);
 namespace {
 constexpr std::array SpellSpecs{
     SpellSpec{MagicSchool::Crown, SpellTarget::Ally, 0, 0, MagicCastRangeM, 0}, // Ward
@@ -32,6 +37,11 @@ constexpr float CircleRangeM = 14.f;
 constexpr float SpellRangeScale = 3.f;
 constexpr float SpellRangeBoostM = 10.f; // Five tabletop steps at two metres per step.
 constexpr float UnlimitedSpellRange = 100000.f;
+constexpr float TimeStepM = 2.f;
+constexpr float TimeSpellRangeScale = 3.f;
+constexpr float TimeRiftRangePenaltyM = 10.f * TimeStepM;
+constexpr float TimeStasisLengthM = 6.f * TimeStepM;
+constexpr float TimeStasisWidthM = 3.f * TimeStepM;
 
 const OfficerSpec *CasterOfficer(const World &w, UnitId caster) {
     const auto officer = std::ranges::find(w.officers, caster, &OfficerSpec::unit);
@@ -78,6 +88,22 @@ bool HasEffect(const World &w, RegimentId target, SpellKind spell) {
     return std::ranges::any_of(w.magic_effects, [&](const MagicEffectState &effect) {
         return effect.target == target && effect.spell == spell && !effect.unit;
     });
+}
+
+bool EffectiveRangedAttack(const World &w, const UnitState &unit) {
+    return unit.alive && (unit.archer || unit.ranged_attack) && HasProjectileAmmunition(w, unit);
+}
+
+bool HasRangedAttack(const World &w, const RegimentState *regiment, const UnitState *hero) {
+    if (hero)
+        return EffectiveRangedAttack(w, *hero);
+    return regiment && std::ranges::any_of(regiment->units, [&](UnitId id) {
+        return EffectiveRangedAttack(w, *FindUnit(w, id));
+    });
+}
+
+Tick EffectDeadline(Tick origin, Tick duration) {
+    return std::min(origin, UINT64_MAX - duration) + duration;
 }
 
 const UnitState *RaiseCandidate(const World &w, const UnitState &caster, RegimentId target,
@@ -131,7 +157,7 @@ std::vector<UnitId> FireTargets(const World &w, Vec3 origin, const RegimentState
     const auto depth_tolerance = std::max(.01f, target.formation.spacing_m * .45f);
     for (const auto id : target.units) {
         const auto *unit = FindUnit(w, id);
-        if (unit && unit->alive &&
+        if (unit && unit->alive && !IsTimeSuspended(w, unit->regiment, unit->id) &&
             nearest_row - Dot(unit->slot.position - target.pose.position, row_axis) <= depth_tolerance &&
             Distance(origin, unit->pose.position) <= range &&
             ClearSpellPath(w, origin, unit->pose.position))
@@ -173,7 +199,7 @@ SpellSpec CastingSpec(SpellKind spell, float range_bonus_m, SpellCircle circle =
         spec.range_m = PowerRingRange(spell, spec.range_m);
         spec.power += PowerRingStrength(spell);
     }
-    spec.range_m += range_bonus_m;
+    spec.range_m = std::max(0.f, spec.range_m + range_bonus_m);
     return spec;
 }
 
@@ -192,7 +218,8 @@ bool EligibleTarget(const World &w, const UnitState &caster, const RegimentState
         return false;
     if (spec.target == SpellTarget::FallenAlly)
         return !target.wall_detachment && RaiseCandidate(w, caster, target.id, w.tick, spec.range_m, selected);
-    if (target.units.empty() || Distance(caster.pose.position, target.pose.position) > spec.range_m ||
+    if (target.units.empty() || IsTimeSuspended(w, target.id) ||
+        Distance(caster.pose.position, target.pose.position) > spec.range_m ||
         (IsMaintainedSpell(spell) && HasEffect(w, target.id, spell)))
         return false;
     return !IsFireAttack(spell) || !FireTargets(w, caster.pose.position, target, spec.range_m).empty();
@@ -389,7 +416,7 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
 std::vector<UnitId> MagicCircleRoster(const World &w, UnitId member) {
     const auto *unit = FindUnit(w, member);
     const auto type = ExplicitCircle(CasterOfficer(w, member), unit);
-    if (type == SpellCircle::None)
+    if (type == SpellCircle::None || DetachedMagicCircleOrigin(w, *unit))
         return {};
 
     std::vector<UnitId> roster;
@@ -398,7 +425,8 @@ std::vector<UnitId> MagicCircleRoster(const World &w, UnitId member) {
         if (!officer.magic_circle)
             continue;
         const auto *ally = FindUnit(w, officer.unit);
-        if (ExplicitCircle(&officer, ally) == type && ally->regiment == unit->regiment && UnitTeam(w, *ally) == team)
+        if (ExplicitCircle(&officer, ally) == type && ally->regiment == unit->regiment &&
+            UnitTeam(w, *ally) == team && !DetachedMagicCircleOrigin(w, *ally))
             roster.push_back(officer.unit);
     }
     std::ranges::sort(roster);
@@ -410,6 +438,102 @@ bool MagicCircleHasCasualties(const World &w, std::span<const UnitId> roster) {
         const auto *member = FindUnit(w, id);
         return !member || !member->alive;
     });
+}
+
+bool IsIntactMagicCircleRegiment(const World &w, const RegimentState &regiment) {
+    constexpr size_t circle_size = 5;
+    if (regiment.initial_count != circle_size || regiment.units.size() != circle_size)
+        return false;
+    const auto roster = MagicCircleRoster(w, regiment.units.front());
+    return roster.size() == circle_size && !MagicCircleHasCasualties(w, roster) &&
+           std::ranges::is_permutation(regiment.units, roster);
+}
+
+static bool AuthoredMagicCircle(const World &world, RegimentId from) {
+    const auto regiment = std::ranges::find(world.scenario.regiments, from, &RegimentSpec::id);
+    if (regiment == world.scenario.regiments.end() || regiment->formation.shape != FormationShape::Circle)
+        return false;
+    size_t count = 0;
+    SpellCircle type = SpellCircle::None;
+    for (const auto &officer : world.scenario.officers) {
+        const auto *original = OriginalUnit(world, officer.unit);
+        if (!original || original->regiment != from)
+            continue;
+        const auto school = ExplicitCircle(&officer, FindUnit(world, officer.unit));
+        if (school == SpellCircle::None || (type != SpellCircle::None && type != school))
+            return false;
+        type = school;
+        ++count;
+    }
+    return count == 5;
+}
+
+static RegimentId DissolvedMagicCircleOrigin(const World &world, const UnitState &unit) {
+    if (ExplicitCircle(CasterOfficer(world, unit.id), &unit) == SpellCircle::None)
+        return {};
+    const auto *original = OriginalUnit(world, unit.id);
+    const auto *circle = original ? FindRegiment(world, original->regiment) : nullptr;
+    if (!circle || (unit.regiment && unit.regiment != circle->id) || !circle->units.empty() ||
+        circle->initial_count != 5 || !AuthoredMagicCircle(world, circle->id))
+        return {};
+    return circle->id;
+}
+
+RegimentId DetachedMagicCircleOrigin(const World &world, const UnitState &unit) {
+    return unit.regiment ? RegimentId{} : DissolvedMagicCircleOrigin(world, unit);
+}
+
+void DissolveBrokenMagicCircle(World &world, RegimentState &circle, Tick now) {
+    if (circle.units.empty() || circle.initial_count != 5 || circle.units.size() >= circle.initial_count ||
+        !AuthoredMagicCircle(world, circle.id))
+        return;
+    for (const auto id : circle.units) {
+        auto &mage = *FindUnit(world, id);
+        DebitStableMana(world, mage, {}, PersonalStableMana(world, mage, now), now);
+        if (CasterSchool(world, id) == MagicSchool::Grave)
+            mage.soul_lantern_spent_cycle = ManaCycle(world, now);
+        mage.independent_team = circle.team;
+        mage.regiment = {};
+        mage.slot = mage.pose;
+        mage.slot_index = 0;
+        mage.contact_travel = {};
+        mage.bypassing = false;
+    }
+    if (circle.following_officer)
+        ClearRegimentFollowing(world, circle.following_officer);
+    circle.units.clear();
+    circle.slots.clear();
+    circle.route.clear();
+    circle.waypoint = 0;
+    circle.march_lane.reset();
+    circle.ranged_gap_since = 0;
+    if (circle.order && circle.order->status == OrderStatus::Active)
+        circle.order->status = OrderStatus::Cancelled;
+    if (world.command_state)
+        for (auto &node : world.command_state->hierarchy.nodes)
+            if (node.regiment == circle.id)
+                node.commander = {};
+}
+
+void UpdateMagicCircleFacing(World &w) {
+    if (std::ranges::none_of(w.officers, &OfficerSpec::magic_circle))
+        return;
+    for (auto &regiment : w.regiments) {
+        DissolveBrokenMagicCircle(w, regiment, w.tick);
+        if (!IsIntactMagicCircleRegiment(w, regiment))
+            continue;
+        // Formations, terrain and contact can move the mages off their assigned slots.
+        Vec3 center;
+        for (const auto id : regiment.units)
+            center = center + FindUnit(w, id)->pose.position;
+        center = center * (1.f / float(regiment.units.size()));
+        for (const auto id : regiment.units) {
+            auto &pose = FindUnit(w, id)->pose;
+            const auto inward = center - pose.position;
+            if (inward.x != 0.f || inward.y != 0.f)
+                pose.yaw = std::atan2(inward.y, inward.x);
+        }
+    }
 }
 
 bool CanDirectSpellCaster(const World &w, UnitId caster) {
@@ -424,9 +548,11 @@ bool CanDirectSpellCaster(const World &w, UnitId caster) {
         return false;
 
     const auto type = ExplicitCircle(CasterOfficer(w, leader->id), leader);
-    return type != SpellCircle::None && leader->regiment == unit->regiment &&
-           type == ExplicitCircle(CasterOfficer(w, caster), unit) &&
-           !MagicCircleHasCasualties(w, MagicCircleRoster(w, leader->id));
+    if (type == SpellCircle::None || leader->regiment != unit->regiment ||
+        type != ExplicitCircle(CasterOfficer(w, caster), unit))
+        return false;
+    const auto roster = MagicCircleRoster(w, leader->id);
+    return std::ranges::find(roster, caster) != roster.end() && !MagicCircleHasCasualties(w, roster);
 }
 
 UnitId PreviewFireBoltTarget(const World &w, UnitId caster_id, RegimentId target_id) {
@@ -451,7 +577,8 @@ const SpellSpec *FindSpellSpec(SpellKind spell) {
                 table[size_t(book.spell)] = book.spec;
         for (size_t i = size_t(SpellKind::Wither) + 1; i < table.size(); ++i)
             if (i != size_t(SpellKind::BookAirTeleport) && table[i].range_m < UnlimitedSpellRange)
-                table[i].range_m *= SpellRangeScale;
+                table[i].range_m *= table[i].school == MagicSchool::Time
+                    ? TimeStepM * TimeSpellRangeScale : SpellRangeScale;
         return table;
     }();
     return size_t(spell) < spells.size() && spells[size_t(spell)].school != MagicSchool::None
@@ -483,7 +610,7 @@ std::span<const SpellKind> SpellsForSchool(MagicSchool school) {
 
 bool SpellTargetsIndividual(SpellKind spell) {
     return spell == SpellKind::BookFirePillar || spell == SpellKind::BookFireSerpent ||
-           spell == SpellKind::BookThunderLightning;
+           spell == SpellKind::BookThunderLightning || spell == SpellKind::BookGraveWingedDemon;
 }
 
 bool SpellCanTargetHero(SpellKind spell) {
@@ -506,6 +633,7 @@ bool SpellCanTargetHero(SpellKind spell) {
     case SpellKind::GraveSurge:
     case SpellKind::BookGravePoisonWeapon: case SpellKind::BookGraveVenomBreath:
     case SpellKind::BookGraveDemonPortal:
+    case SpellKind::BookTimeLoop: case SpellKind::BookTimeGhostArrows: case SpellKind::BookTimeSlow:
         return true;
     default:
         return book->action == BookAction::Dispel;
@@ -531,7 +659,7 @@ Tick MagicCycleTicks(const World &w) {
 
 int32_t AvailableMana(const World &w, UnitId caster) {
     const auto *unit = FindUnit(w, caster);
-    if (!unit || !unit->alive)
+    if (!unit || !unit->alive || IsTimeSuspended(w, unit->regiment, unit->id))
         return 0;
     return AvailableManaAt(w, *unit, CircleMembers(w, *unit), w.tick);
 }
@@ -567,6 +695,47 @@ SpellCastPreview PreviewSpellCast(const World &w, UnitId caster_id, SpellKind sp
     const auto cast = std::ranges::lower_bound(w.magic_casts, caster_id, {}, &MagicCastState::caster);
     if (cast != w.magic_casts.end() && cast->caster == caster_id)
         preview.ready_tick = cast->ready_tick;
+    if (IsTimeSuspended(w, caster->regiment, caster->id))
+        preview.mana = preview.lantern_mana = 0;
+    if (spec->school == MagicSchool::Time) {
+        const auto *officer = CasterOfficer(w, caster_id);
+        preview.mana_cap = officer->time_mana_crystals;
+        const auto ring = officer->time_ring;
+        const bool stasis = spell == SpellKind::BookTimeStasis;
+        if (stasis) {
+            preview.area_length_m = TimeStasisLengthM;
+            preview.area_width_m = TimeStasisWidthM;
+        }
+        if (ring == TimeRing::Power && book->check == BookCheck::Resistance)
+            preview.minimum_power_mana = 2;
+        if (ring == TimeRing::Range && spec->range_m < UnlimitedSpellRange)
+            preview.minimum_range_mana = 1;
+        if (ring == TimeRing::Area && stasis)
+            preview.minimum_area_mana = 1;
+        const auto valid_amount = [extra_mana](int step) {
+            return step && extra_mana >= step && extra_mana <= StableManaCap && extra_mana % step == 0;
+        };
+        switch (boost) {
+        case SpellBoost::None: preview.boost_valid = !extra_mana; break;
+        case SpellBoost::Power: preview.boost_valid = valid_amount(preview.minimum_power_mana); break;
+        case SpellBoost::Range: preview.boost_valid = valid_amount(preview.minimum_range_mana); break;
+        case SpellBoost::AreaLength: case SpellBoost::AreaWidth:
+            preview.boost_valid = valid_amount(preview.minimum_area_mana); break;
+        }
+        preview.boost_valid = preview.boost_valid && additional_range_mana == 0;
+        if (preview.boost_valid) {
+            preview.mana_cost += extra_mana;
+            if (boost == SpellBoost::Power)
+                preview.power += extra_mana / 2;
+            if (boost == SpellBoost::Range)
+                preview.range_m += SpellRangeBoostM * TimeSpellRangeScale * float(extra_mana);
+            if (boost == SpellBoost::AreaLength)
+                preview.area_length_m += 3.f * TimeStepM * float(extra_mana);
+            if (boost == SpellBoost::AreaWidth)
+                preview.area_width_m += TimeStepM * float(extra_mana);
+        }
+        return preview;
+    }
     if (book && (circle || spec->school == MagicSchool::Grave)) {
         const bool grave = spec->school == MagicSchool::Grave;
         if (book->check == BookCheck::Resistance || spell == SpellKind::BookFireWall)
@@ -608,6 +777,8 @@ bool CanTargetSpell(const World &w, const Command &command) {
                                           command.spell_extra_mana, command.spell_additional_range_mana);
     if (!preview.boost_valid)
         return false;
+    if (!ValidTimeOption(command.spell, command.spell_option))
+        return false;
     MagicCastState cast{};
     SetCastCircle(w, *caster, cast);
     const float range_bonus = preview.range_m - CastingSpec(command.spell, 0.f, cast.circle).range_m;
@@ -618,6 +789,12 @@ bool CanTargetSpell(const World &w, const Command &command) {
         cast.location = command.pose.position;
         cast.siege_segment = command.siege_segment;
         cast.range_bonus_m = range_bonus;
+        if (command.spell == SpellKind::BookTimeStasis) {
+            cast.time_yaw = command.pose.yaw;
+            cast.time_length_m = preview.area_length_m;
+            cast.time_width_m = preview.area_width_m;
+        }
+        cast.time_option = command.spell_option;
         return SelectBookTarget(w,*caster,*FindBookSpell(command.spell),cast);
     }
     const auto *target = FindRegiment(w, command.regiment);
@@ -652,7 +829,8 @@ static Status StartMagicCast(World &w, const Command &command, bool automatic) {
     const bool new_caster = existing == w.magic_casts.end() || existing->caster != command.unit;
     if (!new_caster && (existing->due_tick || w.tick < existing->ready_tick))
         return Status::Conflict;
-    const Tick due = w.tick + MagicWindupTicks;
+    const bool instantaneous = command.spell == SpellKind::BookTimeRift;
+    const Tick due = w.tick + (instantaneous ? 1 : MagicWindupTicks);
     MagicCastState cast = new_caster ? MagicCastState{} : *existing;
     cast.caster = command.unit;
     cast.target = command.regiment;
@@ -669,11 +847,27 @@ static Status StartMagicCast(World &w, const Command &command, bool automatic) {
     const auto mode_spec = CastingSpec(cast.spell, 0.f, cast.circle);
     cast.power_bonus = preview.power - mode_spec.power;
     cast.range_bonus_m = preview.range_m - mode_spec.range_m;
+    cast.time_rift = false;
+    cast.time_option = command.spell_option;
+    cast.time_yaw = command.spell == SpellKind::BookTimeStasis ? command.pose.yaw : 0.f;
+    cast.time_length_m = preview.area_length_m;
+    cast.time_width_m = preview.area_width_m;
     if (UsesBookTargeting(cast.spell, cast.selected_unit, cast.circle))
         SelectBookTarget(w,*caster,*FindBookSpell(cast.spell),cast);
     else cast.fallen_unit = spec->target == SpellTarget::FallenAlly
         ? RaiseCandidate(w, *caster, command.regiment, w.tick, preview.range_m, command.target)->id : UnitId{};
     ChangeMana(w, *caster, -cost);
+    if (instantaneous) {
+        FindPendingTimeRift(w, cast.selected_unit)->time_rift = true;
+        cast.last_succeeded = true;
+        cast.last_roll = cast.last_threshold = 0;
+        cast.last_roll_is_resistance = false;
+        cast.due_tick = 0;
+        cast.automatic = false;
+        w.events.push_back({{w.next_event_id++}, due, EventKind::SpellResolved,
+                            caster->id, cast.selected_unit, cast.target, 0.f,
+                            "spell succeeded", due, true});
+    }
     if (new_caster)
         w.magic_casts.insert(existing, cast);
     else
@@ -691,7 +885,7 @@ void UpdateAutomaticMagic(World &w, std::span<const UnitId> requested) {
     std::vector<UnitId> ready;
     for (const auto &officer : w.officers) {
         // Stagger decisions over one second while keeping the cadence replayable.
-        if (officer.magic_school == MagicSchool::None ||
+        if (officer.magic_school == MagicSchool::None || officer.magic_school == MagicSchool::Time ||
             w.tick % MagicDecisionTicks != officer.unit.value % MagicDecisionTicks ||
             std::ranges::find(requested, officer.unit) != requested.end())
             continue;
@@ -715,6 +909,10 @@ void UpdateAutomaticMagic(World &w, std::span<const UnitId> requested) {
     }
 }
 
+bool GraveMagicActionInRange(const World &w, const UnitState &caster) {
+    return CasterSchool(w, caster.id) == MagicSchool::Grave && PickAutomaticSpell(w, caster).has_value();
+}
+
 void ResolveMagicCasts(World &w) {
     for (auto &cast : w.magic_casts) {
         if (!cast.due_tick)
@@ -728,12 +926,12 @@ void ResolveMagicCasts(World &w) {
         const bool valid = authorized && HasSpellSchool(w,caster->id,cast.spell) &&
             !(MagicModifiers(w,caster->regiment,caster->id).flags & 4) &&
             (is_book ? SelectBookTarget(w,*caster,*book,cast) :
-             target && EligibleTarget(w,*caster,*target,cast.spell,cast.range_bonus_m,cast.fallen_unit));
+             target && EligibleTarget(w,*caster,*target,cast.spell,EffectiveCastRangeBonus(cast),cast.fallen_unit));
         if (valid && cast.due_tick > w.tick + 1)
             continue;
         auto *corpse = valid && cast.fallen_unit &&
                       RaiseCandidate(w, *caster, cast.target, w.tick + 1,
-                                     CastingSpec(cast.spell, cast.range_bonus_m).range_m, cast.fallen_unit,
+                                     CastingSpec(cast.spell, EffectiveCastRangeBonus(cast)).range_m, cast.fallen_unit,
                                      cast.spell == SpellKind::BookGraveRaiseCommander)
             ? FindUnit(w, cast.fallen_unit) : nullptr;
         const bool cancelled = !valid || (cast.spell == SpellKind::GraveRaise && !corpse);
@@ -748,10 +946,14 @@ void ResolveMagicCasts(World &w) {
             cast.ready_tick = resolved_tick + std::min(cycle_ticks - resolved_tick % cycle_ticks,
                                                        UINT64_MAX - resolved_tick);
         }
-        w.events.push_back({{w.next_event_id++}, resolved_tick, EventKind::SpellResolved,
-                            cast.caster, affected, cast.target, float(cast.last_roll),
-                            cancelled ? "spell cancelled" : cast.last_succeeded ? "spell succeeded" : "spell failed",
-                            cast.due_tick, cast.last_succeeded});
+        BattleEvent event{{w.next_event_id++}, resolved_tick, EventKind::SpellResolved,
+                         cast.caster, affected, cast.target, float(cast.last_roll),
+                         cancelled ? "spell cancelled" : cast.last_succeeded ? "spell succeeded" : "spell failed",
+                         cast.due_tick, cast.last_succeeded};
+        if (cast.spell == SpellKind::BookGraveWingedDemon && cast.last_succeeded)
+            if (const auto *victim = FindUnit(w, affected))
+                event.aim_point = victim->pose.position;
+        w.events.push_back(event);
         cast.due_tick = 0;
         cast.fallen_unit = {};
         cast.automatic = false;
@@ -759,6 +961,7 @@ void ResolveMagicCasts(World &w) {
 }
 
 void UpdateMagicEffects(World &w) {
+    UpdateTimeCorridors(w);
     const bool upkeep_due = (w.tick + 1) % MagicCycleTicks(w) == 0;
     if (upkeep_due) {
         for (const auto &officer : w.officers) {
@@ -775,6 +978,9 @@ void UpdateMagicEffects(World &w) {
         const auto *target = FindRegiment(w, effect.target);
         const auto *unit = FindUnit(w,effect.unit);
         const auto *book = UsesBookTargeting(effect.spell, effect.unit, effect.circle) ? FindBookSpell(effect.spell) : nullptr;
+        if (effect.spell == SpellKind::BookTimeCorridor)
+            return false;
+        const bool persistent = effect.spell == SpellKind::BookTimeSlow || effect.spell == SpellKind::BookTimeWinds;
         const bool ground = book && (book->spec.target == SpellTarget::Ground || book->spec.target == SpellTarget::Structure ||
                                       book->spec.target == SpellTarget::ArmyAlly || AreaBear(effect.spell, effect.circle));
         if (book && book->action == BookAction::DestroyStructure && effect.expires_tick <= w.tick+1) {
@@ -783,7 +989,8 @@ void UpdateMagicEffects(World &w) {
                 DamageSiegeSegment(w,segment,effect.caster,w.siege_segments[segment-1].remaining_hits);
             return true;
         }
-        if (!caster || !caster->alive || (effect.expires_tick && w.tick + 1 >= effect.expires_tick) ||
+        if ((!persistent && (!caster || !caster->alive)) ||
+            (effect.expires_tick && w.tick + 1 >= effect.expires_tick) ||
             (effect.unit ? !unit || !unit->alive : !ground && (!target || target->units.empty()))) {
             ReleaseBookEffect(w,effect);
             return true;
@@ -792,7 +999,7 @@ void UpdateMagicEffects(World &w) {
             ReleaseBookEffect(w,effect);
             return true;
         }
-        if (!upkeep_due)
+        if (!upkeep_due || persistent)
             return false;
         if (book && book->action == BookAction::Control && effect.result < 0) {
             const auto *puppet = unit ? unit : target && !target->units.empty() ? FindUnit(w,target->units.front()) : nullptr;
@@ -805,7 +1012,10 @@ void UpdateMagicEffects(World &w) {
                 }
         }
         const int upkeep = FindSpellSpec(effect.spell)->upkeep;
-        if (AvailableManaAt(w, *caster, CircleMembers(w, *caster), w.tick + 1) < upkeep) {
+        if (effect.next_upkeep_tick > w.tick + 1)
+            return false;
+        if (upkeep && (IsTimeSuspended(w, caster->regiment, caster->id) ||
+                       AvailableManaAt(w, *caster, CircleMembers(w, *caster), w.tick + 1) < upkeep)) {
             ReleaseBookEffect(w,effect);
             return true;
         }
@@ -813,9 +1023,15 @@ void UpdateMagicEffects(World &w) {
             ChangeMana(w, *caster, -upkeep, w.tick + 1);
         return false;
     });
+    if (upkeep_due)
+        for (auto &effect : w.magic_effects)
+            if (effect.next_upkeep_tick && effect.next_upkeep_tick <= w.tick + 1)
+                effect.next_upkeep_tick = EffectDeadline(w.tick + 1, 2 * MagicCycleTicks(w));
 }
 
 void RecordMagicCasualty(World &w, UnitId source, UnitState &victim) {
+    if (victim.time_returned)
+        return;
     if (const auto circle = CircleMembers(w, victim); !circle.empty())
         DebitStableMana(w, victim, circle, StablePoolMana(w, victim, circle, w.tick), w.tick);
     if (victim.raiseable_skeleton)
@@ -891,8 +1107,44 @@ void AddBookTerrainBlocks(const World &w, std::vector<FormationBlock> &blocks) {
     }
 }
 
+bool IsInTimeCorridor(const World &w, RegimentId regiment) {
+    return regiment && std::ranges::any_of(w.magic_effects, [&](const MagicEffectState &effect) {
+        return effect.spell == SpellKind::BookTimeCorridor && effect.target == regiment;
+    });
+}
+
+bool IsTimeSuspended(const World &w, RegimentId regiment, UnitId unit) {
+    if (w.magic_effects.empty())
+        return false;
+    if (IsInTimeCorridor(w, regiment))
+        return true;
+    const auto *figure = FindUnit(w, unit);
+    const auto *group = FindRegiment(w, regiment);
+    if (!figure && !group)
+        return false;
+    const auto position = figure ? figure->pose.position : group->pose.position;
+    return std::ranges::any_of(w.magic_effects, [&](const MagicEffectState &effect) {
+        return effect.spell == SpellKind::BookTimeStasis &&
+               InsideStasis(effect.location, effect.time_yaw, effect.time_length_m, effect.time_width_m, position);
+    });
+}
+
+void ExpireTimeReturns(World &w) {
+    if (w.outcome == BattleOutcome::Running)
+        return;
+    for (auto &unit : w.units)
+        if (unit.alive && unit.time_returned)
+            ApplyMagicLethalHit(w, {}, unit);
+}
+
 bool MagicBlocksShot(const World &w, Vec3 from, Vec3 to) {
     for (const auto &effect : w.magic_effects) {
+        if (effect.spell == SpellKind::BookTimeStasis) {
+            const auto box = StasisBounds(effect.time_length_m, effect.time_width_m);
+            if (!command::HasLineOfSight(StasisLocal(effect.location, effect.time_yaw, from),
+                                        StasisLocal(effect.location, effect.time_yaw, to), std::span(&box, 1)))
+                return true;
+        }
         if (effect.spell != SpellKind::BookFireWall) continue;
         const auto box = BookTerrain(*FindBookSpell(effect.spell),effect);
         if (!command::HasLineOfSight(from,to,std::span(&box,1))) return true;
@@ -910,16 +1162,8 @@ void CheckFireWallCrossing(World &w, UnitState &unit, Vec3 previous) {
                                     previous.y >= box.min_y && previous.y <= box.max_y;
         if (started_inside || command::HasLineOfSight(previous,unit.pose.position,std::span(&box,1)))
             continue;
-        MagicCastState cast{};
-        cast.caster = effect.caster;
-        cast.spell = effect.spell;
-        cast.power_bonus = effect.power_bonus;
-        cast.circle = effect.circle;
-        cast.due_tick = w.tick + 1;
-        if (ApplyResistanceRoll(w,cast,unit)) {
-            ApplyMagicLethalHit(w,effect.caster,unit);
+        if (BurnAtFireWall(w, effect, unit))
             break;
-        }
     }
 }
 
@@ -1002,10 +1246,27 @@ bool MagicEffectHasModifiers(const World &w, const MagicEffectState &effect, Reg
 
 BookModifiers MagicModifiers(const World &w, RegimentId regiment, UnitId unit) {
     BookModifiers total{};
+    if (IsTimeSuspended(w, regiment, unit)) {
+        total.movement = 0.f;
+        total.flags = 1 | 2 | 4 | 8 | 512;
+        return total;
+    }
+    int time_loop = 0;
+    int time_winds = 0;
     for (const auto &effect : w.magic_effects) {
         const auto modifiers = BookModifiersForEffect(w,effect,regiment,unit);
         if (!modifiers)
             continue;
+        if (FindSpellSpec(effect.spell)->school == MagicSchool::Time) {
+            switch (effect.spell) {
+            case SpellKind::BookTimeLoop: time_loop |= effect.result; break;
+            case SpellKind::BookTimeGhostArrows: total.time_ghost_arrows = true; break;
+            case SpellKind::BookTimeSlow: total.mobility_penalty += effect.result; break;
+            case SpellKind::BookTimeWinds: time_winds |= effect.result; break;
+            default: break;
+            }
+            continue;
+        }
         const auto &m = *modifiers;
         total.attack += m.attack;
         total.power += m.power;
@@ -1020,6 +1281,17 @@ BookModifiers MagicModifiers(const World &w, RegimentId regiment, UnitId unit) {
         total.dread_checks = std::max(total.dread_checks, m.dread_checks);
         total.suppress_melee_gain |= m.suppress_melee_gain;
     }
+    if (time_loop & (1 << uint8_t(SpellOption::TimeLoopMove)))
+        total.movement *= 2.f;
+    if (time_winds & 1) {
+        --total.attack;
+        --total.power;
+        --total.defense;
+    }
+    if (time_winds & 2) {
+        --total.ranged_accuracy;
+        total.ranged_range_penalty_m = 3.f * TimeStepM;
+    }
     return total;
 }
 
@@ -1032,7 +1304,12 @@ int MagicDefense(const World &w, RegimentId regiment, UnitId unit) {
 }
 
 float MagicMovementMultiplier(const World &w, RegimentId regiment, UnitId unit) {
-    return MagicModifiers(w, regiment, unit).movement;
+    const auto modifiers = MagicModifiers(w, regiment, unit);
+    const auto *figure = FindUnit(w, unit);
+    const auto *group = FindRegiment(w, regiment);
+    const float base = figure ? figure->speed : group ? group->speed : 0.f;
+    const float mobility = base > 0.f ? std::max(0.f, base - float(modifiers.mobility_penalty)) / base : 1.f;
+    return mobility * modifiers.movement;
 }
 
 float MagicMoralePenalty(const World &w, RegimentId regiment) {

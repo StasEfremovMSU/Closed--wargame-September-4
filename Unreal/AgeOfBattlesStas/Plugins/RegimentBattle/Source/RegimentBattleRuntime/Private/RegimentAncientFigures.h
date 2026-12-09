@@ -19,18 +19,18 @@ namespace battle { enum class BattlePlatform : uint8; enum class RangedWeapon : 
 enum class ERegimentEraVisual : uint8;
 enum class ERegimentEraShield : uint8;
 
-enum class ERegimentAncientPrimitive : uint8 { Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring };
+enum class ERegimentAncientPrimitive : uint8 { Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring, BatMembrane };
 enum class ERegimentAncientMaterial : uint8
 {
     Paint, Bronze, Wood, Leather, Ivory, Hide, Dark, Skin, Iron, Linen, Scarlet, Green, Navy, Tartan,
-    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, OrcSkin, ZombieSkin, RoyalAzure, RoyalViolet, Count
+    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, OrcSkin, ZombieSkin, RoyalAzure, RoyalViolet, Seafoam, SunYellow, Count
 };
 enum class ERegimentAncientFeature : uint8
 {
     None, Driver, TowerCrew, EngineCrew, Ear, Tusk, Horse, Scythe, ThrowingArm, BowArm,
     Quiver, Greatcoat, Kilt, SlingPouch, Kabuto, Jingasa, Sode, Lamellar, Sashimono, Matchlock,
     WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel, CrewSpear, Reins, BreastStrap,
-    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead
+    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead, OffhandEquipment, ServiceTool
 };
 enum class ERegimentAncientShield : uint8
 {
@@ -64,7 +64,10 @@ enum class ERegimentHistoricalFigure : uint8
     OrcWolfShaman, OrcTigerShaman, OrcAurochsShaman,
     GraveMageUncloaked, GraveZombieCrawler, GraveZombieDagger, GraveZombieFlail, GraveZombieBoard,
     GravePlagueZombieCrawler, GravePlagueZombieDagger, GravePlagueZombieFlail, GravePlagueZombieBoard,
-    CrownNatureMage, CrownAirMage, CrownWaterMage, CrownIllusionMage, CrownThunderMage, CrownAbsoluteMage
+    CrownNatureMage, CrownAirMage, CrownWaterMage, CrownIllusionMage, CrownThunderMage, CrownAbsoluteMage,
+    ElfSorceress,
+    BerserkerDualSwords, BerserkerSwordShield, BerserkerDualAxes, BerserkerAxeShield, BerserkerGreatsword,
+    RoyalArtilleryCrew, GraveArtilleryCrew, OrcArtilleryCrew, ElfArtilleryCrew, GraveMountedNecromancer
 };
 
 struct FRegimentAncientPart
@@ -83,6 +86,7 @@ struct FRegimentAncientFigure
     FBox Bounds{ForceInit};
     bool bSimplified = false;
     bool bGenerateSimplifiedLod = false;
+    bool bFaded = false;
 
     int32 Count(ERegimentAncientFeature Feature) const;
 };
@@ -91,6 +95,10 @@ struct FRegimentAncientFigure
 FRegimentAncientFigure BuildRegimentAncientPlatform(battle::BattlePlatform Platform);
 FRegimentAncientFigure RegimentPlatformSection(const FRegimentAncientFigure&, bool bLiving);
 FRegimentAncientFigure BuildRegimentSiegeMantlet();
+FRegimentAncientFigure BuildRegimentWingedDemonBody();
+FRegimentAncientFigure BuildRegimentWingedDemonWing(double Side);
+// Deck top is local Z=0, aligned with the caster's soles.
+FRegimentAncientFigure BuildRegimentElfTimeSkiff();
 FVector RegimentAncientLaunchSocket(battle::BattlePlatform Platform);
 FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield);
 inline constexpr double RegimentEraHeadgearAnchorHeight = 156.0;

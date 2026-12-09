@@ -29,6 +29,8 @@ inline const FGuid MissionSmokeExerciseId(0x8A5DF38B, 0x7650418A, 0x96349670, 0x
 inline const FGuid MissionPalaepaphosId(0x2744BD2A, 0x29CA4878, 0xB0F069C2, 0xF5D0418B);
 inline constexpr const TCHAR* MagicalMedievalEraId = TEXT("magical_medieval");
 inline const FGuid MissionCopperRoadBridgeId(0x7D34A2CE, 0xCCF14C09, 0x9805607A, 0x1419DF84);
+inline const FGuid MissionElvenTimeScoutId(0x9E08ED99, 0xCE4E4C16, 0xBE2B1D61, 0xA452DA17);
+inline const FGuid MissionFantasyFiguresId(0xDB4DFC2F, 0x482C48AB, 0xA924F061, 0x6F62B8AF);
 inline const FGuid MissionRandomEncounterId(0x9AD3BF03, 0xB4374C77, 0xBE409F05, 0x5CAFD273);
 inline const FGuid MissionSoLeylId(0xA92D43EC, 0x60724DAC, 0x83494967, 0x380A7A3A);
 inline const FGuid MissionDaykanId(0x0032A30C, 0xCDEC442B, 0x96220AD8, 0x2D4A5678);
@@ -79,12 +81,22 @@ inline bool IsMissionBreakthroughInfantry(int32 Slot, const FMissionRosterEntry&
         Entry.Total() > Entry.CommandStaffCount();
 }
 
+struct FMissionTimeLoadout
+{
+    static constexpr int32 MaxCrystals = 30;
+    int32 Crystals = MaxCrystals;
+    battle::TimeRing Ring = battle::TimeRing::Range;
+    bool bSkiff = false;
+    bool operator==(const FMissionTimeLoadout&) const = default;
+};
+
 struct FMissionEraSelection
 {
     FString Id;
     int32 Version = 0;
     FString BlueFaction;
     FString OrangeFaction;
+    TStaticArray<FMissionTimeLoadout, 2> TimeLoadouts;
 
     bool IsSet() const { return !Id.IsEmpty(); }
 };

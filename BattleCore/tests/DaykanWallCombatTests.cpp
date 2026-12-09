@@ -87,6 +87,50 @@ TEST_CASE("fortress.Daykan landing infantry descends toward defenders inside the
     CHECK(attacks);
 }
 
+TEST_CASE("fortress.Daykan landing infantry descends when the nearest wall enemy is seven sections away") {
+    auto scenario = DaykanWall({-50.f, -25.f, 4.8f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -60.f, 4.8f};
+    REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, scenario.units.front().pose.position));
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(attacker.fortress_descending);
+    auto resumed = Restore(Capture(world));
+    REQUIRE(resumed);
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    for (unsigned tick = 0; tick < 240 && attacker.pose.position.z > 0.f; ++tick)
+    {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(resumed.value, {}, {}, nav));
+    }
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    CHECK(attacker.pose.position.z == doctest::Approx(0.f));
+    CHECK_FALSE(attacker.fortress_descending);
+    CHECK(attacker.pose.position.x > -45.f);
+    CHECK(attacker.pose.position.y == doctest::Approx(-40.f).epsilon(.02));
+}
+
+TEST_CASE("fortress.Daykan landing infantry takes a clear stair when a nearer foot is occupied") {
+    auto scenario = DaykanWall({-39.4f, -40.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    scenario.fortress->ladder_tops.front() = {-50.f, -42.f, 4.8f};
+    scenario.fortress->ladder_feet.front() = {-39.4f, -42.f, 0.f};
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-49.7f, -40.f, 4.8f};
+    const FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 160 && attacker.pose.position.z > 0.f; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(attacker.pose.position.z == doctest::Approx(0.f));
+    CHECK(attacker.pose.position.y == doctest::Approx(-42.f));
+}
+
 TEST_CASE("fortress.Daykan posted infantry intercepts a same-deck attacker and returns to its post") {
     auto scenario = DaykanWall({-50.f, -40.f, 4.8f});
     scenario.units.back().speed = 0.f;

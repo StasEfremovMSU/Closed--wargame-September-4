@@ -4,7 +4,7 @@
 
 namespace RegimentBookMagic
 {
-enum class EGesture : uint8 { Point, Sweep, Raise, Press, Gather, Hurl, Ward, Lower };
+enum class EGesture : uint8 { Point, Sweep, Raise, Press, Gather, Hurl, Ward, Lower, TraceDial, UnwindDial };
 enum class EShape : uint8
 {
     Burst, Arc, Ring, Wall, Spiral, Ground, Column, Veil,

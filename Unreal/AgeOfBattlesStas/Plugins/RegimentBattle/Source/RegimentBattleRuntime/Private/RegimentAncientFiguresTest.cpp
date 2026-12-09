@@ -763,6 +763,18 @@ bool FRegimentFantasyFigureTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("The outfit remains present at distance"), Far.bSimplified && !Far.Parts.IsEmpty());
     }
     TestEqual(TEXT("Four distinct faction silhouettes"), FactionSwordsmen.Num(), 4);
+    battle::UnitSpec CommanderMount{};
+    CommanderMount.troop = battle::UnitTroop::Mounted;
+    const auto MountedCommander = RegimentHistoricalOfficerStyle(TEXT("undead"), CommanderMount, TEXT("magical_medieval"), true);
+    TestTrue(TEXT("Cursed mounted commander wears the necromancer outfit and still rides"),
+        MountedCommander == S::GraveMountedNecromancer && RegimentHistoricalSeatOffset(MountedCommander) > 0. &&
+        BuildRegimentFantasyWeapon(MountedCommander).Bounds.GetSize().Z > 130.);
+    const auto LightHorseman = BuildRegimentHistoricalDress(S::GraveRider);
+    TestTrue(TEXT("Ordinary Cursed horsemen wear linked mail over a tunic"),
+        LightHorseman.Parts.ContainsByPredicate([](const auto& Piece)
+        {
+            return Piece.Primitive == ERegimentAncientPrimitive::Ring && Piece.Material == ERegimentAncientMaterial::Iron;
+        }));
     const TPair<const TCHAR*, const TCHAR*> MountedProfiles[] = {
         {TEXT("humans"), TEXT("human_heavy_swords")},
         {TEXT("humans"), TEXT("human_veteran_heavy_swords")}, {TEXT("humans"), TEXT("human_veteran_heavy_lances")},

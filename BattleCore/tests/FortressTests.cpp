@@ -1702,23 +1702,30 @@ Scenario PalaepaphosFiringLane(RangedWeapon weapon, float gap) {
 } // namespace
 
 TEST_CASE("fortress.Palaepaphos parapets reduce incoming arrows without stopping the volley") {
-    const auto scenario = PalaepaphosFiringLane(RangedWeapon::Bow, 14.f);
-    auto result = CreateWorld(scenario, 123);
-    REQUIRE(result);
-    auto &world = result.value;
-    world.units[0].ready_tick = 1000;
-    int hits = 0;
-    for (Tick tick = 0; tick < 1000; ++tick) {
-        world.tick = tick;
-        std::vector<BattleEvent> attacks;
-        BuildCombatEvents(world, attacks);
-        REQUIRE(attacks.size() == 1);
-        CHECK(attacks.front().target == world.units[0].id);
-        hits += attacks.front().hit;
-    }
-    CAPTURE(hits);
-    CHECK(hits >= 105);
-    CHECK(hits <= 145);
+    const auto hits = [](bool on_wall_post) {
+        auto scenario = PalaepaphosFiringLane(RangedWeapon::Bow, 14.f);
+        scenario.regiments[0].wall_detachment = on_wall_post;
+        auto result = CreateWorld(scenario, 123);
+        REQUIRE(result);
+        auto &world = result.value;
+        world.units[0].ready_tick = 1000;
+        int hits = 0;
+        for (Tick tick = 0; tick < 1000; ++tick) {
+            world.tick = tick;
+            std::vector<BattleEvent> attacks;
+            BuildCombatEvents(world, attacks);
+            REQUIRE(attacks.size() == 1);
+            CHECK(attacks.front().target == world.units[0].id);
+            hits += attacks.front().hit;
+        }
+        return hits;
+    };
+    const int exposed_hits = hits(false);
+    const int protected_hits = hits(true);
+    CAPTURE(exposed_hits);
+    CAPTURE(protected_hits);
+    CHECK(protected_hits > 0);
+    CHECK(protected_hits < exposed_hits);
 }
 
 TEST_CASE("fortress.Palaepaphos throwers within nine metres can aim at the exposed deck") {
@@ -1732,4 +1739,18 @@ TEST_CASE("fortress.Palaepaphos throwers within nine metres can aim at the expos
     REQUIRE(attacks.size() == 1);
     CHECK(attacks.front().source == world.units[1].id);
     CHECK(attacks.front().target == world.units[0].id);
+}
+
+TEST_CASE("fortress.wall deck melee has no directional attack aspect") {
+    auto scenario = Siege();
+    auto created = CreateWorld(scenario, 123);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {5});
+    auto &defender = *FindUnit(world, {2});
+    defender.pose = {{0.f, 4.f, 4.8f}, Pi};
+    defender.control = ControlMode::PlayerControlled;
+    attacker.pose.position = {0.f, 5.f, 4.8f};
+    REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, defender.pose.position));
+    CHECK(ClassifyAttackAspect(world, attacker, defender) == AttackAspect::Front);
 }

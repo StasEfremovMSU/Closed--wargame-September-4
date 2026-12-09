@@ -64,6 +64,7 @@ int32 BatchIndex(SpellKind Spell)
         case battle::MagicSchool::Wolf: return 7;
         case battle::MagicSchool::Tiger: return 8;
         case battle::MagicSchool::Aurochs: return 9;
+        case battle::MagicSchool::Time: return TimeBatch;
         default: break;
         }
     }
@@ -88,15 +89,17 @@ FLinearColor BatchColor(int32 Index)
 {
     switch (Index)
     {
+    case TimeBatch: return FLinearColor(.29f, .90f, .76f);
     case GraveHarvestBatch: return FLinearColor(.012f, .010f, .016f);
     case FireGlowBatch: return FLinearColor(1.f, .30f, .025f);
     case TornadoDustBatch: return FLinearColor(.53f, .41f, .28f);
     case EmberBatch: return FLinearColor(1.f, .48f, .035f);
+    case ForestBatch: return FLinearColor(.12f, .32f, .07f);
     case 1: return FLinearColor(1.f, .22f, .025f);
     case 2: return FLinearColor(.29f, .85f, .14f);
     case 4: return FLinearColor(.65f, .88f, 1.f);
     case 5: return FLinearColor(.12f, .65f, 1.f);
-    case 6: return FLinearColor(.94f, .35f, .87f);
+    case 6: return FLinearColor(1.f, .82f, .08f);
     case 7: return FLinearColor(.57f, .75f, .96f);
     case 8: return FLinearColor(1.f, .68f, .17f);
     case 9: return FLinearColor(.61f, .40f, .20f);
@@ -109,6 +112,7 @@ double PulseDuration(SpellKind Spell)
     switch (Spell)
     {
     case SpellKind::FireBolt: return 6. * AnimationTimeScale;
+    case SpellKind::BookGraveWingedDemon: return 44. * AnimationTimeScale;
     case SpellKind::BookAirTornado: return 32. * AnimationTimeScale;
     case SpellKind::BookFirePillar: return 24. * AnimationTimeScale;
     default: return DurationTicks;
@@ -119,6 +123,59 @@ double WindupPhase(double TicksSinceDue)
 {
     return FMath::Clamp((battle::MagicWindupTicks + TicksSinceDue) /
         (battle::MagicWindupTicks * AnimationTimeScale), 0., 1.);
+}
+
+bool HasWingedDemon(SpellKind Spell, bool bSucceeded)
+{
+    return bSucceeded && Spell == SpellKind::BookGraveWingedDemon;
+}
+
+void AppendWingedDemon(TArray<FTransform>& Bodies, TArray<FTransform>& Left, TArray<FTransform>& Right,
+    TArray<FTransform>& Smoke, const FVector& Hand, const FVector& Victim, double Progress)
+{
+    if (Progress < 0. || Progress >= 1.)
+        return;
+    constexpr double Contact = DemonContact;
+    const FVector Chest = Victim + FVector(0., 0., 90.);
+    if (Progress >= Contact)
+    {
+        const double Fade = (Progress - Contact) / (1. - Contact);
+        for (int32 I = 0; I < 5; ++I)
+        {
+            const FVector Ray = Radial(I * 2. * PI / 5.);
+            const FVector At = Chest + Ray * (12. + 55. * Fade) + FVector::UpVector * (40. * Fade);
+            Stroke(Smoke, At, At + (Ray + FVector::UpVector) * (31. * (1. - Fade)), 12. * (1. - Fade));
+        }
+        return;
+    }
+    const double T = Progress / Contact;
+    const FVector Bearing = (Hand - Victim).GetSafeNormal2D(UE_DOUBLE_SMALL_NUMBER, FVector::BackwardVector);
+    const FVector Portal = Chest + Bearing * 225. + FVector::UpVector * 365.;
+    const FVector Across = FVector::CrossProduct(FVector::UpVector, Bearing);
+    if (T < .65)
+    {
+        const double Radius = 90. * (1. - FMath::SmoothStep(.25, .65, T));
+        for (int32 I = 0; I < 12; ++I)
+        {
+            const auto Rim = [&](int32 N)
+            {
+                const double Angle = N * 2. * PI / 12.;
+                return Portal + Radius * (Across * FMath::Cos(Angle) + FVector::UpVector * FMath::Sin(Angle));
+            };
+            Stroke(Smoke, Rim(I), Rim(I + 1), 8.);
+        }
+    }
+    const double Dive = FMath::SmoothStep(.15, 1., T);
+    const FVector At = FMath::Lerp(Portal, Chest, Dive) + FVector::UpVector * (48. * FMath::Sin(PI * Dive));
+    const FVector Velocity = Chest - Portal + FVector::UpVector * (48. * PI * FMath::Cos(PI * Dive));
+    const FQuat Facing = Velocity.Rotation().Quaternion();
+    const double Beat = FMath::DegreesToRadians(32. * FMath::Sin(6. * PI * T));
+    Bodies.Emplace(Facing, At);
+    for (double Side : {-1., 1.})
+    {
+        const FVector Shoulder = At + Facing.RotateVector(FVector(4., Side * 16., 8.));
+        (Side < 0. ? Left : Right).Emplace(Facing * FQuat(FVector::ForwardVector, Side * Beat), Shoulder);
+    }
 }
 
 void AppendGraveHarvest(TArray<FTransform>& Out, const FVector& Body, const FVector& Mage, double Progress)

@@ -115,6 +115,8 @@ struct MarchFortressDeck {
 // Deck coordinates are in metres at the full size of each authored map.
 std::span<const MarchFortressDeck> MarchAuxiliaryFortressDecks(const MarchFortress &);
 bool InDaykanOuterCurtain(const MarchFortress &, Vec3, float clearance = 0.f);
+// Courtyard first, then the outer town square when present.
+std::vector<Vec3> MarchFortressRallyFlags(const MarchFortress &);
 bool MarchStartWalkable(const MarchRegiment &, MarchTerrain, bool regiment_tactics, MarchField field = {});
 
 class MarchMission {

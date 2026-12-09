@@ -12,6 +12,7 @@
 #include "Fortress.h"
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
+#include "battle/MagicCircle.h"
 #include <chrono>
 #include <limits>
 #include <map>
@@ -66,20 +67,48 @@ void AdvancePegasusFlight(World &world) {
     for (auto &regiment : world.regiments) {
         if (!regiment.flight_capable || regiment.units.empty())
             continue;
-        if (!regiment.manual_flight_control && !IsDeploying(world, regiment)) {
-            const auto &lead = *FindUnit(world, regiment.units.front());
+        const auto &lead = *FindUnit(world, regiment.units.front());
+        const bool controlled_dragon = lead.dragon_body_wound_limit && lead.id == world.controlled;
+        if (lead.dragon_wounds.wings == 2) {
+            SetPegasusAltitude(regiment, FlightAltitude::Ground);
+        } else if (!controlled_dragon && !regiment.manual_flight_control && !IsDeploying(world, regiment)) {
+            const bool breath_flyer = regiment.autonomous_single_figure &&
+                lead.ranged_weapon == RangedWeapon::Arcane && lead.ranged_attack;
+            const bool has_breath = breath_flyer && lead.ammunition_remaining > 0;
             float nearest = std::numeric_limits<float>::max();
+            const RegimentState *nearest_enemy = nullptr;
             for (const auto &other : world.regiments) {
                 if (other.team == regiment.team || other.units.empty())
                     continue;
                 const auto offset = other.pose.position - regiment.pose.position;
-                nearest = std::min(nearest, std::hypot(offset.x, offset.y));
+                const float gap = std::hypot(offset.x, offset.y);
+                if (gap < nearest) {
+                    nearest = gap;
+                    nearest_enemy = &other;
+                }
             }
             const bool mounted_archery = IsMountedArchery(lead);
-            const float approach = mounted_archery ? .9f * BaseProjectileRange(lead) : 17.f;
+            const float approach = has_breath ? lead.ranged_attack->range + 3.f :
+                mounted_archery ? .9f * BaseProjectileRange(lead) : 17.f;
             const float threshold = regiment.flight_altitude == FlightAltitude::High ? approach : approach + 7.f;
-            const auto altitude = regiment.panic || nearest > threshold ? FlightAltitude::High
-                : mounted_archery ? FlightAltitude::Low : FlightAltitude::Ground;
+            const bool pegasus_melee = UsesPegasusMelee(world, regiment);
+            auto altitude = regiment.panic || nearest > threshold ? FlightAltitude::High
+                : has_breath || mounted_archery || pegasus_melee ? FlightAltitude::Low : FlightAltitude::Ground;
+            const bool active = regiment.order && regiment.order->status == OrderStatus::Active;
+            const auto *enemy = active && IsAttacking(regiment.order->type) && regiment.order->target_regiment
+                ? FindRegiment(world, regiment.order->target_regiment) : nearest_enemy;
+            if (pegasus_melee && !regiment.panic && enemy && (!active || IsAttacking(regiment.order->type))) {
+                if (const auto landing = PegasusRearLanding(world, regiment, *enemy)) {
+                    const auto from_enemy = regiment.pose.position - enemy->pose.position;
+                    const bool behind = Dot(from_enemy, Forward(enemy->pose.yaw)) < -1.f;
+                    const auto to_landing = landing->position - regiment.pose.position;
+                    const bool reached = std::hypot(to_landing.x, to_landing.y) <= .25f &&
+                        std::abs(std::remainder(regiment.pose.yaw - landing->yaw, 2.f * Pi)) <= .08f;
+                    const bool landed = regiment.pose.position.z == 0.f && behind;
+                    const bool landing_in_progress = regiment.flight_altitude == FlightAltitude::Ground && behind;
+                    altitude = reached || landed || landing_in_progress ? FlightAltitude::Ground : FlightAltitude::High;
+                }
+            }
             SetPegasusAltitude(regiment, altitude);
         }
         float &height = regiment.pose.position.z;
@@ -87,8 +116,8 @@ void AdvancePegasusFlight(World &world) {
         if (target == height || (target < height && !CanDescendPegasi(world, regiment, target)))
             continue;
         const float previous = height;
-        constexpr float VerticalMetresPerTick = .18f;
-        height += std::clamp(target - height, -VerticalMetresPerTick, VerticalMetresPerTick);
+        const float vertical_step = .18f * DragonFlightSpeedScale(lead);
+        height += std::clamp(target - height, -vertical_step, vertical_step);
         if ((previous >= 5.f) != (height >= 5.f)) {
             regiment.route.clear();
             regiment.waypoint = 0;
@@ -440,15 +469,42 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }
         } else if (e.command.kind == CommandKind::RecruitArmyAdjutant) {
             status = command::RecruitArmyAdjutant(w, e.command.unit, nav);
+        } else if (packet.kind == CommandKind::SetFlightAltitude && !packet.regiment && packet.unit) {
+            auto *skiff = FindUnit(w, packet.unit);
+            if (skiff && skiff->alive && skiff->time_skiff && w.controlled == skiff->id &&
+                !IsTimeSuspended(w, skiff->regiment, skiff->id) &&
+                packet.flight_altitude != FlightAltitude::Ground) {
+                const float height = FlightHeight(packet.flight_altitude);
+                const auto blocked = [&](const Obstacle &area) {
+                    const auto p = skiff->pose.position;
+                    return TerrainBlocksMovement(area) && !FlightClearsTerrain(height, area, w, true) &&
+                           p.x + .5f > area.min_x && p.x - .5f < area.max_x &&
+                           p.y + .5f > area.min_y && p.y - .5f < area.max_y;
+                };
+                if (!std::ranges::any_of(w.scenario.obstacles, blocked)) {
+                    if (height != skiff->pose.position.z) {
+                        skiff->pose.position.z = height;
+                        skiff->time_skiff_climb_until = w.tick + 40;
+                    }
+                    status = Status::Ok;
+                }
+            }
         } else if (packet.kind == CommandKind::SetFlightAltitude) {
-            if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+            const auto *controlled = packet.unit == w.controlled ? FindUnit(w, packet.unit) : nullptr;
+            const bool dragon = controlled && controlled->alive && controlled->dragon_body_wound_limit &&
+                                controlled->regiment == packet.regiment;
+            if (!dragon && local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
                                                packet.unit, packet.regiment))
                 continue;
             auto *regiment = FindRegiment(w, packet.regiment);
-            const bool authorized = local_signals || (!w.controlled && !packet.unit) ||
+            const bool authorized = dragon || local_signals || (!w.controlled && !packet.unit) ||
                 (packet.unit == w.controlled && CanCommandRegiment(w, packet.unit, packet.regiment));
-            if (authorized && regiment && regiment->flight_capable && !regiment->units.empty() && !regiment->panic) {
-                regiment->manual_flight_control = true;
+            const bool dragon_can_fly = !dragon || (packet.flight_altitude == FlightAltitude::Ground ||
+                (controlled->dragon_wounds.wings < 2 && !IsTimeSuspended(w, controlled->regiment, controlled->id)));
+            if (authorized && dragon_can_fly && regiment && regiment->flight_capable && !regiment->units.empty() &&
+                (dragon || !regiment->panic)) {
+                if (!dragon)
+                    regiment->manual_flight_control = true;
                 SetPegasusAltitude(*regiment, packet.flight_altitude);
                 status = Status::Ok;
             } else {
@@ -577,6 +633,13 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         contact->ApplyShoves(w);
         contact->Refresh(w);
     }
+    if (controlled && controlled->alive && controlled->dragon_body_wound_limit) {
+        if (auto *carrier = FindRegiment(w, controlled->regiment)) {
+            carrier->pose = controlled->slot = controlled->pose;
+            if (!carrier->slots.empty())
+                carrier->slots.front() = controlled->pose;
+        }
+    }
     for (const auto &[id,previous] : before_fire_walls)
         CheckFireWallCrossing(w,*FindUnit(w,id),previous);
     AdvanceArtillerySupply(w, nav);
@@ -628,13 +691,15 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         }
     }
     if (w.scenario.rules.regiment_tactics || std::ranges::any_of(w.regiments, &RegimentSpec::requires_undead_leadership))
-        UpdateRegimentDiscipline(w);
+        UpdateRegimentDiscipline(w, contact ? &*contact : nullptr);
     UpdateMagicEffects(w);
     ResolveMagicCasts(w);
+    ExpireTimeReturns(w);
     UpdateAutomaticMagic(w, requested_casts);
     AdvanceFortressGateCapture(w);
     ++w.tick;
     CompleteDeployments(w);
+    UpdateMagicCircleFacing(w);
     mark(&StepProfile::commit_ms);
     return {Status::Ok, {w.tick, w.events}, {}};
 }

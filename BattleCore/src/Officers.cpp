@@ -3,6 +3,7 @@
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
 #include "Fortress.h"
 #include "battle/Control.h"
 #include "battle/command/Services.h"
@@ -261,16 +262,19 @@ Perception ObserveRegiment(const World &w, const RegimentState &r) {
         const auto *unit = FindUnit(w, id);
         if (!unit || !unit->alive)
             continue;
-        const bool ranged_role = unit->archer || IsMountedArchery(*unit);
+        const bool ranged_role = unit->archer || IsMountedArchery(*unit) ||
+            (r.autonomous_single_figure && unit->ranged_attack.has_value());
         const bool firearm = unit->ranged_attack && unit->ranged_weapon == RangedWeapon::Musket;
         if ((!ranged_role && !firearm) || !HasProjectileAmmunition(w, *unit))
             continue;
         const float reach = MaxProjectileRange(w, *unit);
         if (ranged_role) {
             ++archers;
-            range = std::max(range, reach * .6f);
+            const bool long_bow = r.long_range_skirmish && unit->ranged_weapon == RangedWeapon::Bow;
+            range = std::max(range, reach * (long_bow ? .9f : .6f));
             if (IsSiegeEngine(unit->platform))
-                siege_range = std::max(siege_range, reach * .6f);
+                siege_range = std::max(siege_range, reach *
+                    (r.autonomous_single_figure && unit->platform == BattlePlatform::Catapult ? .9f : .6f));
         }
         if (r.fire_discipline != FireDiscipline::Cease)
             sight_range = std::max(sight_range, r.fire_discipline == FireDiscipline::Conserve
@@ -834,6 +838,26 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         }
         const bool active_order = r.order && r.order->status == OrderStatus::Active;
         const bool rallying = active_order && r.order->type == OrderType::Rally && !r.cannot_rally;
+        const bool directed_rout = active_order && (r.order->type == OrderType::Rally ||
+            r.order->player_direct || r.order->priority >= PlayerOrderPriority);
+        if (!directed_rout && r.panic && w.scenario.rules.regiment_tactics && w.scenario.fortress) {
+            const auto &fort = *w.scenario.fortress;
+            if (r.team == fort.defending_team && std::abs(r.pose.position.z - fort.center.z) < .25f) {
+                const bool courtyard = InFortressCourtyard(fort, r.pose.position);
+                if (courtyard || InDaykanOuterCurtain(fort, r.pose.position, fort.wall_half_thickness)) {
+                    const auto flags = MarchFortressRallyFlags(fort);
+                    const auto point = flags[courtyard ? 0 : 1];
+                    if (r.rally_point != point) {
+                        r.rally_point = point;
+                        r.rout_to_rally = false;
+                        r.decision_tick = 0;
+                    }
+                    r.individual_routing = true;
+                    PlanIndividualRout(w, nav, r, true, RetreatThreats(w, r, false));
+                    continue;
+                }
+            }
+        }
         const bool withdrawing = active_order ? r.order->type == OrderType::Withdraw ||
                                                 r.order->type == OrderType::FallBack
                                               : IsWithdrawing(r.ai_action);
@@ -986,12 +1010,16 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 continue;
             }
         }
-        if (standing_position || (!commander && !active)) {
+        if (standing_position || (!commander && !active && !r.autonomous_single_figure)) {
             d.regiment = r.id;
             d.point = r.pose.position;
             d.action = standing_position ? OrderType::HoldLine : OrderType::Hold;
             d.reason = standing_position ? "hold the assigned position" :
                                            "hold: no commander, awaiting explicit order";
+        } else if (!active && r.autonomous_single_figure) {
+            Order attack;
+            attack.type = OrderType::Attack;
+            d = Evaluate(p, traits, &attack);
         } else
             d = Evaluate(p, traits, active ? &resolved : nullptr);
         if (!active && !r.panic && HasOutwardRanks(r.formation.shape) && !IsWithdrawing(d.action)) {
@@ -1090,7 +1118,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         });
         const bool fire_position = IsAttacking(d.action) && d.target &&
             (fixed_battery || (Distance(r.pose.position, d.point) < .01f &&
-                (line_fire || (d.action == OrderType::Attack && UsesMountedBowSkirmish(w, r)) ||
+                (line_fire || (d.action == OrderType::Attack &&
+                    (r.long_range_skirmish || UsesMountedBowSkirmish(w, r))) ||
                  std::ranges::any_of(r.units, [&](UnitId id) {
                     const auto &unit = *FindUnit(w, id);
                     return IsSiegeEngine(unit.platform) && unit.ammunition_remaining;
@@ -1151,7 +1180,20 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             const bool at_flank = flank && Distance(r.pose.position, flank->position) <= .35f &&
                 std::abs(std::remainder(r.pose.yaw - flank->yaw, 2 * Pi)) < .2f;
             const auto *enemy = d.target ? FindRegiment(w, d.target) : nullptr;
-            if (enemy && IsAttacking(d.action) && w.scenario.rules.regiment_tactics &&
+            const auto rear = enemy && IsAttacking(d.action) && r.pose.position.z > 0.f
+                ? PegasusRearLanding(w, r, *enemy) : std::nullopt;
+            if (rear && r.flight_altitude == FlightAltitude::Ground) {
+                d.point = r.pose.position;
+                existing_route = false;
+                d.reason = "pegasus: land facing the enemy rear";
+            } else if (rear && r.pose.position.z >= 5.f && r.flight_altitude == FlightAltitude::High) {
+                d.point = rear->position;
+                d.point.z = r.pose.position.z;
+                existing_route = r.waypoint < r.route.size() && Distance(r.route.back().position, d.point) < .5f;
+                if (!existing_route)
+                    d.path = FindFlankRoute(nav, w, r, *rear, d.target);
+                d.reason = "pegasus: fly to a rear landing";
+            } else if (enemy && IsAttacking(d.action) && w.scenario.rules.regiment_tactics &&
                 FindUnit(w, r.units.front())->platform == BattlePlatform::ScythedChariot) {
                 const bool same_target = IsAttacking(r.ai_action) && r.ai_target == d.target;
                 if (same_target && w.tick < r.decision_tick)
@@ -1183,7 +1225,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 // Let soldiers close the final gap from the assigned position. The target's
                 // center may be across impassable terrain or inside the opposing formation.
                 existing_route = false;
-            } else if (!flank && (active || r.pursuit_target) && w.scenario.rules.local_melee &&
+            } else if (!flank && (active || r.pursuit_target || r.autonomous_single_figure ||
+                       UsesPegasusMelee(w, r)) && w.scenario.rules.local_melee &&
                        IsAttacking(d.action) && enemy &&
                        p.preferred_range <= Perception{}.preferred_range) {
                 const bool same_attack = r.ai_action == d.action && r.ai_target == d.target;
@@ -1307,6 +1350,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 }
                 d.reason = d.path.status == Status::Ok ? "reroute around occupied formations"
                                                        : "assigned movement route blocked by formations";
+            } else if (!existing_route && r.autonomous_single_figure && r.flight_capable) {
+                d.point.z = r.pose.position.z;
+                d.path = FindFormationRoute(nav, w, r, {d.point, r.pose.yaw});
             } else if (!existing_route) {
                 const auto *lead = FindUnit(w, r.units.front());
                 const bool face_travel = w.scenario.rules.regiment_tactics &&

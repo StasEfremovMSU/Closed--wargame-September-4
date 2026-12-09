@@ -42,8 +42,8 @@ void FRegimentBattleNotices::ObserveHit(const battle::World& World, const battle
 {
     const bool bCharge = Hit.kind == battle::EventKind::CavalryImpact;
     if (Hit.projectile || Hit.amount <= 0.f || !Hit.regiment ||
-        (!bCharge && (Hit.kind != battle::EventKind::Hit || Hit.aspect == battle::AttackAspect::Front ||
-                     Hit.reason.starts_with("cavalry impact"))))
+        (!bCharge && (Hit.kind != battle::EventKind::DirectionalMeleeShock ||
+                     Hit.aspect == battle::AttackAspect::Front)))
         return;
 
     const auto* Source = battle::FindUnit(World, Hit.source);
@@ -55,11 +55,14 @@ void FRegimentBattleNotices::ObserveHit(const battle::World& World, const battle
     if (AttackerTeam == Defender->team)
         return;
 
-    const FStrikeKey Pair{Attacker ? Attacker->id.value : Source->id.value, Defender->id.value,
-        bCharge ? battle::AttackAspect::Front : Hit.aspect, !Attacker, bCharge};
-    if (const auto* Last = LastStrikes.Find(Pair); Last && Hit.tick - *Last < StrikeCooldownTicks)
-        return;
-    LastStrikes.Add(Pair, Hit.tick);
+    if (bCharge)
+    {
+        const FStrikeKey Pair{Attacker ? Attacker->id.value : Source->id.value, Defender->id.value,
+            battle::AttackAspect::Front, !Attacker, true};
+        if (const auto* Last = LastStrikes.Find(Pair); Last && Hit.tick - *Last < StrikeCooldownTicks)
+            return;
+        LastStrikes.Add(Pair, Hit.tick);
+    }
 
     const auto Kind = bCharge ? ERegimentBattleNotice::Charge
         : Hit.aspect == battle::AttackAspect::Rear ? ERegimentBattleNotice::Rear : ERegimentBattleNotice::Flank;

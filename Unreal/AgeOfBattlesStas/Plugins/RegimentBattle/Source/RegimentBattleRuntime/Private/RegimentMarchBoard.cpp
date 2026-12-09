@@ -2962,6 +2962,11 @@ TArray<FShapeBatch> MakeWaypoint()
 }
 }
 
+UStaticMesh* MakeRegimentForestSpellTree(UObject& Owner, UMaterialInterface& Material)
+{
+    return MakeHorizonTreeMesh(Owner, Material, false);
+}
+
 void ApplyRegimentBattleCameraExposure(UCameraComponent& Camera)
 {
     const UWorld* World = Camera.GetWorld();
@@ -3069,6 +3074,7 @@ struct FRegimentMarchBoard::FScene
         RoutePreview.Destroy();
         Exterior.Destroy();
         Village.Destroy();
+        RallyFlags.Destroy();
         Terrain.Destroy();
         if (ACameraActor* Camera = OverviewCamera.Get())
             Camera->Destroy();
@@ -3734,6 +3740,7 @@ struct FRegimentMarchBoard::FScene
         RoutePreview.Destroy();
         Exterior.Destroy();
         Village.Destroy();
+        RallyFlags.Destroy();
         Terrain.Destroy();
         ActiveTerrain = Choice;
         ActiveField = Field;
@@ -3803,6 +3810,33 @@ struct FRegimentMarchBoard::FScene
             Root->SetWorldLocationAndRotation(BoardOrigin, FRotator::ZeroRotator);
             Root->SetWorldScale3D(FVector::OneVector);
             AddFieldScenery(*Root, Terrain, Scenery);
+            if (battle::MarchHasFortress(Choice))
+            {
+                TArray<FShapeBatch> Banners;
+                const auto Fort = battle::MarchFortressLayout(Field, Choice);
+                for (const auto Flag : battle::MarchFortressRallyFlags(Fort))
+                {
+                    using C = EBoardColor;
+                    const FVector At(Cm * Flag.x, Cm * Flag.y, Cm * Flag.z);
+                    AddShape(Banners, EShape::Cylinder, C::Brass, At + FVector(0., 0., 4.),
+                        {145., 145., 8.});
+                    AddShape(Banners, EShape::Cylinder, C::WallStone, At + FVector(0., 0., 14.),
+                        {70., 70., 28.});
+                    AddShape(Banners, EShape::Cylinder, C::Timber, At + FVector(0., 0., 200.),
+                        {14., 14., 400.});
+                    AddShape(Banners, EShape::Sphere, C::Brass, At + FVector(0., 0., 411.),
+                        {28., 28., 28.});
+                    AddShape(Banners, EShape::Box, C::Timber, At + FVector(0., 0., 365.),
+                        {180., 12., 12.});
+                    AddShape(Banners, EShape::Box, C::Orange, At + FVector(0., 0., 276.),
+                        {156., 7., 174.});
+                    AddShape(Banners, EShape::Box, C::Ivory, At + FVector(0., 0., 281.),
+                        {103., 9., 21.});
+                    AddShape(Banners, EShape::Box, C::Ivory, At + FVector(0., 0., 281.),
+                        {21., 9., 103.});
+                }
+                RallyFlags = CreateVisual(Root, Banners);
+            }
             if (bAuthoredDaykan)
                 return;
             using B = EBoardColor;
@@ -4036,6 +4070,7 @@ struct FRegimentMarchBoard::FScene
     TStrongObjectPtr<UStaticMesh> Shapes[int32(EShape::Count)];
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
     FBoardVisual Terrain;
+    FBoardVisual RallyFlags;
     std::vector<battle::SceneryCover> ScreenCover;
     TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
     FBoardVisual Exterior;

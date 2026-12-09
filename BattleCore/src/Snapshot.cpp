@@ -1,5 +1,6 @@
 #include "battle/Snapshot.h"
 #include "battle/Control.h"
+#include "battle/MagicCircle.h"
 #include "ArmyStaff.h"
 #include "Fortress.h"
 #include "MagicRules.h"
@@ -73,6 +74,12 @@ Result<World> Restore(const Snapshot &s) {
             cast.circle > SpellCircle::Death || !Finite(cast.circle_origin) ||
             (cast.circle != SpellCircle::Power && cast.circle_origin != Vec3{}) ||
             cast.power_bonus < 0 || cast.power_bonus > StableManaCap * 2 ||
+            cast.time_option > SpellOption::TimeWindsRanged || !std::isfinite(cast.time_yaw) ||
+            !std::isfinite(cast.time_length_m) || !std::isfinite(cast.time_width_m) ||
+            (cast.spell == SpellKind::BookTimeStasis
+                 ? cast.time_length_m < 12.f || cast.time_length_m > 192.f ||
+                   cast.time_width_m < 6.f || cast.time_width_m > 66.f
+                 : cast.time_length_m != 0.f || cast.time_width_m != 0.f || cast.time_yaw != 0.f) ||
             !std::isfinite(cast.range_bonus_m) || cast.range_bonus_m < 0.f ||
             cast.range_bonus_m > float(StableManaCap) * 10.f ||
             cast.siege_segment > w.siege_segments.size() || (cast.last_die != 20 && cast.last_die != 6) ||
@@ -103,7 +110,17 @@ Result<World> Restore(const Snapshot &s) {
         if (!caster || !spell || !IsMaintainedSpell(effect.spell) || !Finite(effect.location) ||
             effect.power_bonus < 0 || effect.power_bonus > StableManaCap * 2 || effect.circle > SpellCircle::Death ||
             (effect.target && !target) || (effect.unit && !FindUnit(w, effect.unit)) ||
-            (effect.expires_tick && effect.expires_tick <= w.tick) ||
+            (effect.expires_tick && effect.expires_tick <= w.tick && effect.spell != SpellKind::BookTimeCorridor) ||
+            (effect.next_upkeep_tick && (effect.next_upkeep_tick <= w.tick || !spell->upkeep ||
+                                        spell->school == MagicSchool::Time ||
+                                        effect.next_upkeep_tick % MagicCycleTicks(w) != 0)) ||
+            !std::isfinite(effect.time_yaw) ||
+            !std::isfinite(effect.time_length_m) || !std::isfinite(effect.time_width_m) ||
+            (effect.spell == SpellKind::BookTimeStasis
+                 ? effect.time_length_m < 12.f || effect.time_length_m > 192.f ||
+                   effect.time_width_m < 6.f || effect.time_width_m > 66.f
+                 : effect.time_length_m != 0.f || effect.time_width_m != 0.f ||
+                   (effect.spell != SpellKind::BookTimeCorridor && effect.time_yaw != 0.f)) ||
             !HasSpellSchool(w, effect.caster, effect.spell) ||
             (old_spell && !effect.unit &&
              (effect.spell != SpellKind::NatureBear || effect.circle != SpellCircle::Power) &&
@@ -162,10 +179,15 @@ Result<World> Restore(const Snapshot &s) {
     for (auto &u : w.units) {
         auto initial = std::lower_bound(w.scenario.units.begin(), w.scenario.units.end(), u.id,
                                         [](auto &v, UnitId id) { return v.id < id; });
+        const auto officer = std::ranges::find(w.officers, u.id, &OfficerSpec::unit);
+        const bool time_mage = officer != w.officers.end() && officer->magic_school == MagicSchool::Time;
+        const int64_t mana_floor = time_mage ? -int64_t(officer->time_mana_crystals) :
+                                   -int64_t(w.tick / MagicCycleTicks(w)) - 3;
+        const auto mana_ceiling = time_mage ? 0 : INT32_MAX;
         if (initial == w.scenario.units.end() || initial->id != u.id || !std::isfinite(u.health) ||
             (u.fallen_magic_tick && (u.alive || !u.raiseable_skeleton || u.fallen_magic_tick > w.tick)) ||
-            u.magic_mana_adjustment < (u.shaman_mana_spent_cycle ? -ShamanManaPerCycle : -int64_t(magic_cycle) - 2) ||
-            u.magic_mana_adjustment > INT32_MAX ||
+            u.magic_mana_adjustment < (u.shaman_mana_spent_cycle ? -ShamanManaPerCycle : mana_floor) ||
+            u.magic_mana_adjustment > mana_ceiling ||
             (u.magic_mana_adjustment && std::ranges::none_of(w.officers, [&](const auto &officer) {
                 return officer.unit == u.id && officer.magic_school != MagicSchool::None &&
                        officer.magic_school != MagicSchool::Crown;
@@ -201,6 +223,17 @@ Result<World> Restore(const Snapshot &s) {
             ((u.dagger_drawn || u.skirmisher || u.skirmisher_returning) && (!u.archer || !u.alive)) ||
             (u.skirmisher && u.skirmisher_returning))
             return bad("invalid runtime unit");
+        if ((!u.time_skiff && u.time_skiff_climb_until) ||
+            (u.time_skiff && u.alive && u.pose.position.z != FlightHeight(FlightAltitude::Low) &&
+             u.pose.position.z != FlightHeight(FlightAltitude::High)))
+            return bad("invalid flying skiff state");
+        const auto &wounds = u.dragon_wounds;
+        if ((!u.dragon_body_wound_limit && wounds != DragonWounds{}) ||
+            wounds.head > 1 || wounds.torso > u.dragon_body_wound_limit || wounds.forelegs > 2 ||
+            wounds.wings > 2 || wounds.tail > 1 || (u.alive && (wounds.head ||
+            (u.dragon_body_wound_limit && wounds.torso >= u.dragon_body_wound_limit) ||
+            (wounds.wings == 2 && u.pose.position.z > 0.f))))
+            return bad("invalid dragon wounds");
         UnitSpec definition = u;
         definition.pose = initial->pose;
         definition.health = initial->health;
@@ -209,6 +242,10 @@ Result<World> Restore(const Snapshot &s) {
             expected.regiment = {};
             expected.independent_team = staff->second->team;
             expected.speed = command::RecruitedAdjutantSpeed(expected.speed);
+        }
+        if (const auto origin = DetachedMagicCircleOrigin(w, u)) {
+            expected.regiment = {};
+            expected.independent_team = FindRegiment(w, origin)->team;
         }
         const auto *wall = FindRegiment(w, u.regiment);
         bool grounded_wall_corpse = false;
@@ -250,6 +287,8 @@ Result<World> Restore(const Snapshot &s) {
         if (definition != expected || u.ammunition_remaining > expected.ammunition)
             return bad("unit definitions differ from scenario");
         UnitSpec spec = u;
+        if (u.time_skiff)
+            spec.pose.position.z = initial->pose.position.z;
         if (!u.alive)
             spec.health = 1;
         if (grounded_wall_corpse)
@@ -285,6 +324,8 @@ Result<World> Restore(const Snapshot &s) {
             !(r.charge_runup_m >= 0.f && r.charge_runup_m <= 12.f) ||
             r.separate_since > w.tick || r.contact_end_tick > w.tick ||
             r.melee_contact_since > w.tick ||
+            r.melee_shock_contact_tick > w.tick || r.last_melee_shock_tick > w.tick ||
+            ((r.melee_shock_contact_tick || r.last_melee_shock_tick) && !w.scenario.rules.regiment_tactics) ||
             ((r.melee_contact_since || r.melee_recovery_until) &&
              (!w.scenario.rules.regiment_tactics || !w.scenario.rules.sustained_melee)) ||
             (r.melee_contact_since && (!r.melee_engaged || r.melee_recovery_until)) ||
@@ -293,9 +334,13 @@ Result<World> Restore(const Snapshot &s) {
             r.discipline_window_count > r.initial_count ||
             r.melee_attack_aspects > 3 ||
             !Finite(r.rout_direction) || Length(r.rout_direction) > 1.001f ||
-            (r.individual_routing && (!w.scenario.rules.individual_rout || !r.panic)) ||
+            (r.individual_routing &&
+             ((!w.scenario.rules.individual_rout && (!w.scenario.fortress || !r.rout_to_rally)) || !r.panic)) ||
             ((r.rout_to_rally || r.rout_progress_tick) && !r.individual_routing) ||
             r.rout_progress_tick > w.tick ||
+            ((r.siege_assault_release || r.siege_firing_post) &&
+             (!w.scenario.fortress || !IsSiegeAttacker(w, r.team))) ||
+            (r.siege_firing_post && !Finite(*r.siege_firing_post)) ||
             (r.ai_target && !FindRegiment(w, r.ai_target)) ||
             (r.cavalry_target && !FindRegiment(w, r.cavalry_target)) ||
             (r.pursuit_target && !FindRegiment(w, r.pursuit_target)) ||
@@ -623,6 +668,10 @@ struct Hash {
                 n(uint64_t(c.spell_extra_mana));
                 n(uint64_t(c.spell_additional_range_mana));
             }
+            if (c.spell_option != SpellOption::Default) {
+                text("spell option");
+                n(uint8_t(c.spell_option));
+            }
             if (c.siege_segment || c.spell > SpellKind::NatureBear)
                 n(c.siege_segment);
         }
@@ -675,6 +724,12 @@ struct Hash {
                 n(uint64_t(u.d20->magic_resistance));
             }
         }
+        if (u.time_skiff)
+            text("flying skiff");
+        if (u.dragon_body_wound_limit) {
+            text("dragon wound limit");
+            n(u.dragon_body_wound_limit);
+        }
         if (u.raiseable_skeleton)
             text("raiseable skeleton");
         n(u.equipment.size());
@@ -709,6 +764,14 @@ uint64_t StateHash(const World &w) {
             h.text("centered command ranks");
         if (r.flight_capable)
             h.text("pegasus flight");
+        if (r.autonomous_single_figure)
+            h.text("autonomous single figure");
+        if (r.initial_morale != 1.f) {
+            h.text("initial morale");
+            h.f(r.initial_morale);
+        }
+        if (r.long_range_skirmish)
+            h.text("long range skirmish");
         if (r.disallow_testudo)
             h.text("disallow testudo");
         if (r.deployment_ticks || r.initial_fatigue != 0.f) {
@@ -721,6 +784,8 @@ uint64_t StateHash(const World &w) {
     for (const auto &u : w.units) {
         h.unit(u);
         h.n(u.alive);
+        if (u.time_returned)
+            h.text("time return");
         if (u.magic_mana_adjustment || u.fallen_magic_tick) {
             h.text("unit magic runtime");
             h.n(uint64_t(u.magic_mana_adjustment));
@@ -742,6 +807,20 @@ uint64_t StateHash(const World &w) {
         if (u.rear_rank_march)
             h.text("rear rank march");
         h.n(u.attack_target.value);
+        if (u.time_skiff_climb_until) {
+            h.text("skiff climb");
+            h.n(u.time_skiff_climb_until);
+        }
+        if (u.dragon_wounds != DragonWounds{}) {
+            h.text("dragon wounds");
+            h.n(u.dragon_wounds.head);
+            h.n(u.dragon_wounds.torso);
+            h.n(u.dragon_wounds.forelegs);
+            h.n(u.dragon_wounds.wings);
+            h.n(u.dragon_wounds.tail);
+        }
+        if (u.fortress_descending)
+            h.text("fortress descending");
         if (u.jump_started_tick || u.parry_ready_tick) {
             h.text("personal actions");
             h.n(u.jump_started_tick);
@@ -948,6 +1027,15 @@ uint64_t StateHash(const World &w) {
             h.n(r.rout_to_rally);
             h.n(r.rout_progress_tick);
         }
+        if (r.siege_assault_release) {
+            h.text("siege assault release");
+            h.n(*r.siege_assault_release);
+        }
+        if (r.siege_firing_post) {
+            h.text("siege firing post");
+            h.vec(r.siege_firing_post->position);
+            h.f(r.siege_firing_post->yaw);
+        }
         if (r.melee_attack_aspects) {
             h.text("melee attack aspects");
             h.n(r.melee_attack_aspects);
@@ -955,6 +1043,11 @@ uint64_t StateHash(const World &w) {
         if (r.march_launch_age) {
             h.text("march launch");
             h.f(r.march_launch_age);
+        }
+        if (r.melee_shock_contact_tick || r.last_melee_shock_tick) {
+            h.text("directional melee shock");
+            h.n(r.melee_shock_contact_tick);
+            h.n(r.last_melee_shock_tick);
         }
         if (r.melee_contact_since || r.melee_recovery_until) {
             h.text("sustained melee");
@@ -991,6 +1084,10 @@ uint64_t StateHash(const World &w) {
             h.text("magic circle");
         if (o.simplification_medallion)
             h.text("simplification medallion");
+        if (o.magic_school == MagicSchool::Time) {
+            h.n(o.time_mana_crystals);
+            h.n(uint8_t(o.time_ring));
+        }
     }
     h.n(w.attacks.size());
     for (auto &a : w.attacks) {
@@ -1309,6 +1406,15 @@ uint64_t StateHash(const World &w) {
                 h.n(uint8_t(cast.circle));
                 h.vec(cast.circle_origin);
             }
+            if (cast.time_option != SpellOption::Default)
+                h.n(uint8_t(cast.time_option));
+            if (cast.time_rift)
+                h.text("time rift");
+            if (cast.spell == SpellKind::BookTimeStasis) {
+                h.f(cast.time_yaw);
+                h.f(cast.time_length_m);
+                h.f(cast.time_width_m);
+            }
             if (cast.automatic)
                 h.text("automatic cast");
             if (cast.power_bonus || cast.range_bonus_m) {
@@ -1329,9 +1435,18 @@ uint64_t StateHash(const World &w) {
                 h.text("spell circle");
                 h.n(uint8_t(effect.circle));
             }
+            if (effect.spell == SpellKind::BookTimeStasis || effect.spell == SpellKind::BookTimeCorridor) {
+                h.f(effect.time_yaw);
+                h.f(effect.time_length_m);
+                h.f(effect.time_width_m);
+            }
             if (effect.power_bonus) {
                 h.text("spell boost");
                 h.n(uint64_t(effect.power_bonus));
+            }
+            if (effect.next_upkeep_tick) {
+                h.text("spell upkeep");
+                h.n(effect.next_upkeep_tick);
             }
             if (effect.spell > SpellKind::NatureBear || effect.expires_tick || effect.result ||
                 effect.location != Vec3{} || effect.unit) {

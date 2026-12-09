@@ -374,8 +374,8 @@ static float ObstacleHeight(const Obstacle &area) {
     }
 }
 
-bool FlightClearsTerrain(float height, const Obstacle &area, const World &world) {
-    if (height < 5.f)
+bool FlightClearsTerrain(float height, const Obstacle &area, const World &world, bool low_skiff) {
+    if (height < (low_skiff ? 1.f : 5.f))
         return false;
     float obstacle_height = ObstacleHeight(area);
     if (const auto &fort = world.scenario.fortress; fort && area.feature == TerrainFeature::Barrier &&

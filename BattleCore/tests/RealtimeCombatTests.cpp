@@ -280,16 +280,24 @@ TEST_CASE("combat.tactical_scattered_skirmisher_is_harder_to_hit") {
     const auto enemy = AddFighter(scenario, 1, {14, 0, 0}, Pi, true);
     const auto archer = AddFighter(scenario, 0, {}, 0, true);
     auto world = CreateBattle(scenario);
-    world.seed = 10;
     FindUnit(world, archer)->skirmisher = true;
-    const auto formed = Shot(world, archer);
-    REQUIRE(formed);
-    CHECK(formed->hit);
-
-    FindUnit(world, enemy)->skirmisher = true;
-    const auto loose = Shot(world, archer);
-    REQUIRE(loose);
-    CHECK_FALSE(loose->hit);
+    auto &target = *FindUnit(world, enemy);
+    int formed_hits = 0;
+    int loose_hits = 0;
+    for (Tick tick = 0; tick < 256; ++tick) {
+        world.tick = tick;
+        target.skirmisher = false;
+        const auto formed = Shot(world, archer);
+        REQUIRE(formed);
+        target.skirmisher = true;
+        const auto loose = Shot(world, archer);
+        REQUIRE(loose);
+        CHECK((!loose->hit || formed->hit));
+        formed_hits += formed->hit;
+        loose_hits += loose->hit;
+    }
+    CHECK(loose_hits > 0);
+    CHECK(loose_hits < formed_hits);
 }
 
 TEST_CASE("combat.tactical_march_column_must_deploy_before_shooting") {

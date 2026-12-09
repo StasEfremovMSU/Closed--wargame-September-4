@@ -38,10 +38,17 @@ TEST_CASE("navigation.palaepaphos_offset_gate_opens_without_a_second_barrier") {
     const Pose courtyard{{layout.center.x, gate_y, 0}, 0};
     auto obstacles = MarchObstacles(terrain, field);
     const GridNavigationService closed(obstacles, .5f, 401, 245, origin);
-    CHECK_FALSE(closed.CanTraverse(outside, courtyard, {1, 1}));
+    const PathRequest request{outside, courtyard.position, {1, 1}};
+    CHECK(closed.FindPath(request).status == Status::NoPath);
     CHECK(std::erase(obstacles, gate->bounds) == 1);
     const GridNavigationService breached(obstacles, .5f, 401, 245, origin);
-    CHECK(breached.CanTraverse(outside, courtyard, {1, 1}));
+    const auto route = breached.FindPath(request);
+    REQUIRE(route.status == Status::Ok);
+    REQUIRE_FALSE(route.waypoints.empty());
+    CHECK(route.waypoints.back().position == courtyard.position);
+    CHECK(std::ranges::any_of(route.waypoints, [gate_y](const Pose &waypoint) {
+        return waypoint.position.y > gate_y + 1.f;
+    }));
 }
 
 TEST_CASE("navigation.palaepaphos northern ladder company fits between the return and the bank") {

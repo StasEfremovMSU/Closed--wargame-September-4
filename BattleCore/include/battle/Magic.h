@@ -25,6 +25,9 @@ struct BookModifiers {
     uint16_t flags{};
     int ranged_defense{}, ranged_range_steps{}, dread_checks{};
     bool suppress_melee_gain{};
+    int mobility_penalty{};
+    float ranged_range_penalty_m{};
+    bool time_ghost_arrows{};
 };
 
 struct BookSpellSpec {
@@ -57,11 +60,17 @@ struct SpellCastPreview {
     Tick ready_tick{};
     int32_t minimum_power_mana{}, minimum_range_mana{};
     bool boost_valid{}, power_ring{};
+    int32_t minimum_area_mana{};
+    float area_length_m{}, area_width_m{};
 };
 SpellCastPreview PreviewSpellCast(const World &, UnitId, SpellKind, SpellBoost = {}, int extra_mana = 0,
                                  int additional_range_mana = 0);
 bool SpellCanTargetHero(SpellKind);
 bool SpellTargetsIndividual(SpellKind);
+bool IsInTimeCorridor(const World &, RegimentId);
+bool IsTimeSuspended(const World &, RegimentId, UnitId = {});
+// Finalize returned casualties after a caller sets a terminal battle outcome.
+void ExpireTimeReturns(World &);
 UnitId PreviewFireBoltTarget(const World &, UnitId caster, RegimentId target);
 const SpellSpec *FindSpellSpec(SpellKind);
 // Available cards for a caster profile. Absolute borrows cards from the five human schools.

@@ -79,7 +79,7 @@ FRegimentAncientFigure CrownMageDress(FantasyFigure Style, bool bProxy)
     case FantasyFigure::CrownNatureMage: Cloth = M::Green; break;
     case FantasyFigure::CrownAirMage: Cloth = M::Linen; break;
     case FantasyFigure::CrownWaterMage: Cloth = M::RoyalAzure; break;
-    case FantasyFigure::CrownIllusionMage: Cloth = M::RoyalViolet; break;
+    case FantasyFigure::CrownIllusionMage: Cloth = M::SunYellow; break;
     case FantasyFigure::CrownThunderMage:
     case FantasyFigure::CrownAbsoluteMage: Cloth = M::Ivory; break;
     default: break;
@@ -121,10 +121,11 @@ FRegimentAncientFigure CrownFieldDress(FFantasyRole Role, bool bProxy)
     const bool bCrossbow = Role == FFantasyRole::Crossbow || Role == FFantasyRole::CrossbowRider;
     const bool bMissile = bBow || bCrossbow;
 
-    Part(Model, P::Ellipsoid, M::Iron, {-4, 0, 162}, {38, 36, 28});
-    Part(Model, P::Disc, M::Iron, {-2, 0, 156}, bMissile ? FVector(51, 45, 5) : FVector(43, 40, 5));
+    const double HelmetForward = Role == FFantasyRole::Sword || Role == FFantasyRole::VeteranSword ? 6. : 0.;
+    Part(Model, P::Ellipsoid, M::Iron, {HelmetForward - 4, 0, 162}, {38, 36, 28});
+    Part(Model, P::Disc, M::Iron, {HelmetForward - 2, 0, 156}, bMissile ? FVector(51, 45, 5) : FVector(43, 40, 5));
     if (bVeteran)
-        Part(Model, P::BeveledBlock, M::Bronze, {16, 0, 166}, {8, 15, 5});
+        Part(Model, P::BeveledBlock, M::Bronze, {HelmetForward + 16, 0, 166}, {8, 15, 5});
     FitHeadgear(Model, 0);
 
     DressPart(Model, P::BeveledBlock, bMissile ? M::Paint : M::GreyWool, {0, 0, 107}, {39, 50, 45});
@@ -238,8 +239,8 @@ FRegimentAncientFigure GraveLegionDress(FFantasyRole Role, bool bProxy)
     FRegimentAncientFigure Model;
     const bool bBow = IsFantasyBowRole(Role);
     const bool bVeteran = IsFantasyVeteranRole(Role);
-    const bool bAuxiliary = Role == FFantasyRole::Spear || Role == FFantasyRole::VeteranSpear || Role == FFantasyRole::Halberd;
-    const bool bMail = bBow || Role == FFantasyRole::Spear || Role == FFantasyRole::VeteranSpear;
+    const bool bAuxiliary = Role == FFantasyRole::Rider || Role == FFantasyRole::BowRider || Role == FFantasyRole::Spear || Role == FFantasyRole::VeteranSpear || Role == FFantasyRole::Halberd;
+    const bool bMail = bBow || Role == FFantasyRole::Rider || Role == FFantasyRole::Spear || Role == FFantasyRole::VeteranSpear;
     const M Cloth = bBow ? M::Navy : bAuxiliary ? M::Leather : M::Scarlet;
     const M Metal = bAuxiliary ? M::Bronze : M::Iron;
     GraveSkull(Model);
@@ -363,8 +364,8 @@ FRegimentAncientFigure BuildCrownGraveDress(FantasyFigure Style, bool bProxy)
     const auto Role = FantasyRole(Style);
     if (FantasyFigureArmy(Style) == FantasyFigure::CrownSword)
         return IsCrownPlateKnight(Style) ? CrownPlateDress(IsFantasyVeteranRole(Role), bProxy) : CrownFieldDress(Role, bProxy);
-    if (Style == FantasyFigure::GraveMage || Style == FantasyFigure::GraveMageUncloaked)
-        return GraveMageDress(bProxy, Style == FantasyFigure::GraveMage);
+    if (Style == FantasyFigure::GraveMage || Style == FantasyFigure::GraveMageUncloaked || Style == FantasyFigure::GraveMountedNecromancer)
+        return GraveMageDress(bProxy, Style != FantasyFigure::GraveMageUncloaked);
     return GraveLegionDress(Role, bProxy);
 }
 

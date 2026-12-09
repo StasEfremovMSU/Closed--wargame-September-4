@@ -23,7 +23,7 @@ struct FKey;
 struct FRegimentBattleSession;
 struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
-namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; }
+namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; }
 
 enum class ERegimentBattleStatus : uint8
 {
@@ -237,6 +237,7 @@ struct FRegimentMagicPickerEntry
 struct FRegimentOfficerHudState
 {
     bool bMage = false;
+    bool bTimeSpellBook = false;
     static constexpr int32 SpellsPerPage = 3;
     int32 MagicPage = 0;
     int32 MagicPageCount = 0;
@@ -264,6 +265,11 @@ struct FRegimentOfficerHudState
     int32 PreparedPowerMana = 0;
     int32 PreparedRangeMana = 0;
     int32 PreparedExtraMana = 0;
+    int32 PreparedAreaMana = 0;
+    bool bCanBoostLength = false;
+    bool bCanBoostWidth = false;
+    battle::SpellKind PreparedSpellKind{};
+    battle::SpellOption PreparedOption{};
     bool bCanBoostPower = false;
     bool bCanBoostRange = false;
     bool bCanCastOnSelf = false;
@@ -291,6 +297,12 @@ struct FRegimentOfficerHudState
     bool bPlanning = false;
     bool bBattery = false;
     bool bFlightCapable = false;
+    bool bTimeSkiff = false;
+    int32 DragonTorsoLimit = 0;
+    int32 DragonWoundCounts[5] = {};
+    int32 DragonBreaths = 0;
+    int32 DragonBreathCapacity = 0;
+    float DragonHeight = 0.f;
     ERegimentPlayerOrder FlightOrder = ERegimentPlayerOrder::FlightGround;
     bool bFieldBattery = false;
     bool bCanLimberBattery = false;
@@ -455,6 +467,7 @@ public:
     void CloseMagicPicker();
     void CastPreparedMagicOnSelf();
     void AdjustPreparedMagicBoost(battle::SpellBoost Boost);
+    void ChoosePreparedTimeOption(battle::SpellOption Option);
     FRegimentMagicCastResult GetMagicCastResult() const;
     void GatherMagicCooldowns(TArray<FRegimentMagicCooldown, TInlineAllocator<16>>& Cooldowns) const;
     TConstArrayView<FRegimentSpellStatus> GetSpellStatuses() const;
@@ -533,6 +546,7 @@ private:
     void ClearPreparedMagic();
     void ProcessOfficerInput();
     void CancelOfficerTarget();
+    void OnOfficerPossessionQueued();
     void ShowOfficerNotice(FText Notice);
     void QueueOfficerMotion();
     void UpdateOfficerCamera(float DeltaSeconds);
@@ -567,6 +581,8 @@ private:
     TOptional<battle::SpellKind> PreparedSpell;
     int32 PreparedPowerExtraMana = 0;
     int32 PreparedRangeExtraMana = 0;
+    int32 PreparedAreaExtraMana = 0;
+    battle::SpellBoost PreparedAreaBoost{};
     uint32 OfficerPickerRevision = 0;
     uint64 PreferredOfficerNode = 0;
     uint64 PossessedOfficer = 0;

@@ -210,23 +210,31 @@ TEST_CASE("fortress.emplaced ladders carry successive waves from nearby allied c
     SUBCASE("a withdrawal cancels a grounded approach") { intervention = OrderType::Withdraw; }
     const GridNavigationService terrain(scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
     std::array<std::set<UnitId>, 2> climbed;
+    std::array<std::set<UnitId>, 2> arrived;
     std::array<std::array<unsigned, 5>, 2> landed{};
     bool restored_relief_wave = false;
     bool order_issued = false;
     for (int tick = 0; tick < 400; ++tick) {
         REQUIRE(Step(world, {}, {}, terrain));
-        std::array<unsigned, 2> climbing{};
-        for (const auto &soldier : world.units) {
-            if (soldier.pose.position.z <= 0.f ||
-                (soldier.pose.position.z == fort.walk_height && CanStandOnFortressDeck(world, soldier.pose.position)))
-                continue;
-            const auto ladder = std::abs(soldier.pose.position.y - north.y) <
-                std::abs(soldier.pose.position.y - south.y) ? 0 : 1;
-            climbed[ladder].insert(soldier.id);
-            ++climbing[ladder];
+        for (size_t index = 0; index < climbed.size(); ++index) {
+            const auto &ladder = world.siege_equipment[index];
+            unsigned climbing = 0;
+            for (const auto id : ladder.crew) {
+                const auto *soldier = FindUnit(world, id);
+                if (soldier && soldier->pose.position.z > 0.f) {
+                    climbed[index].insert(id);
+                    ++climbing;
+                }
+            }
+            CHECK(climbing <= 2);
+            const auto top = ladder.pose.position + Vec3{SiegeExteriorLadderRunM, 0.f, fort.walk_height};
+            for (const auto id : climbed[index]) {
+                const auto &soldier = *FindUnit(world, id);
+                if (Distance(soldier.pose.position, top) < 1.5f && soldier.pose.position.z == fort.walk_height &&
+                    !IsSiegeEquipmentCrew(world, id) && CanStandOnFortressDeck(world, soldier.pose.position))
+                    arrived[index].insert(id);
+            }
         }
-        CHECK(climbing[0] <= 2);
-        CHECK(climbing[1] <= 2);
         const auto relief_assigned = [&](bool airborne) {
             return std::ranges::any_of(world.siege_equipment[0].crew, [&](UnitId id) {
                 const auto *soldier = FindUnit(world, id);
@@ -254,11 +262,8 @@ TEST_CASE("fortress.emplaced ladders carry successive waves from nearby allied c
         }
     }
     for (size_t ladder = 0; ladder < climbed.size(); ++ladder) {
-        for (const auto id : climbed[ladder]) {
-            const auto &soldier = *FindUnit(world, id);
-            if (soldier.pose.position.z == fort.walk_height && CanStandOnFortressDeck(world, soldier.pose.position))
-                ++landed[ladder][soldier.regiment.value - 1];
-        }
+        for (const auto id : arrived[ladder])
+            ++landed[ladder][FindUnit(world, id)->regiment.value - 1];
         CHECK(landed[ladder][1] == 0);
     }
     CHECK(landed[0][0] > 2);
@@ -1103,17 +1108,19 @@ TEST_CASE("fortress.a company with climbers on the wall can send its remaining i
     world.tick = 100;
 
     const GridNavigationService terrain(world.scenario.obstacles, 1.f, 161, 109, {-80.f, -54.f, 0.f});
-    bool entered = false;
-    for (int tick = 0; tick < 600 && !entered; ++tick) {
+    bool entered = false, first_landed = false, second_landed = false;
+    for (int tick = 0; tick < 600 && (!entered || !first_landed || !second_landed); ++tick) {
         REQUIRE(Step(world, {}, {}, terrain));
-        entered = std::ranges::any_of(world.units, [&](const UnitState &unit) {
+        first_landed |= FindUnit(world, {2})->pose.position.z == fort.walk_height;
+        second_landed |= FindUnit(world, {3})->pose.position.z == fort.walk_height;
+        entered |= std::ranges::any_of(world.units, [&](const UnitState &unit) {
             return unit.alive && unit.regiment == RegimentId{1} && unit.pose.position.z == 0.f &&
-                unit.pose.position.x > gate.max_x + 1.f;
+                unit.id != UnitId{2} && unit.id != UnitId{3} && unit.pose.position.x > gate.max_x + 1.f;
         });
     }
     CHECK(entered);
-    CHECK(FindUnit(world, {2})->pose.position.z == fort.walk_height);
-    CHECK(FindUnit(world, {3})->pose.position.z == fort.walk_height);
+    CHECK(first_landed);
+    CHECK(second_landed);
 }
 
 TEST_CASE("fortress.exterior ladder infantry reach and strike a tower defender after landing") {

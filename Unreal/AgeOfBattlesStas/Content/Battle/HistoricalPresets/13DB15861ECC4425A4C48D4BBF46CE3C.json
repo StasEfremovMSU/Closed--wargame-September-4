@@ -194,7 +194,8 @@
       "spearmen": 0,
       "mounted": 0,
       "platform": "catapult",
-      "platform_count": 1
+      "platform_count": 1,
+      "faction_override": "orcs"
     },
     { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
     { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },

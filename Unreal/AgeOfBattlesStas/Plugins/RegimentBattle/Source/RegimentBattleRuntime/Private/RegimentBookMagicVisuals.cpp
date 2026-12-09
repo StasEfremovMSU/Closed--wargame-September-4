@@ -25,8 +25,10 @@ const FGesturePath Paths[] =
     {{-22,-45,148}, { 58,-29,112}}, // Hurl
     {{  8,-16,109}, { 30,-49,144}}, // Ward
     {{ 12,-41,153}, {  6,-45, 70}}, // Lower
+    {{-10,-49,140}, { 43,-25,146}}, // Trace clockwise
+    {{ 12,-15,142}, { 28,-57,113}}, // Counterclockwise rewind
 };
-static_assert(UE_ARRAY_COUNT(Paths) == static_cast<uint8>(EGesture::Lower) + 1);
+static_assert(UE_ARRAY_COUNT(Paths) == static_cast<uint8>(EGesture::UnwindDial) + 1);
 
 FVector ForwardTo(const FVector& Source, const FVector& Target)
 {
@@ -53,6 +55,24 @@ bool DescribeEffect(FStringView SpellId, FSpellVisual& Out)
         Out = {EGesture::Point, EShape::Arc, 70.f, 155.f, 9};
         return true;
     }
+    using G = EGesture;
+    using S = EShape;
+    static const struct { const TCHAR* Id; FSpellVisual Visual; } TimeCards[] = {
+        {TEXT("time_rift"),         {G::TraceDial,  S::Arc,       170.f, 180.f,  8}},
+        {TEXT("time_loop"),         {G::UnwindDial, S::Spiral,    125.f, 115.f, 10}},
+        {TEXT("time_stasis"),       {G::TraceDial,  S::Halo,      100.f, 160.f,  8}},
+        {TEXT("time_ghost_arrows"), {G::TraceDial,  S::Shards,    180.f, 130.f,  6}},
+        {TEXT("time_slow"),         {G::UnwindDial, S::Ring,      155.f,  30.f, 12}},
+        {TEXT("time_winds"),        {G::TraceDial,  S::Disperse,  190.f, 150.f,  8}},
+        {TEXT("time_return"),       {G::UnwindDial, S::Echo,      145.f, 170.f,  3}},
+        {TEXT("time_corridor"),     {G::TraceDial,  S::Thread,    250.f,  85.f,  6}},
+    };
+    for (const auto& Card : TimeCards)
+        if (SpellId == Card.Id)
+        {
+            Out = Card.Visual;
+            return true;
+        }
     return DescribeElementEffect(SpellId, Out) || DescribeRoyalEffect(SpellId, Out)
         || DescribeGraveTotemEffect(SpellId, Out);
 }
@@ -62,6 +82,13 @@ FVector CastingHand(EGesture Gesture, double Progress)
     const FVector Rest(12., -32., 99.);
     const FGesturePath& Path = Paths[static_cast<uint8>(Gesture)];
     const double T = FMath::Clamp(Progress, 0., 1.);
+    if ((Gesture == EGesture::TraceDial || Gesture == EGesture::UnwindDial) && T > .38 && T < .67)
+    {
+        const double Sweep = FMath::SmoothStep(.38, .67, T);
+        const double Arc = FMath::Sin(UE_PI * Sweep);
+        const double Direction = Gesture == EGesture::TraceDial ? 1. : -1.;
+        return FMath::Lerp(Path.Draw, Path.Release, Sweep) + FVector(0., -9., 13. * Direction) * Arc;
+    }
     if (T < .38)
         return FMath::Lerp(Rest, Path.Draw, FMath::SmoothStep(0., .38, T));
     if (T < .67)

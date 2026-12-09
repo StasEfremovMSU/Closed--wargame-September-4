@@ -96,8 +96,9 @@ inline Vec3 Right(float yaw) {
 inline constexpr float Pi = 3.14159265358979323846f;
 enum class ControlMode : uint8_t { FormationControlled, PlayerControlled, Returning, Dead };
 enum class MagicSchool : uint8_t {
-    None, Crown, Grave, Fire, Nature, Air, Water, Illusion, Wolf, Tiger, Aurochs, Thunder, Absolute, Count
+    None, Crown, Grave, Fire, Nature, Air, Water, Illusion, Wolf, Tiger, Aurochs, Thunder, Absolute, Time, Count
 };
+enum class TimeRing : uint8_t { None, Power, Range, Area };
 enum class SpellKind : uint8_t {
     Ward, Mend, Dread, Wither,
     GraveRaise, GraveGloom, GraveSurge,
@@ -131,7 +132,8 @@ enum class EventKind : uint8_t {
     SpellResolved,
     CorpseDropped,
     GraveManaHarvested,
-    SiegeGateOpened
+    SiegeGateOpened,
+    DirectionalMeleeShock
 };
 enum class AttackAspect : uint8_t { Front, Flank, Rear };
 struct BattleEvent {

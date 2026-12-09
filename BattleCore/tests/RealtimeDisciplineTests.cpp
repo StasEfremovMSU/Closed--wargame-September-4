@@ -4,6 +4,7 @@
 #include "battle/Formation.h"
 #include "battle/Snapshot.h"
 #include "../src/FieldCombat.h"
+#include "../src/LocalMelee.h"
 #include "../src/RegimentDiscipline.h"
 #include "battle/command/Services.h"
 #include "doctest.h"
@@ -595,4 +596,69 @@ TEST_CASE("combat.cavalry_cannot_bank_a_runup_through_an_in_place_wheel") {
     REQUIRE(riders.pose.yaw < .05f);
     REQUIRE(riders.pose.position == start.position);
     CHECK(riders.charge_runup_m == 0.f);
+}
+
+TEST_CASE("combat.directional_melee_shock_rearms_only_after_separation_and_one_simulation_minute") {
+    auto scenario = ImpactScenario({0, 1, 0});
+    scenario.rules.local_melee = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    regiment.melee_engaged = true;
+    const auto hit = [&](Tick tick, AttackAspect aspect) {
+        world.tick = tick;
+        world.events = {{EventId{world.next_event_id++}, tick, EventKind::Hit,
+                         {2}, {1}, regiment.id, 1.f, "melee", 0, true, false, {}, aspect}};
+        UpdateRegimentDiscipline(world);
+        return std::ranges::count_if(world.events, [](const BattleEvent &event) {
+            return event.kind == EventKind::DirectionalMeleeShock;
+        });
+    };
+    const auto separate = [&](Tick tick) {
+        world.tick = tick;
+        world.events.clear();
+        regiment.melee_engaged = false;
+        regiment.contact_end_tick = tick;
+        UpdateRegimentDiscipline(world);
+        regiment.melee_engaged = true;
+        regiment.panic = false;
+    };
+
+    CHECK(hit(10, AttackAspect::Flank) == 1);
+    CHECK(hit(60, AttackAspect::Rear) == 0);
+    separate(100);
+    CHECK(hit(1209, AttackAspect::Rear) == 0);
+    CHECK(hit(1210, AttackAspect::Rear) == 0);
+    separate(1211);
+    CHECK(hit(1212, AttackAspect::Rear) == 1);
+    CHECK(hit(2500, AttackAspect::Flank) == 0);
+}
+
+TEST_CASE("combat.detached_fighters_preserve_the_melee_shock_latch_while_in_contact") {
+    auto scenario = ImpactScenario({0, 1, 0});
+    scenario.rules.local_melee = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    FindUnit(world, {1})->pose.position.x += 8.f;
+    FindUnit(world, {2})->pose.position.x += 8.f;
+    const LocalMelee melee(world, .05f);
+    REQUIRE_FALSE(melee.Engaged(regiment));
+
+    const auto hit = [&](Tick tick) {
+        world.tick = tick;
+        world.events = {{EventId{world.next_event_id++}, tick, EventKind::Hit,
+                         {2}, {1}, regiment.id, .1f, "melee", 0, true, false, {}, AttackAspect::Flank}};
+        UpdateRegimentDiscipline(world, &melee);
+        return std::ranges::count(world.events, EventKind::DirectionalMeleeShock, &BattleEvent::kind);
+    };
+
+    CHECK(hit(10) == 1);
+    world.events.clear();
+    ++world.tick;
+    regiment.panic = false;
+    UpdateRegimentDiscipline(world, &melee);
+    CHECK(hit(1210) == 0);
 }

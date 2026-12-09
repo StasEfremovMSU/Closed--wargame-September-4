@@ -6,8 +6,10 @@
 #include "battle/FortressSiege.h"
 #include "CavalryTuning.h"
 #include "ArmyStaff.h"
+#include "MagicRules.h"
 #include "FieldCombat.h"
 #include "battle/Formation.h"
+#include "battle/Navigation.h"
 #include "battle/Officers.h"
 #include <limits>
 
@@ -15,6 +17,10 @@ namespace battle {
 namespace {
 constexpr float PlatformMeleeMargin = .25f;
 constexpr float PlatformContactMargin = .5f;
+
+bool HasLargeMeleeBody(const UnitState &unit) {
+    return unit.platform != BattlePlatform::None || unit.dragon_body_wound_limit;
+}
 constexpr float ContactSpacingMargin = .55f;
 constexpr float AssaultGapReach = 4.5f;
 constexpr Tick SustainedContactTicks = 30;
@@ -139,13 +145,13 @@ LocalMelee::LocalMelee(const World &w, float dt)
             platform_regiments[regiment - w.regiments.data()] = true;
     }
     for (const auto &u : w.units) {
-        if (!u.alive)
+        if (!u.alive || IsInTimeCorridor(w, u.regiment))
             continue;
         const size_t i = UnitIndex(u);
         const auto *r = unit_regiments_[i];
         start_[i] = u.pose.position;
         radii_[i] = r ? r->formation.body_radius_m : .25f;
-        if (u.platform != BattlePlatform::None)
+        if (HasLargeMeleeBody(u))
             max_platform_radius_ = std::max(max_platform_radius_, radii_[i]);
         else if (r && platform_regiments[r - w.regiments.data()])
             radii_[i] = std::min(.3f, radii_[i]);
@@ -335,8 +341,8 @@ void LocalMelee::DetectContact() {
             const auto *opponent = unit_regiments_[index];
             if (!opponent || FlightSeparates(r, *opponent))
                 continue;
-            const float distance = Distance(u.pose.position, other.pose.position);
-            const float pair_reach = u.platform == BattlePlatform::None && other.platform == BattlePlatform::None
+            const float distance = MeleeStrikeDistance(world_, u, other);
+            const float pair_reach = !HasLargeMeleeBody(u) && !HasLargeMeleeBody(other)
                 ? reach : std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin);
             if (distance > pair_reach || !FortressMeleePath(world_, u.pose.position, other.pose.position))
                 continue;
@@ -376,6 +382,8 @@ float LocalMelee::ForwardMovement(const UnitState &unit, Vec3 forward) const {
 }
 
 bool LocalMelee::RangedTargetAllowed(const UnitState &u, bool skirmisher_shooter) const {
+    if (IsTimeSuspended(world_, u.regiment, u.id))
+        return false;
     if (personal_contact_[UnitIndex(u)])
         return false;
     if (!u.regiment)
@@ -454,9 +462,24 @@ float LocalMelee::BodyRadius(const UnitState &unit) const {
     return radii_[UnitIndex(unit)];
 }
 
+float MeleeStrikeDistance(const World &world, const UnitState &first, const UnitState &second) {
+    const auto *rider = &first;
+    const auto *grounded = &second;
+    if (rider->pose.position.z < grounded->pose.position.z)
+        std::swap(rider, grounded);
+    if (rider->pose.position.z == FlightHeight(FlightAltitude::Low) &&
+        grounded->pose.position.z == FlightHeight(FlightAltitude::Ground) &&
+        rider->troop == UnitTroop::Mounted) {
+        const auto *regiment = FindRegiment(world, rider->regiment);
+        if (regiment && UsesPegasusMelee(world, *regiment))
+            return Distance(Ground(first.pose.position), Ground(second.pose.position));
+    }
+    return Distance(first.pose.position, second.pose.position);
+}
+
 float LocalMelee::MeleeReach(const UnitState &attacker, const UnitState &defender,
                             float weapon_range) const {
-    if (attacker.platform == BattlePlatform::None && defender.platform == BattlePlatform::None)
+    if (!HasLargeMeleeBody(attacker) && !HasLargeMeleeBody(defender))
         return weapon_range;
     // Weapon range is measured at the center for ordinary fighters. Large animals and engines
     // can engage or be struck from outside their footprint.
@@ -465,6 +488,13 @@ float LocalMelee::MeleeReach(const UnitState &attacker, const UnitState &defende
 
 bool LocalMelee::Engaged(const RegimentState &r) const {
     return engaged_[&r - world_.regiments.data()];
+}
+
+bool LocalMelee::InMeleeContact(const RegimentState &r) const {
+    return Engaged(r) || std::ranges::any_of(r.units, [&](UnitId id) {
+        const auto *unit = FindUnit(world_, id);
+        return unit && personal_contact_[UnitIndex(*unit)];
+    });
 }
 
 bool LocalMelee::CanYieldForOfficer(const RegimentState &r) const {
@@ -750,7 +780,7 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
         const auto &other = world_.units[index];
         if (Team(other) == team)
             continue;
-        const float distance = Distance(u.pose.position, other.pose.position);
+        const float distance = MeleeStrikeDistance(world_, u, other);
         if (distance <= MeleeReach(u, other, range) && (!target || distance < best) &&
             ClearStrike(u, other, nearby_)) {
             best = distance;
@@ -761,6 +791,8 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
 }
 
 bool LocalMelee::CanStrike(const UnitState &u, const UnitState &target, float range) const {
+    if (IsTimeSuspended(world_, u.regiment, u.id) || IsTimeSuspended(world_, target.regiment, target.id))
+        return false;
     const float reach = MeleeReach(u, target, range);
     Neighbors(u.pose.position, reach + max_radius_);
     return ClearStrike(u, target, nearby_);

@@ -1,0 +1,197 @@
+#include "TestSupport.h"
+#include "JsonBindings.h"
+#include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
+#include "battle/Officers.h"
+#include "battle/Snapshot.h"
+#include "doctest.h"
+#include <set>
+
+using namespace battle;
+
+namespace {
+void AddCompany(Scenario &scenario, uint64_t id, int team, Vec3 point, bool bows = false) {
+    auto company = scenario.regiments.front();
+    company.id = {id};
+    company.team = team;
+    company.pose = {point, team ? 0.f : Pi};
+    company.formation.columns = 2;
+    company.rally_point = {-100.f, -90.f, 0.f};
+    scenario.regiments.push_back(company);
+    for (unsigned index = 0; index < 4; ++index) {
+        auto unit = scenario.units.front();
+        unit.id = {1000 + 10 * id + index};
+        unit.regiment = company.id;
+        unit.pose = company.pose;
+        unit.archer = bows;
+        unit.ranged_weapon = bows ? RangedWeapon::Bow : RangedWeapon::None;
+        unit.weapon.range = 28.f;
+        unit.ammunition = bows ? 10 : 0;
+        scenario.units.push_back(unit);
+    }
+}
+
+Scenario FortressTactics(bool daykan) {
+    auto scenario = test::Duel(2);
+    const MarchField field{360, 260};
+    const auto terrain = daykan ? MarchTerrain::EasternDaykan : MarchTerrain::AntiqueFortress;
+    scenario.fortress = MarchFortressLayout(field, terrain);
+    scenario.obstacles = MarchObstacles(terrain, field);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.field_bounds = TerrainFieldBounds{field.HalfWidth(), field.HalfHeight()};
+    scenario.rules.regiment_tactics = scenario.rules.individual_rout = true;
+    scenario.regiments[0].pose = {{-125.f, 90.f, 0.f}, 0.f};
+    scenario.regiments[1].pose = {{-125.f, -90.f, 0.f}, 0.f};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.speed = 3.f;
+    }
+    return scenario;
+}
+}
+
+TEST_CASE("fortress.routed Daykan defenders stay in their own enclosure without a rally order") {
+    auto scenario = FortressTactics(true);
+    AddCompany(scenario, 31, 0, {3.f, -13.f, 0.f});
+    AddCompany(scenario, 48, 0, {-35.f, -20.f, 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    for (auto id : {RegimentId{31}, RegimentId{48}}) {
+        auto &company = *FindRegiment(world, id);
+        company.panic = true;
+        company.morale = 0.f;
+    }
+    GridNavigationService nav(world.scenario.obstacles, 1.f, 360, 260, {-180.f, -130.f, 0.f});
+    UpdateOfficers(world, nav);
+    for (auto id : {RegimentId{31}, RegimentId{48}}) {
+        const auto &company = *FindRegiment(world, id);
+        CHECK(company.rout_to_rally);
+        CHECK(company.panic);
+        CHECK_FALSE(company.order.has_value());
+        REQUIRE_FALSE(company.route.empty());
+        const auto goal = company.route.back().position;
+        CHECK(InDaykanOuterCurtain(*world.scenario.fortress, goal, 0.f));
+        const auto local = goal - world.scenario.fortress->center;
+        const bool inner = std::abs(local.x) < world.scenario.fortress->half_width &&
+                           std::abs(local.y) < world.scenario.fortress->half_height;
+        CHECK(inner == (id.value == 31));
+    }
+}
+
+TEST_CASE("fortress.an active rally keeps the previous assembly point") {
+    auto scenario = FortressTactics(true);
+    AddCompany(scenario, 31, 0, {3.f, -13.f, 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &company = *FindRegiment(world, {31});
+    company.panic = company.individual_routing = true;
+    company.morale = 0.f;
+    const Vec3 ordered_point{3.f, -9.f, 0.f};
+    company.rally_point = ordered_point;
+    Order rally;
+    rally.recipient = company.id;
+    rally.type = OrderType::Rally;
+    rally.status = OrderStatus::Active;
+    rally.player_direct = true;
+    rally.point = ordered_point;
+    company.order = rally;
+
+    const GridNavigationService nav(world.scenario.obstacles, 1.f, 360, 260, {-180.f, -130.f, 0.f});
+    UpdateOfficers(world, nav);
+    CHECK(company.rally_point == ordered_point);
+    REQUIRE_FALSE(company.route.empty());
+    CHECK(company.route.back().position == ordered_point);
+}
+
+TEST_CASE("fortress.deploying a ladder commits distinct infantry waves") {
+    auto scenario = FortressTactics(false);
+    const auto gate = scenario.fortress->center.x - scenario.fortress->half_width;
+    for (unsigned index = 0; index < 6; ++index)
+        AddCompany(scenario, 11 + 3 * index, 1, {gate - 20.f, -16.f + 6.f * float(index), 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto ladder = std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ladder, &SiegeEquipmentState::kind);
+    REQUIRE(ladder != world.siege_equipment.end());
+    const auto wall = std::ranges::find(world.scenario.siege_segments, SiegeSegmentKind::Wall, &SiegeSegmentSpec::kind);
+    REQUIRE(wall != world.scenario.siege_segments.end());
+    ladder->siege_segment = uint32_t(wall - world.scenario.siege_segments.begin() + 1);
+    ladder->pose = {{gate - 3.f, -8.f, 0.f}, 0.f};
+    ladder->phase = SiegeEquipmentPhase::Emplaced;
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    std::set<Tick> waves;
+    for (const auto &regiment : world.regiments)
+        if (regiment.id.value >= 11 && regiment.siege_assault_release)
+            waves.insert(*regiment.siege_assault_release);
+    CHECK(waves.size() == 3);
+    CHECK(std::ranges::any_of(world.pending_orders, [&](const Order &order) {
+        return order.recipient.value >= 11 && order.pace == MovementPace::Run;
+    }));
+    CHECK(std::ranges::none_of(world.pending_orders, [&](const Order &order) {
+        const auto *regiment = FindRegiment(world, order.recipient);
+        return order.pace == MovementPace::Run && regiment && regiment->siege_assault_release &&
+            *regiment->siege_assault_release > world.tick;
+    }));
+}
+
+TEST_CASE("fortress.infantry approaches the only ladder around an exterior corner") {
+    auto scenario = FortressTactics(false);
+    const auto &fort = *scenario.fortress;
+    const auto west = fort.center.x - fort.half_width;
+    const RegimentId company_id{11};
+    AddCompany(scenario, company_id.value, 1, {fort.center.x, fort.center.y + fort.half_height + 12.f, 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    const auto wall = std::ranges::find(world.scenario.siege_segments, SiegeSegmentKind::Wall, &SiegeSegmentSpec::kind);
+    REQUIRE(wall != world.scenario.siege_segments.end());
+    ladder.siege_segment = uint32_t(wall - world.scenario.siege_segments.begin() + 1);
+    ladder.pose = {{west - 3.f, -8.f, 0.f}, 0.f};
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    const GridNavigationService nav(world.scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, company_id, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->pace == MovementPace::Run);
+    CHECK(order->point.x < ladder.pose.position.x);
+}
+
+TEST_CASE("fortress.spent archers yield a firing post to supplied bowmen") {
+    auto scenario = FortressTactics(false);
+    const auto gate = scenario.fortress->center.x - scenario.fortress->half_width;
+    AddCompany(scenario, 13, 1, {gate - 14.f, -7.f, 0.f}, true);
+    AddCompany(scenario, 23, 1, {gate - 35.f, -7.f, 0.f}, true);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &spent = *FindRegiment(world, RegimentId{13});
+    for (auto id : spent.units)
+        FindUnit(world, id)->ammunition_remaining = 0;
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    const auto retire = std::ranges::find(world.pending_orders, spent.id, &Order::recipient);
+    REQUIRE(retire != world.pending_orders.end());
+    CHECK(retire->point.x < spent.pose.position.x - 3.f);
+    const auto firing_position = spent.pose.position;
+    const auto withdrawal = retire->point;
+    spent.order = *retire;
+    spent.order->status = OrderStatus::Completed;
+    world.pending_orders.clear();
+    spent.pose.position = withdrawal;
+    for (const auto id : spent.units)
+        FindUnit(world, id)->pose.position = withdrawal;
+    world.tick = 20;
+    PlanFortressAssault(world, nav);
+    const auto replacement = std::ranges::find(world.pending_orders, RegimentId{23}, &Order::recipient);
+    REQUIRE(replacement != world.pending_orders.end());
+    CHECK(replacement->point == firing_position);
+    const auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(world));
+}

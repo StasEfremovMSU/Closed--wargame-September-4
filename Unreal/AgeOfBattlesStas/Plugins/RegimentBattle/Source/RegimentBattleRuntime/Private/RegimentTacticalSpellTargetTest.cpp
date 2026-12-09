@@ -90,6 +90,82 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
     TestTrue(TEXT("Lightning preserves the chosen enemy fighter across a projectile-blocking obstacle"),
         Strike && Strike->target == battle::UnitId{3});
 
+    {
+        battle::World RiftBattle = World;
+        auto& Sorceress = RiftBattle.units[0];
+        auto& Ally = RiftBattle.units[1];
+        auto& EnemyMage = RiftBattle.units[2];
+        RiftBattle.officers.front().magic_school = battle::MagicSchool::Time;
+        RiftBattle.officers.front().time_mana_crystals = 30;
+        Ally.pose.position = {35.f, 0.f, 0.f};
+        EnemyMage.pose.position = {35.5f, 0.f, 0.f};
+        Ally.independent_team = 1;
+        EnemyMage.independent_team = 0;
+        for (const auto* PendingCaster : {&Ally, &EnemyMage})
+        {
+            auto& Pending = RiftBattle.magic_casts.emplace_back();
+            Pending.caster = PendingCaster->id;
+            Pending.spell = battle::SpellKind::FireBolt;
+            Pending.due_tick = RiftBattle.tick + 1;
+        }
+        constexpr auto Rift = battle::SpellKind::BookTimeRift;
+        const auto Cast = RegimentTacticalSpellTarget(RiftBattle, Sorceress, Rift, Ally.pose.position, 1.f);
+        TestTrue(TEXT("Rift ground picking chooses the pending enemy even when a pending ally is closer"),
+            Cast && Cast->target == EnemyMage.id && Cast->regiment == EnemyMage.regiment);
+        TestFalse(TEXT("Rift rejects an explicitly pointed ally"),
+            RegimentTacticalSpellTarget(RiftBattle, Sorceress, Rift, Ally.pose.position, 1.f,
+                0, {}, 0, 0, Ally.id).has_value());
+    }
+
+    {
+        battle::World DemonBattle;
+        DemonBattle.units.resize(4);
+        auto& Necromancer = DemonBattle.units[0];
+        Necromancer.id = {1};
+        Necromancer.magic_mana_adjustment = 2;
+        DemonBattle.officers.push_back({{1}, Necromancer.id});
+        DemonBattle.officers.front().magic_school = battle::MagicSchool::Grave;
+
+        auto& Company = DemonBattle.regiments.emplace_back();
+        Company.id = {1};
+        Company.team = 1;
+        Company.pose.position = {20.f, 0.f, 0.f};
+        auto& Front = DemonBattle.units[1];
+        Front.id = {2};
+        Front.regiment = Company.id;
+        Front.pose = Company.pose;
+        auto& Rear = DemonBattle.units[2];
+        Rear.id = {3};
+        Rear.regiment = Company.id;
+        Rear.pose.position = {23.f, 0.f, 0.f};
+        Rear.archer = true;
+        Rear.ranged_weapon = battle::RangedWeapon::Bow;
+        Company.units = {Front.id, Rear.id};
+        auto& Scout = DemonBattle.units[3];
+        Scout.id = {4};
+        Scout.independent_team = 1;
+        Scout.pose.position = {26.f, 0.f, 0.f};
+
+        const auto Aim = [&](battle::Vec3 Point)
+        {
+            return RegimentTacticalSpellTarget(DemonBattle, Necromancer,
+                battle::SpellKind::BookGraveWingedDemon, Point, .25f);
+        };
+        const auto RearTarget = Aim(Rear.pose.position);
+        TestTrue(TEXT("Winged Demon targets the clicked rear archer"),
+            RearTarget && RearTarget->regiment == Company.id && RearTarget->target == Rear.id);
+        const auto FrontTarget = Aim(Front.pose.position);
+        TestTrue(TEXT("Winged Demon can target the front fighter separately"),
+            FrontTarget && FrontTarget->regiment == Company.id && FrontTarget->target == Front.id);
+        const auto ScoutTarget = Aim(Scout.pose.position);
+        TestTrue(TEXT("Winged Demon can target an independent fighter"),
+            ScoutTarget && !ScoutTarget->regiment && ScoutTarget->target == Scout.id);
+        TestFalse(TEXT("Winged Demon does not redirect an empty click"),
+            Aim({20.f, 8.f, 0.f}).has_value());
+        TestFalse(TEXT("Winged Demon does not redirect a friendly click"),
+            Aim(Necromancer.pose.position).has_value());
+    }
+
     World.officers.front().magic_school = battle::MagicSchool::Grave;
     const auto Poison = RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::BookGravePoisonWeapon,
         battle::SpellBoost::None, 0, 1);
@@ -184,6 +260,32 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
     const battle::TerrainFieldBounds Field{82, 45};
     const FIntRect Rect(0, 0, 1920, 1080);
     const auto Overview = RegimentOrderOverviewView(Origin, Field, {}, double(Rect.Width()) / Rect.Height());
+    {
+        FRegimentSpellTargetCamera Camera;
+        const FRegimentView CasterView{Origin + FVector(50., 2800., 400.), FRotator(-20., 45., 0.)};
+        Camera.BeginTransition(CasterView);
+        const auto Start = Camera.View(Overview);
+        TestTrue(TEXT("Targeting starts at the current officer view"),
+            Start.Location.Equals(CasterView.Location) && Start.Rotation.Equals(CasterView.Rotation));
+        TestTrue(TEXT("The opening starts the automatic pullback"), Camera.IsTransitioning());
+        Camera.AdvanceTransition(.3);
+        const auto Halfway = Camera.View(Overview);
+        TestTrue(TEXT("The pullback blends location and rotation before arriving"),
+            Halfway.Location.Equals(FMath::Lerp(CasterView.Location, Overview.Location, .5), .01) &&
+            !Halfway.Rotation.Equals(CasterView.Rotation) && !Halfway.Rotation.Equals(Overview.Rotation));
+        Camera.AdvanceTransition(.3);
+        TestTrue(TEXT("The pullback reaches the tactical projection in .6 seconds"),
+            !Camera.IsTransitioning() && Camera.View(Overview).Location.Equals(Overview.Location) &&
+            Camera.View(Overview).Rotation.Equals(Overview.Rotation));
+        Camera.Pan(Overview, Origin, Field, FVector2D(1., 1.), .1);
+        const auto Panned = Camera.View(Overview).Location;
+        TestTrue(TEXT("Right and up pan along the projection axes at the same altitude"),
+            Panned.X > Overview.Location.X && Panned.Y < Overview.Location.Y && Panned.Z == Overview.Location.Z);
+        for (int32 Frame = 0; Frame < 180; ++Frame)
+            Camera.Pan(Overview, Origin, Field, FVector2D(1., 1.), .1);
+        TestTrue(TEXT("Panning remains within field limits"), Camera.View(Overview).Location.Equals(
+            FVector(Origin.X + Field.half_width_m * 100., Origin.Y - Field.half_height_m * 100., Overview.Location.Z)));
+    }
     const auto ProjectionAt = [&](const FRegimentView& View)
     {
         FMinimalViewInfo Info;
@@ -232,17 +334,19 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
         const auto& Caster = World.units.front();
         const FRegimentView PersonalView{Origin + FVector(-200, 400, 290), FRotator(-6, 8, 0), 72.f};
         FRegimentSpellTargetCamera Camera;
-        Camera.Begin(PersonalView);
-        const auto Initial = Camera.Advance(Overview, 0., {}, 0.1);
+        Camera.BeginTransition(PersonalView);
+        const auto Initial = Camera.View(Overview);
         TestTrue(TEXT("Preparing a spell retains the exact position, orientation and FOV of the personal view"),
             Initial.Location.Equals(PersonalView.Location) && Initial.Rotation.Equals(PersonalView.Rotation) &&
             Initial.FieldOfView == PersonalView.FieldOfView);
 
-        const auto Partial = Camera.Advance(Overview, -1., {}, .016);
-        TestTrue(TEXT("One wheel step starts a gradual pullback without snapping to overview"),
-            Partial.Location.Z > PersonalView.Location.Z && Partial.Location.Z < Overview.Location.Z * .5);
-        const auto Far = Camera.Advance(Overview, -20., {}, 1.);
-        TestTrue(TEXT("The wheel can reach the battlefield overview"), Far.Location.Equals(Overview.Location, 1.));
+        Camera.AdvanceTransition(.24);
+        const auto Partial = Camera.View(Overview);
+        TestTrue(TEXT("Pullback interpolates altitude and field of view"),
+            Partial.Location.Z > PersonalView.Location.Z && Partial.Location.Z < Overview.Location.Z &&
+            Partial.FieldOfView > PersonalView.FieldOfView && Partial.FieldOfView < Overview.FieldOfView);
+        Camera.AdvanceTransition(.4);
+        const auto Far = Camera.View(Overview);
 
         for (const auto& View : {Initial, Partial, Far})
         {
@@ -264,19 +368,25 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
                 Hit && Hit->regiment == Regiment.id);
         }
 
-        const auto Panned = Camera.Advance(Overview, 0., {1., 1.}, .12);
-        TestTrue(TEXT("WASD pans the overview along its screen axes without changing height"),
+        Camera.Pan(Overview, Origin, Field, {1., 1.}, .12);
+        const auto Panned = Camera.View(Overview);
+        TestTrue(TEXT("Movement pans the overview along its screen axes without changing height"),
             Panned.Location.X > Far.Location.X + 1. && Panned.Location.Y < Far.Location.Y - 1. &&
             FMath::IsNearlyEqual(Panned.Location.Z, Far.Location.Z, 1.));
-        const auto Near = Camera.Advance(Overview, 20., {}, 1.);
-        TestTrue(TEXT("Wheel in returns to the personal altitude and orientation"),
-            FMath::IsNearlyEqual(Near.Location.Z, PersonalView.Location.Z, 1.) &&
-            Near.Rotation.Equals(PersonalView.Rotation, .01));
+        FVector2D BeforeZoom, AfterZoom;
+        TestTrue(TEXT("The wheel anchor projects in the panned view"),
+            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Panned), BeforeZoom));
+        Camera.Zoom(Overview, Target, Origin.Z, 3.);
+        const auto Near = Camera.View(Overview);
+        TestTrue(TEXT("The wheel zoom holds the battlefield point under the cursor"),
+            Near.Location.Z < Panned.Location.Z &&
+            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Near), AfterZoom) &&
+            BeforeZoom.Equals(AfterZoom, .01));
         const FVector LandingPoint = Origin + FVector(1800, -550, 0);
         FVector2D LandingPixel;
         TestTrue(TEXT("The destination projects in the same zoomed view"),
-            FSceneView::ProjectWorldToScreen(LandingPoint, Rect, ProjectionAt(Initial), LandingPixel));
-        const auto Landing = Pick(Initial, LandingPixel);
+            FSceneView::ProjectWorldToScreen(LandingPoint, Rect, ProjectionAt(Near), LandingPixel));
+        const auto Landing = Pick(Near, LandingPixel);
         if (!TestTrue(TEXT("The next click still picks accurate ground at the zoomed scale"),
             Landing && Landing->Equals(FVector(18., -5.5, 0.), .12)))
             return false;
@@ -286,10 +396,13 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
             Ground && FMath::IsNearlyEqual(Ground->pose.position.x, float(Landing->X)) &&
             FMath::IsNearlyEqual(Ground->pose.position.y, float(Landing->Y)));
 
-        Camera.Reset();
-        Camera.Begin(PersonalView);
+        Camera.Zoom(Overview, Target, Origin.Z, -3.);
+        TestTrue(TEXT("Wheel out returns to the complete overview"), Camera.View(Overview).Location.Equals(Overview.Location));
+        Camera.Zoom(Overview, Target, Origin.Z, 40.);
+        TestTrue(TEXT("Extreme zoom preserves terrain clearance"), Camera.View(Overview).Location.Z >= Origin.Z + 400.);
+        Camera.BeginTransition(PersonalView);
         TestTrue(TEXT("Leaving targeting clears pan and zoom for the next spell"),
-            Camera.Advance(Overview, 0., {}, .1).Location.Equals(PersonalView.Location));
+            Camera.View(Overview).Location.Equals(PersonalView.Location));
     }
     return !HasAnyErrors();
 }

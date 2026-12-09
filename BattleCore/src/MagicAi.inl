@@ -27,7 +27,8 @@ bool DeathRingAtFullMana(const World &w, const UnitState &member) {
 
 bool CanAutoCast(const World &w, UnitId id, SpellKind spell) {
     const auto *caster = FindUnit(w, id);
-    if (!w.scenario.rules.automatic_magic || !caster || !caster->alive || PlayerReservesMage(w, *caster))
+    if (!w.scenario.rules.automatic_magic || !caster || !caster->alive ||
+        CasterSchool(w, id) == MagicSchool::Time || PlayerReservesMage(w, *caster))
         return false;
     if (const auto *book = FindBookSpell(spell); book && book->circle_only) {
         const auto members = CircleMembers(w, *caster);
@@ -57,18 +58,6 @@ const MagicAiThreat *NearestMagicThreat(std::span<const MagicAiThreat> threats, 
         }
     }
     return nearest;
-}
-
-bool HasRangedAttack(const World &w, const RegimentState *regiment, const UnitState *hero) {
-    const auto can_shoot = [](const UnitState &unit) {
-        return (unit.ranged_weapon != RangedWeapon::None || unit.archer || unit.ranged_attack) &&
-               (!unit.ammunition || unit.ammunition_remaining > 0);
-    };
-    if (hero)
-        return can_shoot(*hero);
-    return regiment && std::ranges::any_of(regiment->units, [&](UnitId id) {
-        return can_shoot(*FindUnit(w, id));
-    });
 }
 
 float MissingHealth(const World &w, const UnitState &unit) {
@@ -175,6 +164,11 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
     case BookAction::ChainHit: {
         if (friendly)
             return 0.f;
+        if (command.spell == SpellKind::BookGraveWingedDemon) {
+            if (hero && (IsHero(w, *hero) || EffectiveRangedAttack(w, *hero)))
+                return 120.f;
+            return 100.f;
+        }
         const bool fire_attack = IsFireAttack(command.spell);
         const auto hits = hero || (regiment && SpellTargetsIndividual(command.spell))
             ? std::size_t{1} : regiment ? FireTargets(w, origin, *regiment, spec.range_m).size() : 0;
@@ -190,6 +184,11 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
             return !friendly && hero && AvailableMana(w, hero->id) >= 2 ? 19.f : 0.f;
         if (!friendly)
             return regiment && regiment->panic ? 7.f : 14.f + float(spec.power);
+        if (command.spell == SpellKind::BookGravePoisonWeapon && HasRangedAttack(w, regiment, hero)) {
+            // An archer can make immediate use of poison without first closing to melee.
+            if (NearestMagicThreat(threats, command.pose.position, spec.range_m))
+                return 55.f;
+        }
         if (!nearby)
             return 0.f;
         if (book->modifiers.ranged_accuracy || (book->modifiers.flags & 32768))
@@ -239,6 +238,13 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
 
 std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caster, bool grave_attack = false) {
     const int team = UnitTeam(w, caster);
+    const auto school = CasterSchool(w, caster.id);
+    constexpr Tick demon_opening_ticks = 600; // Thirty seconds at normal battle playback.
+    const auto demon = SpellKind::BookGraveWingedDemon;
+    const auto demon_base = school == MagicSchool::Grave ? PreviewSpellCast(w, caster.id, demon) : SpellCastPreview{};
+    const int demon_boost_budget = std::clamp(demon_base.mana - demon_base.mana_cost, 0, StableManaCap);
+    const float demon_range = demon_base.range_m + (demon_base.minimum_range_mana
+        ? SpellRangeBoostM * float(demon_boost_budget / demon_base.minimum_range_mana) : 0.f);
     std::vector<MagicAiThreat> threats;
     std::vector<const UnitState *> heroes;
     const auto spells = SpellsForSchool(CasterSchool(w, caster.id));
@@ -246,10 +252,13 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
     SetCastCircle(w, caster, cast);
     const auto origin = CastOrigin(cast, caster);
     const bool power_ring = cast.circle == SpellCircle::Power;
+    const bool independent_demon = cast.circle != SpellCircle::Death;
     const auto can_cast = [&](SpellKind spell, int cost) {
         return CanAutoCast(w, caster.id, spell) && SpellAvailableMana(w, caster.id, spell) >= cost;
     };
     float contact_range = grave_attack ? FindSpellSpec(SpellKind::BookGraveWeakness)->range_m : MagicAiContactM;
+    if (independent_demon)
+        contact_range = std::max(contact_range, demon_range);
     if (power_ring) {
         for (const auto spell : spells) {
             const auto spec = CastingSpec(spell, 0.f, cast.circle);
@@ -303,10 +312,21 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
         const auto consider = [&](RegimentId regiment, UnitId unit, Vec3 point, uint32_t segment, float ground_value) {
             const auto *formation = FindRegiment(w, regiment);
             const bool cast_on_rank = power_ring && formation && !unit && IsFireAttack(spell);
-            if ((!local(point) && !(cast_on_rank && regiment_in_contact(*formation))) ||
-                (!power_ring && spec.target != SpellTarget::FallenAlly &&
-                 Distance(origin, point) > spec.range_m))
+            const float distance = Distance(origin, point);
+            const bool ranged_demon = spell == demon && independent_demon;
+            if (ranged_demon ? distance > demon_range :
+                ((!local(point) && !(cast_on_rank && regiment_in_contact(*formation))) ||
+                 (!power_ring && spec.target != SpellTarget::FallenAlly && distance > spec.range_m)))
                 return;
+            // A deployed circle becomes a demon priority once fighting reaches it.
+            // Independent commanders and other targets retain the book's boosted range.
+            if (spell == demon && regiment && w.tick < demon_opening_ticks) {
+                if (formation && IsIntactMagicCircleRegiment(w, *formation) && distance > 12.f &&
+                    !std::ranges::any_of(w.regiments, [&](const RegimentState &ally) {
+                        return ally.team == team && !ally.units.empty() && Distance(ally.pose.position, point) <= 12.f;
+                    }))
+                    return;
+            }
             Command command{};
             command.kind = CommandKind::CastSpell;
             command.unit = caster.id;
@@ -322,14 +342,31 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             if (utility <= 0.f)
                 return;
             const float distance_weight = grave_attack ? .02f : .07f;
-            utility -= .7f * float(cost) + .5f * float(spec.upkeep) +
-                       distance_weight * Distance(origin, point);
+            utility -= .7f * float(cost) + .5f * float(spec.upkeep) + distance_weight * distance;
             if (grave_attack)
                 utility = std::max(.01f, utility);
-            if (utility > best_value && !MagicAlreadyPlanned(w, command) && CanTargetSpell(w, command)) {
-                best = command;
-                best_value = utility;
+            if (utility <= best_value || MagicAlreadyPlanned(w, command))
+                return;
+            if (!CanTargetSpell(w, command)) {
+                if (!ranged_demon || !demon_base.minimum_range_mana)
+                    return;
+                command.spell_boost = SpellBoost::Range;
+                const int step = demon_base.minimum_range_mana;
+                const auto extra_steps = int(std::ceil((distance - demon_base.range_m) / SpellRangeBoostM));
+                const int minimum = std::max(step, step * extra_steps);
+                for (command.spell_extra_mana = minimum; command.spell_extra_mana <= demon_boost_budget;
+                     command.spell_extra_mana += step) {
+                    if (CanTargetSpell(w, command))
+                        break;
+                }
+                if (command.spell_extra_mana > demon_boost_budget)
+                    return;
+                utility -= .7f * float(command.spell_extra_mana);
+                if (utility <= best_value)
+                    return;
             }
+            best = command;
+            best_value = utility;
         };
         if (spec.target == SpellTarget::Ground) {
             for (const auto &threat : threats) {
@@ -347,11 +384,17 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             if (!HeroTarget(spec.target))
                 for (const auto &regiment : w.regiments)
                     consider(regiment.id, {}, regiment.pose.position, 0, 0.f);
-            if (HeroTarget(spec.target) || spec.target == SpellTarget::Any || spell == SpellKind::BookThunderLightning ||
+            if (HeroTarget(spec.target) || spec.target == SpellTarget::Any ||
+                spell == SpellKind::BookThunderLightning || spell == demon ||
                 (grave_attack && book->action == BookAction::SingleHit))
                 for (const auto *hero : heroes)
-                    if (HeroTarget(spec.target) || !hero->regiment)
+                    if (HeroTarget(spec.target) || !hero->regiment || spell == demon)
                         consider(hero->regiment, hero->id, hero->pose.position, 0, 0.f);
+            if (spell == demon)
+                for (const auto &unit : w.units)
+                    if (unit.alive && UnitTeam(w, unit) != team && EffectiveRangedAttack(w, unit) &&
+                        local(unit.pose.position))
+                        consider(unit.regiment, unit.id, unit.pose.position, 0, 0.f);
         }
     }
     return best;

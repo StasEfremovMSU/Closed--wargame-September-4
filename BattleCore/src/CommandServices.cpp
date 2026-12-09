@@ -1,4 +1,5 @@
 #include "CommandBrainCommon.h"
+#include "battle/MagicCircle.h"
 #include "battle/World.h"
 #include "battle/command/Services.h"
 #include <set>
@@ -84,7 +85,8 @@ StubResult<HierarchyValidation> ValidateHierarchy(const CommandHierarchy &h, con
             auto *u = o ? FindUnit(w, o->unit) : nullptr;
             if (!candidate || !successors.insert(candidate.value).second || !o ||
                 (o->role != 1 && o->role != 2) || !u || UnitTeam(w, *u) != n.team ||
-                (n.level == Level::Regiment && u->regiment != n.regiment))
+                (n.level == Level::Regiment && u->regiment != n.regiment &&
+                 DetachedMagicCircleOrigin(w, *u) != n.regiment))
                 issue("Invalid successor.");
         }
     }

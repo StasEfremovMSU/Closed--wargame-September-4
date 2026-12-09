@@ -15,7 +15,7 @@ constexpr float FlightHeight(FlightAltitude altitude) {
     default: return 0.f;
     }
 }
-bool FlightClearsTerrain(float height, const Obstacle &, const World &);
+bool FlightClearsTerrain(float height, const Obstacle &, const World &, bool low_skiff = false);
 bool FlightSeparates(const RegimentState &, const RegimentState &);
 
 struct TerrainFieldBounds {

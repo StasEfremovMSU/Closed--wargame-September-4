@@ -1,4 +1,5 @@
 #include "battle/Navigation.h"
+#include "CavalryTuning.h"
 #include "battle/FortressEquipment.h"
 #include "battle/Formation.h"
 #include <array>
@@ -238,6 +239,45 @@ float FlankStagingDistance(FormationFootprint size) {
     return 2.2f + turn_padding;
 }
 } // namespace
+
+bool UsesPegasusMelee(const World &world, const RegimentState &regiment) {
+    if (!regiment.flight_capable || regiment.units.empty())
+        return false;
+    const auto &lead = *FindUnit(world, regiment.units.front());
+    return lead.cavalry != CavalryClass::None && IsHorseCavalry(lead) && !IsMountedArchery(lead);
+}
+
+std::optional<Pose> PegasusRearLanding(const World &world, const RegimentState &moving,
+                                     const RegimentState &enemy) {
+    if (moving.manual_flight_control || !UsesPegasusMelee(world, moving) || enemy.panic ||
+        enemy.units.empty() || enemy.pose.position.z > FlightHeight(FlightAltitude::Low))
+        return {};
+    const auto archers = std::ranges::count_if(enemy.units, [&](UnitId id) {
+        const auto &unit = *FindUnit(world, id);
+        return unit.archer && !IsSiegeEngine(unit.platform) && (!unit.ammunition || unit.ammunition_remaining);
+    });
+    if (size_t(archers) <= enemy.units.size() / 2)
+        return {};
+    const auto footprint = Footprint(moving);
+    const auto front = Forward(enemy.pose.yaw);
+    const float separation = .5f * (footprint.depth_m + Footprint(enemy).depth_m) + 7.f;
+    Pose landing{enemy.pose.position - front * separation, enemy.pose.yaw};
+    landing.position.z = 0.f;
+    if (world.scenario.field_bounds) {
+        const auto bounds = TerrainFieldInset(*world.scenario.field_bounds, landing.yaw,
+                                              footprint.depth_m * .5f, footprint.width_m * .5f);
+        if (std::abs(landing.position.x) > bounds.x || std::abs(landing.position.y) > bounds.y)
+            return {};
+    }
+    if (!FormationTerrainFits(world, landing, footprint) || (world.scenario.hill &&
+        !HillSegmentPassable(*world.scenario.hill, landing.position, landing.position, UnitTroop::Mounted)))
+        return {};
+    for (const auto &other : world.regiments)
+        if (other.id != moving.id && !other.units.empty() && other.pose.position.z <= 2.5f &&
+            RectanglesOverlap(landing, footprint, other.pose, Footprint(other)))
+            return {};
+    return landing;
+}
 
 PathResult FindFlankRoute(const NavigationService &navigation, const World &world,
                           const RegimentState &moving, Pose goal, RegimentId target) {

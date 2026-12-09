@@ -77,7 +77,8 @@ enum class CommandKind : uint8_t {
     SetMagicCircleAutomation
 };
 // A tagged wire record; only fields belonging to kind are consumed.
-enum class SpellBoost : uint8_t { None, Power, Range };
+enum class SpellBoost : uint8_t { None, Power, Range, AreaLength, AreaWidth };
+enum class SpellOption : uint8_t { Default, TimeLoopMove, TimeLoopRanged, TimeLoopMelee, TimeWindsRanged };
 
 struct Command {
     CommandKind kind{CommandKind::IssueOrder};
@@ -104,6 +105,7 @@ struct Command {
     int32_t spell_additional_range_mana{};
     std::optional<int32_t> manual_power_ring_team;
     std::optional<int32_t> stationary_death_ring_team;
+    SpellOption spell_option{};
 };
 struct CommandEnvelope {
     Tick tick{};

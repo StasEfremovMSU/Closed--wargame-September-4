@@ -20,6 +20,7 @@ struct FRegimentMissionInfantry
 };
 
 int32 MissionFigureCount(const FMissionRoster&, bool bArmyStaff = false);
+int32 MissionFigureCount(const FMissionPreset&, bool bArmyStaff = false);
 TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset&);
 battle::GridNavigationService MakeMissionNavigation(const std::vector<battle::Obstacle>&, battle::MarchField);
 std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionRoster&, battle::MarchTerrain,

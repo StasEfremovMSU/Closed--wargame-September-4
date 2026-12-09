@@ -75,6 +75,8 @@ struct UnitSpec {
     bool kneeling_fire{}; // Foot musket profiles trained to fire kneeling, including in formed ranks.
     std::optional<D20Profile> d20;
     bool raiseable_skeleton{};
+    bool time_skiff{};
+    uint8_t dragon_body_wound_limit{}; // Zero means ordinary health without a dragon wound table.
 };
 constexpr bool IsMountedBow(const UnitSpec &unit) {
     return unit.troop == UnitTroop::Mounted && unit.cavalry == CavalryClass::Light &&
@@ -106,6 +108,9 @@ struct RegimentSpec {
     bool requires_undead_leadership{};
     bool center_command_ranks{};
     bool flight_capable{};
+    bool autonomous_single_figure{}; // A single figure uses tactical AI without a regiment commander.
+    float initial_morale{1.f};
+    bool long_range_skirmish{}; // Bows use their reach and pull back from approaching melee.
 };
 struct OfficerSpec {
     bool operator==(const OfficerSpec &) const = default;
@@ -117,6 +122,8 @@ struct OfficerSpec {
     MagicSchool magic_school{MagicSchool::None};
     bool magic_circle{};
     bool simplification_medallion{};
+    uint8_t time_mana_crystals{};
+    TimeRing time_ring{};
 };
 struct Obstacle {
     float min_x{}, min_y{}, max_x{}, max_y{};

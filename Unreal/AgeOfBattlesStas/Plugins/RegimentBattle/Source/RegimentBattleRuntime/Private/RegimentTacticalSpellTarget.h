@@ -22,13 +22,21 @@ template <typename Visitor>
 void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::SpellTarget Kind, Visitor Visit)
 {
     using Target = battle::SpellTarget;
-    if (IsHeroTarget(Kind))
+    if (Spell == battle::SpellKind::BookTimeRift)
     {
+        for (const auto& Pending : World.magic_casts)
+            if (Pending.due_tick > World.tick && !Pending.time_rift)
+                if (const auto* Unit = battle::FindUnit(World, Pending.caster); Unit && Unit->alive)
+                    Visit(*Unit, true);
+    }
+    else if (IsHeroTarget(Kind))
+    {
+        const bool bSelectLiving = Spell != battle::SpellKind::BookTimeReturn;
         for (const auto& Officer : World.officers)
-            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive)
+            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive == bSelectLiving)
                 Visit(*Unit, true);
         for (const auto& Unit : World.units)
-            if (Unit.alive && battle::IsElephant(Unit.platform))
+            if (Unit.alive == bSelectLiving && battle::IsElephant(Unit.platform))
                 Visit(Unit, true);
     }
     else if (Kind == Target::FallenAlly)
@@ -39,11 +47,11 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
     }
     else
     {
-        const bool bIndividual = battle::SpellTargetsIndividual(Spell);
+        const bool bIndividual = battle::SpellTargetsIndividual(Spell) || Spell == battle::SpellKind::BookGraveWingedDemon;
         const bool bHero = battle::SpellCanTargetHero(Spell);
         for (const auto& Unit : World.units)
         {
-            if (!Unit.alive || (!Unit.regiment && !bHero))
+            if (!Unit.alive || (!Unit.regiment && !bHero && !bIndividual))
                 continue;
             const bool bHeroFigure = bHero && (battle::IsElephant(Unit.platform) ||
                 std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit) != World.officers.end());
@@ -92,7 +100,7 @@ const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World
 
 inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const battle::World& World,
     const battle::UnitState& Caster, battle::SpellKind Spell, battle::SpellBoost Boost = {}, int ExtraMana = 0,
-    int RangeMana = 0)
+    int RangeMana = 0, battle::SpellOption Option = {})
 {
     using Target = battle::SpellTarget;
     const auto* Profile = battle::FindSpellSpec(Spell);
@@ -110,6 +118,7 @@ inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const batt
     Cast.spell_boost = Boost;
     Cast.spell_extra_mana = ExtraMana;
     Cast.spell_additional_range_mana = RangeMana;
+    Cast.spell_option = Option;
     return battle::CanTargetSpell(World, Cast) ? std::optional(Cast) : std::nullopt;
 }
 
@@ -118,7 +127,7 @@ inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const batt
 inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::World& World,
     const battle::UnitState& Caster, battle::SpellKind Spell, battle::Vec3 Point, float PickRadius,
     uint32_t SiegeSegment = 0, battle::SpellBoost Boost = {}, int ExtraMana = 0, int RangeMana = 0,
-    battle::UnitId PointedFigure = {})
+    battle::UnitId PointedFigure = {}, battle::SpellOption Option = {})
 {
     using Target = battle::SpellTarget;
     const auto* Profile = battle::FindSpellSpec(Spell);
@@ -133,11 +142,18 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
     Cast.spell_boost = Boost;
     Cast.spell_extra_mana = ExtraMana;
     Cast.spell_additional_range_mana = RangeMana;
+    Cast.spell_option = Option;
     if (Profile->target == Target::Self)
-        return RegimentTacticalSpellSelfTarget(World, Caster, Spell, Boost, ExtraMana, RangeMana);
+        return RegimentTacticalSpellSelfTarget(World, Caster, Spell, Boost, ExtraMana, RangeMana, Option);
     if (Profile->target == Target::Ground || Profile->target == Target::Structure)
     {
         Cast.pose.position = Point;
+        if (Spell == battle::SpellKind::BookTimeStasis)
+        {
+            const auto Heading = Point - Caster.pose.position;
+            if (std::hypot(Heading.x, Heading.y) > .001f)
+                Cast.pose.yaw = std::atan2(Heading.y, Heading.x);
+        }
         Cast.siege_segment = SiegeSegment;
     }
     else
@@ -147,6 +163,9 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
         const auto ConsiderUnit = [&](const battle::UnitState& Unit, bool bIndividual)
         {
             if (PointedFigure && Unit.id != PointedFigure)
+                return;
+            if (!PointedFigure && Spell == battle::SpellKind::BookTimeRift &&
+                battle::UnitTeam(World, Unit) == battle::UnitTeam(World, Caster))
                 return;
             const auto Offset = Point - Unit.pose.position;
             const float Distance = std::hypot(Offset.x, Offset.y);
@@ -158,7 +177,8 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
             Cast.pose = Unit.pose;
         };
         RegimentSpellTargets::ForEachFigure(World, Spell, Kind, ConsiderUnit);
-        if (Spell == battle::SpellKind::BookThunderLightning && !Cast.target)
+        if ((Spell == battle::SpellKind::BookThunderLightning || Spell == battle::SpellKind::BookGraveWingedDemon ||
+            Spell == battle::SpellKind::BookTimeRift || Spell == battle::SpellKind::BookTimeReturn) && !Cast.target)
             return {};
         if (!PointedFigure && !Cast.regiment && !Cast.target && !RegimentSpellTargets::IsHeroTarget(Kind) &&
             Kind != Target::FallenAlly)
