@@ -238,6 +238,17 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
     if (cast.selected_unit &&
         (!unit || !unit->alive || (regiment && unit->regiment != regiment->id)))
         return false;
+    if (book.spell == SpellKind::BookThunderLightning && !unit && regiment) {
+        const auto exposed = [&](UnitId id) {
+            const auto *candidate = FindUnit(w, id);
+            return candidate->alive && Distance(caster.pose.position, candidate->pose.position) <= range &&
+                ClearSpellPath(w, caster.pose.position, candidate->pose.position);
+        };
+        const auto target = std::ranges::find_if(regiment->units, exposed);
+        if (target == regiment->units.end())
+            return false;
+        unit = FindUnit(w, *target);
+    }
     if (HeroTarget(kind) && !unit && regiment) {
         for (auto id : regiment->units) {
             const auto *candidate = FindUnit(w, id);
@@ -283,7 +294,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
             book.spec.range_m + cast.range_bonus_m) :
         Distance(caster.pose.position, point) > range)
         return false;
-    if ((book.id == "grave_temptation" || book.id == "grave_death_hand") &&
+    if ((book.spell == SpellKind::BookThunderLightning || book.id == "grave_temptation" || book.id == "grave_death_hand") &&
         !ClearSpellPath(w, caster.pose.position, point))
         return false;
     return true;
@@ -451,8 +462,10 @@ bool CompelBookCast(World &w, UnitState &hero, Tick tick) {
     for (auto spell : SpellsForSchool(school)) {
         const auto *book = FindBookSpell(spell);
         const auto *spec = FindSpellSpec(spell);
-        if (!spec || AvailableManaAt(w, hero, CircleMembers(w, hero), mana_tick) < spec->mana_cost ||
-            (book && (book->action == BookAction::Compel || book->circle_only)))
+        if (!spec || (book && (book->action == BookAction::Compel || book->circle_only)))
+            continue;
+        const int cost = CastManaCost(w, hero, *spec);
+        if (AvailableManaAt(w, hero, CircleMembers(w, hero), mana_tick) < cost)
             continue;
         for (auto &regiment : w.regiments) {
             MagicCastState cast{};
@@ -464,7 +477,7 @@ bool CompelBookCast(World &w, UnitState &hero, Tick tick) {
             if (NewBookSpell(spell)) {
                 if (!SelectBookTarget(w, hero, *book, cast))
                     continue;
-                ChangeMana(w, hero, -spec->mana_cost, mana_tick);
+                ChangeMana(w, hero, -cost, mana_tick);
                 ResolveBookCast(w, cast, hero, *book);
                 if (shaman && !cast.last_succeeded)
                     ExhaustShamanMana(w, hero, mana_tick);
@@ -472,7 +485,7 @@ bool CompelBookCast(World &w, UnitState &hero, Tick tick) {
                 if (!EligibleTarget(w, hero, regiment, spell) ||
                     spec->target == SpellTarget::FallenAlly)
                     continue;
-                ChangeMana(w, hero, -spec->mana_cost);
+                ChangeMana(w, hero, -cost);
                 ApplySpell(w, cast, hero, regiment, nullptr);
             }
             return true;

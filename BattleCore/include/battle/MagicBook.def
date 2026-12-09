@@ -86,3 +86,5 @@ BOOK_NEW(BookAurochsMight, Aurochs, "aurochs_might", "Мощь тура", 132, 4
 BOOK_NEW(BookAurochsRegeneration, Aurochs, "aurochs_regeneration", "Регенерация", 132, 4, 0, 40.f, 0, HeroAlly, Heal, TotemD6, 0, 1, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
 BOOK_NEW(BookAurochsGraniteArmor, Aurochs, "aurochs_granite_armor", "Гранитный доспех", 132, 3, 0, 60.f, 4, Ally, Status, TotemD6, 1, 0, 0, 0, 3, 0, 0, 0.5f, 0.0f, 1, false)
 BOOK_NEW(BookAurochsDispel, Aurochs, "aurochs_dispel", "Развеять колдовство", 132, 1, 0, 100000.f, 0, Any, Dispel, TotemD6, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+
+BOOK_NEW(BookThunderLightning, Thunder, "thunder_lightning", "Молния", 85, 3, 0, 30.f, 0, Enemy, SingleHit, Resistance, 0, 1, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)

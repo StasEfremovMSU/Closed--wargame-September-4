@@ -48,6 +48,11 @@ void Stroke(TArray<FTransform>& Out, const FVector& A, const FVector& B, double 
 
 bool DescribeEffect(FStringView SpellId, FSpellVisual& Out)
 {
+    if (SpellId == TEXT("thunder_lightning"))
+    {
+        Out = {EGesture::Point, EShape::Arc, 70.f, 155.f, 9};
+        return true;
+    }
     return DescribeElementEffect(SpellId, Out) || DescribeRoyalEffect(SpellId, Out)
         || DescribeGraveTotemEffect(SpellId, Out);
 }

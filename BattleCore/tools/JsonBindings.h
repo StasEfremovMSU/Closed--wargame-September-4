@@ -187,6 +187,8 @@ inline void to_json(nlohmann::json &j, const OfficerSpec &o) {
         j["magic_school"] = o.magic_school;
     if (o.magic_circle)
         j["magic_circle"] = true;
+    if (o.simplification_medallion)
+        j["simplification_medallion"] = true;
 }
 inline void from_json(const nlohmann::json &j, OfficerSpec &o) {
     const OfficerSpec defaults;
@@ -194,7 +196,8 @@ inline void from_json(const nlohmann::json &j, OfficerSpec &o) {
          j.value("charisma", defaults.charisma), j.value("tactic_mind", defaults.tactic_mind),
          j.value("lead_skill", defaults.lead_skill), j.value("lead_dist", defaults.lead_dist),
          j.value("legacy_id", defaults.legacy_id), j.value("magic_school", defaults.magic_school),
-         j.value("magic_circle", defaults.magic_circle)};
+         j.value("magic_circle", defaults.magic_circle),
+         j.value("simplification_medallion", defaults.simplification_medallion)};
 }
 inline void to_json(nlohmann::json &j, const Obstacle &o) {
     j = {{"min_x", o.min_x}, {"min_y", o.min_y}, {"max_x", o.max_x}, {"max_y", o.max_y},

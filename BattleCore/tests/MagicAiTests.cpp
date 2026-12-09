@@ -94,6 +94,29 @@ TEST_CASE("combat.magic_ai_casts_from_human_grave_shaman_and_legacy_schools") {
     }
 }
 
+TEST_CASE("combat.magic_staffs_ai_uses_accessible_spells_and_medallion_price") {
+    for (const auto staff : {MagicSchool::Thunder, MagicSchool::Absolute}) {
+        CAPTURE(int(staff));
+        auto scenario = test::Duel();
+        scenario.rules.automatic_magic = true;
+        AddMage(scenario, 3, staff, -11.f);
+        scenario.officers.back().simplification_medallion = true;
+        auto built = CreateWorld(scenario, 42);
+        REQUIRE(built);
+        auto &world = built.value;
+        Advance(world, 20);
+        const auto *cast = CastBy(world, {3});
+        REQUIRE(cast);
+        CHECK(cast->automatic);
+        CHECK(HasSpellSchool(world, {3}, cast->spell));
+        if (staff == MagicSchool::Thunder) {
+            CHECK(cast->spell == SpellKind::BookThunderLightning);
+            CHECK(cast->selected_unit == UnitId{2});
+            CHECK(AvailableMana(world, {3}) == 0);
+        }
+    }
+}
+
 TEST_CASE("combat.magic_ai_preserves_player_circle_and_waits_for_nearby_combat") {
     auto scenario = test::Duel(3);
     scenario.rules.automatic_magic = true;

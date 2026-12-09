@@ -38,10 +38,6 @@ bool CanAutoCast(const World &w, UnitId id, SpellKind spell) {
     return true;
 }
 
-int CastManaCost(const World &w, const UnitState &caster, const SpellSpec &spec) {
-    return spec.mana_cost * ((MagicModifiers(w, caster.regiment, caster.id).flags & 2048) ? 2 : 1);
-}
-
 struct MagicAiThreat {
     Vec3 point{};
     const RegimentState *regiment{};
@@ -178,7 +174,8 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
     case BookAction::ChainHit: {
         if (friendly)
             return 0.f;
-        const auto hits = hero ? std::size_t{1} : regiment ? FireTargets(w, caster, *regiment, spec).size() : 0;
+        const auto hits = hero || (regiment && book->spell == SpellKind::BookThunderLightning) ? std::size_t{1}
+            : regiment ? FireTargets(w, caster, *regiment, spec).size() : 0;
         const int expected = book->action == BookAction::ChainHit ? 3 : std::max(1, book->magnitude);
         const float hero_value = hero && CasterSchool(w, hero->id) != MagicSchool::None ? 8.f : 0.f;
         return hits ? 16.f + hero_value + 5.f * float(std::min(hits, size_t(expected))) : 0.f;
@@ -320,7 +317,7 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             if (!HeroTarget(spec.target))
                 for (const auto &regiment : w.regiments)
                     consider(regiment.id, {}, regiment.pose.position, 0, 0.f);
-            if (HeroTarget(spec.target) || spec.target == SpellTarget::Any ||
+            if (HeroTarget(spec.target) || spec.target == SpellTarget::Any || spell == SpellKind::BookThunderLightning ||
                 (grave_attack && book->action == BookAction::SingleHit))
                 for (const auto *hero : heroes)
                     if (HeroTarget(spec.target) || !hero->regiment)

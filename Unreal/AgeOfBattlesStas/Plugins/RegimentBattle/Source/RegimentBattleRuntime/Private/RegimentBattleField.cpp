@@ -6193,19 +6193,21 @@ FText MagicCasterStatus(const battle::World& World, battle::UnitId Caster)
     return LOCTEXT("MagicCasterReady", "Готов к заклинанию");
 }
 
-const battle::UnitState* SpellCaster(const battle::World& World, battle::MagicSchool School,
+const battle::UnitState* SpellCaster(const battle::World& World, TOptional<battle::MagicSchool> School,
     TOptional<battle::SpellKind> Spell = {})
 {
     const auto Match = [&](battle::UnitId Id) -> const battle::UnitState*
     {
-        return UnitMagicSchool(World, Id) == School && battle::CanDirectSpellCaster(World, Id)
+        return (!School || UnitMagicSchool(World, Id) == *School) &&
+            (!Spell || battle::HasSpellSchool(World, Id, *Spell)) && battle::CanDirectSpellCaster(World, Id)
             ? battle::FindUnit(World, Id) : nullptr;
     };
-    const auto* Profile = Spell ? battle::FindSpellSpec(*Spell) : nullptr;
     const auto IsReady = [&](const battle::UnitState& Unit)
     {
-        return !Profile || (!SpellCasterBusy(World, Unit.id) &&
-            battle::SpellAvailableMana(World, Unit.id, *Spell) >= Profile->mana_cost);
+        if (!Spell)
+            return true;
+        const auto Preview = battle::PreviewSpellCast(World, Unit.id, *Spell);
+        return !SpellCasterBusy(World, Unit.id) && Preview.boost_valid && Preview.mana >= Preview.mana_cost;
     };
     const auto* Preferred = Match(World.controlled);
     if (Preferred && IsReady(*Preferred))
@@ -6259,6 +6261,8 @@ FText MagicSchoolName(battle::MagicSchool School)
     case battle::MagicSchool::Wolf: return LOCTEXT("MagicSchoolWolf", "Снежный Волк");
     case battle::MagicSchool::Tiger: return LOCTEXT("MagicSchoolTiger", "Саблезубый Тигр");
     case battle::MagicSchool::Aurochs: return LOCTEXT("MagicSchoolAurochs", "Каменный Тур");
+    case battle::MagicSchool::Thunder: return LOCTEXT("MagicSchoolThunder", "Посох грома");
+    case battle::MagicSchool::Absolute: return LOCTEXT("MagicSchoolAbsolute", "Посох абсолюта");
     case battle::MagicSchool::Crown: return LOCTEXT("MagicSchoolCrown", "Магия Медного Двора");
     default: return FText::GetEmpty();
     }
@@ -6279,7 +6283,11 @@ FText MagicSpellHelp(battle::SpellKind Spell)
         switch (Card->action)
         {
         case Action::FrontHits: Effect = LOCTEXT("BookFrontHits", "Магический удар по передней шеренге."); break;
-        case Action::SingleHit: Effect = LOCTEXT("BookSingleHit", "Поражает одного бойца или героя."); break;
+        case Action::SingleHit:
+            Effect = Spell == battle::SpellKind::BookThunderLightning
+                ? LOCTEXT("HelpThunderLightning", "Поражает выбранного бойца, героя или чудовище. Цель проверяет магическую устойчивость.")
+                : LOCTEXT("BookSingleHit", "Поражает одного бойца или героя.");
+            break;
         case Action::ChainHit: Effect = LOCTEXT("BookChainHit", "Переходит от поражённого бойца к ближайшему противнику."); break;
         case Action::Heal: Effect = LOCTEXT("BookHeal", "Восстанавливает здоровье выбранной цели."); break;
         case Action::Raise: Effect = LOCTEXT("BookRaise", "Возвращает недавно павшего скелета-командира в строй."); break;
@@ -6411,8 +6419,7 @@ void ARegimentBattleField::UpdatePreparedMagic()
         return;
     const auto& World = Session->Simulation;
     const auto Spell = *PreparedSpell;
-    const auto* Profile = battle::FindSpellSpec(Spell);
-    const auto* Caster = Profile ? SpellCaster(World, Profile->school, Spell) : nullptr;
+    const auto* Caster = SpellCaster(World, {}, Spell);
     if (!Caster)
         return;
     const auto PreviewAt = [&](int32 PowerMana, int32 RangeMana)
@@ -6489,7 +6496,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
     const auto* Profile = battle::FindSpellSpec(Spell);
     if (!Profile)
         return false;
-    const auto* Caster = SpellCaster(World, Profile->school, Spell);
+    const auto* Caster = SpellCaster(World, {}, Spell);
     if (!Caster)
     {
         ShowOfficerNotice(LOCTEXT("MagicNoCasterNotice", "Маг этой школы выбыл или отошёл от круга."));
@@ -6648,7 +6655,8 @@ void ARegimentBattleField::RefreshMagicPicker(ERegimentMagicPicker Mode, bool bS
         const auto* Profile = battle::FindSpellSpec(Spell);
         if (!Profile)
             return;
-        const auto* Caster = SpellCaster(World, Profile->school, Spell);
+        const auto* Caster = SpellCaster(World, Mode == ERegimentMagicPicker::Recent
+            ? TOptional<battle::MagicSchool>{} : TOptional<battle::MagicSchool>{School}, Spell);
         if (!Caster)
             return;
         const auto Preview = battle::PreviewSpellCast(World, Caster->id, Spell);
@@ -6718,14 +6726,15 @@ void ARegimentBattleField::ChooseMagicPickerEntry(int32 Index)
         MagicPickerSpells.IsValidIndex(Index))
     {
         const auto Spell = MagicPickerSpells[Index];
-        const auto* Profile = battle::FindSpellSpec(Spell);
-        if (!Profile || !SpellCaster(World, Profile->school))
+        const auto* Caster = SpellCaster(World, {}, Spell);
+        if (!Caster)
         {
             RefreshMagicPicker(Mode);
             return;
         }
-        SelectedMagicSchool = Profile->school;
-        const auto Book = battle::SpellsForSchool(Profile->school);
+        const auto School = UnitMagicSchool(World, Caster->id);
+        SelectedMagicSchool = School;
+        const auto Book = battle::SpellsForSchool(School);
         OfficerHudState.MagicPage = int32(std::ranges::find(Book, Spell) - Book.begin()) /
             FRegimentOfficerHudState::SpellsPerPage;
         SelectOfficerSpell(Spell);
@@ -7591,8 +7600,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     {
         if (PreparedSpell)
         {
-            const auto* Profile = battle::FindSpellSpec(*PreparedSpell);
-            if (!Profile || !SpellCaster(World, Profile->school, *PreparedSpell))
+            if (!SpellCaster(World, {}, *PreparedSpell))
             {
                 ClearPreparedMagic();
                 ShowOfficerNotice(LOCTEXT("MagicTargetingCasterLeft", "Маг этой школы выбыл или отошёл от круга."));
@@ -7669,8 +7677,11 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             {
                 auto& Listed = OfficerHudState.MagicSpells[Slot];
                 const auto* AvailableCaster = SpellCaster(World, School, Book[Slot]);
-                Listed.bHasMana = AvailableCaster &&
-                    battle::SpellAvailableMana(World, AvailableCaster->id, Book[Slot]) >= Listed.ManaCost;
+                const auto Preview = AvailableCaster
+                    ? battle::PreviewSpellCast(World, AvailableCaster->id, Book[Slot]) : battle::SpellCastPreview{};
+                if (AvailableCaster)
+                    Listed.ManaCost = Preview.mana_cost;
+                Listed.bHasMana = Preview.boost_valid && Preview.mana >= Preview.mana_cost;
             }
             const battle::MagicCastState* Cast = nullptr;
             for (const auto& Attempt : World.magic_casts)

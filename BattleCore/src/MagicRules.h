@@ -1,7 +1,6 @@
 #pragma once
 #include "battle/Magic.h"
 namespace battle {
-bool HasSpellSchool(const World &, UnitId caster, SpellKind);
 MagicSchool MagicCircleRegimentSchool(const World &, const RegimentState &);
 std::optional<Vec3> DeathRingDestination(const World &, const RegimentState &);
 inline void FaceMagicCircleCenter(Pose &member, Vec3 center) {

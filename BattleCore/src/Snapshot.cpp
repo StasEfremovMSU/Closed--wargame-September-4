@@ -985,6 +985,8 @@ uint64_t StateHash(const World &w) {
         }
         if (o.magic_circle)
             h.text("magic circle");
+        if (o.simplification_medallion)
+            h.text("simplification medallion");
     }
     h.n(w.attacks.size());
     for (auto &a : w.attacks) {

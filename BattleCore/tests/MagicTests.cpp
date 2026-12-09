@@ -607,16 +607,138 @@ TEST_CASE("combat.magic_book_expands_the_three_existing_schools") {
     CHECK(SpellsForSchool(MagicSchool::Nature).size() == 9);
     CHECK(SpellsForSchool(MagicSchool::Grave).size() == 16);
 }
+
+TEST_CASE("combat.magic_staffs_use_their_own_spell_lists") {
+    const auto lightning = SpellsForSchool(MagicSchool::Thunder);
+    REQUIRE(lightning.size() == 1);
+    CHECK(lightning.front() == SpellKind::BookThunderLightning);
+    const auto *card = FindBookSpell(lightning.front());
+    REQUIRE(card);
+    CHECK(card->id == "thunder_lightning");
+    CHECK(card->page == 85);
+    CHECK(card->spec.mana_cost == 3);
+    CHECK(card->check == BookCheck::Resistance);
+    CHECK(FindSpellSpec(lightning.front())->range_m == 90.f);
+
+    const auto catalog = SpellsForSchool(MagicSchool::Absolute);
+    constexpr std::array schools{MagicSchool::Fire, MagicSchool::Air, MagicSchool::Illusion,
+        MagicSchool::Nature, MagicSchool::Water};
+    for (const auto &candidate : AllBookSpells()) {
+        const bool eligible = std::ranges::find(schools, candidate.spec.school) != schools.end() &&
+            candidate.spec.mana_cost <= 3 && !candidate.circle_only;
+        CHECK(std::ranges::count(catalog, candidate.spell) == int(eligible));
+    }
+    CHECK(catalog.size() > 5);
+
+    auto scenario = MagicCircleRegiments();
+    for (const auto staff : {MagicSchool::Thunder, MagicSchool::Absolute}) {
+        scenario.officers.front().magic_school = staff;
+        CHECK_FALSE(CreateWorld(scenario, 42));
+    }
+}
+
+TEST_CASE("combat.magic_staffs_thunder_targets_the_selected_fighter_and_checks_resistance") {
+    for (const int resistance : {0, 20}) {
+        CAPTURE(resistance);
+        auto scenario = test::Duel(3);
+        scenario.officers.push_back({{1}, {1}, 1});
+        scenario.officers.front().magic_school = MagicSchool::Thunder;
+        scenario.officers.front().simplification_medallion = true;
+        constexpr UnitId victim{6};
+        scenario.units.back().d20 = D20Profile{};
+        scenario.units.back().d20->magic_resistance = resistance;
+        auto built = CreateWorld(scenario, 42);
+        REQUIRE(built);
+        auto &world = built.value;
+        REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+        Command cast{};
+        cast.kind = CommandKind::CastSpell;
+        cast.unit = {1};
+        cast.regiment = {2};
+        cast.target = victim;
+        cast.spell = SpellKind::BookThunderLightning;
+        CHECK_FALSE(HasSpellSchool(world, {1}, SpellKind::FireBolt));
+        REQUIRE(CanTargetSpell(world, cast));
+        FlatNavigationService nav;
+        const CommandEnvelope input{0, 1, cast};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+        REQUIRE(world.magic_casts.size() == 1);
+        CHECK(world.magic_casts.front().selected_unit == victim);
+        CHECK(AvailableMana(world, {1}) == 0);
+
+        auto encoded = nlohmann::json(Capture(world));
+        auto restored = Restore(encoded.get<Snapshot>());
+        REQUIRE(restored);
+        CHECK(restored.value.officers.front().simplification_medallion);
+        CHECK(StateHash(restored.value) == StateHash(world));
+        while (world.magic_casts.front().due_tick)
+            REQUIRE(Step(world, {}, {}, nav));
+        const auto &result = world.magic_casts.front();
+        CHECK(result.last_succeeded == (resistance == 0));
+        CHECK(result.last_roll_is_resistance);
+        CHECK(result.last_threshold == resistance);
+        CHECK(FindUnit(world, victim)->alive == (resistance == 20));
+        CHECK(FindUnit(world, {4})->alive);
+        CHECK(FindUnit(world, {5})->alive);
+    }
+}
+
+TEST_CASE("combat.magic_staffs_absolute_uses_discounted_casts_and_printed_eligibility") {
+    auto scenario = test::Duel();
+    auto &officer = scenario.officers.emplace_back(OfficerSpec{{1}, {1}, 1});
+    officer.magic_school = MagicSchool::Absolute;
+    officer.simplification_medallion = true;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    CHECK(HasSpellSchool(world, {1}, SpellKind::BookAirHaste));
+    CHECK_FALSE(HasSpellSchool(world, {1}, SpellKind::FireEdge));
+    CHECK_FALSE(HasSpellSchool(world, {1}, SpellKind::BookThunderLightning));
+    CHECK(PreviewSpellCast(world, {1}, SpellKind::FireBolt).mana_cost == 1);
+    CHECK(PreviewSpellCast(world, {1}, SpellKind::BookAirDispel, SpellBoost::Power, 1).mana_cost == 3);
+    constexpr auto cast_spell = SpellKind::BookWaterMirrorArmor;
+    CHECK(PreviewSpellCast(world, {1}, cast_spell).mana_cost == 2);
+    auto burdened = world;
+    burdened.magic_effects.push_back({{2}, {}, SpellKind::BookWaterDoubleBurden, 200, 0, {}, {1}});
+    CHECK(PreviewSpellCast(burdened, {1}, cast_spell).mana_cost == 4);
+    auto plain = scenario;
+    plain.officers.front().simplification_medallion = false;
+    auto plain_world = CreateWorld(plain, 42);
+    REQUIRE(plain_world);
+    CHECK(StateHash(plain_world.value) != StateHash(world));
+    const nlohmann::json encoded = plain.officers.front();
+    CHECK_FALSE(encoded.contains("simplification_medallion"));
+    CHECK_FALSE(encoded.get<OfficerSpec>().simplification_medallion);
+
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.regiment = {1};
+    cast.spell = cast_spell;
+    REQUIRE(CanTargetSpell(world, cast));
+    FlatNavigationService nav;
+    const CommandEnvelope input{0, 1, cast};
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    REQUIRE(world.magic_casts.size() == 1);
+    CHECK(AvailableMana(world, {1}) == 0);
+    while (world.magic_casts.front().due_tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.magic_effects.size() == 1);
+    CHECK(world.magic_effects.front().spell == cast_spell);
+    CHECK(Restore(Capture(world)));
+}
 TEST_CASE("combat.magic_book_owns_each_card_in_exactly_one_school") {
     constexpr std::array schools{MagicSchool::Fire, MagicSchool::Air, MagicSchool::Illusion, MagicSchool::Nature,
         MagicSchool::Water, MagicSchool::Grave, MagicSchool::Wolf, MagicSchool::Tiger, MagicSchool::Aurochs};
     const auto book = AllBookSpells();
-    REQUIRE(book.size() == 76);
+    REQUIRE(book.size() == 77);
     for (const auto &card : book) {
         CHECK(FindBookSpell(card.spell) == &card);
         CHECK(std::ranges::count(book, card.id, &BookSpellSpec::id) == 1);
         CHECK(!card.name.empty());
-        CHECK(card.page >= 90);
+        if (card.spell != SpellKind::BookThunderLightning)
+            CHECK(card.page >= 90);
         const auto school_spells = SpellsForSchool(card.spec.school);
         CHECK(std::ranges::count(school_spells, card.spell) == 1);
         const auto *spec = FindSpellSpec(card.spell);

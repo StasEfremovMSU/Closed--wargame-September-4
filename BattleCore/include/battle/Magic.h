@@ -61,7 +61,9 @@ SpellCastPreview PreviewSpellCast(const World &, UnitId, SpellKind, SpellBoost =
 bool SpellCanTargetHero(SpellKind);
 UnitId PreviewFireBoltTarget(const World &, UnitId caster, RegimentId target);
 const SpellSpec *FindSpellSpec(SpellKind);
+// Available cards for a caster profile. Absolute borrows cards from the five human schools.
 std::span<const SpellKind> SpellsForSchool(MagicSchool);
+bool HasSpellSchool(const World &, UnitId caster, SpellKind);
 // Explicit circle on the member's team, ordered by unit ID, including casualties.
 std::vector<UnitId> MagicCircleRoster(const World &, UnitId member);
 bool MagicCircleHasCasualties(const World &, std::span<const UnitId> roster);

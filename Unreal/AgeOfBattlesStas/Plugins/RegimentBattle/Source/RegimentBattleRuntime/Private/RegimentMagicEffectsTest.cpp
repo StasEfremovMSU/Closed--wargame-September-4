@@ -62,7 +62,7 @@ bool FRegimentMagicBookCoverageTest::RunTest(const FString& Parameters)
 {
     using namespace RegimentMagicEffects;
     const auto Book = battle::AllBookSpells();
-    TestEqual(TEXT("All source cards are connected"), int32(Book.size()), 76);
+    TestEqual(TEXT("All source cards are connected"), int32(Book.size()), 77);
     for (const auto& Card : Book)
     {
         const FString Id(UTF8_TO_TCHAR(Card.id.data()));

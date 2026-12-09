@@ -300,6 +300,13 @@ UnitId ApplySpell(World &w, MagicCastState &cast, const UnitState &caster, Regim
     MaintainEffect(w, cast);
     return {};
 }
+int CastManaCost(const World &w, const UnitState &caster, const SpellSpec &spec) {
+    const auto *officer = CasterOfficer(w, caster.id);
+    const int base_cost = officer && officer->simplification_medallion && spec.mana_cost > 0
+        ? std::max(1, spec.mana_cost - 1) : spec.mana_cost;
+    return base_cost * ((MagicModifiers(w, caster.regiment, caster.id).flags & 2048) ? 2 : 1);
+}
+
 #include "MagicBookEffects.inl"
 #include "MagicAi.inl"
 } // namespace
@@ -440,9 +447,13 @@ std::span<const SpellKind> SpellsForSchool(MagicSchool school) {
         append(MagicSchool::Grave,GraveSpells);
         append(MagicSchool::Fire,FireSpells);
         append(MagicSchool::Nature,NatureSpells);
-        for (const auto &book : AllBookSpells())
+        for (const auto &book : AllBookSpells()) {
             if (size_t(book.spell) >= SpellSpecs.size())
                 out[book.spec.school].push_back(book.spell);
+            if (CircleForSchool(book.spec.school) == CircleType::Human &&
+                book.spec.mana_cost <= 3 && !book.circle_only)
+                out[MagicSchool::Absolute].push_back(book.spell);
+        }
         return out;
     }();
     const auto it = lists.find(school);
@@ -456,6 +467,7 @@ bool SpellCanTargetHero(SpellKind spell) {
     if (HeroTarget(book->spec.target) || book->spec.target == SpellTarget::Self)
         return true;
     switch (spell) {
+    case SpellKind::BookThunderLightning:
     case SpellKind::BookFireArmor: case SpellKind::FireEdge: case SpellKind::BookFireLightImmunity:
     case SpellKind::BookAirHaste: case SpellKind::BookAirWindShield: case SpellKind::BookAirLightImmunity:
     case SpellKind::BookIllusionDreadVision: case SpellKind::BookIllusionHypnosis:
@@ -473,7 +485,11 @@ bool SpellCanTargetHero(SpellKind spell) {
 
 bool HasSpellSchool(const World &w, UnitId caster, SpellKind spell) {
     const auto *spec = FindSpellSpec(spell);
-    return spec && CasterSchool(w, caster) == spec->school;
+    const auto school = CasterSchool(w, caster);
+    if (school != MagicSchool::Absolute)
+        return spec && school == spec->school;
+    const auto learned = SpellsForSchool(school);
+    return std::ranges::find(learned, spell) != learned.end();
 }
 
 bool IsShamanSchool(MagicSchool school) {

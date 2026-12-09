@@ -39,9 +39,10 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
     }
     else
     {
+        const bool bChooseSoldier = Spell == battle::SpellKind::BookThunderLightning;
         for (const auto& Unit : World.units)
             if (Unit.regiment && Unit.alive)
-                Visit(Unit, false);
+                Visit(Unit, bChooseSoldier);
         if (battle::SpellCanTargetHero(Spell))
             for (const auto& Officer : World.officers)
                 if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive && !Unit->regiment)

@@ -95,7 +95,9 @@ inline Vec3 Right(float yaw) {
 }
 inline constexpr float Pi = 3.14159265358979323846f;
 enum class ControlMode : uint8_t { FormationControlled, PlayerControlled, Returning, Dead };
-enum class MagicSchool : uint8_t { None, Crown, Grave, Fire, Nature, Air, Water, Illusion, Wolf, Tiger, Aurochs, Count };
+enum class MagicSchool : uint8_t {
+    None, Crown, Grave, Fire, Nature, Air, Water, Illusion, Wolf, Tiger, Aurochs, Thunder, Absolute, Count
+};
 enum class SpellKind : uint8_t {
     Ward, Mend, Dread, Wither,
     GraveRaise, GraveGloom, GraveSurge,

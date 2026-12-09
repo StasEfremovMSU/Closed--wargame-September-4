@@ -187,6 +187,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
             !std::isfinite(o.charisma) || !std::isfinite(o.tactic_mind) ||
             !std::isfinite(o.lead_skill) || !std::isfinite(o.lead_dist))
             return bad("invalid officer reference");
+        if (o.magic_circle && (o.magic_school == MagicSchool::Thunder || o.magic_school == MagicSchool::Absolute))
+            return bad("staff of thunder and staff of absolute cannot enter a magic circle");
         if (o.role == command::ArmyStaffOfficerRole &&
             (!s.command_setup || std::ranges::none_of(s.command_setup->hierarchy.support, [&](const auto &staff) {
                 return staff.officer == o.id && command::IsArmyStaffDuty(staff.duty);

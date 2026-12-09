@@ -116,6 +116,7 @@ struct OfficerSpec {
     int32_t legacy_id{-1};
     MagicSchool magic_school{MagicSchool::None};
     bool magic_circle{};
+    bool simplification_medallion{};
 };
 struct Obstacle {
     float min_x{}, min_y{}, max_x{}, max_y{};

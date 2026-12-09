@@ -58,6 +58,7 @@ int32 BatchIndex(SpellKind Spell)
         case battle::MagicSchool::Fire: return 1;
         case battle::MagicSchool::Nature: return 2;
         case battle::MagicSchool::Air: return 4;
+        case battle::MagicSchool::Thunder: return 4;
         case battle::MagicSchool::Water: return 5;
         case battle::MagicSchool::Illusion: return 6;
         case battle::MagicSchool::Wolf: return 7;
