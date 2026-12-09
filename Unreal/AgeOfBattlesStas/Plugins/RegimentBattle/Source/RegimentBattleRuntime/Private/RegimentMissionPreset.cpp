@@ -27,6 +27,7 @@ constexpr int32 EraPresetSchemaVersion = 3;
 constexpr int32 ProfilePresetSchemaVersion = 4;
 constexpr int32 PlatformPresetSchemaVersion = 5;
 constexpr int32 ExpandedRosterSchemaVersion = 6;
+constexpr int32 IndividualRosterSchemaVersion = 7;
 constexpr int32 MaxPresetNameLength = 80;
 constexpr int64 MaxPresetFileSize = 64 * 1024;
 constexpr battle::MarchField MaxMissionField{MissionMaxFieldWidth, MissionMaxFieldHeight};
@@ -212,6 +213,38 @@ bool ReadOptionalCoordinate(const FJsonObject& Object, const TCHAR* Key, float L
         !FMath::IsFinite(Coordinate) || FMath::Abs(Coordinate) > Limit)
         return false;
     Result = static_cast<float>(Coordinate);
+    return true;
+}
+
+bool ReadIndividuals(const FJsonObject& Root, FMissionPreset& Preset)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Entries;
+    if (!Root.TryGetArrayField(TEXT("individuals"), Entries) || Entries->Num() > 2 * MissionIndividualSlots)
+        return false;
+    for (const auto& Value : *Entries)
+    {
+        const TSharedPtr<FJsonObject>* Object;
+        int32 Team, Slot;
+        FString Kind;
+        if (!Value->TryGetObject(Object) || !Object || !Object->IsValid() ||
+            !ReadWholeNumber(**Object, TEXT("team"), 1, Team) ||
+            !ReadWholeNumber(**Object, TEXT("slot"), MissionIndividualSlots - 1, Slot) ||
+            !(*Object)->TryGetStringField(TEXT("kind"), Kind))
+            return false;
+
+        auto& Entry = Preset.Individuals[Team][Slot];
+        const auto* Profile = Algo::FindByPredicate(MissionIndividualProfiles(), [&Kind](const auto& Candidate)
+        {
+            return Kind.Equals(Candidate.Key, ESearchCase::CaseSensitive);
+        });
+        if (Entry.Kind != EMissionIndividualKind::None || !Profile ||
+            ((*Object)->HasField(TEXT("simplification_medallion")) &&
+                !(*Object)->TryGetBoolField(TEXT("simplification_medallion"), Entry.bMedallion)) ||
+            !ReadOptionalCoordinate(**Object, TEXT("start_x"), Preset.Field.HalfWidth() - MissionStartInset, Entry.StartX) ||
+            !ReadOptionalCoordinate(**Object, TEXT("start_y"), Preset.Field.HalfHeight() - MissionStartInset, Entry.StartY))
+            return false;
+        Entry.Kind = Profile->Kind;
+    }
     return true;
 }
 
@@ -558,6 +591,34 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         Factions[0] = RegimentEraCatalog::FindFaction(*Era, Preset.Era.BlueFaction);
         Factions[1] = RegimentEraCatalog::FindFaction(*Era, Preset.Era.OrangeFaction);
     }
+    for (int32 Team = 0; Team < 2; ++Team)
+        for (const auto& Entry : Preset.Individuals[Team])
+        {
+            if (Entry.Kind == EMissionIndividualKind::None)
+                continue;
+            const auto* Profile = MissionIndividualProfile(Entry.Kind);
+            if (Preset.Era.Id != MagicalMedievalEraId || !Factions[Team] || !Profile ||
+                !MissionCanRecruit(*Factions[Team], *Profile))
+            {
+                OutError = FText::Format(LOCTEXT("IndividualFaction", "{0}. Выберите персонажа из состава этой фракции."),
+                    TeamName(Team));
+                return false;
+            }
+            if (Entry.bMedallion && Profile->School == battle::MagicSchool::None)
+            {
+                OutError = LOCTEXT("MedallionRequiresMage", "Медальон упрощения может носить только маг.");
+                return false;
+            }
+            const auto InRange = [](const std::optional<float>& Value, float Limit)
+            {
+                return !Value || (FMath::IsFinite(*Value) && FMath::Abs(*Value) <= Limit - MissionStartInset);
+            };
+            if (!InRange(Entry.StartX, Preset.Field.HalfWidth()) || !InRange(Entry.StartY, Preset.Field.HalfHeight()))
+            {
+                OutError = FText::Format(LOCTEXT("IndividualOutsideField", "{0}. Стартовая точка за границей поля."), Profile->Name);
+                return false;
+            }
+        }
     const auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
     int32 EnabledPerTeam[2] = {};
     bool bStartsWithRegiment[2] = {};
@@ -719,7 +780,8 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
 
     const bool bHasTroops = std::ranges::any_of(Preset.Roster, [](const auto& Entry)
         { return Entry.bEnabled && Entry.Total() > Entry.CommandStaffCount(); });
-    const int32 BaseFigures = MissionFigureCount(Preset.Roster);
+    const int32 BaseFigures = MissionFigureCount(Preset.Roster) +
+        MissionIndividualCount(Preset, 0) + MissionIndividualCount(Preset, 1);
     if (Preset.FigureTarget < 0 || Preset.FigureTarget > MissionMaxFigureTarget ||
         (Preset.FigureTarget > 0 && (!bHasTroops || Preset.FigureTarget < BaseFigures)))
     {
@@ -906,7 +968,7 @@ namespace
 bool MatchesEra(const FJsonObject& Object, FStringView EraId)
 {
     int32 Version;
-    if (!ReadWholeNumber(Object, TEXT("schema_version"), ExpandedRosterSchemaVersion, Version))
+    if (!ReadWholeNumber(Object, TEXT("schema_version"), IndividualRosterSchemaVersion, Version))
         return false;
     if (Version == LegacyPresetSchemaVersion || Version == DetailedPresetSchemaVersion ||
         (Version == ExpandedRosterSchemaVersion && !Object.HasField(TEXT("era"))))
@@ -974,7 +1036,7 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
         OutError = LOCTEXT("InvalidPresetFile", "Не удалось прочитать файл сохранённой миссии.");
         return false;
     }
-    if (Version < LegacyPresetSchemaVersion || Version > ExpandedRosterSchemaVersion)
+    if (Version < LegacyPresetSchemaVersion || Version > IndividualRosterSchemaVersion)
     {
         OutError = LOCTEXT("UnsupportedPresetVersion", "Эта версия файла сохранённой миссии не поддерживается.");
         return false;
@@ -995,8 +1057,9 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
         return false;
     }
     const int32 RosterSize = Entries->Num();
-    const bool bValidRosterSize = Version == ExpandedRosterSchemaVersion
-        ? RosterSize > MissionRegimentCount && RosterSize <= MissionRosterCapacity && RosterSize % MissionRegimentCount == 0
+    const bool bValidRosterSize = Version >= ExpandedRosterSchemaVersion
+        ? RosterSize >= (Version == ExpandedRosterSchemaVersion ? MissionRegimentCount + 1 : MissionRegimentCount) &&
+            RosterSize <= MissionRosterCapacity && RosterSize % MissionRegimentCount == 0
         : RosterSize == MissionRegimentCount;
     if (!bValidRosterSize)
     {
@@ -1038,6 +1101,11 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
     if (Version >= DetailedPresetSchemaVersion && !ReadVersionTwoFields(*Object, Loaded, Field))
     {
         OutError = AtField(Field, LOCTEXT("IncompletePresetDetails", "Отсутствует обязательное значение или указанное значение недопустимо."));
+        return false;
+    }
+    if (Version >= IndividualRosterSchemaVersion && !ReadIndividuals(*Object, Loaded))
+    {
+        OutError = AtField(TEXT("individuals"), LOCTEXT("InvalidIndividualRoster", "Проверьте тип персонажа, сторону, снаряжение и координаты."));
         return false;
     }
     if (Loaded.Era.Id == MagicalMedievalEraId)
@@ -1164,6 +1232,31 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         Version = PlatformPresetSchemaVersion;
     if (RosterSize > MissionRegimentCount)
         Version = ExpandedRosterSchemaVersion;
+    if (MissionIndividualCount(Preset, 0) + MissionIndividualCount(Preset, 1) > 0)
+    {
+        Version = IndividualRosterSchemaVersion;
+        TArray<TSharedPtr<FJsonValue>> Individuals;
+        for (int32 Team = 0; Team < 2; ++Team)
+            for (int32 Slot = 0; Slot < MissionIndividualSlots; ++Slot)
+            {
+                const auto& Entry = Preset.Individuals[Team][Slot];
+                const auto* Profile = MissionIndividualProfile(Entry.Kind);
+                if (!Profile)
+                    continue;
+                const auto Object = MakeShared<FJsonObject>();
+                Object->SetNumberField(TEXT("team"), Team);
+                Object->SetNumberField(TEXT("slot"), Slot);
+                Object->SetStringField(TEXT("kind"), Profile->Key);
+                if (Entry.bMedallion)
+                    Object->SetBoolField(TEXT("simplification_medallion"), true);
+                if (Entry.StartX)
+                    Object->SetNumberField(TEXT("start_x"), *Entry.StartX);
+                if (Entry.StartY)
+                    Object->SetNumberField(TEXT("start_y"), *Entry.StartY);
+                Individuals.Add(MakeShared<FJsonValueObject>(Object));
+            }
+        Root->SetArrayField(TEXT("individuals"), MoveTemp(Individuals));
+    }
     Root->SetNumberField(TEXT("schema_version"), Version);
     Root->SetStringField(TEXT("name"), Name);
     Root->SetStringField(TEXT("terrain"), TerrainMatch->Value);

@@ -4087,13 +4087,19 @@ bool ARegimentBattleField::StartBattle()
                 ? Session->MountedProfiles[Unit.regiment.value - 1] : nullptr;
             const bool bSengoku = Faction->Visual == ERegimentEraVisual::Sengoku;
             const bool bFantasy = EraId == TEXT("magical_medieval");
+            const auto IndividualOffset = Unit.id.value - FirstMissionIndividualId;
+            const bool bIndividualTroll = Mission && bFantasy && IsMissionIndividualId(Unit.id) &&
+                Mission->GetPreset().Individuals[IndividualOffset / MissionIndividualSlots][IndividualOffset % MissionIndividualSlots].Kind ==
+                    EMissionIndividualKind::Troll;
             const auto& Officers = Session->Simulation.officers;
             const auto Mage = bFantasy && Command != ECommandFigure::None
                 ? std::ranges::find(Officers, Unit.id, &battle::OfficerSpec::unit) : Officers.end();
             const bool bZombieNecromancer = Mage != Officers.end() && Mage->role == 2 &&
                 Faction->Id == TEXT("undead") && (Profile == ERegimentHistoricalFigure::GraveZombie ||
                     Profile == ERegimentHistoricalFigure::GravePlagueZombie);
-            if (bZombieNecromancer)
+            if (bIndividualTroll)
+                Dress = ERegimentHistoricalFigure::OrcTroll;
+            else if (bZombieNecromancer)
             {
                 Dress = RegimentGraveMageStyle(Unit.id.value);
                 Session->ZombieNecromancers.Add(Unit.id.value);
@@ -4715,10 +4721,11 @@ void ARegimentBattleField::RefreshDecisionEntries()
     }
     }
 
-    // Include independent casters and show each ring through its first living member.
+    // Independent figures have no command node. Show each ring through its first living member.
     for (const auto& Officer : Battle.officers)
     {
-        if (Officer.magic_school == battle::MagicSchool::None)
+        const bool bCaster = Officer.magic_school != battle::MagicSchool::None;
+        if (!bCaster && !IsMissionIndividualId(Officer.unit))
             continue;
         const auto* Member = battle::FindUnit(Battle, Officer.unit);
         if (!Member || !Member->alive || battle::UnitTeam(Battle, *Member) != 0)
@@ -4740,15 +4747,17 @@ void ARegimentBattleField::RefreshDecisionEntries()
         Entry.Regiment = Member->regiment.value;
         Entry.Team = 0;
         Entry.CommandTier = 2;
-        Entry.Name = bCircle ? LOCTEXT("IndependentCircleUnitType", "Магический отряд") : MagicSchoolName(Officer.magic_school);
+        Entry.Name = bCircle ? LOCTEXT("IndependentCircleUnitType", "Магический отряд")
+            : bCaster ? MagicSchoolName(Officer.magic_school) : FText::AsCultureInvariant(UTF8_TO_TCHAR(Member->name.c_str()));
         Entry.CommanderName = bCircle ? MagicCircleName(Officer.magic_school)
             : Member->name.empty() ? Entry.Name : FText::AsCultureInvariant(UTF8_TO_TCHAR(Member->name.c_str()));
-        Entry.RankIcon = TEXT("✦");
+        Entry.RankIcon = bCaster ? TEXT("✦") : TEXT("");
         Entry.Duty = bCircle ? FText::Format(LOCTEXT("CircleMembers", "Маги в строю · {0} / {1}"),
             FText::AsNumber(std::ranges::count_if(Roster, IsAlive)), FText::AsNumber(Roster.size())) : Entry.Name;
         Entry.Detail = bCircle
             ? LOCTEXT("CirclePickerDetail", "Управление всем кругом. Нажмите колесо мыши для выбора школы.")
-            : LOCTEXT("MagePickerDetail", "Доступные заклинания появятся после вселения.");
+            : bCaster ? LOCTEXT("MagePickerDetail", "Доступные заклинания появятся после вселения.")
+                      : LOCTEXT("IndividualPickerDetail", "Персонаж действует самостоятельно.");
     }
 }
 
@@ -9206,7 +9215,8 @@ bool ARegimentBattleField::PresentFrame()
         const bool bPrimaryJavelin = bHeldLoose && HandWeapon == battle::RangedWeapon::Javelin;
         const bool bHasJavelinReserve = !bPrimaryJavelin || Unit.ranged_weapon != battle::RangedWeapon::Javelin ||
             battle::HasProjectileAmmunition(Simulation, Unit);
-        const bool bRiggedWeapon = !bFantasyBow && (CommandFigure == ECommandFigure::None || bOrcChief || RegimentFantasyMageFigure(Dress)) &&
+        const bool bOrcTroll = Dress == ERegimentHistoricalFigure::OrcTroll;
+        const bool bRiggedWeapon = !bFantasyBow && (CommandFigure == ECommandFigure::None || bOrcChief || bOrcTroll || RegimentFantasyMageFigure(Dress)) &&
             RiggedWeapon && RiggedWeapon->Mesh;
         const bool bSengokuYumi = bRiggedWeapon && Dress == ERegimentHistoricalFigure::SengokuArcher;
         const bool bSengokuGun = bRiggedWeapon && Dress == ERegimentHistoricalFigure::SengokuArquebusier;
@@ -9594,7 +9604,7 @@ bool ARegimentBattleField::PresentFrame()
                 (bLightInfantry || Unit.skirmisher || Unit.skirmisher_returning);
             const bool bKneelingShot = bKneelingCarry && Attack && Attack->bProjectile;
             constexpr double KneelingShotTicks = RegimentKneelingMusketDurationSeconds / FRegimentBattlePlayback::StepSeconds;
-            const bool bClub = Dress == ERegimentHistoricalFigure::OrcTroll && CommandFigure == ECommandFigure::None;
+            const bool bClub = bOrcTroll;
             const bool bTimedMelee = (bPolearm || bClub) && Attack && Attack->MeleeImpactTick != 0;
             const bool bTelegraphTiming = Attack && Attack->TargetId == Simulation.controlled && Attack->MeleeImpactTick != 0;
             const double WindupTicks = bTimedMelee || bTelegraphTiming

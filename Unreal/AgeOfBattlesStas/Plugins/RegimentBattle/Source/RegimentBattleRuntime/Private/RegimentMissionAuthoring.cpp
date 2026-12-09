@@ -8,16 +8,18 @@ THIRD_PARTY_INCLUDES_END
 
 namespace
 {
-FString SlotPath(int32 Slot)
+FString SpawnLabel(const FMissionAuthoringSpawn& Spawn)
 {
-    return FString::Printf(TEXT("regiments[%d]"), Slot);
+    if (Spawn.IndividualSlot != INDEX_NONE)
+        return Spawn.Name;
+    return FString::Printf(TEXT("regiments[%d]"), Spawn.Slot);
 }
 
-void AddDiagnostic(FMissionAuthoringPreview& Preview, EMissionAuthoringIssue Kind, int32 Slot,
+void AddDiagnostic(FMissionAuthoringPreview& Preview, EMissionAuthoringIssue Kind, const FMissionAuthoringSpawn& Spawn,
     const FText& Message, int32 Other = INDEX_NONE)
 {
-    Preview.Diagnostics.Add({Kind, Slot, Other, FText::Format(LOCTEXT("AtSlot", "{0} · {1}"),
-        FText::AsCultureInvariant(SlotPath(Slot)), Message)});
+    Preview.Diagnostics.Add({Kind, Spawn.Slot, Other, FText::Format(LOCTEXT("AtSlot", "{0} · {1}"),
+        FText::AsCultureInvariant(SpawnLabel(Spawn)), Message)});
 }
 
 FText PositionText(battle::Vec3 Position)
@@ -30,13 +32,12 @@ void FindDeploymentDiagnostics(FMissionAuthoringPreview& Preview, const FMission
     for (int32 Index = 0; Index < Preview.Spawns.Num(); ++Index)
     {
         const auto& Spawn = Preview.Spawns[Index];
-        const auto& Entry = Roster[Spawn.Slot];
         const auto& Position = Spawn.Requested.position;
         const auto Limits = battle::TerrainFieldInset({Preview.Field.HalfWidth(), Preview.Field.HalfHeight()},
             Spawn.Requested.yaw, Spawn.Size.depth_m / 2.f, Spawn.Size.width_m / 2.f);
         if (FMath::Abs(Position.x) > Limits.x || FMath::Abs(Position.y) > Limits.y)
-            AddDiagnostic(Preview, EMissionAuthoringIssue::OutOfBounds, Spawn.Slot, FText::Format(
-                LOCTEXT("FootprintOutside", "Строй в точке {0} выходит за край поля."), PositionText(Position)));
+            AddDiagnostic(Preview, EMissionAuthoringIssue::OutOfBounds, Spawn, FText::Format(
+                LOCTEXT("FootprintOutside", "Старт в точке {0} выходит за край поля."), PositionText(Position)));
 
         for (int32 AreaIndex = 0; AreaIndex < Preview.Terrain.Num(); ++AreaIndex)
         {
@@ -44,8 +45,8 @@ void FindDeploymentDiagnostics(FMissionAuthoringPreview& Preview, const FMission
             if (battle::TerrainBlocksMovement(Area) && battle::TerrainAreaOverlaps(
                 Area, Spawn.Requested, Spawn.Size.depth_m / 2.f, Spawn.Size.width_m / 2.f))
             {
-                AddDiagnostic(Preview, EMissionAuthoringIssue::Obstructed, Spawn.Slot, FText::Format(
-                    LOCTEXT("FootprintHitsTerrain", "Строй в точке {0} пересекает препятствие №{1}."),
+                AddDiagnostic(Preview, EMissionAuthoringIssue::Obstructed, Spawn, FText::Format(
+                    LOCTEXT("FootprintHitsTerrain", "Старт в точке {0} пересекает препятствие №{1}."),
                     PositionText(Position), AreaIndex + 1));
             }
         }
@@ -54,20 +55,20 @@ void FindDeploymentDiagnostics(FMissionAuthoringPreview& Preview, const FMission
             const auto& Other = Preview.Spawns[OtherIndex];
             if (battle::RectanglesOverlap(Spawn.Requested, Spawn.Size, Other.Requested, Other.Size))
             {
-                AddDiagnostic(Preview, EMissionAuthoringIssue::Overlap, Spawn.Slot, FText::Format(
-                    LOCTEXT("FootprintsOverlap", "Старт {0} пересекается со строем {1}."),
-                    PositionText(Position), FText::AsCultureInvariant(SlotPath(Other.Slot))), Other.Slot);
+                AddDiagnostic(Preview, EMissionAuthoringIssue::Overlap, Spawn, FText::Format(
+                    LOCTEXT("FootprintsOverlap", "Старт {0} пересекается с позицией {1}."),
+                    PositionText(Position), FText::AsCultureInvariant(SpawnLabel(Other))), Other.Slot);
             }
         }
         if (Spawn.Actual.position != Position || Spawn.Actual.yaw != Spawn.Requested.yaw)
         {
-            AddDiagnostic(Preview, EMissionAuthoringIssue::Relocated, Spawn.Slot, FText::Format(
+            AddDiagnostic(Preview, EMissionAuthoringIssue::Relocated, Spawn, FText::Format(
                 LOCTEXT("Relocated", "Запрошенный старт {0}, старт в бою {1}, разворот {2}°."),
                 PositionText(Position), PositionText(Spawn.Actual.position),
                 FText::AsNumber(FMath::RoundToInt(FMath::RadiansToDegrees(Spawn.Actual.yaw)))));
         }
-        if (Entry.Total() == Entry.CommandStaffCount())
-            AddDiagnostic(Preview, EMissionAuthoringIssue::EmptyFormation, Spawn.Slot,
+        if (Spawn.Slot != INDEX_NONE && Roster[Spawn.Slot].Total() == Roster[Spawn.Slot].CommandStaffCount())
+            AddDiagnostic(Preview, EMissionAuthoringIssue::EmptyFormation, Spawn,
                 LOCTEXT("EmptyFormation", "Полк состоит только из командного состава."));
     }
 }
@@ -82,6 +83,21 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
     Preview.Field = Preset.Field;
     Preview.bTactical = Preset.StartsInBattle();
     const auto Opening = MakeMissionOpening(Preset);
+    const auto AddIndividuals = [&](const battle::World* World)
+    {
+        for (int32 Team = 0; Team < 2; ++Team)
+            for (int32 Slot = 0; Slot < MissionIndividualSlots; ++Slot)
+            {
+                const auto& Entry = Preset.Individuals[Team][Slot];
+                const auto* Profile = MissionIndividualProfile(Entry.Kind);
+                if (!Profile)
+                    continue;
+                const auto Pose = MissionIndividualPose(Preset, Team, Slot);
+                const auto* Unit = World ? battle::FindUnit(*World, MissionIndividualId(Team, Slot)) : nullptr;
+                Preview.Spawns.Add({INDEX_NONE, 0, Profile->Name.ToString(), Pose, Unit ? Unit->pose : Pose,
+                    MissionIndividualFootprint(Entry.Kind), Team, Slot});
+            }
+    };
     if (Preview.bTactical)
     {
         auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
@@ -108,6 +124,7 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
             Preview.Spawns.Add({Slot, MissionGroup(Slot, Entry), UTF8_TO_TCHAR(Name.c_str()),
                 Company.pose, Regiment->pose, battle::Footprint(*Regiment)});
         }
+        AddIndividuals(&World);
     }
     else
     {
@@ -125,6 +142,7 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
             Preview.Spawns.Add({Slot, MissionGroup(Slot, Entry), FString(), Company.pose, Company.pose,
                 {(Files - 1) * Formation.spacing_m + Padding, (Ranks - 1) * Formation.spacing_m + Padding}});
         }
+        AddIndividuals(nullptr);
     }
     FindDeploymentDiagnostics(Preview, Preset.Roster);
     return Preview;

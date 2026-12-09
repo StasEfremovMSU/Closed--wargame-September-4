@@ -80,6 +80,8 @@ FRegimentAncientFigure CrownMageDress(FantasyFigure Style, bool bProxy)
     case FantasyFigure::CrownAirMage: Cloth = M::Linen; break;
     case FantasyFigure::CrownWaterMage: Cloth = M::RoyalAzure; break;
     case FantasyFigure::CrownIllusionMage: Cloth = M::RoyalViolet; break;
+    case FantasyFigure::CrownThunderMage:
+    case FantasyFigure::CrownAbsoluteMage: Cloth = M::Ivory; break;
     default: break;
     }
 
@@ -87,14 +89,15 @@ FRegimentAncientFigure CrownMageDress(FantasyFigure Style, bool bProxy)
     // The brim and crown overlap at the head's center, with the face clear below.
     DressPart(Model, P::Disc, Cloth, {1, 0, 161}, {51, 49, 5}, A::Head);
     DressPart(Model, P::Taper, Cloth, {1, 0, 181}, {39, 39, 40}, A::Head);
-    DressPart(Model, P::Disc, M::Bronze, {1, 0, 165}, {37, 37, 4}, A::Head);
+    const M Trim = Style == FantasyFigure::CrownThunderMage ? M::Iron : M::Bronze;
+    DressPart(Model, P::Disc, Trim, {1, 0, 165}, {37, 37, 4}, A::Head);
 
     DressPart(Model, P::Ellipsoid, Cloth, {-1, 0, 109}, {45, 54, 53});
     DressPart(Model, P::Disc, Cloth, {0, 0, 123}, {39, 54, 18});
     DressPart(Model, P::BeveledBlock, Cloth, {-20, 0, 96}, {14, 46, 67},
         A::Torso, FRotator(8, 0, 0));
     DressPart(Model, P::Disc, M::Leather, {1, 0, 84}, {44, 49, 7});
-    DressPart(Model, P::Disc, M::Bronze, {24, 0, 117}, {10, 10, 4}, A::Torso, FRotator(90, 0, 0));
+    DressPart(Model, P::Disc, Trim, {24, 0, 117}, {10, 10, 4}, A::Torso, FRotator(90, 0, 0));
     for (double Side : {-1., 1.})
     {
         const A Thigh = Side < 0 ? A::LeftThigh : A::RightThigh;

@@ -364,7 +364,8 @@ FText BriefingStrength(const FMissionPreset& Preset)
 {
     return FText::Format(LOCTEXT("ScenarioStrength", "Численность в игре · {0} фигур с командным составом"),
         FText::AsNumber(Preset.FigureTarget > 0 ? Preset.FigureTarget :
-            MissionFigureCount(Preset.Roster, Preset.Era.IsSet())));
+            MissionFigureCount(Preset.Roster, Preset.Era.IsSet()) +
+                MissionIndividualCount(Preset, 0) + MissionIndividualCount(Preset, 1)));
 }
 
 FText BriefingHistory(const FMissionPreset& Preset)
@@ -1053,6 +1054,10 @@ void SRegimentMissionHud::ChooseFaction(bool bBlue, FString Id)
     if (Selected != Id)
     {
         Selected = MoveTemp(Id);
+        for (auto& Individual : Draft.Individuals[bBlue ? 0 : 1])
+            if (const auto* Profile = MissionIndividualProfile(Individual.Kind);
+                Profile && !MissionCanRecruit(*Faction, *Profile))
+                Individual = {};
         for (int32 Slot = 0; Slot < MissionMaxRegimentsPerTeam; ++Slot)
         {
             const int32 Index = MissionRosterIndex(bBlue ? 0 : 1, Slot);
@@ -2849,6 +2854,15 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                                     .Visibility_Lambda([this] { return ModuleId.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
                                     [MakeFactionTab()]
                                 ]
+                                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 14)
+                                [
+                                    SNew(SBox)
+                                    .Visibility_Lambda([this]
+                                    {
+                                        return Draft.Era.Id == MagicalMedievalEraId ? EVisibility::Visible : EVisibility::Collapsed;
+                                    })
+                                    [TwoTeams(MakeIndividualRoster(0, false), MakeIndividualRoster(1, false))]
+                                ]
                                 + SVerticalBox::Slot().AutoHeight()
                                 [TwoTeams(MakeRosterTable(0), MakeRosterTable(MissionRegimentsPerTeam))]
                                 + SVerticalBox::Slot().AutoHeight().Padding(0, 9, 0, 0)
@@ -2867,6 +2881,8 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                             Scroll(SNew(SVerticalBox)
                                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 10)
                                 [MakeDeploymentPreview()]
+                                + SVerticalBox::Slot().AutoHeight()
+                                [TwoTeams(MakeIndividualRoster(0, true), MakeIndividualRoster(1, true))]
                                 + SVerticalBox::Slot().AutoHeight()
                                 [TwoTeams(MakeDeploymentTable(0), MakeDeploymentTable(MissionRegimentsPerTeam))]
                                 + SVerticalBox::Slot().AutoHeight().Padding(0, 9, 0, 0)
@@ -2949,6 +2965,207 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeSetupPanel()
                             ]
                         ]
                     ]
+                ]
+            ]
+        ];
+}
+
+TSharedRef<SWidget> SRegimentMissionHud::MakeIndividualRosterMenu(int32 Team, int32 Slot)
+{
+    FMenuBuilder Menu(true, nullptr);
+    const auto* Era = RegimentEraCatalog::Find(Draft.Era.Id);
+    const auto* Faction = Era ? RegimentEraCatalog::FindFaction(*Era,
+        Team == 0 ? Draft.Era.BlueFaction : Draft.Era.OrangeFaction) : nullptr;
+    if (Faction)
+        for (const auto& Profile : MissionIndividualProfiles())
+        {
+            if (!MissionCanRecruit(*Faction, Profile))
+                continue;
+            Menu.AddMenuEntry(Profile.Name, FText::GetEmpty(), FSlateIcon(),
+                FUIAction(FExecuteAction::CreateLambda([this, Team, Slot, Kind = Profile.Kind]
+                {
+                    if (Draft.IsReadOnly())
+                        return;
+                    Draft.Individuals[Team][Slot] = FMissionIndividual{Kind};
+                    ClearPresetNotice();
+                })));
+        }
+    return Menu.MakeWidget();
+}
+
+TSharedRef<SWidget> SRegimentMissionHud::MakeIndividualRoster(int32 Team, bool bDeployment)
+{
+    using namespace MissionHudSlate;
+    const auto Rows = SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(12, 0, 12, 7)
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+            [
+                MakeText(Team == 0 ? LOCTEXT("BlueIndividuals", "Персонажи синих") :
+                    LOCTEXT("OrangeIndividuals", "Персонажи оранжевых"), 19, FSlateColor(Team == 0 ? Blue : Orange), true)
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [
+                SNew(SBox).Visibility(bDeployment ? EVisibility::Collapsed : EVisibility::Visible)
+                [
+                    MakeText(TAttribute<FText>::CreateLambda([this, Team]
+                    {
+                        return FText::Format(LOCTEXT("IndividualEquipmentSubtotal", "Снаряжение · {0} монет"),
+                            FText::AsNumber(MissionIndividualEquipmentCost(Draft, Team)));
+                    }), 15, FSlateColor(Brass))
+                ]
+            ]
+        ];
+    auto Selected = [this, Team](int32 Slot) { return Draft.Individuals[Team][Slot].Kind != EMissionIndividualKind::None; };
+    for (int32 Slot = 0; Slot < MissionIndividualSlots; ++Slot)
+    {
+        if (bDeployment)
+        {
+            Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 4)
+            [MakeIndividualDeploymentRow(Team, Slot)];
+            continue;
+        }
+        Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(SBorder).BorderImage(&RosterRow).Padding(FMargin(12, 4))
+            .Visibility_Lambda([Selected, Slot]
+            {
+                if (Selected(Slot))
+                    return EVisibility::Visible;
+                for (int32 Earlier = 0; Earlier < Slot; ++Earlier)
+                    if (!Selected(Earlier))
+                        return EVisibility::Collapsed;
+                return EVisibility::Visible;
+            })
+            [
+                SNew(SOverlay)
+                + SOverlay::Slot().HAlign(HAlign_Left)
+                [
+                    SNew(SComboButton)
+                    .Visibility_Lambda([Selected, Slot] { return Selected(Slot) ? EVisibility::Collapsed : EVisibility::Visible; })
+                    .ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(ControlTint)
+                    .ContentPadding(FMargin(10, 4))
+                    .OnGetMenuContent(this, &SRegimentMissionHud::MakeIndividualRosterMenu, Team, Slot)
+                    .ButtonContent()[MakeText(LOCTEXT("RecruitIndividual", "Добавить героя, монстра или мага"), 15, FSlateColor(Ink), true)]
+                ]
+                + SOverlay::Slot()
+                [
+                    SNew(SHorizontalBox)
+                    .Visibility_Lambda([Selected, Slot] { return Selected(Slot) ? EVisibility::Visible : EVisibility::Collapsed; })
+                    + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 10, 0)
+                    [
+                        MakeText(TAttribute<FText>::CreateLambda([this, Team, Slot]
+                        {
+                            const auto* Profile = MissionIndividualProfile(Draft.Individuals[Team][Slot].Kind);
+                            return Profile ? Profile->Name : FText::GetEmpty();
+                        }), 16, FSlateColor(Ink), true)
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 14, 0)
+                    [
+                        SNew(SCheckBox)
+                        .Visibility_Lambda([this, Team, Slot]
+                        {
+                            const auto* Profile = MissionIndividualProfile(Draft.Individuals[Team][Slot].Kind);
+                            return Profile && Profile->School != battle::MagicSchool::None
+                                ? EVisibility::Visible : EVisibility::Collapsed;
+                        })
+                        .IsChecked_Lambda([this, Team, Slot]
+                        {
+                            return Draft.Individuals[Team][Slot].bMedallion ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+                        })
+                        .OnCheckStateChanged_Lambda([this, Team, Slot](ECheckBoxState State)
+                        {
+                            Draft.Individuals[Team][Slot].bMedallion = State == ECheckBoxState::Checked;
+                            ClearPresetNotice();
+                        })
+                        .ToolTipText(LOCTEXT("IndividualMedallionHelp", "Один медальон на мага. Заклинания стоят на 1 ману меньше, минимум 1."))
+                        [MakeText(FText::Format(LOCTEXT("IndividualMedallion", "Медальон упрощения · {0} монет"),
+                            FText::AsNumber(SimplificationMedallionPrice)), 14, FSlateColor(Brass))]
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        MakeControl(LOCTEXT("RemoveIndividual", "Убрать"), LOCTEXT("RemoveIndividualHelp", "Убрать персонажа из армии"),
+                            91.f, PresetControlHeight, FSlateColor(ControlTint),
+                            FOnClicked::CreateLambda([this, Team, Slot]
+                            {
+                                Draft.Individuals[Team][Slot] = {};
+                                ClearPresetNotice();
+                                return FReply::Handled();
+                            }), true)
+                    ]
+                ]
+            ]
+        ];
+    }
+
+    return SNew(SBorder).BorderImage(&MainMenuSlate::Section).Padding(FMargin(0, 8, 0, 5))
+        .IsEnabled_Lambda([this] { return !Draft.IsReadOnly(); })
+        .Visibility_Lambda([this, Team, bDeployment]
+        {
+            return Draft.Era.Id == MagicalMedievalEraId && (!bDeployment || MissionIndividualCount(Draft, Team) > 0)
+                ? EVisibility::Visible : EVisibility::Collapsed;
+        })[Rows];
+}
+
+TSharedRef<SWidget> SRegimentMissionHud::MakeIndividualDeploymentRow(int32 Team, int32 Slot)
+{
+    using namespace MissionHudSlate;
+    const auto Coordinate = [this, Team, Slot](bool bX)
+    {
+        const auto Limit = [this, bX] { return (bX ? Draft.Field.HalfWidth() : Draft.Field.HalfHeight()) - MissionStartInset; };
+        return MakeField<float>(CoordinateWidth,
+            TAttribute<TOptional<float>>::CreateLambda([Limit]() -> TOptional<float> { return -Limit(); }),
+            TAttribute<TOptional<float>>::CreateLambda([Limit]() -> TOptional<float> { return Limit(); }),
+            bX ? LOCTEXT("IndividualStartX", "Старт X, м") : LOCTEXT("IndividualStartY", "Старт Y, м"),
+            TAttribute<float>::CreateLambda([this, Team, Slot, bX]
+            {
+                const auto Position = MissionIndividualPose(Draft, Team, Slot).position;
+                return bX ? Position.x : Position.y;
+            }),
+            SSpinBox<float>::FOnValueChanged::CreateLambda([this, Team, Slot, bX](float Value)
+            {
+                auto& Entry = Draft.Individuals[Team][Slot];
+                (bX ? Entry.StartX : Entry.StartY) = Value;
+                ClearPresetNotice();
+            }));
+    };
+    return SNew(SBorder).BorderImage(&RosterRow).Padding(FMargin(12, 4))
+        .Visibility_Lambda([this, Team, Slot]
+        {
+            return Draft.Individuals[Team][Slot].Kind == EMissionIndividualKind::None ? EVisibility::Collapsed : EVisibility::Visible;
+        })
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, ColumnGap, 0)
+            [
+                MakeText(TAttribute<FText>::CreateLambda([this, Team, Slot]
+                {
+                    const auto* Profile = MissionIndividualProfile(Draft.Individuals[Team][Slot].Kind);
+                    return Profile ? FText::Format(LOCTEXT("IndividualMapLabel", "П{0} · {1}"),
+                        FText::AsNumber(Slot + 1), Profile->Name) : FText::GetEmpty();
+                }), 15, FSlateColor(Ink), true)
+            ]
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, ColumnGap, 0)[Coordinate(true)]
+            + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, ColumnGap, 0)[Coordinate(false)]
+            + SHorizontalBox::Slot().AutoWidth()
+            [
+                SNew(SBox).IsEnabled_Lambda([this, Team, Slot]
+                {
+                    const auto& Entry = Draft.Individuals[Team][Slot];
+                    return Entry.StartX.has_value() || Entry.StartY.has_value();
+                })
+                [
+                    MakeControl(LOCTEXT("AutoStart", "Авто"), LOCTEXT("IndividualAutoStart", "Вернуть стандартную точку персонажа"),
+                        AutoPositionWidth, PresetControlHeight, FSlateColor(ControlTint),
+                        FOnClicked::CreateLambda([this, Team, Slot]
+                        {
+                            auto& Entry = Draft.Individuals[Team][Slot];
+                            Entry.StartX.reset();
+                            Entry.StartY.reset();
+                            ClearPresetNotice();
+                            return FReply::Handled();
+                        }), true)
                 ]
             ]
         ];

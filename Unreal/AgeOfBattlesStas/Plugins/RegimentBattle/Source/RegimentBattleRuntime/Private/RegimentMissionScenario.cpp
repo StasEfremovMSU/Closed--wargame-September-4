@@ -374,9 +374,14 @@ auto MissionInfantrySetup(const FMissionRoster& Roster, const FRegimentEraDefini
     return Setup;
 }
 
+int32 RegimentFigureTarget(const FMissionPreset& Preset)
+{
+    return FMath::Max(0, Preset.FigureTarget - MissionIndividualCount(Preset, 0) - MissionIndividualCount(Preset, 1));
+}
+
 bool IncludesArmyStaff(const FMissionPreset& Preset, const FRegimentEraDefinition* Era)
 {
-    return Era && (!Preset.FigureTarget || Preset.FigureTarget >= MissionFigureCount(Preset.Roster, true));
+    return Era && (!Preset.FigureTarget || RegimentFigureTarget(Preset) >= MissionFigureCount(Preset.Roster, true));
 }
 
 std::optional<int32> FortressDefendingTeam(const FMissionPreset& Preset)
@@ -413,6 +418,31 @@ battle::FormationFootprint FormationSize(battle::FormationSpec Formation, int32 
 }
 }
 
+battle::Pose MissionIndividualPose(const FMissionPreset& Preset, int32 Team, int32 Slot)
+{
+    const auto& Entry = Preset.Individuals[Team][Slot];
+    const float Side = Team == 0 ? -1.f : 1.f;
+    const float Rear = Preset.Field.HalfWidth() * (.67f + .11f * (Slot / 6));
+    const float Lateral = (float(Slot % 6) - 2.5f) * FMath::Min(7.f, Preset.Field.HalfHeight() * .24f);
+    battle::Pose Pose{{Side * Rear, Lateral, 0.f}, Team == 0 ? 0.f : battle::Pi};
+    if (battle::MarchHasFortress(Preset.Terrain))
+    {
+        const int32 Defender = FortressDefendingTeam(Preset).value_or(Preset.Era.BlueFaction == TEXT("greece") ? 0 : 1);
+        const auto Fort = battle::MarchFortressLayout(Preset.Field, Preset.Terrain);
+        if (Team == Defender)
+        {
+            Pose.position = {Fort.center.x - Fort.half_width * .45f,
+                Fort.center.y + FMath::Clamp(Lateral, -Fort.half_height * .6f, Fort.half_height * .6f), 0.f};
+            Pose.yaw = battle::Pi;
+        }
+        else
+            Pose = {{-Rear, Lateral, 0.f}, 0.f};
+    }
+    Pose.position.x = Entry.StartX.value_or(Pose.position.x);
+    Pose.position.y = Entry.StartY.value_or(Pose.position.y);
+    return Pose;
+}
+
 int32 MissionFigureCount(const FMissionRoster& Roster, bool bArmyStaff)
 {
     const auto Count = CountMissionStrength(Roster, bArmyStaff);
@@ -432,7 +462,7 @@ battle::GridNavigationService MakeMissionNavigation(const std::vector<battle::Ob
 TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
 {
     const auto* Era = Preset.Era.IsSet() ? RegimentEraCatalog::Find(Preset.Era.Id) : nullptr;
-    const auto Roster = ResolveMissionRoster(Preset.Roster, Preset.FigureTarget, IncludesArmyStaff(Preset, Era));
+    const auto Roster = ResolveMissionRoster(Preset.Roster, RegimentFigureTarget(Preset), IncludesArmyStaff(Preset, Era));
     const auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
     const auto Navigation = MakeMissionNavigation(Obstacles, Preset.Field);
     const bool bLinearInfantry = Preset.bRegimentTactics && Era && Era->Rules.linear_infantry;
@@ -533,7 +563,7 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
     const auto* Era = Preset.Era.IsSet() ? RegimentEraCatalog::Find(Preset.Era.Id) : nullptr;
     const auto* Blue = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.BlueFaction) : nullptr;
     const auto* Orange = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.OrangeFaction) : nullptr;
-    auto Opening = MakeOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget, IncludesArmyStaff(Preset, Era),
+    auto Opening = MakeOpening(Preset.Roster, Preset.Terrain, Preset.Field, RegimentFigureTarget(Preset), IncludesArmyStaff(Preset, Era),
         MissionInfantrySetup(Preset.Roster, Era, Blue, Orange));
     if (battle::MarchHasFortress(Preset.Terrain))
     {
@@ -562,7 +592,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
     bool bRegimentTactics, battle::MarchField Field, int32 FigureTarget, bool bLinearInfantry, bool bArmyStaff,
     std::span<const FRegimentMissionInfantry> InfantrySetup, bool bReverseFacing,
     const FMissionMagicCircles& MagicCircles, int32 FootCommandTeam = INDEX_NONE, int32 GarrisonTeam = INDEX_NONE,
-    bool bFantasyDeputies = false, int32 MagicOpeningCrossing = INDEX_NONE, uint8 OrcCommandTeams = 0)
+    bool bFantasyDeputies = false, int32 MagicOpeningCrossing = INDEX_NONE, uint8 OrcCommandTeams = 0,
+    const FMissionPreset* IndividualPreset = nullptr, const FRegimentEraFaction* const* Factions = nullptr)
 {
     namespace Command = battle::command;
     const auto FacesEast = [bReverseFacing](int32 Team) { return (Team == 0) != bReverseFacing; };
@@ -1003,6 +1034,59 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         }
         Setup.hierarchy.nodes.push_back(std::move(Army));
     }
+    if (IndividualPreset)
+        for (int32 Team = 0; Team < TeamCount; ++Team)
+            for (int32 Slot = 0; Slot < MissionIndividualSlots; ++Slot)
+            {
+                const auto& Entry = IndividualPreset->Individuals[Team][Slot];
+                if (Entry.Kind == EMissionIndividualKind::None)
+                    continue;
+                const auto* Profile = MissionIndividualProfile(Entry.Kind);
+                const auto& Faction = *Factions[Team];
+                if (!Profile || !MissionCanRecruit(Faction, *Profile))
+                    return {};
+                auto Anchor = MissionIndividualPose(*IndividualPreset, Team, Slot);
+                Anchor.yaw = FacesEast(Team) ? 0.f : battle::Pi;
+                const auto Size = MissionIndividualFootprint(Entry.Kind);
+                const auto* Courtyard = Fortress && Team == GarrisonTeam &&
+                    !Entry.StartX && !Entry.StartY ? &*Fortress : nullptr;
+                const auto Pose = FindDeployment(Anchor, Size, Navigation, Deployed, Terrain, Field, Courtyard);
+                if (!Pose)
+                    return {};
+
+                battle::UnitSpec Unit;
+                Unit.id = MissionIndividualId(Team, Slot);
+                Unit.independent_team = Team;
+                Unit.pose = *Pose;
+                Unit.name = TCHAR_TO_UTF8(*Profile->Name.ToString());
+                if (Profile->School == battle::MagicSchool::None)
+                {
+                    const auto& Troop = Entry.Kind == EMissionIndividualKind::Troll
+                        ? Faction.InfantryProfiles.FindChecked(TEXT("orc_trolls")).Troop
+                        : Faction.Troops[int32(ERegimentEraRole::Swords)];
+                    Unit.health = Entry.Kind == EMissionIndividualKind::Hero ? FMath::Max(26.f, Troop.Health) : Troop.Health;
+                    Unit.speed = Troop.Speed;
+                    Unit.armour = Troop.Armour;
+                    Unit.weapon = Troop.Weapon;
+                    Unit.d20 = Troop.D20;
+                }
+                else
+                {
+                    // Same individual profile as the existing circle casters.
+                    Unit.health = 22.f;
+                    Unit.speed = 4.3f;
+                    Unit.weapon.damage = 3.f;
+                    Unit.weapon.range = 1.65f;
+                }
+                battle::OfficerSpec Officer;
+                Officer.id = {Unit.id.value};
+                Officer.unit = Unit.id;
+                Officer.magic_school = Profile->School;
+                Officer.simplification_medallion = Entry.bMedallion;
+                Scenario.units.push_back(std::move(Unit));
+                Scenario.officers.push_back(Officer);
+                Deployed.push_back({*Pose, Size});
+            }
     return Scenario;
 }
 
@@ -1364,13 +1448,16 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 MagicCircles[Team] = Schools;
         }
     auto Scenario = BuildMissionBattleWithCircles(Preset.Roster, Opening, Preset.Terrain, Deployment,
-        Preset.bRegimentTactics, Preset.Field, Preset.FigureTarget,
+        Preset.bRegimentTactics, Preset.Field, RegimentFigureTarget(Preset),
         Preset.bRegimentTactics && Era && Era->Rules.linear_infantry, IncludesArmyStaff(Preset, Era), InfantrySetup,
         bReverseFacing, MagicCircles, ChronicleFootCommandTeam(Preset),
         Preset.Era.Id == MagicalMedievalEraId ? Defender.value_or(INDEX_NONE) : INDEX_NONE,
         Preset.Era.Id == MagicalMedievalEraId,
         Preset.Id == MissionCopperRoadBridgeId || Preset.Id == MissionLargeCopperRoadBridgeId
-            ? Preset.Objective.Crossing : INDEX_NONE, OrcCommandTeams);
+            ? Preset.Objective.Crossing : INDEX_NONE, OrcCommandTeams,
+        Preset.Era.Id == MagicalMedievalEraId ? &Preset : nullptr, Factions);
+    if (!Scenario.command_setup)
+        return {};
     if (Preset.Objective.Goal == EMissionGoal::Eliminate && Scenario.command_setup)
     {
         // This is a terrain checkpoint. Enemy identity and position come from contact reports in battle.
