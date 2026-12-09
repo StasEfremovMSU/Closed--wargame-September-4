@@ -155,6 +155,8 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
             Cast.pose = Unit.pose;
         };
         RegimentSpellTargets::ForEachFigure(World, Spell, Kind, ConsiderUnit);
+        if (Spell == battle::SpellKind::BookThunderLightning && !Cast.target)
+            return {};
         if (!PointedFigure && !Cast.regiment && !Cast.target && !RegimentSpellTargets::IsHeroTarget(Kind) &&
             Kind != Target::FallenAlly)
         {

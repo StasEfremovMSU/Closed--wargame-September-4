@@ -644,6 +644,7 @@ TEST_CASE("combat.magic_staffs_thunder_targets_the_selected_fighter_and_checks_r
         scenario.officers.push_back({{1}, {1}, 1});
         scenario.officers.front().magic_school = MagicSchool::Thunder;
         scenario.officers.front().simplification_medallion = true;
+        scenario.obstacles.push_back({-1.f, -5.f, 1.f, 5.f, true});
         constexpr UnitId victim{6};
         scenario.units.back().d20 = D20Profile{};
         scenario.units.back().d20->magic_resistance = resistance;
@@ -658,6 +659,7 @@ TEST_CASE("combat.magic_staffs_thunder_targets_the_selected_fighter_and_checks_r
         cast.target = victim;
         cast.spell = SpellKind::BookThunderLightning;
         CHECK_FALSE(HasSpellSchool(world, {1}, SpellKind::FireBolt));
+        CHECK(CanTargetSpell(world, cast.unit, cast.regiment, cast.spell));
         REQUIRE(CanTargetSpell(world, cast));
         FlatNavigationService nav;
         const CommandEnvelope input{0, 1, cast};

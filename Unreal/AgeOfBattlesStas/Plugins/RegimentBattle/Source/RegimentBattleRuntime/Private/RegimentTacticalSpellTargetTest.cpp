@@ -64,6 +64,11 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
         FireBolt(Range + 20.f, 0.f).has_value());
     TestFalse(TEXT("Empty ground does not redirect a regiment spell"),
         FireBolt(39.f, 12.f).has_value());
+    constexpr auto Lightning = battle::SpellKind::BookThunderLightning;
+    World.officers.front().magic_school = battle::MagicSchool::Thunder;
+    TestFalse(TEXT("Lightning rejects a gap inside the enemy formation"),
+        RegimentTacticalSpellTarget(World, Caster, Lightning, {40.f, .3f, 0.f}, .1f).has_value());
+    World.officers.front().magic_school = battle::MagicSchool::Fire;
     World.scenario.obstacles.push_back({25.f, -3.f, 30.f, 3.f, true});
     TestFalse(TEXT("The tactical view cannot cast through a projectile-blocking obstacle"),
         FireBolt(40.f, 0.f).has_value());
@@ -79,6 +84,11 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
         RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::FireBolt).has_value());
     TestFalse(TEXT("A blank map click does not choose the caster of a beneficial spell"),
         RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookFireArmor, {0.f, 12.f, 0.f}, 1.f).has_value());
+
+    World.officers.front().magic_school = battle::MagicSchool::Thunder;
+    const auto Strike = RegimentTacticalSpellTarget(World, Caster, Lightning, {40.f, 0.f, 0.f}, .1f);
+    TestTrue(TEXT("Lightning preserves the chosen enemy fighter across a projectile-blocking obstacle"),
+        Strike && Strike->target == battle::UnitId{3});
 
     World.officers.front().magic_school = battle::MagicSchool::Grave;
     const auto Poison = RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::BookGravePoisonWeapon,
