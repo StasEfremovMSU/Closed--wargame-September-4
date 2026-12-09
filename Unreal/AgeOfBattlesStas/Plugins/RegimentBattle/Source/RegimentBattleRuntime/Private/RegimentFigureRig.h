@@ -4,6 +4,12 @@
 
 struct FReferenceSkeleton;
 
+// Local +X forward, +Y toward the staff hand. The baked proxy uses the resting sample.
+inline FVector RegimentHourglassCarryAxis(double Step = 0., double IdleSway = 0.)
+{
+    return FVector(.12 + .07 * Step, .14 + .04 * IdleSway, 1.).GetSafeNormal();
+}
+
 float RegimentInitialStridePhase(uint64 UnitId);
 FRotator RegimentStandardFlutter(double Seconds, float Phase, double DistanceSquared);
 FTransform RegimentStandingFigurePose(FTransform GroundPose, double Breath, double Amplitude);
@@ -106,6 +112,8 @@ struct FRegimentFigureMotion
     double RisingKneel = 0.;
     double IdleSway = 0.;
     double IdleBreath = 0.;
+    bool bElfTimeSorceress = false;
+    bool bGreatsword = false;
 };
 
 class FRegimentFigureRig

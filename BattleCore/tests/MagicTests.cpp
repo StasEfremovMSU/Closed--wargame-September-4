@@ -4,6 +4,7 @@
 #include "battle/Control.h"
 #include "battle/Combat.h"
 #include "battle/Magic.h"
+#include "../src/MagicRules.h"
 #include "doctest.h"
 using namespace battle;
 
@@ -62,7 +63,94 @@ Scenario MagicCircleRegiments() {
     }
     return scenario;
 }
+
+void CheckMagicCircleFacesCenter(const World &world, std::span<const UnitId> roster) {
+    REQUIRE(roster.size() == 5);
+    Vec3 center;
+    for (const auto id : roster)
+        center = center + FindUnit(world, id)->pose.position;
+    center = center * .2f;
+    for (const auto id : roster) {
+        CAPTURE(id.value);
+        const auto &pose = FindUnit(world, id)->pose;
+        auto inward = center - pose.position;
+        inward.z = 0.f;
+        REQUIRE(Length(inward) > .01f);
+        CHECK(Dot(Forward(pose.yaw), inward) / Length(inward) > .99999f);
+    }
+}
 } // namespace
+
+TEST_CASE("combat.magic_circle_faces_its_actual_center_at_spawn_and_idle") {
+    auto scenario = MagicCircleRegiments();
+    scenario.units[2].pose.position.x += .4f;
+    scenario.units[7].pose.position.y += .4f;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FlatNavigationService nav;
+    for (const std::string_view stage : {"at spawn", "after idle step"}) {
+        CAPTURE(stage);
+        for (const auto anchor : {UnitId{3}, UnitId{8}})
+            CheckMagicCircleFacesCenter(world, MagicCircleRoster(world, anchor));
+        REQUIRE(Step(world, {}, {}, nav));
+    }
+}
+
+TEST_CASE("combat.magic_circle_faces_center_through_regiment_march") {
+    for (const auto anchor : {UnitId{3}, UnitId{8}}) {
+        CAPTURE(anchor.value);
+        auto built = CreateWorld(MagicCircleRegiments(), 42);
+        REQUIRE(built);
+        auto &world = built.value;
+        const auto *regiment = FindRegiment(world, FindUnit(world, anchor)->regiment);
+        const auto roster = MagicCircleRoster(world, anchor);
+        const auto start = regiment->pose.position;
+        Order march;
+        march.id = {1};
+        march.recipient = regiment->id;
+        march.type = OrderType::MoveTo;
+        march.point = start + Vec3{8.f, 0.f, 0.f};
+        march.priority = PlayerOrderPriority;
+        march.player_direct = true;
+        REQUIRE(SubmitOrder(world, march) == Status::Ok);
+        FlatNavigationService nav;
+        for (int i = 0; i < 40; ++i) {
+            REQUIRE(Step(world, {}, {}, nav));
+            if (i % 10 == 0)
+                CheckMagicCircleFacesCenter(world, roster);
+        }
+        CHECK(regiment->pose.position.x > start.x + .5f);
+    }
+}
+
+TEST_CASE("combat.magic_circle_faces_center_during_automatic_casts") {
+    auto scenario = MagicCircleRegiments();
+    scenario.rules.automatic_magic = true;
+    for (auto &mage : scenario.units)
+        if (mage.regiment == RegimentId{3} || mage.regiment == RegimentId{4})
+            mage.health = 100.f;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FlatNavigationService nav;
+    bool power_cast = false;
+    bool death_cast = false;
+    for (int i = 0; i < 40 && (!power_cast || !death_cast); ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &cast : world.magic_casts) {
+            if (!cast.automatic || !cast.due_tick)
+                continue;
+            auto &seen = FindUnit(world, cast.caster)->regiment == RegimentId{3} ? power_cast : death_cast;
+            if (!seen) {
+                CheckMagicCircleFacesCenter(world, MagicCircleRoster(world, cast.caster));
+                seen = true;
+            }
+        }
+    }
+    CHECK(power_cast);
+    CHECK(death_cast);
+}
 
 TEST_CASE("combat.magic_circle_possession_moves_the_whole_dedicated_regiment") {
     for (const UnitId anchor : {UnitId{3}, UnitId{9}}) {
@@ -89,10 +177,18 @@ TEST_CASE("combat.magic_circle_possession_moves_the_whole_dedicated_regiment") {
         FlatNavigationService nav;
         const CommandEnvelope enter{world.tick, 1, acquire};
         REQUIRE(Step(world, {&enter, 1}, {}, nav));
-        const CommandEnvelope walk{world.tick, 2, move};
+        Command face;
+        face.kind = CommandKind::FaceControlledUnit;
+        face.unit = anchor;
+        face.pose.yaw = -.4f;
+        const CommandEnvelope cursor{world.tick, 2, face};
+        REQUIRE(Step(world, {&cursor, 1}, {}, nav));
+        CheckMagicCircleFacesCenter(world, roster);
+        const CommandEnvelope walk{world.tick, 3, move};
         REQUIRE(Step(world, {&walk, 1}, {}, nav));
         for (int i = 0; i < 9; ++i)
             REQUIRE(Step(world, {}, {}, nav));
+        CheckMagicCircleFacesCenter(world, roster);
         CHECK(world.controlled == anchor);
         CHECK(regiment->pose.position.x == doctest::Approx(initial_center.x + 1.f));
         for (size_t i = 0; i < roster.size(); ++i) {
@@ -103,9 +199,10 @@ TEST_CASE("combat.magic_circle_possession_moves_the_whole_dedicated_regiment") {
         }
         CHECK(FindUnit(world, other)->pose.position.x < other_position.x + .5f);
         move.velocity = {};
-        const CommandEnvelope halt{world.tick, 3, move};
+        const CommandEnvelope halt{world.tick, 4, move};
         REQUIRE(Step(world, {&halt, 1}, {}, nav));
         REQUIRE(Step(world, {}, {}, nav));
+        CheckMagicCircleFacesCenter(world, roster);
         CHECK(regiment->pose.position.x == doctest::Approx(initial_center.x + 1.f));
         REQUIRE(ReleaseControl(world, anchor) == Status::Ok);
         CHECK_FALSE(world.controlled);
@@ -149,7 +246,16 @@ TEST_CASE("combat.magic_circle_possession_stops_at_a_passage_narrower_than_the_r
 TEST_CASE("combat.magic_circle_possession_breaks_on_the_first_mage_casualty") {
     for (const UnitId anchor : {UnitId{3}, UnitId{8}}) {
         CAPTURE(anchor.value);
-        auto built = CreateWorld(MagicCircleRegiments(), 42);
+        auto scenario = MagicCircleRegiments();
+        const RegimentId origin{anchor.value == 3 ? 3u : 4u};
+        const int32_t team = anchor.value == 3 ? 0 : 1;
+        auto &hierarchy = scenario.command_setup.emplace().hierarchy;
+        hierarchy.nodes = {
+            {.id = {20}, .level = command::Level::Group, .team = team, .children = {{21}}},
+            {.id = {21}, .parent = {20}, .level = command::Level::Regiment, .team = team,
+             .commander = {anchor.value}, .succession = {{anchor.value + 1}}, .regiment = origin}};
+        hierarchy.officers.push_back({.officer = {anchor.value}});
+        auto built = CreateWorld(scenario, 42);
         REQUIRE(built);
         auto &world = built.value;
         const auto roster = MagicCircleRoster(world, anchor);
@@ -168,12 +274,38 @@ TEST_CASE("combat.magic_circle_possession_breaks_on_the_first_mage_casualty") {
         CHECK(world.controlled == anchor);
         CHECK(CanDirectSpellCaster(world, anchor));
         CHECK_FALSE(CanDirectSpellCaster(world, roster[1]));
-        const auto *r = FindRegiment(world, FindUnit(world, anchor)->regiment);
+        const auto *r = FindRegiment(world, origin);
+        CHECK(r->units.empty());
+        for (const auto id : std::span(roster).first(4)) {
+            const auto &mage = *FindUnit(world, id);
+            CHECK_FALSE(bool(mage.regiment));
+            CHECK(UnitTeam(world, mage) == team);
+            CHECK(MagicCircleRoster(world, id).empty());
+            CHECK(AvailableMana(world, id) == 0);
+        }
         const auto center = r->pose.position;
         const auto leader = FindUnit(world, anchor)->pose.position;
         REQUIRE(Step(world, {}, {}, nav));
         CHECK(FindUnit(world, anchor)->pose.position.x > leader.x + .05f);
+        CHECK(Forward(FindUnit(world, anchor)->pose.yaw).x > .99999f);
         CHECK(r->pose.position == center);
+        const auto replay = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+        INFO((replay.diagnostics.empty() ? "" : replay.diagnostics.front().message));
+        REQUIRE(replay);
+        CHECK(StateHash(replay.value) == StateHash(world));
+        const auto *first = FindUnit(world, roster[1]);
+        const auto *second = FindUnit(world, roster[2]);
+        const auto cluster = Distance(first->pose.position, second->pose.position);
+        world.scenario.rules.automatic_magic = true;
+        for (int tick = 0; tick != 150; ++tick)
+            AdvanceAutomaticMagicSupport(world, .05f, nav);
+        CHECK(Distance(first->pose.position, second->pose.position) > cluster + 1.f);
+        CHECK(world.controlled == anchor);
+        if (team == 0) {
+            world.tick += MagicCycleTicks(world);
+            for (const auto id : std::span(roster).first(4))
+                CHECK(AvailableMana(world, id) == 1);
+        }
     }
 }
 
@@ -609,14 +741,14 @@ TEST_CASE("combat.magic_book_expands_the_three_existing_schools") {
 }
 TEST_CASE("combat.magic_book_owns_each_card_in_exactly_one_school") {
     constexpr std::array schools{MagicSchool::Fire, MagicSchool::Air, MagicSchool::Illusion, MagicSchool::Nature,
-        MagicSchool::Water, MagicSchool::Grave, MagicSchool::Wolf, MagicSchool::Tiger, MagicSchool::Aurochs};
+        MagicSchool::Water, MagicSchool::Grave, MagicSchool::Wolf, MagicSchool::Tiger, MagicSchool::Aurochs, MagicSchool::Time};
     const auto book = AllBookSpells();
-    REQUIRE(book.size() == 76);
+    REQUIRE(book.size() == 84);
     for (const auto &card : book) {
         CHECK(FindBookSpell(card.spell) == &card);
         CHECK(std::ranges::count(book, card.id, &BookSpellSpec::id) == 1);
         CHECK(!card.name.empty());
-        CHECK(card.page >= 90);
+        CHECK((card.spec.school == MagicSchool::Time ? card.page == 0 : card.page >= 90));
         const auto school_spells = SpellsForSchool(card.spec.school);
         CHECK(std::ranges::count(school_spells, card.spell) == 1);
         const auto *spec = FindSpellSpec(card.spell);
@@ -624,11 +756,14 @@ TEST_CASE("combat.magic_book_owns_each_card_in_exactly_one_school") {
         CHECK(spec->mana_cost == card.spec.mana_cost);
     }
     for (size_t i = 0; i < schools.size(); ++i)
-        CHECK(SpellsForSchool(schools[i]).size() == (i < 5 ? 9 : i == 5 ? 16 : 5));
+        CHECK(SpellsForSchool(schools[i]).size() == (i < 5 ? 9 : i == 5 ? 16 : i == 9 ? 8 : 5));
 }
 
 TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
     for (const auto &card : AllBookSpells()) {
+        // Time reactions and fallen figures need separate fixtures (TimeMagicTests.cpp).
+        if (card.spec.school == MagicSchool::Time)
+            continue;
         CAPTURE(card.id);
         auto scenario = test::Duel(8);
         for (auto &regiment : scenario.regiments) {
@@ -646,6 +781,10 @@ TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
         scenario.officers.push_back({{9}, {9}, 1});
         scenario.units[5].raiseable_skeleton = true;
         scenario.units[6].raiseable_skeleton = true;
+        if (card.spell == SpellKind::BookTigerFlamingArrows) {
+            scenario.units[7].archer = true;
+            scenario.units[7].ranged_weapon = RangedWeapon::Bow;
+        }
         if (card.spec.target == SpellTarget::Structure) {
             scenario.fortress = MarchFortress{{10.f, 0.f, 0.f}, 10.f, 12.f, .8f, 4.8f};
             scenario.fortress->defending_team = 1;
@@ -729,6 +868,78 @@ TEST_CASE("combat.magic_book_ground_cast_keeps_its_point_when_loading") {
     CHECK(world.magic_casts.front().last_succeeded);
     REQUIRE(world.magic_effects.size() == 1);
     CHECK(world.magic_effects.front().location == cast.pose.position);
+}
+
+TEST_CASE("combat.magic_book_fire_wall_burns_late_arrivals") {
+    auto scenario = test::Duel(2);
+    scenario.officers.push_back({{1}, {1}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Fire;
+    for (size_t i = 2; i < scenario.units.size(); ++i) {
+        scenario.units[i].d20.emplace();
+        scenario.units[i].d20->magic_resistance = 0;
+    }
+    UnitSpec mage;
+    mage.id = {5};
+    mage.independent_team = 1;
+    mage.pose.position = {14.f, 4.f, 0.f};
+    scenario.units.push_back(mage);
+    scenario.officers.push_back({{5}, {5}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Grave;
+    scenario.officers.push_back({{3}, {3}, 2});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FlatNavigationService nav;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    FindUnit(world, {1})->magic_mana_adjustment = 10;
+    Command wall;
+    wall.kind = CommandKind::CastSpell;
+    wall.unit = {1};
+    wall.spell = SpellKind::BookFireWall;
+    wall.pose.position = {0.f, 5.f, 0.f};
+    const CommandEnvelope cast_wall{0, 1, wall};
+    REQUIRE(Step(world, {&cast_wall, 1}, {}, nav));
+    REQUIRE(world.magic_casts.size() == 1);
+    while (world.magic_casts.front().due_tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.magic_effects.size() == 1);
+    REQUIRE(FindUnit(world, {3})->alive);
+    REQUIRE(FindUnit(world, {4})->alive);
+
+    SUBCASE("crosses under normal movement") {
+        REQUIRE(AcquireControl(world, {3}) == Status::Ok);
+        auto *soldier = FindUnit(world, {3});
+        soldier->pose.position = {0.f, 6.05f, 0.f};
+        Command move;
+        move.kind = CommandKind::MoveControlledUnit;
+        move.unit = {3};
+        move.velocity = {0.f, -2.f, 0.f};
+        const CommandEnvelope enter{world.tick, 2, move};
+        REQUIRE(Step(world, {&enter, 1}, {}, nav));
+        CHECK_FALSE(soldier->alive);
+        CHECK(FindUnit(world, {4})->alive);
+    }
+    SUBCASE("materializes inside instead of walking through") {
+        REQUIRE(AcquireControl(world, {5}) == Status::Ok);
+        FindUnit(world, {5})->magic_mana_adjustment = 10;
+        FindUnit(world, {3})->pose.position = {20.f, 5.f, 0.f};
+        FindUnit(world, {3})->speed = .001f;
+        Command teleport;
+        teleport.kind = CommandKind::CastSpell;
+        teleport.unit = {5};
+        teleport.regiment = {2};
+        teleport.target = {3};
+        teleport.spell = SpellKind::BookGraveDemonPortal;
+        teleport.pose.position = wall.pose.position;
+        const CommandEnvelope input{world.tick, 2, teleport};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+        REQUIRE(world.magic_casts.size() == 2);
+        while (world.magic_casts.back().due_tick)
+            REQUIRE(Step(world, {}, {}, nav));
+        CHECK(world.magic_casts.back().last_succeeded);
+        CHECK_FALSE(FindUnit(world, {3})->alive);
+        CHECK(FindUnit(world, {4})->alive);
+    }
 }
 
 TEST_CASE("combat.magic_book_totem_uses_six_sided_roll") {
@@ -948,10 +1159,104 @@ TEST_CASE("combat.magic_book_tornado_scatters_figures_from_their_slots") {
         REQUIRE(Step(world, {}, {}, nav));
     REQUIRE(world.magic_casts.front().last_succeeded);
     CHECK(FindRegiment(world, {2})->disordered);
+    REQUIRE(world.magic_effects.size() == 1);
+    CHECK(world.magic_effects.front().expires_tick == world.tick + 400);
     CHECK(std::ranges::any_of(FindRegiment(world, {2})->units, [&](UnitId id) {
         const auto *unit = FindUnit(world, id);
-        return Distance(unit->pose.position, unit->slot.position) > .5f;
+        return Distance(unit->pose.position, unit->slot.position) > 3.f;
     }));
+}
+
+TEST_CASE("combat.magic_book_commander_cannot_restore_an_annihilated_regiment") {
+    auto scenario = test::Duel(2);
+    scenario.units[0].raiseable_skeleton = true;
+    scenario.units[1].raiseable_skeleton = true;
+    scenario.officers.push_back({{1}, {1}, 2});
+    UnitSpec mage;
+    mage.id = {5};
+    mage.independent_team = 0;
+    mage.pose.position = {-18.f, 3.f, 0.f};
+    scenario.units.push_back(mage);
+    scenario.officers.push_back({{5}, {5}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Grave;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {5}) == Status::Ok);
+    FlatNavigationService nav;
+    world.attacks.push_back({{world.next_event_id++}, {3}, {1}, 1, 5.f, true, 50.f, true});
+    REQUIRE(Step(world, {}, {}, nav));
+    Command cast;
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {5};
+    cast.regiment = {1};
+    cast.target = {1};
+    cast.spell = SpellKind::BookGraveRaiseCommander;
+    REQUIRE(CanTargetSpell(world, cast));
+    const CommandEnvelope input{world.tick, 1, cast};
+    world.attacks.push_back({{world.next_event_id++}, {3}, {2}, 3, 5.f, true, 50.f, true});
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    REQUIRE(world.magic_casts.front().due_tick);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(FindRegiment(world, {1})->units.empty());
+    CHECK_FALSE(CanTargetSpell(world, cast));
+    CHECK(world.magic_casts.front().due_tick == 0);
+    CHECK_FALSE(FindUnit(world, {1})->alive);
+    CHECK(CanTargetSpell(world, {5}, {1}, SpellKind::GraveRaise));
+}
+
+TEST_CASE("combat.magic_book_curse_upkeep_buys_two_cycles") {
+    auto scenario = test::Duel(2);
+    scenario.rules.magic_cycle_seconds = 3;
+    scenario.officers.push_back({{1}, {1}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Grave;
+    for (auto &unit : scenario.units) {
+        unit.d20.emplace();
+        unit.d20->magic_resistance = 0;
+    }
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command cast;
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.regiment = {2};
+    cast.spell = SpellKind::BookGraveCurse;
+    FlatNavigationService nav;
+    const CommandEnvelope input{0, 1, cast};
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    REQUIRE(world.magic_casts.size() == 1);
+    while (world.magic_casts.front().due_tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.magic_effects.size() == 1);
+    while (world.tick < 60)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(world.magic_effects.size() == 1);
+    CHECK(FindUnit(world, {1})->soul_lantern_spent_cycle == 1);
+    while (world.tick < 120)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(world.magic_effects.size() == 1);
+    CHECK(FindUnit(world, {1})->soul_lantern_spent_cycle == 3);
+}
+
+TEST_CASE("combat.magic_book_flaming_arrows_need_an_effective_ranged_weapon") {
+    auto scenario = test::Duel(2);
+    scenario.officers.push_back({{1}, {1}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Tiger;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto spell = SpellKind::BookTigerFlamingArrows;
+    CHECK_FALSE(CanTargetSpell(world, {1}, {1}, spell));
+    auto *archer = FindUnit(world, {2});
+    archer->archer = true;
+    archer->ranged_weapon = RangedWeapon::Bow;
+    archer->ranged_attack = WeaponSpec{.range = 30.f, .projectile_speed_mps = 35.f};
+    archer->ammunition = archer->ammunition_remaining = 4;
+    CHECK(CanTargetSpell(world, {1}, {1}, spell));
+    archer->ammunition_remaining = 0;
+    CHECK_FALSE(CanTargetSpell(world, {1}, {1}, spell));
 }
 
 TEST_CASE("combat.magic_book_illusion_preserves_skeleton_immunity_in_legacy_snapshots") {

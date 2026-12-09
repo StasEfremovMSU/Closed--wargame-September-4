@@ -12,6 +12,181 @@
     "panic_fraction": 0.52
   },
   "archetypes": {
+    "fire_dragon": {
+      "name": "Огненный дракон",
+      "description": "Огненный дракон с крепкой чешуёй и мощным коротким выдохом пламени.",
+      "health": 64,
+      "speed": 6,
+      "armour": 1.42,
+      "damage": 13,
+      "range": 20,
+      "cooldown_ticks": 54,
+      "windup_ticks": 10,
+      "projectile_speed_mps": 26,
+      "base_accuracy": 0.76,
+      "ranged_weapon": "arcane",
+      "ammunition": 6,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 16,
+        "magic_resistance": 15
+      }
+    },
+    "ice_dragon": {
+      "name": "Ледяной дракон",
+      "description": "Подвижный дракон. Выдох инея бьёт дальше и требует меньше времени между атаками.",
+      "health": 48,
+      "speed": 8,
+      "armour": 0.95,
+      "damage": 8,
+      "range": 26.666667,
+      "cooldown_ticks": 36,
+      "windup_ticks": 7,
+      "projectile_speed_mps": 32,
+      "base_accuracy": 0.81,
+      "ranged_weapon": "arcane",
+      "ammunition": 6,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 14,
+        "magic_resistance": 15
+      }
+    },
+    "berserker_dual_swords": {
+      "name": "Берсерк Чёрного Дракона",
+      "description": "Два меча, сильные и быстрые удары.",
+      "health": 26,
+      "speed": 4.35,
+      "armour": 0.35,
+      "damage": 5.1,
+      "range": 1.83,
+      "cooldown_ticks": 16,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 14,
+        "magic_resistance": 12
+      }
+    },
+    "berserker_sword_shield": {
+      "name": "Берсерк Ядовитой Ящерицы",
+      "description": "Меч и щит. Лучшая защита от ударов оружием.",
+      "health": 26,
+      "speed": 4.2,
+      "armour": 0.9,
+      "damage": 4.8,
+      "range": 1.6,
+      "cooldown_ticks": 18,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 16,
+        "magic_resistance": 12
+      }
+    },
+    "berserker_dual_axes": {
+      "name": "Берсерк Дикого Вепря",
+      "description": "Два топора. Высокая подвижность и частые удары.",
+      "health": 24,
+      "speed": 5.15,
+      "armour": 0.28,
+      "damage": 4.45,
+      "range": 1.69,
+      "cooldown_ticks": 13,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 13,
+        "magic_resistance": 12
+      }
+    },
+    "berserker_axe_shield": {
+      "name": "Берсерк Мудрой Змеи",
+      "description": "Топор и щит. Выше устойчивость к магии.",
+      "health": 26,
+      "speed": 4.2,
+      "armour": 0.72,
+      "damage": 4.85,
+      "range": 1.65,
+      "cooldown_ticks": 20,
+      "windup_ticks": 3,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 5,
+        "defense": 14,
+        "magic_resistance": 16
+      }
+    },
+    "berserker_greatsword": {
+      "name": "Берсерк Кровавого Скорпиона",
+      "description": "Двуручный меч. Сильные удары с большего расстояния.",
+      "health": 26,
+      "speed": 4.05,
+      "armour": 0.37,
+      "damage": 6.6,
+      "range": 2.4,
+      "cooldown_ticks": 23,
+      "windup_ticks": 5,
+      "projectile_speed_mps": 20,
+      "base_accuracy": 0.77,
+      "d20": {
+        "attack_bonus": 6,
+        "defense": 14,
+        "magic_resistance": 12
+      }
+    },
+    "royal_ballista": {
+      "name": "Баллиста Медного Двора",
+      "description": "Расчёт обстреливает противника тяжёлыми болтами. Дальность 30 м, запас 14 выстрелов.",
+      "health": 31,
+      "speed": 0,
+      "armour": 0.45,
+      "damage": 6.5,
+      "range": 30,
+      "cooldown_ticks": 65,
+      "windup_ticks": 10,
+      "projectile_speed_mps": 36,
+      "base_accuracy": 0.8,
+      "platform": "ballista",
+      "ammunition": 14
+    },
+    "grave_ballista": {
+      "name": "Баллиста Проклятого легиона",
+      "description": "Расчёт обстреливает противника тяжёлыми болтами. Дальность 30 м, запас 14 выстрелов.",
+      "health": 31,
+      "speed": 0,
+      "armour": 0.45,
+      "damage": 6.5,
+      "range": 30,
+      "cooldown_ticks": 65,
+      "windup_ticks": 10,
+      "projectile_speed_mps": 36,
+      "base_accuracy": 0.8,
+      "platform": "ballista",
+      "ammunition": 14
+    },
+    "elf_ballista": {
+      "name": "Баллиста Межекроны",
+      "description": "Расчёт обстреливает противника тяжёлыми болтами. Дальность 30 м, запас 14 выстрелов.",
+      "health": 31,
+      "speed": 0,
+      "armour": 0.45,
+      "damage": 6.5,
+      "range": 30,
+      "cooldown_ticks": 65,
+      "windup_ticks": 10,
+      "projectile_speed_mps": 36,
+      "base_accuracy": 0.8,
+      "platform": "ballista",
+      "ammunition": 14
+    },
     "human_swords": {
       "name": "Щитоносцы Двора",
       "description": "Удерживают линию за высокими щитами.",
@@ -433,13 +608,13 @@
       "mounted_weapon": "blade"
     },
     "orc_catapult": {
-      "name": "Осадная катапульта орков",
-      "description": "Забрасывает камни по дуге. Дальность 10–40 м, запас 12 выстрелов.",
+      "name": "Осадный ящер орков",
+      "description": "Ящер бросает камни по дуге, наездник направляет его. Дальность 16–55 м, запас 12 камней.",
       "health": 38,
-      "speed": 0.9,
+      "speed": 2.8,
       "armour": 0.55,
       "damage": 8.5,
-      "range": 40,
+      "range": 55,
       "cooldown_ticks": 90,
       "windup_ticks": 12,
       "projectile_speed_mps": 17,
@@ -785,7 +960,40 @@
         "archers": "human_archers",
         "mounted": "human_cavalry"
       },
+      "platforms": {
+        "ballista": "royal_ballista"
+      },
       "infantry_profiles": {
+        "fire_dragon": {
+          "archetype": "fire_dragon",
+          "role": "archers",
+          "loose": true
+        },
+        "ice_dragon": {
+          "archetype": "ice_dragon",
+          "role": "archers",
+          "loose": true
+        },
+        "berserker_dual_swords": {
+          "archetype": "berserker_dual_swords",
+          "role": "swords"
+        },
+        "berserker_sword_shield": {
+          "archetype": "berserker_sword_shield",
+          "role": "swords"
+        },
+        "berserker_dual_axes": {
+          "archetype": "berserker_dual_axes",
+          "role": "swords"
+        },
+        "berserker_axe_shield": {
+          "archetype": "berserker_axe_shield",
+          "role": "swords"
+        },
+        "berserker_greatsword": {
+          "archetype": "berserker_greatsword",
+          "role": "swords"
+        },
         "human_swords": {
           "archetype": "human_swords",
           "role": "swords"
@@ -878,11 +1086,15 @@
       "visual": "elven",
       "shield": "kite",
       "heraldry": "79A78D",
+      "magic_school": "time",
       "troops": {
         "swords": "elf_swords",
         "spearmen": "elf_spears",
         "archers": "elf_archers",
         "mounted": "elf_cavalry"
+      },
+      "platforms": {
+        "ballista": "elf_ballista"
       },
       "infantry_profiles": {
         "elf_swords": {
@@ -923,6 +1135,9 @@
         "spearmen": "undead_spears",
         "archers": "undead_archers",
         "mounted": "undead_cavalry"
+      },
+      "platforms": {
+        "ballista": "grave_ballista"
       },
       "infantry_profiles": {
         "undead_swords": {

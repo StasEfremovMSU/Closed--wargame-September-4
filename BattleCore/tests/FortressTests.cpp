@@ -1733,3 +1733,17 @@ TEST_CASE("fortress.Palaepaphos throwers within nine metres can aim at the expos
     CHECK(attacks.front().source == world.units[1].id);
     CHECK(attacks.front().target == world.units[0].id);
 }
+
+TEST_CASE("fortress.wall deck melee has no directional attack aspect") {
+    auto scenario = Siege();
+    auto created = CreateWorld(scenario, 123);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {5});
+    auto &defender = *FindUnit(world, {2});
+    defender.pose = {{0.f, 4.f, 4.8f}, Pi};
+    defender.control = ControlMode::PlayerControlled;
+    attacker.pose.position = {0.f, 5.f, 4.8f};
+    REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, defender.pose.position));
+    CHECK(ClassifyAttackAspect(world, attacker, defender) == AttackAspect::Front);
+}

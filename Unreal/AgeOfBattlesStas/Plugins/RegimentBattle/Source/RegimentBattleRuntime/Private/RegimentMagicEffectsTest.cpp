@@ -27,6 +27,48 @@ bool FRegimentSpellAnimationTimingTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentWingedDemonTest, "RegimentBattle.Effects.WingedDemonDive",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentWingedDemonTest::RunTest(const FString&)
+{
+    using namespace RegimentMagicEffects;
+    TestTrue(TEXT("A successful demon cast summons the model"), HasWingedDemon(battle::SpellKind::BookGraveWingedDemon, true));
+    TestFalse(TEXT("Resisting the spell suppresses the demon"), HasWingedDemon(battle::SpellKind::BookGraveWingedDemon, false));
+    TestFalse(TEXT("Other successful spells do not summon a demon"), HasWingedDemon(battle::SpellKind::FireBolt, true));
+    TestTrue(TEXT("The dive lasts at least three seconds at twenty ticks per second"), PulseDuration(battle::SpellKind::BookGraveWingedDemon) >= 60.);
+    TestTrue(TEXT("Illusion magic has a golden hue"), BatchColor(6).G > BatchColor(6).B * 3);
+    const FVector Hand(0, 0, 140), Victim(1200, 0, 20);
+    const auto Sample = [&](double T, FVector& Body, FVector& LeftTip, FVector& RightTip)
+    {
+        TArray<FTransform> Bodies, Left, Right, Smoke;
+        AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, T);
+        if (Bodies.Num() != 1 || Left.Num() != 1 || Right.Num() != 1)
+            return false;
+        Body = Bodies[0].GetLocation();
+        LeftTip = Left[0].TransformPosition(FVector(0, -135, 0));
+        RightTip = Right[0].TransformPosition(FVector(0, 135, 0));
+        return true;
+    };
+    FVector Launch, High, Dive, L1, R1, L2, R2;
+    if (TestTrue(TEXT("Body and both wings are present during launch, flight and dive"),
+        Sample(0., Launch, L1, R1) && Sample(.35, High, L1, R1) && Sample(.79, Dive, L2, R2)))
+    {
+        TestTrue(TEXT("Demon emerges from a nearby overhead portal and dives onto the victim"), FVector::Dist2D(Launch, Victim) <= 300. && Launch.Z > Victim.Z + 320. &&
+            High.Z > Hand.Z + 120. && FVector::Dist(Dive, Victim + FVector(0, 0, 90)) < 45.);
+        TestTrue(TEXT("Wings span the body and beat together"), L1.Y < High.Y - 80. && R1.Y > High.Y + 80. &&
+            FMath::Abs((R1.Z - High.Z) - (R2.Z - Dive.Z)) > 12.);
+    }
+    TArray<FTransform> Bodies, Left, Right, Smoke;
+    AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, .9);
+    TestTrue(TEXT("Only a bounded burst remains over the struck unit"), Bodies.IsEmpty() && Left.IsEmpty() &&
+        Right.IsEmpty() && Smoke.Num() == 5 && FVector::Dist2D(Smoke[0].GetLocation(), Victim) < 80.);
+    Smoke.Reset();
+    AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, 1.);
+    TestTrue(TEXT("Effect ends"), Bodies.IsEmpty() && Left.IsEmpty() && Right.IsEmpty() && Smoke.IsEmpty());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGraveHarvestVisualTest, "RegimentBattle.Effects.GraveManaHarvest",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -62,7 +104,7 @@ bool FRegimentMagicBookCoverageTest::RunTest(const FString& Parameters)
 {
     using namespace RegimentMagicEffects;
     const auto Book = battle::AllBookSpells();
-    TestEqual(TEXT("All source cards are connected"), int32(Book.size()), 76);
+    TestEqual(TEXT("All source cards are connected"), int32(Book.size()), 84);
     for (const auto& Card : Book)
     {
         const FString Id(UTF8_TO_TCHAR(Card.id.data()));

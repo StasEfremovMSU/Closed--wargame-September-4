@@ -41,23 +41,23 @@ bool FRegimentBattleNoticesTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Frontal hits and projectiles produce no melee callout"), Notices.GetEntries().Num(), 0);
     Hit.projectile = false;
     Notices.ObserveHit(World, Hit, World.units.front(), Impact);
-    ++Hit.tick;
-    Notices.ObserveHit(World, Hit, World.units.front(), Impact + FVector(50, 0, 0));
-    Hit.aspect = battle::AttackAspect::Rear;
+    TestEqual(TEXT("An ordinary flank hit does not produce a callout"), Notices.GetEntries().Num(), 0);
+    Hit.kind = battle::EventKind::DirectionalMeleeShock;
     Notices.ObserveHit(World, Hit, World.units.front(), Impact);
-    Hit.aspect = battle::AttackAspect::Flank;
+    Hit.kind = battle::EventKind::Hit;
+    ++Hit.tick;
+    Hit.aspect = battle::AttackAspect::Rear;
+    Notices.ObserveHit(World, Hit, World.units.front(), Impact + FVector(50, 0, 0));
     Hit.source = {3};
     Notices.ObserveHit(World, Hit, World.units.front(), Impact);
-    if (!TestEqual(TEXT("Distinct attackers remain identifiable while repeat hits still group"), Notices.GetEntries().Num(), 3))
+    if (!TestEqual(TEXT("Changing sides or bringing in another attacker does not produce another callout"), Notices.GetEntries().Num(), 1))
         return false;
-    TestEqual(TEXT("The flank icon stays at the first actual hit"), Notices.GetEntries()[0].Location, Impact);
-    TestEqual(TEXT("The right callout is used for a rear hit"), Notices.GetEntries()[1].Kind, ERegimentBattleNotice::Rear);
+    TestEqual(TEXT("The flank icon stays at the shock hit"), Notices.GetEntries()[0].Location, Impact);
     TestEqual(TEXT("The first attacker is named"), Notices.GetEntries()[0].Actor.Name.ToString(), FString(TEXT("Blue 1")));
     TestEqual(TEXT("Color uses the attacker's own side"), Notices.GetEntries()[0].Actor.Team, 0);
     TestEqual(TEXT("The defender is named"), Notices.GetEntries()[0].Target.Name.ToString(), FString(TEXT("Orange 1")));
     TestEqual(TEXT("The defender retains its opposing side"), Notices.GetEntries()[0].Target.Team, 1);
-    TestEqual(TEXT("The second attacker receives a distinct notice"), Notices.GetEntries()[2].Actor.Name.ToString(),
-        FString(TEXT("Blue 2")));
+
     auto& Officer = World.units.emplace_back();
     Officer.id = {4};
     World.officers.emplace_back().unit = Officer.id;
@@ -66,13 +66,17 @@ bool FRegimentBattleNoticesTest::RunTest(const FString& Parameters)
     Command.commander = {1};
     Command.level = battle::command::Level::Army;
     Command.name = "Blue commander";
+    Notices.Expire(11 + FRegimentBattleNotices::LifetimeTicks);
+    Hit.tick += 1200;
+    Hit.kind = battle::EventKind::DirectionalMeleeShock;
     Hit.source = Officer.id;
     Notices.ObserveHit(World, Hit, World.units.front(), Impact);
-    if (!TestEqual(TEXT("Independent officer attacks do not disappear into a regiment's hits"), Notices.GetEntries().Num(), 4))
+    if (!TestEqual(TEXT("A later shock from an independent officer produces its own callout"), Notices.GetEntries().Num(), 1))
         return false;
+    TestEqual(TEXT("A rear melee shock produces a rear callout"), Notices.GetEntries()[0].Kind, ERegimentBattleNotice::Rear);
     TestEqual(TEXT("An independent officer uses the staff title from the hierarchy"),
-        Notices.GetEntries()[3].Actor.Name.ToString(), FString(TEXT("Blue commander")));
-    Notices.Expire(11 + FRegimentBattleNotices::LifetimeTicks);
+        Notices.GetEntries()[0].Actor.Name.ToString(), FString(TEXT("Blue commander")));
+    Notices.Expire(Hit.tick + FRegimentBattleNotices::LifetimeTicks);
     TestEqual(TEXT("Old notices expire"), Notices.GetEntries().Num(), 0);
 
     battle::RegimentState Regiment;

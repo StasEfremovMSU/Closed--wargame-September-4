@@ -876,6 +876,33 @@ bool FRegimentMagicOfficerPickerTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonPossessionTest, "RegimentBattle.OfficerPicker.DragonPossession",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonPossessionTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    battle::World World;
+    auto& Dragon = World.units.emplace_back();
+    Dragon.id = {1};
+    Dragon.independent_team = 0;
+    Dragon.dragon_body_wound_limit = 4;
+    auto EnemyDragon = Dragon;
+    EnemyDragon.id = {2};
+    EnemyDragon.independent_team = 1;
+    World.units.push_back(EnemyDragon);
+    auto& Soldier = World.units.emplace_back();
+    Soldier.id = {3};
+    Soldier.independent_team = 0;
+    TestEqual(TEXT("An allied dragon resolves without an officer record"),
+        ResolvePickerUnit(World, DragonPickerNode({1})).value, uint64(1));
+    TestFalse(TEXT("The picker refuses enemy dragons"), bool(ResolvePickerUnit(World, DragonPickerNode({2}))));
+    TestFalse(TEXT("The picker refuses generic soldiers"), bool(ResolvePickerUnit(World, DragonPickerNode({3}))));
+    World.units.front().alive = false;
+    TestFalse(TEXT("The picker refuses a fallen dragon"), bool(ResolvePickerUnit(World, DragonPickerNode({1}))));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerFollowSelectionTest, "RegimentBattle.OfficerFollowSelection",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

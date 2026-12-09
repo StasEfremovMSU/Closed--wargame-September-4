@@ -405,6 +405,13 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
             const RegimentId Id{uint64(Slot + 1)};
             const auto Before = CountRegiment(Base.value, Id, BaseOfficers, BaseCompanies);
             const auto After = CountRegiment(World, Id, LargeOfficers, LargeCompanies);
+            if (Map.Source == MissionThirdOutpostId && MissionTeam(Slot) == 0 &&
+                AfterEntry.Platform == BattlePlatform::Catapult)
+            {
+                TestEqual(Company + TEXT(" lists exactly one siege lizard"), AfterEntry.Total(), 1);
+                TestEqual(Company + TEXT(" deploys exactly one siege lizard"), After.Platforms, 1);
+                TestEqual(Company + TEXT(" deploys without command staff"), After.Staff, 0);
+            }
             TestTrue(Company + TEXT(" has its full live starting complement"),
                 After.Foot() + After.Mounted + After.Platforms + After.Staff == AfterEntry.Total());
             TestTrue(Company + TEXT(" retains the mounts, platforms and command staff"),

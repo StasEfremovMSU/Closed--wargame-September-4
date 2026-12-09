@@ -6,6 +6,7 @@
 #include "battle/MarchMission.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
+#include "battle/MagicCircle.h"
 #include "battle/command/Services.h"
 #include <limits>
 namespace battle {
@@ -398,18 +399,11 @@ void ClearPersonalActions(UnitState &u) {
 }
 
 RegimentId ControlledMagicCircleRegiment(const World &w) {
-    constexpr size_t circle_size = 5;
     const auto *leader = FindUnit(w, w.controlled);
     if (!leader || !leader->alive || leader->control != ControlMode::PlayerControlled)
         return {};
     const auto *r = FindRegiment(w, leader->regiment);
-    if (!r || r->initial_count != circle_size || r->units.size() != circle_size)
-        return {};
-    const auto roster = MagicCircleRoster(w, leader->id);
-    if (roster.size() != circle_size || MagicCircleHasCasualties(w, roster) ||
-        !std::ranges::is_permutation(r->units, roster))
-        return {};
-    return r->id;
+    return r && IsIntactMagicCircleRegiment(w, *r) ? r->id : RegimentId{};
 }
 
 Status ReleaseControl(World &w, UnitId id) {
@@ -463,10 +457,13 @@ Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
         return Status::NotFound;
     if (w.controlled != id || u->control != ControlMode::PlayerControlled)
         return Status::Conflict;
-    if (u->platform == BattlePlatform::Ballista && pose.position != u->pose.position)
+    if ((u->platform == BattlePlatform::Ballista || u->time_skiff) && pose.position != u->pose.position)
         return Status::Conflict;
-    if (pose.position != u->pose.position && ControlledMagicCircleRegiment(w))
-        return Status::Conflict;
+    if (ControlledMagicCircleRegiment(w)) {
+        if (pose.position != u->pose.position)
+            return Status::Conflict;
+        pose.yaw = u->pose.yaw;
+    }
     ClearJump(*u);
     EndParry(*u);
     u->pose = pose;
@@ -488,7 +485,7 @@ std::optional<Vec3> FortressLadderDestination(const World &w, UnitId id, bool as
     const auto *officer = FindUnit(w, id);
     if (!w.scenario.fortress || !officer || !officer->alive || w.controlled != id ||
         officer->control != ControlMode::PlayerControlled || officer->troop == UnitTroop::Mounted ||
-        officer->platform != BattlePlatform::None || officer->jump_started_tick)
+        officer->platform != BattlePlatform::None || officer->time_skiff || officer->jump_started_tick)
         return {};
     const auto &fortress = *w.scenario.fortress;
     const Vec3 position = officer->pose.position;
@@ -536,7 +533,8 @@ Status ApplyControlCommand(World &w, const Command &c) {
     auto *u = FindUnit(w, c.unit);
     if (!u || !u->alive)
         return Status::NotFound;
-    if (w.controlled != c.unit || u->control != ControlMode::PlayerControlled)
+    if (w.controlled != c.unit || u->control != ControlMode::PlayerControlled ||
+        IsTimeSuspended(w, u->regiment, u->id))
         return Status::Conflict;
     if (c.kind == CommandKind::UseFortressLadder) {
         if (ControlledMagicCircleRegiment(w))
@@ -557,12 +555,15 @@ Status ApplyControlCommand(World &w, const Command &c) {
     if (c.kind == CommandKind::FaceControlledUnit) {
         if (!std::isfinite(c.pose.yaw))
             return Status::InvalidInput;
-        u->pose.yaw = std::remainder(c.pose.yaw, 2 * Pi);
+        if (!ControlledMagicCircleRegiment(w))
+            u->pose.yaw = std::remainder(c.pose.yaw, 2 * Pi);
         u->desired_velocity = {};
         u->rear_rank_march = false;
         return Status::Ok;
     }
     if (c.kind == CommandKind::SetRegimentFollowing) {
+        if (u->time_skiff || u->dragon_body_wound_limit)
+            return Status::Conflict;
         if (c.follow_position > RegimentFollowPosition::RearRank)
             return Status::InvalidInput;
         auto *r = FindRegiment(w, c.regiment);
@@ -594,7 +595,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         return Status::Ok;
     }
     if (c.kind == CommandKind::JumpControlledUnit) {
-        if (u->platform != BattlePlatform::None || u->jump_started_tick ||
+        if (u->platform != BattlePlatform::None || u->time_skiff || u->dragon_body_wound_limit || u->jump_started_tick ||
             w.tick + 1 < u->parry_until || ControlledMagicCircleRegiment(w))
             return Status::Conflict;
         u->jump_started_tick = w.tick + 1;
@@ -604,7 +605,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
     if (c.kind == CommandKind::ParryControlledUnit) {
         if (!std::isfinite(c.pose.yaw))
             return Status::InvalidInput;
-        if (u->platform != BattlePlatform::None || u->jump_started_tick ||
+        if (u->platform != BattlePlatform::None || u->dragon_body_wound_limit || u->jump_started_tick ||
             w.tick < u->parry_ready_tick)
             return Status::Conflict;
         // Impacts carry the result tick. Store the first result tick outside the window.
@@ -615,7 +616,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
     }
     if (c.kind == CommandKind::MoveControlledUnit) {
         auto velocity = c.velocity;
-        if (w.scenario.fortress)
+        if (w.scenario.fortress || u->time_skiff || u->dragon_body_wound_limit)
             velocity.z = 0.f;
         const float speed = Length(velocity);
         u->desired_velocity = speed > u->speed ? velocity * (u->speed / speed) : velocity;
@@ -643,10 +644,11 @@ namespace {
 constexpr float IndependentBodyWidthM = .6f;
 constexpr FormationFootprint IndependentFootprint{IndependentBodyWidthM, IndependentBodyWidthM};
 
-float PersonalObstacleLimit(const World &w, Pose from, Pose to, FormationFootprint footprint) {
+float PersonalObstacleLimit(const World &w, Pose from, Pose to, FormationFootprint footprint,
+                           const UnitState *flyer = nullptr) {
     float fraction = 1.f;
     for (const auto &box : w.scenario.obstacles) {
-        if (!TerrainBlocksMovement(box))
+        if (!TerrainBlocksMovement(box) || (flyer && FlightClearsTerrain(from.position.z, box, w, flyer->time_skiff)))
             continue;
         const Pose center{{(box.min_x + box.max_x) * .5f, (box.min_y + box.max_y) * .5f, from.position.z}, 0};
         fraction = std::min(fraction, SweepLimit(from, to, footprint, center,
@@ -657,11 +659,31 @@ float PersonalObstacleLimit(const World &w, Pose from, Pose to, FormationFootpri
 
 void MovePersonalPose(const World &w, UnitState &unit, Pose next, float speed) {
     const Pose previous = unit.pose;
+    const auto *regiment = FindRegiment(w, unit.regiment);
+    if (unit.time_skiff || (unit.dragon_body_wound_limit && regiment)) {
+        const auto footprint = unit.time_skiff ? FormationFootprint{1.f, 1.f} : Footprint(*regiment);
+        next.position.z = previous.position.z;
+        if (!unit.time_skiff && previous.position.z < 5.f) {
+            const float terrain_speed = w.scenario.hill
+                ? HillUphillSpeedMultiplier(*w.scenario.hill, previous.position, next.position, unit.troop, speed)
+                : TerrainSpeedMultiplier(previous.position, next.position, w.scenario.obstacles, unit.troop, speed);
+            next.position = previous.position + (next.position - previous.position) * terrain_speed;
+        }
+        if (w.scenario.field_bounds) {
+            const auto inset = TerrainFieldInset(*w.scenario.field_bounds, next.yaw,
+                                                footprint.depth_m * .5f, footprint.width_m * .5f);
+            next.position.x = std::clamp(next.position.x, -inset.x, inset.x);
+            next.position.y = std::clamp(next.position.y, -inset.y, inset.y);
+        }
+        const float fraction = PersonalObstacleLimit(w, previous, next, footprint, &unit);
+        unit.pose.position = previous.position + (next.position - previous.position) * fraction;
+        unit.pose.yaw = next.yaw;
+        return;
+    }
     const float terrain_speed = w.scenario.hill
         ? HillUphillSpeedMultiplier(*w.scenario.hill, previous.position, next.position, unit.troop, speed)
         : TerrainSpeedMultiplier(previous.position, next.position, w.scenario.obstacles, unit.troop, speed);
     next.position = previous.position + (next.position - previous.position) * terrain_speed;
-    const auto *regiment = FindRegiment(w, unit.regiment);
     const float width = regiment ? regiment->formation.body_radius_m * 2.f : IndependentBodyWidthM;
     float fraction = 1.f;
     if (OnFortressDeck(w, unit)) {
@@ -683,7 +705,7 @@ void MovePersonalPose(const World &w, UnitState &unit, Pose next, float speed) {
     unit.pose.yaw = next.yaw;
 }
 
-void AdvanceControlledMagicCircle(World &w, UnitState &anchor, RegimentState &r, Vec3 velocity, float dt,
+void AdvanceControlledMagicCircle(World &w, RegimentState &r, Vec3 velocity, float dt,
                                  const LocalMelee *contact) {
     velocity.z = 0.f;
     const float speed = Length(velocity);
@@ -732,7 +754,6 @@ void AdvanceControlledMagicCircle(World &w, UnitState &anchor, RegimentState &r,
     if (fraction <= 0.f)
         return;
     const Vec3 step = delta * fraction;
-    const float heading = std::atan2(delta.y, delta.x);
     r.pose.position = r.pose.position + step;
     for (auto &slot : r.slots)
         slot.position = slot.position + step;
@@ -740,8 +761,6 @@ void AdvanceControlledMagicCircle(World &w, UnitState &anchor, RegimentState &r,
         auto &member = *FindUnit(w, id);
         member.pose.position = member.pose.position + step;
         member.slot.position = member.slot.position + step;
-        if (id != anchor.id)
-            member.pose.yaw = heading;
     }
     // Any autonomous route starts at a station the player has now left.
     r.route.clear();
@@ -831,9 +850,16 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
     auto *u = FindUnit(w, w.controlled);
     if (!u || !u->alive || u->platform == BattlePlatform::Ballista)
         return;
+    if (IsTimeSuspended(w, u->regiment, u->id))
+        return;
     auto *circle = FindRegiment(w, ControlledMagicCircleRegiment(w));
     Pose next = u->pose;
     Vec3 velocity = u->desired_velocity;
+    if (u->time_skiff && w.tick < u->time_skiff_climb_until) {
+        const float requested = Length(velocity);
+        if (requested > 8.f)
+            velocity = velocity * (8.f / requested);
+    }
     if (!circle && rear_rank) {
         auto offset = RearRankCommandPost(*rear_rank).position - u->pose.position;
         offset.z = 0.f;
@@ -841,7 +867,9 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         velocity = gap > .00001f && dt > 0.f ? offset * (std::min(gap / dt, u->speed) / gap) : Vec3{};
     } else if (!circle && u->rear_rank_march)
         velocity = {};
-    velocity = velocity * MagicMovementMultiplier(w, u->regiment);
+    velocity = velocity * MagicMovementMultiplier(w, u->regiment, u->id);
+    if (u->dragon_body_wound_limit)
+        velocity = velocity * (u->pose.position.z > 0.f ? DragonFlightSpeedScale(*u) : DragonGroundSpeedScale(*u));
     next.position = next.position + velocity * dt;
     const float speed = Length(velocity);
     if (!circle && rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f)
@@ -854,8 +882,7 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         u->parry_ready_tick = 0;
 
     if (circle) {
-        u->pose.yaw = next.yaw;
-        AdvanceControlledMagicCircle(w, *u, *circle, velocity, dt, contact);
+        AdvanceControlledMagicCircle(w, *circle, velocity, dt, contact);
         return;
     }
     MovePersonalPose(w, *u, next, speed);
@@ -893,13 +920,21 @@ void AdvanceAutomaticMagicSupport(World &w, float dt, const NavigationService &n
             continue;
         }
 
+        const auto detached = DetachedMagicCircleOrigin(w, *mage);
+        if (!detached && officer.magic_school == MagicSchool::Grave && GraveMagicActionInRange(w, *mage)) {
+            mage->slot = mage->pose;
+            continue;
+        }
+
         const auto initial_position = [&](UnitId id) {
             return std::ranges::lower_bound(w.scenario.units, id, {}, &UnitSpec::id)->pose.position;
         };
         const Vec3 origin = initial_position(mage->id);
         const auto roster = MagicCircleRoster(w, mage->id);
         Vec3 center = origin;
-        if (!roster.empty()) {
+        if (detached) {
+            center = std::ranges::find(w.scenario.regiments, detached, &RegimentSpec::id)->pose.position;
+        } else if (!roster.empty()) {
             center = {};
             for (const auto member : roster)
                 center = center + initial_position(member);
@@ -917,12 +952,14 @@ void AdvanceAutomaticMagicSupport(World &w, float dt, const NavigationService &n
                 distance = gap;
             }
         }
-        if (!support)
+        const auto *former_circle = detached ? FindRegiment(w, detached) : nullptr;
+        if (!support && !former_circle)
             continue;
 
-        const Vec3 forward = Forward(support->pose.yaw);
-        const float spacing = std::max(6.f, Footprint(*support).depth_m * .5f + 3.f);
-        Vec3 station = support->pose.position - forward * spacing + (origin - center);
+        const auto &reference = support ? *support : *former_circle;
+        const Vec3 forward = Forward(reference.pose.yaw);
+        const float spacing = support ? std::max(6.f, Footprint(*support).depth_m * .5f + 3.f) : 0.f;
+        Vec3 station = reference.pose.position - forward * spacing + (origin - center) * (detached ? 2.5f : 1.f);
         station.z = mage->pose.position.z;
         const auto clear = [&](Pose goal) {
             return PersonalObstacleLimit(w, mage->pose, goal, IndependentFootprint) >= .99999f;
@@ -931,14 +968,14 @@ void AdvanceAutomaticMagicSupport(World &w, float dt, const NavigationService &n
             const auto offset = goal.position - mage->pose.position;
             const float gap = Length(offset);
             if (gap <= reached_m) {
-                mage->pose.yaw = support->pose.yaw;
+                mage->pose.yaw = reference.pose.yaw;
                 return;
             }
             const float speed = std::min(gap / dt, mage->speed);
             const Pose next{mage->pose.position + offset * (speed * dt / gap), std::atan2(offset.y, offset.x)};
             MovePersonalPose(w, *mage, next, speed);
         };
-        const Pose goal{station, support->pose.yaw};
+        const Pose goal{station, reference.pose.yaw};
         if (clear(goal)) {
             move(goal);
             mage->slot = mage->pose;

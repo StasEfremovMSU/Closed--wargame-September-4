@@ -8,6 +8,46 @@
 #include <array>
 using namespace battle;
 
+TEST_CASE("control.dragon_without_officer_owns_its_movement_and_altitude") {
+    auto scenario = test::Duel();
+    scenario.units[0].dragon_body_wound_limit = 4;
+    scenario.regiments[0].flight_capable = true;
+    scenario.regiments[0].autonomous_single_figure = true;
+    scenario.field_bounds = TerrainFieldBounds{30.f, 20.f};
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const UnitId dragon{1};
+    auto *regiment = FindRegiment(world, {1});
+    const auto *unit = FindUnit(world, dragon);
+    const float start = unit->pose.position.x;
+    FlatNavigationService nav;
+    const auto submit = [&](Command command) {
+        command.unit = dragon;
+        const CommandEnvelope input{world.tick, world.tick + 1, command};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+    submit({CommandKind::AcquireControl});
+    REQUIRE(world.controlled == dragon);
+    CHECK(world.officers.empty());
+    Command climb{CommandKind::SetFlightAltitude};
+    climb.regiment = regiment->id;
+    climb.flight_altitude = FlightAltitude::High;
+    submit(climb);
+    CHECK(regiment->flight_altitude == FlightAltitude::High);
+    CHECK(unit->pose.position.z > 0.f);
+    Command move{CommandKind::MoveControlledUnit};
+    move.velocity = {1.f, 0.f, 0.f};
+    submit(move);
+    for (int tick = 0; tick < 40; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(unit->pose.position.x > start + 1.f);
+    CHECK(unit->pose.position.z == FlightHeight(FlightAltitude::High));
+    CHECK(regiment->pose == unit->pose);
+    submit({CommandKind::ReleaseControl});
+    CHECK_FALSE(world.controlled);
+}
+
 TEST_CASE("control.hill_slows_a_possessed_independent_officer_uphill") {
     auto scenario = test::Duel();
     UnitSpec officer;

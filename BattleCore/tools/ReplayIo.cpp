@@ -18,7 +18,8 @@ bool OptionalLegacyRegimentField(std::string_view path, std::string_view field, 
     const bool live_regiment = path.starts_with("snapshot/state/regiments/");
     const bool scenario_regiment = path.starts_with("snapshot/state/scenario/regiments/") ||
                                    path.starts_with("replay/scenario/regiments/");
-    if (field == "requires_undead_leadership" || field == "center_command_ranks")
+    if (field == "requires_undead_leadership" || field == "center_command_ranks" ||
+        field == "autonomous_single_figure" || field == "initial_morale" || field == "long_range_skirmish")
         return live_regiment || scenario_regiment;
     if (!pre_tactics)
         return false;

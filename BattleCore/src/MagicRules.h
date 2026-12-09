@@ -5,6 +5,7 @@ bool HasSpellSchool(const World &, UnitId caster, SpellKind);
 Tick MagicCycleTicks(const World &);
 Status StartMagicCast(World &, const Command &);
 void UpdateAutomaticMagic(World &, std::span<const UnitId> requested);
+bool GraveMagicActionInRange(const World &, const UnitState &);
 class NavigationService;
 void AdvanceAutomaticMagicSupport(World &, float dt, const NavigationService &);
 void ResolveMagicCasts(World &);
@@ -21,7 +22,7 @@ BookModifiers MagicModifiers(const World &, RegimentId, UnitId = {});
 int MagicMeleePower(const World &, RegimentId, UnitId = {});
 int MagicWerewolfStrikes(const World &, const UnitState &);
 int MagicDefense(const World &, RegimentId, UnitId = {});
-float MagicMovementMultiplier(const World &, RegimentId);
+float MagicMovementMultiplier(const World &, RegimentId, UnitId = {});
 float MagicMoralePenalty(const World &, RegimentId);
 
 inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t salt) {

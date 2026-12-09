@@ -30,7 +30,7 @@ constexpr const TCHAR* VisualIds[] = {
 static_assert(UE_ARRAY_COUNT(VisualIds) == int32(ERegimentEraVisual::Count));
 constexpr const TCHAR* MagicSchoolIds[] = {
     TEXT(""), TEXT("crown"), TEXT("grave"), TEXT("fire"), TEXT("nature"),
-    TEXT("air"), TEXT("water"), TEXT("illusion"), TEXT("wolf"), TEXT("tiger"), TEXT("aurochs")
+    TEXT("air"), TEXT("water"), TEXT("illusion"), TEXT("wolf"), TEXT("tiger"), TEXT("aurochs"), TEXT("time")
 };
 static_assert(UE_ARRAY_COUNT(MagicSchoolIds) == int32(battle::MagicSchool::Count));
 
@@ -644,6 +644,10 @@ bool ReadFactions(const FManifestObject& Root, const TMap<FString, FRegimentEraT
                 return Data.Invalid(SchoolKey, TEXT("unknown magic school"));
             Faction.MagicSchools.Add(static_cast<battle::MagicSchool>(School));
         }
+
+        if (Faction.MagicSchools.Contains(battle::MagicSchool::Time) &&
+            (Era.Id != MagicalMedievalEraId || Faction.Id != TEXT("elves") || Faction.MagicSchools.Num() != 1))
+            return Data.Invalid(SchoolKey, TEXT("time magic is reserved for the elven sorceress"));
 
         const FManifestObject Troops{**TroopObject, Path + TEXT(".troops"), Root.Error};
         for (int32 Role = 0; Role < UE_ARRAY_COUNT(RoleFields); ++Role)

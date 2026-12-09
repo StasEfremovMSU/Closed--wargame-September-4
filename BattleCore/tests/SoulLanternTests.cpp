@@ -113,7 +113,7 @@ TEST_CASE("combat.a lone necromancer carries one lantern while another school re
     CHECK(AvailableMana(created.value, {2}) == 2);
 }
 
-TEST_CASE("combat.soul lanterns fund upkeep at the start of the next cycle") {
+TEST_CASE("combat.soul lanterns fund upkeep before stable mana at the extended boundary") {
     auto created = CreateWorld(DeathCircleLanterns(), 42);
     REQUIRE(created);
     auto &world = created.value;
@@ -133,7 +133,18 @@ TEST_CASE("combat.soul lanterns fund upkeep at the start of the next cycle") {
     while (world.tick < 200)
         REQUIRE(Step(world, {}, {}, nav));
     REQUIRE(std::ranges::any_of(world.magic_effects, [](const auto &effect) { return effect.spell == spell; }));
-    CHECK(AvailableMana(world, {1}) == 3);
+    CHECK(AvailableMana(world, {1}) == 5);
+    CHECK(PreviewSpellCast(world, {1}, spell).lantern_mana == 5);
+
+    // Grave mages have no passive stable mana income. Add one point to distinguish
+    // paying upkeep with two lantern charges from spending stable mana first.
+    FindUnit(world, {1})->magic_mana_adjustment += 1;
+    while (world.tick < 399)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 6);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(std::ranges::any_of(world.magic_effects, [](const auto &effect) { return effect.spell == spell; }));
+    CHECK(AvailableMana(world, {1}) == 4);
     CHECK(PreviewSpellCast(world, {1}, spell).lantern_mana == 3);
 }
 

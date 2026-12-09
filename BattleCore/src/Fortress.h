@@ -40,6 +40,13 @@ bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
 std::optional<Pose> FortressGateDefensePost(const World &);
 bool CanGuardFortressGate(const UnitState &);
 bool UsesFortressGateDefense(const World &, const RegimentState &);
+struct FortressWallBay {
+    Obstacle bounds;
+    float height;
+    bool Contains(Vec3) const;
+};
+std::vector<FortressWallBay> FortressWallBays(const World &);
+std::optional<size_t> FortressWallBayAt(std::span<const FortressWallBay>, Vec3);
 std::optional<Vec3> FortressLadderDeckClearance(const World &, const UnitState &, float step);
 bool UsesCourtyardAssault(const World &, const RegimentState &);
 bool IsInwardAssaultTransit(const World &, const RegimentState &);

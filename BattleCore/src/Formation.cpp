@@ -51,7 +51,9 @@ float PaceMultiplier(const World &world, const RegimentState &regiment) {
 }
 float RankRefillSpeed(const UnitState &unit, float pace, float fatigue_factor, bool disordered,
                       float pressure_factor) {
-    const float paced_speed = unit.speed * pace;
+    const float dragon_speed = unit.pose.position.z > 0.f
+        ? DragonFlightSpeedScale(unit) : DragonGroundSpeedScale(unit);
+    const float paced_speed = unit.speed * pace * dragon_speed;
     return (IsSiegeEngine(unit.platform) ? std::min(SiegeTravelLimit(unit.platform, unit.field_gun_class), paced_speed)
                                         : paced_speed) *
            fatigue_factor * (disordered ? .82f : 1.f) * pressure_factor;
@@ -1033,7 +1035,9 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
         if (u->platform == BattlePlatform::Ballista)
             return 0.f;
         if (!u->skirmisher && u->control != ControlMode::PlayerControlled) {
-            speed = std::min(speed, u->speed);
+            const float dragon_speed = u->pose.position.z > 0.f
+                ? DragonFlightSpeedScale(*u) : DragonGroundSpeedScale(*u);
+            speed = std::min(speed, u->speed * dragon_speed);
             if (IsSiegeEngine(u->platform))
                 engine_limit = std::min(engine_limit, SiegeTravelLimit(u->platform, u->field_gun_class));
         }
@@ -1183,14 +1187,31 @@ Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment, Unit
         (regiment.order && regiment.order->status == OrderStatus::Active && regiment.order->player_direct))
         return {};
 
+    float threat_gap = 7.f;
+    if (regiment.long_range_skirmish) {
+        const auto *order = regiment.order ? &*regiment.order : nullptr;
+        if (order && ((order->status == OrderStatus::Active && order->type != OrderType::Attack) ||
+            (order->player_direct && order->status == OrderStatus::Completed && order->type == OrderType::MoveTo)))
+            return {};
+        float active_bow_range = 0.f;
+        for (const auto id : regiment.units) {
+            const auto &unit = *FindUnit(world, id);
+            if (unit.archer && unit.ranged_weapon == RangedWeapon::Bow &&
+                (!unit.ammunition || unit.ammunition_remaining))
+                active_bow_range = std::max(active_bow_range, unit.weapon.range);
+        }
+        if (active_bow_range == 0.f)
+            return {};
+        threat_gap = .76f * active_bow_range;
+    }
+
     const auto footprint = Footprint(regiment);
-    constexpr float ThreatGap = 7.f;
     const auto gap_to = [&](const RegimentState &enemy, Vec3 away, float distance) {
         return distance - HalfExtent(enemy.pose, Footprint(enemy), away) -
                HalfExtent(regiment.pose, footprint, away);
     };
     Vec3 escape{};
-    float nearest_gap = ThreatGap;
+    float nearest_gap = threat_gap;
     for (const auto &enemy : world.regiments) {
         const bool assault = enemy.ai_action == OrderType::MeleeAssault && enemy.ai_target == regiment.id;
         if (enemy.team == regiment.team || enemy.units.empty() || (enemy.loose_skirmish && !assault) ||
@@ -1249,7 +1270,7 @@ Vec3 LooseSkirmishEscape(const World &world, const RegimentState &regiment, Unit
             if (Dot(step, from_enemy) >= 0.f)
                 return false;
             const float distance = Length(from_enemy);
-            return gap_to(enemy, from_enemy * (1.f / distance), distance) <= ThreatGap;
+            return gap_to(enemy, from_enemy * (1.f / distance), distance) <= threat_gap;
         });
         if (!draws_closer && step != Vec3{} && ClearMarchStep(world, regiment, regiment.pose,
             {origin + step, regiment.pose.yaw}, troop, footprint))
@@ -1718,7 +1739,10 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             TerrainSpeedMultiplier(from, destination, world.scenario.obstacles, unit.troop, speed));
         destination = from + (destination - from) * UnitTerrainLimit(world, from, destination, radius);
         if (contact) {
-            const bool inside_tunnel = in_file && along < length;
+            // Keep the two files on their own bends through the gate court. An allied
+            // bypass here can step across the other file and send both back toward the jamb.
+            const bool inside_tunnel = (in_file && along < length) ||
+                (passes_court && !crossed && Dot(from - mouth, axis) >= -.025f);
             unit.pose.position = contact->Constrain(unit, destination, inside_tunnel ? 0.f : speed, dt);
         } else {
             const FormationFootprint body{2.f * radius, 2.f * radius};
@@ -1770,6 +1794,8 @@ void AdvanceFormations(World &w, float dt) {
 }
 void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
+    const auto *controlled = FindUnit(w, w.controlled);
+    const auto controlled_dragon = controlled && controlled->dragon_body_wound_limit ? controlled->regiment : RegimentId{};
     for (auto &regiment : w.regiments) {
         if (!regiment.flight_capable)
             continue;
@@ -1804,7 +1830,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         }
         const bool ready = std::ranges::all_of(plan.members, [&](RegimentId id) {
             const auto &r = *FindRegiment(w, id);
-            return id != controlled_circle && r.ai_action == OrderType::MoveTo && r.waypoint < r.route.size() &&
+            return id != controlled_circle && id != controlled_dragon && r.ai_action == OrderType::MoveTo && r.waypoint < r.route.size() &&
                    (!contact || !contact->Engaged(r)) &&
                    !IsRecoveringFromMelee(w, r) &&
                    (!regiment_tactics || !r.separate_since || r.pursuit_target);
@@ -1847,7 +1873,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     }
     for (size_t index : order) {
         auto &r = w.regiments[index];
-        if (r.id == controlled_circle || r.wall_detachment || r.units.empty() ||
+        if (r.id == controlled_circle || r.id == controlled_dragon || r.wall_detachment || r.units.empty() ||
             (!courtyard_files.empty() && courtyard_files[index]))
             continue;
         const bool high_flight = r.flight_capable && r.pose.position.z >= 5.f;
@@ -1866,7 +1892,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const float fatigue_factor = regiment_tactics ? 1.f - .35f * r.fatigue : 1.f;
         const Pose previous = shared_step[index].value_or(r.pose);
         const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r, troop, dt * mobility) : Vec3{};
-        if (regiment_tactics && w.scenario.rules.individual_rout && r.panic && r.individual_routing) {
+        if (regiment_tactics && r.panic && r.individual_routing) {
             r.march_launch_age = 0.f;
             AdvanceIndividualRout(w, r, dt * mobility, contact);
             continue;
@@ -2210,7 +2236,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             contact->CanYieldForOfficer(r);
         for (auto id : r.units) {
             auto *u = FindUnit(w, id);
-            if (!u || !u->alive || u->control == ControlMode::PlayerControlled)
+            if (!u || !u->alive || u->control == ControlMode::PlayerControlled ||
+                IsTimeSuspended(w, r.id, u->id))
                 continue;
             if (u->slot_index >= r.slots.size())
                 continue;

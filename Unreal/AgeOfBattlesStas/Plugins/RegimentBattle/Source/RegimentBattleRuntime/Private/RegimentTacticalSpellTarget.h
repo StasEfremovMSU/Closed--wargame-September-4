@@ -9,7 +9,7 @@
 
 inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const battle::World& World,
     const battle::UnitState& Caster, battle::SpellKind Spell, battle::SpellBoost Boost = {}, int ExtraMana = 0,
-    int RangeMana = 0)
+    int RangeMana = 0, battle::SpellOption Option = {})
 {
     using Target = battle::SpellTarget;
     const auto* Profile = battle::FindSpellSpec(Spell);
@@ -27,6 +27,7 @@ inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const batt
     Cast.spell_boost = Boost;
     Cast.spell_extra_mana = ExtraMana;
     Cast.spell_additional_range_mana = RangeMana;
+    Cast.spell_option = Option;
     return battle::CanTargetSpell(World, Cast) ? std::optional(Cast) : std::nullopt;
 }
 
@@ -34,7 +35,8 @@ inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const batt
 // A blank or incompatible click must not redirect a spell to a different regiment.
 inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::World& World,
     const battle::UnitState& Caster, battle::SpellKind Spell, battle::Vec3 Point, float PickRadius,
-    uint32_t SiegeSegment = 0, battle::SpellBoost Boost = {}, int ExtraMana = 0, int RangeMana = 0)
+    uint32_t SiegeSegment = 0, battle::SpellBoost Boost = {}, int ExtraMana = 0, int RangeMana = 0,
+    battle::SpellOption Option = {})
 {
     using Target = battle::SpellTarget;
     const auto* Profile = battle::FindSpellSpec(Spell);
@@ -49,11 +51,18 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
     Cast.spell_boost = Boost;
     Cast.spell_extra_mana = ExtraMana;
     Cast.spell_additional_range_mana = RangeMana;
+    Cast.spell_option = Option;
     if (Profile->target == Target::Self)
-        return RegimentTacticalSpellSelfTarget(World, Caster, Spell, Boost, ExtraMana, RangeMana);
+        return RegimentTacticalSpellSelfTarget(World, Caster, Spell, Boost, ExtraMana, RangeMana, Option);
     if (Profile->target == Target::Ground || Profile->target == Target::Structure)
     {
         Cast.pose.position = Point;
+        if (Spell == battle::SpellKind::BookTimeStasis)
+        {
+            const auto Heading = Point - Caster.pose.position;
+            if (std::hypot(Heading.x, Heading.y) > .001f)
+                Cast.pose.yaw = std::atan2(Heading.y, Heading.x);
+        }
         Cast.siege_segment = SiegeSegment;
     }
     else
@@ -72,13 +81,36 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
             Cast.regiment = Unit.regiment;
             Cast.pose = Unit.pose;
         };
-        if (bHero)
+        if (Spell == battle::SpellKind::BookTimeRift)
+        {
+            for (const auto& Pending : World.magic_casts)
+                if (Pending.due_tick && Pending.caster != Caster.id)
+                    if (const auto* Unit = battle::FindUnit(World, Pending.caster);
+                        Unit && Unit->alive && battle::UnitTeam(World, *Unit) != battle::UnitTeam(World, Caster))
+                        ConsiderUnit(*Unit, true);
+        }
+        else if (Spell == battle::SpellKind::BookTimeReturn)
+        {
+            for (const auto& Officer : World.officers)
+                if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && !Unit->alive)
+                    ConsiderUnit(*Unit, true);
+            for (const auto& Unit : World.units)
+                if (!Unit.alive && battle::IsElephant(Unit.platform))
+                    ConsiderUnit(Unit, true);
+        }
+        else if (bHero)
         {
             for (const auto& Officer : World.officers)
                 if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive)
                     ConsiderUnit(*Unit, true);
             for (const auto& Unit : World.units)
                 if (Unit.alive && battle::IsElephant(Unit.platform))
+                    ConsiderUnit(Unit, true);
+        }
+        else if (Spell == battle::SpellKind::BookGraveWingedDemon)
+        {
+            for (const auto& Unit : World.units)
+                if (Unit.alive)
                     ConsiderUnit(Unit, true);
         }
         else if (Kind == Target::FallenAlly)

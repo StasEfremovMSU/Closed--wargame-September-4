@@ -1,0 +1,29 @@
+#pragma once
+
+#include "RegimentAncientFigures.h"
+
+enum class ERegimentFantasyCreature : uint8 { FireDragon, IceDragon, OrcSiegeLizard };
+
+// Meshes and attack sockets share a local frame in centimetres, +X forward, feet at Z=0.
+FRegimentAncientFigure BuildRegimentFantasyCreature(ERegimentFantasyCreature Creature, bool bProxy = false);
+FVector RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature Creature);
+
+enum class ERegimentCreaturePart : uint8
+{
+    Body, Head, Jaw, Tail, LeftWing, RightWing, LeftForeleg, RightForeleg, LeftHindleg, RightHindleg, LoadedStone, Count
+};
+
+struct FRegimentCreatureMotion
+{
+    double Phase = 0.;
+    double Walk = 0.;
+    double Flight = 0.;
+    double ShotAge = -1.;
+    double StrikePhase = 0.;
+};
+
+FRegimentAncientFigure RegimentCreatureSection(ERegimentFantasyCreature Creature, ERegimentCreaturePart Part);
+FTransform RegimentCreaturePartPose(ERegimentFantasyCreature Creature, ERegimentCreaturePart Part,
+    const FRegimentCreatureMotion& Motion);
+FVector RegimentCreatureLaunchAt(ERegimentFantasyCreature Creature, const FRegimentCreatureMotion& Motion);
+FRegimentAncientFigure BuildRegimentFallenCreature(ERegimentFantasyCreature Creature);

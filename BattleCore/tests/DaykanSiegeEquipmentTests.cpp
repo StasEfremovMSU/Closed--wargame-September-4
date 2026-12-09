@@ -256,6 +256,73 @@ TEST_CASE("fortress.Daykan siege tower carries three levels, lowers its bridge a
     CHECK(StateHash(restored.value) == StateHash(world));
 }
 
+TEST_CASE("fortress.Daykan an emplaced ladder waits for free space on its occupied wall section") {
+    auto created = CreateWorld(DaykanSiege(false), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    std::erase_if(world.siege_equipment, [](const auto &device) { return !device.outer_landing; });
+    REQUIRE(world.siege_equipment.size() == 1);
+    auto &ladder = world.siege_equipment.front();
+    const auto landing = *ladder.outer_landing;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose = {landing - Vec3{SiegeExteriorLadderRunM, 0.f, landing.z}, 0.f};
+    ladder.crew = {};
+    const auto company = FindRegiment(world, ladder.crew_regiment)->units;
+    REQUIRE(company.size() >= 9);
+    for (size_t i = 0; i < 7; ++i)
+        FindUnit(world, company[i])->pose.position = landing + Vec3{0.f, .65f * (float(i) - 3.f), 0.f};
+    for (size_t i = 7; i < company.size(); ++i)
+        FindUnit(world, company[i])->pose.position = ladder.pose.position - Vec3{1.f, float(i - 7) * .75f, 0.f};
+    const FlatNavigationService nav;
+    PlanFortressLadder(world, nav, {});
+    CHECK_FALSE(ladder.crew[0]);
+    CHECK_FALSE(ladder.crew[1]);
+    FindUnit(world, company.front())->pose.position.y -= 3.f;
+    PlanFortressLadder(world, nav, {});
+    CHECK(bool(ladder.crew[0]) != bool(ladder.crew[1]));
+}
+
+TEST_CASE("fortress.Daykan tower roof archers shoot at an adjacent square tower from the side") {
+    auto scenario = DaykanSiege();
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    auto &garrison = scenario.regiments.front();
+    garrison.pose = {{-51.56f, -45.f, 7.58f}, Pi};
+    garrison.speed = 0.f;
+    garrison.wall_detachment = true;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment == garrison.id) {
+            unit.pose = garrison.pose;
+            unit.speed = 0.f;
+            unit.health = 100.f;
+        } else if (unit.archer) {
+            unit.weapon.range = 25.f;
+        }
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_towers.size() == 1);
+    auto &tower = world.siege_towers.front();
+    tower.pose.position.x = tower.landing.x - SiegeTowerBridgeReachM;
+    tower.phase = SiegeTowerPhase::Lowering;
+    const auto bow = tower.passengers[4];
+    REQUIRE(IsSiegeTowerArcher(world, bow));
+    const auto &target = *FindUnit(world, {1});
+    const FlatNavigationService nav;
+    bool fired = false;
+    for (unsigned tick = 0; tick < 35 && !fired; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        fired = std::ranges::any_of(world.events, [&](const auto &event) {
+            return event.kind == EventKind::AttackLaunched && event.projectile && event.source == bow &&
+                FindUnit(world, event.target) && FindUnit(world, event.target)->regiment == target.regiment;
+        });
+    }
+    CHECK(fired);
+    CHECK(IsSiegeTowerArcher(world, bow));
+    const auto &shooter = *FindUnit(world, bow);
+    CHECK(Forward(shooter.pose.yaw).y < -.5f);
+}
+
 TEST_CASE("fortress.Daykan tower ballista targets the tower and can destroy it before docking") {
     auto scenario = DaykanSiege();
     auto post = scenario.regiments.front();

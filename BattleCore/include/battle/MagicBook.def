@@ -86,3 +86,12 @@ BOOK_NEW(BookAurochsMight, Aurochs, "aurochs_might", "Мощь тура", 132, 4
 BOOK_NEW(BookAurochsRegeneration, Aurochs, "aurochs_regeneration", "Регенерация", 132, 4, 0, 40.f, 0, HeroAlly, Heal, TotemD6, 0, 1, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
 BOOK_NEW(BookAurochsGraniteArmor, Aurochs, "aurochs_granite_armor", "Гранитный доспех", 132, 3, 0, 60.f, 4, Ally, Status, TotemD6, 1, 0, 0, 0, 3, 0, 0, 0.5f, 0.0f, 1, false)
 BOOK_NEW(BookAurochsDispel, Aurochs, "aurochs_dispel", "Развеять колдовство", 132, 1, 0, 100000.f, 0, Any, Dispel, TotemD6, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+
+BOOK_NEW(BookTimeRift, Time, "time_rift", "Провал времени", 0, 1, 0, 100000.f, 0, HeroEnemy, Status, None, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+BOOK_NEW(BookTimeLoop, Time, "time_loop", "Петля времени", 0, 6, 2, 30.f, 0, Ally, Status, None, 1, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+BOOK_NEW(BookTimeStasis, Time, "time_stasis", "Стазис", 0, 5, 1, 20.f, 1, Ground, Status, None, 1, 0, 0, 0, 0, 0, 0, 0.f, 0.f, 0, false)
+BOOK_NEW(BookTimeGhostArrows, Time, "time_ghost_arrows", "Призрачные стрелы", 0, 5, 2, 15.f, 0, Ally, Status, None, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+BOOK_NEW(BookTimeSlow, Time, "time_slow", "Замедление", 0, 1, 0, 20.f, 2, Any, Status, Resistance, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+BOOK_NEW(BookTimeWinds, Time, "time_winds", "Ветры времени", 0, 5, 0, 20.f, 2, Any, Status, Resistance, 0, 0, -1, -1, -1, 0, 0, 1.f, 0.f, 0, false)
+BOOK_NEW(BookTimeReturn, Time, "time_return", "Возвращение", 0, 8, 0, 100000.f, 0, HeroAny, Status, None, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)
+BOOK_NEW(BookTimeCorridor, Time, "time_corridor", "Коридор в будущее", 0, 3, 0, 15.f, 0, Ally, Status, None, 0, 0, 0, 0, 0, 0, 0, 1.f, 0.f, 0, false)

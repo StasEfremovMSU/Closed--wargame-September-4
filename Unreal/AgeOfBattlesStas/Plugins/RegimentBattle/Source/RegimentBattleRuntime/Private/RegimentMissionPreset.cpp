@@ -452,6 +452,28 @@ bool ReadVersionTwoFields(const FJsonObject& Root, FMissionPreset& Preset, FStri
     return true;
 }
 
+constexpr const TCHAR* TimeRingIds[] = {TEXT("none"), TEXT("power"), TEXT("range"), TEXT("area")};
+
+bool ReadTimeLoadout(const FJsonObject& Era, const TCHAR* Key, FMissionTimeLoadout& Loadout)
+{
+    if (!Era.HasField(Key))
+        return true;
+    const TSharedPtr<FJsonObject>* Object;
+    FString Ring;
+    if (!Era.TryGetObjectField(Key, Object) || !*Object ||
+        !ReadWholeNumber(**Object, TEXT("crystals"), FMissionTimeLoadout::MaxCrystals, Loadout.Crystals) ||
+        !(*Object)->TryGetStringField(TEXT("ring"), Ring) ||
+        !(*Object)->TryGetBoolField(TEXT("skiff"), Loadout.bSkiff))
+        return false;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(TimeRingIds); ++Index)
+        if (Ring == TimeRingIds[Index])
+        {
+            Loadout.Ring = static_cast<battle::TimeRing>(Index);
+            return true;
+        }
+    return false;
+}
+
 bool ReadEraSelection(const FJsonObject& Root, FMissionEraSelection& Selection)
 {
     const TSharedPtr<FJsonObject>* EraObject;
@@ -466,11 +488,20 @@ bool ReadEraSelection(const FJsonObject& Root, FMissionEraSelection& Selection)
     return ReadId(TEXT("id"), Selection.Id) &&
         ReadWholeNumber(Object, TEXT("version"), MAX_int32, Selection.Version) && Selection.Version > 0 &&
         ReadId(TEXT("blue_faction"), Selection.BlueFaction) &&
-        ReadId(TEXT("orange_faction"), Selection.OrangeFaction);
+        ReadId(TEXT("orange_faction"), Selection.OrangeFaction) &&
+        ReadTimeLoadout(Object, TEXT("blue_time_loadout"), Selection.TimeLoadouts[0]) &&
+        ReadTimeLoadout(Object, TEXT("orange_time_loadout"), Selection.TimeLoadouts[1]);
 }
 
 bool ValidateEraSelection(const FMissionEraSelection& Selection, FText& OutError)
 {
+    for (const auto& Loadout : Selection.TimeLoadouts)
+        if (Loadout.Crystals < 0 || Loadout.Crystals > FMissionTimeLoadout::MaxCrystals ||
+            uint8(Loadout.Ring) >= UE_ARRAY_COUNT(TimeRingIds))
+        {
+            OutError = LOCTEXT("InvalidTimeLoadout", "Недопустимый запас кристаллов или перстень волшебницы.");
+            return false;
+        }
     if (!Selection.IsSet())
     {
         if (Selection.Version == 0 && Selection.BlueFaction.IsEmpty() && Selection.OrangeFaction.IsEmpty())
@@ -646,7 +677,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
                 return false;
             }
         }
-        if (!InfantryFitsRegiment(Entry))
+        if (!Entry.IsSoloFigure() && !InfantryFitsRegiment(Entry))
         {
             OutError = RosterEntryError(Index, LOCTEXT("InvalidInfantry", "В полку может быть до 100 фигур с командованием."));
             return false;
@@ -719,7 +750,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
 
     const bool bHasTroops = std::ranges::any_of(Preset.Roster, [](const auto& Entry)
         { return Entry.bEnabled && Entry.Total() > Entry.CommandStaffCount(); });
-    const int32 BaseFigures = MissionFigureCount(Preset.Roster);
+    const int32 BaseFigures = MissionFigureCount(Preset);
     if (Preset.FigureTarget < 0 || Preset.FigureTarget > MissionMaxFigureTarget ||
         (Preset.FigureTarget > 0 && (!bHasTroops || Preset.FigureTarget < BaseFigures)))
     {
@@ -730,7 +761,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
     if (Preset.FigureTarget > BaseFigures &&
         !std::ranges::any_of(Preset.Roster, [](const auto& Entry)
         {
-            return Entry.bEnabled && Entry.Platform == battle::BattlePlatform::None &&
+            return Entry.bEnabled && !Entry.IsSoloFigure() && Entry.Platform == battle::BattlePlatform::None &&
                 Entry.Total() > Entry.CommandStaffCount();
         }))
     {
@@ -1051,13 +1082,26 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
             {TEXT("undead_halberds"), TEXT("undead_spears")},
             {TEXT("undead_veteran_halberds"), TEXT("undead_veteran_spears")},
         };
-        for (auto& Row : Loaded.Roster)
+        for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
+        {
+            auto& Row = Loaded.Roster[Index];
+            const auto& TeamFaction = MissionTeam(Index) == 0 ? Loaded.Era.BlueFaction : Loaded.Era.OrangeFaction;
+            const auto& Faction = Row.FactionOverride.IsEmpty() ? TeamFaction : Row.FactionOverride;
+            if (Faction == TEXT("orcs") &&
+                (Row.Platform == battle::BattlePlatform::Ballista || Row.Platform == battle::BattlePlatform::Catapult))
+            {
+                Row.Platform = battle::BattlePlatform::Catapult;
+                Row.PlatformCount = 1;
+            }
             for (const auto& Rename : Renames)
                 if (Row.InfantryProfile == Rename[0])
                 {
                     Row.InfantryProfile = Rename[1];
                     break;
                 }
+            if (Row.IsSoloFigure())
+                Row = Row.Clamped();
+        }
     }
     if (!Validate(Loaded, OutError))
         return false;
@@ -1196,6 +1240,18 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         EraObject->SetNumberField(TEXT("version"), Preset.Era.Version);
         EraObject->SetStringField(TEXT("blue_faction"), Preset.Era.BlueFaction);
         EraObject->SetStringField(TEXT("orange_faction"), Preset.Era.OrangeFaction);
+        for (int32 Team = 0; Team < 2; ++Team)
+        {
+            const auto& Loadout = Preset.Era.TimeLoadouts[Team];
+            const FString& Faction = Team == 0 ? Preset.Era.BlueFaction : Preset.Era.OrangeFaction;
+            if (Preset.Era.Id != MagicalMedievalEraId || Faction != TEXT("elves") || Loadout == FMissionTimeLoadout{})
+                continue;
+            const auto Object = MakeShared<FJsonObject>();
+            Object->SetNumberField(TEXT("crystals"), Loadout.Crystals);
+            Object->SetStringField(TEXT("ring"), TimeRingIds[uint8(Loadout.Ring)]);
+            Object->SetBoolField(TEXT("skiff"), Loadout.bSkiff);
+            EraObject->SetObjectField(Team == 0 ? TEXT("blue_time_loadout") : TEXT("orange_time_loadout"), Object);
+        }
         Root->SetObjectField(TEXT("era"), EraObject);
     }
 

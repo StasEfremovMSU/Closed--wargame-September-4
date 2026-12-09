@@ -1569,11 +1569,87 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeFactionTab()
             TAttribute<bool>::CreateLambda([this] { return Draft.Era.IsSet(); }));
     };
 
+    const auto Team = [this, &FactionPicker](int32 Index, const FText& Heading, const FSlateColor& Color)
+    {
+        const auto Loadout = [this, Index]() -> FMissionTimeLoadout& { return Draft.Era.TimeLoadouts[Index]; };
+        const auto Rings = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+        const FText RingNames[] = {LOCTEXT("TimeRingNone", "Без перстня"), LOCTEXT("TimeRingPower", "Силы"),
+            LOCTEXT("TimeRingRange", "Указания"), LOCTEXT("TimeRingArea", "Воплощения")};
+        const FText RingDescriptions[] = {
+            LOCTEXT("TimeRingNoneHelp", "Заклинания используют базовые параметры."),
+            LOCTEXT("TimeRingPowerHelp", "Перстень силы: +1 к силе за 2 маны."),
+            LOCTEXT("TimeRingRangeHelp", "Перстень указания: +5 шагов к дальности за 1 ману."),
+            LOCTEXT("TimeRingAreaHelp", "Перстень воплощения: +3 шага длины или +1 шаг ширины за 1 ману.")};
+        for (int32 Choice = 0; Choice < UE_ARRAY_COUNT(RingNames); ++Choice)
+        {
+            const auto Ring = static_cast<battle::TimeRing>(Choice);
+            Rings->AddSlot()
+            [
+                MakeControl(RingNames[Choice], RingDescriptions[Choice], 105.f, 31.f,
+                    TAttribute<FSlateColor>::CreateLambda([Loadout, Ring]
+                    {
+                        return FSlateColor(Loadout().Ring == Ring ? SelectedTint : ControlTint);
+                    }),
+                    FOnClicked::CreateLambda([this, Loadout, Ring]
+                    {
+                        Loadout().Ring = Ring;
+                        ClearPresetNotice();
+                        return FReply::Handled();
+                    }), true)
+            ];
+        }
+        return SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight()
+            [FactionPicker(Index == 0, Heading, Color)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
+            [
+                SNew(SVerticalBox)
+                .IsEnabled_Lambda([this] { return !Draft.IsReadOnly(); })
+                .Visibility_Lambda([this, Index]
+                {
+                    const auto& Faction = Index == 0 ? Draft.Era.BlueFaction : Draft.Era.OrangeFaction;
+                    return Draft.Era.Id == MagicalMedievalEraId && Faction == TEXT("elves")
+                        ? EVisibility::Visible : EVisibility::Collapsed;
+                })
+                + SVerticalBox::Slot().AutoHeight()
+                [MakeText(LOCTEXT("TimeSorceressLoadout", "Снаряжение эльфийской волшебницы"), 15, FSlateColor(Muted), true)]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+                    [MakeText(LOCTEXT("ManaCrystalCount", "Кристаллы"), 15, FSlateColor(Muted), true)]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        MakeField<int32>(75.f, TOptional<int32>(0), FMissionTimeLoadout::MaxCrystals,
+                            LOCTEXT("ManaCrystalCost", "1 монета за кристалл. Каждый кристалл даёт 1 ману на бой."),
+                            TAttribute<int32>::CreateLambda([Loadout] { return Loadout().Crystals; }),
+                            SSpinBox<int32>::FOnValueChanged::CreateLambda([this, Loadout](int32 Value)
+                            {
+                                Loadout().Crystals = Value;
+                                ClearPresetNotice();
+                            }))
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [Rings]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+                [
+                    SNew(SCheckBox)
+                    .IsChecked_Lambda([Loadout] { return Loadout().bSkiff ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+                    .OnCheckStateChanged_Lambda([this, Loadout](ECheckBoxState State)
+                    {
+                        Loadout().bSkiff = State == ECheckBoxState::Checked;
+                        ClearPresetNotice();
+                    })
+                    [MakeText(LOCTEXT("TimeSkiffLoadout", "Летучая ладья · 30 монет"), 15, FSlateColor(Muted), true)]
+                ]
+            ];
+    };
     return SNew(SHorizontalBox)
-        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top).Padding(0, 0, 16, 0)
-        [FactionPicker(true, LOCTEXT("BlueFaction", "Фракция синих"), FSlateColor(Blue))]
-        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)
-        [FactionPicker(false, LOCTEXT("OrangeFaction", "Фракция оранжевых"), FSlateColor(Orange))];
+        + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Top).Padding(0, 0, 16, 0)
+        [Team(0, LOCTEXT("BlueFaction", "Фракция синих"), FSlateColor(Blue))]
+        + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Top)
+        [Team(1, LOCTEXT("OrangeFaction", "Фракция оранжевых"), FSlateColor(Orange))];
 }
 
 TSharedRef<SWidget> SRegimentMissionHud::MakeFactionMenu(bool bBlue)

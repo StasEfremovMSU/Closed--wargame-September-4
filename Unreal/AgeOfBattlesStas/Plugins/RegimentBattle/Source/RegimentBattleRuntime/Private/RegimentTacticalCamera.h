@@ -35,7 +35,52 @@ class FRegimentSpellTargetCamera
 public:
     FRegimentView View(const FRegimentView& Overview) const
     {
+        if (TransitionStart)
+        {
+            const auto& Start = TransitionStart.GetValue();
+            if (TransitionSeconds <= 0.)
+                return Start;
+            const double Blend = FMath::SmoothStep(0., PullbackSeconds, TransitionSeconds);
+            return {FMath::Lerp(Start.Location, Overview.Location, Blend),
+                FQuat::Slerp(Start.Rotation.Quaternion(), Overview.Rotation.Quaternion(), Blend).Rotator()};
+        }
         return {Location.Get(Overview.Location), Overview.Rotation};
+    }
+
+    void BeginTransition(const FRegimentView& Start)
+    {
+        Reset();
+        TransitionStart = Start;
+    }
+
+    bool IsTransitioning() const { return TransitionStart.IsSet(); }
+
+    void AdvanceTransition(double DeltaSeconds)
+    {
+        if (TransitionStart)
+        {
+            TransitionSeconds += DeltaSeconds;
+            if (TransitionSeconds >= PullbackSeconds)
+                TransitionStart.Reset();
+        }
+    }
+
+    void Pan(const FRegimentView& Overview, const FVector& Origin, const battle::TerrainFieldBounds& Field,
+        FVector2D ScreenDirection, double DeltaSeconds)
+    {
+        if (IsTransitioning() || ScreenDirection.IsNearlyZero())
+            return;
+
+        const FRotator Heading(0., Overview.Rotation.Yaw, 0.);
+        const FVector ScreenOffset = Heading.RotateVector(
+            FVector(ScreenDirection.Y, ScreenDirection.X, 0.).GetClampedToMaxSize(1.));
+        const FVector Current = View(Overview).Location;
+        const double Speed = (Current.Z - Origin.Z) * .8;
+        const FVector Next = Current + ScreenOffset * Speed * FMath::Clamp(DeltaSeconds, 0., .1);
+        const double HalfWidth = Field.half_width_m * 100.;
+        const double HalfHeight = Field.half_height_m * 100.;
+        Location = FVector(FMath::Clamp(Next.X, Origin.X - HalfWidth, Origin.X + HalfWidth),
+            FMath::Clamp(Next.Y, Origin.Y - HalfHeight, Origin.Y + HalfHeight), Current.Z);
     }
 
     void Zoom(const FRegimentView& Overview, const FVector& Anchor, double HighestGroundZ, double Wheel)
@@ -54,10 +99,18 @@ public:
         Location = Anchor + (Current - Anchor) * RayScale;
     }
 
-    void Reset() { Location.Reset(); }
+    void Reset()
+    {
+        Location.Reset();
+        TransitionStart.Reset();
+        TransitionSeconds = 0.;
+    }
 
 private:
+    static constexpr double PullbackSeconds = .6;
     TOptional<FVector> Location;
+    TOptional<FRegimentView> TransitionStart;
+    double TransitionSeconds = 0.;
 };
 
 inline TOptional<FVector> RegimentOrderOverviewCursor(const FVector& Hit, const FVector& Origin,

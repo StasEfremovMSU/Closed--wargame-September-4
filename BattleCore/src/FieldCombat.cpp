@@ -36,7 +36,8 @@ bool IsMountedRegiment(const World &world, const RegimentState &regiment) {
 void UpdateCavalry(World &world, RegimentState &regiment) {
     auto &phase = regiment.cavalry_phase;
     const auto tick = world.tick;
-    if (regiment.panic || regiment.units.empty()) {
+    if (regiment.panic || regiment.units.empty() ||
+        (regiment.flight_capable && regiment.pose.position.z > 0.f)) {
         phase = CavalryPhase::None;
         regiment.charge_runup_m = 0.f;
         regiment.cavalry_target = {};
@@ -151,6 +152,16 @@ void UpdateFieldPosture(World &world) {
     }
 }
 
+bool CavalryImpactGrounded(const World &world, const UnitState &attacker, const UnitState &defender) {
+    const auto airborne = [&](const UnitState &unit) {
+        if (unit.pose.position.z <= 0.f)
+            return false;
+        const auto *regiment = FindRegiment(world, unit.regiment);
+        return unit.time_skiff || (regiment && regiment->flight_capable);
+    };
+    return !airborne(attacker) && !airborne(defender);
+}
+
 bool ChargeReady(const World &world, const RegimentState &regiment, const UnitState &attacker,
                  const UnitState &defender) {
     const bool chariot = attacker.platform == BattlePlatform::ScythedChariot;
@@ -159,6 +170,7 @@ bool ChargeReady(const World &world, const RegimentState &regiment, const UnitSt
     const bool impact = regiment.cavalry_phase == CavalryPhase::Impact &&
                         world.tick < regiment.cavalry_phase_until;
     if ((!impact && regiment.cavalry_phase != CavalryPhase::Approach) ||
+        !CavalryImpactGrounded(world, attacker, defender) ||
         regiment.panic || regiment.disordered || regiment.cavalry_target != defender.regiment ||
         regiment.charge_runup_m < runup || !IsFormationFrontRank(regiment, attacker) ||
         attacker.skirmisher || attacker.skirmisher_returning || attacker.parry_until > world.tick + 1 ||

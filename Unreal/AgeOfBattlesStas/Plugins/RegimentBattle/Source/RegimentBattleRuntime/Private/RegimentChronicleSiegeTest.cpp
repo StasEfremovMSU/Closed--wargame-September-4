@@ -344,6 +344,27 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
         World.siege_towers.size() == 2 && World.units.size() >= 10000))
         return false;
 
+    const auto& Fort = *World.scenario.fortress;
+    const float Scale = Fort.wall_half_thickness / .8f;
+    const Vec3 SquareRoof{-50.f * Scale, -45.f * Scale, 7.58f * Scale};
+    std::vector<const UnitState*> RoofArchers;
+    for (const auto& Unit : World.units)
+    {
+        const auto Offset = Unit.pose.position - SquareRoof;
+        if (Unit.archer && Unit.platform == BattlePlatform::None && UnitTeam(World, Unit) == Fort.defending_team &&
+            FMath::Abs(Offset.z) < .02f && FMath::Abs(Offset.x) < 2.38f * Scale && FMath::Abs(Offset.y) < 2.38f * Scale)
+            RoofArchers.push_back(&Unit);
+    }
+    TestEqual(TEXT("The square garrison tower opens with six archers on its roof"), int32(RoofArchers.size()), 6);
+    for (std::size_t Index = 0; Index < RoofArchers.size(); ++Index)
+    {
+        const auto Point = RoofArchers[Index]->pose.position;
+        TestTrue(TEXT("Each square tower archer stands on the stone deck"), CanStandOnFortressDeck(World, Point));
+        for (std::size_t Other = 0; Other < Index; ++Other)
+            TestTrue(TEXT("Square tower stations leave room between archers"),
+                Distance(Point, RoofArchers[Other]->pose.position) >= .65f * Scale);
+    }
+
     struct FTowerProgress
     {
         Tick Docked = 0;

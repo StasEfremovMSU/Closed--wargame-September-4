@@ -314,6 +314,98 @@ FMissionPreset EraPreset(const FRegimentEraDefinition& Era)
     return Preset;
 }
 
+FText ElvenTimeScoutName()
+{
+    return LOCTEXT("ElvenTimeScout", "Дозор Межекроны");
+}
+
+FText FantasyFiguresName()
+{
+    return LOCTEXT("FantasyFigures", "Драконы и осадный обоз");
+}
+
+FMissionPreset FantasyFiguresPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Id = MissionFantasyFiguresId;
+    Preset.Name = FantasyFiguresName().ToString();
+    Preset.Briefing = LOCTEXT("FantasyFiguresBriefing",
+        "Перед эльфийским дозором — орочий вождь и осадный ящер. На обеих сторонах сражаются наёмники и драконы. "
+        "У баллист работают расчёты Медного Двора, эльфов и Проклятого легиона. "
+        "Выберите волшебницу в списке командиров, чтобы осмотреть поле с летучей ладьи.").ToString();
+    Preset.Era.BlueFaction = TEXT("elves");
+    Preset.Era.OrangeFaction = TEXT("orcs");
+    Preset.Era.TimeLoadouts[0] = {30, battle::TimeRing::Range, true};
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {124, 84};
+    Preset.Objective.Goal = EMissionGoal::Eliminate;
+    Preset.bRegimentTactics = true;
+    Preset.bDirectDeployment = true;
+    EmptyRoster(Preset);
+
+    const auto AddMercenaries = [&](int32 Team, int32 Slot, const TCHAR* Profile, float X, float Y)
+    {
+        FMissionRosterEntry Entry(1, 0);
+        Entry.Mounted = 0;
+        Entry.InfantryProfile = Profile;
+        Entry.FactionOverride = TEXT("humans");
+        Place(Preset, MissionRosterIndex(Team, Slot), Entry, X, Y, Slot % MissionGroupsPerTeam + 1);
+    };
+    const auto AddPlatform = [&](int32 Team, int32 Slot, battle::BattlePlatform Platform,
+        float X, float Y, const TCHAR* Faction = TEXT(""))
+    {
+        FMissionRosterEntry Entry(0, 0);
+        Entry.Platform = Platform;
+        Entry.PlatformCount = 1;
+        Entry.FactionOverride = Faction;
+        Place(Preset, MissionRosterIndex(Team, Slot), Entry.Clamped(), X, Y, Slot % MissionGroupsPerTeam + 1);
+    };
+    using Platform = battle::BattlePlatform;
+    AddMercenaries(0, 0, TEXT("fire_dragon"), -8.f, 0.f);
+    AddPlatform(0, 1, Platform::Ballista, -22.f, -11.f);
+    AddPlatform(0, 2, Platform::Ballista, -22.f, 11.f, TEXT("humans"));
+    AddMercenaries(0, 3, TEXT("berserker_dual_swords"), -17.f, -23.f);
+    AddMercenaries(0, 4, TEXT("berserker_sword_shield"), -17.f, 23.f);
+    AddMercenaries(0, 5, TEXT("berserker_dual_axes"), -24.f, 0.f);
+    AddMercenaries(1, 0, TEXT("ice_dragon"), 8.f, 0.f);
+    AddPlatform(1, 1, Platform::Ballista, 22.f, 11.f, TEXT("undead"));
+    AddPlatform(1, 3, Platform::Catapult, 24.f, 0.f);
+    AddMercenaries(1, 4, TEXT("berserker_greatsword"), 17.f, 23.f);
+    AddMercenaries(1, 5, TEXT("berserker_axe_shield"), 17.f, -23.f);
+    return Preset;
+}
+
+FMissionPreset ElvenTimeScoutPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Id = MissionElvenTimeScoutId;
+    Preset.Name = ElvenTimeScoutName().ToString();
+    Preset.Briefing = LOCTEXT("ElvenTimeScoutBriefing",
+        "Орочий авангард вышел на опушку Межекроны. Синие — эльфийский дозор, оранжевые — орки. "
+        "Выберите эльфийскую волшебницу в списке командиров и прикройте стрелков магией времени. "
+        "Запас кристаллов, перстень и летучую ладью можно выбрать во вкладке армий перед боем.").ToString();
+    Preset.Era.BlueFaction = TEXT("elves");
+    Preset.Era.OrangeFaction = TEXT("orcs");
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {124, 84};
+    Preset.Objective.Goal = EMissionGoal::Eliminate;
+    Preset.bRegimentTactics = true;
+    Preset.bDirectDeployment = true;
+    EmptyRoster(Preset);
+    Place(Preset, MissionRosterIndex(0, 0), {0, 0, 25}, -20.f, 0.f);
+    Place(Preset, MissionRosterIndex(0, 1), {0, 22}, -24.f, -13.f, 1);
+    FMissionRosterEntry Riders;
+    Riders.bCavalry = true;
+    Riders.Mounted = 15;
+    Place(Preset, MissionRosterIndex(0, 2), Riders, -22.f, 17.f, 3);
+    Place(Preset, MissionRosterIndex(1, 0), {32, 0}, 19.f, 0.f);
+    Place(Preset, MissionRosterIndex(1, 1), {0, 19}, 23.f, 13.f, 1);
+    Place(Preset, MissionRosterIndex(1, 2), {0, 0, 24}, 21.f, -17.f, 3);
+    return Preset;
+}
+
 struct FLargeMap
 {
     FGuid Id;
@@ -425,6 +517,10 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
     {
         Presets.Add({MissionRandomEncounterId, LOCTEXT("RandomEncounter", "Случайная встреча").ToString(),
             true, MagicalMedievalEraId, false, false, true});
+        Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
+            true, MagicalMedievalEraId, false, false, true});
+        Presets.Add({MissionFantasyFiguresId, FantasyFiguresName().ToString(),
+            true, MagicalMedievalEraId, false, false, true});
         for (const auto& Map : LargeMaps())
             Presets.Add({Map.Id, Map.Name.ToString(), true, MagicalMedievalEraId, false, false, false, true});
     }
@@ -471,7 +567,14 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         return LoadLargeMap(*Map, OutPreset);
     if (Id == MissionRandomEncounterId)
         return LoadEncounter(0, OutPreset);
-    if (Id == StirlingId)
+    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId)
+    {
+        const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
+        if (!Era)
+            return false;
+        OutPreset = Id == MissionFantasyFiguresId ? FantasyFiguresPreset(*Era) : ElvenTimeScoutPreset(*Era);
+    }
+    else if (Id == StirlingId)
     {
         OutPreset = StirlingPreset();
         OutPreset.HistoricalIdentity = Id;

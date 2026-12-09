@@ -38,11 +38,13 @@ enum class ERegimentSound : uint8
     FlintlockMusket, BakerRifle, SixPounder, TwelvePounder,
     PhalanxImpact, CasualtyVoice, MagicRingWind,
     SpellInvocation, SpellRelease, SpellResisted, SpellFire, SpellTornado,
+    SiegeStoneImpact, SiegeWoodImpact,
     Count
 };
 
 bool RegimentUsesBakerRifles(const FRegimentEraFaction& Faction, const FMissionRosterEntry& Entry);
 ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerRifles);
+TOptional<ERegimentSound> RegimentSiegeImpactSound(const battle::World& World, const battle::BattleEvent& Event);
 const battle::UnitState* RegimentCasualtyVoiceTarget(const battle::World& World, const battle::BattleEvent& Event,
     battle::RegimentId PracticeTargets);
 

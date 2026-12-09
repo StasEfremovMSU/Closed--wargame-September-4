@@ -4,6 +4,8 @@
 #include <algorithm>
 
 namespace battle {
+float MeleeStrikeDistance(const World &, const UnitState &, const UnitState &);
+
 struct RegimentEscort {
     const UnitState *member{};
     const UnitState *leader{};
@@ -20,6 +22,7 @@ class LocalMelee {
   public:
     LocalMelee(const World &, float dt);
     bool Engaged(const RegimentState &) const;
+    bool InMeleeContact(const RegimentState &) const;
     bool CanCloseAssaultGap(const RegimentState &) const;
     bool DaggerDrawn(const UnitState &) const;
     bool CanAcquire(const UnitState &) const;

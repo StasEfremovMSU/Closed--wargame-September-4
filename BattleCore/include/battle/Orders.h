@@ -76,7 +76,8 @@ enum class CommandKind : uint8_t {
     SetFlightAltitude
 };
 // A tagged wire record; only fields belonging to kind are consumed.
-enum class SpellBoost : uint8_t { None, Power, Range };
+enum class SpellBoost : uint8_t { None, Power, Range, AreaLength, AreaWidth };
+enum class SpellOption : uint8_t { Default, TimeLoopMove, TimeLoopRanged, TimeLoopMelee, TimeWindsRanged };
 
 struct Command {
     CommandKind kind{CommandKind::IssueOrder};
@@ -101,6 +102,7 @@ struct Command {
     SpellBoost spell_boost{};
     int32_t spell_extra_mana{};
     int32_t spell_additional_range_mana{};
+    SpellOption spell_option{};
 };
 struct CommandEnvelope {
     Tick tick{};

@@ -62,6 +62,55 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
     TestFalse(TEXT("A blank map click does not choose the caster of a beneficial spell"),
         RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookFireArmor, {0.f, 12.f, 0.f}, 1.f).has_value());
 
+    {
+        battle::World DemonBattle;
+        DemonBattle.units.resize(4);
+        auto& Necromancer = DemonBattle.units[0];
+        Necromancer.id = {1};
+        Necromancer.magic_mana_adjustment = 2;
+        DemonBattle.officers.push_back({{1}, Necromancer.id});
+        DemonBattle.officers.front().magic_school = battle::MagicSchool::Grave;
+
+        auto& Company = DemonBattle.regiments.emplace_back();
+        Company.id = {1};
+        Company.team = 1;
+        Company.pose.position = {20.f, 0.f, 0.f};
+        auto& Front = DemonBattle.units[1];
+        Front.id = {2};
+        Front.regiment = Company.id;
+        Front.pose = Company.pose;
+        auto& Rear = DemonBattle.units[2];
+        Rear.id = {3};
+        Rear.regiment = Company.id;
+        Rear.pose.position = {23.f, 0.f, 0.f};
+        Rear.archer = true;
+        Rear.ranged_weapon = battle::RangedWeapon::Bow;
+        Company.units = {Front.id, Rear.id};
+        auto& Scout = DemonBattle.units[3];
+        Scout.id = {4};
+        Scout.independent_team = 1;
+        Scout.pose.position = {26.f, 0.f, 0.f};
+
+        const auto Aim = [&](battle::Vec3 Point)
+        {
+            return RegimentTacticalSpellTarget(DemonBattle, Necromancer,
+                battle::SpellKind::BookGraveWingedDemon, Point, .25f);
+        };
+        const auto RearTarget = Aim(Rear.pose.position);
+        TestTrue(TEXT("Winged Demon targets the clicked rear archer"),
+            RearTarget && RearTarget->regiment == Company.id && RearTarget->target == Rear.id);
+        const auto FrontTarget = Aim(Front.pose.position);
+        TestTrue(TEXT("Winged Demon can target the front fighter separately"),
+            FrontTarget && FrontTarget->regiment == Company.id && FrontTarget->target == Front.id);
+        const auto ScoutTarget = Aim(Scout.pose.position);
+        TestTrue(TEXT("Winged Demon can target an independent fighter"),
+            ScoutTarget && !ScoutTarget->regiment && ScoutTarget->target == Scout.id);
+        TestFalse(TEXT("Winged Demon does not redirect an empty click"),
+            Aim({20.f, 8.f, 0.f}).has_value());
+        TestFalse(TEXT("Winged Demon does not redirect a friendly click"),
+            Aim(Necromancer.pose.position).has_value());
+    }
+
     World.officers.front().magic_school = battle::MagicSchool::Grave;
     const auto Poison = RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::BookGravePoisonWeapon,
         battle::SpellBoost::None, 0, 1);
@@ -152,6 +201,32 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
     const battle::TerrainFieldBounds Field{82, 45};
     const FIntRect Rect(0, 0, 1920, 1080);
     const auto Overview = RegimentOrderOverviewView(Origin, Field, {}, double(Rect.Width()) / Rect.Height());
+    {
+        FRegimentSpellTargetCamera Camera;
+        const FRegimentView CasterView{Origin + FVector(50., 2800., 400.), FRotator(-20., 45., 0.)};
+        Camera.BeginTransition(CasterView);
+        const auto Start = Camera.View(Overview);
+        TestTrue(TEXT("Targeting starts at the current officer view"),
+            Start.Location.Equals(CasterView.Location) && Start.Rotation.Equals(CasterView.Rotation));
+        TestTrue(TEXT("The opening blocks battlefield clicks"), Camera.IsTransitioning());
+        Camera.AdvanceTransition(.3);
+        const auto Halfway = Camera.View(Overview);
+        TestTrue(TEXT("The pullback blends location and rotation before arriving"),
+            Halfway.Location.Equals(FMath::Lerp(CasterView.Location, Overview.Location, .5), .01) &&
+            !Halfway.Rotation.Equals(CasterView.Rotation) && !Halfway.Rotation.Equals(Overview.Rotation));
+        Camera.AdvanceTransition(.3);
+        TestTrue(TEXT("The pullback reaches the tactical projection in .6 seconds"),
+            !Camera.IsTransitioning() && Camera.View(Overview).Location.Equals(Overview.Location) &&
+            Camera.View(Overview).Rotation.Equals(Overview.Rotation));
+        Camera.Pan(Overview, Origin, Field, FVector2D(1., 1.), .1);
+        const auto Panned = Camera.View(Overview).Location;
+        TestTrue(TEXT("Right and up pan along the projection axes at the same altitude"),
+            Panned.X > Overview.Location.X && Panned.Y < Overview.Location.Y && Panned.Z == Overview.Location.Z);
+        for (int32 Frame = 0; Frame < 180; ++Frame)
+            Camera.Pan(Overview, Origin, Field, FVector2D(1., 1.), .1);
+        TestTrue(TEXT("Panning remains within field limits"), Camera.View(Overview).Location.Equals(
+            FVector(Origin.X + Field.half_width_m * 100., Origin.Y - Field.half_height_m * 100., Overview.Location.Z)));
+    }
     const auto ProjectionAt = [&](const FRegimentView& View)
     {
         FMinimalViewInfo Info;
