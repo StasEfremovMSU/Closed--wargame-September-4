@@ -239,12 +239,11 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
         (!unit || !unit->alive || (regiment && unit->regiment != regiment->id)))
         return false;
     if (book.spell == SpellKind::BookThunderLightning && !unit && regiment) {
-        const auto exposed = [&](UnitId id) {
+        const auto in_range = [&](UnitId id) {
             const auto *candidate = FindUnit(w, id);
-            return candidate->alive && Distance(caster.pose.position, candidate->pose.position) <= range &&
-                ClearSpellPath(w, caster.pose.position, candidate->pose.position);
+            return candidate->alive && Distance(caster.pose.position, candidate->pose.position) <= range;
         };
-        const auto target = std::ranges::find_if(regiment->units, exposed);
+        const auto target = std::ranges::find_if(regiment->units, in_range);
         if (target == regiment->units.end())
             return false;
         unit = FindUnit(w, *target);
@@ -294,7 +293,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
             book.spec.range_m + cast.range_bonus_m) :
         Distance(caster.pose.position, point) > range)
         return false;
-    if ((book.spell == SpellKind::BookThunderLightning || book.id == "grave_temptation" || book.id == "grave_death_hand") &&
+    if ((book.id == "grave_temptation" || book.id == "grave_death_hand") &&
         !ClearSpellPath(w, caster.pose.position, point))
         return false;
     return true;
