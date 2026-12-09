@@ -23,6 +23,8 @@ struct BookModifiers {
     int attack{}, power{}, defense{}, ranged_accuracy{}, resistance{};
     float movement{1.f}, morale{};
     uint16_t flags{};
+    int ranged_defense{}, ranged_range_steps{}, dread_checks{};
+    bool suppress_melee_gain{};
 };
 
 struct BookSpellSpec {
@@ -54,11 +56,12 @@ struct SpellCastPreview {
     int32_t power{};
     Tick ready_tick{};
     int32_t minimum_power_mana{}, minimum_range_mana{};
-    bool boost_valid{};
+    bool boost_valid{}, power_ring{};
 };
 SpellCastPreview PreviewSpellCast(const World &, UnitId, SpellKind, SpellBoost = {}, int extra_mana = 0,
                                  int additional_range_mana = 0);
 bool SpellCanTargetHero(SpellKind);
+bool SpellTargetsIndividual(SpellKind);
 UnitId PreviewFireBoltTarget(const World &, UnitId caster, RegimentId target);
 const SpellSpec *FindSpellSpec(SpellKind);
 std::span<const SpellKind> SpellsForSchool(MagicSchool);

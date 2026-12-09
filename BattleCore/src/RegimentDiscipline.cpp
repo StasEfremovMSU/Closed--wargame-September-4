@@ -428,7 +428,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     if (regiment.melee_engaged && regiment.melee_opponent &&
         (regiment.melee_contact_since == world.tick || regiment.melee_contact_since == world.tick + 1)) {
         const auto enemy_magic = MagicModifiers(world,regiment.melee_opponent);
-        check((enemy_magic.flags & 1024) != 0, .1f, 0x46454152ull, "panic: enchanted enemy in melee");
+        if (!check((enemy_magic.flags & 1024) != 0, .1f, 0x46454152ull, "panic: enchanted enemy in melee"))
+            check(enemy_magic.dread_checks > 1, .1f, 0x4645415232ull, "panic: enchanted enemy in melee");
     }
     check(new_breach, .45f, 0x425245414348ull, "panic: enemy column broke through the line");
     check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander");

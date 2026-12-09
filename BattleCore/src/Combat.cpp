@@ -453,8 +453,9 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     if (shooter.archer_skill <= 0.f)
         return 0.f;
     const auto spell_mods = MagicModifiers(world, shooter.regiment, shooter.id);
+    const auto protection = MagicModifiers(world, target.regiment, target.id).ranged_defense;
     if (shooter.d20 && target.d20 && 20 + shooter.d20->attack_bonus + spell_mods.attack <
-        target.d20->defense + MagicDefense(world, target.regiment, target.id))
+        target.d20->defense + MagicDefense(world, target.regiment, target.id) + protection)
         return 0.f;
     const auto *post = FindRegiment(world, shooter.regiment);
     const bool siege = IsSiegeEngine(shooter.platform);
@@ -462,8 +463,9 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     const bool tactics = world.scenario.rules.regiment_tactics;
     const auto *regiment = (tactics || siege || wall_bow || UsesDirectedFire(shooter, post)) ? post : nullptr;
     const auto &weapon = FiringWeapon(shooter);
+    const int wind_protection = shooter.d20 && target.d20 ? 0 : protection;
     float accuracy = std::clamp(weapon.base_accuracy * AttackStrength(regiment) +
-                                .05f * float(spell_mods.ranged_accuracy), 0.f, 1.f);
+                                .05f * float(spell_mods.ranged_accuracy - wind_protection), 0.f, 1.f);
     if (shooter.platform == BattlePlatform::Ballista) {
         constexpr float scale[]{1.f, 10.f / 14.f, 8.f / 14.f};
         accuracy *= scale[BallistaRangeBand(distance)];
@@ -493,6 +495,11 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     if (wall_bow)
         accuracy *= 1.f + .04f * std::clamp(fall, 0.f, 5.f);
     return siege ? accuracy * shooter.archer_skill : HitProbability(accuracy, shooter.archer_skill, distance, range);
+}
+
+float EnchantedProjectileRange(const World &world, const UnitState &shooter, FireDiscipline discipline) {
+    const float bonus = 2.f * float(MagicModifiers(world, shooter.regiment, shooter.id).ranged_range_steps);
+    return std::max(0.f, DisciplinedProjectileRange(shooter, discipline) + bonus);
 }
 
 class TacticalArchery {
@@ -528,7 +535,7 @@ class TacticalArchery {
     }
 
     float RangeAt(const UnitState &shooter, const UnitState &target, FireDiscipline discipline) {
-        const float base = DisciplinedProjectileRange(shooter, discipline);
+        const float base = EnchantedProjectileRange(world_, shooter, discipline);
         return world_.scenario.fortress && shooter.pose.position.z > target.pose.position.z
             ? base + std::max(0.f, FireHeight(shooter) - FireHeight(target)) : base;
     }
@@ -1090,7 +1097,7 @@ class TacticalArchery {
         const bool directed = UsesDirectedFire(shooter, regiment);
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
         const auto discipline = directed ? regiment->fire_discipline : FireDiscipline::AtWill;
-        const float max_range = DisciplinedProjectileRange(shooter, discipline) + FireHeight(shooter);
+        const float max_range = EnchantedProjectileRange(world_, shooter, discipline) + FireHeight(shooter);
         if (shooter.control == ControlMode::PlayerControlled) {
             const auto *target = FindUnit(world_, shooter.attack_target);
             return target ? AimAt(shooter, *target, team, discipline) : RangedAim{};
@@ -1212,7 +1219,7 @@ float ProjectileDistance(Vec3 from, Vec3 to) {
 }
 
 float ProjectileRange(const World &world, const UnitState &unit, Vec3 target, FireDiscipline discipline) {
-    const float base = DisciplinedProjectileRange(unit, discipline);
+    const float base = EnchantedProjectileRange(world, unit, discipline);
     if (!world.scenario.fortress || unit.pose.position.z <= target.z)
         return base;
     const float height = FortificationFireHeight(world, unit.pose.position);
@@ -1220,7 +1227,7 @@ float ProjectileRange(const World &world, const UnitState &unit, Vec3 target, Fi
 }
 
 float MaxProjectileRange(const World &world, const UnitState &unit, FireDiscipline discipline) {
-    return DisciplinedProjectileRange(unit, discipline) + FortificationFireHeight(world, unit.pose.position);
+    return EnchantedProjectileRange(world, unit, discipline) + FortificationFireHeight(world, unit.pose.position);
 }
 
 bool HasProjectileAmmunition(const World &world, const UnitState &unit) {
@@ -2000,7 +2007,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 damage *= .75f;
         }
         const bool hit = (!projectile || Roll(w.seed, w.tick, u.id) < aim.hit_chance) &&
-            PassesD20Attack(w, u, *target);
+            PassesD20Attack(w, u, *target, projectile);
         constexpr uint64_t friendly_fire_roll = 0x564f4c4c4559ull;
         if (hit && aim.friendly &&
             (aim.intercepted || Roll(w.seed, w.tick, u.id, friendly_fire_roll) < .35f)) {
@@ -2206,7 +2213,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         const auto spell_mods = MagicModifiers(w,u->regiment,u->id);
         if (spell_mods.flags & (e.projectile ? 2 : 1))
             continue;
-        if (e.projectile && MagicBlocksShot(w,u->pose.position,
+        if (MagicBlocksShot(w,u->pose.position,
                 e.aim_point ? *e.aim_point : t ? t->pose.position : u->pose.position))
             continue;
         w.last_launch_id = e.id.value;
@@ -2327,28 +2334,42 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
     const bool tactics = w.scenario.rules.regiment_tactics;
     AttackAspects aspects(w);
     std::map<uint64_t, Damage> damage;
+    struct ArmorExchange { UnitId armored; EventId cause; };
+    std::map<UnitId, ArmorExchange> fire_armor;
+    const auto note_armor = [&](const UnitState &armored, const UnitState &opponent, EventId cause) {
+        if (MagicModifiers(w, armored.regiment, armored.id).flags & 256)
+            fire_armor.try_emplace(opponent.id, ArmorExchange{armored.id, cause});
+    };
     const auto record_hit = [&](const PendingAttack &attack, const UnitState &target, float amount,
                                 std::string reason, AttackAspect aspect, bool projectile) {
         const auto defender = MagicModifiers(w,target.regiment,target.id);
         const auto *source = FindUnit(w,attack.source);
-        if ((defender.flags & 8) || (projectile && (defender.flags & 128)) ||
-            ((defender.flags & 64) && DeterministicD20(w.seed,w.tick,target.id,attack.id.value) > 10))
+        const bool ranged = projectile || attack.projectile;
+        if ((defender.flags & 8) || (ranged && (defender.flags & 128)))
             return;
-        if (source && !projectile) {
+        if (defender.flags & 64) {
+            const int second_roll = DeterministicD20(w.seed, w.tick, target.id, attack.id.value);
+            if (source && source->d20 && target.d20) {
+                const auto attacker = MagicModifiers(w, source->regiment, source->id);
+                if (second_roll + source->d20->attack_bonus + attacker.attack <
+                    target.d20->defense + MagicDefense(w, target.regiment, target.id) +
+                    (ranged ? defender.ranged_defense : 0))
+                    return;
+            } else if (second_roll > 10)
+                return;
+        }
+        if (source && !ranged) {
             const auto attacker = MagicModifiers(w,source->regiment,source->id);
             if ((attacker.flags & 4096) && DeterministicD20(w.seed,w.tick,target.id,attack.id.value) >
                 std::clamp((target.d20 ? target.d20->magic_resistance : 10) + defender.resistance - 3,0,20))
                 amount = std::max(amount,target.health);
-            if (defender.flags & (256|8192)) {
-                const int strength = (defender.flags & 8192) ? 1 : 0;
-                if (DeterministicD20(w.seed,w.tick,source->id,attack.id.value ^ 0x56454E4FULL) >
-                    std::clamp((source->d20 ? source->d20->magic_resistance : 10) + attacker.resistance - strength,0,20)) {
-                    auto &counter = damage[source->id.value];
-                    counter.amount += source->health;
-                    counter.source = target.id;
-                    counter.cause = attack.id;
-                    if (defender.flags & 256) return;
-                }
+            if ((defender.flags & 8192) &&
+                DeterministicD20(w.seed,w.tick,source->id,attack.id.value ^ 0x56454E4FULL) >
+                    std::clamp((source->d20 ? source->d20->magic_resistance : 10) + attacker.resistance - 1,0,20)) {
+                auto &counter = damage[source->id.value];
+                counter.amount += source->health;
+                counter.source = target.id;
+                counter.cause = attack.id;
             }
         }
         if (!target.d20 && defender.defense)
@@ -2442,6 +2463,10 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             continue;
         }
         if (std::binary_search(scythe_launches.begin(), scythe_launches.end(), a.id)) {
+            if (s && s->alive && t && t->alive && UnitTeam(w, *s) != UnitTeam(w, *t)) {
+                note_armor(*t, *s, a.id);
+                note_armor(*s, *t, a.id);
+            }
             if (a.hit && t && t->alive && s && s->alive) {
                 const auto aspect = aspects.Classify(*s, *t);
                 record_hit(a, *t, a.damage, MeleeReason(ChariotScythe, aspect), aspect, false);
@@ -2471,12 +2496,19 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 continue;
             }
         }
-        if (hit && !a.projectile) {
+        if (!a.projectile && s && t && s->alive && t->alive) {
             const float reach = contact ? contact->MeleeReach(*s, *t, a.range_m) : a.range_m;
-            hit = s->alive && Distance(s->pose.position, t->pose.position) <= reach + .0001f &&
-                  (contact ? contact->CanStrike(*s, *t, a.range_m) :
-                             FortressMeleePath(w, s->pose.position, t->pose.position));
-        }
+            const bool exchange = Distance(s->pose.position, t->pose.position) <= reach + .0001f &&
+                !MagicBlocksShot(w, s->pose.position, t->pose.position) &&
+                (contact ? contact->CanStrike(*s, *t, a.range_m) :
+                           FortressMeleePath(w, s->pose.position, t->pose.position));
+            if (exchange && UnitTeam(w, *s) != UnitTeam(w, *t)) {
+                note_armor(*t, *s, a.id);
+                note_armor(*s, *t, a.id);
+            }
+            hit &= exchange;
+        } else if (!a.projectile)
+            hit = false;
         if (hit && !a.projectile && !a.charge && w.tick + 1 < t->parry_until) {
             constexpr float ParryArcCosine = .57357644f; // 55 degrees on each side.
             const Vec3 toward_attacker = Ground(s->pose.position - t->pose.position);
@@ -2567,6 +2599,16 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             if (r && !tactics)
                 close_ranks.insert(r->id);
         }
+    }
+    for (const auto &[id, counter] : fire_armor) {
+        auto *foe = FindUnit(w, id);
+        if (!foe || !foe->alive)
+            continue;
+        const int resistance = (foe->d20 ? foe->d20->magic_resistance : D20Profile{}.magic_resistance) +
+            MagicModifiers(w, foe->regiment, foe->id).resistance;
+        if (DeterministicD20(w.seed, w.tick, id, counter.cause.value ^ 0x4649524541524Dull) >
+            std::clamp(resistance, 0, 20))
+            ApplyMagicLethalHit(w, counter.armored, *foe);
     }
     if (contact)
         contact->ApplyShoves(w);

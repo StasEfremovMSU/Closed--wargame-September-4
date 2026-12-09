@@ -183,6 +183,7 @@ struct SiegeTowerState {
     std::array<SiegeTowerBoarder, 2> boarders{};
 };
 inline constexpr float MagicCastRangeM = 42.f;
+enum class SpellCircle : uint8_t { None, Power, Death };
 struct MagicCastState {
     UnitId caster{};
     RegimentId target{};
@@ -200,6 +201,8 @@ struct MagicCastState {
     bool automatic{};
     int32_t power_bonus{};
     float range_bonus_m{};
+    SpellCircle circle{};
+    Vec3 circle_origin{};
 };
 struct MagicEffectState {
     UnitId caster{};
@@ -210,6 +213,7 @@ struct MagicEffectState {
     Vec3 location{};
     UnitId unit{};
     int32_t power_bonus{};
+    SpellCircle circle{};
 };
 struct World {
     Tick tick{};

@@ -1000,9 +1000,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SiegeTowerState, pose, landing, 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicCastState, caster, target, spell, due_tick, ready_tick,
                                                 last_roll, last_succeeded, last_threshold,
                                                 last_roll_is_resistance, fallen_unit, selected_unit, location,
-                                                siege_segment, last_die, automatic, power_bonus, range_bonus_m)
+                                                siege_segment, last_die, automatic, power_bonus, range_bonus_m,
+                                                circle, circle_origin)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicEffectState, caster, target, spell, expires_tick,
-                                               result, location, unit, power_bonus)
+                                               result, location, unit, power_bonus, circle)
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},
          {"next_order_id", w.next_order_id}, {"last_launch_id", w.last_launch_id}, {"scenario", w.scenario},

@@ -1,4 +1,5 @@
 #include "LocalMelee.h"
+#include "MagicRules.h"
 #include "battle/Combat.h"
 #include "Fortress.h"
 #include "battle/FortressEquipment.h"
@@ -1842,7 +1843,8 @@ void LocalMelee::AdvanceSkirmisher(UnitState &u, const RegimentState &r, float d
     const bool withdrawing = IsWithdrawing(r.ai_action) || r.retreat_waypoint.has_value();
     const bool station_clear = UnitTerrainLimit(world_, u.pose.position, station, radius) >= 1.f;
     // Run on a clear approach to get past the moving line. Tight terrain detours use a walk.
-    const float screen_step = u.speed * dt * (!withdrawing && station_clear ? 1.45f : 1.f);
+    const bool howl = MagicModifiers(world_, r.id, u.id).suppress_melee_gain;
+    const float screen_step = u.speed * dt * (!withdrawing && station_clear && !howl ? 1.45f : 1.f);
     if (depth < tail - .5f && (withdrawing || !station_clear)) {
         MoveTowards(u, ScreenWaypoint(u, trail, r.pose.position), screen_step, dt);
         return;

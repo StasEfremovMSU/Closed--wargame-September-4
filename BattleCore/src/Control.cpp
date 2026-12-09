@@ -846,7 +846,7 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         velocity = gap > .00001f && dt > 0.f ? offset * (std::min(gap / dt, u->speed) / gap) : Vec3{};
     } else if (!circle && u->rear_rank_march)
         velocity = {};
-    velocity = velocity * MagicMovementMultiplier(w, u->regiment);
+    velocity = velocity * MagicMovementMultiplier(w, u->regiment, u->id);
     next.position = next.position + velocity * dt;
     const float speed = Length(velocity);
     if (!circle && rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f)

@@ -27,7 +27,7 @@ BookModifiers MagicModifiers(const World &, RegimentId, UnitId = {});
 int MagicMeleePower(const World &, RegimentId, UnitId = {});
 int MagicWerewolfStrikes(const World &, const UnitState &);
 int MagicDefense(const World &, RegimentId, UnitId = {});
-float MagicMovementMultiplier(const World &, RegimentId);
+float MagicMovementMultiplier(const World &, RegimentId, UnitId = {});
 float MagicMoralePenalty(const World &, RegimentId);
 
 inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t salt) {
@@ -37,9 +37,11 @@ inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t 
     return int32_t((x ^ (x >> 31)) % 20) + 1;
 }
 
-inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitState &target) {
+inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitState &target, bool projectile = false) {
     constexpr uint64_t AttackSalt = 0x443230415454414bull;
     return !source.d20 || !target.d20 || DeterministicD20(w.seed, w.tick, source.id, AttackSalt) +
-        source.d20->attack_bonus + MagicModifiers(w, source.regiment, source.id).attack >= target.d20->defense + MagicDefense(w, target.regiment,target.id);
+        source.d20->attack_bonus + MagicModifiers(w, source.regiment, source.id).attack >=
+        target.d20->defense + MagicDefense(w, target.regiment, target.id) +
+        (projectile ? MagicModifiers(w, target.regiment, target.id).ranged_defense : 0);
 }
 } // namespace battle
