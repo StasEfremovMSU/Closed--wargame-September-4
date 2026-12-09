@@ -211,6 +211,12 @@ struct FRegimentMagicCooldown
     float Progress = 0.f;
 };
 
+struct FRegimentSpellStatus
+{
+    FVector Location;
+    TArray<FText, TInlineAllocator<2>> Names;
+};
+
 struct FRegimentMagicCastResult
 {
     FText Title;
@@ -448,6 +454,7 @@ public:
     void AdjustPreparedMagicBoost(battle::SpellBoost Boost);
     FRegimentMagicCastResult GetMagicCastResult() const;
     void GatherMagicCooldowns(TArray<FRegimentMagicCooldown, TInlineAllocator<16>>& Cooldowns) const;
+    TConstArrayView<FRegimentSpellStatus> GetSpellStatuses() const;
     bool CanPossessOfficer(uint64 NodeId) const;
     void PossessOfficer(uint64 NodeId = 0);
     bool IsChoosingOfficer() const;

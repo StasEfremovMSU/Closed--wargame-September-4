@@ -71,6 +71,7 @@
 #include "RegimentContextHints.h"
 #include "RegimentOfficerView.h"
 #include "RegimentPerfCapture.h"
+#include "RegimentSpellStatuses.h"
 #include "SceneView.h"
 #include "RegimentTacticalSpellTarget.h"
 #include "SRegimentBattleHud.h"
@@ -1639,6 +1640,9 @@ struct FRegimentBattleSession
     FRegimentSmokePresentation Smoke;
     TArray<FRegimentFieldLine> FieldLines;
     TArray<FRegimentFieldCard> FieldCards;
+    TOptional<battle::Tick> SpellStatusTick;
+    TArray<RegimentSpellStatuses::FTarget> SpellStatusTargets;
+    TArray<FRegimentSpellStatus> SpellStatuses;
     FRegimentMagicCastResult MagicCastResult;
     double MagicCastResultEnd = 0.;
     battle::UnitId PendingMagicResultCaster{};
@@ -5275,6 +5279,109 @@ FRegimentMagicCastResult ARegimentBattleField::GetMagicCastResult() const
 {
     return Session && FPlatformTime::Seconds() < Session->MagicCastResultEnd
         ? Session->MagicCastResult : FRegimentMagicCastResult{};
+}
+
+void RegimentSpellStatuses::Collect(const battle::World& World, TArray<FTarget>& Out)
+{
+    Out.Reset();
+    for (const auto& Effect : World.magic_effects)
+    {
+        if (Effect.expires_tick && Effect.expires_tick <= World.tick)
+            continue;
+        const auto* Spell = battle::FindSpellSpec(Effect.spell);
+        if (!Spell || Spell->target == battle::SpellTarget::Structure)
+            continue;
+        const FText Name = MagicSpellName(Effect.spell);
+        if (Name.IsEmpty())
+            continue;
+
+        const auto Append = [&](battle::UnitId Unit, battle::RegimentId Regiment, battle::Vec3 Position)
+        {
+            auto* Target = Out.FindByPredicate([&](const auto& Entry)
+            {
+                return Entry.Unit == Unit && Entry.Regiment == Regiment;
+            });
+            if (!Target)
+                Target = &Out.Add_GetRef({Unit, Regiment, Position, {}});
+            if (!Target->Names.ContainsByPredicate([&](const FText& Existing) { return Existing.EqualTo(Name); }))
+                Target->Names.Add(Name);
+        };
+        if (Effect.unit)
+        {
+            if (const auto* Unit = battle::FindUnit(World, Effect.unit); Unit && Unit->alive)
+                Append(Unit->id, Unit->regiment, Unit->pose.position);
+            continue;
+        }
+
+        const bool bArmy = Spell->target == battle::SpellTarget::ArmyAlly;
+        const bool bGround = Spell->target == battle::SpellTarget::Ground;
+        if (bGround)
+        {
+            const auto* Book = battle::FindBookSpell(Effect.spell);
+            if (!Book || Book->action != battle::BookAction::Status)
+                continue;
+        }
+        if (bArmy || bGround)
+        {
+            const bool bAffectsIndividuals = Effect.spell == battle::SpellKind::BookWolfBlizzard;
+            for (const auto& Regiment : World.regiments)
+            {
+                if (Regiment.units.empty())
+                    continue;
+                if (battle::MagicEffectHasModifiers(World, Effect, Regiment.id))
+                    Append({}, Regiment.id, Regiment.pose.position);
+                else if (bAffectsIndividuals)
+                    for (battle::UnitId Id : Regiment.units)
+                        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive &&
+                            battle::MagicEffectHasModifiers(World, Effect, Regiment.id, Id))
+                            Append(Id, Regiment.id, Unit->pose.position);
+            }
+            if (bArmy || bAffectsIndividuals)
+                for (const auto& Unit : World.units)
+                    if (Unit.alive && !Unit.regiment && battle::MagicEffectHasModifiers(World, Effect, {}, Unit.id))
+                        Append(Unit.id, {}, Unit.pose.position);
+            continue;
+        }
+
+        const auto* Regiment = battle::FindRegiment(World, Effect.target);
+        if (!Regiment || Regiment->units.empty())
+            continue;
+        if (Effect.spell == battle::SpellKind::BookWolfWerewolf)
+        {
+            for (battle::UnitId Id : Regiment->units)
+                if (const auto* Unit = battle::FindUnit(World, Id);
+                    Unit && Unit->alive && battle::IsTransformedWolf(World, Effect, Regiment->id, Id))
+                    Append(Id, Regiment->id, Unit->pose.position);
+        }
+        else
+            Append({}, Regiment->id, Regiment->pose.position);
+    }
+}
+
+TConstArrayView<FRegimentSpellStatus> ARegimentBattleField::GetSpellStatuses() const
+{
+    if (!Session || Session->IsOpening())
+        return {};
+    const auto& World = Session->Simulation;
+    auto& Statuses = Session->SpellStatuses;
+    if (Session->SpellStatusTick && *Session->SpellStatusTick == World.tick)
+        return Statuses;
+
+    Session->SpellStatusTick = World.tick;
+    RegimentSpellStatuses::Collect(World, Session->SpellStatusTargets);
+    Statuses.Reset();
+    const FVector Origin = GetBattleOrigin();
+    for (const auto& Target : Session->SpellStatusTargets)
+    {
+        if (Session->MissionProgress && Session->MissionProgress->HidesRegiment(Target.Regiment))
+            continue;
+        double Height = 330.0;
+        if (const auto* Unit = battle::FindUnit(World, Target.Unit))
+            Height = Session->CommandFigure(Unit->id) == ECommandFigure::General ? 320.0
+                : Unit->troop == battle::UnitTroop::Mounted ? 266.0 : 222.0;
+        Statuses.Add({Session->WorldLocation(Target.Position, Origin) + FVector(0, 0, Height), Target.Names});
+    }
+    return Statuses;
 }
 
 void ARegimentBattleField::GatherMagicCooldowns(TArray<FRegimentMagicCooldown, TInlineAllocator<16>>& Cooldowns) const

@@ -871,35 +871,52 @@ int MagicWerewolfStrikes(const World &w, const UnitState &unit) {
     }) ? 2 : 1;
 }
 
+namespace {
+std::optional<BookModifiers> BookModifiersForEffect(const World &w, const MagicEffectState &effect,
+                                                     RegimentId regiment, UnitId unit) {
+    if (!UsesBookTargeting(effect.spell, effect.unit))
+        return std::nullopt;
+    const auto &book = *FindBookSpell(effect.spell);
+    const auto *owner = book.spec.target == SpellTarget::ArmyAlly ? FindUnit(w,effect.caster) : nullptr;
+    const auto *group = owner ? FindRegiment(w,regiment) : nullptr;
+    const auto *figure = owner ? FindUnit(w,unit) : nullptr;
+    const bool same_army = owner && (group ? group->team == UnitTeam(w,*owner) :
+                                    figure && UnitTeam(w,*figure) == UnitTeam(w,*owner));
+    if (!same_army && !EffectOn(effect,regiment,unit)) {
+        if (book.spec.target != SpellTarget::Ground || effect.unit ||
+            (book.id != "wolf_blizzard" && book.id != "wolf_satiety"))
+            return std::nullopt;
+        const auto *r = FindRegiment(w,regiment);
+        const auto *u = FindUnit(w,unit);
+        if ((!u && !r) || !BookGroundArea(book,effect.location,u ? u->pose.position : r->pose.position))
+            return std::nullopt;
+    }
+    if (effect.spell == SpellKind::BookWolfWerewolf && !IsTransformedWolf(w,effect,regiment,unit))
+        return std::nullopt;
+    auto m = OutcomeModifiers(book,effect.result);
+    if (effect.spell == SpellKind::BookAirStrongWind) {
+        const auto *enchanted = FindRegiment(w,regiment);
+        const auto *mage = FindUnit(w,effect.caster);
+        if (enchanted && mage && enchanted->team != UnitTeam(w,*mage))
+            m.ranged_accuracy = -m.ranged_accuracy;
+    }
+    return m;
+}
+} // namespace
+
+bool MagicEffectHasModifiers(const World &w, const MagicEffectState &effect, RegimentId regiment, UnitId unit) {
+    const auto m = BookModifiersForEffect(w,effect,regiment,unit);
+    return m && (m->attack || m->power || m->defense || m->ranged_accuracy || m->resistance ||
+                 m->movement != 1.f || m->morale != 0.f || m->flags);
+}
+
 BookModifiers MagicModifiers(const World &w, RegimentId regiment, UnitId unit) {
     BookModifiers total{};
     for (const auto &effect : w.magic_effects) {
-        if (!UsesBookTargeting(effect.spell, effect.unit))
+        const auto modifiers = BookModifiersForEffect(w,effect,regiment,unit);
+        if (!modifiers)
             continue;
-        const auto &book = *FindBookSpell(effect.spell);
-        const auto *owner = book.spec.target == SpellTarget::ArmyAlly ? FindUnit(w,effect.caster) : nullptr;
-        const auto *group = owner ? FindRegiment(w,regiment) : nullptr;
-        const auto *figure = owner ? FindUnit(w,unit) : nullptr;
-        const bool same_army = owner && (group ? group->team == UnitTeam(w,*owner) :
-                                        figure && UnitTeam(w,*figure) == UnitTeam(w,*owner));
-        if (!same_army && !EffectOn(effect,regiment,unit)) {
-            if (book.spec.target != SpellTarget::Ground || effect.unit ||
-                (book.id != "wolf_blizzard" && book.id != "wolf_satiety"))
-                continue;
-            const auto *r = FindRegiment(w,regiment);
-            const auto *u = FindUnit(w,unit);
-            if ((!u && !r) || !BookGroundArea(book,effect.location,u ? u->pose.position : r->pose.position))
-                continue;
-        }
-        if (effect.spell == SpellKind::BookWolfWerewolf && !IsTransformedWolf(w,effect,regiment,unit))
-            continue;
-        auto m = OutcomeModifiers(book,effect.result);
-        if (effect.spell == SpellKind::BookAirStrongWind) {
-            const auto *enchanted = FindRegiment(w,regiment);
-            const auto *mage = FindUnit(w,effect.caster);
-            if (enchanted && mage && enchanted->team != UnitTeam(w,*mage))
-                m.ranged_accuracy = -m.ranged_accuracy;
-        }
+        const auto &m = *modifiers;
         total.attack += m.attack;
         total.power += m.power;
         total.defense += m.defense;
