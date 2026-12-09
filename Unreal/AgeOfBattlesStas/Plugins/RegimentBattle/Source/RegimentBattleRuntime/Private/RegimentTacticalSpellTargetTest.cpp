@@ -157,6 +157,10 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
         const auto Destination = RegimentTacticalSpellDestination(World, AirMage, Boosted, Landing);
         TestTrue(TEXT("A paid range boost extends the exact Air Teleport landing limit"),
             Base.minimum_range_mana > 0 && Destination && Destination->pose.position == Landing);
+        World.units.front().pose.position.x = -10.f;
+        const battle::Vec3 AcrossCircle{Base.range_m - 4.f, 0.f, 0.f};
+        TestTrue(TEXT("Air Teleport accepts a landing in reach of the Ring center"),
+            RegimentTacticalSpellDestination(World, AirMage, *Teleport, AcrossCircle).has_value());
     }
     return !HasAnyErrors();
 }

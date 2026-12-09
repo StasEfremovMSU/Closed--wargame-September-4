@@ -201,14 +201,7 @@ inline std::optional<battle::Command> RegimentTacticalSpellDestination(const bat
 
     const auto Start = Unit ? Unit->pose.position : Regiment->pose.position;
     auto Destination = Point;
-    if (Cast.spell == battle::SpellKind::BookAirTeleport)
-    {
-        const auto Preview = battle::PreviewSpellCast(World, Caster.id, Cast.spell, Cast.spell_boost,
-            Cast.spell_extra_mana, Cast.spell_additional_range_mana);
-        if (battle::Distance(Caster.pose.position, Point) > Preview.range_m)
-            return {};
-    }
-    else
+    if (Cast.spell != battle::SpellKind::BookAirTeleport)
     {
         auto Direction = Point - Start;
         if (battle::Length(Direction) < .001f)
