@@ -1275,10 +1275,67 @@ static void PlanOuterLadderRecovery(World &w, const NavigationService &nav, cons
     }
 }
 
+static void PlanOuterLadderSupport(World &w, const NavigationService &nav, const std::set<RegimentId> &players,
+                                   SiegeEquipmentState &ladder) {
+    if (ladder.phase != SiegeEquipmentPhase::Emplaced)
+        return;
+    const auto *company = FindRegiment(w, ladder.crew_regiment);
+    const auto forward = Forward(ladder.pose.yaw);
+    const bool available = company && !EquipmentPlayerOverride(*company, players) &&
+        !FortressAssaultOrdersOverride(w, *company) && !AssignedToSiegeTower(w, *company) &&
+        !company->melee_engaged && !company->fortress_transit &&
+        Dot(company->pose.position - ladder.pose.position, forward) <= 0.f &&
+        std::ranges::any_of(company->units, [&](UnitId id) {
+            const auto *unit = FindUnit(w, id);
+            return unit && unit->pose.position.z == ladder.pose.position.z && AvailableCrewMember(w, *unit);
+        }) && std::ranges::none_of(w.siege_equipment, [&](const auto &other) {
+            return &other != &ladder && other.crew_regiment == company->id &&
+                (other.phase != SiegeEquipmentPhase::Emplaced || other.approach_order);
+        });
+    if (ladder.approach_order) {
+        if (available && ((company->order && company->order->id == ladder.approach_order &&
+                           company->order->status <= OrderStatus::Completed) ||
+                          std::ranges::any_of(w.pending_orders, [&](const Order &order) {
+                              return order.id == ladder.approach_order;
+                          })))
+            return;
+        CancelEquipmentOrder(w, ladder);
+        ladder.approach_order = {};
+    }
+    if (!available || (w.tick > 1 && w.tick % 20 != company->id.value % 20) ||
+        !CanStandOnFortressDeck(w, *ladder.outer_landing))
+        return;
+
+    // Keep the entire front rank behind the foot, with room for the files already climbing.
+    const auto size = Footprint(*company);
+    const auto right = Right(ladder.pose.yaw);
+    const auto overlaps = [&](const Order &order, Pose post) {
+        const auto *other = FindRegiment(w, order.recipient);
+        return other && other->id != company->id && order.status <= OrderStatus::Completed &&
+            order.type == OrderType::MoveTo && order.priority >= EquipmentOrderPriority &&
+            RectanglesOverlap(post, size, {order.point, order.facing.value_or(other->pose.yaw)}, Footprint(*other));
+    };
+    for (const float gap : {5.f, 8.f, 11.f})
+        for (const float side : {0.f, -3.5f, 3.5f}) {
+            Pose post{ladder.pose.position - forward * (gap + .5f * size.depth_m) + right * side, ladder.pose.yaw};
+            post.position = ClearFortressRamApproach(w, nav, *company, post);
+            if (std::ranges::any_of(w.pending_orders, [&](const Order &order) { return overlaps(order, post); }) ||
+                std::ranges::any_of(w.regiments, [&](const auto &regiment) {
+                    return regiment.order && overlaps(*regiment.order, post);
+                }))
+                continue;
+            if (FindFormationRoute(nav, w, *company, post).status == Status::Ok &&
+                OrderEquipmentMovement(w, ladder, company->id, post))
+                return;
+        }
+}
+
 void PlanFortressLadder(World &w, const NavigationService &nav, const std::set<RegimentId> &players) {
     for (auto &ladder : w.siege_equipment)
-        if (ladder.outer_landing)
+        if (ladder.outer_landing) {
             PlanOuterLadderRecovery(w, nav, players, ladder);
+            PlanOuterLadderSupport(w, nav, players, ladder);
+        }
     if (!FortressOuterGateSegment(w) || FortressOuterLineBreached(w))
         for (auto &ladder : w.siege_equipment)
             if (ladder.kind == SiegeEquipmentKind::Ladder && !ladder.outer_landing)
@@ -2084,7 +2141,7 @@ bool ValidateFortressEquipment(const World &w) {
         if (((active || approaching) || (climbing && equipment.crew_regiment)) &&
             (!regiment || !IsSiegeAttacker(w, regiment->team)))
             return false;
-        const bool escort = withdrawing || (AutonomousLadder(equipment) &&
+        const bool escort = withdrawing || (climbing && equipment.outer_landing) || (AutonomousLadder(equipment) &&
             (equipment.phase == SiegeEquipmentPhase::Carrying || equipment.phase == SiegeEquipmentPhase::Raising)) ||
             (AutonomousRam(equipment) && equipment.phase == SiegeEquipmentPhase::Carrying) ||
             (AutonomousRam(equipment) && equipment.phase == SiegeEquipmentPhase::Striking);
@@ -2382,7 +2439,8 @@ const SiegeEquipmentState * AutonomousSiegeAssignment(const World &world, const 
     const auto equipment = std::ranges::find_if(world.siege_equipment, [&](const auto &device) {
         if (device.crew_regiment != regiment.id)
             return false;
-        if (device.outer_landing && device.phase == SiegeEquipmentPhase::Approaching)
+        if (device.outer_landing && (device.phase == SiegeEquipmentPhase::Approaching ||
+                                     (device.phase == SiegeEquipmentPhase::Emplaced && device.approach_order)))
             return true;
         if (!AutonomousRam(device) && !AutonomousLadder(device))
             return false;

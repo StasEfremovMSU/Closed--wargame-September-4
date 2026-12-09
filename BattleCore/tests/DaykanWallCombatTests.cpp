@@ -208,10 +208,20 @@ TEST_CASE("fortress.Daykan a legacy wall bow starts with a finite quiver in new 
 
 TEST_CASE("fortress.Daykan assault infantry traverses the outer square tower in both directions") {
     bool ascend = true;
-    SUBCASE("up from the curtain") {}
-    SUBCASE("back down onto the curtain") { ascend = false; }
-    const Vec3 roof{-51.56f, -45.f, 7.58f};
-    const Vec3 walk{-50.f, -40.f, 4.8f};
+    Vec3 center{-50.f, -45.f, 0.f}, wall_axis{0.f, 1.f, 0.f}, outward{-1.f, 0.f, 0.f};
+    SUBCASE("western tower") {
+        SUBCASE("up from the curtain") {}
+        SUBCASE("back down onto the curtain") { ascend = false; }
+    }
+    SUBCASE("intermediate tower on the north-facing curtain") {
+        center = {20.f, 15.f, 0.f};
+        wall_axis = {1.f, 0.f, 0.f};
+        outward = {0.f, 1.f, 0.f};
+        SUBCASE("up from the curtain") {}
+        SUBCASE("back down onto the curtain") { ascend = false; }
+    }
+    const Vec3 roof = center + outward * 1.56f + Vec3{0.f, 0.f, 7.58f};
+    const Vec3 walk = center + wall_axis * 5.f + Vec3{0.f, 0.f, 4.8f};
     const Vec3 start = ascend ? walk : roof;
     const Vec3 target = ascend ? roof : walk;
     auto scenario = DaykanWall(target);
@@ -219,27 +229,68 @@ TEST_CASE("fortress.Daykan assault infantry traverses the outer square tower in 
     auto file = scenario.units.back();
     file.id = {3};
     file.speed = 0.f;
-    file.pose.position = ascend ? Vec3{-50.f, -43.85f, 7.58f} : Vec3{-50.f, -42.57f, 4.8f};
+    file.pose.position = center + wall_axis * (ascend ? 1.15f : 2.43f) + Vec3{0.f, 0.f, ascend ? 7.58f : 4.8f};
     scenario.units.push_back(file);
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
     auto &world = created.value;
-    auto &attacker = *FindUnit(world, {2});
-    attacker.pose.position = start;
+    FindUnit(world, {2})->pose.position = start;
     REQUIRE(CanStandOnFortressDeck(world, start));
     REQUIRE(CanStandOnFortressDeck(world, target));
     CHECK_FALSE(FortressMeleePath(world, start, target));
-    CHECK_FALSE(FortressAllowsShot(world, {-56.f, -45.f, 0.f}, {-44.f, -45.f, 0.f}));
+    CHECK_FALSE(FortressAllowsShot(world, center + outward * 6.f, center - outward * 6.f));
     FlatNavigationService nav;
-    bool attacks = false;
+    bool attacks = false, crossed_lip = false, through_solid_crown = false;
     for (unsigned tick = 0; tick < 100 && !attacks; ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
+        const auto point = FindUnit(world, {2})->pose.position;
+        const float side = std::abs(Dot(point - center, wall_axis));
+        // The FortTowerStraight mesh has a solid upper stone course and paving.
+        // At that height the ladder must still be outside its 5.86 m projecting crown.
+        through_solid_crown |= point.z > 7.24f && point.z < 7.57f && side < 2.93f;
+        if (!crossed_lip && point.z > 8.60f && side > 2.38f && side < 2.93f) {
+            crossed_lip = true;
+            auto saved = Restore(Capture(world));
+            REQUIRE(saved);
+            world = std::move(saved.value);
+        }
         attacks = Launched(world, {2}, {1}, false);
     }
+    const auto &attacker = *FindUnit(world, {2});
     CAPTURE(attacker.pose.position.x);
     CAPTURE(attacker.pose.position.y);
     CAPTURE(attacker.pose.position.z);
     CHECK(attacker.pose.position.z == doctest::Approx(target.z));
+    CHECK(attacks);
+    CHECK(crossed_lip);
+    CHECK_FALSE(through_solid_crown);
+}
+
+TEST_CASE("fortress.Daykan restores a climber saved on the former square tower route") {
+    auto scenario = DaykanWall({-51.56f, -45.f, 7.58f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    const Vec3 old_lower{-50.f, -42.57f, 4.8f}, old_upper{-50.f, -43.85f, 7.58f};
+    float climb = .25f;
+    SUBCASE("near the lower opening") {}
+    SUBCASE("in the upper masonry") { climb = .75f; }
+    const auto trapped = old_lower + (old_upper - old_lower) * climb;
+    FindUnit(created.value, {2})->pose.position = trapped;
+    auto restored = Restore(Capture(created.value));
+    REQUIRE(restored);
+    auto &world = restored.value;
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto moved = FindUnit(world, {2})->pose.position - trapped;
+    const float transverse = std::hypot(moved.x, moved.y);
+    CHECK(transverse > .1f);
+    CHECK(transverse <= 1.5f);
+    bool attacks = false;
+    for (unsigned tick = 0; tick < 90 && !attacks; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacks = Launched(world, {2}, {1}, false);
+    }
     CHECK(attacks);
 }
 

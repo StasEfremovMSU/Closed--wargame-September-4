@@ -247,3 +247,34 @@ TEST_CASE("fortress.equipment_ladders Daykan issues six exterior ladders to sepa
         CHECK(CanStandOnFortressDeck(world, point));
     }
 }
+
+TEST_CASE("fortress.equipment_reinforcements Daykan infantry approach their raised flank ladder in formation") {
+    constexpr MarchField field{360, 260};
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
+    AddCompany(scenario, {1}, 0, {-30.f, -20.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-77.f, 73.f, 0.f});
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    SiegeEquipmentState ladder;
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose.position = {-50.f - SiegeExteriorLadderRunM, 52.f, 0.f};
+    ladder.outer_landing = Vec3{-50.f, 52.f, SiegeTowerBridgeHeightM};
+    ladder.crew_regiment = {2};
+    world.siege_equipment.push_back(ladder);
+    const GridNavigationService nav(scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    const auto &company = *FindRegiment(world, {2});
+    std::set<UnitId> landed;
+    for (unsigned tick = 0; tick < 650 && landed.size() < 3; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto id : company.units) {
+            const auto &unit = *FindUnit(world, id);
+            if (unit.pose.position.z == ladder.outer_landing->z && CanStandOnFortressDeck(world, unit.pose.position))
+                landed.insert(id);
+        }
+    }
+    CHECK(Distance(company.pose.position, ladder.pose.position) < 14.f);
+    CHECK(landed.size() >= 3);
+}

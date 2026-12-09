@@ -18,6 +18,11 @@ bool DamageSiegeSegment(World &, uint32_t segment, UnitId source, unsigned hits 
 bool FortressAllowsShot(const World &, Vec3 from, Vec3 to);
 bool FortressDeckMeleePath(const World &, Vec3 from, Vec3 to);
 bool FortressMeleePath(const World &, Vec3 from, Vec3 to);
+struct FortressRoofLadder {
+    Vec3 lower, upper;
+    std::optional<std::array<Vec3, 2>> roof_lip{};
+};
+std::vector<FortressRoofLadder> FortressRoofLadderPaths(const MarchFortress &);
 std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &);
 std::vector<std::pair<Vec3, Vec3>> FortressGroundStairs(const MarchFortress &);
 void PlanFortressAssault(World &, const NavigationService &);

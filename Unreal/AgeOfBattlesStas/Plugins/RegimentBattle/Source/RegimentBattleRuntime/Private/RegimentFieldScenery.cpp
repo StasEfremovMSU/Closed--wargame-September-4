@@ -230,11 +230,12 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         Place(TEXT("AntiqueFortress/FortLadder"), Foot, LadderYaws[Side],
               {DepthScale, LadderRun / 164., LadderHeight / 612.});
     }
-    for (const auto& [Start, Landing] : battle::FortressRoofLadders(Fort))
+    for (const auto& Ladder : battle::FortressRoofLadderPaths(Fort))
     {
-        const FVector Delta = ToCentimetres(Landing - Start);
+        const auto Tip = Ladder.roof_lip ? Ladder.roof_lip->front() : Ladder.upper;
+        const FVector Delta = ToCentimetres(Tip - Ladder.lower);
         const double Yaw = Delta.Rotation().Yaw + 90.;
-        Place(TEXT("AntiqueFortress/FortLadder"), ToCentimetres(Start), Yaw,
+        Place(TEXT("AntiqueFortress/FortLadder"), ToCentimetres(Ladder.lower), Yaw,
               {DepthScale, Delta.Size2D() / 164., Delta.Z / 612.});
     }
 }

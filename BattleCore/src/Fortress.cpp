@@ -231,8 +231,8 @@ const UnitState *CourtyardAttackTarget(const World &world, const RegimentState &
     return within_reach ? target : nullptr;
 }
 
-std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &fort) {
-    std::vector<std::pair<Vec3, Vec3>> ladders;
+std::vector<FortressRoofLadder> FortressRoofLadderPaths(const MarchFortress &fort) {
+    std::vector<FortressRoofLadder> ladders;
     const Vec3 walk{0.f, 0.f, fort.walk_height};
     const Vec3 roof{0.f, 0.f, MarchFortressTowerWalkHeight(fort)};
     const float half = MarchFortressTowerHalfWidth(fort);
@@ -262,13 +262,25 @@ std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &fort
         case MarchFortressDeckKind::RoundTower:
             ladders.emplace_back(point(center), point(deck.center - Forward(deck.outward_yaw) * .85f));
             break;
-        case MarchFortressDeckKind::SquareTower:
         case MarchFortressDeckKind::Gatehouse: {
-            const float edge = deck.kind == MarchFortressDeckKind::Gatehouse ? 2.58f : 2.43f;
             const Vec3 along = Right(deck.outward_yaw);
             for (float side : {-1.f, 1.f})
-                ladders.emplace_back(point(center + along * (side * edge)),
+                ladders.emplace_back(point(center + along * (side * 2.58f)),
                                      point(deck.center + along * (side * 1.15f)));
+            break;
+        }
+        case MarchFortressDeckKind::SquareTower: {
+            // The straight tower has an arched passage, a solid crown and a
+            // parapet. Keep the rails outside, cross above the stone and step down inside.
+            constexpr float Foot = 3.52f, Tip = 3.23f, Landing = 1.72f;
+            constexpr Vec3 ParapetClearance{0.f, 0.f, 1.27f};
+            for (float side : {-1.f, 1.f}) {
+                const Vec3 toward_wall = Right(deck.outward_yaw) * side;
+                const auto landing = deck.center + toward_wall * Landing;
+                const auto tip = deck.center + toward_wall * Tip + ParapetClearance;
+                ladders.push_back({point(center + toward_wall * Foot), point(landing),
+                                   std::array{point(tip), point(landing + ParapetClearance)}});
+            }
             break;
         }
         default:
@@ -280,6 +292,13 @@ std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &fort
         ladders.emplace_back(point({55.8f, 15.2f, 7.58f}), point({53.6f, 15.2f, 15.16f}));
     }
     return ladders;
+}
+
+std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &fort) {
+    std::vector<std::pair<Vec3, Vec3>> landings;
+    for (const auto &ladder : FortressRoofLadderPaths(fort))
+        landings.emplace_back(ladder.lower, ladder.upper);
+    return landings;
 }
 
 std::vector<std::pair<Vec3, Vec3>> FortressGroundStairs(const MarchFortress &fort) {
@@ -297,6 +316,7 @@ constexpr float NoRoute = std::numeric_limits<float>::max();
 constexpr float EndpointTolerance = .002f;
 constexpr float LadderLandingRise = 1.5f;
 constexpr float LadderLandingWidth = 1.05f;
+constexpr float LegacyLadderRecoveryReachM = 1.5f;
 
 bool ShareFortressDeck(const World &world, Vec3 from, Vec3 to) {
     const float ground = world.scenario.fortress->center.z;
@@ -329,6 +349,16 @@ const Order *DirectedDeckOrder(const World &world, const RegimentState &regiment
 struct DeckLink {
     Vec3 lower, upper;
     bool connected{};
+    std::optional<std::array<Vec3, 2>> roof_lip{};
+
+    std::array<Vec3, 4> RoofPath() const {
+        return {lower, roof_lip->front(), roof_lip->back(), upper};
+    }
+
+    float Length() const {
+        return roof_lip ? Distance(lower, roof_lip->front()) + Distance(roof_lip->front(), roof_lip->back()) +
+            Distance(roof_lip->back(), upper) : Distance(lower, upper);
+    }
 };
 
 struct DeckDestination {
@@ -336,18 +366,21 @@ struct DeckDestination {
     float distance{NoRoute};
     bool climbing{};
     std::optional<Vec3> onward{};
+    bool roof_climb{};
+    std::optional<Vec3> toward_tower{};
+    bool recover_old_climb{};
 };
 
 class DeckRoutes {
 public:
     explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
         : world_(world), fort_(*world.scenario.fortress) {
-        const auto append = [&](Vec3 lower, Vec3 upper) {
+        const auto append = [&](Vec3 lower, Vec3 upper, std::optional<std::array<Vec3, 2>> roof_lip = {}) {
             if (Distance(lower, upper) < EndpointTolerance)
                 return;
             const bool connected = FortressDeckMeleePath(world_, upper, upper) &&
                 (lower.z == fort_.center.z || FortressDeckMeleePath(world_, lower, lower));
-            links_.push_back({lower, upper, connected});
+            links_.push_back({lower, upper, connected, roof_lip});
             ends_.push_back(lower);
             ends_.push_back(upper);
         };
@@ -355,8 +388,8 @@ public:
             append(fort_.ladder_feet[i], fort_.ladder_tops[i]);
         for (const auto &[lower, upper] : FortressGroundStairs(fort_))
             append(lower, upper);
-        for (const auto &[lower, upper] : FortressRoofLadders(fort_))
-            append(lower, upper);
+        for (const auto &ladder : FortressRoofLadderPaths(fort_))
+            append(ladder.lower, ladder.upper, ladder.roof_lip);
         if (!ordered) {
             for (uint32_t id = 1; id <= world.siege_segments.size(); ++id)
                 if (SiegeSegmentIntact(world, id))
@@ -383,7 +416,7 @@ public:
         edges_.resize(count, std::vector<float>(count, NoRoute));
         for (size_t a = 0; a < count; ++a) {
             if (links_[a / 2].connected)
-                edges_[a][a ^ 1] = Distance(ends_[a], ends_[a ^ 1]);
+                edges_[a][a ^ 1] = links_[a / 2].Length();
             for (size_t b = a + 1; b < count; ++b) {
                 if (b == (a ^ 1) || !SameDeck(ends_[a], ends_[b]))
                     continue;
@@ -558,6 +591,11 @@ public:
         const bool on_ground = OnGround(from);
         for (size_t i = 0; i < links_.size(); ++i) {
             const auto &link = links_[i];
+            if (link.roof_lip) {
+                if (const auto step = FollowRoofLadder(from, i, route))
+                    return *step;
+                continue;
+            }
             // A save can occur between rungs. Continue along the same physical ladder.
             if (from.z <= link.lower.z || from.z >= link.upper.z)
                 continue;
@@ -597,11 +635,16 @@ public:
             const auto distance = Distance(from, ends_[i]);
             if (distance + route[i].distance >= best.distance)
                 continue;
-            if (distance <= EndpointTolerance)
+            if (distance <= EndpointTolerance) {
                 best = route[i];
-            else if (on_ground ? UnitTerrainLimit(world_, from, ends_[i], radius) >= 1.f :
-                                 SameDeck(from, ends_[i]))
+                if (const auto &link = links_[i / 2]; best.climbing && link.roof_lip) {
+                    best.point = (*link.roof_lip)[i % 2];
+                    best.roof_climb = true;
+                }
+            } else if (on_ground ? UnitTerrainLimit(world_, from, ends_[i], radius) >= 1.f :
+                                  SameDeck(from, ends_[i])) {
                 best = {ends_[i], distance + route[i].distance, false};
+            }
         }
         return best;
     }
@@ -623,6 +666,81 @@ public:
     }
 
 private:
+    std::optional<DeckDestination> FollowRoofLadder(Vec3 from, size_t index,
+                                                    const std::vector<DeckDestination> &route) const {
+        const auto &link = links_[index];
+        const auto horizontal = [](Vec3 offset) { return std::hypot(offset.x, offset.y); };
+        if (from.z < link.lower.z || from.z > link.roof_lip->front().z ||
+            horizontal(from - link.lower) > horizontal(link.upper - link.lower) + LadderLandingWidth)
+            return {};
+        if ((std::abs(from.z - link.lower.z) <= EndpointTolerance && SameDeck(from, link.lower)) ||
+            (std::abs(from.z - link.upper.z) <= EndpointTolerance && SameDeck(from, link.upper)))
+            return {};
+
+        const auto path = link.RoofPath();
+        float error = NoRoute, climbed = 0.f, length = 0.f;
+        size_t segment = 0;
+        for (size_t i = 0; i + 1 < path.size(); ++i) {
+            const auto leg = path[i + 1] - path[i];
+            const float leg_length = battle::Length(leg);
+            // An old saved point inside the tower below its roof cannot attach
+            // to the inside landing from underneath the paving.
+            if (i == path.size() - 2 && from.z < link.upper.z - EndpointTolerance) {
+                length += leg_length;
+                continue;
+            }
+            const float part = std::clamp(Dot(from - path[i], leg) / (leg_length * leg_length), 0.f, 1.f);
+            const float offset = Distance(from, path[i] + leg * part);
+            if (offset < error) {
+                error = offset;
+                segment = i;
+                climbed = length + leg_length * part;
+            }
+            length += leg_length;
+        }
+        const float remaining = length - climbed;
+        const float tolerance = std::min(climbed, remaining) <= LadderLandingRise ? LadderLandingWidth : EndpointTolerance;
+        if (error > tolerance)
+            return RecoverOldRoofClimb(from, link);
+
+        const size_t lower = 2 * index, upper = lower + 1;
+        const float descend = climbed + route[lower].distance;
+        const float ascend = link.connected ? remaining + route[upper].distance : NoRoute;
+        if (std::min(ascend, descend) >= NoRoute)
+            return DeckDestination{};
+        const bool go_up = ascend < descend;
+        size_t next = go_up ? segment + 1 : segment;
+        if (Distance(from, path[next]) <= EndpointTolerance) {
+            if (go_up && next + 1 < path.size())
+                ++next;
+            else if (!go_up && next > 0)
+                --next;
+        }
+        const auto onward = next == path.size() - 1 ? std::optional{route[upper].point} :
+                            next == 0 ? std::optional{route[lower].point} : std::nullopt;
+        return DeckDestination{path[next], go_up ? ascend : descend, true, onward, true,
+                               next == 0 ? std::optional{path[1] - path[0]} : std::nullopt};
+    }
+
+    std::optional<DeckDestination> RecoverOldRoofClimb(Vec3 from, const DeckLink &link) const {
+        if (!link.connected || from.z <= link.lower.z || from.z >= link.upper.z)
+            return {};
+        const float scale = fort_.wall_half_thickness / .8f;
+        const auto across = link.lower - link.upper;
+        const Vec3 axis = Vec3{across.x, across.y, 0.f} * (1.f / std::hypot(across.x, across.y));
+        // The previous Daykan route ran from 2.43 m to 1.15 m from the tower center.
+        const Vec3 old_lower = link.lower - axis * (1.09f * scale);
+        const Vec3 old_upper = link.upper - axis * (.57f * scale);
+        const float height = (from.z - link.lower.z) / (link.upper.z - link.lower.z);
+        if (Distance(from, old_lower + (old_upper - old_lower) * height) > .05f * scale)
+            return {};
+        const auto rail = link.roof_lip->front() - link.lower;
+        const auto outside = link.lower + rail * ((from.z - link.lower.z) / rail.z);
+        const auto offset = outside - from;
+        const auto recovered = std::hypot(offset.x, offset.y) <= LegacyLadderRecoveryReachM ? outside : link.upper;
+        return DeckDestination{recovered, Distance(from, recovered), true, {}, true, {}, true};
+    }
+
     bool GroundLadderHasSpace(Vec3 from, float radius, Vec3 foot) const {
         // Leave the next two places for files already heading onto this ladder.
         // A later arrival can take another ladder or approach the courtyard line.
@@ -724,6 +842,8 @@ void MoveCourtyardFile(World &world, UnitState &unit, DeckDestination goal,
                 if (lateral > LadderLandingWidth)
                     continue;
                 const auto shoulder = landing + axis * lateral;
+                if (goal.toward_tower && Dot(shoulder - landing, *goal.toward_tower) > EndpointTolerance)
+                    continue;
                 const auto cost = std::pair{goal.onward ? Distance(shoulder, *goal.onward) : 0.f,
                                             Distance(from, shoulder)};
                 if (cost < best && ShareFortressDeck(world, landing, shoulder) && !body_blocks(shoulder, true)) {
@@ -737,14 +857,20 @@ void MoveCourtyardFile(World &world, UnitState &unit, DeckDestination goal,
     const float gap = Length(delta);
     if (goal.distance == NoRoute || gap < .00001f)
         return;
-    unit.pose.yaw = std::atan2(delta.y, delta.x);
-    const bool finishing_climb = goal.climbing && std::abs(delta.z) <= .18f;
-    if (contact && !finishing_climb && contact->HoldForWindup(unit))
+    if (goal.recover_old_climb) {
+        // Leave the obsolete embedded pose once. Future steps follow the live ladder.
+        if (std::hypot(delta.x, delta.y) <= LegacyLadderRecoveryReachM && !body_blocks(goal.point, true))
+            unit.pose.position = goal.point;
         return;
-    const float step = goal.climbing ? std::abs(delta.z) > .0001f
-        ? gap * (world.scenario.fortress->walk_height * dt / (.05f * FortressAssaultClimbTicks)) /
-            std::abs(delta.z)
-        : gap : unit.speed * dt;
+    }
+    if (delta.x != 0.f || delta.y != 0.f)
+        unit.pose.yaw = std::atan2(delta.y, delta.x);
+    const bool finishing_climb = goal.climbing && std::abs(delta.z) <= .18f;
+    if (contact && !goal.roof_climb && !finishing_climb && contact->HoldForWindup(unit))
+        return;
+    const float climb_step = world.scenario.fortress->walk_height * dt / (.05f * FortressAssaultClimbTicks);
+    const float step = !goal.climbing ? unit.speed * dt : goal.roof_climb ? climb_step :
+        std::abs(delta.z) > .0001f ? gap * climb_step / std::abs(delta.z) : gap;
     auto next = step >= gap - .0001f ? goal.point : from + delta * (step / gap);
     if (goal.climbing) {
         if (body_blocks(next, false))

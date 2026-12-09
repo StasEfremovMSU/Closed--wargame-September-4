@@ -518,8 +518,8 @@ std::optional<Vec3> FortressLadderDestination(const World &w, UnitId id, bool as
             consider(fortress.ladder_feet[i], fortress.ladder_tops[i], true);
     for (const auto &[lower, upper] : FortressGroundStairs(fortress))
         consider(lower, upper, true);
-    for (const auto &[lower, upper] : FortressRoofLadders(fortress))
-        consider(lower, upper, lower.z == fortress.center.z);
+    for (const auto &ladder : FortressRoofLadderPaths(fortress))
+        consider(ladder.lower, ladder.upper, ladder.lower.z == fortress.center.z);
     if (IsSiegeAttacker(w, UnitTeam(w, *officer)) && ascend != on_deck)
         if (const auto exterior = ExternalFortressLadderDestination(w, position, ascend, nearest))
             return exterior;
