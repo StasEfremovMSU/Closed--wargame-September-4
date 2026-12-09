@@ -154,18 +154,23 @@ Result<World> Restore(const Snapshot &s) {
     runtime.officers = w.officers;
     if (!recruited.empty())
         runtime.command_setup->hierarchy.support = w.command_state->hierarchy.support;
+    const Tick magic_cycle = w.tick / MagicCycleTicks(w) + 1;
     for (auto &u : w.units) {
         auto initial = std::lower_bound(w.scenario.units.begin(), w.scenario.units.end(), u.id,
                                         [](auto &v, UnitId id) { return v.id < id; });
         if (initial == w.scenario.units.end() || initial->id != u.id || !std::isfinite(u.health) ||
             (u.fallen_magic_tick && (u.alive || !u.raiseable_skeleton || u.fallen_magic_tick > w.tick)) ||
-            u.magic_mana_adjustment < -int64_t(w.tick / MagicCycleTicks(w)) - 3 ||
+            u.magic_mana_adjustment < (u.shaman_mana_spent_cycle ? -ShamanManaPerCycle : -int64_t(magic_cycle) - 2) ||
             u.magic_mana_adjustment > INT32_MAX ||
             (u.magic_mana_adjustment && std::ranges::none_of(w.officers, [&](const auto &officer) {
                 return officer.unit == u.id && officer.magic_school != MagicSchool::None &&
                        officer.magic_school != MagicSchool::Crown;
             })) ||
-            u.soul_lantern_spent_cycle > w.tick / MagicCycleTicks(w) + 1 ||
+            (u.shaman_mana_spent_cycle && (u.shaman_mana_spent_cycle > magic_cycle ||
+                u.magic_mana_adjustment >= 0 || std::ranges::none_of(w.officers, [&](const auto &officer) {
+                    return officer.unit == u.id && IsShamanSchool(officer.magic_school);
+                }))) ||
+            u.soul_lantern_spent_cycle > magic_cycle ||
             (u.soul_lantern_spent_cycle && std::ranges::none_of(w.officers, [&](const auto &officer) {
                 return officer.unit == u.id && officer.magic_school == MagicSchool::Grave;
             })) ||
@@ -720,6 +725,10 @@ uint64_t StateHash(const World &w) {
         if (u.soul_lantern_spent_cycle) {
             h.text("soul lantern");
             h.n(u.soul_lantern_spent_cycle);
+        }
+        if (u.shaman_mana_spent_cycle) {
+            h.text("shaman mana");
+            h.n(u.shaman_mana_spent_cycle);
         }
         h.n(uint8_t(u.control));
         h.pose(u.slot);

@@ -64,10 +64,22 @@ bool HasCircle(const World &w, const UnitState &caster) {
     return !CircleMembers(w, caster).empty();
 }
 
+Tick ManaCycle(const World &w, Tick at) {
+    return at / MagicCycleTicks(w) + 1;
+}
+
 int64_t PersonalStableMana(const World &w, const UnitState &unit, Tick at) {
     const auto school = CasterSchool(w, unit.id);
     if (!unit.alive || school == MagicSchool::None || school == MagicSchool::Crown)
         return 0;
+    if (IsShamanSchool(school)) {
+        const Tick cycle = ManaCycle(w, at);
+        // A resolution on the boundary can spend the new pool before the world tick advances.
+        if (unit.shaman_mana_spent_cycle > cycle)
+            return 0;
+        return unit.shaman_mana_spent_cycle == cycle
+            ? ShamanManaPerCycle + unit.magic_mana_adjustment : ShamanManaPerCycle;
+    }
     const auto accrued = school == MagicSchool::Grave ? int64_t{3} : 2 + int64_t(at / MagicCycleTicks(w));
     return std::max<int64_t>(0, accrued + unit.magic_mana_adjustment);
 }
@@ -79,10 +91,6 @@ int64_t StablePoolMana(const World &w, const UnitState &caster, std::span<const 
     for (auto id : circle)
         total += PersonalStableMana(w, *FindUnit(w, id), at);
     return total;
-}
-
-Tick LanternCycle(const World &w, Tick at) {
-    return at / MagicCycleTicks(w) + 1;
 }
 
 bool HasSoulLantern(const World &w, const UnitState &unit) {
@@ -99,7 +107,7 @@ SoulLanternReserve LanternReserve(const World &w, const UnitState &caster, std::
     const auto count = [&](const UnitState &owner) {
         if (HasSoulLantern(w, owner)) {
             ++result.capacity;
-            result.mana += owner.soul_lantern_spent_cycle != LanternCycle(w, at);
+            result.mana += owner.soul_lantern_spent_cycle != ManaCycle(w, at);
         }
     };
     if (circle.empty())
@@ -132,12 +140,26 @@ void DebitStableMana(World &w, UnitState &caster, std::span<const UnitId> circle
     }
 }
 
+void ExhaustShamanMana(const World &w, UnitState &caster, Tick at) {
+    caster.shaman_mana_spent_cycle = ManaCycle(w, at);
+    caster.magic_mana_adjustment = -ShamanManaPerCycle;
+}
+
 void ChangeMana(World &w, UnitState &caster, int delta, Tick at) {
+    if (IsShamanSchool(CasterSchool(w, caster.id))) {
+        const auto available = PersonalStableMana(w, caster, at);
+        if (delta < 0 && available > 0) {
+            const auto spent = std::min(-int64_t(delta), available);
+            caster.shaman_mana_spent_cycle = ManaCycle(w, at);
+            caster.magic_mana_adjustment = available - spent - ShamanManaPerCycle;
+        }
+        return;
+    }
     const auto circle = CircleMembers(w, caster);
     const auto total = StablePoolMana(w, caster, circle, at);
     if (delta <= 0) {
         auto remaining = -int64_t(delta);
-        const auto cycle = LanternCycle(w, at);
+        const auto cycle = ManaCycle(w, at);
         const auto debit_lantern = [&](UnitState &owner) {
             if (remaining && HasSoulLantern(w, owner) && owner.soul_lantern_spent_cycle != cycle) {
                 owner.soul_lantern_spent_cycle = cycle;
@@ -423,10 +445,13 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
                        const BookSpellSpec &book);
 
 bool CompelBookCast(World &w, UnitState &hero, Tick tick) {
-    for (auto spell : SpellsForSchool(CasterSchool(w, hero.id))) {
+    const auto school = CasterSchool(w, hero.id);
+    const bool shaman = IsShamanSchool(school);
+    const Tick mana_tick = shaman ? w.tick + 1 : w.tick;
+    for (auto spell : SpellsForSchool(school)) {
         const auto *book = FindBookSpell(spell);
         const auto *spec = FindSpellSpec(spell);
-        if (!spec || AvailableMana(w, hero.id) < spec->mana_cost ||
+        if (!spec || AvailableManaAt(w, hero, CircleMembers(w, hero), mana_tick) < spec->mana_cost ||
             (book && (book->action == BookAction::Compel || book->circle_only)))
             continue;
         for (auto &regiment : w.regiments) {
@@ -439,8 +464,10 @@ bool CompelBookCast(World &w, UnitState &hero, Tick tick) {
             if (NewBookSpell(spell)) {
                 if (!SelectBookTarget(w, hero, *book, cast))
                     continue;
-                ChangeMana(w, hero, -spec->mana_cost);
+                ChangeMana(w, hero, -spec->mana_cost, mana_tick);
                 ResolveBookCast(w, cast, hero, *book);
+                if (shaman && !cast.last_succeeded)
+                    ExhaustShamanMana(w, hero, mana_tick);
             } else {
                 if (!EligibleTarget(w, hero, regiment, spell) ||
                     spec->target == SpellTarget::FallenAlly)

@@ -46,6 +46,7 @@ bool IsTransformedWolf(const World &, const MagicEffectState &, RegimentId, Unit
 inline constexpr Tick MagicWindupTicks = 20;
 inline constexpr Tick MagicRecoveryTicks = 120;
 inline constexpr int32_t StableManaCap = 30;
+inline constexpr int32_t ShamanManaPerCycle = 6;
 struct SpellCastPreview {
     int32_t mana{}, mana_cap{}, mana_cost{};
     int32_t lantern_mana{}, lantern_mana_cap{};
@@ -65,6 +66,8 @@ std::span<const SpellKind> SpellsForSchool(MagicSchool);
 std::vector<UnitId> MagicCircleRoster(const World &, UnitId member);
 bool MagicCircleHasCasualties(const World &, std::span<const UnitId> roster);
 bool CanDirectSpellCaster(const World &, UnitId caster);
+bool IsShamanSchool(MagicSchool);
+Tick MagicCycleTicks(const World &);
 int32_t AvailableMana(const World &, UnitId);
 int32_t SpellAvailableMana(const World &, UnitId, SpellKind);
 bool CanTargetSpell(const World &, UnitId caster, RegimentId target, SpellKind);

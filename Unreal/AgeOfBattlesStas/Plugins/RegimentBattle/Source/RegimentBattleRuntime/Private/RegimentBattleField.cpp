@@ -1652,6 +1652,7 @@ struct FRegimentBattleSession
     std::optional<battle::Command> SpellDestinationTarget;
     FRegimentSpellTargetCamera SpellTargetCamera;
     float SpellTargetWheel = 0.f;
+    FVector2D SpellTargetMovement = FVector2D::ZeroVector;
     TOptional<battle::Vec3> DragAnchor;
     battle::MovementPace Pace = battle::MovementPace::Walk;
     double NextFieldRefresh = 0.0;
@@ -4991,7 +4992,7 @@ bool ARegimentBattleField::IsGeneralOrderOverview() const
 
 bool ARegimentBattleField::IsOfficerTacticalOverview() const
 {
-    return PreparedSpell.IsSet() || IsGeneralOrderOverview();
+    return IsGeneralOrderOverview() || (PreparedSpell && Session && !Session->SpellTargetCamera.IsAtPersonalView());
 }
 
 void ARegimentBattleField::CancelOfficerTarget()
@@ -5600,6 +5601,7 @@ void ARegimentBattleField::RefreshRegimentCards()
         Card.Id = CardId;
         Card.Command = RegimentOfficerOrders::MagicPickerNode(Unit->id);
         Card.bMagic = true;
+        Card.bShaman = battle::IsShamanSchool(Officer.magic_school);
         const auto Pool = battle::PreviewSpellCast(World, Unit->id, battle::SpellsForSchool(Officer.magic_school).front());
         Card.Mana = Pool.mana;
         Card.ManaCap = Pool.mana_cap;
@@ -5675,12 +5677,35 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         const auto MarkFormation = [&](const battle::RegimentState& Unit, ERegimentFieldLineKind Kind)
         {
             const auto Size = battle::Footprint(Unit);
-            const auto HalfDepth = battle::Forward(Unit.pose.yaw) * FMath::Max(.6f, Size.depth_m * .5f);
-            const auto HalfWidth = battle::Right(Unit.pose.yaw) * FMath::Max(.6f, Size.width_m * .5f);
+            const auto Forward = battle::Forward(Unit.pose.yaw);
+            const auto Right = battle::Right(Unit.pose.yaw);
+            auto Center = Unit.pose.position;
+            float Depth = FMath::Max(.6f, Size.depth_m * .5f);
+            float Width = FMath::Max(.6f, Size.width_m * .5f);
+            if (Kind == ERegimentFieldLineKind::OrderTarget)
+            {
+                FBox2D Occupied(ForceInit);
+                for (const auto Id : Unit.units)
+                    if (const auto* Figure = battle::FindUnit(World, Id); Figure && Figure->alive && !Figure->skirmisher)
+                    {
+                        const auto Offset = Figure->pose.position - Center;
+                        Occupied += FVector2D(battle::Dot(Offset, Forward), battle::Dot(Offset, Right));
+                    }
+                if (Occupied.bIsValid)
+                {
+                    const auto Midpoint = Occupied.GetCenter();
+                    Center = Center + Forward * float(Midpoint.X) + Right * float(Midpoint.Y);
+                    const auto Extent = Occupied.GetExtent();
+                    Depth = float(Extent.X) + .6f;
+                    Width = float(Extent.Y) + .6f;
+                }
+            }
+            const auto HalfDepth = Forward * Depth;
+            const auto HalfWidth = Right * Width;
             for (float Sign : {-1.f, 1.f})
             {
-                const auto Front = Unit.pose.position + HalfDepth * Sign;
-                const auto Flank = Unit.pose.position + HalfWidth * Sign;
+                const auto Front = Center + HalfDepth * Sign;
+                const auto Flank = Center + HalfWidth * Sign;
                 Session->FieldLines.Add({GroundAt(Front - HalfWidth), GroundAt(Front + HalfWidth), Kind});
                 Session->FieldLines.Add({GroundAt(Flank - HalfDepth), GroundAt(Flank + HalfDepth), Kind});
             }
@@ -6362,6 +6387,11 @@ void ARegimentBattleField::SelectOfficerSpell(battle::SpellKind Spell)
 
     if (OfficerCommandsOpen())
         OfficerInput.ToggleCommands(false);
+    if (const auto* Controller = GetWorld()->GetFirstPlayerController(); Controller && OfficerCamera.IsValid())
+    {
+        const auto Current = PlayerPresentationCamera(Controller, false);
+        Session->SpellTargetCamera.Begin({Current.Location, Current.Rotation, Current.FieldOfView});
+    }
     PreparedSpell = Spell;
     OfficerHudState.PreparedMagic = MagicSpellName(Spell);
     UpdatePreparedMagic();
@@ -6505,25 +6535,30 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
             PreparedRangeExtraMana);
     else if (TacticalController)
     {
-        FVector ViewOrigin, RayOrigin, Ray;
-        FRotator ViewRotation;
-        TacticalController->GetPlayerViewPoint(ViewOrigin, ViewRotation);
-        // The controller can still be rendering the officer view when the spell is selected.
-        if (!FMath::IsNearlyEqual(ViewRotation.Pitch, -90.0, 2.0) ||
-            !TacticalController->DeprojectMousePositionToWorld(RayOrigin, Ray))
+        FVector RayOrigin, Ray;
+        if (!TacticalController->DeprojectMousePositionToWorld(RayOrigin, Ray))
             return false;
 
+        const auto Current = PlayerPresentationCamera(TacticalController, false);
+        const FRegimentView View{Current.Location, Current.Rotation, Current.FieldOfView};
         const auto Origin = GetBattleOrigin();
         const auto& Earthworks = Session->PalaepaphosEarthworks;
-        if (const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, World.scenario.hill,
-            {Earthworks.GetData(), size_t(Earthworks.Num())}))
+        const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, World.scenario.hill,
+            {Earthworks.GetData(), size_t(Earthworks.Num())});
+        const auto* Figure = Session->SpellDestinationTarget ? nullptr : RegimentSpellTargetFigureRay(
+            World, Spell, RayOrigin, Ray, Ground,
+            [&](battle::Vec3 Point) { return Session->WorldLocation(Point, Origin); });
+        if (Figure)
+            Target = RegimentTacticalSpellTarget(World, *Caster, Spell, Figure->pose.position, 0.f, 0,
+                Boost, PreparedPowerExtraMana, PreparedRangeExtraMana, Figure->id);
+        else if (Ground)
         {
             const auto Field = Mission->GetPreset().Field;
             const auto Bounds = World.scenario.field_bounds.value_or(
                 battle::TerrainFieldBounds{Field.HalfWidth(), Field.HalfHeight()});
             int32 Width = 0, Height = 0;
             TacticalController->GetViewportSize(Width, Height);
-            if (const auto Cursor = RegimentOrderOverviewCursor(*Ground, Origin, Bounds, ViewOrigin.Z, Width))
+            if (const auto Cursor = RegimentSpellTargetCursor(*Ground, Origin, Bounds, View, Width))
             {
                 const battle::Vec3 Point{float(Cursor->X), float(Cursor->Y), 0.f};
                 if (Session->SpellDestinationTarget)
@@ -6534,8 +6569,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
                         ? RegimentSiegePresentation::PointedSegment(World, Origin, RayOrigin, Ray) : 0;
                     constexpr double PickPixels = 5.0;
                     const float Radius = float(FMath::Clamp(
-                        PickPixels * 2.0 * (ViewOrigin.Z - Ground->Z) / (CentimetersPerMeter * FMath::Max(1, Width)),
-                        .7, 3.0));
+                        PickPixels * RegimentSpellTargetMetersPerPixel(*Ground, View, Width), .7, 3.0));
                     Target = RegimentTacticalSpellTarget(World, *Caster, Spell, Point, Radius, Segment,
                         Boost, PreparedPowerExtraMana, PreparedRangeExtraMana);
                 }
@@ -6564,19 +6598,16 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
     return true;
 }
 
-void ARegimentBattleField::RefreshMagicPicker(ERegimentMagicPicker Mode)
+void ARegimentBattleField::RefreshMagicPicker(ERegimentMagicPicker Mode, bool bSkipSingleSchool)
 {
     auto& State = OfficerHudState;
-    State.MagicPicker = Mode;
     ++State.MagicPickerRevision;
     State.MagicPickerEntries.Reset();
     MagicPickerSchools.Reset();
     MagicPickerSpells.Reset();
     const auto& World = Session->Simulation;
-    if (Mode == ERegimentMagicPicker::Schools)
+    if (Mode != ERegimentMagicPicker::Recent)
     {
-        State.MagicPickerTitle = State.bMagicCircle
-            ? MagicCircleName(ControlledMagicSchool(World)) : LOCTEXT("ChooseMagicSchool", "Школы магии");
         const auto AddSchool = [&](battle::UnitId Id)
         {
             const auto School = UnitMagicSchool(World, Id);
@@ -6589,9 +6620,23 @@ void ARegimentBattleField::RefreshMagicPicker(ERegimentMagicPicker Mode)
         AddSchool(World.controlled);
         for (const auto Member : battle::MagicCircleRoster(World, World.controlled))
             AddSchool(Member);
+    }
+    if (Mode == ERegimentMagicPicker::Schools && bSkipSingleSchool && MagicPickerSchools.Num() == 1)
+    {
+        SelectedMagicSchool = MagicPickerSchools[0];
+        State.MagicPage = 0;
+        Mode = ERegimentMagicPicker::Spells;
+    }
+    State.MagicPicker = Mode;
+    State.bMagicPickerCanGoBack = Mode == ERegimentMagicPicker::Spells && MagicPickerSchools.Num() > 1;
+    if (Mode == ERegimentMagicPicker::Schools)
+    {
+        State.MagicPickerTitle = State.bMagicCircle
+            ? MagicCircleName(ControlledMagicSchool(World)) : LOCTEXT("ChooseMagicSchool", "Школы магии");
         return;
     }
 
+    State.MagicPickerEntries.Reset();
     const auto School = SelectedMagicSchool.Get(ControlledMagicSchool(World));
     State.MagicPickerTitle = Mode == ERegimentMagicPicker::Recent
         ? LOCTEXT("RecentMagic", "Недавние заклинания") : MagicSchoolName(School);
@@ -6645,7 +6690,7 @@ void ARegimentBattleField::ToggleMagicPicker(bool bRecent)
         OfficerInput.ToggleCommands(false);
     ClearPreparedMagic();
     ClearOfficerDirectInput();
-    RefreshMagicPicker(bRecent ? ERegimentMagicPicker::Recent : ERegimentMagicPicker::Schools);
+    RefreshMagicPicker(bRecent ? ERegimentMagicPicker::Recent : ERegimentMagicPicker::Schools, !bRecent);
     SetOfficerMouseCapture(false);
 }
 
@@ -6687,7 +6732,7 @@ void ARegimentBattleField::ChooseMagicPickerEntry(int32 Index)
 
 void ARegimentBattleField::BackMagicPicker()
 {
-    if (Session && OfficerHudState.MagicPicker == ERegimentMagicPicker::Spells)
+    if (Session && OfficerHudState.bMagicPickerCanGoBack)
         RefreshMagicPicker(ERegimentMagicPicker::Schools);
     else
         CloseMagicPicker();
@@ -6698,6 +6743,7 @@ void ARegimentBattleField::CloseMagicPicker()
     if (OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed)
         return;
     OfficerHudState.MagicPicker = ERegimentMagicPicker::Closed;
+    OfficerHudState.bMagicPickerCanGoBack = false;
     ++OfficerHudState.MagicPickerRevision;
     OfficerHudState.MagicPickerEntries.Reset();
     MagicPickerSchools.Reset();
@@ -6715,6 +6761,7 @@ void ARegimentBattleField::ClearPreparedMagic()
         Session->SpellDestinationTarget.reset();
         Session->SpellTargetCamera.Reset();
         Session->SpellTargetWheel = 0.f;
+        Session->SpellTargetMovement = FVector2D::ZeroVector;
     }
     PreparedPowerExtraMana = 0;
     PreparedRangeExtraMana = 0;
@@ -6842,6 +6889,11 @@ void ARegimentBattleField::ProcessOfficerInput()
     if (PreparedSpell)
     {
         Session->SpellTargetWheel = Wheel;
+        using Action = ERegimentOfficerInputAction;
+        const auto& Bindings = RegimentOfficerSettings();
+        const auto Held = [&](Action Key) { return int32(Controller->IsInputKeyDown(Bindings.Key(Key))); };
+        Session->SpellTargetMovement = {double(Held(Action::Forward) - Held(Action::Backward)),
+            double(Held(Action::Right) - Held(Action::Left))};
         const bool bCancel = Controller->WasInputKeyJustPressed(EKeys::Escape) ||
             Controller->WasInputKeyJustPressed(EKeys::RightMouseButton);
         if (bCancel || (Controller->WasInputKeyJustPressed(EKeys::LeftMouseButton) &&
@@ -7532,6 +7584,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         SelectedOfficerRegiment = Regiments.empty() ? 0 : Regiments.front().value;
     }
     const auto* Regiment = battle::FindRegiment(World, {SelectedOfficerRegiment});
+    OfficerHudState.ManaCycleSeconds.Reset();
     if (Mission && Mission->GetPreset().Era.Id == TEXT("magical_medieval"))
     {
         if (PreparedSpell)
@@ -7569,6 +7622,12 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 OfficerHudState.LanternMana = Pool.lantern_mana;
                 OfficerHudState.LanternManaCap = Pool.lantern_mana_cap;
                 OfficerHudState.MagicSchoolStatus = MagicCasterStatus(World, Caster->id);
+                if (battle::IsShamanSchool(School))
+                {
+                    const auto Cycle = battle::MagicCycleTicks(World);
+                    const auto Remaining = Cycle - World.tick % Cycle;
+                    OfficerHudState.ManaCycleSeconds = FMath::CeilToInt(Remaining * FRegimentBattlePlayback::StepSeconds);
+                }
             }
             const bool bSharedMana = OfficerHudState.bMagicCircle && Caster && HasSharedMagicMana(World, Caster->id, School);
             OfficerHudState.ManaPoolName = bSharedMana ? LOCTEXT("SharedMagePool", "Общая мана")
@@ -7915,7 +7974,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     if (auto* Camera = OfficerCamera.Get())
     {
         auto* View = Camera->GetCameraComponent();
-        if (IsOfficerTacticalOverview())
+        if (PreparedSpell || IsGeneralOrderOverview())
         {
             const auto Field = Mission ? Mission->GetPreset().Field : battle::MarchField{};
             const auto Bounds = World.scenario.field_bounds.value_or(battle::TerrainFieldBounds{Field.HalfWidth(), Field.HalfHeight()});
@@ -7929,32 +7988,19 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             if (PreparedSpell)
             {
                 auto& SpellCamera = Session->SpellTargetCamera;
-                const float Wheel = Session->SpellTargetWheel;
+                const bool bWasPersonal = SpellCamera.IsAtPersonalView();
+                TacticalView = SpellCamera.Advance(Overview, Session->SpellTargetWheel,
+                    Session->SpellTargetMovement, DeltaSeconds);
                 Session->SpellTargetWheel = 0.f;
-                if (!FMath::IsNearlyZero(Wheel))
-                {
-                    const auto& Earthworks = Session->PalaepaphosEarthworks;
-                    const double HighestGroundZ = Origin.Z + (Hill ? Hill->height_m * CentimetersPerMeter : 0.) +
-                        (Earthworks.IsEmpty() ? 0. : RegimentPalaepaphosReliefLimitCm);
-                    const auto Current = SpellCamera.View(Overview);
-                    FVector Anchor(Current.Location.X, Current.Location.Y, Origin.Z);
-                    FVector RenderedOrigin, RayOrigin, Ray;
-                    FRotator RenderedRotation;
-                    Controller->GetPlayerViewPoint(RenderedOrigin, RenderedRotation);
-                    if (FMath::IsNearlyEqual(RenderedRotation.Pitch, Current.Rotation.Pitch, .1) &&
-                        Controller->DeprojectMousePositionToWorld(RayOrigin, Ray))
-                        if (const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, Hill,
-                            {Earthworks.GetData(), size_t(Earthworks.Num())});
-                            Ground && RegimentOrderOverviewCursor(*Ground, Origin, Bounds, RenderedOrigin.Z, Width))
-                            Anchor = *Ground;
-                    SpellCamera.Zoom(Overview, Anchor, HighestGroundZ, Wheel);
-                }
-                TacticalView = SpellCamera.View(Overview);
+                bOfficerPresentationDirty |= bWasPersonal != SpellCamera.IsAtPersonalView();
+                if (!SpellCamera.IsAtPersonalView())
+                    TacticalView.Location.Z = FMath::Max(TacticalView.Location.Z,
+                        Session->TerrainZAt(TacticalView.Location, Origin) + 85.);
             }
 
-            View->bOverrideAspectRatioAxisConstraint = true;
+            View->bOverrideAspectRatioAxisConstraint = !PreparedSpell || !Session->SpellTargetCamera.IsAtPersonalView();
             View->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
-            View->SetFieldOfView(RegimentOrderOverviewFov);
+            View->SetFieldOfView(TacticalView.FieldOfView);
             Camera->SetActorLocationAndRotation(TacticalView.Location, TacticalView.Rotation);
             if (auto* Blade = OfficerViewBlade.Get())
                 Blade->SetVisibility(false);

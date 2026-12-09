@@ -1,9 +1,8 @@
 #include "RegimentPalaepaphosGround.h"
 #include "RegimentPalaepaphosEarthworks.h"
+#include "RegimentGeneratedGround.h"
 
 #include "Async/ParallelFor.h"
-#include "Engine/Texture2D.h"
-#include "TextureResource.h"
 
 TArray<FPalaepaphosRoadSection> BuildPalaepaphosApproachTracks(std::span<const battle::Obstacle> Areas)
 {
@@ -174,14 +173,6 @@ uint32 SurfaceHash(uint32 X, uint32 Y)
     Key *= 0x7FEB352Du;
     return Key ^ (Key >> 15);
 }
-
-void FillMip(FTexture2DMipMap& Mip, const FColor* Colors, int32 Width, int32 Height)
-{
-    Mip.BulkData.Lock(LOCK_READ_WRITE);
-    const int64 NumBytes = int64(Width) * Height * sizeof(FColor);
-    FMemory::Memcpy(Mip.BulkData.Realloc(NumBytes), Colors, NumBytes);
-    Mip.BulkData.Unlock();
-}
 }
 
 UTexture2D* BuildRegimentPalaepaphosSurvey(battle::MarchField Field, std::span<const battle::Obstacle> Areas)
@@ -253,40 +244,5 @@ UTexture2D* BuildRegimentPalaepaphosSurvey(battle::MarchField Field, std::span<c
         }
     });
 
-    auto* Texture = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8);
-    if (!Texture)
-        return nullptr;
-    Texture->SRGB = true;
-    Texture->NeverStream = true;
-    Texture->Filter = TF_Trilinear;
-    auto& Mips = Texture->GetPlatformData()->Mips;
-    FillMip(Mips[0], Colors.GetData(), Width, Height);
-    int32 PrevWidth = Width;
-    int32 PrevHeight = Height;
-    while (PrevWidth > 1 || PrevHeight > 1)
-    {
-        const int32 MipWidth = FMath::Max(1, PrevWidth / 2);
-        const int32 MipHeight = FMath::Max(1, PrevHeight / 2);
-        for (int32 Row = 0; Row < MipHeight; ++Row)
-        {
-            const int32 RowA = 2 * Row * PrevWidth;
-            const int32 RowB = FMath::Min(2 * Row + 1, PrevHeight - 1) * PrevWidth;
-            for (int32 Column = 0; Column < MipWidth; ++Column)
-            {
-                const int32 A = 2 * Column;
-                const int32 B = FMath::Min(A + 1, PrevWidth - 1);
-                const FColor C0 = Colors[RowA + A], C1 = Colors[RowA + B];
-                const FColor C2 = Colors[RowB + A], C3 = Colors[RowB + B];
-                Colors[Row * MipWidth + Column] = FColor((int32(C0.R) + C1.R + C2.R + C3.R + 2) / 4,
-                    (int32(C0.G) + C1.G + C2.G + C3.G + 2) / 4, (int32(C0.B) + C1.B + C2.B + C3.B + 2) / 4);
-            }
-        }
-        auto* Mip = new FTexture2DMipMap(MipWidth, MipHeight, 1);
-        Mips.Add(Mip);
-        FillMip(*Mip, Colors.GetData(), MipWidth, MipHeight);
-        PrevWidth = MipWidth;
-        PrevHeight = MipHeight;
-    }
-    Texture->UpdateResource();
-    return Texture;
+    return MakeRegimentGroundAtlas(Width, Height, Colors);
 }

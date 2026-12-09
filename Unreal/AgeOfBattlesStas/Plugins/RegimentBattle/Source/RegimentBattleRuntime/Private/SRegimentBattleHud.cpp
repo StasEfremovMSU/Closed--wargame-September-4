@@ -1552,7 +1552,7 @@ public:
                         [
                             SNew(SBox).Visibility_Lambda([WeakField = Field]
                             {
-                                return OfficerState(WeakField).MagicPicker == ERegimentMagicPicker::Spells
+                                return OfficerState(WeakField).bMagicPickerCanGoBack
                                     ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
                             [
@@ -1772,8 +1772,15 @@ FText LanternReserveText(int32 Mana, int32 Capacity)
         : LOCTEXT("SoulLanternsReserve", "Фонари душ {0}/{1}"), FText::AsNumber(Mana), FText::AsNumber(Capacity));
 }
 
+FText ShamanManaText(int32 Mana)
+{
+    return FText::Format(LOCTEXT("ShamanPersonalMana", "Личная мана {0}"), FText::AsNumber(Mana));
+}
+
 FText ManaReserveText(const FRegimentFieldCard& Card)
 {
+    if (Card.bShaman)
+        return ShamanManaText(Card.Mana);
     const auto Total = FText::Format(LOCTEXT("MagicManaReserve", "Мана {0}/{1}"),
         FText::AsNumber(Card.Mana), FText::AsNumber(Card.ManaCap));
     const auto Lanterns = LanternReserveText(Card.LanternMana, Card.LanternManaCap);
@@ -1793,7 +1800,11 @@ TSharedRef<SWidget> MakeMagicManaPool(TWeakObjectPtr<ARegimentBattleField> Field
             SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight()
             [
-                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).ManaPoolName; })
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& State = OfficerState(Field);
+                    return State.ManaCycleSeconds ? ShamanManaText(State.Mana) : State.ManaPoolName;
+                })
                 .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 1)
@@ -1801,6 +1812,9 @@ TSharedRef<SWidget> MakeMagicManaPool(TWeakObjectPtr<ARegimentBattleField> Field
                 SNew(STextBlock).Text_Lambda([Field]
                 {
                     const auto& State = OfficerState(Field);
+                    if (State.ManaCycleSeconds)
+                        return FText::Format(LOCTEXT("ShamanManaCycle", "До следующего цикла · {0} с"),
+                            FText::AsNumber(*State.ManaCycleSeconds));
                     return FText::Format(LOCTEXT("MagicManaFraction", "{0}/{1}"),
                         FText::AsNumber(State.Mana), FText::AsNumber(State.ManaCap));
                 }).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 21))
@@ -1961,9 +1975,9 @@ TSharedRef<SWidget> MakeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
     const auto TogglePicker = [Field](bool bRecent)
     {
         return MakeMagicControl(bRecent ? LOCTEXT("MagicRecentAction", "U · Недавние")
-            : LOCTEXT("MagicSchoolsAction", "СКМ · Школы"),
+            : LOCTEXT("MagicSchoolsAction", "СКМ · Книга"),
             bRecent ? LOCTEXT("MagicRecentHelp", "Недавно применённые заклинания · U")
-                    : LOCTEXT("MagicSchoolsHelp", "Список школ магии · средняя кнопка мыши"),
+                    : LOCTEXT("MagicSchoolsHelp", "Открыть книгу заклинаний · средняя кнопка мыши"),
             FOnClicked::CreateLambda([Field, bRecent]
             {
                 if (auto* Battle = Field.Get())
@@ -3560,7 +3574,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             ]
         ]
         + SOverlay::Slot()[SNew(SRegimentMagicCooldownOverlay).Field(Field)]
-        + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+        + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(12, 108, 12, 0)
         [
             MakeMagicCastResult(Field)
         ]
@@ -3590,6 +3604,11 @@ bool FRegimentSoulLanternHudTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A single member's mana panel shows one lantern"),
         LanternReserveText(1, 1).ToString().Contains(TEXT("1/1")));
     TestTrue(TEXT("Other schools have no lantern row"), LanternReserveText(0, 0).IsEmpty());
+    Card.bShaman = true;
+    Card.Mana = 6;
+    const auto ShamanReserve = ManaReserveText(Card).ToString();
+    TestTrue(TEXT("A totem shaman's card shows current personal mana without a capacity"),
+        ShamanReserve.Contains(TEXT("6")) && !ShamanReserve.Contains(TEXT("/")));
     return true;
 }
 #endif

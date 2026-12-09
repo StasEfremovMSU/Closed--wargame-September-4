@@ -759,6 +759,142 @@ TEST_CASE("combat.magic_book_totem_uses_six_sided_roll") {
     CHECK(world.magic_effects.front().expires_tick > world.tick);
 }
 
+TEST_CASE("combat.magic_shaman_success_spends_only_personal_cast_cost_until_next_cycle") {
+    auto scenario = test::Duel(2);
+    scenario.officers = {{{1}, {1}, 1}, {{2}, {2}, 1}, {{3}, {3}, 1}};
+    scenario.officers[0].magic_school = MagicSchool::Tiger;
+    scenario.officers[1].magic_school = MagicSchool::Wolf;
+    scenario.officers[2].magic_school = MagicSchool::Aurochs;
+    auto built = CreateWorld(scenario, 41);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.regiment = {1};
+    cast.spell = SpellKind::BookTigerCatEyes;
+    FlatNavigationService nav;
+    const auto queue = [&](uint64_t id) {
+        const CommandEnvelope input{world.tick, id, cast};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+
+    CHECK(PreviewSpellCast(world, {1}, cast.spell).mana_cap == 6);
+    CHECK(AvailableMana(world, {1}) == 6);
+    CHECK(AvailableMana(world, {2}) == 6);
+    CHECK(AvailableMana(world, {3}) == 6);
+    queue(1);
+    REQUIRE(world.magic_casts.size() == 1);
+    while (world.tick < 20)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.magic_casts.front().last_succeeded);
+    CHECK(AvailableMana(world, {1}) == 3);
+    CHECK(AvailableMana(world, {2}) == 6);
+    CHECK(AvailableMana(world, {3}) == 6);
+    while (world.tick < 140)
+        REQUIRE(Step(world, {}, {}, nav));
+    queue(2);
+    while (world.tick < 160)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.magic_casts.front().last_succeeded);
+    CHECK(AvailableMana(world, {1}) == 0);
+    while (world.tick < 200)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 6);
+}
+
+TEST_CASE("combat.magic_shaman_interruption_keeps_movement_and_unlocks_casting_on_refresh") {
+    auto scenario = test::Duel(2);
+    scenario.rules.magic_cycle_seconds = 2;
+    scenario.officers = {{{1}, {1}, 1}};
+    scenario.officers[0].magic_school = MagicSchool::Tiger;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.regiment = {2};
+    cast.spell = SpellKind::BookTigerCatEyes;
+    FlatNavigationService nav;
+    const auto queue = [&](uint64_t id, const Command &command) {
+        const CommandEnvelope input{world.tick, id, command};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+    queue(1, cast);
+    CHECK(world.magic_casts.empty());
+    CHECK(AvailableMana(world, {1}) == 6);
+    cast.regiment = {1};
+    queue(2, cast);
+    REQUIRE(world.magic_casts.size() == 1);
+    REQUIRE(ReleaseControl(world, {1}) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(std::ranges::any_of(world.events, [](const auto &event) {
+        return event.kind == EventKind::SpellResolved && event.reason == "spell cancelled";
+    }));
+    CHECK(AvailableMana(world, {1}) == 0);
+
+    test::TempDir temp;
+    const auto path = temp.path / "shaman-cancelled-cast.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    const auto restored = io::LoadSnapshot(path);
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value.state) == StateHash(world));
+    CHECK(AvailableMana(restored.value.state, {1}) == 0);
+
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    queue(3, cast);
+    CHECK(world.magic_casts.front().due_tick == 0);
+    Command move{};
+    move.kind = CommandKind::MoveControlledUnit;
+    move.unit = {1};
+    move.velocity = {0.f, 2.f, 0.f};
+    const auto start_y = FindUnit(world, {1})->pose.position.y;
+    queue(4, move);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindUnit(world, {1})->pose.position.y > start_y);
+    while (world.tick < 39)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 0);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 6);
+    queue(5, cast);
+    CHECK(world.magic_casts.front().due_tick == 60);
+}
+
+TEST_CASE("combat.magic_shaman_failed_cast_on_boundary_exhausts_the_new_cycle") {
+    auto scenario = test::Duel(2);
+    scenario.rules.magic_cycle_seconds = 2;
+    scenario.officers = {{{1}, {1}, 1}};
+    scenario.officers[0].magic_school = MagicSchool::Tiger;
+    auto built = CreateWorld(scenario, 8);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    FlatNavigationService nav;
+    while (world.tick < 20)
+        REQUIRE(Step(world, {}, {}, nav));
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.regiment = {1};
+    cast.spell = SpellKind::BookTigerCatEyes;
+    const CommandEnvelope input{20, 1, cast};
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    REQUIRE(world.magic_casts.size() == 1);
+    while (world.tick < 40)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(world.magic_casts.front().last_roll == 1);
+    CHECK_FALSE(world.magic_casts.front().last_succeeded);
+    CHECK(AvailableMana(world, {1}) == 0);
+    CHECK(PreviewSpellCast(world, {1}, cast.spell).ready_tick == 80);
+    while (world.tick < 80)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 6);
+}
+
 TEST_CASE("combat.magic_book_death_circle_shares_mana_and_needs_five_casters") {
     auto scenario = test::Duel(5);
     for (uint64_t id = 1; id <= 5; ++id) {

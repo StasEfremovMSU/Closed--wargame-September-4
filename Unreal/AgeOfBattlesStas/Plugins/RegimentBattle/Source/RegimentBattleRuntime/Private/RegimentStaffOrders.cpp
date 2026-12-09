@@ -147,6 +147,7 @@ FText RegimentExecution(const battle::World& World, const cmd::CommandTask& Task
         case battle::RegimentFireStatus::OutsideArc: return LOCTEXT("FireOutsideArc", "цель вне сектора огня");
         case battle::RegimentFireStatus::TerrainObstruction: return LOCTEXT("FireTerrain", "местность перекрывает огонь");
         case battle::RegimentFireStatus::FriendlyObstruction: return LOCTEXT("FireFriendly", "свои перекрывают огонь");
+        case battle::RegimentFireStatus::MeleeObstruction: return LOCTEXT("FireMelee", "рукопашная мешает открыть огонь");
         case battle::RegimentFireStatus::Ceased: return LOCTEXT("FireCeased", "огонь прекращён");
         case battle::RegimentFireStatus::Waiting: return LOCTEXT("FireWaiting", "готовится открыть огонь");
         default: return LOCTEXT("FocusAssigned", "держит назначенную цель под огнём");

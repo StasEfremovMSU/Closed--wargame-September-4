@@ -821,6 +821,11 @@
           "archetype": "russian_jaegers",
           "role": "archers",
           "detaches_skirmishers": true
+        },
+        "russian_jaegers_skirmish": {
+          "archetype": "russian_jaegers",
+          "role": "archers",
+          "loose": true
         }
       }
     },

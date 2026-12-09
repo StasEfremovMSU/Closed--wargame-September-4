@@ -68,6 +68,36 @@ TEST_CASE("combat.fire_designation_holds_position_and_waits_for_a_clear_line_to_
     CHECK(friendly.pose.position == position);
 }
 
+TEST_CASE("combat.fire_status_reports_melee_when_only_the_in_range_files_have_a_contested_target") {
+    auto scenario = FireOrderScenario();
+    scenario.rules.local_melee = true;
+    scenario.units[1].archer = true;
+    scenario.units[1].weapon = scenario.units[0].weapon;
+    scenario.units[1].ammunition = scenario.units[0].ammunition;
+    auto contact = scenario.regiments[0];
+    contact.id = {4};
+    contact.pose.position = {30.f, 6.f, 0.f};
+    scenario.regiments.push_back(contact);
+    UnitSpec ally;
+    ally.id = {6};
+    ally.regiment = contact.id;
+    ally.pose = contact.pose;
+    scenario.units.push_back(ally);
+
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    FindUnit(world, {1})->pose.position = {15.f, 5.f, 0.f};
+    FindUnit(world, {2})->pose.position = {-60.f, 5.f, 0.f};
+    auto &recipient = *FindRegiment(world, {1});
+    recipient.manual_fire_control = true;
+    recipient.fire_directive = {RegimentFireMode::TargetRegiment, {3}};
+
+    CHECK(AssessRegimentFireDirective(world, {1}) == RegimentFireStatus::MeleeObstruction);
+    FindUnit(world, {6})->pose.position.y += 15.f;
+    CHECK(AssessRegimentFireDirective(world, {1}) == RegimentFireStatus::Ready);
+}
+
 TEST_CASE("combat.cease_fire_and_at_will_keep_the_designated_target_until_resuming_initiative") {
     auto created = CreateWorld(FireOrderScenario(), 41);
     REQUIRE(created);

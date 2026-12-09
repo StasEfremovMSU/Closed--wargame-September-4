@@ -592,6 +592,8 @@ inline void to_json(nlohmann::json &j, const UnitState &u) {
         j["magic_mana_adjustment"] = u.magic_mana_adjustment;
     if (u.soul_lantern_spent_cycle)
         j["soul_lantern_spent_cycle"] = u.soul_lantern_spent_cycle;
+    if (u.shaman_mana_spent_cycle)
+        j["shaman_mana_spent_cycle"] = u.shaman_mana_spent_cycle;
     if (u.fallen_magic_tick)
         j["fallen_magic_tick"] = u.fallen_magic_tick;
     j["control"] = u.control;
@@ -638,6 +640,9 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     u.alive = j.value("alive", defaults.alive);
     u.magic_mana_adjustment = j.value("magic_mana_adjustment", int64_t{0});
     u.soul_lantern_spent_cycle = j.value("soul_lantern_spent_cycle", Tick{0});
+    u.shaman_mana_spent_cycle = 0;
+    if (const auto cycle = j.find("shaman_mana_spent_cycle"); cycle != j.end())
+        u.shaman_mana_spent_cycle = ReadJsonUnsigned(*cycle, std::numeric_limits<Tick>::max(), "invalid shaman mana cycle");
     u.fallen_magic_tick = 0;
     if (const auto tick = j.find("fallen_magic_tick"); tick != j.end())
         u.fallen_magic_tick = ReadJsonUnsigned(*tick, std::numeric_limits<Tick>::max(), "invalid fallen tick");

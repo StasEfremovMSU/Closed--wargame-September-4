@@ -476,6 +476,10 @@ bool HasSpellSchool(const World &w, UnitId caster, SpellKind spell) {
     return spec && CasterSchool(w, caster) == spec->school;
 }
 
+bool IsShamanSchool(MagicSchool school) {
+    return school == MagicSchool::Wolf || school == MagicSchool::Tiger || school == MagicSchool::Aurochs;
+}
+
 Tick MagicCycleTicks(const World &w) {
     return Tick(w.scenario.rules.magic_cycle_seconds) * 20;
 }
@@ -506,7 +510,8 @@ SpellCastPreview PreviewSpellCast(const World &w, UnitId caster_id, SpellKind sp
     const bool circle = !members.empty();
     const auto lanterns = LanternReserve(w, *caster, members, w.tick);
     preview.mana = int32_t(std::min<int64_t>(StableManaCap, StablePoolMana(w, *caster, members, w.tick))) + lanterns.mana;
-    preview.mana_cap = spec->school == MagicSchool::Crown ? 0 : StableManaCap + lanterns.capacity;
+    preview.mana_cap = spec->school == MagicSchool::Crown ? 0 :
+        IsShamanSchool(spec->school) ? ShamanManaPerCycle : StableManaCap + lanterns.capacity;
     preview.lantern_mana = lanterns.mana;
     preview.lantern_mana_cap = lanterns.capacity;
     preview.mana_cost = CastManaCost(w, *caster, *spec);
@@ -683,7 +688,14 @@ void ResolveMagicCasts(World &w) {
         cast.last_threshold = 0;
         cast.last_roll_is_resistance = cast.last_succeeded = false;
         const auto affected = cancelled ? UnitId{} : ResolveWithReactions(w,cast,*caster,target,corpse);
-        w.events.push_back({{w.next_event_id++}, w.tick + 1, EventKind::SpellResolved,
+        const Tick resolved_tick = w.tick + 1;
+        if (!cast.last_succeeded && caster && IsShamanSchool(CasterSchool(w, cast.caster))) {
+            ExhaustShamanMana(w, *caster, resolved_tick);
+            const Tick cycle_ticks = MagicCycleTicks(w);
+            cast.ready_tick = resolved_tick + std::min(cycle_ticks - resolved_tick % cycle_ticks,
+                                                       UINT64_MAX - resolved_tick);
+        }
+        w.events.push_back({{w.next_event_id++}, resolved_tick, EventKind::SpellResolved,
                             cast.caster, affected, cast.target, float(cast.last_roll),
                             cancelled ? "spell cancelled" : cast.last_succeeded ? "spell succeeded" : "spell failed",
                             cast.due_tick, cast.last_succeeded});

@@ -86,15 +86,6 @@ std::optional<battle::RegimentFollowPosition> IntendedFollow(const battle::World
     return Regiment.following_officer == Officer ? std::optional(Regiment.follow_position) : std::nullopt;
 }
 
-float DistanceToFormation(battle::Vec3 Point, const battle::RegimentState& Regiment)
-{
-    const auto Size = battle::Footprint(Regiment);
-    const auto Offset = Point - Regiment.pose.position;
-    const float Ahead = std::abs(battle::Dot(Offset, battle::Forward(Regiment.pose.yaw)));
-    const float Aside = std::abs(battle::Dot(Offset, battle::Right(Regiment.pose.yaw)));
-    return std::hypot(std::max(0.f, Ahead - Size.depth_m * .5f), std::max(0.f, Aside - Size.width_m * .5f));
-}
-
 float SightRadius(const battle::World& World, battle::OfficerId Officer)
 {
     if (World.command_state)
@@ -419,42 +410,45 @@ bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer
     });
 }
 
-battle::RegimentId PointedEnemy(const battle::World& World, battle::Vec3 Cursor, bool bFleeingOnly, bool bDetachedScreen)
+static std::optional<FEnemyOrderPick> PointedEnemyOnGround(const battle::World& World, battle::Vec3 Cursor,
+    bool bFleeingOnly, bool bDetachedScreen)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
     const auto* Record = Officer ? OfficerRecord(World, Officer->id) : nullptr;
     if (!Record || !battle::Finite(Cursor))
         return {};
     const auto Radius = SightRadius(World, Record->id);
-    battle::RegimentId Best;
+    const auto Team = battle::UnitTeam(World, *Officer);
+    std::optional<FEnemyOrderPick> Best;
     float BestCursor = CursorRegimentReach;
     float BestSight = Radius;
-    const auto Consider = [&](battle::RegimentId Id, battle::Vec3 Position, float CursorDistance)
+    for (const auto& Unit : World.units)
     {
-        const auto Distance = battle::Distance(Officer->pose.position, Position);
-        if (CursorDistance <= BestCursor && Distance <= Radius &&
-            (!Best || std::tuple(CursorDistance, Distance, Id.value) < std::tuple(BestCursor, BestSight, Best.value)) &&
-            HasSight(World, Officer->pose.position, Position))
-        {
-            Best = Id;
-            BestCursor = CursorDistance;
-            BestSight = Distance;
-        }
-    };
-    for (const auto& Regiment : World.regiments)
-    {
-        if (Regiment.team == battle::UnitTeam(World, *Officer) || (bFleeingOnly && !Regiment.panic))
+        if (!Unit.alive || !Unit.regiment || Unit.skirmisher != bDetachedScreen)
             continue;
-        if (bDetachedScreen)
-        {
-            for (const auto Id : Regiment.units)
-                if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive && Unit->skirmisher)
-                    Consider(Regiment.id, Unit->pose.position, battle::Distance(Cursor, Unit->pose.position));
-        }
-        else if (HasLivingUnit(World, Regiment))
-            Consider(Regiment.id, Regiment.pose.position, DistanceToFormation(Cursor, Regiment));
+        const auto Offset = Cursor - Unit.pose.position;
+        const auto CursorDistance = std::hypot(Offset.x, Offset.y);
+        if (CursorDistance > BestCursor)
+            continue;
+        const auto Distance = battle::Distance(Officer->pose.position, Unit.pose.position);
+        if (Distance > Radius || (Best && std::tuple(CursorDistance, Distance, Unit.regiment.value, Unit.id.value) >=
+            std::tuple(BestCursor, BestSight, Best->Regiment.value, Best->Unit.value)))
+            continue;
+        const auto* Regiment = battle::FindRegiment(World, Unit.regiment);
+        if (!Regiment || Regiment->team == Team || (bFleeingOnly && !Regiment->panic) ||
+            !HasSight(World, Officer->pose.position, Unit.pose.position))
+            continue;
+        Best = FEnemyOrderPick{Unit.regiment, Unit.id, Unit.pose.position};
+        BestCursor = CursorDistance;
+        BestSight = Distance;
     }
     return Best;
+}
+
+battle::RegimentId PointedEnemy(const battle::World& World, battle::Vec3 Cursor, bool bFleeingOnly, bool bDetachedScreen)
+{
+    const auto Pick = PointedEnemyOnGround(World, Cursor, bFleeingOnly, bDetachedScreen);
+    return Pick ? Pick->Regiment : battle::RegimentId{};
 }
 
 void FPlayerOrderJournal::Observe(const battle::World& World)
@@ -579,6 +573,7 @@ FText DescribeFireActivity(const battle::World& World, const battle::RegimentSta
     case Status::OutsideArc: Activity = LOCTEXT("FireStatusOutsideArc", "Цель вне сектора огня"); break;
     case Status::TerrainObstruction: Activity = LOCTEXT("FireStatusTerrain", "Местность перекрывает линию огня"); break;
     case Status::FriendlyObstruction: Activity = LOCTEXT("FireStatusFriendly", "Свои перекрывают линию огня"); break;
+    case Status::MeleeObstruction: Activity = LOCTEXT("FireStatusMelee", "Рукопашная мешает открыть огонь"); break;
     case Status::Ready: Activity = LOCTEXT("FireStatusReady", "Цель в секторе огня"); break;
     case Status::NoDesignation: break;
     }
@@ -844,8 +839,7 @@ std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const
     if (Best || !bOverhead || !Ground)
         return Best;
     const battle::Vec3 Point{float(Ground->X), float(Ground->Y), 0.f};
-    const auto Id = PointedEnemy(World, Point, bFleeingOnly, bDetachedScreen);
-    return Id ? std::optional{FEnemyOrderPick{Id, {}, Point}} : std::nullopt;
+    return PointedEnemyOnGround(World, Point, bFleeingOnly, bDetachedScreen);
 }
 
 static battle::RegimentId ConfirmEnemyPick(const battle::World& World, const battle::UnitState& Officer,

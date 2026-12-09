@@ -25,7 +25,8 @@ struct UnitState : UnitSpec {
     Tick melee_bypass_retry_tick{};
     int8_t melee_bypass_side{};
     Tick kneeling_fire_tick{}; // Scheduled release while the formation-controlled musket is planted.
-    int64_t magic_mana_adjustment{}; // Spend and Grave income relative to the school baseline.
+    int64_t magic_mana_adjustment{}; // Adjustment to the school baseline, or shaman mana spent this cycle.
+    Tick shaman_mana_spent_cycle{}; // One-based cycle associated with the shaman's adjustment.
     Tick soul_lantern_spent_cycle{}; // One-based cycle of the last spent charge, or zero when unused.
     Tick fallen_magic_tick{};
 };

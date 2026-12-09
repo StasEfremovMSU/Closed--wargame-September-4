@@ -567,8 +567,10 @@ class TacticalArchery {
         const bool musket = IsMusket(shooter);
         const bool tactical_contact = world_.scenario.rules.local_melee || world_.scenario.rules.regiment_tactics;
         const bool contested = target && (!siege || tactical_contact) && InContact(*target);
-        if (contested && (require_safe || siege || musket || !world_.scenario.rules.risky_volley))
+        if (contested && (require_safe || siege || musket || !world_.scenario.rules.risky_volley)) {
+            NoteFireObstruction(obstruction, RegimentFireStatus::MeleeObstruction);
             return FireLaneMask::Melee;
+        }
         const Vec3 from = Ground(shooter.pose.position);
         const Vec3 line = Ground(point) - from;
         const float length_squared = Dot(line, line);
@@ -957,8 +959,10 @@ class TacticalArchery {
     RangedAim Pick(const UnitState &shooter, const RegimentState *regiment, int32_t team,
                    uint64_t *checks, RegimentFireStatus *obstruction = nullptr, bool bombard_posts = false) {
         if (InContact(shooter) && (!IsSiegeEngine(shooter.platform) || world_.scenario.rules.local_melee ||
-                                   world_.scenario.rules.regiment_tactics))
+                                   world_.scenario.rules.regiment_tactics)) {
+            NoteFireObstruction(obstruction, RegimentFireStatus::MeleeObstruction);
             return {};
+        }
         const bool directed = UsesDirectedFire(shooter, regiment);
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
         const float range = EffectiveFireRange(world_, shooter,

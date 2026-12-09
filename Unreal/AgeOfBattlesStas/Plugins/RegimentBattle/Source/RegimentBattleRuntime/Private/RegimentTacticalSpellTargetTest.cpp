@@ -40,6 +40,24 @@ bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
     TestTrue(TEXT("A click names the enemy regiment under the cursor"), Enemy && Enemy->regiment.value == 2);
     TestFalse(TEXT("Clicking a friendly regiment does not redirect the spell to an enemy"),
         FireBolt(20.f, 0.f).has_value());
+    const auto FeetAt = [](battle::Vec3 Point) { return FVector(Point.x, Point.y, Point.z) * 100.; };
+    const FVector PersonalEye(0, 0, 165);
+    const auto PointedFigure = RegimentSpellTargetFigureRay(World, battle::SpellKind::FireBolt,
+        PersonalEye, FVector(1., 0., 0.), {}, FeetAt);
+    TestTrue(TEXT("A level personal-view ray picks the foreground body without a ground hit"),
+        PointedFigure && PointedFigure->id == battle::UnitId{2});
+    if (PointedFigure)
+        TestFalse(TEXT("A ray into a friendly figure never redirects an offensive spell through it"),
+            RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::FireBolt, PointedFigure->pose.position,
+                0.f, 0, {}, 0, 0, PointedFigure->id).has_value());
+    const auto EnemyBody = RegimentSpellTargetFigureRay(World, battle::SpellKind::FireBolt,
+        FVector(2500, 0, 165), FVector(1., 0., 0.), {}, FeetAt);
+    if (TestNotNull(TEXT("A body can be picked when the personal view sees no ground behind it"), EnemyBody))
+    {
+        const auto Cast = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::FireBolt,
+            EnemyBody->pose.position, 0.f, 0, {}, 0, 0, EnemyBody->id);
+        TestTrue(TEXT("A ray hit confirms the regiment of that actual figure"), Cast && Cast->regiment.value == 2);
+    }
     const float Range = battle::PreviewSpellCast(World, Caster.id, battle::SpellKind::FireBolt).range_m;
     World.regiments[2].pose.position.x = World.units[3].pose.position.x = Range + 20.f;
     TestFalse(TEXT("Clicking an enemy outside spell range leaves the cast unconfirmed"),
@@ -157,7 +175,7 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
         FMinimalViewInfo Info;
         Info.Location = View.Location;
         Info.Rotation = View.Rotation;
-        Info.FOV = RegimentOrderOverviewFov;
+        Info.FOV = View.FieldOfView;
         FSceneViewProjectionData Projection;
         Projection.ViewOrigin = Info.Location;
         Projection.ViewRotationMatrix = FInverseRotationMatrix(Info.Rotation) * FMatrix(
@@ -189,42 +207,64 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
             Regiment.units.push_back(Unit.id);
         }
         const FVector Target = Origin + FVector(2400, 800, 0);
-        FRegimentSpellTargetCamera Camera;
-        FVector2D Pixel, ZoomedPixel;
-        TestTrue(TEXT("The real regiment projects in the initial view"),
-            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Overview), Pixel));
-        Camera.Zoom(Overview, Target, Origin.Z, 3.);
-        const auto Near = Camera.View(Overview);
-        TestTrue(TEXT("Wheel zoom lowers the top-down camera and survives successive samples"),
-            Near.Location.Z < Overview.Location.Z && Camera.View(Overview).Location.Equals(Near.Location));
-        TestTrue(TEXT("The regiment under the cursor stays under the cursor after zoom"),
-            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Near), ZoomedPixel) &&
-            ZoomedPixel.Equals(Pixel, .01));
-
-        const auto Pick = [&](const FVector2D& Screen)
+        const auto Pick = [&](const FRegimentView& View, const FVector2D& Screen)
         {
             FVector RayOrigin, Direction;
-            FSceneView::DeprojectScreenToWorld(Screen, Rect, ProjectionAt(Near).Inverse(), RayOrigin, Direction);
+            FSceneView::DeprojectScreenToWorld(Screen, Rect, ProjectionAt(View).Inverse(), RayOrigin, Direction);
             const auto Ground = RegimentGroundPoint(RayOrigin, Direction, Origin, {});
-            return Ground ? RegimentOrderOverviewCursor(*Ground, Origin, Field, Near.Location.Z, Rect.Width())
+            return Ground ? RegimentSpellTargetCursor(*Ground, Origin, Field, View, Rect.Width())
                 : TOptional<FVector>();
         };
-        const auto Point = Pick(Pixel);
-        if (!TestTrue(TEXT("The clicked pixel maps to the regiment's true position"), Point &&
-            Point->Equals(FVector(24., 8., 0.), .07)))
-            return false;
         const auto& Caster = World.units.front();
-        const auto Hit = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::FireBolt,
-            {float(Point->X), float(Point->Y), 0.f}, .7f);
-        TestTrue(TEXT("Zoomed clicking selects the actual small or large regiment"), Hit && Hit->regiment == Regiment.id);
+        const FRegimentView PersonalView{Origin + FVector(-200, 400, 290), FRotator(-6, 8, 0), 72.f};
+        FRegimentSpellTargetCamera Camera;
+        Camera.Begin(PersonalView);
+        const auto Initial = Camera.Advance(Overview, 0., {}, 0.1);
+        TestTrue(TEXT("Preparing a spell retains the exact position, orientation and FOV of the personal view"),
+            Initial.Location.Equals(PersonalView.Location) && Initial.Rotation.Equals(PersonalView.Rotation) &&
+            Initial.FieldOfView == PersonalView.FieldOfView);
 
-        const FVector LandingPoint = Origin + FVector(1800, -900, 0);
+        const auto Partial = Camera.Advance(Overview, -1., {}, .016);
+        TestTrue(TEXT("One wheel step starts a gradual pullback without snapping to overview"),
+            Partial.Location.Z > PersonalView.Location.Z && Partial.Location.Z < Overview.Location.Z * .5);
+        const auto Far = Camera.Advance(Overview, -20., {}, 1.);
+        TestTrue(TEXT("The wheel can reach the battlefield overview"), Far.Location.Equals(Overview.Location, 1.));
+
+        for (const auto& View : {Initial, Partial, Far})
+        {
+            FVector2D Pixel;
+            if (!TestTrue(TEXT("The real regiment projects in each targeting view"),
+                FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(View), Pixel)))
+                return false;
+            const auto Point = Pick(View, Pixel);
+            FVector2D PickedPixel;
+            // Unreal deprojects whole pixels. A low grazing ray can move farther along the ground per pixel.
+            if (!TestTrue(TEXT("Each view round-trips the clicked pixel and keeps the selected ground near the figure"),
+                Point && Point->Equals(FVector(24., 8., 0.), .25) &&
+                FSceneView::ProjectWorldToScreen(Origin + *Point * 100., Rect, ProjectionAt(View), PickedPixel) &&
+                PickedPixel.Equals(Pixel, 1.01)))
+                return false;
+            const auto Hit = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::FireBolt,
+                {float(Point->X), float(Point->Y), 0.f}, .7f);
+            TestTrue(TEXT("Clicking in each view selects the actual small or large regiment"),
+                Hit && Hit->regiment == Regiment.id);
+        }
+
+        const auto Panned = Camera.Advance(Overview, 0., {1., 1.}, .12);
+        TestTrue(TEXT("WASD pans the overview along its screen axes without changing height"),
+            Panned.Location.X > Far.Location.X + 1. && Panned.Location.Y < Far.Location.Y - 1. &&
+            FMath::IsNearlyEqual(Panned.Location.Z, Far.Location.Z, 1.));
+        const auto Near = Camera.Advance(Overview, 20., {}, 1.);
+        TestTrue(TEXT("Wheel in returns to the personal altitude and orientation"),
+            FMath::IsNearlyEqual(Near.Location.Z, PersonalView.Location.Z, 1.) &&
+            Near.Rotation.Equals(PersonalView.Rotation, .01));
+        const FVector LandingPoint = Origin + FVector(1800, -550, 0);
         FVector2D LandingPixel;
         TestTrue(TEXT("The destination projects in the same zoomed view"),
-            FSceneView::ProjectWorldToScreen(LandingPoint, Rect, ProjectionAt(Camera.View(Overview)), LandingPixel));
-        const auto Landing = Pick(LandingPixel);
+            FSceneView::ProjectWorldToScreen(LandingPoint, Rect, ProjectionAt(Initial), LandingPixel));
+        const auto Landing = Pick(Initial, LandingPixel);
         if (!TestTrue(TEXT("The next click still picks accurate ground at the zoomed scale"),
-            Landing && Landing->Equals(FVector(18., -9., 0.), .07)))
+            Landing && Landing->Equals(FVector(18., -5.5, 0.), .12)))
             return false;
         const auto Ground = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookFireWall,
             {float(Landing->X), float(Landing->Y), 0.f}, .7f);
@@ -232,13 +272,10 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
             Ground && FMath::IsNearlyEqual(Ground->pose.position.x, float(Landing->X)) &&
             FMath::IsNearlyEqual(Ground->pose.position.y, float(Landing->Y)));
 
-        Camera.Zoom(Overview, Target, Origin.Z, -3.);
-        TestTrue(TEXT("Wheel out returns to the full overview"), Camera.View(Overview).Location.Equals(Overview.Location));
-        Camera.Zoom(Overview, Target, Origin.Z, 40.);
-        TestTrue(TEXT("Extreme zoom still leaves clearance above the terrain"), Camera.View(Overview).Location.Z >= Origin.Z + 400.);
         Camera.Reset();
-        TestTrue(TEXT("Leaving targeting clears zoom for the next prepared spell"),
-            Camera.View(Overview).Location.Equals(Overview.Location));
+        Camera.Begin(PersonalView);
+        TestTrue(TEXT("Leaving targeting clears pan and zoom for the next spell"),
+            Camera.Advance(Overview, 0., {}, .1).Location.Equals(PersonalView.Location));
     }
     return !HasAnyErrors();
 }

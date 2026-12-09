@@ -6,6 +6,7 @@
 #include "RegimentOfficerOrders.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
@@ -52,6 +53,48 @@ battle::World MakeOfficerOrderWorld()
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrdersTest, "RegimentBattle.OfficerOrders.Execution",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDispersedFireTargetTest, "RegimentBattle.OfficerOrders.DispersedFireTarget",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDispersedFireTargetTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    auto World = MakeOfficerOrderWorld();
+    if (!TestTrue(TEXT("The fixture acquires the officer"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
+        return false;
+    auto* Recipient = battle::FindRegiment(World, {1});
+    auto* Dispersed = battle::FindRegiment(World, {3});
+    auto* Shooter = battle::FindUnit(World, {11});
+    auto* Vanguard = battle::FindUnit(World, {30});
+    Shooter->pose.position = {0.f, 0.f, 0.f};
+    Shooter->pose.yaw = 0.f;
+    Shooter->weapon.range = 23.f;
+    Dispersed->pose.position = {90.f, 8.f, 0.f};
+    battle::FindUnit(World, {31})->pose.position = Dispersed->pose.position;
+    Vanguard->pose.position = {15.f, 8.f, 0.f};
+    const FVector TerrainHit(15., 9., 0.);
+    const auto Pick = PointedEnemyRay(World, TerrainHit + FVector(0., 0., 100.), FVector(0., 0., -1.), TerrainHit);
+    if (!TestTrue(TEXT("A ground click beside the visible vanguard designates the distant-center regiment"),
+        Pick && Pick->Regiment == Dispersed->id))
+        return false;
+    const battle::FlatNavigationService Navigation;
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    QueueOrder(World, Navigation, Recipient->id, ERegimentPlayerOrder::Attack, Pick->Point,
+        Pending, Sequence, {}, Pick->Regiment, false, Pick->Unit);
+    if (!TestTrue(TEXT("Confirming the designation queues fire against the actual regiment"),
+        Pending.size() == 1 && Pending[0].command.fire_directive.target == Dispersed->id))
+        return false;
+    Recipient->manual_fire_control = true;
+    Recipient->fire_directive = Pending[0].command.fire_directive;
+    TestTrue(TEXT("The in-range vanguard makes the selected regiment a valid firing target"),
+        battle::AssessRegimentFireDirective(World, Recipient->id) == battle::RegimentFireStatus::Ready);
+    Vanguard->pose.position.x = 26.f;
+    TestTrue(TEXT("Once the last reachable body leaves, the fire status correctly reports out of range"),
+        battle::AssessRegimentFireDirective(World, Recipient->id) == battle::RegimentFireStatus::OutOfRange);
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrderPresentationTest, "RegimentBattle.OfficerOrderPresentation",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

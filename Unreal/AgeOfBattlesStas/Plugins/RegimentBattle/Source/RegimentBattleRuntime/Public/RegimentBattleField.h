@@ -156,6 +156,7 @@ struct FRegimentFieldCard
     int32 LanternMana = 0;
     int32 LanternManaCap = 0;
     bool bMagic = false;
+    bool bShaman = false;
     bool bCanEnterOfficer = false;
     bool bInCommand = false;
     bool bTemporaryCommand = false;
@@ -243,6 +244,7 @@ struct FRegimentOfficerHudState
     int32 ManaCap = 0;
     int32 LanternMana = 0;
     int32 LanternManaCap = 0;
+    TOptional<int32> ManaCycleSeconds;
     FText ManaPoolName;
     FText MagicSchoolStatus;
     FText MagicSchoolName;
@@ -253,6 +255,7 @@ struct FRegimentOfficerHudState
     FText MagicCircleStatus;
     bool bMagicCircle = false;
     ERegimentMagicPicker MagicPicker = ERegimentMagicPicker::Closed;
+    bool bMagicPickerCanGoBack = false;
     uint32 MagicPickerRevision = 0;
     FText MagicPickerTitle;
     TArray<FRegimentMagicPickerEntry> MagicPickerEntries;
@@ -522,7 +525,7 @@ private:
     FVector GetBattleOrigin() const;
     bool PresentFrame();
     void RefreshDecisionEntries();
-    void RefreshMagicPicker(ERegimentMagicPicker Mode);
+    void RefreshMagicPicker(ERegimentMagicPicker Mode, bool bSkipSingleSchool = false);
     void SelectOfficerSpell(battle::SpellKind Spell);
     bool TryCastOfficerSpell(battle::SpellKind Spell, const APlayerController* TacticalController = nullptr,
         bool bExplicitSelf = false);

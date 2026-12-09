@@ -10,13 +10,14 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
 THIRD_PARTY_INCLUDES_END
 
+inline constexpr float RegimentOrderOverviewFov = 90.f;
+
 struct FRegimentView
 {
     FVector Location;
     FRotator Rotation;
+    float FieldOfView = RegimentOrderOverviewFov;
 };
-
-inline constexpr float RegimentOrderOverviewFov = 90.f;
 
 inline FRegimentView RegimentOrderOverviewView(const FVector& Origin, const battle::TerrainFieldBounds& Field,
     const std::optional<battle::TerrainHill>& Hill, double AspectRatio)
@@ -33,47 +34,83 @@ inline FRegimentView RegimentOrderOverviewView(const FVector& Origin, const batt
 class FRegimentSpellTargetCamera
 {
 public:
-    FRegimentView View(const FRegimentView& Overview) const
+    void Begin(FRegimentView PersonalView)
     {
-        return {Location.Get(Overview.Location), Overview.Rotation};
+        Reset();
+        Personal = PersonalView;
     }
 
-    void Zoom(const FRegimentView& Overview, const FVector& Anchor, double HighestGroundZ, double Wheel)
+    FRegimentView Advance(const FRegimentView& Overview, double Wheel, FVector2D Movement, double DeltaSeconds)
     {
-        const auto Current = View(Overview).Location;
-        const double Scale = FMath::Pow(.78, FMath::Clamp(Wheel, -10., 10.));
-        const double DesiredZ = Anchor.Z + (Current.Z - Anchor.Z) * Scale;
-        if (DesiredZ >= Overview.Location.Z - UE_KINDA_SMALL_NUMBER)
-        {
-            Reset();
-            return;
-        }
-        constexpr double GroundClearance = 400.;
-        const double MinZ = FMath::Min(Overview.Location.Z, FMath::Max(HighestGroundZ, Anchor.Z) + GroundClearance);
-        const double RayScale = (FMath::Max(DesiredZ, MinZ) - Anchor.Z) / (Current.Z - Anchor.Z);
-        Location = Anchor + (Current - Anchor) * RayScale;
+        const auto& Start = Personal.Get(Overview);
+        DesiredZoom = FMath::Clamp(DesiredZoom - Wheel * .085, 0., 1.);
+        Zoom = FMath::Lerp(Zoom, DesiredZoom, 1. - FMath::Exp(-16. * DeltaSeconds));
+        if (FMath::IsNearlyEqual(Zoom, DesiredZoom, .0001))
+            Zoom = DesiredZoom;
+
+        // Ease the pullback so the first wheel step moves modestly from a close view.
+        const double Blend = Zoom * Zoom;
+        const FRotator Rotation = Blend == 0. ? Start.Rotation : Blend == 1. ? Overview.Rotation :
+            FQuat::Slerp(Start.Rotation.Quaternion(), Overview.Rotation.Quaternion(), Blend).Rotator();
+        const FVector Forward = FRotator(0., Rotation.Yaw, 0.).Vector();
+        const FVector Right(-Forward.Y, Forward.X, 0.);
+        Movement = Movement.GetClampedToMaxSize(1.);
+        const double PanSpeed = FMath::Lerp(350., FMath::Max(1800., 1.15 * (Overview.Location.Z - Start.Location.Z)), Blend);
+        PanOffset += (Forward * Movement.X + Right * Movement.Y) * (PanSpeed * FMath::Min(DeltaSeconds, .1));
+        return {FMath::Lerp(Start.Location, Overview.Location, Blend) + PanOffset, Rotation,
+            FMath::Lerp(Start.FieldOfView, Overview.FieldOfView, float(Blend))};
     }
 
-    void Reset() { Location.Reset(); }
+    bool IsAtPersonalView() const { return Personal.IsSet() && Zoom == 0. && PanOffset.IsNearlyZero(); }
+
+    void Reset() { *this = {}; }
 
 private:
-    TOptional<FVector> Location;
+    TOptional<FRegimentView> Personal;
+    double Zoom = 0.;
+    double DesiredZoom = 0.;
+    FVector PanOffset = FVector::ZeroVector;
 };
 
-inline TOptional<FVector> RegimentOrderOverviewCursor(const FVector& Hit, const FVector& Origin,
-    const battle::TerrainFieldBounds& Field, double CameraZ, int32 ViewWidth)
+inline double RegimentMetersPerHorizontalPixel(double Depth, float FieldOfView, int32 ViewWidth)
+{
+    constexpr double CentimetersPerMeter = 100.0;
+    const double HalfFovTangent = FMath::Tan(FMath::DegreesToRadians(double(FieldOfView) * .5));
+    return ViewWidth > 0 ? 2. * FMath::Max(0., Depth) * HalfFovTangent / (CentimetersPerMeter * ViewWidth) : 0.;
+}
+
+inline TOptional<FVector> RegimentFieldCursor(const FVector& Hit, const FVector& Origin,
+    const battle::TerrainFieldBounds& Field, double PixelMargin)
 {
     constexpr double CentimetersPerMeter = 100.0;
     const FVector Point = (Hit - Origin) / CentimetersPerMeter;
     const double HalfWidth = Field.half_width_m;
     const double HalfHeight = Field.half_height_m;
-    const double HalfFovTangent = FMath::Tan(FMath::DegreesToRadians(double(RegimentOrderOverviewFov) * .5));
-    // Deprojection rounds to whole pixels, which can put a click on the visible edge just outside the field.
-    const double PixelMargin = ViewWidth > 0 ?
-        2.0 * (CameraZ - Hit.Z) * HalfFovTangent / (CentimetersPerMeter * ViewWidth) + .01 : 0.0;
     if (FMath::Abs(Point.X) > HalfWidth + PixelMargin || FMath::Abs(Point.Y) > HalfHeight + PixelMargin)
         return {};
     return FVector(FMath::Clamp(Point.X, -HalfWidth, HalfWidth), FMath::Clamp(Point.Y, -HalfHeight, HalfHeight), Point.Z);
+}
+
+inline TOptional<FVector> RegimentOrderOverviewCursor(const FVector& Hit, const FVector& Origin,
+    const battle::TerrainFieldBounds& Field, double CameraZ, int32 ViewWidth)
+{
+    // Deprojection rounds to whole pixels, which can put a click on the visible edge just outside the field.
+    const double Margin = ViewWidth > 0
+        ? RegimentMetersPerHorizontalPixel(CameraZ - Hit.Z, RegimentOrderOverviewFov, ViewWidth) + .01 : 0.;
+    return RegimentFieldCursor(Hit, Origin, Field, Margin);
+}
+
+inline double RegimentSpellTargetMetersPerPixel(const FVector& Hit, const FRegimentView& View, int32 ViewWidth)
+{
+    return RegimentMetersPerHorizontalPixel(FVector::DotProduct(Hit - View.Location, View.Rotation.Vector()),
+        View.FieldOfView, ViewWidth);
+}
+
+inline TOptional<FVector> RegimentSpellTargetCursor(const FVector& Hit, const FVector& Origin,
+    const battle::TerrainFieldBounds& Field, const FRegimentView& View, int32 ViewWidth)
+{
+    const double Margin = ViewWidth > 0 ? RegimentSpellTargetMetersPerPixel(Hit, View, ViewWidth) + .01 : 0.;
+    return RegimentFieldCursor(Hit, Origin, Field, Margin);
 }
 
 class FRegimentMapFlight

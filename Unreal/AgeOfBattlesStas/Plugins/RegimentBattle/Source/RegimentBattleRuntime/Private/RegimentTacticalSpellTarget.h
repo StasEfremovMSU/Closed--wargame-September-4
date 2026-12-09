@@ -3,9 +3,88 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include "Math/Box.h"
+#include "Math/UnrealMathUtility.h"
+#include "Misc/Optional.h"
 #include "battle/Formation.h"
 #include "battle/Magic.h"
 #include "battle/Navigation.h"
+
+namespace RegimentSpellTargets
+{
+inline bool IsHeroTarget(battle::SpellTarget Kind)
+{
+    using Target = battle::SpellTarget;
+    return Kind == Target::HeroAlly || Kind == Target::HeroEnemy || Kind == Target::HeroAny;
+}
+
+template <typename Visitor>
+void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::SpellTarget Kind, Visitor Visit)
+{
+    using Target = battle::SpellTarget;
+    if (IsHeroTarget(Kind))
+    {
+        for (const auto& Officer : World.officers)
+            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive)
+                Visit(*Unit, true);
+        for (const auto& Unit : World.units)
+            if (Unit.alive && battle::IsElephant(Unit.platform))
+                Visit(Unit, true);
+    }
+    else if (Kind == Target::FallenAlly)
+    {
+        for (const auto& Unit : World.units)
+            if (Unit.regiment && !Unit.alive && Unit.fallen_magic_tick)
+                Visit(Unit, true);
+    }
+    else
+    {
+        for (const auto& Unit : World.units)
+            if (Unit.regiment && Unit.alive)
+                Visit(Unit, false);
+        if (battle::SpellCanTargetHero(Spell))
+            for (const auto& Officer : World.officers)
+                if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive && !Unit->regiment)
+                    Visit(*Unit, true);
+    }
+}
+}
+
+template <typename LocateFigure>
+const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World, battle::SpellKind Spell,
+    const FVector& Origin, const FVector& Ray, const TOptional<FVector>& Ground, LocateFigure Locate)
+{
+    using Target = battle::SpellTarget;
+    const auto* Profile = battle::FindSpellSpec(Spell);
+    if (!Profile || Profile->target == Target::Self || Profile->target == Target::Ground ||
+        Profile->target == Target::Structure || Ray.IsNearlyZero())
+        return nullptr;
+    const auto Direction = Ray.GetSafeNormal();
+    const auto GroundDistance = Ground ? FVector::Dist(Origin, *Ground) : std::numeric_limits<double>::max();
+    double Closest = GroundDistance;
+    const battle::UnitState* Picked = nullptr;
+    RegimentSpellTargets::ForEachFigure(World, Spell, Profile->target, [&](const battle::UnitState& Unit, bool)
+    {
+        const auto Feet = Locate(Unit.pose.position);
+        const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
+        const bool bEngine = battle::IsSiegeEngine(Unit.platform);
+        const double Width = !Unit.alive ? 70. : bEngine || battle::IsElephant(Unit.platform) ? 105. : bMounted ? 68. : 42.;
+        const double Height = !Unit.alive ? 45. : bEngine ? 145. : battle::IsElephant(Unit.platform) ? 310. : bMounted ? 255. : 185.;
+        const FBox Body(Feet - FVector(Width, Width, 8.), Feet + FVector(Width, Width, Height));
+        if (Body.IsInsideOrOn(Origin))
+            return;
+        const double Reach = FMath::Min(Closest, FVector::Dist(Origin, Feet) + (Width + Height));
+        FVector Hit, Normal;
+        float Fraction = 0.f;
+        if (FMath::LineExtentBoxIntersection(Body, Origin, Origin + Direction * Reach,
+            FVector::ZeroVector, Hit, Normal, Fraction) && Fraction * Reach < Closest)
+        {
+            Closest = Fraction * Reach;
+            Picked = &Unit;
+        }
+    });
+    return Picked;
+}
 
 inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const battle::World& World,
     const battle::UnitState& Caster, battle::SpellKind Spell, battle::SpellBoost Boost = {}, int ExtraMana = 0,
@@ -34,7 +113,8 @@ inline std::optional<battle::Command> RegimentTacticalSpellSelfTarget(const batt
 // A blank or incompatible click must not redirect a spell to a different regiment.
 inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::World& World,
     const battle::UnitState& Caster, battle::SpellKind Spell, battle::Vec3 Point, float PickRadius,
-    uint32_t SiegeSegment = 0, battle::SpellBoost Boost = {}, int ExtraMana = 0, int RangeMana = 0)
+    uint32_t SiegeSegment = 0, battle::SpellBoost Boost = {}, int ExtraMana = 0, int RangeMana = 0,
+    battle::UnitId PointedFigure = {})
 {
     using Target = battle::SpellTarget;
     const auto* Profile = battle::FindSpellSpec(Spell);
@@ -59,10 +139,11 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
     else
     {
         const auto Kind = Profile->target;
-        const bool bHero = Kind == Target::HeroAlly || Kind == Target::HeroEnemy || Kind == Target::HeroAny;
         float Closest = std::numeric_limits<float>::max();
         const auto ConsiderUnit = [&](const battle::UnitState& Unit, bool bIndividual)
         {
+            if (PointedFigure && Unit.id != PointedFigure)
+                return;
             const auto Offset = Point - Unit.pose.position;
             const float Distance = std::hypot(Offset.x, Offset.y);
             if (Distance > PickRadius || Distance >= Closest)
@@ -72,47 +153,25 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
             Cast.regiment = Unit.regiment;
             Cast.pose = Unit.pose;
         };
-        if (bHero)
+        RegimentSpellTargets::ForEachFigure(World, Spell, Kind, ConsiderUnit);
+        if (!PointedFigure && !Cast.regiment && !Cast.target && !RegimentSpellTargets::IsHeroTarget(Kind) &&
+            Kind != Target::FallenAlly)
         {
-            for (const auto& Officer : World.officers)
-                if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive)
-                    ConsiderUnit(*Unit, true);
-            for (const auto& Unit : World.units)
-                if (Unit.alive && battle::IsElephant(Unit.platform))
-                    ConsiderUnit(Unit, true);
-        }
-        else if (Kind == Target::FallenAlly)
-        {
-            for (const auto& Unit : World.units)
-                if (Unit.regiment && !Unit.alive && Unit.fallen_magic_tick)
-                    ConsiderUnit(Unit, true);
-        }
-        else
-        {
-            // Figures are more precise than the formation footprint when regiments overlap.
-            for (const auto& Unit : World.units)
-                if (Unit.regiment && Unit.alive)
-                    ConsiderUnit(Unit, false);
-            if (battle::SpellCanTargetHero(Spell))
-                for (const auto& Officer : World.officers)
-                    if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive && !Unit->regiment)
-                        ConsiderUnit(*Unit, true);
-            if (!Cast.regiment && !Cast.target)
-                for (const auto& Regiment : World.regiments)
-                {
-                    if (Regiment.units.empty())
-                        continue;
-                    const auto Footprint = battle::Footprint(Regiment);
-                    const auto Offset = Point - Regiment.pose.position;
-                    const float Depth = std::abs(battle::Dot(Offset, battle::Forward(Regiment.pose.yaw)));
-                    const float Width = std::abs(battle::Dot(Offset, battle::Right(Regiment.pose.yaw)));
-                    const float Distance = std::hypot(Offset.x, Offset.y);
-                    if (Depth > Footprint.depth_m * .5f || Width > Footprint.width_m * .5f || Distance >= Closest)
-                        continue;
-                    Closest = Distance;
-                    Cast.regiment = Regiment.id;
-                    Cast.pose = Regiment.pose;
-                }
+            for (const auto& Regiment : World.regiments)
+            {
+                if (Regiment.units.empty())
+                    continue;
+                const auto Footprint = battle::Footprint(Regiment);
+                const auto Offset = Point - Regiment.pose.position;
+                const float Depth = std::abs(battle::Dot(Offset, battle::Forward(Regiment.pose.yaw)));
+                const float Width = std::abs(battle::Dot(Offset, battle::Right(Regiment.pose.yaw)));
+                const float Distance = std::hypot(Offset.x, Offset.y);
+                if (Depth > Footprint.depth_m * .5f || Width > Footprint.width_m * .5f || Distance >= Closest)
+                    continue;
+                Closest = Distance;
+                Cast.regiment = Regiment.id;
+                Cast.pose = Regiment.pose;
+            }
         }
         if (!Cast.target && !Cast.regiment)
             return {};

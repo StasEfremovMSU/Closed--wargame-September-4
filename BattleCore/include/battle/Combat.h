@@ -29,7 +29,7 @@ inline bool FieldGunCanFireWhenStationary(const World &world, const UnitState &g
 ManualFieldGunAim AssessManualFieldGun(const World &, UnitId officer, UnitId target = {});
 enum class RegimentFireStatus : uint8_t {
     NoDesignation, Ceased, NoTarget, NoAmmunition, Waiting, Blocked, Ready,
-    OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction
+    OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction, MeleeObstruction
 };
 RegimentFireStatus AssessRegimentFireDirective(const World &, RegimentId);
 RegimentFireStatus AssessRegimentSiegeTarget(const World &, RegimentId, uint32_t segment);

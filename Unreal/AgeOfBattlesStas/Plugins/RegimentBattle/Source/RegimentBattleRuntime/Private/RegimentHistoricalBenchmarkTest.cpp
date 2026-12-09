@@ -261,29 +261,45 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Raevsky's battery and the central redoubt exist"),
         Battery && Inside != World.scenario.obstacles.end()))
         return false;
-    const auto InRedoubt = [&Inside](battle::Vec3 Point)
-    {
-        return Point.x > Inside->min_x && Point.x < Inside->max_x &&
-            Point.y > Inside->min_y && Point.y < Inside->max_y;
-    };
-    int32 Guns = 0;
-    for (const auto Id : Battery->units)
-        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->platform == battle::BattlePlatform::FieldGun)
+    int32 RussianGuns = 0;
+    TSet<uint64> RussianGunCompanies;
+    TSet<const battle::Obstacle*> OccupiedWorks;
+    for (const auto& Unit : World.units)
+        if (Unit.platform == battle::BattlePlatform::FieldGun && battle::UnitTeam(World, Unit) == Battery->team)
         {
-            ++Guns;
-            TestTrue(TEXT("Each cannon starts inside the battery earthworks"), InRedoubt(Unit->pose.position));
+            ++RussianGuns;
+            RussianGunCompanies.Add(Unit.regiment.value);
+            const auto* Company = battle::FindRegiment(World, Unit.regiment);
+            if (!TestNotNull(TEXT("Each cannon belongs to a deployed company"), Company))
+                continue;
+            const auto* Work = battle::RedoubtInteriorAt(World.scenario.obstacles, Company->pose.position);
+            if (!TestNotNull(TEXT("Each gun company starts inside a redoubt"), Work))
+                continue;
+            OccupiedWorks.Add(Work);
+            const auto Size = battle::Footprint(*Company);
+            const auto Front = battle::Forward(Company->pose.yaw) * (.5f * Size.depth_m);
+            const auto Flank = battle::Right(Company->pose.yaw) * (.5f * Size.width_m);
+            for (float Rank : {-1.f, 1.f})
+                for (float File : {-1.f, 1.f})
+                    TestTrue(TEXT("The complete deployed gun frontage fits inside its earthwork"),
+                        battle::RedoubtInteriorAt(World.scenario.obstacles,
+                            Company->pose.position + Front * Rank + Flank * File) == Work);
+            TestTrue(TEXT("Each cannon starts inside its own company's earthwork"),
+                battle::RedoubtInteriorAt(World.scenario.obstacles, Unit.pose.position) == Work);
             TestTrue(TEXT("Raevsky's battery has heavy 12-pounder guns"),
-                Unit->field_gun_class == battle::FieldGunClass::Heavy);
+                Unit.field_gun_class == battle::FieldGunClass::Heavy);
             TestTrue(TEXT("Gun positions are aligned along the frontage"),
-                FMath::IsNearlyEqual(Unit->pose.position.x, Battery->pose.position.x, .002f));
-            const auto Forward = battle::Forward(Unit->pose.yaw);
+                FMath::IsNearlyEqual(Unit.pose.position.x, Company->pose.position.x, .002f));
+            const auto Forward = battle::Forward(Unit.pose.yaw);
             TestTrue(TEXT("The gun starts facing the French approach"),
                 Forward.x < -.9f);
-            TestFalse(TEXT("Every gun has a clear firing lane through the centre of the parapet"),
-                battle::EvaluateTerrainShot(Unit->pose.position, Unit->pose.position + Forward * 36.f,
+            TestFalse(TEXT("Every gun has a clear firing lane through its parapet"),
+                battle::EvaluateTerrainShot(Unit.pose.position, Unit.pose.position + Forward * 36.f,
                     World.scenario.obstacles).blocked);
         }
-    TestEqual(TEXT("Raevsky's battery keeps its five field guns"), Guns, 5);
+    TestEqual(TEXT("The defence keeps its five field guns"), RussianGuns, 5);
+    TestEqual(TEXT("Three separate Russian gun companies deploy"), RussianGunCompanies.Num(), 3);
+    TestEqual(TEXT("The three gun companies occupy separate earthworks"), OccupiedWorks.Num(), 3);
     int32 FrenchLightGuns = 0;
     int32 FrenchHeavyGuns = 0;
     TSet<uint64> FrenchGunRegiments;
@@ -296,15 +312,33 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
     TestEqual(TEXT("The French forward battery deploys two light guns"), FrenchLightGuns, 2);
     TestEqual(TEXT("The French rear battery retains two heavy guns"), FrenchHeavyGuns, 2);
 
-    const auto* Support = battle::FindRegiment(World, {7});
-    if (!TestTrue(TEXT("Russian line infantry starts with the battery"), Support && Support->team == Battery->team))
-        return false;
-    int32 InsideSupport = 0;
-    for (const auto Id : Support->units)
-        if (const auto* Unit = battle::FindUnit(World, Id); Unit && InRedoubt(Unit->pose.position))
-            ++InsideSupport;
-    TestTrue(TEXT("Most supporting infantry occupies the rear bay of the redoubt"),
-        Support->pose.position.x > Battery->pose.position.x + 20.f && InsideSupport * 4 >= int32(Support->units.size()) * 3);
+    int32 SupportingBattalions = 0;
+    int32 Skirmishers = 0;
+    for (const auto& Regiment : World.regiments)
+    {
+        const auto Slot = int32(Regiment.id.value - 1);
+        if (Regiment.team != Battery->team || Slot >= MissionRosterCapacity)
+            continue;
+        const auto& Profile = Preset.Roster[Slot].InfantryProfile;
+        if (Profile == TEXT("russian_jaegers_skirmish"))
+        {
+            ++Skirmishers;
+            TestTrue(TEXT("The jaeger screens deploy in loose order on the forward flanks"),
+                Regiment.loose_skirmish && Regiment.pose.position.x < 0.f &&
+                FMath::Abs(Regiment.pose.position.y) > 40.f &&
+                !battle::RedoubtInteriorAt(World.scenario.obstacles, Regiment.pose.position));
+        }
+        else if (Profile == TEXT("russian_line") || Profile == TEXT("russian_grenadiers"))
+        {
+            ++SupportingBattalions;
+            const auto Size = battle::Footprint(Regiment);
+            TestTrue(TEXT("The supporting battalions form a wide line just behind the main redoubt"),
+                Regiment.pose.position.x - .5f * Size.depth_m > Inside->max_x &&
+                Regiment.pose.position.x < Inside->max_x + 24.f && Size.width_m > 2.f * Size.depth_m);
+        }
+    }
+    TestEqual(TEXT("Four jaeger screens deploy"), Skirmishers, 4);
+    TestEqual(TEXT("Eight Russian battalions form the supporting line"), SupportingBattalions, 8);
 
     const auto* Center = battle::FindRegiment(World, {1});
     const auto* North = battle::FindRegiment(World, {2});
@@ -312,7 +346,7 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The French opening has three infantry commands"), Center && North && South))
         return false;
     TestTrue(TEXT("French infantry starts on three distinct approaches"),
-        Center->pose.position.x < Inside->min_x &&
+        Center->pose.position.x <= -160.f &&
         Center->pose.position.y > Inside->min_y && Center->pose.position.y < Inside->max_y &&
         North->pose.position.y < Inside->min_y && South->pose.position.y > Inside->max_y);
 

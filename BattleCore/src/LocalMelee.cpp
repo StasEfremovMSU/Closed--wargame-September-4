@@ -1088,6 +1088,13 @@ const UnitState *LocalMelee::AdvanceLead(
         const auto goal = target->pose.position - offset * (desired / distance);
         const float reach = holding_line ? r.formation.spacing_m * .25f :
             std::max(3.f * r.formation.spacing_m, closing_gap ? AssaultGapReach : 2.5f);
+        // A fantasy bowman holding the line can step forward to counter an engaging spear.
+        // Only the front file member takes this step. The regiment and its lane stay in place.
+        const bool closes_on_spear = r.ai_action == OrderType::HoldLine && !r.braced && Engaged(r) &&
+            u.d20 && u.archer && u.ranged_weapon == RangedWeapon::Bow && u.troop == UnitTroop::Infantry &&
+            target->d20 && target->troop == UnitTroop::Spearman && distance <= target->weapon.range;
+        const float forward_reach = closes_on_spear
+            ? reach + std::clamp(target->weapon.range - range, 0.f, 1.65f * r.formation.spacing_m) : reach;
         // Keep the broader approach once that opponent enters weapon range.
         // Returning to the old lane at that point would reopen the same gap.
         const bool adjacent_lane = !holding_line &&
@@ -1097,7 +1104,7 @@ const UnitState *LocalMelee::AdvanceLead(
         const float half_lane = ((adjacent_lane ? 1.45f : .42f) +
                                  (holding_line ? .18f : .65f) * looseness + .5f * file_looseness) *
                                 r.formation.spacing_m;
-        const float depth = std::clamp(Dot(goal - lane.position, forward), -reach, reach);
+        const float depth = std::clamp(Dot(goal - lane.position, forward), -reach, forward_reach);
         const float lateral = std::clamp(Dot(goal - lane.position, right), -half_lane, half_lane);
         MoveTowards(u, lane.position + forward * depth + right * lateral, u.speed * dt,
                     adjacent_lane || file_looseness > 0.f ? dt : 0.f, !holding_line);
