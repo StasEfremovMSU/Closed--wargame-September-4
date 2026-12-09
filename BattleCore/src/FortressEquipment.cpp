@@ -919,7 +919,7 @@ bool CanRecruitEquipmentCrew(const World &w, const RegimentState &regiment, cons
     return !regiment.units.empty() && IsSiegeAttacker(w, regiment.team) && regiment.speed > 0.f &&
         !regiment.melee_engaged && !regiment.wall_detachment && !regiment.fortress_transit &&
         !EquipmentPlayerOverride(regiment, players) && !FortressAssaultOrdersOverride(w, regiment) &&
-        (device.kind != SiegeEquipmentKind::Ladder || !AssignedToSiegeTower(w, regiment)) &&
+        !AssignedToSiegeTower(w, regiment) &&
         !(regiment.order && regiment.order->status == OrderStatus::Active &&
           regiment.order->priority >= EquipmentOrderPriority) &&
         AvailableCrewCount(w, regiment) >= CrewSize(device.kind) &&
@@ -1111,9 +1111,11 @@ void PlanFortressRam(World &w, const NavigationService &nav, const std::set<Regi
     std::vector<std::pair<float, RegimentId>> candidates;
     for (const auto &regiment : w.regiments) {
         const auto distance = Distance(regiment.pose.position, ram.pose.position);
-        // A newly staged tower needs its infantry company when the bridge lowers.
+        // Give the tower planner first use of its owning company as the bridge lowers.
+        // Once the bridge has been ready for a planning cycle, a free company can take the ram.
         if (!recovering && std::ranges::any_of(w.siege_towers, [&](const SiegeTowerState &tower) {
-                return tower.regiment == regiment.id && tower.phase != SiegeTowerPhase::Destroyed;
+                return tower.regiment == regiment.id && tower.phase != SiegeTowerPhase::Destroyed &&
+                    (tower.phase != SiegeTowerPhase::Deployed || w.tick - tower.phase_started < RamRetryTicks);
             }))
             continue;
         if ((recovering || (distance <= EquipmentRecruitRange && regiment.pose.position.x < operation.pose.position.x)) &&
