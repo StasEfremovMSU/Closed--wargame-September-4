@@ -5,7 +5,7 @@
 
 enum class ERegimentBattleNotice : uint8
 {
-    Flank, Rear, Retreat, Rout, Rally, Rallied, OfficerLost, StandardLost, Handover, Vacant, Charge
+    Flank, Rear, Retreat, Rout, Rally, Rallied, OfficerLost, StandardLost, Handover, Vacant, Charge, SpellCasting, SpellFlight
 };
 
 struct FRegimentNoticeParticipant
@@ -38,6 +38,7 @@ public:
     void ObserveStaff(const battle::World& World, const battle::BattleEvent& Event,
         const battle::UnitState& Fallen, const FVector& Location);
     void ObserveRegiment(const battle::RegimentState& Regiment, uint64 Tick, const FVector& Location);
+    void ObserveSpell(FText Spell, int32 Team, uint64 Tick, const FVector& Location, bool bFlight);
     void Expire(uint64 Tick);
     TConstArrayView<FRegimentBattleNotice> GetEntries() const { return Entries; }
 

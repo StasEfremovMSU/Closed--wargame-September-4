@@ -8,6 +8,55 @@
 #include <set>
 using namespace battle;
 
+TEST_CASE("formation.avalanche_forms_checkerboard_ranks_after_march_deployment") {
+    constexpr auto avalanche = FormationShape::Avalanche;
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = true;
+    auto &authored = scenario.regiments.front();
+    authored.formation = {4, 1.2f, .4f, avalanche};
+    authored.deployment_ticks = 2;
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = world.regiments.front();
+    CHECK(regiment.formation == TravelColumnFormation(authored.formation));
+    world.tick = authored.deployment_ticks;
+    CompleteDeployments(world);
+    CHECK(regiment.formation == authored.formation);
+    REQUIRE(regiment.slots.size() == 12);
+    const auto &slots = regiment.slots;
+    CHECK(slots[4].position.y == doctest::Approx((slots[0].position.y + slots[1].position.y) / 2));
+    CHECK(slots[8].position.y == doctest::Approx(slots[0].position.y));
+    CHECK(std::abs(slots[0].position.x - slots[1].position.x) > .05f);
+    CHECK(slots[0].position.x > slots[4].position.x);
+    CHECK(slots[4].position.x > slots[8].position.x);
+    CHECK(nlohmann::json(authored.formation).get<FormationSpec>() == authored.formation);
+
+    auto forbidden = authored.formation;
+    forbidden.shape = FormationShape::OpenOrder;
+    CHECK_FALSE(CanReformRegimentHere(world, regiment, forbidden));
+    CHECK(ReformRegiment(world, regiment.id, forbidden) == Status::InvalidInput);
+    REQUIRE(ReformRegiment(world, regiment.id, TravelColumnFormation(authored.formation)) == Status::Ok);
+    REQUIRE(CanReformRegimentHere(world, regiment, authored.formation));
+    CHECK(ReformRegiment(world, regiment.id, authored.formation) == Status::Ok);
+    CHECK(regiment.formation.shape == avalanche);
+}
+
+TEST_CASE("formation.testudo refusals enforce authored training for direct commands") {
+    auto scenario = test::Duel(6);
+    scenario.regiments[0].disallow_testudo = true;
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &auxiliaries = world.regiments.front();
+    auto formation = auxiliaries.formation;
+    formation.shape = FormationShape::Testudo;
+    CHECK_FALSE(CanReformRegimentHere(world, auxiliaries, formation));
+    CHECK(ReformRegiment(world, auxiliaries.id, formation) == Status::InvalidInput);
+    CHECK(auxiliaries.formation.shape == FormationShape::Rectangle);
+    CHECK(nlohmann::json(scenario.regiments.front()).get<RegimentSpec>().disallow_testudo);
+}
+
 TEST_CASE("formation.open_order_spreads_staggered_ranks_and_preserves_a_round_trip") {
     constexpr auto open_order = FormationShape::OpenOrder;
     auto scenario = test::Duel(6);

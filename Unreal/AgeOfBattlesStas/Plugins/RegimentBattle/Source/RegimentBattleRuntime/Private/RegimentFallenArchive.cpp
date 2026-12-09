@@ -55,10 +55,69 @@ bool FRegimentFallenArchive::SetEnabled(bool bKeep)
 }
 
 void FRegimentFallenArchive::Add(const FVector& Location, double Yaw, int32 Side, bool bMounted,
-    const FVector& Normal)
+    const FVector& Normal, uint64 UnitId)
 {
-    Placements[int32(bMounted)][Side].Add({FVector3f(Location), FVector3f(Normal), float(Yaw)});
+    Placements[int32(bMounted)][Side].Add({FVector3f(Location), FVector3f(Normal), float(Yaw), UnitId});
     bNeedsPresent = true;
+}
+
+void FRegimentFallenArchive::Remove(uint64 UnitId)
+{
+    if (UnitId == 0)
+        return;
+
+    for (int32 Type = 0; Type < Types; ++Type)
+        for (int32 Side = 0; Side < Sides; ++Side)
+        {
+            auto& Poses = Placements[Type][Side];
+            auto* Component = Components[Type][Side].Get();
+            for (int32 Index = Poses.Num() - 1; Index >= 0; --Index)
+            {
+                if (Poses[Index].UnitId != UnitId)
+                    continue;
+                const int32 Uploaded = Component ? Component->GetInstanceCount() : 0;
+                if (Index < Uploaded)
+                {
+                    if (!Component->RemoveInstance(Index))
+                    {
+                        Component->ClearInstances();
+                        bNeedsPresent = true;
+                    }
+                    else if (Component->SupportsRemoveSwap())
+                    {
+                        // Mirror Unreal's swap inside the uploaded prefix before compacting pending poses.
+                        Poses.Swap(Index, Uploaded - 1);
+                        Poses.RemoveAtSwap(Uploaded - 1, 1, EAllowShrinking::No);
+                        continue;
+                    }
+                    else
+                    {
+                        Poses.RemoveAt(Index, 1, EAllowShrinking::No);
+                        continue;
+                    }
+                }
+                Poses.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+            }
+        }
+}
+
+void FRegimentFallenArchive::Relocate(uint64 UnitId, const FVector& Location, const FVector& Normal)
+{
+    for (int32 Type = 0; Type < Types; ++Type)
+        for (int32 Side = 0; Side < Sides; ++Side)
+        {
+            auto& Poses = Placements[Type][Side];
+            const int32 Index = Poses.IndexOfByPredicate([UnitId](const FPlacement& Pose) { return Pose.UnitId == UnitId; });
+            if (Index == INDEX_NONE)
+                continue;
+            auto& Pose = Poses[Index];
+            Pose.Location = FVector3f(Location);
+            Pose.Normal = FVector3f(Normal);
+            if (auto* Component = Components[Type][Side].Get(); Component && Index < Component->GetInstanceCount())
+                Component->UpdateInstanceTransform(Index, RegimentGroundedFallenPose(Component->GetStaticMesh()->GetBoundingBox(),
+                    Location, FQuat(FVector::UpVector, Pose.Yaw), FVector::OneVector, Normal), true, true, true);
+            return;
+        }
 }
 
 void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
@@ -85,6 +144,7 @@ void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
                 Owner.AddInstanceComponent(Component);
                 Component->SetupAttachment(Owner.GetRootComponent());
                 Component->SetStaticMesh(Mesh.Get());
+                Component->SetRemoveSwap();
                 Component->SetCastShadow(false);
                 Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
                 Component->SetCanEverAffectNavigation(false);
@@ -98,7 +158,6 @@ void FRegimentFallenArchive::Present(AActor& Owner, UMaterialInterface* Base,
             const int32 Uploaded = Component->GetInstanceCount();
             if (Uploaded < Poses.Num())
             {
-                // Settled bodies never change transforms. Unreal handles culling and mesh LOD on these instances.
                 TArray<FTransform> Added;
                 Added.Reserve(Poses.Num() - Uploaded);
                 for (int32 Index = Uploaded; Index < Poses.Num(); ++Index)

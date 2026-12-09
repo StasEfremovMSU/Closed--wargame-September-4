@@ -1,0 +1,70 @@
+#pragma once
+#include "World.h"
+
+namespace battle {
+enum class SpellTarget { Ally, Enemy, FallenAlly, Any, Self, Ground, HeroAlly, HeroEnemy, HeroAny, ArmyAlly, ArmyEnemy, Structure };
+
+struct SpellSpec {
+    MagicSchool school;
+    SpellTarget target;
+    int mana_cost;
+    int upkeep;
+    float range_m;
+    int power; // Subtracted from the defender's resistance on hostile spells with a check.
+};
+
+enum class BookAction {
+    Status, FrontHits, SingleHit, ChainHit, Heal, Raise, GiveMana, TakeMana, Dispel, Barrier,
+    Forest, DestroyStructure, Teleport, Reflect, Deflect, Redirect, Compel, Control, MoveAway, DepleteAmmo
+};
+enum class BookCheck { None, Resistance, CasterD20, TotemD6 };
+
+struct BookModifiers {
+    int attack{}, power{}, defense{}, ranged_accuracy{}, resistance{};
+    float movement{1.f}, morale{};
+    uint16_t flags{};
+};
+
+struct BookSpellSpec {
+    SpellKind spell;
+    SpellSpec spec;
+    std::string_view id, name;
+    uint8_t page;
+    BookAction action;
+    BookCheck check;
+    uint8_t cycles;
+    int magnitude;
+    BookModifiers modifiers;
+    bool circle_only;
+};
+
+std::span<const BookSpellSpec> AllBookSpells();
+const BookSpellSpec *FindBookSpell(SpellKind);
+
+inline constexpr Tick MagicWindupTicks = 20;
+inline constexpr Tick MagicRecoveryTicks = 120;
+inline constexpr int32_t StableManaCap = 30;
+struct SpellCastPreview {
+    int32_t mana{}, mana_cap{}, mana_cost{};
+    int32_t lantern_mana{}, lantern_mana_cap{};
+    float range_m{};
+    int32_t power{};
+    Tick ready_tick{};
+    int32_t minimum_power_mana{}, minimum_range_mana{};
+    bool boost_valid{};
+};
+SpellCastPreview PreviewSpellCast(const World &, UnitId, SpellKind, SpellBoost = {}, int extra_mana = 0,
+                                 int additional_range_mana = 0);
+bool SpellCanTargetHero(SpellKind);
+UnitId PreviewFireBoltTarget(const World &, UnitId caster, RegimentId target);
+const SpellSpec *FindSpellSpec(SpellKind);
+std::span<const SpellKind> SpellsForSchool(MagicSchool);
+// Explicit circle on the member's team, ordered by unit ID, including casualties.
+std::vector<UnitId> MagicCircleRoster(const World &, UnitId member);
+bool MagicCircleHasCasualties(const World &, std::span<const UnitId> roster);
+bool CanDirectSpellCaster(const World &, UnitId caster);
+int32_t AvailableMana(const World &, UnitId);
+int32_t SpellAvailableMana(const World &, UnitId, SpellKind);
+bool CanTargetSpell(const World &, UnitId caster, RegimentId target, SpellKind);
+bool CanTargetSpell(const World &, const Command &);
+} // namespace battle

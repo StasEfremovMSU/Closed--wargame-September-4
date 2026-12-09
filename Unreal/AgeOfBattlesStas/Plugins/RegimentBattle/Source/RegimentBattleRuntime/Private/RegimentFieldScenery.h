@@ -12,9 +12,12 @@ struct FRegimentFieldScenery
 {
     using FHeight = TFunctionRef<double(const FVector2D&)>;
     static inline const FName FortressWallMesh = TEXT("AntiqueFortress/FortWall");
+    static inline const FName CastleTownBartizanMesh = TEXT("RoyalCastle/WallBartizan");
+    FName FortressWallAsset = FortressWallMesh;
     TMap<FName, TArray<FTransform>> Instances;
     TArray<int32> FortressWallSegments;
     TArray<int32> FortressPlainWallSegments;
+    TArray<int32> FortressBartizanSegments;
     bool bSeparateGateMechanism = false;
     TOptional<FTransform> FortressGatehouse;
     int32 FortressGateSegment = INDEX_NONE;
@@ -24,6 +27,7 @@ struct FRegimentFieldScenery
     void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void PlaceDecoration(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void Fortress(const battle::MarchFortress& Fort);
+    void FortressSettlement(battle::MarchTerrain Map, battle::MarchField Field);
     void Crossing(const battle::MarchCrossing& Opening);
     bool TerrainArea(battle::MarchTerrain Map, const battle::Obstacle& Area, std::span<const battle::Obstacle> Areas,
                      FHeight Height, TFunctionRef<bool(FVector2D, double)> IsScenicTrack =

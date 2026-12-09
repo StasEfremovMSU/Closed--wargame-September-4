@@ -15,10 +15,14 @@ constexpr float FigureRadius = .25f;
 constexpr float Spacing = 1.1f;
 constexpr int32 TeamCount = MissionRegimentCount / MissionRegimentsPerTeam;
 constexpr int32 GroupCount = TeamCount * MissionGroupsPerTeam;
+constexpr uint64 FirstMagicCircleRegimentId = MissionRosterCapacity + GroupCount + TeamCount + 1;
+constexpr uint64 FirstFortressPostRegimentId = FirstMagicCircleRegimentId + TeamCount;
 constexpr int32 ArmyBodyguards = 4;
 constexpr int32 ArmyAdjutants = 4;
 constexpr int32 ArmyStaffCount = ArmyBodyguards + ArmyAdjutants + 1;
 constexpr uint64 MinimumUnitIdStride = 128;
+constexpr int32 CircleMageCount = 5;
+using FMissionMagicCircles = std::array<TConstArrayView<battle::MagicSchool>, TeamCount>;
 
 static_assert(MissionGroupsPerTeam == battle::MarchCrossings.size());
 
@@ -59,7 +63,8 @@ struct FDeployment
 
 std::optional<battle::Pose> FindDeployment(battle::Pose Anchor, battle::FormationFootprint Size,
     const battle::GridNavigationService& Navigation, std::span<const FDeployment> Deployed,
-    battle::MarchTerrain Terrain, battle::MarchField Field)
+    battle::MarchTerrain Terrain, battle::MarchField Field, const battle::MarchFortress* Courtyard = nullptr,
+    const battle::MarchFortress* OuterCurtain = nullptr)
 {
     const bool bHasRiver = battle::MarchHasWaterCrossings(Terrain);
     const auto GridHeading = [](float Yaw)
@@ -75,6 +80,20 @@ std::optional<battle::Pose> FindDeployment(battle::Pose Anchor, battle::Formatio
         if (std::abs(Pose.position.x) > Field.HalfWidth() ||
             std::abs(Pose.position.y) > Field.HalfHeight())
             return false;
+        if (Courtyard &&
+            (std::abs(Pose.position.x - Courtyard->center.x) >= Courtyard->half_width - Courtyard->wall_half_thickness ||
+             std::abs(Pose.position.y - Courtyard->center.y) >= Courtyard->half_height - Courtyard->wall_half_thickness))
+            return false;
+        if (OuterCurtain)
+        {
+            const auto Depth = battle::Forward(Pose.yaw) * (.5f * Size.depth_m);
+            const auto Width = battle::Right(Pose.yaw) * (.5f * Size.width_m);
+            for (float Side : {-1.f, 1.f})
+                for (float Rank : {-1.f, 1.f})
+                    if (!battle::InDaykanOuterCurtain(*OuterCurtain, Pose.position + Depth * Rank + Width * Side,
+                        OuterCurtain->wall_half_thickness))
+                        return false;
+        }
         const battle::Pose GridTurn{Pose.position, GridHeading(Pose.yaw)};
         const battle::Pose GridCell{{
             SnapToNavigationCell(Pose.position.x, Field.width_m, NavigationSpacing(Field)),
@@ -117,6 +136,21 @@ std::optional<battle::Pose> FindDeployment(battle::Pose Anchor, battle::Formatio
         }
     }
     return std::nullopt;
+}
+
+FText CircleMageName(battle::MagicSchool School, int32 Index)
+{
+    switch (School)
+    {
+    case battle::MagicSchool::Fire: return NSLOCTEXT("RegimentMission", "CircleFireMage", "Маг огня");
+    case battle::MagicSchool::Nature: return NSLOCTEXT("RegimentMission", "CircleNatureMage", "Маг живой природы");
+    case battle::MagicSchool::Air: return NSLOCTEXT("RegimentMission", "CircleAirMage", "Маг воздуха");
+    case battle::MagicSchool::Water: return NSLOCTEXT("RegimentMission", "CircleWaterMage", "Маг воды");
+    case battle::MagicSchool::Illusion: return NSLOCTEXT("RegimentMission", "CircleIllusionMage", "Маг иллюзий");
+    case battle::MagicSchool::Grave:
+        return FText::Format(NSLOCTEXT("RegimentMission", "CircleNecromancer", "Некромант Долгой Ночи {0}"), Index + 1);
+    default: return NSLOCTEXT("RegimentMission", "CircleMage", "Маг");
+    }
 }
 
 const battle::MarchRegiment* ClosestEnemy(const battle::MarchRegiment& Regiment,
@@ -267,12 +301,36 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     const int32 Columns = Entry.FormationFiles > 0 ? FMath::Min(Entry.FormationFiles, Count) : DefaultColumns;
     battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? 1.2f : Spacing,
         Entry.bCavalry ? .32f : FigureRadius};
-    if (Infantry.Mounted && Infantry.Mounted->MountClass == ERegimentMountClass::Camel)
-        Formation.spacing_m = 1.65f;
-    if (Infantry.Mounted && Infantry.Mounted->MountedBow)
+    if (Infantry.Mounted)
+    {
+        static const FName OrcRider(TEXT("orc_cavalry"));
+        static const FName OrcVeteranRider(TEXT("orc_veteran_cavalry"));
+        static const FName ElfRider(TEXT("elf_cavalry"));
+        static const FName ElfBowRider(TEXT("elf_mounted_archers"));
+        const auto Archetype = Infantry.Mounted->ArchetypeId;
+        if (Archetype == OrcRider || Archetype == OrcVeteranRider)
+            Formation.spacing_m = 2.0f;
+        else if (Archetype == ElfRider || Archetype == ElfBowRider)
+            Formation.spacing_m = 4.1f;
+        else if (Infantry.Mounted->MountClass == ERegimentMountClass::Camel)
+            Formation.spacing_m = 1.65f;
+    }
+    static const FName TrollArchetype(TEXT("orc_trolls"));
+    if (Infantry.Profile && Infantry.Profile->Troop.ArchetypeId == TrollArchetype)
+    {
+        Formation.spacing_m = 2.9f;
+        Formation.body_radius_m = 1.0f;
+    }
+    if (Infantry.Mounted && (Infantry.Mounted->MountedBow || Infantry.Mounted->MountedCrossbow))
         Formation.shape = battle::FormationShape::OpenOrder;
     else if (Entry.bCavalry && Entry.bStartInWedge)
         Formation.shape = battle::FormationShape::Wedge;
+    else if (Infantry.bAvalanche)
+    {
+        Formation.columns = FMath::Min(Formation.columns, uint32(FMath::Max(1, (Count - 1) / 2)));
+        Formation.body_radius_m = 1.3f * FigureRadius;
+        Formation.shape = battle::FormationShape::Avalanche;
+    }
     else if (Infantry.bLooseOrder)
         battle::OpenSkirmishSpacing(Formation);
     else if (bLinearInfantry && !Entry.bCavalry && Entry.FormationFiles == 0)
@@ -290,27 +348,63 @@ FRegimentMissionInfantry MissionInfantry(const FRegimentEraFaction* Faction, con
     if (!Faction || Entry.Platform != battle::BattlePlatform::None)
         return {};
     if (Entry.bCavalry)
-        return {nullptr, false, RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass)};
+        return {nullptr, false, RegimentEraCatalog::MountedTroop(*Faction, Entry.MountedClass, Entry.MountedProfile)};
     if (const auto* Profile = Faction->InfantryProfiles.Find(Entry.InfantryProfile))
-        return {Profile, Profile->bLooseOrder || (Profile->Role == ERegimentEraRole::Archers &&
-            (Profile->Troop.RangedWeapon == RangedWeapon::Bow || Profile->Troop.RangedWeapon == RangedWeapon::Crossbow))};
+    {
+        const bool bAvalanche = Faction->Id == TEXT("orcs") &&
+            Profile->Troop.ArchetypeId != FName(TEXT("orc_trolls"));
+        return {Profile, !bAvalanche && (Profile->bLooseOrder || (Profile->Role == ERegimentEraRole::Archers &&
+            (Profile->Troop.RangedWeapon == RangedWeapon::Bow || Profile->Troop.RangedWeapon == RangedWeapon::Crossbow))),
+            nullptr, bAvalanche};
+    }
+    if (Faction->Id == TEXT("orcs"))
+        return {nullptr, false, nullptr, true};
     const bool bDedicatedRanged = Entry.Archers > 0 && Entry.Spearmen == 0 && Entry.Swords == 0;
     const auto* Ranged = bDedicatedRanged ? RegimentEraCatalog::RangedTroop(*Faction, Entry.RangedClass) : nullptr;
     return {nullptr, Ranged && (Ranged->RangedWeapon == RangedWeapon::Bow || Ranged->RangedWeapon == RangedWeapon::Crossbow)};
 }
 
-auto MissionInfantrySetup(const FMissionRoster& Roster, const FRegimentEraFaction* Blue,
+auto MissionInfantrySetup(const FMissionRoster& Roster, const FRegimentEraDefinition* Era, const FRegimentEraFaction* Blue,
     const FRegimentEraFaction* Orange)
 {
     std::array<FRegimentMissionInfantry, MissionRosterCapacity> Setup{};
     for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
-        Setup[Index] = MissionInfantry(MissionTeam(Index) == 0 ? Blue : Orange, Roster[Index]);
+        Setup[Index] = MissionInfantry(RegimentEraCatalog::RosterFaction(Era,
+            MissionTeam(Index) == 0 ? Blue : Orange, Roster[Index]), Roster[Index]);
     return Setup;
 }
 
 bool IncludesArmyStaff(const FMissionPreset& Preset, const FRegimentEraDefinition* Era)
 {
     return Era && (!Preset.FigureTarget || Preset.FigureTarget >= MissionFigureCount(Preset.Roster, true));
+}
+
+std::optional<int32> FortressDefendingTeam(const FMissionPreset& Preset)
+{
+    if (!battle::MarchHasFortress(Preset.Terrain))
+        return {};
+    const auto& Era = Preset.Era;
+    if (Era.Id == TEXT("ancient") && (Era.BlueFaction == TEXT("greece") || Era.OrangeFaction == TEXT("greece")))
+        return Era.BlueFaction == TEXT("greece") ? 0 : 1;
+    if (Era.Id == MagicalMedievalEraId &&
+        (Preset.HistoricalIdentity == MissionDaykanId || Preset.HistoricalIdentity == MissionThirdOutpostId))
+    {
+        const auto BesiegingFaction = [](const FString& Faction) { return Faction == TEXT("undead") || Faction == TEXT("orcs"); };
+        if (Era.BlueFaction == TEXT("humans") && BesiegingFaction(Era.OrangeFaction))
+            return 0;
+        if (Era.OrangeFaction == TEXT("humans") && BesiegingFaction(Era.BlueFaction))
+            return 1;
+    }
+    return {};
+}
+
+int32 ChronicleFootCommandTeam(const FMissionPreset& Preset)
+{
+    if (Preset.HistoricalIdentity != MissionSoLeylId && Preset.HistoricalIdentity != MissionDaykanId)
+        return INDEX_NONE;
+    if (Preset.Era.BlueFaction == TEXT("undead"))
+        return 0;
+    return Preset.Era.OrangeFaction == TEXT("undead") ? 1 : INDEX_NONE;
 }
 
 battle::FormationFootprint FormationSize(battle::FormationSpec Formation, int32 Count)
@@ -440,11 +534,13 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
     const auto* Blue = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.BlueFaction) : nullptr;
     const auto* Orange = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.OrangeFaction) : nullptr;
     auto Opening = MakeOpening(Preset.Roster, Preset.Terrain, Preset.Field, Preset.FigureTarget, IncludesArmyStaff(Preset, Era),
-        MissionInfantrySetup(Preset.Roster, Blue, Orange));
+        MissionInfantrySetup(Preset.Roster, Era, Blue, Orange));
     if (battle::MarchHasFortress(Preset.Terrain))
+    {
+        const int32 DefendingTeam = FortressDefendingTeam(Preset).value_or(Preset.Era.BlueFaction == TEXT("greece") ? 0 : 1);
         for (auto& Regiment : Opening)
-            Regiment.pose.yaw = Regiment.team == (Preset.Era.BlueFaction == TEXT("greece") ? 0 : 1)
-                ? battle::Pi : 0.f;
+            Regiment.pose.yaw = Regiment.team == DefendingTeam ? battle::Pi : 0.f;
+    }
     if (Preset.Objective.Goal == EMissionGoal::HillDefense)
     {
         double SumX[2] = {};
@@ -461,15 +557,35 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
     return Opening;
 }
 
-battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<const battle::MarchRegiment> March,
-    battle::MarchTerrain Terrain, EMissionDeployment DeploymentMode, bool bRegimentTactics, battle::MarchField Field,
-    int32 FigureTarget, bool bLinearInfantry, bool bArmyStaff,
-    std::span<const FRegimentMissionInfantry> InfantrySetup, bool bReverseFacing)
+static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Roster,
+    std::span<const battle::MarchRegiment> March, battle::MarchTerrain Terrain, EMissionDeployment DeploymentMode,
+    bool bRegimentTactics, battle::MarchField Field, int32 FigureTarget, bool bLinearInfantry, bool bArmyStaff,
+    std::span<const FRegimentMissionInfantry> InfantrySetup, bool bReverseFacing,
+    const FMissionMagicCircles& MagicCircles, int32 FootCommandTeam = INDEX_NONE, int32 GarrisonTeam = INDEX_NONE,
+    bool bFantasyDeputies = false, int32 MagicOpeningCrossing = INDEX_NONE, uint8 OrcCommandTeams = 0)
 {
     namespace Command = battle::command;
     const auto FacesEast = [bReverseFacing](int32 Team) { return (Team == 0) != bReverseFacing; };
+    const auto Fortress = GarrisonTeam != INDEX_NONE ? std::optional{battle::MarchFortressLayout(Field, Terrain)} : std::nullopt;
+    const auto KeepInCourtyard = [](battle::Pose& Pose, const battle::MarchFortress& Fort, float Margin)
+    {
+        const float HalfWidth = FMath::Max(0.f, Fort.half_width - Margin);
+        const float HalfHeight = FMath::Max(0.f, Fort.half_height - Margin);
+        Pose.position.x = FMath::Clamp(Pose.position.x, Fort.center.x - HalfWidth, Fort.center.x + HalfWidth);
+        Pose.position.y = FMath::Clamp(Pose.position.y, Fort.center.y - HalfHeight, Fort.center.y + HalfHeight);
+    };
     const int32 RegimentSlots = MissionRosterExtent(Roster);
-    const auto ResolvedRoster = ResolveMissionRoster(Roster, FigureTarget, bArmyStaff);
+    std::array<bool, GroupCount> ActiveGroups{};
+    if (bFantasyDeputies)
+        for (const auto& Company : March)
+            if (Company.id.value >= 1 && Company.id.value <= uint64(RegimentSlots))
+            {
+                const int32 Index = int32(Company.id.value - 1);
+                if (Roster[Index].bEnabled && Company.team == MissionTeam(Index))
+                    ActiveGroups[Company.team * MissionGroupsPerTeam + MissionGroup(Index, Roster[Index]) - 1] = true;
+            }
+    const int32 DeputyCount = int32(std::ranges::count(ActiveGroups, true));
+    const auto ResolvedRoster = ResolveMissionRoster(Roster, FMath::Max(0, FigureTarget - DeputyCount), bArmyStaff);
     uint64 UnitIdStride = MinimumUnitIdStride;
     for (const auto& Entry : ResolvedRoster)
         if (Entry.bEnabled)
@@ -495,6 +611,7 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
     std::vector<FDeployment> Deployed;
     std::array<bool, GroupCount> GroupHasCavalry{};
     std::array<std::optional<battle::Pose>, TeamCount> ArmyRear{};
+    std::array<std::optional<battle::Pose>, TeamCount> CenterSupport{};
     std::array<const battle::MarchRegiment*, MissionRosterCapacity> ById{};
     for (const auto& Regiment : March)
     {
@@ -512,13 +629,15 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
             continue;
         const auto& Entry = ResolvedRoster[Index];
         const int32 StaffCount = Entry.CommandStaffCount();
-        const bool bHasStandard = !battle::IsSiegeEngine(Entry.Platform);
+        const bool bHasStandard = StaffCount == MissionCommandStaffCount;
         const int32 Count = TroopCount(Entry) + StaffCount;
         const bool bMountedRegiment = Entry.bCavalry;
         const int32 GroupIndex = Company->team * MissionGroupsPerTeam + MissionGroup(Index, Entry) - 1;
         GroupHasCavalry[GroupIndex] |= bMountedRegiment;
         const int32 StaffStart = Entry.Mounted + Entry.Spearmen + Entry.Swords + Entry.PlatformCount;
         auto Anchor = Company->pose;
+        if (Entry.ArrivalSeconds > 0 && DeploymentMode == EMissionDeployment::AuthoredStart)
+            Anchor.yaw = Anchor.position.x >= 0.f ? battle::Pi : 0.f;
         if (DeploymentMode == EMissionDeployment::MarchContact)
         {
             if (const auto* Enemy = ClosestEnemy(*Company, ById))
@@ -538,6 +657,11 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
             MissionTeamSlot(Index) + 1, bMountedRegiment ? TEXT(" · конный") : TEXT("")));
         const auto Infantry = Index < int32(InfantrySetup.size()) ? InfantrySetup[Index] : FRegimentMissionInfantry{};
         Regiment.loose_skirmish = Infantry.bLooseOrder;
+        Regiment.center_command_ranks = bFantasyDeputies;
+        Regiment.flight_capable = Infantry.Mounted &&
+            (Infantry.Mounted->ArchetypeId == TEXT("elf_cavalry") ||
+             Infantry.Mounted->ArchetypeId == TEXT("elf_mounted_archers"));
+        Regiment.disallow_temporary_command = Entry.HasZombieNecromancer();
         Regiment.formation = MissionFormation(Entry, bLinearInfantry, Infantry);
         const auto Size = FormationSize(Regiment.formation, Count);
         auto DeploymentSize = Size;
@@ -554,10 +678,15 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
                                   FMath::Max(Size.depth_m, ColumnSize.depth_m)};
             }
         }
-        Regiment.pose = FindDeployment(Anchor, DeploymentSize, Navigation, Deployed, Terrain, Field).value_or(Anchor);
+        const auto* OuterCurtain = Fortress && Fortress->castle_town && Regiment.team == GarrisonTeam && Entry.ArrivalSeconds == 0
+            ? &*Fortress : nullptr;
+        auto Station = FindDeployment(Anchor, DeploymentSize, Navigation, Deployed, Terrain, Field, nullptr, OuterCurtain);
+        if (!Station && OuterCurtain)
+            Station = FindDeployment(Anchor, DeploymentSize, Navigation, {}, Terrain, Field, nullptr, OuterCurtain);
+        Regiment.pose = Station.value_or(Anchor);
         Regiment.rally_point = RallyStation(Index, Regiment.team, Size, Field);
         Regiment.speed = bMountedRegiment ? 5.2f : 3.f;
-        const int32 ScreenCandidates = Infantry.bLooseOrder ? 0
+        const int32 ScreenCandidates = Infantry.bLooseOrder || Infantry.bAvalanche ? 0
             : Infantry.Profile ? (Infantry.Profile->bDetachesSkirmishers ? Count - StaffCount : 0)
                                : Entry.Archers;
         Regiment.skirmisher_count = uint32(FMath::Min(3, ScreenCandidates / 2));
@@ -590,14 +719,20 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
 
         const uint64 StaffId = uint64(Index * MissionCommandStaffCount + 1);
         const Command::NodeId LeafId{Regiment.id.value};
-        Scenario.officers.push_back({{StaffId}, {Base + uint64(StaffStart + 1)}, 2, 1.f, .7f, .6f, 12.f});
+        auto& Commander = Scenario.officers.emplace_back(battle::OfficerSpec{
+            {StaffId}, {Base + uint64(StaffStart + 1)}, 2, 1.f, .7f, .6f, 12.f});
+        if (Entry.HasZombieNecromancer())
+            Commander.magic_school = battle::MagicSchool::Grave;
         if (bHasStandard)
         {
             Scenario.officers.push_back({{StaffId + 1}, {Base + uint64(StaffStart + 2)}, 3, 1.f, 0.f, 0.f, 12.f});
             Setup.hierarchy.support.push_back({{StaffId + 1}, LeafId, Command::SupportDuty::StandardBearer});
         }
-        Scenario.officers.push_back({{StaffId + 2}, {Base + uint64(StaffStart + StaffCount)}, 4, 0.f, 0.f, 1.f, 12.f});
-        Setup.hierarchy.support.push_back({{StaffId + 2}, LeafId, Command::SupportDuty::Musician});
+        if (StaffCount > 1)
+        {
+            Scenario.officers.push_back({{StaffId + 2}, {Base + uint64(StaffStart + StaffCount)}, 4, 0.f, 0.f, 1.f, 12.f});
+            Setup.hierarchy.support.push_back({{StaffId + 2}, LeafId, Command::SupportDuty::Musician});
+        }
         Setup.hierarchy.officers.push_back(CommanderProfile({StaffId}));
 
         Command::CommandNode Leaf;
@@ -617,6 +752,9 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         Group.id = {uint64(RegimentSlots + GroupIndex + 1)};
         Group.level = Command::Level::Group;
         std::optional<battle::Pose> Rear;
+        std::optional<battle::Pose> ReinforcementRear;
+        float GroupCenterY = 0.f;
+        int32 GroupRegimentCount = 0;
         for (const auto& Leaf : Setup.hierarchy.nodes)
         {
             if (Leaf.parent != Group.id)
@@ -626,16 +764,27 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
             const auto Regiment = std::find_if(Scenario.regiments.begin(), Scenario.regiments.end(),
                 [&](const auto& Candidate) { return Candidate.id == Leaf.regiment; });
             const auto& Deployment = Deployed[Regiment - Scenario.regiments.begin()];
+            GroupCenterY += Regiment->pose.position.y;
+            ++GroupRegimentCount;
             auto Position = Regiment->pose;
-            Position.yaw = FacesEast(Group.team) ? 0.f : battle::Pi;
+            const bool bWaiting = Roster[int32(Leaf.regiment.value - 1)].ArrivalSeconds > 0;
+            if (!bWaiting)
+                Position.yaw = FacesEast(Group.team) ? 0.f : battle::Pi;
             Position.position = Position.position -
                 battle::Forward(Position.yaw) * (Deployment.Size.depth_m * .5f + 3.f);
-            if (!Rear || (FacesEast(Group.team) ? Position.position.x < Rear->position.x
-                                         : Position.position.x > Rear->position.x))
-                Rear = Position;
+            auto& Station = bWaiting ? ReinforcementRear : Rear;
+            const bool bEast = battle::Forward(Position.yaw).x > 0.f;
+            if (!Station || (bEast ? Position.position.x < Station->position.x
+                                   : Position.position.x > Station->position.x))
+                Station = Position;
         }
+        const bool bWaitingGroup = !Rear && ReinforcementRear.has_value();
+        if (bWaitingGroup)
+            Rear = ReinforcementRear;
         if (!Rear)
             continue;
+        if (bFantasyDeputies)
+            Rear->position.y = GroupCenterY / GroupRegimentCount;
 
         Group.parent = ArmyId(Group.team, RegimentSlots);
         const int32 Lane = GroupIndex % MissionGroupsPerTeam;
@@ -648,16 +797,21 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         Group.commander = {uint64(RegimentSlots * MissionCommandStaffCount + GroupIndex + 1)};
 
         battle::UnitSpec Commander;
-        const bool bMountedCommander = GroupHasCavalry[GroupIndex];
+        const bool bMountedCommander = GroupHasCavalry[GroupIndex] && Group.team != FootCommandTeam;
         Commander.id = {RegimentSlots * UnitIdStride + uint64(GroupIndex + 1)};
         Commander.independent_team = Group.team;
         const battle::FormationFootprint CommanderSize = bMountedCommander
             ? battle::FormationFootprint{.75f, 1.65f} : battle::FormationFootprint{.6f, .6f};
         Rear->position.x = FMath::Clamp(Rear->position.x, -Field.HalfWidth() + 1.f, Field.HalfWidth() - 1.f);
-        Commander.pose = FindDeployment(*Rear, CommanderSize, Navigation, Deployed, Terrain, Field).value_or(*Rear);
+        const bool bOuterGarrison = Terrain == battle::MarchTerrain::EasternDaykan && Group.team == GarrisonTeam && Lane == 0;
+        const auto* Courtyard = Fortress && Group.team == GarrisonTeam && !bWaitingGroup && !bOuterGarrison
+            ? &*Fortress : nullptr;
+        if (Courtyard)
+            KeepInCourtyard(*Rear, *Courtyard, 2.f);
+        Commander.pose = FindDeployment(*Rear, CommanderSize, Navigation, Deployed, Terrain, Field, Courtyard).value_or(*Rear);
         auto& Rearmost = ArmyRear[Group.team];
-        if (!Rearmost || (FacesEast(Group.team) ? Commander.pose.position.x < Rearmost->position.x
-                                         : Commander.pose.position.x > Rearmost->position.x))
+        if (!bWaitingGroup && (!Rearmost || (FacesEast(Group.team) ? Commander.pose.position.x < Rearmost->position.x
+                                         : Commander.pose.position.x > Rearmost->position.x)))
             Rearmost = Commander.pose;
         Commander.troop = bMountedCommander ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
         Commander.health = 22.f;
@@ -669,6 +823,29 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         auto Profile = CommanderProfile(Group.commander);
         Profile.command_capacity = uint32(Group.children.size());
         Setup.hierarchy.officers.push_back(Profile);
+        if (bFantasyDeputies)
+        {
+            constexpr uint64 FirstDeputyOffset = GroupCount + TeamCount + TeamCount * ArmyStaffCount + TeamCount * CircleMageCount + 1;
+            const uint64 Offset = FirstDeputyOffset + GroupIndex;
+            const battle::OfficerId DeputyId{uint64(RegimentSlots * MissionCommandStaffCount) + Offset};
+            auto Deputy = Commander;
+            Deputy.id = {RegimentSlots * UnitIdStride + Offset};
+            Deputy.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "FantasyLieutenant", "Лейтенант").ToString());
+            auto Station = Commander.pose;
+            Station.position = Station.position - battle::Forward(Station.yaw) * 1.8f;
+            if (Courtyard)
+                KeepInCourtyard(Station, *Courtyard, 2.f);
+            Deputy.pose = FindDeployment(Station, CommanderSize, Navigation, Deployed, Terrain, Field, Courtyard).value_or(Station);
+            Scenario.units.push_back(Deputy);
+            Deployed.push_back({Deputy.pose, CommanderSize});
+            Scenario.officers.push_back({DeputyId, Deputy.id, 1, .6f, .65f, .6f, 15.f});
+            auto DeputyProfile = CommanderProfile(DeputyId);
+            DeputyProfile.command_capacity = Profile.command_capacity;
+            Setup.hierarchy.officers.push_back(DeputyProfile);
+            Group.succession.push_back(DeputyId);
+        }
+        if (!bWaitingGroup && Group.sector_role == Command::SectorRole::Center)
+            CenterSupport[Group.team] = Commander.pose;
         Setup.hierarchy.nodes.push_back(std::move(Group));
     }
 
@@ -688,25 +865,37 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
             if (Group.parent == Army.id)
             {
                 Army.children.push_back(Group.id);
-                if (!Lead || Group.sector_role == Command::SectorRole::Center)
-                    Lead = ById[Group.children.front().value - 1];
+                const auto Front = std::ranges::find_if(Group.children, [&](const auto Id)
+                {
+                    return Roster[int32(Id.value - 1)].ArrivalSeconds == 0;
+                });
+                if (Front != Group.children.end() && (!Lead || Group.sector_role == Command::SectorRole::Center))
+                    Lead = ById[Front->value - 1];
             }
 
         battle::UnitSpec General;
+        const bool bOrcGeneral = (OrcCommandTeams & (1u << Team)) != 0;
+        const bool bMountedGeneral = Team != FootCommandTeam && !bOrcGeneral;
         General.id = {RegimentSlots * UnitIdStride + uint64(GroupCount + Team + 1)};
         General.independent_team = Team;
-        General.troop = battle::UnitTroop::Mounted;
+        General.troop = bMountedGeneral ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
         General.health = 26.f;
-        General.speed = 6.4f;
+        General.speed = bMountedGeneral ? 6.4f : 4.3f;
         General.weapon.damage = 3.f;
+        if (bOrcGeneral)
+            General.weapon.range = 2.15f;
         auto Rear = *ArmyRear[Team];
         const float Direction = FacesEast(Team) ? 1.f : -1.f;
         Rear.yaw = FacesEast(Team) ? 0.f : battle::Pi;
         Rear.position.x = -Direction * std::clamp(-Direction * Rear.position.x + 6.f,
             battle::MarchRiverHalfWidth + 2.f, Field.HalfWidth() - 2.f);
         Rear.position.y = 0.f;
-        constexpr battle::FormationFootprint GeneralSize{.75f, 1.65f};
-        General.pose = FindDeployment(Rear, GeneralSize, Navigation, Deployed, Terrain, Field).value_or(Rear);
+        const battle::FormationFootprint GeneralSize = bMountedGeneral
+            ? battle::FormationFootprint{.75f, 1.65f} : battle::FormationFootprint{.6f, .6f};
+        const auto* Courtyard = Fortress && Team == GarrisonTeam ? &*Fortress : nullptr;
+        if (Courtyard)
+            KeepInCourtyard(Rear, *Courtyard, 7.f);
+        General.pose = FindDeployment(Rear, GeneralSize, Navigation, Deployed, Terrain, Field, Courtyard).value_or(Rear);
         Scenario.units.push_back(General);
         Deployed.push_back({General.pose, GeneralSize});
         Scenario.officers.push_back({Army.commander, General.id, 1, .8f, .9f, .8f, 18.f});
@@ -715,7 +904,8 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
         Profile.command_radius_m = 90.f;
         Setup.hierarchy.officers.push_back(Profile);
 
-        if (bArmyStaff)
+        // The independent army support roles use mounted figures.
+        if (bArmyStaff && bMountedGeneral)
             for (int32 Index = 0; Index < ArmyStaffCount; ++Index)
             {
                 const bool bBodyguard = Index < ArmyBodyguards;
@@ -732,13 +922,68 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
                 Staff.health = bBodyguard ? 18.f : 14.f;
                 Staff.speed = bBodyguard || bStandard ? 7.2f : 8.5f;
                 Staff.weapon.damage = bBodyguard ? 2.f : 0.f;
-                const auto Station = Command::ArmyStaffStation(General.pose, Duty, bStandard ? 0u : size_t(DutyIndex));
-                Staff.pose = FindDeployment(Station, GeneralSize, Navigation, Deployed, Terrain, Field).value_or(Station);
+                auto Station = Command::ArmyStaffStation(General.pose, Duty, bStandard ? 0u : size_t(DutyIndex));
+                if (Courtyard)
+                    KeepInCourtyard(Station, *Courtyard, 2.f);
+                Staff.pose = FindDeployment(Station, GeneralSize, Navigation, Deployed, Terrain, Field, Courtyard).value_or(Station);
                 Scenario.units.push_back(Staff);
                 Deployed.push_back({Staff.pose, GeneralSize});
                 Scenario.officers.push_back({StaffOfficer, Staff.id, Command::ArmyStaffOfficerRole});
                 Setup.hierarchy.support.push_back({StaffOfficer, Army.id, Duty});
             }
+
+        const auto Schools = MagicCircles[Team];
+        if (!Schools.IsEmpty())
+        {
+            constexpr float CircleRadius = 1.6f;
+            constexpr float MageWidth = .6f;
+            constexpr float CircleWidth = 2.f * CircleRadius + MageWidth;
+            constexpr float FieldInset = 2.2f;
+            constexpr battle::FormationFootprint CircleSize{CircleWidth, CircleWidth};
+            auto Station = !Courtyard && CenterSupport[Team] ? *CenterSupport[Team] : General.pose;
+            Station.position = Station.position - battle::Forward(Station.yaw) * 2.8f;
+            const auto Crossings = battle::MarchCrossingsFor(Terrain);
+            if (MagicOpeningCrossing >= 0 && size_t(MagicOpeningCrossing) < Crossings.size())
+            {
+                // The bridge detail starts within casting range, behind its own riverbank.
+                Station.yaw = FacesEast(Team) ? 0.f : battle::Pi;
+                Station.position.x = FacesEast(Team) ? -12.f : 12.f;
+                Station.position.y = Crossings[MagicOpeningCrossing].y;
+            }
+            Station.position.x = FMath::Clamp(Station.position.x, -Field.HalfWidth() + FieldInset, Field.HalfWidth() - FieldInset);
+            Station.position.y = FMath::Clamp(Station.position.y, -Field.HalfHeight() + FieldInset, Field.HalfHeight() - FieldInset);
+            if (Courtyard)
+                KeepInCourtyard(Station, *Courtyard, FieldInset);
+            if (const auto Circle = FindDeployment(Station, CircleSize, Navigation, Deployed, Terrain, Field, Courtyard))
+            {
+                Deployed.push_back({*Circle, CircleSize});
+                for (int32 Index = 0; Index < CircleMageCount; ++Index)
+                {
+                    const uint64 Offset = GroupCount + TeamCount + TeamCount * ArmyStaffCount +
+                        Team * CircleMageCount + Index + 1;
+                    const auto School = Schools[Schools.Num() == 1 ? 0 : Index];
+                    battle::UnitSpec Mage;
+                    Mage.id = {RegimentSlots * UnitIdStride + Offset};
+                    Mage.independent_team = Team;
+                    Mage.pose = *Circle;
+                    const float Angle = Circle->yaw + Index * (2.f * battle::Pi / CircleMageCount);
+                    Mage.pose.position = Mage.pose.position + battle::Forward(Angle) * CircleRadius;
+                    Mage.name = TCHAR_TO_UTF8(*CircleMageName(School, Index).ToString());
+                    Mage.health = 22.f;
+                    Mage.speed = 4.3f;
+                    Mage.weapon.damage = 3.f;
+                    Mage.weapon.range = 1.65f;
+
+                    battle::OfficerSpec Officer;
+                    Officer.id = {uint64(RegimentSlots * MissionCommandStaffCount) + Offset};
+                    Officer.unit = Mage.id;
+                    Officer.magic_school = School;
+                    Officer.magic_circle = true;
+                    Scenario.units.push_back(std::move(Mage));
+                    Scenario.officers.push_back(Officer);
+                }
+            }
+        }
 
         if (const auto* Enemy = Lead ? ClosestEnemy(*Lead, ById) : nullptr)
         {
@@ -760,6 +1005,15 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
     return Scenario;
 }
 
+battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<const battle::MarchRegiment> March,
+    battle::MarchTerrain Terrain, EMissionDeployment DeploymentMode, bool bRegimentTactics, battle::MarchField Field,
+    int32 FigureTarget, bool bLinearInfantry, bool bArmyStaff,
+    std::span<const FRegimentMissionInfantry> InfantrySetup, bool bReverseFacing)
+{
+    return BuildMissionBattleWithCircles(Roster, March, Terrain, DeploymentMode, bRegimentTactics, Field, FigureTarget,
+        bLinearInfantry, bArmyStaff, InfantrySetup, bReverseFacing, {});
+}
+
 namespace
 {
 void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
@@ -767,6 +1021,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
 {
     auto& Fortress = Scenario.fortress.emplace(battle::MarchFortressLayout(Preset.Field, Preset.Terrain));
     const bool bPalaepaphos = Preset.Terrain == battle::MarchTerrain::Palaepaphos;
+    const bool bDaykan = Fortress.castle_town;
     Fortress.defending_team = DefendingTeam;
     Scenario.siege_segments = battle::MarchFortressSegments(Fortress);
     struct FWallFace
@@ -783,12 +1038,50 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     uint64 NextUnit = 1;
     for (const auto& Unit : Scenario.units)
         NextUnit = FMath::Max(NextUnit, Unit.id.value + 1);
-    uint64 NextPost = MissionRosterCapacity + 1;
+    uint64 NextPost = Preset.Era.Id == MagicalMedievalEraId ? FirstFortressPostRegimentId : MissionRosterCapacity + 1;
+
+    // Keep the original men, profiles and figure budget. Officers and the remaining reserve stay with their regiment.
+    struct FPostReserves
+    {
+        std::vector<std::size_t> Bowmen, Infantry;
+    };
+    std::array<FPostReserves, MissionGroupsPerTeam> Reserves;
+    if (bDaykan || Fortress.terraced_keep)
+    {
+        TSet<uint64> Staff;
+        for (const auto& Officer : Scenario.officers)
+            Staff.Add(Officer.unit.value);
+        for (std::size_t Index = Scenario.units.size(); Index-- > 0;)
+        {
+            const auto& Unit = Scenario.units[Index];
+            if (!Unit.regiment || Unit.troop == battle::UnitTroop::Mounted || Unit.platform != battle::BattlePlatform::None ||
+                Staff.Contains(Unit.id.value))
+                continue;
+            const int32 Slot = int32(Unit.regiment.value - 1);
+            const auto& Entry = Preset.Roster[Slot];
+            if (MissionTeam(Slot) != DefendingTeam || Entry.ArrivalSeconds != 0)
+                continue;
+            auto& Reserve = Reserves[MissionGroup(Slot, Entry) - 1];
+            (Unit.archer ? Reserve.Bowmen : Reserve.Infantry).push_back(Index);
+        }
+    }
     const auto AddPost = [&](FText Name, battle::Pose Pose, int32 Count, float StationSpacing,
                              int32 BowmanCount, battle::BattlePlatform Platform = battle::BattlePlatform::None,
-                             float HalfLane = 0.f, const FRegimentEraTroop* RangedTroop = nullptr)
+                             float HalfLane = 0.f, const FRegimentEraTroop* RangedTroop = nullptr,
+                             int32 SourceGroup = 0)
     {
         const auto* PlatformTroop = RegimentEraCatalog::PlatformTroop(Defenders, Platform);
+        if (Platform != battle::BattlePlatform::None && !PlatformTroop)
+            return;
+        auto* Reserve = SourceGroup > 0 ? &Reserves[SourceGroup - 1] : nullptr;
+        if (Reserve)
+        {
+            const int32 InfantryCount = FMath::Min(Count - BowmanCount, int32(Reserve->Infantry.size()));
+            BowmanCount = FMath::Min(BowmanCount, int32(Reserve->Bowmen.size()));
+            Count = BowmanCount + InfantryCount;
+            if (Count == 0)
+                return;
+        }
         battle::RegimentSpec Post;
         Post.id = {NextPost++};
         Post.team = DefendingTeam;
@@ -801,14 +1094,25 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         Scenario.regiments.push_back(Post);
         for (int32 Member = 0; Member < Count; ++Member)
         {
+            auto Slot = Pose;
+            const float Offset = (float(Member) - .5f * (Count - 1)) * StationSpacing;
+            Slot.position = Slot.position + battle::Right(Pose.yaw) * (Offset + FMath::Sign(Offset) * HalfLane);
+            const bool bBowman = Member >= Count - BowmanCount;
+            if (Reserve)
+            {
+                auto& Available = bBowman ? Reserve->Bowmen : Reserve->Infantry;
+                auto& Figure = Scenario.units[Available.back()];
+                Available.pop_back();
+                Figure.regiment = Post.id;
+                Figure.pose = Slot;
+                continue;
+            }
             battle::UnitSpec Unit;
             Unit.id = {NextUnit++};
             Unit.regiment = Post.id;
-            Unit.pose = Pose;
-            const float Offset = (float(Member) - .5f * (Count - 1)) * StationSpacing;
-            Unit.pose.position = Unit.pose.position + battle::Right(Pose.yaw) * (Offset + FMath::Sign(Offset) * HalfLane);
+            Unit.pose = Slot;
             Unit.platform = Platform;
-            Unit.archer = Member >= Count - BowmanCount || PlatformTroop;
+            Unit.archer = bBowman || PlatformTroop;
             const auto& Troop = PlatformTroop ? *PlatformTroop : Unit.archer && RangedTroop ? *RangedTroop
                 : Defenders.Troops[int32(Unit.archer ? ERegimentEraRole::Archers : ERegimentEraRole::Swords)];
             Unit.name = TCHAR_TO_UTF8(*Troop.Name);
@@ -838,14 +1142,18 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         const float Along = bAlongX ? Local.x : Local.y;
         const float Length = bAlongX ? Wall.max_x - Wall.min_x : Wall.max_y - Wall.min_y;
         // Guard the western approach, leaving room where the ladders meet the wall.
-        if ((bAlongX && (Along > -4.9f || Along < -16.f)) ||
+        if ((!bDaykan && ((bAlongX && (Along > -4.9f || Along < -16.f)) ||
             (Side == 3 && (FMath::Abs(Along) < 4.5f || FMath::Abs(Along) > 10.1f)) ||
-            (Side == 2 && FMath::Abs(Center.y - Fortress.ladder_tops[0].y) < Length * .5f))
+            (Side == 2 && FMath::Abs(Center.y - Fortress.ladder_tops[0].y) < Length * .5f))) ||
+            (bDaykan && std::ranges::any_of(Fortress.ladder_tops, [&](battle::Vec3 Top) {
+                return Top.x >= Wall.min_x && Top.x <= Wall.max_x && Top.y >= Wall.min_y && Top.y <= Wall.max_y;
+            })))
             continue;
         const int32 Count = bPalaepaphos ? 3 : Side == 2 ? 5 : 4;
         AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressPostNumber", "{0} · пост {1}"),
                     Sides[Side].Name, ++PostNumber[Side]), {Center, Sides[Side].Yaw}, Count,
-                FMath::Min(1.05f, .84f * Length / (Count - 1)), Count - 1);
+                FMath::Min(1.05f, .84f * Length / (Count - 1)), Count - 1,
+                battle::BattlePlatform::None, 0.f, nullptr, bDaykan ? 2 : 0);
         // The west section just south of the gate has space between its end and the standing guards.
         if (Slingers && Side == 2 && FMath::IsNearlyEqual(Wall.max_y, Court ? Court->Point(-7.5f, 0.f).y : Gate.min_y))
             AddPost(NSLOCTEXT("RegimentMission", "FortressGateSlingers", "Западная стена · пращники"),
@@ -862,23 +1170,67 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         const bool bBallista = !bPalaepaphos && bWest &&
             RegimentEraCatalog::PlatformTroop(Defenders, battle::BattlePlatform::Ballista);
         const float Yaw = bWest ? battle::Pi : 0.f;
-        const auto Archers = Center + battle::Forward(Yaw) * (1.85f * TowerScale);
+        const auto Archers = Center + battle::Forward(Yaw) * ((bDaykan ? 1.12f : 1.85f) * TowerScale);
         // Leave the center of the tower's firing line open between the archers.
         AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerArchers", "Башня {0} · лучники"),
-                    int32(Index + 1)), {Archers, Yaw}, 4, 1.15f * TowerScale, 4,
-                battle::BattlePlatform::None, bBallista ? .5f * TowerScale : 0.f);
+                    int32(Index + 1)), {Archers, Yaw}, 4, (bDaykan ? .72f : 1.15f) * TowerScale, 4,
+                battle::BattlePlatform::None, (bBallista && !bDaykan) ? .5f * TowerScale : 0.f, nullptr, bDaykan ? 2 : 0);
         if (bBallista)
             AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerBallista", "Башня {0} · баллиста"),
                         int32(Index + 1)), {Center, Yaw}, 1, 1.f, 1, battle::BattlePlatform::Ballista);
     }
 
     const float GateY = .5f * (Gate.min_y + Gate.max_y);
+    const auto OuterGate = std::ranges::find(Scenario.siege_segments, battle::SiegeSegmentKind::OuterGate,
+        &battle::SiegeSegmentSpec::kind);
     battle::Vec3 GatePost{.5f * (Gate.min_x + Gate.max_x) - 1.85f * TowerScale,
         GateY, battle::MarchFortressGateWalkHeight(Fortress)};
     if (Court)
         GatePost = Court->Point(1.25f, -5.f) + battle::Vec3{0.f, 0.f, battle::MarchFortressGateWalkHeight(Fortress)};
     AddPost(NSLOCTEXT("RegimentMission", "FortressGateArchers", "Надвратная башня · лучники"),
-        {GatePost, battle::Pi}, 4, 1.15f * TowerScale, 4);
+        {GatePost, battle::Pi}, 4, 1.15f * TowerScale, 4, battle::BattlePlatform::None, 0.f, nullptr, bDaykan ? 2 : 0);
+
+    const float Scale = Fortress.wall_half_thickness / .8f;
+    using DeckKind = battle::MarchFortressDeckKind;
+    const auto PostOnDeck = [&](const battle::MarchFortressDeck& Deck, float ForwardOffset, int32 Count, float PostSpacing,
+                                int32 Archers, int32 Group, FText Name)
+    {
+        const auto Point = (Deck.center + battle::Forward(Deck.outward_yaw) * ForwardOffset) * Scale;
+        AddPost(Name, {Point, Deck.outward_yaw}, Count, PostSpacing * Scale, Archers,
+                battle::BattlePlatform::None, 0.f, nullptr, Group);
+    };
+    for (const auto& Deck : battle::MarchAuxiliaryFortressDecks(Fortress))
+    {
+        switch (Deck.kind)
+        {
+        case DeckKind::Rampart:
+            PostOnDeck(Deck, 0.f, 4, 1.04f, 3, 1,
+                NSLOCTEXT("RegimentMission", "DaykanCurtainPost", "Внешняя стена · пост"));
+            break;
+        case DeckKind::SquareTower:
+            PostOnDeck(Deck, 1.56f, 4, 1.04f, 3, 1,
+                NSLOCTEXT("RegimentMission", "DaykanSquareTowerPost", "Квадратная башня · пост"));
+            if (Deck.center.x == -50.f && (Deck.center.y == -45.f || Deck.center.y == 5.f))
+                AddPost(NSLOCTEXT("RegimentMission", "DaykanOuterBallista", "Внешняя башня · баллиста"),
+                    {Deck.center * Scale, Deck.outward_yaw}, 1, 1.f, 1, battle::BattlePlatform::Ballista);
+            break;
+        case DeckKind::RoundTower:
+            PostOnDeck(Deck, 1.07f, 4, .76f, 4, 1,
+                NSLOCTEXT("RegimentMission", "DaykanRoundTowerPost", "Круглая башня · лучники"));
+            break;
+        case DeckKind::Gatehouse:
+            PostOnDeck(Deck, 1.62f, 4, .94f, 4, 1,
+                NSLOCTEXT("RegimentMission", "DaykanOuterGatePost", "Внешние ворота · лучники"));
+            break;
+        case DeckKind::Keep:
+            PostOnDeck(Deck, Deck.center.z > 10.f ? 1.20f : 0.f, Deck.center.z > 10.f ? 4 : 3,
+                .94f, Deck.center.z > 10.f ? 4 : 3, Deck.center.z > 10.f ? 1 : 3,
+                NSLOCTEXT("RegimentMission", "OutpostKeepPost", "Донжон · лучники"));
+            break;
+        case DeckKind::Passage:
+            break;
+        }
+    }
 
     auto& Setup = *Scenario.command_setup;
     for (auto& Task : Setup.missions)
@@ -891,13 +1243,17 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         if (Node->team == DefendingTeam)
         {
             Task.action = battle::command::TaskKind::Defend;
+            // CastleTown's keep occupies the geometric centre of the inner curtain.
+            if (Fortress.castle_town)
+                Task.intent.objective_position = {Fortress.center.x - 7.5f * (Fortress.walk_height / 7.2f),
+                                                  GateY, Fortress.center.z};
             Task.intent.objective_radius_m = 15.f;
         }
         else
         {
             Task.action = battle::command::TaskKind::MoveToArea;
-            Task.intent.objective_position.x = Gate.min_x - 3.5f;
-            Task.intent.objective_position.y = GateY;
+            Task.intent.objective_position.x = (bDaykan ? OuterGate->bounds.min_x : Gate.min_x) - 3.5f;
+            Task.intent.objective_position.y = bDaykan ? .5f * (OuterGate->bounds.min_y + OuterGate->bounds.max_y) : GateY;
             Task.intent.objective_radius_m = 4.f;
         }
         Task.authority.may_pursue = false;
@@ -908,6 +1264,21 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     // The main army remains free to advance without dragging its batteries toward the gate.
     namespace Command = battle::command;
     auto& Nodes = Setup.hierarchy.nodes;
+    if (bDaykan)
+    {
+        for (auto& Group : Nodes)
+        {
+            if (Group.team != DefendingTeam || Group.level != Command::Level::Group || Group.children.empty())
+                continue;
+            const auto& Lead = Preset.Roster[int32(Group.children.front().value - 1)];
+            switch (Lead.Group)
+            {
+            case 1: Group.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "DaykanOuterLine", "Внешний рубеж").ToString()); break;
+            case 2: Group.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "DaykanCitadelLine", "Гарнизон цитадели").ToString()); break;
+            case 3: Group.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "DaykanRelief", "Подкрепление Витала").ToString()); break;
+            }
+        }
+    }
     for (auto& Group : Nodes)
     {
         if (Group.level != Command::Level::Group || Group.team == DefendingTeam || Group.children.size() != 1)
@@ -944,6 +1315,15 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
 battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const battle::MarchRegiment> Opening,
     EMissionDeployment Deployment, std::span<const battle::SceneryCover> ScreenCover)
 {
+    return BuildPresetBattle(Preset, Opening, Deployment, ScreenCover, nullptr);
+}
+
+battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const battle::MarchRegiment> Opening,
+    EMissionDeployment Deployment, std::span<const battle::SceneryCover> ScreenCover,
+    TMap<uint64, battle::RegimentId>* AuthoredCompanies)
+{
+    if (AuthoredCompanies)
+        AuthoredCompanies->Reset();
     const FRegimentEraDefinition* Era = nullptr;
     const FRegimentEraFaction* Factions[TeamCount] = {};
     if (Preset.Era.IsSet())
@@ -963,14 +1343,33 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 return {};
     }
 
-    const auto InfantrySetup = MissionInfantrySetup(Preset.Roster, Factions[0], Factions[1]);
+    const auto InfantrySetup = MissionInfantrySetup(Preset.Roster, Era, Factions[0], Factions[1]);
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
     const bool bFortress = battle::MarchHasFortress(Preset.Terrain);
+    const auto Defender = FortressDefendingTeam(Preset);
     const bool bReverseFacing = (bDefendingCrest || bFortress) && BlueLead != Opening.end() && battle::Forward(BlueLead->pose.yaw).x < 0.f;
-    auto Scenario = BuildMissionBattle(Preset.Roster, Opening, Preset.Terrain, Deployment,
+    FMissionMagicCircles MagicCircles;
+    uint8 OrcCommandTeams = 0;
+    if (Era && Era->Id == TEXT("magical_medieval"))
+        for (int32 Team = 0; Team < TeamCount; ++Team)
+        {
+            const auto& Faction = *Factions[Team];
+            const auto& Schools = Faction.MagicSchools;
+            if (Faction.Id == TEXT("orcs"))
+                OrcCommandTeams |= uint8(1u << Team);
+            if ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
+                (Faction.Id == TEXT("undead") && Schools.Num() == 1 && Schools[0] == battle::MagicSchool::Grave))
+                MagicCircles[Team] = Schools;
+        }
+    auto Scenario = BuildMissionBattleWithCircles(Preset.Roster, Opening, Preset.Terrain, Deployment,
         Preset.bRegimentTactics, Preset.Field, Preset.FigureTarget,
-        Preset.bRegimentTactics && Era && Era->Rules.linear_infantry, IncludesArmyStaff(Preset, Era), InfantrySetup, bReverseFacing);
+        Preset.bRegimentTactics && Era && Era->Rules.linear_infantry, IncludesArmyStaff(Preset, Era), InfantrySetup,
+        bReverseFacing, MagicCircles, ChronicleFootCommandTeam(Preset),
+        Preset.Era.Id == MagicalMedievalEraId ? Defender.value_or(INDEX_NONE) : INDEX_NONE,
+        Preset.Era.Id == MagicalMedievalEraId,
+        Preset.Id == MissionCopperRoadBridgeId || Preset.Id == MissionLargeCopperRoadBridgeId
+            ? Preset.Objective.Crossing : INDEX_NONE, OrcCommandTeams);
     if (Preset.Objective.Goal == EMissionGoal::Eliminate && Scenario.command_setup)
     {
         // This is a terrain checkpoint. Enemy identity and position come from contact reports in battle.
@@ -1032,6 +1431,9 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         if (Era->Id == TEXT("napoleonic"))
             Scenario.skirmisher_cover.assign(ScreenCover.begin(), ScreenCover.end());
         Scenario.rules = Era->Rules;
+        const bool bMagicalMedieval = Era->Id == TEXT("magical_medieval");
+        Scenario.rules.reference_grave_mana = bMagicalMedieval;
+        Scenario.rules.automatic_magic = bMagicalMedieval;
         Scenario.rules.regiment_tactics = Preset.bRegimentTactics;
         Scenario.rules.mixed_rank_tactics = Preset.bRegimentTactics;
         Scenario.rules.sustained_melee = Preset.bRegimentTactics;
@@ -1049,9 +1451,12 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         {
             const int32 Slot = int32(Regiment.id.value - 1);
             const auto Entry = Preset.Roster[Slot].Clamped();
-            const auto& Faction = *Factions[Regiment.team];
+            const auto* RosterFaction = RegimentEraCatalog::RosterFaction(Era, Factions[Regiment.team], Entry);
+            if (!RosterFaction)
+                return {};
+            const auto& Faction = *RosterFaction;
             auto& Troops = TroopsBySlot[Slot];
-            Troops = {&Faction, RegimentEraCatalog::MountedTroop(Faction, Entry.MountedClass),
+            Troops = {&Faction, RegimentEraCatalog::MountedTroop(Faction, Entry.MountedClass, Entry.MountedProfile),
                 RegimentEraCatalog::RangedTroop(Faction, Entry.RangedClass),
                 RegimentEraCatalog::PlatformTroop(Faction, Entry.Platform),
                 InfantrySetup[Slot].Profile};
@@ -1061,6 +1466,15 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 return {};
             if (Entry.Platform != battle::BattlePlatform::None && !Troops.Platform)
                 return {};
+            if (bMagicalMedieval)
+            {
+                const auto& Profile = Entry.InfantryProfile;
+                const bool bLegionaries = Faction.Id == TEXT("undead") && !Entry.bCavalry && !Troops.Platform &&
+                    (Profile == TEXT("undead_swords") || Profile == TEXT("undead_veteran_swords") ||
+                     (Profile.IsEmpty() && Entry.Swords > 0 && !Entry.Spearmen && !Entry.Archers));
+                Regiment.siege_testudo = bLegionaries;
+                Regiment.disallow_testudo = !bLegionaries;
+            }
             ERegimentEraRole Role = ERegimentEraRole::Swords;
             if (Entry.bCavalry)
                 Role = ERegimentEraRole::Mounted;
@@ -1081,6 +1495,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 Regiment.speed = Troop.Speed * (5.2f / 6.4f);
             else if (Troops.Infantry)
                 Regiment.speed = Troop.Speed;
+            Regiment.requires_undead_leadership = bMagicalMedieval && Faction.Id == TEXT("undead");
             const FString TroopName = bLightFieldGun
                 ? NSLOCTEXT("RegimentMission", "HorseArtillery", "Конная батарея").ToString() : Troop.Name;
             Regiment.name = TCHAR_TO_UTF8(*FString::Printf(TEXT("%s · %s %d"),
@@ -1096,8 +1511,13 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         }
 
         TSet<uint64> CommandFigures;
+        TSet<uint64> RegimentCommanders;
         for (const auto& Officer : Scenario.officers)
+        {
             CommandFigures.Add(Officer.unit.value);
+            if (bMagicalMedieval && Officer.role == 2)
+                RegimentCommanders.Add(Officer.unit.value);
+        }
         for (auto& Unit : Scenario.units)
         {
             if (!Unit.regiment)
@@ -1129,6 +1549,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 bPlatform ? *Troops.Platform : Unit.troop == battle::UnitTroop::Mounted ? *Troops.Mounted
                 : Unit.archer ? *Troops.Ranged : Troops.Faction->Troops[int32(Role)];
             Unit.cavalry = Troop.Cavalry;
+            if (bMagicalMedieval && Troops.Faction->Id == TEXT("undead") && !bPlatform &&
+                Unit.troop != battle::UnitTroop::Mounted && (!bStaff || RegimentCommanders.Contains(Unit.id.value)))
+            {
+                Unit.raiseable_skeleton = !Preset.Roster[Slot].HasZombieNecromancer();
+            }
             if (bStaff)
                 continue;
             Unit.ranged_weapon = Troop.RangedWeapon;
@@ -1140,6 +1565,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.speed = Troop.Speed;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
+            Unit.d20 = Troop.D20;
             if (Troop.SecondaryFirearm)
             {
                 Unit.ranged_weapon = battle::RangedWeapon::Musket;
@@ -1158,11 +1584,12 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 Unit.ammunition = Troop.MountedJavelin->Stock;
                 Unit.ranged_attack = Troop.MountedJavelin->Weapon;
             }
-            if (Troop.MountedBow)
+            if (Troop.MountedBow || Troop.MountedCrossbow)
             {
-                Unit.ranged_weapon = battle::RangedWeapon::Bow;
-                Unit.ammunition = Troop.MountedBow->Stock;
-                Unit.ranged_attack = Troop.MountedBow->Weapon;
+                const auto& Projectile = Troop.MountedBow ? *Troop.MountedBow : *Troop.MountedCrossbow;
+                Unit.ranged_weapon = Troop.MountedBow ? battle::RangedWeapon::Bow : battle::RangedWeapon::Crossbow;
+                Unit.ammunition = Projectile.Stock;
+                Unit.ranged_attack = Projectile.Weapon;
             }
         }
     }
@@ -1196,7 +1623,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 Regiment.formation.slot_stagger = .88f;
                 continue;
             }
-            const auto* Faction = Factions[Regiment.team];
+            const auto* Faction = RegimentEraCatalog::RosterFaction(Era, Factions[Regiment.team], Entry);
             const bool bSpearMajority = Entry.Spearmen >= FMath::Max(Entry.Swords, Entry.Archers);
             const bool bSwordMajority = Entry.Swords > Entry.Spearmen && Entry.Swords >= Entry.Archers;
             const bool bAncientDrill = Era && Era->Id == TEXT("ancient") &&
@@ -1218,12 +1645,131 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         Preset.Tutorial == ERegimentTutorial::None && !Preset.bSmokeExercise;
     Scenario.rules.risky_volley = Preset.bRiskyVolley;
     Scenario.rules.adaptive_battle = Preset.bAdaptiveBattle;
-    if (bFortress && Era && Era->Id == TEXT("ancient") &&
-        (Factions[0]->Id == TEXT("greece") || Factions[1]->Id == TEXT("greece")))
+    if (AuthoredCompanies)
+    {
+        AuthoredCompanies->Reserve(int32(Scenario.units.size()));
+        for (const auto& Unit : Scenario.units)
+            if (Unit.regiment)
+                AuthoredCompanies->Add(Unit.id.value, Unit.regiment);
+    }
+    if (Defender && Era)
     {
         Scenario.rules.meeting_engagement = false;
-        const int32 Defender = Factions[0]->Id == TEXT("greece") ? 0 : 1;
-        PrepareFortress(Scenario, Preset, *Factions[Defender], Defender);
+        PrepareFortress(Scenario, Preset, *Factions[*Defender], *Defender);
+    }
+    if (Era && Scenario.command_setup)
+    {
+        using namespace battle::command;
+        const auto& Nodes = Scenario.command_setup->hierarchy.nodes;
+        for (int32 Team = 0; Team < TeamCount; ++Team)
+        {
+            const auto& Schools = Factions[Team]->MagicSchools;
+            if (Schools.IsEmpty() || !MagicCircles[Team].IsEmpty())
+                continue;
+
+            const int32 CasterCount = Schools.Num();
+            int32 NextSchool = 0;
+            const auto AssignMage = [&](const CommandNode& Node)
+            {
+                if (NextSchool == CasterCount || Node.team != Team)
+                    return;
+                if (Node.regiment && Node.regiment.value <= MissionRosterCapacity &&
+                    Preset.Roster[Node.regiment.value - 1].HasZombieNecromancer())
+                    return;
+                const auto Officer = std::ranges::find(Scenario.officers, Node.commander, &battle::OfficerSpec::id);
+                if (Officer == Scenario.officers.end() || Officer->magic_school != battle::MagicSchool::None)
+                    return;
+                const auto Caster = std::ranges::find(Scenario.units, Officer->unit, &battle::UnitSpec::id);
+                if (Caster == Scenario.units.end() ||
+                    (Node.level == Level::Regiment && Caster->troop == battle::UnitTroop::Mounted))
+                    return;
+                Officer->magic_school = Schools[NextSchool];
+                ++NextSchool;
+                Caster->troop = battle::UnitTroop::Infantry;
+                Caster->cavalry = battle::CavalryClass::None;
+                Caster->speed = 4.3f;
+                Caster->raiseable_skeleton = false;
+            };
+            const auto Center = std::ranges::find_if(Nodes, [Team](const CommandNode& Node)
+            { return Node.team == Team && Node.level == Level::Group && Node.sector_role == SectorRole::Center; });
+            if (Center != Nodes.end())
+                AssignMage(*Center);
+            for (const CommandNode& Node : Nodes)
+                if (Node.level == Level::Group && Node.sector_role != SectorRole::Center)
+                    AssignMage(Node);
+            for (const CommandNode& Node : Nodes)
+                if (Node.level == Level::Regiment)
+                    AssignMage(Node);
+        }
+    }
+    if (Preset.Era.Id == MagicalMedievalEraId && Scenario.command_setup)
+    {
+        using namespace battle::command;
+        auto& Hierarchy = Scenario.command_setup->hierarchy;
+        for (int32 Team = 0; Team < TeamCount; ++Team)
+        {
+            std::vector<battle::OfficerSpec*> Circle;
+            battle::Vec3 Center{};
+            for (auto& Officer : Scenario.officers)
+                if (Officer.magic_circle)
+                {
+                    const auto Unit = std::ranges::find(Scenario.units, Officer.unit, &battle::UnitSpec::id);
+                    if (Unit != Scenario.units.end() && Unit->independent_team == Team)
+                    {
+                        Circle.push_back(&Officer);
+                        Center = Center + Unit->pose.position;
+                    }
+                }
+            if (Circle.empty())
+                continue;
+            const auto Group = [&]
+            {
+                const auto CenterGroup = std::ranges::find_if(Hierarchy.nodes, [Team](const CommandNode& Node)
+                    { return Node.team == Team && Node.level == Level::Group && Node.sector_role == SectorRole::Center && Node.parent; });
+                return CenterGroup != Hierarchy.nodes.end() ? CenterGroup : std::ranges::find_if(Hierarchy.nodes,
+                    [Team](const CommandNode& Node) { return Node.team == Team && Node.level == Level::Group && Node.parent; });
+            }();
+            if (Group == Hierarchy.nodes.end())
+                continue;
+            const auto& Leader = *std::ranges::find(Scenario.units, Circle.front()->unit, &battle::UnitSpec::id);
+            battle::RegimentSpec Regiment;
+            // High tactical IDs keep the authored roster and all its reinforcement slots intact.
+            Regiment.id = {FirstMagicCircleRegimentId + uint64(Team)};
+            Regiment.team = Team;
+            Regiment.pose = {Center * (1.f / float(Circle.size())), Leader.pose.yaw};
+            Regiment.rally_point = Regiment.pose.position;
+            Regiment.formation = {5, 1.8f, .3f, battle::FormationShape::Circle};
+            Regiment.speed = 3.8f;
+            Regiment.disallow_testudo = true;
+            Regiment.name = Circle.front()->magic_school == battle::MagicSchool::Grave
+                ? TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "DeathCircleRegiment", "Кольцо Смерти").ToString())
+                : TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "PowerCircleRegiment", "Кольцо Власти").ToString());
+            CommandNode Leaf;
+            Leaf.id = {Regiment.id.value};
+            Leaf.parent = Group->id;
+            Leaf.level = Level::Regiment;
+            Leaf.team = Team;
+            Leaf.name = Regiment.name;
+            Leaf.regiment = Regiment.id;
+            Leaf.commander = Circle.front()->id;
+            for (auto* Mage : Circle)
+            {
+                auto& Unit = *std::ranges::find(Scenario.units, Mage->unit, &battle::UnitSpec::id);
+                Unit.regiment = Regiment.id;
+                Unit.independent_team = -1;
+                Mage->lead_dist = 14.f;
+                Hierarchy.officers.push_back(CommanderProfile(Mage->id));
+                if (Mage != Circle.front())
+                    Leaf.succession.push_back(Mage->id);
+            }
+            Group->children.push_back(Leaf.id);
+            for (auto& Profile : Hierarchy.officers)
+                if (Profile.officer == Group->commander ||
+                    std::ranges::find(Group->succession, Profile.officer) != Group->succession.end())
+                    Profile.command_capacity = uint32(Group->children.size());
+            Hierarchy.nodes.push_back(std::move(Leaf));
+            Scenario.regiments.push_back(std::move(Regiment));
+        }
     }
     RegimentCommanderProfiles::Apply(Scenario, Preset);
     RegimentMissionTutorial::PrepareScenario(Preset.Tutorial, Scenario);

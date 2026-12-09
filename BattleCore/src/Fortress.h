@@ -1,5 +1,5 @@
 #pragma once
-#include "battle/World.h"
+#include "battle/FortressSiege.h"
 #include <set>
 #include <span>
 
@@ -10,6 +10,21 @@ inline constexpr int SiegeAssaultPriority = PlayerOrderPriority - 1;
 inline constexpr float WallBowRangeMultiplier = 1.30f;
 inline constexpr float WallBallistaRangeMultiplier = 1.30f;
 inline constexpr float WallReinforcementRadiusM = 30.f;
+inline constexpr float DaykanWallGuardRadiusM = 4.f;
+inline constexpr uint32_t DefaultFortressBowAmmunition = 10;
+
+inline bool UsesFootBow(const UnitSpec &unit) {
+    return unit.platform == BattlePlatform::None && unit.troop != UnitTroop::Mounted &&
+        unit.archer && unit.ranged_weapon == RangedWeapon::Bow;
+}
+
+inline bool IsDaykanWallPost(const World &world, const UnitSpec &unit, const RegimentState *post) {
+    const auto &fort = world.scenario.fortress;
+    return fort && fort->castle_town && post && post->wall_detachment &&
+        post->team == fort->defending_team && unit.platform == BattlePlatform::None;
+}
+
+bool WithinDaykanWallPost(const World &, Vec3 post, Vec3 point);
 
 inline bool IsFortressBallista(const World &world, const UnitSpec &unit, const RegimentState *post) {
     return unit.platform == BattlePlatform::Ballista && post && post->wall_detachment &&
@@ -21,7 +36,6 @@ bool WallPostProfileMatches(const UnitSpec &replacement, const UnitSpec &origina
 unsigned ReinforceWall(World &, RegimentId reserve, unsigned limit = std::numeric_limits<unsigned>::max());
 void ReplenishFortressDefenders(World &, const std::set<RegimentId> &player_regiments);
 bool InFortressCourtyard(const MarchFortress &, Vec3);
-std::optional<int32_t> LivingCourtyardArmyCommand(const World &);
 bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
 std::optional<Pose> FortressGateDefensePost(const World &);
 bool CanGuardFortressGate(const UnitState &);

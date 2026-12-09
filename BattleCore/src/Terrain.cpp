@@ -54,6 +54,18 @@ double Height(const TerrainHill &hill, double x, double y) {
             .92 * HillMass(x, y, -.49, .92, .55, .45),
             .63 * HillMass(x, y, .69, -.91, .47, .43),
             .52 * HillMass(x, y, .72, .92, .42, .41)});
+    case TerrainRelief::CastleTown: {
+        // RoyalCastle/Town/layout.py uses metres north-up. Level placement transposes its axes.
+        const double scale = std::min({1., hill.radius_x_m / 180., hill.radius_y_m / 130.});
+        const double east = y * hill.radius_y_m / scale, north = x * hill.radius_x_m / scale;
+        const double rise = std::clamp(std::max((std::abs(east) - 78.) / 72.,
+                                                (std::abs(north) - 64.) / 65.), 0., 1.);
+        const double far = std::clamp((std::max(std::abs(east), std::abs(north)) - 126.) / 220., 0., 1.);
+        return scale * (rise * rise * (3.8 + 3. * std::sin(east * .044 + north * .018) +
+                              2.5 * std::cos(north * .065 - east * .011)) +
+               far * (28. + 21. * std::sin(.009 * east + .002 * north) +
+                            16. * std::cos(.012 * north - .004 * east)));
+    }
     default:
         double rise = 0., depression = 0.;
         if (const auto *profile = historical::FindProfile(hill.relief))
@@ -168,6 +180,20 @@ bool FortressHasLineOfFire(const MarchFortress &fort, Vec3 from, Vec3 to, std::s
     const auto towers = MarchFortressTowers(fort);
     const float tower_half = MarchFortressTowerHalfWidth(fort);
     const auto gatehouse = MarchFortressGatehouse(fort);
+    const float scale = fort.wall_half_thickness / .8f;
+    const auto clears = [&](const Obstacle &area, SegmentInterval crossing, float height) {
+        const float deck = fort.center.z + height;
+        const auto on_deck = [&](Vec3 point) {
+            return point.z >= deck - .05f && point.x >= area.min_x && point.x <= area.max_x &&
+                point.y >= area.min_y && point.y <= area.max_y;
+        };
+        if ((crossing.first == 0.f && on_deck(from)) || (crossing.last == 1.f && on_deck(to)))
+            return true;
+        constexpr float EyeHeight = 1.4f;
+        const float crossing_height = std::min(std::lerp(from.z, to.z, crossing.first),
+                                               std::lerp(from.z, to.z, crossing.last));
+        return crossing_height + EyeHeight > deck;
+    };
     for (const auto &wall : obstacles) {
         if (wall.feature != TerrainFeature::Barrier)
             continue;
@@ -180,22 +206,30 @@ bool FortressHasLineOfFire(const MarchFortress &fort, Vec3 from, Vec3 to, std::s
         });
         const bool gate = wall.min_x == gatehouse.min_x && wall.max_x == gatehouse.max_x &&
                           wall.min_y >= gatehouse.min_y && wall.max_y <= gatehouse.max_y;
-        const float walk_height = tower ? MarchFortressTowerWalkHeight(fort) :
-                                  gate ? MarchFortressGateWalkHeight(fort) : fort.walk_height;
-        const float deck = fort.center.z + walk_height;
-        const auto on_deck = [&](Vec3 point) {
-            return point.z >= deck - .05f && point.x >= wall.min_x && point.x <= wall.max_x &&
-                   point.y >= wall.min_y && point.y <= wall.max_y;
-        };
+        float walk_height = tower ? MarchFortressTowerWalkHeight(fort) :
+                            gate ? MarchFortressGateWalkHeight(fort) : fort.walk_height;
+        if (fort.castle_town) {
+            const Vec3 center{.5f * (wall.min_x + wall.max_x), .5f * (wall.min_y + wall.max_y), 0.f};
+            if (InDaykanOuterCurtain(fort, center, -.02f) && !InDaykanOuterCurtain(fort, center, .02f)) {
+                walk_height = 4.8f * scale;
+                if (std::min(wall.max_x - wall.min_x, wall.max_y - wall.min_y) > 2.f * scale)
+                    for (const auto &deck : MarchAuxiliaryFortressDecks(fort))
+                        if (std::abs(center.x - deck.center.x * scale) < .02f &&
+                            std::abs(center.y - deck.center.y * scale) < .02f)
+                            walk_height = std::max(walk_height, deck.center.z * scale);
+            }
+        }
+        if (fort.terraced_keep && wall.min_x == 49.5f * scale && wall.min_y == 12.f * scale &&
+            wall.max_x == 64.5f * scale && wall.max_y == 22.f * scale)
+            walk_height = 7.58f * scale;
         // Shots can leave or reach the deck over the near parapet. A full
         // crossing of a separate wall still needs clearance above that wall.
-        if ((crossing->first == 0.f && on_deck(from)) ||
-            (crossing->last == 1.f && on_deck(to)))
-            continue;
-        constexpr float EyeHeight = 1.4f;
-        const float crossing_height = std::min(std::lerp(from.z, to.z, crossing->first),
-                                               std::lerp(from.z, to.z, crossing->last));
-        if (crossing_height + EyeHeight <= deck)
+        if (!clears(wall, *crossing, walk_height))
+            return false;
+    }
+    if (fort.terraced_keep) {
+        const Obstacle upper{49.33f * scale, 11.83f * scale, 54.67f * scale, 17.17f * scale};
+        if (const auto crossing = ClipSegment(upper, from, to); crossing && !clears(upper, *crossing, 15.16f * scale))
             return false;
     }
     return true;
@@ -206,23 +240,58 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
     if (!fort || std::abs(from.z - to.z) > .18f)
         return false;
     const float z = from.z - fort->center.z;
-    const bool wall_level = std::abs(z - fort->walk_height) <= .18f;
+    const float wall_gap = std::abs(z - fort->walk_height);
     const float tower_gap = std::abs(z - MarchFortressTowerWalkHeight(*fort));
     const float gate_gap = std::abs(z - MarchFortressGateWalkHeight(*fort));
-    const bool tower_level = tower_gap <= .18f && tower_gap <= gate_gap;
-    const bool gate_level = gate_gap <= .18f && gate_gap < tower_gap;
-    if (!wall_level && !tower_level && !gate_level)
-        return false;
-
+    const bool wall_level = wall_gap <= .18f && wall_gap <= std::min(tower_gap, gate_gap);
+    const bool tower_level = tower_gap <= .18f && tower_gap < wall_gap && tower_gap <= gate_gap;
+    const bool gate_level = gate_gap <= .18f && gate_gap < wall_gap && gate_gap < tower_gap;
     std::vector<SegmentInterval> intervals;
     const auto add = [&](const Obstacle &area) {
         if (const auto interval = ClipSegment(area, from, to))
             intervals.push_back(*interval);
     };
+    const auto circle = [&](Vec3 center, float radius) {
+        const Vec3 origin{from.x - center.x, from.y - center.y, 0.f};
+        const Vec3 delta{to.x - from.x, to.y - from.y, 0.f};
+        const float a = Dot(delta, delta), b = Dot(origin, delta);
+        const float c = Dot(origin, origin) - radius * radius;
+        if (a == 0.f) {
+            if (c <= 0.f)
+                intervals.push_back({0.f, 1.f});
+            return;
+        }
+        const float discriminant = b * b - a * c;
+        if (discriminant < 0.f)
+            return;
+        const float root = std::sqrt(discriminant);
+        const float first = std::max(0.f, (-b - root) / a);
+        const float last = std::min(1.f, (-b + root) / a);
+        if (first <= last)
+            intervals.push_back({first, last});
+    };
+    const float scale = fort->wall_half_thickness / .8f;
+    const bool outer_level = fort->castle_town && z < fort->walk_height - .18f;
+    if (outer_level || (fort->castle_town && !wall_level && !tower_level) || fort->terraced_keep) {
+        for (const auto &deck : MarchAuxiliaryFortressDecks(*fort)) {
+            if (std::abs(z - deck.center.z * scale) > .18f)
+                continue;
+            const auto center = deck.center * scale;
+            const auto extent = deck.half_extent * scale;
+            if (deck.kind == MarchFortressDeckKind::RoundTower)
+                circle(center, extent.x);
+            else
+                add({center.x - extent.x, center.y - extent.y, center.x + extent.x, center.y + extent.y});
+        }
+    }
     if (tower_level) {
         const float half = MarchFortressTowerHalfWidth(*fort);
-        for (const Vec3 p : MarchFortressTowers(*fort))
-            add({p.x - half, p.y - half, p.x + half, p.y + half});
+        for (const Vec3 p : MarchFortressTowers(*fort)) {
+            if (fort->castle_town)
+                circle(p, MarchRoundTowerGalleryRadius(*fort));
+            else
+                add({p.x - half, p.y - half, p.x + half, p.y + half});
+        }
     } else if (gate_level) {
         if (const auto court = ActivePalaepaphosCourt(*fort, world.scenario.obstacles)) {
             for (const auto [left, right] : {std::pair{-7.5f, -3.75f}, std::pair{-1.25f, 3.75f}}) {
@@ -232,10 +301,10 @@ bool FortressDeckMeleePath(const World &world, Vec3 from, Vec3 to) {
         } else {
             add(MarchFortressGatehouse(*fort));
         }
-    } else if (world.siege_segments.empty()) {
+    } else if (wall_level && world.siege_segments.empty()) {
         for (const auto &wall : MarchFortressWalls(*fort))
             add(wall);
-    } else {
+    } else if (wall_level) {
         for (size_t i = 0; i < world.siege_segments.size(); ++i)
             if (world.siege_segments[i].remaining_hits &&
                 world.scenario.siege_segments[i].kind == SiegeSegmentKind::Wall)
@@ -291,6 +360,36 @@ bool TerrainBlocksMovement(const Obstacle &area) {
     default:
         return true;
     }
+}
+
+static float ObstacleHeight(const Obstacle &area) {
+    switch (area.feature) {
+    case TerrainFeature::Forest: return 9.f;
+    case TerrainFeature::Barrier: return 5.f;
+    case TerrainFeature::StoneWall: return 2.4f;
+    case TerrainFeature::Hedge: return 1.8f;
+    case TerrainFeature::RedoubtBank:
+    case TerrainFeature::RedoubtFrontBank: return 2.5f;
+    default: return 0.f;
+    }
+}
+
+bool FlightClearsTerrain(float height, const Obstacle &area, const World &world) {
+    if (height < 5.f)
+        return false;
+    float obstacle_height = ObstacleHeight(area);
+    if (const auto &fort = world.scenario.fortress; fort && area.feature == TerrainFeature::Barrier &&
+        area.max_x >= fort->center.x - fort->half_width - fort->wall_half_thickness &&
+        area.min_x <= fort->center.x + fort->half_width + fort->wall_half_thickness &&
+        area.max_y >= fort->center.y - fort->half_height - fort->wall_half_thickness &&
+        area.min_y <= fort->center.y + fort->half_height + fort->wall_half_thickness)
+        obstacle_height = std::max(obstacle_height, fort->walk_height + 1.f);
+    return height > obstacle_height + .2f;
+}
+
+bool FlightSeparates(const RegimentState &a, const RegimentState &b) {
+    return (a.flight_capable || b.flight_capable) &&
+           std::abs(a.pose.position.z - b.pose.position.z) > 2.5f;
 }
 
 bool TerrainIsCrossing(const Obstacle &area) {
@@ -445,6 +544,10 @@ TerrainShot EvaluateTerrainShot(Vec3 from, Vec3 to, std::span<const Obstacle> te
         const auto interval = ClipSegment(area, from, to);
         if (!interval)
             continue;
+        if (std::max(from.z, to.z) >= 5.f &&
+            std::min(std::lerp(from.z, to.z, interval->first),
+                     std::lerp(from.z, to.z, interval->last)) > ObstacleHeight(area))
+            continue;
         if (ramp) {
             // Parapets protect targets close behind the crest. A crew facing the
             // ditch can still fire out and units at the rear entrance fire normally.
@@ -477,7 +580,7 @@ bool ValidHill(const TerrainHill &hill) {
            std::isfinite(hill.height_m) && hill.height_m > 0.f &&
            std::isfinite(hill.crest_fraction) && hill.crest_fraction >= 0.f &&
            hill.crest_fraction < 1.f &&
-           hill.relief <= TerrainRelief::HistoricalLast;
+           hill.relief <= TerrainRelief::CastleTown;
 }
 
 float HillHeight(const TerrainHill &hill, Vec3 point) {
@@ -488,7 +591,7 @@ float HillHeight(const TerrainHill &hill, Vec3 point) {
 }
 
 std::optional<TerrainCrest> HillObjectiveCrest(const TerrainHill &hill) {
-    if (!ValidHill(hill) || hill.relief == TerrainRelief::Sekigahara)
+    if (!ValidHill(hill) || hill.relief == TerrainRelief::Sekigahara || hill.relief == TerrainRelief::CastleTown)
         return std::nullopt;
     if (const auto *profile = historical::FindProfile(hill.relief)) {
         if (!profile->crest)
@@ -551,8 +654,8 @@ bool HillHasLineOfSight(const TerrainHill &hill, Vec3 from, Vec3 to) {
     const double nearest = std::clamp(-(x * dx + y * dy) / length_squared, 0., 1.);
     const auto ground = [&](double t) { return Height(hill, x + dx * t, y + dy * t); };
     constexpr double EyeHeight = 1.6;
-    const double from_height = ground(0.) + EyeHeight;
-    const double to_height = ground(1.) + EyeHeight;
+    const double from_height = ground(0.) + EyeHeight + from.z;
+    const double to_height = ground(1.) + EyeHeight + to.z;
     const auto ray = [&](double t) { return std::lerp(from_height, to_height, t); };
     if (hill.relief != TerrainRelief::CentralHill) {
         if (hill.relief == TerrainRelief::Sekigahara && std::max(std::abs(y), std::abs(y + dy)) < .43)

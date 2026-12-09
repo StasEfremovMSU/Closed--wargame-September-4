@@ -144,6 +144,12 @@ void FRegimentBattleNotices::ObserveRegiment(
     State.LastPosition = Location;
 }
 
+void FRegimentBattleNotices::ObserveSpell(FText Spell, int32 Team, uint64 Tick, const FVector& Location, bool bFlight)
+{
+    Add({bFlight ? ERegimentBattleNotice::SpellFlight : ERegimentBattleNotice::SpellCasting,
+        Location, Tick, {MoveTemp(Spell), Team}, {}});
+}
+
 void FRegimentBattleNotices::Expire(uint64 Tick)
 {
     Entries.RemoveAll([Tick](const auto& Notice)

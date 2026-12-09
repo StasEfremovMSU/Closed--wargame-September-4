@@ -1,0 +1,211 @@
+{
+  "schema_version": 6,
+  "name": "Падение стены · Третья застава",
+  "terrain": "ThirdOutpost",
+  "field": {
+    "width_m": 215,
+    "height_m": 150
+  },
+  "era": {
+    "id": "magical_medieval",
+    "version": 1,
+    "blue_faction": "orcs",
+    "orange_faction": "humans"
+  },
+  "regiment_tactics": true,
+  "risky_volley": false,
+  "direct_deployment": true,
+  "adaptive_battle": false,
+  "objective": {
+    "goal": "Breakthrough",
+    "time_limit_seconds": 630,
+    "crossing": 1,
+    "required_regiments": 2,
+    "crossing_team": 0,
+    "breakthrough": {
+      "x_m": 37.5,
+      "y_m": 0,
+      "radius_m": 8,
+      "group": 2
+    }
+  },
+  "briefing": "Вдоль подножия Дрикха сторожевые башни и заставы прикрывают юго-восточный рубеж Ронстрада. Война с Проклятыми оттянула людей и припасы, и орки идут на ослабленный гарнизон. Сценарий изображает штурм стены одной крепости на этом рубеже — Третьей заставы.\n\nВы командуете орками. Подавите стрелков гарнизона. Пробейте стену катапультой группы 1, разбейте западные ворота тараном или поднимитесь на стену по лестнице. Проведите два пехотных полка группы 2 на рубеж внутри заставы. Остальные полки прикрывают штурм и сдерживают вылазки.",
+  "sources": [
+    "https://drive.google.com/file/d/1kgNcHwLbiT_U_IbQtr3ep9-WAfWYMxPS/view",
+    "https://drive.google.com/file/d/17kKGkadXIzQ7JpJZuHD6mmF6qmHJst8s/view"
+  ],
+  "regiments": [
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -25,
+      "start_y": 0,
+      "formation_files": 8,
+      "swords": 47,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_veteran_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -34,
+      "start_y": -14,
+      "formation_files": 8,
+      "swords": 42,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": -33,
+      "start_y": 15,
+      "formation_files": 8,
+      "swords": 41,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -28,
+      "start_y": 29,
+      "formation_files": 8,
+      "swords": 0,
+      "archers": 34,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_veteran_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -29,
+      "start_y": -29,
+      "formation_files": 8,
+      "swords": 0,
+      "archers": 35,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "orc_archers"
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -51,
+      "start_y": 23,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 22,
+      "mounted_profile": "orc_cavalry"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 20,
+      "start_y": 0,
+      "formation_files": 8,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 40,
+      "mounted": 0,
+      "infantry_profile": "human_halberds"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 30,
+      "start_y": -10,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 30,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_crossbows"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 37,
+      "start_y": 10,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 28,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 49,
+      "start_y": 0,
+      "formation_files": 8,
+      "swords": 38,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 1,
+      "start_x": -19,
+      "start_y": -13,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "catapult",
+      "platform_count": 1
+    },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 }
+  ]
+}

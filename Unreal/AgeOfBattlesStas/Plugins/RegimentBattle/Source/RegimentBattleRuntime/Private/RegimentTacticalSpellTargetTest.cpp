@@ -1,0 +1,245 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Camera/CameraTypes.h"
+#include "Math/RotationMatrix.h"
+#include "RegimentBattleGround.h"
+#include "RegimentTacticalCamera.h"
+#include "RegimentTacticalSpellTarget.h"
+#include "SceneView.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalSpellTargetTest, "RegimentBattle.Presentation.TacticalSpellTarget",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTacticalSpellTargetTest::RunTest(const FString&)
+{
+    battle::World World;
+    auto& Mage = World.units.emplace_back();
+    Mage.id = {1};
+    Mage.independent_team = 0;
+    World.officers.push_back({{1}, Mage.id});
+    World.officers.front().magic_school = battle::MagicSchool::Fire;
+    for (const int32 Index : {1, 2, 3})
+    {
+        auto& Regiment = World.regiments.emplace_back();
+        Regiment.id = {uint64(Index)};
+        Regiment.team = Index == 1 ? 0 : 1;
+        Regiment.pose.position = {float(Index * 20), 0.f, 0.f};
+        auto& Unit = World.units.emplace_back();
+        Unit.id = {uint64(Index + 1)};
+        Unit.regiment = Regiment.id;
+        Unit.pose = Regiment.pose;
+        Regiment.units.push_back(Unit.id);
+    }
+    const auto& Caster = World.units.front();
+    const auto FireBolt = [&](float X, float Y)
+    {
+        return RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::FireBolt, {X, Y, 0.f}, 1.f);
+    };
+    const auto Enemy = FireBolt(40.f, 0.f);
+    TestTrue(TEXT("A click names the enemy regiment under the cursor"), Enemy && Enemy->regiment.value == 2);
+    TestFalse(TEXT("Clicking a friendly regiment does not redirect the spell to an enemy"),
+        FireBolt(20.f, 0.f).has_value());
+    const float Range = battle::PreviewSpellCast(World, Caster.id, battle::SpellKind::FireBolt).range_m;
+    World.regiments[2].pose.position.x = World.units[3].pose.position.x = Range + 20.f;
+    TestFalse(TEXT("Clicking an enemy outside spell range leaves the cast unconfirmed"),
+        FireBolt(Range + 20.f, 0.f).has_value());
+    TestFalse(TEXT("Empty ground does not redirect a regiment spell"),
+        FireBolt(39.f, 12.f).has_value());
+    World.scenario.obstacles.push_back({25.f, -3.f, 30.f, 3.f, true});
+    TestFalse(TEXT("The tactical view cannot cast through a projectile-blocking obstacle"),
+        FireBolt(40.f, 0.f).has_value());
+
+    const auto FireWall = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookFireWall,
+        {-12.f, 7.f, 0.f}, 1.f);
+    TestTrue(TEXT("A ground spell keeps the exact position under the cursor"),
+        FireWall && FireWall->pose.position == battle::Vec3{-12.f, 7.f, 0.f});
+    const auto Armor = RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::BookFireArmor);
+    TestTrue(TEXT("Explicit self confirmation targets the actual caster without a regiment"),
+        Armor && Armor->target == Caster.id && !Armor->regiment);
+    TestFalse(TEXT("An offensive spell cannot be cast on self"),
+        RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::FireBolt).has_value());
+    TestFalse(TEXT("A blank map click does not choose the caster of a beneficial spell"),
+        RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookFireArmor, {0.f, 12.f, 0.f}, 1.f).has_value());
+
+    World.officers.front().magic_school = battle::MagicSchool::Grave;
+    const auto Poison = RegimentTacticalSpellSelfTarget(World, Caster, battle::SpellKind::BookGravePoisonWeapon,
+        battle::SpellBoost::None, 0, 1);
+    TestTrue(TEXT("Explicit targeting forwards the paid range boost to the core command"),
+        Poison && Poison->spell_additional_range_mana == 1);
+    const auto Portal = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookGraveDemonPortal,
+        {20.f, 0.f, 0.f}, 1.f);
+    TestTrue(TEXT("Portal first selects the allied regiment to move"), Portal && Portal->regiment.value == 1);
+    if (Portal)
+    {
+        TestFalse(TEXT("Portal rejects a destination that would land in another regiment"),
+            RegimentTacticalSpellDestination(World, Caster, *Portal, {50.f, 0.f, 0.f}).has_value());
+        const auto Destination = RegimentTacticalSpellDestination(World, Caster, *Portal, {20.f, 10.f, 0.f});
+        TestTrue(TEXT("Portal keeps the chosen direction when landing is clear"),
+            Destination && Destination->pose.position == battle::Vec3{20.f, 10.f, 0.f});
+        TestTrue(TEXT("A Portal click at the map origin points toward zero"),
+            RegimentTacticalSpellDestination(World, Caster, *Portal, {}).has_value());
+    }
+
+    World.tick = 2;
+    auto& Fallen = World.units.emplace_back();
+    Fallen.id = {uint64(World.units.size())};
+    Fallen.regiment = World.regiments.front().id;
+    Fallen.pose.position = {20.f, 4.f, 0.f};
+    Fallen.alive = false;
+    Fallen.fallen_magic_tick = 1;
+    const auto Raise = [&](battle::Vec3 Point)
+    {
+        return RegimentTacticalSpellTarget(World, World.units.front(), battle::SpellKind::GraveRaise, Point, 1.f);
+    };
+    const auto PickedFallen = Raise(Fallen.pose.position);
+    TestTrue(TEXT("Clicking a fallen soldier puts that exact figure in the cast command"),
+        PickedFallen && PickedFallen->target == Fallen.id);
+    TestFalse(TEXT("Clicking a living soldier does not redirect to a fallen soldier in the same regiment"),
+        Raise(World.units[1].pose.position).has_value());
+
+    using School = battle::MagicSchool;
+    constexpr School RingSchools[] = {School::Air, School::Fire, School::Water, School::Nature, School::Illusion};
+    World.officers.front().magic_school = School::Air;
+    World.officers.front().role = 1;
+    World.officers.front().magic_circle = true;
+    for (int32 Index = 1; Index < UE_ARRAY_COUNT(RingSchools); ++Index)
+    {
+        auto& Member = World.units.emplace_back();
+        Member.id = {uint64(World.units.size())};
+        Member.independent_team = 0;
+        auto& MageOfficer = World.officers.emplace_back(battle::OfficerSpec{{Member.id.value}, Member.id, 1});
+        MageOfficer.magic_school = RingSchools[Index];
+        MageOfficer.magic_circle = true;
+    }
+    auto& DistantHero = World.units.emplace_back();
+    DistantHero.id = {uint64(World.units.size())};
+    DistantHero.independent_team = 0;
+    DistantHero.pose.position = {250.f, 10.f, 0.f};
+    World.officers.push_back({{DistantHero.id.value}, DistantHero.id, 2});
+    const auto& AirMage = World.units.front();
+    constexpr auto TeleportSpell = battle::SpellKind::BookAirTeleport;
+    TestFalse(TEXT("Air Teleport has no immediate self action"),
+        RegimentTacticalSpellSelfTarget(World, AirMage, TeleportSpell).has_value());
+    TestTrue(TEXT("The Air mage may still be selected on the map before choosing a landing"),
+        RegimentTacticalSpellTarget(World, AirMage, TeleportSpell, AirMage.pose.position, 1.f).has_value());
+    const auto Base = battle::PreviewSpellCast(World, AirMage.id, TeleportSpell);
+    const auto Teleport = RegimentTacticalSpellTarget(World, AirMage, TeleportSpell, DistantHero.pose.position, 1.f);
+    TestTrue(TEXT("Air Teleport can select a distant allied hero before the landing click"),
+        Teleport && Teleport->target == DistantHero.id && Teleport->pose.position == AirMage.pose.position);
+    if (Teleport)
+    {
+        const battle::Vec3 Landing{Base.range_m + 1.f, 0.f, 0.f};
+        TestFalse(TEXT("Air Teleport rejects landings beyond its base limit"),
+            RegimentTacticalSpellDestination(World, AirMage, *Teleport, Landing).has_value());
+        TestFalse(TEXT("Air Teleport refuses a blocked landing"),
+            RegimentTacticalSpellDestination(World, AirMage, *Teleport, {40.f, 0.f, 0.f}).has_value());
+        auto Boosted = *Teleport;
+        Boosted.spell_additional_range_mana = Base.minimum_range_mana;
+        const auto Destination = RegimentTacticalSpellDestination(World, AirMage, Boosted, Landing);
+        TestTrue(TEXT("A paid range boost extends the exact Air Teleport landing limit"),
+            Base.minimum_range_mana > 0 && Destination && Destination->pose.position == Landing);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalSpellZoomTest, "RegimentBattle.Presentation.TacticalSpellZoom",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
+{
+    const FVector Origin(350, -630, 200);
+    const battle::TerrainFieldBounds Field{82, 45};
+    const FIntRect Rect(0, 0, 1920, 1080);
+    const auto Overview = RegimentOrderOverviewView(Origin, Field, {}, double(Rect.Width()) / Rect.Height());
+    const auto ProjectionAt = [&](const FRegimentView& View)
+    {
+        FMinimalViewInfo Info;
+        Info.Location = View.Location;
+        Info.Rotation = View.Rotation;
+        Info.FOV = RegimentOrderOverviewFov;
+        FSceneViewProjectionData Projection;
+        Projection.ViewOrigin = Info.Location;
+        Projection.ViewRotationMatrix = FInverseRotationMatrix(Info.Rotation) * FMatrix(
+            FPlane(0, 0, 1, 0), FPlane(1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+        Projection.SetViewRectangle(Rect);
+        FMinimalViewInfo::CalculateProjectionMatrixGivenViewRectangle(Info, AspectRatio_MaintainXFOV, Rect, Projection);
+        return Projection.ComputeViewProjectionMatrix();
+    };
+
+    for (const int32 Soldiers : {1, 36})
+    {
+        battle::World World;
+        World.units.emplace_back().id = {1};
+        World.units.front().independent_team = 0;
+        World.officers.push_back({{1}, {1}, 1});
+        World.officers.front().magic_school = battle::MagicSchool::Fire;
+        auto& Regiment = World.regiments.emplace_back();
+        Regiment.id = {1};
+        Regiment.team = 1;
+        Regiment.pose.position = {24.f, 8.f, 0.f};
+        for (int32 Index = 0; Index < Soldiers; ++Index)
+        {
+            auto& Unit = World.units.emplace_back();
+            Unit.id = {uint64(Index + 2)};
+            Unit.regiment = Regiment.id;
+            Unit.pose.position = Regiment.pose.position;
+            Unit.pose.position.x += 1.2f * (Index % 6);
+            Unit.pose.position.y += 1.2f * (Index / 6);
+            Regiment.units.push_back(Unit.id);
+        }
+        const FVector Target = Origin + FVector(2400, 800, 0);
+        FRegimentSpellTargetCamera Camera;
+        FVector2D Pixel, ZoomedPixel;
+        TestTrue(TEXT("The real regiment projects in the initial view"),
+            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Overview), Pixel));
+        Camera.Zoom(Overview, Target, Origin.Z, 3.);
+        const auto Near = Camera.View(Overview);
+        TestTrue(TEXT("Wheel zoom lowers the top-down camera and survives successive samples"),
+            Near.Location.Z < Overview.Location.Z && Camera.View(Overview).Location.Equals(Near.Location));
+        TestTrue(TEXT("The regiment under the cursor stays under the cursor after zoom"),
+            FSceneView::ProjectWorldToScreen(Target, Rect, ProjectionAt(Near), ZoomedPixel) &&
+            ZoomedPixel.Equals(Pixel, .01));
+
+        const auto Pick = [&](const FVector2D& Screen)
+        {
+            FVector RayOrigin, Direction;
+            FSceneView::DeprojectScreenToWorld(Screen, Rect, ProjectionAt(Near).Inverse(), RayOrigin, Direction);
+            const auto Ground = RegimentGroundPoint(RayOrigin, Direction, Origin, {});
+            return Ground ? RegimentOrderOverviewCursor(*Ground, Origin, Field, Near.Location.Z, Rect.Width())
+                : TOptional<FVector>();
+        };
+        const auto Point = Pick(Pixel);
+        if (!TestTrue(TEXT("The clicked pixel maps to the regiment's true position"), Point &&
+            Point->Equals(FVector(24., 8., 0.), .07)))
+            return false;
+        const auto& Caster = World.units.front();
+        const auto Hit = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::FireBolt,
+            {float(Point->X), float(Point->Y), 0.f}, .7f);
+        TestTrue(TEXT("Zoomed clicking selects the actual small or large regiment"), Hit && Hit->regiment == Regiment.id);
+
+        const FVector LandingPoint = Origin + FVector(1800, -900, 0);
+        FVector2D LandingPixel;
+        TestTrue(TEXT("The destination projects in the same zoomed view"),
+            FSceneView::ProjectWorldToScreen(LandingPoint, Rect, ProjectionAt(Camera.View(Overview)), LandingPixel));
+        const auto Landing = Pick(LandingPixel);
+        if (!TestTrue(TEXT("The next click still picks accurate ground at the zoomed scale"),
+            Landing && Landing->Equals(FVector(18., -9., 0.), .07)))
+            return false;
+        const auto Ground = RegimentTacticalSpellTarget(World, Caster, battle::SpellKind::BookFireWall,
+            {float(Landing->X), float(Landing->Y), 0.f}, .7f);
+        TestTrue(TEXT("A ground spell uses the exact point picked from the zoomed view"),
+            Ground && FMath::IsNearlyEqual(Ground->pose.position.x, float(Landing->X)) &&
+            FMath::IsNearlyEqual(Ground->pose.position.y, float(Landing->Y)));
+
+        Camera.Zoom(Overview, Target, Origin.Z, -3.);
+        TestTrue(TEXT("Wheel out returns to the full overview"), Camera.View(Overview).Location.Equals(Overview.Location));
+        Camera.Zoom(Overview, Target, Origin.Z, 40.);
+        TestTrue(TEXT("Extreme zoom still leaves clearance above the terrain"), Camera.View(Overview).Location.Z >= Origin.Z + 400.);
+        Camera.Reset();
+        TestTrue(TEXT("Leaving targeting clears zoom for the next prepared spell"),
+            Camera.View(Overview).Location.Equals(Overview.Location));
+    }
+    return !HasAnyErrors();
+}
+#endif

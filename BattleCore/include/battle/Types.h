@@ -53,6 +53,8 @@ struct MarchFortress {
     float gate_y_offset{};
     std::optional<Vec3> additional_attack_ladder{};
     std::vector<Vec3> extra_attack_ladders{};
+    bool castle_town{};
+    bool terraced_keep{};
 
     bool operator==(const MarchFortress &) const = default;
 };
@@ -93,6 +95,19 @@ inline Vec3 Right(float yaw) {
 }
 inline constexpr float Pi = 3.14159265358979323846f;
 enum class ControlMode : uint8_t { FormationControlled, PlayerControlled, Returning, Dead };
+enum class MagicSchool : uint8_t { None, Crown, Grave, Fire, Nature, Air, Water, Illusion, Wolf, Tiger, Aurochs, Count };
+enum class SpellKind : uint8_t {
+    Ward, Mend, Dread, Wither,
+    GraveRaise, GraveGloom, GraveSurge,
+    FireBolt, FireRing, FireEdge,
+    NatureSnare, NatureBark, NatureBear,
+#define BOOK_NEW(Spell, ...) Spell,
+#define BOOK_EXISTING(...)
+#include "MagicBook.def"
+#undef BOOK_EXISTING
+#undef BOOK_NEW
+    Count
+};
 enum class EventKind : uint8_t {
     Spawned,
     AttackLaunched,
@@ -110,7 +125,10 @@ enum class EventKind : uint8_t {
     CommandVacant,
     Parried,
     SiegeDamaged,
-    SiegeBreached
+    SiegeBreached,
+    SpellResolved,
+    CorpseDropped,
+    GraveManaHarvested
 };
 enum class AttackAspect : uint8_t { Front, Flank, Rear };
 struct BattleEvent {
@@ -128,6 +146,7 @@ struct BattleEvent {
     bool high_arc{};
     std::optional<Vec3> aim_point{};
     uint32_t siege_segment{};
+    uint32_t siege_tower{};
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {

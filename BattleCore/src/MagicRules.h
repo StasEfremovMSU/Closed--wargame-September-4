@@ -1,0 +1,39 @@
+#pragma once
+#include "battle/Magic.h"
+namespace battle {
+bool HasSpellSchool(const World &, UnitId caster, SpellKind);
+Tick MagicCycleTicks(const World &);
+Status StartMagicCast(World &, const Command &);
+void UpdateAutomaticMagic(World &, std::span<const UnitId> requested);
+class NavigationService;
+void AdvanceAutomaticMagicSupport(World &, float dt, const NavigationService &);
+void ResolveMagicCasts(World &);
+void UpdateMagicEffects(World &);
+void RecordMagicCasualty(World &, UnitId source, UnitState &victim);
+void ApplyMagicLethalHit(World &, UnitId source, UnitState &victim);
+void UpdateBattleOutcome(World &);
+bool IsMaintainedSpell(SpellKind);
+struct FormationBlock;
+void AddBookTerrainBlocks(const World &, std::vector<FormationBlock> &);
+bool MagicBlocksShot(const World &, Vec3 from, Vec3 to);
+void CheckFireWallCrossing(World &, UnitState &, Vec3 previous);
+BookModifiers MagicModifiers(const World &, RegimentId, UnitId = {});
+int MagicMeleePower(const World &, RegimentId, UnitId = {});
+int MagicWerewolfStrikes(const World &, const UnitState &);
+int MagicDefense(const World &, RegimentId, UnitId = {});
+float MagicMovementMultiplier(const World &, RegimentId);
+float MagicMoralePenalty(const World &, RegimentId);
+
+inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t salt) {
+    uint64_t x = seed ^ (tick * 0x9e3779b97f4a7c15ull) ^ (unit.value * 0xbf58476d1ce4e5b9ull) ^ salt;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return int32_t((x ^ (x >> 31)) % 20) + 1;
+}
+
+inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitState &target) {
+    constexpr uint64_t AttackSalt = 0x443230415454414bull;
+    return !source.d20 || !target.d20 || DeterministicD20(w.seed, w.tick, source.id, AttackSalt) +
+        source.d20->attack_bonus + MagicModifiers(w, source.regiment, source.id).attack >= target.d20->defense + MagicDefense(w, target.regiment,target.id);
+}
+} // namespace battle

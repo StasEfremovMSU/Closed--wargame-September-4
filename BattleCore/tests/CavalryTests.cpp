@@ -262,7 +262,7 @@ TEST_CASE("combat.light_riders_throw_finite_javelins_and_keep_their_melee_weapon
     CHECK(struck);
 }
 
-TEST_CASE("combat.mounted_bowmen_loose_arrows_while_evading_pursuing_foot") {
+static void CheckMountedArchersEvade(RangedWeapon weapon) {
     auto scenario = test::Duel(4);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.adaptive_battle = true;
     scenario.regiments[0].pose.position.x = -6.f;
@@ -277,7 +277,7 @@ TEST_CASE("combat.mounted_bowmen_loose_arrows_while_evading_pursuing_foot") {
         unit.troop = UnitTroop::Mounted;
         unit.cavalry = CavalryClass::Light;
         unit.speed = 6.f;
-        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.ranged_weapon = weapon;
         unit.ranged_attack = WeaponSpec{2.f, 24.f, 14, 0, 40.f, 1.f};
         unit.ammunition = 20;
     }
@@ -305,6 +305,14 @@ TEST_CASE("combat.mounted_bowmen_loose_arrows_while_evading_pursuing_foot") {
     }
     CHECK(moving_shot);
     CHECK_FALSE(contact);
+}
+
+TEST_CASE("combat.mounted_bowmen_loose_arrows_while_evading_pursuing_foot") {
+    CheckMountedArchersEvade(RangedWeapon::Bow);
+}
+
+TEST_CASE("combat.mounted_crossbowmen_shoot_while_evading_pursuing_foot") {
+    CheckMountedArchersEvade(RangedWeapon::Crossbow);
 }
 
 TEST_CASE("combat.a_heavy_wedge_keeps_its_approach_until_its_lances_reach") {

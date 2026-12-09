@@ -13,6 +13,24 @@ inline float SiegeExteriorLadderWallRise(const MarchFortress &fort) {
 }
 inline constexpr Tick SiegeRamPeriodTicks = 40;
 inline constexpr Tick SiegeRamImpactTicks = 14;
+inline constexpr Tick SiegeTowerLowerTicks = 44;
+inline constexpr unsigned SiegeTowerMaxHits = 7;
+inline constexpr float SiegeTowerBridgeHingeM = 2.04f;
+inline constexpr float SiegeTowerBridgeReachM = 5.39f;
+inline constexpr float SiegeTowerBridgeHeightM = 4.8f;
+inline constexpr float SiegeTowerRoofM = 7.18f;
+inline constexpr float SiegeMantletSpeed = 1.15f;
+inline float SiegeTowerBridgeElevation(const MarchFortress &fort, const SiegeTowerState &tower) {
+    // The bridge clears the merlons, with a step down inside the parapet.
+    return tower.landing.z + fort.wall_half_thickness * (1.105f / .8f);
+}
+inline float SiegeLadderDeckHeight(const MarchFortress &fort, const SiegeEquipmentState &ladder) {
+    return ladder.outer_landing ? ladder.outer_landing->z : fort.walk_height;
+}
+inline float SiegeLadderWallRise(const MarchFortress &fort, const SiegeEquipmentState &ladder) {
+    return ladder.outer_landing ? ladder.outer_landing->z + fort.wall_half_thickness * (1.055f / .8f) + .1f
+                                : SiegeExteriorLadderWallRise(fort);
+}
 
 void InitializeFortressEquipment(World &);
 bool ValidateFortressEquipment(const World &);
@@ -42,6 +60,9 @@ bool RamHasTravelPriority(const World &, RegimentId);
 bool RoutineOrderBlockedBySiegeEquipment(const World &, const RegimentState &, const Order &);
 bool HoldAutonomousSiegeStation(const World &, const RegimentState &);
 bool IsSiegeEquipmentCrew(const World &, UnitId);
+bool IsSiegeTowerArcher(const World &, UnitId);
+Vec3 SiegeTowerAimPoint(const SiegeTowerState &);
+bool DamageSiegeTower(World &, uint32_t index, UnitId source, EventId cause);
 bool IsFortressAssaultTrooper(const World &, const UnitState &);
-std::optional<Vec3> ExternalFortressLadderDestination(const World &, Vec3 position, bool ascend);
+std::optional<Vec3> ExternalFortressLadderDestination(const World &, Vec3 position, bool ascend, float reach);
 } // namespace battle

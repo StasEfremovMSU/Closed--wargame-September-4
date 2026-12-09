@@ -33,6 +33,7 @@ struct RegimentStaffEffects {
     float panic_fraction{};
     Tick calm_ticks{};
     float leadership{}, standard{}, music{};
+    bool has_leadership{};
 };
 RegimentStaffEffects GetStaffEffects(const World &, const RegimentState &);
 OfficerId Commander(const World &, RegimentId);

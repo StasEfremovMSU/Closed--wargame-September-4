@@ -71,9 +71,13 @@ enum class CommandKind : uint8_t {
     UseFortressLadder,
     OrderSiegeAttack,
     ClaimSiegeEquipment,
-    OperateSiegeEquipment
+    OperateSiegeEquipment,
+    CastSpell,
+    SetFlightAltitude
 };
 // A tagged wire record; only fields belonging to kind are consumed.
+enum class SpellBoost : uint8_t { None, Power, Range };
+
 struct Command {
     CommandKind kind{CommandKind::IssueOrder};
     Order order{};
@@ -92,6 +96,11 @@ struct Command {
     RegimentFireDirective fire_directive{};
     bool battery_deployed{true};
     uint32_t siege_segment{};
+    SpellKind spell{SpellKind::Ward};
+    FlightAltitude flight_altitude{};
+    SpellBoost spell_boost{};
+    int32_t spell_extra_mana{};
+    int32_t spell_additional_range_mana{};
 };
 struct CommandEnvelope {
     Tick tick{};

@@ -41,6 +41,7 @@ struct FRegimentMissionRuntime
     void PresentFortressDamage(const battle::World& World);
     bool IsBattleReportOpen() const { return bDebriefOpen && StatisticsOverlay.IsValid(); }
     const FMissionPreset& GetPreset() const { return Preset; }
+    bool HasDaykanScenery() const { return Board.HasDaykanScenery(); }
 
     AActor& Owner;
     FVector Origin;

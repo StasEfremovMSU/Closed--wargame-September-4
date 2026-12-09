@@ -28,6 +28,11 @@ constexpr const TCHAR* VisualIds[] = {
     TEXT("dwarven"), TEXT("giant"), TEXT("arcane")
 };
 static_assert(UE_ARRAY_COUNT(VisualIds) == int32(ERegimentEraVisual::Count));
+constexpr const TCHAR* MagicSchoolIds[] = {
+    TEXT(""), TEXT("crown"), TEXT("grave"), TEXT("fire"), TEXT("nature"),
+    TEXT("air"), TEXT("water"), TEXT("illusion"), TEXT("wolf"), TEXT("tiger"), TEXT("aurochs")
+};
+static_assert(UE_ARRAY_COUNT(MagicSchoolIds) == int32(battle::MagicSchool::Count));
 
 using namespace RegimentEraCatalog;
 
@@ -277,6 +282,20 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
             !Data.Float(TEXT("armour"), 0, 10000, Troop.Armour) ||
             !ReadWeapon(Data, Troop.Weapon))
             return false;
+        if (Data.Json.HasField(TEXT("d20")))
+        {
+            const TSharedPtr<FJsonObject>* D20Object;
+            if (!Data.Object(TEXT("d20"), D20Object))
+                return false;
+            const FManifestObject D20{**D20Object, Path + TEXT(".d20"), Root.Error};
+            battle::D20Profile Profile;
+            if (!D20.Integer(TEXT("attack_bonus"), -20, 20, Profile.attack_bonus) ||
+                !D20.Integer(TEXT("defense"), 1, 40, Profile.defense) ||
+                (D20.Json.HasField(TEXT("magic_resistance")) &&
+                 !D20.Integer(TEXT("magic_resistance"), 0, 20, Profile.magic_resistance)))
+                return false;
+            Troop.D20 = Profile;
+        }
         if (Data.Json.HasField(TEXT("description")) &&
             !Data.DisplayText(TEXT("description"), Troop.Description, MaxDescriptionLength))
             return false;
@@ -352,7 +371,8 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
         if (Data.Json.HasField(TEXT("secondary_firearm")))
         {
             if (Troop.Platform != battle::BattlePlatform::None || Troop.RangedWeapon != battle::RangedWeapon::None ||
-                Data.Json.HasField(TEXT("mounted_javelin")) || Data.Json.HasField(TEXT("mounted_bow")))
+                Data.Json.HasField(TEXT("mounted_javelin")) || Data.Json.HasField(TEXT("mounted_bow")) ||
+                Data.Json.HasField(TEXT("mounted_crossbow")))
                 return Data.Invalid(TEXT("secondary_firearm"), TEXT("requires a melee troop without another projectile weapon"));
             const TSharedPtr<FJsonObject>* FirearmObject;
             if (!Data.Object(TEXT("secondary_firearm"), FirearmObject))
@@ -379,12 +399,12 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
             Sidearm.Ammunition = static_cast<uint32>(Stock);
             Troop.SecondaryFirearm = Sidearm;
         }
-        for (const TCHAR* ProjectileKey : {TEXT("mounted_javelin"), TEXT("mounted_bow")})
+        for (const TCHAR* ProjectileKey : {TEXT("mounted_javelin"), TEXT("mounted_bow"), TEXT("mounted_crossbow")})
         {
             if (!Data.Json.HasField(ProjectileKey))
                 continue;
             if (Troop.Cavalry != battle::CavalryClass::Light || Troop.RangedWeapon != battle::RangedWeapon::None ||
-                Troop.MountedJavelin)
+                Troop.MountedJavelin || Troop.MountedBow || Troop.MountedCrossbow)
                 return Data.Invalid(ProjectileKey, TEXT("requires a light cavalry melee profile without another projectile"));
             const TSharedPtr<FJsonObject>* ProjectileObject;
             if (!Data.Object(ProjectileKey, ProjectileObject))
@@ -399,6 +419,8 @@ bool ReadArchetypes(const FManifestObject& Root, TMap<FString, FRegimentEraTroop
             Sidearm.Stock = static_cast<uint32>(Stock);
             if (FStringView(ProjectileKey) == TEXT("mounted_bow"))
                 Troop.MountedBow = Sidearm;
+            else if (FStringView(ProjectileKey) == TEXT("mounted_crossbow"))
+                Troop.MountedCrossbow = Sidearm;
             else
                 Troop.MountedJavelin = Sidearm;
         }
@@ -462,6 +484,33 @@ bool ReadVariants(const FManifestObject& Data, const TCHAR* Key,
             (Troop->Cavalry != battle::CavalryClass::None && Troop->RangedWeapon != battle::RangedWeapon::None))
             return Variants.Invalid(*Class, TEXT("archetype does not match the variant class"));
         Out[Index] = *Troop;
+    }
+    return true;
+}
+
+bool ReadMountedProfiles(const FManifestObject& Data, const TMap<FString, FRegimentEraTroop>& Archetypes,
+    FRegimentEraFaction& Faction)
+{
+    const TCHAR* Key = TEXT("mounted_profiles");
+    if (!Data.Json.HasField(Key))
+        return true;
+    const TSharedPtr<FJsonObject>* Object;
+    if (!Data.Object(Key, Object))
+        return false;
+    const FManifestObject Profiles{**Object, Data.Path + TEXT(".mounted_profiles"), Data.Error};
+    for (const auto& Pair : (*Object)->Values)
+    {
+        const FString Id{FStringView(Pair.Key)};
+        FString Archetype;
+        if (!IsIdentifier(Id))
+            return Profiles.Invalid(*Id, TEXT("expected a lowercase mounted profile identifier"));
+        if (!Profiles.Id(*Id, Archetype))
+            return false;
+        const auto* Troop = Archetypes.Find(Archetype);
+        if (!Troop || Troop->Cavalry == battle::CavalryClass::None ||
+            Troop->Platform != battle::BattlePlatform::None || Troop->RangedWeapon != battle::RangedWeapon::None)
+            return Profiles.Invalid(*Id, TEXT("archetype does not match the mounted role"));
+        Faction.MountedProfiles.Add(Id, *Troop);
     }
     return true;
 }
@@ -563,6 +612,39 @@ bool ReadFactions(const FManifestObject& Root, const TMap<FString, FRegimentEraT
             Faction.Visual = static_cast<ERegimentEraVisual>(Profile);
         }
 
+        constexpr auto SchoolKey = TEXT("magic_school");
+        constexpr auto SchoolsKey = TEXT("magic_schools");
+        if (Data.Json.HasField(SchoolsKey))
+        {
+            if (Data.Json.HasField(SchoolKey))
+                return Data.Invalid(SchoolsKey, TEXT("cannot combine magic_schools with magic_school"));
+            const TArray<TSharedPtr<FJsonValue>>* Schools;
+            if (!Data.Array(SchoolsKey, Schools))
+                return false;
+            for (const auto& Entry : *Schools)
+            {
+                if (!Entry || Entry->Type != EJson::String)
+                    return Data.Invalid(SchoolsKey, TEXT("expected magic school identifiers"));
+                const int32 School = ReadClassId(Entry->AsString(), MagicSchoolIds);
+                if (School == 0)
+                    return Data.Invalid(SchoolsKey, TEXT("unknown magic school"));
+                const auto Magic = static_cast<battle::MagicSchool>(School);
+                if (Faction.MagicSchools.Contains(Magic))
+                    return Data.Invalid(SchoolsKey, TEXT("duplicate magic school"));
+                Faction.MagicSchools.Add(Magic);
+            }
+        }
+        else if (Data.Json.HasField(SchoolKey))
+        {
+            FString Id;
+            if (!Data.Id(SchoolKey, Id))
+                return false;
+            const int32 School = ReadClassId(Id, MagicSchoolIds);
+            if (School == 0)
+                return Data.Invalid(SchoolKey, TEXT("unknown magic school"));
+            Faction.MagicSchools.Add(static_cast<battle::MagicSchool>(School));
+        }
+
         const FManifestObject Troops{**TroopObject, Path + TEXT(".troops"), Root.Error};
         for (int32 Role = 0; Role < UE_ARRAY_COUNT(RoleFields); ++Role)
         {
@@ -594,7 +676,7 @@ bool ReadFactions(const FManifestObject& Root, const TMap<FString, FRegimentEraT
                 &FRegimentEraTroop::RangedWeapon, Faction.RangedVariants) ||
             !ReadVariants(Data, TEXT("platforms"), Archetypes, PlatformIds,
                 &FRegimentEraTroop::Platform, Faction.Platforms) ||
-            !ReadInfantryProfiles(Data, Archetypes, Faction))
+            !ReadInfantryProfiles(Data, Archetypes, Faction) || !ReadMountedProfiles(Data, Archetypes, Faction))
             return false;
         Era.Factions.Add(MoveTemp(Faction));
     }
@@ -658,9 +740,25 @@ bool ReadMissionSide(const FManifestObject& Mission, const TCHAR* Key, int32 Fir
             return Fail(Mission.Error, Path, TEXT("duplicate regiment starting position"));
         Positions.Add(Position);
 
+        if (Data.Json.HasField(TEXT("infantry_profile")))
+        {
+            if (!Data.Id(TEXT("infantry_profile"), Entry.InfantryProfile))
+                return false;
+            if (Entry.Mounted > 0 || Entry.Platform != battle::BattlePlatform::None ||
+                !Faction.InfantryProfiles.Contains(Entry.InfantryProfile))
+                return Data.Invalid(TEXT("infantry_profile"), TEXT("unknown or incompatible infantry profile"));
+        }
+
         Entry.StartX = Position.X;
         Entry.StartY = Position.Y;
         Entry.bCavalry = Entry.Mounted > 0;
+        if (Data.Json.HasField(TEXT("mounted_profile")))
+        {
+            if (!Data.Id(TEXT("mounted_profile"), Entry.MountedProfile))
+                return false;
+            if (!Entry.bCavalry || !Faction.MountedProfiles.Contains(Entry.MountedProfile))
+                return Data.Invalid(TEXT("mounted_profile"), TEXT("unknown or incompatible mounted profile"));
+        }
         Entry.bEnabled = true;
     }
     return true;
@@ -782,8 +880,11 @@ const FRegimentEraFaction* RegimentEraCatalog::FindFaction(const FRegimentEraDef
     });
 }
 
-const FRegimentEraTroop* RegimentEraCatalog::MountedTroop(const FRegimentEraFaction& Faction, ERegimentMountClass Class)
+const FRegimentEraTroop* RegimentEraCatalog::MountedTroop(const FRegimentEraFaction& Faction, ERegimentMountClass Class,
+    const FString& Profile)
 {
+    if (!Profile.IsEmpty())
+        return Faction.MountedProfiles.Find(Profile);
     const auto& Default = Faction.Troops[int32(ERegimentEraRole::Mounted)];
     if (Class == ERegimentMountClass::FactionDefault)
         return &Default;

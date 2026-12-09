@@ -3,7 +3,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentMissionScenario.h"
 #include "RegimentAncientFigures.h"
+#include "RegimentGameModules.h"
+#include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/Magic.h"
 #include "battle/Simulation.h"
 #include "battle/Terrain.h"
 
@@ -475,5 +478,86 @@ bool FRegimentHistoricalCavalryTest::RunTest(const FString&)
     TestTrue(TEXT("The camel also renders as a baked mounted figure"),
         BuildRegimentHistoricalProxy(Figure::CamelRider).Bounds.Max.Z > Camel.Bounds.Max.Z);
     return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentZombieCommandTest, "RegimentBattle.Mission.ZombieCommand",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentZombieCommandTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The magical medieval module opens"), RegimentGameModules::OpenPlayable(TEXT("magical_medieval"), Preset)))
+        return false;
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.FigureTarget = 0;
+    Preset.Era.BlueFaction = TEXT("undead");
+    Preset.Era.OrangeFaction = TEXT("humans");
+    for (auto& Row : Preset.Roster)
+        Row.bEnabled = false;
+    Preset.Roster[0] = {23, 0};
+    Preset.Roster[0].InfantryProfile = TEXT("undead_zombies");
+    Preset.Roster[1] = {19, 0};
+    Preset.Roster[1].InfantryProfile = TEXT("undead_plague_zombies");
+    Preset.Roster[MissionRegimentsPerTeam] = {20, 0};
+
+    const auto Opening = MakeMissionOpening(Preset);
+    const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    TestTrue(TEXT("The magical era enables automatic magic"), Scenario.rules.automatic_magic);
+    TestEqual(TEXT("Battle strength includes two necromancers, three human command figures, two groups, and two armies"),
+        MissionFigureCount(Preset.Roster), 23 + 19 + 20 + 2 + 3 + 2 + 2);
+    TestFalse(TEXT("Classic missions leave automatic magic disabled"),
+        BuildMissionBattle(MakeDefaultMissionRoster(), Opening).rules.automatic_magic);
+    const auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The battle with both zombie variants creates a world"),
+        bool(Created) && Scenario.command_setup.has_value()))
+        return false;
+    const auto& Hierarchy = Scenario.command_setup->hierarchy;
+    for (int32 Index = 0; Index < 2; ++Index)
+    {
+        const auto& Row = Preset.Roster[Index];
+        const battle::RegimentId Id{uint64(Index + 1)};
+        const auto Label = [&Row](const TCHAR* Text) { return Row.InfantryProfile + TEXT(" · ") + Text; };
+        const auto Company = std::ranges::find(Opening, Id, &battle::MarchRegiment::id);
+        const auto Leaf = std::ranges::find(Hierarchy.nodes, Id, &battle::command::CommandNode::regiment);
+        if (!TestTrue(Label(TEXT("marches and has a command node")), Company != Opening.end() && Leaf != Hierarchy.nodes.end()))
+            continue;
+        TestEqual(Label(TEXT("reports one command figure")), Row.CommandStaffCount(), 1);
+        TestEqual(Label(TEXT("march size includes troops and one commander")), int32(Company->figure_count), Row.Swords + 1);
+        TestEqual(Label(TEXT("keeps all troops and adds one commander")),
+            int32(std::ranges::count(Scenario.units, Id, &battle::UnitSpec::regiment)), Row.Swords + 1);
+        TestFalse(Label(TEXT("has no standard bearer or musician")),
+            std::ranges::any_of(Hierarchy.support, [&](const auto& Support) { return Support.command == Leaf->id; }));
+        TestTrue(Label(TEXT("has no succession candidates")), Leaf->succession.empty());
+        const auto IsEmbedded = [&](const battle::OfficerSpec& Officer)
+        {
+            const auto Unit = std::ranges::find(Scenario.units, Officer.unit, &battle::UnitSpec::id);
+            return Unit != Scenario.units.end() && Unit->regiment == Id;
+        };
+        TestEqual(Label(TEXT("has one embedded officer")), int32(std::ranges::count_if(Scenario.officers, IsEmbedded)), 1);
+        const auto Commander = std::ranges::find(Scenario.officers, Leaf->commander, &battle::OfficerSpec::id);
+        if (!TestTrue(Label(TEXT("embedded commander has no school")), Commander != Scenario.officers.end() &&
+            IsEmbedded(*Commander) && Commander->magic_school == battle::MagicSchool::None))
+            continue;
+        TestEqual(Label(TEXT("commander has no mana")), battle::AvailableMana(Created.value, Commander->unit), 0);
+        TestTrue(Label(TEXT("necromancer can issue tactical orders to the regiment")),
+            battle::CanCommandRegiment(Created.value, Commander->unit, Id));
+
+        const auto Ally = std::ranges::find(Scenario.officers,
+            battle::OfficerId{uint64((1 - Index) * MissionCommandStaffCount + 1)}, &battle::OfficerSpec::id);
+        if (!TestTrue(Label(TEXT("has another allied regiment commander")), Ally != Scenario.officers.end()))
+            continue;
+        auto AfterCasualty = Created.value;
+        auto* Fallen = battle::FindUnit(AfterCasualty, Commander->unit);
+        if (!TestNotNull(Label(TEXT("necromancer is in the world")), Fallen))
+            continue;
+        Fallen->alive = false;
+        Fallen->health = 0.f;
+        Fallen->control = battle::ControlMode::Dead;
+        TestFalse(Label(TEXT("another officer cannot assume temporary command after the necromancer falls")),
+            battle::CanTemporarilyCommandRegiment(AfterCasualty, Ally->unit, Id));
+        battle::FindRegiment(AfterCasualty, Id)->disallow_temporary_command = false;
+        TestTrue(Label(TEXT("the allied officer is eligible when temporary command is permitted")),
+            battle::CanTemporarilyCommandRegiment(AfterCasualty, Ally->unit, Id));
+    }
+    return !HasAnyErrors();
 }
 #endif

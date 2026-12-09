@@ -314,7 +314,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             : Card.bDisordered ? LOCTEXT("FlagBroken", "Строй нарушен")
             : Card.bContact ? LOCTEXT("FlagContact", "Контакт") : LOCTEXT("FlagReady", "В строю");
         const bool bFocused = Card.Id == Focus;
-        const auto Symbol = bFocused ? Card.Name : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
+        const auto Symbol = bFocused || Card.bMagic ? Card.Name
+            : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
         const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
         const FVector2D TextSize = Measure->Measure(Symbol, Font);
         const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;

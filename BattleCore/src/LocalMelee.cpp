@@ -334,7 +334,7 @@ void LocalMelee::DetectContact() {
         for (auto index : nearby_) {
             const auto &other = world_.units[index];
             const auto *opponent = unit_regiments_[index];
-            if (!opponent)
+            if (!opponent || FlightSeparates(r, *opponent))
                 continue;
             const float distance = Distance(u.pose.position, other.pose.position);
             const float pair_reach = u.platform == BattlePlatform::None && other.platform == BattlePlatform::None
@@ -517,7 +517,8 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination) const {
 }
 
 bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
-                           std::span<const size_t> neighbors, const UnitState **blocker, bool yield_rout) const {
+                           std::span<const size_t> neighbors, const UnitState **blocker, bool yield_rout,
+                           RegimentId translated_regiment) const {
     const size_t i = UnitIndex(u);
     const Vec3 from = start_[i];
     const Vec3 travel = Ground(destination - from);
@@ -528,8 +529,16 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
         if (j == i || j >= first_blocker)
             continue;
         const auto &other = world_.units[j];
+        // A shared translation leaves the clearance between its own members unchanged.
+        if (translated_regiment && other.regiment == translated_regiment)
+            continue;
         // A soldier on the gate roof does not occupy the doorway below.
-        if (world_.scenario.fortress && std::abs(from.z - start_[j].z) > 1.8f)
+        const auto *our_regiment = unit_regiments_[i];
+        const auto *their_regiment = unit_regiments_[j];
+        const bool flying = (our_regiment && our_regiment->flight_capable) ||
+                            (their_regiment && their_regiment->flight_capable);
+        const float elevation_gap = std::abs(from.z - start_[j].z);
+        if ((world_.scenario.fortress && elevation_gap > 1.8f) || (flying && elevation_gap > 2.5f))
             continue;
         if (regiment && regiment->panic && Team(other) == regiment->team &&
             other.control != ControlMode::PlayerControlled && other.platform == BattlePlatform::None) {
@@ -633,6 +642,15 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
 
 Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_speed, float dt,
                          bool yield_rout) const {
+    return Constrain(u, destination, march_speed, dt, yield_rout, {});
+}
+
+Vec3 LocalMelee::ConstrainSharedTranslation(const UnitState &u, Vec3 destination) const {
+    return Constrain(u, destination, 0.f, 0.f, false, u.regiment);
+}
+
+Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_speed, float dt,
+                          bool yield_rout, RegimentId translated_regiment) const {
     const Vec3 from = start_[UnitIndex(u)];
     if (!coarse_groups_.empty() && coarse_groups_[unit_groups_[UnitIndex(u)]].clear_march)
         return destination;
@@ -643,7 +661,7 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     const bool can_bypass = march_speed > 0.f && dt > 0.f && distance > .001f;
     Neighbors(from, distance + radii_[UnitIndex(u)] + max_radius_, {}, false);
     const UnitState *blocker = nullptr;
-    if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout))
+    if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout, translated_regiment))
         return destination;
     if (blocker)
         if (const auto way_around = BypassAlliedBody(u, *blocker, from, travel, march_speed, dt))
@@ -671,7 +689,7 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     float blocked = 1.f;
     for (int attempt = 0; attempt < 5; ++attempt) {
         const float fraction = (clear + blocked) * .5f;
-        if (ClearMove(u, from + travel * fraction, nearby_, nullptr, yield_rout))
+        if (ClearMove(u, from + travel * fraction, nearby_, nullptr, yield_rout, translated_regiment))
             clear = fraction;
         else
             blocked = fraction;
@@ -682,6 +700,11 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
 bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
                             std::span<const size_t> neighbors) const {
     if (!FortressMeleePath(world_, u.pose.position, target.pose.position))
+        return false;
+    const auto *our_regiment = Regiment(u);
+    const auto *their_regiment = Regiment(target);
+    if (((our_regiment && our_regiment->flight_capable) || (their_regiment && their_regiment->flight_capable)) &&
+        std::abs(u.pose.position.z - target.pose.position.z) > 2.5f)
         return false;
     const bool on_deck = world_.scenario.fortress &&
         FortressDeckMeleePath(world_, u.pose.position, target.pose.position);

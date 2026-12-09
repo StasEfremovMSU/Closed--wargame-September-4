@@ -2,12 +2,14 @@
 #include "battle/Control.h"
 #include "ArmyStaff.h"
 #include "Fortress.h"
+#include "MagicRules.h"
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
 #include "battle/command/Services.h"
 #include <bit>
 #include <map>
 #include <set>
+#include <tuple>
 namespace battle {
 Snapshot Capture(const World &w) {
     return {3, w};
@@ -53,6 +55,55 @@ Result<World> Restore(const Snapshot &s) {
     if (!std::equal(w.scenario.officers.begin(), w.scenario.officers.end(), w.officers.begin()))
         return bad("officer definitions differ from scenario");
     std::sort(w.scenario.units.begin(), w.scenario.units.end(), canonical);
+    std::sort(w.magic_casts.begin(), w.magic_casts.end(), [](const auto &a, const auto &b) { return a.caster < b.caster; });
+    UnitId previous_caster{};
+    for (const auto &cast : w.magic_casts) {
+        const auto *spell = FindSpellSpec(cast.spell);
+        const bool position_target = spell && (spell->target == SpellTarget::Self || spell->target == SpellTarget::Ground ||
+                                               spell->target == SpellTarget::Structure);
+        const bool raise = spell && spell->target == SpellTarget::FallenAlly;
+        if (!cast.caster || cast.caster == previous_caster || !spell ||
+            (cast.automatic && (!w.scenario.rules.automatic_magic || !cast.due_tick)) ||
+            (cast.target ? !FindRegiment(w, cast.target) : !position_target && !cast.selected_unit) ||
+            (cast.selected_unit && !FindUnit(w, cast.selected_unit)) || !Finite(cast.location) ||
+            cast.power_bonus < 0 || cast.power_bonus > StableManaCap * 2 ||
+            !std::isfinite(cast.range_bonus_m) || cast.range_bonus_m < 0.f ||
+            cast.range_bonus_m > float(StableManaCap) * 10.f ||
+            cast.siege_segment > w.siege_segments.size() || (cast.last_die != 20 && cast.last_die != 6) ||
+            !HasSpellSchool(w, cast.caster, cast.spell) || !cast.ready_tick ||
+            (cast.due_tick && (cast.due_tick <= w.tick || cast.due_tick - w.tick >= MagicWindupTicks ||
+                              cast.ready_tick <= cast.due_tick || cast.ready_tick - cast.due_tick != MagicRecoveryTicks)) ||
+            cast.last_roll < 0 || cast.last_roll > cast.last_die || cast.last_threshold < 0 || cast.last_threshold > 20 ||
+            (!cast.last_roll && (cast.last_roll_is_resistance || cast.last_threshold)) ||
+            ((cast.due_tick && raise) != bool(cast.fallen_unit)) ||
+            (cast.fallen_unit && (!FindUnit(w, cast.fallen_unit) ||
+                                  !FindUnit(w, cast.fallen_unit)->raiseable_skeleton ||
+                                  FindUnit(w, cast.fallen_unit)->regiment != cast.target)))
+            return bad("invalid magic cast state");
+        previous_caster = cast.caster;
+    }
+    const auto effect_key = [](const MagicEffectState &effect) {
+        return std::tuple{effect.target, effect.spell, effect.unit, effect.caster};
+    };
+    if (!std::ranges::is_sorted(w.magic_effects, {}, effect_key) ||
+        std::ranges::adjacent_find(w.magic_effects, {}, effect_key) != w.magic_effects.end())
+        return bad("duplicate or unordered magic effects");
+    for (const auto &effect : w.magic_effects) {
+        const auto *caster = FindUnit(w, effect.caster);
+        const auto *target = FindRegiment(w, effect.target);
+        const auto *book = FindBookSpell(effect.spell);
+        const bool old_spell = effect.spell <= SpellKind::NatureBear;
+        const auto *spell = FindSpellSpec(effect.spell);
+        if (!caster || !spell || !IsMaintainedSpell(effect.spell) || !Finite(effect.location) ||
+            effect.power_bonus < 0 || effect.power_bonus > StableManaCap * 2 ||
+            (effect.target && !target) || (effect.unit && !FindUnit(w, effect.unit)) ||
+            (effect.expires_tick && effect.expires_tick <= w.tick) ||
+            !HasSpellSchool(w, effect.caster, effect.spell) ||
+            (old_spell && !effect.unit &&
+             (!target || (UnitTeam(w, *caster) != target->team) != (spell->target == SpellTarget::Enemy))) ||
+            (!old_spell && !book))
+            return bad("invalid magic effect");
+    }
     std::map<UnitId, const RegimentState *> recruited;
     for (size_t i = w.scenario.officers.size(); i < w.officers.size(); ++i) {
         const auto &officer = w.officers[i];
@@ -100,10 +151,21 @@ Result<World> Restore(const Snapshot &s) {
     runtime.officers = w.officers;
     if (!recruited.empty())
         runtime.command_setup->hierarchy.support = w.command_state->hierarchy.support;
-    for (const auto &u : w.units) {
+    for (auto &u : w.units) {
         auto initial = std::lower_bound(w.scenario.units.begin(), w.scenario.units.end(), u.id,
                                         [](auto &v, UnitId id) { return v.id < id; });
         if (initial == w.scenario.units.end() || initial->id != u.id || !std::isfinite(u.health) ||
+            (u.fallen_magic_tick && (u.alive || !u.raiseable_skeleton || u.fallen_magic_tick > w.tick)) ||
+            u.magic_mana_adjustment < -int64_t(w.tick / MagicCycleTicks(w)) - 3 ||
+            u.magic_mana_adjustment > INT32_MAX ||
+            (u.magic_mana_adjustment && std::ranges::none_of(w.officers, [&](const auto &officer) {
+                return officer.unit == u.id && officer.magic_school != MagicSchool::None &&
+                       officer.magic_school != MagicSchool::Crown;
+            })) ||
+            u.soul_lantern_spent_cycle > w.tick / MagicCycleTicks(w) + 1 ||
+            (u.soul_lantern_spent_cycle && std::ranges::none_of(w.officers, [&](const auto &officer) {
+                return officer.unit == u.id && officer.magic_school == MagicSchool::Grave;
+            })) ||
             u.health < 0 || u.health > initial->health || u.alive != (u.health > 0) ||
             uint8_t(u.control) > uint8_t(ControlMode::Dead) ||
             ((u.control == ControlMode::Dead) == u.alive) || !Finite(u.slot) ||
@@ -119,7 +181,6 @@ Result<World> Restore(const Snapshot &s) {
             ((u.jump_started_tick || u.parry_until) && u.control != ControlMode::PlayerControlled) ||
             ((u.jump_started_tick || u.parry_ready_tick) && u.platform != BattlePlatform::None) ||
             (u.parry_ready_tick && !u.alive) ||
-            u.ammunition_remaining > initial->ammunition ||
             (u.ranged_ready_tick && !u.ranged_attack) ||
             (u.kneeling_fire_tick && (!w.scenario.rules.linear_infantry || !u.archer ||
                 u.ranged_weapon != RangedWeapon::Musket || u.troop == UnitTroop::Mounted ||
@@ -138,25 +199,49 @@ Result<World> Restore(const Snapshot &s) {
             expected.speed = command::RecruitedAdjutantSpeed(expected.speed);
         }
         const auto *wall = FindRegiment(w, u.regiment);
+        bool grounded_wall_corpse = false;
         if (wall && wall->wall_detachment) {
             const auto *origin = FindRegiment(w, initial->regiment);
             const auto &posts = wall_posts[wall->id];
             const auto segment = SiegeSegmentAt(w, u.slot.position);
+            auto occupied = u.pose;
+            const bool daykan_post = IsDaykanWallPost(w, u, wall);
+            if (u.platform == BattlePlatform::Ballista || daykan_post)
+                occupied.yaw = u.slot.yaw;
+            if (!u.alive && SiegeWallSectionCollapsed(w, segment)) {
+                auto landing = u.slot;
+                landing.position.z = w.scenario.fortress->center.z;
+                grounded_wall_corpse = occupied == landing || (daykan_post &&
+                    occupied.position.z == landing.position.z && SiegeSegmentAt(w, occupied.position) == segment &&
+                    Distance(occupied.position, landing.position) <= DaykanWallGuardRadiusM);
+            }
+            const bool at_post = occupied == u.slot || (daykan_post &&
+                WithinDaykanWallPost(w, u.slot.position, occupied.position));
             if (!origin || origin->team != wall->team || (origin->wall_detachment && origin != wall) ||
                 u.slot_index >= posts.size() || u.slot != posts[u.slot_index]->pose ||
-                u.pose != u.slot ||
+                (!at_post && !grounded_wall_corpse) ||
                 (u.alive && (u.control != ControlMode::FormationControlled ||
                              SiegeWallSectionCollapsed(w, segment))) ||
                 !WallPostProfileMatches(u, *posts[u.slot_index]) ||
                 (origin == wall && initial->id != posts[u.slot_index]->id))
                 return bad("invalid wall post assignment");
             expected.regiment = wall->id;
+            if (w.scenario.fortress && !expected.ammunition && UsesFootBow(expected))
+                expected.ammunition = DefaultFortressBowAmmunition;
+            if (expected.ammunition == DefaultFortressBowAmmunition && !u.ammunition &&
+                !u.ammunition_remaining && UsesFootBow(u)) {
+                const auto legacy = std::ranges::find(s.state.scenario.units, u.id, &UnitSpec::id);
+                if (legacy != s.state.scenario.units.end() && !legacy->ammunition)
+                    u.ammunition = definition.ammunition = u.ammunition_remaining = expected.ammunition;
+            }
         }
-        if (definition != expected)
+        if (definition != expected || u.ammunition_remaining > expected.ammunition)
             return bad("unit definitions differ from scenario");
         UnitSpec spec = u;
         if (!u.alive)
             spec.health = 1;
+        if (grounded_wall_corpse)
+            spec.pose = u.slot;
         runtime.units.push_back(spec);
     }
     for (const auto &r : w.regiments)
@@ -168,6 +253,9 @@ Result<World> Restore(const Snapshot &s) {
     const auto normalized = [](float value) { return value >= 0.f && value <= 1.f; };
     for (const auto &r : w.regiments) {
         if (r.initial_count < r.units.size() || r.waypoint > r.route.size() ||
+            r.flight_altitude > FlightAltitude::High ||
+            (!r.flight_capable && (r.flight_altitude != FlightAltitude::Ground || r.manual_flight_control)) ||
+            (r.flight_capable && (r.pose.position.z < 0.f || r.pose.position.z > FlightHeight(FlightAltitude::High))) ||
             r.panic_loss_count > r.initial_count || r.last_damage_tick > w.tick ||
             r.last_hostile_shot_tick > w.tick || !std::isfinite(r.artillery_pressure) ||
             (r.ranged_gap_since && (r.ranged_gap_since > w.tick ||
@@ -302,7 +390,7 @@ Result<World> Restore(const Snapshot &s) {
     std::set<uint64_t> attacks;
     for (auto &a : w.attacks)
         if (!a.id || !attacks.insert(a.id.value).second || a.id.value > w.last_launch_id ||
-            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target || (!a.round_shot && !a.siege_segment))) ||
+            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target || (!a.round_shot && !a.siege_segment && !a.siege_tower))) ||
             a.due_tick <= w.tick ||
             !std::isfinite(a.damage) || a.damage < 0 || !std::isfinite(a.range_m) || a.range_m <= 0 ||
             ((a.charge || a.pursuit) && a.projectile) || (a.charge && a.pursuit) ||
@@ -310,6 +398,9 @@ Result<World> Restore(const Snapshot &s) {
                                  a.round_shot || a.officer_arrow ||
                                  FindUnit(w, a.source)->platform != BattlePlatform::Catapult ||
                                  !IsSiegeAttacker(w, UnitTeam(w, *FindUnit(w, a.source))))) ||
+            (a.siege_tower && (a.siege_tower > w.siege_towers.size() || a.target || !a.projectile ||
+                 a.round_shot || a.officer_arrow || a.siege_segment ||
+                 !IsFortressBallista(w, *FindUnit(w, a.source), FindRegiment(w, FindUnit(w, a.source)->regiment)))) ||
             (a.round_shot && (!a.projectile || FindUnit(w, a.source)->platform != BattlePlatform::FieldGun ||
                               !Finite(a.round_shot->origin) || !Finite(a.round_shot->aim))) ||
             (a.officer_arrow && (!w.scenario.rules.controlled_arrow_aim || !a.projectile || a.round_shot ||
@@ -330,10 +421,12 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::OperateSiegeEquipment) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetFlightAltitude) ||
+            (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
+            (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
-            e.command.formation.shape > FormationShape::OpenOrder ||
+            e.command.formation.shape > FormationShape::Avalanche ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
              e.command.rank_priority > RankPriority::MeleeFront) ||
@@ -500,6 +593,19 @@ struct Hash {
         if (c.kind == CommandKind::OrderSiegeAttack || c.kind == CommandKind::ClaimSiegeEquipment ||
             c.kind == CommandKind::OperateSiegeEquipment)
             n(c.siege_segment);
+        if (c.kind == CommandKind::SetFlightAltitude)
+            n(uint8_t(c.flight_altitude));
+        if (c.kind == CommandKind::CastSpell) {
+            n(uint8_t(c.spell));
+            if (c.spell_boost != SpellBoost::None || c.spell_extra_mana || c.spell_additional_range_mana) {
+                text("spell boost");
+                n(uint8_t(c.spell_boost));
+                n(uint64_t(c.spell_extra_mana));
+                n(uint64_t(c.spell_additional_range_mana));
+            }
+            if (c.siege_segment || c.spell > SpellKind::NatureBear)
+                n(c.siege_segment);
+        }
     }
     void unit(const UnitSpec &u) {
         n(u.id.value);
@@ -540,6 +646,17 @@ struct Hash {
         }
         if (u.kneeling_fire)
             text("kneeling fire");
+        if (u.d20) {
+            text("D20 profile");
+            n(uint64_t(u.d20->attack_bonus));
+            n(uint64_t(u.d20->defense));
+            if (u.d20->magic_resistance != D20Profile{}.magic_resistance) {
+                text("magic resistance");
+                n(uint64_t(u.d20->magic_resistance));
+            }
+        }
+        if (u.raiseable_skeleton)
+            text("raiseable skeleton");
         n(u.equipment.size());
         for (auto i : u.equipment)
             n(i);
@@ -562,6 +679,18 @@ uint64_t StateHash(const World &w) {
             h.text("loose skirmish");
         if (r.wall_detachment)
             h.text("wall detachment");
+        if (r.siege_testudo)
+            h.text("siege testudo");
+        if (r.disallow_temporary_command)
+            h.text("disallow temporary command");
+        if (r.requires_undead_leadership)
+            h.text("undead leadership required");
+        if (r.center_command_ranks)
+            h.text("centered command ranks");
+        if (r.flight_capable)
+            h.text("pegasus flight");
+        if (r.disallow_testudo)
+            h.text("disallow testudo");
         if (r.deployment_ticks || r.initial_fatigue != 0.f) {
             h.text("regiment deployment");
             h.n(r.deployment_ticks);
@@ -572,6 +701,15 @@ uint64_t StateHash(const World &w) {
     for (const auto &u : w.units) {
         h.unit(u);
         h.n(u.alive);
+        if (u.magic_mana_adjustment || u.fallen_magic_tick) {
+            h.text("unit magic runtime");
+            h.n(uint64_t(u.magic_mana_adjustment));
+            h.n(u.fallen_magic_tick);
+        }
+        if (u.soul_lantern_spent_cycle) {
+            h.text("soul lantern");
+            h.n(u.soul_lantern_spent_cycle);
+        }
         h.n(uint8_t(u.control));
         h.pose(u.slot);
         h.n(u.slot_index);
@@ -625,6 +763,10 @@ uint64_t StateHash(const World &w) {
     h.n(w.regiments.size());
     for (const auto &r : w.regiments) {
         h.n(r.id.value);
+        if (r.flight_capable) {
+            h.n(uint8_t(r.flight_altitude));
+            h.n(r.manual_flight_control);
+        }
         if (r.siege_target) {
             h.text("catapult target");
             h.n(r.siege_target);
@@ -817,6 +959,12 @@ uint64_t StateHash(const World &w) {
         h.f(o.lead_skill);
         h.f(o.lead_dist);
         h.n(uint64_t(o.legacy_id));
+        if (o.magic_school != MagicSchool::None) {
+            h.text("magic school");
+            h.n(uint8_t(o.magic_school));
+        }
+        if (o.magic_circle)
+            h.text("magic circle");
     }
     h.n(w.attacks.size());
     for (auto &a : w.attacks) {
@@ -846,6 +994,10 @@ uint64_t StateHash(const World &w) {
         if (a.siege_segment) {
             h.text("catapult stone at fortress");
             h.n(a.siege_segment);
+        }
+        if (a.siege_tower) {
+            h.text("ballista bolt at siege tower");
+            h.n(a.siege_tower);
         }
     }
     h.n(w.pending_orders.size());
@@ -884,6 +1036,13 @@ uint64_t StateHash(const World &w) {
         h.text("local_player_signals");
     if (rules.close_ranged_casualty_gaps)
         h.text("close_ranged_casualty_gaps");
+    if (rules.magic_cycle_seconds != Rules{}.magic_cycle_seconds || rules.reference_grave_mana) {
+        h.text("magic rules");
+        h.n(rules.magic_cycle_seconds);
+        h.n(rules.reference_grave_mana);
+    }
+    if (rules.automatic_magic)
+        h.text("automatic magic");
     if (rules.individual_rout)
         h.text("individual_rout");
     if (rules.stationary_threat_facing) {
@@ -899,6 +1058,12 @@ uint64_t StateHash(const World &w) {
             h.vec(cover.center);
             h.f(cover.radius);
         }
+    }
+    if (!w.scenario.siege_mantlets.empty()) {
+        h.text("siege mantlets");
+        h.n(w.scenario.siege_mantlets.size());
+        for (const auto &pose : w.scenario.siege_mantlets)
+            h.pose(pose);
     }
     h.n(w.scenario.obstacles.size());
     for (auto &o : w.scenario.obstacles) {
@@ -948,6 +1113,8 @@ uint64_t StateHash(const World &w) {
             h.text("fortress gate offset");
             h.f(fort->gate_y_offset);
         }
+        if (fort->terraced_keep)
+            h.text("fortress terraced keep");
         if (fort->additional_attack_ladder) {
             h.text("additional attack ladder");
             h.vec(*fort->additional_attack_ladder);
@@ -993,6 +1160,41 @@ uint64_t StateHash(const World &w) {
                 h.n(equipment.approach_order.value);
             if (equipment.withdrawal_target)
                 h.pose(*equipment.withdrawal_target);
+            if (equipment.outer_landing) {
+                h.text("outer ladder landing");
+                h.vec(*equipment.outer_landing);
+            }
+        }
+    }
+    if (!w.siege_mantlets.empty()) {
+        h.text("moving siege mantlets");
+        h.n(w.siege_mantlets.size());
+        for (const auto &mantlet : w.siege_mantlets) {
+            h.pose(mantlet.pose);
+            h.n(mantlet.regiment.value);
+            for (const auto id : mantlet.pushers)
+                h.n(id.value);
+        }
+    }
+    if (!w.siege_towers.empty()) {
+        h.text("moving siege towers");
+        h.n(w.siege_towers.size());
+        for (const auto &tower : w.siege_towers) {
+            h.pose(tower.pose);
+            h.vec(tower.landing);
+            h.n(tower.regiment.value);
+            h.n(uint8_t(tower.phase));
+            h.n(tower.phase_started);
+            h.n(tower.remaining_hits);
+            for (const auto id : tower.passengers)
+                h.n(id.value);
+            if (std::ranges::any_of(tower.boarders, [](const auto &boarder) { return bool(boarder.unit); })) {
+                h.text("siege tower boarders");
+                for (const auto &boarder : tower.boarders) {
+                    h.n(boarder.unit.value);
+                    h.n(uint8_t(boarder.phase));
+                }
+            }
         }
     }
     if (!w.smoke.empty()) {
@@ -1041,6 +1243,58 @@ uint64_t StateHash(const World &w) {
     h.n(w.command_state.has_value());
     if (w.command_state)
         h.n(command::CommandStateHash(*w.command_state));
+    if (!w.magic_casts.empty()) {
+        h.text("magic casts");
+        h.n(w.magic_casts.size());
+        for (const auto &cast : w.magic_casts) {
+            h.n(cast.caster.value);
+            h.n(cast.target.value);
+            h.n(uint8_t(cast.spell));
+            h.n(cast.due_tick);
+            h.n(cast.ready_tick);
+            h.n(uint64_t(cast.last_roll));
+            h.n(cast.last_succeeded);
+            if (cast.spell > SpellKind::Wither || cast.last_roll_is_resistance) {
+                h.n(uint64_t(cast.last_threshold));
+                h.n(cast.last_roll_is_resistance);
+                h.n(cast.fallen_unit.value);
+            }
+            if (cast.spell > SpellKind::NatureBear || cast.selected_unit || cast.location != Vec3{} ||
+                cast.siege_segment || cast.last_die != 20) {
+                h.n(cast.selected_unit.value);
+                h.vec(cast.location);
+                h.n(cast.siege_segment);
+                h.n(uint64_t(cast.last_die));
+            }
+            if (cast.automatic)
+                h.text("automatic cast");
+            if (cast.power_bonus || cast.range_bonus_m) {
+                h.text("spell boost");
+                h.n(uint64_t(cast.power_bonus));
+                h.f(cast.range_bonus_m);
+            }
+        }
+    }
+    if (!w.magic_effects.empty()) {
+        h.text("magic effects");
+        h.n(w.magic_effects.size());
+        for (const auto &effect : w.magic_effects) {
+            h.n(effect.caster.value);
+            h.n(effect.target.value);
+            h.n(uint8_t(effect.spell));
+            if (effect.power_bonus) {
+                h.text("spell boost");
+                h.n(uint64_t(effect.power_bonus));
+            }
+            if (effect.spell > SpellKind::NatureBear || effect.expires_tick || effect.result ||
+                effect.location != Vec3{} || effect.unit) {
+                h.n(effect.expires_tick);
+                h.n(uint64_t(effect.result));
+                h.vec(effect.location);
+                h.n(effect.unit.value);
+            }
+        }
+    }
     return h.h;
 }
 } // namespace battle
