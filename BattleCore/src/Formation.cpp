@@ -259,6 +259,14 @@ std::vector<Pose> BuildFormationSlots(const FormationSpec &formation, Pose centr
     SetFormationSlots(slots, formation, centre, count);
     return slots;
 }
+
+static bool FaceMagicRingSlots(const World &w, RegimentState &regiment) {
+    if (MagicCircleRegimentSchool(w, regiment) == MagicSchool::None)
+        return false;
+    for (auto &slot : regiment.slots)
+        FaceMagicCircleCenter(slot, regiment.pose.position);
+    return true;
+}
 FormationFootprint Footprint(const FormationSpec &formation, uint32_t count) {
     if (!count || !formation.columns)
         return {};
@@ -756,6 +764,7 @@ void InitializeFormations(World &w) {
             OpenSkirmishSpacing(r.formation);
         }
         r.slots = BuildFormationSlots(r.formation, r.pose, uint32_t(r.units.size()));
+        const bool magic_ring = FaceMagicRingSlots(w, r);
         auto ranks = RankMembers(w, r);
         PrioritizeRanks(w, r, ranks);
         CenterCommandRanks(w, r, ranks);
@@ -765,6 +774,8 @@ void InitializeFormations(World &w) {
             u->slot = r.slots[i];
             if (battery || u->pose == r.pose)
                 u->pose = u->slot;
+            if (magic_ring)
+                FaceMagicCircleCenter(u->pose, r.pose.position);
         }
     }
 }
@@ -916,6 +927,7 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
         return !u || !u->alive;
     });
     r->slots = BuildFormationSlots(s, r->pose, uint32_t(r->units.size()));
+    FaceMagicRingSlots(w, *r);
     auto rank_order = RankMembers(w, *r);
     if (changed_shape) {
         MatchNearestSlots(r->slots, rank_order);
@@ -1734,6 +1746,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     if (cleared) {
         regiment.pose = transit.destination;
         regiment.slots = BuildFormationSlots(regiment.formation, regiment.pose, uint32_t(regiment.units.size()));
+        FaceMagicRingSlots(world, regiment);
         auto members = RankMembers(world, regiment);
         MatchNearestSlots(regiment.slots, members);
         PrioritizeRanks(world, regiment, members);
@@ -2178,6 +2191,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         if (regiment_tactics && !locked && r.pose == previous)
             r.fatigue = std::max(0.f, r.fatigue - .025f * dt);
         SetFormationSlots(r.slots, r.formation, r.pose, uint32_t(r.slots.size()), regiment_tactics && r.panic);
+        const bool magic_ring = FaceMagicRingSlots(w, r);
         if (regiment_tactics && r.formation.shape == FormationShape::Rectangle &&
             !locked && !r.panic && !deploying && !withdrawing &&
             r.waypoint >= r.route.size() && !r.following_officer)
@@ -2261,6 +2275,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 std::isfinite(refill_speed) &&
                 (refill_speed == 0.f || refill_speed >= std::numeric_limits<float>::min())) {
                 u->pose.yaw = u->slot.yaw;
+                if (magic_ring && !r.panic)
+                    FaceMagicCircleCenter(u->pose, r.pose.position);
                 if (u->control == ControlMode::Returning && goal == u->slot.position)
                     u->control = ControlMode::FormationControlled;
                 continue;
@@ -2311,6 +2327,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const auto moved = u->pose.position - from;
             u->pose.yaw = face_motion && moved.x * moved.x + moved.y * moved.y > .000001f
                 ? std::atan2(moved.y, moved.x) : u->slot.yaw;
+            if (magic_ring && !r.panic)
+                FaceMagicCircleCenter(u->pose, r.pose.position);
             if (u->control == ControlMode::Returning &&
                 goal == u->slot.position &&
                 Distance(u->pose.position, u->slot.position) < .01f)

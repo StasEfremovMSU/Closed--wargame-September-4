@@ -968,6 +968,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
                     Mage.pose = *Circle;
                     const float Angle = Circle->yaw + Index * (2.f * battle::Pi / CircleMageCount);
                     Mage.pose.position = Mage.pose.position + battle::Forward(Angle) * CircleRadius;
+                    Mage.pose.yaw = Angle + battle::Pi;
                     Mage.name = TCHAR_TO_UTF8(*CircleMageName(School, Index).ToString());
                     Mage.health = 22.f;
                     Mage.speed = 4.3f;

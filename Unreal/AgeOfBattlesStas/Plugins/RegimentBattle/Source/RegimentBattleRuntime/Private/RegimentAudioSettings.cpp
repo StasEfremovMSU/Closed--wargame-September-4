@@ -1,4 +1,5 @@
 #include "RegimentAudioSettings.h"
+#include "RegimentBattleField.h"
 #include "RegimentOfficerSettings.h"
 #include "RegimentFallenArchive.h"
 
@@ -137,7 +138,46 @@ TSharedRef<SWidget> MakeVolumeRow(EBus Bus, FText Label, TWeakObjectPtr<UWorld> 
         ];
 }
 
-TSharedRef<SWidget> MakeVolumeMenu(TWeakObjectPtr<UWorld> World, const FButtonStyle* Style, FLinearColor Tint)
+TSharedRef<SWidget> MakeRingSetting(TWeakObjectPtr<UWorld> World,
+    TWeakObjectPtr<ARegimentBattleField> Field, bool bDeath)
+{
+    const FText Label = bDeath
+        ? LOCTEXT("DeathRingApproach", "Кольцо Смерти · сближаться при полной мане")
+        : LOCTEXT("ManualPowerRing", "Кольцо Власти · только ручные заклинания");
+    const FText Help = bDeath
+        ? LOCTEXT("DeathRingApproachHelp", "При запасе в 35 единиц маны кольцо сближается с ближайшим противником, если ни одна цель не в радиусе атаки.")
+        : LOCTEXT("ManualPowerRingHelp", "Маги вашего кольца применяют заклинания только по вашей команде.");
+    return SNew(SCheckBox)
+        .Visibility_Lambda([Field, bDeath]
+        {
+            const auto* Battle = Field.Get();
+            return Battle && Battle->HasPlayerMagicCircle(bDeath) ? EVisibility::Visible : EVisibility::Collapsed;
+        })
+        .ToolTipText(Help)
+        .IsChecked_Lambda([bDeath]
+        {
+            const auto& Settings = RegimentOfficerSettings();
+            return (bDeath ? Settings.DeathRingApproach() : Settings.ManualPowerRing())
+                ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+        })
+        .OnCheckStateChanged_Lambda([World, Field, bDeath](ECheckBoxState Check)
+        {
+            if (auto* Battle = Field.Get())
+            {
+                const auto& Settings = RegimentOfficerSettings();
+                const bool bEnabled = Check == ECheckBoxState::Checked;
+                Battle->SetMagicCircleAutomation(bDeath ? Settings.ManualPowerRing() : bEnabled,
+                    bDeath ? bEnabled : Settings.DeathRingApproach());
+                PlayMenuSound(World, EMenuSound::Click);
+            }
+        })
+        [
+            SNew(STextBlock).Text(Label).ColorAndOpacity(Ink).AutoWrapText(true)
+        ];
+}
+
+TSharedRef<SWidget> MakeVolumeMenu(TWeakObjectPtr<UWorld> World, const FButtonStyle* Style,
+    FLinearColor Tint, TWeakObjectPtr<ARegimentBattleField> Field)
 {
     return SNew(SVolumeMenuBox).WidthOverride(280.f).Padding(FMargin(12, 10))
         [
@@ -202,6 +242,10 @@ TSharedRef<SWidget> MakeVolumeMenu(TWeakObjectPtr<UWorld> World, const FButtonSt
                 })
                 [SNew(STextBlock).Text(LOCTEXT("KeepFallenSetting", "Оставлять павших на поле")).ColorAndOpacity(Ink)]
             ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+            [MakeRingSetting(World, Field, false)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+            [MakeRingSetting(World, Field, true)]
         ];
 }
 }
@@ -280,7 +324,7 @@ void PlayMenuSound(TWeakObjectPtr<UWorld> World, EMenuSound Cue)
 }
 
 TSharedRef<SWidget> MakeSettingsButton(TWeakObjectPtr<UWorld> World, const FButtonStyle* Style,
-    FLinearColor Tint, bool bOpenAbove)
+    FLinearColor Tint, bool bOpenAbove, TWeakObjectPtr<ARegimentBattleField> Field)
 {
     static const FComboButtonStyle ComboStyle = FComboButtonStyle(FCoreStyle::Get().GetWidgetStyle<FComboButtonStyle>("ComboButton"))
         .SetMenuBorderBrush(Private::MenuPanel).SetMenuBorderPadding(FMargin(0));
@@ -291,13 +335,13 @@ TSharedRef<SWidget> MakeSettingsButton(TWeakObjectPtr<UWorld> World, const FButt
         .ForegroundColor(FSlateColor(Private::Ink))
         .ContentPadding(FMargin(9, 5))
         .MenuPlacement(bOpenAbove ? MenuPlacement_AboveAnchor : MenuPlacement_ComboBox)
-        .ToolTipText(LOCTEXT("AudioSettingsHelp", "Настроить звук и подсказки"))
+        .ToolTipText(LOCTEXT("AudioSettingsHelp", "Настроить звук, подсказки и боевые параметры"))
         .OnMenuOpenChanged_Lambda([World](bool bOpen)
         {
             if (bOpen)
                 PlayMenuSound(World, EMenuSound::Click);
         })
-        .OnGetMenuContent_Lambda([World, Style, Tint] { return Private::MakeVolumeMenu(World, Style, Tint); })
+        .OnGetMenuContent_Lambda([World, Style, Tint, Field] { return Private::MakeVolumeMenu(World, Style, Tint, Field); })
         .ButtonContent()
         [
             SNew(STextBlock).Text(LOCTEXT("SettingsButton", "Настройки"))

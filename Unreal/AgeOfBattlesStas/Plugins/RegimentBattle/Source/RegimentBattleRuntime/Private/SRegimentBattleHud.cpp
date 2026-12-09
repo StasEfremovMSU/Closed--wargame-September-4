@@ -712,7 +712,11 @@ TSharedRef<SWidget> MakeOfficerControlMenu(TWeakObjectPtr<ARegimentBattleField> 
                         .Text(LOCTEXT("ResetPersonalControls", "Сбросить"))
                         .OnClicked_Lambda([Notice, Field]
                         {
-                            RegimentOfficerSettings() = FRegimentOfficerSettings{};
+                            auto& Settings = RegimentOfficerSettings();
+                            const bool bManualPower = Settings.ManualPowerRing();
+                            const bool bDeathApproach = Settings.DeathRingApproach();
+                            Settings = FRegimentOfficerSettings{};
+                            Settings.SetMagicCircleAutomation(bManualPower, bDeathApproach);
                             if (auto* Battle = Field.Get())
                                 Battle->SetStationaryThreatFacing(true);
                             else
@@ -3549,7 +3553,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                         + SHorizontalBox::Slot().AutoWidth()
                         [
                             SNew(SBox).HeightOverride(36.f)
-                            [RegimentAudioSettings::MakeSettingsButton(World, &ControlStyle(), ControlTint, true)]
+                            [RegimentAudioSettings::MakeSettingsButton(World, &ControlStyle(), ControlTint, true, Field)]
                         ]
                     ]
                 ]

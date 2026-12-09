@@ -6,6 +6,7 @@
 namespace battle {
 class LocalMelee;
 inline constexpr Tick FortressAssaultClimbTicks = 30;
+inline constexpr unsigned FortressGateCaptureTicks = 40;
 inline constexpr int SiegeAssaultPriority = PlayerOrderPriority - 1;
 inline constexpr float WallBowRangeMultiplier = 1.30f;
 inline constexpr float WallBallistaRangeMultiplier = 1.30f;
@@ -40,6 +41,12 @@ bool FortressAssaultOrdersOverride(const World &, const RegimentState &);
 std::optional<Pose> FortressGateDefensePost(const World &);
 bool CanGuardFortressGate(const UnitState &);
 bool UsesFortressGateDefense(const World &, const RegimentState &);
+struct GatehouseRoof {
+    Obstacle bounds;
+    Vec3 center;
+};
+std::optional<GatehouseRoof> FortressGatehouseRoof(const World &, uint32_t gate);
+void AdvanceFortressGateCapture(World &);
 std::optional<Vec3> FortressLadderDeckClearance(const World &, const UnitState &, float step);
 bool UsesCourtyardAssault(const World &, const RegimentState &);
 bool IsInwardAssaultTransit(const World &, const RegimentState &);

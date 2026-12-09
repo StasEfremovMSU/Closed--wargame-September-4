@@ -3799,7 +3799,10 @@ bool ARegimentBattleField::StartBattle()
 {
     const bool bCampaign = Mission && Mission->TacticalScenario.has_value();
     auto Scenario = bCampaign ? *Mission->TacticalScenario : MakeBattle();
-    Scenario.rules.stationary_threat_facing = RegimentOfficerSettings().StationaryThreatFacing();
+    const auto& Settings = RegimentOfficerSettings();
+    Scenario.rules.stationary_threat_facing = Settings.StationaryThreatFacing();
+    Scenario.rules.manual_power_ring_team = Settings.ManualPowerRing() ? std::optional<int32>(0) : std::nullopt;
+    Scenario.rules.stationary_death_ring_team = Settings.DeathRingApproach() ? std::nullopt : std::optional<int32>(0);
     Scenario.rules.local_player_signals = true;
     if (!bCampaign)
         Scenario.rules.close_ranged_casualty_gaps = Scenario.rules.regiment_tactics;
@@ -4873,6 +4876,36 @@ void ARegimentBattleField::SetStationaryThreatFacing(bool bEnabled)
         battle::Command Command;
         Command.kind = battle::CommandKind::SetStationaryThreatFacing;
         Command.stationary_threat_facing = bEnabled;
+        Session->QueueCommand(Command);
+    }
+}
+
+bool ARegimentBattleField::HasPlayerMagicCircle(bool bDeath) const
+{
+    if (!Session || !Session->Simulation.scenario.rules.automatic_magic)
+        return false;
+    const auto& World = Session->Simulation;
+    return std::ranges::any_of(World.officers, [&](const battle::OfficerSpec& Officer)
+    {
+        if (!Officer.magic_circle || (Officer.magic_school == battle::MagicSchool::Grave) != bDeath)
+            return false;
+        const auto* Mage = battle::FindUnit(World, Officer.unit);
+        return Mage && battle::UnitTeam(World, *Mage) == 0;
+    });
+}
+
+void ARegimentBattleField::SetMagicCircleAutomation(bool bManualPower, bool bDeathApproach)
+{
+    RegimentOfficerSettings().SetMagicCircleAutomation(bManualPower, bDeathApproach);
+    SaveRegimentOfficerSettings();
+    if (Session && Session->Simulation.outcome == battle::BattleOutcome::Running)
+    {
+        battle::Command Command;
+        Command.kind = battle::CommandKind::SetMagicCircleAutomation;
+        if (bManualPower)
+            Command.manual_power_ring_team = 0;
+        if (!bDeathApproach)
+            Command.stationary_death_ring_team = 0;
         Session->QueueCommand(Command);
     }
 }
@@ -8239,6 +8272,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
         const bool bBreach = Simulation.scenario.fortress && std::ranges::any_of(Simulation.events,
             [](const auto& Event) { return Event.kind == battle::EventKind::SiegeBreached; });
+        const bool bGateOpened = Simulation.scenario.fortress && std::ranges::any_of(Simulation.events,
+            [](const auto& Event) { return Event.kind == battle::EventKind::SiegeGateOpened; });
         const bool bTerrainSpell = std::ranges::any_of(Simulation.events, [&](const auto& Event)
         {
             if (Event.kind != battle::EventKind::SpellResolved || !Event.hit)
@@ -8247,13 +8282,15 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             return Cast != Simulation.magic_casts.end() &&
                 (Cast->spell == battle::SpellKind::BookNatureForest || Cast->spell == battle::SpellKind::BookAurochsStoneSquall);
         });
-        if (Mission && (bBreach || bTerrainSpell || ObstacleCountBeforeStep != Simulation.scenario.obstacles.size()))
+        if (Mission && (bBreach || bGateOpened || bTerrainSpell || ObstacleCountBeforeStep != Simulation.scenario.obstacles.size()))
         {
             auto Grid = MakeMissionNavigation(Simulation.scenario.obstacles, Mission->GetPreset().Field);
             Session->Navigation = MakeUnique<battle::GridNavigationService>(std::move(Grid));
             if (const auto* Officer = battle::FindUnit(Simulation, Simulation.controlled);
-                bBreach && Officer && battle::IsSiegeAttacker(Simulation, battle::UnitTeam(Simulation, *Officer)))
-                ShowOfficerNotice(LOCTEXT("FortressBreachColumn", "Открыт проход. Постройте пехоту в колонну (2), затем укажите точку за проломом (M)."));
+                (bBreach || bGateOpened) && Officer && battle::IsSiegeAttacker(Simulation, battle::UnitTeam(Simulation, *Officer)))
+                ShowOfficerNotice(bGateOpened
+                    ? LOCTEXT("FortressCapturedGateColumn", "Ворота открыты. Постройте пехоту в колонну (2), затем укажите точку за воротами (M).")
+                    : LOCTEXT("FortressBreachColumn", "Открыт проход. Постройте пехоту в колонну (2), затем укажите точку за проломом (M)."));
         }
         const battle::io::BattleTraceOutcome StepOutcome{Simulation.outcome, Simulation.winner_team};
         if (Session->MissionProgress)

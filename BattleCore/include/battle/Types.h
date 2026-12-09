@@ -128,7 +128,8 @@ enum class EventKind : uint8_t {
     SiegeBreached,
     SpellResolved,
     CorpseDropped,
-    GraveManaHarvested
+    GraveManaHarvested,
+    SiegeGateOpened
 };
 enum class AttackAspect : uint8_t { Front, Flank, Rear };
 struct BattleEvent {

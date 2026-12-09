@@ -12,7 +12,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::SetFlightAltitude))
+    if (raw > uint8_t(CommandKind::SetMagicCircleAutomation))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -249,6 +249,10 @@ inline void to_json(nlohmann::json &j, const Rules &r) {
         j["reference_grave_mana"] = true;
     if (r.automatic_magic)
         j["automatic_magic"] = true;
+    if (r.manual_power_ring_team)
+        j["manual_power_ring_team"] = *r.manual_power_ring_team;
+    if (r.stationary_death_ring_team)
+        j["stationary_death_ring_team"] = *r.stationary_death_ring_team;
 }
 inline void from_json(const nlohmann::json &j, Rules &r) {
     const Rules defaults;
@@ -257,6 +261,10 @@ inline void from_json(const nlohmann::json &j, Rules &r) {
         r.magic_cycle_seconds = uint32_t(ReadJsonUnsigned(*seconds, 3600, "invalid magic cycle duration"));
     r.reference_grave_mana = j.value("reference_grave_mana", false);
     r.automatic_magic = j.value("automatic_magic", false);
+    r.manual_power_ring_team = j.contains("manual_power_ring_team")
+        ? std::optional(j.at("manual_power_ring_team").get<int32_t>()) : std::nullopt;
+    r.stationary_death_ring_team = j.contains("stationary_death_ring_team")
+        ? std::optional(j.at("stationary_death_ring_team").get<int32_t>()) : std::nullopt;
     r.panic_fraction = j.value("panic_fraction", defaults.panic_fraction);
     r.calm_ticks = j.value("calm_ticks", defaults.calm_ticks);
     r.rally_tolerance_m = j.value("rally_tolerance_m", defaults.rally_tolerance_m);
@@ -468,6 +476,12 @@ inline void to_json(nlohmann::json &j, const Command &c) {
         j["rank_priority"] = c.rank_priority;
     if (c.kind == CommandKind::SetStationaryThreatFacing)
         j["stationary_threat_facing"] = c.stationary_threat_facing;
+    if (c.kind == CommandKind::SetMagicCircleAutomation) {
+        if (c.manual_power_ring_team)
+            j["manual_power_ring_team"] = *c.manual_power_ring_team;
+        if (c.stationary_death_ring_team)
+            j["stationary_death_ring_team"] = *c.stationary_death_ring_team;
+    }
     if (c.kind == CommandKind::SetRegimentFireDirective)
         j["fire_directive"] = c.fire_directive;
     if (c.kind == CommandKind::SetRegimentBatteryDeployed)
@@ -507,6 +521,11 @@ inline void from_json(const nlohmann::json &j, Command &c) {
         ? j.at("rank_priority").get<RankPriority>() : defaults.rank_priority;
     c.stationary_threat_facing = c.kind == CommandKind::SetStationaryThreatFacing
         ? j.at("stationary_threat_facing").get<bool>() : defaults.stationary_threat_facing;
+    c.manual_power_ring_team = c.kind == CommandKind::SetMagicCircleAutomation && j.contains("manual_power_ring_team")
+        ? std::optional(j.at("manual_power_ring_team").get<int32_t>()) : std::nullopt;
+    c.stationary_death_ring_team = c.kind == CommandKind::SetMagicCircleAutomation &&
+            j.contains("stationary_death_ring_team")
+        ? std::optional(j.at("stationary_death_ring_team").get<int32_t>()) : std::nullopt;
     c.fire_directive = c.kind == CommandKind::SetRegimentFireDirective
         ? j.at("fire_directive").get<RegimentFireDirective>() : defaults.fire_directive;
     c.battery_deployed = c.kind == CommandKind::SetRegimentBatteryDeployed
@@ -933,7 +952,15 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
         a.officer_arrow = OfficerArrowTrajectory{arrow->at("origin").get<Vec3>(), arrow->at("aim").get<Vec3>()};
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SmokeCloud, center, radius_m, expires_tick)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentState, remaining_hits)
+inline void to_json(nlohmann::json &j, const SiegeSegmentState &s) {
+    j = {{"remaining_hits", s.remaining_hits}};
+    if (s.gate_capture_ticks)
+        j["gate_capture_ticks"] = s.gate_capture_ticks;
+}
+inline void from_json(const nlohmann::json &j, SiegeSegmentState &s) {
+    j.at("remaining_hits").get_to(s.remaining_hits);
+    s.gate_capture_ticks = j.value("gate_capture_ticks", 0u);
+}
 inline void to_json(nlohmann::json &j, const SiegeEquipmentState &equipment) {
     j = {{"kind", equipment.kind}, {"phase", equipment.phase}, {"pose", equipment.pose},
          {"crew_regiment", equipment.crew_regiment}, {"crew", equipment.crew},

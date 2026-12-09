@@ -39,6 +39,9 @@ Result<World> Restore(const Snapshot &s) {
         const auto hits = w.siege_segments[i].remaining_hits;
         if (hits > max_hits || std::ranges::count(w.scenario.obstacles, spec.bounds) != (hits ? 1 : 0))
             return bad("siege segment geometry does not match its damage");
+        const auto capture = w.siege_segments[i].gate_capture_ticks;
+        if (capture && (!hits || capture >= FortressGateCaptureTicks || !FortressGatehouseRoof(w, uint32_t(i + 1))))
+            return bad("invalid gatehouse capture progress");
     }
     std::sort(w.units.begin(), w.units.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::sort(w.regiments.begin(), w.regiments.end(), [](auto &a, auto &b) { return a.id < b.id; });
@@ -421,7 +424,7 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetFlightAltitude) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetMagicCircleAutomation) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -583,6 +586,14 @@ struct Hash {
             n(uint8_t(c.rank_priority));
         if (c.kind == CommandKind::SetStationaryThreatFacing)
             n(c.stationary_threat_facing);
+        if (c.kind == CommandKind::SetMagicCircleAutomation) {
+            n(c.manual_power_ring_team.has_value());
+            if (c.manual_power_ring_team)
+                n(uint64_t(*c.manual_power_ring_team));
+            n(c.stationary_death_ring_team.has_value());
+            if (c.stationary_death_ring_team)
+                n(uint64_t(*c.stationary_death_ring_team));
+        }
         if (c.kind == CommandKind::SetRegimentFireDirective) {
             n(uint8_t(c.fire_directive.mode));
             n(c.fire_directive.target.value);
@@ -1043,6 +1054,14 @@ uint64_t StateHash(const World &w) {
     }
     if (rules.automatic_magic)
         h.text("automatic magic");
+    if (rules.manual_power_ring_team) {
+        h.text("manual_power_ring_team");
+        h.n(uint64_t(*rules.manual_power_ring_team));
+    }
+    if (rules.stationary_death_ring_team) {
+        h.text("stationary_death_ring_team");
+        h.n(uint64_t(*rules.stationary_death_ring_team));
+    }
     if (rules.individual_rout)
         h.text("individual_rout");
     if (rules.stationary_threat_facing) {
@@ -1141,6 +1160,10 @@ uint64_t StateHash(const World &w) {
             h.f(spec.bounds.max_x);
             h.f(spec.bounds.max_y);
             h.n(w.siege_segments[i].remaining_hits);
+            if (const auto capture = w.siege_segments[i].gate_capture_ticks) {
+                h.text("gatehouse capture");
+                h.n(capture);
+            }
         }
     }
     if (!w.siege_equipment.empty()) {

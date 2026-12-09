@@ -151,6 +151,8 @@ struct Rules {
     uint32_t magic_cycle_seconds{10};
     bool reference_grave_mana{}; // Casualties generate mana for the Grave mage in the killer's regiment.
     bool automatic_magic{};
+    std::optional<int32_t> manual_power_ring_team;
+    std::optional<int32_t> stationary_death_ring_team;
 };
 struct ScenarioObjective {
     bool operator==(const ScenarioObjective &) const = default;

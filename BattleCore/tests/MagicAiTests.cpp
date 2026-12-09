@@ -1,3 +1,4 @@
+#include "JsonBindings.h"
 #include "TestSupport.h"
 #include "ReplayIo.h"
 #include "battle/Control.h"
@@ -28,6 +29,24 @@ void Advance(World &world, int ticks) {
 const MagicCastState *CastBy(const World &world, UnitId caster) {
     const auto cast = std::ranges::find(world.magic_casts, caster, &MagicCastState::caster);
     return cast == world.magic_casts.end() ? nullptr : &*cast;
+}
+
+void MakeRing(Scenario &scenario, RegimentId regiment, MagicSchool school) {
+    auto &spec = scenario.regiments[regiment.value - 1];
+    spec.formation = {5, 1.8f, .3f, FormationShape::Circle};
+    spec.speed = 3.8f;
+    unsigned index = 0;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != regiment)
+            continue;
+        unit.pose = spec.pose;
+        unit.speed = 4.3f;
+        const float angle = spec.pose.yaw + 2.f * Pi * float(index++) / 5.f;
+        unit.pose.position = unit.pose.position + Forward(angle) * 1.6f;
+        auto &officer = scenario.officers.emplace_back(OfficerSpec{{unit.id.value}, unit.id, 1});
+        officer.magic_school = school;
+        officer.magic_circle = true;
+    }
 }
 } // namespace
 
@@ -169,4 +188,193 @@ TEST_CASE("combat.magic_ai_respects_circle_size_and_this_tick_explicit_cast") {
     REQUIRE(cast);
     CHECK(cast->spell == SpellKind::BookFirePillar);
     CHECK(cast->selected_unit == UnitId{12});
+}
+
+TEST_CASE("combat.magic_ai_death_ring_approaches_the_nearest_enemy_on_full_mana") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[1].pose.position.x = 195.f;
+    MakeRing(scenario, {1}, MagicSchool::Grave);
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{2})
+            unit.pose = scenario.regiments[1].pose;
+    auto farther = scenario.regiments[1];
+    farther.id = {3};
+    farther.pose.position.x = -260.f;
+    scenario.regiments.push_back(farther);
+    auto farther_unit = scenario.units.back();
+    farther_unit.id = {11};
+    farther_unit.regiment = farther.id;
+    farther_unit.pose = farther.pose;
+    scenario.units.push_back(farther_unit);
+
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    CHECK(AvailableMana(world, {1}) == 20);
+    auto shattered = world;
+    FindUnit(shattered, {5})->pose.position.x -= 50.f;
+    FindUnit(shattered, {1})->magic_mana_adjustment = StableManaCap - 3;
+    CHECK(AvailableMana(shattered, {1}) == 31);
+    Advance(shattered, 20);
+    CHECK(FindRegiment(shattered, {1})->pose.position.x == -10.f);
+    Advance(world, 20);
+    CHECK(FindRegiment(world, {1})->pose.position.x == -10.f);
+    FindUnit(world, {1})->magic_mana_adjustment = 14;
+    CHECK(AvailableMana(world, {1}) == 34);
+    Advance(world, 20);
+    CHECK(FindRegiment(world, {1})->pose.position.x == -10.f);
+    ++FindUnit(world, {1})->magic_mana_adjustment;
+    CHECK(AvailableMana(world, {1}) == 35);
+    Advance(world, 20);
+    CHECK(FindRegiment(world, {1})->pose.position.x > -9.f);
+    CHECK(world.magic_casts.empty());
+
+    for (int tick = 0; tick < 360 && world.magic_casts.empty(); ++tick)
+        Advance(world, 1);
+    REQUIRE_FALSE(world.magic_casts.empty());
+    CHECK(world.magic_casts.front().target == RegimentId{2});
+    CHECK(world.magic_casts.front().automatic);
+    const auto casting_position = FindRegiment(world, {1})->pose.position;
+    Advance(world, 12);
+    CHECK(Distance(FindRegiment(world, {1})->pose.position, casting_position) < .3f);
+}
+
+TEST_CASE("combat.magic_ai_death_ring_holds_to_attack_an_enemy_already_at_spell_range") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[1].pose.position.x = 160.f;
+    MakeRing(scenario, {1}, MagicSchool::Grave);
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{2})
+            unit.pose = scenario.regiments[1].pose;
+
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FindUnit(world, {1})->magic_mana_adjustment = 15;
+    Advance(world, 20);
+    REQUIRE_FALSE(world.magic_casts.empty());
+    CHECK(world.magic_casts.front().target == RegimentId{2});
+    CHECK(FindRegiment(world, {1})->pose.position.x == -10.f);
+}
+
+TEST_CASE("combat.magic_ai_death_ring_setting_preserves_enemy_automation_and_explicit_marches") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[0].pose.position.x = -110.f;
+    scenario.regiments[1].pose.position.x = 110.f;
+    MakeRing(scenario, {1}, MagicSchool::Grave);
+    MakeRing(scenario, {2}, MagicSchool::Grave);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FindUnit(world, {1})->magic_mana_adjustment = 15;
+    FindUnit(world, {6})->magic_mana_adjustment = 15;
+
+    Command change;
+    change.kind = CommandKind::SetMagicCircleAutomation;
+    change.stationary_death_ring_team = 0;
+    const auto input = nlohmann::json(CommandEnvelope{world.tick + 1, 1, change}).get<CommandEnvelope>();
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    const auto position_before_toggle = FindRegiment(world, {1})->pose.position;
+    auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    REQUIRE(restored);
+    Advance(world, 20);
+    Advance(restored.value, 20);
+    CHECK(StateHash(restored.value) == StateHash(world));
+    CHECK(world.scenario.rules.stationary_death_ring_team == 0);
+    CHECK(FindRegiment(world, {1})->pose.position == position_before_toggle);
+    CHECK(FindRegiment(world, {2})->pose.position.x < 109.f);
+
+    Order move;
+    move.recipient = {1};
+    move.type = OrderType::MoveTo;
+    move.point = {-110.f, -8.f, 0.f};
+    move.player_direct = true;
+    REQUIRE(SubmitOrder(world, move) == Status::Ok);
+    Advance(world, 20);
+    CHECK(FindRegiment(world, {1})->pose.position.y < -1.f);
+}
+
+TEST_CASE("combat.magic_ai_power_ring_manual_mode_reserves_only_the_players_ring") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    MakeRing(scenario, {1}, MagicSchool::Fire);
+    MakeRing(scenario, {2}, MagicSchool::Fire);
+    nlohmann::json configured = scenario;
+    configured["rules"]["manual_power_ring_team"] = 0;
+    auto built = CreateWorld(configured.get<Scenario>(), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    Advance(world, 20);
+    for (uint64_t id = 1; id <= 5; ++id)
+        CHECK(CastBy(world, {id}) == nullptr);
+    REQUIRE(std::ranges::any_of(world.magic_casts, [](const auto &cast) {
+        return cast.automatic && cast.caster.value >= 6;
+    }));
+
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command cast;
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.regiment = {2};
+    cast.spell = SpellKind::FireBolt;
+    const CommandEnvelope input{world.tick, 1, cast};
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    REQUIRE(CastBy(world, {1}));
+    CHECK_FALSE(CastBy(world, {1})->automatic);
+}
+
+TEST_CASE("combat.magic_ai_ring_members_face_the_center_at_spawn_and_during_formation_marches") {
+    auto scenario = test::Duel(5);
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments[1].pose.position.x = 120.f;
+    MakeRing(scenario, {1}, MagicSchool::Fire);
+    MakeRing(scenario, {2}, MagicSchool::Grave);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto check_ring = [&](RegimentId id, UnitId controlled = {}) {
+        const auto &ring = *FindRegiment(world, id);
+        for (auto member : ring.units) {
+            if (member == controlled)
+                continue;
+            const auto &mage = *FindUnit(world, member);
+            CAPTURE(member.value);
+            const auto inward = ring.pose.position - mage.pose.position;
+            REQUIRE(Length(inward) > .3f);
+            CHECK(Dot(Forward(mage.pose.yaw), inward) > .99f * Length(inward));
+        }
+    };
+    for (RegimentId id : {RegimentId{1}, RegimentId{2}}) {
+        check_ring(id);
+        Order move;
+        move.recipient = id;
+        move.type = OrderType::MoveTo;
+        move.point = FindRegiment(world, id)->pose.position + Vec3{0.f, 7.f, 0.f};
+        move.player_direct = true;
+        REQUIRE(SubmitOrder(world, move) == Status::Ok);
+    }
+    for (int ticks : {30, 180}) {
+        Advance(world, ticks);
+        CHECK(FindRegiment(world, {1})->pose.position.y > 1.f);
+        check_ring({1});
+        check_ring({2});
+    }
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    Command movement;
+    movement.kind = CommandKind::MoveControlledUnit;
+    movement.unit = {1};
+    movement.velocity = {2.f, 0.f, 0.f};
+    const CommandEnvelope input{world.tick, 1, movement};
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    const auto before = FindRegiment(world, {1})->pose.position.x;
+    Advance(world, 20);
+    CHECK(FindRegiment(world, {1})->pose.position.x > before + 1.f);
+    CHECK(std::abs(FindUnit(world, {1})->pose.yaw) < .001f);
+    check_ring({1}, {1});
 }

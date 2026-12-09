@@ -227,6 +227,8 @@ bool FiresUpToWallPost(const World &world, const UnitState &shooter, const UnitS
 }
 
 bool UsesFortressArrowSupply(const World &world, const UnitState &unit) {
+    if (unit.archer && IsSiegeTowerArcher(world, unit.id))
+        return true;
     const auto &fort = world.scenario.fortress;
     if (!fort || !UsesFootBow(unit))
         return false;
@@ -576,6 +578,7 @@ class TacticalArchery {
             return FireLaneMask::Terrain;
         const auto *post = world_.scenario.fortress ? FindRegiment(world_, shooter.regiment) : nullptr;
         if (Dot(Forward(FiringSectorYaw(world_, shooter, post)), line) + .00001f < length * cosine_half_arc &&
+            !IsSiegeTowerArcher(world_, shooter.id) &&
             !(target && DaykanWallPostCanPivot(world_, shooter, post) &&
               FortressDeckMeleePath(world_, shooter.pose.position, point))) {
             NoteFireObstruction(obstruction, RegimentFireStatus::OutsideArc);
@@ -994,7 +997,7 @@ class TacticalArchery {
         const bool prefer_battery = shooter.ammunition_remaining % 2 != 0;
         const float cosine_half_arc = IsSiegeEngine(shooter.platform) ? SiegeArcCosine : InfantryArcCosine;
         const auto forward = Forward(FiringSectorYaw(world_, shooter, regiment));
-        const bool can_pivot = DaykanWallPostCanPivot(world_, shooter, regiment);
+        const bool can_pivot = DaykanWallPostCanPivot(world_, shooter, regiment) || IsSiegeTowerArcher(world_, shooter.id);
         const bool tactical_contact = world_.scenario.rules.local_melee || world_.scenario.rules.regiment_tactics;
         if (field_gun)
             artillery_targets_.clear();
@@ -2049,7 +2052,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             u->pose.yaw = std::atan2(delta.y, delta.x);
             attack.siege_segment = e.siege_segment;
             attack.siege_tower = e.siege_tower;
-        } else if (t && DaykanWallPostCanPivot(w, *u, FindRegiment(w, u->regiment))) {
+        } else if (t && (DaykanWallPostCanPivot(w, *u, FindRegiment(w, u->regiment)) ||
+                        (e.projectile && IsSiegeTowerArcher(w, u->id)))) {
             const auto delta = t->pose.position - u->pose.position;
             u->pose.yaw = std::atan2(delta.y, delta.x);
         } else if (e.projectile && t && (IsFortressBallista(w, *u, FindRegiment(w, u->regiment)) ||

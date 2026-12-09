@@ -461,6 +461,8 @@ public:
     FText GetStaffOrderPreview(ERegimentPlayerOrder Order) const;
     void RequestArmyAdjutant();
     void SetStationaryThreatFacing(bool bEnabled);
+    bool HasPlayerMagicCircle(bool bDeath) const;
+    void SetMagicCircleAutomation(bool bManualPower, bool bDeathApproach);
 
     UPROPERTY(EditInstanceOnly, Category = "Battle")
     TObjectPtr<ACameraActor> OverviewCamera;

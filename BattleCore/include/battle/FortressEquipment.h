@@ -39,6 +39,8 @@ bool CanOperateFortressEquipment(const World &, const Command &);
 class NavigationService;
 void PlanFortressRam(World &, const NavigationService &, const std::set<RegimentId> &player_regiments);
 void PlanFortressLadder(World &, const NavigationService &, const std::set<RegimentId> &player_regiments);
+void PlanFortressTowerSupport(World &, const NavigationService &, const std::set<RegimentId> &player_regiments);
+bool AssignedToSiegeTower(const World &, const RegimentState &);
 Vec3 ClearFortressRamApproach(const World &, const NavigationService &, const RegimentState &, Pose staging);
 Vec3 FortressRamClearanceGoal(const World &, const RegimentState &, const UnitState &, Vec3 station);
 enum class FortressPickupStatus : uint8_t { Ready, NeedInfantry, SignalBlocked, Unavailable };

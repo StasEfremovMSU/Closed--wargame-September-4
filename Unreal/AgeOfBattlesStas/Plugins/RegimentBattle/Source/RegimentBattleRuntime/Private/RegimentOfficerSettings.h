@@ -26,6 +26,13 @@ public:
     void SetStationaryThreatFacing(bool bEnabled) { bStationaryThreatFacing = bEnabled; }
     bool ShowContextHints() const { return bShowContextHints; }
     void SetShowContextHints(bool bEnabled) { bShowContextHints = bEnabled; }
+    bool ManualPowerRing() const { return bManualPowerRing; }
+    bool DeathRingApproach() const { return bDeathRingApproach; }
+    void SetMagicCircleAutomation(bool bManualPower, bool bDeathApproach)
+    {
+        bManualPowerRing = bManualPower;
+        bDeathRingApproach = bDeathApproach;
+    }
     static FText ActionLabel(ERegimentOfficerInputAction Action);
     void Load(const FString& Filename);
     void Save(const FString& Filename) const;
@@ -36,6 +43,8 @@ private:
     bool bFirstPerson = true;
     bool bStationaryThreatFacing = true;
     bool bShowContextHints = true;
+    bool bManualPowerRing = false;
+    bool bDeathRingApproach = true;
 };
 
 FRegimentOfficerSettings& RegimentOfficerSettings();

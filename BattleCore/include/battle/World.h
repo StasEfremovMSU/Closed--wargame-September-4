@@ -144,6 +144,7 @@ struct PendingAttack {
 };
 struct SiegeSegmentState {
     unsigned remaining_hits{};
+    unsigned gate_capture_ticks{};
 };
 enum class SiegeEquipmentKind : uint8_t { Ladder, Ram };
 enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking, Approaching, Withdrawing };

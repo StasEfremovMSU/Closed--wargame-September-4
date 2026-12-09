@@ -1,6 +1,7 @@
 #include "MagicRules.h"
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
+#include <limits>
 #include <map>
 #include "battle/command/Services.h"
 
@@ -303,6 +304,62 @@ UnitId ApplySpell(World &w, MagicCastState &cast, const UnitState &caster, Regim
 #include "MagicAi.inl"
 } // namespace
 
+MagicSchool MagicCircleRegimentSchool(const World &w, const RegimentState &regiment) {
+    if (regiment.formation.shape != FormationShape::Circle || regiment.units.empty())
+        return MagicSchool::None;
+    const auto *lead = FindUnit(w, regiment.units.front());
+    const auto *officer = CasterOfficer(w, regiment.units.front());
+    return ExplicitCircle(officer, lead) != CircleType::None ? officer->magic_school : MagicSchool::None;
+}
+
+std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &regiment) {
+    if (!w.scenario.rules.automatic_magic || w.scenario.rules.stationary_death_ring_team == regiment.team ||
+        MagicCircleRegimentSchool(w, regiment) != MagicSchool::Grave)
+        return {};
+    for (const auto &cast : w.magic_casts)
+        if (cast.due_tick && std::ranges::find(regiment.units, cast.caster) != regiment.units.end())
+            return regiment.pose.position;
+    const auto *leader = FindUnit(w, regiment.units.front());
+    if (!leader || !DeathRingAtFullMana(w, *leader))
+        return {};
+    bool can_cast = false;
+    for (const auto id : regiment.units) {
+        const auto &mage = *FindUnit(w, id);
+        if (PlayerReservesMage(w, mage) || (MagicModifiers(w, regiment.id, id).flags & 4))
+            continue;
+        if (PickAutomaticSpell(w, mage, true))
+            return regiment.pose.position;
+        can_cast = true;
+    }
+    if (!can_cast)
+        return {};
+
+    std::optional<Vec3> goal;
+    float nearest = std::numeric_limits<float>::max();
+    const auto consider = [&](Vec3 target, SpellKind spell) {
+        target.z = regiment.pose.position.z;
+        const auto delta = target - regiment.pose.position;
+        const auto gap = Length(delta);
+        if (gap <= .01f || gap >= nearest)
+            return;
+        const auto range = FindSpellSpec(spell)->range_m;
+        // Leave room for the mage on the far side of the circle. If a cast
+        // is blocked at that station, move nearer to get a new line of sight.
+        const auto standoff = std::max(3.f, std::min(range - 6.f, gap - 4.f));
+        if (standoff >= gap)
+            return;
+        nearest = gap;
+        goal = target - delta * (standoff / gap);
+    };
+    for (const auto &enemy : w.regiments)
+        if (enemy.team != regiment.team && !enemy.units.empty())
+            consider(enemy.pose.position, SpellKind::BookGraveWeakness);
+    for (const auto &enemy : w.units)
+        if (!enemy.regiment && enemy.alive && UnitTeam(w, enemy) != regiment.team && IsHero(w, enemy))
+            consider(enemy.pose.position, SpellKind::BookGraveWingedDemon);
+    return goal;
+}
+
 std::vector<UnitId> MagicCircleRoster(const World &w, UnitId member) {
     const auto *unit = FindUnit(w, member);
     const auto type = ExplicitCircle(CasterOfficer(w, member), unit);
@@ -522,7 +579,9 @@ bool CanTargetSpell(const World &w, UnitId caster, RegimentId target, SpellKind 
 
 static Status StartMagicCast(World &w, const Command &command, bool automatic) {
     const auto *spec = FindSpellSpec(command.spell);
-    const bool authorized = automatic ? CanAutoCast(w, command.unit, command.spell)
+    const auto *candidate = FindUnit(w, command.unit);
+    const bool authorized = automatic ? candidate && !ManualPowerRing(w, *candidate) &&
+                                               CanAutoCast(w, command.unit, command.spell)
                                       : CanDirectSpellCaster(w, command.unit);
     if (!spec || !authorized || !CanTargetSpell(w, command) ||
         w.tick > UINT64_MAX - MagicWindupTicks - MagicRecoveryTicks)
@@ -579,7 +638,7 @@ void UpdateAutomaticMagic(World &w, std::span<const UnitId> requested) {
             std::ranges::find(requested, officer.unit) != requested.end())
             continue;
         const auto *caster = FindUnit(w, officer.unit);
-        if (!caster || !caster->alive || PlayerReservesMage(w, *caster) ||
+        if (!caster || !caster->alive || PlayerReservesMage(w, *caster) || ManualPowerRing(w, *caster) ||
             (MagicModifiers(w, caster->regiment, caster->id).flags & 4))
             continue;
         const auto cast = std::ranges::lower_bound(w.magic_casts, caster->id, {}, &MagicCastState::caster);
@@ -590,7 +649,10 @@ void UpdateAutomaticMagic(World &w, std::span<const UnitId> requested) {
     std::ranges::sort(ready);
     for (auto id : ready) {
         const auto *caster = FindUnit(w, id);
-        if (const auto best = PickAutomaticSpell(w, *caster))
+        auto best = DeathRingAtFullMana(w, *caster) ? PickAutomaticSpell(w, *caster, true) : std::nullopt;
+        if (!best)
+            best = PickAutomaticSpell(w, *caster);
+        if (best)
             StartMagicCast(w, *best, true);
     }
 }

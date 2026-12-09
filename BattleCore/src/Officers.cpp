@@ -7,6 +7,7 @@
 #include "battle/command/Services.h"
 #include "FieldCombat.h"
 #include "LocalMelee.h"
+#include "MagicRules.h"
 #include "Routing.h"
 #include <array>
 #include <limits>
@@ -949,6 +950,33 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         const bool standing_position = !active && r.order && r.order->player_direct &&
             r.order->status == OrderStatus::Completed &&
             (r.order->type == OrderType::MoveTo || r.order->type == OrderType::FallBack);
+        const bool player_order = active && resolved.player_direct;
+        if (!r.panic && !r.melee_engaged && !standing_position && !player_order &&
+            !(active && IsWithdrawing(resolved.type))) {
+            if (const auto destination = DeathRingDestination(w, r)) {
+                d.regiment = r.id;
+                d.point = *destination;
+                d.action = d.point == r.pose.position ? OrderType::HoldLine : OrderType::MoveTo;
+                d.reason = "hold the Death Ring for a spell";
+                if (d.action == OrderType::MoveTo) {
+                    if (r.ai_action == OrderType::MoveTo && r.waypoint < r.route.size() &&
+                        Distance(r.route.back().position, d.point) < 2.f &&
+                        FormationRouteSegmentClear(w, r, r.route[r.waypoint]))
+                        d.keep_route = true;
+                    else
+                        d.path = FindSupportRoute(nav, w, r, d.point);
+                    if (d.keep_route || d.path.status == Status::Ok) {
+                        d.reason = "bring the Death Ring into spell range";
+                    } else {
+                        d.action = OrderType::HoldLine;
+                        d.reason = "wait for a clear Death Ring route";
+                    }
+                }
+                ApplyDecision(w, commander, d);
+                r.decision_tick = w.tick + 10;
+                continue;
+            }
+        }
         if (standing_position || (!commander && !active)) {
             d.regiment = r.id;
             d.point = r.pose.position;

@@ -8,6 +8,23 @@ bool PlayerReservesMage(const World &w, const UnitState &mage) {
            CanDirectSpellCaster(w, mage.id);
 }
 
+bool ManualPowerRing(const World &w, const UnitState &mage) {
+    return w.scenario.rules.manual_power_ring_team == UnitTeam(w, mage) &&
+           ExplicitCircle(CasterOfficer(w, mage.id), &mage) == CircleType::Human;
+}
+
+bool DeathRingAtFullMana(const World &w, const UnitState &member) {
+    if (w.scenario.rules.stationary_death_ring_team == UnitTeam(w, member) || !member.regiment ||
+        ExplicitCircle(CasterOfficer(w, member.id), &member) != CircleType::Grave)
+        return false;
+    const auto circle = CircleMembers(w, member);
+    if (circle.empty())
+        return false;
+    const auto lanterns = LanternReserve(w, member, circle, w.tick);
+    // The full Death Ring needs 30 stable mana and all five charged lanterns.
+    return lanterns.mana == 5 && StablePoolMana(w, member, circle, w.tick) >= StableManaCap;
+}
+
 bool CanAutoCast(const World &w, UnitId id, SpellKind spell) {
     const auto *caster = FindUnit(w, id);
     if (!w.scenario.rules.automatic_magic || !caster || !caster->alive || PlayerReservesMage(w, *caster))
@@ -220,11 +237,12 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
     return book.action == BookAction::Forest ? 12.f : 17.f;
 }
 
-std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caster) {
+std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caster, bool grave_attack = false) {
     const int team = UnitTeam(w, caster);
     std::vector<MagicAiThreat> threats;
     std::vector<const UnitState *> heroes;
-    const auto local = [&](Vec3 point) { return Distance(point, caster.pose.position) <= MagicAiContactM; };
+    const float contact_range = grave_attack ? FindSpellSpec(SpellKind::BookGraveWeakness)->range_m : MagicAiContactM;
+    const auto local = [&](Vec3 point) { return Distance(point, caster.pose.position) <= contact_range; };
     for (const auto &regiment : w.regiments)
         if (regiment.team != team && !regiment.units.empty() && local(regiment.pose.position))
             threats.push_back({regiment.pose.position, &regiment, nullptr});
@@ -252,6 +270,9 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
     for (const auto spell : SpellsForSchool(CasterSchool(w, caster.id))) {
         const auto &spec = *FindSpellSpec(spell);
         const auto *book = FindBookSpell(spell);
+        if (grave_attack && (!book || (spec.target != SpellTarget::Enemy && spec.target != SpellTarget::HeroEnemy) ||
+                             book->action == BookAction::TakeMana))
+            continue;
         const int cost = CastManaCost(w, caster, spec);
         if (!CanAutoCast(w, caster.id, spell) || SpellAvailableMana(w, caster.id, spell) < cost)
             continue;
@@ -273,7 +294,11 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
                                              FindUnit(w, unit), threats, command);
             if (utility <= 0.f)
                 return;
-            utility -= .7f * float(cost) + .5f * float(spec.upkeep) + .07f * Distance(caster.pose.position, point);
+            const float distance_weight = grave_attack ? .02f : .07f;
+            utility -= .7f * float(cost) + .5f * float(spec.upkeep) +
+                       distance_weight * Distance(caster.pose.position, point);
+            if (grave_attack)
+                utility = std::max(.01f, utility);
             if (utility > best_value && !MagicAlreadyPlanned(w, command) && CanTargetSpell(w, command)) {
                 best = command;
                 best_value = utility;
@@ -295,7 +320,8 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             if (!HeroTarget(spec.target))
                 for (const auto &regiment : w.regiments)
                     consider(regiment.id, {}, regiment.pose.position, 0, 0.f);
-            if (HeroTarget(spec.target) || spec.target == SpellTarget::Any)
+            if (HeroTarget(spec.target) || spec.target == SpellTarget::Any ||
+                (grave_attack && book->action == BookAction::SingleHit))
                 for (const auto *hero : heroes)
                     if (HeroTarget(spec.target) || !hero->regiment)
                         consider(hero->regiment, hero->id, hero->pose.position, 0, 0.f);

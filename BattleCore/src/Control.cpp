@@ -478,7 +478,7 @@ bool CanStandOnFortressDeck(const World &w, Vec3 point) {
     const auto &fort = w.scenario.fortress;
     if (!fort)
         return false;
-    if ((fort->castle_town || fort->terraced_keep) && point.z > fort->center.z &&
+    if (point.z > fort->center.z &&
         std::abs(point.z - (fort->center.z + fort->walk_height)) > .18f)
         return FortressDeckMeleePath(w, point, point);
     return FortressDeckContains(w, point);
@@ -685,6 +685,11 @@ void MovePersonalPose(const World &w, UnitState &unit, Pose next, float speed) {
 
 void AdvanceControlledMagicCircle(World &w, UnitState &anchor, RegimentState &r, Vec3 velocity, float dt,
                                  const LocalMelee *contact) {
+    const bool face_center = r.formation.shape == FormationShape::Circle;
+    if (face_center)
+        for (const auto id : r.units)
+            if (id != anchor.id)
+                FaceMagicCircleCenter(FindUnit(w, id)->pose, r.pose.position);
     velocity.z = 0.f;
     const float speed = Length(velocity);
     if (speed <= .00001f || dt <= 0.f)
@@ -740,7 +745,7 @@ void AdvanceControlledMagicCircle(World &w, UnitState &anchor, RegimentState &r,
         auto &member = *FindUnit(w, id);
         member.pose.position = member.pose.position + step;
         member.slot.position = member.slot.position + step;
-        if (id != anchor.id)
+        if (!face_center && id != anchor.id)
             member.pose.yaw = heading;
     }
     // Any autonomous route starts at a station the player has now left.

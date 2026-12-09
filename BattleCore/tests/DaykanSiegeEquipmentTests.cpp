@@ -66,6 +66,65 @@ TEST_CASE("fortress.Daykan attacking infantry carry their assigned ladder from d
     }));
 }
 
+TEST_CASE("fortress.Daykan the two siege tower rooftop archers shoot with empty quivers") {
+    auto scenario = DaykanSiege();
+    const Pose post{{-50.f, -40.f, 4.8f}, Pi};
+    scenario.regiments.front().wall_detachment = true;
+    scenario.regiments.front().pose = post;
+    std::erase_if(scenario.units, [](const auto &unit) { return unit.regiment == RegimentId{1} && unit.id != UnitId{1}; });
+    scenario.units.front().pose = post;
+    scenario.units.front().health = 100.f;
+    scenario.units.front().weapon.damage = 0.f;
+    for (auto &archer : scenario.units) {
+        if (!archer.archer)
+            continue;
+        archer.ammunition = 1;
+        archer.weapon.range = 32.f;
+        archer.weapon.cooldown_ticks = 3;
+        archer.weapon.damage = 0.f;
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_towers.size() == 1);
+    auto &tower = world.siege_towers.front();
+    auto phase = SiegeTowerPhase::Advancing;
+    SUBCASE("advancing") {}
+    SUBCASE("deployed") {
+        phase = SiegeTowerPhase::Deployed;
+        tower.phase = phase;
+        tower.pose.position.x = tower.landing.x - SiegeTowerBridgeReachM;
+    }
+    const auto start = tower.pose.position;
+    const std::array rooftop{tower.passengers[4], tower.passengers[5]};
+    REQUIRE((rooftop[0] && rooftop[1] && rooftop[0] != rooftop[1]));
+    for (auto &archer : world.units)
+        if (archer.archer)
+            archer.ammunition_remaining = 0;
+    unsigned shots[2] = {};
+    const FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 12; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::AttackLaunched || !event.projectile)
+                continue;
+            CHECK(event.target == UnitId{1});
+            REQUIRE((event.source == rooftop[0] || event.source == rooftop[1]));
+            ++shots[event.source == rooftop[1]];
+        }
+    }
+    CHECK(tower.phase == phase);
+    if (phase == SiegeTowerPhase::Advancing)
+        CHECK(tower.pose.position.x > start.x);
+    CHECK(shots[0] > 1);
+    CHECK(shots[1] > 1);
+    for (const auto &archer : world.units)
+        if (archer.archer) {
+            CHECK(archer.ammunition_remaining == 0);
+            CHECK(HasProjectileAmmunition(world, archer) == (archer.id == rooftop[0] || archer.id == rooftop[1]));
+        }
+}
+
 TEST_CASE("fortress.Daykan replaces fallen ladder carriers while keeping both ladders") {
     auto scenario = DaykanSiege(false);
     auto infantry = scenario.regiments[1];

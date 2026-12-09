@@ -73,7 +73,8 @@ enum class CommandKind : uint8_t {
     ClaimSiegeEquipment,
     OperateSiegeEquipment,
     CastSpell,
-    SetFlightAltitude
+    SetFlightAltitude,
+    SetMagicCircleAutomation
 };
 // A tagged wire record; only fields belonging to kind are consumed.
 enum class SpellBoost : uint8_t { None, Power, Range };
@@ -101,6 +102,8 @@ struct Command {
     SpellBoost spell_boost{};
     int32_t spell_extra_mana{};
     int32_t spell_additional_range_mana{};
+    std::optional<int32_t> manual_power_ring_team;
+    std::optional<int32_t> stationary_death_ring_team;
 };
 struct CommandEnvelope {
     Tick tick{};

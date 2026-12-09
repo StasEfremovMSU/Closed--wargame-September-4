@@ -2,6 +2,13 @@
 #include "battle/Magic.h"
 namespace battle {
 bool HasSpellSchool(const World &, UnitId caster, SpellKind);
+MagicSchool MagicCircleRegimentSchool(const World &, const RegimentState &);
+std::optional<Vec3> DeathRingDestination(const World &, const RegimentState &);
+inline void FaceMagicCircleCenter(Pose &member, Vec3 center) {
+    const auto inward = center - member.position;
+    if (inward.x * inward.x + inward.y * inward.y > .000001f)
+        member.yaw = std::atan2(inward.y, inward.x);
+}
 Tick MagicCycleTicks(const World &);
 Status StartMagicCast(World &, const Command &);
 void UpdateAutomaticMagic(World &, std::span<const UnitId> requested);

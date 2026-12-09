@@ -285,7 +285,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::SetFlightAltitude) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::SetMagicCircleAutomation) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -413,6 +413,19 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 for (auto &regiment : w.regiments)
                     if (IsHolding(regiment.ai_action) && !regiment.following_officer)
                         regiment.decision_tick = 0;
+            }
+            status = Status::Ok;
+        } else if (packet.kind == CommandKind::SetMagicCircleAutomation) {
+            w.scenario.rules.manual_power_ring_team = packet.manual_power_ring_team;
+            auto &stationary_team = w.scenario.rules.stationary_death_ring_team;
+            if (stationary_team != packet.stationary_death_ring_team) {
+                for (auto &regiment : w.regiments)
+                    if ((stationary_team == regiment.team || packet.stationary_death_ring_team == regiment.team) &&
+                        MagicCircleRegimentSchool(w, regiment) == MagicSchool::Grave) {
+                        regiment.decision_tick = 0;
+                        regiment.decision_until = 0;
+                    }
+                stationary_team = packet.stationary_death_ring_team;
             }
             status = Status::Ok;
         } else if (e.command.kind == CommandKind::IssueCommandTask) {
@@ -614,6 +627,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     UpdateMagicEffects(w);
     ResolveMagicCasts(w);
     UpdateAutomaticMagic(w, requested_casts);
+    AdvanceFortressGateCapture(w);
     ++w.tick;
     CompleteDeployments(w);
     mark(&StepProfile::commit_ms);
