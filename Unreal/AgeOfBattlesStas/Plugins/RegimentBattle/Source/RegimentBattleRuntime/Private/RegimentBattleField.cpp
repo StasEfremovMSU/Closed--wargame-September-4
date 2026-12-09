@@ -6554,13 +6554,15 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
         const auto& Earthworks = Session->PalaepaphosEarthworks;
         const auto Ground = RegimentGroundPoint(RayOrigin, Ray, Origin, World.scenario.hill,
             {Earthworks.GetData(), size_t(Earthworks.Num())});
-        const auto* Figure = Session->SpellDestinationTarget ? nullptr : RegimentSpellTargetFigureRay(
+        const bool bRequiresFigure = Spell == battle::SpellKind::BookThunderLightning;
+        const bool bChoosingDestination = !bRequiresFigure && Session->SpellDestinationTarget.has_value();
+        const auto* Figure = bChoosingDestination ? nullptr : RegimentSpellTargetFigureRay(
             World, Spell, RayOrigin, Ray, Ground,
             [&](battle::Vec3 Point) { return Session->WorldLocation(Point, Origin); });
         if (Figure)
             Target = RegimentTacticalSpellTarget(World, *Caster, Spell, Figure->pose.position, 0.f, 0,
                 Boost, PreparedPowerExtraMana, PreparedRangeExtraMana, Figure->id);
-        else if (Ground)
+        else if (Ground && !bRequiresFigure)
         {
             const auto Field = Mission->GetPreset().Field;
             const auto Bounds = World.scenario.field_bounds.value_or(
@@ -6570,7 +6572,7 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
             if (const auto Cursor = RegimentSpellTargetCursor(*Ground, Origin, Bounds, View, Width))
             {
                 const battle::Vec3 Point{float(Cursor->X), float(Cursor->Y), 0.f};
-                if (Session->SpellDestinationTarget)
+                if (bChoosingDestination)
                     Target = RegimentTacticalSpellDestination(World, *Caster, *Session->SpellDestinationTarget, Point);
                 else
                 {
