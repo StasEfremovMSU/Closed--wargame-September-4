@@ -2118,9 +2118,11 @@ struct FRegimentBattleSession
                     if (!Visual)
                         continue;
                     const bool bForest = Effect.spell == battle::SpellKind::BookNatureForest;
-                    const bool bWide = Effect.spell == battle::SpellKind::BookAurochsStoneSquall && Effect.result > 0;
-                    const int32 Count = bWide ? 12 : 8;
                     const bool bFire = Effect.spell == battle::SpellKind::BookFireWall;
+                    const bool bRing = Effect.circle == battle::SpellCircle::Power;
+                    const bool bWide = (bRing && (bFire || bForest)) ||
+                        (Effect.spell == battle::SpellKind::BookAurochsStoneSquall && Effect.result > 0);
+                    const int32 Count = bWide ? 12 : 8;
                     const double HalfWidth = bWide ? 950. : 470.;
                     const int32 BatchIndex = bFire ? RegimentMagicEffects::FireGlowBatch
                         : RegimentMagicEffects::BatchIndex(Effect.spell);
@@ -2129,7 +2131,8 @@ struct FRegimentBattleSession
                     {
                         auto Point = Effect.location;
                         Point.x += float(FMath::Lerp(-HalfWidth, HalfWidth, double(Part) / (Count - 1)) / 100.);
-                        Point.y += bForest ? (Part % 2 == 0 ? 1.15f : -1.15f) : 0.f;
+                        if (bForest)
+                            Point.y += (Part % 2 == 0 ? 1.f : -1.f) * (bRing ? 4.1f : 1.15f);
                         const double Wave = FMath::Sin(double(Simulation.tick) * .28 /
                             RegimentMagicEffects::AnimationTimeScale + Part * 1.7);
                         const double Height = bFire ? 230. + 77. * Wave : bForest ? 200. + 35. * (Part % 3) : 140.;
@@ -2155,7 +2158,9 @@ struct FRegimentBattleSession
                 const auto* Book = RegimentMagicEffects::BookVisual(Preparing->spell);
                 const bool bInHand = bFire && Progress < RegimentMagicEffects::FireRelease;
                 const auto TargetId = bFire && !bInHand
-                    ? battle::PreviewFireBoltTarget(Simulation, Preparing->caster, Preparing->target) : Preparing->fallen_unit;
+                    ? (Preparing->selected_unit ? Preparing->selected_unit :
+                        battle::PreviewFireBoltTarget(Simulation, Preparing->caster, Preparing->target))
+                    : Preparing->fallen_unit;
                 const auto* Target = battle::FindUnit(Simulation, TargetId);
                 if (Caster && Book)
                 {
@@ -6325,8 +6330,8 @@ FText MagicSpellHelp(battle::SpellKind Spell)
     case battle::SpellKind::GraveRaise: return LOCTEXT("HelpGraveRaise", "Возвращает недавно павшего скелета в его полк при броске D20 до 13 включительно.");
     case battle::SpellKind::GraveGloom: return LOCTEXT("HelpGraveGloom", "Снижает боевой дух вражеского полка.");
     case battle::SpellKind::GraveSurge: return LOCTEXT("HelpGraveSurge", "Усиливает удары союзного полка ценой его защиты.");
-    case battle::SpellKind::FireBolt: return LOCTEXT("HelpFireBolt", "Поражает одного бойца передней шеренги. Цель проверяет магическую устойчивость.");
-    case battle::SpellKind::FireRing: return LOCTEXT("HelpFireRing", "Поражает до трёх бойцов передней шеренги. Каждый проверяет магическую устойчивость.");
+    case battle::SpellKind::FireBolt: return LOCTEXT("HelpFireBolt", "Поражает одного бойца в ближайшем к источнику ряду или героя. Кольцо Власти даёт до двух попаданий с отдельными проверками устойчивости.");
+    case battle::SpellKind::FireRing: return LOCTEXT("HelpFireRing", "Поражает до трёх бойцов ближайшего к источнику ряда или до трёх раз героя. Кольцо Власти даёт до пяти попаданий с отдельными проверками устойчивости.");
     case battle::SpellKind::FireEdge: return LOCTEXT("HelpFireEdge", "Усиливает ближний бой союзного полка.");
     case battle::SpellKind::NatureSnare: return LOCTEXT("HelpNatureSnare", "Вдвое замедляет врага, если он провалил проверку устойчивости.");
     case battle::SpellKind::NatureBark: return LOCTEXT("HelpNatureBark", "Повышает защиту союзного полка.");
@@ -6453,6 +6458,9 @@ void ARegimentBattleField::UpdatePreparedMagic()
     State.PreparedMagicDetails = FText::Format(
         LOCTEXT("PreparedMagicDetails", "Мана {0} · Дальность {1}"),
         FText::AsNumber(Preview.mana_cost), MagicRange(Preview.range_m));
+    if (Preview.power_ring)
+        State.PreparedMagicDetails = FText::Format(LOCTEXT("PreparedPowerRing", "{0} · Кольцо Власти"),
+            State.PreparedMagicDetails);
     if (PreparedPowerExtraMana > 0)
     {
         const auto Base = battle::PreviewSpellCast(World, Caster->id, Spell);

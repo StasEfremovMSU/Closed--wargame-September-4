@@ -63,12 +63,15 @@ Result<World> Restore(const Snapshot &s) {
     for (const auto &cast : w.magic_casts) {
         const auto *spell = FindSpellSpec(cast.spell);
         const bool position_target = spell && (spell->target == SpellTarget::Self || spell->target == SpellTarget::Ground ||
-                                               spell->target == SpellTarget::Structure);
+                                               spell->target == SpellTarget::Structure ||
+                                               (cast.spell == SpellKind::NatureBear && cast.circle == SpellCircle::Power));
         const bool raise = spell && spell->target == SpellTarget::FallenAlly;
         if (!cast.caster || cast.caster == previous_caster || !spell ||
             (cast.automatic && (!w.scenario.rules.automatic_magic || !cast.due_tick)) ||
             (cast.target ? !FindRegiment(w, cast.target) : !position_target && !cast.selected_unit) ||
             (cast.selected_unit && !FindUnit(w, cast.selected_unit)) || !Finite(cast.location) ||
+            cast.circle > SpellCircle::Death || !Finite(cast.circle_origin) ||
+            (cast.circle != SpellCircle::Power && cast.circle_origin != Vec3{}) ||
             cast.power_bonus < 0 || cast.power_bonus > StableManaCap * 2 ||
             !std::isfinite(cast.range_bonus_m) || cast.range_bonus_m < 0.f ||
             cast.range_bonus_m > float(StableManaCap) * 10.f ||
@@ -98,11 +101,12 @@ Result<World> Restore(const Snapshot &s) {
         const bool old_spell = effect.spell <= SpellKind::NatureBear;
         const auto *spell = FindSpellSpec(effect.spell);
         if (!caster || !spell || !IsMaintainedSpell(effect.spell) || !Finite(effect.location) ||
-            effect.power_bonus < 0 || effect.power_bonus > StableManaCap * 2 ||
+            effect.power_bonus < 0 || effect.power_bonus > StableManaCap * 2 || effect.circle > SpellCircle::Death ||
             (effect.target && !target) || (effect.unit && !FindUnit(w, effect.unit)) ||
             (effect.expires_tick && effect.expires_tick <= w.tick) ||
             !HasSpellSchool(w, effect.caster, effect.spell) ||
             (old_spell && !effect.unit &&
+             (effect.spell != SpellKind::NatureBear || effect.circle != SpellCircle::Power) &&
              (!target || (UnitTeam(w, *caster) != target->team) != (spell->target == SpellTarget::Enemy))) ||
             (!old_spell && !book))
             return bad("invalid magic effect");
@@ -1300,6 +1304,11 @@ uint64_t StateHash(const World &w) {
                 h.n(cast.siege_segment);
                 h.n(uint64_t(cast.last_die));
             }
+            if (cast.circle != SpellCircle::None) {
+                h.text("spell circle");
+                h.n(uint8_t(cast.circle));
+                h.vec(cast.circle_origin);
+            }
             if (cast.automatic)
                 h.text("automatic cast");
             if (cast.power_bonus || cast.range_bonus_m) {
@@ -1316,6 +1325,10 @@ uint64_t StateHash(const World &w) {
             h.n(effect.caster.value);
             h.n(effect.target.value);
             h.n(uint8_t(effect.spell));
+            if (effect.circle != SpellCircle::None) {
+                h.text("spell circle");
+                h.n(uint8_t(effect.circle));
+            }
             if (effect.power_bonus) {
                 h.text("spell boost");
                 h.n(uint64_t(effect.power_bonus));

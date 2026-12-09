@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "../src/MagicRules.h"
 #include "JsonBindings.h"
 #include "ReplayIo.h"
 #include "battle/Control.h"
@@ -768,6 +769,7 @@ TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
         }
         scenario.officers.push_back({{7}, {7}, 2});
         scenario.officers.push_back({{9}, {9}, 1});
+        scenario.officers.back().magic_school = MagicSchool::Fire;
         scenario.units[5].raiseable_skeleton = true;
         scenario.units[6].raiseable_skeleton = true;
         if (card.spec.target == SpellTarget::Structure) {
@@ -1110,10 +1112,10 @@ TEST_CASE("combat.magic_book_power_circle_pays_for_both_boosts_and_preserves_a_f
     };
     const auto spell = SpellKind::FireBolt;
     CHECK(FindBookSpell(spell)->spec.range_m == 40.f);
-    CHECK(PreviewSpellCast(world, {1}, spell).range_m == 120.f);
+    CHECK(PreviewSpellCast(world, {1}, spell).range_m == 180.f);
     set_enemy_x(100.f);
     CHECK(CanTargetSpell(world, {1}, {2}, spell));
-    set_enemy_x(123.f);
+    set_enemy_x(183.f);
     CHECK_FALSE(CanTargetSpell(world, {1}, {2}, spell));
 
     Command cast;
@@ -1130,7 +1132,7 @@ TEST_CASE("combat.magic_book_power_circle_pays_for_both_boosts_and_preserves_a_f
     CHECK(preview.mana == 10);
     CHECK(preview.mana_cost == 6);
     CHECK(preview.power == 1);
-    CHECK(preview.range_m == 130.f);
+    CHECK(preview.range_m == 190.f);
     CHECK_FALSE(PreviewSpellCast(world, {6}, spell, SpellBoost::Power, 3).boost_valid);
     REQUIRE(CanTargetSpell(world, cast));
     const nlohmann::json encoded = cast;
@@ -1485,4 +1487,171 @@ TEST_CASE("combat.grave_group_mage_gains_mana_when_a_subordinate_regiment_kills"
     const auto after_kill = PreviewSpellCast(world, {3}, SpellKind::GraveSurge);
     CHECK(after_kill.lantern_mana == before_kill.lantern_mana);
     CHECK(AvailableMana(world, {3}) - after_kill.lantern_mana == 4);
+}
+
+TEST_CASE("combat.magic_fire_ball_uses_the_row_facing_its_source") {
+    auto scenario = test::Duel(6);
+    scenario.regiments[1].formation.columns = 3;
+    scenario.officers.push_back({{1}, {1}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Fire;
+    for (auto &unit : scenario.units) {
+        unit.d20.emplace();
+        unit.d20->magic_resistance = 0;
+    }
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    auto *caster = FindUnit(world, {1});
+    caster->pose.position = {30.f, 0.f, 0.f};
+    caster->slot = caster->pose;
+    const auto closest = PreviewFireBoltTarget(world, {1}, {2});
+    REQUIRE(closest);
+    CHECK(FindUnit(world, closest)->slot_index >= 3);
+}
+
+TEST_CASE("combat.magic_fire_pillar_accepts_a_selected_rank_and_file_figure") {
+    auto built = CreateWorld(MagicCircleRegiments(), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {3}) == Status::Ok);
+    FindUnit(world, {3})->magic_mana_adjustment = 10;
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {3};
+    cast.regiment = {2};
+    cast.target = {2};
+    cast.spell = SpellKind::BookFirePillar;
+    REQUIRE(CanTargetSpell(world, cast));
+}
+
+TEST_CASE("combat.magic_ring_fire_sword_keeps_its_power_when_the_circle_breaks") {
+    auto built = CreateWorld(MagicCircleRegiments(), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {3}) == Status::Ok);
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {3};
+    cast.regiment = {1};
+    cast.spell = SpellKind::FireEdge;
+    REQUIRE(CanTargetSpell(world, cast));
+    FlatNavigationService nav;
+    const CommandEnvelope input{0, 1, cast};
+    REQUIRE(Step(world, {&input, 1}, {}, nav));
+    while (world.tick < MagicWindupTicks)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.magic_casts.front().last_succeeded);
+    auto *former_member = FindUnit(world, {7});
+    former_member->pose.position.x += 40.f;
+    test::TempDir temp;
+    const auto path = temp.path / "ring-sword.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    auto loaded = io::LoadSnapshot(path);
+    REQUIRE(loaded);
+    CHECK(StateHash(loaded.value.state) == StateHash(world));
+    REQUIRE_FALSE(loaded.value.state.magic_effects.empty());
+    CHECK(MagicMeleePower(loaded.value.state, {1}) == 5);
+}
+
+
+TEST_CASE("combat.magic_fire_armor_protects_after_wounds_and_checks_missed_strikes") {
+    auto scenario = test::Duel(2);
+    for (auto &unit : scenario.units) {
+        unit.health = 10.f;
+        unit.d20.emplace();
+        unit.d20->magic_resistance = 0;
+    }
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FindUnit(world, {1})->pose.position = {0.f, 0.f, 0.f};
+    FindUnit(world, {3})->pose.position = {1.f, 0.f, 0.f};
+    FindUnit(world, {4})->pose.position = {0.f, 1.f, 0.f};
+    world.magic_effects.push_back({{1}, {1}, SpellKind::BookFireArmor});
+    world.attacks.push_back({{world.next_event_id++}, {3}, {1}, 1, 3.f, true, 1.5f});
+    world.attacks.push_back({{world.next_event_id++}, {4}, {1}, 1, 3.f, false, 1.5f});
+    CommitCombatEvents(world, {});
+    CHECK(FindUnit(world, {1})->health == 7.f);
+    CHECK_FALSE(FindUnit(world, {3})->alive);
+    CHECK_FALSE(FindUnit(world, {4})->alive);
+    REQUIRE_FALSE(world.events.empty());
+    CHECK(world.events.front().kind == EventKind::Hit);
+    CHECK(world.events.front().source == UnitId{3});
+}
+
+TEST_CASE("combat.magic_ring_fire_wall_checks_creation_and_one_roll_per_traversal") {
+    auto built = CreateWorld(MagicCircleRegiments(), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {3}) == Status::Ok);
+    auto *victim = FindUnit(world, {2});
+    victim->d20.emplace();
+    victim->d20->magic_resistance = 20;
+    victim->pose.position = {9.f, 3.f, 0.f};
+    victim->slot = victim->pose;
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {3};
+    cast.spell = SpellKind::BookFireWall;
+    cast.pose.position = {0.f, 3.f, 0.f};
+    REQUIRE(StartMagicCast(world, cast) == Status::Ok);
+    world.tick = MagicWindupTicks - 1;
+    ResolveMagicCasts(world);
+    REQUIRE(victim->alive);
+    REQUIRE(world.magic_effects.size() == 1);
+    CHECK(MagicBlocksShot(world, {9.f, 0.f, 0.f}, {9.f, 6.f, 0.f}));
+    CHECK_FALSE(MagicBlocksShot(world, {11.f, 0.f, 0.f}, {11.f, 6.f, 0.f}));
+    victim->d20->magic_resistance = 0;
+    victim->pose.position.y = 3.5f;
+    CheckFireWallCrossing(world, *victim, {9.f, 3.f, 0.f});
+    REQUIRE(victim->alive);
+    victim->pose.position.y = 5.f;
+    CheckFireWallCrossing(world, *victim, {9.f, 3.5f, 0.f});
+    REQUIRE(victim->alive);
+    victim->pose.position.y = 3.f;
+    CheckFireWallCrossing(world, *victim, {9.f, 5.f, 0.f});
+    CHECK_FALSE(victim->alive);
+}
+
+TEST_CASE("combat.magic_wind_shield_and_strong_wind_modify_defense_and_projectile_reach") {
+    auto scenario = test::Duel();
+    scenario.units[1].archer = true;
+    scenario.units[1].weapon.range = 30.f;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto *archer = FindUnit(world, {2});
+    const float base_range = MaxProjectileRange(world, *archer);
+    MagicEffectState shield{{2}, {2}, SpellKind::BookAirWindShield};
+    world.magic_effects = {shield};
+    auto modifiers = MagicModifiers(world, {2}, {2});
+    CHECK(modifiers.ranged_defense == 4);
+    CHECK(modifiers.flags == 2);
+    world.magic_effects.front().circle = SpellCircle::Power;
+    CHECK(MagicModifiers(world, {2}, {2}).ranged_defense == 6);
+
+    MagicEffectState wind{{1}, {2}, SpellKind::BookAirStrongWind};
+    world.magic_effects = {wind};
+    CHECK(MaxProjectileRange(world, *archer) == base_range - 8.f);
+    world.magic_effects.front().circle = SpellCircle::Power;
+    CHECK(MaxProjectileRange(world, *archer) == base_range - 12.f);
+}
+
+
+TEST_CASE("combat.magic_water_counters_accept_paid_threshold_increases") {
+    auto built = CreateWorld(MagicCircleRegiments(), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const auto ring = PreviewSpellCast(world, {6}, SpellKind::BookWaterRedirect, SpellBoost::Power, 2);
+    CHECK(ring.power_ring);
+    CHECK(ring.boost_valid);
+    CHECK(ring.power == 4);
+    CHECK(ring.mana_cost == 12);
+    FindUnit(world, {7})->pose.position.x += 40.f;
+    const auto solo = PreviewSpellCast(world, {6}, SpellKind::BookWaterDeflect, SpellBoost::Power, 1);
+    CHECK_FALSE(solo.power_ring);
+    CHECK(solo.boost_valid);
+    CHECK(solo.power == 2);
+    CHECK(solo.mana_cost == 3);
 }

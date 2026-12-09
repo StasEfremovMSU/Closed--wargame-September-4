@@ -39,14 +39,17 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
     }
     else
     {
-        const bool bChooseSoldier = Spell == battle::SpellKind::BookThunderLightning;
+        const bool bIndividual = battle::SpellTargetsIndividual(Spell);
+        const bool bHero = battle::SpellCanTargetHero(Spell);
         for (const auto& Unit : World.units)
-            if (Unit.regiment && Unit.alive)
-                Visit(Unit, bChooseSoldier);
-        if (battle::SpellCanTargetHero(Spell))
-            for (const auto& Officer : World.officers)
-                if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive && !Unit->regiment)
-                    Visit(*Unit, true);
+        {
+            if (!Unit.alive || (!Unit.regiment && !bHero))
+                continue;
+            const bool bHeroFigure = bHero && (battle::IsElephant(Unit.platform) ||
+                std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit) != World.officers.end());
+            if (Unit.regiment || bIndividual || bHeroFigure)
+                Visit(Unit, bIndividual || bHeroFigure);
+        }
     }
 }
 }

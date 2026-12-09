@@ -10,12 +10,12 @@ bool PlayerReservesMage(const World &w, const UnitState &mage) {
 
 bool ManualPowerRing(const World &w, const UnitState &mage) {
     return w.scenario.rules.manual_power_ring_team == UnitTeam(w, mage) &&
-           ExplicitCircle(CasterOfficer(w, mage.id), &mage) == CircleType::Human;
+           ExplicitCircle(CasterOfficer(w, mage.id), &mage) == SpellCircle::Power;
 }
 
 bool DeathRingAtFullMana(const World &w, const UnitState &member) {
     if (w.scenario.rules.stationary_death_ring_team == UnitTeam(w, member) || !member.regiment ||
-        ExplicitCircle(CasterOfficer(w, member.id), &member) != CircleType::Grave)
+        ExplicitCircle(CasterOfficer(w, member.id), &member) != SpellCircle::Death)
         return false;
     const auto circle = CircleMembers(w, member);
     if (circle.empty())
@@ -174,8 +174,8 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
     case BookAction::ChainHit: {
         if (friendly)
             return 0.f;
-        const auto hits = hero || (regiment && book->spell == SpellKind::BookThunderLightning) ? std::size_t{1}
-            : regiment ? FireTargets(w, caster, *regiment, spec).size() : 0;
+        const auto hits = hero || (regiment && SpellTargetsIndividual(book->spell)) ? std::size_t{1}
+            : regiment ? FireTargets(w, caster.pose.position, *regiment, spec.range_m).size() : 0;
         const int expected = book->action == BookAction::ChainHit ? 3 : std::max(1, book->magnitude);
         const float hero_value = hero && CasterSchool(w, hero->id) != MagicSchool::None ? 8.f : 0.f;
         return hits ? 16.f + hero_value + 5.f * float(std::min(hits, size_t(expected))) : 0.f;
