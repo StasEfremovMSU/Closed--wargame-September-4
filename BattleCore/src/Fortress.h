@@ -8,8 +8,6 @@ class LocalMelee;
 inline constexpr Tick FortressAssaultClimbTicks = 30;
 inline constexpr unsigned FortressGateCaptureTicks = 40;
 inline constexpr int SiegeAssaultPriority = PlayerOrderPriority - 1;
-inline constexpr float WallBowRangeMultiplier = 1.30f;
-inline constexpr float WallBallistaRangeMultiplier = 1.30f;
 inline constexpr float WallReinforcementRadiusM = 30.f;
 inline constexpr float DaykanWallGuardRadiusM = 4.f;
 inline constexpr uint32_t DefaultFortressBowAmmunition = 10;

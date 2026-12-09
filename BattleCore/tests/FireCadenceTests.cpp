@@ -19,7 +19,7 @@ TEST_CASE("combat.a_battery_spreads_discharge_even_when_all_guns_are_ready_toget
         if (unit.regiment == RegimentId{1}) {
             unit.archer = true;
             unit.platform = BattlePlatform::FieldGun;
-            unit.weapon = {1.f, 100.f, 40, 1, 84.f, 0.f};
+            unit.weapon = {0.f, 100.f, 40, 1, 84.f, .001f};
             unit.ammunition = 3;
         }
     }
@@ -132,6 +132,7 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
         CHECK(profile.front_rank_aim_searches == 2);
     }
     SUBCASE("a center out of ammunition still aims for teammates with independent reloads") {
+        FindUnit(world, {22})->health = 100.f;
         first_center.ammunition_remaining = 0;
         first_file.weapon.cooldown_ticks = 11;
         second_file.ready_tick = 8;

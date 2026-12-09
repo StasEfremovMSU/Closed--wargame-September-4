@@ -1,4 +1,5 @@
 #include "LocalMelee.h"
+#include "battle/Combat.h"
 #include "Fortress.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
@@ -237,12 +238,9 @@ void LocalMelee::DetectCoarseCandidates(float dt) {
             group.min = {std::min(group.min.x, p.x), std::min(group.min.y, p.y), 0.f};
             group.max = {std::max(group.max.x, p.x), std::max(group.max.y, p.y), 0.f};
         }
-        const float weapon_range = u.archer && r && r->wall_detachment && u.ranged_weapon == RangedWeapon::Bow
-            ? u.weapon.range * WallBowRangeMultiplier
-            : IsFortressBallista(world_, u, r) ? u.weapon.range * WallBallistaRangeMultiplier : u.weapon.range;
-        group.max_range = std::max(group.max_range, std::max(weapon_range, u.archer ? .95f : 0.f));
-        if (u.ranged_attack && u.ammunition_remaining)
-            group.max_range = std::max(group.max_range, u.ranged_attack->range);
+        group.max_range = std::max(group.max_range, u.archer ? DaggerWeapon(u).range : u.weapon.range);
+        if ((u.archer || u.ranged_attack) && HasProjectileAmmunition(world_, u))
+            group.max_range = std::max(group.max_range, MaxProjectileRange(world_, u));
         group.max_step = std::max(group.max_step,
                                   std::max(u.speed * 1.45f, Length(u.desired_velocity)) * dt);
         if (group.clear_march) {
@@ -1713,10 +1711,11 @@ bool LocalMelee::UseScreenCover(UnitState &unit, const RegimentState &regiment, 
         regiment.following_officer)
         return false;
     const RegimentState *threat = nullptr;
-    float closest = unit.weapon.range;
+    float closest = MaxProjectileRange(world_, unit);
     for (const auto &other : world_.regiments) {
-        const float gap = Distance(Ground(unit.pose.position), Ground(other.pose.position));
+        const float gap = ProjectileDistance(unit.pose.position, other.pose.position);
         if (other.team == regiment.team || gap > closest || other.panic ||
+            gap > ProjectileRange(world_, unit, other.pose.position) ||
             !std::ranges::any_of(other.units, [&](UnitId id) { return FindUnit(world_, id)->alive; }))
             continue;
         if (EvaluateTerrainShot(unit.pose.position, other.pose.position, world_.scenario.obstacles).blocked)

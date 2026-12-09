@@ -534,6 +534,7 @@ FText DescribeSiegeTarget(const battle::World& World, const battle::RegimentStat
     case Status::Ceased: Activity = LOCTEXT("SiegeFireCeased", "Огонь прекращён"); break;
     case Status::NoAmmunition: Activity = LOCTEXT("SiegeFireNoAmmo", "Боеприпасы исчерпаны"); break;
     case Status::OutOfRange: Activity = LOCTEXT("SiegeFireOutOfRange", "Цель вне дальности · смените огневую позицию"); break;
+    case Status::ImpossibleShot: Activity = LOCTEXT("SiegeFireImpossibleShot", "Шанс попадания 0% · смените огневую позицию"); break;
     case Status::Waiting: Activity = LOCTEXT("SiegeFireWaiting", "Ожидает остановки или перезарядки"); break;
     case Status::Ready: Activity = LOCTEXT("SiegeFireReady", "Цель в пределах дальности"); break;
     default: break;
@@ -570,6 +571,7 @@ FText DescribeFireActivity(const battle::World& World, const battle::RegimentSta
     case Status::Waiting: Activity = LOCTEXT("FireStatusWaiting", "Ожидает возможности открыть огонь"); break;
     case Status::Blocked: Activity = LOCTEXT("FireStatusBlocked", "Линия огня перекрыта"); break;
     case Status::OutOfRange: Activity = LOCTEXT("FireStatusOutOfRange", "Цель вне дальности огня"); break;
+    case Status::ImpossibleShot: Activity = LOCTEXT("FireStatusImpossibleShot", "Шанс попадания 0% · цель недостижима"); break;
     case Status::OutsideArc: Activity = LOCTEXT("FireStatusOutsideArc", "Цель вне сектора огня"); break;
     case Status::TerrainObstruction: Activity = LOCTEXT("FireStatusTerrain", "Местность перекрывает линию огня"); break;
     case Status::FriendlyObstruction: Activity = LOCTEXT("FireStatusFriendly", "Свои перекрывают линию огня"); break;

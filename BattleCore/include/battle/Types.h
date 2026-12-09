@@ -148,6 +148,7 @@ struct BattleEvent {
     std::optional<Vec3> aim_point{};
     uint32_t siege_segment{};
     uint32_t siege_tower{};
+    float projectile_range_m{}; // Launch geometry consumed when creating the pending attack.
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {

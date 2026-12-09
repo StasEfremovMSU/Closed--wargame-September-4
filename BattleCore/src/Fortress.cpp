@@ -433,13 +433,15 @@ public:
                                const LocalMelee *contact) const {
         if (!HasProjectileAmmunition(world_, unit) || (contact && contact->DaggerDrawn(unit)))
             return nullptr;
+        auto shooter = unit;
+        shooter.pose.position = from;
         const UnitState *best = nullptr;
-        float nearest = unit.weapon.range * (discipline == FireDiscipline::Conserve ? .5f : 1.f);
+        float nearest = MaxProjectileRange(world_, shooter, discipline);
         for (const auto &enemies : {std::span(courtyard_), std::span(garrison_)}) {
             for (const auto *enemy : enemies) {
                 const auto point = enemy->pose.position;
-                const auto gap = Distance(from, point);
-                if (gap > nearest || (best && gap >= nearest) ||
+                const auto gap = ProjectileDistance(from, point);
+                if (gap >= nearest || gap >= ProjectileRange(world_, shooter, point, discipline) ||
                     (contact && !contact->RangedTargetAllowed(*enemy, unit.skirmisher)) ||
                     EvaluateTerrainShot(from, point, world_.scenario.obstacles).blocked ||
                     !FortressAllowsShot(world_, from, point) ||

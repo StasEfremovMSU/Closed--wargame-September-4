@@ -90,7 +90,7 @@ bool FRegimentDispersedFireTargetTest::RunTest(const FString&)
     Recipient->fire_directive = Pending[0].command.fire_directive;
     TestTrue(TEXT("The in-range vanguard makes the selected regiment a valid firing target"),
         battle::AssessRegimentFireDirective(World, Recipient->id) == battle::RegimentFireStatus::Ready);
-    Vanguard->pose.position.x = 26.f;
+    Vanguard->pose.position.x = 36.f;
     TestTrue(TEXT("Once the last reachable body leaves, the fire status correctly reports out of range"),
         battle::AssessRegimentFireDirective(World, Recipient->id) == battle::RegimentFireStatus::OutOfRange);
     return !HasAnyErrors();

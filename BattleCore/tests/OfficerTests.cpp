@@ -5,6 +5,48 @@
 #include "doctest.h"
 using namespace battle;
 
+TEST_CASE("officers.prefer_scaled_projectile_standoff") {
+    auto scenario = test::Duel();
+    scenario.officers = {{{1}, {1}, 1}};
+    auto &shooter = scenario.units.front();
+    shooter.archer = true;
+    shooter.ranged_weapon = RangedWeapon::Bow;
+    shooter.weapon.range = 30.f;
+    SUBCASE("bow uses its primary weapon") {}
+    SUBCASE("mounted crossbow uses its separate weapon") {
+        shooter.archer = false;
+        shooter.troop = UnitTroop::Mounted;
+        shooter.cavalry = CavalryClass::Light;
+        shooter.ranged_weapon = RangedWeapon::Crossbow;
+        shooter.ranged_attack = shooter.weapon;
+        shooter.weapon.range = 1.65f;
+        shooter.ammunition = 5;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    CHECK(Observe(created.value, {1}, SpatialIndex{}).preferred_range == doctest::Approx(27.f));
+}
+
+TEST_CASE("officers.notice_targets_inside_extended_projectile_reach") {
+    auto scenario = test::Duel();
+    scenario.officers = {{{1}, {1}, 1}};
+    scenario.regiments[1].pose.position.x = 95.f;
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    scenario.units[0].weapon.range = 80.f;
+    bool projectile = true;
+    SUBCASE("bow can use its extended reach") {
+        scenario.units[0].archer = true;
+        scenario.units[0].ranged_weapon = RangedWeapon::Bow;
+    }
+    SUBCASE("a regiment without projectile weapons keeps its existing sight") {
+        projectile = false;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    const auto perception = Observe(created.value, {1}, SpatialIndex{});
+    CHECK(perception.enemies.size() == (projectile ? 1u : 0u));
+}
+
 TEST_CASE("officers.held_crossing_faces_the_nearest_visible_threat_in_place") {
     auto scenario = test::Duel(3);
     scenario.rules.regiment_tactics = true;

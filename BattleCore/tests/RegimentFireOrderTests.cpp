@@ -335,7 +335,7 @@ TEST_CASE("combat.fire_status_distinguishes_range_from_friendly_obstruction") {
     officer.pose.position = (shooter.pose.position + enemy.pose.position) * .5f;
 
     SUBCASE("the assigned enemy is too far even though another regiment is in range") {
-        shooter.weapon.range = 25.f;
+        shooter.weapon.range = 22.f;
         GiveFireOrder(world, {RegimentFireMode::TargetRegiment, {3}}, 1);
         CHECK(AssessRegimentFireDirective(world, {1}) == RegimentFireStatus::OutOfRange);
     }

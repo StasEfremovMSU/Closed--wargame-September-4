@@ -167,7 +167,7 @@ TEST_CASE("combat.tactical_bow_arcs_over_its_own_front_rank_at_midrange") {
     scenario.units[1].regiment = scenario.units[0].regiment;
     scenario.regiments.erase(scenario.regiments.begin() + 1);
     auto world = CreateBattle(scenario);
-    world.seed = 10;
+    world.seed = 21; // The roll falls between the lofted and direct hit chances.
 
     const auto arced = Shot(world, archer);
     REQUIRE(arced);

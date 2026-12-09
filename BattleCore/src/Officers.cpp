@@ -1,4 +1,5 @@
 #include "battle/Officers.h"
+#include "battle/Combat.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
@@ -255,28 +256,38 @@ Perception ObserveRegiment(const World &w, const RegimentState &r) {
     unsigned archers = 0;
     float range = 0;
     float siege_range = 0;
-    for (auto id : r.units)
-        if (auto *u = FindUnit(w, id); u && u->alive && (!u->ammunition || u->ammunition_remaining)) {
-            if (u->archer) {
-                ++archers;
-                range = std::max(range, u->weapon.range * .6f);
-                if (IsSiegeEngine(u->platform))
-                    siege_range = std::max(siege_range, u->weapon.range * .6f);
-            } else if (IsMountedArchery(*u) && u->ammunition_remaining) {
-                ++archers;
-                range = std::max(range, u->ranged_attack->range * .6f);
-            }
+    float sight_range = RegimentSightRange;
+    for (auto id : r.units) {
+        const auto *unit = FindUnit(w, id);
+        if (!unit || !unit->alive)
+            continue;
+        const bool ranged_role = unit->archer || IsMountedArchery(*unit);
+        const bool firearm = unit->ranged_attack && unit->ranged_weapon == RangedWeapon::Musket;
+        if ((!ranged_role && !firearm) || !HasProjectileAmmunition(w, *unit))
+            continue;
+        const float reach = MaxProjectileRange(w, *unit);
+        if (ranged_role) {
+            ++archers;
+            range = std::max(range, reach * .6f);
+            if (IsSiegeEngine(unit->platform))
+                siege_range = std::max(siege_range, reach * .6f);
         }
+        if (r.fire_discipline != FireDiscipline::Cease)
+            sight_range = std::max(sight_range, r.fire_discipline == FireDiscipline::Conserve
+                ? MaxProjectileRange(w, *unit, r.fire_discipline) : reach);
+    }
     if (siege_range > 0.f)
         p.preferred_range = siege_range;
     else if (archers > r.units.size() / 2)
         p.preferred_range = range;
     for (const auto &e : w.regiments)
         if (e.team != r.team && !e.units.empty()) {
-            float d = Distance(r.pose.position, e.pose.position);
-            if (d <= RegimentSightRange && (!w.scenario.hill ||
-                HillHasLineOfSight(*w.scenario.hill, r.pose.position, e.pose.position)))
-                p.enemies.push_back({e.id, e.pose.position, float(e.units.size()), d});
+            const float distance = Distance(r.pose.position, e.pose.position);
+            const bool within_projectile_reach = sight_range > RegimentSightRange &&
+                ProjectileDistance(r.pose.position, e.pose.position) <= sight_range;
+            if ((distance <= RegimentSightRange || within_projectile_reach) &&
+                (!w.scenario.hill || HillHasLineOfSight(*w.scenario.hill, r.pose.position, e.pose.position)))
+                p.enemies.push_back({e.id, e.pose.position, float(e.units.size()), distance});
         }
     std::sort(p.enemies.begin(), p.enemies.end(), [](auto &a, auto &b) {
         return a.distance != b.distance ? a.distance < b.distance : a.id < b.id;
@@ -413,12 +424,11 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
     float range = 0.f;
     for (auto id : r.units) {
         const auto &unit = *FindUnit(w, id);
-        if (unit.ranged_weapon != RangedWeapon::Musket || unit.skirmisher ||
-            unit.skirmisher_returning || (unit.ammunition && !unit.ammunition_remaining))
+        if (!unit.alive || unit.ranged_weapon != RangedWeapon::Musket || (!unit.archer && !unit.ranged_attack) ||
+            unit.skirmisher || unit.skirmisher_returning || !HasProjectileAmmunition(w, unit))
             continue;
         primary_muskets += unit.archer;
-        const auto &musket = unit.ranged_attack ? *unit.ranged_attack : unit.weapon;
-        range = std::max(range, musket.range * .6f);
+        range = std::max(range, MaxProjectileRange(w, unit) * .6f);
     }
     if (free_to_halt) {
         if ((!open_order && !IsLinearFiringLine(r)) || r.disordered || r.melee_engaged)
@@ -468,8 +478,7 @@ bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationServ
     if (target == perception.enemies.end())
         return false;
     const bool firing_line = (open_order || IsLinearFiringLine(r)) && range > 0.f;
-    perception.preferred_range = firing_line ? std::min(range, RegimentSightRange - 2.f)
-                                             : Perception{}.preferred_range;
+    perception.preferred_range = firing_line ? range : Perception{}.preferred_range;
     decision.point = AttackPosition(r.pose.position, target->position, perception.preferred_range);
     decision.reason = firing_line ? (open_order ? "fire from open order at range" :
                                                    "deploy in line and fire from range")

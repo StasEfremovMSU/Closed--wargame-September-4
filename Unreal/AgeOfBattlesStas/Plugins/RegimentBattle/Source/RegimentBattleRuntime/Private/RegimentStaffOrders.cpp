@@ -144,6 +144,7 @@ FText RegimentExecution(const battle::World& World, const cmd::CommandTask& Task
         case battle::RegimentFireStatus::NoAmmunition: return LOCTEXT("AmmunitionSpent", "боеприпасы израсходованы");
         case battle::RegimentFireStatus::Blocked: return LOCTEXT("FireBlocked", "нет чистой линии огня");
         case battle::RegimentFireStatus::OutOfRange: return LOCTEXT("FireOutOfRange", "цель вне дальности огня");
+        case battle::RegimentFireStatus::ImpossibleShot: return LOCTEXT("FireImpossibleShot", "цель недостижима · шанс попадания 0%");
         case battle::RegimentFireStatus::OutsideArc: return LOCTEXT("FireOutsideArc", "цель вне сектора огня");
         case battle::RegimentFireStatus::TerrainObstruction: return LOCTEXT("FireTerrain", "местность перекрывает огонь");
         case battle::RegimentFireStatus::FriendlyObstruction: return LOCTEXT("FireFriendly", "свои перекрывают огонь");

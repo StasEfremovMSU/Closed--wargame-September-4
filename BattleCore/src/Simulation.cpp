@@ -75,10 +75,11 @@ void AdvancePegasusFlight(World &world) {
                 const auto offset = other.pose.position - regiment.pose.position;
                 nearest = std::min(nearest, std::hypot(offset.x, offset.y));
             }
-            const float approach = IsMountedArchery(lead) ? 27.f : 17.f;
+            const bool mounted_archery = IsMountedArchery(lead);
+            const float approach = mounted_archery ? .9f * BaseProjectileRange(lead) : 17.f;
             const float threshold = regiment.flight_altitude == FlightAltitude::High ? approach : approach + 7.f;
             const auto altitude = regiment.panic || nearest > threshold ? FlightAltitude::High
-                : IsMountedArchery(lead) ? FlightAltitude::Low : FlightAltitude::Ground;
+                : mounted_archery ? FlightAltitude::Low : FlightAltitude::Ground;
             SetPegasusAltitude(regiment, altitude);
         }
         float &height = regiment.pose.position.z;
@@ -617,10 +618,14 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 return false;
             return event.reason == FieldGunRoundShotReason || event.reason == FieldGunCanisterReason;
         });
-        if (!fired)
+        if (!fired) {
+            const auto aim = AssessManualFieldGun(w, field_gun_shot->unit, field_gun_shot->target);
+            const auto reason = aim.status == ManualFieldGunStatus::ImpossibleShot
+                ? FieldGunImpossibleShotReason : FieldGunRejectedReason;
             w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::CommandRejected,
                                 field_gun_shot->unit, field_gun_shot->target, {}, 0,
-                                std::string(FieldGunRejectedReason)});
+                                std::string(reason)});
+        }
     }
     if (w.scenario.rules.regiment_tactics || std::ranges::any_of(w.regiments, &RegimentSpec::requires_undead_leadership))
         UpdateRegimentDiscipline(w);

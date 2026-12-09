@@ -214,9 +214,9 @@ float FireSectorReach(const battle::World& World, const battle::RegimentState& R
         return 0.f;
     float Reach = 0.f;
     for (auto Id : Regiment.units)
-        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive && Unit->archer &&
+        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive && (Unit->archer || Unit->ranged_attack) &&
             !Unit->dagger_drawn && battle::HasProjectileAmmunition(World, *Unit))
-            Reach = FMath::Max(Reach, Unit->weapon.range);
+            Reach = FMath::Max(Reach, battle::MaxProjectileRange(World, *Unit));
     return Reach;
 }
 
@@ -750,6 +750,7 @@ FText FieldGunStatusText(const battle::ManualFieldGunAim& Aim, battle::Tick Tick
     case Status::NoTarget: return LOCTEXT("FieldGunNeedsTarget", "Наведитесь на вражеский строй");
     case Status::OutsideSector: return LOCTEXT("FieldGunOutsideSector", "Цель вне сектора огня");
     case Status::OutOfRange: return LOCTEXT("FieldGunOutOfRange", "Цель вне дальности");
+    case Status::ImpossibleShot: return LOCTEXT("FieldGunImpossibleShot", "Шанс попадания 0% · цель недостижима");
     case Status::Blocked: return LOCTEXT("FieldGunLaneBlocked", "Линия огня перекрыта");
     case Status::Ready: return LOCTEXT("FieldGunReady", "Орудие готово");
     }
@@ -5162,7 +5163,7 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         const auto* Regiment = battle::FindRegiment(World, {SelectedOfficerRegiment});
         ShowOfficerNotice(!Session->bFireSector ? FText::GetEmpty()
             : Regiment && FireSectorReach(World, *Regiment) > 0.f
-                ? LOCTEXT("FireSectorVisible", "Жёлтый — огонь, синий — свои, фиолетовый — рукопашная, красный — преграда, оранжевый — риск или укрытие.")
+                ? LOCTEXT("FireSectorVisible", "Жёлтый — огонь, синий — свои, фиолетовый — рукопашная, красный — преграда или недостижимая цель, оранжевый — риск или укрытие.")
                 : LOCTEXT("NoReadyArchers", "В полку сейчас нет стрелков, готовых к стрельбе."));
         return;
     }
@@ -6057,7 +6058,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             {
             case battle::FireLaneMask::Friendly: Kind = ERegimentFieldLineKind::FireFriendly; break;
             case battle::FireLaneMask::Melee: Kind = ERegimentFieldLineKind::FireMelee; break;
-            case battle::FireLaneMask::Terrain: Kind = ERegimentFieldLineKind::FireBlocked; break;
+            case battle::FireLaneMask::Terrain:
+            case battle::FireLaneMask::ImpossibleShot: Kind = ERegimentFieldLineKind::FireBlocked; break;
             case battle::FireLaneMask::Cover:
             case battle::FireLaneMask::Risky: Kind = ERegimentFieldLineKind::FireRisk; break;
             default: break;
@@ -7371,7 +7373,7 @@ void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraA
                 {
                     const auto Direction = battle::Forward(Yaw);
                     const auto At = Gun->pose.position;
-                    float Range = Aim.range_m;
+                    float Range = battle::MaxProjectileRange(World, *Gun);
                     if (const auto& Bounds = World.scenario.field_bounds)
                     {
                         if (FMath::Abs(Direction.x) > .0001f)
@@ -8408,6 +8410,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             }
             else if (Event.reason == battle::FieldGunRejectedReason)
                 ShowOfficerNotice(LOCTEXT("FieldGunBlocked", "Огонь невозможен · проверьте сектор, препятствия и положение орудия"));
+            else if (Event.reason == battle::FieldGunImpossibleShotReason)
+                ShowOfficerNotice(LOCTEXT("FieldGunImpossibleShot", "Шанс попадания 0% · цель недостижима"));
             else if (Event.reason == "no nearby compatible wall vacancies")
                 RejectRegimentOrder(LOCTEXT("FortressNoAvailableVacancy", "У ближайших постов нет мест для бойцов этого резерва."));
             else if (Event.reason == battle::PlayerReformBlockedReason)

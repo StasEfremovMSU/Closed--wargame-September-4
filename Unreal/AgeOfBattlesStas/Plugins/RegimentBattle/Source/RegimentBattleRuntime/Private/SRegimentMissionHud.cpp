@@ -7,6 +7,7 @@
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionTutorial.h"
 #include "SRegimentMissionDeploymentMap.h"
+#include "battle/Combat.h"
 
 #include "Brushes/SlateColorBrush.h"
 #include "Brushes/SlateDynamicImageBrush.h"
@@ -2965,12 +2966,18 @@ const FRegimentEraFaction* SRegimentMissionHud::RosterFaction(int32 Index) const
 
 namespace
 {
+float PrimaryWeaponRange(const FRegimentEraTroop& Troop)
+{
+    return Troop.RangedWeapon != battle::RangedWeapon::None || battle::IsSiegeEngine(Troop.Platform)
+        ? battle::BaseProjectileRange(Troop.Weapon) : Troop.Weapon.range;
+}
+
 FText TroopParameters(const FRegimentEraTroop& Troop)
 {
     auto Parameters = FText::Format(LOCTEXT("TroopBaseStats",
         "Здоровье {0}  ·  Броня {1}  ·  Скорость {2} м/с\nУрон {3}  ·  Дальность {4} м  ·  Интервал атак {5} с"),
         FText::AsNumber(Troop.Health), FText::AsNumber(Troop.Armour), FText::AsNumber(Troop.Speed),
-        FText::AsNumber(Troop.Weapon.damage), FText::AsNumber(Troop.Weapon.range),
+        FText::AsNumber(Troop.Weapon.damage), FText::AsNumber(PrimaryWeaponRange(Troop)),
         FText::AsNumber(double(Troop.Weapon.cooldown_ticks) * FRegimentBattlePlayback::StepSeconds));
     if (Troop.Ammunition)
         Parameters = FText::Format(LOCTEXT("TroopAmmoStat", "{0}  ·  Боезапас {1}"), Parameters, Troop.Ammunition);
@@ -2981,13 +2988,18 @@ FText TroopParameters(const FRegimentEraTroop& Troop)
             ? LOCTEXT("SecondaryMusket", "Кремнёвый мушкет и штык") : FText::FromString(Firearm.Name);
         Parameters = FText::Format(LOCTEXT("SecondaryFirearmStats",
             "{0}\n{1} · урон {2} · дальность {3} м · интервал выстрелов {4} с · боезапас {5}"),
-            Parameters, Name, FText::AsNumber(Firearm.Weapon.damage), FText::AsNumber(Firearm.Weapon.range),
+            Parameters, Name, FText::AsNumber(Firearm.Weapon.damage), FText::AsNumber(battle::BaseProjectileRange(Firearm.Weapon)),
             FText::AsNumber(double(Firearm.Weapon.cooldown_ticks) * FRegimentBattlePlayback::StepSeconds),
             FText::AsNumber(Firearm.Ammunition));
     }
     if (Troop.MountedJavelin)
         Parameters = FText::Format(LOCTEXT("MountedJavelinStats", "{0}\nМетательные дротики {1}  ·  Дальность {2} м"),
-            Parameters, Troop.MountedJavelin->Stock, FText::AsNumber(Troop.MountedJavelin->Weapon.range));
+            Parameters, Troop.MountedJavelin->Stock, FText::AsNumber(battle::BaseProjectileRange(Troop.MountedJavelin->Weapon)));
+    const auto& MountedArchery = Troop.MountedBow ? Troop.MountedBow : Troop.MountedCrossbow;
+    if (MountedArchery)
+        Parameters = FText::Format(LOCTEXT("MountedArcheryStats", "{0}\n{1}  ·  Боезапас {2}  ·  Дальность {3} м"),
+            Parameters, Troop.MountedBow ? LOCTEXT("MountedBowWeapon", "Лук") : LOCTEXT("MountedCrossbowWeapon", "Арбалет"),
+            FText::AsNumber(MountedArchery->Stock), FText::AsNumber(battle::BaseProjectileRange(MountedArchery->Weapon)));
     return Parameters;
 }
 
@@ -3002,7 +3014,7 @@ FText DescribeInfantry(const FRegimentEraInfantryProfile& Infantry)
     auto Details = DescribeTroop(Infantry.Troop);
     if (Infantry.Pilum)
         Details = FText::Format(LOCTEXT("PilumStats", "{0}\nПилумы {1}  ·  Дальность {2} м"),
-            Details, Infantry.Pilum->Ammunition, FText::AsNumber(Infantry.Pilum->Weapon.range));
+            Details, Infantry.Pilum->Ammunition, FText::AsNumber(battle::BaseProjectileRange(Infantry.Pilum->Weapon)));
     if (Infantry.bLooseOrder)
         Details = FText::Format(LOCTEXT("LooseOrderStats", "{0}\nРассыпной строй"), Details);
     return Details;
@@ -3122,8 +3134,9 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeD20TroopCatalogue(const FRegimentEr
                 Row(FText::FromString(Troop.Name), Troop.D20->attack_bonus >= 0
                     ? FText::Format(LOCTEXT("D20PositiveAttack", "+{0}"), Attack) : Attack,
                     FText::AsNumber(Troop.D20->defense), FText::AsNumber(Troop.Health),
-                    FText::AsNumber(Troop.MountedBow ? Troop.MountedBow->Weapon.range :
-                        Troop.MountedCrossbow ? Troop.MountedCrossbow->Weapon.range : Troop.Weapon.range), false)
+                    FText::AsNumber(Troop.MountedBow ? battle::BaseProjectileRange(Troop.MountedBow->Weapon) :
+                        Troop.MountedCrossbow ? battle::BaseProjectileRange(Troop.MountedCrossbow->Weapon) :
+                        PrimaryWeaponRange(Troop)), false)
             ];
             if (!Troop.Description.IsEmpty())
                 Rows->AddSlot().AutoHeight().Padding(10, 0, 10, 5)

@@ -411,6 +411,8 @@ TEST_CASE("combat.field_gun_forecast_distinguishes_invalid_lanes_and_nearby_char
     target->pose.position = gun->pose.position + Vec3{0, 50.f, 0};
     CHECK(inspect().status == Aim::OutsideSector);
     target->pose.position = gun->pose.position + Vec3{240.f, 0, 0};
+    CHECK(inspect().status == Aim::Ready);
+    target->pose.position = gun->pose.position + Vec3{316.f, 0, 0};
     CHECK(inspect().status == Aim::OutOfRange);
     target->pose.position = gun->pose.position + Vec3{18.f, 0, 0};
     world.scenario.obstacles.push_back({5.f, -6.f, 6.f, 6.f, true});

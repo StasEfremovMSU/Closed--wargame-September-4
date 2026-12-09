@@ -305,7 +305,7 @@ float SiegeBowRange(const World &world, const RegimentState &regiment) {
             (unit.ranged_weapon != RangedWeapon::Bow && unit.ranged_weapon != RangedWeapon::Crossbow))
             continue;
         ++shooters;
-        range = std::max(range, unit.weapon.range);
+        range = std::max(range, BaseProjectileRange(unit));
     }
     return shooters > regiment.units.size() / 2 ? range : 0.f;
 }
@@ -591,7 +591,7 @@ void StageDefendingBows(World &world, const NavigationService &nav, RegimentStat
     const bool threatened = std::ranges::any_of(world.units, [&](const UnitState &unit) {
         return unit.alive && UnitTeam(world, unit) != regiment.team &&
             Dot(unit.pose.position - gate_point, side.inward) < 0.f &&
-            Distance(unit.pose.position, post.position) <= range &&
+            ProjectileDistance(unit.pose.position, post.position) < range &&
             !EvaluateTerrainShot(post.position, unit.pose.position, world.scenario.obstacles).blocked;
     });
     if (threatened && InFortressCourtyard(fort, post.position) && FormationTerrainFits(world, post, size) &&
@@ -603,10 +603,9 @@ bool InBatteryRange(const World &world, const UnitState &gun) {
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if (!SiegeSegmentIntact(world, id))
             continue;
-        auto delta = SiegeSegmentAimPoint(world, id) - gun.pose.position;
-        delta.z = 0.f;
-        const float range = Length(delta);
-        if (range >= 15.f && range <= std::min(39.f, gun.weapon.range))
+        const auto point = SiegeSegmentAimPoint(world, id);
+        const float range = ProjectileDistance(gun.pose.position, point);
+        if (range >= 15.f && range <= ProjectileRange(world, gun, point))
             return true;
     }
     return false;
@@ -969,7 +968,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                 StageRegiment(world, regiment, regiment.pose.position, side.yaw);
             } else if (gun.ammunition_remaining &&
                        std::ranges::any_of(world.siege_segments, [](const auto &part) { return part.remaining_hits; })) {
-                const auto depth = std::clamp(.65f * gun.weapon.range, 12.f, 28.f);
+                const auto depth = std::clamp(.65f * BaseProjectileRange(gun), 12.f, 28.f);
                 StageRegiment(world, regiment, side.Position(fort, -depth, lane), side.yaw);
             }
             continue;
@@ -1085,7 +1084,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
                 short_range = true;
                 const auto &unit = *FindUnit(world, *thrower);
                 depth = std::min(depth, std::max(half_depth + fort.wall_half_thickness + .5f,
-                                                 .65f * unit.weapon.range));
+                                                 .65f * BaseProjectileRange(unit)));
             }
         }
         StageFootRegiment(world, nav, regiment, side, {side.Position(fort, -depth, lane), side.yaw}, short_range);
