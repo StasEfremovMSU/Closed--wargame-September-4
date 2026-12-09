@@ -20,6 +20,8 @@ struct FMissionAuthoringSpawn
     battle::Pose Requested;
     battle::Pose Actual;
     battle::FormationFootprint Size;
+    int32 Team = INDEX_NONE;
+    int32 IndividualSlot = INDEX_NONE;
 };
 
 struct FMissionAuthoringPreview

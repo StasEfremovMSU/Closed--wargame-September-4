@@ -3,6 +3,7 @@
 #include "RegimentBattleField.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattlePlayback.h"
+#include "RegimentMissionIndividuals.h"
 #include "Math/Box.h"
 #include <map>
 #include <tuple>
@@ -907,7 +908,8 @@ battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId)
     if (!LivingBlueUnit(World, Caster))
         return {};
     const auto Officer = std::ranges::find(World.officers, Caster, &battle::OfficerSpec::unit);
-    return Officer != World.officers.end() && Officer->magic_school != battle::MagicSchool::None
+    return Officer != World.officers.end() &&
+        (Officer->magic_school != battle::MagicSchool::None || IsMissionIndividualId(Caster))
         ? Caster : battle::UnitId{};
 }
 

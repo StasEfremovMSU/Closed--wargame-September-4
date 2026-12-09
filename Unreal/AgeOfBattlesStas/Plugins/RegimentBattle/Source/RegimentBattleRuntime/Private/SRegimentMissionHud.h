@@ -103,6 +103,9 @@ private:
     TSharedRef<SWidget> MakeObjectiveControls();
     TSharedRef<SWidget> MakeTacticalOptions();
     TSharedRef<SWidget> MakeRosterTable(int32 FirstIndex);
+    TSharedRef<SWidget> MakeIndividualRoster(int32 Team, bool bDeployment);
+    TSharedRef<SWidget> MakeIndividualRosterMenu(int32 Team, int32 Slot);
+    TSharedRef<SWidget> MakeIndividualDeploymentRow(int32 Team, int32 Slot);
     TSharedRef<SWidget> MakeRosterRow(int32 RegimentIndex);
     TSharedRef<SWidget> MakeRosterProfileMenu(int32 RegimentIndex);
     TSharedRef<SWidget> MakeEraTroopCatalogue();

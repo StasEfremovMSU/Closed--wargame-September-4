@@ -5,6 +5,7 @@
 #include "Internationalization/Text.h"
 #include "Misc/Guid.h"
 #include "RegimentMissionRoster.h"
+#include "RegimentMissionIndividuals.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
@@ -94,6 +95,7 @@ struct FMissionPreset
     FGuid EditableCopyId;
     FString Name;
     FMissionRoster Roster = MakeDefaultMissionRoster();
+    TStaticArray<TStaticArray<FMissionIndividual, MissionIndividualSlots>, 2> Individuals;
     battle::MarchTerrain Terrain = battle::MarchTerrain::River;
     battle::MarchField Field;
     int32 FigureTarget = 0;

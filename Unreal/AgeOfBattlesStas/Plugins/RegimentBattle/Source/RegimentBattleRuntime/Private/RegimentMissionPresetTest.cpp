@@ -2,7 +2,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentMissionPreset.h"
+#include "RegimentMissionAuthoring.h"
 #include "RegimentMissionScenario.h"
+#include "RegimentOfficerOrders.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureEquipment.h"
 #include "RegimentGameModules.h"
@@ -51,6 +53,88 @@ FString PresetFixture(int32 Version, const TCHAR* AdditionalEntryFields, const T
     return FString::Printf(TEXT("{\"schema_version\":%d,\"name\":\"Fixture\",\"terrain\":\"River\",\"regiments\":[%s]%s}"),
         Version, *FString::Join(Entries, TEXT(",")), AdditionalPresetFields);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionIndividualsTest, "RegimentBattle.MissionPresets.Individuals",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMissionIndividualsTest::RunTest(const FString& Parameters)
+{
+    const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
+    if (!TestNotNull(TEXT("Magical medieval era is present"), Era))
+        return false;
+    FMissionPreset Draft;
+    RegimentMissionPresets::ApplyEra(Draft, *Era);
+    Draft.Name = TEXT("Индивидуальный состав");
+    Draft.Era.BlueFaction = TEXT("humans");
+    Draft.Era.OrangeFaction = TEXT("orcs");
+    Draft.bDirectDeployment = true;
+    Draft.Terrain = battle::MarchTerrain::OpenField;
+    Draft.Individuals[0][0] = {EMissionIndividualKind::Hero};
+    Draft.Individuals[0][1] = {EMissionIndividualKind::Thunder, true, -22.f, -8.f};
+    Draft.Individuals[0][2] = {EMissionIndividualKind::Absolute};
+    Draft.Individuals[0][3] = {EMissionIndividualKind::Fire, true};
+    Draft.Individuals[1][0] = {EMissionIndividualKind::Troll};
+    Draft.Individuals[1][1] = {EMissionIndividualKind::Wolf};
+
+    FText Error;
+    auto Invalid = Draft;
+    Invalid.Individuals[1][1].Kind = EMissionIndividualKind::Thunder;
+    TestFalse(TEXT("Royal specialists cannot be recruited by the Orcs"), RegimentMissionPresets::Validate(Invalid, Error));
+    Invalid = Draft;
+    Invalid.Individuals[0][0].bMedallion = true;
+    TestFalse(TEXT("A non-caster cannot buy the medallion"), RegimentMissionPresets::Validate(Invalid, Error));
+    TestEqual(TEXT("Each selected medallion adds exactly ten coins"), MissionIndividualEquipmentCost(Draft, 0), 20);
+    TestEqual(TEXT("Other team has its own equipment subtotal"), MissionIndividualEquipmentCost(Draft, 1), 0);
+
+    const FMissionPresetTestFolder Folder;
+    FGuid Id;
+    if (!TestTrue(TEXT("Individual roster saves"), RegimentMissionPresets::SaveCopy(Folder.Path, Draft, Id, Error)))
+        return false;
+    FMissionPreset Loaded;
+    if (!TestTrue(TEXT("Individual roster loads"), RegimentMissionPresets::Load(Folder.Path, Id, Loaded, Error)))
+        return false;
+    TestTrue(TEXT("Type, item and coordinates round-trip"),
+        Loaded.Individuals[0][1] == Draft.Individuals[0][1] && Loaded.Individuals[1][0] == Draft.Individuals[1][0]);
+
+    const auto Opening = MakeMissionOpening(Loaded);
+    const auto Scenario = BuildPresetBattle(Loaded, Opening, EMissionDeployment::AuthoredStart);
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("Individual units form a valid tactical world"), bool(Created)))
+        return false;
+    const auto& World = Created.value;
+    const auto FindOfficer = [&](int32 Team, int32 Slot)
+    {
+        return std::ranges::find(World.officers, MissionIndividualId(Team, Slot), &battle::OfficerSpec::unit);
+    };
+    const auto Thunder = FindOfficer(0, 1);
+    if (!TestTrue(TEXT("A selected Thunder mage actually spawns"), Thunder != World.officers.end()))
+        return false;
+    TestTrue(TEXT("The chosen caster carries its medallion and school"),
+        Thunder->magic_school == battle::MagicSchool::Thunder && Thunder->simplification_medallion && !Thunder->magic_circle);
+    const auto* Mage = battle::FindUnit(World, Thunder->unit);
+    TestTrue(TEXT("The mage honors a free authored start"), Mage && Mage->pose.position.x == -22.f && Mage->pose.position.y == -8.f);
+    const auto* Troll = battle::FindUnit(World, MissionIndividualId(1, 0));
+    TestTrue(TEXT("The troll spawns as one enemy figure"),
+        Troll && !Troll->regiment && battle::UnitTeam(World, *Troll) == 1);
+    const auto Hero = MissionIndividualId(0, 0);
+    TestTrue(TEXT("The standalone hero can be picked for possession"),
+        RegimentOfficerOrders::ResolvePickerUnit(World, RegimentOfficerOrders::MagicPickerNode(Hero)) == Hero);
+    const auto Preview = BuildMissionAuthoringPreview(Loaded, Error);
+    TestTrue(TEXT("The deployment preview includes the selected characters"),
+        Preview && Preview->Spawns.ContainsByPredicate([&](const FMissionAuthoringSpawn& Spawn)
+        { return Spawn.Slot == INDEX_NONE && Spawn.Team == 1 && Spawn.IndividualSlot == 0; }));
+
+    auto WithoutIndividuals = Draft;
+    WithoutIndividuals.Individuals = {};
+    WithoutIndividuals.Name = TEXT("Старый состав");
+    FGuid LegacyId;
+    FMissionPreset Legacy;
+    TestTrue(TEXT("A save without the new roster still loads as an empty individual roster"),
+        RegimentMissionPresets::SaveCopy(Folder.Path, WithoutIndividuals, LegacyId, Error) &&
+        RegimentMissionPresets::Load(Folder.Path, LegacyId, Legacy, Error) &&
+        Legacy.Individuals[0][0].Kind == EMissionIndividualKind::None);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionPresetVersionTwoTest, "RegimentBattle.MissionPresets.VersionTwo",

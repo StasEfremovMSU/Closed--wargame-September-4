@@ -30,7 +30,8 @@ constexpr const TCHAR* VisualIds[] = {
 static_assert(UE_ARRAY_COUNT(VisualIds) == int32(ERegimentEraVisual::Count));
 constexpr const TCHAR* MagicSchoolIds[] = {
     TEXT(""), TEXT("crown"), TEXT("grave"), TEXT("fire"), TEXT("nature"),
-    TEXT("air"), TEXT("water"), TEXT("illusion"), TEXT("wolf"), TEXT("tiger"), TEXT("aurochs")
+    TEXT("air"), TEXT("water"), TEXT("illusion"), TEXT("wolf"), TEXT("tiger"), TEXT("aurochs"),
+    TEXT("thunder"), TEXT("absolute")
 };
 static_assert(UE_ARRAY_COUNT(MagicSchoolIds) == int32(battle::MagicSchool::Count));
 

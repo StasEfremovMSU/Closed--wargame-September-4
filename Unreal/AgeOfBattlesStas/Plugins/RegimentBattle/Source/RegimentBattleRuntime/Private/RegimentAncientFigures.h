@@ -64,7 +64,7 @@ enum class ERegimentHistoricalFigure : uint8
     OrcWolfShaman, OrcTigerShaman, OrcAurochsShaman,
     GraveMageUncloaked, GraveZombieCrawler, GraveZombieDagger, GraveZombieFlail, GraveZombieBoard,
     GravePlagueZombieCrawler, GravePlagueZombieDagger, GravePlagueZombieFlail, GravePlagueZombieBoard,
-    CrownNatureMage, CrownAirMage, CrownWaterMage, CrownIllusionMage
+    CrownNatureMage, CrownAirMage, CrownWaterMage, CrownIllusionMage, CrownThunderMage, CrownAbsoluteMage
 };
 
 struct FRegimentAncientPart

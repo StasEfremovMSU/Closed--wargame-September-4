@@ -1097,15 +1097,17 @@ constexpr FFantasyVariant FantasyVariants[] = {
     {TEXT("human_nature_mage"), FantasyFigure::CrownNatureMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
     {TEXT("human_air_mage"), FantasyFigure::CrownAirMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
     {TEXT("human_water_mage"), FantasyFigure::CrownWaterMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
-    {TEXT("human_illusion_mage"), FantasyFigure::CrownIllusionMage, FantasyFigure::CrownSword, FFantasyRole::Leader}
+    {TEXT("human_illusion_mage"), FantasyFigure::CrownIllusionMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_thunder_mage"), FantasyFigure::CrownThunderMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_absolute_mage"), FantasyFigure::CrownAbsoluteMage, FantasyFigure::CrownSword, FFantasyRole::Leader}
 };
 
 constexpr int32 FirstFantasyVariant = int32(FantasyFigure::CrownCrossbow);
-static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::CrownIllusionMage) + 1 - FirstFantasyVariant);
+static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::CrownAbsoluteMage) + 1 - FirstFantasyVariant);
 
 bool IsFantasyFigure(FantasyFigure Style)
 {
-    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::CrownIllusionMage;
+    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::CrownAbsoluteMage;
 }
 
 FFantasyRole FantasyRole(FantasyFigure Style)
@@ -1185,6 +1187,8 @@ ERegimentHistoricalFigure RegimentFantasyMageStyle(FStringView Faction, battle::
         case battle::MagicSchool::Air: return FantasyFigure::CrownAirMage;
         case battle::MagicSchool::Water: return FantasyFigure::CrownWaterMage;
         case battle::MagicSchool::Illusion: return FantasyFigure::CrownIllusionMage;
+        case battle::MagicSchool::Thunder: return FantasyFigure::CrownThunderMage;
+        case battle::MagicSchool::Absolute: return FantasyFigure::CrownAbsoluteMage;
         default: return FantasyFigure::CrownMage;
         }
     }
@@ -1206,7 +1210,7 @@ ERegimentHistoricalFigure RegimentFantasyMageStyle(FStringView Faction, battle::
 bool RegimentRoyalMageFigure(ERegimentHistoricalFigure Style)
 {
     return Style == FantasyFigure::CrownMage ||
-        (Style >= FantasyFigure::CrownNatureMage && Style <= FantasyFigure::CrownIllusionMage);
+        (Style >= FantasyFigure::CrownNatureMage && Style <= FantasyFigure::CrownAbsoluteMage);
 }
 
 bool RegimentFantasyMageFigure(ERegimentHistoricalFigure Style)
@@ -3020,9 +3024,23 @@ FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Styl
     if (RegimentFantasyMageFigure(Style))
     {
         Bar(Model, M::Wood, {0, 0, -55}, {0, 0, 89}, 5, P::Disc);
-        for (double Side : {-1., 1.})
-            Bar(Model, M::Bronze, {0, 0, 83}, {0, Side * 13, 105}, 4, P::Taper);
-        Part(Model, P::Ellipsoid, M::Ochre, {0, 0, 106}, {17, 15, 23});
+        if (Style == S::CrownThunderMage)
+        {
+            Bar(Model, M::Iron, {0, 0, 83}, {0, -11, 104}, 5, P::Disc);
+            Bar(Model, M::Iron, {0, -11, 104}, {0, 9, 104}, 5, P::Disc);
+            Bar(Model, M::Ivory, {0, 9, 104}, {0, 1, 125}, 5, P::Taper);
+        }
+        else if (Style == S::CrownAbsoluteMage)
+        {
+            Part(Model, P::Ring, M::Iron, {0, 0, 103}, {5, 23, 24}, FRotator(90, 0, 0));
+            Part(Model, P::Ellipsoid, M::Ivory, {0, 0, 103}, {10, 10, 12});
+        }
+        else
+        {
+            for (double Side : {-1., 1.})
+                Bar(Model, M::Bronze, {0, 0, 83}, {0, Side * 13, 105}, 4, P::Taper);
+            Part(Model, P::Ellipsoid, M::Ochre, {0, 0, 106}, {17, 15, 23});
+        }
     }
     else if (bHalberd || bSpear || bLance)
     {
