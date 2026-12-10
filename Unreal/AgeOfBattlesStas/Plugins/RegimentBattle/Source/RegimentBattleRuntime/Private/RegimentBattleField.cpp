@@ -76,6 +76,9 @@
 #include "SceneView.h"
 #include "RegimentTacticalSpellTarget.h"
 #include "SRegimentBattleHud.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "StaticMeshResources.h"
+#endif
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/SViewport.h"
@@ -1133,6 +1136,11 @@ ComponentType* NewFigureComponent(AActor& Owner, USceneComponent& Parent)
     return Component;
 }
 
+bool IsPegasusFigure(ERegimentHistoricalFigure Dress)
+{
+    return Dress == ERegimentHistoricalFigure::ElfRider || Dress == ERegimentHistoricalFigure::ElfBowRider;
+}
+
 struct FAncientMeshBatch
 {
     TStrongObjectPtr<UStaticMesh> Mesh;
@@ -1140,12 +1148,20 @@ struct FAncientMeshBatch
     int32 CoatSlot = INDEX_NONE;
     FInstanceBatch Batches[2];
     TWeakObjectPtr<UInstancedStaticMeshComponent> Components[2];
+    bool bCastShadow = false;
 
     void Create(AActor& Owner, const FRegimentAncientFigure& Figure, UMaterialInterface* BaseMaterial,
         bool bTint = false, ERegimentAncientMaterial TintMaterial = ERegimentAncientMaterial::Hide)
     {
         Mesh.Reset(MakeRegimentAncientMesh(Owner, Figure, BaseMaterial, PaintSlot,
             bTint ? &CoatSlot : nullptr, TintMaterial));
+    }
+
+    void CreateHistoricalProxy(AActor& Owner, ERegimentHistoricalFigure Dress, bool bFlying, UMaterialInterface* BaseMaterial,
+        bool bTint, ERegimentAncientMaterial TintMaterial = ERegimentAncientMaterial::Hide)
+    {
+        Create(Owner, BuildRegimentHistoricalProxy(Dress, ERegimentSarissaRank::None, bFlying), BaseMaterial, bTint, TintMaterial);
+        bCastShadow = IsPegasusFigure(Dress);
     }
 
     void Reset()
@@ -1169,7 +1185,7 @@ struct FAncientMeshBatch
             {
                 auto* Component = NewFigureComponent<UInstancedStaticMeshComponent>(Owner, Parent);
                 Component->SetStaticMesh(Mesh.Get());
-                Component->SetCastShadow(false);
+                Component->SetCastShadow(bCastShadow);
                 if (auto* Paint = Side == 0 ? Blue : Orange; PaintSlot != INDEX_NONE && Paint)
                     Component->SetMaterial(PaintSlot, Paint);
                 if (CoatSlot != INDEX_NONE && CoatMaterial)
@@ -1201,11 +1217,15 @@ struct FCreatureMeshBatch : FAncientMeshBatch
     void CreateCreature(AActor& Owner, ERegimentFantasyCreature Creature, UMaterialInterface* Material)
     {
         FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
+        bCastShadow = Creature == ERegimentFantasyCreature::FireDragon || Creature == ERegimentFantasyCreature::IceDragon;
         for (int32 I = 0; I < int32(ERegimentCreaturePart::Count); ++I)
         {
             const auto Section = RegimentCreatureSection(Creature, ERegimentCreaturePart(I));
             if (!Section.Parts.IsEmpty())
+            {
                 Sections[I].Create(Owner, Section, Material);
+                Sections[I].bCastShadow = bCastShadow;
+            }
         }
     }
 
@@ -4283,6 +4303,81 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFlyingFigureShadowsTest, "RegimentBattle.Presentation.FlyingFigureShadows",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFlyingFigureShadowsTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Root = NewObject<USceneComponent>(Owner);
+    Owner->SetRootComponent(Root);
+    Root->RegisterComponent();
+    auto* Material = UMaterial::GetDefaultMaterial(MD_Surface);
+    const FTransform InFlight(FVector(50, -100, 800));
+    const auto CheckShadow = [&](const TCHAR* Name, const FAncientMeshBatch& Batch, bool bExpected)
+    {
+        const auto* Component = Batch.Components[0].Get();
+        if (!TestNotNull(FString::Printf(TEXT("%s has a mesh component"), Name), Component))
+            return;
+        TestEqual(FString::Printf(TEXT("%s casts a dynamic shadow"), Name),
+            bool(Component->CastShadow && Component->bCastDynamicShadow), bExpected);
+        if (bExpected)
+        {
+            const auto* RenderData = Component->GetStaticMesh()->GetRenderData();
+            if (TestTrue(FString::Printf(TEXT("%s has renderable LODs"), Name),
+                    RenderData && RenderData->LODResources.Num() > 0))
+                for (const auto& Lod : RenderData->LODResources)
+                    TestTrue(FString::Printf(TEXT("%s has shadow-casting geometry at every LOD"), Name),
+                        Lod.Sections.ContainsByPredicate([](const FStaticMeshSection& Section)
+                        {
+                            return Section.NumTriangles > 0 && Section.bCastShadow;
+                        }));
+        }
+    };
+
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+    for (const auto Kind : {Creature::FireDragon, Creature::IceDragon})
+    {
+        FCreatureMeshBatch Dragon;
+        Dragon.CreateCreature(*Owner, Kind, Material);
+        Dragon.AddPose(0, Kind, {.Flight = 1.}, InFlight);
+        Dragon.Present(*Owner, *Root, nullptr, nullptr);
+        const bool bFire = Kind == Creature::FireDragon;
+        CheckShadow(bFire ? TEXT("Fire dragon body") : TEXT("Ice dragon body"), Dragon.Sections[int32(Part::Body)], true);
+        CheckShadow(bFire ? TEXT("Fire dragon wing") : TEXT("Ice dragon wing"), Dragon.Sections[int32(Part::LeftWing)], true);
+        Dragon.Batches[0].Transforms.Add(FTransform::Identity);
+        Dragon.FAncientMeshBatch::Present(*Owner, *Root, nullptr, nullptr);
+        CheckShadow(bFire ? TEXT("Fallen fire dragon") : TEXT("Fallen ice dragon"), Dragon, true);
+    }
+    FCreatureMeshBatch Lizard;
+    Lizard.CreateCreature(*Owner, Creature::OrcSiegeLizard, Material);
+    Lizard.AddPose(0, Creature::OrcSiegeLizard, {}, FTransform::Identity);
+    Lizard.Present(*Owner, *Root, nullptr, nullptr);
+    CheckShadow(TEXT("Orc siege lizard"), Lizard.Sections[int32(Part::Body)], false);
+
+    using Dress = ERegimentHistoricalFigure;
+    for (const auto Style : {Dress::ElfRider, Dress::ElfBowRider})
+        for (const bool bFlying : {false, true})
+        {
+            FAncientMeshBatch Proxy;
+            Proxy.CreateHistoricalProxy(*Owner, Style, bFlying, Material, true);
+            Proxy.Batches[0].Transforms.Add(bFlying ? InFlight : FTransform::Identity);
+            Proxy.Present(*Owner, *Root, nullptr, nullptr);
+            CheckShadow(bFlying ? TEXT("Flying Pegasus proxy") : TEXT("Landed Pegasus proxy"), Proxy, true);
+        }
+    FAncientMeshBatch Infantry;
+    Infantry.CreateHistoricalProxy(*Owner, Dress::Egyptian, false, Material, false);
+    Infantry.Batches[0].Transforms.Add(FTransform::Identity);
+    Infantry.Present(*Owner, *Root, nullptr, nullptr);
+    CheckShadow(TEXT("Ordinary infantry proxy"), Infantry, false);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLightInfantryFlightTest, "RegimentBattle.Ancient.LightInfantryFlight",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -4809,14 +4904,13 @@ bool ARegimentBattleField::StartBattle()
                         RegimentHistoricalDressSegment(Model, ERegimentFigureAnchor(Index)), BaseMaterial, bTintSkin, TintMaterial);
                 const auto Mount = bMounted ? BuildRegimentHistoricalMount(Dress) : FRegimentAncientFigure{};
                 const bool bHasHistoricalMount = !Mount.Parts.IsEmpty();
-                Session->HistoricalProxies.Add(Dress).Create(*this, BuildRegimentHistoricalProxy(Dress), BaseMaterial,
+                Session->HistoricalProxies.Add(Dress).CreateHistoricalProxy(*this, Dress, false, BaseMaterial,
                     bTintSkin || (bMounted && (bHasHistoricalMount || Dress >= ERegimentHistoricalFigure::Egyptian)),
                     TintMaterial);
-                if (bMounted && (Dress == ERegimentHistoricalFigure::ElfRider || Dress == ERegimentHistoricalFigure::ElfBowRider))
+                if (bMounted && IsPegasusFigure(Dress))
                 {
                     Session->FlyingMounts.Add(Dress).Create(*this, BuildRegimentHistoricalMount(Dress, true), BaseMaterial, true);
-                    Session->FlyingProxies.Add(Dress).Create(*this,
-                        BuildRegimentHistoricalProxy(Dress, ERegimentSarissaRank::None, true), BaseMaterial, true);
+                    Session->FlyingProxies.Add(Dress).CreateHistoricalProxy(*this, Dress, true, BaseMaterial, true);
                 }
                 if (Dress == ERegimentHistoricalFigure::Sarissa)
                     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Session->SarissaProxies); ++Index)
@@ -10172,8 +10266,7 @@ bool ARegimentBattleField::PresentFrame()
         const bool bTintSkin = bBareHands || RegimentOrcSkinFigure(Dress);
         const bool bOrcChief = Dress == ERegimentHistoricalFigure::OrcChief;
         const double Stature = FigureStature(CommandFigure, Dress);
-        const bool bPegasusFlying = bMounted && Position.z > .18f &&
-            (Dress == ERegimentHistoricalFigure::ElfRider || Dress == ERegimentHistoricalFigure::ElfBowRider);
+        const bool bPegasusFlying = bMounted && Position.z > .18f && IsPegasusFigure(Dress);
         const auto* HistoricalMount = bMounted ?
             (bPegasusFlying ? Session->FlyingMounts : Session->HistoricalMounts).Find(Dress) : nullptr;
         const bool bHistoricalMount = HistoricalMount && HistoricalMount->Mesh;
