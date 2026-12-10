@@ -3,10 +3,124 @@
 #include "RegimentMissionScenario.h"
 #include "RegimentBattleField.h"
 #include "RegimentOfficerOrders.h"
+#include "RegimentStaffOrders.h"
 #include "battle/Control.h"
 #include "battle/Simulation.h"
 #include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMainAttackOrderTest, "RegimentBattle.OfficerOrders.MainAttack",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMainAttackOrderTest::RunTest(const FString&)
+{
+    using namespace battle::command;
+    FMissionPreset Preset;
+    Preset.Roster = MakeDefaultMissionRoster();
+    const auto Opening = MakeMissionOpening(Preset.Roster, Preset.Terrain, Preset.Field);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The mission has a command hierarchy"), bool(Created) && Created.value.command_state.has_value()))
+        return false;
+    auto& World = Created.value;
+    auto& State = *World.command_state;
+    const auto Army = std::ranges::find_if(State.hierarchy.nodes, [](const auto& Node)
+        { return Node.team == 0 && Node.level == Level::Army; });
+    if (Army == State.hierarchy.nodes.end())
+        return false;
+    const auto General = RegimentOfficerOrders::FindOfficer(World, Army->id.value);
+    if (!TestTrue(TEXT("The player can control the army commander"), battle::AcquireControl(World, General) == battle::Status::Ok))
+        return false;
+
+    constexpr battle::RegimentId Selected{3};
+    constexpr battle::RegimentId OtherSelection{1};
+    constexpr battle::RegimentId Enemy{7};
+    auto* Target = battle::FindRegiment(World, Enemy);
+    const auto* GeneralUnit = battle::FindUnit(World, General);
+    if (!Target || !GeneralUnit)
+        return false;
+    World.scenario.obstacles.clear();
+    World.scenario.hill.reset();
+    Target->pose.position = GeneralUnit->pose.position + battle::Vec3{12.f, 0.f, 0.f};
+    Target->name = "Main attack test target";
+    const FString TargetName(TEXT("Main attack test target"));
+    for (size_t Index = 0; Index < Target->units.size(); ++Index)
+        if (auto* Figure = battle::FindUnit(World, Target->units[Index]))
+            Figure->pose.position = Target->pose.position + battle::Vec3{0.f, Index % 2 ? -5.f : 5.f, 0.f};
+    const auto MapPoint = Target->pose.position;
+    TestTrue(TEXT("Clicking the empty center between the ranks selects their regiment"),
+        RegimentStaffOrders::PointedMainAttack(World, Selected, MapPoint).Regiment == Enemy);
+    TestFalse(TEXT("Clicking open ground does not redirect the main attack"),
+        bool(RegimentStaffOrders::PointedMainAttack(World, Selected, MapPoint + battle::Vec3{0.f, 500.f, 0.f}).Regiment));
+    const auto Eye = GeneralUnit->pose.position;
+    World.scenario.obstacles.push_back({Eye.x + 5.f, Eye.y - 20.f, Eye.x + 7.f, Eye.y + 20.f, true});
+    TestFalse(TEXT("A regiment outside the commander's line of sight cannot be chosen on the map"),
+        bool(RegimentStaffOrders::PointedMainAttack(World, Selected, MapPoint).Regiment));
+    World.scenario.obstacles.clear();
+    std::vector<battle::CommandEnvelope> Commands;
+    uint64 Sequence = 1;
+    const battle::FlatNavigationService Navigation;
+    const battle::RegimentId Protected[] = {Selected};
+    const auto Restricted = RegimentStaffOrders::PointedMainAttack(World, Selected, MapPoint, 0., Protected);
+    const auto Rejection = RegimentStaffOrders::Queue(World, Navigation, ERegimentPlayerOrder::GeneralMainAttack,
+        Selected, {}, Enemy, Commands, Sequence, Protected);
+    TestTrue(TEXT("A protected reserve blocks both targeting and dispatch with the same explanation"),
+        Restricted.Regiment == Enemy && !Restricted.Blocker.IsEmpty() && Restricted.Blocker.EqualTo(Rejection) &&
+        Commands.empty() && Sequence == 1);
+    const auto Notice = RegimentStaffOrders::Queue(World, Navigation, ERegimentPlayerOrder::GeneralMainAttack,
+        Selected, {}, Enemy, Commands, Sequence);
+    if (!TestEqual(TEXT("One main attack is prepared for the selected group"), Commands.size(), size_t(1)))
+        return false;
+    const auto& Task = Commands.front().command.command_task;
+    const auto* Group = FindNode(State.hierarchy, Task.recipient);
+    const auto SelectedLeaf = std::ranges::find(State.hierarchy.nodes, Selected, &CommandNode::regiment);
+    const auto OtherLeaf = std::ranges::find(State.hierarchy.nodes, OtherSelection, &CommandNode::regiment);
+    if (!Group || SelectedLeaf == State.hierarchy.nodes.end() || OtherLeaf == State.hierarchy.nodes.end())
+        return false;
+    TestTrue(TEXT("The dispatch addresses the selected regiment's group and the clicked enemy"),
+        Group->id == SelectedLeaf->parent && Group->id != OtherLeaf->parent && Task.intent.target_regiment == Enemy);
+    TestTrue(TEXT("The confirmation names the recipient and the exact enemy"),
+        Notice.ToString().Contains(UTF8_TO_TCHAR(Group->name.c_str())) && Notice.ToString().Contains(TargetName));
+
+    auto SubmittedWorld = World;
+    if (TestTrue(TEXT("Simulation accepts the prepared main attack"), bool(battle::Step(SubmittedWorld, Commands, {}, Navigation))))
+        TestTrue(TEXT("Simulation records the dispatch with the same group and enemy"),
+            std::ranges::any_of(SubmittedWorld.command_state->communications.messages, [&](const auto& Message)
+            {
+                const auto* Received = std::get_if<CommandTask>(&Message.payload);
+                return Received && Received->staff_directive == StaffDirective::GeneralMainAttack &&
+                    Received->recipient == Group->id && Received->intent.target_regiment == Enemy;
+            }));
+
+    auto StaleWorld = World;
+    battle::FindRegiment(StaleWorld, Enemy)->panic = true;
+    if (TestTrue(TEXT("A stale target does not stop the simulation"), bool(battle::Step(StaleWorld, Commands, {}, Navigation))))
+        TestTrue(TEXT("Rejection identifies the enemy that became unavailable before dispatch"),
+            std::ranges::any_of(StaleWorld.events, [&](const auto& Event)
+            {
+                return Event.kind == battle::EventKind::CommandRejected && Event.source == General && Event.regiment == Enemy;
+            }));
+
+    auto Older = Task;
+    Older.id = {9000};
+    Older.recipient = OtherLeaf->parent;
+    Older.staff_directive = StaffDirective::GeneralDefend;
+    MessageEnvelope OldDispatch;
+    OldDispatch.id = {9000};
+    OldDispatch.payload = Older;
+    OldDispatch.status = DeliveryStatus::Delivered;
+    State.communications.messages.push_back(OldDispatch);
+    TestTrue(TEXT("The prepared dispatch stays visible during a pause even if another group is selected"),
+        RegimentStaffOrders::Latest(World, OtherSelection, Commands).EqualTo(Notice));
+    auto NewDispatch = OldDispatch;
+    NewDispatch.id = {9001};
+    NewDispatch.payload = Task;
+    NewDispatch.status = DeliveryStatus::InTransit;
+    State.communications.messages.push_back(NewDispatch);
+    const auto Receipt = RegimentStaffOrders::Latest(World, OtherSelection).ToString();
+    TestTrue(TEXT("The main attack stays visible when another group is selected"),
+        Receipt.Contains(UTF8_TO_TCHAR(Group->name.c_str())) && Receipt.Contains(TargetName));
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIncomingOrderTest, "RegimentBattle.OfficerOrders.ReceivedDispatch",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

@@ -91,7 +91,7 @@ constexpr ERegimentPlayerOrder RegimentHigherManeuverShortcut(int32 CommandTier)
 constexpr bool RegimentUsesOrderOverview(int32 CommandTier, ERegimentPlayerOrder Order)
 {
     const auto Target = RegimentOrderTarget(Order);
-    return CommandTier == 3 && (Target == ERegimentOrderTarget::Point || Target == ERegimentOrderTarget::Frontage);
+    return CommandTier == 3 && (Target == ERegimentOrderTarget::Point || Target == ERegimentOrderTarget::Frontage || Order == ERegimentPlayerOrder::GeneralMainAttack);
 }
 
 constexpr int32 RegimentOrderCommandTier(ERegimentPlayerOrder Order)

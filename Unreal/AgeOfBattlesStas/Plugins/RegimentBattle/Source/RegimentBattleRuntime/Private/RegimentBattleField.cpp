@@ -5989,7 +5989,9 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         ClearOfficerDirectInput();
         SetOfficerMouseCapture(false);
         ShowOfficerNotice(FText::GetEmpty());
-        OfficerHudState.TargetInstruction = Target == ERegimentOrderTarget::Enemy
+        OfficerHudState.TargetInstruction = Order == O::GeneralMainAttack
+            ? LOCTEXT("ChooseMainAttackEnemy", "Щёлкните по вражескому полку на карте · Esc — отмена")
+            : Target == ERegimentOrderTarget::Enemy
             ? LOCTEXT("ChooseOrderEnemy", "Щёлкните по видимому противнику · Esc — отмена")
             : Order == ERegimentPlayerOrder::Cover
             ? LOCTEXT("ChooseFortification", "Выберите редут, стену или изгородь · Esc — отмена")
@@ -6009,11 +6011,14 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
     }
     CancelOfficerTarget();
     const auto Excluded = bStaff ? Session->ProtectedReserves() : std::vector<battle::RegimentId>{};
+    const auto Before = Session->NextCommandSequence;
     ShowOfficerNotice(bStaff
         ? RegimentStaffOrders::Queue(World, *Session->Navigation, Order, {SelectedOfficerRegiment}, {}, {},
             Session->PendingCommands, Session->NextCommandSequence, Excluded)
         : RegimentOfficerOrders::QueueOrder(World, *Session->Navigation, {SelectedOfficerRegiment}, Order, {},
             Session->PendingCommands, Session->NextCommandSequence, Session->FormationContext(Regiment ? Regiment->team : 0)));
+    if (bStaff && Session->NextCommandSequence != Before)
+        Session->LastStatusOfficer = {};
 }
 
 TConstArrayView<FRegimentFieldLine> ARegimentBattleField::GetFieldLines() const
@@ -6424,6 +6429,9 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
         const auto Mode = *Session->PlotOrder;
         const auto Target = RegimentOrderTarget(Mode);
         const bool bOrderOverview = IsGeneralOrderOverview();
+        const bool bMainAttack = Mode == ERegimentPlayerOrder::GeneralMainAttack;
+        if (bMainAttack)
+            OfficerHudState.TargetPreview = FText::GetEmpty();
         FVector ViewOrigin = FVector::ZeroVector;
         if (bOrderOverview)
         {
@@ -6444,20 +6452,14 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             float Width = FMath::Max(.6f, Size.width_m * .5f);
             if (Kind == ERegimentFieldLineKind::OrderTarget)
             {
-                FBox2D Occupied(ForceInit);
-                for (const auto Id : Unit.units)
-                    if (const auto* Figure = battle::FindUnit(World, Id); Figure && Figure->alive && !Figure->skirmisher)
-                    {
-                        const auto Offset = Figure->pose.position - Center;
-                        Occupied += FVector2D(battle::Dot(Offset, Forward), battle::Dot(Offset, Right));
-                    }
+                const auto Occupied = RegimentStaffOrders::OccupiedOrderTarget(World, Unit);
                 if (Occupied.bIsValid)
                 {
                     const auto Midpoint = Occupied.GetCenter();
                     Center = Center + Forward * float(Midpoint.X) + Right * float(Midpoint.Y);
                     const auto Extent = Occupied.GetExtent();
-                    Depth = float(Extent.X) + .6f;
-                    Width = float(Extent.Y) + .6f;
+                    Depth = float(Extent.X);
+                    Width = float(Extent.Y);
                 }
             }
             const auto HalfDepth = Forward * Depth;
@@ -6538,31 +6540,41 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
             return;
         }
         auto Cursor = Hit ? TOptional<FVector>((*Hit - BattleOrigin) / CentimetersPerMeter) : TOptional<FVector>();
-        if (bOrderOverview && Cursor && World.scenario.field_bounds)
+        double CursorMargin = 0.;
+        if (bOrderOverview && Cursor)
         {
             int32 Width = 0, Height = 0;
             Controller.GetViewportSize(Width, Height);
-            Cursor = RegimentOrderOverviewCursor(*Hit, BattleOrigin, *World.scenario.field_bounds, ViewOrigin.Z, Width);
+            if (World.scenario.field_bounds)
+                Cursor = RegimentOrderOverviewCursor(*Hit, BattleOrigin, *World.scenario.field_bounds, ViewOrigin.Z, Width);
             if (!Cursor)
             {
                 if (bRelease)
                     Session->DragAnchor.Reset();
                 return;
             }
+            if (bMainAttack)
+                CursorMargin = FMath::Min(2., 3. * RegimentMetersPerHorizontalPixel(ViewOrigin.Z - Hit->Z,
+                    RegimentOrderOverviewFov, Width));
         }
         battle::Vec3 Point = Cursor ? battle::Vec3{float(Cursor->X), float(Cursor->Y), 0.f} : battle::Vec3{};
         if (bStaff || bEnemy || Mode == ERegimentPlayerOrder::FireArea)
         {
             const bool bScreen = Mode == ERegimentPlayerOrder::FireScreen;
-            const auto EnemyPick = bEnemy ? RegimentOfficerOrders::PointedEnemyRay(World,
+            const auto Excluded = bStaff && (bMainAttack || bRelease)
+                ? Session->ProtectedReserves() : std::vector<battle::RegimentId>{};
+            const auto EnemyPick = bEnemy && !bMainAttack ? RegimentOfficerOrders::PointedEnemyRay(World,
                 (RayOrigin - BattleOrigin) / CentimetersPerMeter, Ray, Cursor, Mode == ERegimentPlayerOrder::Pursue, bScreen)
                 : std::nullopt;
-            const auto Enemy = EnemyPick ? EnemyPick->Regiment : battle::RegimentId{};
+            const auto MainAttackPick = bMainAttack && Cursor
+                ? RegimentStaffOrders::PointedMainAttack(World, {SelectedOfficerRegiment}, Point, CursorMargin, Excluded)
+                : RegimentStaffOrders::FMainAttackTarget{};
+            const auto Enemy = EnemyPick ? EnemyPick->Regiment : MainAttackPick.Regiment;
             const auto* TargetRegiment = battle::FindRegiment(World, Enemy);
-            const bool bCanAim = !bEnemy || TargetRegiment;
+            const bool bCanAim = !bEnemy || (TargetRegiment && MainAttackPick.Blocker.IsEmpty());
             if (EnemyPick)
                 Point = EnemyPick->Point;
-            if (TargetRegiment && !bScreen)
+            if (TargetRegiment && !bScreen && bCanAim)
                 MarkFormation(*TargetRegiment, ERegimentFieldLineKind::OrderTarget);
             if (EnemyPick || Hit)
             {
@@ -6577,8 +6589,9 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 }
             }
             if (bStaff)
-                OfficerHudState.TargetPreview = RegimentStaffOrders::Describe(World, Mode, {SelectedOfficerRegiment},
-                    bEnemy ? std::nullopt : std::optional{Point}, Enemy);
+                OfficerHudState.TargetPreview = bMainAttack && !bCanAim ? MainAttackPick.Blocker
+                    : RegimentStaffOrders::Describe(World, Mode, {SelectedOfficerRegiment},
+                        bEnemy ? std::nullopt : std::optional{Point}, Enemy);
             else
                 OfficerHudState.TargetPreview = TargetRegiment
                     ? FText::Format(bScreen
@@ -6593,11 +6606,12 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 Session->DragAnchor.Reset();
                 if (!bCanAim)
                 {
-                    ShowOfficerNotice(LOCTEXT("NoTargetUnderCursor", "Под указателем нет подходящей видимой цели."));
+                    ShowOfficerNotice(!MainAttackPick.Blocker.IsEmpty() ? MainAttackPick.Blocker : bMainAttack
+                        ? LOCTEXT("NoMainAttackTargetUnderCursor", "Укажите видимый командующему вражеский полк.")
+                        : LOCTEXT("NoTargetUnderCursor", "Под указателем нет подходящей видимой цели."));
                     return;
                 }
                 const auto Before = Session->NextCommandSequence;
-                const auto Excluded = bStaff ? Session->ProtectedReserves() : std::vector<battle::RegimentId>{};
                 ShowOfficerNotice(bStaff
                     ? RegimentStaffOrders::Queue(World, *Session->Navigation, Mode, {SelectedOfficerRegiment},
                         bEnemy ? std::nullopt : std::optional{Point}, Enemy,
@@ -6607,7 +6621,11 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                         Session->NextCommandSequence, Session->FormationContext(Regiment->team), Enemy, bScreen,
                         EnemyPick ? EnemyPick->Unit : battle::UnitId{}));
                 if (Session->NextCommandSequence != Before)
+                {
+                    if (bStaff)
+                        Session->LastStatusOfficer = {};
                     CancelOfficerTarget();
+                }
             }
             return;
         }
@@ -8717,7 +8735,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Session->LastStatusRegiment = {SelectedOfficerRegiment};
         Session->LastOfficerStatusTick = World.tick;
         OfficerHudState.StaffOrderStatus = OfficerHudState.CommandTier >= 2
-            ? RegimentStaffOrders::Latest(World, {SelectedOfficerRegiment}) : FText::GetEmpty();
+            ? RegimentStaffOrders::Latest(World, {SelectedOfficerRegiment}, Session->PendingCommands) : FText::GetEmpty();
         OfficerHudState.FireActivity = Regiment ? RegimentOfficerOrders::DescribeFireActivity(World, *Regiment)
             : FText::GetEmpty();
         OfficerHudState.BatteryActivity = FText::GetEmpty();
@@ -9429,6 +9447,12 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
         if (!Session->PendingCommands.empty())
         {
+            if (std::ranges::any_of(Session->PendingCommands, [&](const auto& Packet)
+            {
+                return Packet.command.kind == battle::CommandKind::IssueCommandTask &&
+                    Packet.command.unit == Simulation.controlled;
+            }))
+                Session->LastStatusOfficer = {};
             Session->PendingCommands.clear();
             Session->LastDecisionPresentation.Reset();
         }

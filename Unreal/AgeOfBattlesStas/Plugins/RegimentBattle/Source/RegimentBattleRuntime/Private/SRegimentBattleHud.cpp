@@ -516,7 +516,8 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
 TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field, ERegimentPlayerOrder Order,
     const FText& Key, const FText& Label, const FText& Help)
 {
-    return SNew(SBox).HeightOverride(34.f)
+    const bool bPrimary = Order == ERegimentPlayerOrder::GeneralMainAttack;
+    return SNew(SBox).HeightOverride(bPrimary ? 38.f : 34.f)
         .Visibility_Lambda([Field, Order]
         {
             const auto* Battle = Field.Get();
@@ -529,7 +530,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
             SNew(SButton)
             .ButtonStyle(&ControlStyle())
             .IsFocusable(false)
-            .ButtonColorAndOpacity_Lambda([Field, Order]() -> FSlateColor
+            .ButtonColorAndOpacity_Lambda([Field, Order, bPrimary]() -> FSlateColor
             {
                 const auto& State = OfficerState(Field);
                 const bool bActiveFollow = (Order == ERegimentPlayerOrder::Follow &&
@@ -543,7 +544,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                 const bool bActiveBatteryMode = Order == (State.bBatteryLimbered
                     ? ERegimentPlayerOrder::LimberBattery : ERegimentPlayerOrder::DeployBattery);
                 const bool bActiveFlightMode = State.bFlightCapable && Order == State.FlightOrder;
-                return bActiveFollow || bActiveRank || bActiveFireMode || bActiveBatteryMode || bActiveFlightMode ||
+                return bPrimary || bActiveFollow || bActiveRank || bActiveFireMode || bActiveBatteryMode || bActiveFlightMode ||
                     (RegimentSpecialFormationBit(Order) & State.ActiveSpecialFormation)
                     ? SelectedTint : OfficerControlTint;
             })
@@ -622,7 +623,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                         return Order == ERegimentPlayerOrder::Pace ? OfficerState(Field).Pace : Label;
                     })
                     .ColorAndOpacity(Ink)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+                    .Font(FCoreStyle::GetDefaultFontStyle(bPrimary ? "Bold" : "Regular", 14))
                     .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
                 ]
             ]
@@ -933,12 +934,44 @@ TSharedRef<SWidget> MakeOfficerOrderFeedback(TWeakObjectPtr<ARegimentBattleField
         .AutoWrapText(true);
 }
 
-TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field)
+TSharedRef<SWidget> MakeStaffOrderReceipt(TWeakObjectPtr<ARegimentBattleField> Field, bool bSummary)
+{
+    return SNew(STextBlock)
+        .Visibility_Lambda([Field]
+        {
+            return OfficerState(Field).StaffOrderStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+        })
+        .Text_Lambda([Field, bSummary]
+        {
+            const auto& Receipt = OfficerState(Field).StaffOrderStatus;
+            if (!bSummary)
+                return Receipt;
+            const FString Text = Receipt.ToString();
+            const int32 FirstBreak = Text.Find(TEXT("\n"));
+            const int32 SecondBreak = FirstBreak == INDEX_NONE ? INDEX_NONE :
+                Text.Find(TEXT("\n"), ESearchCase::CaseSensitive, ESearchDir::FromStart, FirstBreak + 1);
+            return SecondBreak == INDEX_NONE ? Receipt : FText::FromString(Text.Left(SecondBreak));
+        })
+        .ToolTipText_Lambda([Field] { return OfficerState(Field).StaffOrderStatus; })
+        .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+        .AutoWrapText(!bSummary).OverflowPolicy(ETextOverflowPolicy::Ellipsis);
+}
+
+bool IsArmyOfficer(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    return OfficerState(Field).CommandTier == 3;
+}
+
+TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field, bool bArmy)
 {
     using O = ERegimentPlayerOrder;
     auto Regiment = SNew(SVerticalBox);
     auto Fortress = SNew(SVerticalBox);
     auto Higher = SNew(SVerticalBox);
+    auto MainAttack = SNew(SVerticalBox);
+    auto Army = SNew(SVerticalBox);
+    auto GeneralGroups = SNew(SVerticalBox);
+    auto Support = SNew(SVerticalBox);
     auto Formation = SNew(SVerticalBox);
     auto Fire = SNew(SVerticalBox);
     auto Battery = SNew(SVerticalBox);
@@ -1056,29 +1089,30 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Higher, O::GroupAttackNearest, FText::GetEmpty(),
         LOCTEXT("GroupAttackNearestLabel", "Атаковать ближайшего"), LOCTEXT("GroupAttackNearestHelp", "Быстрый приказ группе атаковать ближайшего известного противника."));
 
-    AddOrder(Higher, O::GeneralAdvanceLine, LOCTEXT("GeneralAdvanceLineKey", "H"),
+    AddOrder(MainAttack, O::GeneralMainAttack, FText::GetEmpty(),
+        LOCTEXT("GeneralMainAttackLabel", "Назначить главный удар"),
+        LOCTEXT("GeneralMainAttackHelp", "Поручите группе выбранного полка главный удар. После нажатия укажите вражеский полк."));
+    AddOrder(GeneralGroups, O::GeneralAdvanceLine, LOCTEXT("GeneralAdvanceLineKey", "H"),
         LOCTEXT("GeneralAdvanceLineLabel", "Группе выйти на рубеж"), LOCTEXT("GeneralAdvanceLineHelp", "Выберите полк нужной группы и укажите рубеж выдвижения."));
-    AddOrder(Higher, O::GeneralDefend, FText::GetEmpty(),
+    AddOrder(GeneralGroups, O::GeneralDefend, FText::GetEmpty(),
         LOCTEXT("GeneralDefendLabel", "Группе оборонять сектор"), LOCTEXT("GeneralDefendHelp", "Выберите группу и укажите центр её обороняемого сектора."));
-    AddOrder(Higher, O::GeneralMainAttack, FText::GetEmpty(),
-        LOCTEXT("GeneralMainAttackLabel", "Назначить главный удар"), LOCTEXT("GeneralMainAttackHelp", "Поручите выбранной группе главный удар по указанной цели."));
-    AddOrder(Higher, O::GeneralReinforce, FText::GetEmpty(),
+    AddOrder(Support, O::GeneralReinforce, FText::GetEmpty(),
         LOCTEXT("GeneralReinforceLabel", "Усилить участок резервом"),
         LOCTEXT("GeneralReinforceHelp", "Укажите союзный участок, который должна усилить выбранная резервная группа."));
-    AddOrder(Higher, O::GeneralWithdraw, FText::GetEmpty(),
+    AddOrder(GeneralGroups, O::GeneralWithdraw, FText::GetEmpty(),
         LOCTEXT("GeneralWithdrawLabel", "Группе отойти"), LOCTEXT("GeneralWithdrawHelp", "Выберите группу и укажите рубеж её отхода."));
-    AddOrder(Higher, O::GeneralAllAdvance, FText::GetEmpty(),
+    AddOrder(Army, O::GeneralAllAdvance, FText::GetEmpty(),
         LOCTEXT("GeneralAllAdvanceLabel", "Всем группам выдвинуться"), LOCTEXT("GeneralAllAdvanceHelp", "Задайте общий рубеж наступления для подчинённых групп."));
 
     AddOrder(Higher, O::GroupManeuver, LOCTEXT("GroupManeuverKey", "H"),
         LOCTEXT("GroupMoveButton", "Переместить группу строем"), LOCTEXT("GroupMoveHelp", "Переместить группу выбранного полка с сохранением интервалов."));
-    AddOrder(Higher, O::CommandHold, LOCTEXT("CommandHoldKey", "J"),
+    AddOrder(Army, O::CommandHold, LOCTEXT("CommandHoldKey", "J"),
         LOCTEXT("CommandHoldLabel", "Всем удерживать позиции"), LOCTEXT("CommandHoldHelp", "Приказ получают все полки в вашем подчинении."));
-    AddOrder(Higher, O::WingHold, LOCTEXT("WingHoldKey", "K"),
+    AddOrder(GeneralGroups, O::WingHold, LOCTEXT("WingHoldKey", "K"),
         LOCTEXT("WingHoldLabel", "Флангу удерживать позиции"), LOCTEXT("WingHoldHelp", "Приказ получает группа выбранного полка."));
-    AddOrder(Higher, O::StaffRetry, FText::GetEmpty(),
+    AddOrder(Support, O::StaffRetry, FText::GetEmpty(),
         LOCTEXT("StaffRetryLabel", "Повторить отправку"), LOCTEXT("StaffRetryHelp", "Повторно отправить приказ, доставка которого сорвалась."));
-    AddOrder(Higher, O::StaffRelease, FText::GetEmpty(),
+    AddOrder(Support, O::StaffRelease, FText::GetEmpty(),
         LOCTEXT("StaffReleaseLabel", "Передать задачу командиру"), LOCTEXT("StaffReleaseHelp", "Вернуть инициативу подчинённому командиру."));
 
     AddOrder(Formation, ERegimentPlayerOrder::Line, LOCTEXT("LineKey", "1"),
@@ -1164,6 +1198,58 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("ReleaseOrder", "Вернуться к обзору"),
         LOCTEXT("ReleaseHelp", "Перейти к обзору поля и передать управление офицером ИИ."));
 
+    Support->AddSlot().AutoHeight().Padding(0, 3, 0, 5)
+    [
+        MakeStaffOrderReceipt(Field, false)
+    ];
+    Support->AddSlot().AutoHeight().Padding(0, 5, 0, 0)
+    [
+        SNew(SVerticalBox)
+        .Visibility_Lambda([Field]
+        {
+            return OfficerState(Field).AdjutantStatus.IsEmpty()
+                ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+        })
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(STextBlock).Text(LOCTEXT("AdjutantHeading", "Адъютанты"))
+            .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantStatus; })
+            .ColorAndOpacity(Ink).AutoWrapText(true)
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantDonor; })
+            .ColorAndOpacity(Muted).AutoWrapText(true)
+        ]
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+            .ButtonColorAndOpacity(FSlateColor(OfficerControlTint))
+            .ContentPadding(FMargin(9, 6))
+            .IsEnabled_Lambda([Field] { return OfficerState(Field).bCanRequestAdjutant; })
+            .ToolTipText(LOCTEXT("RequestAdjutantHelp",
+                "Один всадник покинет ближайший доступный полк и доберётся до штаба. Он ездит медленнее штатного адъютанта."))
+            .OnClicked_Lambda([Field]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->RequestArmyAdjutant();
+                return FReply::Handled();
+            })
+            [
+                SNew(STextBlock).Text(LOCTEXT("RequestAdjutant", "Запросить адъютанта")).ColorAndOpacity(Ink)
+            ]
+        ]
+    ];
+
+    const auto CanShowOrder = [Field](O Order)
+    {
+        const auto* Battle = Field.Get();
+        return Battle && Battle->IsOfficerOrderVisible(Order);
+    };
     const auto OptionalGroup = [](FText Title, const TSharedRef<SVerticalBox>& Content)
     {
         return SNew(SExpandableArea)
@@ -1179,9 +1265,10 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
 
     return SNew(SBox)
         .MaxDesiredWidth(OfficerPanelWidth)
-        .Visibility_Lambda([Field]
+        .Visibility_Lambda([Field, bArmy]
         {
-            return Field.IsValid() && Field->OfficerCommandsOpen() && OfficerState(Field).bActive
+            return Field.IsValid() && Field->OfficerCommandsOpen() && OfficerState(Field).bActive &&
+                bArmy == IsArmyOfficer(Field)
                 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
         })
         [
@@ -1227,12 +1314,39 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         const auto& State = OfficerState(Field);
                         return FText::Format(State.bTemporaryCommand
                             ? LOCTEXT("TemporaryRecipient", "{0} · без офицера")
-                            : LOCTEXT("SelectedRecipient", "Выбран · {0}"),
+                            : LOCTEXT("SelectedRecipient", "Выбранный полк · {0}"),
                             ShortFriendlyRegimentName(Field, State.Regiment));
                     })
                     .ToolTipText_Lambda([Field] { return OfficerState(Field).CommandScope; })
                     .ColorAndOpacity(Blue).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                     .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    SNew(STextBlock)
+                    .Visibility_Lambda([Field]
+                    {
+                        const auto& State = OfficerState(Field);
+                        return State.CommandTier == 3 && !State.CommandScope.IsEmpty()
+                            ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                    })
+                    .Text_Lambda([Field] { return OfficerState(Field).CommandScope; })
+                    .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    SNew(SBox)
+                    .Visibility_Lambda([CanShowOrder]
+                    {
+                        return CanShowOrder(O::GeneralMainAttack)
+                            ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                    })
+                    [MainAttack]
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    MakeStaffOrderReceipt(Field, true)
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
                 [
@@ -1295,52 +1409,44 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
                             SNew(SBox)
-                            .Visibility_Lambda([Field]
+                            .Visibility_Lambda([CanShowOrder]
                             {
-                                return OfficerState(Field).bFortress
+                                return CanShowOrder(O::CommandHold)
                                     ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
-                            [MakeOfficerCommandGroup(LOCTEXT("FortressOrders", "Крепость"), Fortress)]
+                            [MakeOfficerCommandGroup(LOCTEXT("ArmyWideOrders", "Всем подчинённым"), Army)]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
-                            SNew(SVerticalBox)
-                            .Visibility_Lambda([Field]
+                            SNew(SBox)
+                            .Visibility_Lambda([CanShowOrder]
                             {
-                                return OfficerState(Field).AdjutantStatus.IsEmpty()
-                                    ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+                                return CanShowOrder(O::GeneralAdvanceLine)
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
-                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                            [OptionalGroup(LOCTEXT("SelectedGroupOrders", "Группе выбранного полка"), GeneralGroups)]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 8)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([CanShowOrder]
+                            {
+                                return CanShowOrder(O::GroupLine)
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [OptionalGroup(LOCTEXT("HigherOrders", "Задачи подчинённым"), Higher)]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 8)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([Field, CanShowOrder]
+                            {
+                                return CanShowOrder(O::StaffRetry) || !OfficerState(Field).AdjutantStatus.IsEmpty()
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
                             [
-                                SNew(STextBlock).Text(LOCTEXT("AdjutantHeading", "Адъютанты"))
-                                .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
-                            ]
-                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-                            [
-                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantStatus; })
-                                .ColorAndOpacity(Ink).AutoWrapText(true)
-                            ]
-                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-                            [
-                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantDonor; })
-                                .ColorAndOpacity(Muted).AutoWrapText(true)
-                            ]
-                            + SVerticalBox::Slot().AutoHeight()
-                            [
-                                SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
-                                .ButtonColorAndOpacity(FSlateColor(OfficerControlTint))
-                                .ContentPadding(FMargin(9, 6))
-                                .IsEnabled_Lambda([Field] { return OfficerState(Field).bCanRequestAdjutant; })
-                                .ToolTipText(LOCTEXT("RequestAdjutantHelp",
-                                    "Один всадник покинет ближайший доступный полк и доберётся до штаба. Он ездит медленнее штатного адъютанта."))
-                                .OnClicked_Lambda([Field]
-                                {
-                                    if (auto* Battle = Field.Get()) Battle->RequestArmyAdjutant();
-                                    return FReply::Handled();
-                                })
-                                [
-                                    SNew(STextBlock).Text(LOCTEXT("RequestAdjutant", "Запросить адъютанта")).ColorAndOpacity(Ink)
-                                ]
+                                OptionalGroup(bArmy ? LOCTEXT("CommandSupportOrders", "Резерв и доставка приказов")
+                                    : LOCTEXT("GroupDispatchOrders", "Доставка приказов"), Support)
                             ]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
@@ -1348,25 +1454,10 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                             SNew(SBox)
                             .Visibility_Lambda([Field]
                             {
-                                return OfficerState(Field).CommandTier >= 2 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                                return OfficerState(Field).bFortress
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
-                            [
-                                SNew(SVerticalBox)
-                                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
-                                [
-                                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).StaffOrderStatus; })
-                                    .AutoWrapText(true).ColorAndOpacity(Brass)
-                                    .Visibility_Lambda([Field]
-                                    {
-                                        return OfficerState(Field).StaffOrderStatus.IsEmpty()
-                                            ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
-                                    })
-                                ]
-                                + SVerticalBox::Slot().AutoHeight()
-                                [
-                                    OptionalGroup(LOCTEXT("HigherOrders", "Задачи подчинённым"), Higher)
-                                ]
-                            ]
+                            [MakeOfficerCommandGroup(LOCTEXT("FortressOrders", "Крепость"), Fortress)]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
@@ -3244,6 +3335,7 @@ TSharedRef<SWidget> MakeContextHint(TWeakObjectPtr<ARegimentBattleField> Field)
         .Visibility_Lambda([Field]
         {
             return Field.IsValid() && RegimentOfficerSettings().ShowContextHints() &&
+                !(IsArmyOfficer(Field) && Field->OfficerCommandsOpen()) &&
                 !OfficerState(Field).bPlanning && OfficerState(Field).ContextHint != ERegimentContextHint::None
                 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
         })
@@ -3599,12 +3691,16 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         [
             SNew(SHorizontalBox)
             .Visibility(EVisibility::SelfHitTestInvisible)
-            + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(0, 0, 8, 0)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)
             [
                 SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)[MakeMageHud(Field)]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)[MakeSkiffAltitudeControls(Field)]
-                + SVerticalBox::Slot().AutoHeight()
+                + SVerticalBox::Slot().FillHeight(1.f).HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(0, 0, 0, 6)
+                [
+                    MakeOfficerCommandSheet(Field, true)
+                ]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, 5)[MakeMageHud(Field)]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, 5)[MakeSkiffAltitudeControls(Field)]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
                 [
                     SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
                     + SOverlay::Slot()[MakeDragonHud(Field)]
@@ -3617,7 +3713,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                 SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
                 + SVerticalBox::Slot().FillHeight(1.f).HAlign(HAlign_Right).VAlign(VAlign_Top)
                 [
-                    MakeOfficerCommandSheet(Field)
+                    MakeOfficerCommandSheet(Field, false)
                 ]
                 + SVerticalBox::Slot().AutoHeight()
                 [
