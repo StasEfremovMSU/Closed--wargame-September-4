@@ -127,7 +127,8 @@ public:
         };
         for (const auto& Spawn : Plan.Spawns)
         {
-            const bool bBlue = MissionTeam(Spawn.Slot) == 0;
+            const bool bIndividual = Spawn.IndividualSlot != INDEX_NONE;
+            const bool bBlue = (bIndividual ? Spawn.Team : MissionTeam(Spawn.Slot)) == 0;
             const FLinearColor Color = bBlue ? Blue : Orange;
             const auto& From = Spawn.Requested.position;
             const auto& To = Spawn.Actual.position;
@@ -137,14 +138,26 @@ public:
                 Line(Footprint(Spawn.Requested, Spawn.Size), Moved, 4, 1.f);
                 Line({Project(From.x, From.y), Pixel}, Moved, 4, 1.f);
             }
-            Line(Footprint(Spawn.Actual, Spawn.Size), Color, 5, 2.f);
-            const auto Forward = Spawn.Actual.position + battle::Forward(Spawn.Actual.yaw) * (Spawn.Size.depth_m * .5f + 3.f);
-            Line({Pixel, Project(Forward.x, Forward.y)}, Color, 5, 1.4f);
+            if (bIndividual)
+            {
+                constexpr double Marker = 5.0;
+                Line({Pixel + FVector2D(0, -Marker), Pixel + FVector2D(Marker, 0),
+                      Pixel + FVector2D(0, Marker), Pixel + FVector2D(-Marker, 0),
+                      Pixel + FVector2D(0, -Marker)}, Color, 5, 2.f);
+            }
+            else
+            {
+                Line(Footprint(Spawn.Actual, Spawn.Size), Color, 5, 2.f);
+                const auto Forward = Spawn.Actual.position + battle::Forward(Spawn.Actual.yaw) * (Spawn.Size.depth_m * .5f + 3.f);
+                Line({Pixel, Project(Forward.x, Forward.y)}, Color, 5, 1.4f);
+            }
             if (View != EMissionMapView::Authoring)
                 continue;
-            const FString Number = FString::Printf(TEXT("%d"), MissionTeamSlot(Spawn.Slot) + 1);
+            const FString Number = bIndividual ? FString::Printf(TEXT("П%d"), Spawn.IndividualSlot + 1)
+                : FString::Printf(TEXT("%d"), MissionTeamSlot(Spawn.Slot) + 1);
             FSlateDrawElement::MakeText(Elements, Layer + 6,
-                Geometry.ToPaintGeometry(FVector2D(20, 16), FSlateLayoutTransform(Pixel + FVector2D(-4, -9))),
+                Geometry.ToPaintGeometry(FVector2D(24, 16), FSlateLayoutTransform(Pixel + (bIndividual
+                    ? FVector2D(7, -8) : FVector2D(-4, -9)))),
                 Number, FCoreStyle::GetDefaultFontStyle("Bold", 10), ESlateDrawEffect::None, FLinearColor::White);
         }
         return Layer + 6;

@@ -2,6 +2,10 @@
 #include "Orders.h"
 #include "battle/command/Runtime.h"
 namespace battle {
+struct DragonWounds {
+    bool operator==(const DragonWounds &) const = default;
+    uint8_t head{}, torso{}, forelegs{}, wings{}, tail{};
+};
 struct UnitState : UnitSpec {
     bool alive{true};
     ControlMode control{ControlMode::FormationControlled};
@@ -25,7 +29,21 @@ struct UnitState : UnitSpec {
     Tick melee_bypass_retry_tick{};
     int8_t melee_bypass_side{};
     Tick kneeling_fire_tick{}; // Scheduled release while the formation-controlled musket is planted.
+    int64_t magic_mana_adjustment{}; // Adjustment to the school baseline, or shaman mana spent this cycle.
+    Tick shaman_mana_spent_cycle{}; // One-based cycle associated with the shaman's adjustment.
+    Tick soul_lantern_spent_cycle{}; // One-based cycle of the last spent charge, or zero when unused.
+    Tick fallen_magic_tick{};
+    bool time_returned{};
+    Tick time_skiff_climb_until{};
+    bool fortress_descending{};
+    DragonWounds dragon_wounds{};
 };
+inline constexpr float DragonGroundSpeedScale(const UnitState &unit) {
+    return 1.f - .5f * unit.dragon_wounds.forelegs;
+}
+inline constexpr float DragonFlightSpeedScale(const UnitState &unit) {
+    return 1.f - .5f * unit.dragon_wounds.wings;
+}
 enum class CavalryPhase : uint8_t { None, Approach, Impact, Reform };
 enum class ArtillerySupplyStatus : uint8_t { EnRoute, Delivered, Destroyed };
 struct ArtillerySupply {
@@ -98,6 +116,7 @@ struct RegimentState : RegimentSpec {
     Tick cavalry_phase_until{}, brace_ready_tick{}, pursuit_check_tick{}, separate_since{};
     Tick contact_end_tick{};
     Tick melee_contact_since{}, melee_recovery_until{};
+    Tick melee_shock_contact_tick{}, last_melee_shock_tick{};
     float march_launch_age{};
     bool braced{};
     uint64_t discipline_window_count{};
@@ -111,6 +130,10 @@ struct RegimentState : RegimentSpec {
     Tick rout_progress_tick{};
     std::optional<ArtillerySupply> artillery_supply;
     uint32_t siege_target{};
+    std::optional<Tick> siege_assault_release;
+    std::optional<Pose> siege_firing_post;
+    FlightAltitude flight_altitude{};
+    bool manual_flight_control{};
 };
 struct SmokeCloud {
     Vec3 center{};
@@ -135,9 +158,11 @@ struct PendingAttack {
     std::optional<RoundShotTrajectory> round_shot;
     std::optional<OfficerArrowTrajectory> officer_arrow;
     uint32_t siege_segment{};
+    uint32_t siege_tower{};
 };
 struct SiegeSegmentState {
     unsigned remaining_hits{};
+    unsigned gate_capture_ticks{};
 };
 enum class SiegeEquipmentKind : uint8_t { Ladder, Ram };
 enum class SiegeEquipmentPhase : uint8_t { Parked, Carrying, Raising, Emplaced, Striking, Approaching, Withdrawing };
@@ -151,6 +176,66 @@ struct SiegeEquipmentState {
     uint32_t siege_segment{};
     OrderId approach_order{};
     std::optional<Pose> withdrawal_target;
+    std::optional<Vec3> outer_landing;
+};
+struct SiegeMantletState {
+    Pose pose{};
+    RegimentId regiment{};
+    std::array<UnitId, 2> pushers{};
+};
+enum class SiegeTowerPhase : uint8_t { Advancing, Lowering, Deployed, Destroyed };
+enum class SiegeTowerBoardingPhase : uint8_t { Approaching, Mounting, Climbing, Crossing, Landing };
+struct SiegeTowerBoarder {
+    UnitId unit{};
+    SiegeTowerBoardingPhase phase{};
+};
+struct SiegeTowerState {
+    Pose pose{};
+    Vec3 landing{};
+    RegimentId regiment{};
+    std::array<UnitId, 6> passengers{};
+    SiegeTowerPhase phase{};
+    Tick phase_started{};
+    unsigned remaining_hits{};
+    std::array<SiegeTowerBoarder, 2> boarders{};
+};
+inline constexpr float MagicCastRangeM = 42.f;
+enum class SpellCircle : uint8_t { None, Power, Death };
+struct MagicCastState {
+    UnitId caster{};
+    RegimentId target{};
+    SpellKind spell{};
+    Tick due_tick{}, ready_tick{};
+    int32_t last_roll{};
+    bool last_succeeded{};
+    int32_t last_threshold{};
+    bool last_roll_is_resistance{};
+    UnitId fallen_unit{};
+    UnitId selected_unit{};
+    Vec3 location{};
+    uint32_t siege_segment{};
+    int32_t last_die{20};
+    bool automatic{};
+    int32_t power_bonus{};
+    float range_bonus_m{};
+    SpellCircle circle{};
+    Vec3 circle_origin{};
+    SpellOption time_option{};
+    float time_yaw{}, time_length_m{}, time_width_m{};
+    bool time_rift{};
+};
+struct MagicEffectState {
+    UnitId caster{};
+    RegimentId target{};
+    SpellKind spell{};
+    Tick expires_tick{};
+    int32_t result{};
+    Vec3 location{};
+    UnitId unit{};
+    int32_t power_bonus{};
+    SpellCircle circle{};
+    float time_yaw{}, time_length_m{}, time_width_m{};
+    Tick next_upkeep_tick{}; // Zero preserves the original one-cycle cadence for older effects.
 };
 struct World {
     Tick tick{};
@@ -172,6 +257,10 @@ struct World {
     std::vector<SmokeCloud> smoke;
     std::vector<SiegeSegmentState> siege_segments;
     std::vector<SiegeEquipmentState> siege_equipment;
+    std::vector<SiegeMantletState> siege_mantlets;
+    std::vector<SiegeTowerState> siege_towers;
+    std::vector<MagicCastState> magic_casts;
+    std::vector<MagicEffectState> magic_effects;
 };
 struct WorldStats {
     uint64_t living_units{}, dead_units{}, regiment_count{}, rank_and_file_count{},

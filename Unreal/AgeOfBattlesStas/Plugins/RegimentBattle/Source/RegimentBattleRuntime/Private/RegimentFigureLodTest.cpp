@@ -66,6 +66,21 @@ bool FRegimentFallenArchiveTest::RunTest(const FString&)
     Archive.Present(*Owner, nullptr, nullptr, nullptr);
     Archive.Present(*Owner, nullptr, nullptr, nullptr);
     TestEqual(TEXT("Old and new bodies are visible exactly once"), Archive.RenderedCount(), Losses + 1);
+    using S = ERegimentHistoricalFigure;
+    Archive.Add({200, 200, 0}, 0, 0, false, FVector::UpVector, 10001, S::CrownIllusionMage);
+    Archive.Add({220, 200, 0}, 0, 0, false, FVector::UpVector, 10002, S::GraveSword);
+    Archive.Present(*Owner, nullptr, nullptr, nullptr);
+    Batches.Reset();
+    Owner->GetComponents(Batches);
+    TestEqual(TEXT("Mage and skeleton keep separate authored silhouettes on the same side"), Batches.Num(), 6);
+    TestTrue(TEXT("Archived mage retains yellow robes in a muted palette"),
+        BuildRegimentArchivedFallen(false, S::CrownIllusionMage).bFaded &&
+        BuildRegimentArchivedFallen(false, S::CrownIllusionMage).Parts.ContainsByPredicate([](const auto& Piece)
+        {
+            return Piece.Material == ERegimentAncientMaterial::SunYellow;
+        }));
+    Archive.Remove(10002);
+    TestEqual(TEXT("Raising a skeleton removes only its original corpse"), Archive.RenderedCount(), Losses + 2);
     Archive.Destroy();
     TestEqual(TEXT("Restart discards the old battlefield's losses"), Archive.Count(), 0);
     TestEqual(TEXT("Restart releases all instances"), Archive.RenderedCount(), 0);

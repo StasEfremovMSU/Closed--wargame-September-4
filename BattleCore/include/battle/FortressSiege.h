@@ -7,6 +7,9 @@ inline constexpr unsigned SiegeWallHits = 5;
 inline constexpr unsigned SiegeGateHits = 5;
 
 uint32_t FortressGateSegment(const World &);
+uint32_t FortressOuterGateSegment(const World &);
+bool FortressOuterLineBreached(const World &);
+uint32_t FortressAssaultGateSegment(const World &);
 uint32_t SiegeSegmentAt(const World &, Vec3);
 bool SiegeSegmentIntact(const World &, uint32_t);
 bool SiegeWallSectionCollapsed(const World &, uint32_t);
@@ -15,9 +18,16 @@ bool DamageSiegeSegment(World &, uint32_t segment, UnitId source, unsigned hits 
 bool FortressAllowsShot(const World &, Vec3 from, Vec3 to);
 bool FortressDeckMeleePath(const World &, Vec3 from, Vec3 to);
 bool FortressMeleePath(const World &, Vec3 from, Vec3 to);
-std::array<std::pair<Vec3, Vec3>, 10> FortressRoofLadders(const MarchFortress &);
+struct FortressRoofLadder {
+    Vec3 lower, upper;
+    std::optional<std::array<Vec3, 2>> roof_lip{};
+};
+std::vector<FortressRoofLadder> FortressRoofLadderPaths(const MarchFortress &);
+std::vector<std::pair<Vec3, Vec3>> FortressRoofLadders(const MarchFortress &);
+std::vector<std::pair<Vec3, Vec3>> FortressGroundStairs(const MarchFortress &);
 void PlanFortressAssault(World &, const NavigationService &);
 PathResult FindFortressTransitRoute(const World &, const RegimentState &, Pose goal);
 bool UpdateFortressTransit(World &, RegimentState &, const NavigationService *new_order_navigation = nullptr);
 bool IsSiegeAttacker(const World &, int32_t team);
+std::optional<int32_t> LivingCourtyardArmyCommand(const World &);
 } // namespace battle

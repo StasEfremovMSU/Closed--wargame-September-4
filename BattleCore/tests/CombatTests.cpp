@@ -23,8 +23,8 @@ TEST_CASE("combat.fire_sector_agrees_with_a_shooters_friendly_lane_and_melee_mas
     target.pose.position = {5, 0, 0};
     world.units[3].alive = false;
     const auto at_target = [&] {
-        const auto sector = SampleFireSector(world, world.regiments[0], 0, 20);
-        REQUIRE(sector.size() == 20);
+        const auto sector = SampleFireSector(world, world.regiments[0], 0, 30);
+        REQUIRE(sector.size() == 30);
         return sector[4].mask;
     };
     const auto launches = [&] {
@@ -333,7 +333,7 @@ TEST_CASE("combat.projectile_timing_and_miss") {
     w.units[1].control = ControlMode::PlayerControlled;
     w.units[0].attack_target = {2};
     w.units[0].archer = true;
-    w.units[0].archer_skill = 0;
+    w.units[0].archer_skill = .05f;
     w.units[0].weapon.range = 30;
     w.units[0].weapon.projectile_speed_mps = 20;
     std::vector<BattleEvent> e;
@@ -492,13 +492,14 @@ TEST_CASE("combat.indexed_target_matches_full_radius_rule") {
         if (!u.alive)
             continue;
         const UnitState *expected = nullptr;
-        float best = u.weapon.range;
+        const float reach = BaseProjectileRange(u);
+        float best = reach;
         for (const auto &t : w.units) {
             auto delta = t.pose.position - u.pose.position;
             if (!t.alive ||
                 FindRegiment(w, t.regiment)->team == FindRegiment(w, u.regiment)->team ||
                 double(delta.x) * delta.x + double(delta.y) * delta.y + double(delta.z) * delta.z >
-                    double(u.weapon.range) * u.weapon.range)
+                    double(reach) * reach)
                 continue;
             float d = Length(delta);
             if (!expected || d < best || (d == best && t.id < expected->id)) {
@@ -521,8 +522,9 @@ TEST_CASE("combat.ranged_cohorts_distribute_and_preserve_cadence") {
     for (auto &u : source.units) {
         u.archer = true;
         u.health = 1000;
+        u.weapon.damage = 0;
         u.weapon.range = 2000;
-        u.weapon.base_accuracy = 0;
+        u.weapon.base_accuracy = .001f;
         u.weapon.projectile_speed_mps = 1000000;
     }
     auto w = CreateWorld(source, 42).value;
@@ -557,8 +559,9 @@ TEST_CASE("combat.ranged_cohorts_distribute_and_preserve_cadence") {
     auto custom = test::Duel();
     custom.rules.ranged_cohorts = 4;
     custom.units[0].archer = true;
+    custom.units[0].weapon.damage = 0;
     custom.units[0].weapon.range = 30;
-    custom.units[0].weapon.base_accuracy = 0;
+    custom.units[0].weapon.base_accuracy = .001f;
     custom.units[0].weapon.cooldown_ticks = 5;
     auto c = CreateWorld(custom, 42).value;
     std::vector<Tick> ticks;

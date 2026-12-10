@@ -107,6 +107,73 @@ TEST_CASE("combat.sustained_head_on_melee_opens_the_outer_files") {
     CHECK(turned_the_shoulder);
 }
 
+TEST_CASE("combat.fantasy_bowmen_defend_their_line_when_spears_reach_them") {
+    Scenario scenario;
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.mixed_rank_tactics = scenario.rules.sustained_melee = true;
+    scenario.rules.ranged_cohorts = 3;
+    scenario.rules.panic_fraction = .52f;
+    for (unsigned side = 0; side < 2; ++side) {
+        const bool spears = side == 1;
+        RegimentSpec regiment;
+        regiment.id = {side + 1};
+        regiment.team = int32_t(side);
+        regiment.pose = {{spears ? 12.5f : -12.5f, 0, 0}, spears ? Pi : 0.f};
+        // The So-Leyl archers use the Orc avalanche; the Legion fights in files.
+        regiment.formation = {spears ? 6u : 7u, 1.1f, spears ? .25f : .325f,
+                              spears ? FormationShape::Rectangle : FormationShape::Avalanche};
+        regiment.speed = spears ? 3.48f : 4.45f;
+        scenario.regiments.push_back(regiment);
+        for (unsigned i = 0; i < (spears ? 52u : 31u); ++i) {
+            UnitSpec unit;
+            unit.id = {scenario.units.size() + 1};
+            unit.regiment = regiment.id;
+            unit.pose = regiment.pose;
+            unit.archer = !spears;
+            unit.troop = spears ? UnitTroop::Spearman : UnitTroop::Infantry;
+            unit.ranged_weapon = spears ? RangedWeapon::None : RangedWeapon::Bow;
+            unit.ammunition = spears ? 0u : 10u;
+            unit.weapon = spears ? WeaponSpec{3.15f, 2.67f, 22, 4, 20.f, .77f}
+                                 : WeaponSpec{3.4f, 18.f, 24, 4, 28.f, .77f};
+            unit.armour = spears ? .46f : .13f;
+            unit.speed = regiment.speed;
+            unit.health = spears ? 23.f : 18.f;
+            unit.d20 = D20Profile{3, spears ? 13 : 11};
+            scenario.units.push_back(unit);
+        }
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order hold;
+    hold.recipient = {1};
+    hold.type = OrderType::HoldLine;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    Order assault;
+    assault.recipient = {2};
+    assault.type = OrderType::MeleeAssault;
+    assault.target_regiment = {1};
+    REQUIRE(SubmitOrder(world, assault) == Status::Ok);
+
+    FlatNavigationService nav;
+    bool bowmen_hit = false;
+    bool spearmen_hit = false;
+    for (unsigned tick = 0; tick < 240 && !(bowmen_hit && spearmen_hit); ++tick) {
+        const auto step = Step(world, {}, {}, nav);
+        REQUIRE(step);
+        for (const auto &event : step.value.events) {
+            if (event.kind != EventKind::Hit || event.projectile || event.amount <= 0.f)
+                continue;
+            const auto &source = *FindUnit(world, event.source);
+            bowmen_hit |= source.regiment == hold.recipient;
+            spearmen_hit |= source.regiment == assault.recipient;
+        }
+    }
+    CHECK(spearmen_hit);
+    CHECK(bowmen_hit);
+    CHECK(world.regiments[0].pose.position.x == doctest::Approx(-12.5f));
+}
+
 TEST_CASE("combat.symmetric_outer_files_do_not_break_ranks_on_the_same_tick") {
     auto world = CloseLines();
     Order hold;

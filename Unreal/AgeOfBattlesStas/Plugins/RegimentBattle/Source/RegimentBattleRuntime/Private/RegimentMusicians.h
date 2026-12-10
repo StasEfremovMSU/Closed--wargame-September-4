@@ -10,7 +10,7 @@ enum class ERegimentSound : uint8;
 enum class ERegimentInstrument : uint8
 {
     Drum, KettleDrums, Horn, Trumpet, StraightTrumpet, RomanCornu, Aulos, Fife, Horagai, Carnyx, Zurna, WarConch,
-    Count
+    OrcDrums, ElvenFlute, Count
 };
 
 namespace RegimentMusicians

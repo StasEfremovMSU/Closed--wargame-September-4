@@ -7,6 +7,10 @@
 #include "Misc/Optional.h"
 #include "RegimentFigureRig.h"
 
+THIRD_PARTY_INCLUDES_START
+#include "battle/Types.h"
+THIRD_PARTY_INCLUDES_END
+
 class UObject;
 class UMaterialInterface;
 class UStaticMesh;
@@ -15,23 +19,23 @@ namespace battle { enum class BattlePlatform : uint8; enum class RangedWeapon : 
 enum class ERegimentEraVisual : uint8;
 enum class ERegimentEraShield : uint8;
 
-enum class ERegimentAncientPrimitive : uint8 { Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring };
+enum class ERegimentAncientPrimitive : uint8 { Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring, BatMembrane };
 enum class ERegimentAncientMaterial : uint8
 {
     Paint, Bronze, Wood, Leather, Ivory, Hide, Dark, Skin, Iron, Linen, Scarlet, Green, Navy, Tartan,
-    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, Count
+    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, OrcSkin, ZombieSkin, RoyalAzure, RoyalViolet, Seafoam, SunYellow, Count
 };
 enum class ERegimentAncientFeature : uint8
 {
     None, Driver, TowerCrew, EngineCrew, Ear, Tusk, Horse, Scythe, ThrowingArm, BowArm,
     Quiver, Greatcoat, Kilt, SlingPouch, Kabuto, Jingasa, Sode, Lamellar, Sashimono, Matchlock,
     WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel, CrewSpear, Reins, BreastStrap,
-    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead
+    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead, OffhandEquipment, ServiceTool
 };
 enum class ERegimentAncientShield : uint8
 {
     Aspis, Scutum, Wicker, Oval, Carthaginian, CavalryOval, Macedonian,
-    Egyptian, Kite, Pavise, RoundMedieval, AspisLambda, AspisRosette, AspisSun
+    Egyptian, Kite, Pavise, RoundMedieval, AspisLambda, AspisRosette, AspisSun, ElvenLeaf
 };
 
 enum class ERegimentHistoricalFigure : uint8
@@ -48,7 +52,22 @@ enum class ERegimentHistoricalFigure : uint8
     PikeAndShot, PikeAndShotMissile, EasternEarlyModern, WingedHussar, EarlyModernHorse,
     NorthernInfantry, NorthernHorse, NapoleonicCentral, NapoleonicPolish, NapoleonicAustrian,
     NapoleonicIberian, NapoleonicHussar, NapoleonicCuirassier, NapoleonicLancer,
-    LivonianKnight, CossackRider, RenaissanceCuirassier, NorthernCuirassier, LivonianRetainer, CamelRider
+    LivonianKnight, CossackRider, RenaissanceCuirassier, NorthernCuirassier, LivonianRetainer, CamelRider,
+    CrownSword, CrownSpear, CrownHalberd, CrownVeteranSword, CrownVeteranHalberd, CrownBow, CrownRider, CrownMage,
+    GraveSword, GraveSpear, GraveHalberd, GraveVeteranSword, GraveVeteranHalberd, GraveBow, GraveRider, GraveMage,
+    OrcSword, OrcSpear, OrcHalberd, OrcVeteranSword, OrcVeteranHalberd, OrcBow, OrcRider, OrcChief,
+    ElfSword, ElfSpear, ElfHalberd, ElfVeteranSword, ElfVeteranHalberd, ElfBow, ElfRider, ElfWarden,
+    CrownCrossbow, CrownHeavySwordRider, CrownVeteranSwordRider, CrownVeteranLanceRider,
+    CrownLightSwordRider, CrownLightLanceRider, CrownBowRider, CrownCrossbowRider,
+    GraveVeteranSpear, GraveZombie, GravePlagueZombie, GraveVeteranRider, GraveBowRider,
+    OrcVeteranBow, OrcTroll, OrcVeteranRider, ElfVeteranBow, ElfBowRider,
+    OrcWolfShaman, OrcTigerShaman, OrcAurochsShaman,
+    GraveMageUncloaked, GraveZombieCrawler, GraveZombieDagger, GraveZombieFlail, GraveZombieBoard,
+    GravePlagueZombieCrawler, GravePlagueZombieDagger, GravePlagueZombieFlail, GravePlagueZombieBoard,
+    CrownNatureMage, CrownAirMage, CrownWaterMage, CrownIllusionMage, CrownThunderMage, CrownAbsoluteMage,
+    ElfSorceress,
+    BerserkerDualSwords, BerserkerSwordShield, BerserkerDualAxes, BerserkerAxeShield, BerserkerGreatsword,
+    RoyalArtilleryCrew, GraveArtilleryCrew, OrcArtilleryCrew, ElfArtilleryCrew, GraveMountedNecromancer
 };
 
 struct FRegimentAncientPart
@@ -58,6 +77,7 @@ struct FRegimentAncientPart
     FTransform Transform;
     ERegimentAncientFeature Feature;
     ERegimentFigureAnchor Anchor = ERegimentFigureAnchor::Torso;
+    bool bLiving = false;
 };
 
 struct FRegimentAncientFigure
@@ -66,12 +86,19 @@ struct FRegimentAncientFigure
     FBox Bounds{ForceInit};
     bool bSimplified = false;
     bool bGenerateSimplifiedLod = false;
+    bool bFaded = false;
 
     int32 Count(ERegimentAncientFeature Feature) const;
 };
 
 // Geometry is in centimeters with +X forward. Paint is a swap-in faction material.
 FRegimentAncientFigure BuildRegimentAncientPlatform(battle::BattlePlatform Platform);
+FRegimentAncientFigure RegimentPlatformSection(const FRegimentAncientFigure&, bool bLiving);
+FRegimentAncientFigure BuildRegimentSiegeMantlet();
+FRegimentAncientFigure BuildRegimentWingedDemonBody();
+FRegimentAncientFigure BuildRegimentWingedDemonWing(double Side);
+// Deck top is local Z=0, aligned with the caster's soles.
+FRegimentAncientFigure BuildRegimentElfTimeSkiff();
 FVector RegimentAncientLaunchSocket(battle::BattlePlatform Platform);
 FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield);
 inline constexpr double RegimentEraHeadgearAnchorHeight = 156.0;
@@ -82,6 +109,7 @@ inline FTransform RegimentEraHeadgearPose(const FTransform& Dress)
 }
 FRegimentAncientFigure BuildRegimentEraHeadgear(ERegimentEraVisual Style);
 double RegimentEraFigureScale(ERegimentEraVisual Style);
+double RegimentHistoricalFigureStature(ERegimentHistoricalFigure Style);
 ERegimentAncientShield RegimentAncientShieldStyle(FStringView Faction);
 double RegimentAncientPikeLength(FStringView Faction);
 double RegimentAncientSpearLength(double BaseLength, uint64 Id);
@@ -104,15 +132,46 @@ FRegimentAncientFigure RegimentHistoricalDressSegment(const FRegimentAncientFigu
 FRegimentAncientFigure BuildRegimentAdjutantKit();
 FRegimentAncientFigure BuildRegimentLeaderKit(bool bGeneral);
 bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual);
+bool RegimentHistoricalHasCustomFace(ERegimentHistoricalFigure Dress);
 FRegimentAncientFigure BuildRegimentCostumeFace(bool bCovered);
 FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style,
-    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None);
+    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None, bool bFlying = false);
 FRegimentAncientFigure BuildRegimentHistoricalTack(ERegimentHistoricalFigure Style);
-FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure Style);
+FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure Style, bool bFlying = false);
+bool RegimentOrcSkinFigure(ERegimentHistoricalFigure Style);
 FRegimentAncientFigure BuildRegimentLooseWeapon(battle::RangedWeapon Weapon);
 FRegimentAncientFigure BuildRegimentSengokuWeapon(ERegimentHistoricalFigure Style);
+ERegimentHistoricalFigure RegimentFantasyMageStyle(FStringView Faction,
+    battle::MagicSchool School = battle::MagicSchool::None);
+bool RegimentFantasyMageFigure(ERegimentHistoricalFigure Style);
+bool RegimentRoyalMageFigure(ERegimentHistoricalFigure Style);
+bool RegimentFantasyMountedLance(ERegimentHistoricalFigure Style);
+FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Style);
+bool RegimentUsesFantasyBow(ERegimentHistoricalFigure Style);
+inline bool RegimentZombieFigure(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    return Style == S::GraveZombie || Style == S::GravePlagueZombie ||
+        (Style >= S::GraveZombieCrawler && Style <= S::GravePlagueZombieBoard);
+}
+ERegimentHistoricalFigure RegimentZombieStyle(ERegimentHistoricalFigure BaseStyle, uint64 UnitId);
+ERegimentHistoricalFigure RegimentGraveMageStyle(uint64 UnitId);
+inline bool RegimentCrawlingZombie(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    return Style == S::GraveZombieCrawler || Style == S::GravePlagueZombieCrawler;
+}
+inline bool RegimentSkeletonArcher(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    return Style == S::GraveBow || Style == S::GraveBowRider;
+}
+inline constexpr double RegimentOrcBowCantDegrees = -53.0;
+inline const FVector RegimentOrcProxyBowGrip(19, -29, 93);
+inline const FVector RegimentOrcProxyAxeGrip(19, 29, 93);
+inline constexpr double RegimentOrcArrowLengthScale = 2.25;
 inline constexpr int32 RegimentSengokuBannerVariantCount = 4;
 int32 RegimentSengokuBannerVariant(uint64 UnitId);
 FRegimentAncientFigure BuildRegimentSengokuBanner(int32 Variant);
 UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigure& Figure,
-    UMaterialInterface* MaterialParent, int32& PaintSlot, int32* HideSlot = nullptr);
+    UMaterialInterface* MaterialParent, int32& PaintSlot, int32* TintSlot = nullptr, ERegimentAncientMaterial TintMaterial = ERegimentAncientMaterial::Hide);

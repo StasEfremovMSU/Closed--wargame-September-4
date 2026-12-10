@@ -39,6 +39,8 @@ TConstArrayView<FModuleDefinition> ModuleDefinitions()
         {TEXT("napoleonic"), LOCTEXT("Napoleonic", "Наполеоновские войны"),
             FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33),
             FGuid(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58)}, // Jena
+        {MagicalMedievalEraId, LOCTEXT("MagicalMedieval", "Магическое Средневековье"),
+            MissionLargeCopperRoadBridgeId, {}},
     };
     return Definitions;
 }
@@ -59,7 +61,7 @@ const FRegimentEraDefinition* FindInstalledModule(FStringView Id)
 bool LoadStartingPreset(const FRegimentEraDefinition& Era, FMissionPreset& Preset)
 {
     FText Error;
-    return RegimentMissionPresets::LoadBuiltIn(Era.MissionId, Preset) &&
+    return RegimentMissionPresets::LoadBuiltIn(CurrentPlayableMissionId(Era.MissionId), Preset) &&
         FStringView(Era.Id).Equals(Preset.Era.Id) &&
         RegimentMissionPresets::Validate(Preset, Error);
 }
@@ -128,7 +130,7 @@ TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView 
     const auto* Module = FindModule(Id);
     Items.RemoveAll([Id, Module](const FMissionPresetListItem& Item)
     {
-        if (!Item.bBuiltIn)
+        if (!Item.bBuiltIn || Item.bPlayableFiction)
             return false;
         if (Item.bHistorical)
             return Module && Item.Id == Module->DelistedBattle;
@@ -184,8 +186,20 @@ bool RegimentGameModules::LoadPlayable(FStringView Id, const FString& Directory,
 {
     if (Id.IsEmpty() && Item.bBuiltIn && !Item.Id.IsValid())
         return OpenPlayable(Id, Out);
-    if (!Load(Id, Directory, Item, Out, Error))
+    if (Item.bBuiltIn && Item.Id == MissionRandomEncounterId && Id.Equals(MagicalMedievalEraId))
+    {
+        const int32 Seed = int32(FGuid::NewGuid().A & uint32(MAX_int32));
+        if (!RegimentMissionPresets::LoadEncounter(Seed, Out))
+        {
+            Error = LOCTEXT("MissingEncounter", "Не удалось загрузить вариант случайной встречи.");
+            return false;
+        }
+        Error = FText::GetEmpty();
+    }
+    else if (!Load(Id, Directory, Item, Out, Error))
+    {
         return false;
+    }
     Out.bReadOnlyPreset = Item.bBuiltIn;
     return true;
 }
@@ -205,12 +219,13 @@ bool RegimentGameModules::Load(FStringView Id, const FString& Directory, const F
     {
         const auto BuiltIns = RegimentMissionPresets::BuiltIns();
         const auto* Registered = Algo::FindBy(BuiltIns, Item.Id, &FMissionPresetListItem::Id);
-        if (!Registered || !RegimentMissionPresets::LoadBuiltIn(Registered->Id, Loaded))
+        const bool bLegacyMission = CurrentPlayableMissionId(Item.Id) != Item.Id;
+        if ((!Registered && !bLegacyMission) || !RegimentMissionPresets::LoadBuiltIn(Item.Id, Loaded))
         {
             Error = LOCTEXT("MissingBuiltIn", "Встроенная миссия не найдена.");
             return false;
         }
-        if (Registered->bSharedAcrossModules)
+        if (Registered && Registered->bSharedAcrossModules)
         {
             if (Era)
                 RegimentMissionPresets::ApplyEra(Loaded, *Era);

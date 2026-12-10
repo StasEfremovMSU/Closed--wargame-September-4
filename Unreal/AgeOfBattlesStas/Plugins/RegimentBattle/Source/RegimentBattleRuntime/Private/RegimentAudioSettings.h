@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class FConfigCacheIni;
+class ARegimentBattleField;
 class SWidget;
 class UWorld;
 struct FButtonStyle;
@@ -30,5 +31,5 @@ private:
 float GetVolume(EBus Bus);
 void PlayMenuSound(TWeakObjectPtr<UWorld> World, EMenuSound Cue);
 TSharedRef<SWidget> MakeSettingsButton(TWeakObjectPtr<UWorld> World, const FButtonStyle* Style,
-    FLinearColor Tint, bool bOpenAbove = false);
+    FLinearColor Tint, bool bOpenAbove = false, TWeakObjectPtr<ARegimentBattleField> Field = {});
 }

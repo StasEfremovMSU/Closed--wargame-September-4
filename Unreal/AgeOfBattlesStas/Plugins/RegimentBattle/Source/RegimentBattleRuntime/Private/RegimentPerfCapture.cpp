@@ -112,7 +112,7 @@ FString FRegimentPerfCapture::WindowReport(
         Percentile(Present, .95), Percentile(Present, .99), Percentile(Frame, .50), Percentile(Frame, .95), Percentile(Frame, .99));
 }
 
-FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash)
+FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash, TOptional<bool> DaykanSceneryLoaded)
 {
     if (bReported)
         return {};
@@ -164,6 +164,8 @@ FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash)
             if (StateHash)
                 Summary += FString::Printf(TEXT(" state_hash=%016llx"), StateHash.GetValue());
         }
+        if (DaykanSceneryLoaded.IsSet())
+            Summary += FString::Printf(TEXT(" daykan_scenery_loaded=%d"), int32(DaykanSceneryLoaded.GetValue()));
         Summary += TEXT("\n");
         if (bScripted)
         {

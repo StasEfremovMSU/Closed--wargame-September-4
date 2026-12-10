@@ -1,0 +1,653 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "RegimentBattleField.h"
+#include "RegimentFieldScenery.h"
+#include "RegimentMissionProgress.h"
+#include "RegimentMissionScenario.h"
+#include "battle/Terrain.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/Control.h"
+#include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
+#include "battle/FortressSiege.h"
+#include "battle/Officers.h"
+#include "battle/Simulation.h"
+THIRD_PARTY_INCLUDES_END
+
+namespace
+{
+battle::Result<battle::World> CreateChronicleWorld(FAutomationTestBase& Test, const FMissionPreset& Preset,
+    const battle::Scenario& Scenario)
+{
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!Created)
+        for (const auto& Diagnostic : Created.diagnostics)
+            Test.AddError(FString::Printf(TEXT("%s [%s:%u] %s"), *Preset.Name,
+                UTF8_TO_TCHAR(Diagnostic.source.c_str()), Diagnostic.line, UTF8_TO_TCHAR(Diagnostic.message.c_str())));
+    return Created;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentChronicleSiegeTest, "RegimentBattle.Mission.ChronicleSieges",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentChronicleSiegeTest::RunTest(const FString&)
+{
+    using namespace battle;
+    for (const int32 DefendingTeam : {0, 1})
+    {
+        FMissionPreset Preset;
+        const FGuid Id = DefendingTeam == 0 ? MissionDaykanId : MissionLargeThirdOutpostId;
+        if (!TestTrue(TEXT("The chronicle siege loads from the catalogue"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+            continue;
+
+        const auto Opening = MakeMissionOpening(Preset);
+        for (const auto& Regiment : Opening)
+            TestTrue(TEXT("The defenders face west and the besiegers face east"),
+                (Forward(Regiment.pose.yaw).x < 0.f) == (Regiment.team == DefendingTeam));
+        const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+        if (!TestTrue(TEXT("The siege enables the fortress and tactical command"),
+            Scenario.fortress.has_value() && Scenario.command_setup.has_value()))
+            continue;
+        const auto& Fortress = *Scenario.fortress;
+        const bool bDaykan = DefendingTeam == 0;
+        TestTrue(TEXT("The battle uses its own terrain layout"),
+            Preset.Terrain == (bDaykan ? MarchTerrain::EasternDaykan : MarchTerrain::ThirdOutpost));
+        TestTrue(TEXT("The battle opens on an expanded siege field"),
+            bDaykan ? Preset.Field.width_m >= 350 && Preset.Field.height_m >= 250
+                    : Preset.Field.width_m >= 210 && Preset.Field.height_m >= 140);
+        TestTrue(TEXT("The active walls match their defended sector"),
+            bDaykan ? Fortress.castle_town && Fortress.half_width == 17.5f && Fortress.half_height == 22.5f
+                    : Fortress.half_width >= 32.f && Fortress.half_height >= 27.f);
+        TestEqual(TEXT("There is one defendable citadel gate"),
+            int32(std::ranges::count(Scenario.siege_segments, SiegeSegmentKind::Gate, &SiegeSegmentSpec::kind)), 1);
+        TestEqual(TEXT("Daykan's two additional gates occupy the outer curtain"),
+            int32(std::ranges::count(Scenario.siege_segments, SiegeSegmentKind::OuterGate, &SiegeSegmentSpec::kind)), bDaykan ? 2 : 0);
+        TestEqual(TEXT("The fortress belongs to the human side"), Fortress.defending_team, DefendingTeam);
+        TSet<uint64> RegimentIds;
+        for (const auto& Regiment : Scenario.regiments)
+            RegimentIds.Add(Regiment.id.value);
+        TestEqual(TEXT("Garrison stations and magical circles have distinct regiment IDs"),
+            RegimentIds.Num(), int32(Scenario.regiments.size()));
+        TestTrue(TEXT("Archers occupy human wall posts above the courtyard"), std::ranges::any_of(Scenario.units,
+            [&Scenario, DefendingTeam](const auto& Unit) {
+                if (!Unit.archer || Unit.pose.position.z <= 0.f)
+                    return false;
+                const auto Post = std::ranges::find(Scenario.regiments, Unit.regiment, &RegimentSpec::id);
+                return Post != Scenario.regiments.end() && Post->wall_detachment && Post->team == DefendingTeam;
+            }));
+        for (const auto& Task : Scenario.command_setup->missions)
+        {
+            const auto Node = std::ranges::find(Scenario.command_setup->hierarchy.nodes, Task.recipient,
+                &command::CommandNode::id);
+            if (Node != Scenario.command_setup->hierarchy.nodes.end() && Node->level == command::Level::Army)
+                TestTrue(TEXT("Human army defends, enemy army advances to the gate"),
+                    Task.action == (Node->team == DefendingTeam ? command::TaskKind::Defend : command::TaskKind::MoveToArea));
+        }
+
+        auto Created = CreateChronicleWorld(*this, Preset, Scenario);
+        if (!TestTrue(TEXT("The chronicle siege creates a tactical world"),
+            bool(Created) && Created.value.command_state.has_value()))
+            continue;
+        auto& World = Created.value;
+        if (bDaykan)
+        {
+            int32 Outer = 0, Inner = 0, Outside = 0;
+            for (const auto& Unit : World.units)
+            {
+                const auto* Regiment = FindRegiment(World, Unit.regiment);
+                if (!Unit.archer || Unit.platform != BattlePlatform::None || !Regiment || Regiment->team != DefendingTeam)
+                    continue;
+                if (Regiment->id.value <= MissionRosterCapacity && Preset.Roster[Regiment->id.value - 1].ArrivalSeconds > 0)
+                    continue;
+                const auto Point = Unit.pose.position;
+                Outside += !Regiment->wall_detachment && !InDaykanOuterCurtain(Fortress, Point, -.1f);
+                if (!Regiment->wall_detachment)
+                    continue;
+                TestTrue(TEXT("A wall archer stands on the authored deck"), FortressDeckMeleePath(World, Point, Point));
+                const bool bCitadel = FMath::Abs(Point.x - Fortress.center.x) <= Fortress.half_width + 3.f &&
+                    FMath::Abs(Point.y - Fortress.center.y) <= Fortress.half_height + 3.f;
+                (bCitadel ? Inner : Outer) += 1;
+            }
+            TestEqual(TEXT("Opening defenders have no archers outside the outer curtain"), Outside, 0);
+            TestTrue(TEXT("Both rings have substantial archer garrisons"), Outer >= 60 && Inner >= 20);
+            TestTrue(TEXT("The royal garrison belongs to the battle's figure budget"), Scenario.units.size() < 10100);
+        }
+        else
+        {
+            const auto UpperArcher = std::ranges::find_if(World.units, [&](const auto& Unit)
+            {
+                return Unit.archer && UnitTeam(World, Unit) == DefendingTeam && Unit.pose.position.z > 14.f;
+            });
+            TestTrue(TEXT("The large Third Outpost has a garrison on the donjon's upper terrace"),
+                UpperArcher != World.units.end() && FortressDeckMeleePath(World, UpperArcher->pose.position, UpperArcher->pose.position));
+        }
+        const auto& Nodes = World.command_state->hierarchy.nodes;
+        const auto Defense = std::ranges::find_if(Nodes, [DefendingTeam](const auto& Node) {
+            return Node.team == DefendingTeam && Node.level == command::Level::Army;
+        });
+        if (TestTrue(TEXT("The garrison has an army commander"), Defense != Nodes.end()))
+        {
+            const auto General = std::ranges::find(World.officers, Defense->commander, &OfficerSpec::id);
+            const auto* Figure = General != World.officers.end() ? FindUnit(World, General->unit) : nullptr;
+            TestTrue(TEXT("The defense commander starts inside the fortress"),
+                Figure && std::abs(Figure->pose.position.x - Fortress.center.x) < Fortress.half_width &&
+                std::abs(Figure->pose.position.y - Fortress.center.y) < Fortress.half_height);
+        }
+        for (const auto Kind : {SiegeEquipmentKind::Ladder, SiegeEquipmentKind::Ram})
+            TestTrue(TEXT("Siege equipment is staged on the western approach"),
+                std::ranges::any_of(World.siege_equipment, [&](const auto& Device) {
+                    return Device.kind == Kind && Device.pose.position.x < Fortress.center.x - Fortress.half_width;
+                }));
+
+        if (DefendingTeam == 1)
+            TestTrue(TEXT("The breakthrough objective is inside the human fortress"),
+                Scenario.objective && Scenario.objective->defending_team == DefendingTeam &&
+                std::abs(Scenario.objective->center.x - Fortress.center.x) + Scenario.objective->radius_m < Fortress.half_width &&
+                std::abs(Scenario.objective->center.y - Fortress.center.y) + Scenario.objective->radius_m < Fortress.half_height);
+
+        const uint32 Gate = FortressGateSegment(World);
+        const auto Wall = std::ranges::find(Scenario.siege_segments, SiegeSegmentKind::Wall, &SiegeSegmentSpec::kind);
+        if (!TestTrue(TEXT("The fort includes a gate and wall segments"), Gate > 0 && Wall != Scenario.siege_segments.end()))
+            continue;
+        const auto Besiegers = std::ranges::find(World.regiments, 1 - DefendingTeam, &RegimentState::team);
+        if (!TestTrue(TEXT("The attackers have an infantry regiment"),
+            Besiegers != World.regiments.end() && !Besiegers->units.empty()))
+            continue;
+        TOptional<FRegimentMissionProgress> DaykanProgress;
+        if (bDaykan)
+        {
+            DaykanProgress.Emplace(Preset, World);
+            TestTrue(TEXT("The opening objective shows the exterior defense"),
+                DaykanProgress->Status(World).ToString().Contains(TEXT("Рубеж 1/2")));
+            auto OpeningTick = World;
+            const auto InitialAlive = std::ranges::count(OpeningTick.units, true, &UnitState::alive);
+            const auto InitialNavigation = MakeMissionNavigation(OpeningTick.scenario.obstacles, Preset.Field);
+            if (TestTrue(TEXT("The intact siege takes its first step with the relief waiting"),
+                bool(Step(OpeningTick, {}, {}, InitialNavigation))))
+            {
+                const auto AliveAfterStep = std::ranges::count(OpeningTick.units, true, &UnitState::alive);
+                TestTrue(FString::Printf(TEXT("The opening armies remain intact on tick 1 (%lld of %lld active figures)"),
+                    int64(AliveAfterStep), int64(InitialAlive)), AliveAfterStep >= InitialAlive - 8);
+            }
+            TestTrue(TEXT("The tactical world contains about 10,000 actual units"),
+                World.units.size() >= 10000 && World.units.size() < 10400);
+            TestTrue(TEXT("Every besieging figure deploys beyond the outer curtain"),
+                std::ranges::all_of(World.units, [&](const auto& Unit) {
+                    return UnitTeam(World, Unit) == DefendingTeam || Unit.pose.position.x < -50.f;
+                }));
+            int32 OuterDefenders = 0;
+            int32 CitadelDefenders = 0;
+            for (const auto& Unit : World.units)
+            {
+                if (UnitTeam(World, Unit) != DefendingTeam || Unit.pose.position.x >= 90.f)
+                    continue;
+                const bool bCitadel = FMath::Abs(Unit.pose.position.x - Fortress.center.x) < Fortress.half_width &&
+                    FMath::Abs(Unit.pose.position.y - Fortress.center.y) < Fortress.half_height;
+                if (bCitadel)
+                    ++CitadelDefenders;
+                else if (Unit.pose.position.x >= -50.f)
+                    ++OuterDefenders;
+            }
+            TestTrue(TEXT("Both lines deploy substantial royal forces"), OuterDefenders >= 1000 && CitadelDefenders >= 400);
+            const uint32 Outer = FortressOuterGateSegment(World);
+            if (!TestTrue(TEXT("The outer gate is the first ram target"), Outer && FortressAssaultGateSegment(World) == Outer))
+                continue;
+            auto Column = *Besiegers;
+            Column.pose = {{-57.f, -20.f, 0.f}, 0.f};
+            const Pose Town{{-39.f, -20.f, 0.f}, 0.f};
+            const auto AssignedLadder = std::ranges::find_if(World.siege_equipment, [&](const SiegeEquipmentState& Device)
+            {
+                return Device.kind == SiegeEquipmentKind::Ladder && Device.phase == SiegeEquipmentPhase::Carrying &&
+                    Device.crew_regiment == Column.id;
+            });
+            TOptional<SiegeEquipmentState> Carrying;
+            if (AssignedLadder != World.siege_equipment.end())
+            {
+                Carrying = *AssignedLadder;
+                // This gate route models the same ranks after putting down their ladder.
+                AssignedLadder->phase = SiegeEquipmentPhase::Parked;
+                AssignedLadder->crew_regiment = {};
+                AssignedLadder->crew = {};
+            }
+            TestTrue(TEXT("The citadel cannot be damaged during the exterior assault"),
+                !DamageSiegeSegment(World, Gate, Besiegers->units.front(), World.siege_segments[Gate - 1].remaining_hits));
+            TestTrue(TEXT("The closed exterior gate stops infantry"),
+                FindFortressTransitRoute(World, Column, Town).status == Status::NoPath);
+            TestTrue(TEXT("Damage opens the exterior gate"), DamageSiegeSegment(World, Outer, Besiegers->units.front(),
+                World.siege_segments[Outer - 1].remaining_hits));
+            if (Carrying)
+            {
+                const auto Parked = std::exchange(*AssignedLadder, *Carrying);
+                TestTrue(TEXT("A company carrying a ladder cannot take the open gateway in formation"),
+                    FindFortressTransitRoute(World, Column, Town).status == Status::NoPath);
+                *AssignedLadder = Parked;
+            }
+            const auto OuterRoute = FindFortressTransitRoute(World, Column, Town);
+            TestTrue(TEXT("The outer breach admits assault files into the town"),
+                OuterRoute.status == Status::Ok && OuterRoute.waypoints.size() >= 3 &&
+                OuterRoute.waypoints[0].position.x < -50.f && OuterRoute.waypoints[1].position.x > -50.f &&
+                FMath::IsNearlyEqual(OuterRoute.waypoints[1].position.y, -20.f));
+            TestEqual(TEXT("The ram's next target is the citadel gate"), FortressAssaultGateSegment(World), Gate);
+            TestTrue(TEXT("The objective switches to citadel defense when the exterior opens"),
+                DaykanProgress->Status(World).ToString().Contains(TEXT("Рубеж 2/2 · удержите ворота цитадели")));
+        }
+        const auto GatePoint = SiegeSegmentAimPoint(World, Gate);
+        auto Approach = *Besiegers;
+        Approach.pose = {{GatePoint.x - 8.f, GatePoint.y, 0.f}, 0.f};
+        // Daykan's storming company must regroup past the piers before it reaches the keep.
+        const Pose Courtyard{bDaykan ? Vec3{GatePoint.x + 9.f, GatePoint.y, Fortress.center.z}
+                                    : Fortress.center, 0.f};
+        TestTrue(TEXT("Infantry cannot march through the closed gate"),
+            FindFortressTransitRoute(World, Approach, Courtyard).status == Status::NoPath);
+        TestTrue(TEXT("Siege damage opens the gate"),
+            DamageSiegeSegment(World, Gate, Besiegers->units.front(), World.siege_segments[Gate - 1].remaining_hits));
+        const auto InnerRoute = FindFortressTransitRoute(World, Approach, Courtyard);
+        TestTrue(TEXT("Infantry can march into the courtyard through the breached gate"),
+            InnerRoute.status == Status::Ok && InnerRoute.waypoints.size() >= 3 &&
+            InnerRoute.waypoints[0].position.x < GatePoint.x && InnerRoute.waypoints[1].position.x > GatePoint.x &&
+            FMath::IsNearlyEqual(InnerRoute.waypoints[1].position.y, GatePoint.y));
+        if (DaykanProgress)
+            TestTrue(TEXT("The objective identifies the fight for the courtyard after the citadel opens"),
+                DaykanProgress->Status(World).ToString().Contains(TEXT("Рубеж 2/2 · бой за двор цитадели")));
+
+        auto Autonomous = CreateChronicleWorld(*this, Preset, Scenario);
+        if (!TestTrue(TEXT("The intact siege can run without player orders"), bool(Autonomous)))
+            continue;
+        const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
+        FRegimentFieldScenery Scenery;
+        Scenery.Fortress(Fortress);
+        Scenery.FortressSettlement(Preset.Terrain, Preset.Field);
+        TestEqual(TEXT("The skeletal gate tracks the west gate's damage state"),
+            Scenery.FortressGateSegment, int32(Gate - 1));
+        if (bDaykan)
+        {
+            TestFalse(TEXT("The streamed gates occupy the openings without a second wall mesh"),
+                Scenery.FortressWallSegments.ContainsByPredicate([&](int32 Segment)
+                {
+                    return Scenario.siege_segments[Segment].kind == SiegeSegmentKind::OuterGate;
+                }));
+            TestFalse(TEXT("The intact outer gateway prevents entry even in column"),
+                Navigation.CanTraverse({{-59.f, -20.f, 0.f}, 0.f}, {{-41.f, -20.f, 0.f}, 0.f}, {2.f, 3.f}));
+            TestFalse(TEXT("The adjacent outer curtain still blocks movement"),
+                Navigation.CanTraverse({{-59.f, -25.f, 0.f}, 0.f}, {{-41.f, -25.f, 0.f}, 0.f}, {2.f, 3.f}));
+            const Pose Keep{{15.f, -28.f, 0.f}, 0.f};
+            TestFalse(TEXT("The authored keep footprint blocks movement"),
+                Navigation.CanTraverse(Keep, Keep, {1.f, 1.f}));
+            const auto Relief = std::ranges::find_if(Autonomous.value.regiments, [&](const auto& Regiment) {
+                if (Regiment.team != DefendingTeam || !Regiment.id || Regiment.id.value > MissionRosterCapacity)
+                    return false;
+                const auto& Entry = Preset.Roster[int32(Regiment.id.value - 1)];
+                return Entry.ArrivalSeconds == 90 && Entry.bCavalry;
+            });
+            if (TestTrue(TEXT("The world includes the scheduled relief cavalry"), Relief != Autonomous.value.regiments.end()))
+            {
+                TestTrue(TEXT("The relief cavalry stages near the east edge"),
+                    Relief->pose.position.x >= Preset.Field.HalfWidth() - 25.f);
+                TestTrue(TEXT("The relief formation waits off the field before it arrives"), DaykanProgress->HidesRegiment(Relief->id));
+                PathRequest Flank;
+                Flank.start = Relief->pose;
+                Flank.goal = {-70.f, -20.f, 0.f};
+                Flank.footprint = Footprint(*Relief);
+                TestTrue(TEXT("The full relief cavalry can reach the west approach around the outer walls"),
+                    Navigation.FindPath(Flank).status == Status::Ok);
+            }
+        }
+        else
+        {
+            const auto* Keep = Scenery.Instances.Find(TEXT("RoyalCastle/KeepTerrace"));
+            TestTrue(TEXT("A frontier keep anchors the interior of the outpost"),
+                Keep && Keep->Num() == 1 && !Scenery.Instances.Contains(TEXT("RoyalCastle/TowerRound")));
+            if (Scenario.objective)
+            {
+                const Pose Objective{Scenario.objective->center, 0.f};
+                TestTrue(TEXT("The breakthrough zone remains open to the two storming companies"),
+                    Navigation.CanTraverse(Objective, Objective, {12.f, 12.f}));
+            }
+        }
+        bool bAdvanced = false;
+        for (int32 Tick = 0; Tick < 240 && !bAdvanced; ++Tick)
+        {
+            if (!TestTrue(TEXT("The siege simulation advances"), bool(Step(Autonomous.value, {}, {}, Navigation))))
+                return false;
+            bAdvanced = std::ranges::any_of(Scenario.regiments, [&](const auto& Regiment) {
+                if (Regiment.team == DefendingTeam)
+                    return false;
+                const auto* Company = FindRegiment(Autonomous.value, Regiment.id);
+                return Company && Company->pose.position.x > Regiment.pose.position.x + 3.f;
+            });
+        }
+        TestTrue(TEXT("Besieging regiments advance to the west wall under AI orders"), bAdvanced);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanTowerAssaultTest, "RegimentBattle.Mission.DaykanTowerAssault",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
+{
+    using namespace battle;
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The complete East Daykan preset loads"),
+        RegimentMissionPresets::LoadBuiltIn(MissionDaykanId, Preset)))
+        return false;
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto Created = CreateChronicleWorld(*this, Preset, Scenario);
+    if (!Created)
+        return false;
+    auto& World = Created.value;
+    if (!TestTrue(TEXT("Both assault towers and the full roster deploy"),
+        World.siege_towers.size() == 2 && World.units.size() >= 10000))
+        return false;
+
+    const auto& Fort = *World.scenario.fortress;
+    const float Scale = Fort.wall_half_thickness / .8f;
+    const Vec3 SquareRoof{-50.f * Scale, -45.f * Scale, 7.58f * Scale};
+    std::vector<const UnitState*> RoofArchers;
+    for (const auto& Unit : World.units)
+    {
+        const auto Offset = Unit.pose.position - SquareRoof;
+        if (Unit.archer && Unit.platform == BattlePlatform::None && UnitTeam(World, Unit) == Fort.defending_team &&
+            FMath::Abs(Offset.z) < .02f && FMath::Abs(Offset.x) < 2.38f * Scale && FMath::Abs(Offset.y) < 2.38f * Scale)
+            RoofArchers.push_back(&Unit);
+    }
+    TestEqual(TEXT("The square garrison tower opens with six archers on its roof"), int32(RoofArchers.size()), 6);
+    for (std::size_t Index = 0; Index < RoofArchers.size(); ++Index)
+    {
+        const auto Point = RoofArchers[Index]->pose.position;
+        TestTrue(TEXT("Each square tower archer stands on the stone deck"), CanStandOnFortressDeck(World, Point));
+        for (std::size_t Other = 0; Other < Index; ++Other)
+            TestTrue(TEXT("Square tower stations leave room between archers"),
+                Distance(Point, RoofArchers[Other]->pose.position) >= .65f * Scale);
+    }
+
+    struct FTowerProgress
+    {
+        Tick Docked = 0;
+        Tick Destroyed = 0;
+        int32 Hits = 0;
+        TSet<uint64> FirstPassengers;
+        TSet<uint64> Approaching;
+        TSet<uint64> Climbers;
+        TSet<uint64> InitialLandings;
+        TSet<uint64> ReserveLandings;
+        TSet<uint64> Attackers;
+    };
+    std::vector<FTowerProgress> Tracks(World.siege_towers.size());
+    for (size_t Index = 0; Index < Tracks.size(); ++Index)
+        for (size_t Seat = 0; Seat < 4; ++Seat)
+            Tracks[Index].FirstPassengers.Add(World.siege_towers[Index].passengers[Seat].value);
+
+    FRegimentMissionProgress Mission(Preset, World);
+    auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    for (constexpr Tick Deadline = 1800; World.tick < Deadline && World.outcome == BattleOutcome::Running;)
+    {
+        const auto ObstacleCount = World.scenario.obstacles.size();
+        if (const auto Result = Step(World, {}, {}, Navigation); !Result)
+        {
+            AddError(FString::Printf(TEXT("The full siege stopped at tick %llu"), World.tick));
+            for (const auto& Diagnostic : Result.diagnostics)
+                AddError(UTF8_TO_TCHAR(Diagnostic.message.c_str()));
+            return false;
+        }
+        Mission.Update(World);
+        if (ObstacleCount != World.scenario.obstacles.size() ||
+            std::ranges::any_of(World.events, [](const auto& Event) { return Event.kind == EventKind::SiegeBreached; }))
+            Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+
+        for (size_t Index = 0; Index < Tracks.size(); ++Index)
+        {
+            const auto& Tower = World.siege_towers[Index];
+            auto& Track = Tracks[Index];
+            if (!Track.Docked && Tower.phase == SiegeTowerPhase::Deployed)
+                Track.Docked = World.tick;
+            if (!Track.Destroyed && Tower.phase == SiegeTowerPhase::Destroyed)
+                Track.Destroyed = World.tick;
+            if (Tower.phase == SiegeTowerPhase::Deployed)
+            {
+                for (const auto& Boarder : Tower.boarders)
+                    if (const auto* Unit = FindUnit(World, Boarder.unit); Unit && Unit->alive)
+                    {
+                        if (Boarder.phase == SiegeTowerBoardingPhase::Approaching)
+                            Track.Approaching.Add(Unit->id.value);
+                        if (Boarder.phase == SiegeTowerBoardingPhase::Climbing && Track.Approaching.Contains(Unit->id.value))
+                            Track.Climbers.Add(Unit->id.value);
+                    }
+                const auto NoteLandings = [&](const TSet<uint64>& Candidates, TSet<uint64>& Landings)
+                {
+                    for (const auto Id : Candidates)
+                    {
+                        const auto* Unit = FindUnit(World, {Id});
+                        if (!Landings.Contains(Id) && Unit && Unit->alive && !IsSiegeEquipmentCrew(World, Unit->id) &&
+                            Distance(Unit->pose.position, Tower.landing) < 2.5f && CanStandOnFortressDeck(World, Unit->pose.position))
+                            Landings.Add(Id);
+                    }
+                };
+                NoteLandings(Track.FirstPassengers, Track.InitialLandings);
+                NoteLandings(Track.Climbers, Track.ReserveLandings);
+            }
+            for (const auto& Event : World.events)
+            {
+                if (Event.kind == EventKind::Hit && Event.siege_tower == Index + 1)
+                    ++Track.Hits;
+                if (Event.kind == EventKind::AttackLaunched && Event.target && !Event.projectile &&
+                    (Track.InitialLandings.Contains(Event.source.value) || Track.ReserveLandings.Contains(Event.source.value)))
+                    Track.Attackers.Add(Event.source.value);
+            }
+        }
+    }
+
+    bool bLandingCouldOperate = false;
+    int32 ReserveLandings = 0;
+    int32 Attackers = 0;
+    for (size_t Index = 0; Index < Tracks.size(); ++Index)
+    {
+        const auto& Track = Tracks[Index];
+        AddInfo(FString::Printf(
+            TEXT("Tower %u at tick %llu: bridge lowered %llu, destroyed %llu, hits %d, first arrivals %d, reserve approaches %d, climbs %d, reserve arrivals %d, melee attackers %d"),
+            uint32(Index + 1), World.tick, Track.Docked, Track.Destroyed, Track.Hits, Track.InitialLandings.Num(),
+            Track.Approaching.Num(), Track.Climbers.Num(), Track.ReserveLandings.Num(), Track.Attackers.Num()));
+        TestTrue(TEXT("An AI tower completes its approach unless the garrison destroys it"),
+            Track.Docked || Track.Hits >= int32(SiegeTowerMaxHits));
+        if (Track.Destroyed)
+            TestEqual(TEXT("Only accumulated ballista hits destroy a tower"), Track.Hits, int32(SiegeTowerMaxHits));
+        if (Track.Docked && (Track.Destroyed ? Track.Destroyed : World.tick) - Track.Docked >= 400)
+            bLandingCouldOperate = true;
+        ReserveLandings += Track.ReserveLandings.Num();
+        Attackers += Track.Attackers.Num();
+    }
+    if (bLandingCouldOperate)
+    {
+        TestTrue(TEXT("A company sends fresh infantry through the deployed tower"), ReserveLandings > 0);
+        TestTrue(TEXT("Infantry leaving the bridge launch real melee attacks"), Attackers > 0);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentChronicleOutpostWallTest, "RegimentBattle.Mission.ChronicleOutpostWall",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentChronicleOutpostWallTest::RunTest(const FString&)
+{
+    using namespace battle;
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The Third Outpost loads from the catalogue"),
+        RegimentMissionPresets::LoadBuiltIn(MissionThirdOutpostId, Preset)))
+        return false;
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto Created = CreateChronicleWorld(*this, Preset, Scenario);
+    if (!TestTrue(TEXT("The Third Outpost creates a tactical world"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    const auto Lizard = std::ranges::find(World.units, BattlePlatform::Catapult, &UnitSpec::platform);
+    if (!TestTrue(TEXT("The orc attackers deploy a siege lizard"),
+            Lizard != World.units.end() && UnitTeam(World, *Lizard) == 0))
+        return false;
+    const auto* Carrier = FindRegiment(World, Lizard->regiment);
+    if (!TestTrue(TEXT("The siege lizard deploys independently without crew or commander"),
+            Carrier && Carrier->autonomous_single_figure && Carrier->units.size() == 1 &&
+            !Commander(World, Carrier->id)))
+        return false;
+
+    const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
+    const auto LizardId = Lizard->id;
+    const Vec3 LizardStart = Lizard->pose.position;
+    bool bDamagedFortification = false;
+    while (World.tick < 900 && World.outcome == BattleOutcome::Running && !bDamagedFortification)
+    {
+        if (!TestTrue(TEXT("The siege lizard's bombardment advances"), bool(Step(World, {}, {}, Navigation))))
+            return false;
+        bDamagedFortification = std::ranges::any_of(World.events, [LizardId](const auto& Event)
+        { return Event.kind == EventKind::SiegeDamaged && Event.source == LizardId && Event.projectile; });
+    }
+    TestTrue(TEXT("The siege lizard damages the fortress without a command"), bDamagedFortification);
+
+    // Check access through a wall breach with the gate still intact.
+    uint32 Wall = 0;
+    float Closest = MAX_flt;
+    for (uint32 Segment = 1; Segment <= World.siege_segments.size(); ++Segment)
+    {
+        if (Scenario.siege_segments[Segment - 1].kind != SiegeSegmentKind::Wall)
+            continue;
+        const auto Target = SiegeSegmentAimPoint(World, Segment);
+        const float Range = Distance(LizardStart, {Target.x, Target.y, LizardStart.z});
+        if (Range >= 10.f && Range < Closest)
+        {
+            Wall = Segment;
+            Closest = Range;
+        }
+    }
+    if (!TestTrue(TEXT("The outpost has a wall section near the assault"), Wall != 0))
+        return false;
+    auto Routing = CreateChronicleWorld(*this, Preset, Scenario);
+    if (!TestTrue(TEXT("The outpost has a fresh deployment and a breakthrough objective"),
+        bool(Routing) && Scenario.objective.has_value()))
+        return false;
+    auto& RouteWorld = Routing.value;
+    const auto* Assault = FindRegiment(RouteWorld, RegimentId{1});
+    if (!TestTrue(TEXT("The leading assault company is present"), Assault && !Assault->units.empty()))
+        return false;
+    auto Approach = *Assault;
+    const auto Breach = SiegeSegmentAimPoint(RouteWorld, Wall);
+    Approach.pose = {{Breach.x - 8.f, Breach.y, 0.f}, 0.f};
+    const Pose Objective{Scenario.objective->center, 0.f};
+    TestTrue(TEXT("Intact walls and gate prevent entry to the breakthrough zone"),
+        FindFortressTransitRoute(RouteWorld, Approach, Objective).status == Status::NoPath);
+    TestTrue(TEXT("The chosen wall section opens in the route fixture"),
+        DamageSiegeSegment(RouteWorld, Wall, Assault->units.front(), RouteWorld.siege_segments[Wall - 1].remaining_hits));
+    TestTrue(TEXT("The west gate remains intact in the route fixture"),
+        SiegeSegmentIntact(RouteWorld, FortressGateSegment(RouteWorld)));
+    TestTrue(TEXT("Infantry can cross the selected breach to reach the breakthrough zone"),
+        FindFortressTransitRoute(RouteWorld, Approach, Objective).status == Status::Ok);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosBombardmentTest, "RegimentBattle.Mission.PalaepaphosBombardment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPalaepaphosBombardmentTest::RunTest(const FString&)
+{
+    using namespace battle;
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Palaepaphos loads from the catalogue"),
+        RegimentMissionPresets::LoadBuiltIn(MissionPalaepaphosId, Preset)))
+        return false;
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto Created = CreateChronicleWorld(*this, Preset, Scenario);
+    if (!TestTrue(TEXT("Palaepaphos creates a tactical world"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    const auto Gun = std::ranges::find(World.units, BattlePlatform::Catapult, &UnitSpec::platform);
+    if (!TestTrue(TEXT("The catapults retain their historical attacking roster"),
+        Gun != World.units.end() && UnitTeam(World, *Gun) == 1 && IsSiegeAttacker(World, 1)))
+        return false;
+    const auto Battery = Gun->regiment;
+    const auto Officer = std::ranges::find_if(World.officers, [&](const auto& Record) {
+        const auto* Figure = FindUnit(World, Record.unit);
+        return Record.role == 2 && Figure && Figure->regiment == Battery;
+    });
+    if (!TestTrue(TEXT("The Persian battery commander can signal their catapults in the simulation"),
+        Officer != World.officers.end() && AcquireControl(World, Officer->unit) == Status::Ok &&
+        AssessLocalSignal(World, Officer->unit, Battery).status == LocalSignalStatus::Ready))
+        return false;
+    uint32 Target = 0;
+    for (uint32 Segment = 1; Segment <= World.siege_segments.size(); ++Segment)
+    {
+        const auto Aim = SiegeSegmentAimPoint(World, Segment);
+        const float Gap = std::hypot(Aim.x - Gun->pose.position.x, Aim.y - Gun->pose.position.y);
+        if (Gap >= 10.f && Gap <= Gun->weapon.range)
+        {
+            Target = Segment;
+            break;
+        }
+    }
+    if (!TestTrue(TEXT("The Persian battery starts within range of a wall section"), Target != 0))
+        return false;
+    Command Shot;
+    Shot.kind = CommandKind::OrderSiegeAttack;
+    Shot.unit = Officer->unit;
+    Shot.regiment = Battery;
+    Shot.siege_segment = Target;
+    const CommandEnvelope Orders[] = {{World.tick, 1, Shot}};
+    const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
+    if (!TestTrue(TEXT("The Persian battery receives the siege attack order"),
+        bool(Step(World, Orders, {}, Navigation))))
+        return false;
+    TestEqual(TEXT("The Persian order designates the chosen section"), FindRegiment(World, Battery)->siege_target, Target);
+    const auto InitialHits = World.siege_segments[Target - 1].remaining_hits;
+    const Tick FireDeadline = World.tick + 400;
+    while (World.tick < FireDeadline && World.siege_segments[Target - 1].remaining_hits == InitialHits)
+        if (!TestTrue(TEXT("The Persian bombardment advances"), bool(Step(World, {}, {}, Navigation))))
+            return false;
+    TestTrue(TEXT("The Persian catapult damages its assigned section"),
+        World.siege_segments[Target - 1].remaining_hits < InitialHits);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentChronicleFootCommandTest, "RegimentBattle.Mission.ChronicleFootCommand",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentChronicleFootCommandTest::RunTest(const FString&)
+{
+    using namespace battle;
+    for (const FGuid Id : {MissionSoLeylId, MissionDaykanId})
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The infantry legion's mission loads"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+            continue;
+        const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        auto Created = CreateChronicleWorld(*this, Preset, Scenario);
+        if (!TestTrue(TEXT("The legion's command hierarchy loads"), bool(Created) && Created.value.command_state.has_value()))
+            continue;
+        const auto& World = Created.value;
+        const int32 Legion = Preset.Era.BlueFaction == TEXT("undead") ? 0 : 1;
+        for (const auto& Unit : World.units)
+        {
+            const auto* Regiment = FindRegiment(World, Unit.regiment);
+            if ((Regiment ? Regiment->team : Unit.independent_team) == Legion)
+                TestTrue(TEXT("All Legion figures are on foot"), Unit.troop != UnitTroop::Mounted);
+        }
+        const auto& Hierarchy = World.command_state->hierarchy;
+        const auto Army = std::ranges::find_if(Hierarchy.nodes, [Legion](const auto& Node) {
+            return Node.team == Legion && Node.level == command::Level::Army;
+        });
+        TestTrue(TEXT("The Legion retains its army commander and group links"),
+            Army != Hierarchy.nodes.end() && Army->commander && !Army->children.empty());
+        for (const auto& Node : Hierarchy.nodes)
+        {
+            if (Node.team != Legion)
+                continue;
+            const auto Officer = std::ranges::find(World.officers, Node.commander, &OfficerSpec::id);
+            const auto* Figure = Officer != World.officers.end() ? FindUnit(World, Officer->unit) : nullptr;
+            TestTrue(TEXT("Every Legion command node retains a commander on foot"),
+                Figure && Figure->troop != UnitTroop::Mounted);
+        }
+    }
+    return !HasAnyErrors();
+}
+
+#endif

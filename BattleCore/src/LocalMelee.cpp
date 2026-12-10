@@ -1,11 +1,15 @@
 #include "LocalMelee.h"
+#include "MagicRules.h"
+#include "battle/Combat.h"
 #include "Fortress.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "CavalryTuning.h"
 #include "ArmyStaff.h"
+#include "MagicRules.h"
 #include "FieldCombat.h"
 #include "battle/Formation.h"
+#include "battle/Navigation.h"
 #include "battle/Officers.h"
 #include <limits>
 
@@ -13,6 +17,10 @@ namespace battle {
 namespace {
 constexpr float PlatformMeleeMargin = .25f;
 constexpr float PlatformContactMargin = .5f;
+
+bool HasLargeMeleeBody(const UnitState &unit) {
+    return unit.platform != BattlePlatform::None || unit.dragon_body_wound_limit;
+}
 constexpr float ContactSpacingMargin = .55f;
 constexpr float AssaultGapReach = 4.5f;
 constexpr Tick SustainedContactTicks = 30;
@@ -137,13 +145,13 @@ LocalMelee::LocalMelee(const World &w, float dt)
             platform_regiments[regiment - w.regiments.data()] = true;
     }
     for (const auto &u : w.units) {
-        if (!u.alive)
+        if (!u.alive || IsInTimeCorridor(w, u.regiment))
             continue;
         const size_t i = UnitIndex(u);
         const auto *r = unit_regiments_[i];
         start_[i] = u.pose.position;
         radii_[i] = r ? r->formation.body_radius_m : .25f;
-        if (u.platform != BattlePlatform::None)
+        if (HasLargeMeleeBody(u))
             max_platform_radius_ = std::max(max_platform_radius_, radii_[i]);
         else if (r && platform_regiments[r - w.regiments.data()])
             radii_[i] = std::min(.3f, radii_[i]);
@@ -237,12 +245,9 @@ void LocalMelee::DetectCoarseCandidates(float dt) {
             group.min = {std::min(group.min.x, p.x), std::min(group.min.y, p.y), 0.f};
             group.max = {std::max(group.max.x, p.x), std::max(group.max.y, p.y), 0.f};
         }
-        const float weapon_range = u.archer && r && r->wall_detachment && u.ranged_weapon == RangedWeapon::Bow
-            ? u.weapon.range * WallBowRangeMultiplier
-            : IsFortressBallista(world_, u, r) ? u.weapon.range * WallBallistaRangeMultiplier : u.weapon.range;
-        group.max_range = std::max(group.max_range, std::max(weapon_range, u.archer ? .95f : 0.f));
-        if (u.ranged_attack && u.ammunition_remaining)
-            group.max_range = std::max(group.max_range, u.ranged_attack->range);
+        group.max_range = std::max(group.max_range, u.archer ? DaggerWeapon(u).range : u.weapon.range);
+        if ((u.archer || u.ranged_attack) && HasProjectileAmmunition(world_, u))
+            group.max_range = std::max(group.max_range, MaxProjectileRange(world_, u));
         group.max_step = std::max(group.max_step,
                                   std::max(u.speed * 1.45f, Length(u.desired_velocity)) * dt);
         if (group.clear_march) {
@@ -334,10 +339,10 @@ void LocalMelee::DetectContact() {
         for (auto index : nearby_) {
             const auto &other = world_.units[index];
             const auto *opponent = unit_regiments_[index];
-            if (!opponent)
+            if (!opponent || FlightSeparates(r, *opponent))
                 continue;
-            const float distance = Distance(u.pose.position, other.pose.position);
-            const float pair_reach = u.platform == BattlePlatform::None && other.platform == BattlePlatform::None
+            const float distance = MeleeStrikeDistance(world_, u, other);
+            const float pair_reach = !HasLargeMeleeBody(u) && !HasLargeMeleeBody(other)
                 ? reach : std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin);
             if (distance > pair_reach || !FortressMeleePath(world_, u.pose.position, other.pose.position))
                 continue;
@@ -377,6 +382,8 @@ float LocalMelee::ForwardMovement(const UnitState &unit, Vec3 forward) const {
 }
 
 bool LocalMelee::RangedTargetAllowed(const UnitState &u, bool skirmisher_shooter) const {
+    if (IsTimeSuspended(world_, u.regiment, u.id))
+        return false;
     if (personal_contact_[UnitIndex(u)])
         return false;
     if (!u.regiment)
@@ -455,9 +462,24 @@ float LocalMelee::BodyRadius(const UnitState &unit) const {
     return radii_[UnitIndex(unit)];
 }
 
+float MeleeStrikeDistance(const World &world, const UnitState &first, const UnitState &second) {
+    const auto *rider = &first;
+    const auto *grounded = &second;
+    if (rider->pose.position.z < grounded->pose.position.z)
+        std::swap(rider, grounded);
+    if (rider->pose.position.z == FlightHeight(FlightAltitude::Low) &&
+        grounded->pose.position.z == FlightHeight(FlightAltitude::Ground) &&
+        rider->troop == UnitTroop::Mounted) {
+        const auto *regiment = FindRegiment(world, rider->regiment);
+        if (regiment && UsesPegasusMelee(world, *regiment))
+            return Distance(Ground(first.pose.position), Ground(second.pose.position));
+    }
+    return Distance(first.pose.position, second.pose.position);
+}
+
 float LocalMelee::MeleeReach(const UnitState &attacker, const UnitState &defender,
                             float weapon_range) const {
-    if (attacker.platform == BattlePlatform::None && defender.platform == BattlePlatform::None)
+    if (!HasLargeMeleeBody(attacker) && !HasLargeMeleeBody(defender))
         return weapon_range;
     // Weapon range is measured at the center for ordinary fighters. Large animals and engines
     // can engage or be struck from outside their footprint.
@@ -466,6 +488,13 @@ float LocalMelee::MeleeReach(const UnitState &attacker, const UnitState &defende
 
 bool LocalMelee::Engaged(const RegimentState &r) const {
     return engaged_[&r - world_.regiments.data()];
+}
+
+bool LocalMelee::InMeleeContact(const RegimentState &r) const {
+    return Engaged(r) || std::ranges::any_of(r.units, [&](UnitId id) {
+        const auto *unit = FindUnit(world_, id);
+        return unit && personal_contact_[UnitIndex(*unit)];
+    });
 }
 
 bool LocalMelee::CanYieldForOfficer(const RegimentState &r) const {
@@ -517,7 +546,8 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination) const {
 }
 
 bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
-                           std::span<const size_t> neighbors, const UnitState **blocker, bool yield_rout) const {
+                           std::span<const size_t> neighbors, const UnitState **blocker, bool yield_rout,
+                           RegimentId translated_regiment) const {
     const size_t i = UnitIndex(u);
     const Vec3 from = start_[i];
     const Vec3 travel = Ground(destination - from);
@@ -528,8 +558,16 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
         if (j == i || j >= first_blocker)
             continue;
         const auto &other = world_.units[j];
+        // A shared translation leaves the clearance between its own members unchanged.
+        if (translated_regiment && other.regiment == translated_regiment)
+            continue;
         // A soldier on the gate roof does not occupy the doorway below.
-        if (world_.scenario.fortress && std::abs(from.z - start_[j].z) > 1.8f)
+        const auto *our_regiment = unit_regiments_[i];
+        const auto *their_regiment = unit_regiments_[j];
+        const bool flying = (our_regiment && our_regiment->flight_capable) ||
+                            (their_regiment && their_regiment->flight_capable);
+        const float elevation_gap = std::abs(from.z - start_[j].z);
+        if ((world_.scenario.fortress && elevation_gap > 1.8f) || (flying && elevation_gap > 2.5f))
             continue;
         if (regiment && regiment->panic && Team(other) == regiment->team &&
             other.control != ControlMode::PlayerControlled && other.platform == BattlePlatform::None) {
@@ -633,6 +671,15 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
 
 Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_speed, float dt,
                          bool yield_rout) const {
+    return Constrain(u, destination, march_speed, dt, yield_rout, {});
+}
+
+Vec3 LocalMelee::ConstrainSharedTranslation(const UnitState &u, Vec3 destination) const {
+    return Constrain(u, destination, 0.f, 0.f, false, u.regiment);
+}
+
+Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_speed, float dt,
+                          bool yield_rout, RegimentId translated_regiment) const {
     const Vec3 from = start_[UnitIndex(u)];
     if (!coarse_groups_.empty() && coarse_groups_[unit_groups_[UnitIndex(u)]].clear_march)
         return destination;
@@ -643,7 +690,7 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     const bool can_bypass = march_speed > 0.f && dt > 0.f && distance > .001f;
     Neighbors(from, distance + radii_[UnitIndex(u)] + max_radius_, {}, false);
     const UnitState *blocker = nullptr;
-    if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout))
+    if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout, translated_regiment))
         return destination;
     if (blocker)
         if (const auto way_around = BypassAlliedBody(u, *blocker, from, travel, march_speed, dt))
@@ -671,7 +718,7 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     float blocked = 1.f;
     for (int attempt = 0; attempt < 5; ++attempt) {
         const float fraction = (clear + blocked) * .5f;
-        if (ClearMove(u, from + travel * fraction, nearby_, nullptr, yield_rout))
+        if (ClearMove(u, from + travel * fraction, nearby_, nullptr, yield_rout, translated_regiment))
             clear = fraction;
         else
             blocked = fraction;
@@ -682,6 +729,11 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
 bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
                             std::span<const size_t> neighbors) const {
     if (!FortressMeleePath(world_, u.pose.position, target.pose.position))
+        return false;
+    const auto *our_regiment = Regiment(u);
+    const auto *their_regiment = Regiment(target);
+    if (((our_regiment && our_regiment->flight_capable) || (their_regiment && their_regiment->flight_capable)) &&
+        std::abs(u.pose.position.z - target.pose.position.z) > 2.5f)
         return false;
     const bool on_deck = world_.scenario.fortress &&
         FortressDeckMeleePath(world_, u.pose.position, target.pose.position);
@@ -728,7 +780,7 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
         const auto &other = world_.units[index];
         if (Team(other) == team)
             continue;
-        const float distance = Distance(u.pose.position, other.pose.position);
+        const float distance = MeleeStrikeDistance(world_, u, other);
         if (distance <= MeleeReach(u, other, range) && (!target || distance < best) &&
             ClearStrike(u, other, nearby_)) {
             best = distance;
@@ -739,6 +791,8 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
 }
 
 bool LocalMelee::CanStrike(const UnitState &u, const UnitState &target, float range) const {
+    if (IsTimeSuspended(world_, u.regiment, u.id) || IsTimeSuspended(world_, target.regiment, target.id))
+        return false;
     const float reach = MeleeReach(u, target, range);
     Neighbors(u.pose.position, reach + max_radius_);
     return ClearStrike(u, target, nearby_);
@@ -1065,6 +1119,13 @@ const UnitState *LocalMelee::AdvanceLead(
         const auto goal = target->pose.position - offset * (desired / distance);
         const float reach = holding_line ? r.formation.spacing_m * .25f :
             std::max(3.f * r.formation.spacing_m, closing_gap ? AssaultGapReach : 2.5f);
+        // A fantasy bowman holding the line can step forward to counter an engaging spear.
+        // Only the front file member takes this step. The regiment and its lane stay in place.
+        const bool closes_on_spear = r.ai_action == OrderType::HoldLine && !r.braced && Engaged(r) &&
+            u.d20 && u.archer && u.ranged_weapon == RangedWeapon::Bow && u.troop == UnitTroop::Infantry &&
+            target->d20 && target->troop == UnitTroop::Spearman && distance <= target->weapon.range;
+        const float forward_reach = closes_on_spear
+            ? reach + std::clamp(target->weapon.range - range, 0.f, 1.65f * r.formation.spacing_m) : reach;
         // Keep the broader approach once that opponent enters weapon range.
         // Returning to the old lane at that point would reopen the same gap.
         const bool adjacent_lane = !holding_line &&
@@ -1074,7 +1135,7 @@ const UnitState *LocalMelee::AdvanceLead(
         const float half_lane = ((adjacent_lane ? 1.45f : .42f) +
                                  (holding_line ? .18f : .65f) * looseness + .5f * file_looseness) *
                                 r.formation.spacing_m;
-        const float depth = std::clamp(Dot(goal - lane.position, forward), -reach, reach);
+        const float depth = std::clamp(Dot(goal - lane.position, forward), -reach, forward_reach);
         const float lateral = std::clamp(Dot(goal - lane.position, right), -half_lane, half_lane);
         MoveTowards(u, lane.position + forward * depth + right * lateral, u.speed * dt,
                     adjacent_lane || file_looseness > 0.f ? dt : 0.f, !holding_line);
@@ -1683,10 +1744,11 @@ bool LocalMelee::UseScreenCover(UnitState &unit, const RegimentState &regiment, 
         regiment.following_officer)
         return false;
     const RegimentState *threat = nullptr;
-    float closest = unit.weapon.range;
+    float closest = MaxProjectileRange(world_, unit);
     for (const auto &other : world_.regiments) {
-        const float gap = Distance(Ground(unit.pose.position), Ground(other.pose.position));
+        const float gap = ProjectileDistance(unit.pose.position, other.pose.position);
         if (other.team == regiment.team || gap > closest || other.panic ||
+            gap > ProjectileRange(world_, unit, other.pose.position) ||
             !std::ranges::any_of(other.units, [&](UnitId id) { return FindUnit(world_, id)->alive; }))
             continue;
         if (EvaluateTerrainShot(unit.pose.position, other.pose.position, world_.scenario.obstacles).blocked)
@@ -1813,7 +1875,8 @@ void LocalMelee::AdvanceSkirmisher(UnitState &u, const RegimentState &r, float d
     const bool withdrawing = IsWithdrawing(r.ai_action) || r.retreat_waypoint.has_value();
     const bool station_clear = UnitTerrainLimit(world_, u.pose.position, station, radius) >= 1.f;
     // Run on a clear approach to get past the moving line. Tight terrain detours use a walk.
-    const float screen_step = u.speed * dt * (!withdrawing && station_clear ? 1.45f : 1.f);
+    const bool howl = MagicModifiers(world_, r.id, u.id).suppress_melee_gain;
+    const float screen_step = u.speed * dt * (!withdrawing && station_clear && !howl ? 1.45f : 1.f);
     if (depth < tail - .5f && (withdrawing || !station_clear)) {
         MoveTowards(u, ScreenWaypoint(u, trail, r.pose.position), screen_step, dt);
         return;

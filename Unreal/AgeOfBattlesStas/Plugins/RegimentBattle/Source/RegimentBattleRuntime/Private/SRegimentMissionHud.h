@@ -15,6 +15,7 @@ class SVerticalBox;
 class SWidgetSwitcher;
 class UWorld;
 struct FRegimentEraFaction;
+struct FRegimentEraDefinition;
 
 enum class EMissionHudStage : uint8
 {
@@ -103,9 +104,13 @@ private:
     TSharedRef<SWidget> MakeObjectiveControls();
     TSharedRef<SWidget> MakeTacticalOptions();
     TSharedRef<SWidget> MakeRosterTable(int32 FirstIndex);
+    TSharedRef<SWidget> MakeIndividualRoster(int32 Team, bool bDeployment);
+    TSharedRef<SWidget> MakeIndividualRosterMenu(int32 Team, int32 Slot);
+    TSharedRef<SWidget> MakeIndividualDeploymentRow(int32 Team, int32 Slot);
     TSharedRef<SWidget> MakeRosterRow(int32 RegimentIndex);
     TSharedRef<SWidget> MakeRosterProfileMenu(int32 RegimentIndex);
     TSharedRef<SWidget> MakeEraTroopCatalogue();
+    TSharedRef<SWidget> MakeD20TroopCatalogue(const FRegimentEraDefinition& Era);
     const FRegimentEraFaction* RosterFaction(int32 RegimentIndex) const;
     TSharedRef<SWidget> MakeDeploymentTable(int32 FirstIndex);
     TSharedRef<SWidget> MakeDeploymentRow(int32 RegimentIndex);

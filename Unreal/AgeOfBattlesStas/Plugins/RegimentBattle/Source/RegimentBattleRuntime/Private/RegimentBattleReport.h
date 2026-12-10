@@ -69,6 +69,7 @@ class FRegimentBattleReportAccumulator
 public:
     explicit FRegimentBattleReportAccumulator(const battle::World& World);
 
+    void RegisterArrivals(const battle::World& World);
     void Observe(const battle::World& World);
     TOptional<FRegimentBattleReport> Finish(const battle::World& World,
         const FRegimentBattleDebriefMilestones& Milestones = {});

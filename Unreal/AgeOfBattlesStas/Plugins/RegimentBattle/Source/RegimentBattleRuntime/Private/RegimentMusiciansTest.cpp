@@ -26,6 +26,16 @@ bool FRegimentMusicianInstrumentTest::RunTest(const FString&)
     TestTrue(TEXT("Sweden uses a side drum on foot"), Instrument(TEXT("great_northern_war"), TEXT("sweden"), false) == E::Drum);
     TestTrue(TEXT("British foot use a fife"), Instrument(TEXT("napoleonic"), TEXT("britain"), false) == E::Fife);
     TestTrue(TEXT("British mounted use a trumpet"), Instrument(TEXT("napoleonic"), TEXT("britain"), true) == E::Trumpet);
+    for (bool bMounted : {false, true})
+    {
+        TestTrue(TEXT("Royal musicians carry trumpets"), Instrument(TEXT("magical_medieval"), TEXT("humans"), bMounted) == E::Trumpet);
+        TestTrue(TEXT("Legion musicians carry cornu"), Instrument(TEXT("magical_medieval"), TEXT("undead"), bMounted) == E::RomanCornu);
+        TestTrue(TEXT("Elven musicians carry flute"), Instrument(TEXT("magical_medieval"), TEXT("elves"), bMounted) == E::ElvenFlute);
+    }
+    TestTrue(TEXT("Orc foot musicians wear paired drums"),
+        Instrument(TEXT("magical_medieval"), TEXT("orcs"), false) == E::OrcDrums);
+    TestTrue(TEXT("Orc horse musicians retain saddle-mounted percussion"),
+        Instrument(TEXT("magical_medieval"), TEXT("orcs"), true) == E::KettleDrums);
 
     TSet<E> EnabledInstruments;
     for (const auto& Era : RegimentEraCatalog::All())

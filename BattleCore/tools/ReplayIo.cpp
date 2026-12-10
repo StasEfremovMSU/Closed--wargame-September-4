@@ -14,10 +14,21 @@ void Keys(const Json &j, std::initializer_list<const char *> keys) {
         if (!j.contains(key))
             throw std::invalid_argument(std::string("missing snapshot field: ") + key);
 }
-bool OptionalLegacyRegimentField(std::string_view path, std::string_view field) {
+bool OptionalSnapshotField(std::string_view path, std::string_view field, bool pre_tactics) {
     const bool live_regiment = path.starts_with("snapshot/state/regiments/");
     const bool scenario_regiment = path.starts_with("snapshot/state/scenario/regiments/") ||
                                    path.starts_with("replay/scenario/regiments/");
+    if (field == "requires_undead_leadership" || field == "center_command_ranks" ||
+        field == "autonomous_single_figure" || field == "initial_morale" || field == "long_range_skirmish")
+        return live_regiment || scenario_regiment;
+    if (path.starts_with("snapshot/state/magic_casts/"))
+        return field == "circle" || field == "circle_origin" || field == "time_option" ||
+               field == "time_yaw" || field == "time_length_m" || field == "time_width_m" || field == "time_rift";
+    if (path.starts_with("snapshot/state/magic_effects/"))
+        return field == "circle" || field == "time_yaw" || field == "time_length_m" ||
+               field == "time_width_m" || field == "next_upkeep_tick";
+    if (!pre_tactics)
+        return false;
     if (field == "deployment_ticks" || field == "initial_fatigue")
         return live_regiment || scenario_regiment;
     if (field == "morale" || field == "cohesion" || field == "fatigue" || field == "disordered")
@@ -36,7 +47,7 @@ void CompleteFields(const Json &actual, const Json &persisted, const std::string
                 throw std::invalid_argument("unexpected snapshot field: " + path + "/" + it.key());
         for (auto it = persisted.begin(); it != persisted.end(); ++it) {
             if (!actual.contains(it.key())) {
-                if (allow_legacy_regiment_fields && OptionalLegacyRegimentField(path, it.key()))
+                if (OptionalSnapshotField(path, it.key(), allow_legacy_regiment_fields))
                     continue;
                 throw std::invalid_argument("missing snapshot field: " + path + "/" + it.key());
             }

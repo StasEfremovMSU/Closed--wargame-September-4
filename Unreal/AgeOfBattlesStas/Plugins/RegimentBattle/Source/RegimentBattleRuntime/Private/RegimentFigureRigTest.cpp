@@ -3,11 +3,182 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/SkeletalMesh.h"
 #include "RegimentAncientFigures.h"
+#include "RegimentBattlePlayback.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentFieldGunFigure.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureEquipment.h"
+#include "RegimentFigureIdle.h"
 #include "RegimentFigureRig.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandingFigureTest, "RegimentBattle.Graphics.StandingFigureMotion",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStandingFigureTest::RunTest(const FString&)
+{
+    const FString Folder = TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/");
+    for (const TCHAR* Name : {TEXT("Mercenary_Swordsman"), TEXT("Mercenary_Archer"), TEXT("Mercenary_Captain")})
+    {
+        const auto* Mesh = LoadObject<USkeletalMesh>(nullptr, *(Folder + Name + TEXT(".") + Name));
+        if (!TestNotNull(Name, Mesh))
+            return false;
+        const auto& Skeleton = Mesh->GetRefSkeleton();
+        const FRegimentFigureRig Rig(Skeleton);
+        if (!TestTrue(TEXT("The figure has a working rig"), Rig.IsValid()))
+            return false;
+        const auto ComponentPose = [&](const TArray<FTransform>& Pose, const TCHAR* Bone)
+        {
+            FTransform Result = FTransform::Identity;
+            for (int32 Index = Skeleton.FindBoneIndex(Bone); Index != INDEX_NONE; Index = Skeleton.GetParentIndex(Index))
+                Result *= Pose[Index];
+            return Result;
+        };
+        FRegimentFigureMotion Motion;
+        Motion.bArcher = FStringView(Name) == TEXT("Mercenary_Archer");
+        TArray<FTransform> Rest, Breathing;
+        FRegimentFigureAnchors RestAttachments, BreathingAttachments;
+        const auto RestGrip = Rig.Evaluate(Motion, Rest, &RestAttachments);
+        const auto Sample = RegimentIdle::Sample(1.0, RegimentInitialStridePhase(17), 1.0);
+        Motion.IdleSway = Sample.Sway;
+        Motion.IdleBreath = Sample.Breath;
+        const auto BreathingGrip = Rig.Evaluate(Motion, Breathing, &BreathingAttachments);
+        for (const TCHAR* Foot : {TEXT("foot_L"), TEXT("foot_R")})
+            TestTrue(TEXT("Idle keeps the boot planted"), ComponentPose(Rest, Foot).Equals(ComponentPose(Breathing, Foot), .001));
+        TestFalse(TEXT("The torso and its armor move while standing"),
+            RestAttachments.At(ERegimentFigureAnchor::Torso).Equals(BreathingAttachments.At(ERegimentFigureAnchor::Torso), .001));
+        TestFalse(TEXT("A carried weapon follows the moving grip"), RestGrip.Equals(BreathingGrip, .01));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandingInstanceTest, "RegimentBattle.Graphics.StandingFigureInstances",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStandingInstanceTest::RunTest(const FString&)
+{
+    const float Phase = RegimentInitialStridePhase(17);
+    const double Rest = RegimentIdle::BreathAt(0., Phase);
+    const double Later = RegimentIdle::BreathAt(1.6, Phase);
+    TestFalse(TEXT("A distant figure still breathes over simulation time"), FMath::IsNearlyEqual(Rest, Later, .01));
+    TestFalse(TEXT("Neighbors carry distinct phases"),
+        FMath::IsNearlyEqual(Rest, RegimentIdle::BreathAt(0., RegimentInitialStridePhase(18)), .001));
+    FRegimentBattlePlayback Playback;
+    uint64 AnimationTick = 0;
+    const auto SampleAfter = [&](double DeltaSeconds)
+    {
+        Playback.AddTime(DeltaSeconds);
+        while (Playback.TakeStep())
+            ++AnimationTick;
+        return RegimentIdle::BreathAt(double(AnimationTick) * FRegimentBattlePlayback::StepSeconds, Phase);
+    };
+    const double Playing = SampleAfter(.22);
+    Playback.SetPaused(true);
+    TestEqual(TEXT("Render refreshes during a paused battle hold the sampled idle pose"), SampleAfter(1.0), Playing);
+    Playback.SetPaused(false);
+    TestFalse(TEXT("Resuming play advances the same sample clock"), FMath::IsNearlyEqual(SampleAfter(.53), Playing, .01));
+    TestEqual(TEXT("Consecutive proxy frames reuse the last sampled tick"), RegimentIdle::ProxyTick(501), RegimentIdle::ProxyTick(502));
+    TestTrue(TEXT("An attacking figure can suppress the idle overlay"),
+        RegimentIdle::Sample(.9, Phase, 0.).Sway == 0. && RegimentIdle::Sample(.9, Phase, 0.).Breath == 0.);
+    const FTransform Ground(FRotator(0, 37, 0), FVector(600, -210, 45));
+    const auto AtRest = RegimentStandingFigurePose(Ground, Rest, .018);
+    const auto AtLater = RegimentStandingFigurePose(Ground, Later, .018);
+    const FVector Boot(3, -17, 0);
+    const FVector Shoulder(12, 4, 120);
+    TestTrue(TEXT("The scale pulse leaves the contact plane fixed and moves higher clothing"),
+        AtRest.TransformPosition(Boot).Equals(AtLater.TransformPosition(Boot), .001) &&
+        !AtRest.TransformPosition(Shoulder).Equals(AtLater.TransformPosition(Shoulder), .1));
+
+    using F = ERegimentAncientFeature;
+    using P = battle::BattlePlatform;
+    for (const auto Platform : {P::Catapult, P::Ballista, P::FieldGun, P::ScythedChariot})
+    {
+        const auto Model = BuildRegimentAncientPlatform(Platform);
+        const auto Crew = RegimentPlatformSection(Model, true);
+        const auto Frame = RegimentPlatformSection(Model, false);
+        TestTrue(TEXT("All crew figures and their equipment are carried in the moving section"),
+            Crew.Count(F::EngineCrew) > 0 && Crew.Parts.Num() > Crew.Count(F::EngineCrew));
+        TestTrue(TEXT("No geometry is lost while the engine remains still"),
+            Crew.Parts.Num() + Frame.Parts.Num() == Model.Parts.Num() && Frame.Count(F::EngineCrew) == 0);
+        if (Platform == P::ScythedChariot)
+            TestTrue(TEXT("The chariot team moves independently from the wheels"),
+                Crew.Count(F::Horse) == 4 && Frame.Count(F::WheelRim) == 2 && Crew.Count(F::WheelRim) == 0);
+    }
+    const auto LightCrew = RegimentFieldGun::BuildLightGunCrew();
+    const auto LightGun = RegimentFieldGun::BuildLightGunCarriage();
+    TestTrue(TEXT("The light gun retains its own independent two-man crew"),
+        LightCrew.Count(F::EngineCrew) == 2 && LightGun.Count(F::EngineCrew) == 0);
+    for (const auto Vehicle : {RegimentFieldGun::ETrainVehicle::Limber, RegimentFieldGun::ETrainVehicle::Caisson})
+    {
+        const auto Model = RegimentFieldGun::BuildTrainVehicle(Vehicle);
+        const auto Team = RegimentPlatformSection(Model, true);
+        const auto Wagon = RegimentPlatformSection(Model, false);
+        TestTrue(TEXT("Two draft horses and their harnesses move apart from the wagon"),
+            Team.Count(F::Horse) == 2 && Team.Count(F::HorseHead) == 2 && Team.Count(F::WheelRim) == 0 &&
+            Wagon.Count(F::Horse) == 0 && Wagon.Count(F::WheelRim) >= 2);
+    }
+    const auto StretchesFromGround = [&](double Height, double Amplitude)
+    {
+        const auto First = RegimentStandingFigurePose(Ground, Rest, Amplitude);
+        const auto Second = RegimentStandingFigurePose(Ground, Later, Amplitude);
+        return First.TransformPosition(Boot).Equals(Second.TransformPosition(Boot), .001) &&
+            FVector::Dist(First.TransformPosition(FVector(0, 0, Height)),
+                          Second.TransformPosition(FVector(0, 0, Height))) > .03;
+    };
+    for (const auto Platform : {P::IndianElephant, P::AfricanElephant})
+    {
+        const auto Model = BuildRegimentAncientPlatform(Platform);
+        TestTrue(TEXT("A war elephant moves with its howdah and crew above fixed ground contact"),
+            Model.Count(F::Driver) == 1 && Model.Count(F::TowerCrew) == 2 && StretchesFromGround(Model.Bounds.Max.Z, .016));
+    }
+    using S = ERegimentHistoricalFigure;
+    for (const auto Crawler : {S::GraveZombieCrawler, S::GravePlagueZombieCrawler})
+    {
+        const auto Near = RegimentHistoricalDressSegment(BuildRegimentHistoricalDress(Crawler), ERegimentFigureAnchor::Torso);
+        const auto Far = BuildRegimentHistoricalProxy(Crawler);
+        TestTrue(TEXT("Both crawling undead poses breathe above the ground at either detail level"),
+            !Near.Parts.IsEmpty() && !Far.Parts.IsEmpty() && StretchesFromGround(Near.Bounds.Max.Z, .035) &&
+            StretchesFromGround(Far.Bounds.Max.Z, .035));
+    }
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Captain.Mercenary_Captain"));
+    if (!TestNotNull(TEXT("Mounted rider uses the captain rig"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    struct FMountCase
+    {
+        S Style;
+        bool bFlying;
+        bool bGeneratedMount;
+        const TCHAR* Name;
+    };
+    constexpr FMountCase MountCases[] = {
+        {S::MedievalKnight, false, false, TEXT("medieval knight with a stock near mount")},
+        {S::LivonianKnight, false, true, TEXT("Livonian knight with a fitted near mount")},
+        {S::ElfRider, false, true, TEXT("grounded Pegasus with a lancer")},
+        {S::ElfRider, true, true, TEXT("airborne Pegasus with a lancer")},
+        {S::ElfBowRider, false, true, TEXT("grounded Pegasus with an archer")},
+        {S::ElfBowRider, true, true, TEXT("airborne Pegasus with an archer")}
+    };
+    for (const auto& Entry : MountCases)
+    {
+        const auto Mount = BuildRegimentHistoricalMount(Entry.Style, Entry.bFlying);
+        const auto Proxy = BuildRegimentHistoricalProxy(Entry.Style, ERegimentSarissaRank::None, Entry.bFlying);
+        TestEqual(FString::Printf(TEXT("Expected near mount type for %s"), Entry.Name), !Mount.Parts.IsEmpty(), Entry.bGeneratedMount);
+        TestTrue(FString::Printf(TEXT("Distant pose moves for %s"), Entry.Name),
+            !Proxy.Parts.IsEmpty() && StretchesFromGround(Proxy.Bounds.Max.Z, .012));
+        if (!Entry.bGeneratedMount)
+            TestEqual(TEXT("The baked proxy still contains a fallback horse"), Proxy.Count(F::Horse), 1);
+        const FTransform First = RegimentStandingFigurePose(Ground, Rest, .027);
+        const FTransform Second = RegimentStandingFigurePose(Ground, Later, .027);
+        const FVector Seat = RegimentHistoricalRiderTack(Entry.Style).Seat;
+        const FVector RiderShift = Rig.SeatMountedRider(Second, Ground, Seat) - Rig.SeatMountedRider(First, Ground, Seat);
+        TestTrue(FString::Printf(TEXT("Mounted idle keeps the rider seated and hooves fixed for %s"), Entry.Name),
+            RiderShift.Equals(Second.TransformPosition(Seat) - First.TransformPosition(Seat), .001) &&
+            !RiderShift.IsNearlyZero(.03) && First.TransformPosition(Boot).Equals(Second.TransformPosition(Boot), .001));
+    }
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFigureRigTest, "RegimentBattle.Figures",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -637,6 +808,124 @@ bool FRegimentKneelingFireProfilesTest::RunTest(const FString&)
             return false;
         TestTrue(FString::Printf(TEXT("The named %s profile kneels"), Id), Profile->Troop.bKneelingFire);
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcGaitTest, "RegimentBattle.Graphics.OrcGait",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrcGaitTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Orc base mesh"), Mesh))
+        return false;
+    const auto& Skeleton = Mesh->GetRefSkeleton();
+    const FRegimentFigureRig Rig(Skeleton);
+    if (!TestTrue(TEXT("Orc rig is valid"), Rig.IsValid()))
+        return false;
+
+    const auto Foot = [&](const TArray<FTransform>& Pose, const TCHAR* Name)
+    {
+        int32 Index = Skeleton.FindBoneIndex(Name);
+        FTransform Transform = Pose[Index];
+        while (Index > 0)
+        {
+            Index = Skeleton.GetParentIndex(Index);
+            Transform *= Pose[Index];
+        }
+        return Transform;
+    };
+    const auto& Bind = Skeleton.GetRefBonePose();
+    const FVector Right = FVector::CrossProduct(FVector::UpVector, Rig.GetMeshForward());
+    const FTransform BindLeft = Foot(Bind, TEXT("foot_L"));
+    const FTransform BindRight = Foot(Bind, TEXT("foot_R"));
+    TArray<FTransform> Pose;
+    FRegimentFigureMotion Motion;
+    Motion.bOrcGait = true;
+    Rig.Evaluate(Motion, Pose);
+    const FTransform IdleLeft = Foot(Pose, TEXT("foot_L"));
+    const FTransform IdleRight = Foot(Pose, TEXT("foot_R"));
+    TestTrue(TEXT("Orcs stand with both feet flat on the ground"),
+        FMath::IsNearlyEqual(IdleLeft.GetLocation().Z, BindLeft.GetLocation().Z, .1) &&
+        FMath::IsNearlyEqual(IdleRight.GetLocation().Z, BindRight.GetLocation().Z, .1) &&
+        IdleLeft.GetRotation().Equals(BindLeft.GetRotation(), .001) &&
+        IdleRight.GetRotation().Equals(BindRight.GetRotation(), .001));
+    TestTrue(TEXT("Orcs stand wider than the stock infantry"),
+        ((IdleRight.GetLocation() - IdleLeft.GetLocation()) | Right) >
+        ((BindRight.GetLocation() - BindLeft.GetLocation()) | Right) + 8.0);
+
+    Motion.GaitWeight = 1.f;
+    Motion.StridePhase = UE_PI * .5f;
+    Rig.Evaluate(Motion, Pose);
+    const FTransform StanceLeft = Foot(Pose, TEXT("foot_L"));
+    const FTransform SwingRight = Foot(Pose, TEXT("foot_R"));
+    TestTrue(TEXT("A heavy step keeps its support foot flat while the other lifts"),
+        FMath::IsNearlyEqual(StanceLeft.GetLocation().Z, BindLeft.GetLocation().Z, .1) &&
+        StanceLeft.GetRotation().Equals(BindLeft.GetRotation(), .001) &&
+        SwingRight.GetLocation().Z > BindRight.GetLocation().Z + 4.);
+    Motion.StridePhase += UE_PI;
+    Rig.Evaluate(Motion, Pose);
+    TestTrue(TEXT("The two legs alternate between support and swing"),
+        FMath::IsNearlyEqual(Foot(Pose, TEXT("foot_R")).GetLocation().Z, BindRight.GetLocation().Z, .1) &&
+        Foot(Pose, TEXT("foot_L")).GetLocation().Z > BindLeft.GetLocation().Z + 4.);
+
+    Motion.bAirborne = true;
+    Rig.Evaluate(Motion, Pose);
+    const FTransform Airborne = Foot(Pose, TEXT("foot_L"));
+    Motion.bOrcGait = false;
+    Rig.Evaluate(Motion, Pose);
+    TestTrue(TEXT("Ground gait cannot override airborne leg pose"),
+        Foot(Pose, TEXT("foot_L")).Equals(Airborne, .001));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTrollClubStrikeTest, "RegimentBattle.Graphics.TrollClubStrike",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTrollClubStrikeTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Swordsman"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    if (!TestTrue(TEXT("Troll's shared animation rig is valid"), Rig.IsValid()))
+        return false;
+
+    FRegimentFigureMotion Motion;
+    Motion.StrikeWeapon = ERegimentStrikeWeapon::Club;
+    TArray<FTransform> Local;
+    const FTransform Rest = Rig.Evaluate(Motion, Local);
+    const FVector Forward = Rig.GetMeshForward();
+    const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
+    FTransform Contacts[int32(ERegimentStrikeVariant::Count)];
+    double WidestSwing = 0.0;
+    for (int32 Variant = 0; Variant < UE_ARRAY_COUNT(Contacts); ++Variant)
+    {
+        Motion.StrikeVariant = ERegimentStrikeVariant(Variant);
+        Motion.AttackPhase = .22f;
+        const FTransform Draw = Rig.Evaluate(Motion, Local);
+        Motion.AttackPhase = .5f;
+        const FTransform Contact = Rig.Evaluate(Motion, Local);
+        Contacts[Variant] = Contact;
+        Motion.AttackPhase = .74f;
+        const FTransform Follow = Rig.Evaluate(Motion, Local);
+        const FString Case = FString::Printf(TEXT("Club swing %d"), Variant + 1);
+        TestTrue(Case + TEXT(" raises the club above the grip at windup"),
+            Draw.GetRotation().GetAxisZ().Z > .78 && Draw.GetLocation().Z - Rest.GetLocation().Z > 45.);
+        TestTrue(Case + TEXT(" drives the club down towards the target at impact"),
+            Contact.GetRotation().GetAxisZ().Z < -.54 && (Contact.GetRotation().GetAxisZ() | Forward) > .40);
+        TestTrue(Case + TEXT(" carries through below the impact hand position"),
+            Follow.GetLocation().Z < Contact.GetLocation().Z - 13.);
+        WidestSwing = FMath::Max(WidestSwing, FMath::Abs((Follow.GetLocation() - Draw.GetLocation()) | Right));
+        Motion.AttackPhase = 1.f;
+        TestTrue(Case + TEXT(" returns to its carry pose"), Rig.Evaluate(Motion, Local).Equals(Rest, .001));
+    }
+    TestTrue(TEXT("A diagonal club strike travels across the body"), WidestSwing > 48.);
+    TestTrue(TEXT("Left and right diagonal impacts point across opposite sides"),
+        (Contacts[0].GetRotation().GetAxisZ() | Right) < -.16 &&
+        (Contacts[2].GetRotation().GetAxisZ() | Right) > .16);
     return !HasAnyErrors();
 }
 #endif

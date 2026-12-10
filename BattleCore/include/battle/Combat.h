@@ -5,11 +5,24 @@ namespace battle {
 inline constexpr std::string_view FieldGunCanisterReason = "field gun canister";
 inline constexpr std::string_view FieldGunRoundShotReason = "field gun round shot";
 inline constexpr std::string_view FieldGunRejectedReason = "field gun unavailable or target blocked";
+inline constexpr std::string_view FieldGunImpossibleShotReason = "field gun shot has no chance to hit";
 inline constexpr std::string_view OfficerArrowDodgeReason = "officer moved clear of arrow";
+inline constexpr std::string_view SiegeMantletImpactReason = "arrow struck siege mantlet";
 inline constexpr float FieldGunOfficerReachM = 14.f;
 inline constexpr float FieldGunSectorHalfAngle = Pi * .25f;
+inline constexpr float ProjectileRangeScale = 1.5f;
+inline constexpr float FieldGunCanisterRangeM = 28.f * ProjectileRangeScale;
+inline constexpr float CatapultMinimumRangeM = 10.f;
+inline constexpr float BaseProjectileRange(const WeaponSpec &weapon) {
+    return weapon.range * ProjectileRangeScale;
+}
+float BaseProjectileRange(const UnitSpec &);
+float ProjectileDistance(Vec3 from, Vec3 to);
+float ProjectileRange(const World &, const UnitState &, Vec3 target, FireDiscipline = FireDiscipline::AtWill);
+float MaxProjectileRange(const World &, const UnitState &, FireDiscipline = FireDiscipline::AtWill);
 enum class ManualFieldGunStatus : uint8_t {
-    NoBattery, Distant, Empty, Reloading, Deploying, Unavailable, NoTarget, OutsideSector, OutOfRange, Blocked, Ready
+    NoBattery, Distant, Empty, Reloading, Deploying, Unavailable, NoTarget, OutsideSector, OutOfRange, Blocked, Ready,
+    ImpossibleShot
 };
 struct ManualFieldGunAim {
     ManualFieldGunStatus status{ManualFieldGunStatus::NoBattery};
@@ -28,11 +41,12 @@ inline bool FieldGunCanFireWhenStationary(const World &world, const UnitState &g
 ManualFieldGunAim AssessManualFieldGun(const World &, UnitId officer, UnitId target = {});
 enum class RegimentFireStatus : uint8_t {
     NoDesignation, Ceased, NoTarget, NoAmmunition, Waiting, Blocked, Ready,
-    OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction
+    OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction, MeleeObstruction, ImpossibleShot
 };
 RegimentFireStatus AssessRegimentFireDirective(const World &, RegimentId);
+RegimentFireStatus AssessRegimentSiegeTarget(const World &, RegimentId, uint32_t segment);
 bool HasProjectileAmmunition(const World &, const UnitState &);
-enum class FireLaneMask : uint8_t { Clear, Cover, Terrain, Friendly, Melee, Risky };
+enum class FireLaneMask : uint8_t { Clear, Cover, Terrain, Friendly, Melee, Risky, ImpossibleShot };
 struct FireSectorSegment {
     Vec3 from, to;
     FireLaneMask mask{};

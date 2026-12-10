@@ -1,4 +1,5 @@
 #include "BattleTrace.h"
+#include "battle/Magic.h"
 #include "JsonBindings.h"
 #include "ReplayIo.h"
 #include "battle/Formation.h"
@@ -221,6 +222,7 @@ Result<BattleTraceSummary> ReplayBattleTrace(const std::filesystem::path &direct
                 world.outcome = BattleOutcome(ReadJsonUnsigned(result.at("outcome"),
                     uint8_t(BattleOutcome::Draw), "invalid mission outcome"));
                 world.winner_team = result.at("winner").get<int32_t>();
+                ExpireTimeReturns(world);
             }
             if (line.contains("hash") && line.at("hash") != StateHash(world))
                 return TraceError<BattleTraceSummary>("state mismatch at tick " + std::to_string(world.tick));

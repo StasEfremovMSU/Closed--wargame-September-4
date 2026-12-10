@@ -1,4 +1,4 @@
-﻿#include "RegimentGameModules.h"
+#include "RegimentGameModules.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Algo/Count.h"
@@ -9,8 +9,13 @@
 #include "RegimentEraCatalog.h"
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionScenario.h"
+#include "RegimentOfficerOrders.h"
+#include "RegimentTacticalSpellTarget.h"
 #include "battle/Formation.h"
+#include "battle/Magic.h"
+#include "battle/Officers.h"
 #include "battle/Simulation.h"
+#include "battle/Snapshot.h"
 
 namespace
 {
@@ -33,10 +38,10 @@ bool FRegimentGameModuleCatalogTest::RunTest(const FString& Parameters)
         Modules.ContainsByPredicate([](const auto& Module) { return Module.Id == TEXT("fantasy"); }));
     const TCHAR* Ids[] = {
         TEXT("ancient"), TEXT("high_medieval"), TEXT("late_medieval"), TEXT("renaissance"),
-        TEXT("sengoku"), TEXT("great_northern_war"), TEXT("napoleonic"),
+        TEXT("sengoku"), TEXT("great_northern_war"), TEXT("napoleonic"), TEXT("magical_medieval"),
     };
-    constexpr int32 FactionCounts[] = {13, 14, 11, 10, 8, 5, 9};
-    TestEqual(TEXT("Only the seven historical modules appear"), Modules.Num(), int32(UE_ARRAY_COUNT(Ids)));
+    constexpr int32 FactionCounts[] = {13, 14, 11, 10, 8, 5, 9, 4};
+    TestEqual(TEXT("The seven historical modules and the magic module appear"), Modules.Num(), int32(UE_ARRAY_COUNT(Ids)));
     for (int32 Index = 0; Index < FMath::Min(Modules.Num(), int32(UE_ARRAY_COUNT(Ids))); ++Index)
     {
         TestEqual(TEXT("Module order follows the documented catalog"), Modules[Index].Id, FString(Ids[Index]));
@@ -457,6 +462,652 @@ bool FRegimentNapoleonicTacticsTest::RunTest(const FString&)
         TestTrue(Item->Name + TEXT(" field artillery causes actual casualties"),
             GunHits > 0 && GunKills > 0);
     }
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMagicMissionsTest, "RegimentBattle.GameModules.MagicalMedieval",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMagicMissionsTest::RunTest(const FString&)
+{
+    constexpr auto EraId = TEXT("magical_medieval");
+    const auto* Era = RegimentEraCatalog::Find(EraId);
+    if (!TestNotNull(TEXT("The magical medieval catalog loads"), Era))
+        return false;
+    struct FRosterSize
+    {
+        const TCHAR* FactionId;
+        int32 InfantryCount;
+    };
+    const FRosterSize Rosters[] = {
+        {TEXT("humans"), 14}, {TEXT("orcs"), 5}, {TEXT("elves"), 5}, {TEXT("undead"), 7},
+    };
+    for (const auto& Roster : Rosters)
+    {
+        const auto* Faction = RegimentEraCatalog::FindFaction(*Era, Roster.FactionId);
+        if (!TestNotNull(Roster.FactionId, Faction))
+            continue;
+        TestEqual(FString(Roster.FactionId) + TEXT(" has its own infantry roster"),
+            Faction->InfantryProfiles.Num(), Roster.InfantryCount);
+        using School = battle::MagicSchool;
+        TArray<School> Schools;
+        const FStringView Id(Roster.FactionId);
+        if (Id == TEXT("humans"))
+            Schools = {School::Fire, School::Nature, School::Air, School::Water, School::Illusion};
+        else if (Id == TEXT("orcs"))
+            Schools = {School::Wolf, School::Tiger, School::Aurochs};
+        else if (Id == TEXT("undead"))
+            Schools = {School::Grave};
+        else if (Id == TEXT("elves"))
+            Schools = {School::Time};
+        TestTrue(FString(Roster.FactionId) + TEXT(" has its book schools"), Faction->MagicSchools == Schools);
+        if (Id == TEXT("orcs"))
+            for (const auto& Entry : Faction->InfantryProfiles)
+                TestFalse(TEXT("No orc infantry choice uses the spear role"), Entry.Value.Role == ERegimentEraRole::Spearmen);
+    }
+
+    FMissionPreset Bridge;
+    if (!TestTrue(TEXT("The bridge starts through the module menu"), RegimentGameModules::OpenPlayable(EraId, Bridge)))
+        return false;
+    TestEqual(TEXT("The module opens the large bridge"), Bridge.Id, MissionLargeCopperRoadBridgeId);
+    TestTrue(TEXT("The starter uses the crossing objective"), Bridge.Objective.Goal == EMissionGoal::Crossing);
+    TestFalse(TEXT("The bridge has no historical identity"), Bridge.HistoricalIdentity.IsValid());
+
+    auto MountedGroup = Bridge;
+    for (auto& Row : MountedGroup.Roster)
+    {
+        if (!Row.bEnabled)
+            continue;
+        Row.bCavalry = true;
+        Row.Mounted = 5;
+        Row.InfantryProfile.Reset();
+    }
+    const auto MountedScenario = BuildPresetBattle(MountedGroup, MakeMissionOpening(MountedGroup), EMissionDeployment::AuthoredStart);
+    using School = battle::MagicSchool;
+    auto ZombiePreset = Bridge;
+    ZombiePreset.Era.BlueFaction = TEXT("undead");
+    const int32 ZombieIndex = MissionRosterIndex(0, 0);
+    for (int32 Slot = 0; Slot < MissionMaxRegimentsPerTeam; ++Slot)
+    {
+        auto& Row = ZombiePreset.Roster[MissionRosterIndex(0, Slot)];
+        Row.InfantryProfile.Reset();
+        Row.MountedProfile.Reset();
+    }
+    ZombiePreset.Roster[ZombieIndex].InfantryProfile = TEXT("undead_zombies");
+    const auto ZombieScenario = BuildPresetBattle(ZombiePreset, MakeMissionOpening(ZombiePreset),
+        EMissionDeployment::AuthoredStart);
+    auto ZombieWorld = battle::CreateWorld(ZombieScenario, 42);
+    if (TestTrue(TEXT("The zombie regiment creates a battle"), bool(ZombieWorld)))
+    {
+        const auto Caster = RegimentOfficerOrders::ResolvePickerUnit(ZombieWorld.value, uint64(ZombieIndex + 1));
+        const auto Officer = std::ranges::find(ZombieWorld.value.officers, Caster, &battle::OfficerSpec::unit);
+        TestTrue(TEXT("The zombie regiment's commander can be possessed and casts Grave magic individually"),
+            Officer != ZombieWorld.value.officers.end() && Officer->magic_school == School::Grave && !Officer->magic_circle);
+    }
+    constexpr std::array RoyalSchools{School::Fire, School::Nature, School::Air, School::Water, School::Illusion};
+    constexpr std::array GraveSchools{School::Grave, School::Grave, School::Grave, School::Grave, School::Grave};
+    const auto CheckCircle = [this](const battle::Scenario& Scenario, int32 Team, const auto& Schools)
+    {
+        if (!TestTrue(TEXT("The circle's army has a command hierarchy"), Scenario.command_setup.has_value()) ||
+            !TestTrue(TEXT("The circle's battlefield has bounds"), Scenario.field_bounds.has_value()))
+            return;
+
+        const auto& Nodes = Scenario.command_setup->hierarchy.nodes;
+        const auto Army = std::ranges::find_if(Nodes, [Team](const auto& Node)
+        { return Node.team == Team && Node.level == battle::command::Level::Army; });
+        if (!TestTrue(TEXT("The circle's army has a command node"), Army != Nodes.end()))
+            return;
+        const auto General = std::ranges::find(Scenario.officers, Army->commander, &battle::OfficerSpec::id);
+        if (!TestTrue(TEXT("The army has a commanding officer"), General != Scenario.officers.end()))
+            return;
+        const auto GeneralFigure = std::ranges::find(Scenario.units, General->unit, &battle::UnitSpec::id);
+        if (!TestTrue(TEXT("The commander has a deployment facing"), GeneralFigure != Scenario.units.end()))
+            return;
+        const auto ArmyFacing = battle::Forward(GeneralFigure->pose.yaw);
+        std::vector<const battle::UnitSpec*> Mages;
+        std::vector<School> ActualSchools;
+        for (const auto& Officer : Scenario.officers)
+        {
+            const auto Unit = std::ranges::find(Scenario.units, Officer.unit, &battle::UnitSpec::id);
+            const auto Regiment = Unit == Scenario.units.end() ? Scenario.regiments.end()
+                : std::ranges::find(Scenario.regiments, Unit->regiment, &battle::RegimentSpec::id);
+            if (!Officer.magic_circle || Regiment == Scenario.regiments.end() || Regiment->team != Team)
+                continue;
+            Mages.push_back(&*Unit);
+            ActualSchools.push_back(Officer.magic_school);
+            TestTrue(TEXT("A circle mage is a distinct, named foot officer"),
+                Officer.role == 1 && Officer.magic_circle && !Unit->name.empty() &&
+                Unit->troop == battle::UnitTroop::Infantry && Unit->cavalry == battle::CavalryClass::None);
+            const auto Leaf = std::ranges::find(Nodes, Unit->regiment, &battle::command::CommandNode::regiment);
+            TestTrue(TEXT("A ring member can lead its tactical regiment"), Leaf != Nodes.end() &&
+                (Leaf->commander == Officer.id || std::ranges::find(Leaf->succession, Officer.id) != Leaf->succession.end()));
+        }
+        TestEqual(TEXT("The ring regiment uses exactly five existing mages"), int32(Mages.size()), 5);
+        TestTrue(TEXT("The circle fields the expected schools"), std::ranges::is_permutation(ActualSchools, Schools));
+
+        for (const auto& Node : Nodes)
+        {
+            if (Node.team != Team)
+                continue;
+            const auto Commander = std::ranges::find(Scenario.officers, Node.commander, &battle::OfficerSpec::id);
+            if (Commander != Scenario.officers.end() && Commander->magic_circle)
+                continue;
+            if (Node.level == battle::command::Level::Group)
+            {
+                TestEqual(TEXT("Each fantasy group has one junior commander"), int32(Node.succession.size()), 1);
+                if (!Node.succession.empty())
+                    TestTrue(TEXT("The lieutenant is a real commanding officer"), std::ranges::any_of(Scenario.officers,
+                        [&](const auto& Deputy) { return Deputy.id == Node.succession.front() && Deputy.role == 1 && Deputy.lead_dist > 0.f; }));
+            }
+            const auto Regiment = std::ranges::find(Scenario.regiments, Node.regiment, &battle::RegimentSpec::id);
+            const auto ExpectedSchool = Regiment != Scenario.regiments.end() && Regiment->disallow_temporary_command
+                ? School::Grave : School::None;
+            TestTrue(TEXT("Every ordinary commander keeps their command without joining the circle"),
+                Commander != Scenario.officers.end() && Commander->magic_school == ExpectedSchool &&
+                !Commander->magic_circle);
+        }
+
+        for (size_t Index = 0; Index < Mages.size(); ++Index)
+        {
+            const auto& Mage = *Mages[Index];
+            const auto& Bounds = *Scenario.field_bounds;
+            TestTrue(TEXT("The circle deploys inside the battlefield"),
+                std::abs(Mage.pose.position.x) < Bounds.half_width_m &&
+                std::abs(Mage.pose.position.y) < Bounds.half_height_m);
+            TestTrue(TEXT("The circle stays on its army's side of the field"),
+                battle::Dot(Mage.pose.position, ArmyFacing) < 0.f);
+            for (size_t Other = 0; Other < Index; ++Other)
+            {
+                const float Distance = battle::Distance(Mage.pose.position, Mages[Other]->pose.position);
+                TestTrue(TEXT("The five mages occupy a compact area at distinct stations"),
+                    Distance > 1.f && Distance < 5.f);
+            }
+            for (const auto& Regiment : Scenario.regiments)
+            {
+                if (Regiment.id == Mage.regiment)
+                    continue;
+                const uint32 MemberCount = uint32(std::ranges::count(Scenario.units, Regiment.id, &battle::UnitSpec::regiment));
+                TestFalse(TEXT("Circle stations are outside the formations"),
+                    battle::RectanglesOverlap(Mage.pose, {.6f, .6f}, Regiment.pose,
+                        battle::Footprint(Regiment.formation, MemberCount)));
+            }
+        }
+    };
+    CheckCircle(MountedScenario, 0, RoyalSchools);
+    CheckCircle(MountedScenario, 1, GraveSchools);
+
+    auto OneRegimentPerArmy = Bridge;
+    for (int32 Index = 0; Index < OneRegimentPerArmy.Roster.Num(); ++Index)
+        OneRegimentPerArmy.Roster[Index].bEnabled = MissionTeamSlot(Index) == 0;
+    const auto SmallScenario = BuildPresetBattle(OneRegimentPerArmy, MakeMissionOpening(OneRegimentPerArmy),
+        EMissionDeployment::AuthoredStart);
+    TestEqual(TEXT("The small scenario has an infantry and a magic regiment per army"), int32(SmallScenario.regiments.size()), 4);
+    TestTrue(TEXT("Two single-regiment armies with entire circles create a world"),
+        bool(battle::CreateWorld(SmallScenario, 42)));
+    CheckCircle(SmallScenario, 0, RoyalSchools);
+    CheckCircle(SmallScenario, 1, GraveSchools);
+
+    auto DeathCirclePreset = OneRegimentPerArmy;
+    Swap(DeathCirclePreset.Era.BlueFaction, DeathCirclePreset.Era.OrangeFaction);
+    for (auto& Row : DeathCirclePreset.Roster)
+        Row.InfantryProfile.Reset();
+    const auto DeathCircleScenario = BuildPresetBattle(DeathCirclePreset, MakeMissionOpening(DeathCirclePreset),
+        EMissionDeployment::AuthoredStart);
+
+    for (const auto* Scenario : {&SmallScenario, &DeathCircleScenario})
+    {
+        for (const bool bRosterChoice : {false, true})
+        {
+            auto Built = battle::CreateWorld(*Scenario, 42);
+            if (!TestTrue(TEXT("A playable circle scenario creates a world"), bool(Built)))
+                continue;
+            auto& World = Built.value;
+            const auto Mage = std::ranges::find_if(World.officers, [&](const auto& Officer)
+            {
+                const auto* Unit = battle::FindUnit(World, Officer.unit);
+                return Officer.magic_circle && Unit && battle::UnitTeam(World, *Unit) == 0;
+            });
+            if (!TestTrue(TEXT("The player side fields an authored circle"), Mage != World.officers.end()))
+                continue;
+            const auto RegimentId = battle::FindUnit(World, Mage->unit)->regiment;
+            const auto* Regiment = battle::FindRegiment(World, RegimentId);
+            const auto Roster = battle::MagicCircleRoster(World, Mage->unit);
+            if (!TestTrue(TEXT("The ring is a dedicated five-mage regiment"), Regiment && Roster.size() == 5))
+                continue;
+            const auto CheckInwardFacing = [&](const TCHAR* Phase)
+            {
+                battle::Vec3 Center{};
+                for (const auto Member : Roster)
+                    Center = Center + battle::FindUnit(World, Member)->pose.position;
+                Center = Center * (1.f / float(Roster.size()));
+                for (const auto Member : Roster)
+                {
+                    const auto& Pose = battle::FindUnit(World, Member)->pose;
+                    auto Inward = Center - Pose.position;
+                    Inward.z = 0.f;
+                    const float Radius = battle::Length(Inward);
+                    TestTrue(FString::Printf(TEXT("Circle member %u faces the center %s"), uint32(Member.value), Phase),
+                        Radius > .01f && battle::Dot(battle::Forward(Pose.yaw), Inward) > .999f * Radius);
+                }
+            };
+            CheckInwardFacing(TEXT("at spawn"));
+            const auto& Nodes = World.command_state->hierarchy.nodes;
+            const auto Node = std::ranges::find(Nodes, RegimentId, &battle::command::CommandNode::regiment);
+            if (!TestTrue(TEXT("The circle has a picker entry in the command hierarchy"), Node != Nodes.end()))
+                continue;
+            const auto Picker = bRosterChoice ? RegimentOfficerOrders::MagicPickerNode(Roster.front()) : Node->id.value;
+            const auto Anchor = RegimentOfficerOrders::ResolvePickerUnit(World, Picker);
+            if (!TestTrue(TEXT("The selected entry resolves to a living member of the circle"),
+                    std::ranges::find(Roster, Anchor) != Roster.end()))
+                continue;
+            battle::Command Acquire;
+            Acquire.kind = battle::CommandKind::AcquireControl;
+            Acquire.unit = Anchor;
+            const battle::CommandEnvelope Enter{World.tick, 1, Acquire};
+            const battle::FlatNavigationService Navigation;
+            if (!TestTrue(TEXT("The possession command enters the circle"), bool(battle::Step(World, {&Enter, 1}, {}, Navigation))))
+                continue;
+            CheckInwardFacing(TEXT("after possession"));
+            const auto Previous = Regiment->pose.position;
+            std::vector<battle::Vec3> Stations;
+            for (const auto Member : Roster)
+                Stations.push_back(battle::FindUnit(World, Member)->pose.position);
+            battle::Command Move;
+            Move.kind = battle::CommandKind::MoveControlledUnit;
+            Move.unit = Anchor;
+            Move.velocity = battle::Forward(Regiment->pose.yaw) * -1.5f;
+            const battle::CommandEnvelope Walk{World.tick, 2, Move};
+            if (!TestTrue(TEXT("The directional command is processed"), bool(battle::Step(World, {&Walk, 1}, {}, Navigation))))
+                continue;
+            const auto Delta = Regiment->pose.position - Previous;
+            TestTrue(TEXT("The circle center moves and the possession anchor stays selected"),
+                battle::Length(Delta) > .01f && World.controlled == Anchor);
+            for (size_t Index = 0; Index < Roster.size(); ++Index)
+                TestTrue(TEXT("All five mages move by the same step"),
+                    battle::Distance(battle::FindUnit(World, Roster[Index])->pose.position, Stations[Index] + Delta) < .001f);
+            CheckInwardFacing(TEXT("after translating in the same step"));
+
+            battle::Command Release;
+            Release.kind = battle::CommandKind::ReleaseControl;
+            Release.unit = Anchor;
+            const battle::CommandEnvelope Exit{World.tick, 3, Release};
+            if (TestTrue(TEXT("The release command exits the circle"),
+                    bool(battle::Step(World, {&Exit, 1}, {}, Navigation)) && !World.controlled))
+                CheckInwardFacing(TEXT("after release"));
+        }
+    }
+
+    for (const auto* Faction : {TEXT("elves"), TEXT("orcs")})
+    {
+        auto FactionPreset = Bridge;
+        FactionPreset.Era.BlueFaction = Faction;
+        for (int32 Slot = 0; Slot < MissionMaxRegimentsPerTeam; ++Slot)
+        {
+            auto& Row = FactionPreset.Roster[MissionRosterIndex(0, Slot)];
+            Row.InfantryProfile.Reset();
+            Row.MountedProfile.Reset();
+        }
+        const auto FactionScenario = BuildPresetBattle(FactionPreset, MakeMissionOpening(FactionPreset),
+            EMissionDeployment::AuthoredStart);
+        auto Created = battle::CreateWorld(FactionScenario, 42);
+        TestTrue(FString(Faction) + TEXT(" creates a world"), bool(Created));
+        const bool bOrcs = FStringView(Faction) == TEXT("orcs");
+        TestEqual(FString(Faction) + TEXT(" spawns the expected non-necromantic casters"),
+            int32(std::ranges::count_if(FactionScenario.officers, [](const auto& Officer)
+            { return Officer.magic_school != battle::MagicSchool::None && Officer.magic_school != battle::MagicSchool::Grave; })),
+            bOrcs ? 3 : 1);
+        if (bOrcs)
+        {
+            int32 OrcFootRegiments = 0;
+            for (const auto& Regiment : FactionScenario.regiments)
+            {
+                if (Regiment.team != 0 || Regiment.wall_detachment)
+                    continue;
+                const auto Member = std::ranges::find(FactionScenario.units, Regiment.id, &battle::UnitSpec::regiment);
+                if (Member == FactionScenario.units.end())
+                    continue;
+                const bool bFoot = Member->troop != battle::UnitTroop::Mounted && Member->platform == battle::BattlePlatform::None;
+                OrcFootRegiments += bFoot ? 1 : 0;
+                TestEqual(TEXT("Orc foot regiments deploy in Avalanche without assigning skirmisher detachments"),
+                    Regiment.formation.shape == battle::FormationShape::Avalanche && !Regiment.skirmisher_count, bFoot);
+                if (bFoot && Created)
+                {
+                    const auto* Deployed = battle::FindRegiment(Created.value, Regiment.id);
+                    if (TestNotNull(TEXT("Orc foot regiment is deployed"), Deployed) && Deployed->slots.size() > 2)
+                    {
+                        const auto Forward = battle::Forward(Deployed->pose.yaw);
+                        const auto Difference = Deployed->slots[0].position - Deployed->slots[1].position;
+                        TestTrue(TEXT("Orc front rank has visible offsets along its direction of travel"),
+                            std::abs(battle::Dot(Forward, Difference)) > .05f);
+                        TestEqual(TEXT("Orc formation is active in the actual battle world"),
+                            Deployed->formation.shape == battle::FormationShape::Avalanche, true);
+                    }
+                }
+            }
+            TestTrue(TEXT("The scenario exercises orc foot deployment"), OrcFootRegiments > 0);
+            for (const auto Totem : {School::Wolf, School::Tiger, School::Aurochs})
+            {
+                const auto Shaman = std::ranges::find(FactionScenario.officers, Totem, &battle::OfficerSpec::magic_school);
+                TestTrue(TEXT("An orc totem belongs to a shaman outside the circles"),
+                    Shaman != FactionScenario.officers.end() && !Shaman->magic_circle);
+            }
+        }
+        CheckCircle(FactionScenario, 1, GraveSchools);
+    }
+
+    const FString Directory = FPaths::ProjectSavedDir() / TEXT("MagicalMedievalTest");
+    const auto Items = RegimentGameModules::PlayablePresets(EraId, Directory);
+    TestNotNull(TEXT("The Copper Road bridge remains playable"),
+        Algo::FindBy(Items, MissionLargeCopperRoadBridgeId, &FMissionPresetListItem::Id));
+    TestNotNull(TEXT("The random encounter remains playable"),
+        Algo::FindBy(Items, MissionRandomEncounterId, &FMissionPresetListItem::Id));
+    for (const auto& Item : Items)
+    {
+        if (Item.Id != MissionLargeCopperRoadBridgeId && Item.Id != MissionRandomEncounterId)
+            continue;
+        TestFalse(TEXT("The mission is fictional"), Item.bHistorical);
+        FMissionPreset Preset;
+        FText Error;
+        if (!TestTrue(TEXT("The mission loads from the menu"),
+                RegimentGameModules::LoadPlayable(EraId, Directory, Item, Preset, Error)))
+            continue;
+        const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        TestTrue(TEXT("The mission creates a world"), bool(battle::CreateWorld(Scenario, 42)));
+        const int32 HumanTeam = Preset.Era.BlueFaction == TEXT("humans") ? 0 : 1;
+        CheckCircle(Scenario, HumanTeam, RoyalSchools);
+        CheckCircle(Scenario, 1 - HumanTeam, GraveSchools);
+        TestTrue(TEXT("The legions include skeletons eligible for resurrection"),
+            std::ranges::any_of(Scenario.units, &battle::UnitSpec::raiseable_skeleton));
+
+        const auto Warriors = std::ranges::count_if(Scenario.units, [](const auto& Unit) { return Unit.d20.has_value(); });
+        TestTrue(TEXT("Regiment troops carry their d20 profiles"), Warriors > 100);
+        if (Item.Id == MissionRandomEncounterId)
+            TestTrue(TEXT("A menu encounter has a seed"), Preset.EncounterSeed.IsSet());
+        else
+            TestTrue(TEXT("Veteran legion spearmen retain their parsed defense"),
+                std::ranges::any_of(Scenario.units, [](const auto& Unit)
+                {
+                    return Unit.regiment.value == MissionRegimentsPerTeam + 1 &&
+                        Unit.d20 && Unit.d20->defense == 16 && Unit.d20->attack_bonus == 5;
+                }));
+    }
+
+    TSet<uint8> Terrains;
+    TSet<uint8> PlayerSchools;
+    bool bSawFootCrossbows = false;
+    bool bSawMountedBows = false;
+    for (int32 Seed = 0; Seed < 3; ++Seed)
+    {
+        FMissionPreset A, B;
+        if (!TestTrue(TEXT("Every encounter variant loads by seed"),
+                RegimentMissionPresets::LoadEncounter(Seed, A) && RegimentMissionPresets::LoadEncounter(Seed, B)))
+            continue;
+        TestTrue(TEXT("The same seed selects the same variant"),
+            A.Briefing == B.Briefing && A.Terrain == B.Terrain && A.Field == B.Field);
+        TestTrue(TEXT("The encounter keeps its seed"), A.EncounterSeed && *A.EncounterSeed == Seed);
+        Terrains.Add(uint8(A.Terrain));
+        const auto Scenario = BuildPresetBattle(A, MakeMissionOpening(A), EMissionDeployment::AuthoredStart);
+        TestTrue(TEXT("Every encounter variant creates a world"), bool(battle::CreateWorld(Scenario, Seed)));
+        bSawFootCrossbows |= std::ranges::any_of(Scenario.units, [](const auto& Unit)
+        {
+            return Unit.cavalry == battle::CavalryClass::None && Unit.ranged_weapon == battle::RangedWeapon::Crossbow;
+        });
+        bSawMountedBows |= std::ranges::any_of(Scenario.units, [](const auto& Unit)
+        {
+            return Unit.cavalry == battle::CavalryClass::Light && Unit.ranged_weapon == battle::RangedWeapon::Bow;
+        });
+        for (const auto& Officer : Scenario.officers)
+        {
+            if (Officer.magic_school == battle::MagicSchool::None)
+                continue;
+            const auto Unit = std::ranges::find(Scenario.units, Officer.unit, &battle::UnitSpec::id);
+            const auto Regiment = Unit == Scenario.units.end() ? Scenario.regiments.end()
+                : std::ranges::find(Scenario.regiments, Unit->regiment, &battle::RegimentSpec::id);
+            if (Unit != Scenario.units.end() && (Regiment != Scenario.regiments.end()
+                ? Regiment->team == 0 : Unit->independent_team == 0))
+                PlayerSchools.Add(uint8(Officer.magic_school));
+        }
+    }
+    TestEqual(TEXT("The encounter varies the battlefield"), Terrains.Num(), 3);
+    TestTrue(TEXT("The stone walls encounter spawns human foot crossbowmen"), bSawFootCrossbows);
+    TestTrue(TEXT("The open encounter spawns light mounted bowmen"), bSawMountedBows);
+    TestTrue(TEXT("The player can command the legacy schools across seeded encounters"),
+        PlayerSchools.Contains(uint8(battle::MagicSchool::Fire)) &&
+        PlayerSchools.Contains(uint8(battle::MagicSchool::Nature)) &&
+        PlayerSchools.Contains(uint8(battle::MagicSchool::Grave)));
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFantasyFiguresMissionTest, "RegimentBattle.GameModules.FantasyFigures",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFantasyFiguresMissionTest::RunTest(const FString&)
+{
+    auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, FString());
+    const auto* Item = Algo::FindBy(Items, MissionFantasyFiguresId, &FMissionPresetListItem::Id);
+    if (!TestNotNull(TEXT("The figures mission appears in Magical Medieval"), Item))
+        return false;
+    FMissionPreset Preset;
+    FText Error;
+    if (!TestTrue(TEXT("The mission loads and passes validation"),
+            RegimentGameModules::LoadPlayable(MagicalMedievalEraId, FString(), *Item, Preset, Error) &&
+            RegimentMissionPresets::Validate(Preset, Error)))
+    {
+        AddError(Error.ToString());
+        return false;
+    }
+
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto Created = battle::CreateWorld(Scenario, 12);
+    if (!TestTrue(TEXT("The mission creates a valid BattleCore world"), bool(Created)))
+        return false;
+    const auto FindProfile = [&](FStringView Profile)
+    {
+        for (int32 Slot = 0; Slot < MissionRosterCapacity; ++Slot)
+            if (Preset.Roster[Slot].bEnabled && Preset.Roster[Slot].InfantryProfile == Profile)
+                return battle::RegimentId{uint64(Slot + 1)};
+        return battle::RegimentId{};
+    };
+    const auto FindDragon = [&](FStringView Profile) -> const battle::UnitSpec*
+    {
+        const auto Regiment = FindProfile(Profile);
+        const auto Figure = std::ranges::find_if(Scenario.units, [&](const auto& Unit)
+        {
+            return Unit.regiment == Regiment && Unit.ranged_weapon == battle::RangedWeapon::Arcane;
+        });
+        return Regiment && Figure != Scenario.units.end() ? &*Figure : nullptr;
+    };
+    const auto* Fire = FindDragon(TEXT("fire_dragon"));
+    const auto* Ice = FindDragon(TEXT("ice_dragon"));
+    if (TestNotNull(TEXT("Fire dragon has a ranged breath attack"), Fire) &&
+        TestNotNull(TEXT("Ice dragon has a ranged breath attack"), Ice))
+    {
+        TestTrue(TEXT("Ice dragon is faster on the ground"), Ice->speed > Fire->speed);
+        TestTrue(TEXT("Fire dragon has defense 16 and Ice dragon 14"),
+            Fire->d20 && Ice->d20 && Fire->d20->defense == 16 && Ice->d20->defense == 14);
+        TestTrue(TEXT("Each dragon has six breaths and Ice breath reaches farther"),
+            Fire->ammunition == 6 && Ice->ammunition == 6 && Fire->ranged_attack && Ice->ranged_attack &&
+            Ice->ranged_attack->range > Fire->ranged_attack->range);
+        for (const auto* Dragon : {Fire, Ice})
+        {
+            const auto* Carrier = battle::FindRegiment(Created.value, Dragon->regiment);
+            TestTrue(TEXT("The dragon uses a flying single-figure carrier"),
+                Carrier && Carrier->flight_capable && Carrier->units.size() == 1);
+        }
+        TestTrue(TEXT("Breaths have distinct range and power"),
+            Fire->ranged_attack && Ice->ranged_attack && Fire->ranged_attack->range != Ice->ranged_attack->range &&
+            Fire->ranged_attack->damage != Ice->ranged_attack->damage);
+        auto World = Created.value;
+        const battle::FlatNavigationService Navigation;
+        bool bFireLaunched = false;
+        bool bIceLaunched = false;
+        for (int32 Tick = 0; Tick < 180 && World.outcome == battle::BattleOutcome::Running &&
+            !(bFireLaunched && bIceLaunched); ++Tick)
+        {
+            if (!TestTrue(TEXT("The figures mission advances"), bool(battle::Step(World, {}, {}, Navigation))))
+                break;
+            for (const auto& Event : World.events)
+            {
+                if (Event.kind == battle::EventKind::AttackLaunched && Event.projectile)
+                {
+                    bFireLaunched |= Event.source == Fire->id;
+                    bIceLaunched |= Event.source == Ice->id;
+                }
+            }
+        }
+        TestTrue(TEXT("The fire dragon uses its breath in the mission"), bFireLaunched);
+        TestTrue(TEXT("The ice dragon uses its breath in the mission"), bIceLaunched);
+    }
+    for (const TCHAR* Profile : {TEXT("berserker_dual_swords"), TEXT("berserker_sword_shield"), TEXT("berserker_dual_axes"),
+        TEXT("berserker_axe_shield"), TEXT("berserker_greatsword")})
+    {
+        const auto* Carrier = battle::FindRegiment(Created.value, FindProfile(Profile));
+        TestTrue(FString(Profile) + TEXT(" deploys alone"),
+            Carrier && Carrier->units.size() == 1 && !battle::Commander(Created.value, Carrier->id));
+    }
+    TSet<FString> BallistaFactions;
+    int32 LizardCount = 0;
+    for (const auto& Unit : Scenario.units)
+    {
+        if (Unit.platform == battle::BattlePlatform::Ballista && Unit.regiment)
+        {
+            const int32 Slot = int32(Unit.regiment.value - 1);
+            const auto& Entry = Preset.Roster[Slot];
+            BallistaFactions.Add(!Entry.FactionOverride.IsEmpty() ? Entry.FactionOverride :
+                MissionTeam(Slot) == 0 ? Preset.Era.BlueFaction : Preset.Era.OrangeFaction);
+        }
+        if (Unit.platform == battle::BattlePlatform::Catapult && Unit.archer)
+        {
+            ++LizardCount;
+            const auto* Carrier = battle::FindRegiment(Created.value, Unit.regiment);
+            TestTrue(TEXT("The orc siege lizard has no crew or regiment commander"),
+                Carrier && Carrier->units.size() == 1 && !battle::Commander(Created.value, Carrier->id));
+        }
+    }
+    TestEqual(TEXT("The three allowed factions can deploy their ballistas together"), BallistaFactions.Num(), 3);
+    TestFalse(TEXT("No orc ballista is deployed"), BallistaFactions.Contains(TEXT("orcs")));
+    TestEqual(TEXT("The rock-throwing siege lizard is deployed"), LizardCount, 1);
+    TestTrue(TEXT("The elf sorceress brings the flying skiff"), std::ranges::any_of(Scenario.units,
+        [](const auto& Unit) { return Unit.time_skiff; }));
+    TestTrue(TEXT("The enemy commander belongs to the orc chief's faction"), Preset.Era.OrangeFaction == TEXT("orcs"));
+    if (Scenario.command_setup)
+    {
+        const auto& Hierarchy = Scenario.command_setup->hierarchy;
+        const auto Army = std::ranges::find_if(Hierarchy.nodes, [](const auto& Node)
+            { return Node.level == battle::command::Level::Army && Node.team == 1; });
+        if (TestTrue(TEXT("Orcs have an army commander"), Army != Hierarchy.nodes.end()))
+        {
+            TestTrue(TEXT("The orc chief deploys without army staff"),
+                std::ranges::none_of(Hierarchy.support, [&](const auto& Assignment) { return Assignment.command == Army->id; }));
+        }
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenTimeScoutTest, "RegimentBattle.GameModules.ElvenTimeScout",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElvenTimeScoutTest::RunTest(const FString&)
+{
+    auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, FString());
+    const auto* Item = Algo::FindBy(Items, MissionElvenTimeScoutId, &FMissionPresetListItem::Id);
+    if (!TestNotNull(TEXT("The elven patrol is selectable in Magical Medieval"), Item))
+        return false;
+    FMissionPreset Preset;
+    FText Error;
+    if (!TestTrue(TEXT("The patrol loads through the module menu"),
+            RegimentGameModules::LoadPlayable(MagicalMedievalEraId, FString(), *Item, Preset, Error)))
+        return false;
+    TestTrue(TEXT("The patrol passes preset validation"), RegimentMissionPresets::Validate(Preset, Error));
+
+    for (bool bSkiff : {false, true})
+    {
+        if (bSkiff)
+            Preset.Era.TimeLoadouts[0] = {12, battle::TimeRing::Area, true};
+        const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+        const auto IsSorceress = [](const auto& Officer) { return Officer.magic_school == battle::MagicSchool::Time; };
+        TestEqual(TEXT("Exactly one Time caster is deployed"), int32(std::ranges::count_if(Scenario.officers, IsSorceress)), 1);
+        const auto Officer = std::ranges::find_if(Scenario.officers, IsSorceress);
+        if (Officer == Scenario.officers.end())
+            return false;
+        TestFalse(TEXT("The sorceress has no magic circle"), Officer->magic_circle);
+        TestEqual(TEXT("The sorceress brings the configured crystal stock"), int32(Officer->time_mana_crystals), bSkiff ? 12 : 30);
+        TestTrue(TEXT("The sorceress wears the configured ring"),
+            Officer->time_ring == (bSkiff ? battle::TimeRing::Area : battle::TimeRing::Range));
+        auto Created = battle::CreateWorld(Scenario, 12);
+        if (!TestTrue(TEXT("The patrol creates a valid world"), bool(Created)))
+            return false;
+        auto& World = Created.value;
+        const auto* Unit = battle::FindUnit(World, Officer->unit);
+        if (!TestNotNull(TEXT("The sorceress is present in the field"), Unit))
+            return false;
+        TestTrue(TEXT("The sorceress belongs to the player side and is independent"),
+            Unit->independent_team == 0 && !Unit->regiment);
+        TestTrue(TEXT("The skiff begins at the low flight setting, and the foot profile begins on the ground"),
+            Unit->time_skiff == bSkiff && Unit->pose.position.z == (bSkiff ? 1.f : 0.f) &&
+            Unit->speed == (bSkiff ? 16.f : 6.f));
+        TestTrue(TEXT("The sorceress has the authored hit, defense and resistance"),
+            Unit->d20 && *Unit->d20 == battle::D20Profile{8, 6, 14});
+        const auto UnitId = Unit->id;
+        const auto Picker = RegimentOfficerOrders::MagicPickerNode(UnitId);
+        const auto Picked = RegimentOfficerOrders::ResolvePickerUnit(World, Picker);
+        TestTrue(TEXT("The independent magic picker resolves the sorceress"), Picked == UnitId);
+        battle::Command Acquire;
+        Acquire.kind = battle::CommandKind::AcquireControl;
+        Acquire.unit = Picked;
+        const battle::CommandEnvelope Enter{World.tick, 1, Acquire};
+        const battle::FlatNavigationService Navigation;
+        if (!TestTrue(TEXT("The player can possess the sorceress"),
+                bool(battle::Step(World, {&Enter, 1}, {}, Navigation)) && World.controlled == UnitId))
+            return false;
+        TestEqual(TEXT("The Time school exposes all eight spells"), int32(battle::SpellsForSchool(battle::MagicSchool::Time).size()), 8);
+
+        const auto* Player = battle::FindUnit(World, UnitId);
+        auto Aim = Player->pose.position + battle::Forward(Player->pose.yaw) * 2.f;
+        Aim.z = 0.f;
+        const auto Boost = bSkiff ? battle::SpellBoost::AreaLength : battle::SpellBoost::Range;
+        const auto Spell = battle::SpellKind::BookTimeStasis;
+        const auto Target = RegimentTacticalSpellTarget(World, *Player, Spell, Aim, 1.f, 0, Boost, 1);
+        const auto Preview = battle::PreviewSpellCast(World, UnitId, Spell, Boost, 1);
+        TestTrue(TEXT("The configured ring can boost a normal aiming command"), Target.has_value() && Preview.boost_valid);
+        if (Target)
+        {
+            const battle::CommandEnvelope Cast{World.tick, 2, *Target};
+            TestTrue(TEXT("The battle processes the requested cast"), bool(battle::Step(World, {&Cast, 1}, {}, Navigation)));
+            const auto Pending = std::ranges::find(World.magic_casts, UnitId, &battle::MagicCastState::caster);
+            TestTrue(TEXT("Possessing the sorceress lets the player cast"),
+                Pending != World.magic_casts.end() && Pending->spell == Spell && Pending->due_tick > World.tick);
+        }
+
+        if (bSkiff)
+        {
+            uint64 Sequence = 3;
+            const auto Fly = [&](battle::FlightAltitude Altitude)
+            {
+                battle::Command Command;
+                Command.kind = battle::CommandKind::SetFlightAltitude;
+                Command.unit = UnitId;
+                Command.flight_altitude = Altitude;
+                const battle::CommandEnvelope Change{World.tick, Sequence++, Command};
+                return bool(battle::Step(World, {&Change, 1}, {}, Navigation));
+            };
+            TestTrue(TEXT("The skiff can ascend to six metres"),
+                Fly(battle::FlightAltitude::High) && battle::FindUnit(World, UnitId)->pose.position.z == 6.f);
+            TestTrue(TEXT("Changing altitude temporarily reduces top speed"),
+                battle::FindUnit(World, UnitId)->time_skiff_climb_until > World.tick);
+            const auto Restored = battle::Restore(battle::Capture(World));
+            TestTrue(TEXT("An airborne skiff restores at its current elevation"),
+                bool(Restored) && battle::StateHash(Restored.value) == battle::StateHash(World) &&
+                battle::FindUnit(Restored.value, UnitId)->pose.position.z == 6.f);
+            TestTrue(TEXT("The skiff cannot land"),
+                Fly(battle::FlightAltitude::Ground) && battle::FindUnit(World, UnitId)->pose.position.z == 6.f);
+            TestTrue(TEXT("The skiff can return to low flight"),
+                Fly(battle::FlightAltitude::Low) && battle::FindUnit(World, UnitId)->pose.position.z == 1.f);
+        }
+    }
+
+    Preset.Era.BlueFaction = TEXT("orcs");
+    const auto NonElven = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    TestFalse(TEXT("Changing the faction removes the Time caster"),
+        std::ranges::any_of(NonElven.officers, [](const auto& Officer) { return Officer.magic_school == battle::MagicSchool::Time; }));
     return !HasAnyErrors();
 }
 #endif

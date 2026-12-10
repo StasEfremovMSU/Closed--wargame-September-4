@@ -28,12 +28,17 @@
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SScaleBox.h"
 #include "Widgets/Layout/SSeparator.h"
+#include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
+#include "battle/Magic.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 #define LOCTEXT_NAMESPACE "RegimentBattleHud"
 
@@ -56,6 +61,10 @@ const FLinearColor Edge = FLinearColor(FColor::FromHex(TEXT("3A4B63")));
 const FLinearColor OfficerEdge = FLinearColor(FColor::FromHex(TEXT("4B5E78")));
 const FSlateRoundedBoxBrush Panel(FLinearColor(FColor::FromHex(TEXT("101725F5"))), 7.f, Edge, 1.f);
 const FSlateRoundedBoxBrush OfficerPanel(FLinearColor(FColor::FromHex(TEXT("141E2CF8"))), 7.f, OfficerEdge, 1.f);
+const FSlateRoundedBoxBrush MagicPanel(FLinearColor(FColor::FromHex(TEXT("211A2DF8"))), 7.f,
+    FLinearColor(FColor::FromHex(TEXT("816993"))), 1.f);
+const FLinearColor MagicInk = FLinearColor(FColor::FromHex(TEXT("E9C9FF")));
+const FLinearColor MagicControlTint(0.35f, 0.21f, 0.43f);
 const FSlateRoundedBoxBrush Track(FLinearColor(FColor::FromHex(TEXT("3A4C64"))), 2.f);
 const FSlateRoundedBoxBrush Fill(FLinearColor::White, 2.f);
 const FSlateRoundedBoxBrush KeyBackground(FLinearColor(FColor::FromHex(TEXT("192638"))), 3.f);
@@ -79,6 +88,12 @@ FText NoticeHeading(const FRegimentBattleNotice& Notice)
     const bool bOurs = Notice.Actor.Team == 0;
     switch (Notice.Kind)
     {
+        case ERegimentBattleNotice::SpellCasting:
+            return bOurs ? LOCTEXT("NoticeFriendlyCasting", "Союзный маг произносит заклинание")
+                         : LOCTEXT("NoticeEnemyCasting", "Вражеский маг произносит заклинание");
+        case ERegimentBattleNotice::SpellFlight:
+            return bOurs ? LOCTEXT("NoticeFriendlySpellFlight", "Союзное заклинание в полёте")
+                         : LOCTEXT("NoticeEnemySpellFlight", "Вражеское заклинание в полёте");
         case ERegimentBattleNotice::Flank:
             return bOurs ? LOCTEXT("NoticeFlankSuccess", "Фланговый удар удался")
                          : LOCTEXT("NoticeFlankReceived", "Удар по нашему флангу");
@@ -469,7 +484,7 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
             })
             [
                 MakeControl(LOCTEXT("PossessOfficer", "Вселиться в офицера"),
-                    LOCTEXT("PossessOfficerHelp", "Приостановить бой и выбрать своего командира на поле (G)."),
+                    LOCTEXT("PossessOfficerHelp", "G — выбрать офицера на карте. Клавиша 1 по умолчанию выбирает командующего армией."),
                     220.f, FSlateColor(SelectedTint), FOnClicked::CreateLambda([Field]
                     {
                         if (auto* Battle = Field.Get())
@@ -501,10 +516,13 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
 TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field, ERegimentPlayerOrder Order,
     const FText& Key, const FText& Label, const FText& Help)
 {
-    return SNew(SBox).HeightOverride(34.f)
+    const bool bPrimary = Order == ERegimentPlayerOrder::GeneralMainAttack;
+    return SNew(SBox).HeightOverride(bPrimary ? 38.f : 34.f)
         .Visibility_Lambda([Field, Order]
         {
             const auto* Battle = Field.Get();
+            if (OfficerState(Field).DragonTorsoLimit && Order != ERegimentPlayerOrder::Release)
+                return EVisibility::Collapsed;
             return Battle && Battle->IsOfficerOrderVisible(Order)
                 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
         })
@@ -512,7 +530,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
             SNew(SButton)
             .ButtonStyle(&ControlStyle())
             .IsFocusable(false)
-            .ButtonColorAndOpacity_Lambda([Field, Order]() -> FSlateColor
+            .ButtonColorAndOpacity_Lambda([Field, Order, bPrimary]() -> FSlateColor
             {
                 const auto& State = OfficerState(Field);
                 const bool bActiveFollow = (Order == ERegimentPlayerOrder::Follow &&
@@ -525,7 +543,8 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     State.FireMode == Order;
                 const bool bActiveBatteryMode = Order == (State.bBatteryLimbered
                     ? ERegimentPlayerOrder::LimberBattery : ERegimentPlayerOrder::DeployBattery);
-                return bActiveFollow || bActiveRank || bActiveFireMode || bActiveBatteryMode ||
+                const bool bActiveFlightMode = State.bFlightCapable && Order == State.FlightOrder;
+                return bPrimary || bActiveFollow || bActiveRank || bActiveFireMode || bActiveBatteryMode || bActiveFlightMode ||
                     (RegimentSpecialFormationBit(Order) & State.ActiveSpecialFormation)
                     ? SelectedTint : OfficerControlTint;
             })
@@ -545,8 +564,10 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     return State.bNearbyWallPost;
                 if (Order == ERegimentPlayerOrder::ReinforceWall)
                     return State.bCanReinforceWall;
-                if (Order == ERegimentPlayerOrder::AscendFortress || Order == ERegimentPlayerOrder::DescendFortress)
-                    return State.bCanUseLadder;
+                if (Order == ERegimentPlayerOrder::AscendFortress)
+                    return State.bCanAscendFortress;
+                if (Order == ERegimentPlayerOrder::DescendFortress)
+                    return State.bCanDescendFortress;
                 if (Order == ERegimentPlayerOrder::ClaimSiegeLadder)
                     return State.bCanClaimLadder;
                 if (Order == ERegimentPlayerOrder::RaiseSiegeLadder)
@@ -567,6 +588,8 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                         if (Bindings.Key(ERegimentOfficerInputAction(Action)) == EKeys::Zero)
                             return FText::Format(LOCTEXT("FireTargetSharedKeyHelp",
                                 "{0}\nКлавиша 0 отдаёт приказ, когда открыта панель Tab, и сохраняет личное действие при закрытой панели."), Help);
+                    return FText::Format(LOCTEXT("FireTargetOfficerHotkeyHelp",
+                        "{0}\nВ панели приказов (Tab) клавиша 0 отдаёт приказ «Огонь по цели»."), Help);
                 }
                 return Help;
             })
@@ -600,7 +623,7 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                         return Order == ERegimentPlayerOrder::Pace ? OfficerState(Field).Pace : Label;
                     })
                     .ColorAndOpacity(Ink)
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+                    .Font(FCoreStyle::GetDefaultFontStyle(bPrimary ? "Bold" : "Regular", 14))
                     .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
                 ]
             ]
@@ -694,7 +717,11 @@ TSharedRef<SWidget> MakeOfficerControlMenu(TWeakObjectPtr<ARegimentBattleField> 
                         .Text(LOCTEXT("ResetPersonalControls", "Сбросить"))
                         .OnClicked_Lambda([Notice, Field]
                         {
-                            RegimentOfficerSettings() = FRegimentOfficerSettings{};
+                            auto& Settings = RegimentOfficerSettings();
+                            const bool bManualPower = Settings.ManualPowerRing();
+                            const bool bDeathApproach = Settings.DeathRingApproach();
+                            Settings = FRegimentOfficerSettings{};
+                            Settings.SetMagicCircleAutomation(bManualPower, bDeathApproach);
                             if (auto* Battle = Field.Get())
                                 Battle->SetStationaryThreatFacing(true);
                             else
@@ -907,12 +934,44 @@ TSharedRef<SWidget> MakeOfficerOrderFeedback(TWeakObjectPtr<ARegimentBattleField
         .AutoWrapText(true);
 }
 
-TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field)
+TSharedRef<SWidget> MakeStaffOrderReceipt(TWeakObjectPtr<ARegimentBattleField> Field, bool bSummary)
+{
+    return SNew(STextBlock)
+        .Visibility_Lambda([Field]
+        {
+            return OfficerState(Field).StaffOrderStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+        })
+        .Text_Lambda([Field, bSummary]
+        {
+            const auto& Receipt = OfficerState(Field).StaffOrderStatus;
+            if (!bSummary)
+                return Receipt;
+            const FString Text = Receipt.ToString();
+            const int32 FirstBreak = Text.Find(TEXT("\n"));
+            const int32 SecondBreak = FirstBreak == INDEX_NONE ? INDEX_NONE :
+                Text.Find(TEXT("\n"), ESearchCase::CaseSensitive, ESearchDir::FromStart, FirstBreak + 1);
+            return SecondBreak == INDEX_NONE ? Receipt : FText::FromString(Text.Left(SecondBreak));
+        })
+        .ToolTipText_Lambda([Field] { return OfficerState(Field).StaffOrderStatus; })
+        .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+        .AutoWrapText(!bSummary).OverflowPolicy(ETextOverflowPolicy::Ellipsis);
+}
+
+bool IsArmyOfficer(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    return OfficerState(Field).CommandTier == 3;
+}
+
+TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field, bool bArmy)
 {
     using O = ERegimentPlayerOrder;
     auto Regiment = SNew(SVerticalBox);
     auto Fortress = SNew(SVerticalBox);
     auto Higher = SNew(SVerticalBox);
+    auto MainAttack = SNew(SVerticalBox);
+    auto Army = SNew(SVerticalBox);
+    auto GeneralGroups = SNew(SVerticalBox);
+    auto Support = SNew(SVerticalBox);
     auto Formation = SNew(SVerticalBox);
     auto Fire = SNew(SVerticalBox);
     auto Battery = SNew(SVerticalBox);
@@ -927,12 +986,12 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         ];
     };
 
-    AddOrder(Fortress, O::AscendFortress, FText::GetEmpty(),
-        LOCTEXT("AscendFortressLabel", "Подняться на стену"),
-        LOCTEXT("AscendFortressHelp", "Пеший офицер поднимается со двора по ближайшей лестнице за 2 секунды боя."));
-    AddOrder(Fortress, O::DescendFortress, FText::GetEmpty(),
-        LOCTEXT("DescendFortressLabel", "Спуститься во двор"),
-        LOCTEXT("DescendFortressHelp", "Подойдите к верхней площадке внутренней лестницы."));
+    AddOrder(Fortress, O::AscendFortress, FText::FromString(TEXT("L")),
+        LOCTEXT("AscendFortressLabel", "Подняться выше"),
+        LOCTEXT("AscendFortressHelp", "Пеший офицер поднимается по ближайшей лестнице за 2 секунды боя."));
+    AddOrder(Fortress, O::DescendFortress, FText::FromString(TEXT("Shift+L")),
+        LOCTEXT("DescendFortressLabel", "Спуститься ниже"),
+        LOCTEXT("DescendFortressHelp", "Подойдите к верхней площадке лестницы."));
     AddOrder(Fortress, O::NextWallPost, FText::GetEmpty(),
         LOCTEXT("FortressNextPostLabel", "Выбрать пост на стене"),
         LOCTEXT("FortressNextPostHelp", "Переключает между постами в радиусе сигнала. Знаменосец и музыкант увеличивают радиус."));
@@ -953,7 +1012,8 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("SiegeStrikeGateHelp", "Подведите таран к воротам. Расчёт будет бить, пока держатся ворота."));
     AddOrder(Fortress, O::AttackSiegeSegment, FText::GetEmpty(),
         LOCTEXT("SiegeBombard", "Обстрелять стену или ворота"),
-        LOCTEXT("SiegeBombardHelp", "Укажите ворота или один из участков стены для катапульт выбранной батареи."));
+        LOCTEXT("SiegeBombardHelp", "Укажите ворота или участок стены. Наведите указатель, чтобы проверить дальность. "
+            "Клавиша M перемещает батарею, 0 назначает вражеский полк новой целью."));
     Fortress->AddSlot().AutoHeight().Padding(0, 3, 0, 0)
     [
         SNew(STextBlock)
@@ -1029,29 +1089,30 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Higher, O::GroupAttackNearest, FText::GetEmpty(),
         LOCTEXT("GroupAttackNearestLabel", "Атаковать ближайшего"), LOCTEXT("GroupAttackNearestHelp", "Быстрый приказ группе атаковать ближайшего известного противника."));
 
-    AddOrder(Higher, O::GeneralAdvanceLine, LOCTEXT("GeneralAdvanceLineKey", "H"),
+    AddOrder(MainAttack, O::GeneralMainAttack, FText::GetEmpty(),
+        LOCTEXT("GeneralMainAttackLabel", "Назначить главный удар"),
+        LOCTEXT("GeneralMainAttackHelp", "Поручите группе выбранного полка главный удар. После нажатия укажите вражеский полк."));
+    AddOrder(GeneralGroups, O::GeneralAdvanceLine, LOCTEXT("GeneralAdvanceLineKey", "H"),
         LOCTEXT("GeneralAdvanceLineLabel", "Группе выйти на рубеж"), LOCTEXT("GeneralAdvanceLineHelp", "Выберите полк нужной группы и укажите рубеж выдвижения."));
-    AddOrder(Higher, O::GeneralDefend, FText::GetEmpty(),
+    AddOrder(GeneralGroups, O::GeneralDefend, FText::GetEmpty(),
         LOCTEXT("GeneralDefendLabel", "Группе оборонять сектор"), LOCTEXT("GeneralDefendHelp", "Выберите группу и укажите центр её обороняемого сектора."));
-    AddOrder(Higher, O::GeneralMainAttack, FText::GetEmpty(),
-        LOCTEXT("GeneralMainAttackLabel", "Назначить главный удар"), LOCTEXT("GeneralMainAttackHelp", "Поручите выбранной группе главный удар по указанной цели."));
-    AddOrder(Higher, O::GeneralReinforce, FText::GetEmpty(),
+    AddOrder(Support, O::GeneralReinforce, FText::GetEmpty(),
         LOCTEXT("GeneralReinforceLabel", "Усилить участок резервом"),
         LOCTEXT("GeneralReinforceHelp", "Укажите союзный участок, который должна усилить выбранная резервная группа."));
-    AddOrder(Higher, O::GeneralWithdraw, FText::GetEmpty(),
+    AddOrder(GeneralGroups, O::GeneralWithdraw, FText::GetEmpty(),
         LOCTEXT("GeneralWithdrawLabel", "Группе отойти"), LOCTEXT("GeneralWithdrawHelp", "Выберите группу и укажите рубеж её отхода."));
-    AddOrder(Higher, O::GeneralAllAdvance, FText::GetEmpty(),
+    AddOrder(Army, O::GeneralAllAdvance, FText::GetEmpty(),
         LOCTEXT("GeneralAllAdvanceLabel", "Всем группам выдвинуться"), LOCTEXT("GeneralAllAdvanceHelp", "Задайте общий рубеж наступления для подчинённых групп."));
 
     AddOrder(Higher, O::GroupManeuver, LOCTEXT("GroupManeuverKey", "H"),
         LOCTEXT("GroupMoveButton", "Переместить группу строем"), LOCTEXT("GroupMoveHelp", "Переместить группу выбранного полка с сохранением интервалов."));
-    AddOrder(Higher, O::CommandHold, LOCTEXT("CommandHoldKey", "J"),
+    AddOrder(Army, O::CommandHold, LOCTEXT("CommandHoldKey", "J"),
         LOCTEXT("CommandHoldLabel", "Всем удерживать позиции"), LOCTEXT("CommandHoldHelp", "Приказ получают все полки в вашем подчинении."));
-    AddOrder(Higher, O::WingHold, LOCTEXT("WingHoldKey", "K"),
+    AddOrder(GeneralGroups, O::WingHold, LOCTEXT("WingHoldKey", "K"),
         LOCTEXT("WingHoldLabel", "Флангу удерживать позиции"), LOCTEXT("WingHoldHelp", "Приказ получает группа выбранного полка."));
-    AddOrder(Higher, O::StaffRetry, FText::GetEmpty(),
+    AddOrder(Support, O::StaffRetry, FText::GetEmpty(),
         LOCTEXT("StaffRetryLabel", "Повторить отправку"), LOCTEXT("StaffRetryHelp", "Повторно отправить приказ, доставка которого сорвалась."));
-    AddOrder(Higher, O::StaffRelease, FText::GetEmpty(),
+    AddOrder(Support, O::StaffRelease, FText::GetEmpty(),
         LOCTEXT("StaffReleaseLabel", "Передать задачу командиру"), LOCTEXT("StaffReleaseHelp", "Вернуть инициативу подчинённому командиру."));
 
     AddOrder(Formation, ERegimentPlayerOrder::Line, LOCTEXT("LineKey", "1"),
@@ -1073,6 +1134,9 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
     AddOrder(Formation, ERegimentPlayerOrder::OpenOrder, FText::GetEmpty(),
         LOCTEXT("OpenOrder", "Рассыпной строй"),
         LOCTEXT("OpenOrderHelp", "Стрелки увеличивают интервалы. Каждая шеренга может стрелять через свободные промежутки."));
+    AddOrder(Formation, ERegimentPlayerOrder::Avalanche, FText::GetEmpty(),
+        LOCTEXT("AvalancheOrder", "Лавина"),
+        LOCTEXT("AvalancheHelp", "Орки разворачиваются широкими шеренгами и оставляют промежутки между бойцами."));
     Formation->AddSlot().AutoHeight().Padding(0, 5, 0, 4)
     [
         SNew(STextBlock)
@@ -1102,6 +1166,12 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("RallyButton", "Собрать полк"), LOCTEXT("RallyHelp", "Привести полк в порядок и вернуть бойцов в строй."));
     AddOrder(Advanced, O::ResumeInitiative, FText::GetEmpty(),
         LOCTEXT("ResumeInitiativeButton", "Вернуть инициативу полку"), LOCTEXT("ResumeInitiativeHelp", "Передать тактические решения офицеру полка."));
+    AddOrder(Advanced, O::FlightGround, FText::GetEmpty(),
+        LOCTEXT("FlightGroundButton", "Пегасы · на землю"), LOCTEXT("FlightGroundHelp", "Сесть на свободную площадку для ближнего боя."));
+    AddOrder(Advanced, O::FlightLow, FText::GetEmpty(),
+        LOCTEXT("FlightLowButton", "Пегасы · малая высота (1 м)"), LOCTEXT("FlightLowHelp", "Лететь низко с обычными ограничениями местности."));
+    AddOrder(Advanced, O::FlightHigh, FText::GetEmpty(),
+        LOCTEXT("FlightHighButton", "Пегасы · большая высота (6 м)"), LOCTEXT("FlightHighHelp", "Перелетать над полками и низкими препятствиями."));
     AddOrder(Advanced, ERegimentPlayerOrder::Brace, LOCTEXT("BraceKey", "8"),
         LOCTEXT("BraceButton", "Приготовиться к атаке конницы"), LOCTEXT("BraceHelp", "Пехота останавливается и встречает конницу строем."));
     AddOrder(Advanced, ERegimentPlayerOrder::Pursue, LOCTEXT("PursueKey", "9"),
@@ -1128,6 +1198,58 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
         LOCTEXT("ReleaseOrder", "Вернуться к обзору"),
         LOCTEXT("ReleaseHelp", "Перейти к обзору поля и передать управление офицером ИИ."));
 
+    Support->AddSlot().AutoHeight().Padding(0, 3, 0, 5)
+    [
+        MakeStaffOrderReceipt(Field, false)
+    ];
+    Support->AddSlot().AutoHeight().Padding(0, 5, 0, 0)
+    [
+        SNew(SVerticalBox)
+        .Visibility_Lambda([Field]
+        {
+            return OfficerState(Field).AdjutantStatus.IsEmpty()
+                ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+        })
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(STextBlock).Text(LOCTEXT("AdjutantHeading", "Адъютанты"))
+            .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantStatus; })
+            .ColorAndOpacity(Ink).AutoWrapText(true)
+        ]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+        [
+            SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantDonor; })
+            .ColorAndOpacity(Muted).AutoWrapText(true)
+        ]
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+            .ButtonColorAndOpacity(FSlateColor(OfficerControlTint))
+            .ContentPadding(FMargin(9, 6))
+            .IsEnabled_Lambda([Field] { return OfficerState(Field).bCanRequestAdjutant; })
+            .ToolTipText(LOCTEXT("RequestAdjutantHelp",
+                "Один всадник покинет ближайший доступный полк и доберётся до штаба. Он ездит медленнее штатного адъютанта."))
+            .OnClicked_Lambda([Field]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->RequestArmyAdjutant();
+                return FReply::Handled();
+            })
+            [
+                SNew(STextBlock).Text(LOCTEXT("RequestAdjutant", "Запросить адъютанта")).ColorAndOpacity(Ink)
+            ]
+        ]
+    ];
+
+    const auto CanShowOrder = [Field](O Order)
+    {
+        const auto* Battle = Field.Get();
+        return Battle && Battle->IsOfficerOrderVisible(Order);
+    };
     const auto OptionalGroup = [](FText Title, const TSharedRef<SVerticalBox>& Content)
     {
         return SNew(SExpandableArea)
@@ -1143,9 +1265,10 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
 
     return SNew(SBox)
         .MaxDesiredWidth(OfficerPanelWidth)
-        .Visibility_Lambda([Field]
+        .Visibility_Lambda([Field, bArmy]
         {
-            return Field.IsValid() && Field->OfficerCommandsOpen() && OfficerState(Field).bActive
+            return Field.IsValid() && Field->OfficerCommandsOpen() && OfficerState(Field).bActive &&
+                bArmy == IsArmyOfficer(Field)
                 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
         })
         [
@@ -1191,12 +1314,39 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         const auto& State = OfficerState(Field);
                         return FText::Format(State.bTemporaryCommand
                             ? LOCTEXT("TemporaryRecipient", "{0} · без офицера")
-                            : LOCTEXT("SelectedRecipient", "Выбран · {0}"),
+                            : LOCTEXT("SelectedRecipient", "Выбранный полк · {0}"),
                             ShortFriendlyRegimentName(Field, State.Regiment));
                     })
                     .ToolTipText_Lambda([Field] { return OfficerState(Field).CommandScope; })
                     .ColorAndOpacity(Blue).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                     .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    SNew(STextBlock)
+                    .Visibility_Lambda([Field]
+                    {
+                        const auto& State = OfficerState(Field);
+                        return State.CommandTier == 3 && !State.CommandScope.IsEmpty()
+                            ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                    })
+                    .Text_Lambda([Field] { return OfficerState(Field).CommandScope; })
+                    .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    SNew(SBox)
+                    .Visibility_Lambda([CanShowOrder]
+                    {
+                        return CanShowOrder(O::GeneralMainAttack)
+                            ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                    })
+                    [MainAttack]
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    MakeStaffOrderReceipt(Field, true)
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
                 [
@@ -1259,52 +1409,44 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
                             SNew(SBox)
-                            .Visibility_Lambda([Field]
+                            .Visibility_Lambda([CanShowOrder]
                             {
-                                return OfficerState(Field).bFortress
+                                return CanShowOrder(O::CommandHold)
                                     ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
-                            [MakeOfficerCommandGroup(LOCTEXT("FortressOrders", "Крепость"), Fortress)]
+                            [MakeOfficerCommandGroup(LOCTEXT("ArmyWideOrders", "Всем подчинённым"), Army)]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
-                            SNew(SVerticalBox)
-                            .Visibility_Lambda([Field]
+                            SNew(SBox)
+                            .Visibility_Lambda([CanShowOrder]
                             {
-                                return OfficerState(Field).AdjutantStatus.IsEmpty()
-                                    ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+                                return CanShowOrder(O::GeneralAdvanceLine)
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
-                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                            [OptionalGroup(LOCTEXT("SelectedGroupOrders", "Группе выбранного полка"), GeneralGroups)]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 8)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([CanShowOrder]
+                            {
+                                return CanShowOrder(O::GroupLine)
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [OptionalGroup(LOCTEXT("HigherOrders", "Задачи подчинённым"), Higher)]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 8)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([Field, CanShowOrder]
+                            {
+                                return CanShowOrder(O::StaffRetry) || !OfficerState(Field).AdjutantStatus.IsEmpty()
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
                             [
-                                SNew(STextBlock).Text(LOCTEXT("AdjutantHeading", "Адъютанты"))
-                                .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
-                            ]
-                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-                            [
-                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantStatus; })
-                                .ColorAndOpacity(Ink).AutoWrapText(true)
-                            ]
-                            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
-                            [
-                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).AdjutantDonor; })
-                                .ColorAndOpacity(Muted).AutoWrapText(true)
-                            ]
-                            + SVerticalBox::Slot().AutoHeight()
-                            [
-                                SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
-                                .ButtonColorAndOpacity(FSlateColor(OfficerControlTint))
-                                .ContentPadding(FMargin(9, 6))
-                                .IsEnabled_Lambda([Field] { return OfficerState(Field).bCanRequestAdjutant; })
-                                .ToolTipText(LOCTEXT("RequestAdjutantHelp",
-                                    "Один всадник покинет ближайший доступный полк и доберётся до штаба. Он ездит медленнее штатного адъютанта."))
-                                .OnClicked_Lambda([Field]
-                                {
-                                    if (auto* Battle = Field.Get()) Battle->RequestArmyAdjutant();
-                                    return FReply::Handled();
-                                })
-                                [
-                                    SNew(STextBlock).Text(LOCTEXT("RequestAdjutant", "Запросить адъютанта")).ColorAndOpacity(Ink)
-                                ]
+                                OptionalGroup(bArmy ? LOCTEXT("CommandSupportOrders", "Резерв и доставка приказов")
+                                    : LOCTEXT("GroupDispatchOrders", "Доставка приказов"), Support)
                             ]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
@@ -1312,25 +1454,10 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                             SNew(SBox)
                             .Visibility_Lambda([Field]
                             {
-                                return OfficerState(Field).CommandTier >= 2 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                                return OfficerState(Field).bFortress
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
                             })
-                            [
-                                SNew(SVerticalBox)
-                                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 5)
-                                [
-                                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).StaffOrderStatus; })
-                                    .AutoWrapText(true).ColorAndOpacity(Brass)
-                                    .Visibility_Lambda([Field]
-                                    {
-                                        return OfficerState(Field).StaffOrderStatus.IsEmpty()
-                                            ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
-                                    })
-                                ]
-                                + SVerticalBox::Slot().AutoHeight()
-                                [
-                                    OptionalGroup(LOCTEXT("HigherOrders", "Задачи подчинённым"), Higher)
-                                ]
-                            ]
+                            [MakeOfficerCommandGroup(LOCTEXT("FortressOrders", "Крепость"), Fortress)]
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
@@ -1476,12 +1603,865 @@ TSharedRef<SWidget> MakePendingOfficerHud(TWeakObjectPtr<ARegimentBattleField> F
         ];
 }
 
+TSharedRef<SWidget> MakeMagicControl(TAttribute<FText> Label, TAttribute<FText> Tooltip, FOnClicked OnClicked)
+{
+    return SNew(SButton).ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(MagicControlTint)
+        .IsFocusable(false).ContentPadding(FMargin(9, 4)).HAlign(HAlign_Center)
+        .ToolTipText(Tooltip).OnClicked(MoveTemp(OnClicked))
+        [
+            SNew(STextBlock).Text(Label)
+            .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+        ];
+}
+
+class SRegimentMagicPicker final : public SCompoundWidget
+{
+public:
+    SLATE_BEGIN_ARGS(SRegimentMagicPicker) {}
+        SLATE_ARGUMENT(TWeakObjectPtr<ARegimentBattleField>, Field)
+    SLATE_END_ARGS()
+
+    void Construct(const FArguments& Args)
+    {
+        Field = Args._Field;
+        ChildSlot
+        [
+            SNew(SBox).WidthOverride(352.f)
+            [
+                SNew(SBorder).BorderImage(&MagicPanel).Padding(FMargin(12, 10))
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+                    [
+                        SNew(SHorizontalBox)
+                        + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                        [
+                            SNew(STextBlock).Text_Lambda([WeakField = Field]
+                            {
+                                return OfficerState(WeakField).MagicPickerTitle;
+                            })
+                            .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                            .Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top).Padding(6, 0, 0, 0)
+                        [
+                            SNew(SBox).Visibility_Lambda([WeakField = Field]
+                            {
+                                return OfficerState(WeakField).bMagicPickerCanGoBack
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [
+                                MakeMagicControl(LOCTEXT("MagicPickerBack", "Назад"),
+                                    LOCTEXT("MagicPickerBackHelp", "К списку школ магии"),
+                                    FOnClicked::CreateLambda([WeakField = Field]
+                                    {
+                                        if (auto* Battle = WeakField.Get())
+                                            Battle->BackMagicPicker();
+                                        return FReply::Handled();
+                                    }))
+                            ]
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top).Padding(6, 0, 0, 0)
+                        [
+                            MakeMagicControl(LOCTEXT("MagicPickerClose", "Закрыть"),
+                                LOCTEXT("MagicPickerCloseHelp", "Закрыть меню · Esc"),
+                                FOnClicked::CreateLambda([WeakField = Field]
+                                {
+                                    if (auto* Battle = WeakField.Get())
+                                        Battle->CloseMagicPicker();
+                                    return FReply::Handled();
+                                }))
+                        ]
+                    ]
+                    + SVerticalBox::Slot().FillHeight(1.f)
+                    [
+                        SNew(SBox).MaxDesiredHeight(248.f)
+                        [
+                            SAssignNew(Rows, SScrollBox).AllowOverscroll(EAllowOverscroll::No)
+                            .ScrollBarThickness(FVector2D(7.f, 7.f)).ScrollBarPadding(FMargin(6, 0, 0, 0))
+                        ]
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 7, 0, 0)
+                    [
+                        SNew(STextBlock).Text_Lambda([WeakField = Field]
+                        {
+                            return OfficerState(WeakField).MagicPicker == ERegimentMagicPicker::Schools
+                                ? LOCTEXT("MagicPickerSchoolHint", "Esc — закрыть")
+                                : LOCTEXT("MagicPickerAimHint", "Выберите заклинание, наведитесь и нажмите ЛКМ · Esc — отмена");
+                        })
+                        .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                        .Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                    ]
+                ]
+            ]
+        ];
+        RefreshRows();
+    }
+
+    void Tick(const FGeometry& Geometry, double CurrentTime, float DeltaTime) override
+    {
+        SCompoundWidget::Tick(Geometry, CurrentTime, DeltaTime);
+        RefreshRows();
+    }
+
+private:
+    void RefreshRows()
+    {
+        const auto& State = OfficerState(Field);
+        if (State.MagicPicker == ERegimentMagicPicker::Closed ||
+            (Revision.IsSet() && Revision.GetValue() == State.MagicPickerRevision))
+            return;
+
+        Revision = State.MagicPickerRevision;
+        Rows->ClearChildren();
+        Rows->ScrollToStart();
+        if (State.MagicPickerEntries.IsEmpty())
+        {
+            Rows->AddSlot().Padding(6, 7)
+            [
+                SNew(STextBlock).Text(State.MagicPicker == ERegimentMagicPicker::Recent
+                    ? LOCTEXT("MagicPickerRecentEmpty", "Здесь появятся применённые заклинания")
+                    : LOCTEXT("MagicPickerEmpty", "Нет доступных заклинаний"))
+                .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+            ];
+            return;
+        }
+
+        for (int32 Index = 0; Index < State.MagicPickerEntries.Num(); ++Index)
+        {
+            const auto& Entry = State.MagicPickerEntries[Index];
+            Rows->AddSlot().Padding(0, 0, 0, 3)
+            [
+                SNew(SButton).ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(MagicControlTint)
+                .IsFocusable(false).IsEnabled(Entry.bEnabled).ContentPadding(FMargin(9, 5)).HAlign(HAlign_Left)
+                .OnClicked_Lambda([WeakField = Field, Index, CurrentRevision = State.MagicPickerRevision]
+                {
+                    if (auto* Battle = WeakField.Get(); Battle &&
+                        OfficerState(WeakField).MagicPickerRevision == CurrentRevision)
+                        Battle->ChooseMagicPickerEntry(Index);
+                    return FReply::Handled();
+                })
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(STextBlock).Text(Entry.Name).AutoWrapText(true)
+                        .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(STextBlock).Text(Entry.Detail).AutoWrapText(true)
+                        .Visibility(Entry.Detail.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible)
+                        .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                    ]
+                ]
+            ];
+        }
+    }
+
+    TWeakObjectPtr<ARegimentBattleField> Field;
+    TSharedPtr<SScrollBox> Rows;
+    TOptional<uint32> Revision;
+};
+
+TSharedRef<SWidget> MakeMagicCastResult(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    const auto Read = [Field]
+    {
+        return Field.IsValid() ? Field->GetMagicCastResult() : FRegimentMagicCastResult{};
+    };
+    return SNew(SBorder).BorderImage(&MagicPanel).Padding(FMargin(18, 10))
+        .Visibility_Lambda([Read]
+        {
+            return Read().Title.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+        })
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
+            [
+                SNew(STextBlock).Text_Lambda([Read] { return Read().Title; })
+                .ColorAndOpacity_Lambda([Read]() -> FSlateColor
+                {
+                    return Read().bSucceeded ? FLinearColor(.58f, .93f, .75f) : Orange;
+                })
+                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 25))
+            ]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 3, 0, 0)
+            [
+                SNew(STextBlock).Text_Lambda([Read] { return Read().Roll; })
+                .Visibility_Lambda([Read]
+                {
+                    return Read().Roll.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                })
+                .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+            ]
+        ];
+}
+
+class SRegimentMagicCooldownOverlay final : public SLeafWidget
+{
+public:
+    SLATE_BEGIN_ARGS(SRegimentMagicCooldownOverlay) {}
+        SLATE_ARGUMENT(TWeakObjectPtr<ARegimentBattleField>, Field)
+    SLATE_END_ARGS()
+
+    void Construct(const FArguments& Args)
+    {
+        Field = Args._Field;
+        SetVisibility(EVisibility::HitTestInvisible);
+        ForceVolatile(true);
+    }
+
+    FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
+
+    int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
+        FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool) const override
+    {
+        const auto* Battle = Field.Get();
+        const auto* World = Battle ? Battle->GetWorld() : nullptr;
+        const auto* Controller = World ? World->GetFirstPlayerController() : nullptr;
+        if (!Controller)
+            return Layer;
+        TArray<FRegimentMagicCooldown, TInlineAllocator<16>> Cooldowns;
+        Battle->GatherMagicCooldowns(Cooldowns);
+        if (Cooldowns.IsEmpty())
+            return Layer;
+        int32 Width = 0, Height = 0;
+        Controller->GetViewportSize(Width, Height);
+        if (Width <= 0 || Height <= 0)
+            return Layer;
+        const FVector2D Size = Geometry.GetLocalSize();
+        const FVector2D Scale = Size / FVector2D(Width, Height);
+        constexpr double BarWidth = 34.;
+        for (const auto& Cooldown : Cooldowns)
+        {
+            FVector2D Screen;
+            if (!Controller->ProjectWorldLocationToScreen(Cooldown.Location, Screen, true) || Screen.ContainsNaN())
+                continue;
+            Screen *= Scale;
+            if (Screen.X < BarWidth || Screen.X > Size.X - BarWidth || Screen.Y < 8. || Screen.Y > Size.Y)
+                continue;
+            const FVector2D At = Screen - FVector2D(BarWidth / 2., 5.);
+            FSlateDrawElement::MakeBox(Elements, Layer,
+                Geometry.ToPaintGeometry(FVector2D(BarWidth, 5.), FSlateLayoutTransform(At)),
+                &Track, ESlateDrawEffect::None, FLinearColor(.05f, .1f, .18f, .95f));
+            if (Cooldown.Progress > 0.f)
+                FSlateDrawElement::MakeBox(Elements, Layer + 1,
+                    Geometry.ToPaintGeometry(FVector2D((BarWidth - 2.) * Cooldown.Progress, 3.),
+                        FSlateLayoutTransform(At + FVector2D(1., 1.))),
+                    &Fill, ESlateDrawEffect::None, Blue);
+        }
+        return Layer + 1;
+    }
+
+private:
+    TWeakObjectPtr<ARegimentBattleField> Field;
+};
+
+FText LanternReserveText(int32 Mana, int32 Capacity)
+{
+    if (Capacity <= 0)
+        return FText::GetEmpty();
+    return FText::Format(Capacity == 1 ? LOCTEXT("SoulLanternReserve", "Фонарь душ {0}/{1}")
+        : LOCTEXT("SoulLanternsReserve", "Фонари душ {0}/{1}"), FText::AsNumber(Mana), FText::AsNumber(Capacity));
+}
+
+FText ShamanManaText(int32 Mana)
+{
+    return FText::Format(LOCTEXT("ShamanPersonalMana", "Личная мана {0}"), FText::AsNumber(Mana));
+}
+
+FText ManaReserveText(const FRegimentFieldCard& Card)
+{
+    if (Card.bShaman)
+        return ShamanManaText(Card.Mana);
+    const auto Total = FText::Format(LOCTEXT("MagicManaReserve", "Мана {0}/{1}"),
+        FText::AsNumber(Card.Mana), FText::AsNumber(Card.ManaCap));
+    const auto Lanterns = LanternReserveText(Card.LanternMana, Card.LanternManaCap);
+    return Lanterns.IsEmpty() ? Total : FText::Format(LOCTEXT("ManaAndLanterns", "{0} · {1}"), Total, Lanterns);
+}
+
+TSharedRef<SWidget> MakeMagicManaPool(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    return SNew(SBorder).BorderImage(&MagicPanel).Padding(FMargin(12, 8))
+        .Visibility_Lambda([Field]
+        {
+            const auto& State = OfficerState(Field);
+            return State.bActive && State.bMage && State.ManaCap > 0 && !PendingOfficer(Field)
+                ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+        })
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& State = OfficerState(Field);
+                    return State.ManaCycleSeconds ? ShamanManaText(State.Mana) : State.ManaPoolName;
+                })
+                .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 2, 0, 1)
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& State = OfficerState(Field);
+                    if (State.ManaCycleSeconds)
+                        return FText::Format(LOCTEXT("ShamanManaCycle", "До следующего цикла · {0} с"),
+                            FText::AsNumber(*State.ManaCycleSeconds));
+                    return FText::Format(LOCTEXT("MagicManaFraction", "{0}/{1}"),
+                        FText::AsNumber(State.Mana), FText::AsNumber(State.ManaCap));
+                }).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 21))
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& State = OfficerState(Field);
+                    return LanternReserveText(State.LanternMana, State.LanternManaCap);
+                }).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                .Visibility_Lambda([Field]
+                {
+                    return OfficerState(Field).LanternManaCap > 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                })
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    return OfficerState(Field).MagicCircleStatus;
+                }).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                .Visibility_Lambda([Field]
+                {
+                    return OfficerState(Field).MagicCircleStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                })
+            ]
+        ];
+}
+
+TSharedRef<SWidget> MakeMagicBoostControl(TWeakObjectPtr<ARegimentBattleField> Field, battle::SpellBoost Boost)
+{
+    using battle::SpellBoost;
+    const bool bArea = Boost == SpellBoost::AreaLength || Boost == SpellBoost::AreaWidth;
+    return SNew(SButton).ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(MagicControlTint)
+        .IsFocusable(false).ContentPadding(FMargin(6, 3))
+        .ToolTipText(Boost == SpellBoost::Power ? LOCTEXT("PreparedBoostPowerHelp", "Усилить проверку заклинания")
+            : Boost == SpellBoost::Range ? LOCTEXT("PreparedBoostRangeHelp", "Увеличить дальность выбора цели")
+            : bArea ? LOCTEXT("PreparedBoostAreaHelp", "Перстень воплощения увеличивает площадь стазиса")
+                    : LOCTEXT("PreparedBoostResetHelp", "Вернуть базовую стоимость"))
+        .Visibility_Lambda([Field, Boost, bArea]
+        {
+            const auto& State = OfficerState(Field);
+            const bool bAvailable = Boost == SpellBoost::Power ? State.PreparedPowerMana > 0
+                : Boost == SpellBoost::Range ? State.PreparedRangeMana > 0
+                : bArea ? State.PreparedAreaMana > 0 : State.PreparedExtraMana > 0;
+            return bAvailable && !State.bChoosingMagicDestination ? EVisibility::Visible : EVisibility::Collapsed;
+        })
+        .IsEnabled_Lambda([Field, Boost]
+        {
+            const auto& State = OfficerState(Field);
+            switch (Boost)
+            {
+            case SpellBoost::Power: return State.bCanBoostPower;
+            case SpellBoost::Range: return State.bCanBoostRange;
+            case SpellBoost::AreaLength: return State.bCanBoostLength;
+            case SpellBoost::AreaWidth: return State.bCanBoostWidth;
+            default: return true;
+            }
+        })
+        .OnClicked_Lambda([Field, Boost]
+        {
+            if (auto* Battle = Field.Get())
+                Battle->AdjustPreparedMagicBoost(Boost);
+            return FReply::Handled();
+        })
+        [
+            SNew(STextBlock).Text_Lambda([Field, Boost]
+            {
+                const auto& State = OfficerState(Field);
+                if (Boost == SpellBoost::None)
+                    return LOCTEXT("PreparedBoostReset", "Сброс");
+                if (Boost == SpellBoost::AreaLength || Boost == SpellBoost::AreaWidth)
+                    return FText::Format(Boost == SpellBoost::AreaLength
+                        ? LOCTEXT("PreparedBoostLength", "Длина +6 м · {0} маны")
+                        : LOCTEXT("PreparedBoostWidth", "Ширина +2 м · {0} маны"),
+                        FText::AsNumber(State.PreparedAreaMana));
+                return FText::Format(Boost == SpellBoost::Power
+                    ? LOCTEXT("PreparedBoostPower", "Сила + · {0} маны")
+                    : LOCTEXT("PreparedBoostRange", "Дальность + · {0} маны"),
+                    FText::AsNumber(Boost == SpellBoost::Power ? State.PreparedPowerMana : State.PreparedRangeMana));
+            }).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 11))
+        ];
+}
+
+TSharedRef<SWidget> MakeTimeSpellOptions(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    using S = battle::SpellKind;
+    using O = battle::SpellOption;
+    const auto Options = SNew(SHorizontalBox);
+    const auto Add = [&](S Spell, O Option, const FText& Label)
+    {
+        Options->AddSlot().AutoWidth().Padding(0, 0, 4.f, 0)
+        [
+            SNew(SButton).ButtonStyle(&ControlStyle())
+            .IsFocusable(false).ContentPadding(FMargin(6, 3))
+            .Visibility_Lambda([Field, Spell]
+            {
+                return OfficerState(Field).PreparedSpellKind == Spell ? EVisibility::Visible : EVisibility::Collapsed;
+            })
+            .ButtonColorAndOpacity_Lambda([Field, Option]() -> FSlateColor
+            {
+                return OfficerState(Field).PreparedOption == Option ? SelectedTint : MagicControlTint;
+            })
+            .OnClicked_Lambda([Field, Option]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->ChoosePreparedTimeOption(Option);
+                return FReply::Handled();
+            })
+            [SNew(STextBlock).Text(Label).ColorAndOpacity(MagicInk)]
+        ];
+    };
+    Add(S::BookTimeLoop, O::TimeLoopMove, LOCTEXT("TimeLoopMoveOption", "Движение"));
+    Add(S::BookTimeLoop, O::TimeLoopRanged, LOCTEXT("TimeLoopRangedOption", "Выстрел"));
+    Add(S::BookTimeLoop, O::TimeLoopMelee, LOCTEXT("TimeLoopMeleeOption", "Удар"));
+    Add(S::BookTimeWinds, O::Default, LOCTEXT("TimeWindsMeleeOption", "Ослабить рукопашную"));
+    Add(S::BookTimeWinds, O::TimeWindsRanged, LOCTEXT("TimeWindsRangedOption", "Ослабить стрельбу"));
+    return Options;
+}
+
+TSharedRef<SWidget> MakeMagicAimOverlay(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    return SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+        + SVerticalBox::Slot().FillHeight(1.f).VAlign(VAlign_Bottom).HAlign(HAlign_Center).Padding(10, 10, 10, 48)
+        [
+            SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
+            + SOverlay::Slot()
+            [
+                SNew(SRegimentMagicPicker).Field(Field)
+                .Visibility_Lambda([Field]
+                {
+                    return OfficerState(Field).MagicPicker == ERegimentMagicPicker::Closed
+                        ? EVisibility::Collapsed : EVisibility::Visible;
+                })
+            ]
+            + SOverlay::Slot()
+            [
+                SNew(SBorder).BorderImage(&MagicPanel).Padding(FMargin(10, 5))
+                .OnMouseButtonDown_Lambda([](const FGeometry&, const FPointerEvent& Event)
+                {
+                    return Event.GetEffectingButton() == EKeys::LeftMouseButton
+                        ? FReply::Handled() : FReply::Unhandled();
+                })
+                .Visibility_Lambda([Field]
+                {
+                    const auto& State = OfficerState(Field);
+                    return State.MagicPicker == ERegimentMagicPicker::Closed && !State.PreparedMagic.IsEmpty()
+                        ? EVisibility::Visible : EVisibility::Collapsed;
+                })
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(STextBlock).Text_Lambda([Field]
+                        {
+                            const auto& State = OfficerState(Field);
+                            if (State.bChoosingMagicDirection)
+                                return FText::Format(LOCTEXT("PreparedMagicDirectionArrows", "{0} · ЛКМ — направление портала · стрелки — обзор · колесо — масштаб · Esc / ПКМ — отмена"),
+                                    State.PreparedMagic);
+                            return FText::Format(State.bChoosingMagicDestination
+                                ? LOCTEXT("PreparedMagicDestinationArrows", "{0} · ЛКМ — место назначения · стрелки — обзор · колесо — масштаб · Esc / ПКМ — отмена")
+                                : LOCTEXT("PreparedMagicMapArrows", "{0} · ЛКМ — выбрать цель · стрелки — обзор · колесо — масштаб · Esc / ПКМ — отмена"),
+                                State.PreparedMagic);
+                        })
+                        .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 1)
+                    [
+                        SNew(SHorizontalBox)
+                        + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
+                        [
+                            SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).PreparedMagicDetails; })
+                            .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 3, 0)
+                        [MakeMagicBoostControl(Field, battle::SpellBoost::Power)]
+                        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 3, 0)
+                        [MakeMagicBoostControl(Field, battle::SpellBoost::Range)]
+                        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 3, 0)
+                        [MakeMagicBoostControl(Field, battle::SpellBoost::AreaLength)]
+                        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 3, 0)
+                        [MakeMagicBoostControl(Field, battle::SpellBoost::AreaWidth)]
+                        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 3, 0)
+                        [MakeMagicBoostControl(Field, battle::SpellBoost::None)]
+                        + SHorizontalBox::Slot().AutoWidth()
+                        [
+                            SNew(SBox).Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).bCanCastOnSelf ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [
+                                MakeMagicControl(LOCTEXT("CastPreparedMagicOnSelf", "На себя"),
+                                    LOCTEXT("CastPreparedMagicOnSelfHint", "Выбрать мага этой школы целью"),
+                                    FOnClicked::CreateLambda([Field]
+                                    {
+                                        if (auto* Battle = Field.Get())
+                                            Battle->CastPreparedMagicOnSelf();
+                                        return FReply::Handled();
+                                    }))
+                            ]
+                        ]
+                    ]
+                    + SVerticalBox::Slot().AutoHeight()
+                    [MakeTimeSpellOptions(Field)]
+                ]
+            ]
+        ]
+        + SVerticalBox::Slot().FillHeight(1.f)[SNew(SSpacer)];
+}
+
+TSharedRef<SWidget> MakeSkiffAltitudeControls(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    const auto SkiffAltitude = [Field](ERegimentPlayerOrder Order, FText Label)
+    {
+        return SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+            .ButtonColorAndOpacity_Lambda([Field, Order]() -> FSlateColor
+            {
+                return OfficerState(Field).FlightOrder == Order ? SelectedTint : MagicControlTint;
+            })
+            .ToolTipText(LOCTEXT("SkiffAltitudeControlsHelp", "Tab — открыть курсор. Смена высоты временно снижает подвижность ладьи с 16 до 8."))
+            .OnClicked_Lambda([Field, Order]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->IssueOfficerOrder(Order);
+                return FReply::Handled();
+            })
+            [SNew(STextBlock).Text(Label).ColorAndOpacity(MagicInk).Justification(ETextJustify::Center)];
+    };
+    return SNew(SHorizontalBox)
+        .Visibility_Lambda([Field]
+        {
+            const auto& State = OfficerState(Field);
+            return State.bActive && State.bTimeSkiff && !PendingOfficer(Field)
+                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+        })
+        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4.f, 0)
+        [SkiffAltitude(ERegimentPlayerOrder::FlightLow, LOCTEXT("SkiffLowAltitudeHotkey", "Низко · 1 м\nPage Down"))]
+        + SHorizontalBox::Slot().AutoWidth()
+        [SkiffAltitude(ERegimentPlayerOrder::FlightHigh, LOCTEXT("SkiffHighAltitudeHotkey", "Высоко · 6 м\nPage Up"))];
+}
+
+TSharedRef<SWidget> MakeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    const auto TogglePicker = [Field](bool bRecent)
+    {
+        return MakeMagicControl(TAttribute<FText>::CreateLambda([Field, bRecent]
+            {
+                if (bRecent)
+                    return LOCTEXT("MagicRecentAction", "U · Недавние");
+                return OfficerState(Field).bTimeSpellBook ? LOCTEXT("TimeSpellsAction", "СКМ · Заклинания")
+                    : LOCTEXT("MagicSchoolsAction", "СКМ · Книга");
+            }),
+            TAttribute<FText>::CreateLambda([Field, bRecent]
+            {
+                if (bRecent)
+                    return LOCTEXT("MagicRecentHelp", "Недавно применённые заклинания · U");
+                return OfficerState(Field).bTimeSpellBook
+                    ? LOCTEXT("TimeSpellsHelp", "Заклинания Времени · средняя кнопка мыши")
+                    : LOCTEXT("MagicSchoolsHelp", "Открыть книгу заклинаний · средняя кнопка мыши");
+            }),
+            FOnClicked::CreateLambda([Field, bRecent]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->ToggleMagicPicker(bRecent);
+                return FReply::Handled();
+            }));
+    };
+    const auto SpellButton = [Field](int32 SpellIndex)
+    {
+        const auto FindSpell = [Field, SpellIndex]() -> const FRegimentMagicHudSpell*
+        {
+            const auto& State = OfficerState(Field);
+            const int32 Index = State.MagicPage * FRegimentOfficerHudState::SpellsPerPage + SpellIndex;
+            return State.MagicSpells.IsValidIndex(Index) ? &State.MagicSpells[Index] : nullptr;
+        };
+        return SNew(SButton)
+            .ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(MagicControlTint)
+            .IsFocusable(false).ContentPadding(FMargin(7, 3)).HAlign(HAlign_Left)
+            .Visibility_Lambda([FindSpell]
+            {
+                return FindSpell() ? EVisibility::Visible : EVisibility::Collapsed;
+            })
+            .ToolTipText_Lambda([FindSpell, Field, SpellIndex]
+            {
+                const auto* Spell = FindSpell();
+                if (const auto* Battle = Field.Get(); Battle && Spell)
+                    return FText::Format(LOCTEXT("MagicTargetPreview", "{0}\n{1}"),
+                        Spell->Details, Battle->GetOfficerSpellTargetPreview(SpellIndex));
+                return FText::GetEmpty();
+            })
+            .OnClicked_Lambda([Field, SpellIndex]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->CastOfficerSpell(SpellIndex);
+                return FReply::Handled();
+            })
+            [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([FindSpell, SpellIndex]
+                    {
+                        const auto* Spell = FindSpell();
+                        if (!Spell)
+                            return FText::GetEmpty();
+                        const FKey Shortcut = ARegimentBattleField::OfficerSpellShortcut(SpellIndex);
+                        return Shortcut.IsValid()
+                            ? FText::Format(LOCTEXT("MagicSpellAction", "{0} · {1}"), Shortcut.GetDisplayName(), Spell->Name)
+                            : Spell->Name;
+                    })
+                    .AutoWrapText(true).ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([FindSpell]
+                    {
+                        const auto* Spell = FindSpell();
+                        if (!Spell)
+                            return FText::GetEmpty();
+                        return FText::Format(LOCTEXT("MagicSpellCost", "Сложность {0} · Цена {1} маны"),
+                            FText::AsNumber(Spell->Difficulty), FText::AsNumber(Spell->ManaCost));
+                    })
+                    .ColorAndOpacity_Lambda([FindSpell]() -> FSlateColor
+                    {
+                        const auto* Spell = FindSpell();
+                        return Spell && !Spell->bHasMana ? Orange : MagicInk;
+                    })
+                    .AutoWrapText(true).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                ]
+            ];
+    };
+    const auto TurnPage = [Field](int32 Delta)
+    {
+        return SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+            .Text(Delta < 0 ? LOCTEXT("MagicPrevArrow", "‹") : LOCTEXT("MagicNextArrow", "›"))
+            .ToolTipText_Lambda([Field, Delta]
+            {
+                if (OfficerState(Field).bTimeSkiff)
+                    return Delta < 0 ? LOCTEXT("SkiffMagicPrevPage", "Предыдущая страница")
+                                     : LOCTEXT("SkiffMagicNextPage", "Следующая страница");
+                return Delta < 0 ? LOCTEXT("MagicPrevPage", "Предыдущая страница · Page Up")
+                                 : LOCTEXT("MagicNextPage", "Следующая страница · Page Down");
+            })
+            .IsEnabled_Lambda([Field, Delta]
+            {
+                const auto& State = OfficerState(Field);
+                const int32 Page = State.MagicPage + Delta;
+                return Page >= 0 && Page < State.MagicPageCount;
+            })
+            .OnClicked_Lambda([Field, Delta]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->ChangeOfficerSpellPage(Delta);
+                return FReply::Handled();
+            });
+    };
+    return SNew(SBox).WidthOverride(308.f)
+        .Visibility_Lambda([Field]
+        {
+            return OfficerState(Field).bActive && OfficerState(Field).bMage && !PendingOfficer(Field)
+                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+        })
+        [
+            SNew(SBorder).BorderImage(&MagicPanel).Padding(FMargin(11, 8))
+            [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1.f)
+                    [
+                        SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicSchoolName; })
+                        .AutoWrapText(true).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth().Padding(8, 0, 0, 0)
+                    [
+                        SNew(STextBlock).Text_Lambda([Field]
+                        {
+                            return OfficerState(Field).MagicSchoolStatus;
+                        })
+                        .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicCircleStatus; })
+                    .Visibility_Lambda([Field]
+                    {
+                        return OfficerState(Field).MagicCircleStatus.IsEmpty()
+                            ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                    })
+                    .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 6)
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 4, 0)[TogglePicker(false)]
+                    + SHorizontalBox::Slot().FillWidth(1.f).Padding(4, 0, 0, 0)[TogglePicker(true)]
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                [
+                    SNew(SHorizontalBox)
+                    .Visibility_Lambda([Field] { return OfficerState(Field).MagicPageCount > 1
+                        ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
+                    + SHorizontalBox::Slot().AutoWidth()[TurnPage(-1)]
+                    + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Center).VAlign(VAlign_Center)
+                    [
+                        SNew(STextBlock).ColorAndOpacity(Ink).Text_Lambda([Field]
+                        {
+                            const auto& State = OfficerState(Field);
+                            return FText::Format(LOCTEXT("MagicPageCounter", "Страница {0} из {1}"),
+                                FText::AsNumber(State.MagicPage + 1), FText::AsNumber(State.MagicPageCount));
+                        })
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()[TurnPage(1)]
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)[SpellButton(0)]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)[SpellButton(1)]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)[SpellButton(2)]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicTarget; })
+                    .AutoWrapText(true).ColorAndOpacity(Ink)
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicActivity; })
+                    .AutoWrapText(true).ColorAndOpacity(MagicInk)
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).MagicRoll; })
+                    .Visibility_Lambda([Field]
+                    {
+                        return OfficerState(Field).MagicRoll.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                    })
+                    .AutoWrapText(true).ColorAndOpacity(Muted)
+                ]
+            ]
+        ];
+}
+
+TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    using O = ERegimentPlayerOrder;
+    const auto Wound = [Field](FText Label, int32 Zone, int32 Limit)
+    {
+        return SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f)
+            [SNew(STextBlock).Text(Label).ColorAndOpacity(Ink)]
+            + SHorizontalBox::Slot().AutoWidth().Padding(12, 0, 0, 0)
+            [
+                SNew(STextBlock).Text_Lambda([Field, Zone, Limit]
+                {
+                    const auto& State = OfficerState(Field);
+                    return FText::Format(LOCTEXT("DragonWoundCount", "{0} / {1}"),
+                        State.DragonWoundCounts[Zone], Limit > 0 ? Limit : State.DragonTorsoLimit);
+                })
+                .ColorAndOpacity_Lambda([Field, Zone]() -> FSlateColor
+                {
+                    return OfficerState(Field).DragonWoundCounts[Zone] > 0 ? Orange : Ink;
+                })
+            ];
+    };
+    const auto Altitude = [Field](O Order, FText Label)
+    {
+        return SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+            .Text(Label).ToolTipText(LOCTEXT("DragonAltitudeHelp", "Page Up / Page Down — высота. Tab — курсор."))
+            .IsEnabled_Lambda([Field, Order]
+            {
+                const auto* Battle = Field.Get();
+                return Battle && Battle->IsOfficerOrderVisible(Order);
+            })
+            .ButtonColorAndOpacity_Lambda([Field, Order]() -> FSlateColor
+            {
+                return OfficerState(Field).FlightOrder == Order ? SelectedTint : MagicControlTint;
+            })
+            .OnClicked_Lambda([Field, Order]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->IssueOfficerOrder(Order);
+                return FReply::Handled();
+            });
+    };
+    return SNew(SBox).WidthOverride(308.f)
+        .Visibility_Lambda([Field]
+        {
+            const auto& State = OfficerState(Field);
+            return State.bActive && State.DragonTorsoLimit && !PendingOfficer(Field)
+                ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+        })
+        [
+            SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(12, 9))
+            [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
+                [
+                    SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).Officer; })
+                    .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text(LOCTEXT("DragonWounds", "Раны по частям тела")).ColorAndOpacity(Muted)
+                ]
+                + SVerticalBox::Slot().AutoHeight()[Wound(LOCTEXT("DragonHead", "Голова"), 0, 1)]
+                + SVerticalBox::Slot().AutoHeight()[Wound(LOCTEXT("DragonTorso", "Туловище"), 1, 0)]
+                + SVerticalBox::Slot().AutoHeight()[Wound(LOCTEXT("DragonForelegs", "Передние лапы"), 2, 2)]
+                + SVerticalBox::Slot().AutoHeight()[Wound(LOCTEXT("DragonWings", "Крылья"), 3, 2)]
+                + SVerticalBox::Slot().AutoHeight()[Wound(LOCTEXT("DragonTail", "Хвост"), 4, 1)]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 4)
+                [
+                    SNew(STextBlock).Text_Lambda([Field]
+                    {
+                        const auto& State = OfficerState(Field);
+                        return FText::Format(LOCTEXT("DragonFlightAndBreath", "Высота {0} м · Дыхание {1} / {2}"),
+                            FText::AsNumber(FMath::RoundToFloat(State.DragonHeight * 10.f) / 10.f),
+                            State.DragonBreaths, State.DragonBreathCapacity);
+                    }).ColorAndOpacity(Ink)
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 4, 0)
+                    [Altitude(O::FlightGround, LOCTEXT("DragonLand", "Земля"))]
+                    + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 4, 0)
+                    [Altitude(O::FlightLow, LOCTEXT("DragonLow", "Низко"))]
+                    + SHorizontalBox::Slot().FillWidth(1.f)
+                    [Altitude(O::FlightHigh, LOCTEXT("DragonHigh", "Высоко"))]
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
+                [
+                    SNew(STextBlock).Text_Lambda([]
+                    {
+                        return FText::Format(LOCTEXT("DragonAttackControls",
+                            "{0} — когти вблизи, дыхание издали на малой высоте. Page Up / Page Down — высота."),
+                            OfficerKeyHint(ERegimentOfficerInputAction::Attack));
+                    }).AutoWrapText(true).ColorAndOpacity(Muted)
+                ]
+            ]
+        ];
+}
+
 TSharedRef<SWidget> MakeCompactOfficerHud(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     return SNew(SBox).WidthOverride(308.f)
         .Visibility_Lambda([Field]
         {
-            return Field.IsValid() && OfficerState(Field).bActive && !PendingOfficer(Field)
+            return Field.IsValid() && OfficerState(Field).bActive && !OfficerState(Field).DragonTorsoLimit &&
+                !PendingOfficer(Field)
                 ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
         })
         [
@@ -1605,7 +2585,7 @@ EVisibility OfficerCombatVisibility(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     const auto* Battle = Field.Get();
     return Battle && OfficerState(Field).bActive && !OfficerState(Field).bPlanning &&
-        !Battle->IsBattlePaused() && !Battle->OfficerCommandsOpen()
+        OfficerState(Field).PreparedMagic.IsEmpty() && !Battle->IsBattlePaused() && !Battle->OfficerCommandsOpen()
         ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
 }
 
@@ -1759,9 +2739,11 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
     const auto ActionPrompt = [Field](Action Item)
     {
         return SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(8, 6))
-            .Visibility_Lambda([Field]
+            .Visibility_Lambda([Field, Item]
             {
-                return OfficerState(Field).bFieldGunNearby ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                const auto& State = OfficerState(Field);
+                return State.DragonTorsoLimit || State.bFieldGunNearby || (Item == Action::Attack && !State.PreparedMagic.IsEmpty())
+                    ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
             })
             [
                 SNew(SHorizontalBox)
@@ -1961,8 +2943,13 @@ public:
                         ]
                         + SVerticalBox::Slot().AutoHeight().Padding(8, 10, 8, 0)
                         [
-                            SNew(STextBlock).Text(LOCTEXT("RegimentMapHelp", "Двойной щелчок по маркеру ведёт к полку"))
-                            .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                            SNew(STextBlock).Text_Lambda([this]
+                            {
+                                const auto* Card = FindCard(OverviewSelection());
+                                return Card && Card->bMagic
+                                    ? ManaReserveText(*Card)
+                                    : LOCTEXT("RegimentMapHelp", "Двойной щелчок по маркеру ведёт к полку");
+                            }).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                             .AutoWrapText(true)
                         ]
                     ]
@@ -2068,8 +3055,11 @@ private:
                                 .Text_Lambda([this]
                                 {
                                     const auto* Battle = Field.Get();
-                                    return Battle && Battle->GetCameraRegiment() == OverviewSelection()
-                                        ? LOCTEXT("ReleaseRegimentView", "Свободная камера")
+                                    const uint64 Selection = OverviewSelection();
+                                    if (Battle && Battle->GetCameraRegiment() == Selection)
+                                        return LOCTEXT("ReleaseRegimentView", "Свободная камера");
+                                    const auto* Card = FindCard(Selection);
+                                    return Card && Card->bMagic ? LOCTEXT("FollowMagicView", "Камера к магам")
                                         : LOCTEXT("FollowRegimentView", "Камера к полку");
                                 })
                                 .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
@@ -2085,6 +3075,10 @@ private:
         const auto* Card = FindCard(OverviewSelection());
         if (!Card)
             return FText::GetEmpty();
+        if (Card->bMagic)
+        {
+            return FText::Format(LOCTEXT("RosterMagicMembers", "В строю {0}/{1}"), Card->Living, Card->Starting);
+        }
         const auto Role = Card->bArtillery ? LOCTEXT("RosterArtillery", "Артиллерия")
             : Card->bMounted ? LOCTEXT("RosterCavalry", "Кавалерия") : LOCTEXT("RosterInfantry", "Пехота");
         const auto Summary = FText::Format(LOCTEXT("RegimentDetails", "{0} · Дух {1}% · Усталость {2}%\nВ строю {3}/{4}"),
@@ -2118,7 +3112,12 @@ private:
                 const auto* Card = FindCard(ReadTarget());
                 return Battle && Card && Card->bCanEnterOfficer && !Battle->IsCardOfficerQueued(Card->Id);
             })
-            .ToolTipText(LOCTEXT("CardOfficerTip", "Приостановить бой и открыть выбор с выделением командира этого полка."))
+            .ToolTipText_Lambda([this, ReadTarget]
+            {
+                const auto* Card = FindCard(ReadTarget());
+                return Card && Card->bMagic ? LOCTEXT("CardMageOfficerTip", "Перейти к управлению магом или кольцом.")
+                    : LOCTEXT("CardOfficerTip", "Приостановить бой и открыть выбор с выделением командира этого полка.");
+            })
             .OnClicked_Lambda([this, ReadTarget]
             {
                 if (auto* Battle = Field.Get())
@@ -2170,18 +3169,20 @@ private:
             })
             .OnClicked_Lambda([this, Id]
             {
-                if (auto* Battle = Field.Get())
-                    Battle->SelectRegimentCard(Id);
+                const auto* Card = FindCard(Id);
+                if (auto* Battle = Field.Get(); Battle && Card)
+                    Battle->SelectRegimentCard(Id, !bOfficerMode && Card->bMagic);
                 return FReply::Handled();
             })
             [
                 SNew(SHorizontalBox)
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
                 [
-                    SNew(SRegimentRoleIcon)
-                    .Artillery(Entry && Entry->bArtillery)
-                    .Mounted(Entry && Entry->bMounted)
-                    .Tint(Brass)
+                    Entry && Entry->bMagic
+                        ? StaticCastSharedRef<SWidget>(SNew(STextBlock).Text(LOCTEXT("RosterMagicIcon", "✦"))
+                            .ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 17)))
+                        : StaticCastSharedRef<SWidget>(SNew(SRegimentRoleIcon)
+                            .Artillery(Entry && Entry->bArtillery).Mounted(Entry && Entry->bMounted).Tint(Brass))
                 ]
                 + SHorizontalBox::Slot().FillWidth(1.f)
                 [
@@ -2317,7 +3318,7 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
             })
             [
                 MakeControl(LOCTEXT("OfficerCommandsPrompt", "Tab · Приказы"),
-                    LOCTEXT("OfficerCommandsPromptHelp", "Открыть приказы клавишей Tab"),
+                    LOCTEXT("OfficerCommandsPromptHelp", "В панели Tab цифры отдают приказы. Вне панели цифра выбирает назначенного офицера. Ctrl + цифра назначает текущего."),
                     156.f, FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]
                     {
                         if (auto* Battle = Field.Get())
@@ -2334,6 +3335,7 @@ TSharedRef<SWidget> MakeContextHint(TWeakObjectPtr<ARegimentBattleField> Field)
         .Visibility_Lambda([Field]
         {
             return Field.IsValid() && RegimentOfficerSettings().ShowContextHints() &&
+                !(IsArmyOfficer(Field) && Field->OfficerCommandsOpen()) &&
                 !OfficerState(Field).bPlanning && OfficerState(Field).ContextHint != ERegimentContextHint::None
                 ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
         })
@@ -2358,7 +3360,7 @@ TSharedRef<SWidget> MakeContextHint(TWeakObjectPtr<ARegimentBattleField> Field)
                         case ERegimentContextHint::Maneuver:
                             return LOCTEXT("ContextHintManeuver", "Полк стоит. Нажмите M, затем укажите новую позицию на земле.");
                         case ERegimentContextHint::Enemy:
-                            return LOCTEXT("ContextHintEnemy", "Впереди противник. Нажмите 4 для атаки врукопашную или Tab, чтобы открыть приказы.");
+                            return LOCTEXT("ContextHintEnemy", "Впереди противник. В панели приказов (Tab) нажмите 4 и щёлкните по полку противника.");
                         case ERegimentContextHint::OutsideSignal:
                             return Officer.SignalWarning;
                         default:
@@ -2689,19 +3691,40 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         [
             SNew(SHorizontalBox)
             .Visibility(EVisibility::SelfHitTestInvisible)
-            + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(0, 0, 8, 0)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)
             [
-                SNew(SOverlay)
-                + SOverlay::Slot()[MakeCompactOfficerHud(Field)]
-                + SOverlay::Slot()[MakePendingOfficerHud(Field)]
+                SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+                + SVerticalBox::Slot().FillHeight(1.f).HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(0, 0, 0, 6)
+                [
+                    MakeOfficerCommandSheet(Field, true)
+                ]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, 5)[MakeMageHud(Field)]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, 5)[MakeSkiffAltitudeControls(Field)]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
+                [
+                    SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
+                    + SOverlay::Slot()[MakeDragonHud(Field)]
+                    + SOverlay::Slot()[MakeCompactOfficerHud(Field)]
+                    + SOverlay::Slot()[MakePendingOfficerHud(Field)]
+                ]
             ]
-            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(8, 0, 0, 0)
             [
-                MakeOfficerCombatHints(Field)
-            ]
-            + SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(8, 0, 0, 0)
-            [
-                MakeOfficerCommandSheet(Field)
+                SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+                + SVerticalBox::Slot().FillHeight(1.f).HAlign(HAlign_Right).VAlign(VAlign_Top)
+                [
+                    MakeOfficerCommandSheet(Field, false)
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SScaleBox).Stretch(EStretch::ScaleToFitX).StretchDirection(EStretchDirection::DownOnly)
+                    .HAlign(HAlign_Right).VAlign(VAlign_Bottom).Visibility(EVisibility::SelfHitTestInvisible)
+                    [
+                        SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 0, 0, 6)[MakeMagicManaPool(Field)]
+                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[MakeOfficerCombatHints(Field)]
+                    ]
+                ]
             ]
         ]
         + SOverlay::Slot()
@@ -2852,15 +3875,50 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                         + SHorizontalBox::Slot().AutoWidth()
                         [
                             SNew(SBox).HeightOverride(36.f)
-                            [RegimentAudioSettings::MakeSettingsButton(World, &ControlStyle(), ControlTint, true)]
+                            [RegimentAudioSettings::MakeSettingsButton(World, &ControlStyle(), ControlTint, true, Field)]
                         ]
                     ]
                 ]
             ]
         ]
+        + SOverlay::Slot()[SNew(SRegimentMagicCooldownOverlay).Field(Field)]
+        + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(12, 108, 12, 0)
+        [
+            MakeMagicCastResult(Field)
+        ]
+        + SOverlay::Slot()[MakeMagicAimOverlay(Field)]
         ]
         + SOverlay::Slot()[SNew(SRegimentOfficerPicker).Field(Field)]
     ];
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSoulLanternHudTest, "Regiment.Battle.Magic.SoulLanternHud",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSoulLanternHudTest::RunTest(const FString& Parameters)
+{
+    FRegimentFieldCard Card;
+    Card.Mana = 20;
+    Card.ManaCap = 35;
+    Card.LanternMana = Card.LanternManaCap = 5;
+    const auto Full = ManaReserveText(Card).ToString();
+    TestTrue(TEXT("The map card shows the total and the five charged lanterns"),
+        Full.Contains(TEXT("20/35")) && Full.Contains(TEXT("5/5")));
+    Card.Mana = 15;
+    Card.LanternMana = 0;
+    TestTrue(TEXT("The map card retains the lantern row when all charges were spent"),
+        ManaReserveText(Card).ToString().Contains(TEXT("0/5")));
+    TestTrue(TEXT("A single member's mana panel shows one lantern"),
+        LanternReserveText(1, 1).ToString().Contains(TEXT("1/1")));
+    TestTrue(TEXT("Other schools have no lantern row"), LanternReserveText(0, 0).IsEmpty());
+    Card.bShaman = true;
+    Card.Mana = 6;
+    const auto ShamanReserve = ManaReserveText(Card).ToString();
+    TestTrue(TEXT("A totem shaman's card shows current personal mana without a capacity"),
+        ShamanReserve.Contains(TEXT("6")) && !ShamanReserve.Contains(TEXT("/")));
+    return true;
+}
+#endif
 
 #undef LOCTEXT_NAMESPACE

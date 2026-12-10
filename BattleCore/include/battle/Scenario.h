@@ -3,7 +3,10 @@
 #include "Terrain.h"
 #include "battle/command/Setup.h"
 namespace battle {
-enum class FormationShape : uint8_t { Rectangle, Wedge, Square, Testudo, Circle, OpenOrder };
+enum class FormationShape : uint8_t { Rectangle, Wedge, Square, Testudo, Circle, OpenOrder, Avalanche };
+constexpr bool HasStaggeredRanks(FormationShape shape) {
+    return shape == FormationShape::OpenOrder || shape == FormationShape::Avalanche;
+}
 struct FormationSpec {
     bool operator==(const FormationSpec &) const = default;
     uint32_t columns{5};
@@ -45,6 +48,11 @@ constexpr float SiegeTravelLimit(BattlePlatform platform, FieldGunClass field_gu
 constexpr bool IsElephant(BattlePlatform platform) {
     return platform == BattlePlatform::IndianElephant || platform == BattlePlatform::AfricanElephant;
 }
+struct D20Profile {
+    int32_t attack_bonus{}, defense{10};
+    int32_t magic_resistance{10};
+    bool operator==(const D20Profile &) const = default;
+};
 struct UnitSpec {
     bool operator==(const UnitSpec &) const = default;
     UnitId id{};
@@ -65,10 +73,20 @@ struct UnitSpec {
     FieldGunClass field_gun_class{};
     std::optional<WeaponSpec> ranged_attack{}; // Finite ammunition for a projectile weapon carried alongside a melee weapon.
     bool kneeling_fire{}; // Foot musket profiles trained to fire kneeling, including in formed ranks.
+    std::optional<D20Profile> d20;
+    bool raiseable_skeleton{};
+    bool time_skiff{};
+    uint8_t dragon_body_wound_limit{}; // Zero means ordinary health without a dragon wound table.
 };
 constexpr bool IsMountedBow(const UnitSpec &unit) {
     return unit.troop == UnitTroop::Mounted && unit.cavalry == CavalryClass::Light &&
            unit.platform == BattlePlatform::None && unit.ranged_weapon == RangedWeapon::Bow && unit.ranged_attack;
+}
+constexpr bool IsMountedArchery(const UnitSpec &unit) {
+    return IsMountedBow(unit) ||
+           (unit.troop == UnitTroop::Mounted && unit.cavalry == CavalryClass::Light &&
+            unit.platform == BattlePlatform::None && unit.ranged_weapon == RangedWeapon::Crossbow &&
+            unit.ranged_attack);
 }
 struct RegimentSpec {
     bool operator==(const RegimentSpec &) const = default;
@@ -84,6 +102,15 @@ struct RegimentSpec {
     float initial_fatigue{};
     bool loose_skirmish{};
     bool wall_detachment{};
+    bool siege_testudo{}; // AI infantry closes ranks against missiles on a fortress approach.
+    bool disallow_temporary_command{};
+    bool disallow_testudo{}; // This regiment has no training in the shielded formation.
+    bool requires_undead_leadership{};
+    bool center_command_ranks{};
+    bool flight_capable{};
+    bool autonomous_single_figure{}; // A single figure uses tactical AI without a regiment commander.
+    float initial_morale{1.f};
+    bool long_range_skirmish{}; // Bows use their reach and pull back from approaching melee.
 };
 struct OfficerSpec {
     bool operator==(const OfficerSpec &) const = default;
@@ -92,6 +119,11 @@ struct OfficerSpec {
     uint32_t role{1};
     float charisma{}, tactic_mind{}, lead_skill{}, lead_dist{};
     int32_t legacy_id{-1};
+    MagicSchool magic_school{MagicSchool::None};
+    bool magic_circle{};
+    bool simplification_medallion{};
+    uint8_t time_mana_crystals{};
+    TimeRing time_ring{};
 };
 struct Obstacle {
     float min_x{}, min_y{}, max_x{}, max_y{};
@@ -99,7 +131,7 @@ struct Obstacle {
     TerrainFeature feature{TerrainFeature::Barrier};
     bool operator==(const Obstacle &) const = default;
 };
-enum class SiegeSegmentKind : uint8_t { Wall, Gate };
+enum class SiegeSegmentKind : uint8_t { Wall, Gate, OuterGate };
 struct SiegeSegmentSpec {
     Obstacle bounds{};
     SiegeSegmentKind kind{};
@@ -124,6 +156,11 @@ struct Rules {
     bool formed_fire_on_skirmishers{};
     bool local_player_signals{};
     bool close_ranged_casualty_gaps{};
+    uint32_t magic_cycle_seconds{10};
+    bool reference_grave_mana{}; // Casualties generate mana for the Grave mage in the killer's regiment.
+    bool automatic_magic{};
+    std::optional<int32_t> manual_power_ring_team;
+    std::optional<int32_t> stationary_death_ring_team;
 };
 struct ScenarioObjective {
     bool operator==(const ScenarioObjective &) const = default;
@@ -136,6 +173,10 @@ struct SceneryCover {
     float radius{};
     bool Shelters(Vec3 occupant, Vec3 attacker) const;
 };
+inline constexpr std::size_t MaxSiegeMantlets = 16;
+inline constexpr float SiegeMantletHalfWidthM = 1.12f;
+inline constexpr float SiegeMantletBoardBaseM = .30f;
+inline constexpr float SiegeMantletBoardTopM = 2.26f;
 struct Scenario {
     uint32_t schema_version{1};
     std::vector<UnitSpec> units;
@@ -150,6 +191,7 @@ struct Scenario {
     std::vector<SceneryCover> skirmisher_cover;
     std::optional<MarchFortress> fortress;
     std::vector<SiegeSegmentSpec> siege_segments;
+    std::vector<Pose> siege_mantlets; // The plank face looks toward the incoming arrows.
 };
 Result<Scenario> ValidateScenario(Scenario input);
 } // namespace battle

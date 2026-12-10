@@ -4,6 +4,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
+#include "battle/FortressSiege.h"
 THIRD_PARTY_INCLUDES_END
 
 #define LOCTEXT_NAMESPACE "RegimentMissionProgress"
@@ -14,6 +15,7 @@ constexpr int32 ReserveOrderPriority = 120;
 constexpr battle::Tick DeliveryDelay = FRegimentBattlePlayback::StepsPerSecond;
 constexpr float ExitX = battle::MarchRiverHalfWidth + 2.f;
 constexpr battle::Tick HillHoldTicks = MissionHillHoldSeconds * FRegimentBattlePlayback::StepsPerSecond;
+constexpr uint64 RoutSurvivorRatio = 5; // Recoverable panic decides the battle at a fifth of the original force or less.
 
 uint64 HalfInitialStrength(const battle::RegimentState& Regiment)
 {
@@ -86,6 +88,7 @@ FText EventTime(TOptional<battle::Tick> Tick)
 FRegimentMissionProgress::FRegimentMissionProgress(const FMissionPreset& Preset, battle::World& World)
     : Objective(Preset.Objective), Terrain(Preset.Terrain)
 {
+    ScheduleReinforcements(Preset.Roster, World);
     if (Preset.Tutorial != ERegimentTutorial::None)
         Tutorial.Emplace(Preset.Tutorial, World);
     else if (Objective.Goal == EMissionGoal::Crossing)
@@ -147,6 +150,162 @@ FRegimentMissionProgress::FRegimentMissionProgress(const FMissionPreset& Preset,
     }
 }
 
+bool FRegimentMissionProgress::AwaitsReinforcement(battle::RegimentId Regiment) const
+{
+    return Reinforcements.ContainsByPredicate([Regiment](const auto& Entry) { return Entry.Regiment.id == Regiment; });
+}
+
+void FRegimentMissionProgress::ScheduleReinforcements(const FMissionRoster& Roster, battle::World& World)
+{
+    using namespace battle::command;
+    const auto Park = [&](battle::UnitId Id)
+    {
+        auto* Unit = battle::FindUnit(World, Id);
+        Unit->alive = false;
+        Unit->control = battle::ControlMode::Dead;
+    };
+    const auto Detach = [&](FReinforcement& Waiting, CommandNode& Node)
+    {
+        auto& State = *World.command_state;
+        auto& Hierarchy = State.hierarchy;
+        const auto Id = Node.id;
+        if (auto Parent = std::ranges::find(Hierarchy.nodes, Node.parent, &CommandNode::id);
+            Parent != Hierarchy.nodes.end())
+            std::erase(Parent->children, Id);
+        auto& Deferred = Waiting.Commands.emplace_back();
+        Deferred.Node = std::move(Node);
+        std::erase_if(Hierarchy.nodes, [Id](const auto& Item) { return Item.id == Id; });
+        if (auto Brain = std::ranges::find(State.nodes, Id, &NodeRuntime::node); Brain != State.nodes.end())
+        {
+            Deferred.Brain = std::move(*Brain);
+            State.nodes.erase(Brain);
+        }
+        std::erase_if(Hierarchy.support, [&](const auto& Support)
+        {
+            if (Support.command != Id)
+                return false;
+            Deferred.Support.push_back(Support);
+            return true;
+        });
+    };
+
+    for (auto& Regiment : World.regiments)
+    {
+        if (!Regiment.id || Regiment.id.value > MissionRosterCapacity || Regiment.wall_detachment)
+            continue;
+        const auto& Entry = Roster[int32(Regiment.id.value - 1)];
+        if (Entry.ArrivalSeconds <= 0)
+            continue;
+
+        auto& Waiting = Reinforcements.AddDefaulted_GetRef();
+        Waiting.Arrival = battle::Tick(Entry.ArrivalSeconds) * FRegimentBattlePlayback::StepsPerSecond;
+        Waiting.Regiment = Regiment;
+        // Keep units in the same slots as their scenario specs and presentation assets.
+        // Dead control excludes parked units from sensing and collisions without creating casualties.
+        for (const auto Id : Regiment.units)
+            Park(Id);
+        Regiment.units.clear();
+        Regiment.initial_count = 0;
+        if (World.command_state)
+        {
+            auto& Nodes = World.command_state->hierarchy.nodes;
+            auto Leaf = std::ranges::find(Nodes, Regiment.id, &CommandNode::regiment);
+            if (Leaf != Nodes.end())
+                Detach(Waiting, *Leaf);
+        }
+    }
+
+    // Staff for an otherwise empty group arrive with its first regiment.
+    if (!World.command_state || Reinforcements.IsEmpty())
+        return;
+    auto& Nodes = World.command_state->hierarchy.nodes;
+    for (size_t Index = Nodes.size(); Index-- > 0;)
+    {
+        auto& Group = Nodes[Index];
+        if (Group.level != Level::Group || !Group.children.empty())
+            continue;
+        FReinforcement* First = nullptr;
+        for (auto& Waiting : Reinforcements)
+            if (!Waiting.Commands.empty() && Waiting.Commands.front().Node.parent == Group.id &&
+                (!First || Waiting.Arrival < First->Arrival))
+                First = &Waiting;
+        if (!First)
+            continue;
+        if (const auto Officer = std::ranges::find(World.officers, Group.commander, &battle::OfficerSpec::id);
+            Officer != World.officers.end())
+        {
+            Park(Officer->unit);
+            First->Staff.Add(Officer->unit);
+        }
+        Detach(*First, Group);
+    }
+}
+
+void FRegimentMissionProgress::ActivateReinforcements(battle::World& World)
+{
+    using namespace battle::command;
+    LastArrivalStrength[0] = LastArrivalStrength[1] = 0;
+    const int32 Arrived = Reinforcements.RemoveAll([&](FReinforcement& Waiting)
+    {
+        if (World.tick < Waiting.Arrival)
+            return false;
+        const auto RegimentId = Waiting.Regiment.id;
+        // An order sent while the regiment was off the field cannot carry over.
+        std::erase_if(World.pending_orders, [&](const auto& Order) { return Order.recipient == RegimentId; });
+        const auto Deploy = [&](battle::UnitId Id)
+        {
+            auto* Unit = battle::FindUnit(World, Id);
+            Unit->alive = true;
+            Unit->control = battle::ControlMode::FormationControlled;
+        };
+        for (const auto Id : Waiting.Regiment.units)
+            Deploy(Id);
+        for (const auto Id : Waiting.Staff)
+            Deploy(Id);
+        LastArrivalStrength[Waiting.Regiment.team] += int32(Waiting.Regiment.units.size()) + Waiting.Staff.Num();
+        *battle::FindRegiment(World, RegimentId) = std::move(Waiting.Regiment);
+        if (World.command_state)
+        {
+            auto& State = *World.command_state;
+            auto& Hierarchy = State.hierarchy;
+            for (auto& Deferred : Waiting.Commands)
+            {
+                auto& Node = Deferred.Node;
+                if (auto Parent = std::ranges::find(Hierarchy.nodes, Node.parent, &CommandNode::id);
+                    Parent != Hierarchy.nodes.end())
+                {
+                    Parent->children.push_back(Node.id);
+                    if (auto Brain = std::ranges::find(State.nodes, Parent->id, &NodeRuntime::node);
+                        Brain != State.nodes.end())
+                        Brain->schedule.next_think_tick = World.tick;
+                }
+                for (const auto& Child : Hierarchy.nodes)
+                    if (Child.parent == Node.id)
+                        Node.children.push_back(Child.id);
+                Hierarchy.nodes.push_back(std::move(Node));
+                Hierarchy.support.insert(Hierarchy.support.end(), Deferred.Support.begin(), Deferred.Support.end());
+                if (Deferred.Brain)
+                {
+                    Deferred.Brain->schedule.next_think_tick = World.tick;
+                    State.nodes.push_back(std::move(*Deferred.Brain));
+                }
+            }
+        }
+        LastReinforcementArrival = World.tick;
+        return true;
+    });
+    if (Arrived && World.command_state && World.scenario.command_setup)
+    {
+        const auto& Original = World.scenario.command_setup->hierarchy.nodes;
+        for (auto& Node : World.command_state->hierarchy.nodes)
+            if (const auto Authored = std::ranges::find(Original, Node.id, &CommandNode::id); Authored != Original.end())
+                std::ranges::sort(Node.children, [&](NodeId A, NodeId B)
+                {
+                    return std::ranges::find(Authored->children, A) < std::ranges::find(Authored->children, B);
+                });
+    }
+}
+
 bool FRegimentMissionProgress::CanReleaseReserve(const battle::World& World) const
 {
     const auto* Regiment = battle::FindRegiment(World, Reserve);
@@ -157,6 +316,8 @@ bool FRegimentMissionProgress::CanReleaseReserve(const battle::World& World) con
 
 bool FRegimentMissionProgress::AwaitsReserveRelease(battle::RegimentId Regiment) const
 {
+    if (AwaitsReinforcement(Regiment))
+        return true;
     if (Tutorial)
         return Tutorial->AwaitsReserveRelease(Regiment);
     return Reserve && Regiment == Reserve && !Delivered && !bReserveOrderFailed;
@@ -211,6 +372,8 @@ void FRegimentMissionProgress::UpdateElimination(battle::World& World, battle::T
         uint64 Initial = 0;
         uint64 OnField = 0;
         uint64 Ready = 0;
+        bool bCanRally = false;
+        bool bRallying = false;
     };
     FStrength Strength[2];
     for (const auto& Regiment : World.regiments)
@@ -222,17 +385,51 @@ void FRegimentMissionProgress::UpdateElimination(battle::World& World, battle::T
         Side.OnField += Regiment.units.size();
         if (!Regiment.panic)
             Side.Ready += Regiment.units.size();
+        else if (!Regiment.units.empty() && !Regiment.cannot_rally)
+        {
+            Side.bCanRally = true;
+            Side.bRallying |= Regiment.order && Regiment.order->type == battle::OrderType::Rally &&
+                Regiment.order->status == battle::OrderStatus::Active;
+        }
     }
     const auto& Blue = Strength[0];
     const auto& Orange = Strength[1];
     if (!Blue.Initial || !Orange.Initial)
         return;
 
-    const bool bBlueDefeated = Blue.OnField * 50 <= Blue.Initial;
-    const bool bOrangeDefeated = Orange.OnField * 50 <= Orange.Initial;
-    if (bBlueDefeated || bOrangeDefeated)
+    const auto AttritionReason = [](int32 Team)
     {
-        if (bBlueDefeated && bOrangeDefeated)
+        return Team == 0 ? LOCTEXT("BlueArmyBroken", "Синие потеряли не менее 98 % исходного состава.")
+                         : LOCTEXT("OrangeArmyBroken", "Оранжевые потеряли не менее 98 % исходного состава.");
+    };
+    if (World.outcome != battle::BattleOutcome::Running)
+    {
+        if (World.outcome == battle::BattleOutcome::Victory &&
+            (World.winner_team == 0 || World.winner_team == 1))
+        {
+            const int32 LosingTeam = 1 - World.winner_team;
+            if (Strength[LosingTeam].OnField * 50 <= Strength[LosingTeam].Initial)
+                Result = AttritionReason(LosingTeam);
+        }
+        return;
+    }
+
+    bool Defeated[2] = {};
+    bool Routed[2] = {};
+    const auto CourtyardDefender = battle::LivingCourtyardArmyCommand(World);
+    for (int32 Team = 0; Team < 2; ++Team)
+    {
+        const auto& Side = Strength[Team];
+        if (CourtyardDefender == Team ||
+            Reinforcements.ContainsByPredicate([Team](const auto& Entry) { return Entry.Regiment.team == Team; }))
+            continue;
+        Routed[Team] = Side.OnField != 0 && Side.Ready == 0 &&
+            (!Side.bCanRally || (!Side.bRallying && Side.OnField * RoutSurvivorRatio <= Side.Initial));
+        Defeated[Team] = Routed[Team] || Side.OnField * 50 <= Side.Initial;
+    }
+    if (Defeated[0] || Defeated[1])
+    {
+        if (Defeated[0] && Defeated[1])
         {
             World.outcome = battle::BattleOutcome::Draw;
             World.winner_team = 0;
@@ -240,14 +437,17 @@ void FRegimentMissionProgress::UpdateElimination(battle::World& World, battle::T
         }
         else
         {
-            const FText Reason = bBlueDefeated
-                ? LOCTEXT("BlueArmyBroken", "Синие потеряли не менее 98 % исходного состава.")
-                : LOCTEXT("OrangeArmyBroken", "Оранжевые потеряли не менее 98 % исходного состава.");
-            Finish(World, bBlueDefeated ? 1 : 0, Reason);
+            const int32 LosingTeam = Defeated[0] ? 0 : 1;
+            const FText Reason = Routed[LosingTeam]
+                ? (LosingTeam == 0
+                    ? LOCTEXT("BlueArmyRouted", "Синие разбежались. Боеспособных полков не осталось.")
+                    : LOCTEXT("OrangeArmyRouted", "Оранжевые разбежались. Боеспособных полков не осталось."))
+                : AttritionReason(LosingTeam);
+            Finish(World, 1 - LosingTeam, Reason);
         }
         return;
     }
-    if (World.outcome != battle::BattleOutcome::Running || World.tick < Deadline)
+    if (World.tick < Deadline)
         return;
 
     const uint64 BlueShare = Blue.Ready * Orange.Initial;
@@ -370,6 +570,7 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
     }
     if (!Result.IsEmpty())
         return;
+    ActivateReinforcements(World);
     if (!IsReserveExercise() && (World.outcome == battle::BattleOutcome::Draw ||
         (Objective.Goal != EMissionGoal::Eliminate && DeployedTeamEliminated(World, 0) && DeployedTeamEliminated(World, 1))))
     {
@@ -550,6 +751,25 @@ void FRegimentMissionProgress::UpdateBreakthrough(battle::World& World, battle::
 
 FText FRegimentMissionProgress::Status(const battle::World& World) const
 {
+    const FText Status = ObjectiveStatus(World);
+    if (LastReinforcementArrival && Result.IsEmpty() &&
+        World.tick - *LastReinforcementArrival < 8 * FRegimentBattlePlayback::StepsPerSecond)
+        return FText::Format(LOCTEXT("ReinforcementsArrived", "{0}\nПодкрепление прибыло."), Status);
+    if (!Reinforcements.IsEmpty() && Result.IsEmpty() && World.outcome == battle::BattleOutcome::Running)
+    {
+        battle::Tick Next = Reinforcements[0].Arrival;
+        for (const auto& Entry : Reinforcements)
+            Next = FMath::Min(Next, Entry.Arrival);
+        const auto Delay = Next > World.tick ? Next - World.tick : 0;
+        const auto Seconds = (Delay + FRegimentBattlePlayback::StepsPerSecond - 1) /
+            FRegimentBattlePlayback::StepsPerSecond;
+        return FText::Format(LOCTEXT("ReinforcementsAwaited", "{0}\nПодкрепление прибудет через {1} с."), Status, Seconds);
+    }
+    return Status;
+}
+
+FText FRegimentMissionProgress::ObjectiveStatus(const battle::World& World) const
+{
     if (Tutorial)
         return Tutorial->Status();
     if (!Result.IsEmpty())
@@ -558,7 +778,19 @@ FText FRegimentMissionProgress::Status(const battle::World& World) const
     const int32 Remaining = FMath::Max(0, Objective.TimeLimitSeconds -
         int32(FMath::Min<uint64>(Elapsed, uint64(Objective.TimeLimitSeconds))));
     if (Objective.Goal == EMissionGoal::Eliminate)
+    {
+        if (battle::FortressOuterGateSegment(World))
+        {
+            const bool bOuterBreached = battle::FortressOuterLineBreached(World);
+            const bool bCitadelBreached = !battle::SiegeSegmentIntact(World, battle::FortressGateSegment(World));
+            const FText Stage = !bOuterBreached
+                ? LOCTEXT("DaykanOuterDefense", "Рубеж 1/2 · удержите внешние ворота")
+                : bCitadelBreached ? LOCTEXT("DaykanCourtyardDefense", "Рубеж 2/2 · бой за двор цитадели")
+                                   : LOCTEXT("DaykanCitadelDefense", "Рубеж 2/2 · удержите ворота цитадели");
+            return FText::Format(LOCTEXT("DaykanDefenseClock", "{0} · осталось {1} с"), Stage, Remaining);
+        }
         return FText::Format(LOCTEXT("HistoricalEliminationClock", "Разгром противника · осталось {0} с"), Remaining);
+    }
     if (Objective.Goal == EMissionGoal::Breakthrough && Objective.Breakthrough)
         return FText::Format(LOCTEXT("BreakthroughProgress",
             "Прорыв · пехота синей группы {0}\nНа рубеже {1}/{2} · осталось {3} с"),

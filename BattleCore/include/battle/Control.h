@@ -3,6 +3,7 @@
 #include <string_view>
 namespace battle {
 class NavigationService;
+class LocalMelee;
 bool CanCommandRegiment(const World &, UnitId, RegimentId);
 bool CanTemporarilyCommandRegiment(const World &, UnitId, RegimentId);
 
@@ -22,9 +23,11 @@ std::string_view LocalSignalRejectionReason(LocalSignalStatus);
 bool CanContinueRegimentFollow(const World &, UnitId, RegimentId);
 Status AcquireControl(World &, UnitId);
 Status ReleaseControl(World &, UnitId);
+RegimentId ControlledMagicCircleRegiment(const World &);
 Status SetExternalPose(World &, UnitId, Pose, Tick);
 Status ApplyControlCommand(World &, const Command &);
 bool CanStandOnFortressDeck(const World &, Vec3);
+inline constexpr float FortressLadderUseReachM = 2.4f;
 std::optional<Vec3> FortressLadderDestination(const World &, UnitId, bool ascend);
 inline constexpr std::string_view FortressLadderAscended = "fortress ladder ascended";
 inline constexpr std::string_view FortressLadderDescended = "fortress ladder descended";
@@ -35,4 +38,7 @@ const RegimentState *ReadyRearRankRegiment(const World &);
 Pose RearRankCommandPost(const RegimentState &);
 void ClearPersonalActions(UnitState &);
 void AdvanceControlled(World &, float dt_seconds, const RegimentState *rear_rank = nullptr);
+void AdvanceControlled(World &, float dt_seconds, const RegimentState *rear_rank, const NavigationService *);
+void AdvanceControlled(World &, float dt_seconds, const RegimentState *rear_rank, const NavigationService *,
+                       const LocalMelee *);
 } // namespace battle

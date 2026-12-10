@@ -53,15 +53,17 @@ public:
     }
 
     void ResetKick() { State.Reset(); }
+    bool IsKickActive() const { return State.HasKick() && State.PitchDegrees(FPlatformTime::Seconds()) > 0.; }
+    void SetSpellTargeting(bool bActive) { bSpellTargeting = bActive; }
 
     bool ModifyCamera(float DeltaTime, FMinimalViewInfo& InOutPOV) override
     {
         if (State.HasKick())
         {
             const double Pitch = State.PitchDegrees(FPlatformTime::Seconds());
-            if (Pitch > 0.0)
+            if (Pitch > 0.0 && !bSpellTargeting)
                 InOutPOV.Rotation.Pitch = FRotator::NormalizeAxis(InOutPOV.Rotation.Pitch + Pitch);
-            else
+            else if (Pitch <= 0.0)
                 State.Reset();
         }
         return false;
@@ -69,4 +71,5 @@ public:
 
 private:
     FRegimentArtilleryKickState State;
+    bool bSpellTargeting = false;
 };

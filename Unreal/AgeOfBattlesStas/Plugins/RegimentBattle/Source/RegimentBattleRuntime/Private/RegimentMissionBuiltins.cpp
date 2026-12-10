@@ -1,6 +1,7 @@
 #include "RegimentMissionPreset.h"
 #include "RegimentEraCatalog.h"
 
+#include "Algo/Find.h"
 #include "Internationalization/Internationalization.h"
 #include "Misc/Paths.h"
 
@@ -283,6 +284,7 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
             Item.bBuiltIn = true;
             Item.bPlayableExercise = Item.Id == MissionWaterlooStressId;
             Item.bHistorical = Item.Id != CannaeBenchmarkId && !Item.bPlayableExercise && Preset.Era.Id != TEXT("fantasy");
+            Item.bPlayableFiction = Item.Id == MissionDaykanId;
             Item.EraId = Preset.Era.Id;
             if (Item.bHistorical)
                 Preset.HistoricalIdentity = Item.Id;
@@ -301,8 +303,199 @@ FMissionPreset EraPreset(const FRegimentEraDefinition& Era)
     Preset.Briefing = Era.Briefing;
     Preset.Roster = Era.Roster;
     Preset.Terrain = Era.Terrain;
+    if (Era.Id == MagicalMedievalEraId)
+    {
+        Preset.Id = Era.MissionId;
+        Preset.Field = {126, 84};
+        Preset.Objective = {EMissionGoal::Crossing, MissionDefaultTimeLimit, 2, 1, 0};
+        Preset.bReadOnlyPreset = true;
+    }
     Preset.bDirectDeployment = true;
     return Preset;
+}
+
+FText ElvenTimeScoutName()
+{
+    return LOCTEXT("ElvenTimeScout", "Дозор Межекроны");
+}
+
+FText FantasyFiguresName()
+{
+    return LOCTEXT("FantasyFigures", "Драконы и осадный обоз");
+}
+
+FMissionPreset FantasyFiguresPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Id = MissionFantasyFiguresId;
+    Preset.Name = FantasyFiguresName().ToString();
+    Preset.Briefing = LOCTEXT("FantasyFiguresBriefing",
+        "Перед эльфийским дозором — орочий вождь и осадный ящер. На обеих сторонах сражаются наёмники и драконы. "
+        "У баллист работают расчёты Медного Двора, эльфов и Проклятого легиона. "
+        "Выберите волшебницу в списке командиров, чтобы осмотреть поле с летучей ладьи.").ToString();
+    Preset.Era.BlueFaction = TEXT("elves");
+    Preset.Era.OrangeFaction = TEXT("orcs");
+    Preset.Era.TimeLoadouts[0] = {30, battle::TimeRing::Range, true};
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {124, 84};
+    Preset.Objective.Goal = EMissionGoal::Eliminate;
+    Preset.bRegimentTactics = true;
+    Preset.bDirectDeployment = true;
+    EmptyRoster(Preset);
+
+    const auto AddMercenaries = [&](int32 Team, int32 Slot, const TCHAR* Profile, float X, float Y)
+    {
+        FMissionRosterEntry Entry(1, 0);
+        Entry.Mounted = 0;
+        Entry.InfantryProfile = Profile;
+        Entry.FactionOverride = TEXT("humans");
+        Place(Preset, MissionRosterIndex(Team, Slot), Entry, X, Y, Slot % MissionGroupsPerTeam + 1);
+    };
+    const auto AddPlatform = [&](int32 Team, int32 Slot, battle::BattlePlatform Platform,
+        float X, float Y, const TCHAR* Faction = TEXT(""))
+    {
+        FMissionRosterEntry Entry(0, 0);
+        Entry.Platform = Platform;
+        Entry.PlatformCount = 1;
+        Entry.FactionOverride = Faction;
+        Place(Preset, MissionRosterIndex(Team, Slot), Entry.Clamped(), X, Y, Slot % MissionGroupsPerTeam + 1);
+    };
+    using Platform = battle::BattlePlatform;
+    AddMercenaries(0, 0, TEXT("fire_dragon"), -8.f, 0.f);
+    AddPlatform(0, 1, Platform::Ballista, -22.f, -11.f);
+    AddPlatform(0, 2, Platform::Ballista, -22.f, 11.f, TEXT("humans"));
+    AddMercenaries(0, 3, TEXT("berserker_dual_swords"), -17.f, -23.f);
+    AddMercenaries(0, 4, TEXT("berserker_sword_shield"), -17.f, 23.f);
+    AddMercenaries(0, 5, TEXT("berserker_dual_axes"), -24.f, 0.f);
+    AddMercenaries(1, 0, TEXT("ice_dragon"), 8.f, 0.f);
+    AddPlatform(1, 1, Platform::Ballista, 22.f, 11.f, TEXT("undead"));
+    AddPlatform(1, 3, Platform::Catapult, 24.f, 0.f);
+    AddMercenaries(1, 4, TEXT("berserker_greatsword"), 17.f, 23.f);
+    AddMercenaries(1, 5, TEXT("berserker_axe_shield"), 17.f, -23.f);
+    return Preset;
+}
+
+FMissionPreset ElvenTimeScoutPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Id = MissionElvenTimeScoutId;
+    Preset.Name = ElvenTimeScoutName().ToString();
+    Preset.Briefing = LOCTEXT("ElvenTimeScoutBriefing",
+        "Орочий авангард вышел на опушку Межекроны. Синие — эльфийский дозор, оранжевые — орки. "
+        "Выберите эльфийскую волшебницу в списке командиров и прикройте стрелков магией времени. "
+        "Запас кристаллов, перстень и летучую ладью можно выбрать во вкладке армий перед боем.").ToString();
+    Preset.Era.BlueFaction = TEXT("elves");
+    Preset.Era.OrangeFaction = TEXT("orcs");
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {124, 84};
+    Preset.Objective.Goal = EMissionGoal::Eliminate;
+    Preset.bRegimentTactics = true;
+    Preset.bDirectDeployment = true;
+    EmptyRoster(Preset);
+    Place(Preset, MissionRosterIndex(0, 0), {0, 0, 25}, -20.f, 0.f);
+    Place(Preset, MissionRosterIndex(0, 1), {0, 22}, -24.f, -13.f, 1);
+    FMissionRosterEntry Riders;
+    Riders.bCavalry = true;
+    Riders.Mounted = 15;
+    Place(Preset, MissionRosterIndex(0, 2), Riders, -22.f, 17.f, 3);
+    Place(Preset, MissionRosterIndex(1, 0), {32, 0}, 19.f, 0.f);
+    Place(Preset, MissionRosterIndex(1, 1), {0, 19}, 23.f, 13.f, 1);
+    Place(Preset, MissionRosterIndex(1, 2), {0, 0, 24}, 21.f, -17.f, 3);
+    return Preset;
+}
+
+struct FLargeMap
+{
+    FGuid Id;
+    FGuid SourceId;
+    FText Name;
+    battle::MarchField Field;
+    int32 InfantryPercent;
+    float DepthScale;
+    float FrontageScale;
+    int32 EncounterSeed = INDEX_NONE;
+};
+
+TConstArrayView<FLargeMap> LargeMaps()
+{
+    static const FLargeMap Maps[] = {
+        {MissionLargeCopperRoadBridgeId, MissionCopperRoadBridgeId,
+            LOCTEXT("LargeCopperRoadBridge", "Медный Тракт · Большая переправа"),
+            {190, 132}, 200, 1.28f, 1.22f},
+        {MissionLargeSoLeylId, MissionSoLeylId,
+            LOCTEXT("LargeSoLeyl", "Со-Лейл · Берега Сухого моря"),
+            {216, 150}, 150, 1.19f, 1.26f},
+        {MissionLargeThirdOutpostId, MissionThirdOutpostId,
+            LOCTEXT("LargeThirdOutpost", "Третья застава · Подножие Дрикха"),
+            {306, 216}, 150, 1.16f, 1.22f},
+        {MissionLargeOpenFieldEncounterId, MissionRandomEncounterId,
+            LOCTEXT("LargeOpenFieldEncounter", "Пустошь соляных столбов"),
+            {252, 156}, 200, 1.30f, 1.40f, 0},
+        {MissionLargeHillEncounterId, MissionRandomEncounterId,
+            LOCTEXT("LargeHillEncounter", "Сторожевой бугор"),
+            {210, 144}, 175, 1.22f, 1.25f, 1},
+        {MissionLargeStoneWallsEncounterId, MissionRandomEncounterId,
+            LOCTEXT("LargeStoneWallsEncounter", "Разорённая усадьба"),
+            {216, 144}, 150, 1.25f, 1.12f, 2},
+    };
+    return Maps;
+}
+
+bool LoadLargeMap(const FLargeMap& Map, FMissionPreset& OutPreset)
+{
+    FMissionPreset Preset;
+    const bool bLoaded = Map.EncounterSeed == INDEX_NONE
+        ? RegimentMissionPresets::LoadBuiltIn(Map.SourceId, Preset)
+        : RegimentMissionPresets::LoadEncounter(Map.EncounterSeed, Preset);
+    if (!bLoaded)
+        return false;
+
+    const auto OriginalField = Preset.Field;
+    Preset.Id = Map.Id;
+    Preset.Name = Map.Name.ToString();
+    Preset.Field = Map.Field;
+    Preset.bReadOnlyPreset = true;
+    const auto ScaleInfantry = [&Map](int32 Count)
+    {
+        return FMath::DivideAndRoundUp(Count * Map.InfantryPercent, 100);
+    };
+    for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
+    {
+        auto& Entry = Preset.Roster[Index];
+        if (!Entry.bEnabled)
+            continue;
+
+        const bool bPlatform = Entry.Platform != battle::BattlePlatform::None;
+        // Keep authored formation files so larger units grow in depth at bridges and gates.
+        if (!Entry.bCavalry && !bPlatform && Entry.InfantryProfile != TEXT("orc_trolls"))
+        {
+            Entry.Swords = ScaleInfantry(Entry.Swords);
+            Entry.Archers = ScaleInfantry(Entry.Archers);
+            Entry.Spearmen = ScaleInfantry(Entry.Spearmen);
+        }
+
+        // The outpost's existing courtyard and catapult firing position stay tied to the walls.
+        if (Preset.Terrain == battle::MarchTerrain::ThirdOutpost && (MissionTeam(Index) == 1 || bPlatform))
+            continue;
+        const auto Start = MissionStartingPosition(Index, Entry, OriginalField);
+        Entry.StartX = Start.x * Map.DepthScale;
+        Entry.StartY = Start.y * Map.FrontageScale;
+        // Leave a full regiment's landing space between the ford and the enlarged orc center.
+        if (Map.Id == MissionLargeSoLeylId && MissionTeam(Index) == 0 && MissionGroup(Index, Entry) == 2)
+            *Entry.StartX -= 15.f;
+    }
+
+    FText Error;
+    if (!RegimentMissionPresets::Validate(Preset, Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("Could not load large map %s: %s"),
+            *Map.Id.ToString(), *Error.ToString());
+        return false;
+    }
+    OutPreset = MoveTemp(Preset);
+    return true;
 }
 }
 
@@ -317,21 +510,71 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
         {MissionSmokeExerciseId, LOCTEXT("SmokeExerciseTitle", "Полигон · пороховой дым").ToString(), true}
     };
     for (const FRegimentEraDefinition& Era : RegimentEraCatalog::All())
-        if (IsEraMissionId(Era.MissionId))
-            Presets.Add({Era.MissionId, Era.MissionName, true, Era.Id});
+        if (IsEraMissionId(Era.MissionId) && CurrentPlayableMissionId(Era.MissionId) == Era.MissionId)
+            Presets.Add({Era.MissionId, Era.MissionName, true, Era.Id, false, false,
+                Era.Id == MagicalMedievalEraId});
+    if (RegimentEraCatalog::Find(MagicalMedievalEraId))
+    {
+        Presets.Add({MissionRandomEncounterId, LOCTEXT("RandomEncounter", "Случайная встреча").ToString(),
+            true, MagicalMedievalEraId, false, false, true});
+        Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
+            true, MagicalMedievalEraId, false, false, true});
+        Presets.Add({MissionFantasyFiguresId, FantasyFiguresName().ToString(),
+            true, MagicalMedievalEraId, false, false, true});
+        for (const auto& Map : LargeMaps())
+            Presets.Add({Map.Id, Map.Name.ToString(), true, MagicalMedievalEraId, false, false, false, true});
+    }
     if (const auto* Era = RegimentEraCatalog::Find(TEXT("ancient")))
     {
         Presets.Add({MissionPalaepaphosId, PalaepaphosPreset(*Era).Name,
             true, TEXT("ancient"), false, true});
     }
     for (const auto& Historical : HistoricalPresets())
-        Presets.Add(Historical.Item);
+        if (CurrentPlayableMissionId(Historical.Item.Id) == Historical.Item.Id)
+            Presets.Add(Historical.Item);
     return Presets;
+}
+
+bool RegimentMissionPresets::LoadEncounter(int32 Seed, FMissionPreset& OutPreset)
+{
+    if (Seed < 0)
+        return false;
+    const FGuid Variants[] = {
+        FGuid(0xC965BA38, 0x8B434423, 0xAF86A490, 0x7DE10BCD),
+        FGuid(0x504E93F4, 0xAD0543E2, 0x905848D6, 0x28BFC720),
+        FGuid(0x0B3FA1ED, 0xE4054347, 0xA48EB26B, 0x5F319C72)
+    };
+    const FString Directory = FPaths::ProjectContentDir() / TEXT("Battle/eras/08_magical_medieval/presets");
+    FMissionPreset Preset;
+    FText Error;
+    const FGuid Variant = Variants[Seed % UE_ARRAY_COUNT(Variants)];
+    if (!Load(Directory, Variant, Preset, Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("Could not load encounter variant %s: %s"),
+            *Variant.ToString(), *Error.ToString());
+        return false;
+    }
+    Preset.EditableCopyId.Invalidate();
+    Preset.EncounterSeed = Seed;
+    Preset.bReadOnlyPreset = true;
+    OutPreset = MoveTemp(Preset);
+    return true;
 }
 
 bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
 {
-    if (Id == StirlingId)
+    if (const auto* Map = Algo::FindBy(LargeMaps(), Id, &FLargeMap::Id))
+        return LoadLargeMap(*Map, OutPreset);
+    if (Id == MissionRandomEncounterId)
+        return LoadEncounter(0, OutPreset);
+    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId)
+    {
+        const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
+        if (!Era)
+            return false;
+        OutPreset = Id == MissionFantasyFiguresId ? FantasyFiguresPreset(*Era) : ElvenTimeScoutPreset(*Era);
+    }
+    else if (Id == StirlingId)
     {
         OutPreset = StirlingPreset();
         OutPreset.HistoricalIdentity = Id;

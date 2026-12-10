@@ -1,4 +1,5 @@
 #include "battle/MarchMission.h"
+#include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "HistoricalTerrainProfiles.h"
 #include <limits>
@@ -25,6 +26,8 @@ float HalfFrontage(const MarchRegiment &regiment, bool regiment_tactics) {
     const auto formation = regiment.fixed_frontage || regiment.posture == MarchPosture::BattleLine
                                ? regiment.formation
                                : TravelColumnFormation(regiment.formation);
+    if (formation.shape == FormationShape::Avalanche)
+        return .5f * Footprint(formation, std::max(1u, regiment.figure_count)).width_m;
     return static_cast<float>(formation.columns - 1) * formation.spacing_m * .5f +
            formation.body_radius_m;
 }
@@ -80,6 +83,8 @@ const CrossingStrip *StripFor(MarchTerrain terrain) {
     case MarchTerrain::Borodino:
     case MarchTerrain::AntiqueFortress:
     case MarchTerrain::Palaepaphos:
+    case MarchTerrain::EasternDaykan:
+    case MarchTerrain::ThirdOutpost:
         return nullptr;
     case MarchTerrain::StoneWalls:
         return &StoneWalls;
@@ -122,6 +127,8 @@ FormationFootprint MarchFootprint(const MarchRegiment &regiment, bool regiment_t
     const auto f = regiment.ActiveFormation();
     const uint32_t columns = std::max(1u, f.columns);
     const uint32_t figures = std::max(1u, regiment.figure_count);
+    if (f.shape == FormationShape::Avalanche)
+        return Footprint(f, figures);
     const uint32_t rows = 1 + (figures - 1) / columns;
     const float padding = 2.f * f.body_radius_m;
     return {(std::min(columns, figures) - 1) * f.spacing_m + padding,
@@ -473,6 +480,8 @@ bool MarchUsesDetailedTerrain(MarchTerrain terrain) {
     case MarchTerrain::Borodino:
     case MarchTerrain::AntiqueFortress:
     case MarchTerrain::Palaepaphos:
+    case MarchTerrain::EasternDaykan:
+    case MarchTerrain::ThirdOutpost:
         return true;
     default:
         return false;
@@ -515,18 +524,40 @@ std::optional<TerrainHill> MarchHill(MarchTerrain terrain, MarchField field) {
         return TerrainHill{.44f * field.HalfWidth(), .33f * field.HalfHeight(), 5.5f, .47f};
     case MarchTerrain::Borodino:
         return TerrainHill{.59f * field.HalfWidth(), .47f * field.HalfHeight(), 7.f, .43f};
+    case MarchTerrain::EasternDaykan:
+        return TerrainHill{field.HalfWidth(), field.HalfHeight(), 74.3f, .35f, TerrainRelief::CastleTown};
     default:
         return std::nullopt;
     }
 }
 
+namespace {
+float MedievalFortressScale(MarchField field, MarchTerrain terrain) {
+    const bool daykan = terrain == MarchTerrain::EasternDaykan;
+    return std::clamp(std::min(field.width_m / (daykan ? 360.f : 215.f),
+                               field.height_m / (daykan ? 260.f : 150.f)), 0.f, 1.f);
+}
+}
+
 MarchFortress MarchFortressLayout(MarchField field, MarchTerrain terrain) {
     const bool marcello = terrain == MarchTerrain::Palaepaphos;
-    const float half_x = std::clamp(.42f * field.HalfWidth(), 0.f, marcello ? 18.f : 25.f);
-    const float half_y = std::clamp(.56f * field.HalfHeight(), 0.f, marcello ? 26.f : 20.f);
+    const bool daykan = terrain == MarchTerrain::EasternDaykan;
+    const bool medieval = daykan || terrain == MarchTerrain::ThirdOutpost;
+    const float half_x = medieval ? (daykan ? 17.5f : 32.5f) * MedievalFortressScale(field, terrain)
+        : std::clamp(.42f * field.HalfWidth(), 0.f, marcello ? 18.f : 25.f);
+    const float half_y = medieval ? (daykan ? 22.5f : 27.5f) * MedievalFortressScale(field, terrain)
+        : std::clamp(.56f * field.HalfHeight(), 0.f, marcello ? 26.f : 20.f);
     // Keep the outside bastions and the route around them on smaller boards.
-    const float scale = std::clamp(std::min(field.HalfWidth() / 40.f, field.HalfHeight() / (marcello ? 25.f : 10.f)), 0.f, 1.f);
-    MarchFortress fort{{.44f * field.HalfWidth(), 0.f, 0.f}, half_x, half_y, .8f * scale, 4.8f * scale};
+    const float scale = medieval ? MedievalFortressScale(field, terrain)
+        : std::clamp(std::min(field.HalfWidth() / 40.f, field.HalfHeight() / (marcello ? 25.f : 10.f)), 0.f, 1.f);
+    const float center_x = medieval ? (daykan ? 12.5f : 37.5f) * scale : .44f * field.HalfWidth();
+    const float center_y = daykan ? -22.5f * scale : 0.f;
+    MarchFortress fort{{center_x, center_y, 0.f}, half_x, half_y, .8f * scale, (daykan ? 7.2f : 4.8f) * scale};
+    fort.terraced_keep = terrain == MarchTerrain::ThirdOutpost;
+    if (daykan) {
+        fort.castle_town = true;
+        fort.gate_y_offset = 2.5f * scale;
+    }
     if (marcello) {
         fort.gate_y_offset = 7.f * scale;
         // Stage the second ladder on the northern infantry's approach, clear of the gate road.
@@ -552,13 +583,21 @@ MarchFortress MarchFortressLayout(MarchField field, MarchTerrain terrain) {
 }
 
 float MarchFortressTowerHalfWidth(const MarchFortress &fort) {
-    return 2.5f * (fort.wall_half_thickness / .8f);
+    return (fort.castle_town ? 3.f : 2.5f) * (fort.wall_half_thickness / .8f);
 }
 
 float MarchFortressTowerWalkHeight(const MarchFortress &fort) {
+    if (fort.castle_town)
+        return 10.84f * (fort.walk_height / 7.2f);
     return 7.58f * (fort.walk_height / 4.8f);
 }
+float MarchRoundTowerGalleryRadius(const MarchFortress &fort) {
+    // Inside the stone piers, with room for a soldier's shoulders.
+    return 2.03f * (fort.wall_half_thickness / .8f);
+}
 float MarchFortressGateWalkHeight(const MarchFortress &fort) {
+    if (fort.castle_town)
+        return 7.75f * (fort.walk_height / 7.2f);
     return (MarchPalaepaphosCourt(fort) ? 7.36f : 7.75f) * (fort.walk_height / 4.8f);
 }
 
@@ -567,6 +606,83 @@ std::array<Vec3, 4> MarchFortressTowers(const MarchFortress &fort) {
     const float y = fort.half_height;
     return {fort.center + Vec3{-x, -y, 0}, fort.center + Vec3{-x, y, 0},
             fort.center + Vec3{x, -y, 0}, fort.center + Vec3{x, y, 0}};
+}
+
+namespace {
+// DaykanScenery's outer ring after the streamed level has been rotated onto the battle axes.
+constexpr std::array<Vec3, 6> DaykanCurtain{{{-50, -65}, {-50, 65}, {-5, 65}, {-5, 15}, {55, 15}, {55, -65}}};
+constexpr std::array<Vec3, 2> DaykanGates{{{-50, -20}, {-30, 65}}};
+constexpr std::array<Vec3, 10> DaykanSquareTowers{{{-50, -45}, {-50, 5}, {-50, 40}, {-5, 40}, {20, 15},
+                                                {55, -10}, {55, -40}, {30, -65}, {0, -65}, {-30, -65}}};
+}
+
+bool InDaykanOuterCurtain(const MarchFortress &fort, Vec3 point, float clearance) {
+    const float scale = fort.wall_half_thickness / .8f;
+    return fort.castle_town && point.x >= -50.f * scale + clearance && point.x <= 55.f * scale - clearance &&
+        point.y >= -65.f * scale + clearance && point.y <= 65.f * scale - clearance &&
+        (point.x <= -5.f * scale - clearance || point.y <= 15.f * scale - clearance);
+}
+
+std::vector<Vec3> MarchFortressRallyFlags(const MarchFortress &fort) {
+    if (!fort.castle_town)
+        return {fort.center};
+    const float scale = fort.wall_half_thickness / .8f;
+    // Daykan's keep occupies the geometric centre of the inner enclosure.
+    // The flags stand on the open inner parade ground and the outer west road.
+    return {fort.center + Vec3{8.5f * scale, 9.5f * scale, 0.f},
+            {-29.f * scale, -20.f * scale, fort.center.z}};
+}
+
+std::span<const MarchFortressDeck> MarchAuxiliaryFortressDecks(const MarchFortress &fort) {
+    using Kind = MarchFortressDeckKind;
+    static constexpr MarchFortressDeck keep[] = {
+        // The lower terrace surrounds an upper tower at (52, 14.5).
+        {Kind::Keep, {58.3f, 17.f, 7.58f}, {5.7f, 4.5f}, Pi},
+        {Kind::Keep, {51.f, 19.8f, 7.58f}, {1.f, 1.7f}, -.5f * Pi},
+        {Kind::Keep, {52.f, 14.5f, 15.16f}, {2.15f, 2.15f}, Pi},
+    };
+    if (!fort.castle_town)
+        return fort.terraced_keep ? std::span<const MarchFortressDeck>(keep) : std::span<const MarchFortressDeck>{};
+
+    static const auto outer = [] {
+        std::vector<MarchFortressDeck> decks;
+        for (size_t i = 0; i < DaykanCurtain.size(); ++i) {
+            const auto corner = DaykanCurtain[i];
+            const auto next = DaykanCurtain[(i + 1) % DaykanCurtain.size()];
+            const auto previous = DaykanCurtain[(i + DaykanCurtain.size() - 1) % DaykanCurtain.size()];
+            const auto direction = (next - corner) * (1.f / Distance(corner, next));
+            const auto prior = (previous - corner) * (1.f / Distance(corner, previous));
+            const Vec3 out{-direction.y, direction.x, 0.f};
+            const float yaw = std::atan2(out.y, out.x);
+            const Vec3 corner_out{-direction.y + prior.y, direction.x - prior.x, 0.f};
+            decks.push_back({Kind::RoundTower, corner + Vec3{0.f, 0.f, 8.44f}, {2.03f, 2.03f},
+                             std::atan2(corner_out.y, corner_out.x)});
+            const auto deck_run = [](Vec3 along, float length, float half_width) {
+                return Vec3{along.x != 0.f ? length : half_width, along.y != 0.f ? length : half_width, 0.f};
+            };
+            for (const auto socket : {direction, prior})
+                decks.push_back({Kind::Passage, corner + socket * 1.25f + Vec3{0.f, 0.f, 4.8f},
+                                 deck_run(socket, 1.25f, .58f), yaw});
+
+            const int bays = int(Distance(corner, next) / 5.f);
+            for (int bay = 1; bay < bays; ++bay) {
+                const auto point = corner + direction * float(5 * bay);
+                if (std::ranges::find(DaykanGates, point) != DaykanGates.end()) {
+                    decks.push_back({Kind::Gatehouse, point + Vec3{0.f, 0.f, 7.75f},
+                                     deck_run(direction, 2.05f, 2.5f), yaw});
+                } else if (std::ranges::find(DaykanSquareTowers, point) != DaykanSquareTowers.end()) {
+                    decks.push_back({Kind::Passage, point + Vec3{0.f, 0.f, 4.8f},
+                                     deck_run(direction, 2.5f, .52f), yaw});
+                    decks.push_back({Kind::SquareTower, point + Vec3{0.f, 0.f, 7.58f}, {2.38f, 2.38f}, yaw});
+                } else {
+                    decks.push_back({Kind::Rampart, point + Vec3{0.f, 0.f, 4.8f},
+                                     deck_run(direction, 2.5f, .58f), yaw});
+                }
+            }
+        }
+        return decks;
+    }();
+    return outer;
 }
 
 std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &fort) {
@@ -608,8 +724,9 @@ std::array<Obstacle, 2> MarchFortressGatePiers(const MarchFortress &fort) {
 
 std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     std::vector<SiegeSegmentSpec> segments;
+    const float module = fort.castle_town ? 5.f * (fort.wall_half_thickness / .8f) : 5.f;
     const auto append_run = [&](const Obstacle &wall, bool along_x, float first, float last, float nominal_length = 0.f) {
-        const int count = std::max(1, int(std::round((nominal_length > 0.f ? nominal_length : last - first) / 5.f)));
+        const int count = std::max(1, int(std::round((nominal_length > 0.f ? nominal_length : last - first) / module)));
         for (int i = 0; i < count; ++i) {
             const float near = std::lerp(first, last, float(i) / count);
             const float far = std::lerp(first, last, float(i + 1) / count);
@@ -625,7 +742,8 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
         }
     };
     const auto walls = MarchFortressWalls(fort);
-    const float tower_half = MarchFortressTowerHalfWidth(fort);
+    // The town uses 5 m wall modules and 6 m towers, with half a metre of overlap.
+    const float tower_half = fort.castle_town ? 2.5f * (fort.wall_half_thickness / .8f) : MarchFortressTowerHalfWidth(fort);
     const float half_x = fort.half_width - tower_half;
     const float half_y = fort.half_height - tower_half;
     const float x = fort.center.x, y = fort.center.y;
@@ -637,7 +755,7 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     const float south = court ? court->Point(-7.5f, 0.f).y : gatehouse.min_y;
     const float north = court ? court->Point(7.5f, 0.f).y : gatehouse.max_y;
     // Keep distinct breachable bays and garrison posts on the adjoining curtains.
-    const float old_half = MarchFortressTowerHalfWidth(fort);
+    const float old_half = tower_half;
     append_run(walls[2], false, y - half_y, south, half_y + fort.gate_y_offset - old_half);
     auto gate = gatehouse;
     gate.min_y = piers[0].max_y;
@@ -645,11 +763,19 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     segments.push_back({gate, SiegeSegmentKind::Gate});
     append_run(walls[2], false, north, y + half_y, half_y - fort.gate_y_offset - old_half);
     append_run(walls[3], false, y - half_y, y + half_y);
+    if (fort.castle_town) {
+        // Match the openings between the jambs of the two authored gatehouses.
+        const float scale = fort.wall_half_thickness / .8f;
+        segments.push_back({{-50.35f * scale, -21.48f * scale, -49.65f * scale,
+                             -18.52f * scale, false, TerrainFeature::Barrier}, SiegeSegmentKind::OuterGate});
+        segments.push_back({{-31.48f * scale, 64.65f * scale, -28.52f * scale,
+                             65.35f * scale, false, TerrainFeature::Barrier}, SiegeSegmentKind::OuterGate});
+    }
     return segments;
 }
 
 std::optional<PalaepaphosCourt> MarchPalaepaphosCourt(const MarchFortress &fort) {
-    if (fort.gate_y_offset <= 0.f)
+    if (fort.castle_town || fort.gate_y_offset <= 0.f)
         return {};
     const float scale = fort.wall_half_thickness / .8f;
     if (fort.gate_y_offset + 10.f * scale >= fort.half_height - MarchFortressTowerHalfWidth(fort))
@@ -701,6 +827,121 @@ std::vector<Obstacle> MarchPalaepaphosHouses(MarchField field) {
             houses.push_back({west, lot.bottom, east, lot.top, true, TerrainFeature::Barrier});
     }
     return houses;
+}
+
+namespace {
+// RoyalCastle/Town/layout.py and build_level.py. The streamed level transposes the
+// authored horizontal axes, so an authored (east, north) point is (north, east).
+std::vector<MarchFortressLot> CastleTownLots(float scale) {
+    using Kind = MarchFortressLotKind;
+    std::vector<MarchFortressLot> lots;
+    const auto add = [&](Kind kind, float east0, float north0, float east1, float north1) {
+        const bool road = kind == Kind::Road;
+        // The shot solver uses the curtain and tower deck elevations separately.
+        const bool blocks_shots = kind != Kind::Curtain && kind != Kind::RoundTower && !road;
+        lots.push_back({kind, {north0 * scale, east0 * scale, north1 * scale, east1 * scale,
+                              blocks_shots, road ? TerrainFeature::Road : TerrainFeature::Barrier}});
+    };
+    const auto structure = [&](Kind kind, float east, float north, float width, float depth, float yaw = 0.f) {
+        const float cosine = std::abs(std::cos(yaw * Pi / 180.f));
+        const float sine = std::abs(std::sin(yaw * Pi / 180.f));
+        const float half_east = .5f * (width * cosine + depth * sine);
+        const float half_north = .5f * (width * sine + depth * cosine);
+        add(kind, east - half_east, north - half_north, east + half_east, north + half_north);
+    };
+
+    constexpr Vec3 curtain[] = {{-65, -50}, {65, -50}, {65, -5}, {15, -5}, {15, 55}, {-65, 55}};
+    constexpr std::array<Vec3, 2> open_gates{{{-20, -50}, {65, -30}}};
+    constexpr Vec3 square_towers[] = {{-45, -50}, {5, -50}, {40, -50}, {40, -5}, {15, 20},
+                                     {-10, 55}, {-40, 55}, {-65, 30}, {-65, 0}, {-65, -30}};
+    for (std::size_t i = 0; i < std::size(curtain); ++i) {
+        const Vec3 from = curtain[i];
+        const Vec3 to = curtain[(i + 1) % std::size(curtain)];
+        const bool east_west = from.y == to.y;
+        const float length = Distance(from, to);
+        const Vec3 direction = (to - from) * (1.f / length);
+        const auto add_wall = [&](float first, float last, float half_thickness) {
+            const Vec3 a = from + direction * first, b = from + direction * last;
+            add(Kind::Curtain, std::min(a.x, b.x) - (east_west ? 0.f : half_thickness),
+                std::min(a.y, b.y) - (east_west ? half_thickness : 0.f),
+                std::max(a.x, b.x) + (east_west ? 0.f : half_thickness),
+                std::max(a.y, b.y) + (east_west ? half_thickness : 0.f));
+        };
+        structure(Kind::RoundTower, from.x, from.y, 6.f, 6.f);
+        float start = 2.5f;
+        for (const Vec3 gate : open_gates) {
+            const float along = Dot(gate - from, direction);
+            if (along <= 0.f || along >= length || from + direction * along != gate)
+                continue;
+            // Each authored jamb is 1 m wide and its centre is 1.98 m from the gate axis.
+            add_wall(start, along - 2.5f, .8f);
+            add_wall(along - 2.5f, along - 1.48f, 2.38f);
+            add_wall(along + 1.48f, along + 2.5f, 2.38f);
+            start = along + 2.5f;
+        }
+        add_wall(start, length - 2.5f, .8f);
+    }
+    for (const Vec3 tower : square_towers)
+        structure(Kind::Curtain, tower.x, tower.y, 3.8f, 3.8f);
+
+    struct Lot {
+        float east, north, yaw, width = 6.31f, depth = 4.65f;
+    };
+    constexpr Lot buildings[] = {
+        {-48, -39, 8}, {-36, -39, -9}, {-6, -41, 3, 8.11f, 4.9f},
+        {8, -40, -8}, {21, -40, 8}, {47, -44, 0, 8.11f, 4.9f},
+        {-48, -21, 5}, {-36, -19, 8, 7.8f, 3.6f}, {-8, -19, -6},
+        {18, -23, 8}, {32, -23, -5}, {47, -23, 4},
+        {-60, -3, 90}, {-59, 12, 83}, {-59, 29, 92, 8.11f, 4.9f},
+        {-38, 47, 3}, {-24, 48, -5}, {-9, 48, 4},
+        {7, 47, 0}, {4, 24, 90}, {4, 2, 85},
+        {36, -35, -5}, {91, -54, 8, 3.5f, 3.5f}
+    };
+    for (const auto &lot : buildings)
+        structure(Kind::TiledHouse, lot.east, lot.north, lot.width, lot.depth, lot.yaw);
+    structure(Kind::Keep, -28.f, 15.f, 15.f, 10.f);
+    constexpr Lot market[] = {{-12, -34, 3}, {-7, -34, -2}, {-2, -33, 6}, {-12, -25, 176}};
+    for (const auto &stall : market)
+        structure(Kind::SlateHouse, stall.east, stall.north, 3.4f, 2.f, stall.yaw);
+
+    // Road surfaces use successive AABBs along the main approaches. Walls and
+    // building footprints still take precedence over the underlying road surface.
+    constexpr Vec3 west_road[] = {{-36, -128}, {-31, -102}, {-17, -76}, {-20, -59}, {-20, -43},
+                                {-20, -32}, {-21, -22}, {-20, -12}, {-20, 4}, {-23, 11}};
+    constexpr Vec3 market_road[] = {{-54, -30}, {-38, -31}, {-21, -30}, {-7, -28}, {8, -28},
+                                  {25, -30}, {48, -30}, {75, -30}, {96, -28}, {121, -14}, {150, -8}};
+    const auto add_road = [&](std::span<const Vec3> road) {
+        for (std::size_t i = 1; i < road.size(); ++i) {
+            const Vec3 a = road[i - 1], b = road[i];
+            add(Kind::Road, std::min(a.x, b.x) - 2.4f, std::min(a.y, b.y) - 2.4f,
+                std::max(a.x, b.x) + 2.4f, std::max(a.y, b.y) + 2.4f);
+        }
+    };
+    add_road(west_road);
+    add_road(market_road);
+    return lots;
+}
+} // namespace
+
+std::vector<MarchFortressLot> MarchFortressLots(MarchTerrain terrain, MarchField field) {
+    if (!ValidField(field))
+        return {};
+    if (terrain == MarchTerrain::EasternDaykan)
+        return CastleTownLots(MedievalFortressScale(field, terrain));
+    if (terrain != MarchTerrain::ThirdOutpost)
+        return {};
+    using Kind = MarchFortressLotKind;
+    std::vector<MarchFortressLot> lots;
+    const float scale = MedievalFortressScale(field, terrain);
+    const auto add = [&](Kind kind, float west, float south, float east, float north) {
+        const bool road = kind == Kind::Road;
+        lots.push_back({kind, {west * scale, south * scale, east * scale, north * scale,
+                              kind != Kind::Keep && !road, road ? TerrainFeature::Road : TerrainFeature::Barrier}});
+    };
+    add(Kind::Road, -field.HalfWidth() / scale, -3.2f, 52.f, 3.2f);
+    add(Kind::Keep, 49.5f, 12.f, 64.5f, 22.f);
+    add(Kind::TiledHouse, 52.f, -21.f, 62.f, -14.f);
+    return lots;
 }
 
 namespace {
@@ -767,6 +1008,8 @@ std::vector<Obstacle> FortressAreas(MarchField field, MarchTerrain terrain) {
         const auto houses = MarchPalaepaphosHouses(field);
         areas.insert(areas.end(), houses.begin(), houses.end());
     }
+    for (const auto& lot : MarchFortressLots(terrain, field))
+        areas.push_back(lot.bounds);
     return areas;
 }
 

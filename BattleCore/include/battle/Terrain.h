@@ -7,6 +7,17 @@ struct World;
 struct RegimentState;
 enum class UnitTroop : uint8_t;
 
+enum class FlightAltitude : uint8_t { Ground, Low, High };
+constexpr float FlightHeight(FlightAltitude altitude) {
+    switch (altitude) {
+    case FlightAltitude::High: return 6.f;
+    case FlightAltitude::Low: return 1.f;
+    default: return 0.f;
+    }
+}
+bool FlightClearsTerrain(float height, const Obstacle &, const World &, bool low_skiff = false);
+bool FlightSeparates(const RegimentState &, const RegimentState &);
+
 struct TerrainFieldBounds {
     float half_width_m{}, half_height_m{};
     bool operator==(const TerrainFieldBounds &) const = default;
@@ -39,7 +50,8 @@ bool FortressHasLineOfFire(const MarchFortress &, Vec3 from, Vec3 to, std::span<
 enum class TerrainRelief : uint8_t {
     CentralHill, Waterloo, Sekigahara,
     // Stored in snapshots. The historical field IDs and their order are defined in HistoricalTerrainProfiles.cpp.
-    HistoricalFirst, HistoricalLast = HistoricalFirst + 21
+    HistoricalFirst, HistoricalLast = HistoricalFirst + 21,
+    CastleTown
 };
 
 struct TerrainHill {

@@ -139,7 +139,7 @@ TEST_CASE("combat.fortress ballista engages a distant battery and then the appro
 
     const Vec3 position{1.f, -17.f, 0.f};
     FindUnit(world, {4})->pose.position = position;
-    FindUnit(world, {1})->pose.position = {-25.f, -17.f, 0.f};
+    FindUnit(world, {1})->pose.position = {-45.f, -17.f, 0.f};
     auto &wall_guard = FindUnit(world, {3})->pose.position;
     const Vec3 post = wall_guard;
     wall_guard = {17.f, -19.67f, 6.8f};
@@ -178,8 +178,12 @@ TEST_CASE("combat.ancient_artillery_range_and_forty_five_degree_half_sector") {
         position.y = 12.1f;
         CHECK_FALSE(LaunchFrom(*world));
     }
-    FindUnit(catapult, {2})->pose.position = {40.1f, 0, 0};
-    FindUnit(ballista, {2})->pose.position = {30.1f, 0, 0};
+    FindUnit(catapult, {2})->pose.position = {59.9f, 0, 0};
+    FindUnit(ballista, {2})->pose.position = {44.9f, 0, 0};
+    CHECK(LaunchFrom(catapult));
+    CHECK(LaunchFrom(ballista));
+    FindUnit(catapult, {2})->pose.position = {60.1f, 0, 0};
+    FindUnit(ballista, {2})->pose.position = {45.1f, 0, 0};
     CHECK_FALSE(LaunchFrom(catapult));
     CHECK_FALSE(LaunchFrom(ballista));
 }

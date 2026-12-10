@@ -1,0 +1,153 @@
+{
+  "schema_version": 4,
+  "name": "Случайная встреча",
+  "terrain": "OpenField",
+  "field": {
+    "width_m": 150,
+    "height_m": 92
+  },
+  "era": {
+    "id": "magical_medieval",
+    "version": 1,
+    "blue_faction": "humans",
+    "orange_faction": "undead"
+  },
+  "briefing": "На Пустоши соляных столбов между дозорами лежит открытое поле. Конница обеих армий может обойти пехоту по широкой дуге.",
+  "sources": [],
+  "direct_deployment": true,
+  "regiment_tactics": true,
+  "objective": {
+    "goal": "Eliminate",
+    "time_limit_seconds": 480,
+    "crossing": 1,
+    "required_regiments": 1,
+    "crossing_team": 0
+  },
+  "regiments": [
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -32,
+      "start_y": 0,
+      "group": 2,
+      "swords": 24,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -42,
+      "start_y": 14,
+      "group": 2,
+      "swords": 0,
+      "archers": 20,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_archers"
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "start_x": -48,
+      "start_y": -24,
+      "group": 1,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 19,
+      "mounted_profile": "human_light_lances"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 29,
+      "start_y": 0,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 26,
+      "mounted": 0,
+      "infantry_profile": "undead_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 39,
+      "start_y": -12,
+      "group": 2,
+      "swords": 0,
+      "archers": 18,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Cavalry",
+      "enabled": true,
+      "start_x": 47,
+      "start_y": 24,
+      "group": 1,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 17,
+      "mounted_profile": "undead_mounted_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    }
+  ]
+}

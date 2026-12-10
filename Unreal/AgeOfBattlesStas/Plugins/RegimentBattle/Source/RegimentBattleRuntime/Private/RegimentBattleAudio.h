@@ -36,12 +36,15 @@ enum class ERegimentSound : uint8
     March, HorseWalk, HorseGallop,
     KettleSignal, CornuSignal, AulosSignal, FifeSignal, ConchSignal, CarnyxSignal, ZurnaSignal,
     FlintlockMusket, BakerRifle, SixPounder, TwelvePounder,
-    PhalanxImpact, CasualtyVoice,
+    PhalanxImpact, CasualtyVoice, MagicRingWind,
+    SpellInvocation, SpellRelease, SpellResisted, SpellFire, SpellTornado,
+    SiegeStoneImpact, SiegeWoodImpact,
     Count
 };
 
 bool RegimentUsesBakerRifles(const FRegimentEraFaction& Faction, const FMissionRosterEntry& Entry);
 ERegimentSound RegimentNapoleonicShot(const battle::UnitSpec& Unit, bool bBakerRifles);
+TOptional<ERegimentSound> RegimentSiegeImpactSound(const battle::World& World, const battle::BattleEvent& Event);
 const battle::UnitState* RegimentCasualtyVoiceTarget(const battle::World& World, const battle::BattleEvent& Event,
     battle::RegimentId PracticeTargets);
 
@@ -55,6 +58,8 @@ public:
     void Preload(UWorld& World);
     void Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
         bool bPersonal = false, bool bUseCooldown = true);
+    void PlayMagicRingWind(UWorld& World, const FVector& Position, uint64 Caster, uint64 DueTick, float Phase);
+    void StopMagicRingWind();
     void SetPaused(bool bPaused);
     void UpdateAmbience(UWorld& World, const TOptional<FVector>& Water, const TOptional<FVector>& Melee, bool bGunpowder);
 
@@ -82,10 +87,12 @@ private:
         float Gain = 0.f;
     };
 
+    void PlayCue(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
+        bool bPersonal, bool bUseCooldown, float Phase);
     USoundAttenuation* GetAttenuation(UWorld& World, int32 Range);
     void UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position = nullptr, int32 Range = 0);
 
-    static constexpr int32 AttenuationCount = 4;
+    static constexpr int32 AttenuationCount = 5;
     TArray<TStrongObjectPtr<USoundWave>> Samples[int32(ERegimentSound::Count)];
     TMap<uint64, FSourcePlayback> LastPlayed[int32(ERegimentSound::Count)];
     TArray<FVoice> Voices;

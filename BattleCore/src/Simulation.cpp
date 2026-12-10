@@ -6,17 +6,132 @@
 #include "ArmyStaff.h"
 #include "ArtillerySupply.h"
 #include "LocalMelee.h"
+#include "MagicRules.h"
 #include "RegimentDiscipline.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
+#include "battle/MagicCircle.h"
 #include <chrono>
+#include <limits>
 #include <map>
 namespace battle {
 namespace {
+class BookTerrainNavigation final : public NavigationService {
+    const NavigationService &base_;
+    std::vector<FormationBlock> blocks_;
+public:
+    BookTerrainNavigation(const World &w, const NavigationService &base) : base_(base) {
+        AddBookTerrainBlocks(w,blocks_);
+    }
+    bool Active() const { return !blocks_.empty(); }
+    PathResult FindPath(const PathRequest &request) const override {
+        auto occupied = blocks_;
+        occupied.insert(occupied.end(),request.occupied.begin(),request.occupied.end());
+        auto constrained = request;
+        constrained.occupied = occupied;
+        return base_.FindPath(constrained);
+    }
+};
 bool IsLightFieldPiece(const UnitState &unit) {
     return unit.platform == BattlePlatform::FieldGun && unit.field_gun_class == FieldGunClass::Light;
+}
+
+bool CanDescendPegasi(const World &world, const RegimentState &regiment, float level) {
+    const auto size = Footprint(regiment);
+    auto landing = regiment.pose;
+    landing.position.z = level;
+    for (const auto &other : world.regiments) {
+        if (other.id == regiment.id || other.units.empty() ||
+            std::abs(other.pose.position.z - level) > 2.5f)
+            continue;
+        if (RectanglesOverlap(landing, size, other.pose, Footprint(other)))
+            return false;
+    }
+    return FormationTerrainFits(world, landing, size) &&
+        (!world.scenario.hill || HillSegmentPassable(*world.scenario.hill, landing.position,
+                                                    landing.position, UnitTroop::Mounted));
+}
+
+void SetPegasusAltitude(RegimentState &regiment, FlightAltitude level) {
+    if (level != regiment.flight_altitude) {
+        regiment.flight_altitude = level;
+        regiment.march_lane.reset();
+        regiment.decision_tick = 0;
+        regiment.decision_until = 0;
+    }
+}
+
+void AdvancePegasusFlight(World &world) {
+    for (auto &regiment : world.regiments) {
+        if (!regiment.flight_capable || regiment.units.empty())
+            continue;
+        const auto &lead = *FindUnit(world, regiment.units.front());
+        const bool controlled_dragon = lead.dragon_body_wound_limit && lead.id == world.controlled;
+        if (lead.dragon_wounds.wings == 2) {
+            SetPegasusAltitude(regiment, FlightAltitude::Ground);
+        } else if (!controlled_dragon && !regiment.manual_flight_control && !IsDeploying(world, regiment)) {
+            const bool breath_flyer = regiment.autonomous_single_figure &&
+                lead.ranged_weapon == RangedWeapon::Arcane && lead.ranged_attack;
+            const bool has_breath = breath_flyer && lead.ammunition_remaining > 0;
+            float nearest = std::numeric_limits<float>::max();
+            const RegimentState *nearest_enemy = nullptr;
+            for (const auto &other : world.regiments) {
+                if (other.team == regiment.team || other.units.empty())
+                    continue;
+                const auto offset = other.pose.position - regiment.pose.position;
+                const float gap = std::hypot(offset.x, offset.y);
+                if (gap < nearest) {
+                    nearest = gap;
+                    nearest_enemy = &other;
+                }
+            }
+            const bool mounted_archery = IsMountedArchery(lead);
+            const float approach = has_breath ? lead.ranged_attack->range + 3.f :
+                mounted_archery ? .9f * BaseProjectileRange(lead) : 17.f;
+            const float threshold = regiment.flight_altitude == FlightAltitude::High ? approach : approach + 7.f;
+            const bool pegasus_melee = UsesPegasusMelee(world, regiment);
+            auto altitude = regiment.panic || nearest > threshold ? FlightAltitude::High
+                : has_breath || mounted_archery || pegasus_melee ? FlightAltitude::Low : FlightAltitude::Ground;
+            const bool active = regiment.order && regiment.order->status == OrderStatus::Active;
+            const auto *enemy = active && IsAttacking(regiment.order->type) && regiment.order->target_regiment
+                ? FindRegiment(world, regiment.order->target_regiment) : nearest_enemy;
+            if (pegasus_melee && !regiment.panic && enemy && (!active || IsAttacking(regiment.order->type))) {
+                if (const auto landing = PegasusRearLanding(world, regiment, *enemy)) {
+                    const auto from_enemy = regiment.pose.position - enemy->pose.position;
+                    const bool behind = Dot(from_enemy, Forward(enemy->pose.yaw)) < -1.f;
+                    const auto to_landing = landing->position - regiment.pose.position;
+                    const bool reached = std::hypot(to_landing.x, to_landing.y) <= .25f &&
+                        std::abs(std::remainder(regiment.pose.yaw - landing->yaw, 2.f * Pi)) <= .08f;
+                    const bool landed = regiment.pose.position.z == 0.f && behind;
+                    const bool landing_in_progress = regiment.flight_altitude == FlightAltitude::Ground && behind;
+                    altitude = reached || landed || landing_in_progress ? FlightAltitude::Ground : FlightAltitude::High;
+                }
+            }
+            SetPegasusAltitude(regiment, altitude);
+        }
+        float &height = regiment.pose.position.z;
+        const float target = FlightHeight(regiment.flight_altitude);
+        if (target == height || (target < height && !CanDescendPegasi(world, regiment, target)))
+            continue;
+        const float previous = height;
+        const float vertical_step = .18f * DragonFlightSpeedScale(lead);
+        height += std::clamp(target - height, -vertical_step, vertical_step);
+        if ((previous >= 5.f) != (height >= 5.f)) {
+            regiment.route.clear();
+            regiment.waypoint = 0;
+            regiment.march_lane.reset();
+            regiment.decision_tick = 0;
+        }
+        for (auto &slot : regiment.slots)
+            slot.position.z = height;
+        for (const auto id : regiment.units) {
+            auto &unit = *FindUnit(world, id);
+            unit.pose.position.z = height;
+            unit.slot.position.z = height;
+        }
+    }
 }
 
 void SetBatteryDeployment(World &world, RegimentState &battery, bool deploy) {
@@ -63,6 +178,7 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         regiment->siege_target = 0;
         regiment->fire_discipline = FireDiscipline::AtWill;
         regiment->manual_fire_control = false;
+        regiment->manual_flight_control = false;
         SetBatteryDeployment(w, *regiment, true);
         if (regiment->following_officer || (regiment->order && regiment->order->player_direct)) {
             regiment->following_officer = {};
@@ -138,6 +254,7 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         regiment->waypoint = 0;
         regiment->march_lane.reset();
         regiment->fire_directive = directive;
+        regiment->siege_target = 0;
         if (regiment->fire_discipline == FireDiscipline::Cease)
             regiment->fire_discipline = FireDiscipline::AtWill;
     } else {
@@ -145,7 +262,10 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
         case RegimentFireMode::AtWill: regiment->fire_discipline = FireDiscipline::AtWill; break;
         case RegimentFireMode::Conserve: regiment->fire_discipline = FireDiscipline::Conserve; break;
         case RegimentFireMode::Cease: regiment->fire_discipline = FireDiscipline::Cease; break;
-        case RegimentFireMode::ClearTarget: regiment->fire_directive = {}; break;
+        case RegimentFireMode::ClearTarget:
+            regiment->fire_directive = {};
+            regiment->siege_target = 0;
+            break;
         default: break;
         }
     }
@@ -155,8 +275,10 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
 } // namespace
 
 Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
-                        const SimulationOptions &o, const NavigationService &nav,
+                        const SimulationOptions &o, const NavigationService &base_navigation,
                         StepProfile *profile) {
+    BookTerrainNavigation book_navigation(w,base_navigation);
+    const NavigationService &nav = book_navigation.Active() ? book_navigation : base_navigation;
     if (profile)
         *profile = {};
     using Clock = std::chrono::steady_clock;
@@ -193,10 +315,12 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::OperateSiegeEquipment) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::SetMagicCircleAutomation) ||
+            (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
+            (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
              !ValidFireDirective(e.command.fire_directive)) ||
-            e.command.formation.shape > FormationShape::OpenOrder ||
+            e.command.formation.shape > FormationShape::Avalanche ||
             !ValidSlotStagger(e.command.formation.slot_stagger) ||
             (e.command.kind == CommandKind::SetRankPriority &&
              e.command.rank_priority > RankPriority::MeleeFront) ||
@@ -229,6 +353,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         return a.tick != b.tick ? a.tick < b.tick : a.sequence < b.sequence;
     });
     std::vector<CommandEnvelope> future;
+    std::vector<UnitId> requested_casts;
     std::optional<Command> field_gun_shot;
     const bool local_signals = w.scenario.rules.local_player_signals;
     const auto reject_signal = [&](LocalSignalStatus status, UnitId source, RegimentId regiment) {
@@ -271,7 +396,13 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                     order.player_direct = issuer != w.officers.end() && issuer->unit == w.controlled &&
                                           CanCommandRegiment(w, w.controlled, order.recipient);
             }
-            status = SubmitOrder(w, order);
+            const auto *recipient_regiment = FindRegiment(w,order.recipient);
+            const auto issuer_spec = std::ranges::find(w.officers,order.issuer,&OfficerSpec::id);
+            const auto *issuer_unit = issuer_spec == w.officers.end() ? nullptr : FindUnit(w,issuer_spec->unit);
+            if (recipient_regiment && (MagicModifiers(w,recipient_regiment->id).flags & 512) &&
+                (!issuer_unit || issuer_unit->regiment != recipient_regiment->id))
+                status = Status::Conflict;
+            else status = SubmitOrder(w, order);
             if (personal && status == Status::Ok) {
                 const auto *recipient = FindRegiment(w, order.recipient);
                 if (recipient->following_officer == source) {
@@ -314,6 +445,19 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                         regiment.decision_tick = 0;
             }
             status = Status::Ok;
+        } else if (packet.kind == CommandKind::SetMagicCircleAutomation) {
+            w.scenario.rules.manual_power_ring_team = packet.manual_power_ring_team;
+            auto &stationary_team = w.scenario.rules.stationary_death_ring_team;
+            if (stationary_team != packet.stationary_death_ring_team) {
+                for (auto &regiment : w.regiments)
+                    if ((stationary_team == regiment.team || packet.stationary_death_ring_team == regiment.team) &&
+                        MagicCircleRegimentSchool(w, regiment) == MagicSchool::Grave) {
+                        regiment.decision_tick = 0;
+                        regiment.decision_until = 0;
+                    }
+                stationary_team = packet.stationary_death_ring_team;
+            }
+            status = Status::Ok;
         } else if (e.command.kind == CommandKind::IssueCommandTask) {
             auto submitted = command::SubmitTask(w, e.command.command_task);
             status =
@@ -325,16 +469,66 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }
         } else if (e.command.kind == CommandKind::RecruitArmyAdjutant) {
             status = command::RecruitArmyAdjutant(w, e.command.unit, nav);
+        } else if (packet.kind == CommandKind::SetFlightAltitude && !packet.regiment && packet.unit) {
+            auto *skiff = FindUnit(w, packet.unit);
+            if (skiff && skiff->alive && skiff->time_skiff && w.controlled == skiff->id &&
+                !IsTimeSuspended(w, skiff->regiment, skiff->id) &&
+                packet.flight_altitude != FlightAltitude::Ground) {
+                const float height = FlightHeight(packet.flight_altitude);
+                const auto blocked = [&](const Obstacle &area) {
+                    const auto p = skiff->pose.position;
+                    return TerrainBlocksMovement(area) && !FlightClearsTerrain(height, area, w, true) &&
+                           p.x + .5f > area.min_x && p.x - .5f < area.max_x &&
+                           p.y + .5f > area.min_y && p.y - .5f < area.max_y;
+                };
+                if (!std::ranges::any_of(w.scenario.obstacles, blocked)) {
+                    if (height != skiff->pose.position.z) {
+                        skiff->pose.position.z = height;
+                        skiff->time_skiff_climb_until = w.tick + 40;
+                    }
+                    status = Status::Ok;
+                }
+            }
+        } else if (packet.kind == CommandKind::SetFlightAltitude) {
+            const auto *controlled = packet.unit == w.controlled ? FindUnit(w, packet.unit) : nullptr;
+            const bool dragon = controlled && controlled->alive && controlled->dragon_body_wound_limit &&
+                                controlled->regiment == packet.regiment;
+            if (!dragon && local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
+                                               packet.unit, packet.regiment))
+                continue;
+            auto *regiment = FindRegiment(w, packet.regiment);
+            const bool authorized = dragon || local_signals || (!w.controlled && !packet.unit) ||
+                (packet.unit == w.controlled && CanCommandRegiment(w, packet.unit, packet.regiment));
+            const bool dragon_can_fly = !dragon || (packet.flight_altitude == FlightAltitude::Ground ||
+                (controlled->dragon_wounds.wings < 2 && !IsTimeSuspended(w, controlled->regiment, controlled->id)));
+            if (authorized && dragon_can_fly && regiment && regiment->flight_capable && !regiment->units.empty() &&
+                (dragon || !regiment->panic)) {
+                if (!dragon)
+                    regiment->manual_flight_control = true;
+                SetPegasusAltitude(*regiment, packet.flight_altitude);
+                status = Status::Ok;
+            } else {
+                status = Status::InvalidInput;
+            }
+        } else if (packet.kind == CommandKind::CastSpell) {
+            if (w.scenario.rules.automatic_magic)
+                requested_casts.push_back(packet.unit);
+            status = StartMagicCast(w, packet);
         } else if (packet.kind == CommandKind::OrderSiegeAttack) {
             if (local_signals && reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
                                                packet.unit, packet.regiment))
                 continue;
             auto *battery = FindRegiment(w, packet.regiment);
-            if (battery && IsSiegeAttacker(w, battery->team) && SiegeSegmentIntact(w, packet.siege_segment) &&
+            const bool authorized = local_signals || !packet.unit ||
+                (packet.unit == w.controlled && CanCommandRegiment(w, packet.unit, packet.regiment));
+            if (authorized && battery && IsSiegeAttacker(w, battery->team) && SiegeSegmentIntact(w, packet.siege_segment) &&
                 std::ranges::any_of(battery->units, [&](UnitId id) {
-                    return FindUnit(w, id)->platform == BattlePlatform::Catapult;
+                    const auto *engine = FindUnit(w, id);
+                    return engine && engine->alive && engine->platform == BattlePlatform::Catapult;
                 })) {
                 battery->siege_target = packet.siege_segment;
+                battery->fire_directive = {};
+                battery->manual_fire_control = bool(packet.unit);
                 battery->fire_discipline = FireDiscipline::AtWill;
                 w.events.push_back({{w.next_event_id++}, w.tick, EventKind::OrderChanged,
                                     packet.unit, {}, packet.regiment, 0.f, "catapult target designated"});
@@ -396,6 +590,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                                     : "unavailable or invalid command target"});
     }
     w.commands = std::move(future);
+    AdvancePegasusFlight(w);
     if (!w.scenario.rules.regiment_tactics)
         UpdateMorale(w);
     auto command = command::UpdateCommand(w, nav, o.group_policy, o.group_order_commitment);
@@ -414,11 +609,17 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         contact.emplace(w, .05f);
     }
     const auto *rear_rank = ReadyRearRankRegiment(w);
+    std::vector<std::pair<UnitId,Vec3>> before_fire_walls;
+    if (std::ranges::any_of(w.magic_effects, [](const auto &effect) { return effect.spell == SpellKind::BookFireWall; }))
+        for (const auto &unit : w.units)
+            if (unit.alive) before_fire_walls.emplace_back(unit.id,unit.pose.position);
     AdvanceFormations(w, .05f, contact ? &*contact : nullptr);
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
-    AdvanceControlled(w, .05f, rear_rank);
-    if (contact) {
+    const auto controlled_circle = ControlledMagicCircleRegiment(w);
+    AdvanceControlled(w, .05f, rear_rank, &nav, contact ? &*contact : nullptr);
+    AdvanceAutomaticMagicSupport(w, .05f, nav);
+    if (contact && !controlled_circle) {
         if (controlled && controlled->alive &&
             !FortressDeckMeleePath(w, controlled->pose.position, controlled->pose.position)) {
             const Vec3 destination = controlled->pose.position;
@@ -432,6 +633,15 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         contact->ApplyShoves(w);
         contact->Refresh(w);
     }
+    if (controlled && controlled->alive && controlled->dragon_body_wound_limit) {
+        if (auto *carrier = FindRegiment(w, controlled->regiment)) {
+            carrier->pose = controlled->slot = controlled->pose;
+            if (!carrier->slots.empty())
+                carrier->slots.front() = controlled->pose;
+        }
+    }
+    for (const auto &[id,previous] : before_fire_walls)
+        CheckFireWallCrossing(w,*FindUnit(w,id),previous);
     AdvanceArtillerySupply(w, nav);
     mark(&StepProfile::movement_ms);
     std::vector<UnitId> moving_siege;
@@ -471,15 +681,25 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 return false;
             return event.reason == FieldGunRoundShotReason || event.reason == FieldGunCanisterReason;
         });
-        if (!fired)
+        if (!fired) {
+            const auto aim = AssessManualFieldGun(w, field_gun_shot->unit, field_gun_shot->target);
+            const auto reason = aim.status == ManualFieldGunStatus::ImpossibleShot
+                ? FieldGunImpossibleShotReason : FieldGunRejectedReason;
             w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::CommandRejected,
                                 field_gun_shot->unit, field_gun_shot->target, {}, 0,
-                                std::string(FieldGunRejectedReason)});
+                                std::string(reason)});
+        }
     }
-    if (w.scenario.rules.regiment_tactics)
-        UpdateRegimentDiscipline(w);
+    if (w.scenario.rules.regiment_tactics || std::ranges::any_of(w.regiments, &RegimentSpec::requires_undead_leadership))
+        UpdateRegimentDiscipline(w, contact ? &*contact : nullptr);
+    UpdateMagicEffects(w);
+    ResolveMagicCasts(w);
+    ExpireTimeReturns(w);
+    UpdateAutomaticMagic(w, requested_casts);
+    AdvanceFortressGateCapture(w);
     ++w.tick;
     CompleteDeployments(w);
+    UpdateMagicCircleFacing(w);
     mark(&StepProfile::commit_ms);
     return {Status::Ok, {w.tick, w.events}, {}};
 }

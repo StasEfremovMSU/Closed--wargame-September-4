@@ -74,6 +74,25 @@ TEST_CASE("replay.troop_kinds_roundtrip_and_legacy_units_default_to_infantry") {
     CHECK_FALSE(CreateWorld(scenario, 42));
 }
 
+TEST_CASE("replay.saved battles without the fantasy regiment fields retain their original state") {
+    const auto created = CreateWorld(test::Duel(), 42);
+    REQUIRE(created);
+    nlohmann::json snapshot = Capture(created.value);
+    auto &state = snapshot["state"];
+    for (auto *regiments : {&state["regiments"], &state["scenario"]["regiments"]})
+        for (auto &regiment : *regiments) {
+            regiment.erase("autonomous_single_figure");
+            regiment.erase("long_range_skirmish");
+            regiment.erase("initial_morale");
+        }
+    test::TempDir temp;
+    const auto file = temp.path / "legacy-regiments.json";
+    test::Write(file, snapshot.dump());
+    const auto loaded = io::LoadSnapshot(file);
+    REQUIRE(loaded);
+    CHECK(StateHash(loaded.value.state) == StateHash(created.value));
+}
+
 namespace command = battle::command;
 
 namespace {

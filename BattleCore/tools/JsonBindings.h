@@ -12,7 +12,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::OperateSiegeEquipment))
+    if (raw > uint8_t(CommandKind::SetMagicCircleAutomation))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -22,6 +22,14 @@ inline uint64_t ReadJsonUnsigned(const nlohmann::json &j, uint64_t maximum, cons
         j.get<uint64_t>() > maximum)
         throw std::invalid_argument(error);
     return j.get<uint64_t>();
+}
+inline void to_json(nlohmann::json &j, MagicSchool value) { j = uint8_t(value); }
+inline void from_json(const nlohmann::json &j, MagicSchool &value) {
+    value = MagicSchool(ReadJsonUnsigned(j, uint8_t(MagicSchool::Count) - 1, "invalid MagicSchool value"));
+}
+inline void to_json(nlohmann::json &j, SpellKind value) { j = uint8_t(value); }
+inline void from_json(const nlohmann::json &j, SpellKind &value) {
+    value = SpellKind(ReadJsonUnsigned(j, uint8_t(SpellKind::Count) - 1, "invalid SpellKind value"));
 }
 inline void to_json(nlohmann::json &j, RankPriority value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, RankPriority &value) {
@@ -41,7 +49,7 @@ inline void from_json(const nlohmann::json &j, CavalryClass &value) {
 }
 inline void to_json(nlohmann::json &j, FormationShape value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, FormationShape &value) {
-    value = FormationShape(ReadJsonUnsigned(j, uint8_t(FormationShape::OpenOrder), "invalid FormationShape value"));
+    value = FormationShape(ReadJsonUnsigned(j, uint8_t(FormationShape::Avalanche), "invalid FormationShape value"));
 }
 inline void to_json(nlohmann::json &j, RangedWeapon value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, RangedWeapon &value) {
@@ -89,6 +97,25 @@ inline void from_json(const nlohmann::json &j, FormationSpec &formation) {
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(WeaponSpec, damage, range, cooldown_ticks,
                                                 windup_ticks, projectile_speed_mps, base_accuracy)
+inline void to_json(nlohmann::json &j, const D20Profile &profile) {
+    j = {{"attack_bonus", profile.attack_bonus}, {"defense", profile.defense}};
+    if (profile.magic_resistance != D20Profile{}.magic_resistance)
+        j["magic_resistance"] = profile.magic_resistance;
+}
+inline void from_json(const nlohmann::json &j, D20Profile &profile) {
+    const auto &attack = j.at("attack_bonus");
+    const auto &defense = j.at("defense");
+    if (!attack.is_number_integer() || (attack.is_number_unsigned() && attack.get<uint64_t>() > 20) ||
+        attack.get<int64_t>() < -20 || attack.get<int64_t>() > 20)
+        throw std::invalid_argument("invalid D20 attack bonus");
+    profile.attack_bonus = attack.get<int32_t>();
+    profile.defense = int32_t(ReadJsonUnsigned(defense, 40, "invalid D20 defense"));
+    profile.magic_resistance = D20Profile{}.magic_resistance;
+    if (const auto resistance = j.find("magic_resistance"); resistance != j.end())
+        profile.magic_resistance = int32_t(ReadJsonUnsigned(*resistance, 20, "invalid magic resistance"));
+    if (!profile.defense)
+        throw std::invalid_argument("invalid D20 defense");
+}
 inline void to_json(nlohmann::json &j, const UnitSpec &u) {
     j = {{"id", u.id}, {"regiment", u.regiment}, {"name", u.name}, {"pose", u.pose},
          {"health", u.health}, {"speed", u.speed}, {"armour", u.armour},
@@ -109,6 +136,14 @@ inline void to_json(nlohmann::json &j, const UnitSpec &u) {
         j["ranged_attack"] = *u.ranged_attack;
     if (u.kneeling_fire)
         j["kneeling_fire"] = true;
+    if (u.d20)
+        j["d20"] = *u.d20;
+    if (u.raiseable_skeleton)
+        j["raiseable_skeleton"] = true;
+    if (u.time_skiff)
+        j["time_skiff"] = true;
+    if (u.dragon_body_wound_limit)
+        j["dragon_body_wound_limit"] = u.dragon_body_wound_limit;
 }
 inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     const UnitSpec defaults;
@@ -134,6 +169,14 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     if (const auto attack = j.find("ranged_attack"); attack != j.end())
         u.ranged_attack = attack->get<WeaponSpec>();
     u.kneeling_fire = j.value("kneeling_fire", defaults.kneeling_fire);
+    u.raiseable_skeleton = j.value("raiseable_skeleton", false);
+    u.time_skiff = j.value("time_skiff", false);
+    u.dragon_body_wound_limit = 0;
+    if (const auto limit = j.find("dragon_body_wound_limit"); limit != j.end())
+        u.dragon_body_wound_limit = uint8_t(ReadJsonUnsigned(*limit, 4, "invalid dragon wound limit"));
+    u.d20.reset();
+    if (const auto d20 = j.find("d20"); d20 != j.end())
+        u.d20 = d20->get<D20Profile>();
     u.ammunition = defaults.ammunition;
     if (auto it = j.find("ammunition"); it != j.end())
         u.ammunition = uint32_t(ReadJsonUnsigned(*it, std::numeric_limits<uint32_t>::max(),
@@ -141,9 +184,38 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RegimentSpec, id, team, pose, formation, speed,
                                                 turn_rate, rally_point, name, skirmisher_count,
-                                                deployment_ticks, initial_fatigue, loose_skirmish, wall_detachment)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(OfficerSpec, id, unit, role, charisma, tactic_mind,
-                                                lead_skill, lead_dist, legacy_id)
+                                                deployment_ticks, initial_fatigue, loose_skirmish, wall_detachment,
+                                                siege_testudo, disallow_temporary_command, disallow_testudo, requires_undead_leadership,
+                                                center_command_ranks, flight_capable, autonomous_single_figure,
+                                                initial_morale, long_range_skirmish)
+inline void to_json(nlohmann::json &j, const OfficerSpec &o) {
+    j = {{"id", o.id}, {"unit", o.unit}, {"role", o.role}, {"charisma", o.charisma},
+         {"tactic_mind", o.tactic_mind}, {"lead_skill", o.lead_skill}, {"lead_dist", o.lead_dist},
+         {"legacy_id", o.legacy_id}};
+    if (o.magic_school != MagicSchool::None)
+        j["magic_school"] = o.magic_school;
+    if (o.magic_circle)
+        j["magic_circle"] = true;
+    if (o.simplification_medallion)
+        j["simplification_medallion"] = true;
+    if (o.time_mana_crystals)
+        j["time_mana_crystals"] = o.time_mana_crystals;
+    if (o.time_ring != TimeRing::None)
+        j["time_ring"] = uint8_t(o.time_ring);
+}
+inline void from_json(const nlohmann::json &j, OfficerSpec &o) {
+    const OfficerSpec defaults;
+    o = {j.value("id", defaults.id), j.value("unit", defaults.unit), j.value("role", defaults.role),
+         j.value("charisma", defaults.charisma), j.value("tactic_mind", defaults.tactic_mind),
+         j.value("lead_skill", defaults.lead_skill), j.value("lead_dist", defaults.lead_dist),
+         j.value("legacy_id", defaults.legacy_id), j.value("magic_school", defaults.magic_school),
+         j.value("magic_circle", defaults.magic_circle),
+         j.value("simplification_medallion", defaults.simplification_medallion)};
+    if (j.contains("time_mana_crystals"))
+        o.time_mana_crystals = uint8_t(ReadJsonUnsigned(j.at("time_mana_crystals"), 30, "invalid mana crystal stock"));
+    if (j.contains("time_ring"))
+        o.time_ring = TimeRing(ReadJsonUnsigned(j.at("time_ring"), uint8_t(TimeRing::Area), "invalid time ring"));
+}
 inline void to_json(nlohmann::json &j, const Obstacle &o) {
     j = {{"min_x", o.min_x}, {"min_y", o.min_y}, {"max_x", o.max_x}, {"max_y", o.max_y},
          {"blocks_projectiles", o.blocks_projectiles}};
@@ -191,9 +263,28 @@ inline void to_json(nlohmann::json &j, const Rules &r) {
         j["local_player_signals"] = true;
     if (r.close_ranged_casualty_gaps)
         j["close_ranged_casualty_gaps"] = true;
+    if (r.magic_cycle_seconds != Rules{}.magic_cycle_seconds)
+        j["magic_cycle_seconds"] = r.magic_cycle_seconds;
+    if (r.reference_grave_mana)
+        j["reference_grave_mana"] = true;
+    if (r.automatic_magic)
+        j["automatic_magic"] = true;
+    if (r.manual_power_ring_team)
+        j["manual_power_ring_team"] = *r.manual_power_ring_team;
+    if (r.stationary_death_ring_team)
+        j["stationary_death_ring_team"] = *r.stationary_death_ring_team;
 }
 inline void from_json(const nlohmann::json &j, Rules &r) {
     const Rules defaults;
+    r.magic_cycle_seconds = defaults.magic_cycle_seconds;
+    if (const auto seconds = j.find("magic_cycle_seconds"); seconds != j.end())
+        r.magic_cycle_seconds = uint32_t(ReadJsonUnsigned(*seconds, 3600, "invalid magic cycle duration"));
+    r.reference_grave_mana = j.value("reference_grave_mana", false);
+    r.automatic_magic = j.value("automatic_magic", false);
+    r.manual_power_ring_team = j.contains("manual_power_ring_team")
+        ? std::optional(j.at("manual_power_ring_team").get<int32_t>()) : std::nullopt;
+    r.stationary_death_ring_team = j.contains("stationary_death_ring_team")
+        ? std::optional(j.at("stationary_death_ring_team").get<int32_t>()) : std::nullopt;
     r.panic_fraction = j.value("panic_fraction", defaults.panic_fraction);
     r.calm_ticks = j.value("calm_ticks", defaults.calm_ticks);
     r.rally_tolerance_m = j.value("rally_tolerance_m", defaults.rally_tolerance_m);
@@ -262,6 +353,10 @@ inline void to_json(nlohmann::json &j, const MarchFortress &fort) {
         j["defending_team"] = fort.defending_team;
     if (fort.gate_y_offset != 0.f)
         j["gate_y_offset"] = fort.gate_y_offset;
+    if (fort.castle_town)
+        j["castle_town"] = true;
+    if (fort.terraced_keep)
+        j["terraced_keep"] = true;
     if (fort.additional_attack_ladder)
         j["additional_attack_ladder"] = *fort.additional_attack_ladder;
     if (!fort.extra_attack_ladders.empty())
@@ -277,6 +372,8 @@ inline void from_json(const nlohmann::json &j, MarchFortress &fort) {
     j.at("ladder_tops").get_to(fort.ladder_tops);
     fort.defending_team = j.value("defending_team", 0);
     fort.gate_y_offset = j.value("gate_y_offset", 0.f);
+    fort.castle_town = j.value("castle_town", false);
+    fort.terraced_keep = j.value("terraced_keep", false);
     fort.additional_attack_ladder = j.contains("additional_attack_ladder")
         ? std::optional(j.at("additional_attack_ladder").get<Vec3>()) : std::nullopt;
     fort.extra_attack_ladders = j.value("extra_attack_ladders", std::vector<Vec3>{});
@@ -298,6 +395,8 @@ inline void to_json(nlohmann::json &j, const Scenario &s) {
         j["fortress"] = *s.fortress;
     if (!s.siege_segments.empty())
         j["siege_segments"] = s.siege_segments;
+    if (!s.siege_mantlets.empty())
+        j["siege_mantlets"] = s.siege_mantlets;
 }
 inline void from_json(const nlohmann::json &j, Scenario &s) {
     const Scenario defaults;
@@ -314,6 +413,7 @@ inline void from_json(const nlohmann::json &j, Scenario &s) {
     s.field_bounds = j.value("field_bounds", defaults.field_bounds);
     s.fortress = j.value("fortress", defaults.fortress);
     s.siege_segments = j.value("siege_segments", defaults.siege_segments);
+    s.siege_mantlets = j.value("siege_mantlets", defaults.siege_mantlets);
 }
 inline void to_json(nlohmann::json &j, const Order &o) {
     j = {{"id", o.id}, {"issuer", o.issuer}, {"recipient", o.recipient}, {"type", o.type},
@@ -396,12 +496,31 @@ inline void to_json(nlohmann::json &j, const Command &c) {
         j["rank_priority"] = c.rank_priority;
     if (c.kind == CommandKind::SetStationaryThreatFacing)
         j["stationary_threat_facing"] = c.stationary_threat_facing;
+    if (c.kind == CommandKind::SetMagicCircleAutomation) {
+        if (c.manual_power_ring_team)
+            j["manual_power_ring_team"] = *c.manual_power_ring_team;
+        if (c.stationary_death_ring_team)
+            j["stationary_death_ring_team"] = *c.stationary_death_ring_team;
+    }
     if (c.kind == CommandKind::SetRegimentFireDirective)
         j["fire_directive"] = c.fire_directive;
     if (c.kind == CommandKind::SetRegimentBatteryDeployed)
         j["battery_deployed"] = c.battery_deployed;
     if (c.siege_segment)
         j["siege_segment"] = c.siege_segment;
+    if (c.kind == CommandKind::SetFlightAltitude)
+        j["flight_altitude"] = c.flight_altitude;
+    if (c.kind == CommandKind::CastSpell) {
+        j["spell"] = c.spell;
+        if (c.spell_boost != SpellBoost::None || c.spell_extra_mana)
+            j["spell_boost"] = c.spell_boost;
+        if (c.spell_extra_mana)
+            j["spell_extra_mana"] = c.spell_extra_mana;
+        if (c.spell_additional_range_mana)
+            j["spell_additional_range_mana"] = c.spell_additional_range_mana;
+        if (c.spell_option != SpellOption::Default)
+            j["spell_option"] = uint8_t(c.spell_option);
+    }
 }
 inline void from_json(const nlohmann::json &j, Command &c) {
     const Command defaults;
@@ -424,11 +543,29 @@ inline void from_json(const nlohmann::json &j, Command &c) {
         ? j.at("rank_priority").get<RankPriority>() : defaults.rank_priority;
     c.stationary_threat_facing = c.kind == CommandKind::SetStationaryThreatFacing
         ? j.at("stationary_threat_facing").get<bool>() : defaults.stationary_threat_facing;
+    c.manual_power_ring_team = c.kind == CommandKind::SetMagicCircleAutomation && j.contains("manual_power_ring_team")
+        ? std::optional(j.at("manual_power_ring_team").get<int32_t>()) : std::nullopt;
+    c.stationary_death_ring_team = c.kind == CommandKind::SetMagicCircleAutomation &&
+            j.contains("stationary_death_ring_team")
+        ? std::optional(j.at("stationary_death_ring_team").get<int32_t>()) : std::nullopt;
     c.fire_directive = c.kind == CommandKind::SetRegimentFireDirective
         ? j.at("fire_directive").get<RegimentFireDirective>() : defaults.fire_directive;
     c.battery_deployed = c.kind == CommandKind::SetRegimentBatteryDeployed
         ? j.at("battery_deployed").get<bool>() : defaults.battery_deployed;
     c.siege_segment = j.value("siege_segment", defaults.siege_segment);
+    c.flight_altitude = c.kind == CommandKind::SetFlightAltitude
+        ? FlightAltitude(ReadJsonUnsigned(j.at("flight_altitude"), uint8_t(FlightAltitude::High),
+                                           "invalid Pegasus flight altitude"))
+        : FlightAltitude::Ground;
+    c.spell = c.kind == CommandKind::CastSpell ? j.at("spell").get<SpellKind>() : defaults.spell;
+    c.spell_boost = j.contains("spell_boost")
+        ? SpellBoost(ReadJsonUnsigned(j.at("spell_boost"), uint8_t(SpellBoost::AreaWidth), "invalid spell boost"))
+        : defaults.spell_boost;
+    c.spell_option = j.contains("spell_option")
+        ? SpellOption(ReadJsonUnsigned(j.at("spell_option"), uint8_t(SpellOption::TimeWindsRanged), "invalid spell option"))
+        : defaults.spell_option;
+    c.spell_extra_mana = j.value("spell_extra_mana", defaults.spell_extra_mana);
+    c.spell_additional_range_mana = j.value("spell_additional_range_mana", defaults.spell_additional_range_mana);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CommandEnvelope, tick, sequence, command)
 inline void to_json(nlohmann::json &j, const BattleEvent &e) {
@@ -440,6 +577,8 @@ inline void to_json(nlohmann::json &j, const BattleEvent &e) {
         j["aim_point"] = *e.aim_point;
     if (e.siege_segment)
         j["siege_segment"] = e.siege_segment;
+    if (e.siege_tower)
+        j["siege_tower"] = e.siege_tower;
 }
 inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.id = j.value("id", EventId{});
@@ -457,20 +596,44 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.aspect = j.value("aspect", AttackAspect::Front);
     e.high_arc = j.value("high_arc", false);
     e.siege_segment = j.value("siege_segment", uint32_t{});
+    e.siege_tower = j.value("siege_tower", uint32_t{});
     e.aim_point.reset();
     if (const auto point = j.find("aim_point"); point != j.end()) {
         e.aim_point = point->get<Vec3>();
         const bool structure_event = e.siege_segment &&
             (e.kind == EventKind::SiegeDamaged || e.kind == EventKind::SiegeBreached ||
              (e.kind == EventKind::Miss && e.projectile));
-        if (!Finite(*e.aim_point) || e.target ||
-            (!structure_event && (e.kind != EventKind::AttackLaunched || !e.projectile)))
+        const bool tower_impact = e.siege_tower && !e.siege_segment && e.projectile &&
+            (e.kind == EventKind::Hit || e.kind == EventKind::Miss);
+        const bool harvest = e.kind == EventKind::GraveManaHarvested && e.source && e.target && !e.projectile;
+        if (!Finite(*e.aim_point) ||
+            (!harvest && (e.target ||
+             (!structure_event && !tower_impact && (e.kind != EventKind::AttackLaunched || !e.projectile)))))
             throw std::invalid_argument("invalid event aim point");
     }
 }
 inline void to_json(nlohmann::json &j, const UnitState &u) {
     j = static_cast<const UnitSpec &>(u);
     j["alive"] = u.alive;
+    if (u.magic_mana_adjustment)
+        j["magic_mana_adjustment"] = u.magic_mana_adjustment;
+    if (u.soul_lantern_spent_cycle)
+        j["soul_lantern_spent_cycle"] = u.soul_lantern_spent_cycle;
+    if (u.shaman_mana_spent_cycle)
+        j["shaman_mana_spent_cycle"] = u.shaman_mana_spent_cycle;
+    if (u.time_returned)
+        j["time_returned"] = true;
+    if (u.time_skiff_climb_until)
+        j["time_skiff_climb_until"] = u.time_skiff_climb_until;
+    if (u.dragon_wounds != DragonWounds{}) {
+        const auto &wounds = u.dragon_wounds;
+        j["dragon_wounds"] = {{"head", wounds.head}, {"torso", wounds.torso},
+            {"forelegs", wounds.forelegs}, {"wings", wounds.wings}, {"tail", wounds.tail}};
+    }
+    if (u.fortress_descending)
+        j["fortress_descending"] = true;
+    if (u.fallen_magic_tick)
+        j["fallen_magic_tick"] = u.fallen_magic_tick;
     j["control"] = u.control;
     j["slot"] = u.slot;
     j["slot_index"] = u.slot_index;
@@ -513,6 +676,25 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     const UnitState defaults;
     static_cast<UnitSpec &>(u) = j.get<UnitSpec>();
     u.alive = j.value("alive", defaults.alive);
+    u.magic_mana_adjustment = j.value("magic_mana_adjustment", int64_t{0});
+    u.soul_lantern_spent_cycle = j.value("soul_lantern_spent_cycle", Tick{0});
+    u.shaman_mana_spent_cycle = 0;
+    if (const auto cycle = j.find("shaman_mana_spent_cycle"); cycle != j.end())
+        u.shaman_mana_spent_cycle = ReadJsonUnsigned(*cycle, std::numeric_limits<Tick>::max(), "invalid shaman mana cycle");
+    u.time_returned = j.value("time_returned", false);
+    u.time_skiff_climb_until = j.value("time_skiff_climb_until", Tick{});
+    u.dragon_wounds = {};
+    if (const auto wounds = j.find("dragon_wounds"); wounds != j.end()) {
+        const auto read_count = [&](const char *name, uint8_t maximum) {
+            return uint8_t(ReadJsonUnsigned(wounds->at(name), maximum, "invalid dragon wound count"));
+        };
+        u.dragon_wounds = {read_count("head", 1), read_count("torso", u.dragon_body_wound_limit),
+            read_count("forelegs", 2), read_count("wings", 2), read_count("tail", 1)};
+    }
+    u.fortress_descending = j.value("fortress_descending", false);
+    u.fallen_magic_tick = 0;
+    if (const auto tick = j.find("fallen_magic_tick"); tick != j.end())
+        u.fallen_magic_tick = ReadJsonUnsigned(*tick, std::numeric_limits<Tick>::max(), "invalid fallen tick");
     u.control = j.value("control", defaults.control);
     u.slot = j.value("slot", defaults.slot);
     u.slot_index = j.value("slot_index", defaults.slot_index);
@@ -577,6 +759,10 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(FortressTransit, segment, order, entry, exit,
                                    best_remaining_m, progress_tick)
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);
+    if (r.flight_altitude != FlightAltitude::Ground)
+        j["flight_altitude"] = r.flight_altitude;
+    if (r.manual_flight_control)
+        j["manual_flight_control"] = true;
     j["units"] = r.units;
     j["slots"] = r.slots;
     j["route"] = r.route;
@@ -585,6 +771,10 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["march_lane"] = *r.march_lane;
     if (r.fortress_transit)
         j["fortress_transit"] = *r.fortress_transit;
+    if (r.siege_assault_release)
+        j["siege_assault_release"] = *r.siege_assault_release;
+    if (r.siege_firing_post)
+        j["siege_firing_post"] = *r.siege_firing_post;
     if (r.artillery_supply)
         j["artillery_supply"] = *r.artillery_supply;
     if (r.siege_target)
@@ -653,6 +843,10 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
         j["contact_end_tick"] = r.contact_end_tick;
     if (r.march_launch_age)
         j["march_launch_age"] = r.march_launch_age;
+    if (r.melee_shock_contact_tick)
+        j["melee_shock_contact_tick"] = r.melee_shock_contact_tick;
+    if (r.last_melee_shock_tick)
+        j["last_melee_shock_tick"] = r.last_melee_shock_tick;
     if (r.melee_contact_since)
         j["melee_contact_since"] = r.melee_contact_since;
     if (r.melee_recovery_until)
@@ -693,6 +887,11 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
 }
 inline void from_json(const nlohmann::json &j, RegimentState &r) {
     static_cast<RegimentSpec &>(r) = j.get<RegimentSpec>();
+    r.flight_altitude = FlightAltitude::Ground;
+    if (const auto altitude = j.find("flight_altitude"); altitude != j.end())
+        r.flight_altitude = FlightAltitude(ReadJsonUnsigned(*altitude, uint8_t(FlightAltitude::High),
+                                                            "invalid Pegasus flight altitude"));
+    r.manual_flight_control = j.value("manual_flight_control", false);
     r.artillery_supply.reset();
     if (const auto cart = j.find("artillery_supply"); cart != j.end())
         r.artillery_supply = cart->get<ArtillerySupply>();
@@ -707,6 +906,12 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.fortress_transit.reset();
     if (const auto transit = j.find("fortress_transit"); transit != j.end())
         r.fortress_transit = transit->get<FortressTransit>();
+    r.siege_assault_release.reset();
+    if (const auto release = j.find("siege_assault_release"); release != j.end())
+        r.siege_assault_release = release->get<Tick>();
+    r.siege_firing_post.reset();
+    if (const auto post = j.find("siege_firing_post"); post != j.end())
+        r.siege_firing_post = post->get<Pose>();
     if (j.contains("retreat_waypoint"))
         r.retreat_waypoint = j.at("retreat_waypoint").get<Vec3>();
     if (!j.at("order").is_null())
@@ -756,6 +961,8 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.contact_end_tick = j.value("contact_end_tick", Tick{});
     r.march_launch_age = j.value("march_launch_age", 0.f);
     r.melee_contact_since = j.value("melee_contact_since", Tick{});
+    r.melee_shock_contact_tick = j.value("melee_shock_contact_tick", Tick{});
+    r.last_melee_shock_tick = j.value("last_melee_shock_tick", Tick{});
     r.melee_recovery_until = j.value("melee_recovery_until", Tick{});
     r.ranged_gap_since = j.value("ranged_gap_since", Tick{});
     r.braced = j.value("braced", false);
@@ -790,6 +997,8 @@ inline void to_json(nlohmann::json &j, const PendingAttack &a) {
         j["officer_arrow"] = {{"origin", a.officer_arrow->origin}, {"aim", a.officer_arrow->aim}};
     if (a.siege_segment)
         j["siege_segment"] = a.siege_segment;
+    if (a.siege_tower)
+        j["siege_tower"] = a.siege_tower;
 }
 inline void from_json(const nlohmann::json &j, PendingAttack &a) {
     const PendingAttack defaults;
@@ -804,6 +1013,7 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
     a.charge = j.value("charge", defaults.charge);
     a.pursuit = j.value("pursuit", defaults.pursuit);
     a.siege_segment = j.value("siege_segment", defaults.siege_segment);
+    a.siege_tower = j.value("siege_tower", defaults.siege_tower);
     a.round_shot.reset();
     if (const auto shot = j.find("round_shot"); shot != j.end())
         a.round_shot = RoundShotTrajectory{shot->at("origin").get<Vec3>(), shot->at("aim").get<Vec3>()};
@@ -812,7 +1022,15 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
         a.officer_arrow = OfficerArrowTrajectory{arrow->at("origin").get<Vec3>(), arrow->at("aim").get<Vec3>()};
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SmokeCloud, center, radius_m, expires_tick)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SiegeSegmentState, remaining_hits)
+inline void to_json(nlohmann::json &j, const SiegeSegmentState &s) {
+    j = {{"remaining_hits", s.remaining_hits}};
+    if (s.gate_capture_ticks)
+        j["gate_capture_ticks"] = s.gate_capture_ticks;
+}
+inline void from_json(const nlohmann::json &j, SiegeSegmentState &s) {
+    j.at("remaining_hits").get_to(s.remaining_hits);
+    s.gate_capture_ticks = j.value("gate_capture_ticks", 0u);
+}
 inline void to_json(nlohmann::json &j, const SiegeEquipmentState &equipment) {
     j = {{"kind", equipment.kind}, {"phase", equipment.phase}, {"pose", equipment.pose},
          {"crew_regiment", equipment.crew_regiment}, {"crew", equipment.crew},
@@ -822,6 +1040,8 @@ inline void to_json(nlohmann::json &j, const SiegeEquipmentState &equipment) {
         j["approach_order"] = equipment.approach_order;
     if (equipment.withdrawal_target)
         j["withdrawal_target"] = *equipment.withdrawal_target;
+    if (equipment.outer_landing)
+        j["outer_landing"] = *equipment.outer_landing;
 }
 inline void from_json(const nlohmann::json &j, SiegeEquipmentState &equipment) {
     j.at("kind").get_to(equipment.kind);
@@ -835,7 +1055,22 @@ inline void from_json(const nlohmann::json &j, SiegeEquipmentState &equipment) {
     equipment.approach_order = j.value("approach_order", OrderId{});
     equipment.withdrawal_target =
         j.contains("withdrawal_target") ? std::optional(j.at("withdrawal_target").get<Pose>()) : std::nullopt;
+    equipment.outer_landing =
+        j.contains("outer_landing") ? std::optional(j.at("outer_landing").get<Vec3>()) : std::nullopt;
 }
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SiegeMantletState, pose, regiment, pushers)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SiegeTowerBoarder, unit, phase)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SiegeTowerState, pose, landing, regiment, passengers,
+                                               phase, phase_started, remaining_hits, boarders)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicCastState, caster, target, spell, due_tick, ready_tick,
+                                                last_roll, last_succeeded, last_threshold,
+                                                last_roll_is_resistance, fallen_unit, selected_unit, location,
+                                                siege_segment, last_die, automatic, power_bonus, range_bonus_m,
+                                                circle, circle_origin, time_option, time_yaw,
+                                                time_length_m, time_width_m, time_rift)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicEffectState, caster, target, spell, expires_tick,
+                                               result, location, unit, power_bonus, circle, time_yaw,
+                                               time_length_m, time_width_m, next_upkeep_tick)
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},
          {"next_order_id", w.next_order_id}, {"last_launch_id", w.last_launch_id}, {"scenario", w.scenario},
@@ -850,6 +1085,14 @@ inline void to_json(nlohmann::json &j, const World &w) {
         j["siege_segments"] = w.siege_segments;
     if (!w.siege_equipment.empty())
         j["siege_equipment"] = w.siege_equipment;
+    if (!w.siege_mantlets.empty())
+        j["moving_siege_mantlets"] = w.siege_mantlets;
+    if (!w.siege_towers.empty())
+        j["siege_towers"] = w.siege_towers;
+    if (!w.magic_casts.empty())
+        j["magic_casts"] = w.magic_casts;
+    if (!w.magic_effects.empty())
+        j["magic_effects"] = w.magic_effects;
 }
 inline void from_json(const nlohmann::json &j, World &w) {
     const World defaults;
@@ -876,6 +1119,10 @@ inline void from_json(const nlohmann::json &j, World &w) {
     w.smoke = j.value("smoke", defaults.smoke);
     w.siege_segments = j.value("siege_segments", defaults.siege_segments);
     w.siege_equipment = j.value("siege_equipment", defaults.siege_equipment);
+    w.siege_mantlets = j.value("moving_siege_mantlets", defaults.siege_mantlets);
+    w.siege_towers = j.value("siege_towers", defaults.siege_towers);
+    w.magic_casts = j.value("magic_casts", defaults.magic_casts);
+    w.magic_effects = j.value("magic_effects", defaults.magic_effects);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Snapshot, schema_version, state)
 } // namespace battle

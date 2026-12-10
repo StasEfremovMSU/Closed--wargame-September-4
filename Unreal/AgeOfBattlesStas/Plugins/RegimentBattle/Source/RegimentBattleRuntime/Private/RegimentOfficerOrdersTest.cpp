@@ -6,6 +6,7 @@
 #include "RegimentOfficerOrders.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressSiege.h"
@@ -52,6 +53,48 @@ battle::World MakeOfficerOrderWorld()
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrdersTest, "RegimentBattle.OfficerOrders.Execution",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDispersedFireTargetTest, "RegimentBattle.OfficerOrders.DispersedFireTarget",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDispersedFireTargetTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    auto World = MakeOfficerOrderWorld();
+    if (!TestTrue(TEXT("The fixture acquires the officer"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
+        return false;
+    auto* Recipient = battle::FindRegiment(World, {1});
+    auto* Dispersed = battle::FindRegiment(World, {3});
+    auto* Shooter = battle::FindUnit(World, {11});
+    auto* Vanguard = battle::FindUnit(World, {30});
+    Shooter->pose.position = {0.f, 0.f, 0.f};
+    Shooter->pose.yaw = 0.f;
+    Shooter->weapon.range = 23.f;
+    Dispersed->pose.position = {90.f, 8.f, 0.f};
+    battle::FindUnit(World, {31})->pose.position = Dispersed->pose.position;
+    Vanguard->pose.position = {15.f, 8.f, 0.f};
+    const FVector TerrainHit(15., 9., 0.);
+    const auto Pick = PointedEnemyRay(World, TerrainHit + FVector(0., 0., 100.), FVector(0., 0., -1.), TerrainHit);
+    if (!TestTrue(TEXT("A ground click beside the visible vanguard designates the distant-center regiment"),
+        Pick && Pick->Regiment == Dispersed->id))
+        return false;
+    const battle::FlatNavigationService Navigation;
+    std::vector<battle::CommandEnvelope> Pending;
+    uint64 Sequence = 1;
+    QueueOrder(World, Navigation, Recipient->id, ERegimentPlayerOrder::Attack, Pick->Point,
+        Pending, Sequence, {}, Pick->Regiment, false, Pick->Unit);
+    if (!TestTrue(TEXT("Confirming the designation queues fire against the actual regiment"),
+        Pending.size() == 1 && Pending[0].command.fire_directive.target == Dispersed->id))
+        return false;
+    Recipient->manual_fire_control = true;
+    Recipient->fire_directive = Pending[0].command.fire_directive;
+    TestTrue(TEXT("The in-range vanguard makes the selected regiment a valid firing target"),
+        battle::AssessRegimentFireDirective(World, Recipient->id) == battle::RegimentFireStatus::Ready);
+    Vanguard->pose.position.x = 36.f;
+    TestTrue(TEXT("Once the last reachable body leaves, the fire status correctly reports out of range"),
+        battle::AssessRegimentFireDirective(World, Recipient->id) == battle::RegimentFireStatus::OutOfRange);
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerOrderPresentationTest, "RegimentBattle.OfficerOrderPresentation",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -144,11 +187,19 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
     const battle::RegimentId Friendly{1};
     const battle::FlatNavigationService Navigation;
     const auto Check = [&](ERegimentPlayerOrder Action, FormationShape Shape, FFormationContext Context,
-        UnitTroop Troop, battle::CavalryClass Cavalry = {}, bool bMuskets = false, bool bLinear = false)
+        UnitTroop Troop, battle::CavalryClass Cavalry = {}, bool bMuskets = false, bool bLinear = false,
+        bool bLegionary = false)
     {
         auto Scenario = MakeOfficerOrderWorld().scenario;
         Scenario.rules.linear_infantry = bLinear;
         Scenario.regiments[0].skirmisher_count = 0;
+        if (Context.Era == TEXT("magical_medieval"))
+        {
+            Scenario.regiments[0].siege_testudo = bLegionary;
+            Scenario.regiments[0].disallow_testudo = !bLegionary;
+        }
+        if (Shape == FormationShape::Avalanche)
+            Scenario.regiments[0].formation.shape = Shape;
         Scenario.regiments[1].pose.position.x = 70.f;
         auto Unit = Scenario.units.front();
         Unit.troop = Troop;
@@ -168,6 +219,10 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
         if (!TestNotNull(TEXT("Formation fixture creates a regiment"), Regiment) ||
             !TestTrue(TEXT("Formation fixture possesses its commander"), battle::AcquireControl(World, {10}) == battle::Status::Ok))
             return;
+        if (Shape == FormationShape::Avalanche &&
+            !TestTrue(TEXT("Orcs can use a travel column before deploying"), battle::ReformRegiment(World, Friendly,
+                battle::TravelColumnFormation(Regiment->formation)) == battle::Status::Ok))
+            return;
         const auto Mask = SpecialFormations(World, *Regiment, Context);
         const bool bAllowed = Shape != FormationShape::Rectangle;
         TestEqual(TEXT("Officer sees this order only where appropriate"),
@@ -179,9 +234,10 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
             return;
         TestTrue(TEXT("Formation uses the existing reform command"), Pending.front().command.kind == battle::CommandKind::ReformRegiment);
         TestTrue(TEXT("Reform carries the actual new geometry"), Pending.front().command.formation.shape == Shape);
-        QueueOrder(World, Navigation, Friendly, Order::Line, {}, Pending, Sequence, Context);
-        if (TestEqual(TEXT("The line order can immediately cancel a queued special formation"), Pending.size(), size_t(2)))
-            TestTrue(TEXT("Line restores rectangular geometry"), Pending.back().command.formation.shape == FormationShape::Rectangle);
+        const auto Rectangular = Shape == FormationShape::Avalanche ? Order::Column : Order::Line;
+        QueueOrder(World, Navigation, Friendly, Rectangular, {}, Pending, Sequence, Context);
+        if (TestEqual(TEXT("A rectangular formation can cancel a queued special formation"), Pending.size(), size_t(2)))
+            TestTrue(TEXT("The replacement is rectangular"), Pending.back().command.formation.shape == FormationShape::Rectangle);
         Pending.resize(1);
         if (TestTrue(TEXT("The simulation consumes the officer's formation command"), bool(battle::Step(World, Pending, {}, Navigation))))
             TestTrue(TEXT("The selected special formation stays active when the officer's AI updates"),
@@ -196,6 +252,11 @@ bool FRegimentSpecialFormationsTest::RunTest(const FString&)
     Check(Order::OpenOrder, FormationShape::Rectangle, {TEXT("great_northern_war"), TEXT("russia")}, UnitTroop::Infantry, {}, true);
     Check(Order::Testudo, FormationShape::Testudo, {TEXT("ancient"), TEXT("rome")}, UnitTroop::Infantry);
     Check(Order::Testudo, FormationShape::Rectangle, {TEXT("ancient"), TEXT("rome")}, UnitTroop::Spearman);
+    Check(Order::Testudo, FormationShape::Testudo, {TEXT("magical_medieval"), TEXT("undead")},
+        UnitTroop::Infantry, {}, false, false, true);
+    Check(Order::Testudo, FormationShape::Rectangle, {TEXT("magical_medieval"), TEXT("undead")}, UnitTroop::Spearman);
+    Check(Order::Avalanche, FormationShape::Avalanche, {TEXT("magical_medieval"), TEXT("orcs")}, UnitTroop::Infantry);
+    Check(Order::Avalanche, FormationShape::Rectangle, {TEXT("magical_medieval"), TEXT("undead")}, UnitTroop::Infantry);
     Check(Order::Circle, FormationShape::Circle, {TEXT("high_medieval"), TEXT("rus")}, UnitTroop::Spearman);
     Check(Order::Circle, FormationShape::Rectangle, {TEXT("napoleonic"), TEXT("france")}, UnitTroop::Infantry, {}, true, true);
     return !HasAnyErrors();
@@ -802,6 +863,86 @@ bool FRegimentOfficerOrdersTest::RunTest(const FString& Parameters)
     World.scenario.obstacles.push_back({.4f, -.7f, .6f, -.3f, true});
     TestFalse(TEXT("A blocked target never redirects a slash to the enemy behind the officer"),
         bool(PersonalTarget(World, 0.f)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMagicOfficerPickerTest, "RegimentBattle.OfficerPicker.Magic",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMagicOfficerPickerTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    using School = battle::MagicSchool;
+    auto Scenario = MakeOfficerOrderWorld().scenario;
+    const School Schools[] = {School::Fire, School::Grave, School::Wolf, School::Tiger, School::Aurochs};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Schools); ++Index)
+    {
+        battle::UnitSpec Caster;
+        Caster.id = {uint64(40 + Index)};
+        Scenario.units.push_back(Caster);
+        auto& Officer = Scenario.officers.emplace_back();
+        Officer.id = {uint64(4 + Index)};
+        Officer.unit = Caster.id;
+        Officer.magic_school = Schools[Index];
+        Officer.magic_circle = Index == 0;
+    }
+    battle::UnitSpec EnemyMage;
+    EnemyMage.id = {50};
+    EnemyMage.independent_team = 1;
+    Scenario.units.push_back(EnemyMage);
+    auto& Enemy = Scenario.officers.emplace_back();
+    Enemy.id = {10};
+    Enemy.unit = EnemyMage.id;
+    Enemy.magic_school = School::Fire;
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The picker fixture has a valid world"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Schools); ++Index)
+    {
+        const battle::UnitId Id{uint64(40 + Index)};
+        TestEqual(TEXT("Magic choice resolves without a command node"), ResolvePickerUnit(World, MagicPickerNode(Id)).value, Id.value);
+    }
+    TestFalse(TEXT("Enemy casters are unavailable"), bool(ResolvePickerUnit(World, MagicPickerNode({50}))));
+    TestFalse(TEXT("A magic key cannot select a non-caster"), bool(ResolvePickerUnit(World, MagicPickerNode({10}))));
+    battle::FindUnit(World, {41})->alive = false;
+    TestFalse(TEXT("A dead mage is unavailable"), bool(ResolvePickerUnit(World, MagicPickerNode({41}))));
+
+    battle::Command Acquire;
+    Acquire.kind = battle::CommandKind::AcquireControl;
+    Acquire.unit = ResolvePickerUnit(World, MagicPickerNode({42}));
+    const battle::CommandEnvelope Input{World.tick, 1, Acquire};
+    const battle::FlatNavigationService Navigation;
+    TestTrue(TEXT("The picker choice is delivered as an ordinary acquire command"),
+        bool(battle::Step(World, {&Input, 1}, {}, Navigation)));
+    TestEqual(TEXT("The selected shaman becomes controlled"), World.controlled.value, uint64(42));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonPossessionTest, "RegimentBattle.OfficerPicker.DragonPossession",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonPossessionTest::RunTest(const FString&)
+{
+    using namespace RegimentOfficerOrders;
+    battle::World World;
+    auto& Dragon = World.units.emplace_back();
+    Dragon.id = {1};
+    Dragon.independent_team = 0;
+    Dragon.dragon_body_wound_limit = 4;
+    auto EnemyDragon = Dragon;
+    EnemyDragon.id = {2};
+    EnemyDragon.independent_team = 1;
+    World.units.push_back(EnemyDragon);
+    auto& Soldier = World.units.emplace_back();
+    Soldier.id = {3};
+    Soldier.independent_team = 0;
+    TestEqual(TEXT("An allied dragon resolves without an officer record"),
+        ResolvePickerUnit(World, DragonPickerNode({1})).value, uint64(1));
+    TestFalse(TEXT("The picker refuses enemy dragons"), bool(ResolvePickerUnit(World, DragonPickerNode({2}))));
+    TestFalse(TEXT("The picker refuses generic soldiers"), bool(ResolvePickerUnit(World, DragonPickerNode({3}))));
+    World.units.front().alive = false;
+    TestFalse(TEXT("The picker refuses a fallen dragon"), bool(ResolvePickerUnit(World, DragonPickerNode({1}))));
     return true;
 }
 

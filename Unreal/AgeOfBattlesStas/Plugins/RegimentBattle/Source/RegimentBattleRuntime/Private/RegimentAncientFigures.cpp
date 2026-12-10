@@ -4,6 +4,7 @@
 #include "RegimentEraCatalog.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFieldGunFigure.h"
+#include "RegimentFantasyMounts.h"
 
 #include "Algo/Count.h"
 #include "Engine/StaticMesh.h"
@@ -44,6 +45,12 @@ void Bar(FRegimentAncientFigure& Model, M Surface, FVector From, FVector To, dou
         FRotationMatrix::MakeFromZ(To - From).Rotator(), Feature);
 }
 
+void MarkLivingParts(FRegimentAncientFigure& Model, int32 FirstPart)
+{
+    for (int32 Index = FirstPart; Index < Model.Parts.Num(); ++Index)
+        Model.Parts[Index].bLiving = true;
+}
+
 // The neutral face is 150 cm above the feet in the 165 cm, X-forward outfit frame.
 // Lift a crown as a unit so its badge, brim and crest stay joined. Rear guards
 // and narrow nasal guards may extend below the eye line outside the eye openings.
@@ -80,6 +87,7 @@ enum class EAncientCrewTask { Guide, Driver, Archer, Spearman, Operator, Loader 
 void Soldier(FRegimentAncientFigure& Model, FVector At, double Yaw, F Role,
     EAncientCrewDress Dress, EAncientCrewTask Task)
 {
+    const int32 FirstPart = Model.Parts.Num();
     using D = EAncientCrewDress;
     using T = EAncientCrewTask;
     const FTransform Pose(FRotator(0, Yaw, 0), At);
@@ -173,6 +181,7 @@ void Soldier(FRegimentAncientFigure& Model, FVector At, double Yaw, F Role,
         Segment(M::Wood, {7, 31, Seat + 7}, {55, 31, Seat + 102}, 5, P::Disc);
         Segment(M::Iron, {55, 31, Seat + 102}, {65, 31, Seat + 121}, 10, P::Taper, F::CrewSpear);
     }
+    MarkLivingParts(Model, FirstPart);
 }
 
 FRegimentAncientFigure Elephant(bool bAfrican)
@@ -308,6 +317,7 @@ FRegimentAncientFigure Chariot()
     const M Coats[] = {M::Chestnut, M::Bay, M::Dapple, M::Bay};
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(HorseY); ++Index)
     {
+        const int32 FirstPart = Model.Parts.Num();
         const double X = Index == 0 || Index == 3 ? 176 : 189;
         const double Y = HorseY[Index];
         const FVector HorseAt(X, Y, 0);
@@ -334,6 +344,7 @@ FRegimentAncientFigure Chariot()
             Bar(Model, M::Leather, HorseAt + FVector(48, Side * 25, 110),
                 {-53, Y * .42 + Side * 8, 86}, 3.3, P::Disc);
         }
+        MarkLivingParts(Model, FirstPart);
     }
     Bar(Model, M::Wood, {-140, 0, 69}, {219, 0, 101}, 15, P::BeveledBlock);
     Bar(Model, M::Wood, {202, -116, 99}, {202, 116, 99}, 12, P::BeveledBlock);
@@ -464,6 +475,7 @@ FRegimentAncientFigure Engine(bool bBallista)
 
 void FieldGunCrew(FRegimentAncientFigure& Model, FVector Feet, double Yaw, bool bLoader)
 {
+    const int32 FirstPart = Model.Parts.Num();
     const FTransform Pose(FRotator(0, Yaw, 0), Feet);
     const auto Piece = [&](P Shape, M Surface, FVector Position, FVector Size, double Pitch = 0.0,
         F Feature = F::None)
@@ -507,6 +519,7 @@ void FieldGunCrew(FRegimentAncientFigure& Model, FVector Feet, double Yaw, bool 
     {
         Limb(M::Wood, {8, -29, 70}, {52, 7, 123}, 5, P::Disc);
     }
+    MarkLivingParts(Model, FirstPart);
 }
 
 void FieldGunWheel(FRegimentAncientFigure& Model, const FVector& Wheel, double Side, double Radius)
@@ -602,6 +615,23 @@ struct FAncientPrimitiveMesh
 FAncientPrimitiveMesh Primitive(P Shape, bool bSimplified)
 {
     FAncientPrimitiveMesh Result;
+    if (Shape == P::BatMembrane)
+    {
+        // The underside and upper folds meet along a scalloped trailing edge.
+        const FVector2D Rim[] = {{.13, -.5}, {.5, -.11}, {-.12, .5}, {-.10, .27},
+            {-.48, .30}, {-.23, .06}, {-.5, -.04}, {-.24, -.23}, {-.35, -.48}};
+        for (const FVector2D Point : Rim)
+            Result.Points.Emplace(Point.X, Point.Y, 0.);
+        const int32 Count = UE_ARRAY_COUNT(Rim);
+        Result.Points.Emplace(.19, -.10, .5);
+        Result.Points.Emplace(.19, -.10, -.5);
+        for (int32 I = 0; I < Count; ++I)
+        {
+            Result.Faces.Emplace(Count, I, (I + 1) % Count);
+            Result.Faces.Emplace(Count + 1, (I + 1) % Count, I);
+        }
+        return Result;
+    }
     if (Shape == P::Block || Shape == P::BeveledBlock)
     {
         const FVector2D Outline[] = {{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}};
@@ -698,6 +728,21 @@ FRegimentAncientFigure BuildRegimentAncientPlatform(battle::BattlePlatform Platf
     }
 }
 
+FRegimentAncientFigure RegimentPlatformSection(const FRegimentAncientFigure& Model, bool bLiving)
+{
+    FRegimentAncientFigure Section;
+    Section.bSimplified = Model.bSimplified;
+    Section.bGenerateSimplifiedLod = Model.bGenerateSimplifiedLod;
+    const FBox UnitBounds(FVector(-.5), FVector(.5));
+    for (const auto& Piece : Model.Parts)
+        if (Piece.bLiving == bLiving)
+        {
+            Section.Parts.Add(Piece);
+            Section.Bounds += UnitBounds.TransformBy(Piece.Transform);
+        }
+    return Section;
+}
+
 bool RegimentFieldGun::HasTrain(battle::BattlePlatform Platform, FStringView Era)
 {
     return Platform == battle::BattlePlatform::FieldGun && Era.Equals(TEXT("napoleonic"));
@@ -772,10 +817,12 @@ FRegimentAncientFigure RegimentFieldGun::BuildTrainVehicle(ETrainVehicle Vehicle
     // The miniature uses a single pair in each lane to retain the artillery team silhouette.
     for (const double Side : {-1.0, 1.0})
     {
+        const int32 FirstPart = Model.Parts.Num();
         const double Y = Side * 39.0;
         Horse(Model, {TrainHorseCenterCm, Y, 0}, Side < 0 ? M::Leather : M::Hide, Side * 5);
         for (const double Trace : {-1.0, 1.0})
             Bar(Model, M::Dark, {125, Y + Trace * 13, 96}, {199, Y + Trace * 20, 118}, 4, P::BeveledBlock);
+        MarkLivingParts(Model, FirstPart);
     }
     return Model;
 }
@@ -951,6 +998,19 @@ FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield)
         Part(Model, P::Disc, M::Paint, {5, 0, 22}, {23, 47, 4}, Facing);
         Part(Model, P::Ellipsoid, M::Iron, {10, 0, 13}, {9, 13, 13});
         break;
+    case ERegimentAncientShield::ElvenLeaf:
+        Part(Model, P::Taper, M::Bronze, {0, 0, 17}, {9, 55, 37});
+        Part(Model, P::Taper, M::Bronze, {0, 0, -26}, {9, 55, 50}, FRotator(0, 0, 180));
+        Part(Model, P::Taper, M::Paint, {4, 0, 16}, {7, 48, 32});
+        Part(Model, P::Taper, M::Paint, {4, 0, -22}, {7, 48, 46}, FRotator(0, 0, 180));
+        Bar(Model, M::Ochre, {8, 0, -40}, {9, 0, 26}, 3);
+        for (const double Side : {-1., 1.})
+        {
+            Bar(Model, M::Ochre, {8, 0, -18}, {8, Side * 16, -2}, 2);
+            Bar(Model, M::Ochre, {8, 0, -1}, {8, Side * 13, 14}, 2);
+        }
+        Part(Model, P::Ellipsoid, M::Iron, {10, 0, -1}, {8, 10, 13});
+        break;
     case ERegimentAncientShield::Pavise:
         Part(Model, P::BeveledBlock, M::Wood, {0, 0, -4}, {11, 54, 89});
         Part(Model, P::BeveledBlock, M::Paint, {5, 0, -4}, {8, 48, 83});
@@ -999,6 +1059,226 @@ FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield)
     return Model;
 }
 
+namespace
+{
+using FantasyFigure = ERegimentHistoricalFigure;
+constexpr double TrollSkullCenterZ = 145.0;
+constexpr double TrollSkullHeight = 31.0;
+enum class FFantasyRole : uint8
+{
+    Sword, Spear, Halberd, VeteranSword, VeteranHalberd, Bow, Rider, Leader, Count,
+    Crossbow, VeteranSpear, Zombie, PlagueZombie, VeteranBow, Troll,
+    HeavySwordRider, VeteranSwordRider, VeteranLanceRider, LightSwordRider, LightLanceRider,
+    BowRider, CrossbowRider
+};
+
+struct FFantasyVariant
+{
+    const TCHAR* Key;
+    FantasyFigure Style;
+    FantasyFigure Army;
+    FFantasyRole Role;
+};
+
+constexpr FFantasyVariant FantasyVariants[] = {
+    {TEXT("human_crossbows"), FantasyFigure::CrownCrossbow, FantasyFigure::CrownSword, FFantasyRole::Crossbow},
+    {TEXT("human_heavy_swords"), FantasyFigure::CrownHeavySwordRider, FantasyFigure::CrownSword, FFantasyRole::HeavySwordRider},
+    {TEXT("human_veteran_heavy_swords"), FantasyFigure::CrownVeteranSwordRider, FantasyFigure::CrownSword, FFantasyRole::VeteranSwordRider},
+    {TEXT("human_veteran_heavy_lances"), FantasyFigure::CrownVeteranLanceRider, FantasyFigure::CrownSword, FFantasyRole::VeteranLanceRider},
+    {TEXT("human_light_swords"), FantasyFigure::CrownLightSwordRider, FantasyFigure::CrownSword, FFantasyRole::LightSwordRider},
+    {TEXT("human_light_lances"), FantasyFigure::CrownLightLanceRider, FantasyFigure::CrownSword, FFantasyRole::LightLanceRider},
+    {TEXT("human_mounted_archers"), FantasyFigure::CrownBowRider, FantasyFigure::CrownSword, FFantasyRole::BowRider},
+    {TEXT("human_mounted_crossbows"), FantasyFigure::CrownCrossbowRider, FantasyFigure::CrownSword, FFantasyRole::CrossbowRider},
+    {TEXT("undead_veteran_spears"), FantasyFigure::GraveVeteranSpear, FantasyFigure::GraveSword, FFantasyRole::VeteranSpear},
+    {TEXT("undead_zombies"), FantasyFigure::GraveZombie, FantasyFigure::GraveSword, FFantasyRole::Zombie},
+    {TEXT("undead_plague_zombies"), FantasyFigure::GravePlagueZombie, FantasyFigure::GraveSword, FFantasyRole::PlagueZombie},
+    {TEXT("undead_veteran_cavalry"), FantasyFigure::GraveVeteranRider, FantasyFigure::GraveSword, FFantasyRole::VeteranSwordRider},
+    {TEXT("undead_mounted_archers"), FantasyFigure::GraveBowRider, FantasyFigure::GraveSword, FFantasyRole::BowRider},
+    {TEXT("orc_veteran_archers"), FantasyFigure::OrcVeteranBow, FantasyFigure::OrcSword, FFantasyRole::VeteranBow},
+    {TEXT("orc_trolls"), FantasyFigure::OrcTroll, FantasyFigure::OrcSword, FFantasyRole::Troll},
+    {TEXT("orc_veteran_cavalry"), FantasyFigure::OrcVeteranRider, FantasyFigure::OrcSword, FFantasyRole::VeteranSwordRider},
+    {TEXT("elf_veteran_archers"), FantasyFigure::ElfVeteranBow, FantasyFigure::ElfSword, FFantasyRole::VeteranBow},
+    {TEXT("elf_mounted_archers"), FantasyFigure::ElfBowRider, FantasyFigure::ElfSword, FFantasyRole::BowRider},
+    {TEXT("orc_wolf_shaman"), FantasyFigure::OrcWolfShaman, FantasyFigure::OrcSword, FFantasyRole::Leader},
+    {TEXT("orc_tiger_shaman"), FantasyFigure::OrcTigerShaman, FantasyFigure::OrcSword, FFantasyRole::Leader},
+    {TEXT("orc_aurochs_shaman"), FantasyFigure::OrcAurochsShaman, FantasyFigure::OrcSword, FFantasyRole::Leader},
+    {TEXT("undead_mage_uncloaked"), FantasyFigure::GraveMageUncloaked, FantasyFigure::GraveSword, FFantasyRole::Leader},
+    {TEXT("undead_zombie_crawler"), FantasyFigure::GraveZombieCrawler, FantasyFigure::GraveSword, FFantasyRole::Zombie},
+    {TEXT("undead_zombie_dagger"), FantasyFigure::GraveZombieDagger, FantasyFigure::GraveSword, FFantasyRole::Zombie},
+    {TEXT("undead_zombie_flail"), FantasyFigure::GraveZombieFlail, FantasyFigure::GraveSword, FFantasyRole::Zombie},
+    {TEXT("undead_zombie_board"), FantasyFigure::GraveZombieBoard, FantasyFigure::GraveSword, FFantasyRole::Zombie},
+    {TEXT("undead_plague_zombie_crawler"), FantasyFigure::GravePlagueZombieCrawler, FantasyFigure::GraveSword, FFantasyRole::PlagueZombie},
+    {TEXT("undead_plague_zombie_dagger"), FantasyFigure::GravePlagueZombieDagger, FantasyFigure::GraveSword, FFantasyRole::PlagueZombie},
+    {TEXT("undead_plague_zombie_flail"), FantasyFigure::GravePlagueZombieFlail, FantasyFigure::GraveSword, FFantasyRole::PlagueZombie},
+    {TEXT("undead_plague_zombie_board"), FantasyFigure::GravePlagueZombieBoard, FantasyFigure::GraveSword, FFantasyRole::PlagueZombie},
+    {TEXT("human_nature_mage"), FantasyFigure::CrownNatureMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_air_mage"), FantasyFigure::CrownAirMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_water_mage"), FantasyFigure::CrownWaterMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_illusion_mage"), FantasyFigure::CrownIllusionMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_thunder_mage"), FantasyFigure::CrownThunderMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("human_absolute_mage"), FantasyFigure::CrownAbsoluteMage, FantasyFigure::CrownSword, FFantasyRole::Leader},
+    {TEXT("elf_time_sorceress"), FantasyFigure::ElfSorceress, FantasyFigure::ElfSword, FFantasyRole::Leader},
+    {TEXT("berserker_dual_swords"), FantasyFigure::BerserkerDualSwords, FantasyFigure::CrownSword, FFantasyRole::Sword},
+    {TEXT("berserker_sword_shield"), FantasyFigure::BerserkerSwordShield, FantasyFigure::CrownSword, FFantasyRole::Sword},
+    {TEXT("berserker_dual_axes"), FantasyFigure::BerserkerDualAxes, FantasyFigure::CrownSword, FFantasyRole::Sword},
+    {TEXT("berserker_axe_shield"), FantasyFigure::BerserkerAxeShield, FantasyFigure::CrownSword, FFantasyRole::Sword},
+    {TEXT("berserker_greatsword"), FantasyFigure::BerserkerGreatsword, FantasyFigure::CrownSword, FFantasyRole::Sword},
+    {TEXT("royal_artillery_crew"), FantasyFigure::RoyalArtilleryCrew, FantasyFigure::CrownSword, FFantasyRole::Sword},
+    {TEXT("grave_artillery_crew"), FantasyFigure::GraveArtilleryCrew, FantasyFigure::GraveSword, FFantasyRole::Sword},
+    {TEXT("orc_artillery_crew"), FantasyFigure::OrcArtilleryCrew, FantasyFigure::OrcSword, FFantasyRole::Sword},
+    {TEXT("elf_artillery_crew"), FantasyFigure::ElfArtilleryCrew, FantasyFigure::ElfSword, FFantasyRole::Sword},
+    {TEXT("undead_mounted_necromancer"), FantasyFigure::GraveMountedNecromancer, FantasyFigure::GraveSword, FFantasyRole::Rider}
+};
+
+constexpr int32 FirstFantasyVariant = int32(FantasyFigure::CrownCrossbow);
+static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::GraveMountedNecromancer) + 1 - FirstFantasyVariant);
+
+bool IsFantasyFigure(FantasyFigure Style)
+{
+    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::GraveMountedNecromancer;
+}
+
+bool IsMercenaryOrCrew(FantasyFigure Style)
+{
+    return Style >= FantasyFigure::BerserkerDualSwords && Style <= FantasyFigure::ElfArtilleryCrew;
+}
+
+FFantasyRole FantasyRole(FantasyFigure Style)
+{
+    const int32 Index = int32(Style) - int32(FantasyFigure::CrownSword);
+    if (int32(Style) >= FirstFantasyVariant)
+        return FantasyVariants[int32(Style) - FirstFantasyVariant].Role;
+    return FFantasyRole(Index % int32(FFantasyRole::Count));
+}
+
+FantasyFigure FantasyFigureArmy(FantasyFigure Style)
+{
+    if (int32(Style) >= FirstFantasyVariant)
+        return FantasyVariants[int32(Style) - FirstFantasyVariant].Army;
+    const int32 Index = int32(Style) - int32(FantasyFigure::CrownSword);
+    return FantasyFigure(int32(Style) - Index % int32(FFantasyRole::Count));
+}
+
+bool IsFantasyMountedRole(FFantasyRole Role)
+{
+    return Role == FFantasyRole::Rider || Role >= FFantasyRole::HeavySwordRider;
+}
+
+bool IsFantasyBowRole(FFantasyRole Role)
+{
+    return Role == FFantasyRole::Bow || Role == FFantasyRole::VeteranBow || Role == FFantasyRole::BowRider;
+}
+
+bool IsFantasyVeteranRole(FFantasyRole Role)
+{
+    return Role == FFantasyRole::VeteranSword || Role == FFantasyRole::VeteranHalberd ||
+        Role == FFantasyRole::VeteranSpear || Role == FFantasyRole::VeteranBow ||
+        Role == FFantasyRole::VeteranSwordRider || Role == FFantasyRole::VeteranLanceRider;
+}
+
+FantasyFigure FantasyArmy(FStringView Faction)
+{
+    if (Faction == TEXT("humans")) return FantasyFigure::CrownSword;
+    if (Faction == TEXT("undead")) return FantasyFigure::GraveSword;
+    if (Faction == TEXT("orcs")) return FantasyFigure::OrcSword;
+    if (Faction == TEXT("elves")) return FantasyFigure::ElfSword;
+    return FantasyFigure::None;
+}
+
+FantasyFigure FantasyStyle(FantasyFigure Army, FFantasyRole Role)
+{
+    return Army == FantasyFigure::None ? Army : FantasyFigure(uint8(Army) + uint8(Role));
+}
+
+FantasyFigure FantasyProfile(FStringView Profile)
+{
+    for (const auto& Variant : FantasyVariants)
+        if (Profile == Variant.Key)
+            return Variant.Style;
+    const auto Army = Profile.StartsWith(TEXT("human_")) ? FantasyFigure::CrownSword :
+        Profile.StartsWith(TEXT("undead_")) ? FantasyFigure::GraveSword :
+        Profile.StartsWith(TEXT("orc_")) ? FantasyFigure::OrcSword :
+        Profile.StartsWith(TEXT("elf_")) ? FantasyFigure::ElfSword : FantasyFigure::None;
+    if (Profile.EndsWith(TEXT("_veteran_halberds"))) return FantasyStyle(Army, FFantasyRole::VeteranHalberd);
+    if (Profile.EndsWith(TEXT("_veteran_swords"))) return FantasyStyle(Army, FFantasyRole::VeteranSword);
+    if (Profile.EndsWith(TEXT("_halberds"))) return FantasyStyle(Army, FFantasyRole::Halberd);
+    if (Profile.EndsWith(TEXT("_spears"))) return FantasyStyle(Army, FFantasyRole::Spear);
+    if (Profile.EndsWith(TEXT("_archers"))) return FantasyStyle(Army, FFantasyRole::Bow);
+    if (Profile.EndsWith(TEXT("_cavalry"))) return FantasyStyle(Army, FFantasyRole::Rider);
+    if (Profile.EndsWith(TEXT("_swords"))) return Army;
+    return FantasyFigure::None;
+}
+}
+
+ERegimentHistoricalFigure RegimentFantasyMageStyle(FStringView Faction, battle::MagicSchool School)
+{
+    if (Faction == TEXT("elves") && School == battle::MagicSchool::Time)
+        return FantasyFigure::ElfSorceress;
+    if (Faction == TEXT("humans"))
+    {
+        switch (School)
+        {
+        case battle::MagicSchool::Nature: return FantasyFigure::CrownNatureMage;
+        case battle::MagicSchool::Air: return FantasyFigure::CrownAirMage;
+        case battle::MagicSchool::Water: return FantasyFigure::CrownWaterMage;
+        case battle::MagicSchool::Illusion: return FantasyFigure::CrownIllusionMage;
+        case battle::MagicSchool::Thunder: return FantasyFigure::CrownThunderMage;
+        case battle::MagicSchool::Absolute: return FantasyFigure::CrownAbsoluteMage;
+        default: return FantasyFigure::CrownMage;
+        }
+    }
+    if (Faction == TEXT("orcs"))
+    {
+        switch (School)
+        {
+        case battle::MagicSchool::Wolf: return FantasyFigure::OrcWolfShaman;
+        case battle::MagicSchool::Tiger: return FantasyFigure::OrcTigerShaman;
+        case battle::MagicSchool::Aurochs: return FantasyFigure::OrcAurochsShaman;
+        default: return FantasyFigure::None;
+        }
+    }
+    const auto Army = FantasyArmy(Faction);
+    return Army == FantasyFigure::CrownSword || Army == FantasyFigure::GraveSword
+        ? FantasyStyle(Army, FFantasyRole::Leader) : FantasyFigure::None;
+}
+
+bool RegimentRoyalMageFigure(ERegimentHistoricalFigure Style)
+{
+    return Style == FantasyFigure::CrownMage ||
+        (Style >= FantasyFigure::CrownNatureMage && Style <= FantasyFigure::CrownAbsoluteMage);
+}
+
+bool RegimentFantasyMageFigure(ERegimentHistoricalFigure Style)
+{
+    return RegimentRoyalMageFigure(Style) || Style == FantasyFigure::ElfSorceress || Style == FantasyFigure::GraveMage ||
+        Style == FantasyFigure::GraveMageUncloaked || Style == FantasyFigure::GraveMountedNecromancer ||
+        (Style >= FantasyFigure::OrcWolfShaman && Style <= FantasyFigure::OrcAurochsShaman);
+}
+
+ERegimentHistoricalFigure RegimentGraveMageStyle(uint64 UnitId)
+{
+    return RegimentFigureHash(UnitId ^ 0x4fe289cab106b763ull) % 2 == 0
+        ? FantasyFigure::GraveMageUncloaked : FantasyFigure::GraveMage;
+}
+
+ERegimentHistoricalFigure RegimentZombieStyle(ERegimentHistoricalFigure BaseStyle, uint64 UnitId)
+{
+    using S = ERegimentHistoricalFigure;
+    const uint64 Look = RegimentFigureHash(UnitId ^ 0x79a3d8b21061ce45ull) % 16;
+    const bool bPlague = BaseStyle == S::GravePlagueZombie;
+    if (BaseStyle != S::GraveZombie && !bPlague)
+        return BaseStyle;
+    switch (Look)
+    {
+    case 0:
+    case 1: return bPlague ? S::GravePlagueZombieCrawler : S::GraveZombieCrawler;
+    case 2: return bPlague ? S::GravePlagueZombieDagger : S::GraveZombieDagger;
+    case 3: return bPlague ? S::GravePlagueZombieFlail : S::GraveZombieFlail;
+    case 4: return bPlague ? S::GravePlagueZombieBoard : S::GraveZombieBoard;
+    default: return BaseStyle;
+    }
+}
+
 ERegimentHistoricalFigure RegimentHistoricalProfile(FStringView Profile)
 {
     using S = ERegimentHistoricalFigure;
@@ -1017,7 +1297,7 @@ ERegimentHistoricalFigure RegimentHistoricalProfile(FStringView Profile)
     for (const auto& Entry : Profiles)
         if (Profile == Entry.Id)
             return Entry.Style;
-    return S::None;
+    return FantasyProfile(Profile);
 }
 
 ERegimentHistoricalFigure RegimentHistoricalStyle(ERegimentHistoricalFigure Profile, FStringView Faction,
@@ -1030,6 +1310,20 @@ ERegimentHistoricalFigure RegimentHistoricalStyle(ERegimentHistoricalFigure Prof
     const bool bHeavy = Unit.cavalry == battle::CavalryClass::Heavy;
     const bool bAncient = Era == TEXT("ancient");
     const bool bNapoleonic = Era == TEXT("napoleonic");
+    if (Era == TEXT("magical_medieval"))
+    {
+        // A hired fighter keeps the selected kit in any army.
+        if (!bMounted && Profile >= S::BerserkerDualSwords && Profile <= S::BerserkerGreatsword)
+            return Profile;
+        const auto Army = FantasyArmy(Faction);
+        if (IsFantasyFigure(Profile) && FantasyFigureArmy(Profile) == Army &&
+            IsFantasyMountedRole(FantasyRole(Profile)) == bMounted)
+            return Profile;
+        if (bMounted) return FantasyStyle(Army, FFantasyRole::Rider);
+        if (Army == S::CrownSword && Unit.ranged_weapon == W::Crossbow) return S::CrownCrossbow;
+        if (Unit.archer) return FantasyStyle(Army, FFantasyRole::Bow);
+        return FantasyStyle(Army, Unit.troop == T::Spearman ? FFantasyRole::Spear : FFantasyRole::Sword);
+    }
     if (bAncient && bMounted)
     {
         if (Faction == TEXT("rome")) return S::RomanCavalry;
@@ -1145,6 +1439,14 @@ ERegimentHistoricalFigure RegimentHistoricalOfficerStyle(FStringView Faction, co
     FStringView Era, bool bArmoured)
 {
     using S = ERegimentHistoricalFigure;
+    if (Era == TEXT("magical_medieval") && Faction == TEXT("undead") && Unit.troop == battle::UnitTroop::Mounted)
+        return S::GraveMountedNecromancer;
+    if (Era == TEXT("magical_medieval") && bArmoured && Unit.troop != battle::UnitTroop::Mounted)
+    {
+        if (Faction == TEXT("orcs")) return S::OrcVeteranSword;
+        if (Faction == TEXT("elves")) return S::ElfWarden;
+        return FantasyStyle(FantasyArmy(Faction), FFantasyRole::VeteranSword);
+    }
     if (Era == TEXT("high_medieval") && Faction == TEXT("livonian_order") &&
         Unit.troop == battle::UnitTroop::Mounted)
         return bArmoured ? S::LivonianKnight : S::LivonianRetainer;
@@ -1179,6 +1481,26 @@ TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFi
 {
     using S = ERegimentHistoricalFigure;
     using H = ERegimentAncientShield;
+    if (IsMercenaryOrCrew(Style) || Style == S::GraveMountedNecromancer) return {}; // Their equipment follows the forearm.
+    if (IsFantasyFigure(Style))
+    {
+        const auto Role = FantasyRole(Style);
+        if (Role == FFantasyRole::Halberd || Role == FFantasyRole::VeteranHalberd || Role == FFantasyRole::Leader ||
+            Role == FFantasyRole::Zombie || Role == FFantasyRole::PlagueZombie || Role == FFantasyRole::Troll ||
+            IsFantasyBowRole(Role) || Role == FFantasyRole::Crossbow || Role == FFantasyRole::CrossbowRider)
+            return {};
+        switch (Style)
+        {
+        case S::GraveSword: case S::GraveVeteranSword:
+            return H::Scutum;
+        case S::GraveSpear: case S::GraveVeteranSpear:
+            return H::RoundMedieval;
+        case S::ElfSword: case S::ElfVeteranSword: case S::ElfSpear:
+            return H::ElvenLeaf;
+        default:
+            return FactionShield == ERegimentEraShield::Kite ? H::Kite : H::RoundMedieval;
+        }
+    }
     switch (Style)
     {
     case S::WesternMail: case S::EasternMail: case S::SteppeMedieval:
@@ -1203,7 +1525,7 @@ double RegimentHistoricalSpearLength(ERegimentHistoricalFigure Style)
     case S::Hoplite: return 268.0;
     case S::Sparabara: case S::Egyptian: return 191.0;
     case S::Indian: case S::Punic: return 254.0;
-    case S::Hellenistic: return 265.0;
+    case S::Hellenistic: case S::GraveSpear: case S::GraveVeteranSpear: return 265.0;
     case S::SteppeRider: case S::AncientLightHorse: return 208.0;
     case S::AncientHeavyHorse: return 287.0;
     case S::Cataphract: return 344.0;
@@ -1222,12 +1544,14 @@ using HistoricalFigure = ERegimentHistoricalFigure;
 
 bool IsRefreshedFigure(HistoricalFigure Style)
 {
-    return Style >= HistoricalFigure::Egyptian;
+    return Style >= HistoricalFigure::Egyptian && !IsFantasyFigure(Style);
 }
 
 bool IsHistoricalRider(HistoricalFigure Style)
 {
     using S = HistoricalFigure;
+    if (IsFantasyFigure(Style))
+        return IsFantasyMountedRole(FantasyRole(Style));
     switch (Style)
     {
     case S::RomanCavalry: case S::Numidian: case S::Companion: case S::SengokuCavalry:
@@ -1590,9 +1914,460 @@ FRegimentAncientFigure SengokuDress(HistoricalFigure Style, bool bSimplified)
 }
 }
 
+namespace
+{
+#include "RegimentOrcLimbs.inl"
+#include "RegimentOrcShamans.inl"
+
+FRegimentAncientFigure OrcDress(FantasyFigure Style, FFantasyRole Role, bool bProxy)
+{
+    using A = ERegimentFigureAnchor;
+    const bool bBow = IsFantasyBowRole(Role);
+    const bool bHalberd = Role == FFantasyRole::Halberd || Role == FFantasyRole::VeteranHalberd;
+    const bool bSpear = Role == FFantasyRole::Spear;
+    const bool bRider = IsFantasyMountedRole(Role);
+    const bool bChief = Role == FFantasyRole::Leader;
+    const bool bTroll = Role == FFantasyRole::Troll;
+    const bool bVeteran = IsFantasyVeteranRole(Role) || bChief;
+    const double Width = bVeteran ? 66. : bHalberd ? 61. : bSpear ? 53. : 57.;
+    const M Cloth = bSpear ? M::Ochre : bHalberd ? M::GreyWool :
+        bRider ? M::Hemp : bVeteran ? M::Scarlet : M::Leather;
+
+    FRegimentAncientFigure Model;
+    const auto Add = [&](P Shape, M Surface, FVector At, FVector Size, A Anchor = A::Torso,
+                         FRotator Rotation = FRotator::ZeroRotator, F Feature = F::None)
+    {
+        if (!bTroll && Anchor == A::Head)
+        {
+            const FRotator Tilt(-6, 0, 0);
+            At = FVector(26, 0, 133) + Tilt.RotateVector((At - FVector(0, 0, 136)) * .72);
+            Size *= .72;
+            Rotation = (Tilt.Quaternion() * Rotation.Quaternion()).Rotator();
+        }
+        Part(Model, Shape, Surface, At, Size, Rotation, Feature);
+        Model.Parts.Last().Anchor = Anchor;
+    };
+
+    if (bTroll)
+    {
+        Add(P::Ellipsoid, M::Green, {1, 0, 100}, {50, 59, 64});
+        Add(P::Ellipsoid, M::Green, {1, 0, 118}, {53, 84, 47}, A::Torso, FRotator(-14, 0, 0));
+        Add(P::Ellipsoid, M::Green, {11, 0, 135}, {43, 46, 34}, A::Torso, FRotator(18, 0, 0));
+        Add(P::Ellipsoid, M::Green, {26, 0, TrollSkullCenterZ}, {36, 34, TrollSkullHeight}, A::Head);
+        Add(P::Ellipsoid, M::Green, {34, 0, 135}, {30, 30, 19}, A::Head);
+        Add(P::Ellipsoid, M::Green, {43, 0, 142}, {15, 15, 13}, A::Head);
+        Add(P::Ellipsoid, M::Dark, {47, 0, 133}, {4, 17, 3}, A::Head);
+        for (double Side : {-1., 1.})
+        {
+            const A Shoulder = Side < 0 ? A::LeftShoulder : A::RightShoulder;
+            const A Thigh = Side < 0 ? A::LeftThigh : A::RightThigh;
+            Add(P::Ellipsoid, M::Green, {2, Side * 38, 119}, {37, 35, 38}, Shoulder);
+            Add(P::Ellipsoid, M::Green, {20, Side * 14, 145}, {14, 12, 9}, A::Head);
+            Add(P::Ellipsoid, M::Dark, {39, Side * 9, 146}, {7, 9, 5}, A::Head);
+            Add(P::Ellipsoid, M::Ochre, {42, Side * 9, 146}, {3, 5, 3}, A::Head);
+            Add(P::Ellipsoid, M::Green, {37, Side * 9, 149}, {15, 17, 7}, A::Head,
+                FRotator(0, 0, Side * 13));
+            Add(P::Frustum, M::Leather, {2, Side * 15, 72}, {39, 27, 24}, Thigh,
+                FRotator(-6, 0, Side * 8));
+            if (!bProxy)
+                Add(P::Ellipsoid, M::Ochre, {20, Side * 39, 123}, {3, 13, 5}, Shoulder,
+                    FRotator(0, 0, Side * 25));
+        }
+        Add(P::Disc, M::Leather, {3, 0, 83}, {48, 61, 10});
+        Add(P::Ellipsoid, M::Bronze, {26, -6, 84}, {7, 12, 9});
+        if (!bProxy)
+            AddOrcLimbs(Model, false, true);
+        return Model;
+    }
+
+    Add(P::Ellipsoid, M::OrcSkin, {-9, 0, 131}, {37, 38, 43}, A::Head, FRotator(-35, 0, 0));
+    Add(P::Ellipsoid, M::OrcSkin, {7, 0, 148}, {43, 43, 44}, A::Head);
+    Add(bBow ? P::Ellipsoid : P::BeveledBlock, M::OrcSkin, {12, 0, 137}, {36, 34, 24}, A::Head);
+    Add(P::BeveledBlock, M::OrcSkin, {27, 0, 148}, {12, 7, 16}, A::Head, FRotator(-7, 0, 0));
+    Add(P::Ellipsoid, M::OrcSkin, {29, 0, 144}, {10, 12, 7}, A::Head);
+    Add(P::Ellipsoid, M::Dark, {30, 0, 137}, {4, 23, 3}, A::Head);
+    for (double Side : {-1., 1.})
+    {
+        Add(P::Taper, M::OrcSkin, {1, Side * 22, 148}, {15, 11, 20}, A::Head,
+            FRotator(-8, 0, Side * 42), F::Ear);
+        Add(bBow ? P::Ellipsoid : P::BeveledBlock, M::OrcSkin, {19, Side * 13, 143}, {18, 12, 11}, A::Head,
+            FRotator(0, Side * 17, Side * 15));
+        Add(P::Taper, M::Ivory, {30.5, Side * 10, 137}, bBow ? FVector(6, 6, 13) : FVector(4.5, 4.5, 8), A::Head,
+            FRotator(-5, Side * 8, 0), F::Tusk);
+        Add(P::BeveledBlock, M::Dark, {26, Side * 10, 151}, {6, 10, 4}, A::Head);
+        Add(P::Block, M::Ivory, {29, Side * 10, 151}, {2, 6, 2}, A::Head);
+        Add(P::BeveledBlock, M::OrcSkin, {25.5, Side * 10, 155}, {9, 13, 6}, A::Head,
+            FRotator(0, Side * 11, Side * 10));
+    }
+    if (RegimentFantasyMageFigure(Style))
+    {
+        AddOrcShamanDress(Model, Style, bProxy);
+        if (!bProxy)
+            AddOrcLimbs(Model, false, false);
+        return Model;
+    }
+    if (bBow)
+    {
+        // A short central crest leaves both temples and the ridge of the brow exposed.
+        Add(P::Ellipsoid, M::Dark, {3, 0, 167}, {26, 10, 10}, A::Head, FRotator(6, 0, 0));
+        Add(P::Ellipsoid, M::Dark, {-9, 0, 165}, {17, 9, 11}, A::Head, FRotator(28, 0, 0));
+        Add(P::Disc, M::Ochre, {-4, 0, 167}, {9.8, 10.5, 3.2}, A::Head, FRotator(75, 0, 0));
+
+        Add(P::Frustum, M::Leather, {2, 0, 94}, {43, 48, 34}, A::Torso, FRotator(-7, 0, 0));
+        Add(P::Ellipsoid, M::OrcSkin, {7, 0, 115}, {43, 56, 38}, A::Torso, FRotator(-10, 0, 0));
+        Add(P::Ellipsoid, M::Hide, {12, 9, 113}, {39, 39, 34}, A::Torso, FRotator(-13, 0, 15));
+        Add(P::BeveledBlock, M::Chestnut, {29, 1, 107}, {5, 8, 44}, A::Torso, FRotator(-10, 0, -34));
+        Add(P::BeveledBlock, M::Bronze, {32, 4, 111}, {4, 10, 6}, A::Torso, FRotator(-10, 0, -34));
+        const FVector Shoulder = bProxy ? FVector(3, 25, 122) : FVector(-2, 25, 114);
+        Add(P::Ellipsoid, M::Leather, Shoulder, {35, 29, 17}, A::RightShoulder, FRotator(0, 0, 19));
+        Add(P::Ellipsoid, bVeteran ? M::Bronze : M::Hide, Shoulder + FVector(0, 1, 5),
+            {32, 26, 13}, A::RightShoulder, FRotator(0, 0, 19));
+        Add(P::Disc, M::Chestnut, {2, 0, 84}, {47, 51, 8});
+        Add(P::BeveledBlock, M::Bronze, {25, 2, 84}, {5, 11, 8});
+        for (double Side : {-1., 1.})
+            Add(P::Frustum, bVeteran ? M::Scarlet : M::GreyWool, {5, Side * 13, 72}, {36, 25, 22},
+                Side < 0 ? A::LeftThigh : A::RightThigh, FRotator(-7, 0, Side * 8));
+
+        const FVector Base(-18, 2, 79), Mouth(-24, 28, 139);
+        const FVector Axis = (Mouth - Base).GetSafeNormal();
+        Bar(Model, M::Leather, Base, Mouth, 15, P::Disc, F::Quiver);
+        Bar(Model, M::Chestnut, Mouth - Axis * 6., Mouth, 17, P::Disc);
+        Bar(Model, M::Ochre, Base, Base + Axis * 4., 16, P::Disc);
+        for (int32 Arrow = 0; Arrow < (bProxy ? 2 : 3); ++Arrow)
+        {
+            const FVector Seat = Mouth + FVector((Arrow - 1) * 3.8, (1 - Arrow) * 2.7, -1.5);
+            const FVector Tip = Seat + Axis * (16. + Arrow * 2.) + FVector((Arrow - 1) * 2., 0, 0);
+            Bar(Model, M::Wood, Seat, Tip, 1.8, P::Disc);
+            Add(P::Taper, M::Linen, Tip - Axis * 3., {5.8, 3.8, 8.5}, A::Torso,
+                FRotationMatrix::MakeFromZ(-Axis).Rotator());
+        }
+        if (!bProxy)
+            AddOrcLimbs(Model, false, false);
+        return Model;
+    }
+    Add(P::BeveledBlock, Cloth, {5, 0, 105}, {44, Width, 50},
+        A::Torso, FRotator(-17, 0, 0));
+    Add(P::BeveledBlock, M::Dark, {1, 0, 83}, {47, Width, 9});
+    Add(P::BeveledBlock, M::Ochre, {26, 0, 83}, {6, 12, 9}, A::Torso, FRotator(0, 0, -13));
+    if (bVeteran)
+    {
+        Add(P::BeveledBlock, M::Bronze, {16, 0, 111}, {28, Width, 35}, A::Torso, FRotator(-13, 0, 0));
+        if (!bProxy)
+            for (double Z : {99., 111., 123.})
+                Add(P::BeveledBlock, M::Iron, {30 + (Z - 111) * .22, -9, Z}, {6, 32, 7}, A::Torso,
+                    FRotator(-13, 0, -11));
+    }
+    else
+        Add(P::BeveledBlock, bHalberd ? M::Leather : M::Dark,
+            {23, -12, 108}, {8, 24, 41}, A::Torso, FRotator(-11, 0, -26));
+
+    Add(P::BeveledBlock, bVeteran ? M::Bronze : M::Iron, {-3, -Width * .49, 125},
+            {bSpear ? 29. : 38., bVeteran ? 29. : 22., bVeteran ? 18. : 12.}, A::LeftShoulder, FRotator(-5, 0, -19));
+    Add(P::BeveledBlock, bVeteran ? M::Iron : M::Leather, {1, Width * .48, 122},
+            {29, bVeteran ? 23. : 16., 11}, A::RightShoulder, FRotator(5, 0, 12));
+    if (bRider)
+        Add(P::Ellipsoid, bVeteran ? M::Scarlet : M::Hemp, {-24, 0, 104}, {22, 61, 17},
+            A::Torso, FRotator(12, 0, -6));
+    else if (bHalberd)
+        Add(P::Taper, bVeteran ? M::Scarlet : M::GreyWool, {-20, 12, 98}, {17, 38, 63},
+            A::Torso, FRotator(172, 0, 13));
+    else if (bSpear)
+        Add(P::Disc, M::Wicker, {-24, 4, 109}, {33, 38, 13}, A::Torso, FRotator(77, 0, 9));
+    else
+        Add(P::BeveledBlock, bVeteran ? M::Scarlet : M::Hemp, {-20, -7, 104}, {22, 42, 33},
+            A::Torso, FRotator(16, 0, -14));
+    if (bChief)
+        Add(P::BeveledBlock, M::Scarlet, {-32, 0, 96}, {12, 52, 62}, A::Torso, FRotator(14, 0, -8));
+    Add(P::Frustum, bVeteran ? M::Scarlet : Cloth, {4, -15, 75}, {34, 24, bHalberd ? 31. : 23.},
+        A::LeftThigh, FRotator(-7, 0, 9));
+    Add(P::BeveledBlock, M::Leather, {-6, Width * .48, 83}, {20, 11, 13},
+        A::Torso, FRotator(-9, 0, 14));
+    if (!bProxy)
+        AddOrcLimbs(Model, false, false);
+    return Model;
+}
+
+FRegimentAncientFigure ZombieDress(bool bPlague)
+{
+    using A = ERegimentFigureAnchor;
+    FRegimentAncientFigure Model;
+    const auto Add = [&](P Shape, M Surface, FVector At, FVector Size, A Anchor,
+                         FRotator Rotation = FRotator::ZeroRotator)
+    {
+        Part(Model, Shape, Surface, At, Size, Rotation);
+        Model.Parts.Last().Anchor = Anchor;
+    };
+    const M Flesh = M::ZombieSkin;
+    const M Rags = bPlague ? M::GreyWool : M::Linen;
+    Add(P::Ellipsoid, Flesh, {11, 0, 130}, {29, 27, 38}, A::Head, FRotator(-24, 0, 0));
+    Add(P::BeveledBlock, Flesh, {22, 0, 147}, {36, 32, 29}, A::Head, FRotator(-9, 0, -7));
+    Add(P::BeveledBlock, Flesh, {30, 2, 134}, {26, 25, 10}, A::Head, FRotator(12, 0, 7));
+    Add(P::BeveledBlock, M::Dark, {41, 0, 137}, {4, 17, 5}, A::Head, FRotator(0, 0, -5));
+    Add(P::BeveledBlock, M::Dark, {38, -8, 151}, {5, 9, 7}, A::Head);
+    Add(P::BeveledBlock, M::Ivory, {39, 8, 150}, {5, 5, 4}, A::Head);
+    Add(P::BeveledBlock, Rags, {9, 0, 106}, {40, 47, 53}, A::Torso, FRotator(-7, 0, 0));
+    Add(P::BeveledBlock, M::Paint, {30, -10, 106}, {6, 25, 39}, A::Torso, FRotator(-9, 0, -14));
+    Add(P::BeveledBlock, Rags, {-1, -24, 119}, {29, 17, 25}, A::LeftShoulder, FRotator(3, 0, -11));
+    Add(P::BeveledBlock, Flesh, {5, 23, 120}, {27, 17, 27}, A::RightShoulder);
+    Add(P::BeveledBlock, Rags, {2, -13, 72}, {36, 19, 26}, A::LeftThigh, FRotator(-8, 0, -11));
+    Add(P::BeveledBlock, Rags, {2, 13, 76}, {38, 17, 18}, A::RightThigh, FRotator(4, 0, 7));
+    if (bPlague)
+    {
+        Add(P::Ellipsoid, Flesh, {25, 21, 111}, {28, 33, 38}, A::Torso);
+        Add(P::Ellipsoid, Flesh, {25, -5, 119}, {16, 20, 24}, A::Torso);
+        Add(P::Ellipsoid, Flesh, {24, 13, 154}, {21, 17, 19}, A::Head);
+    }
+    return Model;
+}
+
+FRegimentAncientFigure CrawlingZombieDress(bool bPlague, bool bProxy)
+{
+    FRegimentAncientFigure Model;
+    const M Flesh = M::ZombieSkin;
+    const M Rags = bPlague ? M::GreyWool : M::Linen;
+    Part(Model, P::BeveledBlock, Rags, {2, 0, 39}, {59, bPlague ? 49. : 38., 28}, FRotator(13, 0, -8));
+    Part(Model, P::BeveledBlock, M::Dark, {-22, 1, 28}, {27, 35, 18}, FRotator(9, 0, -8));
+    Part(Model, P::BeveledBlock, Flesh, {38, -5, 49}, {29, 28, 27}, FRotator(-10, 0, 8));
+    Part(Model, P::BeveledBlock, Flesh, {45, -5, 38}, {20, 22, 11});
+    Part(Model, P::BeveledBlock, M::Dark, {54, -5, 41}, {3, 17, 3});
+    for (double Side : {-1., 1.})
+    {
+        const bool bReach = Side > 0.;
+        const FVector Shoulder(20, Side * 16, 42);
+        const FVector Elbow(bReach ? 41. : 17., Side * 29, bReach ? 28. : 19.);
+        const FVector Hand(bReach ? 67. : 39., Side * 26, 6);
+        const FVector Hip(-20, Side * 10, 29);
+        const FVector Knee(bReach ? -54. : -32., Side * 15, 6);
+        const FVector Foot(bReach ? -75. : -53., Side * 20, 6);
+        Bar(Model, bReach ? Flesh : Rags, Shoulder, Elbow, 13, P::BeveledBlock);
+        Bar(Model, Flesh, Elbow, Hand, 10, P::BeveledBlock);
+        Part(Model, P::BeveledBlock, Flesh, Hand + FVector(4, 0, 0), {15, 11, 7}, FRotator(5, 0, Side * 14));
+        Bar(Model, Rags, Hip, Knee, 15, P::BeveledBlock);
+        Bar(Model, M::Dark, Knee, Foot, 12, P::BeveledBlock);
+        Part(Model, P::BeveledBlock, M::Leather, Foot, {14, 11, 9});
+        if (!bProxy)
+            Part(Model, P::BeveledBlock, M::Dark, {51, -5 + Side * 6., 52}, {5, 7, 5});
+    }
+    if (bPlague)
+        Part(Model, P::Ellipsoid, Flesh, {5, 14, 53}, {32, 28, 23}, FRotator(-17, 0, 0));
+    return Model;
+}
+
+#include "RegimentCrownGraveDress.inl"
+#include "RegimentElvenDress.inl"
+#include "RegimentTimeSorceress.inl"
+
+void AddMercenaryWeapon(FRegimentAncientFigure& Model, bool bAxe, bool bGreat)
+{
+    if (bAxe)
+    {
+        Bar(Model, M::Wood, {0, 0, -16}, {0, 0, 54}, 6, P::Disc);
+        Part(Model, P::Disc, M::Leather, {0, 0, 1}, {8, 8, 20});
+        Part(Model, P::BeveledBlock, M::Dark, {0, 2, 48}, {9, 17, 10});
+        Part(Model, P::Frustum, M::Iron, {0, 13, 46}, {6, 25, 23}, FRotator(0, 0, -17));
+        Part(Model, P::Taper, M::Iron, {0, 20, 33}, {5, 12, 17}, FRotator(180, 0, 12));
+        return;
+    }
+    const double Guard = bGreat ? 17 : 10;
+    const double Blade = bGreat ? 91 : 61;
+    Part(Model, P::Disc, M::Leather, {0, 0, -2}, {7, 7, bGreat ? 39. : 21.});
+    Part(Model, P::Ellipsoid, M::Bronze, {0, 0, bGreat ? -22. : -13.}, {10, 10, 9});
+    Part(Model, P::BeveledBlock, M::Bronze, {0, 0, Guard}, {7, bGreat ? 30. : 21., 5});
+    Part(Model, P::BeveledBlock, M::Iron, {0, 0, Guard + Blade * .5}, {5, bGreat ? 13. : 9., Blade});
+    Part(Model, P::Taper, M::Iron, {0, 0, Guard + Blade + 7}, {5, bGreat ? 13. : 9., 15});
+}
+
+// The close mesh shares the animated rig's rest pose. The proxy uses its baked hand positions.
+FRegimentAncientFigure MercenaryOrCrewDress(FantasyFigure Style, bool bProxy)
+{
+    using S = FantasyFigure;
+    using A = ERegimentFigureAnchor;
+    FRegimentAncientFigure Model;
+    const bool bMerc = Style < S::RoyalArtilleryCrew;
+    const bool bBone = Style == S::GraveArtilleryCrew;
+    const bool bOrc = Style == S::OrcArtilleryCrew;
+    const bool bElf = Style == S::ElfArtilleryCrew;
+    const M Skin = bOrc ? M::OrcSkin : bBone ? M::Ivory : M::Skin;
+    const M Coat = bMerc ? M::Hide : bOrc ? M::Leather : bElf ? M::Seafoam : bBone ? M::GreyWool : M::RoyalAzure;
+    const double Width = bOrc ? 60 : bMerc ? 53 : bElf ? 39 : 46;
+    const auto Add = [&](P Shape, M Surface, FVector At, FVector Size, A Anchor = A::Torso,
+        FRotator R = FRotator::ZeroRotator)
+    {
+        DressPart(Model, Shape, Surface, At, Size, Anchor, R);
+    };
+    const auto Rod = [&](M Surface, FVector From, FVector To, double Thick, A Anchor, P Shape, F Mark = F::None)
+    {
+        Bar(Model, Surface, From, To, Thick, Shape, Mark);
+        Model.Parts.Last().Anchor = Anchor;
+    };
+    if (bBone)
+    {
+        Rod(M::Ivory, {-4, 0, 71}, {-4, 0, 125}, 9, A::Torso, P::Disc);
+        for (int32 Row = 0; Row < 4; ++Row)
+            Add(P::Ring, M::Ivory, {0, 0, 99. + 6 * Row}, {28., 33. + 2 * Row, 5});
+        Add(P::Ellipsoid, M::Ivory, {1, 0, 76}, {25, 34, 17});
+        Add(P::Frustum, M::Leather, {-2, -17, 119}, {24, 21, 12}, A::Torso, FRotator(0, 0, -18));
+        Add(P::BeveledBlock, M::Bronze, {12, -9, 94}, {5, 6, 32}, A::Torso, FRotator(0, 0, -14));
+    }
+    else
+    {
+        Add(P::Frustum, bMerc ? Skin : Coat, {0, 0, 104}, {39, Width, 50});
+        Add(P::Frustum, Coat, {-1, 0, 76}, {39, Width - 3, 32});
+        Add(P::Ellipsoid, bMerc ? M::Hide : Coat, {-4, -11, 120}, {40, Width * .7, bMerc ? 25. : 18.});
+        Add(P::BeveledBlock, bElf ? M::Linen : M::Leather, {17, 0, 105}, {5, 8, 49}, A::Torso, FRotator(0, 0, 32));
+        if (Style == S::RoyalArtilleryCrew)
+            for (double Z : {94., 102., 110., 118.})
+                Add(P::BeveledBlock, M::Navy, {19, 0, Z}, {3, 33, 3});
+    }
+    Add(P::Disc, M::Leather, {0, 0, 83}, {40, Width, 8});
+    Add(P::BeveledBlock, M::Bronze, {20, 1, 83}, {4, 11, 7});
+    if (!bMerc)
+    {
+        Add(P::BeveledBlock, bElf ? M::Navy : M::Leather, {11, -16, 69}, {14, 17, 20}, A::Torso, FRotator(0, 7, 9));
+        if (!bBone) Add(P::Frustum, bElf ? M::Linen : M::Hide, {17, 1, 67}, {9, 28, 29});
+    }
+    Add(P::Ellipsoid, Skin, {1, 0, 131}, {19, 19, 23}, A::Head);
+    Add(P::Ellipsoid, Skin, {2, 0, 147}, {bOrc ? 36. : 28., bOrc ? 38. : 26., 33}, A::Head);
+    Add(P::BeveledBlock, Skin, {9, 0, 138}, {bOrc ? 26. : 16., bOrc ? 33. : 20., 14}, A::Head);
+    if (bMerc)
+    {
+        Add(P::Ellipsoid, M::Chestnut, {-3, 0, 158}, {30, 30, 17}, A::Head);
+        Add(P::Frustum, M::Chestnut, {-11, 0, 143}, {13, 31, 32}, A::Head);
+        Add(P::Disc, M::Scarlet, {0, 0, 154}, {32, 31, 5}, A::Head);
+    }
+    else if (!bBone)
+    {
+        Add(bElf ? P::Taper : P::Ellipsoid, Coat, {-1, 0, 158}, {32, bOrc ? 40. : 32., bElf ? 28. : 18.},
+            A::Head, FRotator(bElf ? 22. : 0., 0, 0));
+        Add(P::Disc, bOrc ? M::Iron : M::Leather, {0, 0, 155}, {33, bOrc ? 41. : 31., 5}, A::Head);
+    }
+
+    for (double Side : {-1., 1.})
+    {
+        const auto Upper = Side < 0 ? A::LeftShoulder : A::RightShoulder;
+        const auto Lower = Side < 0 ? A::LeftForearm : A::RightForearm;
+        const auto Thigh = Side < 0 ? A::LeftThigh : A::RightThigh;
+        const auto Shin = Side < 0 ? A::LeftShin : A::RightShin;
+        const FVector Shoulder = bProxy ? FVector(2, Side * Width * .45, 119) : FVector(-1, Side * 24, 109);
+        FVector Elbow = bProxy ? FVector(9, Side * 26, 101) : FVector(0, Side * 47, 105);
+        FVector Palm = bProxy ? FVector(21, Side * 28, 93) : FVector(0, Side * 71, 104);
+        if (bProxy && Side < 0 && Style == S::BerserkerGreatsword)
+        {
+            // The distant rig carries its blade pitched forward by 35 degrees.
+            Palm = FVector(21, 28, 94) - FRotator(-35, 0, 0).RotateVector({0, 0, 15});
+            Elbow = SolveRegimentLimb(Shoulder, Palm, 30, 28, -FVector::UpVector).Joint;
+        }
+        Add(P::Ellipsoid, M::Dark, {bOrc ? 17. : 14., Side * 6, 150}, {5, bBone ? 9. : 5., bBone ? 8. : 3.}, A::Head);
+        if (bOrc)
+            Rod(M::Ivory, {19, Side * 10, 137}, {23, Side * 12, 147}, 6, A::Head, P::Taper, F::Tusk);
+        if (bElf)
+            Rod(Skin, {0, Side * 11, 148}, {-12, Side * 24, 159}, 8, A::Head, P::Taper, F::Ear);
+        Rod(bBone || bMerc ? Skin : Coat, Shoulder, Elbow, bBone ? 9 : bOrc ? 24 : 18, Upper, P::Ellipsoid);
+        Rod(bBone ? Skin : bOrc ? M::Iron : M::Leather, Elbow, Palm, bBone ? 8 : bOrc ? 21 : 15, Lower, P::Frustum);
+        Add(P::BeveledBlock, bOrc ? M::Leather : Skin, Palm, {12, 13, 13}, Lower);
+        Rod(bBone ? Skin : bMerc ? M::Ochre : M::Dark, {0, Side * 12, 72}, {2, Side * 12, 35},
+            bBone ? 10 : 20, Thigh, P::Frustum);
+        Rod(bBone ? Skin : M::Leather, {2, Side * 12, 38}, {1, Side * 12, 9}, bBone ? 8 : 16, Shin, P::Frustum);
+        Add(P::BeveledBlock, M::Leather, {4, Side * 12, 7}, {22, 16, 13}, Shin);
+        if (!bProxy)
+            Add(P::Disc, bBone || bMerc ? M::Bronze : M::Iron, {2, Side * 12, 23}, {18, 18, 4}, Shin);
+        if (Side > 0 && !bMerc)
+        {
+            // Different station implements: rammer, hook, maul and fork.
+            const FVector Axis = FVector(.38, 0, .925).GetSafeNormal();
+            const FVector Tip = Palm + Axis * 51;
+            Rod(M::Wood, Palm - Axis * 33, Tip, 5, Lower, P::Disc, F::ServiceTool);
+            if (bElf)
+            {
+                for (double Branch : {-1., 1.})
+                    Rod(M::Bronze, Tip, Tip + FVector(5, Branch * 8, 17), 4, Lower, P::Taper, F::ServiceTool);
+            }
+            else if (bBone)
+                Rod(M::Iron, Tip, Tip + FVector(-13, 0, -7), 6, Lower, P::Taper, F::ServiceTool);
+            else
+                Add(bOrc ? P::BeveledBlock : P::Ellipsoid, bOrc ? M::Iron : M::Hemp, Tip,
+                    bOrc ? FVector(28, 14, 14) : FVector(13, 13, 21), Lower);
+        }
+        if (Side < 0 && bMerc && Style != S::BerserkerGreatsword)
+        {
+            const bool bShield = Style == S::BerserkerSwordShield || Style == S::BerserkerAxeShield;
+            FRegimentAncientFigure Equipment;
+            if (bShield)
+            {
+                Part(Equipment, P::Disc, M::Wood, {0, 0, 0}, {57, 57, 6}, FRotator(0, 0, 90));
+                Part(Equipment, P::Ring, M::Iron, {0, -3, 0}, {58, 58, 5}, FRotator(0, 0, 90));
+                Part(Equipment, P::Ellipsoid, M::Bronze, {0, -5, 0}, {16, 9, 16});
+            }
+            else AddMercenaryWeapon(Equipment, Style == S::BerserkerDualAxes, false);
+            const FTransform Grip(FRotator(bShield ? 0. : -27., 0, bShield ? 0. : -18.), Palm);
+            for (const auto& Piece : Equipment.Parts)
+            {
+                const auto T = Piece.Transform * Grip;
+                Part(Model, Piece.Primitive, Piece.Material, T.GetLocation(), T.GetScale3D(), T.Rotator(), F::OffhandEquipment);
+                Model.Parts.Last().Anchor = Lower;
+            }
+        }
+    }
+    return Model;
+}
+
+FRegimentAncientFigure FantasyDress(FantasyFigure Style, bool bProxy)
+{
+    if (IsMercenaryOrCrew(Style)) return MercenaryOrCrewDress(Style, bProxy);
+    const auto Role = FantasyRole(Style);
+    switch (FantasyFigureArmy(Style))
+    {
+    case FantasyFigure::OrcSword:
+        return OrcDress(Style, Role, bProxy);
+    case FantasyFigure::ElfSword:
+        return Style == FantasyFigure::ElfSorceress ? TimeSorceressDress(bProxy) : BuildElvenDress(Style, bProxy);
+    default:
+        if (RegimentZombieFigure(Style))
+        {
+            const bool bPlague = Role == FFantasyRole::PlagueZombie;
+            return RegimentCrawlingZombie(Style) ? CrawlingZombieDress(bPlague, bProxy) : ZombieDress(bPlague);
+        }
+        return BuildCrownGraveDress(Style, bProxy);
+    }
+}
+}
+
+FRegimentAncientFigure BuildRegimentElfTimeSkiff()
+{
+    auto Hull = TimeSorceressSkiff();
+    // A continuous deep keel meets the upturned bow. Outboard vanes leave the caster's stance clear.
+    Part(Hull, P::Ellipsoid, M::Seafoam, {-2, 0, -16}, {183, 70, 29});
+    Part(Hull, P::Ellipsoid, M::Navy, {0, 0, -25}, {160, 43, 23});
+    Part(Hull, P::Ellipsoid, M::Bronze, {-3, 0, -32}, {133, 16, 11});
+    Bar(Hull, M::Seafoam, {67, 0, -16}, {102, 0, 15}, 23, P::Frustum);
+    Bar(Hull, M::Ivory, {99, 0, 11}, {108, 0, 43}, 14, P::Frustum);
+    Part(Hull, P::Taper, M::Bronze, {106, 0, 45}, {12, 12, 16}, FRotator(-23, 0, 0));
+    for (double Side : {-1., 1.})
+    {
+        const FVector Bow(100, Side * 4, 17), Rail(49, Side * 29, -7);
+        Bar(Hull, M::Ivory, Rail, Bow, 9, P::Frustum);
+        Bar(Hull, M::Seafoam, {-52, Side * 24, -10}, {-91, Side * 21, 17}, 18, P::Frustum);
+        Bar(Hull, M::Bronze, {-79, Side * 21, 7}, {-99, Side * 23, 27}, 7, P::Taper);
+        for (int32 Fin = 0; Fin < 3; ++Fin)
+        {
+            const FVector Root(-8. - 19 * Fin, Side * (28. - Fin), -13);
+            const FVector Tip = Root + FVector(-36., Side * (13. - Fin), 7. + 4 * Fin);
+            const FRotator Turn = FRotationMatrix::MakeFromZ(Tip - Root).Rotator();
+            Part(Hull, P::Taper, Fin == 1 ? M::Seafoam : M::Ivory, (Root + Tip) * .5,
+                {12, 19, (Tip - Root).Size()}, Turn);
+        }
+    }
+    FRegimentAncientFigure Scaled;
+    Scaled.bGenerateSimplifiedLod = true;
+    AppendScaledParts(Scaled, Hull, FVector(3.0));
+    return Scaled;
+}
+
 FRegimentAncientFigure BuildRegimentHistoricalDress(ERegimentHistoricalFigure Style)
 {
     using S = ERegimentHistoricalFigure;
+    if (IsFantasyFigure(Style))
+        return FantasyDress(Style, false);
     if (IsSengokuFigure(Style))
         return SengokuDress(Style, false);
     if (IsRefreshedFigure(Style))
@@ -1793,6 +2568,12 @@ double RegimentHistoricalSeatOffset(ERegimentHistoricalFigure Style)
 FRegimentRiderTack RegimentHistoricalRiderTack(ERegimentHistoricalFigure Style)
 {
     using S = ERegimentHistoricalFigure;
+    if (IsFantasyFigure(Style) && IsHistoricalRider(Style))
+    {
+        const auto Base = FantasyStyle(FantasyFigureArmy(Style), FFantasyRole::Rider);
+        if (const auto Tack = RegimentFantasyMountTack(Base))
+            return *Tack;
+    }
     if (Style == S::SengokuCavalry)
         return {{-5, 0, RegimentSengokuSaddleHeight}, {11, 29, 110}};
     if (Style == S::Numidian)
@@ -1854,10 +2635,27 @@ FRegimentAncientFigure BuildRegimentLeaderKit(bool bGeneral)
     return Model;
 }
 
+bool RegimentHistoricalHasCustomFace(ERegimentHistoricalFigure Dress)
+{
+    using S = ERegimentHistoricalFigure;
+    if (!IsFantasyFigure(Dress))
+        return false;
+    const auto Army = FantasyFigureArmy(Dress);
+    return Army == S::GraveSword || Army == S::OrcSword || Dress == S::ElfSorceress || IsMercenaryOrCrew(Dress);
+}
+
+bool RegimentOrcSkinFigure(ERegimentHistoricalFigure Style)
+{
+    return IsFantasyFigure(Style) && FantasyFigureArmy(Style) == ERegimentHistoricalFigure::OrcSword &&
+        Style != ERegimentHistoricalFigure::OrcTroll;
+}
+
 bool RegimentHeadgearCoversFace(ERegimentHistoricalFigure Dress, ERegimentEraVisual Visual)
 {
     using S = ERegimentHistoricalFigure;
-    return Dress == S::MedievalKnight || Dress == S::LivonianKnight || Dress == S::GothicPlate ||
+    if (RegimentHistoricalHasCustomFace(Dress))
+        return true;
+    return IsCrownPlateKnight(Dress) || Dress == S::MedievalKnight || Dress == S::LivonianKnight || Dress == S::GothicPlate ||
         Dress == S::LateKnight || (Dress == S::None && Visual == ERegimentEraVisual::Undead);
 }
 
@@ -1990,9 +2788,22 @@ FRegimentAncientFigure BuildRegimentHistoricalTack(ERegimentHistoricalFigure Sty
     return Model;
 }
 
-FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure Style)
+FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure Style, bool bFlying)
 {
     FRegimentAncientFigure Model;
+    if (IsFantasyFigure(Style) && IsHistoricalRider(Style))
+    {
+        const auto Base = FantasyStyle(FantasyFigureArmy(Style), FFantasyRole::Rider);
+        Model = BuildRegimentFantasyMount(Base, bFlying);
+        if (Model.Parts.IsEmpty())
+        {
+            Model = BuildRegimentHistoricalTack(ERegimentHistoricalFigure::MedievalKnight);
+            FRegimentAncientFigure HorseBody;
+            Horse(HorseBody, FVector::ZeroVector, M::Hide, 6, false);
+            AppendScaledParts(Model, HorseBody, FVector(.72, 1, .89));
+        }
+        return Model;
+    }
     if (Style == ERegimentHistoricalFigure::CamelRider)
     {
         Part(Model, P::Ellipsoid, M::Ochre, {-4, 0, 118}, {156, 56, 70});
@@ -2038,16 +2849,19 @@ FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure St
 }
 
 static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, bool bDismounted,
-    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None)
+    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None, bool bFlying = false)
 {
     using S = ERegimentHistoricalFigure;
     const bool bSengoku = IsSengokuFigure(Style);
     const bool bRefreshed = IsRefreshedFigure(Style);
-    auto Model = bSengoku ? SengokuDress(Style, true) :
+    const bool bFantasy = IsFantasyFigure(Style);
+    auto Model = bFantasy ? FantasyDress(Style, true) : bSengoku ? SengokuDress(Style, true) :
         bRefreshed ? RefreshedDress(Style, true) : BuildRegimentHistoricalDress(Style);
     if (Model.Parts.IsEmpty())
         return Model;
     Model.bSimplified = true;
+    if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || IsMercenaryOrCrew(Style))
+        return Model;
     const bool bMounted = !bDismounted && IsHistoricalRider(Style);
     const auto Tack = RegimentHistoricalRiderTack(Style);
     const double RideHeight = bMounted ? RegimentHistoricalSeatOffset(Style) : 0.0;
@@ -2058,7 +2872,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         for (auto& Piece : Model.Parts)
             Piece.Transform.AddToTranslation(RiderOffset);
         Model.Bounds = Model.Bounds.ShiftBy(RiderOffset);
-        auto Mount = BuildRegimentHistoricalMount(Style);
+        auto Mount = BuildRegimentHistoricalMount(Style, bFlying);
         if (Mount.Parts.IsEmpty())
         {
             Mount = BuildRegimentHistoricalTack(Style);
@@ -2070,18 +2884,29 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         Model.Parts.Append(MoveTemp(Mount.Parts));
     }
     const bool bKilt = Style == S::Highlander;
-    const M Coat = bSengoku || bRefreshed ? M::Paint : Style >= S::BritishLine ? M::Scarlet : Style >= S::RussianLine ? M::Green :
+    const bool bCrownPlate = IsCrownPlateKnight(Style);
+    const bool bSkeletonArcher = RegimentSkeletonArcher(Style);
+    const M Coat = RegimentZombieFigure(Style) ? M::GreyWool : bCrownPlate ? M::Iron :
+        bFantasy || bSengoku || bRefreshed ? M::Paint : Style >= S::BritishLine ? M::Scarlet : Style >= S::RussianLine ? M::Green :
         Style >= S::Fusilier ? M::Navy : Style == S::Numidian ? M::Linen : M::Paint;
     const bool bBareLegs = bKilt || Style == S::Numidian;
-    const M Trousers = bSengoku || bRefreshed ? M::Dark : bBareLegs ? M::Skin
+    const M Hands = bCrownPlate ? M::Iron : bFantasy && FantasyFigureArmy(Style) == S::OrcSword
+        ? (Style == S::OrcTroll ? M::Green : M::OrcSkin) :
+        RegimentZombieFigure(Style) ? M::ZombieSkin :
+        bFantasy && FantasyFigureArmy(Style) == S::GraveSword ? M::Ivory : M::Skin;
+    const M Trousers = bCrownPlate ? M::Iron : bFantasy || bSengoku || bRefreshed ? M::Dark : bBareLegs ? M::Skin
         : Style >= S::Fusilier ? M::Linen : M::Paint;
-    Part(Model, P::BeveledBlock, Coat, {RiderX, 0, 89 + RideHeight}, {32, 43, 64});
-    if (RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic))
-        AddClosedHelmetCoif(Model, {RiderX, 0, RideHeight});
-    else
+    if (!bSkeletonArcher)
+        Part(Model, P::BeveledBlock, Coat, {RiderX, 0, 89 + RideHeight}, {32, 43, 64});
+    if (!RegimentHistoricalHasCustomFace(Style))
     {
-        Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 123 + RideHeight}, {24, 23, 30});
-        Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight}, {27, 26, 27});
+        if (RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic))
+            AddClosedHelmetCoif(Model, {RiderX, 0, RideHeight});
+        else
+        {
+            Part(Model, P::BeveledBlock, M::Skin, {RiderX, 0, 123 + RideHeight}, {24, 23, 30});
+            Part(Model, P::BeveledBlock, M::Skin, {2 + RiderX, 0, 144 + RideHeight}, {27, 26, 27});
+        }
     }
     for (double Side : {-1., 1.})
     {
@@ -2093,10 +2918,19 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
             Bar(Model, Coat, Arm.Joint, Arm.End, 12.0, P::BeveledBlock);
             Part(Model, P::BeveledBlock, M::Skin, Arm.End, {13, 13, 15});
         }
+        else if (bSkeletonArcher)
+        {
+            const FVector Offset(RiderX, 0, RideHeight);
+            const FVector Elbow(10, Side * 22, 105);
+            const FVector Hand(20, Side * 24, 93);
+            Bar(Model, M::Ivory, Offset + FVector(0, Side * 17, 119), Offset + Elbow, 9, P::BeveledBlock);
+            Bar(Model, M::Ivory, Offset + Elbow, Offset + Hand, 8, P::BeveledBlock);
+            Part(Model, P::BeveledBlock, M::Ivory, Offset + Hand, {10, 10, 11});
+        }
         else
         {
             Part(Model, P::BeveledBlock, Coat, {9 + RiderX, Side * 26, 110 + RideHeight}, {22, 14, 35}, FRotator(-22, 0, 0));
-            Part(Model, P::BeveledBlock, M::Skin, {19 + RiderX, Side * 29, 93 + RideHeight}, {13, 13, 17});
+            Part(Model, P::BeveledBlock, Hands, {19 + RiderX, Side * 29, 93 + RideHeight}, {13, 13, 17});
         }
         if (bMounted)
         {
@@ -2114,10 +2948,15 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
                     Piece.Transform.SetRotation((Turn * Piece.Transform.GetRotation()).GetNormalized());
                     Model.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Piece.Transform);
                 }
-            Bar(Model, Trousers, Hip, Leg.Joint, 17, P::BeveledBlock);
-            const M Foot = Style == S::Numidian ? M::Skin : M::Dark;
-            Bar(Model, Foot, Leg.Joint, Leg.End, 14, P::BeveledBlock);
+            Bar(Model, bSkeletonArcher ? M::Ivory : Trousers, Hip, Leg.Joint, bSkeletonArcher ? 11. : 17., P::BeveledBlock);
+            const M Foot = bCrownPlate ? M::Iron : Style == S::Numidian ? M::Skin : M::Dark;
+            Bar(Model, bSkeletonArcher ? M::Ivory : Foot, Leg.Joint, Leg.End, bSkeletonArcher ? 10. : 14., P::BeveledBlock);
             Part(Model, P::BeveledBlock, Foot, Leg.End + FVector(4, 0, -4), {23, 16, 12});
+        }
+        else if (bSkeletonArcher)
+        {
+            Part(Model, P::BeveledBlock, M::Ivory, {1, Side * 11, 40}, {9, 10, 53});
+            Part(Model, P::BeveledBlock, M::Leather, {4, Side * 11, 8}, {20, 12, 12});
         }
         else
         {
@@ -2128,18 +2967,45 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
                 {22, 17, bKilt ? 30.0 : 27.0});
         }
     }
+    if (bFantasy && FantasyFigureArmy(Style) == S::OrcSword)
+        AddOrcLimbs(Model, true, Style == S::OrcTroll, bMounted ? &Tack : nullptr, RideHeight);
     return Model;
 }
 
-FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style, ERegimentSarissaRank Sarissa)
+FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure Style, ERegimentSarissaRank Sarissa,
+    bool bFlying)
 {
-    return HistoricalProxy(Style, false, Sarissa);
+    return HistoricalProxy(Style, false, Sarissa, bFlying);
 }
 
-FRegimentAncientFigure BuildRegimentArchivedFallen(bool bMounted)
+bool RegimentUsesStyledFallen(ERegimentHistoricalFigure Style)
+{
+    return RegimentFantasyMageFigure(Style) || (IsFantasyFigure(Style) &&
+        FantasyFigureArmy(Style) == FantasyFigure::GraveSword);
+}
+
+FRegimentAncientFigure BuildRegimentArchivedFallen(bool bMounted, ERegimentHistoricalFigure Style)
 {
     FRegimentAncientFigure Model;
     Model.bGenerateSimplifiedLod = true;
+    if (RegimentUsesStyledFallen(Style))
+    {
+        Model.bFaded = true;
+        const auto LayDown = [&](const FRegimentAncientFigure& Figure, const FVector& Offset, const FRotator& Rotation, double Scale)
+        {
+            const FTransform Pose = RegimentGroundedFallenPose(Figure.Bounds, Offset, Rotation.Quaternion(), FVector(Scale));
+            for (const auto& Piece : Figure.Parts)
+            {
+                const FTransform Posed = Piece.Transform * Pose;
+                Part(Model, Piece.Primitive, Piece.Material, Posed.GetLocation(), Posed.GetScale3D(), Posed.Rotator(), Piece.Feature);
+            }
+        };
+        LayDown(HistoricalProxy(Style, true), {0., bMounted ? 80. : 0., 0.}, FRotator(-88, 8, 14),
+            RegimentHistoricalFigureStature(Style));
+        if (bMounted)
+            LayDown(BuildRegimentFallenMount(Style), {0, -32, 0}, FRotator(0, 10, -85), 1.);
+        return Model;
+    }
     const FVector Offset(0, bMounted ? 70.0 : 0.0, 0);
     const auto Limb = [&](M Material, FVector Start, FVector End, double Width)
     {
@@ -2174,7 +3040,10 @@ FRegimentAncientFigure BuildRegimentArchivedFallen(bool bMounted)
 
 FRegimentAncientFigure BuildRegimentFallenBody(ERegimentHistoricalFigure Style, bool bFallbackFaceCovered)
 {
+    if (RegimentCrawlingZombie(Style))
+        Style = Style == FantasyFigure::GravePlagueZombieCrawler ? FantasyFigure::GravePlagueZombie : FantasyFigure::GraveZombie;
     auto Model = HistoricalProxy(Style, true);
+    Model.bFaded = RegimentUsesStyledFallen(Style);
     if (Model.Parts.IsEmpty())
     {
         Model = BuildRegimentCostumeFace(bFallbackFaceCovered);
@@ -2309,6 +3178,191 @@ FRegimentAncientFigure BuildRegimentSengokuWeapon(ERegimentHistoricalFigure Styl
     return Model;
 }
 
+bool RegimentFantasyMountedLance(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    return Style == S::CrownRider || Style == S::CrownVeteranLanceRider || Style == S::CrownLightLanceRider;
+}
+
+bool RegimentUsesFantasyBow(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    switch (Style)
+    {
+    case S::GraveBow: case S::GraveBowRider:
+    case S::OrcBow: case S::OrcVeteranBow:
+    case S::ElfBow: case S::ElfVeteranBow: case S::ElfBowRider:
+        return true;
+    default:
+        return false;
+    }
+}
+
+FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Style)
+{
+    using S = ERegimentHistoricalFigure;
+    FRegimentAncientFigure Model;
+    if (!IsFantasyFigure(Style))
+        return Model;
+    if (IsMercenaryOrCrew(Style))
+    {
+        if (Style < S::RoyalArtilleryCrew)
+            AddMercenaryWeapon(Model, Style == S::BerserkerDualAxes || Style == S::BerserkerAxeShield,
+                Style == S::BerserkerGreatsword);
+        return Model;
+    }
+    switch (Style)
+    {
+    case S::GraveZombieDagger:
+    case S::GravePlagueZombieDagger:
+        Bar(Model, M::Leather, {0, 0, -10}, {0, 0, 8}, 6, P::Disc);
+        Part(Model, P::BeveledBlock, M::Bronze, {0, 0, 7}, {6, 14, 4}, FRotator(0, 0, -10));
+        Part(Model, P::BeveledBlock, M::Iron, {0, -1, 21}, {4, 10, 28}, FRotator(0, 0, -6));
+        Part(Model, P::Taper, M::Iron, {0, 2, 36}, {3, 8, 10}, FRotator(0, 0, -22));
+        return Model;
+    case S::GraveZombieFlail:
+    case S::GravePlagueZombieFlail:
+        Bar(Model, M::Wood, {0, 0, -11}, {0, 0, 31}, 7, P::BeveledBlock);
+        Part(Model, P::Disc, M::Leather, {0, 0, 0}, {8, 8, 15});
+        for (int32 Link = 0; Link < 3; ++Link)
+            Part(Model, P::Ring, M::Iron, {0, 4. + Link * 5., 33. - Link * 2.}, {8, 8, 2},
+                FRotator(0, 90. * (Link % 2), 90));
+        Part(Model, P::BeveledBlock, M::Iron, {0, 20, 26}, {13, 14, 12}, FRotator(0, 10, -12));
+        return Model;
+    case S::GraveZombieBoard:
+    case S::GravePlagueZombieBoard:
+        Bar(Model, M::Leather, {0, 0, -9}, {0, 0, 9}, 6, P::Disc);
+        Part(Model, P::BeveledBlock, M::Wood, {0, 1, 28}, {7, 21, 44}, FRotator(0, 0, 7));
+        Part(Model, P::Taper, M::Wood, {1, -3, 51}, {6, 12, 14}, FRotator(0, 0, -15));
+        Part(Model, P::BeveledBlock, M::Iron, {4, 2, 35}, {2, 23, 5}, FRotator(0, 0, -8));
+        return Model;
+    default: break;
+    }
+
+    const auto Role = FantasyRole(Style);
+    const bool bHalberd = Role == FFantasyRole::Halberd || Role == FFantasyRole::VeteranHalberd;
+    const bool bVeteran = IsFantasyVeteranRole(Role);
+    const auto Army = FantasyFigureArmy(Style);
+    const bool bOrc = Army == FantasyFigure::OrcSword;
+    const bool bLance = RegimentFantasyMountedLance(Style);
+    const bool bSpear = Role == FFantasyRole::Spear || Role == FFantasyRole::VeteranSpear;
+    if (Style == S::GraveMage || Style == S::GraveMageUncloaked || Style == S::GraveMountedNecromancer)
+        return BuildGraveMageStaff();
+    if (Style == S::ElfSorceress)
+        return TimeSorceressStaff();
+    if (bOrc && RegimentFantasyMageFigure(Style))
+        return BuildOrcShamanStaff(Style);
+    if (RegimentUsesFantasyBow(Style))
+    {
+        if (Army == FantasyFigure::ElfSword)
+            return BuildElvenBow();
+        const double LimbLength = bOrc ? 2.5 : 1.0;
+        const double LimbThickness = bOrc ? 1.45 : 1.0;
+        const double Reflex = bOrc ? 2.8 : 1.0;
+        const double NockX = -7 * Reflex;
+        for (const double Side : {-1., 1.})
+        {
+            const FVector Handle(0, 0, 0);
+            const FVector Shoulder(8 * Reflex, 0, Side * 25 * LimbLength);
+            const FVector Tip(5 * Reflex, 0, Side * 45 * LimbLength);
+            const FVector Nock(NockX, 0, Side * 57 * LimbLength);
+            Bar(Model, M::Wood, Handle, Shoulder, 4.1 * LimbThickness, P::Disc);
+            Bar(Model, M::Wood, Shoulder, Tip, 3.2 * LimbThickness, P::Disc);
+            if (bOrc)
+            {
+                const FVector HornBend(NockX - 7., 0, Side * 53. * LimbLength);
+                Bar(Model, M::Ivory, Tip, HornBend, 3.8, P::Disc);
+                Bar(Model, M::Ivory, HornBend, Nock, 3.1, P::Disc);
+                const FVector Backing = FMath::Lerp(Shoulder, Tip, .93);
+                Bar(Model, M::Chestnut, Backing, Tip, 5.6, P::Disc);
+            }
+            else
+                Bar(Model, M::Ivory, Tip, Nock, 2.4 * LimbThickness, P::Disc);
+        }
+        Bar(Model, M::Linen, {NockX, 0, -57 * LimbLength}, {NockX, 0, 57 * LimbLength}, bOrc ? 1.25 : .8, P::Disc);
+        Bar(Model, M::Leather, {0, 0, -8}, {0, 0, 8}, bOrc ? 7. : 5., P::Disc);
+        return Model;
+    }
+    if (RegimentFantasyMageFigure(Style))
+    {
+        Bar(Model, M::Wood, {0, 0, -55}, {0, 0, 89}, 5, P::Disc);
+        if (Style == S::CrownThunderMage)
+        {
+            Bar(Model, M::Iron, {0, 0, 83}, {0, -11, 104}, 5, P::Disc);
+            Bar(Model, M::Iron, {0, -11, 104}, {0, 9, 104}, 5, P::Disc);
+            Bar(Model, M::Ivory, {0, 9, 104}, {0, 1, 125}, 5, P::Taper);
+        }
+        else if (Style == S::CrownAbsoluteMage)
+        {
+            Part(Model, P::Ring, M::Iron, {0, 0, 103}, {5, 23, 24}, FRotator(90, 0, 0));
+            Part(Model, P::Ellipsoid, M::Ivory, {0, 0, 103}, {10, 10, 12});
+        }
+        else
+        {
+            for (double Side : {-1., 1.})
+                Bar(Model, M::Bronze, {0, 0, 83}, {0, Side * 13, 105}, 4, P::Taper);
+            Part(Model, P::Ellipsoid, M::Ochre, {0, 0, 106}, {17, 15, 23});
+        }
+    }
+    else if (bHalberd || bSpear || bLance)
+    {
+        constexpr double Butt = -70.0;
+        constexpr double HeadOffset = 9.0;
+        constexpr double HeadHeight = 27.0;
+        double Tip = bLance ? (Role == FFantasyRole::LightLanceRider ? 127. : 145.) : bHalberd ? 112. : 133.;
+        if (bSpear && Army == FantasyFigure::GraveSword)
+            Tip = RegimentHistoricalSpearLength(Style) + Butt - HeadOffset - HeadHeight * .5;
+        Bar(Model, M::Wood, {0, 0, Butt}, {0, 0, Tip}, bLance ? 6.0 : 4.5, P::Disc);
+        Part(Model, P::Taper, bVeteran ? M::Bronze : M::Iron, {0, 0, Tip + HeadOffset}, {4.5, 14, HeadHeight});
+        if (bLance && bVeteran)
+            Part(Model, P::Taper, M::Paint, {0, 10, Tip - 23}, {4, 21, 34}, FRotator(0, 0, 19));
+        if (bHalberd)
+        {
+            Part(Model, P::BeveledBlock, M::Iron, {0, bOrc ? 13. : 9.5, Tip - 7},
+                {4, bOrc ? 29. : 22., 23}, FRotator(0, 0, bOrc ? -28 : -16));
+            Bar(Model, M::Iron, {0, -3, Tip - 4}, {0, -13, Tip - 10}, 5, P::Taper);
+            if (bOrc)
+                Bar(Model, M::Iron, {0, 21, Tip - 8}, {0, 26, Tip - 28}, 5, P::Taper);
+            else
+                Bar(Model, M::Iron, {0, 20, Tip - 14}, {0, 20, Tip + 4}, 2.5);
+        }
+        else if (bOrc && bSpear)
+        {
+            Bar(Model, M::Iron, {0, 0, Tip - 3}, {0, 13, Tip - 6}, 4.5, P::BeveledBlock);
+            Bar(Model, M::Iron, {0, 13, Tip - 6}, {0, 16, Tip - 18}, 4.5, P::Taper);
+        }
+    }
+    else if (Style == S::OrcChief)
+    {
+        Bar(Model, M::Wood, {0, 0, -23}, {0, 0, 81}, 7.5, P::Disc);
+        Bar(Model, M::Leather, {0, 0, -9}, {0, 0, 14}, 9., P::Disc);
+        Part(Model, P::BeveledBlock, M::Dark, {0, 0, 63}, {14, 14, 25});
+        Part(Model, P::BeveledBlock, M::Iron, {0, 21, 65}, {7, 37, 38}, FRotator(0, 0, -15));
+        Part(Model, P::Taper, M::Iron, {0, 38, 72}, {5, 28, 44}, FRotator(0, 0, -28));
+        Bar(Model, M::Iron, {0, -1, 68}, {0, -19, 62}, 11, P::Taper);
+    }
+    else if (Role == FFantasyRole::Troll)
+    {
+        Bar(Model, M::Wood, {0, 0, -19}, {0, 0, 42}, 9., P::Disc);
+        for (const double Z : {-8., -2., 4., 10.})
+            Part(Model, P::Disc, M::Leather, {0, 0, Z}, {10, 10, 5}, FRotator(0, 0, 7));
+        Bar(Model, M::Wood, {0, 0, 31}, {-4, 1, 75}, 15., P::Disc);
+        Part(Model, P::Ellipsoid, M::Wood, {-7, 2, 80}, {26, 23, 58}, FRotator(9, 0, 4));
+        Part(Model, P::Ellipsoid, M::Wood, {2, -4, 83}, {16, 14, 25}, FRotator(-31, 0, 8));
+    }
+    else if (Role == FFantasyRole::Sword || Role == FFantasyRole::VeteranSword ||
+        (IsFantasyMountedRole(Role) && !IsFantasyBowRole(Role) && Role != FFantasyRole::CrossbowRider))
+    {
+        const double Width = bOrc ? 14. : 7.5;
+        Part(Model, P::BeveledBlock, M::Iron, {0, 0, 42}, {4, Width, 66});
+        Part(Model, P::Taper, M::Iron, {0, bOrc ? 2. : 0., 80}, {4, Width, 14}, FRotator(0, 0, bOrc ? -17 : 0));
+        Part(Model, P::BeveledBlock, bVeteran ? M::Bronze : M::Iron, {0, 0, 9}, {7, 23, 5});
+        Bar(Model, M::Leather, {0, 0, -15}, {0, 0, 9}, 6, P::Disc);
+        Part(Model, P::Ellipsoid, bVeteran ? M::Bronze : M::Iron, {0, 0, -15}, {8, 8, 5});
+    }
+    return Model;
+}
+
 int32 RegimentSengokuBannerVariant(uint64 UnitId)
 {
     return int32(RegimentFigureHash(UnitId ^ 0x7b148ba19d48b79full) % RegimentSengokuBannerVariantCount);
@@ -2341,7 +3395,20 @@ FRegimentAncientFigure BuildRegimentLooseWeapon(battle::RangedWeapon Weapon)
 {
     using W = battle::RangedWeapon;
     FRegimentAncientFigure Model;
-    if (Weapon == W::Javelin)
+    if (Weapon == W::Crossbow)
+    {
+        Part(Model, P::BeveledBlock, M::Wood, {0, 0, 0}, {68, 7, 10});
+        Part(Model, P::BeveledBlock, M::Wood, {-25, 0, -3}, {32, 8, 14}, FRotator(-8, 0, 0));
+        Part(Model, P::BeveledBlock, M::Iron, {18, 0, 3}, {18, 12, 12});
+        Part(Model, P::BeveledBlock, M::Iron, {-2, 0, -7}, {11, 6, 8});
+        for (const double Side : {-1., 1.})
+        {
+            Bar(Model, M::Iron, {21, 0, 3}, {19, Side * 20, 3}, 5.0, P::BeveledBlock);
+            Bar(Model, M::Iron, {19, Side * 20, 3}, {11, Side * 29, 3}, 3.5, P::BeveledBlock);
+            Bar(Model, M::Linen, {11, Side * 29, 3}, {1, 0, 5}, 1.4);
+        }
+    }
+    else if (Weapon == W::Javelin)
     {
         Bar(Model, M::Wood, {0, 0, -53}, {0, 0, 76}, 5, P::Disc);
         Bar(Model, M::Iron, {0, 0, 74}, {0, 0, 89}, 8, P::Taper);
@@ -2366,13 +3433,25 @@ FRegimentAncientFigure BuildRegimentLooseWeapon(battle::RangedWeapon Weapon)
     return Model;
 }
 
+double RegimentHistoricalFigureStature(ERegimentHistoricalFigure Style)
+{
+    if (Style == ERegimentHistoricalFigure::OrcChief)
+        return 1.22;
+    if (Style != ERegimentHistoricalFigure::OrcTroll)
+        return 1.0;
+    constexpr double TrollHeightInHumanStatures = 2.5;
+    constexpr double Crown = TrollSkullCenterZ + TrollSkullHeight * .5;
+    return TrollHeightInHumanStatures * RegimentFigureReferenceHeight /
+        (Crown * RegimentEraFigureScale(ERegimentEraVisual::Orcish));
+}
+
 double RegimentEraFigureScale(ERegimentEraVisual Style)
 {
     switch (Style)
     {
     case ERegimentEraVisual::Giant: return 1.62;
     case ERegimentEraVisual::Dwarven: return .81;
-    case ERegimentEraVisual::Orcish: return 1.10;
+    case ERegimentEraVisual::Orcish: return 1.30;
     default: return 1.0;
     }
 }
@@ -2430,11 +3509,6 @@ FRegimentAncientFigure BuildRegimentEraHeadgear(ERegimentEraVisual Style)
         for (double Side : {-1.0, 1.0})
             Piece(P::Taper, M::Paint, {-5, Side * 17, 16}, {10, 8, 30}, FRotator(-22, 0, Side * 21));
         break;
-    case ERegimentEraVisual::Orcish:
-        Piece(P::BeveledBlock, M::Iron, {-1, 0, 7}, {38, 43, 24});
-        for (double Side : {-1.0, 1.0})
-            Piece(P::Taper, M::Ivory, {1, Side * 26, 18}, {13, 13, 30}, FRotator(-12, 0, Side * 32));
-        break;
     case ERegimentEraVisual::Undead:
         Piece(P::BeveledBlock, M::Ivory, {2, 0, 4}, {31, 31, 28});
         for (double Side : {-1.0, 1.0})
@@ -2464,12 +3538,79 @@ FRegimentAncientFigure BuildRegimentEraHeadgear(ERegimentEraVisual Style)
     return Figure;
 }
 
+FRegimentAncientFigure BuildRegimentWingedDemonBody()
+{
+    FRegimentAncientFigure Body;
+    Body.bSimplified = true;
+    Part(Body, P::Ellipsoid, M::Dark, {0, 0, 0}, {82, 45, 50}, FRotator(14, 0, 0));
+    Part(Body, P::Ellipsoid, M::Paint, {26, 0, 9}, {36, 45, 43});
+    Part(Body, P::BeveledBlock, M::Dark, {42, 0, 23}, {37, 34, 36}, FRotator(-14, 0, 0));
+    Bar(Body, M::Dark, {-22, 0, -5}, {-59, 0, -13}, 17, P::Taper);
+    Bar(Body, M::Paint, {-56, 0, -13}, {-84, 0, 2}, 10, P::Taper);
+    for (double Side : {-1., 1.})
+    {
+        Part(Body, P::BeveledBlock, M::Ivory, {57, Side * 11., 27}, {10, 9, 6}, FRotator(0, 0, Side * 15.));
+        Bar(Body, M::Ivory, {39, Side * 11., 35}, {21, Side * 24., 58}, 12, P::Taper);
+        Bar(Body, M::Dark, {16, Side * 14., -4}, {34, Side * 30., -23}, 14, P::Ellipsoid);
+        Bar(Body, M::Ivory, {34, Side * 30., -23}, {47, Side * 27., -37}, 8, P::Taper);
+    }
+    return Body;
+}
+
+FRegimentAncientFigure BuildRegimentWingedDemonWing(double Side)
+{
+    FRegimentAncientFigure Wing;
+    Wing.bSimplified = true;
+    Part(Wing, P::BatMembrane, M::Paint, {-10, Side * 68., 0}, {108, Side * 136., 15});
+    const FVector Wrist(44., Side * 53., 1.);
+    Bar(Wing, M::Dark, {4, 0, 0}, Wrist, 11., P::Ellipsoid);
+    Bar(Wing, M::Dark, Wrist, {-23, Side * 135., 0}, 7., P::Taper);
+    Bar(Wing, M::Dark, Wrist, {-61, Side * 109., 0}, 4., P::Taper);
+    Bar(Wing, M::Dark, Wrist, {-64, Side * 63., 0}, 4., P::Taper);
+    return Wing;
+}
+
+FRegimentAncientFigure BuildRegimentSiegeMantlet()
+{
+    FRegimentAncientFigure Shield;
+    Shield.bSimplified = true;
+    constexpr double BoardBase = 100. * battle::SiegeMantletBoardBaseM;
+    constexpr double BoardTop = 100. * battle::SiegeMantletBoardTopM;
+    constexpr double TopVariation[] = {0., 5., 13., 9., 16., 4., 0.};
+    constexpr double BoardWidth = 200. * battle::SiegeMantletHalfWidthM / UE_ARRAY_COUNT(TopVariation);
+    for (int32 Board = 0; Board < UE_ARRAY_COUNT(TopVariation); ++Board)
+    {
+        const double Across = BoardWidth * (Board - 3);
+        const double Top = BoardTop + TopVariation[Board];
+        const auto Tone = Board % 3 == 2 ? M::Chestnut : Board % 3 == 0 ? M::Bay : M::Wood;
+        Part(Shield, P::BeveledBlock, Tone, {0, Across, (BoardBase + Top) * .5}, {11, BoardWidth, Top - BoardBase});
+    }
+    for (double Height : {70., 188.})
+    {
+        Part(Shield, P::BeveledBlock, M::Wood, {-12, 0, Height}, {14, 228, 15});
+        Part(Shield, P::Block, M::Dark, {7, 0, Height}, {4, 225, 7});
+        for (double Across : {-96., -48., 0., 48., 96.})
+            Part(Shield, P::BeveledBlock, M::Iron, {10, Across, Height}, {4, 5, 5});
+    }
+    Bar(Shield, M::Wood, {-18, -92, 63}, {-18, 92, 195}, 12, P::BeveledBlock);
+    Bar(Shield, M::Iron, {-45, -125, 36}, {-45, 125, 36}, 9, P::Disc);
+    for (double Side : {-1., 1.})
+    {
+        const double Across = 76. * Side;
+        Bar(Shield, M::Wood, {4, Across, 41}, {-134, Across, 41}, 16, P::BeveledBlock);
+        Bar(Shield, M::Wood, {-13, Across, 149}, {-124, Across, 41}, 15, P::BeveledBlock);
+        Bar(Shield, M::Wood, {-124, Across, 43}, {-124, Across, 8}, 16, P::BeveledBlock);
+        FieldGunWheel(Shield, {-45, 111. * Side, 36}, Side, 36);
+    }
+    return Shield;
+}
+
 UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigure& Figure,
-    UMaterialInterface* MaterialParent, int32& PaintSlot, int32* HideSlot)
+    UMaterialInterface* MaterialParent, int32& PaintSlot, int32* TintSlot, ERegimentAncientMaterial TintMaterial)
 {
     PaintSlot = INDEX_NONE;
-    if (HideSlot)
-        *HideSlot = INDEX_NONE;
+    if (TintSlot)
+        *TintSlot = INDEX_NONE;
     if (Figure.Parts.IsEmpty())
         return nullptr;
     auto* Mesh = NewObject<UStaticMesh>(&Owner, NAME_None, RF_Transient);
@@ -2478,7 +3619,7 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
         FColor(192, 137, 97), FColor(159, 169, 178), FColor(209, 201, 176), FColor(176, 42, 37), FColor(42, 91, 55),
         FColor(37, 51, 95), FColor(44, 77, 78), FColor(119, 53, 42), FColor(189, 121, 56),
         FColor(109, 106, 98), FColor(177, 130, 72), FColor(110, 62, 34), FColor(143, 72, 38),
-        FColor(162, 153, 138), FColor(159, 130, 84)};
+        FColor(162, 153, 138), FColor(159, 130, 84), FColor(116, 145, 78), FColor(174, 169, 174), FColor(34, 111, 173), FColor(122, 66, 156), FColor(103, 180, 174), FColor(248, 204, 37)};
     static_assert(UE_ARRAY_COUNT(Colors) == int32(M::Count));
     const auto BuildDescription = [&](FMeshDescription& Description, bool bSimplified, bool bCreateMaterials)
     {
@@ -2504,14 +3645,15 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
                     auto* Material = MaterialParent ? UMaterialInstanceDynamic::Create(MaterialParent, Mesh) : nullptr;
                     if (Material)
                     {
-                        Material->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Colors[int32(Part.Material)]));
+                        const auto Color = FLinearColor::FromSRGBColor(Colors[int32(Part.Material)]);
+                        Material->SetVectorParameterValue(TEXT("Color"), Figure.bFaded ? Color.Desaturate(.38f) * .78f : Color);
                         Material->SetScalarParameterValue(TEXT("Roughness"), .88f);
                     }
                     const int32 Index = Mesh->GetStaticMaterials().Emplace(Material, Name);
                     if (Part.Material == M::Paint)
                         PaintSlot = Index;
-                    if (HideSlot && Part.Material == M::Hide)
-                        *HideSlot = Index;
+                    if (TintSlot && Part.Material == TintMaterial)
+                        *TintSlot = Index;
                 }
                 Groups.Add(Part.Material, Group);
             }

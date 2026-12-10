@@ -1,0 +1,158 @@
+{
+  "schema_version": 4,
+  "name": "Случайная встреча",
+  "terrain": "Hill",
+  "field": {
+    "width_m": 134,
+    "height_m": 88
+  },
+  "era": {
+    "id": "magical_medieval",
+    "version": 1,
+    "blue_faction": "humans",
+    "orange_faction": "undead"
+  },
+  "briefing": "У Сторожевого бугра дозоры замечают друг друга сквозь редкую дымку. Подъём осложняет обход. Тяжёлые пехотные полки идут с обеих сторон.",
+  "sources": [],
+  "direct_deployment": true,
+  "regiment_tactics": true,
+  "objective": {
+    "goal": "Eliminate",
+    "time_limit_seconds": 480,
+    "crossing": 1,
+    "required_regiments": 1,
+    "crossing_team": 0
+  },
+  "regiments": [
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -25,
+      "start_y": 7,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 25,
+      "mounted": 0,
+      "infantry_profile": "human_veteran_halberds"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -36,
+      "start_y": -16,
+      "group": 1,
+      "swords": 28,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -40,
+      "start_y": 16,
+      "group": 2,
+      "swords": 0,
+      "archers": 18,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": -42,
+      "start_y": 29,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 20,
+      "mounted": 0,
+      "infantry_profile": "human_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 24,
+      "start_y": -7,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 27,
+      "mounted": 0,
+      "infantry_profile": "undead_veteran_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 33,
+      "start_y": 16,
+      "group": 1,
+      "swords": 25,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_veteran_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 40,
+      "start_y": -18,
+      "group": 2,
+      "swords": 0,
+      "archers": 18,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "start_x": 43,
+      "start_y": -30,
+      "group": 3,
+      "swords": 21,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "spearmen": 0,
+      "archers": 0,
+      "mounted": 0
+    }
+  ]
+}

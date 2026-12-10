@@ -2,6 +2,7 @@
 #include "JsonBindings.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "battle/Snapshot.h"
@@ -114,7 +115,7 @@ TEST_CASE("fortress.reinforcement transfers a compatible survivor and preserves 
             return event.kind == EventKind::AttackLaunched && event.projectile && event.source == UnitId{9};
         });
     }
-    CHECK(supplied_shot);
+    CHECK_FALSE(supplied_shot);
     CHECK(exhausted.units[8].ammunition_remaining == 0);
 
     REQUIRE(Step(world, std::span(&reinforce, 1), {}, nav));
@@ -143,8 +144,8 @@ TEST_CASE("fortress.reinforcement transfers a compatible survivor and preserves 
     }));
 }
 
-TEST_CASE("fortress.wall and roof bowmen draw supplied arrows, while ground bows and ballistas spend stock") {
-    const auto fire = [](bool detached, float elevation, BattlePlatform platform) {
+TEST_CASE("fortress.roof bowmen draw supplied arrows, while wall bows, ground bows and ballistas spend stock") {
+    const auto fire = [](bool detached, float elevation, BattlePlatform platform, bool supplied) {
         auto scenario = test::Duel();
         const auto fort = InstallFortress(scenario);
         auto &regiment = scenario.regiments.front();
@@ -179,7 +180,7 @@ TEST_CASE("fortress.wall and roof bowmen draw supplied arrows, while ground bows
                 return event.kind == EventKind::AttackLaunched && event.projectile && event.source == UnitId{1};
             }));
         }
-        if (detached && platform == BattlePlatform::None) {
+        if (supplied) {
             CHECK(launches > 2);
             CHECK(world.units.front().ammunition_remaining == 2);
             world.units.front().ammunition_remaining = 0;
@@ -192,10 +193,10 @@ TEST_CASE("fortress.wall and roof bowmen draw supplied arrows, while ground bows
             CHECK(AssessRegimentFireDirective(world, RegimentId{1}) == RegimentFireStatus::NoAmmunition);
         }
     };
-    fire(true, 4.8f, BattlePlatform::None);
-    fire(true, 7.58f, BattlePlatform::None);
-    fire(false, 0.f, BattlePlatform::None);
-    fire(true, 7.58f, BattlePlatform::Ballista);
+    fire(true, 4.8f, BattlePlatform::None, false);
+    fire(true, 7.58f, BattlePlatform::None, true);
+    fire(false, 0.f, BattlePlatform::None, false);
+    fire(true, 7.58f, BattlePlatform::Ballista, false);
 }
 
 TEST_CASE("fortress.attackers on both sides can target the deck but cannot shoot into the courtyard") {
@@ -332,6 +333,195 @@ TEST_CASE("fortress.five catapult stones open only the ordered wall segment") {
     CHECK(FindUnit(world, infantry.id)->pose.position.x > 2.f);
 }
 
+TEST_CASE("fortress.player catapult switches between masonry and enemy targets") {
+    auto scenario = Siege();
+    scenario.units.resize(5);
+    scenario.siege_segments = {{{-.8f, 4.f, .8f, 10.f, false}, SiegeSegmentKind::Wall}};
+    auto &catapult = scenario.units[4];
+    catapult.platform = BattlePlatform::Catapult;
+    catapult.archer = true;
+    catapult.weapon.range = 30.f;
+    catapult.ammunition = 12;
+    scenario.regiments[0].pose = {{-13.f, -11.f, 0.f}, 0.f};
+    scenario.regiments[0].wall_detachment = false;
+    scenario.regiments[0].speed = 0.f;
+    for (size_t i = 0; i < 4; ++i) {
+        scenario.units[i].pose = scenario.regiments[0].pose;
+        scenario.units[i].speed = 0.f;
+    }
+    UnitSpec officer;
+    officer.id = {6};
+    officer.regiment = {2};
+    officer.pose = catapult.pose;
+    scenario.units.push_back(officer);
+    scenario.officers.push_back({{1}, officer.id, 2});
+    scenario.rules.local_player_signals = true;
+    auto created = CreateWorld(scenario, 6);
+    for (const auto &diagnostic : created.diagnostics)
+        MESSAGE(diagnostic.source, ": ", diagnostic.message);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    FlatNavigationService nav;
+    Command masonry;
+    masonry.kind = CommandKind::OrderSiegeAttack;
+    masonry.unit = officer.id;
+    masonry.regiment = {2};
+    masonry.siege_segment = 1;
+    Command enemies = masonry;
+    enemies.kind = CommandKind::SetRegimentFireDirective;
+    enemies.fire_directive = {RegimentFireMode::TargetRegiment, {1}};
+    CHECK(AssessRegimentSiegeTarget(world, {2}, 1) == RegimentFireStatus::Ready);
+    const CommandEnvelope bombard{world.tick, 1, masonry};
+    REQUIRE(Step(world, std::span(&bombard, 1), {}, nav));
+    REQUIRE(FindRegiment(world, {2})->siege_target == 1);
+    CHECK(AssessRegimentSiegeTarget(world, {2}, 1) == RegimentFireStatus::Waiting);
+    const CommandEnvelope switch_to_enemy{world.tick, 2, enemies};
+    REQUIRE(Step(world, std::span(&switch_to_enemy, 1), {}, nav));
+    CHECK(FindRegiment(world, {2})->siege_target == 0);
+    CHECK(FindRegiment(world, {2})->fire_directive.target == RegimentId{1});
+    bool fired_at_enemy = false;
+    const Tick reload_deadline = world.tick + 180;
+    while (world.tick < reload_deadline && !fired_at_enemy) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::AttackLaunched || event.source != UnitId{5})
+                continue;
+            CHECK(event.siege_segment == 0);
+            fired_at_enemy |= bool(event.target);
+        }
+    }
+    CHECK(fired_at_enemy);
+    const CommandEnvelope switch_to_wall{world.tick, 3, masonry};
+    REQUIRE(Step(world, std::span(&switch_to_wall, 1), {}, nav));
+    CHECK(FindRegiment(world, {2})->siege_target == 1);
+    CHECK(FindRegiment(world, {2})->fire_directive.mode == RegimentFireMode::AtWill);
+    Command clear = enemies;
+    clear.fire_directive = {RegimentFireMode::ClearTarget};
+    const CommandEnvelope clear_target{world.tick, 4, clear};
+    REQUIRE(Step(world, std::span(&clear_target, 1), {}, nav));
+    CHECK(FindRegiment(world, {2})->siege_target == 0);
+}
+
+TEST_CASE("fortress.legion infantry shields against a defended wall only under AI control") {
+    auto scenario = Siege();
+    scenario.siege_segments = {{{-.8f, -7.f, .8f, 10.f, false}, SiegeSegmentKind::Wall}};
+    auto &foot = scenario.regiments[1];
+    foot.siege_testudo = true;
+    foot.formation.columns = 4;
+    foot.pose.position = {-13.f, 3.f, 0.f};
+    scenario.units.resize(4);
+    for (unsigned i = 0; i < 8; ++i) {
+        UnitSpec legionary;
+        legionary.id = {5 + i};
+        legionary.regiment = foot.id;
+        legionary.pose = foot.pose;
+        legionary.health = 100.f;
+        scenario.units.push_back(legionary);
+    }
+    auto expected = FormationShape::Rectangle;
+    bool player_commands = false;
+    SUBCASE("legion under missile fire") { expected = FormationShape::Testudo; }
+    SUBCASE("untrained infantry") { foot.siege_testudo = false; }
+    SUBCASE("a distant wall") { foot.pose.position.x = -30.f; }
+    SUBCASE("no missile defenders") {
+        for (size_t i = 0; i < 4; ++i) {
+            scenario.units[i].archer = false;
+            scenario.units[i].ranged_weapon = RangedWeapon::None;
+            scenario.units[i].ammunition = 0;
+        }
+    }
+    SUBCASE("a human commands the regiment") {
+        scenario.officers.push_back({{1}, {5}, 2});
+        player_commands = true;
+    }
+    auto created = CreateWorld(scenario, 6);
+    for (const auto &diagnostic : created.diagnostics)
+        MESSAGE(diagnostic.source, ": ", diagnostic.message);
+    REQUIRE(created);
+    auto &world = created.value;
+    if (player_commands)
+        REQUIRE(AcquireControl(world, {5}) == Status::Ok);
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindRegiment(world, {2})->formation.shape == expected);
+}
+
+TEST_CASE("fortress.ground bows deploy staggered without changing the wall garrison") {
+    auto scenario = Siege();
+    scenario.rules.regiment_tactics = scenario.rules.controlled_arrow_aim = true;
+    scenario.siege_segments = {{{-.8f, -7.f, .8f, 10.f, false}, SiegeSegmentKind::Wall}};
+    auto &archers = scenario.regiments[1];
+    archers.formation = {2, 1.f, .25f};
+    archers.loose_skirmish = true;
+    archers.pose.position = {-11.f, 2.f, 0.f};
+    for (size_t i = 4; i < scenario.units.size(); ++i) {
+        auto &unit = scenario.units[i];
+        unit.pose = archers.pose;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.weapon.range = 24.f;
+        unit.ammunition = 20;
+    }
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    FlatNavigationService nav;
+    bool first_rank_shot = false, rear_rank_shot = false;
+    for (unsigned tick = 0; tick < 100; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::AttackLaunched || !event.projectile || event.source.value < 5 ||
+                !event.target)
+                continue;
+            const auto *shooter = FindUnit(world, event.source);
+            first_rank_shot |= shooter->slot_index < archers.formation.columns;
+            rear_rank_shot |= shooter->slot_index >= archers.formation.columns;
+        }
+    }
+    const auto *deployed = FindRegiment(world, archers.id);
+    CHECK(deployed->formation.shape == FormationShape::OpenOrder);
+    CHECK(first_rank_shot);
+    CHECK(rear_rank_shot);
+    CHECK(SiegeSegmentIntact(world, 1));
+    for (size_t i = 0; i < 4; ++i)
+        CHECK(world.units[i].pose == scenario.units[i].pose);
+    CHECK(Restore(Capture(world)));
+}
+
+TEST_CASE("fortress.courtyard bow reserve opens its ranks behind an intact gate") {
+    auto scenario = Siege();
+    scenario.rules.regiment_tactics = true;
+    scenario.siege_segments = {{{-.8f, -2.f, .8f, 2.f, false}, SiegeSegmentKind::Gate}};
+    RegimentSpec reserve;
+    reserve.id = {3};
+    reserve.formation = {2, 1.f, .25f};
+    reserve.pose = {{6.f, 0.f, 0.f}, Pi};
+    reserve.loose_skirmish = true;
+    scenario.regiments.push_back(reserve);
+    for (unsigned i = 0; i < 4; ++i) {
+        auto archer = scenario.units.front();
+        archer.id = {9 + i};
+        archer.regiment = reserve.id;
+        archer.pose = reserve.pose;
+        scenario.units.push_back(archer);
+    }
+
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 40; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto *deployed = FindRegiment(world, reserve.id);
+    CHECK(deployed->formation.shape == FormationShape::OpenOrder);
+    for (const auto id : deployed->units)
+        CHECK(FindUnit(world, id)->pose.position.x > 0.f);
+    CHECK(SiegeSegmentIntact(world, 1));
+    for (size_t i = 0; i < 4; ++i)
+        CHECK(world.units[i].pose == scenario.units[i].pose);
+}
+
 TEST_CASE("fortress.autonomous catapults leave a wall section assigned to a ladder intact") {
     bool explicit_target = false;
     SUBCASE("automatic targeting changes to an unassigned section") {}
@@ -364,6 +554,99 @@ TEST_CASE("fortress.autonomous catapults leave a wall section assigned to a ladd
     });
     REQUIRE(shot != events.end());
     CHECK(shot->siege_segment == (explicit_target ? 1u : 2u));
+}
+
+TEST_CASE("fortress.a possessed officer climbs internal stairs and the next tower roof") {
+    MarchField field;
+    SUBCASE("default field") {}
+    SUBCASE("full Daykan field") { field = {360, 260}; }
+    auto scenario = test::Duel(1);
+    const auto fort = MarchFortressLayout(field, MarchTerrain::EasternDaykan);
+    scenario.fortress = fort;
+    const auto walls = MarchFortressWalls(fort);
+    scenario.obstacles.assign(walls.begin(), walls.end());
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.units.front().pose = {fort.ladder_feet[1], 0.f};
+    scenario.regiments.front().pose = scenario.units.front().pose;
+    const UnitId officer = scenario.units.front().id;
+    auto created = CreateWorld(scenario, 18);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, officer) == Status::Ok);
+
+    const auto traverse = [&](bool up, Vec3 landing) {
+        const auto destination = FortressLadderDestination(world, officer, up);
+        REQUIRE(destination);
+        CHECK(*destination == landing);
+        CHECK(ApplyControlCommand(world, {.kind = CommandKind::UseFortressLadder, .unit = officer,
+                                          .pose = {*destination, 0.f}}) == Status::Ok);
+        CHECK(FindUnit(world, officer)->pose.position == landing);
+    };
+    auto *controlled = FindUnit(world, officer);
+    controlled->troop = UnitTroop::Mounted;
+    CHECK_FALSE(FortressLadderDestination(world, officer, true));
+    controlled->troop = scenario.units.front().troop;
+    traverse(true, fort.ladder_tops[1]);
+    const Vec3 at = controlled->pose.position;
+    controlled->desired_velocity = {0.f, 1.f, 0.f};
+    AdvanceControlled(world, .1f);
+    CHECK(controlled->pose.position.y > at.y);
+    CHECK(controlled->pose.position.z == at.z);
+    CHECK_FALSE(FortressDeckMeleePath(world, at, at - Vec3{2.f * fort.half_width, 0.f, 0.f}));
+
+    const auto [low, high] = FortressRoofLadders(fort)[7];
+    for (int step = 0; step < 300 && controlled->pose.position.y < low.y - .1f; ++step) {
+        controlled->desired_velocity = {0.f, 1.f, 0.f};
+        AdvanceControlled(world, .1f);
+    }
+    REQUIRE(Distance(controlled->pose.position, low) < .15f);
+    traverse(true, high);
+    controlled->desired_velocity = {-.5f, 0.f, 0.f};
+    AdvanceControlled(world, .1f);
+    CHECK(controlled->pose.position.x < high.x);
+    CHECK(controlled->pose.position.z == high.z);
+    traverse(false, low);
+}
+
+TEST_CASE("fortress.a possessed attacker uses the nearest emplaced ladder") {
+    auto scenario = test::Duel(1);
+    auto fort = MarchFortressLayout({}, MarchTerrain::EasternDaykan);
+    fort.defending_team = 1 - scenario.regiments.front().team;
+    scenario.fortress = fort;
+    const auto walls = MarchFortressWalls(fort);
+    scenario.obstacles.assign(walls.begin(), walls.end());
+    scenario.siege_segments = MarchFortressSegments(fort);
+    const Vec3 exterior_top = fort.ladder_tops[1] + Vec3{0.f, 2.f, 0.f};
+    const Vec3 foot{exterior_top.x + SiegeExteriorLadderRunM, exterior_top.y, fort.center.z};
+    scenario.units.front().pose = {foot, Pi};
+    scenario.regiments.front().pose = scenario.units.front().pose;
+    const UnitId officer = scenario.units.front().id;
+    auto created = CreateWorld(scenario, 18);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, officer) == Status::Ok);
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.pose = {foot, Pi};
+    ladder.siege_segment = SiegeSegmentAt(world, exterior_top);
+    REQUIRE(ladder.siege_segment != 0);
+    ladder.phase = SiegeEquipmentPhase::Raising;
+    CHECK_FALSE(FortressLadderDestination(world, officer, true));
+
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    const auto up = FortressLadderDestination(world, officer, true);
+    REQUIRE(up);
+    CHECK(Distance(*up, exterior_top) < .001f);
+    REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::UseFortressLadder, .unit = officer,
+                                        .pose = {*up, Pi}}) == Status::Ok);
+    ladder.phase = SiegeEquipmentPhase::Raising;
+    REQUIRE(FortressLadderDestination(world, officer, false) == fort.ladder_feet[1]);
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    REQUIRE(FortressLadderDestination(world, officer, false) == foot);
+    REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::UseFortressLadder, .unit = officer,
+                                        .pose = {foot, Pi}}) == Status::Ok);
+    world.siege_segments[ladder.siege_segment - 1].remaining_hits = 0;
+    CHECK_FALSE(FortressLadderDestination(world, officer, true));
 }
 
 TEST_CASE("fortress.a climbed officer can strike on an intact deck, but not from below it") {
@@ -1419,23 +1702,30 @@ Scenario PalaepaphosFiringLane(RangedWeapon weapon, float gap) {
 } // namespace
 
 TEST_CASE("fortress.Palaepaphos parapets reduce incoming arrows without stopping the volley") {
-    const auto scenario = PalaepaphosFiringLane(RangedWeapon::Bow, 14.f);
-    auto result = CreateWorld(scenario, 123);
-    REQUIRE(result);
-    auto &world = result.value;
-    world.units[0].ready_tick = 1000;
-    int hits = 0;
-    for (Tick tick = 0; tick < 1000; ++tick) {
-        world.tick = tick;
-        std::vector<BattleEvent> attacks;
-        BuildCombatEvents(world, attacks);
-        REQUIRE(attacks.size() == 1);
-        CHECK(attacks.front().target == world.units[0].id);
-        hits += attacks.front().hit;
-    }
-    CAPTURE(hits);
-    CHECK(hits >= 105);
-    CHECK(hits <= 145);
+    const auto hits = [](bool on_wall_post) {
+        auto scenario = PalaepaphosFiringLane(RangedWeapon::Bow, 14.f);
+        scenario.regiments[0].wall_detachment = on_wall_post;
+        auto result = CreateWorld(scenario, 123);
+        REQUIRE(result);
+        auto &world = result.value;
+        world.units[0].ready_tick = 1000;
+        int hits = 0;
+        for (Tick tick = 0; tick < 1000; ++tick) {
+            world.tick = tick;
+            std::vector<BattleEvent> attacks;
+            BuildCombatEvents(world, attacks);
+            REQUIRE(attacks.size() == 1);
+            CHECK(attacks.front().target == world.units[0].id);
+            hits += attacks.front().hit;
+        }
+        return hits;
+    };
+    const int exposed_hits = hits(false);
+    const int protected_hits = hits(true);
+    CAPTURE(exposed_hits);
+    CAPTURE(protected_hits);
+    CHECK(protected_hits > 0);
+    CHECK(protected_hits < exposed_hits);
 }
 
 TEST_CASE("fortress.Palaepaphos throwers within nine metres can aim at the exposed deck") {
@@ -1449,4 +1739,18 @@ TEST_CASE("fortress.Palaepaphos throwers within nine metres can aim at the expos
     REQUIRE(attacks.size() == 1);
     CHECK(attacks.front().source == world.units[1].id);
     CHECK(attacks.front().target == world.units[0].id);
+}
+
+TEST_CASE("fortress.wall deck melee has no directional attack aspect") {
+    auto scenario = Siege();
+    auto created = CreateWorld(scenario, 123);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {5});
+    auto &defender = *FindUnit(world, {2});
+    defender.pose = {{0.f, 4.f, 4.8f}, Pi};
+    defender.control = ControlMode::PlayerControlled;
+    attacker.pose.position = {0.f, 5.f, 4.8f};
+    REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, defender.pose.position));
+    CHECK(ClassifyAttackAspect(world, attacker, defender) == AttackAspect::Front);
 }

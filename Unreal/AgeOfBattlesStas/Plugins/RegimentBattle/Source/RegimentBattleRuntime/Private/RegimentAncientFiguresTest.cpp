@@ -4,6 +4,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentFallenPresentation.h"
+#include "RegimentFigureAppearance.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "StaticMeshResources.h"
@@ -156,7 +157,10 @@ bool FRegimentAdditionalEraStyleTest::RunTest(const FString&)
     for (int32 Index = 1; Index < int32(ERegimentEraVisual::Count); ++Index)
     {
         const auto Figure = BuildRegimentEraHeadgear(ERegimentEraVisual(Index));
-        TestTrue(TEXT("Every era style has an authored silhouette"), Figure.Parts.Num() >= 3 && Figure.Bounds.IsValid);
+        if (ERegimentEraVisual(Index) == ERegimentEraVisual::Orcish)
+            TestTrue(TEXT("Orc fallback has no headgear"), Figure.Parts.IsEmpty());
+        else
+            TestTrue(TEXT("Other era styles have authored headgear"), Figure.Parts.Num() >= 3 && Figure.Bounds.IsValid);
     }
     TestTrue(TEXT("A giant is taller than a regular fighter"),
         RegimentEraFigureScale(ERegimentEraVisual::Giant) > RegimentEraFigureScale(ERegimentEraVisual::Classic));
@@ -726,4 +730,515 @@ bool FRegimentSengokuSaddleTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFantasyFigureTest, "RegimentBattle.Presentation.MagicalMedievalFigures",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFantasyFigureTest::RunTest(const FString& Parameters)
+{
+    using A = ERegimentFigureAnchor;
+    using S = ERegimentHistoricalFigure;
+    using P = ERegimentAncientPrimitive;
+    using M = ERegimentAncientMaterial;
+    const TCHAR* Prefixes[] = {TEXT("human"), TEXT("undead"), TEXT("orc"), TEXT("elf")};
+    TSet<S> FactionSwordsmen;
+    for (const TCHAR* Prefix : Prefixes)
+    {
+        const S Sword = RegimentHistoricalProfile(FString(Prefix) + TEXT("_swords"));
+        const S Spear = RegimentHistoricalProfile(FString(Prefix) + TEXT("_spears"));
+        const S Halberd = RegimentHistoricalProfile(FString(Prefix) + TEXT("_halberds"));
+        const S Veteran = RegimentHistoricalProfile(FString(Prefix) + TEXT("_veteran_halberds"));
+        FactionSwordsmen.Add(Sword);
+        TestTrue(Prefix, Sword != S::None && Spear != S::None && Sword != Spear &&
+            Spear != Halberd && Halberd != Veteran);
+        const auto Gear = BuildRegimentHistoricalDress(Veteran);
+        const auto Close = BuildRegimentFantasyWeapon(Halberd);
+        const auto Far = BuildRegimentHistoricalProxy(Veteran);
+        TestTrue(TEXT("A veteran's outfit follows the head and shoulder rig"), !Gear.Parts.IsEmpty() &&
+            Gear.Parts.ContainsByPredicate([](const auto& Part) { return Part.Anchor == A::Head; }) &&
+            Gear.Parts.ContainsByPredicate([](const auto& Part) { return Part.Anchor == A::RightShoulder; }));
+        TestTrue(TEXT("Halberds have a separate steel blade missing from the plain spear"),
+            Close.Parts.ContainsByPredicate([](const auto& Part)
+            { return Part.Primitive == P::BeveledBlock && Part.Material == M::Iron; }) &&
+            Close.Parts.Num() > BuildRegimentFantasyWeapon(Spear).Parts.Num());
+        TestTrue(TEXT("The outfit remains present at distance"), Far.bSimplified && !Far.Parts.IsEmpty());
+    }
+    TestEqual(TEXT("Four distinct faction silhouettes"), FactionSwordsmen.Num(), 4);
+    battle::UnitSpec CommanderMount{};
+    CommanderMount.troop = battle::UnitTroop::Mounted;
+    const auto MountedCommander = RegimentHistoricalOfficerStyle(TEXT("undead"), CommanderMount, TEXT("magical_medieval"), true);
+    TestTrue(TEXT("Cursed mounted commander wears the necromancer outfit and still rides"),
+        MountedCommander == S::GraveMountedNecromancer && RegimentHistoricalSeatOffset(MountedCommander) > 0. &&
+        BuildRegimentFantasyWeapon(MountedCommander).Bounds.GetSize().Z > 130.);
+    const auto LightHorseman = BuildRegimentHistoricalDress(S::GraveRider);
+    TestTrue(TEXT("Ordinary Cursed horsemen wear linked mail over a tunic"),
+        LightHorseman.Parts.ContainsByPredicate([](const auto& Piece)
+        {
+            return Piece.Primitive == ERegimentAncientPrimitive::Ring && Piece.Material == ERegimentAncientMaterial::Iron;
+        }));
+    const TPair<const TCHAR*, const TCHAR*> MountedProfiles[] = {
+        {TEXT("humans"), TEXT("human_heavy_swords")},
+        {TEXT("humans"), TEXT("human_veteran_heavy_swords")}, {TEXT("humans"), TEXT("human_veteran_heavy_lances")},
+        {TEXT("humans"), TEXT("human_light_swords")}, {TEXT("humans"), TEXT("human_light_lances")},
+        {TEXT("humans"), TEXT("human_mounted_archers")}, {TEXT("humans"), TEXT("human_mounted_crossbows")},
+        {TEXT("undead"), TEXT("undead_veteran_cavalry")}, {TEXT("undead"), TEXT("undead_mounted_archers")},
+        {TEXT("orcs"), TEXT("orc_veteran_cavalry")}, {TEXT("elves"), TEXT("elf_mounted_archers")}
+    };
+    TSet<S> MountedStyles;
+    for (const auto& Entry : MountedProfiles)
+    {
+        battle::UnitSpec Mounted{};
+        Mounted.troop = battle::UnitTroop::Mounted;
+        const auto Base = RegimentHistoricalStyle(S::None, Entry.Key, Mounted, TEXT("magical_medieval"));
+        const auto Specified = RegimentHistoricalProfile(Entry.Value);
+        const auto Equipped = RegimentHistoricalStyle(Specified, Entry.Key, Mounted, TEXT("magical_medieval"));
+        TestTrue(Entry.Value, Specified != S::None && Equipped == Specified && Equipped != Base);
+        MountedStyles.Add(Equipped);
+        TestTrue(TEXT("Mounted variants retain the faction mount"),
+            !BuildRegimentHistoricalMount(Equipped).Parts.IsEmpty() &&
+            BuildRegimentHistoricalMount(Equipped).Parts.Num() == BuildRegimentHistoricalMount(Base).Parts.Num() &&
+            RegimentHistoricalRiderTack(Equipped).Seat.Equals(RegimentHistoricalRiderTack(Base).Seat));
+    }
+    TestEqual(TEXT("Every new mounted loadout has its own figure"), MountedStyles.Num(), int32(UE_ARRAY_COUNT(MountedProfiles)));
+    for (const auto* Key : {TEXT("human_crossbows"), TEXT("undead_veteran_spears"), TEXT("undead_zombies"),
+        TEXT("undead_plague_zombies"), TEXT("orc_veteran_archers"), TEXT("orc_trolls"), TEXT("elf_veteran_archers")})
+    {
+        const auto Profile = RegimentHistoricalProfile(Key);
+        TestTrue(Key, Profile != S::None && !BuildRegimentHistoricalDress(Profile).Parts.IsEmpty());
+    }
+    TestTrue(TEXT("Heavy lancers use a polearm and sword cavalry uses a shorter blade"),
+        RegimentFantasyMountedLance(S::CrownVeteranLanceRider) &&
+        !RegimentFantasyMountedLance(S::CrownVeteranSwordRider) &&
+        BuildRegimentFantasyWeapon(S::CrownVeteranLanceRider).Bounds.GetSize().Z >
+            BuildRegimentFantasyWeapon(S::CrownVeteranSwordRider).Bounds.GetSize().Z);
+    const auto Crossbow = BuildRegimentLooseWeapon(battle::RangedWeapon::Crossbow);
+    TestTrue(TEXT("Crossbow limbs extend to both sides of the stock"),
+        Crossbow.Bounds.IsValid && Crossbow.Bounds.Min.Y < -25.0 && Crossbow.Bounds.Max.Y > 25.0);
+    TestTrue(TEXT("The plague zombie is broader than the ragged zombie"),
+        BuildRegimentHistoricalDress(S::GravePlagueZombie).Bounds.GetSize().Y >
+            BuildRegimentHistoricalDress(S::GraveZombie).Bounds.GetSize().Y);
+    TestTrue(TEXT("The royal and legion mages carry staves"),
+        !BuildRegimentFantasyWeapon(RegimentFantasyMageStyle(TEXT("humans"))).Parts.IsEmpty() &&
+        !BuildRegimentFantasyWeapon(RegimentFantasyMageStyle(TEXT("undead"))).Parts.IsEmpty());
+    TestTrue(TEXT("Unspecified orc and elf schools have no mage figure"),
+        RegimentFantasyMageStyle(TEXT("elves")) == S::None &&
+        RegimentFantasyMageStyle(TEXT("orcs")) == S::None);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcShamanTest, "RegimentBattle.Presentation.OrcShamans",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrcShamanTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    using School = battle::MagicSchool;
+    using Feature = ERegimentAncientFeature;
+    using Material = ERegimentAncientMaterial;
+    const School Schools[] = {School::Wolf, School::Tiger, School::Aurochs};
+    const S Styles[] = {S::OrcWolfShaman, S::OrcTigerShaman, S::OrcAurochsShaman};
+    const Material Pelts[] = {Material::GreyWool, Material::Ochre, Material::Chestnut};
+    double StaffWidths[3]{};
+    for (int32 I = 0; I < UE_ARRAY_COUNT(Styles); ++I)
+    {
+        const S Style = RegimentFantasyMageStyle(TEXT("orcs"), Schools[I]);
+        TestTrue(TEXT("Totem chooses its own foot caster"), Style == Styles[I] && RegimentFantasyMageFigure(Style)
+            && !RegimentHistoricalShield(Style).IsSet());
+        const auto Dress = BuildRegimentHistoricalDress(Style);
+        const auto Proxy = BuildRegimentHistoricalProxy(Style);
+        TestEqual(TEXT("Shaman proxy stands on foot"), Proxy.Count(Feature::Horse), 0);
+        for (const auto* Figure : {&Dress, &Proxy})
+        {
+            TestEqual(TEXT("Orc face has both tusks"), Figure->Count(Feature::Tusk), 2);
+            TestTrue(TEXT("Short tusks remain visible on the forward-set head"), Figure->Parts.ContainsByPredicate(
+                [](const FRegimentAncientPart& Part) { return Part.Feature == Feature::Tusk
+                    && Part.Anchor == ERegimentFigureAnchor::Head && Part.Transform.GetLocation().X > 40.
+                    && Part.Transform.GetScale3D().Z < 8.; }));
+            TestTrue(TEXT("Totem pelt survives proxy simplification"), Figure->Parts.ContainsByPredicate(
+                [&](const FRegimentAncientPart& Part) { return Part.Material == Pelts[I]; }));
+        }
+        const auto Staff = BuildRegimentFantasyWeapon(Style);
+        TestTrue(TEXT("Carved staff has a butt below the hand and a sign above it"),
+            Staff.Bounds.IsValid && Staff.Bounds.Min.Z < -60. && Staff.Bounds.Max.Z > 100.);
+        StaffWidths[I] = Staff.Bounds.GetSize().Y;
+    }
+    TestTrue(TEXT("Wolf ears, tiger mask and aurochs horns produce distinct staff widths"),
+        StaffWidths[0] + 4. < StaffWidths[1] && StaffWidths[1] + 14. < StaffWidths[2]);
+    TestTrue(TEXT("Orcs only use their own three totems"), RegimentFantasyMageStyle(TEXT("orcs"), School::Fire) == S::None);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFantasyKitTest, "RegimentBattle.Presentation.FantasyKit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFantasyKitTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    using H = ERegimentAncientShield;
+    using A = ERegimentFigureAnchor;
+    using M = ERegimentAncientMaterial;
+    using W = battle::RangedWeapon;
+
+    for (const S Style : {S::OrcSword, S::OrcSpear, S::OrcHalberd, S::OrcVeteranSword,
+            S::OrcVeteranHalberd, S::OrcBow, S::OrcVeteranBow, S::OrcRider, S::OrcVeteranRider, S::OrcChief})
+        for (const auto& Model : {BuildRegimentHistoricalDress(Style), BuildRegimentHistoricalProxy(Style)})
+            TestFalse(TEXT("Orc head is bare in both detail levels"), Model.Parts.ContainsByPredicate(
+                [](const auto& Part) { return Part.Anchor == A::Head &&
+                    (Part.Material == M::Bronze || Part.Material == M::Iron || Part.Material == M::Leather ||
+                        (Part.Material == M::Ivory && Part.Feature != ERegimentAncientFeature::Tusk &&
+                            Part.Transform.GetScale3D().Z > 3.)); }));
+    const auto Span = [](const FRegimentAncientFigure& Model, M Material)
+    {
+        FBox Bounds(ForceInit);
+        for (const auto& Part : Model.Parts)
+            if (Part.Material == Material)
+                Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Part.Transform);
+        return Bounds;
+    };
+    const auto LegionBow = BuildRegimentFantasyWeapon(S::GraveBow);
+    const auto Axe = BuildRegimentFantasyWeapon(S::OrcChief);
+    TestTrue(TEXT("Orc warlord has a shaft and a wide axe blade"),
+        Span(Axe, M::Wood).GetSize().Z > 100. && Span(Axe, M::Iron).GetSize().Y > 50.);
+    const auto SkullBounds = [](const FRegimentAncientFigure& Model)
+    {
+        FBox Skull(ForceInit);
+        for (const auto& Part : Model.Parts)
+            if (Part.Anchor == A::Head && Part.Material == M::OrcSkin &&
+                Part.Primitive == ERegimentAncientPrimitive::Ellipsoid)
+            {
+                const FBox Bounds = FBox(FVector(-.5), FVector(.5)).TransformBy(Part.Transform);
+                if (!Skull.IsValid || Bounds.Max.Z > Skull.Max.Z)
+                    Skull = Bounds;
+            }
+        return Skull;
+    };
+    for (bool bProxy : {false, true})
+    {
+        const auto Ordinary = SkullBounds(bProxy ? BuildRegimentHistoricalProxy(S::OrcSword)
+                                                : BuildRegimentHistoricalDress(S::OrcSword));
+        const auto Chief = SkullBounds(bProxy ? BuildRegimentHistoricalProxy(S::OrcChief)
+                                             : BuildRegimentHistoricalDress(S::OrcChief));
+        const double HeadHeight = Ordinary.GetSize().Z;
+        const double Difference = Chief.Max.Z * RegimentHistoricalFigureStature(S::OrcChief) -
+            Ordinary.Max.Z * RegimentHistoricalFigureStature(S::OrcSword);
+        TestTrue(FString::Printf(TEXT("The %s chief is taller by one ordinary orc head (%.1f cm vs %.1f cm)"),
+            bProxy ? TEXT("proxy") : TEXT("rich"), Difference, HeadHeight),
+            Ordinary.IsValid && Chief.IsValid && FMath::IsNearlyEqual(Difference, HeadHeight, HeadHeight * .15));
+    }
+    for (const S Style : {S::OrcBow, S::OrcVeteranBow})
+    {
+        TestTrue(TEXT("Orc archer uses its authored bow"), RegimentUsesFantasyBow(Style));
+        for (const auto& Archer : {BuildRegimentHistoricalDress(Style), BuildRegimentHistoricalProxy(Style)})
+        {
+            const auto* Quiver = Archer.Parts.FindByPredicate([](const auto& Part)
+                { return Part.Feature == ERegimentAncientFeature::Quiver; });
+            TestNotNull(TEXT("Archer carries a quiver"), Quiver);
+            if (Quiver)
+            {
+                const double MouthHeight = Quiver->Transform.TransformPosition(FVector(0, 0, .5)).Z;
+                TestTrue(TEXT("Arrow fletching projects above the quiver mouth at both detail levels"),
+                    Archer.Parts.ContainsByPredicate([&](const auto& Part) {
+                        const FVector Center = Part.Transform.GetLocation();
+                        return Part.Anchor == A::Torso && Part.Material == M::Linen &&
+                            Center.X < 0 && Center.Z > MouthHeight + 4.;
+                    }));
+            }
+        }
+        const auto Bow = BuildRegimentFantasyWeapon(Style);
+        for (const M Material : {M::Wood, M::Ivory, M::Linen})
+        {
+            const FBox OrcSpan = Span(Bow, Material);
+            const FBox LegionSpan = Span(LegionBow, Material);
+            TestTrue(TEXT("Orc bow limbs, nocks and string each span about 2.5 times their standard counterpart"),
+                OrcSpan.IsValid && LegionSpan.IsValid &&
+                FMath::IsNearlyEqual(OrcSpan.GetSize().Z, 2.5 * LegionSpan.GetSize().Z, 4.) &&
+                FMath::IsNearlyZero(OrcSpan.GetCenter().Z, .1));
+        }
+    }
+    for (const S Style : {S::OrcBow, S::OrcSword, S::OrcChief, S::GraveZombie})
+        for (const auto& Model : {BuildRegimentHistoricalDress(Style), BuildRegimentHistoricalProxy(Style)})
+        {
+            const auto Skin = Style == S::GraveZombie ? M::ZombieSkin : M::OrcSkin;
+            TestTrue(TEXT("Tintable skin exists in both the head and the limbs"),
+                Model.Parts.ContainsByPredicate([&](const auto& Part) { return Part.Anchor == A::Head && Part.Material == Skin; }) &&
+                Model.Parts.ContainsByPredicate([&](const auto& Part) { return Part.Anchor != A::Head && Part.Material == Skin; }));
+            TestTrue(TEXT("Teeth, tusks and exposed bone have an independent tint"),
+                Model.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Ivory; }));
+        }
+    TSet<uint32> OrcTones, ZombieTones;
+    for (uint64 Unit = 1; Unit <= 24; ++Unit)
+    {
+        OrcTones.Add(RegimentOrcSkin(Unit).ToFColor(true).ToPackedRGBA());
+        ZombieTones.Add(RegimentZombieSkin(Unit).ToFColor(true).ToPackedRGBA());
+    }
+    TestTrue(TEXT("An ordinary regiment mixes multiple individually assigned skin tones"),
+        OrcTones.Num() >= 5 && ZombieTones.Num() >= 5);
+    for (const S Style : {S::GraveZombie, S::GravePlagueZombie})
+        for (const auto& Model : {BuildRegimentHistoricalDress(Style), BuildRegimentHistoricalProxy(Style)})
+            TestFalse(TEXT("Zombie figures have no green parts"), Model.Parts.ContainsByPredicate(
+                [](const auto& Part) { return Part.Material == M::Green || Part.Material == M::OrcSkin; }));
+
+    const auto Spear = BuildRegimentFantasyWeapon(RegimentHistoricalProfile(TEXT("human_spears")));
+    const auto Crossbow = BuildRegimentLooseWeapon(W::Crossbow);
+    TestTrue(TEXT("The royal spear has a long vertical shaft and the crossbow has transverse limbs"),
+        Spear.Bounds.GetSize().Z > 200.0 && Crossbow.Bounds.GetSize().Y > 50.0 &&
+        Crossbow.Bounds.GetSize().Z < 25.0);
+    TestTrue(TEXT("Heavy royal cavalry carries a closed helmet and plated forearms"),
+        RegimentHeadgearCoversFace(S::CrownRider, ERegimentEraVisual::Plate) &&
+        BuildRegimentHistoricalDress(S::CrownRider).Parts.ContainsByPredicate([](const auto& Part)
+        { return Part.Anchor == A::RightForearm && Part.Material == M::Iron; }));
+    for (const auto Style : {S::GraveSword, S::GraveVeteranSword})
+        TestTrue(TEXT("Legionaries carry rectangular shields"),
+            RegimentHistoricalShield(Style, ERegimentEraShield::Rectangular) == H::Scutum);
+    for (const auto* Profile : {TEXT("undead_spears"), TEXT("undead_veteran_spears")})
+    {
+        const auto Style = RegimentHistoricalProfile(Profile);
+        const auto Shield = RegimentHistoricalShield(Style, ERegimentEraShield::Rectangular);
+        const FVector ShieldSize = Shield.IsSet() ? BuildRegimentAncientShield(*Shield).Bounds.GetSize() : FVector::ZeroVector;
+        TestTrue(FString::Printf(TEXT("%s carries a round shield"), Profile),
+            ShieldSize.Y > 0.0 && FMath::IsNearlyEqual(ShieldSize.Y, ShieldSize.Z));
+        TestTrue(FString::Printf(TEXT("%s carries a long spear"), Profile),
+            BuildRegimentFantasyWeapon(Style).Bounds.GetSize().Z >= 255.0);
+        const auto Dress = BuildRegimentHistoricalDress(Style);
+        TestTrue(FString::Printf(TEXT("%s wears linked rings on the torso"), Profile),
+            Dress.Parts.ContainsByPredicate([](const auto& Part)
+            {
+                return Part.Anchor == A::Torso && Part.Primitive == ERegimentAncientPrimitive::Ring &&
+                    Part.Material == M::Iron;
+            }));
+        TestFalse(FString::Printf(TEXT("%s has no overlapping armor plates on the torso"), Profile),
+            Dress.Parts.ContainsByPredicate([](const auto& Part)
+            {
+                const FVector Size = Part.Transform.GetScale3D();
+                return Part.Anchor == A::Torso && (Part.Material == M::Iron || Part.Material == M::Bronze) &&
+                    Part.Primitive == ERegimentAncientPrimitive::BeveledBlock && Size.Y > 30.0;
+            }));
+    }
+    TestTrue(TEXT("Elven sword infantry carries a pointed leaf shield"),
+        RegimentHistoricalShield(S::ElfSword, ERegimentEraShield::Kite) == H::ElvenLeaf);
+    for (const auto Style : {S::ElfBow, S::ElfVeteranBow})
+    {
+        const auto Archer = BuildRegimentHistoricalDress(Style);
+        TestFalse(TEXT("The elven foot archer has hair and exposed ears without metal headgear"),
+            Archer.Parts.ContainsByPredicate([](const auto& Part)
+            { return Part.Anchor == A::Head && (Part.Material == M::Bronze || Part.Material == M::Iron); }));
+        const auto Bow = BuildRegimentFantasyWeapon(Style);
+        TestTrue(TEXT("The elven bow has long narrow upright limbs"),
+            Bow.Bounds.GetSize().Z > 125.0 && Bow.Bounds.GetSize().Y < 10.0);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGraveVariationTest, "RegimentBattle.Presentation.GraveVariation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentGraveVariationTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    using M = ERegimentAncientMaterial;
+    using A = ERegimentFigureAnchor;
+    using P = ERegimentAncientPrimitive;
+    const auto CheckDress = [this](const FRegimentAncientFigure& Archer, const FRegimentAncientFigure& Swordsman)
+    {
+        TestTrue(TEXT("Archer's armor reads as light mail"), Archer.Parts.ContainsByPredicate([](const auto& Part)
+        {
+            return Part.Anchor == A::Torso && Part.Material == M::GreyWool &&
+                Part.Transform.GetLocation().Z > 100. && Part.Transform.GetScale3D().Z > 30.;
+        }));
+        const auto ChestWidth = [](const FRegimentAncientFigure& Model)
+        {
+            double Width = 0.;
+            for (const auto& Part : Model.Parts)
+                if (Part.Anchor == A::Torso && FMath::Abs(Part.Transform.GetLocation().Y) < 1. &&
+                    Part.Transform.GetLocation().Z >= 82. && Part.Transform.GetLocation().Z <= 119.)
+                    Width = FMath::Max(Width, Part.Transform.GetScale3D().Y);
+            return Width;
+        };
+        TestTrue(TEXT("Archer is slimmer than a legionary"), ChestWidth(Archer) < ChestWidth(Swordsman));
+        TestFalse(TEXT("Archer helmet has no crest"), Archer.Parts.ContainsByPredicate([](const auto& Part)
+        {
+            return Part.Anchor == A::Head && Part.Material == M::Scarlet;
+        }));
+    };
+    CheckDress(BuildRegimentHistoricalDress(S::GraveBow), BuildRegimentHistoricalDress(S::GraveSword));
+    CheckDress(BuildRegimentHistoricalProxy(S::GraveBow), BuildRegimentHistoricalProxy(S::GraveSword));
+    for (const auto& Legionary : {BuildRegimentHistoricalDress(S::GraveSword), BuildRegimentHistoricalProxy(S::GraveSword)})
+    {
+        double JawFront = 0.;
+        double MouthFront = 0.;
+        for (const auto& Part : Legionary.Parts)
+        {
+            if (Part.Anchor != A::Head || Part.Transform.GetLocation().Z < 130. || Part.Transform.GetLocation().Z > 142.)
+                continue;
+            const double Front = FBox(FVector(-.5), FVector(.5)).TransformBy(Part.Transform).Max.X;
+            if (Part.Material == M::Ivory)
+                JawFront = FMath::Max(JawFront, Front);
+            if (Part.Material == M::Dark)
+                MouthFront = FMath::Max(MouthFront, Front);
+        }
+        TestTrue(TEXT("The mouth breaks the front plane of the skull"), MouthFront > JawFront + .5);
+    }
+
+    TArray<double> BladePlanes;
+    for (const auto& Part : BuildRegimentFantasyWeapon(S::GraveMage).Parts)
+        if (Part.Primitive == P::BeveledBlock && Part.Transform.GetLocation().Z > 100.)
+            BladePlanes.Add(FBox(FVector(-.5), FVector(.5)).TransformBy(Part.Transform).Max.X);
+    TestTrue(TEXT("The crescent's overlapping edge and spine have separate surface planes"),
+        BladePlanes.Num() == 2 && FMath::Abs(BladePlanes[0] - BladePlanes[1]) > .5);
+
+    TSet<S> ZombieStyles;
+    TSet<S> PlagueStyles;
+    TSet<S> Mages;
+    for (uint64 Id = 1; Id <= 96; ++Id)
+    {
+        ZombieStyles.Add(RegimentZombieStyle(S::GraveZombie, Id));
+        PlagueStyles.Add(RegimentZombieStyle(S::GravePlagueZombie, Id));
+        Mages.Add(RegimentGraveMageStyle(Id));
+    }
+    for (const auto* Styles : {&ZombieStyles, &PlagueStyles})
+    {
+        TestEqual(TEXT("Each zombie troop has standing, crawling and three equipped silhouettes"), Styles->Num(), 5);
+        int32 Armed = 0;
+        for (const auto Style : *Styles)
+        {
+            const auto Dress = BuildRegimentHistoricalDress(Style);
+            const auto Proxy = BuildRegimentHistoricalProxy(Style);
+            TestTrue(TEXT("Zombie variants retain their skin slot"), RegimentZombieFigure(Style) &&
+                Dress.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::ZombieSkin; }) &&
+                Proxy.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::ZombieSkin; }));
+            if (RegimentCrawlingZombie(Style))
+                TestTrue(TEXT("Crawler is low and reaches forward at both levels"), Dress.Bounds.Max.Z < 90. &&
+                    Proxy.Bounds.Max.Z < 90. && Dress.Bounds.GetSize().X > 120. && Proxy.Bounds.GetSize().X > 120.);
+            if (!BuildRegimentFantasyWeapon(Style).Parts.IsEmpty())
+                ++Armed;
+        }
+        TestEqual(TEXT("Three standing styles carry authored props"), Armed, 3);
+    }
+    TestTrue(TEXT("Both mage silhouettes appear"), Mages.Contains(S::GraveMage) && Mages.Contains(S::GraveMageUncloaked));
+    TestTrue(TEXT("Cloakless grave mage keeps her staff and has a shorter rear silhouette"),
+        RegimentFantasyMageFigure(S::GraveMageUncloaked) &&
+        !BuildRegimentFantasyWeapon(S::GraveMageUncloaked).Parts.IsEmpty() &&
+        BuildRegimentHistoricalDress(S::GraveMageUncloaked).Bounds.Min.X >
+            BuildRegimentHistoricalDress(S::GraveMage).Bounds.Min.X + 4.);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcSilhouetteTest, "RegimentBattle.Presentation.OrcSilhouette",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrcSilhouetteTest::RunTest(const FString& Parameters)
+{
+    using A = ERegimentFigureAnchor;
+    using F = ERegimentAncientFeature;
+    using S = ERegimentHistoricalFigure;
+    using M = ERegimentAncientMaterial;
+    const auto HasFace = [](const FRegimentAncientFigure& Model)
+    {
+        const auto* Cranium = Model.Parts.FindByPredicate([](const auto& Part)
+        {
+            const FVector Size = Part.Transform.GetScale3D();
+            return Part.Anchor == A::Head && Part.Material == M::OrcSkin &&
+                FMath::IsWithinInclusive(Size.Z, 27.0, 33.0) && FMath::IsWithinInclusive(Size.Y, 29.0, 35.0);
+        });
+        if (!Cranium || Model.Count(F::Tusk) != 2)
+            return false;
+        const double CraniumFront = Cranium->Transform.GetLocation().X + .5 * Cranium->Transform.GetScale3D().X;
+        return !Model.Parts.ContainsByPredicate([&](const auto& Part)
+        {
+            return Part.Feature == F::Tusk &&
+                (Part.Transform.GetScale3D().Z >= 8.0 || Part.Transform.GetLocation().X > CraniumFront + 4.0);
+        });
+    };
+    TestTrue(TEXT("A complete orc head replaces the standard human face"),
+        RegimentHeadgearCoversFace(S::OrcSword, ERegimentEraVisual::Orcish) &&
+        HasFace(BuildRegimentHistoricalDress(S::OrcSword)));
+    TestTrue(TEXT("The distant orc retains the smaller head silhouette"), HasFace(BuildRegimentHistoricalProxy(S::OrcSword)));
+    for (const auto& Troll : {BuildRegimentHistoricalDress(S::OrcTroll), BuildRegimentHistoricalProxy(S::OrcTroll)})
+    {
+        TestTrue(TEXT("The troll has its own broad chest and compact head"),
+            Troll.Count(F::Tusk) == 0 && Troll.Parts.ContainsByPredicate([](const auto& Part)
+            {
+                return Part.Anchor == A::Torso && Part.Material == M::Green && Part.Transform.GetScale3D().Y >= 80.0;
+            }));
+    }
+    const double TrollScale = RegimentEraFigureScale(ERegimentEraVisual::Orcish) *
+        RegimentHistoricalFigureStature(S::OrcTroll);
+    for (const auto& Troll : {BuildRegimentHistoricalDress(S::OrcTroll), BuildRegimentHistoricalProxy(S::OrcTroll)})
+    {
+        const FBox Head = RegimentHistoricalDressSegment(Troll, A::Head).Bounds;
+        const double HeightInHumanStatures = Head.Max.Z * TrollScale / RegimentFigureReferenceHeight;
+        TestTrue(FString::Printf(TEXT("The troll's skull reaches about 2.5 standing humans (actual %.2f)"),
+            HeightInHumanStatures), Head.IsValid && FMath::IsNearlyEqual(HeightInHumanStatures, 2.5, .025));
+    }
+    const auto Club = BuildRegimentFantasyWeapon(S::OrcTroll);
+    TestTrue(TEXT("The troll's wooden club extends from its grip to the head"),
+        Club.Bounds.IsValid && Club.Bounds.Min.Z < -12.0 && Club.Bounds.Max.Z > 100.0 &&
+        Club.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::Wood; }));
+    TestTrue(TEXT("The orc body uses the same 30 percent scale increase as its equipment"),
+        FMath::IsNearlyEqual(RegimentEraFigureScale(ERegimentEraVisual::Orcish), 1.30));
+    for (const auto& Model : {BuildRegimentHistoricalDress(S::OrcSword), BuildRegimentHistoricalProxy(S::OrcSword)})
+    {
+        TestTrue(TEXT("Both ears sit ahead of the chest center"),
+            Model.Count(F::Ear) == 2 && !Model.Parts.ContainsByPredicate([](const auto& Part)
+            {
+                return Part.Feature == F::Ear && Part.Transform.GetLocation().X < 21.0;
+            }));
+        TestTrue(TEXT("The broad neck meets the jaw and the torso"),
+            Model.Parts.ContainsByPredicate([](const auto& Part)
+            {
+                return Part.Anchor == A::Head && Part.Material == M::OrcSkin &&
+                    Part.Transform.GetLocation().Z < 133.0 && Part.Transform.GetScale3D().Z >= 26.0;
+            }));
+        TestFalse(TEXT("The orc head carries no upright human coif"),
+            Model.Parts.ContainsByPredicate([](const auto& Part) { return Part.Material == M::GreyWool; }));
+    }
+    const auto IsBronzeShell = [](const auto& Part)
+    {
+        return Part.Anchor == A::Torso && Part.Material == M::Bronze && Part.Transform.GetScale3D().Y >= 49;
+    };
+    TestTrue(TEXT("The veteran's broad bronze shell distinguishes it from the leather-clad swordsman"),
+        BuildRegimentHistoricalDress(S::OrcVeteranSword).Parts.ContainsByPredicate(IsBronzeShell) &&
+        !BuildRegimentHistoricalDress(S::OrcSword).Parts.ContainsByPredicate(IsBronzeShell));
+    return !HasAnyErrors();
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentRoyalMageDressTest, "RegimentBattle.Fantasy.RoyalMageDress",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentRoyalMageDressTest::RunTest(const FString&)
+{
+    using School = battle::MagicSchool;
+    using A = ERegimentFigureAnchor;
+    using M = ERegimentAncientMaterial;
+    const School Schools[] = {School::Fire, School::Nature, School::Air, School::Water, School::Illusion};
+    TSet<ERegimentHistoricalFigure> Styles;
+    TSet<M> Cloth;
+    for (School Current : Schools)
+    {
+        const auto Style = RegimentFantasyMageStyle(TEXT("humans"), Current);
+        Styles.Add(Style);
+        TestTrue(TEXT("School dress is recognized as a staff caster"), RegimentFantasyMageFigure(Style));
+        TestFalse(TEXT("School caster keeps a staff"), BuildRegimentFantasyWeapon(Style).Parts.IsEmpty());
+        const auto Model = BuildRegimentHistoricalDress(Style);
+        bool bCone = false;
+        for (const auto& Part : Model.Parts)
+        {
+            if (Part.Anchor == A::Head)
+            {
+                TestTrue(TEXT("Headgear remains centered"), FMath::IsNearlyZero(Part.Transform.GetLocation().Y));
+                if (Part.Primitive == ERegimentAncientPrimitive::Taper)
+                {
+                    bCone = true;
+                    Cloth.Add(Part.Material);
+                }
+            }
+            if (Part.Anchor == A::LeftShoulder || Part.Anchor == A::RightShoulder)
+                TestTrue(TEXT("Shoulders have no gray armor"), Part.Material != M::GreyWool && Part.Material != M::Iron);
+        }
+        TestTrue(TEXT("School caster wears readable headgear"), bCone);
+    }
+    TestEqual(TEXT("Each royal school has its own style"), Styles.Num(), 5);
+    TestEqual(TEXT("Each royal school has its own hat cloth"), Cloth.Num(), 5);
+    return !HasAnyErrors();
+}
 #endif

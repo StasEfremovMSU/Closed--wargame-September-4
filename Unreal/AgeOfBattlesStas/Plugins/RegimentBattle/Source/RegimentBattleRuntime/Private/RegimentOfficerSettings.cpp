@@ -100,6 +100,8 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
     File.GetBool(Section, TEXT("FirstPerson"), bFirstPerson);
     File.GetBool(Section, TEXT("StationaryThreatFacing"), bStationaryThreatFacing);
     File.GetBool(Section, TEXT("ShowContextHints"), bShowContextHints);
+    File.GetBool(Section, TEXT("ManualPowerRing"), bManualPowerRing);
+    File.GetBool(Section, TEXT("DeathRingApproach"), bDeathRingApproach);
 }
 
 void FRegimentOfficerSettings::Save(const FString& Filename) const
@@ -112,6 +114,8 @@ void FRegimentOfficerSettings::Save(const FString& Filename) const
     File.SetBool(Section, TEXT("FirstPerson"), bFirstPerson);
     File.SetBool(Section, TEXT("StationaryThreatFacing"), bStationaryThreatFacing);
     File.SetBool(Section, TEXT("ShowContextHints"), bShowContextHints);
+    File.SetBool(Section, TEXT("ManualPowerRing"), bManualPowerRing);
+    File.SetBool(Section, TEXT("DeathRingApproach"), bDeathRingApproach);
     File.Write(Filename, false);
 }
 

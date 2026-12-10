@@ -12,7 +12,7 @@ enum class MarchTerrain { River, OpenField, StoneWalls, StirlingBridge, Cannae, 
                           Thermopylae, Issus, Alesia, Chaeronea, Hydaspes, Granicus,
                           Fraustadt, Kliszow, Bouvines, Hastings, Patay, Bosworth, Castillon,
                           Jena, Marengo, Wachau, Nordlingen, Rocroi, Mikatagahara, Okehazama,
-                          AntiqueFortress, Palaepaphos };
+                          AntiqueFortress, Palaepaphos, EasternDaykan, ThirdOutpost };
 enum class MarchPosture { TravelColumn, BattleLine };
 
 struct MarchCrossing {
@@ -69,12 +69,20 @@ struct MarchEncounter {
 std::vector<Obstacle> MarchObstacles(MarchTerrain = MarchTerrain::River, MarchField field = {});
 std::vector<Obstacle> MarchTerrainAreas(MarchTerrain = MarchTerrain::River, MarchField field = {});
 std::vector<Obstacle> MarchPalaepaphosHouses(MarchField field);
+enum class MarchFortressLotKind { Road, TiledHouse, SlateHouse, Keep, Curtain, RoundTower };
+struct MarchFortressLot {
+    MarchFortressLotKind kind;
+    Obstacle bounds;
+    float yaw_degrees{};
+};
+std::vector<MarchFortressLot> MarchFortressLots(MarchTerrain, MarchField);
 bool MarchUsesDetailedTerrain(MarchTerrain);
 bool MarchHasWaterCrossings(MarchTerrain);
 std::span<const MarchCrossing> MarchCrossingsFor(MarchTerrain);
 std::optional<TerrainHill> MarchHill(MarchTerrain, MarchField field = {});
 constexpr bool MarchHasFortress(MarchTerrain terrain) {
-    return terrain == MarchTerrain::AntiqueFortress || terrain == MarchTerrain::Palaepaphos;
+    return terrain == MarchTerrain::AntiqueFortress || terrain == MarchTerrain::Palaepaphos ||
+           terrain == MarchTerrain::EasternDaykan || terrain == MarchTerrain::ThirdOutpost;
 }
 MarchFortress MarchFortressLayout(MarchField field = {}, MarchTerrain terrain = MarchTerrain::AntiqueFortress);
 std::array<Obstacle, 4> MarchFortressWalls(const MarchFortress &);
@@ -94,8 +102,21 @@ std::optional<PalaepaphosCourt> ActivePalaepaphosCourt(const MarchFortress &, st
 
 float MarchFortressTowerHalfWidth(const MarchFortress &);
 float MarchFortressTowerWalkHeight(const MarchFortress &);
+float MarchRoundTowerGalleryRadius(const MarchFortress &);
 float MarchFortressGateWalkHeight(const MarchFortress &);
 std::array<Vec3, 4> MarchFortressTowers(const MarchFortress &);
+enum class MarchFortressDeckKind { Rampart, Passage, SquareTower, RoundTower, Gatehouse, Keep };
+struct MarchFortressDeck {
+    MarchFortressDeckKind kind;
+    Vec3 center;
+    Vec3 half_extent;
+    float outward_yaw;
+};
+// Deck coordinates are in metres at the full size of each authored map.
+std::span<const MarchFortressDeck> MarchAuxiliaryFortressDecks(const MarchFortress &);
+bool InDaykanOuterCurtain(const MarchFortress &, Vec3, float clearance = 0.f);
+// Courtyard first, then the outer town square when present.
+std::vector<Vec3> MarchFortressRallyFlags(const MarchFortress &);
 bool MarchStartWalkable(const MarchRegiment &, MarchTerrain, bool regiment_tactics, MarchField field = {});
 
 class MarchMission {

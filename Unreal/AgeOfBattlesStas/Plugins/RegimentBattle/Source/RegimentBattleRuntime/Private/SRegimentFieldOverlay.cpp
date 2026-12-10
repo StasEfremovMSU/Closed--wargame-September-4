@@ -6,6 +6,7 @@
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Events.h"
+#include "RegimentSpellStatuses.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "Styling/CoreStyle.h"
@@ -18,6 +19,9 @@ const FSlateRoundedBoxBrush Flag(FLinearColor(.018f, .024f, .022f, .92f), 4.f,
     FLinearColor(.35f, .38f, .34f), 1.f);
 const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(.019f, .031f, .051f, .97f), 5.f,
     FLinearColor(FColor::FromHex(TEXT("EAC483"))), 1.5f);
+const FSlateRoundedBoxBrush SpellStatusBox(FLinearColor(FColor::FromHex(TEXT("211A2DF8"))), 4.f,
+    FLinearColor(FColor::FromHex(TEXT("816993"))), 1.f);
+const FLinearColor SpellStatusInk(FColor::FromHex(TEXT("E9C9FF")));
 
 FLinearColor LineColor(ERegimentFieldLineKind Kind)
 {
@@ -68,6 +72,37 @@ bool ClipFieldLine(FVector2D Start, FVector2D End, FVector2D Size, double& Begin
 }
 }
 
+bool RegimentSpellStatuses::PlaceLabel(FVector2D Anchor, FVector2D Size, double ViewWidth, double Top, double Bottom,
+    TConstArrayView<FBox2D> Used, FBox2D& Bounds)
+{
+    constexpr double Margin = 6.0;
+    constexpr double Leader = 12.0;
+    if (Anchor.X < 0.0 || Anchor.X > ViewWidth || Anchor.Y < Top || Anchor.Y > Bottom ||
+        Size.X + 2.0 * Margin > ViewWidth)
+        return false;
+
+    const double X = FMath::Clamp(Anchor.X - Size.X * .5, Margin, ViewWidth - Size.X - Margin);
+    for (bool bAbove : {true, false})
+    {
+        double Y = bAbove ? Anchor.Y - Size.Y - Leader : Anchor.Y + Leader;
+        while (Y >= Top && Y + Size.Y <= Bottom)
+        {
+            const FBox2D Candidate(FVector2D(X, Y), FVector2D(X, Y) + Size);
+            const auto* Overlap = Used.FindByPredicate([&Candidate](const auto& Other)
+            {
+                return Other.Intersect(Candidate);
+            });
+            if (!Overlap)
+            {
+                Bounds = Candidate;
+                return true;
+            }
+            Y = bAbove ? Overlap->Min.Y - Size.Y - 4.0 : Overlap->Max.Y + 4.0;
+        }
+    }
+    return false;
+}
+
 void SRegimentFieldOverlay::Construct(const FArguments& Args)
 {
     Owner = Args._Owner;
@@ -116,7 +151,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     const auto* Field = Cast<ARegimentBattleField>(Owner.Get());
     const auto Artillery = Field ? Field->GetArtilleryLines() : TConstArrayView<FRegimentFieldLine>();
     const auto Units = Cards ? Cards() : TConstArrayView<FRegimentFieldCard>();
-    if (Segments.IsEmpty() && Artillery.IsEmpty() && Units.IsEmpty())
+    const auto SpellStatuses = Field ? Field->GetSpellStatuses() : TConstArrayView<FRegimentSpellStatus>();
+    if (Segments.IsEmpty() && Artillery.IsEmpty() && Units.IsEmpty() && SpellStatuses.IsEmpty())
         return Layer;
     int32 Width = 0, Height = 0;
     Controller->GetViewportSize(Width, Height);
@@ -295,9 +331,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
     const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 12);
     const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     TArray<FBox2D, TInlineAllocator<12>> Used;
-    const auto* Battle = Cast<ARegimentBattleField>(Owner.Get());
-    const uint64 Focus = Battle ? Battle->GetSelectedRegimentCard() : 0;
-    const bool bCanSelect = Battle && Battle->CanSelectBattleMarker();
+    const uint64 Focus = Field ? Field->GetSelectedRegimentCard() : 0;
+    const bool bCanSelect = Field && Field->CanSelectBattleMarker();
     const auto* Followed = Units.FindByPredicate([Focus](const auto& Card) { return Card.Id == Focus; });
     for (int32 Index = Followed ? -1 : 0; Index < Units.Num(); ++Index)
     {
@@ -314,7 +349,8 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             : Card.bDisordered ? LOCTEXT("FlagBroken", "Строй нарушен")
             : Card.bContact ? LOCTEXT("FlagContact", "Контакт") : LOCTEXT("FlagReady", "В строю");
         const bool bFocused = Card.Id == Focus;
-        const auto Symbol = bFocused ? Card.Name : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
+        const auto Symbol = bFocused || Card.bMagic ? Card.Name
+            : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
         const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
         const FVector2D TextSize = Measure->Measure(Symbol, Font);
         const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;
@@ -345,7 +381,53 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
                 Geometry.ToPaintGeometry(DetailSize, FSlateLayoutTransform(At + FVector2D(8, 6 + TextSize.Y))),
                 Detail, StatusFont, ESlateDrawEffect::None, FLinearColor(FColor::FromHex(TEXT("BCD1E8"))));
     }
-    return Layer + 3;
+    if (SpellStatuses.IsEmpty())
+        return Layer + 3;
+
+    constexpr double Top = 78.0;
+    const double Bottom = Size.Y - (Field->OfficerCommandsOpen() ? 230.0 :
+        Field->GetOfficerControlState().bActive ? 98.0 : 66.0);
+    for (const auto& Status : SpellStatuses)
+    {
+        FVector2D Anchor;
+        if (!Controller->ProjectWorldLocationToScreen(Status.Location, Anchor, true) || Anchor.ContainsNaN())
+            continue;
+        Anchor *= Scale;
+        if (Anchor.X < 0.0 || Anchor.X > Size.X || Anchor.Y < Top || Anchor.Y > Bottom)
+            continue;
+
+        TArray<FVector2D, TInlineAllocator<2>> TextSizes;
+        FVector2D PanelSize(0.0, 6.0);
+        for (const FText& Name : Status.Names)
+        {
+            const FVector2D TextSize = Measure->Measure(Name, Font);
+            TextSizes.Add(TextSize);
+            PanelSize.X = FMath::Max(PanelSize.X, TextSize.X + 16.0);
+            PanelSize.Y += TextSize.Y + 1.0;
+        }
+        FBox2D Bounds;
+        if (!RegimentSpellStatuses::PlaceLabel(Anchor, PanelSize, Size.X, Top, Bottom, Used, Bounds))
+            continue;
+        Used.Add(Bounds);
+
+        const FVector2D At = Bounds.Min;
+        const double TailY = Anchor.Y > Bounds.Max.Y ? Bounds.Max.Y : Bounds.Min.Y;
+        const FVector2D Tail(FMath::Clamp(Anchor.X, Bounds.Min.X + 4.0, Bounds.Max.X - 4.0), TailY);
+        FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
+            TArray<FVector2D>{Tail, Anchor}, ESlateDrawEffect::None, SpellStatusInk, true, 1.f);
+        FSlateDrawElement::MakeBox(Elements, Layer + 4, Geometry.ToPaintGeometry(PanelSize, FSlateLayoutTransform(At)),
+            &SpellStatusBox, ESlateDrawEffect::None, SpellStatusBox.GetTint(FWidgetStyle()));
+        double TextY = At.Y + 3.0;
+        for (int32 Index = 0; Index < TextSizes.Num(); ++Index)
+        {
+            const FVector2D TextSize = TextSizes[Index];
+            const FVector2D TextAt(At.X + (PanelSize.X - TextSize.X) * .5, TextY);
+            FSlateDrawElement::MakeText(Elements, Layer + 5, Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(TextAt)),
+                Status.Names[Index], Font, ESlateDrawEffect::None, SpellStatusInk);
+            TextY += TextSize.Y + 1.0;
+        }
+    }
+    return Layer + 5;
 }
 
 #undef LOCTEXT_NAMESPACE

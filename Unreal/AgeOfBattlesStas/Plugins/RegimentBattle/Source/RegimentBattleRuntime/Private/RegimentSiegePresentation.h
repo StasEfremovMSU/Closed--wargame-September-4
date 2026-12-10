@@ -11,6 +11,10 @@ namespace RegimentSiegePresentation
 {
 inline constexpr const TCHAR* LadderAsset =
     TEXT("/BattleScenery/Meshes/AntiqueFortress/FortLadder.FortLadder");
+inline constexpr const TCHAR* TowerBodyAsset =
+    TEXT("/BattleScenery/Meshes/SiegeTower8513/FortSiegeTower8513Body.FortSiegeTower8513Body");
+inline constexpr const TCHAR* TowerBridgeAsset =
+    TEXT("/BattleScenery/Meshes/SiegeTower8513/FortSiegeTower8513Bridge.FortSiegeTower8513Bridge");
 
 // Centre line of the authored FortLadder rails in imported Unreal coordinates.
 inline const FVector LadderRailFoot(0., 0., 1.2);
@@ -37,7 +41,7 @@ inline FTransform DeviceTransform(const battle::World& World, const battle::Sieg
         const double Progress = FMath::Clamp(Seconds / (double(battle::SiegeLadderRaiseTicks) / 20.), 0., 1.);
         const double WallRun = (battle::SiegeExteriorLadderRunM - Fort.wall_half_thickness) * 100.;
         const double Lean = WallRun + 6.;
-        const double WallZ = Origin.Z + 100. * battle::SiegeExteriorLadderWallRise(Fort);
+        const double WallZ = Origin.Z + 100. * battle::SiegeLadderWallRise(Fort, Device);
         const double FootHeight = LadderRailEnvelope;
         const double GradeOrigin = bRaising || bEmplaced || bCarrying ? Ground.Z : Origin.Z;
         const double Height = FMath::Max(1., WallZ - GradeOrigin - FootHeight) * Lean / WallRun;

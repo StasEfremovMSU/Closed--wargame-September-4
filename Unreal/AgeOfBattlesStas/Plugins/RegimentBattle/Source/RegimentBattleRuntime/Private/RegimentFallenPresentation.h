@@ -44,6 +44,7 @@ struct FRegimentFallenProxy
     FVector Location;
     TArray<FRegimentFallenPiece, TInlineAllocator<6>> Pieces;
     uint64 ExpiresAt = 0;
+    uint64 UnitId = 0;
 };
 
 class FRegimentFallenProxies
@@ -58,6 +59,43 @@ public:
         Body.ExpiresAt = Tick + RegimentFallenLifetimeTicks;
         Bodies.PushLast(MoveTemp(Body));
         bChanged = true;
+    }
+
+    void Remove(uint64 UnitId)
+    {
+        if (UnitId == 0)
+            return;
+        int32 Kept = 0;
+        for (int32 Index = 0; Index < Bodies.Num(); ++Index)
+        {
+            if (Bodies[Index].UnitId == UnitId)
+                continue;
+            if (Kept != Index)
+                Bodies[Kept] = MoveTemp(Bodies[Index]);
+            ++Kept;
+        }
+        if (Kept < Bodies.Num())
+        {
+            while (Bodies.Num() > Kept)
+                Bodies.PopLast();
+            bChanged = true;
+        }
+    }
+
+    void Relocate(uint64 UnitId, const FVector& Location)
+    {
+        for (int32 Index = 0; Index < Bodies.Num(); ++Index)
+        {
+            auto& Body = Bodies[Index];
+            if (Body.UnitId != UnitId)
+                continue;
+            const auto Shift = Location - Body.Location;
+            for (auto& Piece : Body.Pieces)
+                Piece.Pose.AddToTranslation(Shift);
+            Body.Location = Location;
+            bChanged = true;
+            return;
+        }
     }
 
     bool TakeChanges(double Tick)

@@ -3,6 +3,7 @@
 #include "RegimentBattleField.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattlePlayback.h"
+#include "RegimentMissionIndividuals.h"
 #include "Math/Box.h"
 #include <map>
 #include <tuple>
@@ -53,7 +54,8 @@ battle::UnitId OfficerForNode(const battle::World& World, const battle::command:
         return {};
 
     const auto Record = std::ranges::find(World.officers, Node.commander, &battle::OfficerSpec::id);
-    if (Record == World.officers.end() || Regiments(World, Record->unit).empty())
+    if (Record == World.officers.end() || !LivingBlueUnit(World, Record->unit) ||
+        (Record->magic_school == battle::MagicSchool::None && Regiments(World, Record->unit).empty()))
         return {};
     return Record->unit;
 }
@@ -83,15 +85,6 @@ std::optional<battle::RegimentFollowPosition> IntendedFollow(const battle::World
         return Packet->command.regiment == Regiment.id && Packet->command.follow_enabled
             ? std::optional(Packet->command.follow_position) : std::nullopt;
     return Regiment.following_officer == Officer ? std::optional(Regiment.follow_position) : std::nullopt;
-}
-
-float DistanceToFormation(battle::Vec3 Point, const battle::RegimentState& Regiment)
-{
-    const auto Size = battle::Footprint(Regiment);
-    const auto Offset = Point - Regiment.pose.position;
-    const float Ahead = std::abs(battle::Dot(Offset, battle::Forward(Regiment.pose.yaw)));
-    const float Aside = std::abs(battle::Dot(Offset, battle::Right(Regiment.pose.yaw)));
-    return std::hypot(std::max(0.f, Ahead - Size.depth_m * .5f), std::max(0.f, Aside - Size.width_m * .5f));
 }
 
 float SightRadius(const battle::World& World, battle::OfficerId Officer)
@@ -215,6 +208,8 @@ FText PendingRegimentAction(const battle::Command& Command, battle::UnitId Offic
                                           : LOCTEXT("OrderRecallAction", "Отозвать застрельщиков");
     case battle::CommandKind::SetRegimentFireDirective:
         return FireAction(Command.fire_directive.mode);
+    case battle::CommandKind::OrderSiegeAttack:
+        return LOCTEXT("OrderBombardmentAction", "Обстрел укреплений");
     case battle::CommandKind::ResumeRegimentInitiative:
         return LOCTEXT("OrderResumeInitiative", "Инициатива полка");
     case battle::CommandKind::SetRegimentBatteryDeployed:
@@ -416,42 +411,45 @@ bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer
     });
 }
 
-battle::RegimentId PointedEnemy(const battle::World& World, battle::Vec3 Cursor, bool bFleeingOnly, bool bDetachedScreen)
+static std::optional<FEnemyOrderPick> PointedEnemyOnGround(const battle::World& World, battle::Vec3 Cursor,
+    bool bFleeingOnly, bool bDetachedScreen)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
     const auto* Record = Officer ? OfficerRecord(World, Officer->id) : nullptr;
     if (!Record || !battle::Finite(Cursor))
         return {};
     const auto Radius = SightRadius(World, Record->id);
-    battle::RegimentId Best;
+    const auto Team = battle::UnitTeam(World, *Officer);
+    std::optional<FEnemyOrderPick> Best;
     float BestCursor = CursorRegimentReach;
     float BestSight = Radius;
-    const auto Consider = [&](battle::RegimentId Id, battle::Vec3 Position, float CursorDistance)
+    for (const auto& Unit : World.units)
     {
-        const auto Distance = battle::Distance(Officer->pose.position, Position);
-        if (CursorDistance <= BestCursor && Distance <= Radius &&
-            (!Best || std::tuple(CursorDistance, Distance, Id.value) < std::tuple(BestCursor, BestSight, Best.value)) &&
-            HasSight(World, Officer->pose.position, Position))
-        {
-            Best = Id;
-            BestCursor = CursorDistance;
-            BestSight = Distance;
-        }
-    };
-    for (const auto& Regiment : World.regiments)
-    {
-        if (Regiment.team == battle::UnitTeam(World, *Officer) || (bFleeingOnly && !Regiment.panic))
+        if (!Unit.alive || !Unit.regiment || Unit.skirmisher != bDetachedScreen)
             continue;
-        if (bDetachedScreen)
-        {
-            for (const auto Id : Regiment.units)
-                if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive && Unit->skirmisher)
-                    Consider(Regiment.id, Unit->pose.position, battle::Distance(Cursor, Unit->pose.position));
-        }
-        else if (HasLivingUnit(World, Regiment))
-            Consider(Regiment.id, Regiment.pose.position, DistanceToFormation(Cursor, Regiment));
+        const auto Offset = Cursor - Unit.pose.position;
+        const auto CursorDistance = std::hypot(Offset.x, Offset.y);
+        if (CursorDistance > BestCursor)
+            continue;
+        const auto Distance = battle::Distance(Officer->pose.position, Unit.pose.position);
+        if (Distance > Radius || (Best && std::tuple(CursorDistance, Distance, Unit.regiment.value, Unit.id.value) >=
+            std::tuple(BestCursor, BestSight, Best->Regiment.value, Best->Unit.value)))
+            continue;
+        const auto* Regiment = battle::FindRegiment(World, Unit.regiment);
+        if (!Regiment || Regiment->team == Team || (bFleeingOnly && !Regiment->panic) ||
+            !HasSight(World, Officer->pose.position, Unit.pose.position))
+            continue;
+        Best = FEnemyOrderPick{Unit.regiment, Unit.id, Unit.pose.position};
+        BestCursor = CursorDistance;
+        BestSight = Distance;
     }
     return Best;
+}
+
+battle::RegimentId PointedEnemy(const battle::World& World, battle::Vec3 Cursor, bool bFleeingOnly, bool bDetachedScreen)
+{
+    const auto Pick = PointedEnemyOnGround(World, Cursor, bFleeingOnly, bDetachedScreen);
+    return Pick ? Pick->Regiment : battle::RegimentId{};
 }
 
 void FPlayerOrderJournal::Observe(const battle::World& World)
@@ -516,8 +514,39 @@ std::optional<FIncomingOrder> IncomingOrder(const battle::World& World, battle::
     return FIncomingOrder{Latest->issuer, Latest->action, Channel, Latest->staff_directive};
 }
 
+FText DescribeSiegeTarget(const battle::World& World, const battle::RegimentState& Regiment,
+    uint32 Segment, bool bPreview)
+{
+    if (!Segment || Segment > World.siege_segments.size() || Segment > World.scenario.siege_segments.size())
+        return {};
+    const auto& Section = World.scenario.siege_segments[Segment - 1];
+    const auto Name = Section.kind == battle::SiegeSegmentKind::Gate
+        ? LOCTEXT("BatteryGate", "Ворота") : LOCTEXT("BatteryWallSection", "Участок стены");
+    const auto Hits = World.siege_segments[Segment - 1].remaining_hits;
+    if (!Hits)
+        return FText::Format(LOCTEXT("BatteryBreach", "{0} · пролом открыт"), Name);
+
+    using Status = battle::RegimentFireStatus;
+    const auto StatusCode = !bPreview && Regiment.fire_discipline == battle::FireDiscipline::Cease
+        ? Status::Ceased : battle::AssessRegimentSiegeTarget(World, Regiment.id, Segment);
+    FText Activity;
+    switch (StatusCode)
+    {
+    case Status::Ceased: Activity = LOCTEXT("SiegeFireCeased", "Огонь прекращён"); break;
+    case Status::NoAmmunition: Activity = LOCTEXT("SiegeFireNoAmmo", "Боеприпасы исчерпаны"); break;
+    case Status::OutOfRange: Activity = LOCTEXT("SiegeFireOutOfRange", "Цель вне дальности · смените огневую позицию"); break;
+    case Status::ImpossibleShot: Activity = LOCTEXT("SiegeFireImpossibleShot", "Шанс попадания 0% · смените огневую позицию"); break;
+    case Status::Waiting: Activity = LOCTEXT("SiegeFireWaiting", "Ожидает остановки или перезарядки"); break;
+    case Status::Ready: Activity = LOCTEXT("SiegeFireReady", "Цель в пределах дальности"); break;
+    default: break;
+    }
+    return FText::Format(LOCTEXT("BatterySiegeTarget", "{0} · прочность {1}\n{2}"), Name, FText::AsNumber(Hits), Activity);
+}
+
 FText DescribeFireActivity(const battle::World& World, const battle::RegimentState& Regiment)
 {
+    if (Regiment.siege_target)
+        return DescribeSiegeTarget(World, Regiment, Regiment.siege_target, false);
     const auto& Directive = Regiment.fire_directive;
     if (!battle::IsFireDesignation(Directive.mode))
     {
@@ -543,9 +572,11 @@ FText DescribeFireActivity(const battle::World& World, const battle::RegimentSta
     case Status::Waiting: Activity = LOCTEXT("FireStatusWaiting", "Ожидает возможности открыть огонь"); break;
     case Status::Blocked: Activity = LOCTEXT("FireStatusBlocked", "Линия огня перекрыта"); break;
     case Status::OutOfRange: Activity = LOCTEXT("FireStatusOutOfRange", "Цель вне дальности огня"); break;
+    case Status::ImpossibleShot: Activity = LOCTEXT("FireStatusImpossibleShot", "Шанс попадания 0% · цель недостижима"); break;
     case Status::OutsideArc: Activity = LOCTEXT("FireStatusOutsideArc", "Цель вне сектора огня"); break;
     case Status::TerrainObstruction: Activity = LOCTEXT("FireStatusTerrain", "Местность перекрывает линию огня"); break;
     case Status::FriendlyObstruction: Activity = LOCTEXT("FireStatusFriendly", "Свои перекрывают линию огня"); break;
+    case Status::MeleeObstruction: Activity = LOCTEXT("FireStatusMelee", "Рукопашная мешает открыть огонь"); break;
     case Status::Ready: Activity = LOCTEXT("FireStatusReady", "Цель в секторе огня"); break;
     case Status::NoDesignation: break;
     }
@@ -811,8 +842,7 @@ std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const
     if (Best || !bOverhead || !Ground)
         return Best;
     const battle::Vec3 Point{float(Ground->X), float(Ground->Y), 0.f};
-    const auto Id = PointedEnemy(World, Point, bFleeingOnly, bDetachedScreen);
-    return Id ? std::optional{FEnemyOrderPick{Id, {}, Point}} : std::nullopt;
+    return PointedEnemyOnGround(World, Point, bFleeingOnly, bDetachedScreen);
 }
 
 static battle::RegimentId ConfirmEnemyPick(const battle::World& World, const battle::UnitState& Officer,
@@ -858,6 +888,40 @@ battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId)
             if (!Regiments(World, Record.unit).empty())
                 return Record.unit;
     return {};
+}
+
+namespace
+{
+constexpr uint64 MagicPickerFlag = uint64(1) << 63;
+constexpr uint64 DragonPickerFlag = uint64(1) << 62;
+}
+
+uint64 MagicPickerNode(battle::UnitId Caster)
+{
+    return MagicPickerFlag | Caster.value;
+}
+
+uint64 DragonPickerNode(battle::UnitId Dragon)
+{
+    return DragonPickerFlag | Dragon.value;
+}
+
+battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId)
+{
+    if ((NodeId & (MagicPickerFlag | DragonPickerFlag)) == DragonPickerFlag)
+    {
+        const auto* Dragon = LivingBlueUnit(World, {NodeId & ~DragonPickerFlag});
+        return Dragon && Dragon->dragon_body_wound_limit ? Dragon->id : battle::UnitId{};
+    }
+    if (!(NodeId & MagicPickerFlag))
+        return FindOfficer(World, NodeId);
+    const battle::UnitId Caster{NodeId & ~MagicPickerFlag};
+    if (!LivingBlueUnit(World, Caster))
+        return {};
+    const auto Officer = std::ranges::find(World.officers, Caster, &battle::OfficerSpec::unit);
+    return Officer != World.officers.end() &&
+        (Officer->magic_school != battle::MagicSchool::None || IsMissionIndividualId(Caster))
+        ? Caster : battle::UnitId{};
 }
 
 bool CanSelectRegiment(const battle::World& World, battle::UnitId Officer, battle::RegimentId Regiment)
@@ -950,6 +1014,7 @@ ERegimentPlayerOrder FormationOrder(battle::FormationShape Shape)
     case ShapeType::Testudo: return ERegimentPlayerOrder::Testudo;
     case ShapeType::Circle: return ERegimentPlayerOrder::Circle;
     case ShapeType::OpenOrder: return ERegimentPlayerOrder::OpenOrder;
+    case ShapeType::Avalanche: return ERegimentPlayerOrder::Avalanche;
     default: return ERegimentPlayerOrder::Line;
     }
 }
@@ -964,6 +1029,7 @@ FText FormationName(battle::FormationShape Shape)
     case ShapeType::Testudo: return LOCTEXT("FormationTestudo", "Черепаха");
     case ShapeType::Circle: return LOCTEXT("FormationCircle", "Круг");
     case ShapeType::OpenOrder: return LOCTEXT("FormationOpenOrder", "Рассыпной строй");
+    case ShapeType::Avalanche: return LOCTEXT("FormationAvalanche", "Лавина");
     default: return FText::GetEmpty();
     }
 }
@@ -974,10 +1040,16 @@ uint8 SpecialFormations(const battle::World& World, const battle::RegimentState&
     const bool bMedieval = Context.Era == TEXT("high_medieval") || Context.Era == TEXT("late_medieval");
     const bool bColumnOfHorse = bMedieval || (bAncient && (Context.Faction == TEXT("macedon") || Context.Faction == TEXT("diadochi")));
     const bool bRoman = bAncient && Context.Faction == TEXT("rome");
+    const bool bLegion = Context.Era == TEXT("magical_medieval") && Regiment.siege_testudo;
     const bool bNapoleonic = Context.Era == TEXT("napoleonic");
     const bool bSquare = World.scenario.rules.linear_infantry || bNapoleonic ||
         Context.Era == TEXT("great_northern_war");
-    if (Regiment.loose_skirmish || (!bAncient && !bMedieval && !bSquare))
+    const auto Authored = std::ranges::find(World.scenario.regiments, Regiment.id, &battle::RegimentSpec::id);
+    if (Authored != World.scenario.regiments.end() &&
+        Authored->formation.shape == battle::FormationShape::Avalanche &&
+        !Regiment.units.empty() && !Regiment.wall_detachment)
+        return RegimentSpecialFormationBit(ERegimentPlayerOrder::Avalanche);
+    if (Regiment.loose_skirmish || Regiment.wall_detachment || (!bAncient && !bMedieval && !bSquare && !bLegion))
         return 0;
 
     size_t Living = 0, HeavyHorse = 0, Swords = 0, Spears = 0, Muskets = 0;
@@ -1014,7 +1086,7 @@ uint8 SpecialFormations(const battle::World& World, const battle::RegimentState&
         if (bNapoleonic)
             Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::OpenOrder);
     }
-    if (bRoman && Living >= 4 && Swords > Living / 2)
+    if ((bRoman || bLegion) && !Regiment.disallow_testudo && Living >= 4 && Swords > Living / 2)
         Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::Testudo);
     if ((bAncient || bMedieval) && Living >= 4 && Spears > Living / 2)
         Mask |= RegimentSpecialFormationBit(ERegimentPlayerOrder::Circle);
@@ -1053,7 +1125,7 @@ FText LocalSignalText(const battle::LocalSignalAssessment& Signal)
 FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     battle::RegimentId RegimentId, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
     std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext,
-    battle::RegimentId Target, bool bDetachedScreen, battle::UnitId TargetUnit)
+    battle::RegimentId Target, bool bDetachedScreen, battle::UnitId TargetUnit, uint32 SiegeSegment)
 {
     if (World.outcome != battle::BattleOutcome::Running)
         return LOCTEXT("BattleFinished", "Бой завершён.");
@@ -1102,6 +1174,22 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
 
     switch (Order)
     {
+    case ERegimentPlayerOrder::AttackSiegeSegment:
+    {
+        if (!battle::IsSiegeAttacker(World, Regiment->team) || !battle::SiegeSegmentIntact(World, SiegeSegment))
+            return LOCTEXT("BombardmentNeedsTarget", "Укажите целые ворота или участок стены.");
+        if (std::ranges::none_of(Regiment->units, [&](const auto Id)
+            {
+                const auto* Unit = battle::FindUnit(World, Id);
+                return Unit && Unit->alive && Unit->platform == battle::BattlePlatform::Catapult;
+            }))
+            return LOCTEXT("BombardmentNeedsCatapult", "Выберите батарею с действующей катапультой.");
+        battle::Command Command;
+        Command.kind = battle::CommandKind::OrderSiegeAttack;
+        Command.siege_segment = SiegeSegment;
+        Queue(Command);
+        return LOCTEXT("BombardmentQueued", "Цель передаётся расчётам катапульт.");
+    }
     case ERegimentPlayerOrder::Attack:
     case ERegimentPlayerOrder::FireAtWill:
     case ERegimentPlayerOrder::ConserveFire:
@@ -1198,6 +1286,7 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
     case ERegimentPlayerOrder::Testudo:
     case ERegimentPlayerOrder::Circle:
     case ERegimentPlayerOrder::OpenOrder:
+    case ERegimentPlayerOrder::Avalanche:
     {
         if (Regiment->panic)
             return LOCTEXT("ReformDuringPanic", "Сначала соберите паникующий полк.");
@@ -1249,7 +1338,10 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
                 : Order == ERegimentPlayerOrder::Square ? ShapeType::Square
                 : Order == ERegimentPlayerOrder::Testudo ? ShapeType::Testudo
                 : Order == ERegimentPlayerOrder::Circle ? ShapeType::Circle
-                : Order == ERegimentPlayerOrder::OpenOrder ? ShapeType::OpenOrder : ShapeType::Rectangle;
+                : Order == ERegimentPlayerOrder::OpenOrder ? ShapeType::OpenOrder
+                : Order == ERegimentPlayerOrder::Avalanche ? ShapeType::Avalanche
+                : bLine && Authored->formation.shape == ShapeType::Avalanche ? ShapeType::Avalanche
+                : ShapeType::Rectangle;
             Formation = Order == ERegimentPlayerOrder::Column
                 ? battle::TravelColumnFormation(Authored->formation) : Authored->formation;
             Formation.columns = std::min(Formation.columns, uint32(Living));
@@ -1257,7 +1349,8 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
                 Formation.columns = std::min(Formation.columns, 2u);
             if (Shape == ShapeType::Testudo)
                 Formation.columns = uint32(FMath::CeilToInt(FMath::Sqrt(double(Living))));
-            if (Shape == ShapeType::OpenOrder || (!Special && battle::UsesLinearInfantry(World, *Regiment)))
+            if (Shape == ShapeType::OpenOrder ||
+                (!Special && Shape != ShapeType::Avalanche && battle::UsesLinearInfantry(World, *Regiment)))
                 Formation = battle::LinearInfantryFormation(Authored->formation, uint32(Living),
                     bLine || Shape == ShapeType::OpenOrder);
             Formation.shape = Shape;
@@ -1273,7 +1366,7 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
         Queue(Command);
         if (bAdjustFrontage)
             return FText::Format(LOCTEXT("FrontageOrdered", "Позиций по фронту — {0}."), FText::AsNumber(Formation.columns));
-        if (Special)
+        if (Special || Formation.shape == ShapeType::Avalanche)
             return FText::Format(LOCTEXT("SpecialFormationOrdered", "Новый строй — {0}."), FormationName(Formation.shape));
         return bLine ? LOCTEXT("LineOrdered", "Приказано развернуться в линию.")
                      : LOCTEXT("ColumnOrdered", "Приказано построиться в колонну.");
@@ -1909,9 +2002,12 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
-    if (!Officer || !OfficerRecord(World, Officer->id) || !std::isfinite(AimYaw))
+    if (!Officer || (!Officer->dragon_body_wound_limit && !OfficerRecord(World, Officer->id)) || !std::isfinite(AimYaw))
         return {};
-    const float Range = Officer->weapon.range;
+    float Range = Officer->weapon.range;
+    if (Officer->dragon_body_wound_limit && Officer->pose.position.z <= battle::FlightHeight(battle::FlightAltitude::Low) &&
+        Officer->ranged_attack && Officer->ammunition_remaining)
+        Range = std::max(Range, Officer->ranged_attack->range);
     if (Range <= 0.f)
         return {};
     const auto Forward = battle::Forward(AimYaw);

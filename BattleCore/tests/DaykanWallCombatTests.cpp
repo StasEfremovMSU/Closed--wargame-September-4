@@ -1,0 +1,425 @@
+#include "TestSupport.h"
+#include "battle/Combat.h"
+#include "battle/Control.h"
+#include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
+#include "battle/Navigation.h"
+#include "battle/Snapshot.h"
+#include "battle/Terrain.h"
+#include "doctest.h"
+
+using namespace battle;
+
+namespace {
+Scenario DaykanWall(Vec3 defender, MarchTerrain terrain = MarchTerrain::EasternDaykan) {
+    auto scenario = test::Duel();
+    const MarchField field{360, 260};
+    scenario.fortress = MarchFortressLayout(field, terrain);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.obstacles = MarchObstacles(terrain, field);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {defender, Pi};
+    scenario.regiments[0].wall_detachment = defender.z > 0.f;
+    scenario.regiments[1].pose = {{-70.f, -35.f, 0.f}, 0.f};
+    for (size_t i = 0; i < scenario.units.size(); ++i) {
+        scenario.regiments[i].speed = 0.f;
+        auto &unit = scenario.units[i];
+        unit.pose = scenario.regiments[i].pose;
+        unit.health = 100.f;
+        unit.speed = 4.f;
+        unit.weapon = {.damage = 1.f, .range = 1.1f, .base_accuracy = 1.f};
+    }
+    return scenario;
+}
+
+bool Launched(const World &world, UnitId source, UnitId target, bool projectile) {
+    return std::ranges::any_of(world.events, [&](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == source &&
+            event.target == target && event.projectile == projectile;
+    });
+}
+}
+
+TEST_CASE("fortress.Daykan assault infantry finds a reachable wall defender after disembarking") {
+    auto scenario = DaykanWall({-50.f, -40.f, 4.8f});
+    scenario.units.front().speed = 0.f;
+    auto unreachable = scenario.units.front();
+    unreachable.id = {3};
+    unreachable.regiment = {3};
+    unreachable.pose.position = {-50.f, -45.f, 7.58f};
+    scenario.units.push_back(unreachable);
+    auto tower = scenario.regiments.front();
+    tower.id = unreachable.regiment;
+    tower.pose = unreachable.pose;
+    scenario.regiments.push_back(tower);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -35.f, 4.8f};
+    REQUIRE(CanStandOnFortressDeck(world, attacker.pose.position));
+    FlatNavigationService nav;
+    bool attacks = false;
+    for (unsigned tick = 0; tick < 100 && !attacks; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacks = Launched(world, {2}, {1}, false);
+    }
+    CHECK(attacks);
+}
+
+TEST_CASE("fortress.Daykan landing infantry descends toward defenders inside the outer curtain") {
+    auto scenario = DaykanWall({-37.f, -40.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -35.f, 4.8f};
+    REQUIRE(CanStandOnFortressDeck(world, attacker.pose.position));
+    FlatNavigationService nav;
+    bool attacks = false;
+    for (unsigned tick = 0; tick < 160 && !attacks; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacks = Launched(world, {2}, {1}, false);
+    }
+    CHECK(attacker.pose.position.z == doctest::Approx(0.f));
+    CHECK(attacker.pose.position.x > -39.f);
+    CHECK(attacks);
+}
+
+TEST_CASE("fortress.Daykan landing infantry descends when the nearest wall enemy is seven sections away") {
+    auto scenario = DaykanWall({-50.f, -25.f, 4.8f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -60.f, 4.8f};
+    REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, scenario.units.front().pose.position));
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(attacker.fortress_descending);
+    auto resumed = Restore(Capture(world));
+    REQUIRE(resumed);
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    for (unsigned tick = 0; tick < 240 && attacker.pose.position.z > 0.f; ++tick)
+    {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(resumed.value, {}, {}, nav));
+    }
+    CHECK(StateHash(resumed.value) == StateHash(world));
+    CHECK(attacker.pose.position.z == doctest::Approx(0.f));
+    CHECK_FALSE(attacker.fortress_descending);
+    CHECK(attacker.pose.position.x > -45.f);
+    CHECK(attacker.pose.position.y == doctest::Approx(-40.f).epsilon(.02));
+}
+
+TEST_CASE("fortress.Daykan landing infantry takes a clear stair when a nearer foot is occupied") {
+    auto scenario = DaykanWall({-39.4f, -40.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    scenario.fortress->ladder_tops.front() = {-50.f, -42.f, 4.8f};
+    scenario.fortress->ladder_feet.front() = {-39.4f, -42.f, 0.f};
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-49.7f, -40.f, 4.8f};
+    const FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 160 && attacker.pose.position.z > 0.f; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(attacker.pose.position.z == doctest::Approx(0.f));
+    CHECK(attacker.pose.position.y == doctest::Approx(-42.f));
+}
+
+TEST_CASE("fortress.Daykan posted infantry intercepts a same-deck attacker and returns to its post") {
+    auto scenario = DaykanWall({-50.f, -40.f, 4.8f});
+    scenario.units.back().speed = 0.f;
+    scenario.units.back().weapon.range = .5f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &defender = *FindUnit(world, {1});
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -37.5f, 4.8f};
+    FlatNavigationService nav;
+    bool attacks = false;
+    for (unsigned tick = 0; tick < 40 && !attacks; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacks = Launched(world, {1}, {2}, false);
+    }
+    CHECK(attacks);
+    CHECK(defender.pose.position.y > -39.5f);
+    CHECK(Restore(Capture(world)));
+    attacker.pose.position = {-70.f, -35.f, 0.f};
+    for (unsigned tick = 0; tick < 40; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(defender.pose == scenario.units.front().pose);
+}
+
+TEST_CASE("fortress.Daykan posted archers aim along their own deck without abandoning the post") {
+    auto scenario = DaykanWall({-50.f, -40.f, 4.8f});
+    auto &bowman = scenario.units.front();
+    bowman.archer = true;
+    bowman.ranged_weapon = RangedWeapon::Bow;
+    bowman.ammunition = 5;
+    bowman.weapon.range = 24.f;
+    scenario.units.back().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    FindUnit(world, {2})->pose.position = {-50.f, -35.f, 4.8f};
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Launched(world, {1}, {2}, true));
+    const auto &defender = *FindUnit(world, {1});
+    CHECK(defender.pose.position == bowman.pose.position);
+    CHECK(defender.pose.yaw == doctest::Approx(Pi * .5f));
+    CHECK(Restore(Capture(world)));
+}
+
+TEST_CASE("fortress.Daykan curtain, tower and ground use the same archer's appropriate arrow supply") {
+    Vec3 post{-50.f, -40.f, 4.8f};
+    bool tower = false;
+    SUBCASE("curtain") {}
+    SUBCASE("square tower") { post = {-50.f, -45.f, 7.58f}; tower = true; }
+    SUBCASE("round tower") { post = {-50.f, -65.f, 8.44f}; tower = true; }
+    SUBCASE("ground") { post = {-55.f, -40.f, 0.f}; }
+    auto scenario = DaykanWall(post);
+    scenario.regiments[1].pose.position = {-64.f, post.y, 0.f};
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    auto &bowman = scenario.units.front();
+    bowman.archer = true;
+    bowman.ranged_weapon = RangedWeapon::Bow;
+    bowman.ammunition = 2;
+    bowman.weapon.range = 24.f;
+    bowman.weapon.cooldown_ticks = 8;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &archer = *FindUnit(world, {1});
+    FlatNavigationService nav;
+    unsigned launched = 0;
+    for (unsigned tick = 0; tick < 40; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        launched += Launched(world, {1}, {2}, true);
+    }
+    if (tower) {
+        CHECK(launched > 2);
+        CHECK(archer.ammunition_remaining == 2);
+        archer.ammunition_remaining = 0;
+        REQUIRE(HasProjectileAmmunition(world, archer));
+        archer.pose.position = {-50.f, -40.f, 4.8f};
+        CHECK_FALSE(HasProjectileAmmunition(world, archer));
+        archer.pose.position = {-55.f, -40.f, 0.f};
+        CHECK_FALSE(HasProjectileAmmunition(world, archer));
+        archer.pose.position = post;
+    } else {
+        CHECK(launched == 2);
+        CHECK(archer.ammunition_remaining == 0);
+    }
+    CHECK(Restore(Capture(world)));
+}
+
+TEST_CASE("fortress.Daykan a legacy wall bow starts with a finite quiver in new worlds and restored battles") {
+    auto scenario = DaykanWall({-50.f, -40.f, 4.8f});
+    scenario.regiments[1].pose.position = {-64.f, -40.f, 0.f};
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    auto &bowman = scenario.units.front();
+    bowman.archer = true;
+    bowman.ranged_weapon = RangedWeapon::Bow;
+    bowman.weapon.range = 24.f;
+    bowman.weapon.cooldown_ticks = 8;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto legacy = Capture(created.value);
+    legacy.state.scenario.units.front().ammunition = 0;
+    legacy.state.units.front().ammunition = 0;
+    legacy.state.units.front().ammunition_remaining = 0;
+    auto restored = Restore(legacy);
+    REQUIRE(restored);
+    for (auto *world : {&created.value, &restored.value}) {
+        FlatNavigationService nav;
+        unsigned launched = 0;
+        for (unsigned tick = 0; tick < 120; ++tick) {
+            REQUIRE(Step(*world, {}, {}, nav));
+            launched += Launched(*world, {1}, {2}, true);
+        }
+        CHECK(launched == 10);
+        CHECK_FALSE(HasProjectileAmmunition(*world, *FindUnit(*world, {1})));
+        CHECK(Restore(Capture(*world)));
+    }
+}
+
+TEST_CASE("fortress.Daykan assault infantry traverses the outer square tower in both directions") {
+    bool ascend = true;
+    Vec3 center{-50.f, -45.f, 0.f}, wall_axis{0.f, 1.f, 0.f}, outward{-1.f, 0.f, 0.f};
+    SUBCASE("western tower") {
+        SUBCASE("up from the curtain") {}
+        SUBCASE("back down onto the curtain") { ascend = false; }
+    }
+    SUBCASE("intermediate tower on the north-facing curtain") {
+        center = {20.f, 15.f, 0.f};
+        wall_axis = {1.f, 0.f, 0.f};
+        outward = {0.f, 1.f, 0.f};
+        SUBCASE("up from the curtain") {}
+        SUBCASE("back down onto the curtain") { ascend = false; }
+    }
+    const Vec3 roof = center + outward * 1.56f + Vec3{0.f, 0.f, 7.58f};
+    const Vec3 walk = center + wall_axis * 5.f + Vec3{0.f, 0.f, 4.8f};
+    const Vec3 start = ascend ? walk : roof;
+    const Vec3 target = ascend ? roof : walk;
+    auto scenario = DaykanWall(target);
+    scenario.units.front().speed = 0.f;
+    auto file = scenario.units.back();
+    file.id = {3};
+    file.speed = 0.f;
+    file.pose.position = center + wall_axis * (ascend ? 1.15f : 2.43f) + Vec3{0.f, 0.f, ascend ? 7.58f : 4.8f};
+    scenario.units.push_back(file);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    FindUnit(world, {2})->pose.position = start;
+    REQUIRE(CanStandOnFortressDeck(world, start));
+    REQUIRE(CanStandOnFortressDeck(world, target));
+    CHECK_FALSE(FortressMeleePath(world, start, target));
+    CHECK_FALSE(FortressAllowsShot(world, center + outward * 6.f, center - outward * 6.f));
+    FlatNavigationService nav;
+    bool attacks = false, crossed_lip = false, through_solid_crown = false;
+    for (unsigned tick = 0; tick < 100 && !attacks; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        const auto point = FindUnit(world, {2})->pose.position;
+        const float side = std::abs(Dot(point - center, wall_axis));
+        // The FortTowerStraight mesh has a solid upper stone course and paving.
+        // At that height the ladder must still be outside its 5.86 m projecting crown.
+        through_solid_crown |= point.z > 7.24f && point.z < 7.57f && side < 2.93f;
+        if (!crossed_lip && point.z > 8.60f && side > 2.38f && side < 2.93f) {
+            crossed_lip = true;
+            auto saved = Restore(Capture(world));
+            REQUIRE(saved);
+            world = std::move(saved.value);
+        }
+        attacks = Launched(world, {2}, {1}, false);
+    }
+    const auto &attacker = *FindUnit(world, {2});
+    CAPTURE(attacker.pose.position.x);
+    CAPTURE(attacker.pose.position.y);
+    CAPTURE(attacker.pose.position.z);
+    CHECK(attacker.pose.position.z == doctest::Approx(target.z));
+    CHECK(attacks);
+    CHECK(crossed_lip);
+    CHECK_FALSE(through_solid_crown);
+}
+
+TEST_CASE("fortress.Daykan restores a climber saved on the former square tower route") {
+    auto scenario = DaykanWall({-51.56f, -45.f, 7.58f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    const Vec3 old_lower{-50.f, -42.57f, 4.8f}, old_upper{-50.f, -43.85f, 7.58f};
+    float climb = .25f;
+    SUBCASE("near the lower opening") {}
+    SUBCASE("in the upper masonry") { climb = .75f; }
+    const auto trapped = old_lower + (old_upper - old_lower) * climb;
+    FindUnit(created.value, {2})->pose.position = trapped;
+    auto restored = Restore(Capture(created.value));
+    REQUIRE(restored);
+    auto &world = restored.value;
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto moved = FindUnit(world, {2})->pose.position - trapped;
+    const float transverse = std::hypot(moved.x, moved.y);
+    CHECK(transverse > .1f);
+    CHECK(transverse <= 1.5f);
+    bool attacks = false;
+    for (unsigned tick = 0; tick < 90 && !attacks; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacks = Launched(world, {2}, {1}, false);
+    }
+    CHECK(attacks);
+}
+
+TEST_CASE("fortress.Daykan clearing a gatehouse opens its own lower gate without damaging the tower") {
+    auto terrain = MarchTerrain::EasternDaykan;
+    Vec3 roof{-50.f, -20.f, 7.75f}, outside{-54.f, -20.f, 0.f}, inside{-45.f, -20.f, 0.f};
+    SUBCASE("western outer gate") {}
+    SUBCASE("northern outer gate") {
+        roof = {-30.f, 65.f, 7.75f};
+        outside = {-30.f, 69.f, 0.f};
+        inside = {-30.f, 60.f, 0.f};
+    }
+    SUBCASE("inner gate") {
+        roof = {-5.f, -20.f, 7.75f};
+        outside = {-9.f, -20.f, 0.f};
+        inside = {-.8f, -20.f, 0.f};
+    }
+    SUBCASE("square gatehouse on the antique fortress") {
+        terrain = MarchTerrain::AntiqueFortress;
+        const auto fort = MarchFortressLayout({360, 260}, terrain);
+        roof = {fort.center.x - fort.half_width, fort.center.y, MarchFortressGateWalkHeight(fort)};
+        outside = {roof.x - 4.f, roof.y, 0.f};
+        inside = {roof.x + 4.f, roof.y, 0.f};
+    }
+    auto scenario = DaykanWall(roof + Vec3{.7f, -.7f, 0.f}, terrain);
+    scenario.units.front().speed = 0.f;
+    scenario.units.back().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = SiegeSegmentAt(world, roof);
+    REQUIRE(gate);
+    REQUIRE(CanStandOnFortressDeck(world, roof));
+    const auto navigable = [&] {
+        const GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
+        return nav.CanTraverse({outside, 0.f}, {inside, 0.f}, {.5f, .5f});
+    };
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = roof;
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 50 && SiegeSegmentIntact(world, gate); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(SiegeSegmentIntact(world, gate));
+    CHECK_FALSE(navigable());
+
+    auto &defender = *FindUnit(world, {1});
+    defender.alive = false;
+    defender.health = 0.f;
+    defender.control = ControlMode::Dead;
+    FindRegiment(world, {1})->units.clear();
+    for (unsigned tick = 0; tick < 50 && SiegeSegmentIntact(world, gate); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(navigable());
+    CHECK(CanStandOnFortressDeck(world, roof));
+    for (uint32_t other = 1; other <= world.siege_segments.size(); ++other)
+        if (other != gate && world.scenario.siege_segments[other - 1].kind != SiegeSegmentKind::Wall)
+            CHECK(SiegeSegmentIntact(world, other));
+    CHECK(std::ranges::any_of(world.events, [&](const auto &event) {
+        return event.source == attacker.id && event.siege_segment == gate && event.kind == EventKind::SiegeGateOpened;
+    }));
+    CHECK(std::ranges::none_of(world.events, [](const auto &event) {
+        return event.kind == EventKind::SiegeDamaged || event.kind == EventKind::SiegeBreached;
+    }));
+    CHECK(Restore(Capture(world)));
+}
+
+TEST_CASE("fortress.Daykan a visit leaves an undefended gate closed until attackers secure the roof") {
+    auto created = CreateWorld(DaykanWall({-78.f, -20.f, 0.f}), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &visitor = *FindUnit(world, {2});
+    visitor.pose.position = {-50.f, -20.f, 7.75f};
+    visitor.speed = 0.f;
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto gate = FortressOuterGateSegment(world);
+    CHECK(SiegeSegmentIntact(world, gate));
+    visitor.pose.position = {-55.f, -20.f, 0.f};
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(SiegeSegmentIntact(world, gate));
+    visitor.pose.position = {-50.f, -25.f, 4.8f};
+    visitor.speed = 4.f;
+    for (unsigned tick = 0; tick < 140 && SiegeSegmentIntact(world, gate); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(visitor.pose.position.z == doctest::Approx(7.75f));
+}

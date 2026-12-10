@@ -3,6 +3,9 @@
 #include "CoreMinimal.h"
 
 class AActor;
+class UMaterialInterface;
+class UStaticMesh;
+UStaticMesh* MakeRegimentForestSpellTree(UObject& Owner, UMaterialInterface& Material);
 class ACameraActor;
 class UCameraComponent;
 #include <span>
@@ -39,7 +42,8 @@ public:
     ~FRegimentMarchBoard();
     static TUniquePtr<FRegimentMarchBoard> CreateStandalone(AActor& Owner, const FVector& Origin);
 
-    void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field);
+    void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId = {});
+    bool HasDaykanScenery() const;
     void SetFortressDamage(const battle::World* World);
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);
     void SetRoutePreview(TConstArrayView<FMarchBoardRouteSegment> Segments);

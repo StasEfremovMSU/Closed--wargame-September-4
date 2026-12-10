@@ -1,10 +1,12 @@
 #include "RegimentDiscipline.h"
+#include "MagicRules.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
 #include "LocalMelee.h"
 #include "Routing.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/MarchMission.h"
 #include "battle/Officers.h"
 #include <limits>
 #include <set>
@@ -18,12 +20,15 @@ constexpr float ReformThreshold = .76f;
 // At 20 Hz a two-second window takes the place of the tabletop turn's
 // shooting and melee resolution. Discrete shocks are tested once per window.
 constexpr Tick DisciplineWindowTicks = 40;
+constexpr Tick DirectionalMeleeShockInterval = 1200;
 constexpr uint8_t FrontAttack = 1, RearAttack = 2;
 
 struct Pressure {
     float morale{}, cohesion{}, cavalry_disruption{};
     unsigned casualties{}, ranged_losses{}, melee_losses{}, melee_kills{}, artillery_shots{};
-    bool rear_hit{}, commander_lost{}, army_commander_lost{};
+    bool melee_hit{}, commander_lost{}, army_commander_lost{};
+    AttackAspect melee_shock{AttackAspect::Front};
+    std::optional<size_t> directional_hit;
     uint8_t melee_aspects{};
     size_t retreat_size{};
     Vec3 escape{};
@@ -63,15 +68,6 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                     pressure.cavalry_disruption += 1.35f * force * resistance / float(exposed);
                 }
             }
-        }
-        if (!event.projectile && event.kind == EventKind::Hit && event.amount > 0.f &&
-            event.aspect != AttackAspect::Flank) {
-            const auto *target = FindUnit(world, event.target);
-            const auto *attacker = FindUnit(world, event.source);
-            const auto *regiment = target ? FindRegiment(world, target->regiment) : nullptr;
-            if (regiment && attacker && UnitTeam(world, *attacker) != regiment->team)
-                pressures[regiment - world.regiments.data()].melee_aspects |=
-                    event.aspect == AttackAspect::Front ? FrontAttack : RearAttack;
         }
         if (event.kind != EventKind::Died && (event.kind != EventKind::Hit || event.amount <= 0.f))
             continue;
@@ -117,16 +113,28 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
         if (event.projectile) {
             pressure.morale += force * .45f;
             pressure.cohesion += force * .25f;
-        } else if (event.aspect == AttackAspect::Rear) {
-            pressure.rear_hit = true;
-            pressure.morale += force * 1.55f;
-            pressure.cohesion += force * 1.2f;
-        } else if (event.aspect == AttackAspect::Flank) {
-            pressure.morale += force * .9f;
-            pressure.cohesion += force * .95f;
         } else {
             pressure.morale += force * .42f;
             pressure.cohesion += force * .38f;
+            const auto *attacker = FindUnit(world, event.source);
+            if (!attacker || UnitTeam(world, *attacker) == regiment->team)
+                continue;
+            pressure.melee_hit = true;
+            const auto *attacking = FindRegiment(world, attacker->regiment);
+            if (regiment->flight_altitude != FlightAltitude::Ground ||
+                (attacking && attacking->flight_altitude != FlightAltitude::Ground))
+                continue;
+            if (event.aspect == AttackAspect::Front || event.aspect == AttackAspect::Rear)
+                pressure.melee_aspects |= event.aspect == AttackAspect::Front ? FrontAttack : RearAttack;
+            // A file passing out of reach can land an ordinary strike while its
+            // regiment continues marching away. That is not a new flank assault.
+            const bool passing_strike = attacking && !attacking->melee_engaged && !regiment->melee_engaged &&
+                attacking->order && attacking->order->status == OrderStatus::Active &&
+                attacking->order->type == OrderType::MoveTo &&
+                Dot(Forward(attacking->pose.yaw), target->pose.position - attacker->pose.position) < 0.f;
+            if (!pressure.directional_hit && event.aspect != AttackAspect::Front &&
+                !passing_strike && !event.reason.starts_with("cavalry impact"))
+                pressure.directional_hit = size_t(&event - world.events.data());
         }
     }
     for (const auto &event : world.events) {
@@ -152,6 +160,45 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                 pressures[regiment - world.regiments.data()].commander_lost = true;
         }
     }
+}
+
+void ApplyDirectionalMeleeShock(World &world, RegimentState &regiment, Pressure &pressure,
+                                const LocalMelee *observed_contact, std::optional<LocalMelee> &legacy_contact) {
+    auto &contact = regiment.melee_shock_contact_tick;
+    auto &previous_shock = regiment.last_melee_shock_tick;
+    if (contact && !observed_contact &&
+        (regiment.contact_end_tick >= contact || regiment.melee_contact_since > contact))
+        contact = 0;
+    if (contact && !pressure.melee_hit && !regiment.melee_engaged) {
+        if (!observed_contact && !world.scenario.rules.local_melee && !legacy_contact)
+            legacy_contact.emplace(world, TickSeconds);
+        const auto *melee = observed_contact ? observed_contact : legacy_contact ? &*legacy_contact : nullptr;
+        if (!melee || !melee->InMeleeContact(regiment))
+            contact = 0;
+    }
+
+    if (contact || !pressure.directional_hit || regiment.panic || regiment.requires_undead_leadership)
+        return;
+
+    contact = world.tick + 1;
+    if (previous_shock && contact - previous_shock < DirectionalMeleeShockInterval)
+        return;
+
+    previous_shock = contact;
+    const auto &hit = world.events[*pressure.directional_hit];
+    pressure.melee_shock = hit.aspect;
+    const auto *target = FindUnit(world, hit.target);
+    const auto &original = world.scenario.units[target - world.units.data()];
+    const float force = std::min(1.f, hit.amount / original.health) / float(regiment.initial_count);
+    const bool rear = hit.aspect == AttackAspect::Rear;
+    pressure.morale += force * (rear ? 1.13f : .48f);
+    pressure.cohesion += force * (rear ? .82f : .57f);
+    BattleEvent shock{{world.next_event_id++}, contact, EventKind::DirectionalMeleeShock,
+                      hit.source, hit.target, regiment.id, hit.amount,
+                      rear ? "melee shock: rear" : "melee shock: flank"};
+    shock.cause = hit.id;
+    shock.aspect = hit.aspect;
+    world.events.push_back(std::move(shock));
 }
 
 void CollectRetreats(const World &world, std::vector<Pressure> &pressures) {
@@ -345,14 +392,31 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
             return enemy.pursuit_target == regiment.id && !enemy.units.empty() && !enemy.panic;
         }))
         return false;
+    const bool fortress_rally = world.scenario.fortress && regiment.team == world.scenario.fortress->defending_team &&
+        std::ranges::any_of(MarchFortressRallyFlags(*world.scenario.fortress),
+            [&](Vec3 point) { return point == regiment.rally_point; });
+    if (fortress_rally && !GetStaffEffects(world, regiment).has_leadership)
+        return false;
     return std::none_of(world.units.begin(), world.units.end(), [&](const auto &unit) {
         return unit.alive && UnitTeam(world, unit) != regiment.team &&
-               Distance(unit.pose.position, center) < rules.rally_safe_radius_m;
+               Distance(unit.pose.position, center) < rules.rally_safe_radius_m &&
+               (!fortress_rally || FortressMeleePath(world, unit.pose.position, center));
     });
 }
 
 void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &pressure) {
     const auto staff = GetStaffEffects(world, regiment);
+    if (regiment.requires_undead_leadership && !staff.has_leadership) {
+        RemoveRoutedRegiment(world, regiment, "undead: disintegrated without leadership");
+        return;
+    }
+    if (regiment.requires_undead_leadership) {
+        regiment.morale = 1.f;
+        regiment.panic = regiment.cannot_rally = false;
+        regiment.individual_routing = regiment.rout_to_rally = false;
+        if (!world.scenario.rules.regiment_tactics)
+            return;
+    }
     const auto count = regiment.units.size();
     const bool open = regiment.formation.shape == FormationShape::OpenOrder;
     const bool inside_line = ColumnInsideLine(world, regiment);
@@ -366,7 +430,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const bool retreat_through = pressure.retreat_size >= count;
     const float disruption = retreat_through ? .35f * TickSeconds : 0.f;
     const float cavalry_disruption = std::min(.55f, pressure.cavalry_disruption);
-    regiment.morale = std::max(0.f, regiment.morale -
+    regiment.morale = regiment.requires_undead_leadership ? 1.f : std::max(0.f, regiment.morale -
         (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness -
         (new_breach ? .30f : 0.f));
     const float shell_shock = std::min(4u, pressure.artillery_shots) * .06f;
@@ -389,11 +453,12 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const bool encircled = regiment.melee_attack_aspects == (FrontAttack | RearAttack) &&
                             (pressure.melee_aspects || regiment.melee_engaged);
     const float leadership_resolve = open ? 0.f : .15f * staff.leadership + .05f * staff.standard;
-    const float resolve = std::clamp(.65f + .15f * (regiment.morale - 1.f) + leadership_resolve, 0.f, .95f);
+    const float morale = std::max(0.f, regiment.morale - MagicMoralePenalty(world, regiment.id));
+    const float resolve = std::clamp(.65f + .15f * (morale - 1.f) + leadership_resolve, 0.f, .95f);
     bool fails = false;
     std::string_view cause;
     const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason) {
-        if (incident && !DisciplineTest(world, regiment, resolve - penalty, salt)) {
+        if (!regiment.requires_undead_leadership && incident && !DisciplineTest(world, regiment, resolve - penalty, salt)) {
             fails = true;
             cause = reason;
             return true;
@@ -408,9 +473,15 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         regiment.ranged_checked = true;
         check(true, 0.f, 0x52414e47ull, "panic: sustained shooting losses");
     }
-    if (pressure.rear_hit && !regiment.rear_checked) {
-        regiment.rear_checked = true;
+    if (pressure.melee_shock == AttackAspect::Rear)
         check(true, .15f, 0x52454152ull, "panic: attacked from the rear");
+    else if (pressure.melee_shock == AttackAspect::Flank)
+        check(true, .10f, 0x464c414eull, "panic: attacked on the flank");
+    if (regiment.melee_engaged && regiment.melee_opponent &&
+        (regiment.melee_contact_since == world.tick || regiment.melee_contact_since == world.tick + 1)) {
+        const auto enemy_magic = MagicModifiers(world,regiment.melee_opponent);
+        if (!check((enemy_magic.flags & 1024) != 0, .1f, 0x46454152ull, "panic: enchanted enemy in melee"))
+            check(enemy_magic.dread_checks > 1, .1f, 0x4645415232ull, "panic: enchanted enemy in melee");
     }
     check(new_breach, .45f, 0x425245414348ull, "panic: enemy column broke through the line");
     check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander");
@@ -430,7 +501,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         const auto loss = int64_t(regiment.melee_losses) - int64_t(regiment.melee_kills);
         const float share = float(std::max<int64_t>(0, loss)) /
                             float(std::max<uint64_t>(1, regiment.discipline_window_count));
-        const float resolve_margin = std::min(regiment.morale, regiment.cohesion) - PanicThreshold;
+        const float resolve_margin = std::min(morale, regiment.cohesion) - PanicThreshold;
         // The window decides a *lost exchange*, not each individual death. The
         // surviving formation may already have less resolve after a severe shock.
         if (share > 0.f && share * 5.f > resolve_margin)
@@ -443,7 +514,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         regiment.melee_attack_aspects = 0;
         regiment.discipline_window_until = world.tick + 1 + DisciplineWindowTicks;
     }
-    if (!regiment.panic && (fails || regiment.morale <= PanicThreshold || fresh_attrition)) {
+    if (!regiment.requires_undead_leadership && !regiment.panic && (fails || morale <= PanicThreshold || fresh_attrition)) {
         regiment.panic = true;
         if (encircled) {
             RemoveRoutedRegiment(world, regiment, "rout: surrounded under front and rear attack");
@@ -537,14 +608,20 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
 }
 } // namespace
 
-void UpdateRegimentDiscipline(World &world) {
+void UpdateRegimentDiscipline(World &world, const LocalMelee *contact) {
     std::vector<Pressure> pressures(world.regiments.size());
-    CollectImpact(world, pressures);
-    CollectRetreats(world, pressures);
+    if (world.scenario.rules.regiment_tactics) {
+        CollectImpact(world, pressures);
+        CollectRetreats(world, pressures);
+    }
     bool regiment_left = false;
+    std::optional<LocalMelee> legacy_contact;
     for (size_t i = 0; i < world.regiments.size(); ++i) {
         auto &regiment = world.regiments[i];
-        if (!regiment.wall_detachment && !regiment.units.empty()) {
+        if (!regiment.wall_detachment && !regiment.units.empty() &&
+            (world.scenario.rules.regiment_tactics || regiment.requires_undead_leadership)) {
+            if (world.scenario.rules.regiment_tactics)
+                ApplyDirectionalMeleeShock(world, regiment, pressures[i], contact, legacy_contact);
             UpdateRegiment(world, regiment, pressures[i]);
             regiment_left |= regiment.units.empty();
         }
