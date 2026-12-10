@@ -7,7 +7,7 @@ namespace RegimentAuth
 {
 namespace
 {
-bool IsUtcExpiry(const FString& Value)
+bool HasFutureUtcExpiry(const FString& Value)
 {
     const FString Utc = Value.EndsWith(TEXT("+00:00"), ESearchCase::CaseSensitive)
         ? Value.LeftChop(6) + TEXT("Z") : Value;
@@ -22,7 +22,7 @@ bool IsUtcExpiry(const FString& Value)
             return false;
     }
     FDateTime Date;
-    return FDateTime::ParseIso8601(*Utc, Date);
+    return FDateTime::ParseIso8601(*Utc, Date) && Date > FDateTime::UtcNow();
 }
 
 bool AtEndOfObject(TJsonReader<>& Reader, EJsonNotation& Notation)
@@ -33,13 +33,20 @@ bool AtEndOfObject(TJsonReader<>& Reader, EJsonNotation& Notation)
 
 bool IsToken(const FString& Token)
 {
-    if (Token.IsEmpty() || Token.Len() > 512)
+    if (Token.IsEmpty() || Token.Len() > MaxTokenBytes || Token[0] == '=')
         return false;
+    bool bSawPadding = false;
     for (const TCHAR Char : Token)
     {
-        if (!(Char >= 'a' && Char <= 'z') && !(Char >= 'A' && Char <= 'Z') &&
-            !(Char >= '0' && Char <= '9') && Char != '-' && Char != '_' && Char != '.' && Char != '~' &&
-            Char != '+' && Char != '/' && Char != '=')
+        if (Char == '=')
+        {
+            bSawPadding = true;
+            continue;
+        }
+        if (bSawPadding ||
+            (!(Char >= 'a' && Char <= 'z') && !(Char >= 'A' && Char <= 'Z') &&
+             !(Char >= '0' && Char <= '9') && Char != '-' && Char != '_' && Char != '.' && Char != '~' &&
+             Char != '+' && Char != '/'))
             return false;
     }
     return true;
@@ -60,30 +67,52 @@ FResponse ParseResponse(EOperation Operation, int32 Status, const FString& Body)
     EJsonNotation Notation;
     if (!Reader->ReadNext(Notation) || Notation != EJsonNotation::ObjectStart)
         return {};
-    if (Operation == EOperation::Check)
+    FString Token;
+    FString TokenType;
+    FString TokenKind;
+    FString TokenStatus;
+    FString ExpiresAt;
+    while (Reader->ReadNext(Notation) && Notation != EJsonNotation::ObjectEnd)
     {
-        if (Reader->ReadNext(Notation) && Notation == EJsonNotation::Boolean &&
-            Reader->GetIdentifier().Equals(TEXT("authorized"), ESearchCase::CaseSensitive) && Reader->GetValueAsBoolean() &&
-            Reader->ReadNext(Notation) && AtEndOfObject(*Reader, Notation))
-            return {EResult::Accepted, {}};
-        return {};
+        if (Notation == EJsonNotation::Error)
+            return {};
+
+        const FString& Field = Reader->GetIdentifier();
+        FString* Value = nullptr;
+        if (Field.Equals(TEXT("expiresAt"), ESearchCase::CaseSensitive))
+            Value = &ExpiresAt;
+        else if (Field.Equals(TEXT("tokenKind"), ESearchCase::CaseSensitive))
+            Value = &TokenKind;
+        else if (Field.Equals(TEXT("tokenStatus"), ESearchCase::CaseSensitive))
+            Value = &TokenStatus;
+        else if (Operation == EOperation::Login && Field.Equals(TEXT("token"), ESearchCase::CaseSensitive))
+            Value = &Token;
+        else if (Operation == EOperation::Login && Field.Equals(TEXT("tokenType"), ESearchCase::CaseSensitive))
+            Value = &TokenType;
+
+        if (Value)
+        {
+            if (Notation != EJsonNotation::String || !Value->IsEmpty() || Reader->GetValueAsString().IsEmpty())
+                return {};
+            *Value = Reader->GetValueAsString();
+        }
+        else if ((Notation == EJsonNotation::ObjectStart && !Reader->SkipObject()) ||
+                 (Notation == EJsonNotation::ArrayStart && !Reader->SkipArray()))
+        {
+            return {};
+        }
     }
 
-    FString Token;
-    FString ExpiresAt;
-    for (int32 Index = 0; Index < 2; ++Index)
-    {
-        if (!Reader->ReadNext(Notation) || Notation != EJsonNotation::String)
-            return {};
-        const FString& Field = Reader->GetIdentifier();
-        if (Field.Equals(TEXT("token"), ESearchCase::CaseSensitive) && Token.IsEmpty())
-            Token = Reader->GetValueAsString();
-        else if (Field.Equals(TEXT("expiresAt"), ESearchCase::CaseSensitive) && ExpiresAt.IsEmpty())
-            ExpiresAt = Reader->GetValueAsString();
-        else
-            return {};
-    }
-    if (!Reader->ReadNext(Notation) || !AtEndOfObject(*Reader, Notation) || !IsToken(Token) || !IsUtcExpiry(ExpiresAt))
+    if (!AtEndOfObject(*Reader, Notation) || !HasFutureUtcExpiry(ExpiresAt) ||
+        !TokenStatus.Equals(TEXT("active"), ESearchCase::CaseSensitive))
+        return {};
+    if (Operation == EOperation::Login &&
+        (!TokenType.Equals(TEXT("Bearer"), ESearchCase::CaseSensitive) || !IsToken(Token)))
+        return {};
+
+    if (TokenKind.Equals(TEXT("service_access"), ESearchCase::CaseSensitive))
+        return {EResult::Rejected, {}};
+    if (!TokenKind.Equals(TEXT("access"), ESearchCase::CaseSensitive))
         return {};
     return {EResult::Accepted, MoveTemp(Token)};
 }

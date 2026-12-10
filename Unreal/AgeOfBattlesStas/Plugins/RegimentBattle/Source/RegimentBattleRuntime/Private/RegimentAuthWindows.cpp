@@ -15,6 +15,8 @@ namespace RegimentAuth
 {
 namespace
 {
+static_assert(MaxTokenBytes == CRED_MAX_CREDENTIAL_BLOB_SIZE);
+
 FString CurrentUserSid()
 {
     HANDLE ProcessToken = nullptr;
@@ -87,9 +89,9 @@ const TCHAR* RequestPath(EOperation Operation)
 {
     switch (Operation)
     {
-        case EOperation::Login: return TEXT("/auth/age-of-battles/login");
-        case EOperation::Check: return TEXT("/auth/age-of-battles/session");
-        case EOperation::Logout: return TEXT("/auth/age-of-battles/logout");
+        case EOperation::Login: return TEXT("/login");
+        case EOperation::Check: return TEXT("/auth/me");
+        case EOperation::Logout: return TEXT("/auth/logout");
     }
     return TEXT("");
 }
@@ -97,7 +99,7 @@ const TCHAR* RequestPath(EOperation Operation)
 
 uint16 TestPort()
 {
-#if !UE_BUILD_SHIPPING
+#if WITH_EDITOR && !UE_BUILD_SHIPPING
     static const uint16 Port = []
     {
         int32 Value = 0;
@@ -132,7 +134,7 @@ FString ReadCredential(const FString& Target)
     if (!::CredReadW(*Target, CRED_TYPE_GENERIC, 0, &Credential))
         return {};
     FString Token;
-    if (Credential->CredentialBlobSize > 0 && Credential->CredentialBlobSize <= 512)
+    if (Credential->CredentialBlobSize > 0 && Credential->CredentialBlobSize <= MaxTokenBytes)
     {
         const FUTF8ToTCHAR Converted(reinterpret_cast<const UTF8CHAR*>(Credential->CredentialBlob),
             int32(Credential->CredentialBlobSize));
@@ -180,6 +182,10 @@ FResponse SendRequest(EOperation Operation, uint16 Port, const FString& Token, c
 {
     // WinHTTP verifies TLS with the system certificate store. Redirects and ambient
     // credentials are disabled on these requests, and nothing logs their contents.
+#if !WITH_EDITOR || UE_BUILD_SHIPPING
+    if (Port != 0)
+        return {};
+#endif
     const bool bHttps = Port == 0;
     FHttpHandle Session(::WinHttpOpen(L"AgeOfBattles", bHttps ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
         : WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
@@ -189,7 +195,8 @@ FResponse SendRequest(EOperation Operation, uint16 Port, const FString& Token, c
         bHttps ? INTERNET_DEFAULT_HTTPS_PORT : Port, 0));
     if (!Connection)
         return {};
-    FHttpHandle Request(::WinHttpOpenRequest(Connection.Get(), L"POST", RequestPath(Operation), nullptr,
+    const TCHAR* Method = Operation == EOperation::Check ? L"GET" : L"POST";
+    FHttpHandle Request(::WinHttpOpenRequest(Connection.Get(), Method, RequestPath(Operation), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, bHttps ? WINHTTP_FLAG_SECURE : 0));
     if (!Request)
         return {};
@@ -205,7 +212,7 @@ FResponse SendRequest(EOperation Operation, uint16 Port, const FString& Token, c
             return {};
         Headers += TEXT("Authorization: Bearer ") + Token + TEXT("\r\n");
     }
-    FTCHARToUTF8 Utf8(*LoginJson);
+    FTCHARToUTF8 Utf8(Operation == EOperation::Login ? *LoginJson : TEXT(""));
     const DWORD Bytes = DWORD(Utf8.Length());
     const auto SetRemainingTimeouts = [&]
     {

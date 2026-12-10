@@ -7,6 +7,22 @@
 
 using namespace RegimentAuth;
 
+namespace
+{
+const TCHAR* LongPlayerToken()
+{
+    // Synthetic HS256 JWT with a 255-byte username, signed with a disposable test key.
+    return TEXT(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJyb2xlcGxheS1zZXJ2ZXIiLCJhdWQiOiJyb2xlcGxheS1hcGkiLCJ"
+        "zdWIiOiIxMjMiLCJ1c2VybmFtZSI6InFhX3V1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV"
+        "1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV"
+        "1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV"
+        "1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dSIsInJvbGUiOiJwbGF5ZXIiLCJqdGk"
+        "iOiIwMTIzNDU2Ny04OWFiLWNkZWYtMDEyMy00NTY3ODlhYmNkZWYiLCJ0b2tlbl9raW5kIjoiYWNjZXNzIiwiaWF0IjoxNzk2ODc"
+        "1MjAwLCJleHAiOjQxMDI0NDQ4MDB9.NoBIUrEOxbUCNMsMUvbTIKqt9vX5-cJUHr4uGiwoEfA");
+}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAuthStartupTest, "RegimentBattle.Auth.Startup",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -98,7 +114,7 @@ bool FRegimentAuthCredentialReplacementTest::RunTest(const FString&)
 {
     const FString Target = TEXT("WargamesRealms/AgeOfBattles/Automation/") + FGuid::NewGuid().ToString();
     const FString OldToken = TEXT("temporary_old_test_token");
-    const FString NewToken = TEXT("temporary_new_test_token");
+    const FString NewToken = LongPlayerToken();
     const bool bOldStored = StoreCredential(Target, OldToken);
     const bool bNewStored = StoreCredential(Target, NewToken);
     TestTrue(TEXT("WinCred test tokens are written to the disposable target"), bOldStored && bNewStored);
@@ -118,27 +134,82 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAuthResponseTest, "RegimentBattle.Auth
 
 bool FRegimentAuthResponseTest::RunTest(const FString&)
 {
-    TestTrue(TEXT("Session admits only a boolean true"),
-        ParseResponse(EOperation::Check, 200, TEXT("{\"authorized\":true}")).Result == EResult::Accepted);
-    for (const TCHAR* Body : {TEXT("{}"), TEXT("{\"authorized\":false}"), TEXT("{\"authorized\":\"true\"}"),
-        TEXT("{\"authorized\":1}"), TEXT("{\"Authorized\":true}"), TEXT("{\"authorized\":false,\"authorized\":true}"),
-        TEXT("{\"authorized\":true}{}"), TEXT("invalid")})
+    const FString Active = TEXT("{\"playerId\":123,\"username\":\"qa_player\",\"role\":\"player\",")
+        TEXT("\"tokenKind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00.123456789Z\",")
+        TEXT("\"metadata\":{\"tokenKind\":\"service_access\",\"tags\":[{\"expiresAt\":false}]}}");
+    const FResponse Session = ParseResponse(EOperation::Check, 200, Active);
+    TestTrue(TEXT("An active player session with unrelated metadata admits gameplay"),
+        Session.Result == EResult::Accepted && Session.Token.IsEmpty());
+
+    const FString Login = FString::Printf(
+        TEXT("{\"token\":\"%s\",\"userId\":\"123\",\"tokenType\":\"Bearer\",\"tokenKind\":\"access\",")
+        TEXT("\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00+00:00\",\"expiresIn\":3600}"),
+        LongPlayerToken());
+    TestTrue(TEXT("A real-shaped player JWT can exceed the old credential limit"), FCString::Strlen(LongPlayerToken()) > 512);
+    const FResponse SignedIn = ParseResponse(EOperation::Login, 200, Login);
+    TestTrue(TEXT("The public login response returns a long player JWT intact"),
+        SignedIn.Result == EResult::Accepted && SignedIn.Token == LongPlayerToken());
+
+    for (const TCHAR* Body : {TEXT("{}"), TEXT("{\"authorized\":true}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"active\"}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":null}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-02-31T00:00:00Z\"}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2000-01-01T00:00:00Z\"}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"revoked\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}"),
+        TEXT("{\"tokenKind\":\"service_access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2000-01-01T00:00:00Z\"}"),
+        TEXT("{\"tokenKind\":\"service_access\",\"tokenKind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}"),
+        TEXT("{\"tokenKind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00Z\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}"),
+        TEXT("{\"tokenkind\":\"access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}"),
+        TEXT("invalid")})
     {
-        TestTrue(TEXT("Malformed success does not admit or erase saved credentials"),
+        TestTrue(TEXT("Invalid, expired or non-player session cannot admit gameplay"),
             ParseResponse(EOperation::Check, 200, Body).Result == EResult::Unavailable);
     }
-    TestTrue(TEXT("Login requires token and RFC3339 expiry"),
-        ParseResponse(EOperation::Login, 200, TEXT("{\"token\":\"test-only_token\",\"expiresAt\":\"2030-01-02T03:04:05.123Z\"}")).Result ==
-        EResult::Accepted);
-    TestTrue(TEXT("A token without expiry cannot admit gameplay"),
-        ParseResponse(EOperation::Login, 200, TEXT("{\"token\":\"test-only_token\"}")).Result == EResult::Unavailable);
-    TestTrue(TEXT("A numeric token is not accepted as a string"),
-        ParseResponse(EOperation::Login, 200, TEXT("{\"token\":123,\"expiresAt\":\"2030-01-02T03:04:05Z\"}")).Result ==
-        EResult::Unavailable);
+    TestTrue(TEXT("Trailing input invalidates an otherwise valid session"),
+        ParseResponse(EOperation::Check, 200, Active + TEXT("{}")).Result == EResult::Unavailable);
+
+    const FString LoginFields = TEXT("\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}");
+    for (const TCHAR* Prefix : {
+        TEXT("{\"tokenType\":\"Bearer\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":123,\"tokenType\":\"Bearer\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"test-only_token\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"test-only_token\",\"tokenType\":\"Basic\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"test-only_token\",\"tokenType\":\"Bearer\",\"tokenType\":\"Bearer\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"\",\"token\":\"test-only_token\",\"tokenType\":\"Bearer\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"=\",\"tokenType\":\"Bearer\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"a=b\",\"tokenType\":\"Bearer\",\"tokenKind\":\"access\","),
+        TEXT("{\"token\":\"=\",\"tokenType\":\"Bearer\",\"tokenKind\":\"service_access\",")})
+    {
+        const FResponse Invalid = ParseResponse(EOperation::Login, 200, Prefix + LoginFields);
+        TestTrue(TEXT("Invalid login returns no token to persist"),
+            Invalid.Result == EResult::Unavailable && Invalid.Token.IsEmpty());
+    }
+    const FString ActiveService =
+        TEXT("{\"tokenKind\":\"service_access\",\"tokenStatus\":\"active\",\"expiresAt\":\"2100-01-01T00:00:00Z\"}");
+    const FResponse ServiceCheck = ParseResponse(EOperation::Check, 200, ActiveService);
+    TestTrue(TEXT("A well-formed response explicitly rejects a saved service session"),
+        ServiceCheck.Result == EResult::Rejected && ServiceCheck.Token.IsEmpty());
+    FAdmission SavedSession;
+    TestTrue(TEXT("Rejection of a saved service session clears it and returns to sign-in"),
+        SavedSession.Complete(SavedSession.BeginCheck(), ServiceCheck.Result) == EStore::Forget &&
+        SavedSession.Phase() == EPhase::SignIn);
+
+    const FResponse ServiceLogin = ParseResponse(EOperation::Login, 200,
+        Login.Replace(TEXT("\"tokenKind\":\"access\""), TEXT("\"tokenKind\":\"service_access\"")));
+    TestTrue(TEXT("A well-formed service login is rejected without a token to save"),
+        ServiceLogin.Result == EResult::Rejected && ServiceLogin.Token.IsEmpty());
+    TestTrue(TEXT("A correctly padded bearer token remains valid"), IsToken(TEXT("a==")));
+    TestTrue(TEXT("An explicit rejection remains distinct from malformed success"),
+        ParseResponse(EOperation::Check, 401, FString()).Result == EResult::Rejected);
     TestTrue(TEXT("A throttled service is distinct from authentication rejection"),
         ParseResponse(EOperation::Check, 429, FString()).Result == EResult::Throttled);
-    TestTrue(TEXT("Logout is acknowledged by the correct status"),
+    TestTrue(TEXT("A server failure is unavailable"),
+        ParseResponse(EOperation::Login, 503, FString()).Result == EResult::Unavailable);
+    TestTrue(TEXT("Logout is acknowledged with an empty 204"),
         ParseResponse(EOperation::Logout, 204, FString()).Result == EResult::Accepted);
+    TestTrue(TEXT("A nonempty 204 does not acknowledge logout"),
+        ParseResponse(EOperation::Logout, 204, TEXT("{}")).Result == EResult::Unavailable);
     return true;
 }
 #endif

@@ -63,9 +63,8 @@ void FOnlineSession::SignIn(const FString& Identifier, const FString& Password, 
 
     FString Body;
     auto Data = MakeShared<FJsonObject>();
-    Data->SetStringField(TEXT("identifier"), Trimmed);
+    Data->SetStringField(TEXT("username"), Trimmed);
     Data->SetStringField(TEXT("password"), Password);
-    Data->SetBoolField(TEXT("remember"), bRemember);
     FJsonSerializer::Serialize(Data, TJsonWriterFactory<>::Create(&Body));
     StartRequest(EOperation::Login, Attempt, {}, MoveTemp(Body));
 }
