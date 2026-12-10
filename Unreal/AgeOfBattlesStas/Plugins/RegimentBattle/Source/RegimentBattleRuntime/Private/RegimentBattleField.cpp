@@ -1874,6 +1874,7 @@ struct FRegimentBattleSession
     TMap<uint64, TPair<battle::Tick, FVector>> EmberReleases;
     FInstanceBatch MagicPulseBatches[RegimentMagicEffects::BatchCount];
     TWeakObjectPtr<UInstancedStaticMeshComponent> MagicPulseMeshes[RegimentMagicEffects::BatchCount];
+    bool bPresentedFireWall = false;
     TArray<FRegimentMagicRingCue> MagicRingCues;
     FRegimentMagicRingCue MagicRingFeedbackCue;
     TSharedRef<FRegimentMagicRingFeedback> MagicRingFeedback = MakeShared<FRegimentMagicRingFeedback>();
@@ -2375,16 +2376,23 @@ struct FRegimentBattleSession
             const auto* Book = battle::FindBookSpell(Spell);
             return Book && Book->check == battle::BookCheck::TotemD6;
         };
-        const auto IsGroundFeature = [&](battle::SpellKind Spell)
+        const auto IsGroundFeature = [&](const battle::MagicEffectState& Effect)
         {
-            return IsTotem(Spell) || Spell == battle::SpellKind::BookFireWall || Spell == battle::SpellKind::BookNatureForest ||
+            const auto Spell = Effect.spell;
+            if (Spell == battle::SpellKind::BookFireWall)
+                return Simulation.outcome == battle::BattleOutcome::Running &&
+                    (!Effect.expires_tick || Simulation.tick < Effect.expires_tick);
+            return IsTotem(Spell) || Spell == battle::SpellKind::BookNatureForest ||
                 Spell == battle::SpellKind::BookAurochsStoneSquall || Spell == battle::SpellKind::BookTimeStasis;
         };
-        const bool bGroundFeatures = std::ranges::any_of(Simulation.magic_effects, [&](const auto& Effect)
-            { return IsGroundFeature(Effect.spell); });
+        const bool bGroundFeatures = std::ranges::any_of(Simulation.magic_effects, IsGroundFeature);
+        bPresentedFireWall = false;
         if (HasAnimatedWindup() || bGroundFeatures || !SpellGroves.IsEmpty() || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
-            std::ranges::any_of(MagicPulseBatches, [](const auto& Batch)
-            { return !Batch.Transforms.IsEmpty(); }))
+            std::ranges::any_of(MagicPulseMeshes, [](const auto& Handle)
+            {
+                const auto* Mesh = Handle.Get();
+                return Mesh && Mesh->GetInstanceCount() > 0;
+            }))
         {
             MagicPulses.RemoveAll([&](const FRegimentMagicPulse& Pulse)
             {
@@ -2415,7 +2423,7 @@ struct FRegimentBattleSession
             if (bGroundFeatures)
                 for (const auto& Effect : Simulation.magic_effects)
                 {
-                    if (!IsGroundFeature(Effect.spell))
+                    if (!IsGroundFeature(Effect))
                         continue;
                     const auto* Visual = RegimentMagicEffects::BookVisual(Effect.spell);
                     if (!Visual)
@@ -2466,6 +2474,7 @@ struct FRegimentBattleSession
                     const double HalfWidth = bWide ? 950. : 470.;
                     const int32 BatchIndex = bFire ? RegimentMagicEffects::FireGlowBatch
                         : RegimentMagicEffects::BatchIndex(Effect.spell);
+                    bPresentedFireWall |= bFire && MagicPulseMeshes[BatchIndex].IsValid();
                     auto& Instances = MagicPulseBatches[BatchIndex].Transforms;
                     for (int32 Part = 0; Part < Count; ++Part)
                     {
@@ -4140,6 +4149,71 @@ struct FRegimentBattleSession
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFireWallLifecycleTest, "RegimentBattle.Presentation.FireWallLifecycle",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    if (!TestNotNull(TEXT("Battlefield actor"), Field))
+        return false;
+    const FVector Origin(2100., -3200., 0.);
+    Field->SetActorLocation(Origin);
+    Field->Session.Reset(new FRegimentBattleSession({}, false, {}, battle::MarchTerrain::OpenField));
+    auto& Session = *Field->Session;
+    auto& Simulation = Session.Simulation;
+    Simulation.tick = 100;
+
+    auto* Flames = NewFigureComponent<UInstancedStaticMeshComponent>(*Field, *Field->GetRootComponent());
+    Flames->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone")));
+    Flames->RegisterComponent();
+    Session.MagicPulseMeshes[RegimentMagicEffects::FireGlowBatch] = Flames;
+
+    Session.PresentMagicEffects(Origin);
+    TestEqual(TEXT("A fresh battlefield has no fire-wall instances"), Flames->GetInstanceCount(), 0);
+
+    const battle::MagicEffectState Wall{.caster = {1}, .spell = battle::SpellKind::BookFireWall,
+        .location = {27.f, -11.f, 0.f}};
+    Simulation.magic_effects = {Wall};
+    Session.PresentMagicEffects(Origin);
+    TestTrue(TEXT("The active spell renders a wall"), Flames->GetInstanceCount() > 0);
+    FTransform FirstFlame;
+    if (TestTrue(TEXT("The wall has a world-space instance"), Flames->GetInstanceTransform(0, FirstFlame, true)))
+        TestTrue(TEXT("The wall is centered at the cast site"),
+            FVector::Dist2D(FirstFlame.GetLocation(), Origin + FVector(2700., -1100., 0.)) <= 471.);
+
+    Simulation.magic_effects.clear();
+    Session.PresentMagicEffects(Origin);
+    TestEqual(TEXT("Removing a wall rendered for only one frame clears every instance"), Flames->GetInstanceCount(), 0);
+
+    Simulation.magic_effects = {Wall};
+    Simulation.magic_effects.front().expires_tick = 101;
+    Session.PresentMagicEffects(Origin);
+    TestTrue(TEXT("A timed wall renders before its deadline"), Flames->GetInstanceCount() > 0);
+    Simulation.tick = 101;
+    Session.PresentMagicEffects(Origin);
+    TestEqual(TEXT("A timed wall is no longer visible at its deadline"), Flames->GetInstanceCount(), 0);
+
+    Simulation.magic_effects = {Wall};
+    Session.PresentMagicEffects(Origin);
+    Simulation.outcome = battle::BattleOutcome::Draw;
+    Field->PresentedTick = Simulation.tick;
+    Field->Tick(.05f);
+    TestEqual(TEXT("The battle outcome extinguishes a wall whose upkeep can no longer run"), Flames->GetInstanceCount(), 0);
+
+    Simulation.outcome = battle::BattleOutcome::Running;
+    Session.PresentMagicEffects(Origin);
+    TestTrue(TEXT("The battlefield has a wall before teardown"), Flames->GetInstanceCount() > 0);
+    Field->ClearBattle();
+    TestFalse(TEXT("Battle teardown unregisters the flame component"), Flames->IsRegistered());
+    TestFalse(TEXT("The battlefield no longer owns the flame component"), Field->GetInstanceComponents().Contains(Flames));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerHotkeyTest, "RegimentBattle.Officer.PossessionHotkeys",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -9644,8 +9718,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         return;
     Session->PresentOfficerMotion(Session->Playback.RenderAlpha());
     Session->PresentMagicRing();
+    const bool bClearEndedFireWall = Simulation.outcome != battle::BattleOutcome::Running && Session->bPresentedFireWall;
     if (Session->HasAnimatedWindup() ||
-        (Simulation.outcome == battle::BattleOutcome::Running && !Session->GraveHarvests.IsEmpty()))
+        (Simulation.outcome == battle::BattleOutcome::Running && !Session->GraveHarvests.IsEmpty()) || bClearEndedFireWall)
         Session->PresentMagicEffects(GetBattleOrigin());
     bOfficerPresentationDirty = false;
     if (Session->Perf && (Session->Perf->IsReady() || Simulation.outcome != battle::BattleOutcome::Running))
@@ -11505,6 +11580,9 @@ void ARegimentBattleField::ClearBattle()
             Arcane->DestroyComponent();
         for (const auto& Breath : Session->DragonBreathVisuals)
             if (auto* Component = Breath.Get())
+                Component->DestroyComponent();
+        for (const auto& Mesh : Session->MagicPulseMeshes)
+            if (auto* Component = Mesh.Get())
                 Component->DestroyComponent();
         for (const auto& Mesh : Session->MagicRingMeshes)
             if (auto* Component = Mesh.Get())

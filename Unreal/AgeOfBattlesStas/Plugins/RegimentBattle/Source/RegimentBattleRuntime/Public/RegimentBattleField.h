@@ -533,6 +533,9 @@ protected:
 private:
     bool StartBattle();
     void ClearBattle();
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FRegimentFireWallLifecycleTest;
+#endif
     void AttachHud();
     void RemoveHud();
     FVector GetBattleOrigin() const;
