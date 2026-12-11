@@ -963,8 +963,7 @@ bool AssignApproach(World &world, const NavigationService &nav, const RegimentSt
     return false;
 }
 
-bool StageDaykanApproach(World &world, const NavigationService &nav, const RegimentState &regiment,
-                         const AssaultEntrance &entrance, bool busy) {
+bool StageDaykanApproach(World &world, const RegimentState &regiment, const AssaultEntrance &entrance, bool busy) {
     const auto &fort = *world.scenario.fortress;
     const auto axis = Forward(entrance.approach.yaw);
     const auto lateral = Right(entrance.approach.yaw);
@@ -980,12 +979,14 @@ bool StageDaykanApproach(World &world, const NavigationService &nav, const Regim
         if (depth >= stand_off - scale && depth <= stand_off + 17.f * scale + size.depth_m &&
             std::abs(Dot(offset, lateral)) <= shoulder + scale &&
             (busy || (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo) ||
-             NearDaykanEntrance(fort, regiment, entrance)))
+             (NearDaykanEntrance(fort, regiment, entrance) &&
+              UnitTerrainLimit(world, regiment.order->point, entrance.approach.position,
+                               regiment.formation.body_radius_m) >= 1.f)))
             return true;
     }
 
-    // Reuse a waiting post while its gate is busy. Only arrivals without one
-    // look for room, with at most two formation routes per planning attempt.
+    // Let ordinary order delivery compute the route. If it fails, give other
+    // fitting posts a turn before trying the same one again.
     const bool retry = waiting && regiment.order->status == OrderStatus::Failed;
     if (retry ? world.tick % 20 != regiment.id.value % 20 : world.tick % 10 != 0)
         return false;
@@ -994,8 +995,13 @@ bool StageDaykanApproach(World &world, const NavigationService &nav, const Regim
     const std::array flanks{0.f, -shoulder, shoulder};
     const unsigned preferred = busy ? 1 : 0;
     const auto count = retreats.size() * flanks.size();
-    const auto next = retry ? world.tick / 20 % count : 0;
-    unsigned routes = 0;
+    const auto round = world.tick / 10;
+    size_t next = 0;
+    if (retry)
+        next = world.tick / 20 % count;
+    else if (round % 4 == 3)
+        next = (round / 4) % count;
+    std::optional<Pose> previous;
     for (size_t step = 0; step < count; ++step) {
         const auto index = (next + step + preferred) % count;
         if (busy && index == 0)
@@ -1007,14 +1013,17 @@ bool StageDaykanApproach(World &world, const NavigationService &nav, const Regim
             !SiegePostFree(world, regiment, post) ||
             UnitTerrainLimit(world, post.position, entrance.approach.position, regiment.formation.body_radius_m) < 1.f)
             continue;
-        if (FindFormationRoute(nav, world, regiment, post).status == Status::Ok) {
-            StageRegiment(world, regiment, post.position, post.yaw);
-            return true;
+        if (retry && post.position == regiment.order->point) {
+            previous = post;
+            continue;
         }
-        if (++routes == 2)
-            break;
+        StageRegiment(world, regiment, post.position, post.yaw);
+        return true;
     }
-    return false;
+    if (!previous)
+        return false;
+    StageRegiment(world, regiment, previous->position, previous->yaw);
+    return true;
 }
 
 bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentState &regiment,
@@ -1069,7 +1078,7 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
     if (!daykan_probes || !has_portal)
         return false;
     for (const auto *entrance : near)
-        if (entrance->segment && StageDaykanApproach(world, nav, regiment, *entrance, busy(entrance->segment)))
+        if (entrance->segment && StageDaykanApproach(world, regiment, *entrance, busy(entrance->segment)))
             break;
     return true;
 }

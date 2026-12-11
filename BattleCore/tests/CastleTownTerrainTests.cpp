@@ -466,7 +466,7 @@ TEST_CASE("fortress.daykan distant infantry stages outside the open north gate b
     world.siege_equipment.clear();
     const auto north = SiegeSegmentAt(world, {-30.f, 65.f, 0.f});
     REQUIRE(DamageSiegeSegment(world, north, {2}, SiegeGateHits));
-    auto nav = CastleNavigation(world.scenario.obstacles);
+    auto nav = CountedNavigation(world);
     auto &company = *FindRegiment(world, {1});
 
     PlanFortressAssault(world, nav);
@@ -478,6 +478,7 @@ TEST_CASE("fortress.daykan distant infantry stages outside the open north gate b
     CHECK(movement->point.y > 65.f);
     CHECK(movement->point.y < outside.position.y);
     CHECK_FALSE(company.fortress_transit);
+    CHECK(nav.searches == 0);
     for (unsigned i = 0; i < 500 && company.pose.position.y >= 63.f; ++i)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(company.pose.position.y < 63.f);
