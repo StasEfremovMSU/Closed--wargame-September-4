@@ -21,7 +21,8 @@ class SpatialIndex {
 
     template <class Value, class Projection>
     void QueryRadiusValuesInto(Vec3, float, std::vector<Value> &, Projection,
-                               std::optional<int32_t> excluded_team = {}, bool ordered = true) const;
+                               std::optional<int32_t> excluded_team = {}, bool ordered = true,
+                               std::span<const Vec3> inward_normals = {}, float plane_tolerance = 0.f) const;
 
   public:
     explicit SpatialIndex(float cell_m = 4) : cell_m_(cell_m) {};
@@ -39,6 +40,11 @@ class SpatialIndex {
                                  std::optional<int32_t> excluded_team = {}) const;
     // Returns one entry per indexed point, with no order or deduplication guarantee.
     void QueryRadiusPayloadsUnorderedInto(Vec3, float, std::vector<size_t> &) const;
+    // Excludes a team and may skip cells outside the XY half-planes through the
+    // query center. Points in retained cells still need the caller's exact test.
+    void QueryEnemyRadiusPayloadsUnorderedInto(Vec3, float, std::vector<size_t> &, int32_t excluded_team,
+                                              std::span<const Vec3> inward_normals = {},
+                                              float plane_tolerance = 0.f) const;
     // Returns unique payloads in ascending order for points inside the XY capsule.
     void QuerySegmentPayloadsInto(Vec3 a, Vec3 b, float padding, std::vector<size_t> &out) const;
     // Tests whether the same query would visit a point already supplied to Rebuild.

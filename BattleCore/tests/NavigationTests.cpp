@@ -58,6 +58,25 @@ TEST_CASE("navigation.spatial_radius_keeps_clamped_cells_and_large_query_fallbac
     index.QueryRadiusPayloadsUnorderedInto({}, largest, payloads);
     CHECK(payloads == std::vector<size_t>{3, 2}); // Full scan follows insertion order.
 }
+TEST_CASE("navigation.spatial_enemy_radius_clips_both_edges_and_keeps_boundary_order") {
+    SpatialIndex index(1.f);
+    const std::vector<UnitPosition> positions{
+        {{1}, {2.f, 2.f, 0.f}, 1, 21},
+        {{2}, {2.f, -2.f, 0.f}, 1, 7},
+        {{3}, {2.f, -8.f, 0.f}, 1, 8},
+        {{4}, {2.f, 8.f, 0.f}, 1, 9},
+        {{5}, {2.f, 0.f, 0.f}, 2, 14},
+        {{6}, {-3.f, 0.f, 0.f}, 1, 15},
+        {{7}, {-0.000001f, 0.f, 0.f}, 1, 16},
+    };
+    index.Rebuild(positions);
+    const std::array normals{Vec3{1, 1, 0}, Vec3{1, -1, 0}};
+    std::vector<size_t> payloads;
+    index.QueryEnemyRadiusPayloadsUnorderedInto({}, 10.f, payloads, 2, normals, .00001f);
+    CHECK(payloads == std::vector<size_t>{16, 7, 21});
+    index.QueryEnemyRadiusPayloadsUnorderedInto({}, std::numeric_limits<float>::max(), payloads, 2, normals);
+    CHECK(payloads == std::vector<size_t>{21, 7, 8, 9, 15, 16});
+}
 TEST_CASE("navigation.spatial_segment_returns_unique_payloads_inside_the_ground_capsule") {
     SpatialIndex index(1.f);
     const std::vector<UnitPosition> positions{

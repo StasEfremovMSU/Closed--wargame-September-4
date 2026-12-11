@@ -1192,13 +1192,25 @@ class TacticalArchery {
         if (field_gun)
             artillery_targets_.clear();
         // World units are ID-sorted, so dense payload order preserves target and blocker ties.
-        index_.QueryRadiusPayloadsUnorderedInto(Ground(shooter.pose.position), max_range, candidates_);
+        const auto origin = Ground(shooter.pose.position);
+        constexpr float angle_tolerance = .00001f;
+        if (!can_pivot && !obstruction && Dot(forward, forward) <= 1.01f) {
+            // With right perpendicular to forward, |Dot(right, delta)| <= |forward| * |delta|.
+            // The slightly widened planes therefore reject only figures the exact arc would reject.
+            const Vec3 right{-forward.y, forward.x, 0.f};
+            const float slope = cosine_half_arc * .99f;
+            const std::array normals{forward + right * slope, forward - right * slope};
+            const float plane_tolerance = angle_tolerance +
+                16.f * std::numeric_limits<float>::epsilon() * (max_range + angle_tolerance);
+            index_.QueryEnemyRadiusPayloadsUnorderedInto(origin, max_range, candidates_, team, normals, plane_tolerance);
+        } else {
+            index_.QueryEnemyRadiusPayloadsUnorderedInto(origin, max_range, candidates_, team);
+        }
         bool target_in_range = false;
+        // Only figures returned by the targeting query count here. Lane queries still see both teams.
+        if (checks)
+            *checks += candidates_.size();
         for (auto index : candidates_) {
-            if (checks)
-                ++*checks;
-            if (units_[index].team == team)
-                continue;
             const auto &target = world_.units[index];
             if (designation.target && (target.regiment != designation.target ||
                 (designation.mode == RegimentFireMode::TargetScreen && !target.skirmisher) ||
@@ -1212,7 +1224,7 @@ class TacticalArchery {
             }
             const auto delta = target.pose.position - shooter.pose.position;
             const auto ground = Ground(delta);
-            const float angle = Dot(forward, ground) + .00001f;
+            const float angle = Dot(forward, ground) + angle_tolerance;
             if (!can_pivot && !obstruction && angle < 0.f)
                 continue;
             const float ground_distance = Length(ground);

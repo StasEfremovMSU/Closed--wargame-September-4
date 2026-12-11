@@ -178,6 +178,12 @@ void SpatialIndex::QueryRadiusPayloadsUnorderedInto(Vec3 p, float radius,
     QueryRadiusValuesInto(p, radius, out, [](const UnitPosition &point) { return point.payload_index; },
                           {}, false);
 }
+void SpatialIndex::QueryEnemyRadiusPayloadsUnorderedInto(Vec3 p, float radius, std::vector<size_t> &out,
+                                                         int32_t excluded_team, std::span<const Vec3> inward_normals,
+                                                         float plane_tolerance) const {
+    QueryRadiusValuesInto(p, radius, out, [](const UnitPosition &point) { return point.payload_index; },
+                          excluded_team, false, inward_normals, plane_tolerance);
+}
 void SpatialIndex::QuerySegmentPayloadsInto(Vec3 a, Vec3 b, float padding, std::vector<size_t> &out) const {
     out.clear();
     if (cells_.empty() || !Finite(a) || !Finite(b) || !std::isfinite(padding) || padding < 0)
@@ -229,7 +235,8 @@ bool SpatialIndex::IndexedPointInSegment(Vec3 a, Vec3 b, float padding, Vec3 p) 
 
 template <class Value, class Projection>
 void SpatialIndex::QueryRadiusValuesInto(Vec3 p, float radius, std::vector<Value> &out,
-                                         Projection project, std::optional<int32_t> excluded_team, bool ordered) const {
+                                         Projection project, std::optional<int32_t> excluded_team, bool ordered,
+                                         std::span<const Vec3> inward_normals, float plane_tolerance) const {
     out.clear();
     if (!Finite(p) || !std::isfinite(radius) || radius < 0 || !std::isfinite(cell_m_) ||
         cell_m_ <= 0)
@@ -246,7 +253,29 @@ void SpatialIndex::QueryRadiusValuesInto(Vec3 p, float radius, std::vector<Value
     };
     const auto columns = x1 - x0 + 1;
     const auto rows = y1 - y0 + 1;
+    const bool bounded_cells = x0 != -CellLimit && x1 != CellLimit &&
+                               y0 != -CellLimit && y1 != CellLimit && std::isnormal(radius);
+    if (!bounded_cells || !std::isfinite(plane_tolerance) || plane_tolerance < 0.f ||
+        !std::ranges::all_of(inward_normals, [](Vec3 n) { return Finite(n); }))
+        inward_normals = {};
+    // Division when mapping finite positions into the grid can round at a cell edge.
+    constexpr double cell_roundoff = 8 * std::numeric_limits<double>::epsilon() * CellLimit;
     const auto visit_column = [&](int64_t x, int64_t first_y, int64_t last_y) {
+        for (const auto normal : inward_normals) {
+            // Choose the edge that maximizes the plane projection anywhere within this column.
+            const double edge = normal.x >= 0.f ? double(x + 1) + cell_roundoff : double(x) - cell_roundoff;
+            const double x_projection = (edge * cell_m_ - p.x) * normal.x + plane_tolerance;
+            if (normal.y == 0.f) {
+                if (x_projection < 0.)
+                    return;
+                continue;
+            }
+            const double y_boundary = p.y - x_projection / normal.y;
+            if (normal.y > 0.f)
+                first_y = std::max(first_y, Cell(y_boundary - cell_m_ * cell_roundoff, cell_m_));
+            else
+                last_y = std::min(last_y, Cell(y_boundary + cell_m_ * cell_roundoff, cell_m_));
+        }
         for (auto y = first_y; y <= last_y; ++y) {
             const auto cell = cells_.find(Key(x, y));
             if (cell != cells_.end())
@@ -257,8 +286,7 @@ void SpatialIndex::QueryRadiusValuesInto(Vec3 p, float radius, std::vector<Value
     if (double(columns) * double(rows) > 100000) {
         for (size_t i = 0; i < all_.size(); ++i)
             test(i);
-    } else if (std::min(columns, rows) < 16 || x0 == -CellLimit || x1 == CellLimit ||
-               y0 == -CellLimit || y1 == CellLimit || !std::isnormal(radius)) {
+    } else if (std::min(columns, rows) < 16 || !bounded_cells) {
         for (auto x = x0; x <= x1; ++x)
             visit_column(x, y0, y1);
     } else {
@@ -266,7 +294,6 @@ void SpatialIndex::QueryRadiusValuesInto(Vec3 p, float radius, std::vector<Value
         const double center_y = double(p.y) / cell_m_;
         // Every visited cell coordinate is unclamped. Pad the double cell
         // arithmetic and allow for the float subtraction in the point test.
-        constexpr double cell_roundoff = 8 * std::numeric_limits<double>::epsilon() * CellLimit;
         const double radius_cells = double(radius) / cell_m_ *
             (1 + 2. * std::numeric_limits<float>::epsilon()) + cell_roundoff;
         for (auto x = x0; x <= x1; ++x) {

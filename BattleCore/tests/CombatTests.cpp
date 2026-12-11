@@ -120,6 +120,34 @@ TEST_CASE("combat.tactical_target_priority_is_independent_of_spatial_cell_order"
     world.scenario.obstacles.push_back({7, 1, 9, 3, true});
     CHECK(pick() == UnitId{800});
 }
+TEST_CASE("combat.tactical_pick_discards_friendly_and_outside_sector_candidates") {
+    auto scenario = test::Duel(2);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.local_melee = true;
+    scenario.units[0].archer = true;
+    scenario.units[0].ranged_weapon = RangedWeapon::Musket;
+    scenario.units[0].weapon.range = 30.f;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.regiments[0].pose = {{0, 0, 0}, 0};
+    world.units[0].pose = world.regiments[0].pose;
+    world.units[1].pose.position = {2, -8, 0};
+    world.units[2].pose.position = {0, 15, 0};
+    world.units[3].pose.position = Forward(55.f * Pi / 180.f) * 16.f;
+    for (auto &unit : std::span{world.units}.subspan(1))
+        unit.ready_tick = 1;
+
+    uint64_t checks = 0;
+    std::vector<BattleEvent> events;
+    BuildCombatEvents(world, events, &checks);
+    const auto shot = std::ranges::find_if(events, [](const auto &event) {
+        return event.source == UnitId{1} && event.projectile;
+    });
+    REQUIRE(shot != events.end());
+    CHECK(shot->target == world.units[3].id);
+    CHECK(checks == 1);
+}
 TEST_CASE("combat.death_names_the_strike_that_killed_its_exact_target") {
     auto s = test::Duel(2);
     auto w = CreateWorld(s, 42).value;
