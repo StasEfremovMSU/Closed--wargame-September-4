@@ -6,6 +6,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
+#include <memory>
 
 namespace battle {
 bool WallPostProfileMatches(const UnitSpec &replacement, const UnitSpec &original) {
@@ -433,7 +434,78 @@ struct DeckDestination {
     bool roof_climb{};
     std::optional<Vec3> toward_tower{};
     bool recover_old_climb{};
+    std::optional<size_t> departure{};
+    std::optional<Vec3> ground_anchor{}, ground_onward{};
+    bool direct_engagement{};
+    bool reserved_landing{};
 };
+
+bool DeckBodyBlocked(const World &world, const UnitState &unit, float radius,
+                     const LocalMelee *contact, Vec3 point, bool station) {
+    return std::ranges::any_of(world.units, [&](const UnitState &other) {
+        if (&other == &unit || !other.alive)
+            return false;
+        const auto occupied = other.pose.position;
+        const float clearance = radius + (contact ? contact->BodyRadius(other) : radius);
+        const float distance = Distance(point, occupied);
+        return distance < clearance && (station || distance + .00001f < Distance(unit.pose.position, occupied));
+    });
+}
+
+struct LandingClaim {
+    Vec3 point;
+    float radius;
+};
+
+std::optional<Vec3> ClearDeckLanding(const World &world, const UnitState &unit, float radius,
+                                     const LocalMelee *contact, Vec3 landing, std::optional<Vec3> onward,
+                                     std::optional<Vec3> toward_tower,
+                                     std::span<const LandingClaim> claims = {}) {
+    const auto clear = [&](Vec3 point) {
+        return std::ranges::none_of(claims, [&](const LandingClaim &claim) {
+            return Distance(claim.point, point) < radius + claim.radius;
+        }) && !DeckBodyBlocked(world, unit, radius, contact, point, true);
+    };
+    if (clear(landing))
+        return landing;
+    std::optional<Vec3> best;
+    std::pair best_cost{NoRoute, NoRoute};
+    const float spacing = std::max(.52f, 2.f * radius + .035f);
+    for (const Vec3 axis : {Vec3{1.f, 0.f, 0.f}, Vec3{-1.f, 0.f, 0.f},
+                            Vec3{0.f, 1.f, 0.f}, Vec3{0.f, -1.f, 0.f}}) {
+        for (float lateral : {spacing, LadderLandingWidth}) {
+            if (lateral > LadderLandingWidth)
+                continue;
+            const auto shoulder = landing + axis * lateral;
+            if (toward_tower && Dot(shoulder - landing, *toward_tower) > EndpointTolerance)
+                continue;
+            const auto cost = std::pair{onward ? Distance(shoulder, *onward) : 0.f,
+                                        Distance(unit.pose.position, shoulder)};
+            if (cost < best_cost && ShareFortressDeck(world, landing, shoulder) && clear(shoulder)) {
+                best = shoulder;
+                best_cost = cost;
+            }
+        }
+    }
+    return best;
+}
+
+bool OnClimb(const DeckLink &link, Vec3 point) {
+    const auto near_segment = [&](Vec3 from, Vec3 to) {
+        const auto leg = to - from;
+        const float t = std::clamp(Dot(point - from, leg) / Dot(leg, leg), 0.f, 1.f);
+        const auto limit = std::min(std::abs(point.z - link.lower.z), std::abs(point.z - link.upper.z)) <=
+            LadderLandingRise ? LadderLandingWidth : EndpointTolerance;
+        return Distance(point, from + leg * t) <= limit;
+    };
+    if (Distance(point, link.lower) <= EndpointTolerance || Distance(point, link.upper) <= EndpointTolerance)
+        return false;
+    if (!link.roof_lip)
+        return point.z > link.lower.z && point.z < link.upper.z && near_segment(link.lower, link.upper);
+    const auto path = link.RoofPath();
+    return point.z >= link.lower.z && point.z <= path[1].z &&
+        (near_segment(path[0], path[1]) || near_segment(path[1], path[2]) || near_segment(path[2], path[3]));
+}
 
 struct DeckAdvance {
     std::vector<const UnitState *> targets;
@@ -444,41 +516,123 @@ struct DeckDescents {
     std::vector<DeckDestination> clear, available;
 };
 
-class DeckRoutes {
-public:
-    explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
-        : world_(world), fort_(*world.scenario.fortress), bays_(FortressWallBays(world)),
-          local_advance_(bays_.size()) {
+struct DeckTopology {
+    std::vector<DeckLink> links;
+    std::vector<Vec3> ends, gates;
+    std::vector<std::vector<float>> edges;
+    std::vector<FortressWallBay> bays;
+    std::vector<std::vector<size_t>> adjacent_bays;
+    struct ReverseRoute {
+        std::vector<Vec3> targets;
+        std::vector<DeckDestination> route;
+    };
+    mutable std::vector<ReverseRoute> reverse_routes;
+
+    explicit DeckTopology(const World &world) : bays(FortressWallBays(world)) {
+        const auto &fort = *world.scenario.fortress;
         const auto append = [&](Vec3 lower, Vec3 upper, std::optional<std::array<Vec3, 2>> roof_lip = {}) {
             if (Distance(lower, upper) < EndpointTolerance)
                 return;
-            const bool connected = FortressDeckMeleePath(world_, upper, upper) &&
-                (lower.z == fort_.center.z || FortressDeckMeleePath(world_, lower, lower));
-            links_.push_back({lower, upper, connected, roof_lip});
-            ends_.push_back(lower);
-            ends_.push_back(upper);
+            const bool connected = FortressDeckMeleePath(world, upper, upper) &&
+                (lower.z == fort.center.z || FortressDeckMeleePath(world, lower, lower));
+            links.push_back({lower, upper, connected, roof_lip});
+            ends.push_back(lower);
+            ends.push_back(upper);
         };
-        for (size_t i = 0; i < fort_.ladder_feet.size(); ++i)
-            append(fort_.ladder_feet[i], fort_.ladder_tops[i]);
-        for (const auto &[lower, upper] : FortressGroundStairs(fort_))
+        for (size_t i = 0; i < fort.ladder_feet.size(); ++i)
+            append(fort.ladder_feet[i], fort.ladder_tops[i]);
+        for (const auto &[lower, upper] : FortressGroundStairs(fort))
             append(lower, upper);
-        for (const auto &ladder : FortressRoofLadderPaths(fort_))
+        for (const auto &ladder : FortressRoofLadderPaths(fort))
             append(ladder.lower, ladder.upper, ladder.roof_lip);
-        if (!ordered) {
-            for (uint32_t id = 1; id <= world.siege_segments.size(); ++id)
-                if (SiegeSegmentIntact(world, id))
-                    if (const auto roof = FortressGatehouseRoof(world, id))
-                        gates_.push_back(roof->center);
-        }
+        for (uint32_t id = 1; id <= world.siege_segments.size(); ++id)
+            if (SiegeSegmentIntact(world, id))
+                if (const auto roof = FortressGatehouseRoof(world, id))
+                    gates.push_back(roof->center);
         // The gate court turns at each shoulder. A straight line from the
         // curtain to its roof ladder would cut across the air outside that walk.
-        if (const auto court = ActivePalaepaphosCourt(fort_, world_.scenario.obstacles)) {
-            const Vec3 walk{0.f, 0.f, fort_.walk_height};
+        if (const auto court = ActivePalaepaphosCourt(fort, world.scenario.obstacles)) {
+            const Vec3 walk{0.f, 0.f, fort.walk_height};
             for (const auto [along, depth] : {std::pair{-7.5f, 0.f}, std::pair{-6.5f, 2.5f},
                                             std::pair{7.5f, 0.f}, std::pair{6.5f, -2.5f}})
-                ends_.push_back(court->Point(along, depth) + walk);
+                ends.push_back(court->Point(along, depth) + walk);
         }
+        const auto count = ends.size();
+        edges.resize(count, std::vector<float>(count, NoRoute));
+        for (size_t a = 0; a < count; ++a) {
+            const bool ladder = a / 2 < links.size();
+            if (ladder && links[a / 2].connected)
+                edges[a][a ^ 1] = links[a / 2].Length();
+            for (size_t b = a + 1; b < count; ++b) {
+                if ((ladder && b == (a ^ 1)) || !ShareFortressDeck(world, ends[a], ends[b]))
+                    continue;
+                edges[a][b] = edges[b][a] = Distance(ends[a], ends[b]);
+            }
+        }
+        adjacent_bays.resize(bays.size());
+        for (size_t i = 0; i < bays.size(); ++i) {
+            const auto &a = bays[i].bounds;
+            for (size_t j = i + 1; j < bays.size(); ++j) {
+                const auto &b = bays[j].bounds;
+                if (std::abs(bays[i].height - bays[j].height) > .002f ||
+                    a.min_x > b.max_x + .002f || b.min_x > a.max_x + .002f ||
+                    a.min_y > b.max_y + .002f || b.min_y > a.max_y + .002f)
+                    continue;
+                adjacent_bays[i].push_back(j);
+                adjacent_bays[j].push_back(i);
+            }
+        }
+    }
+};
 
+// Deck support uses the fortress layout, live segment presence/bounds and the
+// court's obstacle signature. Exterior ladders and towers stay in the
+// equipment system: deploying one does not create an edge in this graph.
+std::shared_ptr<const DeckTopology> GetDeckTopology(const World &world) {
+    if (!world.scenario.fortress->castle_town)
+        return std::make_shared<DeckTopology>(world);
+    struct Segment {
+        Obstacle bounds;
+        SiegeSegmentKind kind;
+        bool intact;
+    };
+    struct CachedTopology {
+        MarchFortress fort;
+        std::vector<Obstacle> obstacles;
+        std::vector<Segment> segments;
+        std::shared_ptr<const DeckTopology> topology;
+    };
+    static thread_local CachedTopology cache;
+    const auto &fort = *world.scenario.fortress;
+    const auto segment = [&](size_t i) {
+        const auto &spec = world.scenario.siege_segments[i];
+        return Segment{spec.bounds, spec.kind, world.siege_segments[i].remaining_hits != 0};
+    };
+    if (cache.topology && cache.fort == fort && cache.obstacles == world.scenario.obstacles &&
+        cache.segments.size() == world.siege_segments.size()) {
+        bool match = true;
+        for (size_t i = 0; i < cache.segments.size() && match; ++i) {
+            const auto current = segment(i);
+            const auto &saved = cache.segments[i];
+            match = current.bounds == saved.bounds && current.kind == saved.kind && current.intact == saved.intact;
+        }
+        if (match)
+            return cache.topology;
+    }
+    CachedTopology next{fort, world.scenario.obstacles, {}, std::make_shared<DeckTopology>(world)};
+    next.segments.reserve(world.siege_segments.size());
+    for (size_t i = 0; i < world.siege_segments.size(); ++i)
+        next.segments.push_back(segment(i));
+    cache = std::move(next);
+    return cache.topology;
+}
+
+class DeckRoutes {
+public:
+    explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
+        : world_(world), fort_(*world.scenario.fortress), topology_(GetDeckTopology(world)),
+          links_(topology_->links), ends_(topology_->ends), gates_(topology_->gates),
+          bays_(topology_->bays), local_advance_(bays_.size()) {
         for (const auto &unit : world.units) {
             if (!unit.alive || UnitTeam(world, unit) != fort_.defending_team)
                 continue;
@@ -494,20 +648,8 @@ public:
                      FortressDeckMeleePath(world_, position, position))
                 garrison_.push_back(&unit);
         }
-        const auto count = ends_.size();
-        edges_.resize(count, std::vector<float>(count, NoRoute));
-        for (size_t a = 0; a < count; ++a) {
-            const bool ladder = a / 2 < links_.size();
-            if (ladder && links_[a / 2].connected)
-                edges_[a][a ^ 1] = links_[a / 2].Length();
-            for (size_t b = a + 1; b < count; ++b) {
-                if ((ladder && b == (a ^ 1)) || !SameDeck(ends_[a], ends_[b]))
-                    continue;
-                edges_[a][b] = edges_[b][a] = Distance(ends_[a], ends_[b]);
-            }
-        }
         advance_ = RouteToDeck(garrison_);
-        if (!gates_.empty())
+        if (!ordered && !gates_.empty())
             capture_ = RouteToDeck({}, nullptr, true);
     }
 
@@ -537,7 +679,7 @@ public:
     }
 
     DeckDestination ChooseGround(Vec3 from, float radius, const UnitState *ordered_target = nullptr,
-                                 bool prefer_deck = false) const {
+                                 bool prefer_deck = false, std::span<const Vec3> excluded = {}) const {
         if (ordered_target) {
             auto point = ordered_target->pose.position;
             point.z = fort_.center.z;
@@ -546,14 +688,19 @@ public:
 
         std::vector<std::pair<Vec3, DeckDestination>> goals;
         const auto append_ladders = [&](bool need_space_nearby) {
-            for (size_t i = 0; i < ends_.size(); ++i)
+            for (size_t i = 0; i < ends_.size(); ++i) {
                 if (OnGround(ends_[i]) && advance_[i].distance != NoRoute &&
-                    (!need_space_nearby || GroundLadderHasSpace(from, radius, ends_[i])))
-                    goals.emplace_back(ends_[i], advance_[i]);
+                    (!need_space_nearby || GroundLadderHasSpace(from, radius, ends_[i]))) {
+                    auto onward = advance_[i];
+                    if (onward.climbing)
+                        onward.departure = i;
+                    goals.emplace_back(ends_[i], onward);
+                }
+            }
         };
         if (prefer_deck) {
             append_ladders(true);
-            const auto deck = GroundRoute(from, radius, goals);
+            const auto deck = GroundRoute(from, radius, goals, excluded);
             if (deck.distance != NoRoute)
                 return deck;
             goals.clear();
@@ -564,14 +711,14 @@ public:
             goals.emplace_back(point, DeckDestination{point, 0.f, false});
         }
         if (prefer_deck) {
-            const auto court = GroundRoute(from, radius, goals);
+            const auto court = GroundRoute(from, radius, goals, excluded);
             if (court.distance != NoRoute)
                 return court;
             goals.clear();
         }
         // When the courtyard offers no fight, any reachable deck route is worth taking.
         append_ladders(false);
-        return GroundRoute(from, radius, goals);
+        return GroundRoute(from, radius, goals, excluded);
     }
 
     DeckDestination GroundPost(Vec3 from, float radius, Vec3 point) const {
@@ -579,17 +726,18 @@ public:
         return GroundRoute(from, radius, std::span(&goal, 1));
     }
 
-    DeckDestination ChooseYard(Vec3 from, float radius, const RegimentState &regiment,
-                               size_t file, bool outer) const {
+    DeckDestination YardTarget(Vec3 from, float radius, bool outer, std::span<const Vec3> excluded = {}) const {
         std::vector<std::pair<Vec3, DeckDestination>> goals;
         for (const auto *enemy : outer ? outer_yard_ : courtyard_) {
             auto point = enemy->pose.position;
             point.z = fort_.center.z;
             goals.emplace_back(point, DeckDestination{point, 0.f, false});
         }
-        const auto target = GroundRoute(from, radius, goals);
-        if (target.distance != NoRoute)
-            return target;
+        return GroundRoute(from, radius, goals, excluded);
+    }
+
+    DeckDestination YardRally(Vec3 from, float radius, const RegimentState &regiment,
+                              size_t file, bool outer) const {
         // Re-form the files on the inside, leaving the gate and stairs clear.
         const auto gate = MarchFortressGatehouse(fort_);
         const auto columns = std::clamp<size_t>(regiment.formation.columns, 1, 5);
@@ -602,7 +750,8 @@ public:
     }
 
     DeckDestination GroundRoute(Vec3 from, float radius,
-                                std::span<const std::pair<Vec3, DeckDestination>> goals) const {
+                                std::span<const std::pair<Vec3, DeckDestination>> goals,
+                                std::span<const Vec3> excluded = {}) const {
         DeckDestination best;
         std::vector<std::pair<Vec3, float>> blocked;
         const auto clear = [&](Vec3 a, Vec3 b) { return UnitTerrainLimit(world_, a, b, radius) >= 1.f; };
@@ -610,15 +759,19 @@ public:
             const float distance = Distance(from, point);
             if (distance + onward.distance >= best.distance)
                 return;
-            if (distance <= EndpointTolerance && onward.climbing)
+            if (distance <= EndpointTolerance && onward.climbing) {
                 best = onward;
-            else if (clear(from, point))
+                best.ground_anchor = point;
+            } else if (clear(from, point)) {
                 best = {point, distance + onward.distance, false};
-            else
+                best.ground_anchor = point;
+            } else {
                 blocked.emplace_back(point, onward.distance);
+            }
         };
         for (const auto &[point, onward] : goals)
-            consider(point, onward);
+            if (std::ranges::find(excluded, point) == excluded.end())
+                consider(point, onward);
 
         std::erase_if(blocked, [&](const auto &goal) {
             return Distance(from, goal.first) + goal.second >= best.distance;
@@ -662,13 +815,20 @@ public:
             const bool at_first = Distance(from, first) <= EndpointTolerance;
             for (const auto &[goal, onward] : blocked) {
                 const float total = distance + Distance(corner, goal) + onward;
-                if (total < best.distance && clear(corner, goal))
+                if (total < best.distance && clear(corner, goal)) {
                     best = {at_first ? goal : first, total, false};
+                    best.ground_anchor = goal;
+                    if (!at_first)
+                        best.ground_onward = approach[nearest].ground_onward.value_or(goal);
+                }
             }
             for (size_t i = 0; i < corners.size(); ++i) {
                 const float total = distance + Distance(corner, corners[i]);
-                if (!visited[i] && total < approach[i].distance && total < best.distance && clear(corner, corners[i]))
+                if (!visited[i] && total < approach[i].distance && total < best.distance && clear(corner, corners[i])) {
                     approach[i] = {at_first ? corners[i] : first, total, false};
+                    if (!at_first)
+                        approach[i].ground_onward = approach[nearest].ground_onward.value_or(corners[i]);
+                }
             }
         }
         return best;
@@ -743,8 +903,10 @@ public:
         if (!descent && !on_ground) {
             const auto consider = [&](Vec3 point) {
                 const float distance = Distance(from, point);
-                if (distance < best.distance && SameDeck(from, point))
+                if (distance < best.distance && SameDeck(from, point)) {
                     best = {point, distance, false};
+                    best.direct_engagement = !capture;
+                }
             };
             if (capture) {
                 for (const auto point : gates_)
@@ -762,9 +924,13 @@ public:
                 continue;
             if (distance <= EndpointTolerance) {
                 best = route[i];
-                if (best.climbing && links_[i / 2].roof_lip) {
-                    best.point = (*links_[i / 2].roof_lip)[i % 2];
-                    best.roof_climb = true;
+                if (best.climbing) {
+                    if (!descent)
+                        best.departure = i;
+                    if (links_[i / 2].roof_lip) {
+                        best.point = (*links_[i / 2].roof_lip)[i % 2];
+                        best.roof_climb = true;
+                    }
                 }
             } else if (on_ground ? UnitTerrainLimit(world_, from, ends_[i], radius) >= 1.f :
                                   SameDeck(from, ends_[i])) {
@@ -790,6 +956,100 @@ public:
 
     bool SameDeck(Vec3 a, Vec3 b) const {
         return ShareFortressDeck(world_, a, b);
+    }
+
+    DeckDestination AdjacentEngagement(Vec3 from, std::span<const Vec3> excluded) const {
+        const auto *local = LocalAdvance(from);
+        DeckDestination best;
+        for (const auto *unit : local ? local->targets : garrison_) {
+            const auto point = unit->pose.position;
+            const float distance = Distance(from, point);
+            if (distance >= best.distance || std::ranges::find(excluded, point) != excluded.end() ||
+                !SameDeck(from, point))
+                continue;
+            best = {point, distance, false};
+            best.direct_engagement = true;
+        }
+        return best;
+    }
+
+    bool LeavingLanding(Vec3 point, float radius) const {
+        return std::ranges::any_of(links_, [&](const DeckLink &link) {
+            const float margin = LadderLandingWidth + 2.f * radius;
+            return (Distance(link.lower, point) <= margin && SameDeck(link.lower, point)) ||
+                   (Distance(link.upper, point) <= margin && SameDeck(link.upper, point));
+        });
+    }
+
+    DeckDestination ReserveClimb(const UnitState &unit, float radius, const LocalMelee *contact,
+                                 DeckDestination goal) const {
+        if (!fort_.castle_town || !goal.climbing)
+            return goal;
+        const auto from = unit.pose.position;
+        const auto landing = goal.departure ? ends_[*goal.departure ^ 1] : goal.point;
+        if (OnGround(landing) || (!goal.departure && (goal.recover_old_climb ||
+            std::abs(landing.z - from.z) > LadderLandingRise || !SameDeck(landing, landing))))
+            return goal;
+
+        struct Climber {
+            const UnitState *unit;
+            Vec3 exit;
+            float radius;
+            std::optional<Vec3> toward_tower;
+        };
+        std::vector<Climber> climbers;
+        // Claims derive from the current figure's direction along its physical
+        // flight. They never depend on which file next asks to start climbing.
+        for (const auto &other : world_.units) {
+            if (&other == &unit || !other.alive || other.pose.position.z <= fort_.center.z)
+                continue;
+            const auto point = other.pose.position;
+            const float other_radius = contact ? contact->BodyRadius(other) : radius;
+            const float nearby = 2.f * LadderLandingWidth + radius + other_radius;
+            const auto flight = std::ranges::find_if(links_, [&](const DeckLink &link) {
+                return link.connected && OnClimb(link, point);
+            });
+            if (flight == links_.end() || SameDeck(point, point))
+                continue;
+            const auto rise = flight->upper - flight->lower;
+            const float direction = Dot(Forward(other.pose.yaw), rise);
+            const bool going_up = std::abs(direction) > .05f ? direction > 0.f : !other.fortress_descending;
+            const auto exit = going_up ? flight->upper : flight->lower;
+            const auto precedence = std::pair{Distance(point, exit), other.id};
+            const auto own_precedence = std::pair{Distance(from, landing), unit.id};
+            if (Distance(exit, landing) < nearby && (goal.departure || precedence < own_precedence)) {
+                const auto toward_tower = flight->roof_lip && !going_up ?
+                    std::optional{flight->roof_lip->front() - flight->lower} : std::nullopt;
+                climbers.push_back({&other, exit, other_radius, toward_tower});
+            }
+        }
+        std::ranges::sort(climbers, {}, [](const Climber &climber) {
+            return std::pair{Distance(climber.unit->pose.position, climber.exit), climber.unit->id};
+        });
+        std::vector<LandingClaim> claims;
+        for (const auto &climber : climbers) {
+            const auto seat = ClearDeckLanding(world_, *climber.unit, climber.radius, contact, climber.exit, {},
+                                              climber.toward_tower, claims);
+            if (seat)
+                claims.push_back({*seat, climber.radius});
+            else if (goal.departure)
+                return {};
+        }
+        auto toward_tower = goal.toward_tower;
+        if (goal.departure) {
+            const auto &link = links_[*goal.departure / 2];
+            if (link.roof_lip && *goal.departure % 2 == 1)
+                toward_tower = link.roof_lip->front() - link.lower;
+        }
+        if (const auto slot = ClearDeckLanding(world_, unit, radius, contact, landing, goal.onward,
+                                               toward_tower, claims)) {
+            if (!goal.departure) {
+                goal.point = *slot;
+                goal.reserved_landing = true;
+            }
+            return goal;
+        }
+        return {};
     }
 
 private:
@@ -901,14 +1161,8 @@ private:
         std::vector<size_t> frontier{*start};
         hops[*start] = 0;
         for (size_t i = 0; i < frontier.size() && hops[frontier[i]] < Reach; ++i) {
-            const auto &current = bays_[frontier[i]];
-            const auto &a = current.bounds;
-            for (size_t j = 0; j < bays_.size(); ++j) {
-                const auto &other = bays_[j];
-                const auto &b = other.bounds;
-                if (hops[j] <= Reach || std::abs(other.height - current.height) > .002f ||
-                    a.min_x > b.max_x + .002f || b.min_x > a.max_x + .002f ||
-                    a.min_y > b.max_y + .002f || b.min_y > a.max_y + .002f)
+            for (const size_t j : topology_->adjacent_bays[frontier[i]]) {
+                if (hops[j] <= Reach)
                     continue;
                 hops[j] = hops[frontier[i]] + 1;
                 frontier.push_back(j);
@@ -955,6 +1209,23 @@ private:
 
     std::vector<DeckDestination> RouteToDeck(std::span<const UnitState *const> targets,
                                              const std::vector<bool> *exits = nullptr, bool capture = false) const {
+        std::vector<Vec3> positions;
+        if (capture) {
+            positions = gates_;
+        } else {
+            positions.reserve(targets.size());
+            for (const auto *unit : targets)
+                positions.push_back(unit->pose.position);
+        }
+        // Geometry is immutable. Target seeds are reusable only at the exact
+        // same positions, in the same order. Exit availability is always live.
+        auto &cache = topology_->reverse_routes;
+        const bool cacheable = fort_.castle_town && !exits && positions.size() <= 256;
+        if (cacheable) {
+            const auto found = std::ranges::find(cache, positions, &DeckTopology::ReverseRoute::targets);
+            if (found != cache.end())
+                return found->route;
+        }
         const auto count = ends_.size();
         std::vector<DeckDestination> route(count);
         for (size_t i = 0; i < count; ++i) {
@@ -968,13 +1239,8 @@ private:
                 if (distance < route[i].distance && SameDeck(ends_[i], point))
                     route[i] = {point, distance, false};
             };
-            if (capture) {
-                for (const auto point : gates_)
-                    consider(point);
-            } else {
-                for (const auto *unit : targets)
-                    consider(unit->pose.position);
-            }
+            for (const auto point : positions)
+                consider(point);
         }
         std::vector<bool> visited(count);
         for (size_t step = 0; step < count; ++step) {
@@ -986,7 +1252,7 @@ private:
                 break;
             visited[nearest] = true;
             for (size_t i = 0; i < count; ++i) {
-                const float distance = route[nearest].distance + edges_[nearest][i];
+                const float distance = route[nearest].distance + topology_->edges[nearest][i];
                 if (distance < route[i].distance) {
                     const bool climb = i / 2 < links_.size() && nearest == (i ^ 1);
                     route[i] = {ends_[nearest], distance, climb,
@@ -994,18 +1260,24 @@ private:
                 }
             }
         }
+        if (cacheable) {
+            constexpr size_t SavedRoutes = 8;
+            if (cache.size() == SavedRoutes)
+                cache.erase(cache.begin());
+            cache.push_back({std::move(positions), route});
+        }
         return route;
     }
 
     const World &world_;
     const MarchFortress &fort_;
-    std::vector<DeckLink> links_;
-    std::vector<Vec3> ends_, gates_;
+    std::shared_ptr<const DeckTopology> topology_;
+    const std::vector<DeckLink> &links_;
+    const std::vector<Vec3> &ends_, &gates_;
     std::vector<const UnitState *> courtyard_, garrison_, outer_yard_;
-    std::vector<std::vector<float>> edges_;
     std::vector<DeckDestination> advance_, capture_;
     mutable std::optional<DeckDescents> descents_;
-    std::vector<FortressWallBay> bays_;
+    const std::vector<FortressWallBay> &bays_;
     mutable std::vector<std::optional<DeckAdvance>> local_advance_;
 };
 
@@ -1013,43 +1285,192 @@ float CourtyardBodyRadius(const RegimentState &regiment, const UnitState &unit, 
     return contact ? contact->BodyRadius(unit) : regiment.formation.body_radius_m;
 }
 
+enum class CourtyardIntent { Attack, InnerYard, OuterYard };
+
+class CourtyardPaths {
+public:
+    CourtyardPaths(const World &world, const DeckRoutes &routes, std::vector<LandingClaim> &claims)
+        : world_(world), routes_(routes), claims_(claims) {}
+
+    DeckDestination Choose(const UnitState &unit, float radius, CourtyardIntent intent,
+                            const LocalMelee *contact) {
+        const auto from = unit.pose.position;
+        const auto exact = [&](std::span<const Vec3> excluded = {}) {
+            return intent == CourtyardIntent::Attack ? routes_.ChooseGround(from, radius, nullptr, true, excluded) :
+                routes_.YardTarget(from, radius, intent == CourtyardIntent::OuterYard, excluded);
+        };
+        const auto &fort = *world_.scenario.fortress;
+        if (!fort.castle_town || !routes_.OnGround(from))
+            return exact();
+        const bool inner = InFortressCourtyard(fort, from);
+        const bool outer = InDaykanOuterCurtain(fort, from, fort.wall_half_thickness);
+        std::array<Vec3, AnchorLimit> excluded{};
+        size_t blocked = 0;
+        for (const auto &leg : legs_) {
+            if (leg.intent != intent || leg.inner != inner || leg.outer != outer || leg.radius != radius ||
+                Distance(from, leg.leader) > 8.f)
+                continue;
+            const auto &route = leg.route;
+            // Return to the exact search at contact distance or when already
+            // approaching the near side of a bend in this corridor.
+            if (Distance(from, *route.ground_anchor) <= 2.5f || Distance(from, route.point) <= 1.f)
+                return exact();
+            if (const auto slot = ClearGroundSlot(leg, unit, radius, contact))
+                return *slot;
+            excluded[blocked++] = *route.ground_anchor;
+        }
+
+        auto route = exact(std::span(excluded).first(blocked));
+        if (route.distance == NoRoute && blocked) {
+            // Formation congestion at a staging slot shouldn't remove a
+            // geometrically usable route for a figure already on its own line.
+            return exact();
+        }
+        if (route.ground_anchor && !route.climbing && Distance(from, route.point) > 1.f &&
+            Distance(from, *route.ground_anchor) > 2.5f && RoomForAnchor()) {
+            legs_.push_back({from, route, radius, intent, inner, outer});
+            claims_.push_back({route.point, radius});
+        }
+        return route;
+    }
+
+    DeckDestination AssignDeckSlot(const UnitState &unit, float radius, const LocalMelee *contact,
+                                   DeckDestination exact) {
+        const auto from = unit.pose.position;
+        constexpr float LocalCombatM = 2.5f;
+        if (!world_.scenario.fortress->castle_town || !exact.direct_engagement || exact.distance <= LocalCombatM ||
+            routes_.LeavingLanding(from, radius))
+            return exact;
+
+        auto goal = exact;
+        std::array<Vec3, AnchorLimit> excluded{};
+        size_t used = 0;
+        while (goal.distance != NoRoute && used < excluded.size()) {
+            if (goal.distance <= LocalCombatM)
+                return goal;
+            auto anchor = std::ranges::find(deck_anchors_, goal.point, &DeckAnchor::target);
+            if (anchor == deck_anchors_.end()) {
+                if (!RoomForAnchor())
+                    break;
+                deck_anchors_.push_back({goal.point, (goal.point - from) * (1.f / goal.distance)});
+                anchor = deck_anchors_.end() - 1;
+            }
+            if (const auto slot = ClearDeckSlot(*anchor, unit, radius, contact))
+                return *slot;
+            excluded[used++] = goal.point;
+            goal = routes_.AdjacentEngagement(from, std::span(excluded).first(used));
+        }
+        // A live fighter and its concrete slots occupy the approach. Hold on
+        // this deck for this pass; landing files can always clear the flight.
+        return {};
+    }
+
+private:
+    struct Leg {
+        Vec3 leader;
+        DeckDestination route;
+        float radius;
+        CourtyardIntent intent;
+        bool inner, outer;
+    };
+
+    struct DeckAnchor {
+        Vec3 target, forward;
+    };
+
+    bool RoomForAnchor() const {
+        return legs_.size() + deck_anchors_.size() < AnchorLimit;
+    }
+
+    bool Claimed(Vec3 point, float radius) const {
+        return std::ranges::any_of(claims_, [&](const LandingClaim &claim) {
+            return Distance(point, claim.point) < radius + claim.radius;
+        });
+    }
+
+    bool GroundOccupied(const UnitState &unit, const LocalMelee *contact, Vec3 slot, float radius) const {
+        if (!contact)
+            return DeckBodyBlocked(world_, unit, radius, nullptr, slot, true);
+        const auto bodies = contact->GroundBodiesNear(slot, radius, unit.regiment);
+        if (std::ranges::any_of(bodies, [&](const auto &body) {
+                return Distance(slot, body.first) < radius + body.second;
+            }))
+            return true;
+        const auto *own = FindRegiment(world_, unit.regiment);
+        return own && std::ranges::any_of(own->units, [&](UnitId id) {
+            const auto *other = FindUnit(world_, id);
+            return other != &unit && other->alive &&
+                Distance(slot, other->pose.position) < radius + contact->BodyRadius(*other);
+        });
+    }
+
+    std::optional<DeckDestination> ClearGroundSlot(const Leg &leg, const UnitState &unit, float radius,
+                                                    const LocalMelee *contact) {
+        const auto from = unit.pose.position;
+        const auto &route = leg.route;
+        const auto forward = (route.point - leg.leader) * (1.f / Distance(route.point, leg.leader));
+        const Vec3 lateral{-forward.y, forward.x, 0.f};
+        const float spacing = std::max(.55f, 2.f * radius + .05f);
+        const bool corner = route.ground_onward.has_value();
+        const auto staging = corner ? route.point : route.point - forward * spacing;
+        const auto next = route.ground_onward.value_or(*route.ground_anchor);
+        const float side = Dot(from - leg.leader, lateral) < 0.f ? -1.f : 1.f;
+        for (float lane : {side, -side, 2.f * side, -2.f * side, 0.f}) {
+            const auto slot = staging + lateral * (lane * spacing);
+            if (Dot(slot - from, forward) <= .15f || Claimed(slot, radius) ||
+                UnitTerrainLimit(world_, from, slot, radius) < 1.f ||
+                UnitTerrainLimit(world_, slot, next, radius) < 1.f || GroundOccupied(unit, contact, slot, radius))
+                continue;
+            claims_.push_back({slot, radius});
+            return DeckDestination{slot, Distance(from, slot), false};
+        }
+        return {};
+    }
+
+    std::optional<DeckDestination> ClearDeckSlot(const DeckAnchor &anchor, const UnitState &unit, float radius,
+                                                 const LocalMelee *contact) {
+        const auto from = unit.pose.position;
+        const auto &forward = anchor.forward;
+        const Vec3 lateral{-forward.y, forward.x, 0.f};
+        const float spacing = std::max(.55f, 2.f * radius + .05f);
+        const float side = Dot(from - anchor.target, lateral) < 0.f ? -1.f : 1.f;
+        for (float row : {1.5f, 2.5f}) {
+            for (float lane : {0.f, side, -side}) {
+                auto slot = anchor.target - forward * (row * spacing) + lateral * (lane * spacing);
+                slot.z = from.z;
+                if (Dot(slot - from, forward) <= .1f || Claimed(slot, radius) ||
+                    !routes_.SameDeck(from, slot) || !routes_.SameDeck(slot, anchor.target) ||
+                    DeckBodyBlocked(world_, unit, radius, contact, slot, true))
+                    continue;
+                claims_.push_back({slot, radius});
+                return DeckDestination{slot, Distance(from, slot), false};
+            }
+        }
+        return {};
+    }
+
+    static constexpr size_t AnchorLimit = 6;
+    const World &world_;
+    const DeckRoutes &routes_;
+    std::vector<LandingClaim> &claims_;
+    std::vector<Leg> legs_;
+    std::vector<DeckAnchor> deck_anchors_;
+};
+
 void MoveCourtyardFile(World &world, UnitState &unit, DeckDestination goal,
                        float radius, float dt, const LocalMelee *contact) {
     const auto from = unit.pose.position;
     const float ground = world.scenario.fortress->center.z;
     const auto body_blocks = [&](Vec3 point, bool station) {
-        return std::ranges::any_of(world.units, [&](const UnitState &other) {
-            if (&other == &unit || !other.alive)
-                return false;
-            const auto occupied = other.pose.position;
-            const float clearance = radius + (contact ? contact->BodyRadius(other) : radius);
-            const float distance = Distance(point, occupied);
-            return distance < clearance && (station || distance + .00001f < Distance(from, occupied));
-        });
+        return DeckBodyBlocked(world, unit, radius, contact, point, station);
     };
-    if (goal.climbing && goal.point.z > ground && std::abs(goal.point.z - from.z) <= LadderLandingRise &&
-        body_blocks(goal.point, true)) {
+    if (goal.climbing && !goal.reserved_landing && goal.point.z > ground &&
+        std::abs(goal.point.z - from.z) <= LadderLandingRise) {
         // Land on the side that leads to the next waypoint. The closest shoulder
         // can leave the file pinned behind the same body in a narrow tower passage.
-        std::pair best{NoRoute, NoRoute};
-        const auto landing = goal.point;
-        const float spacing = std::max(.52f, 2.f * radius + .035f);
-        for (const Vec3 axis : {Vec3{1.f, 0.f, 0.f}, Vec3{-1.f, 0.f, 0.f},
-                                Vec3{0.f, 1.f, 0.f}, Vec3{0.f, -1.f, 0.f}}) {
-            for (float lateral : {spacing, LadderLandingWidth}) {
-                if (lateral > LadderLandingWidth)
-                    continue;
-                const auto shoulder = landing + axis * lateral;
-                if (goal.toward_tower && Dot(shoulder - landing, *goal.toward_tower) > EndpointTolerance)
-                    continue;
-                const auto cost = std::pair{goal.onward ? Distance(shoulder, *goal.onward) : 0.f,
-                                            Distance(from, shoulder)};
-                if (cost < best && ShareFortressDeck(world, landing, shoulder) && !body_blocks(shoulder, true)) {
-                    goal.point = shoulder;
-                    best = cost;
-                }
-            }
-        }
+        if (const auto landing = ClearDeckLanding(world, unit, radius, contact, goal.point,
+                                                  goal.onward, goal.toward_tower))
+            goal.point = *landing;
     }
     const auto delta = goal.point - from;
     const float gap = Length(delta);
@@ -1134,13 +1555,17 @@ void AdvanceIncomingCourtyardFiles(World &world, const RegimentState &regiment, 
     if (files.empty())
         return;
     const DeckRoutes routes(world);
+    std::vector<LandingClaim> claims;
+    CourtyardPaths paths(world, routes, claims);
     for (const auto id : files) {
         auto &unit = *FindUnit(world, id);
         const auto from = unit.pose.position;
         const float radius = CourtyardBodyRadius(regiment, unit, contact);
-        auto goal = routes.ChooseGround(from, radius, nullptr, !unit.archer);
+        auto goal = unit.archer ? routes.ChooseGround(from, radius) :
+            paths.Choose(unit, radius, CourtyardIntent::Attack, contact);
         if (goal.distance == NoRoute)
             goal = {unit.slot.position, Distance(from, unit.slot.position), false};
+        goal = routes.ReserveClimb(unit, radius, contact, goal);
         MoveCourtyardFile(world, unit, goal, radius, dt, contact);
     }
 }
@@ -1154,6 +1579,7 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
     std::optional<DeckRoutes> routes;
     const float ground = world.scenario.fortress->center.z;
     const bool daykan = world.scenario.fortress->castle_town;
+    std::vector<LandingClaim> courtyard_claims;
     std::vector<const UnitState *> daykan_intruders;
     if (daykan)
         for (const auto &unit : world.units)
@@ -1212,6 +1638,7 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
         const bool overridden = FortressAssaultOrdersOverride(world, regiment);
         const auto *directed = overridden ? DirectedDeckOrder(world, regiment) : nullptr;
         std::optional<DeckRoutes> directed_routes;
+        std::optional<CourtyardPaths> paths;
         const bool holding = overridden && !regiment.panic && !regiment.following_officer &&
             regiment.order && IsHolding(regiment.order->type);
         if (autonomous || targeted) {
@@ -1263,13 +1690,26 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                             goal = {*clear, Distance(from, *clear), false};
                     }
                 }
+                if (!overridden && !targeted && !unit.archer && goal.direct_engagement) {
+                    if (!paths)
+                        paths.emplace(world, *routes, courtyard_claims);
+                    goal = paths->AssignDeckSlot(unit, radius, contact, goal);
+                }
             } else if (in_yard || in_outer_yard) {
                 auto &file = in_yard ? inner_file : outer_file;
-                goal = routes->ChooseYard(from, radius, regiment, file++, in_outer_yard);
+                if (!paths)
+                    paths.emplace(world, *routes, courtyard_claims);
+                goal = paths->Choose(unit, radius, in_yard ? CourtyardIntent::InnerYard : CourtyardIntent::OuterYard,
+                                     contact);
+                if (goal.distance == NoRoute)
+                    goal = routes->YardRally(from, radius, regiment, file, in_outer_yard);
+                ++file;
             } else if (targeted && (!unit.archer || regiment.order->type == OrderType::MeleeAssault))
                 goal = routes->ChooseGround(from, radius, targeted);
             else if (autonomous && !unit.archer) {
-                goal = routes->ChooseGround(from, radius, nullptr, true);
+                if (!paths)
+                    paths.emplace(world, *routes, courtyard_claims);
+                goal = paths->Choose(unit, radius, CourtyardIntent::Attack, contact);
             } else if (autonomous && unit.archer) {
                 const auto post = unit.slot.position;
                 const auto discipline = regiment.fire_discipline;
@@ -1287,6 +1727,8 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                     unit.pose.yaw = std::atan2(aim.y, aim.x);
                 }
             }
+            if (!overridden && !targeted)
+                goal = routes->ReserveClimb(unit, radius, contact, goal);
             MoveCourtyardFile(world, unit, goal, radius, dt, contact);
             if (unit.slot_index < regiment.slots.size()) {
                 if (!keep_bow_post) {

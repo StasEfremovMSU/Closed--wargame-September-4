@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "../src/Fortress.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
@@ -38,6 +39,104 @@ bool Launched(const World &world, UnitId source, UnitId target, bool projectile)
             event.target == target && event.projectile == projectile;
     });
 }
+}
+
+TEST_CASE("fortress.Daykan automatic infantry waits for an occupied stair landing to clear") {
+    auto scenario = DaykanWall({-50.f, -35.f, 4.8f});
+    const Vec3 foot{-39.4f, -40.f, 0.f};
+    scenario.units.back().pose.position = foot;
+    for (float x : {-50.25f, -49.7f}) {
+        for (float y : {-41.05f, -40.52f, -40.f, -39.48f, -38.95f}) {
+            auto blocker = scenario.units.back();
+            blocker.id = {scenario.units.size() + 1};
+            blocker.pose.position = {x, y, 4.8f};
+            scenario.units.push_back(blocker);
+        }
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = foot;
+    const auto &regiment = *FindRegiment(world, {2});
+    constexpr UnitId file{2};
+    AdvanceIncomingCourtyardFiles(world, regiment, std::span(&file, 1), .05f, nullptr);
+    CHECK(attacker.pose.position.z == 0.f);
+
+    for (auto &unit : world.units)
+        if (unit.id.value > file.value)
+            unit.pose.position.y -= 12.f;
+    attacker.pose.position = foot;
+    AdvanceIncomingCourtyardFiles(world, regiment, std::span(&file, 1), .05f, nullptr);
+    CHECK(attacker.pose.position.z > 0.f);
+}
+
+TEST_CASE("fortress.Daykan curtain infantry takes the neighboring target when the near approach is full") {
+    auto scenario = DaykanWall({-50.f, -52.f, 4.8f});
+    scenario.units.front().speed = 0.f;
+    constexpr Vec3 start{-50.f, -56.f, 4.8f};
+    scenario.units.back().pose.position = start;
+    auto defender = scenario.units.front();
+    defender.id = {3};
+    defender.pose.position.y = -61.f;
+    scenario.units.push_back(defender);
+    bool blocked = false;
+    SUBCASE("clear near approach") {}
+    SUBCASE("full near approach") {
+        blocked = true;
+        for (float x : {-50.65f, -50.f, -49.35f}) {
+            for (float y : {-52.975f, -53.625f}) {
+                auto body = scenario.units[1];
+                body.id = {scenario.units.size() + 1};
+                body.speed = 0.f;
+                body.pose.position = {x, y, 4.8f};
+                scenario.units.push_back(body);
+            }
+        }
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = start;
+    REQUIRE(FortressDeckMeleePath(world, start, scenario.units[0].pose.position));
+    REQUIRE(FortressDeckMeleePath(world, start, defender.pose.position));
+    AdvanceCourtyardAssault(world, .05f, nullptr);
+    CHECK(attacker.pose.position.z == start.z);
+    if (blocked)
+        CHECK(attacker.pose.position.y < start.y);
+    else
+        CHECK(attacker.pose.position.y > start.y);
+}
+
+TEST_CASE("fortress.Daykan destroys a cached stair landing together with its wall section") {
+    auto scenario = DaykanWall({-5.f, -31.f, 7.2f});
+    scenario.fortress->ladder_feet.front().y = -30.25f;
+    scenario.fortress->ladder_tops.front().y = -30.25f;
+    const auto foot = scenario.fortress->ladder_feet.front();
+    const auto top = scenario.fortress->ladder_tops.front();
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    const auto &regiment = *FindRegiment(world, {2});
+    constexpr UnitId file{2};
+    const auto approach = [&] {
+        attacker.pose.position = foot;
+        AdvanceIncomingCourtyardFiles(world, regiment, std::span(&file, 1), .05f, nullptr);
+    };
+    const auto segment = SiegeSegmentAt(world, top);
+    REQUIRE(segment);
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), file, 100));
+    REQUIRE(FortressDeckMeleePath(world, top, top));
+    approach();
+    REQUIRE(attacker.pose.position.z > 0.f);
+
+    REQUIRE(DamageSiegeSegment(world, segment, file, 100));
+    REQUIRE(SiegeWallSectionCollapsed(world, segment));
+    REQUIRE_FALSE(FortressDeckMeleePath(world, top, top));
+    approach();
+    CHECK(attacker.pose.position.z == 0.f);
 }
 
 TEST_CASE("fortress.Daykan assault infantry finds a reachable wall defender after disembarking") {
