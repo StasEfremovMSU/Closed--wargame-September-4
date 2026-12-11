@@ -63,3 +63,16 @@ movement. BattleCore still handles formation clearance, traffic, and combat.
 
 Run the graph tests with the existing `battle_tests` runner and the
 `--test-case=fortress.daykan_graph_*` filter.
+
+## Runtime ground navigation
+
+BattleCore caches the point-connectivity regions for the current gate and wall
+state of the stock castle. Formation path requests between disconnected regions
+can skip the terrain grid. Connected and unclassified requests still use the
+normal clearance checks.
+
+While a regiment moves through a narrow passage in files, BattleCore checks
+the live bodies at passage height. An occupied file can be approached up to
+the blocking body. A usable file has priority, and waiting preserves the move
+order so that the regiment can continue when the passage clears. The PNG and
+JSON describe the layout and the two gate states used for the illustration.
