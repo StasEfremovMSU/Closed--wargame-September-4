@@ -171,6 +171,13 @@ class MapPanel:
     def paint_edge(self, draw, edge):
         kind = edge["kind"]
         start, end = self.point(edge["start"]), self.point(edge["end"])
+        if kind == "deck" and edge.get("via") is not None:
+            corner = self.point(edge["via"])
+            path = (start, corner, end)
+            draw.line(path, fill=PAPER, width=7, joint="curve")
+            draw.line(path, fill=DECK, width=3, joint="curve")
+            circle(draw, corner, 2, DECK)
+            return
         center = midpoint(start, end)
         state = edge["state"]
         alternative = edge["west_open_state"]
