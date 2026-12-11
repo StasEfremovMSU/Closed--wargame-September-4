@@ -29,6 +29,7 @@ constexpr std::array SpellSpecs{
 };
 static_assert(SpellSpecs.size() == size_t(SpellKind::NatureBear) + 1);
 constexpr std::array CrownSpells{SpellKind::Ward, SpellKind::Mend};
+constexpr float MendRecoveryFraction = .3f;
 constexpr std::array GraveSpells{SpellKind::GraveRaise, SpellKind::GraveGloom, SpellKind::GraveSurge};
 constexpr std::array FireSpells{SpellKind::FireBolt, SpellKind::FireRing, SpellKind::FireEdge};
 constexpr std::array NatureSpells{SpellKind::NatureSnare, SpellKind::NatureBark, SpellKind::NatureBear};
@@ -235,7 +236,7 @@ void ApplyLegacySpell(World &w, RegimentState &target, SpellKind spell) {
         for (const auto id : target.units) {
             auto *unit = FindUnit(w, id);
             if (const auto *original = OriginalUnit(w, id); original && unit && unit->alive)
-                unit->health = std::min(original->health, unit->health + .3f * original->health);
+                unit->health = std::min(original->health, unit->health + MendRecoveryFraction * original->health);
         }
         break;
     case SpellKind::Dread:

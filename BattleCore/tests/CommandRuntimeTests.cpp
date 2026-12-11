@@ -498,6 +498,46 @@ TEST_CASE("runtime.task_submission_checks_authority_side_and_ids") {
     CHECK(accepted.value->value != 0);
 }
 
+TEST_CASE("runtime.group_does_not_assign_a_player_held_regiment_to_lead_its_assault") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.local_melee = true;
+    scenario.regiments[0].pose.position = {0, 0, 0};
+    scenario.regiments[1].pose.position = {8, 0, 0};
+    scenario.regiments[2].pose.position = {0, 6, 0};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    c::CommandTask mission;
+    mission.id = {1};
+    mission.recipient = {3};
+    mission.action = c::TaskKind::Attack;
+    mission.intent.target_regiment = {2};
+    mission.intent.objective_position = {8, 0, 0};
+    mission.authority.initiative = c::InitiativePolicy::WithinIntent;
+    mission.authority.may_pursue = true;
+    scenario.command_setup->missions.push_back(mission);
+
+    auto created = CreateWorld(scenario, 23);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order hold;
+    hold.recipient = {1};
+    hold.point = world.regiments.front().pose.position;
+    hold.type = OrderType::HoldLine;
+    hold.player_direct = true;
+    hold.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+
+    const FlatNavigationService nav;
+    for (int tick = 0; tick < 5; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    const auto &tasks = world.command_state->nodes.front().sent_tasks;
+    const auto attack = std::ranges::find(tasks, c::TaskKind::Attack, &c::CommandTask::action);
+    REQUIRE(attack != tasks.end());
+    CHECK(attack->recipient == c::NodeId{5});
+    CHECK(world.regiments.front().order->player_direct);
+    CHECK(world.regiments.front().order->type == OrderType::HoldLine);
+}
+
 TEST_CASE("runtime.group_commitment_keeps_one_message_across_due_decisions") {
     auto scenario = TwoRegimentGroup();
     scenario.rules.local_melee = true;

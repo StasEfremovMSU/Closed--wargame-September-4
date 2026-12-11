@@ -447,6 +447,69 @@ const c::CommandTask *Assignment(const std::vector<c::CommandTask> &tasks, c::No
 }
 } // namespace
 
+TEST_CASE("army_fsm.reserve_spends_its_support_on_a_reachable_threatened_sector") {
+    test::UpperBrainFixture f(c::Level::Army);
+    for (auto &child : f.children) {
+        child.level = c::Level::Group;
+        child.commander = {child.id.value};
+    }
+    const auto center = f.children[0].id;
+    const auto wing = f.children[1].id;
+    const auto reserve = f.children[2].id;
+    const Vec3 center_stage{15, 2, 0};
+    const Vec3 wing_stage{15, 9, 0};
+    std::array<c::SituationReport, 2> requests{};
+    for (size_t i = 0; i < requests.size(); ++i) {
+        requests[i].kind = c::ReportKind::NeedSupport;
+        requests[i].sender = f.children[i].id;
+        requests[i].recipient = f.node.id;
+        requests[i].observed_tick = 8 + i;
+        requests[i].created_tick = 8 + i;
+    }
+    bool wing_open = false;
+    auto think = [&](Tick tick, std::span<const c::CommandTask> previous = {}) {
+        auto context = f.Context(tick);
+        context.reports = requests;
+        context.previous_subordinate_tasks = previous;
+        context.choose_group_support = [&](c::NodeId mover, c::NodeId assisted, const c::KnownContact &)
+            -> std::optional<Vec3> {
+            if (mover != reserve)
+                return {};
+            if (assisted == center)
+                return center_stage;
+            return wing_open ? std::optional{wing_stage} : std::nullopt;
+        };
+        return c::ArmyBrain{}.Think(context);
+    };
+
+    const auto first = think(10);
+    REQUIRE(first.value);
+    const auto *dispatched = Assignment(first.value->subordinate_tasks, reserve);
+    REQUIRE(dispatched);
+    CHECK(dispatched->action == c::TaskKind::Support);
+    CHECK(dispatched->intent.target_command == center);
+    CHECK(dispatched->intent.objective_position == center_stage);
+
+    wing_open = true;
+    f.memory = *first.value->next_memory;
+    const auto next = think(11, first.value->subordinate_tasks);
+    REQUIRE(next.value);
+    dispatched = Assignment(next.value->subordinate_tasks, reserve);
+    REQUIRE(dispatched);
+    CHECK(dispatched->intent.target_command == center);
+    CHECK(dispatched->intent.objective_position == center_stage);
+
+    f.statuses[0].living = 0;
+    f.memory = *next.value->next_memory;
+    const auto redirected = think(12, next.value->subordinate_tasks);
+    REQUIRE(redirected.value);
+    dispatched = Assignment(redirected.value->subordinate_tasks, reserve);
+    REQUIRE(dispatched);
+    CHECK(dispatched->action == c::TaskKind::Support);
+    CHECK(dispatched->intent.target_command == wing);
+    CHECK(dispatched->intent.objective_position == wing_stage);
+}
+
 TEST_CASE("army_fsm.general_pins_with_center_and_delivers_distinct_flank_routes") {
     auto created = CreateWorld(ThreeGroups(false), 42);
     REQUIRE(created);

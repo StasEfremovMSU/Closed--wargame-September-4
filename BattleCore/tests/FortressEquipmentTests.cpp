@@ -642,6 +642,35 @@ TEST_CASE("fortress.a nearby infantry company claims the parked ram and strikes 
     CHECK(world.siege_equipment[0].phase == SiegeEquipmentPhase::Parked);
 }
 
+TEST_CASE("fortress.a second autonomous ladder opens a separate approach") {
+    auto scenario = RamApproachScenario();
+    const auto &fort = *scenario.fortress;
+    const auto west = fort.center.x - fort.half_width;
+    const Vec3 landing{west, -8.f, fort.walk_height};
+    scenario.regiments.front().pose.position = {west - 17.f, -8.f, 0.f};
+    for (auto &soldier : scenario.units)
+        soldier.pose = scenario.regiments[soldier.regiment.value - 1].pose;
+    auto built = CreateWorld(scenario, 7);
+    REQUIRE(built);
+    auto &world = built.value;
+    world.siege_equipment.resize(2);
+    world.siege_equipment[1] = world.siege_equipment[0];
+    auto &first = world.siege_equipment[0];
+    first.pose = {{west - SiegeExteriorLadderRunM, landing.y, 0.f}, 0.f};
+    first.siege_segment = SiegeSegmentAt(world, landing);
+    REQUIRE(SiegeSegmentIntact(world, first.siege_segment));
+    first.phase = SiegeEquipmentPhase::Emplaced;
+
+    auto &second = world.siege_equipment[1];
+    second.pose = {{west - 15.f, landing.y, 0.f}, 0.f};
+    const GridNavigationService nav(world.scenario.obstacles, 1.f, 161, 109, {-80.f, -54.f, 0.f});
+    PlanFortressLadder(world, nav, {});
+    REQUIRE(second.crew_regiment == RegimentId{1});
+    REQUIRE(SiegeSegmentIntact(world, second.siege_segment));
+    CHECK(Distance(SiegeSegmentAimPoint(world, first.siege_segment),
+                   SiegeSegmentAimPoint(world, second.siege_segment)) >= 8.f);
+}
+
 TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of the opened gate") {
     auto scenario = RamApproachScenario();
     const MarchField field{200, 122};

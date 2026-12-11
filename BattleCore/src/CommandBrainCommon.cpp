@@ -128,6 +128,38 @@ StubResult<Prepared> Prepare(const BrainContext &c, Level level) {
     }
     return {StubStatus::Ready, std::move(p), "Prepared command task."};
 }
+const CommandTask *LiveAssignment(const BrainContext &c, TaskId parent, NodeId child) {
+    const auto found = std::ranges::find_if(c.previous_subordinate_tasks, [&](const auto &task) {
+        return task.recipient == child && task.parent_task == parent;
+    });
+    if (found == c.previous_subordinate_tasks.end() || found->created_tick > c.tick ||
+        found->status == TaskStatus::Completed || found->status == TaskStatus::Failed ||
+        found->status == TaskStatus::Cancelled)
+        return nullptr;
+    const auto expiry = TaskExpiry(*found, found->created_tick);
+    return expiry && *expiry <= c.tick ? nullptr : &*found;
+}
+
+std::optional<Tick> RecentSupportRequest(const BrainContext &c, NodeId child,
+                                         const CommandTask *assignment) {
+    constexpr Tick SupportRequestLifetime = 100;
+    std::optional<Tick> latest;
+    for (const auto &report : c.reports)
+        if (report.kind == ReportKind::NeedSupport && report.sender == child &&
+            report.recipient == c.node->id && report.observed_tick <= c.tick &&
+            c.tick - report.observed_tick <= SupportRequestLifetime &&
+            (!assignment || !report.about_task || report.about_task == assignment->id) &&
+            (!latest || report.observed_tick > *latest))
+            latest = report.observed_tick;
+    return latest;
+}
+
+bool KnownEnemy(const BrainContext &c, const KnownContact &contact) {
+    return contact.regiment && contact.allegiance == Allegiance::Enemy &&
+           (!contact.team || *contact.team != c.node->team) && contact.confidence > 0 &&
+           (!contact.estimated_strength || *contact.estimated_strength > 0);
+}
+
 const KnownContact *Contact(const BrainContext &c, RegimentId id, bool enemy) {
     const KnownContact *best = nullptr;
     for (const auto &x : c.situation->contacts) {
@@ -203,8 +235,15 @@ bool AttackWorthwhile(const BrainContext &c, const KnownContact &target) {
 DecisionProposal Finish(const BrainContext &c, Prepared p, FsmState state, TaskStatus status,
                         TacticalOption option, std::string reason) {
     const auto before = c.memory ? *c.memory : BrainMemory{};
+    const bool lost_attack_contact = c.node->level == Level::Regiment &&
+        before.state == FsmState::Attacking && state != before.state &&
+        std::ranges::none_of(c.situation->contacts, [&](const auto &contact) {
+            return contact.regiment == before.target && KnownEnemy(c, contact) &&
+                   contact.source != ObservationSource::Memory;
+        });
     bool emergency = c.situation->own.panic || !c.node->commander || status == TaskStatus::Failed ||
-                     status == TaskStatus::Cancelled || status == TaskStatus::Completed;
+                     status == TaskStatus::Cancelled || status == TaskStatus::Completed ||
+                     lost_attack_contact;
     if (!emergency && !p.new_task && c.memory && state != before.state && c.profile &&
         c.tick < Later(before.state_entered_tick, c.profile->minimum_commitment_ticks)) {
         state = before.state;

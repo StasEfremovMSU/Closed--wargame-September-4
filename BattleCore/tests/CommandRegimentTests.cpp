@@ -225,3 +225,75 @@ TEST_CASE("regiment_fsm.keeps_the_attack_order_point_for_the_same_moving_target"
     CHECK(repeat.execution_order->type == OrderType::Attack);
     CHECK(repeat.execution_order->point == original.execution_order->point);
 }
+
+TEST_CASE("regiment_fsm.an_idle_regiment_takes_a_viable_visible_opportunity") {
+    BrainFixture f;
+    f.tasks.clear();
+    auto &profile = f.hierarchy.officers.back();
+    profile.initiative = 1.f;
+    profile.aggression = 1.f;
+    f.situation.contacts.clear();
+    c::KnownContact enemy;
+    enemy.regiment = {2};
+    enemy.allegiance = c::Allegiance::Enemy;
+    enemy.team = 1;
+    enemy.confidence = 1.f;
+    enemy.estimated_strength = 40.f;
+    enemy.estimated_pose.position = {1, 0, 0};
+    f.situation.contacts.push_back(enemy);
+    enemy.regiment = {3};
+    enemy.estimated_strength = 2.f;
+    enemy.estimated_pose.position = {7, 0, 0};
+    f.situation.contacts.push_back(enemy);
+
+    const auto attack = f.Think();
+    REQUIRE(attack.execution_order);
+    CHECK(attack.execution_order->type == OrderType::Attack);
+    CHECK(attack.execution_order->target_regiment == RegimentId{3});
+
+    enemy.regiment = {4};
+    enemy.estimated_strength = 1.f;
+    enemy.estimated_pose.position = {3, 0, 0};
+    f.situation.contacts.push_back(enemy);
+    std::reverse(f.situation.contacts.begin(), f.situation.contacts.end());
+    const auto stays_engaged = f.Think(1);
+    REQUIRE(stays_engaged.execution_order);
+    CHECK(stays_engaged.execution_order->target_regiment == RegimentId{3});
+    CHECK(stays_engaged.execution_order->point == attack.execution_order->point);
+
+    auto unseen = std::ranges::find(f.situation.contacts, RegimentId{3}, &c::KnownContact::regiment);
+    REQUIRE(unseen != f.situation.contacts.end());
+    unseen->source = c::ObservationSource::Memory;
+    const auto visible = f.Think(2);
+    REQUIRE(visible.execution_order);
+    CHECK(visible.execution_order->target_regiment == RegimentId{4});
+
+    c::CommandTask order;
+    order.id = {1};
+    order.recipient = {4};
+    order.priority = PlayerOrderPriority;
+    order.action = c::TaskKind::HoldArea;
+    order.intent.objective_position = f.situation.own.pose.position;
+    f.tasks.push_back(order);
+    const auto holds = f.Think(3);
+    REQUIRE(holds.execution_order);
+    CHECK(holds.execution_order->type == OrderType::Hold);
+    CHECK(holds.execution_order->priority == PlayerOrderPriority);
+}
+
+TEST_CASE("regiment_fsm.commitment_cannot_keep_an_attack_after_contact_is_lost") {
+    BrainFixture f;
+    auto &task = f.tasks[0];
+    task.action = c::TaskKind::Attack;
+    task.intent.target_regiment = {2};
+    task.authority.may_pursue = true;
+    f.hierarchy.officers.back().minimum_commitment_ticks = 100;
+    REQUIRE(f.Think().execution_order->type == OrderType::Attack);
+
+    f.situation.contacts.clear();
+    const auto lost = f.Think(1);
+    REQUIRE(lost.execution_order);
+    CHECK(lost.execution_order->type == OrderType::Hold);
+    CHECK_FALSE(lost.execution_order->target_regiment);
+    CHECK(f.memory.state == c::FsmState::Regrouping);
+}

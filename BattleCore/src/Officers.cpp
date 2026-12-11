@@ -299,6 +299,51 @@ Perception ObserveRegiment(const World &w, const RegimentState &r) {
     return p;
 }
 
+Vec3 AttackPosition(Vec3 from, Vec3 target, float range) {
+    const auto delta = target - from;
+    const float distance = Length(delta);
+    return distance > range ? target - delta * (range / distance) : from;
+}
+
+Decision EvaluateFieldEngagement(const World &world, const RegimentState &regiment,
+                                 const Perception &perception, const OfficerTraits &traits) {
+    Decision decision;
+    decision.regiment = regiment.id;
+    decision.point = perception.pose.position;
+    decision.reason = "hold: no favorable local engagement";
+    constexpr float HoldScore = 5.f;
+    const float confidence = .5f + std::clamp(traits.tactic_mind, 0.f, 1.f);
+    const float readiness = (1.f - .3f * regiment.fatigue) * (.75f + .25f * regiment.morale) *
+        (regiment.disordered ? .75f : 1.f);
+    const float strength = perception.strength * readiness;
+    const auto committed = regiment.melee_engaged ? regiment.melee_opponent : RegimentId{};
+    const auto current = IsAttacking(regiment.ai_action) ? regiment.ai_target : RegimentId{};
+    float best = regiment.autonomous_single_figure ? 0.f : HoldScore;
+    for (const auto &contact : perception.enemies) {
+        if (FindRegiment(world, contact.id)->panic)
+            continue;
+        const float approach = std::max(0.f, contact.distance - perception.preferred_range);
+        const float advantage = std::min(2.f, strength / std::max(1.f, contact.strength));
+        const float score = 10.f * confidence * advantage / (1.f + approach / 35.f);
+        // Changing direction costs time. Keep a viable advance until a markedly
+        // better engagement opens, and finish a live melee before choosing another.
+        const float preference = contact.id == current ? score * 1.2f : score;
+        if (contact.id != committed && (preference < best ||
+            (preference == best && (!decision.target || contact.id > decision.target))))
+            continue;
+        best = preference;
+        decision.action = OrderType::Attack;
+        decision.target = contact.id;
+        decision.point = AttackPosition(perception.pose.position, contact.position, perception.preferred_range);
+        decision.score = score;
+        decision.reason = contact.id == committed ? "continue the local engagement" :
+                                                    "attack: favorable strength and approach";
+        if (contact.id == committed)
+            break;
+    }
+    return decision;
+}
+
 void UpdateMixedRanks(World &world, RegimentState &regiment, const Perception &perception) {
     if (regiment.panic || regiment.disordered || regiment.melee_engaged ||
         !SupportsRankPriority(world, regiment))
@@ -407,12 +452,6 @@ const command::CommandTask *ActiveTaskForOrder(const World &world,
         return t.id == runtime->memory.active_task && t.status == command::TaskStatus::Active;
     });
     return task == runtime->orders.end() ? nullptr : &*task;
-}
-
-Vec3 AttackPosition(Vec3 from, Vec3 target, float range) {
-    const auto delta = target - from;
-    const float distance = Length(delta);
-    return distance > range ? target - delta * (range / distance) : from;
 }
 
 bool ApplyLinearInfantryTactics(World &w, RegimentState &r, const NavigationService &navigation,
@@ -1016,6 +1055,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.action = standing_position ? OrderType::HoldLine : OrderType::Hold;
             d.reason = standing_position ? "hold the assigned position" :
                                            "hold: no commander, awaiting explicit order";
+        } else if (!active && w.scenario.rules.regiment_tactics) {
+            d = EvaluateFieldEngagement(w, r, p, traits);
         } else if (!active && r.autonomous_single_figure) {
             Order attack;
             attack.type = OrderType::Attack;
@@ -1028,7 +1069,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.point = r.pose.position;
             d.reason = "hold the closed formation";
         }
-        if (!r.panic && r.pursuit_target) {
+        if (!r.panic && r.pursuit_target && !standing_position && !player_order &&
+            (!active || resolved.type != OrderType::Pursue)) {
             if (const auto *enemy = FindRegiment(w, r.pursuit_target); enemy && enemy->panic) {
                 d.action = OrderType::Pursue;
                 d.target = enemy->id;
@@ -1116,10 +1158,12 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         const bool fixed_battery = std::ranges::any_of(r.units, [&](UnitId id) {
             return FindUnit(w, id)->platform == BattlePlatform::Ballista;
         });
+        const bool autonomous_standoff = w.scenario.rules.regiment_tactics && !active &&
+            !r.autonomous_single_figure && p.preferred_range > Perception{}.preferred_range;
         const bool fire_position = IsAttacking(d.action) && d.target &&
             (fixed_battery || (Distance(r.pose.position, d.point) < .01f &&
                 (line_fire || (d.action == OrderType::Attack &&
-                    (r.long_range_skirmish || UsesMountedBowSkirmish(w, r))) ||
+                    (autonomous_standoff || r.long_range_skirmish || UsesMountedBowSkirmish(w, r))) ||
                  std::ranges::any_of(r.units, [&](UnitId id) {
                     const auto &unit = *FindUnit(w, id);
                     return IsSiegeEngine(unit.platform) && unit.ammunition_remaining;
@@ -1133,7 +1177,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             if (std::abs(std::remainder(aim.yaw - r.pose.yaw, 2 * Pi)) >= .01f) {
                 d.keep_route = r.waypoint < r.route.size() && r.route.back() == aim;
                 if (!d.keep_route)
-                    d.path = FindFormationRoute(nav, w, r, aim);
+                    d.path = autonomous_standoff && !fixed_battery ? FindHoldPivot(nav, w, r, aim) :
+                                                                     FindFormationRoute(nav, w, r, aim);
             }
         } else if (fixed_battery && !IsHolding(d.action) && Distance(r.pose.position, d.point) >= .01f) {
             d.path.status = Status::NoPath;
