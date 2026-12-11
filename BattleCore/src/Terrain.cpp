@@ -4,6 +4,7 @@
 #include "battle/MarchMission.h"
 #include "HistoricalTerrainProfiles.h"
 #include "LocalMelee.h"
+#include "TerrainSpeed.h"
 
 namespace battle {
 bool SceneryCover::Shelters(Vec3 occupant, Vec3 attacker) const {
@@ -426,8 +427,7 @@ float TerrainSpeedMultiplier(Vec3 from, Vec3 to, std::span<const Obstacle> terra
     bool road = false;
     float multiplier = 1.f;
     for (const auto &area : terrain) {
-        if (!TerrainIsCrossing(area) && area.feature != TerrainFeature::PloughedField &&
-            area.feature != TerrainFeature::Road && area.feature != TerrainFeature::RedoubtRamp)
+        if (!TerrainAffectsMovementSpeed(area))
             continue;
         const auto interval = ClipSegment(area, from, to);
         if (!interval || interval->first == interval->last)

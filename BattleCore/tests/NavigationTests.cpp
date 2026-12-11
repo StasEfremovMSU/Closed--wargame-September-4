@@ -19,6 +19,45 @@ TEST_CASE("navigation.spatial_updates_and_edges") {
     index.Rebuild(p);
     CHECK(index.QueryRadius({10, 10, 0}, 1).empty());
 }
+TEST_CASE("navigation.spatial_radius_preserves_rounded_tangents_and_cell_order") {
+    const Vec3 center{-.25f, -.000001f, 0.f};
+    SpatialIndex index;
+    const std::vector<UnitPosition> positions{
+        {{1}, {center.x, 80.f, 0.f}, 1, 21},
+        {{2}, {-48.25f, 64.f, 0.f}, 1, 7},
+        {{3}, {-48.5f, 64.f, 0.f}, 1, 8}, // Outside the circle, in the same cell.
+        {{4}, {center.x, 80.f, 0.f}, 2, 14},
+        {{5}, {center.x, -80.f, 0.f}, 1, 14},
+        {{6}, {center.x, 80.f, 1.f}, 1, 20}, // Distance still includes Z.
+        {{7}, {-79.f, -79.f, 0.f}, 2, 30},
+    };
+    index.Rebuild(positions);
+    std::vector<size_t> payloads;
+    index.QueryRadiusPayloadsUnorderedInto(center, 80.f, payloads);
+    CHECK(payloads == std::vector<size_t>{7, 14, 21, 14});
+    index.QueryRadiusPayloadsInto(center, 80.f, payloads);
+    CHECK(payloads == std::vector<size_t>{7, 14, 21});
+    index.QueryRadiusPayloadsInto(center, 80.f, payloads, 1);
+    CHECK(payloads == std::vector<size_t>{14});
+}
+TEST_CASE("navigation.spatial_radius_keeps_clamped_cells_and_large_query_fallback") {
+    const auto largest = std::numeric_limits<float>::max();
+    SpatialIndex index;
+    const std::vector<UnitPosition> positions{
+        {{1}, {largest, largest, 0.f}, 0, 5},
+        {{2}, {0.f, 0.f, 0.f}, 1, 3},
+        {{3}, {-largest, -largest, 0.f}, 2, 7},
+        {{4}, {-8.f, -8.f, 0.f}, 1, 2},
+    };
+    index.Rebuild(positions);
+    std::vector<size_t> payloads;
+    index.QueryRadiusPayloadsUnorderedInto({largest, largest, 0.f}, 80.f, payloads);
+    CHECK(payloads == std::vector<size_t>{5});
+    index.QueryRadiusPayloadsUnorderedInto({-largest, -largest, 0.f}, 80.f, payloads);
+    CHECK(payloads == std::vector<size_t>{7});
+    index.QueryRadiusPayloadsUnorderedInto({}, largest, payloads);
+    CHECK(payloads == std::vector<size_t>{3, 2}); // Full scan follows insertion order.
+}
 TEST_CASE("navigation.spatial_segment_returns_unique_payloads_inside_the_ground_capsule") {
     SpatialIndex index(1.f);
     const std::vector<UnitPosition> positions{

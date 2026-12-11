@@ -244,17 +244,42 @@ void SpatialIndex::QueryRadiusValuesInto(Vec3 p, float radius, std::vector<Value
         if (double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z <= double(radius) * radius)
             out.push_back(project(point));
     };
-    if (double(x1 - x0 + 1) * double(y1 - y0 + 1) > 100000) {
+    const auto columns = x1 - x0 + 1;
+    const auto rows = y1 - y0 + 1;
+    const auto visit_column = [&](int64_t x, int64_t first_y, int64_t last_y) {
+        for (auto y = first_y; y <= last_y; ++y) {
+            const auto cell = cells_.find(Key(x, y));
+            if (cell != cells_.end())
+                for (auto i : cell->second)
+                    test(i);
+        }
+    };
+    if (double(columns) * double(rows) > 100000) {
         for (size_t i = 0; i < all_.size(); ++i)
             test(i);
-    } else
+    } else if (std::min(columns, rows) < 16 || x0 == -CellLimit || x1 == CellLimit ||
+               y0 == -CellLimit || y1 == CellLimit || !std::isnormal(radius)) {
         for (auto x = x0; x <= x1; ++x)
-            for (auto y = y0; y <= y1; ++y) {
-                auto i = cells_.find(Key(x, y));
-                if (i != cells_.end())
-                    for (auto n : i->second)
-                        test(n);
-            }
+            visit_column(x, y0, y1);
+    } else {
+        const double center_x = double(p.x) / cell_m_;
+        const double center_y = double(p.y) / cell_m_;
+        // Every visited cell coordinate is unclamped. Pad the double cell
+        // arithmetic and allow for the float subtraction in the point test.
+        constexpr double cell_roundoff = 8 * std::numeric_limits<double>::epsilon() * CellLimit;
+        const double radius_cells = double(radius) / cell_m_ *
+            (1 + 2. * std::numeric_limits<float>::epsilon()) + cell_roundoff;
+        for (auto x = x0; x <= x1; ++x) {
+            const double dx = std::max({0., double(x) - center_x - cell_roundoff,
+                                       center_x - double(x + 1) - cell_roundoff});
+            if (dx > radius_cells)
+                continue;
+            const double extent_y = std::sqrt((radius_cells - dx) * (radius_cells + dx)) + cell_roundoff;
+            const auto first_y = std::max(y0, int64_t(std::floor(center_y - extent_y)));
+            const auto last_y = std::min(y1, int64_t(std::floor(center_y + extent_y)));
+            visit_column(x, first_y, last_y);
+        }
+    }
     if (ordered) {
         std::sort(out.begin(), out.end());
         out.erase(std::unique(out.begin(), out.end()), out.end());

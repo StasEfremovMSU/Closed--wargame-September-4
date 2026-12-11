@@ -9,9 +9,11 @@
 #include "Fortress.h"
 #include "LocalMelee.h"
 #include "Routing.h"
+#include "TerrainSpeed.h"
 #include "battle/Officers.h"
 #include "battle/command/Services.h"
 #include <array>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -1746,7 +1748,8 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
     return files;
 }
 
-static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact) {
+static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact,
+                                   std::span<const Obstacle> speed_terrain) {
     auto &transit = *regiment.fortress_transit;
     const bool reserved = std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
             return ally.team == regiment.team && !ally.units.empty() && ally.fortress_transit &&
@@ -1947,7 +1950,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
             destination = from + (destination - from) * HillUphillSpeedMultiplier(
                 *world.scenario.hill, from, destination, unit.troop, speed);
         destination = Towards(from, target, Distance(from, destination) *
-            TerrainSpeedMultiplier(from, destination, world.scenario.obstacles, unit.troop, speed));
+            TerrainSpeedMultiplier(from, destination, speed_terrain, unit.troop, speed));
         destination = from + (destination - from) * UnitTerrainLimit(world, from, destination, radius);
         if (contact) {
             // Keep the two files on their own bends through the gate court. An allied
@@ -2027,6 +2030,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     }
     const auto courtyard_files = AdvanceCourtyardAssault(w, dt, contact);
     const auto escort_assignments = RegimentEscorts(w);
+    // Select the speed surfaces once for all ranks stepping in this pass.
+    std::vector<Obstacle> speed_terrain;
+    std::ranges::copy_if(w.scenario.obstacles, std::back_inserter(speed_terrain), TerrainAffectsMovementSpeed);
     std::vector<size_t> order(w.regiments.size());
     std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
@@ -2073,7 +2079,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const float hill = w.scenario.hill && !high_flight
                 ? HillUphillSpeedMultiplier(*w.scenario.hill, r.pose.position, end, troop, speed) : 1.f;
             const float terrain = high_flight ? 1.f :
-                TerrainSpeedMultiplier(r.pose.position, end, w.scenario.obstacles, troop, speed);
+                TerrainSpeedMultiplier(r.pose.position, end, speed_terrain, troop, speed);
             advance = std::min(advance, speed * hill * terrain * dt);
         }
         const auto step = distance > 0.f ? delta * (advance / distance) : Vec3{};
@@ -2096,7 +2102,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         if (mobility == 0.f)
             continue;
         if (r.fortress_transit) {
-            AdvanceFortressTransit(w, r, dt * mobility, contact);
+            AdvanceFortressTransit(w, r, dt * mobility, contact, speed_terrain);
             continue;
         }
         const bool deploying = IsDeploying(w, r);
@@ -2258,7 +2264,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 }
                 const auto step = next.position - r.pose.position;
                 const float terrain = high_flight ? 1.f : TerrainSpeedMultiplier(r.pose.position, next.position,
-                    w.scenario.obstacles, troop, speed);
+                    speed_terrain, troop, speed);
                 next.position = Towards(r.pose.position, target.position, Length(step) * terrain);
             }
             const auto footprint = Footprint(r);
@@ -2591,7 +2597,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 destination = from + (destination - from) *
                     HillUphillSpeedMultiplier(*w.scenario.hill, from, destination, u->troop, refill_speed);
             }
-            const float terrain = high_flight ? 1.f : TerrainSpeedMultiplier(from, destination, w.scenario.obstacles,
+            const float terrain = high_flight ? 1.f : TerrainSpeedMultiplier(from, destination, speed_terrain,
                                                          u->troop, refill_speed);
             destination = Towards(from, goal, Distance(from, destination) * terrain);
             const float fraction = UnitTerrainLimit(w, u->pose.position, destination, radius, high_flight);

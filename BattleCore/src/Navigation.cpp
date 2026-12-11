@@ -960,21 +960,31 @@ bool GridNavigationService::CanTraverse(Pose a, Pose b, FormationFootprint fp,
     if (!Finite(a) || !Finite(b) || !std::isfinite(fp.width_m) || !std::isfinite(fp.depth_m) ||
         fp.width_m <= 0 || fp.depth_m <= 0 || cell_m_ <= 0 || !width_ || !height_)
         return false;
-    bool turn = std::abs(std::remainder(b.yaw - a.yaw, 2 * Pi)) > .00001f;
-    float radius = std::hypot(fp.width_m, fp.depth_m) * .5f;
-    for (Pose p : {a, b}) {
-        float ex = turn ? radius
-                        : (std::abs(std::cos(p.yaw)) * fp.depth_m +
-                           std::abs(std::sin(p.yaw)) * fp.width_m) *
-                              .5f;
-        float ey = turn ? radius
-                        : (std::abs(std::sin(p.yaw)) * fp.depth_m +
-                           std::abs(std::cos(p.yaw)) * fp.width_m) *
-                              .5f;
-        if (p.position.x - ex < origin_.x - cell_m_ * .5f ||
-            p.position.x + ex > origin_.x + (float(width_) - .5f) * cell_m_ ||
-            p.position.y - ey < origin_.y - cell_m_ * .5f ||
-            p.position.y + ey > origin_.y + (float(height_) - .5f) * cell_m_)
+    const bool same_yaw = a.yaw == b.yaw;
+    const bool turn = !same_yaw && std::abs(std::remainder(b.yaw - a.yaw, 2 * Pi)) > .00001f;
+    const float radius = std::hypot(fp.width_m, fp.depth_m) * .5f;
+    const auto outside = [&](Vec3 center, float ex, float ey) {
+        return center.x - ex < origin_.x - cell_m_ * .5f ||
+               center.x + ex > origin_.x + (float(width_) - .5f) * cell_m_ ||
+               center.y - ey < origin_.y - cell_m_ * .5f ||
+               center.y + ey > origin_.y + (float(height_) - .5f) * cell_m_;
+    };
+    if (turn) {
+        if (outside(a.position, radius, radius) || outside(b.position, radius, radius))
+            return false;
+    } else {
+        const auto extents = [fp](float yaw) {
+            const float cosine = std::abs(std::cos(yaw));
+            const float sine = std::abs(std::sin(yaw));
+            return std::pair{(cosine * fp.depth_m + sine * fp.width_m) * .5f,
+                             (sine * fp.depth_m + cosine * fp.width_m) * .5f};
+        };
+        const auto [start_x, start_y] = extents(a.yaw);
+        if (outside(a.position, start_x, start_y))
+            return false;
+        // A near-equal angle can pass the turn tolerance and still have different extents.
+        const auto [end_x, end_y] = same_yaw ? std::pair{start_x, start_y} : extents(b.yaw);
+        if (outside(b.position, end_x, end_y))
             return false;
     }
     // Enclose the whole swept formation, including the circle used during a turn.
