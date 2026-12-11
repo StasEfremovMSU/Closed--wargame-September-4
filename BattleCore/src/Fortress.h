@@ -5,6 +5,20 @@
 
 namespace battle {
 class LocalMelee;
+struct FortressPassageFile {
+    float offset;
+    float stop{std::numeric_limits<float>::infinity()};
+};
+struct FortressPassageFiles {
+    std::array<FortressPassageFile, 2> lanes;
+    bool two_files;
+    bool Blocked() const {
+        return std::isfinite(lanes[0].stop) && (!two_files || std::isfinite(lanes[1].stop));
+    }
+};
+FortressPassageFiles FindFortressPassageFiles(const World &, const RegimentState &,
+                                            const FortressTransit &, const LocalMelee * = nullptr);
+bool UsesDaykanPassageFiles(const World &, const FortressTransit &);
 inline constexpr Tick FortressAssaultClimbTicks = 30;
 inline constexpr unsigned FortressGateCaptureTicks = 40;
 inline constexpr int SiegeAssaultPriority = PlayerOrderPriority - 1;

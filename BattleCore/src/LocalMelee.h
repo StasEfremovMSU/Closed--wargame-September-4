@@ -41,6 +41,7 @@ class LocalMelee {
                    bool yield_rout = false) const;
     Vec3 ConstrainSharedTranslation(const UnitState &, Vec3 destination) const;
     float BodyRadius(const UnitState &) const;
+    std::vector<std::pair<Vec3, float>> GroundBodiesNear(Vec3, float range, RegimentId excluding) const;
     float MeleeReach(const UnitState &, const UnitState &, float weapon_range) const;
     const UnitState *StrikeTarget(const UnitState &, int32_t team) const;
     bool CanStrike(const UnitState &, const UnitState &, float range) const;

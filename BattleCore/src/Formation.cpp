@@ -1639,12 +1639,121 @@ Pose EscortStation(const World &w, const RegimentState &r, const UnitState &memb
 }
 } // namespace
 
+static float FortressPassageWidth(const World &world, const FortressTransit &transit, Vec3 lateral) {
+    const auto &bounds = world.scenario.siege_segments[transit.segment - 1].bounds;
+    return std::abs(lateral.x) * (bounds.max_x - bounds.min_x) +
+           std::abs(lateral.y) * (bounds.max_y - bounds.min_y);
+}
+
+bool UsesDaykanPassageFiles(const World &world, const FortressTransit &transit) {
+    if (!world.scenario.fortress || !world.scenario.fortress->castle_town ||
+        transit.entry.z != 0.f || transit.exit.z != 0.f)
+        return false;
+    const auto channel = transit.exit - transit.entry;
+    const auto inverse = 1.f / Length(channel);
+    return FortressPassageWidth(world, transit, {-channel.y * inverse, channel.x * inverse, 0.f}) < 4.f;
+}
+
+FortressPassageFiles FindFortressPassageFiles(const World &world, const RegimentState &regiment,
+                                            const FortressTransit &transit, const LocalMelee *contact) {
+    const auto channel = transit.exit - transit.entry;
+    const float length = Length(channel);
+    const auto axis = channel * (1.f / length);
+    const auto lateral = Vec3{-axis.y, axis.x, 0.f};
+    const float width = FortressPassageWidth(world, transit, lateral);
+    const float radius = regiment.formation.body_radius_m;
+    const bool two_files = width >= 4.f * radius + .6f;
+    const float gap = two_files ? radius + .16f : 0.f;
+    FortressPassageFiles files{{FortressPassageFile{-gap}, FortressPassageFile{gap}}, two_files};
+    if (!UsesDaykanPassageFiles(world, transit))
+        return files;
+
+    const auto center = transit.entry + channel * .5f;
+    struct Body { float along, offset, clearance; };
+    std::vector<Body> portal_bodies;
+    const auto collect = [&](Vec3 position, float other_radius) {
+        const auto relative = position - transit.entry;
+        const float along = Dot(relative, axis);
+        const float offset = Dot(relative, lateral);
+        const float clearance = radius + other_radius + .02f;
+        if (along + clearance >= 0.f && along - clearance <= length &&
+            std::abs(offset) <= width * .5f + clearance)
+            portal_bodies.push_back({along, offset, clearance});
+    };
+    const auto measure = [&](const Body &body, FortressPassageFile &file) {
+        const float side = body.offset - file.offset;
+        const float clearance = body.clearance;
+        if (std::abs(side) >= clearance)
+            return;
+        const float reach = std::sqrt(clearance * clearance - side * side);
+        if (body.along + reach >= 0.f && body.along - reach <= length)
+            file.stop = std::min(file.stop, body.along - reach);
+    };
+    if (contact) {
+        for (const auto &[position, other_radius] :
+             contact->GroundBodiesNear(center, length * .5f + width * .5f + radius, regiment.id))
+            collect(position, other_radius);
+    } else {
+        // Order delivery has no per-tick contact index. Inspect each figure once
+        // for the whole portal, independent of how many figures will transit it.
+        for (const auto &unit : world.units) {
+            if (!unit.alive || unit.regiment == regiment.id ||
+                std::abs(unit.pose.position.z - center.z) > 1.8f || IsInTimeCorridor(world, unit.regiment))
+                continue;
+            const auto *owner = FindRegiment(world, unit.regiment);
+            collect(unit.pose.position, owner ? owner->formation.body_radius_m : .25f);
+        }
+    }
+    const auto check_file = [&](FortressPassageFile &file) {
+        for (const auto &body : portal_bodies)
+            measure(body, file);
+    };
+    check_file(files.lanes[0]);
+    if (files.two_files)
+        check_file(files.lanes[1]);
+    if (files.Blocked()) {
+        // Project discs that touch the channel onto offsets of straight files.
+        // Then try the actual terrain sweep for the midpoint of each usable gap.
+        const float jamb = std::max(0.f, width * .5f - radius - .08f);
+        std::vector<std::pair<float, float>> occupied;
+        for (const auto &body : portal_bodies) {
+            const float distance = std::abs(body.along - std::clamp(body.along, 0.f, length));
+            const float reach = std::sqrt(std::max(0.f, body.clearance * body.clearance - distance * distance));
+            occupied.emplace_back(body.offset - reach, body.offset + reach);
+        }
+        std::ranges::sort(occupied);
+        const auto open_file = [&](float from, float to) -> std::optional<FortressPassageFile> {
+            if (to - from <= .02f)
+                return {};
+            const float offset = std::midpoint(from, to);
+            const auto shift = lateral * offset;
+            if (UnitTerrainLimit(world, transit.entry + shift, transit.exit + shift, radius) >= 1.f)
+                return FortressPassageFile{offset};
+            return {};
+        };
+        float open_from = -jamb;
+        for (const auto &[from, to] : occupied) {
+            if (const auto alternate = open_file(open_from, std::min(from, jamb)))
+                return {{*alternate, *alternate}, false};
+            open_from = std::max(open_from, to);
+        }
+        if (const auto alternate = open_file(open_from, jamb))
+            return {{*alternate, *alternate}, false};
+    } else if (files.two_files && (std::isfinite(files.lanes[0].stop) || std::isfinite(files.lanes[1].stop))) {
+        const auto available = files.lanes[std::isfinite(files.lanes[0].stop) ? 1 : 0];
+        return {{available, available}, false};
+    }
+    return files;
+}
+
 static void AdvanceFortressTransit(World &world, RegimentState &regiment, float dt, const LocalMelee *contact) {
     auto &transit = *regiment.fortress_transit;
-    if (std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
+    const bool reserved = std::ranges::any_of(world.regiments, [&](const RegimentState &ally) {
             return ally.team == regiment.team && !ally.units.empty() && ally.fortress_transit &&
                 ally.fortress_transit->segment == transit.segment && ally.fortress_transit->order < transit.order;
-        })) {
+        });
+    const bool daykan_passage = UsesDaykanPassageFiles(world, transit);
+    if (reserved && !daykan_passage) {
         transit.progress_tick = world.tick;
         return;
     }
@@ -1652,16 +1761,16 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     const float length = Length(channel);
     const auto axis = channel * (1.f / length);
     const auto lateral = Vec3{-axis.y, axis.x, 0.f};
-    const auto &bounds = world.scenario.siege_segments[transit.segment - 1].bounds;
-    const float width = std::abs(lateral.x) * (bounds.max_x - bounds.min_x) +
-                        std::abs(lateral.y) * (bounds.max_y - bounds.min_y);
     const float body_radius = regiment.formation.body_radius_m;
-    const float lane_gap = width >= 4.f * body_radius + .6f ? body_radius + .16f : 0.f;
+    const auto files = FindFortressPassageFiles(world, regiment, transit, contact);
+    const float lane_gap = files.two_files ? files.lanes[1].offset : 0.f;
     const float holding_distance = std::max(2.f, body_radius * 4.f + .5f);
     const float headway = body_radius * 2.f + .35f;
     const auto lane_index = [&](float offset) { return lane_gap > 0.f && offset > 0.f ? 1u : 0u; };
-    const auto lane_offset = [&](unsigned index) { return index ? lane_gap : -lane_gap; };
+    const auto lane_offset = [&](unsigned index) { return files.lanes[index].offset; };
     const bool inward_assault = IsInwardAssaultTransit(world, regiment);
+    const bool finish_at_posts = daykan_passage && !inward_assault && regiment.order &&
+        regiment.order->id == transit.order && regiment.order->priority != SiegeAssaultPriority;
     const bool outer_gate = world.scenario.siege_segments[transit.segment - 1].kind == SiegeSegmentKind::OuterGate;
     const bool close_files = inward_assault || outer_gate;
     const auto court = axis.x > .99f && transit.segment == FortressGateSegment(world)
@@ -1807,6 +1916,12 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
                 }
             } else
                 target = from + axis * std::max(0.f, -holding_distance - along);
+            // Treat a file obstruction as a point to approach and wait at. Keep
+            // the absolute destination and do not assign a far-side post early.
+            const float stop = reserved && along < 0.f ? -holding_distance : files.lanes[index].stop;
+            const float advance = Dot(target - transit.entry, axis) - std::max(along, stop);
+            if (advance > 0.f)
+                target = target - axis * advance;
         }
         if (passes_court && !crossed) {
             remaining += Distance(outlet, station);
@@ -1819,7 +1934,9 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         } else
             remaining += crossed ? Distance(from, station) : Distance(exit, station) +
             (in_file ? Distance(from, exit) : length + Distance(from, entry));
-        cleared = cleared && crossed;
+        // An ordinary move finishes at its assigned posts. Assault ingress can
+        // release its files as soon as they leave the gate, to form under fire.
+        cleared = cleared && crossed && (!finish_at_posts || Distance(from, station) <= .15f);
         unit.slot = {target, transit.destination.yaw};
         if (contact && contact->HoldForWindup(unit))
             continue;
@@ -1864,6 +1981,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         regiment.decision_tick = 0;
         return;
     }
+    if (reserved || files.Blocked())
+        transit.progress_tick = world.tick;
     if (remaining < transit.best_remaining_m - .1f) {
         transit.best_remaining_m = remaining;
         transit.progress_tick = world.tick;

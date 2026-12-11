@@ -8,6 +8,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/Terrain.h"
 #include "battle/command/Services.h"
+#include <numeric>
 #include <set>
 
 namespace battle {
@@ -363,8 +364,16 @@ void SetSiegeTestudo(World &world, const RegimentState &regiment, bool covered_a
         ReformRegiment(world, regiment.id, formation);
 }
 
+float TransitMouth(const MarchFortress &fort, bool exterior, Vec3 extents, Vec3 axis, float radius) {
+    // Exterior jambs extend beyond the wooden doors. Line up before the full gatehouse
+    // so the corner files can join without a diagonal leg through its masonry.
+    const float half_passage = exterior ? 2.38f * (fort.wall_half_thickness / .8f)
+                                        : std::abs(Dot(extents, axis));
+    return half_passage + radius + .15f;
+}
+
 std::optional<FortressTransit> FindTransit(const World &world, const RegimentState &regiment, Pose goal,
-                                           uint32_t required_segment = 0) {
+                                           uint32_t required_segment = 0, bool *wait_for_passage = nullptr) {
     const auto &fort = world.scenario.fortress;
     if (!fort || !FootRegiment(world, regiment) || regiment.wall_detachment ||
         std::abs(goal.position.z - fort->center.z) > .25f ||
@@ -375,6 +384,7 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
     const float radius = regiment.formation.body_radius_m;
     const auto posts = BuildFormationSlots(regiment.formation, goal, uint32_t(regiment.slots.size()));
     float best_distance = std::numeric_limits<float>::max();
+    bool best_blocked = false;
     std::optional<FortressTransit> best;
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if ((required_segment && id != required_segment) || SiegeSegmentIntact(world, id))
@@ -392,11 +402,7 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
             continue;
         const bool enters = exterior ? Dot(goal.position - center, side.inward) > 0.f : inward;
         const Vec3 axis = side.inward * (enters ? 1.f : -1.f);
-        // Exterior jambs extend beyond the wooden doors. Line up before the full gatehouse
-        // so the corner files can join without a diagonal leg through its masonry.
-        const float half_passage = exterior ? 2.38f * (fort->wall_half_thickness / .8f)
-                                            : std::abs(Dot(extents, axis));
-        const float mouth = half_passage + radius + .15f;
+        const float mouth = TransitMouth(*fort, exterior, extents, axis, radius);
         const Vec3 entry = center - axis * mouth;
         const Vec3 exit = center + axis * mouth;
         if (Dot(regiment.pose.position - entry, axis) > .05f ||
@@ -416,7 +422,7 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
             }
         }
         const float distance = Distance(regiment.pose.position, entry) + Distance(exit, goal.position);
-        if (distance >= best_distance || std::ranges::any_of(posts, [&](Pose post) {
+        if ((best && !best_blocked && distance >= best_distance) || std::ranges::any_of(posts, [&](Pose post) {
                 if (const auto &field = world.scenario.field_bounds;
                     field && (std::abs(post.position.x) + radius > field->half_width_m ||
                               std::abs(post.position.y) + radius > field->half_height_m))
@@ -426,9 +432,16 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
                         (fan_out == exit || UnitTerrainLimit(world, fan_out, post.position, radius) < 1.f));
             }))
             continue;
+        const FortressTransit candidate{.segment = id, .entry = entry, .exit = exit, .destination = goal};
+        const bool blocked = wait_for_passage && FindFortressPassageFiles(world, regiment, candidate).Blocked();
+        if (best && std::pair{blocked, distance} >= std::pair{best_blocked, best_distance})
+            continue;
         best_distance = distance;
-        best = FortressTransit{.segment = id, .entry = entry, .exit = exit, .destination = goal};
+        best_blocked = blocked;
+        best = candidate;
     }
+    if (wait_for_passage)
+        *wait_for_passage = best_blocked;
     return best;
 }
 
@@ -1088,6 +1101,59 @@ PathResult FindFortressTransitRoute(const World &world, const RegimentState &reg
     return path;
 }
 
+namespace {
+class NavigationAroundPortals : public NavigationService {
+public:
+    NavigationAroundPortals(const NavigationService &navigation, std::span<const FormationBlock> portals)
+        : navigation_(navigation), portals_(portals) {}
+    PathResult FindPath(const PathRequest &request) const override {
+        std::vector<FormationBlock> occupied(request.occupied.begin(), request.occupied.end());
+        occupied.insert(occupied.end(), portals_.begin(), portals_.end());
+        auto detour = request;
+        detour.occupied = occupied;
+        auto route = navigation_.FindPath(detour);
+        auto from = request.start;
+        for (const auto waypoint : route.waypoints) {
+            if (std::ranges::any_of(portals_, [&](const auto &portal) {
+                    return SweepLimit(from, waypoint, request.footprint, portal.pose, portal.footprint) < 1.f;
+                }))
+                return {Status::NoPath, {}};
+            from = waypoint;
+        }
+        return route;
+    }
+
+private:
+    const NavigationService &navigation_;
+    std::span<const FormationBlock> portals_;
+};
+
+bool InspectAlternateOpenings(const World &world, const RegimentState &regiment, uint32_t blocked_portal,
+                              std::vector<FormationBlock> &occupied) {
+    const auto &fort = *world.scenario.fortress;
+    const auto &sections = world.scenario.siege_segments;
+    const bool outer = sections[blocked_portal - 1].kind == SiegeSegmentKind::OuterGate;
+    bool clear = false;
+    for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+        const auto &section = sections[id - 1];
+        if (SiegeSegmentIntact(world, id) || (section.kind == SiegeSegmentKind::OuterGate) != outer)
+            continue;
+        const auto &box = section.bounds;
+        const Vec3 center{std::midpoint(box.min_x, box.max_x), std::midpoint(box.min_y, box.max_y), fort.center.z};
+        const Vec3 extents{center.x - box.min_x, center.y - box.min_y};
+        const auto side = outer ? ForOuterGate(fort, box, center) : ForSide(fort, center);
+        const auto offset = side.inward * TransitMouth(fort, outer, extents, side.inward,
+                                                     regiment.formation.body_radius_m);
+        const FortressTransit transit{.segment = id, .entry = center - offset, .exit = center + offset};
+        if (id == blocked_portal || FindFortressPassageFiles(world, regiment, transit).Blocked())
+            occupied.push_back({{center, 0.f}, {box.max_y - box.min_y, box.max_x - box.min_x}});
+        else
+            clear = true;
+    }
+    return clear;
+}
+} // namespace
+
 bool UpdateFortressTransit(World &world, RegimentState &regiment, const NavigationService *new_order_navigation) {
     const auto &order = regiment.order;
     if (!order || order->status != OrderStatus::Active || order->type != OrderType::MoveTo ||
@@ -1103,12 +1169,31 @@ bool UpdateFortressTransit(World &world, RegimentState &regiment, const Navigati
         return false;
     const auto heading = order->point - regiment.pose.position;
     const Pose goal{order->point, order->facing.value_or(std::atan2(heading.y, heading.x))};
-    auto transit = FindTransit(world, regiment, goal);
+    bool wait_for_passage = false;
+    auto transit = FindTransit(world, regiment, goal, 0, &wait_for_passage);
     if (!transit)
         return false;
-    if (order->priority != SiegeAssaultPriority &&
-        FindFormationRoute(*new_order_navigation, world, regiment, goal).status == Status::Ok)
-        return false;
+    if (order->priority != SiegeAssaultPriority) {
+        if (!UsesDaykanPassageFiles(world, *transit)) {
+            if (FindFormationRoute(*new_order_navigation, world, regiment, goal).status == Status::Ok)
+                return false;
+        } else if (wait_for_passage) {
+            std::vector<FormationBlock> occupied;
+            if (InspectAlternateOpenings(world, regiment, transit->segment, occupied)) {
+                const NavigationAroundPortals detour(*new_order_navigation, occupied);
+                auto route = FindFormationRoute(detour, world, regiment, goal);
+                if (route.status == Status::Ok && !route.waypoints.empty()) {
+                    regiment.route = std::move(route.waypoints);
+                    regiment.waypoint = 0;
+                    regiment.ai_action = OrderType::MoveTo;
+                    regiment.ai_target = {};
+                    regiment.march_lane.reset();
+                    regiment.order->maneuver_group = 0;
+                    return false;
+                }
+            }
+        }
+    }
     transit->order = order->id;
     transit->progress_tick = world.tick;
     transit->best_remaining_m = std::numeric_limits<float>::max();

@@ -48,4 +48,7 @@ struct DaykanGraph {
 // Stock Eastern Daykan. The second view opens only the western outer gate.
 DaykanGraph BuildDaykanFortressGraph();
 
+// A negative result leaves the decision to exact navigation, including custom geometry.
+bool DaykanGroundDisconnected(const World &, Vec3 start, Vec3 goal);
+
 } // namespace battle

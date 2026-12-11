@@ -61,16 +61,18 @@ bool Inside(const DaykanGraphArea &area, Vec3 point) {
 // homogeneous occupancy. Adjacent cells share a side, so a corner touch joins nothing.
 class GroundRegions {
 public:
-    explicit GroundRegions(const World &world, DaykanGraph &graph)
-        : xs_{-Field.HalfWidth(), Field.HalfWidth()}, ys_{-Field.HalfHeight(), Field.HalfHeight()} {
+    explicit GroundRegions(const World &world, DaykanGraph &graph, float clearance = GroundClearance,
+                           float margin = 0.f)
+        : xs_{-Field.HalfWidth() - margin, Field.HalfWidth() + margin},
+          ys_{-Field.HalfHeight() - margin, Field.HalfHeight() + margin} {
         std::vector<Obstacle> blocked;
         for (auto box : world.scenario.obstacles) {
             if (!TerrainBlocksMovement(box))
                 continue;
-            box.min_x = std::max(xs_.front(), box.min_x - GroundClearance);
-            box.max_x = std::min(xs_[1], box.max_x + GroundClearance);
-            box.min_y = std::max(ys_.front(), box.min_y - GroundClearance);
-            box.max_y = std::min(ys_[1], box.max_y + GroundClearance);
+            box.min_x = std::max(xs_.front(), box.min_x - clearance);
+            box.max_x = std::min(xs_[1], box.max_x + clearance);
+            box.min_y = std::max(ys_.front(), box.min_y - clearance);
+            box.max_y = std::min(ys_[1], box.max_y + clearance);
             if (box.min_x >= box.max_x || box.min_y >= box.max_y)
                 continue;
             blocked.push_back(box);
@@ -393,6 +395,72 @@ void AppendDeckLinks(DaykanGraph &graph, const World &world, const GroundRegions
     }
 }
 } // namespace
+
+bool DaykanGroundDisconnected(const World &world, Vec3 start, Vec3 goal) {
+    const auto &scenario = world.scenario;
+    if (!scenario.fortress || !scenario.fortress->castle_town || start.z != 0.f || goal.z != 0.f ||
+        !std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(goal.x) || !std::isfinite(goal.y))
+        return false;
+
+    struct StockGeometry {
+        MarchFortress fort = MarchFortressLayout(Field, Terrain);
+        std::vector<SiegeSegmentSpec> sections = MarchFortressSegments(fort);
+        std::vector<Obstacle> barriers = MarchObstacles(Terrain, Field);
+        std::vector<size_t> barrier_sections;
+
+        StockGeometry() {
+            for (const auto &barrier : barriers) {
+                const auto part = std::ranges::find(sections, barrier, &SiegeSegmentSpec::bounds);
+                barrier_sections.push_back(size_t(part - sections.begin()));
+            }
+        }
+    };
+    static const StockGeometry stock;
+    if (*scenario.fortress != stock.fort || world.siege_segments.size() != stock.sections.size() ||
+        !std::ranges::equal(scenario.siege_segments, stock.sections, [](const auto &a, const auto &b) {
+            return a.kind == b.kind && a.bounds == b.bounds;
+        }))
+        return false;
+
+    // Validate the active obstacle list as well as the damage bits. Mission variants
+    // can supply different collision even when their architectural layout is stock.
+    auto active = scenario.obstacles.begin();
+    const auto next_barrier = [&] {
+        active = std::find_if(active, scenario.obstacles.end(), TerrainBlocksMovement);
+    };
+    next_barrier();
+    for (size_t i = 0; i < stock.barriers.size(); ++i) {
+        const auto section = stock.barrier_sections[i];
+        if (section < stock.sections.size() && !world.siege_segments[section].remaining_hits)
+            continue;
+        if (active == scenario.obstacles.end() || *active != stock.barriers[i])
+            return false;
+        ++active;
+        next_barrier();
+    }
+    if (active != scenario.obstacles.end())
+        return false;
+
+    // A compact rectangular arrangement uses point clearance, so a connected
+    // result still needs the formation's exact path search. All live openings
+    // contribute together, including adjacent wall bays that share a new route.
+    struct Topology {
+        std::vector<bool> intact;
+        std::optional<GroundRegions> regions;
+    };
+    thread_local Topology topology;
+    if (!topology.regions || !std::ranges::equal(topology.intact, world.siege_segments, std::ranges::equal_to{},
+                           std::identity{}, [](const auto &part) { return part.remaining_hits != 0; })) {
+        DaykanGraph graph;
+        topology.regions.emplace(world, graph, 0.f, 1.f);
+        topology.intact.assign(stock.sections.size(), false);
+        for (size_t i = 0; i < topology.intact.size(); ++i)
+            topology.intact[i] = world.siege_segments[i].remaining_hits != 0;
+    }
+    const auto origin = topology.regions->At(start);
+    const auto destination = topology.regions->At(goal);
+    return origin != NoNode && destination != NoNode && origin != destination;
+}
 
 DaykanGraph BuildDaykanFortressGraph() {
     World world;

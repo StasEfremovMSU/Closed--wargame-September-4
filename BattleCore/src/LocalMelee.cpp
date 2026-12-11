@@ -462,6 +462,18 @@ float LocalMelee::BodyRadius(const UnitState &unit) const {
     return radii_[UnitIndex(unit)];
 }
 
+std::vector<std::pair<Vec3, float>> LocalMelee::GroundBodiesNear(Vec3 point, float range,
+                                                               RegimentId excluding) const {
+    Neighbors(point, range + max_radius_, {}, false);
+    std::vector<std::pair<Vec3, float>> bodies;
+    for (const auto i : nearby_) {
+        const auto &unit = world_.units[i];
+        if (unit.alive && unit.regiment != excluding && std::abs(unit.pose.position.z - point.z) <= 1.8f)
+            bodies.emplace_back(unit.pose.position, radii_[i]);
+    }
+    return bodies;
+}
+
 float MeleeStrikeDistance(const World &world, const UnitState &first, const UnitState &second) {
     const auto *rider = &first;
     const auto *grounded = &second;

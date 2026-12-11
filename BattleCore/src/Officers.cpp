@@ -1,5 +1,6 @@
 #include "battle/Officers.h"
 #include "battle/Combat.h"
+#include "battle/DaykanGraph.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
@@ -1364,8 +1365,14 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 const bool face_travel = w.scenario.rules.regiment_tactics &&
                     (r.panic || (lead && lead->troop == UnitTroop::Mounted)) &&
                     (d.action == OrderType::MoveTo || IsWithdrawing(d.action));
-                d.path = nav.FindPath({.start = r.pose, .goal = d.point, .footprint = Footprint(r),
-                                       .face_travel = face_travel});
+                const auto footprint = Footprint(r);
+                if (active && d.action == OrderType::MoveTo && !r.flight_capable && !r.wall_detachment &&
+                    footprint.width_m > 0.f && footprint.depth_m > 0.f &&
+                    DaykanGroundDisconnected(w, r.pose.position, d.point))
+                    d.path = {Status::NoPath, {}};
+                else
+                    d.path = nav.FindPath({.start = r.pose, .goal = d.point, .footprint = footprint,
+                                           .face_travel = face_travel});
                 if (d.path.status == Status::NoPath && w.scenario.rules.meeting_engagement &&
                     active && d.action == OrderType::MoveTo && !resolved.player_direct &&
                     r.march_lane && r.march_lane->recovery_attempts == MarchLane::MaxAttempts)

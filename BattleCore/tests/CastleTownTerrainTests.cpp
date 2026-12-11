@@ -15,6 +15,16 @@ GridNavigationService CastleNavigation(const std::vector<Obstacle> &areas) {
     return GridNavigationService(areas, 1.f, 361, 261, {-180.f, -130.f, 0.f});
 }
 
+struct CountedNavigation : NavigationService {
+    explicit CountedNavigation(const World &world) : grid(CastleNavigation(world.scenario.obstacles)) {}
+    PathResult FindPath(const PathRequest &request) const override {
+        ++searches;
+        return grid.FindPath(request);
+    }
+    GridNavigationService grid;
+    mutable unsigned searches{};
+};
+
 Scenario SiegeApproach(Pose pose, Pose sentry_pose, bool testudo) {
     Scenario scenario;
     scenario.fortress = MarchFortressLayout(Field, Terrain);
@@ -50,6 +60,153 @@ Scenario SiegeApproach(Pose pose, Pose sentry_pose, bool testudo) {
     }
     return scenario;
 }
+}
+
+TEST_CASE("navigation.daykan a closed curtain rejects a ground route without a grid search") {
+    auto created = CreateWorld(SiegeApproach({{-30, 75, 0}, -.5f * Pi}, {{5, -38, 0}, 0}, false), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &company = *FindRegiment(world, {1});
+    const Pose town{{-30, 57, 0}, -.5f * Pi};
+    CountedNavigation closed(world);
+    CHECK(FindFormationRoute(closed, world, company, town).status == Status::NoPath);
+    CHECK(closed.searches == 0);
+    CHECK(FindFormationRoute(closed, world, company, {{-30, 70, 0}, -.5f * Pi}).status == Status::Ok);
+    CHECK(closed.searches > 0);
+
+    // Stock architecture alone is insufficient to identify a scenario's terrain.
+    auto custom = world;
+    const auto north = SiegeSegmentAt(world, {-30, 65, 0});
+    REQUIRE(north != 0);
+    REQUIRE(std::erase(custom.scenario.obstacles, custom.scenario.siege_segments[north - 1].bounds) == 1);
+    CountedNavigation custom_navigation(custom);
+    CHECK(FindFormationRoute(custom_navigation, custom, *FindRegiment(custom, {1}), town).status == Status::Ok);
+    CHECK(custom_navigation.searches > 0);
+
+    // The north gate is an alternate to the still-closed west gate.
+    REQUIRE(DamageSiegeSegment(world, north, {2}, SiegeGateHits));
+    CHECK(SiegeSegmentIntact(world, FortressOuterGateSegment(world)));
+    CountedNavigation alternative(world);
+    CHECK(FindFormationRoute(alternative, world, company, town).status == Status::Ok);
+    CHECK(alternative.searches > 0);
+}
+
+TEST_CASE("fortress.daykan the same move waits at an occupied gateway and resumes when the files open") {
+    const Pose approach{{-61.f, -20.f, 0.f}, 0.f};
+    const Pose destination{{-41.f, -20.f, 0.f}, 0.f};
+    auto scenario = SiegeApproach(approach, {{-45.f, -20.f, 0.f}, 0.f}, false);
+    scenario.regiments[0].formation.columns = 1;
+    scenario.regiments[1].team = 1;
+    scenario.units.resize(2);
+    scenario.units[1].pose = approach;
+    for (unsigned i = 0; i < 3; ++i) {
+        auto blocker = scenario.units.front();
+        blocker.id = {scenario.units.size() + 1};
+        blocker.pose.position.x += float(i + 1);
+        scenario.units.push_back(blocker);
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, SiegeGateHits));
+    const auto blockers = std::array{UnitId{1}, UnitId{3}, UnitId{4}, UnitId{5}};
+    const auto block_passage = [&] {
+        for (size_t i = 0; i < blockers.size(); ++i) {
+            auto &unit = *FindUnit(world, blockers[i]);
+            unit.pose.position = {-50.f, -21.14f + .76f * float(i), 0.f};
+            unit.control = ControlMode::PlayerControlled;
+        }
+    };
+    auto &company = *FindRegiment(world, {1});
+    company.order = Order{.id = {19}, .recipient = company.id, .type = OrderType::MoveTo,
+        .priority = PlayerOrderPriority, .point = destination.position,
+        .status = OrderStatus::Active, .facing = destination.yaw};
+    auto navigation = CastleNavigation(world.scenario.obstacles);
+    const auto &soldier = *FindUnit(world, {2});
+    SUBCASE("the passage is occupied when the order arrives") {
+        block_passage();
+        REQUIRE(UpdateFortressTransit(world, company, &navigation));
+    }
+    SUBCASE("the passage becomes occupied during the same order") {
+        REQUIRE(UpdateFortressTransit(world, company, &navigation));
+        for (unsigned i = 0; i < 15; ++i) {
+            ++world.tick;
+            AdvanceFormations(world, .05f);
+        }
+        block_passage();
+    }
+    for (unsigned i = 0; i < 500; ++i) {
+        ++world.tick;
+        AdvanceFormations(world, .05f);
+    }
+    CHECK(soldier.pose.position.x > -52.f);
+    CHECK(soldier.pose.position.x < -50.f);
+    CHECK(company.order->status == OrderStatus::Active);
+    REQUIRE(company.fortress_transit);
+
+    // An offset living ally, a corpse and a figure on the roof leave a usable file.
+    FindUnit(world, blockers[0])->pose.position.y = -21.3f;
+    FindUnit(world, blockers[1])->alive = false;
+    FindUnit(world, blockers[2])->pose.position.z = 7.2f;
+    FindUnit(world, blockers[3])->pose.position.x = -44.f;
+    for (unsigned i = 0; i < 500 && company.fortress_transit; ++i) {
+        ++world.tick;
+        AdvanceFormations(world, .05f);
+    }
+    CHECK(company.order->id == OrderId{19});
+    CHECK_FALSE(company.fortress_transit);
+    CHECK(Distance(soldier.pose.position, destination.position) <= .15f);
+    CHECK(company.pose == destination);
+}
+
+TEST_CASE("fortress.daykan an occupied west gate allows a clear north detour") {
+    const Pose approach{{-61.f, -20.f, 0.f}, 0.f};
+    const Pose destination{{-41.f, -20.f, 0.f}, 0.f};
+    auto scenario = SiegeApproach(approach, {{-45.f, -20.f, 0.f}, 0.f}, false);
+    scenario.regiments[0].formation.columns = 1;
+    scenario.regiments[1].team = 1;
+    scenario.units.resize(2);
+    scenario.units[1].pose = approach;
+    for (unsigned i = 0; i < 7; ++i) {
+        auto blocker = scenario.units.front();
+        blocker.id = {scenario.units.size() + 1};
+        blocker.pose.position = {-45.f, -17.f + float(i), 0.f};
+        scenario.units.push_back(blocker);
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    const auto west = FortressOuterGateSegment(world);
+    const auto north = SiegeSegmentAt(world, {-30.f, 65.f, 0.f});
+    REQUIRE(DamageSiegeSegment(world, west, {2}, SiegeGateHits));
+    REQUIRE(DamageSiegeSegment(world, north, {2}, SiegeGateHits));
+    const auto ids = std::array{UnitId{1}, UnitId{3}, UnitId{4}, UnitId{5},
+                                UnitId{6}, UnitId{7}, UnitId{8}, UnitId{9}};
+    for (size_t i = 0; i < 4; ++i)
+        FindUnit(world, ids[i])->pose.position = {-50.f, -21.14f + .76f * float(i), 0.f};
+    auto &company = *FindRegiment(world, {1});
+    company.order = Order{.id = {19}, .recipient = company.id, .type = OrderType::MoveTo,
+        .priority = PlayerOrderPriority, .point = destination.position,
+        .status = OrderStatus::Active, .facing = destination.yaw};
+    CountedNavigation navigation(world);
+    SUBCASE("the north gateway is open to traffic") {
+        CHECK_FALSE(UpdateFortressTransit(world, company, &navigation));
+        CHECK(navigation.searches > 0);
+        REQUIRE_FALSE(company.route.empty());
+        CHECK(company.route.back() == destination);
+        CHECK(std::ranges::any_of(company.route, [](Pose waypoint) { return waypoint.position.y > 64.65f; }));
+    }
+    SUBCASE("both gateways are occupied") {
+        for (size_t i = 0; i < 4; ++i)
+            FindUnit(world, ids[i + 4])->pose.position = {-31.14f + .76f * float(i), 65.f, 0.f};
+        CHECK(UpdateFortressTransit(world, company, &navigation));
+        CHECK(navigation.searches == 0);
+        REQUIRE(company.fortress_transit);
+        CHECK(company.fortress_transit->segment == west);
+    }
 }
 
 TEST_CASE("fortress.daykan north-only breach opens the northern infantry route and unlocks the inner stage") {

@@ -1,4 +1,5 @@
 #include "battle/Navigation.h"
+#include "battle/DaykanGraph.h"
 #include "CavalryTuning.h"
 #include "battle/FortressEquipment.h"
 #include "battle/Formation.h"
@@ -800,10 +801,13 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
                              bool preserve_facing, bool ram_escort, bool ground_march) {
     if (HighFlight(moving))
         return FindFlightRoute(world, moving, point, facing, preserve_facing);
+    const auto footprint = Footprint(moving);
+    if (!moving.wall_detachment && footprint.width_m > 0.f && footprint.depth_m > 0.f &&
+        DaykanGroundDisconnected(world, moving.pose.position, point))
+        return {Status::NoPath, {}};
     auto occupied = FormationBlocks(world, moving.id, {}, {}, ram_escort || RamHasTravelPriority(world, moving.id),
                                     ground_march ? &moving : nullptr);
     AddRedoubtApproachBarriers(world.scenario.obstacles, moving.pose.position, point, occupied);
-    const auto footprint = Footprint(moving);
     const auto slope = HillConstraint(world, moving);
     const auto *lead = moving.units.empty() ? nullptr : FindUnit(world, moving.units.front());
     const bool face_travel = world.scenario.rules.regiment_tactics && !preserve_facing &&
