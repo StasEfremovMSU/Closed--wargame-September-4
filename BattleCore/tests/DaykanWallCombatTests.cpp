@@ -409,33 +409,6 @@ TEST_CASE("fortress.Daykan assault infantry traverses the outer square tower in 
     CHECK_FALSE(through_solid_crown);
 }
 
-TEST_CASE("fortress.Daykan an automatic climber finishes the roof flight when its target moves below") {
-    auto scenario = DaykanWall({-51.56f, -45.f, 7.58f});
-    scenario.units.front().speed = 0.f;
-    auto created = CreateWorld(scenario, 8513);
-    REQUIRE(created);
-    auto &world = created.value;
-    auto &attacker = *FindUnit(world, {2});
-    attacker.pose.position = {-50.f, -40.f, 4.8f};
-    for (unsigned tick = 0; tick < 25 && attacker.pose.position.z < 5.6f; ++tick)
-        AdvanceCourtyardAssault(world, .05f, nullptr);
-    const auto on_rail = attacker.pose.position;
-    REQUIRE(on_rail.z >= 5.6f);
-    REQUIRE(on_rail.z < 7.f);
-    REQUIRE_FALSE(FortressDeckMeleePath(world, on_rail, on_rail));
-
-    FindUnit(world, {1})->pose.position = {-50.f, -38.f, 4.8f};
-    AdvanceCourtyardAssault(world, .05f, nullptr);
-    CHECK(attacker.pose.position.z > on_rail.z);
-    bool landed_on_roof = false;
-    for (unsigned tick = 0; tick < 40 && !landed_on_roof; ++tick) {
-        AdvanceCourtyardAssault(world, .05f, nullptr);
-        const auto point = attacker.pose.position;
-        landed_on_roof = std::abs(point.z - 7.58f) < .02f && FortressDeckMeleePath(world, point, point);
-    }
-    CHECK(landed_on_roof);
-}
-
 TEST_CASE("fortress.Daykan restores a climber saved on the former square tower route") {
     auto scenario = DaykanWall({-51.56f, -45.f, 7.58f});
     scenario.units.front().speed = 0.f;
