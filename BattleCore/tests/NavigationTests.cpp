@@ -178,6 +178,13 @@ TEST_CASE("navigation.static_obstacle_index_keeps_unbounded_and_oversized_barrie
     }
     CHECK(GridNavigationService(terrain).CanTraverse(from, to, {1, 1}));
 }
+TEST_CASE("navigation.a_blocked_turn_short_circuits_before_inverted_bounds") {
+    std::vector<Obstacle> terrain{{-1, -1, 1, 1}, {.2f, -2, -.2f, 2}};
+    for (int i = 0; i < 16; ++i)
+        terrain.push_back({50.f + i, 50, 50.5f + i, 51});
+    const GridNavigationService navigation(terrain);
+    CHECK_FALSE(navigation.CanTraverse({{}, 0}, {{}, Pi / 2}, {1, 1}));
+}
 TEST_CASE("navigation.motion_does_not_cross_wall") {
     auto s = test::Duel();
     s.regiments.resize(1);

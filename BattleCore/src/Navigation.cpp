@@ -813,7 +813,8 @@ GridNavigationService::GridNavigationService(std::vector<Obstacle> obstacles, fl
         else
             exceptional_obstacles_.push_back(i);
     }
-    if (!indexed_obstacles_.empty())
+    // Exceptional bounds need the original short-circuit order, including for turns.
+    if (exceptional_obstacles_.empty() && !indexed_obstacles_.empty())
         BuildObstacleNode(0, indexed_obstacles_.size());
 }
 
@@ -895,15 +896,11 @@ bool GridNavigationService::CanTraverse(Pose a, Pose b, FormationFootprint fp,
         }
         return !(SweepLimit(a, b, fp, box, size) < .99999f || RectanglesOverlap(b, fp, box, size));
     };
-    if (obstacle_nodes_.empty() && exceptional_obstacles_.empty()) {
+    if (obstacle_nodes_.empty()) {
         for (const auto &obstacle : obstacles_)
             if (TerrainBlocksMovement(obstacle) && !clear(obstacle))
                 return false;
     } else {
-        // Unordered or non-finite bounds cannot safely be combined with a subtree.
-        for (auto index : exceptional_obstacles_)
-            if (!clear(obstacles_[index]))
-                return false;
         for (size_t i = 0; i < obstacle_nodes_.size();) {
             const auto &node = obstacle_nodes_[i];
             if (disjoint(node)) {
