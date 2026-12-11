@@ -126,6 +126,58 @@ TEST_CASE("navigation.a_disconnected_search_does_not_hide_routes_on_this_or_a_ch
     REQUIRE_FALSE(across.waypoints.empty());
     CHECK(across.waypoints.back().position == far.goal);
 }
+TEST_CASE("navigation.static_obstacle_index_preserves_sweeps_and_route") {
+    const Obstacle barrier{-.4f, -2.f, .4f, 2.f};
+    const GridNavigationService reference({barrier}, 1, 41, 41, {-20, -20, 0});
+    std::vector<Obstacle> terrain{barrier};
+    for (int i = 0; i < 32; ++i) {
+        const float y = i - 16.f;
+        terrain.push_back({17, y, 18, y + .5f});
+        terrain.push_back({-18, y, -17, y + .5f});
+    }
+    terrain.push_back({-9, -9, 9, 9, true, TerrainFeature::Bridge});
+    const GridNavigationService indexed(terrain, 1, 41, 41, {-20, -20, 0});
+    const PathRequest request{.start = {{9.1f, -.2f, 0}, .22f}, .goal = {-9.2f, .3f, 0},
+                              .footprint = {2.f, 2.f}, .arrival_yaw = .4f, .face_travel = true};
+    const auto expected = reference.FindPath(request);
+    REQUIRE(expected.status == Status::Ok);
+    const auto actual = indexed.FindPath(request);
+    CHECK(actual.status == expected.status);
+    CHECK(actual.waypoints == expected.waypoints);
+    CHECK_FALSE(indexed.CanTraverse({{-8, 0, 0}, 0}, {{8, 0, 0}, 0}, {1, 1}));
+    const Pose turning{{3, 0, 0}, 0};
+    CHECK_FALSE(indexed.CanTraverse(turning, {turning.position, Pi / 2}, {1, 6}));
+    CHECK(indexed.CanTraverse({{19.f, 0, 0}, 0}, {{20, 0, 0}, 0}, {1, 1}));
+    CHECK_FALSE(indexed.CanTraverse({{19.f, 0, 0}, 0}, {{20.001f, 0, 0}, 0}, {1, 1}));
+
+    const std::array<FormationBlock, 1> occupied{{{{{4, 5, 0}, 0}, {2, 2}}}};
+    CHECK(indexed.CanTraverse({{-8, 5, 0}, 0}, {{8, 5, 0}, 0}, {1, 1}));
+    CHECK_FALSE(indexed.CanTraverse({{-8, 5, 0}, 0}, {{8, 5, 0}, 0}, {1, 1}, occupied));
+}
+
+TEST_CASE("navigation.static_obstacle_index_keeps_unbounded_and_oversized_barriers") {
+    const float infinity = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array<Obstacle, 4> exceptions{{
+        {-1, -10000, 1, 10000},
+        {-1, -infinity, 1, infinity},
+        {nan, -2, 1, 2},
+        {.2f, -2, -.2f, 2},
+    }};
+    std::vector<Obstacle> terrain;
+    for (int i = 0; i < 64; ++i)
+        terrain.push_back({50.f + i, 50, 50.5f + i, 51});
+    const Pose from{{-8, 0, 0}, 0};
+    const Pose to{{8, 0, 0}, 0};
+    for (auto obstacle : exceptions) {
+        terrain.push_back(obstacle);
+        const GridNavigationService reference({obstacle});
+        const GridNavigationService indexed(terrain);
+        CHECK(indexed.CanTraverse(from, to, {1, 1}) == reference.CanTraverse(from, to, {1, 1}));
+        terrain.pop_back();
+    }
+    CHECK(GridNavigationService(terrain).CanTraverse(from, to, {1, 1}));
+}
 TEST_CASE("navigation.motion_does_not_cross_wall") {
     auto s = test::Duel();
     s.regiments.resize(1);

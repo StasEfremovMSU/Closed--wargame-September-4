@@ -40,17 +40,25 @@ struct NavigationGridGeometry {
     Vec3 origin{};
 };
 class GridNavigationService : public NavigationService {
+    struct ObstacleNode {
+        float min_x, min_y, max_x, max_y;
+        size_t first, count, after_subtree;
+    };
+
     std::vector<Obstacle> obstacles_;
+    std::vector<size_t> indexed_obstacles_;
+    std::vector<size_t> exceptional_obstacles_;
+    std::vector<ObstacleNode> obstacle_nodes_;
     float cell_m_;
     uint32_t width_, height_;
     Vec3 origin_;
 
+    void BuildObstacleNode(size_t first, size_t count);
+
   public:
     explicit GridNavigationService(std::vector<Obstacle> obstacles = {}, float cell_m = 2,
                                    uint32_t width = 256, uint32_t height = 256,
-                                   Vec3 origin = {-256, -256, 0})
-        : obstacles_(std::move(obstacles)), cell_m_(cell_m), width_(width), height_(height),
-          origin_(origin) {}
+                                   Vec3 origin = {-256, -256, 0});
     NavigationGridGeometry Geometry() const { return {cell_m_, width_, height_, origin_}; }
     bool CanTraverse(Pose from, Pose to, FormationFootprint,
                      std::span<const FormationBlock> occupied = {}) const;

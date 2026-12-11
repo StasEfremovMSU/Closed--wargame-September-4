@@ -796,6 +796,60 @@ PathResult FlatNavigationService::FindPath(const PathRequest &request) const {
     return {Status::Ok, {approach, arrival}};
 }
 
+GridNavigationService::GridNavigationService(std::vector<Obstacle> obstacles, float cell_m,
+                                             uint32_t width, uint32_t height, Vec3 origin)
+    : obstacles_(std::move(obstacles)), cell_m_(cell_m), width_(width), height_(height), origin_(origin) {
+    constexpr size_t LinearScanLimit = 8;
+    if (obstacles_.size() <= LinearScanLimit)
+        return;
+    for (size_t i = 0; i < obstacles_.size(); ++i) {
+        const auto &box = obstacles_[i];
+        if (!TerrainBlocksMovement(box))
+            continue;
+        if (std::isfinite(box.min_x) && std::isfinite(box.min_y) &&
+            std::isfinite(box.max_x) && std::isfinite(box.max_y) &&
+            box.min_x <= box.max_x && box.min_y <= box.max_y)
+            indexed_obstacles_.push_back(i);
+        else
+            exceptional_obstacles_.push_back(i);
+    }
+    if (!indexed_obstacles_.empty())
+        BuildObstacleNode(0, indexed_obstacles_.size());
+}
+
+void GridNavigationService::BuildObstacleNode(size_t first, size_t count) {
+    const auto &box = obstacles_[indexed_obstacles_[first]];
+    ObstacleNode node{box.min_x, box.min_y, box.max_x, box.max_y, first, count, 0};
+    const auto begin = indexed_obstacles_.begin() + first;
+    const auto end = begin + count;
+    for (auto index : std::span{indexed_obstacles_}.subspan(first + 1, count - 1)) {
+        const auto &other = obstacles_[index];
+        node.min_x = std::min(node.min_x, other.min_x);
+        node.min_y = std::min(node.min_y, other.min_y);
+        node.max_x = std::max(node.max_x, other.max_x);
+        node.max_y = std::max(node.max_y, other.max_y);
+    }
+
+    // Preorder layout allows a query to skip an entire disjoint subtree in one step.
+    const size_t node_index = obstacle_nodes_.size();
+    obstacle_nodes_.push_back(node);
+    constexpr size_t LeafSize = 4;
+    if (count > LeafSize) {
+        const bool split_x = double(node.max_x) - node.min_x >= double(node.max_y) - node.min_y;
+        const auto center = [&](size_t index) {
+            const auto &area = obstacles_[index];
+            return split_x ? double(area.min_x) + area.max_x : double(area.min_y) + area.max_y;
+        };
+        const size_t left_count = count / 2;
+        std::nth_element(begin, begin + left_count, end,
+                         [&](size_t a, size_t b) { return center(a) < center(b); });
+        obstacle_nodes_[node_index].count = 0;
+        BuildObstacleNode(first, left_count);
+        BuildObstacleNode(first + left_count, count - left_count);
+    }
+    obstacle_nodes_[node_index].after_subtree = obstacle_nodes_.size();
+}
+
 bool GridNavigationService::CanTraverse(Pose a, Pose b, FormationFootprint fp,
                                         std::span<const FormationBlock> occupied) const {
     if (!Finite(a) || !Finite(b) || !std::isfinite(fp.width_m) || !std::isfinite(fp.depth_m) ||
@@ -825,10 +879,12 @@ bool GridNavigationService::CanTraverse(Pose a, Pose b, FormationFootprint fp,
     const float right = std::max(a.position.x, b.position.x) + padding;
     const float bottom = std::min(a.position.y, b.position.y) - padding;
     const float top = std::max(a.position.y, b.position.y) + padding;
-    for (auto &o : obstacles_) {
-        if (!TerrainBlocksMovement(o) || o.max_x < left || o.min_x > right ||
-            o.max_y < bottom || o.min_y > top)
-            continue;
+    const auto disjoint = [&](const auto &box) {
+        return box.max_x < left || box.min_x > right || box.max_y < bottom || box.min_y > top;
+    };
+    const auto clear = [&](const Obstacle &o) {
+        if (disjoint(o))
+            return true;
         Pose box{{(o.min_x + o.max_x) * .5f, (o.min_y + o.max_y) * .5f, a.position.z}, 0};
         FormationFootprint size{o.max_y - o.min_y, o.max_x - o.min_x};
         if (turn) {
@@ -837,8 +893,28 @@ bool GridNavigationService::CanTraverse(Pose a, Pose b, FormationFootprint fp,
             if (std::hypot(a.position.x - x, a.position.y - y) < radius)
                 return false;
         }
-        if (SweepLimit(a, b, fp, box, size) < .99999f || RectanglesOverlap(b, fp, box, size))
-            return false;
+        return !(SweepLimit(a, b, fp, box, size) < .99999f || RectanglesOverlap(b, fp, box, size));
+    };
+    if (obstacle_nodes_.empty() && exceptional_obstacles_.empty()) {
+        for (const auto &obstacle : obstacles_)
+            if (TerrainBlocksMovement(obstacle) && !clear(obstacle))
+                return false;
+    } else {
+        // Unordered or non-finite bounds cannot safely be combined with a subtree.
+        for (auto index : exceptional_obstacles_)
+            if (!clear(obstacles_[index]))
+                return false;
+        for (size_t i = 0; i < obstacle_nodes_.size();) {
+            const auto &node = obstacle_nodes_[i];
+            if (disjoint(node)) {
+                i = node.after_subtree;
+                continue;
+            }
+            for (auto index : std::span{indexed_obstacles_}.subspan(node.first, node.count))
+                if (!clear(obstacles_[index]))
+                    return false;
+            ++i;
+        }
     }
     return ClearFormationBlocks(a, b, fp, occupied);
 }
