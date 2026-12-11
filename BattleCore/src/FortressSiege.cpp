@@ -638,10 +638,35 @@ void EngageCourtyard(World &world, const RegimentState &regiment) {
     SubmitOrder(world, order);
 }
 
+struct AssaultProbes {
+    unsigned remaining{4};
+    std::vector<std::pair<uint32_t, RegimentId>> blocked;
+
+    bool Blocked(uint32_t segment, const RegimentState &regiment) const {
+        return std::ranges::find(blocked, std::pair{segment, regiment.id}) != blocked.end();
+    }
+
+    bool PassageClear(const World &world, const RegimentState &regiment, const FortressTransit &transit) {
+        if (!FindFortressPassageFiles(world, regiment, transit).Blocked())
+            return true;
+        blocked.emplace_back(transit.segment, regiment.id);
+        return false;
+    }
+
+    std::optional<FortressTransit> Find(const World &world, const RegimentState &regiment, Pose goal,
+                                        uint32_t segment) {
+        if (remaining == 0)
+            return {};
+        --remaining;
+        return FindTransit(world, regiment, goal, segment);
+    }
+};
+
 bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t> &occupied_breaches,
-                  std::optional<Vec3> gate_point, uint32_t wall = 0) {
+                  std::optional<Vec3> gate_point, uint32_t wall = 0, AssaultProbes *probes = nullptr) {
     const auto &fort = *world.scenario.fortress;
-    const auto side = ForSide(fort, wall ? SiegeSegmentAimPoint(world, wall) : regiment.pose.position);
+    const auto side = ForSide(fort, gate_point && probes ? *gate_point :
+                            wall ? SiegeSegmentAimPoint(world, wall) : regiment.pose.position);
     const auto size = Footprint(regiment);
     const float lane_room = side.half_width - fort.wall_half_thickness - .5f * size.width_m - .5f;
     if (lane_room < 0.f)
@@ -661,20 +686,29 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
             goal.position.y = outlet.y;
         }
     }
+    const auto segment = gate_point && probes ? FortressGateSegment(world) : wall;
+    const auto find = [&] {
+        return probes ? probes->Find(world, regiment, goal, segment) : FindTransit(world, regiment, goal, wall);
+    };
     std::optional<FortressTransit> transit;
     if (gate_point && fort.castle_town && side.inward.x > 0.f) {
         // The narrow courtyard apron lies between the gate piers and the keep. Find the
         // first berth that fits the present regiment, whose depth changes with losses.
         const float scale = fort.wall_half_thickness / .8f;
-        for (float clearance = 2.5f; clearance <= 6.f; clearance += .25f) {
+        constexpr unsigned Berths = 15;
+        const auto first = probes ? world.tick / 10 % Berths : 0;
+        for (unsigned index = 0; index < Berths && (!probes || probes->remaining); ++index) {
+            const float clearance = 2.5f + .25f * float((first + index) % Berths);
             goal.position = {gate_point->x + .5f * size.depth_m + clearance * scale, gate_point->y, fort.center.z};
-            if (FormationTerrainFits(world, goal, size) && (transit = FindTransit(world, regiment, goal)))
+            if (FormationTerrainFits(world, goal, size) && (transit = find()))
                 break;
         }
     } else {
-        transit = FindTransit(world, regiment, goal, wall);
+        transit = find();
     }
     if (!transit || occupied_breaches.contains(transit->segment))
+        return false;
+    if (probes && !probes->PassageClear(world, regiment, *transit))
         return false;
     // The gate queue is assigned separately from the wall-breach clock. A
     // distant wall assault cannot reserve the main gate ahead of that queue.
@@ -694,19 +728,26 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
     return true;
 }
 
-bool BeginOuterIngress(World &world, const RegimentState &regiment, uint32_t gate, const Approach &side) {
+bool BeginOuterIngress(World &world, const RegimentState &regiment, uint32_t gate, const Approach &side,
+                       AssaultProbes *probes = nullptr) {
     auto center = SiegeSegmentAimPoint(world, gate);
     center.z = 0.f;
     const auto size = Footprint(regiment);
     for (const float extra : {2.f, 4.f, 7.f, 11.f}) {
+        if (probes && probes->remaining == 0)
+            return false;
         const Pose goal{center + side.inward * (.5f * size.depth_m + extra), side.yaw};
-        const auto transit = FindTransit(world, regiment, goal, gate);
-        if (!FormationTerrainFits(world, goal, size) || !transit || transit->segment != gate ||
+        if (!FormationTerrainFits(world, goal, size) ||
             std::ranges::any_of(world.regiments, [&](const RegimentState &other) {
                 return other.id != regiment.id && other.team == regiment.team && !other.units.empty() &&
                     RectanglesOverlap(goal, size, other.pose, Footprint(other));
             }))
             continue;
+        const auto transit = probes ? probes->Find(world, regiment, goal, gate) : FindTransit(world, regiment, goal, gate);
+        if (!transit || transit->segment != gate)
+            continue;
+        if (probes && !probes->PassageClear(world, regiment, *transit))
+            return false;
         Order order;
         order.recipient = regiment.id;
         order.type = OrderType::MoveTo;
@@ -827,6 +868,20 @@ bool HasEntrance(const MarchFortress &fort, const RegimentState &regiment, const
     return entrance.outer == (fort.castle_town && !InDaykanOuterCurtain(fort, regiment.pose.position));
 }
 
+float EntranceDistance(const RegimentState &regiment, Vec3 point) {
+    const auto offset = point - regiment.pose.position;
+    const auto size = Footprint(regiment);
+    const auto forward = std::max(0.f, std::abs(Dot(offset, Forward(regiment.pose.yaw))) - .5f * size.depth_m);
+    const auto lateral = std::max(0.f, std::abs(Dot(offset, Right(regiment.pose.yaw))) - .5f * size.width_m);
+    return std::hypot(forward, lateral);
+}
+
+bool NearDaykanEntrance(const MarchFortress &fort, const RegimentState &regiment, const AssaultEntrance &entrance) {
+    const float range = 30.f * fort.wall_half_thickness / .8f;
+    return Dot(regiment.pose.position - entrance.approach.position, Forward(entrance.approach.yaw)) < 0.f &&
+        EntranceDistance(regiment, entrance.approach.position) <= range;
+}
+
 void CommitAssaultWaves(const World &world, std::span<RegimentState *> attackers,
                         std::span<const AssaultEntrance> entrances) {
     const auto &fort = *world.scenario.fortress;
@@ -908,8 +963,63 @@ bool AssignApproach(World &world, const NavigationService &nav, const RegimentSt
     return false;
 }
 
+bool StageDaykanApproach(World &world, const NavigationService &nav, const RegimentState &regiment,
+                         const AssaultEntrance &entrance, bool busy) {
+    const auto &fort = *world.scenario.fortress;
+    const auto axis = Forward(entrance.approach.yaw);
+    const auto lateral = Right(entrance.approach.yaw);
+    const auto size = Footprint(regiment);
+    const float scale = fort.wall_half_thickness / .8f;
+    const float stand_off = std::max(7.5f * scale, .5f * size.depth_m + 4.f * scale);
+    const float shoulder = size.width_m + .7f;
+    const bool waiting = regiment.order && regiment.order->priority == SiegeStagePriority;
+    if (waiting && regiment.order->status <= OrderStatus::Completed && regiment.order->facing &&
+        Dot(Forward(*regiment.order->facing), axis) > .99f) {
+        const auto offset = regiment.order->point - entrance.approach.position;
+        const float depth = -Dot(offset, axis);
+        if (depth >= stand_off - scale && depth <= stand_off + 17.f * scale + size.depth_m &&
+            std::abs(Dot(offset, lateral)) <= shoulder + scale &&
+            (busy || (LiveOrder(regiment, SiegeStagePriority) && regiment.order->type == OrderType::MoveTo) ||
+             NearDaykanEntrance(fort, regiment, entrance)))
+            return true;
+    }
+
+    // Reuse a waiting post while its gate is busy. Only arrivals without one
+    // look for room, with at most two formation routes per planning attempt.
+    const bool retry = waiting && regiment.order->status == OrderStatus::Failed;
+    if (retry ? world.tick % 20 != regiment.id.value % 20 : world.tick % 10 != 0)
+        return false;
+    const auto retreat_step = std::max(4.f * scale, size.depth_m + 1.f);
+    const std::array retreats{0.f, retreat_step, 2.f * retreat_step, 3.f * retreat_step};
+    const std::array flanks{0.f, -shoulder, shoulder};
+    const unsigned preferred = busy ? 1 : 0;
+    const auto count = retreats.size() * flanks.size();
+    const auto next = retry ? world.tick / 20 % count : 0;
+    unsigned routes = 0;
+    for (size_t step = 0; step < count; ++step) {
+        const auto index = (next + step + preferred) % count;
+        if (busy && index == 0)
+            continue;
+        const Pose post{entrance.approach.position - axis * (stand_off + retreats[index / flanks.size()]) +
+                            lateral * flanks[index % flanks.size()], entrance.approach.yaw};
+        if (InFortressCourtyard(fort, post.position) ||
+            entrance.outer == InDaykanOuterCurtain(fort, post.position) ||
+            !SiegePostFree(world, regiment, post) ||
+            UnitTerrainLimit(world, post.position, entrance.approach.position, regiment.formation.body_radius_m) < 1.f)
+            continue;
+        if (FindFormationRoute(nav, world, regiment, post).status == Status::Ok) {
+            StageRegiment(world, regiment, post.position, post.yaw);
+            return true;
+        }
+        if (++routes == 2)
+            break;
+    }
+    return false;
+}
+
 bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentState &regiment,
-                        std::span<const AssaultEntrance> entrances, std::set<uint32_t> &occupied) {
+                        std::span<const AssaultEntrance> entrances, std::set<uint32_t> &occupied,
+                        AssaultProbes *daykan_probes = nullptr) {
     if (!regiment.siege_assault_release || !AssaultInfantry(world, regiment))
         return false;
     if (world.tick < *regiment.siege_assault_release)
@@ -921,30 +1031,47 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
             near.push_back(&entrance);
     if (near.empty())
         return false;
-    if (regiment.melee_engaged || LiveOrder(regiment, SiegeAssaultPriority) || world.tick % 10 != 0)
+    if (regiment.melee_engaged || LiveOrder(regiment, SiegeAssaultPriority))
         return true;
+    const bool plan_tick = world.tick % 10 == 0;
+    if (!plan_tick && (!daykan_probes || world.tick % 20 != regiment.id.value % 20))
+        return true;
+    const auto busy = [&](uint32_t segment) {
+        return occupied.contains(segment) || (daykan_probes && daykan_probes->Blocked(segment, regiment));
+    };
     std::ranges::stable_sort(near, {}, [&](const AssaultEntrance *entrance) {
         return Distance(regiment.pose.position, entrance->approach.position) +
-            (occupied.contains(entrance->segment) ? 14.f : 0.f);
+            (busy(entrance->segment) ? 14.f : 0.f);
     });
+    bool has_portal = false;
     for (const auto *entrance : near) {
         const auto segment = entrance->segment;
-        if (segment && !occupied.contains(segment)) {
+        has_portal |= segment != 0;
+        if (segment && !busy(segment) &&
+            (!daykan_probes || (plan_tick && daykan_probes->remaining && NearDaykanEntrance(fort, regiment, *entrance)))) {
             const auto kind = world.scenario.siege_segments[segment - 1].kind;
+            const auto outer_side = ForOuterGate(fort, world.scenario.siege_segments[segment - 1].bounds,
+                                                entrance->approach.position);
             const bool entered = entrance->outer
-                ? BeginOuterIngress(world, regiment, segment, ForSide(fort, entrance->approach.position))
+                ? BeginOuterIngress(world, regiment, segment, outer_side, daykan_probes)
                 : BeginIngress(world, regiment, occupied,
                     kind == SiegeSegmentKind::Gate ? std::optional{entrance->approach.position} : std::nullopt,
-                    kind == SiegeSegmentKind::Wall ? segment : 0);
+                    kind == SiegeSegmentKind::Wall ? segment : 0, daykan_probes);
             if (entered) {
                 occupied.insert(segment);
                 return true;
             }
         }
-        if (AssignApproach(world, nav, regiment, *entrance, occupied.contains(segment)))
+        if ((!daykan_probes || !segment) && plan_tick &&
+            AssignApproach(world, nav, regiment, *entrance, busy(segment)))
             return true;
     }
-    return false;
+    if (!daykan_probes || !has_portal)
+        return false;
+    for (const auto *entrance : near)
+        if (entrance->segment && StageDaykanApproach(world, nav, regiment, *entrance, busy(entrance->segment)))
+            break;
+    return true;
 }
 
 bool SiegeBow(const UnitState &unit) {
@@ -1296,6 +1423,34 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             return std::pair{Distance(regiment->pose.position, *gate_point), regiment->id};
         });
     }
+    AssaultProbes daykan_probes;
+    if (fort.castle_town && world.tick % 10 == 0) {
+        std::vector<std::pair<float, RegimentState *>> approach_order;
+        approach_order.reserve(candidates.size());
+        for (auto *regiment : candidates) {
+            float distance = std::numeric_limits<float>::max();
+            if (!LiveOrder(*regiment, SiegeAssaultPriority) && !regiment->melee_engaged &&
+                (!regiment->siege_assault_release || world.tick >= *regiment->siege_assault_release)) {
+                for (const auto &entrance : entrances)
+                    if (entrance.segment && !occupied_breaches.contains(entrance.segment) &&
+                        HasEntrance(fort, *regiment, entrance) && NearDaykanEntrance(fort, *regiment, entrance))
+                        distance = std::min(distance, EntranceDistance(*regiment, entrance.approach.position));
+            }
+            approach_order.emplace_back(distance, regiment);
+        }
+        std::ranges::stable_sort(approach_order, {}, [](const auto &entry) {
+            return std::pair{entry.first, entry.second->id};
+        });
+        const auto eligible_end = std::ranges::find(approach_order, std::numeric_limits<float>::max(),
+                                                    &std::pair<float, RegimentState *>::first);
+        const auto eligible = eligible_end - approach_order.begin();
+        const auto cycle = world.tick / 10;
+        // Give the closest formations first use of newly available entrances.
+        // Periodic rotation also gives screened companies a turn at the probe budget.
+        if (eligible > 1 && cycle % 4 == 3)
+            std::rotate(approach_order.begin(), approach_order.begin() + (cycle / 4) % eligible, eligible_end);
+        std::ranges::transform(approach_order, candidates.begin(), &std::pair<float, RegimentState *>::second);
+    }
     const auto at_alternate_approach = [&](const RegimentState &regiment) {
         return alternate_outer && LiveOrder(regiment, SiegeStagePriority) &&
             Dot(regiment.order->point - outer, outer_side.inward) < 0.f &&
@@ -1341,8 +1496,15 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         const bool gate_company = gate_point && !fort.castle_town &&
             side.inward == ForSide(fort, *gate_point).inward &&
             std::abs(Dot(authored->pose.position - *gate_point, side.lateral)) <= Footprint(regiment).width_m;
-        if (!inside && !gate_company && AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches))
+        auto *probes = fort.castle_town ? &daykan_probes : nullptr;
+        if (!inside && !gate_company && AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, probes))
             continue;
+        const auto near_segment = [&](uint32_t segment) {
+            return !probes || std::ranges::any_of(entrances, [&](const AssaultEntrance &entrance) {
+                return entrance.segment == segment && HasEntrance(fort, regiment, entrance) &&
+                    !probes->Blocked(segment, regiment) && NearDaykanEntrance(fort, regiment, entrance);
+            });
+        };
         const bool released = !regiment.siege_assault_release || world.tick >= *regiment.siege_assault_release;
         const float outer_depth = Dot(regiment.pose.position - outer, outer_side.inward);
         if (outer_gate && (outer_depth < 0.f || regiment.pose.position.x < west.x)) {
@@ -1357,9 +1519,11 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             const float lane_gap = alternate_outer
                 ? std::abs(Dot(regiment.pose.position - outer, outer_side.lateral)) : std::abs(outer_lane);
             const bool near_gate = lane_gap < 32.f * scale && bow_range == 0.f;
-            if (released && outer_open && !outer_busy && near_gate && !regiment.melee_engaged && world.tick % 10 == 0 &&
-                BeginOuterIngress(world, regiment, outer_gate, outer_side)) {
+            if (released && outer_open && !outer_busy && !occupied_breaches.contains(outer_gate) && near_gate &&
+                near_segment(outer_gate) && !regiment.melee_engaged && world.tick % 10 == 0 &&
+                BeginOuterIngress(world, regiment, outer_gate, outer_side, probes)) {
                 outer_busy = true;
+                occupied_breaches.insert(outer_gate);
                 continue;
             }
             if (alternate_outer) {
@@ -1402,9 +1566,9 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         });
         if (released && breaches && melee_count >= std::ssize(regiment.units) - melee_count && !regiment.melee_engaged) {
             const bool gate_available = select_gate_assault && !occupied_breaches.contains(gate);
-            if (gate_available && BeginIngress(world, regiment, occupied_breaches, gate_point))
+            if (gate_available && near_segment(gate) && BeginIngress(world, regiment, occupied_breaches, gate_point, 0, probes))
                 continue;
-            if (wall_breached && world.tick % 20 == regiment.id.value % 20 &&
+            if (!probes && wall_breached && world.tick % 20 == regiment.id.value % 20 &&
                 BeginIngress(world, regiment, occupied_breaches, std::nullopt))
                 continue;
             if (lining_up(regiment))

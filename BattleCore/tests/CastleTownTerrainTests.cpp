@@ -457,3 +457,74 @@ TEST_CASE("fortress.daykan the full storming company finds a landing between the
     CHECK(FormationTerrainFits(world, landing, Footprint(active)));
     CHECK(FindFortressTransitRoute(world, active, landing).status == Status::Ok);
 }
+
+TEST_CASE("fortress.daykan distant infantry stages outside the open north gate before entering") {
+    const Pose outside{{-30.f, 106.f, 0.f}, -.5f * Pi};
+    auto created = CreateWorld(SiegeApproach(outside, {{5.f, -38.f, 0.f}, 0.f}, false), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    const auto north = SiegeSegmentAt(world, {-30.f, 65.f, 0.f});
+    REQUIRE(DamageSiegeSegment(world, north, {2}, SiegeGateHits));
+    auto nav = CastleNavigation(world.scenario.obstacles);
+    auto &company = *FindRegiment(world, {1});
+
+    PlanFortressAssault(world, nav);
+
+    const auto movement = std::ranges::find_if(world.pending_orders, [&](const auto &order) {
+        return order.recipient == company.id && order.type == OrderType::MoveTo;
+    });
+    REQUIRE(movement != world.pending_orders.end());
+    CHECK(movement->point.y > 65.f);
+    CHECK(movement->point.y < outside.position.y);
+    CHECK_FALSE(company.fortress_transit);
+    for (unsigned i = 0; i < 500 && company.pose.position.y >= 63.f; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(company.pose.position.y < 63.f);
+}
+
+TEST_CASE("fortress.daykan an occupied north gate stages a queue that advances when it clears") {
+    const Pose front{{-30.f, 82.f, 0.f}, -.5f * Pi};
+    const Pose rear{{-30.f, 92.f, 0.f}, -.5f * Pi};
+    auto scenario = SiegeApproach(front, {{-37.f, 51.f, 0.f}, 0.f}, false);
+    scenario.regiments[1].team = 1;
+    auto reserve = scenario.regiments.front();
+    reserve.id = {3};
+    reserve.pose = rear;
+    scenario.regiments.push_back(reserve);
+    for (const auto post : BuildFormationSlots(reserve.formation, rear, 6)) {
+        UnitSpec infantry;
+        infantry.id = {scenario.units.size() + 1};
+        infantry.regiment = reserve.id;
+        infantry.pose = post;
+        scenario.units.push_back(infantry);
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.controlled = {1};
+    world.siege_equipment.clear();
+    const auto north = SiegeSegmentAt(world, {-30.f, 65.f, 0.f});
+    REQUIRE(DamageSiegeSegment(world, north, {2}, SiegeGateHits));
+    auto nav = CastleNavigation(world.scenario.obstacles);
+    auto &departing = *FindRegiment(world, {2});
+    const auto &lead = *FindRegiment(world, {1});
+    const auto &following = *FindRegiment(world, reserve.id);
+    departing.fortress_transit = FortressTransit{.segment = north};
+    world.tick = 10;
+
+    PlanFortressAssault(world, nav);
+
+    const auto waiting = std::ranges::find_if(world.pending_orders, [&](const Order &order) {
+        return order.recipient == lead.id;
+    });
+    REQUIRE(waiting != world.pending_orders.end());
+    CHECK(waiting->point.y > 65.f);
+    CHECK(waiting->priority == PlayerOrderPriority - 2);
+
+    departing.fortress_transit.reset();
+    for (unsigned i = 0; i < 900 && following.pose.position.y >= 63.f; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(lead.pose.position.y < 63.f);
+    CHECK(following.pose.position.y < 63.f);
+}
