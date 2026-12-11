@@ -34,6 +34,7 @@ struct DaykanGraphEdge {
     DaykanGraphState state{}, west_open_state{};
     std::string segment_id;
     std::optional<std::array<Vec3, 2>> roof_lip;
+    std::optional<Vec3> via;
 };
 
 struct DaykanGraph {

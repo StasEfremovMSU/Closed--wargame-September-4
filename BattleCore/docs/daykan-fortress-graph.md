@@ -37,8 +37,9 @@ view, only the outer west gate at (-50, -20) opens. The outer north gate at
   obstacles. Elevated nodes reference their `deck_id` and `segment_id`.
 - `edges` are undirected and reference node IDs in `from` and `to`. Their
   `start` and `end` are the actual portal anchors, which can differ from node
-  positions. Where present, `roof_lip` gives the intermediate ladder waypoints
-  in traversal order. Use `state` for the stock view and `west_open_state` for
+  positions. An optional `via` point describes a bend between same-height
+  decks. `roof_lip` gives intermediate ladder waypoints in traversal order.
+  Use `state` for the stock view and `west_open_state` for
   the alternate view. Traversal uses edges in state `open`.
 - `hypothetical` marks individually checked wall breaches and illustrative
   emplacement links at the stock siege ladder and tower lanes. A breach edge

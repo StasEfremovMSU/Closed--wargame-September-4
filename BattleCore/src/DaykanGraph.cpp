@@ -279,10 +279,11 @@ void AppendAreas(DaykanGraph &graph, const World &world) {
 
 void Connect(DaykanGraph &graph, std::string id, std::string kind, size_t from, size_t to, Vec3 start, Vec3 end,
              State state = State::Open, State west_open_state = State::Open, std::string label = {},
-             std::string segment_id = {}, std::optional<std::array<Vec3, 2>> roof_lip = {}) {
+             std::string segment_id = {}, std::optional<std::array<Vec3, 2>> roof_lip = {},
+             std::optional<Vec3> via = {}) {
     if (from != NoNode && to != NoNode && from != to)
         graph.edges.push_back({std::move(id), std::move(kind), graph.nodes[from].id, graph.nodes[to].id,
-                               std::move(label), start, end, state, west_open_state, std::move(segment_id), roof_lip});
+                               std::move(label), start, end, state, west_open_state, std::move(segment_id), roof_lip, via});
 }
 
 void AppendGroundPortals(DaykanGraph &graph, const World &world, const GroundRegions &ground) {
@@ -327,8 +328,24 @@ void AppendDeckLinks(DaykanGraph &graph, const World &world, const GroundRegions
                 continue;
             const auto from = first_deck + a, to = first_deck + b;
             const auto start = graph.nodes[from].position, end = graph.nodes[to].position;
-            if (FortressDeckMeleePath(world, start, end))
-                Connect(graph, "walk-" + left.segment_id + "-" + right.segment_id, "deck", from, to, start, end);
+            std::optional<Vec3> via;
+            if (!FortressDeckMeleePath(world, start, end)) {
+                // Perpendicular sockets need a turn inside their overlap. Keep the
+                // turn on the walk centrelines where their intersection fits.
+                const Vec3 min{std::max(left.min.x, right.min.x), std::max(left.min.y, right.min.y)};
+                const Vec3 max{std::min(left.max.x, right.max.x), std::min(left.max.y, right.max.y)};
+                if (min.x > max.x || min.y > max.y)
+                    continue;
+                const auto left_size = left.max - left.min, right_size = right.max - right.min;
+                const Vec3 turn{std::clamp(left_size.x < right_size.x ? start.x : end.x, min.x, max.x),
+                                std::clamp(left_size.y < right_size.y ? start.y : end.y, min.y, max.y), start.z};
+                if (!Inside(left, turn) || !Inside(right, turn) ||
+                    !FortressDeckMeleePath(world, start, turn) || !FortressDeckMeleePath(world, turn, end))
+                    continue;
+                via = turn;
+            }
+            Connect(graph, "walk-" + left.segment_id + "-" + right.segment_id, "deck", from, to, start, end,
+                    State::Open, State::Open, {}, {}, {}, via);
         }
     }
 

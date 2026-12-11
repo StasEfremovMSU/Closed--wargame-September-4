@@ -68,6 +68,8 @@ json Export(const battle::DaykanGraph &graph) {
             item["segment_id"] = edge.segment_id;
         if (edge.roof_lip)
             item["roof_lip"] = {Position(edge.roof_lip->front()), Position(edge.roof_lip->back())};
+        if (edge.via)
+            item["via"] = Position(*edge.via);
         edges.push_back(std::move(item));
     }
 
