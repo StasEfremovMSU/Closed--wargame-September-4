@@ -529,3 +529,34 @@ TEST_CASE("fortress.daykan an occupied north gate stages a queue that advances w
     CHECK(lead.pose.position.y < 63.f);
     CHECK(following.pose.position.y < 63.f);
 }
+
+TEST_CASE("fortress.daykan a failed staging order gives another outer opening a turn") {
+    const Pose outside{{-95.f, 100.f, 0.f}, -.5f * Pi};
+    auto created = CreateWorld(SiegeApproach(outside, {{5.f, -38.f, 0.f}, 0.f}, false), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    const auto north = SiegeSegmentAt(world, {-30.f, 65.f, 0.f});
+    REQUIRE(DamageSiegeSegment(world, north, {2}, SiegeGateHits));
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), {2}, SiegeGateHits));
+    auto nav = CastleNavigation(world.scenario.obstacles);
+    auto &company = *FindRegiment(world, {1});
+    company.order = Order{.recipient = company.id, .type = OrderType::MoveTo, .priority = PlayerOrderPriority - 2,
+                          .point = {-30.f, 72.5f, 0.f}, .status = OrderStatus::Failed};
+
+    bool staged_north = false;
+    bool staged_west = false;
+    for (Tick tick : {1, 21}) {
+        world.tick = tick;
+        PlanFortressAssault(world, nav);
+        const auto move = std::ranges::find_if(world.pending_orders, [&](const Order &order) {
+            return order.recipient == company.id && order.type == OrderType::MoveTo;
+        });
+        REQUIRE(move != world.pending_orders.end());
+        staged_north |= move->point.y > 65.f;
+        staged_west |= move->point.x < -50.f;
+        world.pending_orders.clear();
+    }
+    CHECK(staged_north);
+    CHECK(staged_west);
+}

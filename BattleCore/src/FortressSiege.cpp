@@ -1077,6 +1077,11 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
     }
     if (!daykan_probes || !has_portal)
         return false;
+    if (regiment.order && regiment.order->priority == SiegeStagePriority && regiment.order->status == OrderStatus::Failed) {
+        std::erase_if(near, [](const auto *entrance) { return !entrance->segment; });
+        const auto next = (world.tick / 20 + regiment.id.value) % near.size();
+        std::rotate(near.begin(), near.begin() + next, near.end());
+    }
     for (const auto *entrance : near)
         if (entrance->segment && StageDaykanApproach(world, regiment, *entrance, busy(entrance->segment)))
             break;
