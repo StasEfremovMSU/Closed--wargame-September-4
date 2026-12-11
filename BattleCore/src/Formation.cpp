@@ -986,13 +986,15 @@ void CloseCasualtyGaps(World &w, RegimentState &r, bool preserve_march_lane) {
     }
 }
 
-float UnitTerrainLimit(const World &w, Vec3 start, Vec3 destination, float radius, bool flying) {
+namespace {
+float UnitTerrainSweep(const World &w, std::span<const Obstacle> obstacles,
+                       Vec3 start, Vec3 destination, float radius, bool flying = false) {
     const float left = std::min(start.x, destination.x) - radius;
     const float right = std::max(start.x, destination.x) + radius;
     const float bottom = std::min(start.y, destination.y) - radius;
     const float top = std::max(start.y, destination.y) + radius;
     float fraction = 1;
-    for (const auto &box : w.scenario.obstacles) {
+    for (const auto &box : obstacles) {
         if (right <= box.min_x || left >= box.max_x || top <= box.min_y || bottom >= box.max_y ||
             !TerrainBlocksMovement(box) ||
             (flying && FlightClearsTerrain(std::min(start.z, destination.z), box, w)))
@@ -1002,6 +1004,11 @@ float UnitTerrainLimit(const World &w, Vec3 start, Vec3 destination, float radiu
                                                 obstacle, {box.max_y - box.min_y, box.max_x - box.min_x}));
     }
     return fraction;
+}
+} // namespace
+
+float UnitTerrainLimit(const World &w, Vec3 start, Vec3 destination, float radius, bool flying) {
+    return UnitTerrainSweep(w, w.scenario.obstacles, start, destination, radius, flying);
 }
 Status SetSkirmishers(World &w, RegimentId id, bool enabled) {
     auto *r = FindRegiment(w, id);
@@ -1135,8 +1142,79 @@ bool ManuallyLedMarch(const World &world, const RegimentState &r) {
     return r.following_officer || (controlled && controlled->regiment == r.id);
 }
 
+Vec3 AlliedRankRejoinGoal(const World &world, Vec3 from, Vec3 goal, float radius,
+                         std::span<const FormationBlock> allies, std::span<const Obstacle> terrain) {
+    Vec3 waypoint = goal;
+    float best = std::numeric_limits<float>::max();
+    for (const auto &ally : allies) {
+        const Pose start{from, ally.pose.yaw}, end{goal, ally.pose.yaw};
+        const FormationFootprint body{2.f * radius, 2.f * radius};
+        if (SweepLimit(start, end, body, ally.pose, ally.footprint) >= .99999f ||
+            RectanglesOverlap(end, body, ally.pose, ally.footprint))
+            continue;
+
+        const auto forward = Forward(ally.pose.yaw), right = Right(ally.pose.yaw);
+        const float depth = .5f * ally.footprint.depth_m + 2.f * radius + .08f;
+        const float width = .5f * ally.footprint.width_m + 2.f * radius + .08f;
+        const auto offset = from - ally.pose.position;
+        const float x = Dot(offset, forward), y = Dot(offset, right);
+        // Take a corner of the nearest face when the figure is already among these ranks.
+        // A visibility sweep starting inside their footprint would rule out every escape.
+        const bool inside = std::abs(x) < .5f * ally.footprint.depth_m + radius + .01f &&
+                            std::abs(y) < .5f * ally.footprint.width_m + radius + .01f;
+        const bool depth_face = depth - std::abs(x) <= width - std::abs(y);
+        // Back out along the open face before stepping sideways. At body contact,
+        // cutting to its corner diagonally can take the figure into the next rank.
+        if (inside) {
+            const auto exit = depth_face ? from + forward * (std::copysign(depth, x) - x)
+                                         : from + right * (std::copysign(width, y) - y);
+            const float cost = Distance(from, exit) + Distance(exit, goal);
+            if (cost < best && UnitTerrainSweep(world, terrain, from, exit, radius) >= 1.f) {
+                waypoint = exit;
+                best = cost;
+            }
+            continue;
+        }
+        const auto center = ally.pose.position;
+        const auto along = forward * depth, across = right * width;
+        const std::array corners{center - along - across, center - along + across,
+                                 center + along + across, center + along - across};
+        const auto clear = [&](Vec3 a, Vec3 b) {
+            return SweepLimit({a, ally.pose.yaw}, {b, ally.pose.yaw}, body,
+                              ally.pose, ally.footprint) >= .99999f &&
+                   UnitTerrainSweep(world, terrain, a, b, radius) >= 1.f;
+        };
+        const auto on_field = [&](Vec3 corner) {
+            const auto &bounds = world.scenario.field_bounds;
+            return !bounds || (std::abs(corner.x) + radius <= bounds->half_width_m &&
+                               std::abs(corner.y) + radius <= bounds->half_height_m);
+        };
+        std::array<bool, 4> exit_visible{};
+        for (size_t i = 0; i < corners.size(); ++i)
+            exit_visible[i] = on_field(corners[i]) && clear(corners[i], goal);
+        for (size_t i = 0; i < corners.size(); ++i) {
+            const auto corner = corners[i];
+            const float travel = Distance(from, corner);
+            if (travel < .12f || travel >= best || !on_field(corner) || !clear(from, corner))
+                continue;
+            // Compare complete routes. A corner behind the figure can become visible again
+            // while following an edge, but returning to it no longer shortens the route.
+            float cost = exit_visible[i] ? travel + Distance(corner, goal) : best;
+            for (const size_t j : {(i + 1) % corners.size(), (i + 3) % corners.size()})
+                if (exit_visible[j] && clear(corner, corners[j]))
+                    cost = std::min(cost, travel + Distance(corner, corners[j]) + Distance(corners[j], goal));
+            if (cost < best) {
+                waypoint = corner;
+                best = cost;
+            }
+        }
+    }
+    return waypoint;
+}
+
 float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, Pose destination,
-                           FormationFootprint footprint, const RegimentState **blocker = nullptr) {
+                           FormationFootprint footprint, const RegimentState **blocker = nullptr,
+                           const Pose *march_arrival = nullptr) {
     float fraction = 1.f;
     const bool ram_escort = RamHasTravelPriority(w, r.id);
     for (const auto &other : w.regiments) {
@@ -1145,6 +1223,10 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
             (!r.panic || !w.scenario.rules.regiment_tactics || other.team != r.team)) {
             const auto size = Footprint(other);
             const float limited = SweepLimit(start, destination, footprint, other.pose, size);
+            if (limited < 1.f && march_arrival && other.team == r.team &&
+                !RectanglesOverlap(*march_arrival, footprint, other.pose, size) &&
+                CanPassAlliedFormation(w, r, other))
+                continue;
             if (limited == 0.f && other.team == r.team && ActiveMarch(r) &&
                 SeparatesOverlappingAlly(start, destination, footprint, other.pose, size))
                 continue;
@@ -2065,8 +2147,11 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 return FormationMotionLimit(w, r, r.pose, destination, footprint);
             };
             const RegimentState *blocker = nullptr;
+            const auto *march_arrival = contact && can_detour && !detouring && UsesAlliedGroundPassage(w, r)
+                ? &r.route.back() : nullptr;
             const float fraction = r.retreat_waypoint || has_waypoint
-                ? FormationMotionLimit(w, r, r.pose, next, footprint, can_detour ? &blocker : nullptr) : 0.f;
+                ? FormationMotionLimit(w, r, r.pose, next, footprint, can_detour ? &blocker : nullptr,
+                                       march_arrival) : 0.f;
             if (regiment_tactics && w.scenario.rules.individual_rout && r.panic && has_waypoint &&
                 next != r.pose && fraction < .001f) {
                 r.individual_routing = true;
@@ -2248,6 +2333,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             !r.panic && r.order && PreserveFallbackFacing(w, r, r.order->point));
         const bool yield_for_officer = contact && !locked && !r.panic && !withdrawing &&
             contact->CanYieldForOfficer(r);
+        const bool can_rejoin_across_allies = contact && !locked && !deploying && !withdrawing &&
+            UsesAlliedGroundPassage(w, r, true);
+        std::optional<std::vector<FormationBlock>> rejoin_allies;
+        std::vector<Obstacle> rejoin_terrain;
         for (auto id : r.units) {
             auto *u = FindUnit(w, id);
             if (!u || !u->alive || u->control == ControlMode::PlayerControlled ||
@@ -2293,6 +2382,50 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                                                     : station.position;
             if (!contact && !locked && !escort && !w.siege_equipment.empty())
                 goal = FortressRamClearanceGoal(w, r, *u, goal);
+            const float radius = contact ? contact->BodyRadius(*u) : r.formation.body_radius_m;
+            const float regroup_distance = 2.f * r.formation.spacing_m;
+            if (can_rejoin_across_allies && !escort && !yield_for_officer && u->platform == BattlePlatform::None &&
+                Dot(goal - from, goal - from) > regroup_distance * regroup_distance) {
+                if (!rejoin_allies) {
+                    rejoin_allies.emplace();
+                    // Bound the lagging figures' routes before inspecting terrain near allies.
+                    const auto shape = Footprint(r);
+                    float reach_squared = .25f * (shape.depth_m * shape.depth_m + shape.width_m * shape.width_m);
+                    for (const auto member : r.units) {
+                        const auto *figure = FindUnit(w, member);
+                        if (!figure || !figure->alive || figure->control == ControlMode::PlayerControlled ||
+                            figure->skirmisher || figure->skirmisher_returning)
+                            continue;
+                        const auto offset = figure->pose.position - r.pose.position;
+                        reach_squared = std::max(reach_squared, offset.x * offset.x + offset.y * offset.y);
+                    }
+                    const float body_margin = 1.5f * (r.formation.body_radius_m + .08f);
+                    const float reach = std::sqrt(reach_squared) + body_margin;
+                    float terrain_reach = reach;
+                    for (const auto &other : w.regiments) {
+                        if (other.id == r.id || other.team != r.team || other.units.empty())
+                            continue;
+                        const auto size = Footprint(other);
+                        const float range = reach + .5f * (size.depth_m + size.width_m);
+                        const auto offset = other.pose.position - r.pose.position;
+                        if (offset.x * offset.x + offset.y * offset.y <= range * range &&
+                            CanPassAlliedFormation(w, r, other)) {
+                            rejoin_allies->push_back({other.pose, size});
+                            terrain_reach = std::max(terrain_reach, range + .5f * (size.depth_m + size.width_m) +
+                                                                   3.f * body_margin + .16f);
+                        }
+                    }
+                    if (!rejoin_allies->empty()) {
+                        const auto center = r.pose.position;
+                        for (const auto &box : w.scenario.obstacles)
+                            if (TerrainBlocksMovement(box) && box.min_x < center.x + terrain_reach &&
+                                box.max_x > center.x - terrain_reach && box.min_y < center.y + terrain_reach &&
+                                box.max_y > center.y - terrain_reach)
+                                rejoin_terrain.push_back(box);
+                    }
+                }
+                goal = AlliedRankRejoinGoal(w, from, goal, radius, *rejoin_allies, rejoin_terrain);
+            }
             if (locked)
                 refill_speed *= .65f;
             // A unit already in place has no terrain segment to traverse. Preserve the
@@ -2342,7 +2475,6 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const float terrain = high_flight ? 1.f : TerrainSpeedMultiplier(from, destination, w.scenario.obstacles,
                                                          u->troop, refill_speed);
             destination = Towards(from, goal, Distance(from, destination) * terrain);
-            const float radius = contact ? contact->BodyRadius(*u) : r.formation.body_radius_m;
             const float fraction = UnitTerrainLimit(w, u->pose.position, destination, radius, high_flight);
             if (fraction < 1.f)
                 destination = u->pose.position + (destination - u->pose.position) * fraction;

@@ -88,6 +88,11 @@ PathResult FindSupportRoute(const NavigationService &, const World &, const Regi
                             Vec3 goal, RegimentId excluded = {});
 PathResult FindFormationRoute(const NavigationService &, const World &, const RegimentState &,
                               Pose goal, bool preserve_facing = false, bool ram_escort = false);
+PathResult FindGroundMarchRoute(const NavigationService &, const World &, const RegimentState &,
+                                Vec3 goal, std::optional<float> facing);
+bool UsesAlliedGroundPassage(const World &, const RegimentState &, bool rejoining = false);
+bool CanPassAlliedFormation(const World &, const RegimentState &moving, const RegimentState &other);
+bool FormationMarchArrivalClear(const World &, const RegimentState &, Pose);
 bool FormationTerrainFits(const World &, Pose, FormationFootprint);
 bool FormationRouteSegmentClear(const World &, const RegimentState &, Pose goal);
 bool CanContinueFormationMarch(const World &, const RegimentState &, Pose waypoint,

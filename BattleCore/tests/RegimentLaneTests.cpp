@@ -5,9 +5,95 @@
 
 using namespace battle;
 
+TEST_CASE("navigation.an_ordered_ground_march_passes_through_allied_ranks") {
+    auto scenario = test::Duel(9);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{24.f, 12.f};
+    scenario.regiments[0].pose.position.x = -8.f;
+    scenario.regiments[1].pose = {};
+    for (auto &regiment : scenario.regiments)
+        regiment.formation = {3, 1.f, .25f};
+
+    bool passes = true;
+    Vec3 goal{8.f, 0.f, 0.f};
+    bool explicit_facing = true;
+    SUBCASE("passes an ally on a route with a prescribed facing") { scenario.regiments[1].team = 0; }
+    SUBCASE("passes an ally on a march without a prescribed facing") {
+        scenario.regiments[1].team = 0;
+        explicit_facing = false;
+    }
+    SUBCASE("the rear ranks rejoin after a diagonal passage") {
+        scenario.regiments[1].team = 0;
+        scenario.regiments[0].pose.position.y = -8.f;
+        goal.y = 8.f;
+    }
+    SUBCASE("the ally keeps its post when the march ends there") {
+        scenario.regiments[1].team = 0;
+        goal = {};
+        passes = false;
+    }
+    SUBCASE("a hostile regiment still blocks the route") { passes = false; }
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+
+    auto created = CreateWorld(scenario, 18);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService navigation;
+    const auto &mover = world.regiments.front();
+    const auto &holder = world.regiments.back();
+    Order hold;
+    hold.recipient = holder.id;
+    hold.type = OrderType::Hold;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    Order march;
+    march.recipient = mover.id;
+    march.type = OrderType::MoveTo;
+    march.point = goal;
+    march.player_direct = true;
+    if (explicit_facing)
+        march.facing = 0.f;
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+
+    bool anchors_intersected = false;
+    for (int tick = 0; tick < 320; ++tick) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        CHECK(holder.pose.position == Vec3{});
+        anchors_intersected |= RectanglesOverlap(mover.pose, Footprint(mover), holder.pose, Footprint(holder));
+        if (passes) {
+            for (const auto first_id : mover.units)
+                for (const auto second_id : holder.units) {
+                    const auto *first = FindUnit(world, first_id);
+                    const auto *second = FindUnit(world, second_id);
+                    REQUIRE(Distance(first->pose.position, second->pose.position) >= .499f);
+                }
+        }
+    }
+    REQUIRE(mover.order);
+    CHECK(anchors_intersected == passes);
+    if (passes) {
+        CHECK(mover.order->status == OrderStatus::Completed);
+        CHECK(Distance(mover.pose.position, goal) < .01f);
+        for (const auto id : mover.units) {
+            const auto *unit = FindUnit(world, id);
+            CHECK(Distance(unit->pose.position, unit->slot.position) < .05f);
+        }
+        for (const auto id : holder.units) {
+            const auto *unit = FindUnit(world, id);
+            CHECK(Distance(unit->pose.position, unit->slot.position) < .05f);
+        }
+    } else {
+        CHECK(mover.pose.position.x < 0.f);
+        CHECK(mover.order->status != OrderStatus::Completed);
+    }
+}
+
 TEST_CASE("navigation.opposing_allied_marches_leave_a_single_occupied_bridge") {
     auto scenario = test::Duel(4);
     scenario.rules.regiment_tactics = true;
+    SUBCASE("with swept body contact") { scenario.rules.local_melee = true; }
+    SUBCASE("with formation movement only") {}
     scenario.field_bounds = TerrainFieldBounds{24.f, 12.f};
     scenario.obstacles = {{-4.f, -12.f, 4.f, -1.25f}, {-4.f, 1.25f, 4.f, 12.f},
                           {-4.f, -1.25f, 4.f, 1.25f, false, TerrainFeature::Bridge}};

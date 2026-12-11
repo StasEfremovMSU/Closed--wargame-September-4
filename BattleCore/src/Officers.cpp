@@ -918,7 +918,9 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                                ? task->intent.flank_waypoint : std::nullopt;
         const bool positional_support = task && task->action == command::TaskKind::Support &&
                                          task->intent.target_command;
-        if (!flank && completing_move && r.order->status == OrderStatus::Active) {
+        const bool allied_ground_passage = UsesAlliedGroundPassage(w, r);
+        if (!flank && completing_move && r.order->status == OrderStatus::Active &&
+            (!allied_ground_passage || FormationMarchArrivalClear(w, r, r.pose))) {
             bool fits = true;
             if (r.order->move_columns) {
                 auto widened = r;
@@ -1176,7 +1178,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 }
             }
         } else if (!IsHolding(d.action)) {
-            bool existing_route = !r.route.empty() && Distance(r.route.back().position, d.point) < .25f;
+            const float destination_tolerance = allied_ground_passage && d.action == OrderType::MoveTo ? .01f : .25f;
+            bool existing_route = !r.route.empty() && Distance(r.route.back().position, d.point) < destination_tolerance;
             const bool at_flank = flank && Distance(r.pose.position, flank->position) <= .35f &&
                 std::abs(std::remainder(r.pose.yaw - flank->yaw, 2 * Pi)) < .2f;
             const auto *enemy = d.target ? FindRegiment(w, d.target) : nullptr;
@@ -1325,7 +1328,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                                  (r.waypoint == r.route.size() ||
                                   CanContinueFormationMarch(w, r, r.route[r.waypoint], player_destination));
                 if (!existing_route)
-                    d.path = FindFormationRoute(nav, w, r, end);
+                    d.path = allied_ground_passage ? FindGroundMarchRoute(nav, w, r, end.position, end.yaw)
+                                                   : FindFormationRoute(nav, w, r, end);
             } else if (const auto &lane = r.march_lane;
                        existing_route && active && d.action == OrderType::MoveTo && !resolved.player_direct &&
                        w.scenario.field_bounds && w.tick >= r.decision_tick && lane && lane->order == resolved.id &&
@@ -1353,6 +1357,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             } else if (!existing_route && r.autonomous_single_figure && r.flight_capable) {
                 d.point.z = r.pose.position.z;
                 d.path = FindFormationRoute(nav, w, r, {d.point, r.pose.yaw});
+            } else if (!existing_route && active && d.action == OrderType::MoveTo && allied_ground_passage) {
+                d.path = FindGroundMarchRoute(nav, w, r, d.point, {});
             } else if (!existing_route) {
                 const auto *lead = FindUnit(w, r.units.front());
                 const bool face_travel = w.scenario.rules.regiment_tactics &&

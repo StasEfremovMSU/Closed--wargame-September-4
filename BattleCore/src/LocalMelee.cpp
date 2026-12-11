@@ -605,17 +605,22 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     if (!regiment || Team(blocker) != regiment->team)
         return std::nullopt;
     const bool same_formation = blocker.regiment == u.regiment;
+    const bool closing_own_ranks = same_formation && UsesAlliedGroundPassage(world_, *regiment, true) &&
+        Distance(u.slot.position, u.pose.position) > regiment->formation.spacing_m * .55f;
     if (const auto *other = Regiment(blocker)) {
         const auto blocker_travel = Ground(blocker.slot.position - blocker.pose.position);
         const auto march = Ground(travel);
         const bool crossing_posts = Dot(blocker_travel, march) <
             -.2f * Length(blocker_travel) * Length(march);
+        const bool passing_ranks = !same_formation && UsesAlliedGroundPassage(world_, *regiment) &&
+            RectanglesOverlap(regiment->pose, Footprint(*regiment), other->pose, Footprint(*other));
         if (!world_.scenario.rules.regiment_tactics ||
             blocker.control == ControlMode::PlayerControlled || blocker.platform != BattlePlatform::None ||
             u.platform != BattlePlatform::None || !HoldsContact(*regiment) || !HoldsContact(*other) ||
             regiment->melee_engaged || other->melee_engaged ||
-            (!same_formation && !SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other)) ||
-            (same_formation && (!crossing_posts || Length(blocker_travel) < .10f ||
+            (!same_formation && !SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other) &&
+             !passing_ranks) ||
+            (same_formation && !closing_own_ranks && (!crossing_posts || Length(blocker_travel) < .10f ||
                                 (passing_officer_ && passing_officer_->regiment == u.regiment))))
             return std::nullopt;
     }
@@ -623,7 +628,8 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     const float length = Length(separation);
     const float clearance = BodyRadius(u) + BodyRadius(blocker) + .04f;
     // An occupied slot cannot be reached by circling. Keep it assigned and wait for clearance.
-    if (length < .001f || (!same_formation && Length(Ground(u.slot.position - blocker.pose.position)) < clearance))
+    if (length < .001f || ((!same_formation || closing_own_ranks) &&
+                          Length(Ground(u.slot.position - blocker.pose.position)) < clearance))
         return std::nullopt;
     const float distance = Length(Ground(travel));
     const auto direction = Ground(travel) * (1.f / distance);
