@@ -438,6 +438,7 @@ struct DeckDestination {
     std::optional<Vec3> ground_anchor{}, ground_onward{};
     bool direct_engagement{};
     bool reserved_landing{};
+    std::optional<Vec3> climb_heading{};
 };
 
 bool DeckBodyBlocked(const World &world, const UnitState &unit, float radius,
@@ -505,6 +506,11 @@ bool OnClimb(const DeckLink &link, Vec3 point) {
     const auto path = link.RoofPath();
     return point.z >= link.lower.z && point.z <= path[1].z &&
         (near_segment(path[0], path[1]) || near_segment(path[1], path[2]) || near_segment(path[2], path[3]));
+}
+
+bool ClimbGoesUp(const UnitState &unit, const DeckLink &link) {
+    const float direction = Dot(Forward(unit.pose.yaw), link.upper - link.lower);
+    return std::abs(direction) > .05f ? direction > 0.f : !unit.fortress_descending;
 }
 
 struct DeckAdvance {
@@ -835,12 +841,12 @@ public:
     }
 
     DeckDestination Choose(Vec3 from, float radius, bool descend, bool capture = false,
-                           bool limit_contour = false) const {
+                           bool limit_contour = false, const UnitState *automatic = nullptr) const {
         if (!descend)
-            return ChooseRoute(from, radius, capture, limit_contour, nullptr);
+            return ChooseRoute(from, radius, capture, limit_contour, nullptr, automatic);
         const auto &exits = Descents();
-        const auto clear = ChooseRoute(from, radius, false, false, &exits.clear);
-        return clear.distance != NoRoute ? clear : ChooseRoute(from, radius, false, false, &exits.available);
+        const auto clear = ChooseRoute(from, radius, false, false, &exits.clear, automatic);
+        return clear.distance != NoRoute ? clear : ChooseRoute(from, radius, false, false, &exits.available, automatic);
     }
 
     const DeckDescents &Descents() const {
@@ -862,7 +868,7 @@ public:
     }
 
     DeckDestination ChooseRoute(Vec3 from, float radius, bool capture, bool limit_contour,
-                                 const std::vector<DeckDestination> *descent) const {
+                                 const std::vector<DeckDestination> *descent, const UnitState *automatic) const {
         const auto *local = limit_contour ? LocalAdvance(from) : nullptr;
         const auto &route = descent ? *descent : capture ? capture_ : local ? local->route : advance_;
         DeckDestination best;
@@ -872,7 +878,7 @@ public:
         for (size_t i = 0; i < links_.size(); ++i) {
             const auto &link = links_[i];
             if (link.roof_lip) {
-                if (const auto step = FollowRoofLadder(from, i, route))
+                if (const auto step = FollowRoofLadder(from, i, route, automatic))
                     return *step;
                 continue;
             }
@@ -925,7 +931,7 @@ public:
             if (distance <= EndpointTolerance) {
                 best = route[i];
                 if (best.climbing) {
-                    if (!descent)
+                    if (!descent || (automatic && links_[i / 2].roof_lip))
                         best.departure = i;
                     if (links_[i / 2].roof_lip) {
                         best.point = (*links_[i / 2].roof_lip)[i % 2];
@@ -958,13 +964,15 @@ public:
         return ShareFortressDeck(world_, a, b);
     }
 
-    DeckDestination AdjacentEngagement(Vec3 from, std::span<const Vec3> excluded) const {
+    DeckDestination AdjacentEngagement(Vec3 from, std::span<const Vec3> excluded,
+                                       std::span<const Vec3> known = {}) const {
         const auto *local = LocalAdvance(from);
         DeckDestination best;
         for (const auto *unit : local ? local->targets : garrison_) {
             const auto point = unit->pose.position;
             const float distance = Distance(from, point);
             if (distance >= best.distance || std::ranges::find(excluded, point) != excluded.end() ||
+                (!known.empty() && std::ranges::find(known, point) == known.end()) ||
                 !SameDeck(from, point))
                 continue;
             best = {point, distance, false};
@@ -1011,9 +1019,7 @@ public:
             });
             if (flight == links_.end() || SameDeck(point, point))
                 continue;
-            const auto rise = flight->upper - flight->lower;
-            const float direction = Dot(Forward(other.pose.yaw), rise);
-            const bool going_up = std::abs(direction) > .05f ? direction > 0.f : !other.fortress_descending;
+            const bool going_up = ClimbGoesUp(other, *flight);
             const auto exit = going_up ? flight->upper : flight->lower;
             const auto precedence = std::pair{Distance(point, exit), other.id};
             const auto own_precedence = std::pair{Distance(from, landing), unit.id};
@@ -1046,6 +1052,10 @@ public:
             if (!goal.departure) {
                 goal.point = *slot;
                 goal.reserved_landing = true;
+            } else {
+                const auto &link = links_[*goal.departure / 2];
+                if (link.roof_lip)
+                    goal.climb_heading = landing - ends_[*goal.departure];
             }
             return goal;
         }
@@ -1054,7 +1064,8 @@ public:
 
 private:
     std::optional<DeckDestination> FollowRoofLadder(Vec3 from, size_t index,
-                                                    const std::vector<DeckDestination> &route) const {
+                                                    const std::vector<DeckDestination> &route,
+                                                    const UnitState *automatic) const {
         const auto &link = links_[index];
         const auto horizontal = [](Vec3 offset) { return std::hypot(offset.x, offset.y); };
         if (from.z < link.lower.z || from.z > link.roof_lip->front().z ||
@@ -1093,9 +1104,10 @@ private:
         const size_t lower = 2 * index, upper = lower + 1;
         const float descend = climbed + route[lower].distance;
         const float ascend = link.connected ? remaining + route[upper].distance : NoRoute;
-        if (std::min(ascend, descend) >= NoRoute)
+        const bool committed = automatic && link.connected && OnClimb(link, from);
+        if (!committed && std::min(ascend, descend) >= NoRoute)
             return DeckDestination{};
-        const bool go_up = ascend < descend;
+        const bool go_up = committed ? ClimbGoesUp(*automatic, link) : ascend < descend;
         size_t next = go_up ? segment + 1 : segment;
         if (Distance(from, path[next]) <= EndpointTolerance) {
             if (go_up && next + 1 < path.size())
@@ -1103,9 +1115,12 @@ private:
             else if (!go_up && next > 0)
                 --next;
         }
-        const auto onward = next == path.size() - 1 ? std::optional{route[upper].point} :
-                            next == 0 ? std::optional{route[lower].point} : std::nullopt;
-        return DeckDestination{path[next], go_up ? ascend : descend, true, onward, true,
+        const auto onward = next == path.size() - 1 && (!committed || route[upper].distance != NoRoute) ?
+            std::optional{route[upper].point} : next == 0 && (!committed || route[lower].distance != NoRoute) ?
+            std::optional{route[lower].point} : std::nullopt;
+        const float routed = go_up ? ascend : descend;
+        const float distance = committed && routed >= NoRoute ? (go_up ? remaining : climbed) : routed;
+        return DeckDestination{path[next], distance, true, onward, true,
                                next == 0 ? std::optional{path[1] - path[0]} : std::nullopt};
     }
 
@@ -1329,7 +1344,8 @@ public:
         if (route.ground_anchor && !route.climbing && Distance(from, route.point) > 1.f &&
             Distance(from, *route.ground_anchor) > 2.5f && RoomForAnchor()) {
             legs_.push_back({from, route, radius, intent, inner, outer});
-            claims_.push_back({route.point, radius});
+            if (!Claimed(route.point, radius) && !GroundOccupied(unit, contact, route.point, radius))
+                claims_.push_back({route.point, radius});
         }
         return route;
     }
@@ -1350,10 +1366,22 @@ public:
                 return goal;
             auto anchor = std::ranges::find(deck_anchors_, goal.point, &DeckAnchor::target);
             if (anchor == deck_anchors_.end()) {
-                if (!RoomForAnchor())
-                    break;
-                deck_anchors_.push_back({goal.point, (goal.point - from) * (1.f / goal.distance)});
-                anchor = deck_anchors_.end() - 1;
+                if (RoomForAnchor()) {
+                    deck_anchors_.push_back({goal.point, (goal.point - from) * (1.f / goal.distance)});
+                    anchor = deck_anchors_.end() - 1;
+                } else {
+                    if (deck_anchors_.empty())
+                        return exact;
+                    std::array<Vec3, AnchorLimit> known{};
+                    std::ranges::transform(deck_anchors_, known.begin(), &DeckAnchor::target);
+                    goal = routes_.AdjacentEngagement(from, std::span(excluded).first(used),
+                                                      std::span(known).first(deck_anchors_.size()));
+                    if (goal.distance == NoRoute)
+                        return used ? DeckDestination{} : exact;
+                    if (goal.distance <= LocalCombatM)
+                        return goal;
+                    anchor = std::ranges::find(deck_anchors_, goal.point, &DeckAnchor::target);
+                }
             }
             if (const auto slot = ClearDeckSlot(*anchor, unit, radius, contact))
                 return *slot;
@@ -1482,7 +1510,9 @@ void MoveCourtyardFile(World &world, UnitState &unit, DeckDestination goal,
             unit.pose.position = goal.point;
         return;
     }
-    if (delta.x != 0.f || delta.y != 0.f)
+    if (goal.climb_heading)
+        unit.pose.yaw = std::atan2(goal.climb_heading->y, goal.climb_heading->x);
+    else if (delta.x != 0.f || delta.y != 0.f)
         unit.pose.yaw = std::atan2(delta.y, delta.x);
     const bool finishing_climb = goal.climbing && std::abs(delta.z) <= .18f;
     if (contact && !goal.roof_climb && !finishing_climb && contact->HoldForWindup(unit))
@@ -1669,19 +1699,20 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
             DeckDestination goal;
             bool keep_bow_post = false;
             if (!on_ground) {
+                const auto *automatic = daykan && !overridden && !targeted ? &unit : nullptr;
                 if (directed) {
                     if (!directed_routes)
                         directed_routes.emplace(world, directed);
                     goal = directed_routes->Choose(from, radius, false);
                 } else if (!overridden && !targeted && !unit.fortress_descending) {
-                    goal = routes->Choose(from, radius, false, false, !autonomous);
+                    goal = routes->Choose(from, radius, false, false, !autonomous, automatic);
                     if (goal.distance == NoRoute)
                         goal = routes->ChooseGate(from, radius, !autonomous);
                 }
                 if (goal.distance == NoRoute) {
                     if ((!directed && !holding) ||
                         !routes->SameDeck(from, from)) {
-                        goal = routes->Choose(from, radius, true);
+                        goal = routes->Choose(from, radius, true, false, false, automatic);
                         if (!overridden && !targeted && goal.distance != NoRoute)
                             unit.fortress_descending = true;
                     }
