@@ -13,6 +13,13 @@ cmake --build build/battle-core --config Release --target battle_daykan_graph
 With no output path the executable writes JSON to standard output. The reusable
 C++ entry point is `battle::BuildDaykanFortressGraph()` in `battle/DaykanGraph.h`.
 
+Render the export with Python, Pillow, and a Cyrillic-capable Segoe UI or
+DejaVu Sans font:
+
+```powershell
+python BattleCore/tools/draw_daykan_graph.py daykan-graph.json daykan-fortress-graph.png
+```
+
 The export uses BattleCore's full-size `EasternDaykan` field, 360 by 260 metres
 centred on (0, 0). All anchors are in battle coordinates and elevations are in
 metres above ground. The stock scenario seals all three gates. In the alternate
