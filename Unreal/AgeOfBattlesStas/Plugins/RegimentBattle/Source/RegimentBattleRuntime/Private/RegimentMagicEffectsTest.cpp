@@ -61,12 +61,81 @@ bool FRegimentWingedDemonTest::RunTest(const FString&)
     }
     TArray<FTransform> Bodies, Left, Right, Smoke;
     AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, .9);
-    TestTrue(TEXT("Only a bounded burst remains over the struck unit"), Bodies.IsEmpty() && Left.IsEmpty() &&
-        Right.IsEmpty() && Smoke.Num() == 5 && FVector::Dist2D(Smoke[0].GetLocation(), Victim) < 80.);
+    TestTrue(TEXT("After contact the demon pulls up and away while smoke stays on the struck unit"),
+        Bodies.Num() == 1 && Left.Num() == 1 && Right.Num() == 1 &&
+        Bodies[0].GetLocation().X > Victim.X + 28. && Bodies[0].GetLocation().Z > Victim.Z + 120. &&
+        Smoke.Num() == 5 && FVector::Dist2D(Smoke[0].GetLocation(), Victim) < 80.);
+    Bodies.Reset();
+    Left.Reset();
+    Right.Reset();
     Smoke.Reset();
     AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, 1.);
     TestTrue(TEXT("Effect ends"), Bodies.IsEmpty() && Left.IsEmpty() && Right.IsEmpty() && Smoke.IsEmpty());
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCinematicSpellCoverageTest, "RegimentBattle.Effects.CinematicSpellCoverage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCinematicSpellCoverageTest::RunTest(const FString&)
+{
+    using namespace RegimentMagicEffects;
+    using battle::SpellKind;
+    const FVector Hand(0., 0., 140.), Victim(1200., 0., 20.);
+    for (int32 I = 0; I < int32(SpellKind::Count); ++I)
+    {
+        const auto Spell = static_cast<SpellKind>(I);
+        const FString Name = FString::Printf(TEXT("Spell %d"), I);
+        const int32 Palette = DetailBatchIndex(Spell);
+        TestTrue(Name + TEXT(" has a detail palette"), Palette >= FirstDetailBatch && Palette < BatchCount);
+        TArray<FTransform> Charge, Flight, Impact, Self, Failure, Ended;
+        AppendDetailWindup(Charge, Spell, Hand, Victim, .26);
+        AppendDetailWindup(Flight, Spell, Hand, Victim, .86);
+        const double ImpactTime = Spell == SpellKind::BookGraveWingedDemon ? DemonContact : .30;
+        AppendDetailPulse(Impact, Spell, Hand, Victim, ImpactTime, true);
+        AppendDetailPulse(Self, Spell, Victim, Victim, ImpactTime, true);
+        AppendDetailPulse(Failure, Spell, Hand, Victim, ImpactTime, false);
+        AppendDetailPulse(Ended, Spell, Hand, Victim, 1., true);
+        const auto Check = [&](const TArray<FTransform>& Instances, const TCHAR* Phase)
+        {
+            TestTrue(Name + Phase, Instances.Num() >= 1 && Instances.Num() <= 24 &&
+                Algo::AllOf(Instances, [](const FTransform& Part)
+                { return Part.IsValid() && Part.GetScale3D().GetMin() > 0.; }));
+        };
+        Check(Charge, TEXT(" draws a finite bounded gather"));
+        Check(Flight, TEXT(" draws a finite bounded release"));
+        Check(Impact, TEXT(" draws a finite bounded hit"));
+        Check(Self, TEXT(" draws a finite bounded self-cast"));
+        TestTrue(Name + TEXT(" gathers around the posed hand"), Algo::AllOf(Charge, [&](const FTransform& Part)
+            { return FVector::Dist(Part.GetLocation(), Hand) < 85.; }));
+        TestTrue(Name + TEXT(" uses a restrained resistance mark"),
+            Failure.Num() >= 1 && Failure.Num() <= 3 && Failure.Num() < Impact.Num());
+        TestTrue(Name + TEXT(" expires"), Ended.IsEmpty());
+    }
+
+    TArray<FTransform> Rake, Miss, Pillar, Braided, Repeat, Saturated;
+    AppendDetailPulse(Rake, SpellKind::BookGraveWingedDemon, Hand, Victim, DemonContact, true);
+    AppendDetailPulse(Miss, SpellKind::BookGraveWingedDemon, Hand, Victim, DemonContact, false);
+    AppendDetailPulse(Pillar, SpellKind::BookFirePillar, Hand, Victim, .30, true);
+    AppendDetailWindup(Braided, SpellKind::FireBolt, Hand, Victim, .74);
+    AppendDetailWindup(Repeat, SpellKind::FireBolt, Hand, Victim, .74);
+    for (int32 I = 0; I < 128; ++I)
+        AppendDetailPulse(Saturated, SpellKind::BookTimeLoop, Hand, Victim, .25, true);
+    TestTrue(TEXT("A demon rakes the original victim across the chest"), Rake.Num() >= 3 &&
+        Algo::AnyOf(Rake, [&](const FTransform& Mark)
+        { return FVector::Dist(Mark.GetLocation(), Victim + FVector(0., 0., 90.)) < 45.; }));
+    TestTrue(TEXT("A resisted demon leaves only a brief deflection"), Miss.Num() >= 1 && Miss.Num() <= 3);
+    TestTrue(TEXT("A pillar erupts upward out of its impact"), Algo::AnyOf(Pillar, [&](const FTransform& Part)
+        { return Part.GetLocation().Z > Victim.Z + 175.; }));
+    TestTrue(TEXT("A fire bolt has particles on both sides of its flight axis"),
+        Algo::AnyOf(Braided, [](const FTransform& Part) { return Part.GetLocation().Y > 10.; }) &&
+        Algo::AnyOf(Braided, [](const FTransform& Part) { return Part.GetLocation().Y < -10.; }));
+    if (TestEqual(TEXT("Repeating a render sample emits the same particle count"), Braided.Num(), Repeat.Num()))
+        for (int32 Index = 0; Index < Braided.Num(); ++Index)
+            TestTrue(TEXT("Repeating a render sample preserves the pose"), Braided[Index].Equals(Repeat[Index]));
+    TestTrue(TEXT("Repeated casts share a hard detail limit per palette"),
+        Saturated.Num() > 24 && Saturated.Num() <= 192);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentGraveHarvestVisualTest, "RegimentBattle.Effects.GraveManaHarvest",

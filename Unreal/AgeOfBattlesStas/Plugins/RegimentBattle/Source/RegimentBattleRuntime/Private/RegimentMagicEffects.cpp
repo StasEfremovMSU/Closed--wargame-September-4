@@ -8,6 +8,9 @@ namespace
 {
 using battle::SpellKind;
 
+constexpr int32 DetailPalettes[] = {0, 1, 2, 4, 5, 6, 7, 8, 9, RegimentMagicEffects::TimeBatch};
+static_assert(UE_ARRAY_COUNT(DetailPalettes) == RegimentMagicEffects::DetailPaletteCount);
+
 FVector Radial(double Angle)
 {
     return FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.);
@@ -87,6 +90,8 @@ int32 BatchIndex(SpellKind Spell)
 
 FLinearColor BatchColor(int32 Index)
 {
+    if (Index >= FirstDetailBatch && Index < BatchCount)
+        return FMath::Lerp(BatchColor(DetailPalettes[Index - FirstDetailBatch]), FLinearColor::White, .29f);
     switch (Index)
     {
     case TimeBatch: return FLinearColor(.29f, .90f, .76f);
@@ -105,6 +110,15 @@ FLinearColor BatchColor(int32 Index)
     case 9: return FLinearColor(.61f, .40f, .20f);
     default: return FLinearColor(.66f, .26f, .97f);
     }
+}
+
+int32 DetailBatchIndex(SpellKind Spell)
+{
+    const int32 Palette = BatchIndex(Spell);
+    for (int32 Index = 0; Index < DetailPaletteCount; ++Index)
+        if (DetailPalettes[Index] == Palette)
+            return FirstDetailBatch + Index;
+    return FirstDetailBatch;
 }
 
 double PulseDuration(SpellKind Spell)
@@ -137,44 +151,58 @@ void AppendWingedDemon(TArray<FTransform>& Bodies, TArray<FTransform>& Left, TAr
         return;
     constexpr double Contact = DemonContact;
     const FVector Chest = Victim + FVector(0., 0., 90.);
+    const FVector Bearing = (Hand - Victim).GetSafeNormal2D(UE_DOUBLE_SMALL_NUMBER, FVector::BackwardVector);
+    const FVector Forward = -Bearing;
+    const FVector Portal = Chest + Bearing * 225. + FVector::UpVector * 365.;
+    const FVector Across = FVector::CrossProduct(FVector::UpVector, Bearing);
+    const double T = Progress / Contact;
+    FVector At;
+    FQuat Facing;
     if (Progress >= Contact)
     {
         const double Fade = (Progress - Contact) / (1. - Contact);
         for (int32 I = 0; I < 5; ++I)
         {
             const FVector Ray = Radial(I * 2. * PI / 5.);
-            const FVector At = Chest + Ray * (12. + 55. * Fade) + FVector::UpVector * (40. * Fade);
-            Stroke(Smoke, At, At + (Ray + FVector::UpVector) * (31. * (1. - Fade)), 12. * (1. - Fade));
+            const FVector Spark = Chest + Ray * (12. + 55. * Fade) + FVector::UpVector * (40. * Fade);
+            Stroke(Smoke, Spark, Spark + (Ray + FVector::UpVector) * (31. * (1. - Fade)), 12. * (1. - Fade));
         }
-        return;
+        At = Chest + Forward * (230. * Fade) + FVector::UpVector * (200. * Fade * Fade);
+        const FQuat ContactFacing = (Chest - Portal - FVector::UpVector * (48. * UE_PI)).Rotation().Quaternion();
+        const FQuat Climb = (Forward + FVector::UpVector * (1.4 * Fade)).Rotation().Quaternion();
+        Facing = FQuat::Slerp(ContactFacing, Climb, FMath::SmoothStep(0., .45, Fade));
     }
-    const double T = Progress / Contact;
-    const FVector Bearing = (Hand - Victim).GetSafeNormal2D(UE_DOUBLE_SMALL_NUMBER, FVector::BackwardVector);
-    const FVector Portal = Chest + Bearing * 225. + FVector::UpVector * 365.;
-    const FVector Across = FVector::CrossProduct(FVector::UpVector, Bearing);
-    if (T < .65)
+    else
     {
-        const double Radius = 90. * (1. - FMath::SmoothStep(.25, .65, T));
-        for (int32 I = 0; I < 12; ++I)
+        if (T < .65)
         {
-            const auto Rim = [&](int32 N)
+            const double Radius = 90. * (1. - FMath::SmoothStep(.25, .65, T));
+            for (int32 I = 0; I < 12; ++I)
             {
-                const double Angle = N * 2. * PI / 12.;
-                return Portal + Radius * (Across * FMath::Cos(Angle) + FVector::UpVector * FMath::Sin(Angle));
-            };
-            Stroke(Smoke, Rim(I), Rim(I + 1), 8.);
+                const auto Rim = [&](int32 N)
+                {
+                    const double Angle = N * UE_TWO_PI / 12.;
+                    return Portal + Radius * (Across * FMath::Cos(Angle) + FVector::UpVector * FMath::Sin(Angle));
+                };
+                Stroke(Smoke, Rim(I), Rim(I + 1), 8.);
+            }
         }
+        const double Dive = FMath::SmoothStep(.15, 1., T);
+        At = FMath::Lerp(Portal, Chest, Dive) + FVector::UpVector * (48. * FMath::Sin(UE_PI * Dive));
+        const FVector Velocity = Chest - Portal + FVector::UpVector * (48. * UE_PI * FMath::Cos(UE_PI * Dive));
+        Facing = Velocity.Rotation().Quaternion();
     }
-    const double Dive = FMath::SmoothStep(.15, 1., T);
-    const FVector At = FMath::Lerp(Portal, Chest, Dive) + FVector::UpVector * (48. * FMath::Sin(PI * Dive));
-    const FVector Velocity = Chest - Portal + FVector::UpVector * (48. * PI * FMath::Cos(PI * Dive));
-    const FQuat Facing = Velocity.Rotation().Quaternion();
-    const double Beat = FMath::DegreesToRadians(32. * FMath::Sin(6. * PI * T));
-    Bodies.Emplace(Facing, At);
+    const double Fold = FMath::SmoothStep(.48, .91, T) *
+        (1. - FMath::SmoothStep(Contact, Contact + .07, Progress));
+    const double Beat = FMath::DegreesToRadians((36. - 19. * Fold) * FMath::Sin(6. * UE_PI * T) - 25. * Fold);
+    const double Scale = 1. - FMath::SmoothStep(.92, 1., Progress);
+    Bodies.Emplace(Facing, At, FVector(Scale));
     for (double Side : {-1., 1.})
     {
-        const FVector Shoulder = At + Facing.RotateVector(FVector(4., Side * 16., 8.));
-        (Side < 0. ? Left : Right).Emplace(Facing * FQuat(FVector::ForwardVector, Side * Beat), Shoulder);
+        const FVector Shoulder = At + Facing.RotateVector(Scale * FVector(4., Side * 16., 8.));
+        const FQuat Sweep(FVector::UpVector, Side * FMath::DegreesToRadians(30. * Fold));
+        (Side < 0. ? Left : Right).Emplace(Facing * Sweep * FQuat(FVector::ForwardVector, Side * Beat),
+            Shoulder, FVector(Scale));
     }
 }
 
