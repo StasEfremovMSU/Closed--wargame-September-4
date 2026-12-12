@@ -1220,9 +1220,9 @@ private:
                 [
                     SNew(SHorizontalBox)
                     + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 16, 0)
-                    [Label(LOCTEXT("LegendBlue", "▰ Синие"), 13, Azure, true)]
+                    [Label(LOCTEXT("LegendBlue", "Синие"), 13, Azure, true)]
                     + SHorizontalBox::Slot().AutoWidth()
-                    [Label(LOCTEXT("LegendOrange", "▰ Оранжевые"), 13, Scarlet, true)]
+                    [Label(LOCTEXT("LegendOrange", "Оранжевые"), 13, Scarlet, true)]
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
                 [

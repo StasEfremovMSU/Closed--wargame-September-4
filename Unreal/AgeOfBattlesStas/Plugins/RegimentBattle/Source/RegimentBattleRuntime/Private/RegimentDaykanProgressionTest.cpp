@@ -17,19 +17,59 @@ THIRD_PARTY_INCLUDES_END
 
 DEFINE_LOG_CATEGORY_STATIC(LogDaykanProgression, Log, All);
 
+namespace
+{
+class FDaykanPathTrace final : public battle::NavigationService
+{
+public:
+    FDaykanPathTrace(const battle::NavigationService& InNavigation, const battle::Tick& InTick)
+        : Navigation(InNavigation), Tick(InTick)
+    {
+    }
+
+    battle::PathResult FindPath(const battle::PathRequest& Request) const override
+    {
+        const double Started = FPlatformTime::Seconds();
+        auto Result = Navigation.FindPath(Request);
+        const double Milliseconds = (FPlatformTime::Seconds() - Started) * 1000.;
+        if (Milliseconds > 50. && ++SlowProbes <= 32)
+        {
+            const auto& From = Request.start.position;
+            const auto& To = Request.goal;
+            UE_LOG(LogDaykanProgression, Display,
+                TEXT("Daykan slow path step=%llu ms=%.1f from=(%.1f,%.1f) to=(%.1f,%.1f) footprint=%.1fx%.1f ")
+                TEXT("occupied=%llu status=%d waypoints=%llu"),
+                Tick + 1, Milliseconds, From.x, From.y, To.x, To.y, Request.footprint.width_m, Request.footprint.depth_m,
+                uint64(Request.occupied.size()), int32(Result.status), uint64(Result.waypoints.size()));
+        }
+        return Result;
+    }
+
+private:
+    const battle::NavigationService& Navigation;
+    const battle::Tick& Tick;
+    mutable int32 SlowProbes = 0;
+};
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanProgressionTest, "RegimentBattle.Mission.DaykanProgression",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentDaykanProgressionTest::RunTest(const FString&)
 {
     using namespace battle;
+    const bool bVerifyBreach = FParse::Param(FCommandLine::Get(), TEXT("DaykanVerifyBreach"));
     int32 TickBudget = 0;
     if (!FParse::Value(FCommandLine::Get(), TEXT("DaykanProgressTicks="), TickBudget) || TickBudget <= 0)
     {
+        if (bVerifyBreach)
+        {
+            AddError(TEXT("-DaykanVerifyBreach requires a positive -DaykanProgressTicks tick budget."));
+            return false;
+        }
         AddInfo(TEXT("Set -DaykanProgressTicks=<positive tick budget> to run the authored siege benchmark."));
         return true;
     }
-    const bool bVerifyBreach = FParse::Param(FCommandLine::Get(), TEXT("DaykanVerifyBreach"));
     const bool bTraceRams = FParse::Param(FCommandLine::Get(), TEXT("DaykanRamTrace"));
 
     FMissionPreset Preset;
@@ -58,6 +98,9 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
 
     FRegimentMissionProgress Mission(Preset, World);
     auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    const FDaykanPathTrace PathTrace(Navigation, World.tick);
+    const bool bTracePaths = FParse::Param(FCommandLine::Get(), TEXT("DaykanPathTrace"));
+    const NavigationService& StepNavigation = bTracePaths ? static_cast<const NavigationService&>(PathTrace) : Navigation;
     const auto RegimentStateText = [&](RegimentId Id, Vec3 RamPosition)
     {
         const auto* Regiment = FindRegiment(World, Id);
@@ -149,7 +192,14 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     int32 Rebuilds = 0;
     Tick OuterOpened = 0;
     Tick InnerOpened = 0;
+    Tick FirstCitadelHitAfterOuterOpened = 0;
     Tick FirstTownEntry = 0;
+    Tick PeakTownInfantryTick = 0;
+    int32 PeakTownInfantry = 0;
+    TSet<uint64> Officers;
+    Officers.Reserve(int32(World.officers.size()));
+    for (const auto& Officer : World.officers)
+        Officers.Add(Officer.unit.value);
     const auto OpeningInnerGateHits = World.siege_segments[InnerGate - 1].remaining_hits;
     struct FAssaultMotion
     {
@@ -228,17 +278,20 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
         }
         const FString Summary = FString::Printf(
             TEXT("Daykan %s tick=%llu wallSeconds=%.2f alive[A/D]=%d/%d eastmost=%.1f town=%d courtyard=%d ")
+            TEXT("firstTownInfantryTick=%llu peakTownInfantry=%d peakTownInfantryTick=%llu ")
             TEXT("gateHP[outer/inner]=%u/%u openedAt=%llu/%llu wallHP[outer/inner]=%u/%u collapsed=%u/%u ")
             TEXT("hits[outer/town/inner]=%d/%d/%d melee=%d/%d/%d firstHit=%llu/%llu/%llu firstMelee=%llu/%llu/%llu ")
+            TEXT("firstCitadelHitAfterOuterOpened=%llu ")
             TEXT("routes=%d transit=%d blocked=%d rerouted=%d longestStall=%llu stallRegiment=%llu navRebuilds=%d ")
             TEXT("ladders[parked/carrying/raising/emplaced/striking/approaching/withdrawing]=%d/%d/%d/%d/%d/%d/%d ")
             TEXT("rams=%s towers[advancing/lowering/deployed/destroyed]=%d/%d/%d/%d boarders=%d outcome=%d winner=%d ")
             TEXT("maxStepMs=%.1f maxStepTick=%llu stepsOver500ms=%d"),
             Label, World.tick, FPlatformTime::Seconds() - Started, Attackers, Defenders, FurthestX, Town, Courtyard,
+            FirstTownEntry, PeakTownInfantry, PeakTownInfantryTick,
             World.siege_segments[OuterGate - 1].remaining_hits, World.siege_segments[InnerGate - 1].remaining_hits,
             OuterOpened, InnerOpened, OuterWallHits, InnerWallHits, OuterDown, InnerDown,
             Hits[0], Hits[1], Hits[2], Melee[0], Melee[1], Melee[2], FirstHit[0], FirstHit[1], FirstHit[2],
-            FirstMelee[0], FirstMelee[1], FirstMelee[2], Routing, InTransit, Blocked, Rerouted,
+            FirstMelee[0], FirstMelee[1], FirstMelee[2], FirstCitadelHitAfterOuterOpened, Routing, InTransit, Blocked, Rerouted,
             LongestStall, StalledRegiment.value, Rebuilds,
             LadderPhases[0], LadderPhases[1], LadderPhases[2], LadderPhases[3], LadderPhases[4], LadderPhases[5],
             LadderPhases[6], *Rams, TowerPhases[0], TowerPhases[1], TowerPhases[2], TowerPhases[3], TowerBoarders,
@@ -253,8 +306,9 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     while (World.tick < Tick(TickBudget) && World.outcome == BattleOutcome::Running)
     {
         const auto ObstacleCount = World.scenario.obstacles.size();
+        StepProfile Profile;
         const double StepStarted = FPlatformTime::Seconds();
-        const auto Advanced = Step(World, {}, {}, Navigation);
+        const auto Advanced = Step(World, {}, {}, StepNavigation, &Profile);
         const double StepMs = (FPlatformTime::Seconds() - StepStarted) * 1000.;
         if (StepMs > MaxStepMs)
         {
@@ -262,8 +316,10 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             MaxStepTick = World.tick;
         }
         if (StepMs > 500. && ++SlowSteps <= MaxSlowStepLogs)
-            UE_LOG(LogDaykanProgression, Display, TEXT("Daykan slow step tick=%llu stepMs=%.1f sample=%d/%d"),
-                World.tick, StepMs, SlowSteps, MaxSlowStepLogs);
+            UE_LOG(LogDaykanProgression, Display,
+                TEXT("Daykan slow step tick=%llu stepMs=%.1f ordersMs=%.1f movementMs=%.1f targetingMs=%.1f commitMs=%.1f sample=%d/%d"),
+                World.tick, StepMs, Profile.orders_ms, Profile.movement_ms, Profile.targeting_ms, Profile.commit_ms,
+                SlowSteps, MaxSlowStepLogs);
         if (!Advanced)
         {
             AddError(FString::Printf(TEXT("Daykan step failed at tick %llu"), World.tick));
@@ -300,6 +356,8 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             const auto Defense = (SourceTeam == Fort.defending_team ? Source : Target)->pose.position;
             const bool bTown = InDaykanOuterCurtain(Fort, Assault, 2.f);
             const int32 Zone = bTown && InCitadel(Defense, 3.f) ? 2 : bTown ? 1 : 0;
+            if (Zone == 2 && OuterOpened && !FirstCitadelHitAfterOuterOpened)
+                FirstCitadelHitAfterOuterOpened = World.tick;
             if (++Hits[Zone] == 1)
                 FirstHit[Zone] = World.tick;
             if (Event.cause && !Event.projectile && ++Melee[Zone] == 1)
@@ -342,24 +400,37 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             OuterOpened = World.tick;
         if (bInnerJustOpened)
             InnerOpened = World.tick;
-        if (OuterOpened && !FirstTownEntry && std::ranges::any_of(World.units, [&](const auto& Unit)
+        if (OuterOpened)
         {
-            return Unit.alive && Unit.pose.position.z < Fort.center.z + 2.f &&
-                InDaykanOuterCurtain(Fort, Unit.pose.position, 2.f) && IsSiegeAttacker(World, UnitTeam(World, Unit));
-        }))
-            FirstTownEntry = World.tick;
+            const int32 TownInfantry = int32(std::ranges::count_if(World.units, [&](const auto& Unit)
+            {
+                if (!Unit.alive || Unit.troop == UnitTroop::Mounted || Unit.platform != BattlePlatform::None ||
+                    Unit.time_skiff || Unit.pose.position.z >= Fort.center.z + 2.f ||
+                    !InDaykanOuterCurtain(Fort, Unit.pose.position, 2.f))
+                    return false;
+                const auto* Regiment = FindRegiment(World, Unit.regiment);
+                return Regiment && IsSiegeAttacker(World, Regiment->team) && !Regiment->flight_capable &&
+                    !Officers.Contains(Unit.id.value) && !IsSiegeEquipmentCrew(World, Unit.id);
+            }));
+            if (TownInfantry > 0 && !FirstTownEntry)
+                FirstTownEntry = World.tick;
+            if (TownInfantry > PeakTownInfantry)
+            {
+                PeakTownInfantry = TownInfantry;
+                PeakTownInfantryTick = World.tick;
+            }
+        }
         if (bOuterJustOpened || bInnerJustOpened || World.tick % 300 == 0)
             Report(bInnerJustOpened ? TEXT("citadel opened") : bOuterJustOpened ? TEXT("outer line opened") : TEXT("progress"));
     }
     Report(TEXT("final"));
-    AddInfo(FString::Printf(TEXT("Daykan first ground entry after outer breach tick=%llu"), FirstTownEntry));
     AddInfo(Mission.Status(World).ToString());
     if (bVerifyBreach)
     {
         TestTrue(TEXT("The autonomous assault opens an outer gate"), OuterOpened > 0);
-        TestTrue(TEXT("Attackers enter the town at street level after the outer breach"), FirstTownEntry > 0);
+        TestTrue(TEXT("Assault infantry enter the town at street level after the outer breach"), FirstTownEntry > 0);
         TestTrue(TEXT("The second line exchanges fire or sustains citadel gate damage"),
-            OuterOpened > 0 && (FirstHit[2] >= OuterOpened ||
+            OuterOpened > 0 && (FirstCitadelHitAfterOuterOpened > 0 ||
                 World.siege_segments[InnerGate - 1].remaining_hits < OpeningInnerGateHits));
     }
     return !HasAnyErrors();

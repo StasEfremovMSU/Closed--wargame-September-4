@@ -214,6 +214,116 @@ TEST_CASE("fortress.Daykan landed infantry pursues a ward defender around an aut
     CHECK(attacks);
 }
 
+TEST_CASE("fortress.Daykan retries an alternate ladder without searching every approach in one tick") {
+    class ScreenedLadderNavigation final : public NavigationService {
+    public:
+        explicit ScreenedLadderNavigation(std::vector<Obstacle> obstacles)
+            : open_grid(obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f}),
+              blocked_grid([&] {
+                obstacles.push_back({-67.2f, -130.f, -66.8f, 130.f});
+                return obstacles;
+            }(), 1.f, 361, 261, {-180.f, -130.f, 0.f}) {}
+
+        mutable unsigned requests{};
+        mutable unsigned clear_edges{};
+        mutable size_t accepted_waypoints{};
+        PathResult FindPath(const PathRequest &request) const override {
+            ++requests;
+            auto screened = request;
+            screened.segment_clear = [&](Pose from, Pose to) {
+                if (request.segment_clear && !request.segment_clear(from, to))
+                    return false;
+                ++clear_edges;
+                return true;
+            };
+            const auto &grid = request.goal.y < -28.f ? blocked_grid : open_grid;
+            auto path = grid.FindPath(screened);
+            if (path.status == Status::Ok)
+                accepted_waypoints = path.waypoints.size();
+            return path;
+        }
+
+    private:
+        GridNavigationService open_grid;
+        GridNavigationService blocked_grid;
+    };
+
+    auto scenario = DaykanWall({-36.f, -35.f, 0.f});
+    scenario.regiments.back().speed = 4.f;
+    scenario.obstacles.push_back({-64.f, -43.f, -63.f, -18.f});
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_towers.clear();
+    world.siege_equipment.clear();
+    for (float lane : {-35.f, -25.f}) {
+        world.siege_equipment.push_back({
+            .phase = SiegeEquipmentPhase::Emplaced,
+            .pose = {{-55.f, lane, 0.f}, 0.f},
+            .outer_landing = Vec3{-50.f, lane, 4.8f}
+        });
+    }
+
+    const ScreenedLadderNavigation nav(world.scenario.obstacles);
+    bool submitted = false;
+    for (world.tick = 10; world.tick <= 230 && !submitted; ++world.tick) {
+        nav.requests = 0;
+        nav.clear_edges = 0;
+        PlanFortressAssault(world, nav);
+        CAPTURE(world.tick);
+        CHECK(nav.requests <= 1);
+        CHECK(nav.clear_edges <= 2048);
+        submitted = std::ranges::any_of(world.pending_orders, [](const auto &order) {
+            return order.recipient == RegimentId{2} && order.priority == SiegeAssaultPriority &&
+                order.type == OrderType::MoveTo && order.point.y > -28.f;
+        });
+    }
+    CHECK(submitted);
+    CHECK(nav.accepted_waypoints > 2);
+}
+
+TEST_CASE("fortress.Daykan infantry uses a practicable open gate while queued at a ladder") {
+    auto scenario = DaykanWall({-36.f, -35.f, 0.f});
+    scenario.regiments.back().speed = 4.f;
+    constexpr Vec3 start{-57.5f, -25.f, 0.f};
+    scenario.regiments.back().pose.position = start;
+    scenario.units.back().pose.position = start;
+    // A ground barrier screens the ladder foot without blocking the gate road.
+    // The test figure is still waiting, rather than already committed to a climb.
+    scenario.obstacles.push_back({-55.8f, -25.9f, -55.4f, -24.1f});
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, 100));
+    world.siege_towers.clear();
+    world.siege_equipment = {{
+        .phase = SiegeEquipmentPhase::Emplaced,
+        .pose = {{-54.f, -25.f, 0.f}, 0.f},
+        .outer_landing = Vec3{-50.f, -25.f, 4.8f}
+    }};
+
+    auto &company = *FindRegiment(world, {2});
+    world.tick = 100;
+    company.siege_assault_release = 1;
+    auto status = OrderStatus::Completed;
+    SUBCASE("already at the ladder post") {}
+    SUBCASE("still marching toward the ladder post") { status = OrderStatus::Active; }
+    company.order = Order{.id = {world.next_order_id++}, .recipient = company.id, .type = OrderType::MoveTo,
+        .priority = SiegeAssaultPriority, .point = {-56.5f, -25.f, 0.f},
+        .status = status, .pace = MovementPace::Run, .facing = 0.f};
+    const FlatNavigationService nav;
+    bool through_gate = false;
+    auto &file = *FindUnit(world, {2});
+    for (unsigned tick = 0; tick < 160 && !through_gate; ++tick) {
+        const auto previous = file.pose.position;
+        REQUIRE(Step(world, {}, {}, nav));
+        if (previous.x <= -50.f && file.pose.position.x > -50.f)
+            through_gate = file.pose.position.z == 0.f && std::abs(file.pose.position.y + 20.f) < 1.f;
+    }
+    CHECK(through_gate);
+}
+
 TEST_CASE("fortress.Daykan landing infantry descends when the nearest wall enemy is seven sections away") {
     auto scenario = DaykanWall({-50.f, -25.f, 4.8f});
     scenario.units.front().speed = 0.f;
