@@ -1277,6 +1277,14 @@ std::optional<Pose> ReservePortal(const World &w, const SiegeEquipmentState &dev
     return {};
 }
 
+bool ReserveRamInWard(const World &world, const SiegeEquipmentState &ram) {
+    if (ram.kind != SiegeEquipmentKind::Ram)
+        return false;
+    const auto &fort = *world.scenario.fortress;
+    const float clearance = fort.wall_half_thickness + .5f * std::hypot(RamFootprint.width_m, RamFootprint.depth_m);
+    return InDaykanOuterCurtain(fort, RamFootprintPose(ram.pose).position, clearance);
+}
+
 std::optional<Pose> ReserveCarryWaypoint(const World &w, const SiegeEquipmentState &device, Pose destination) {
     const auto &fort = *w.scenario.fortress;
     const float scale = fort.wall_half_thickness / .8f;
@@ -1285,7 +1293,7 @@ std::optional<Pose> ReserveCarryWaypoint(const World &w, const SiegeEquipmentSta
         // A rotating leg at an unchanged position is unnecessary unless it is the final pose.
         return Distance(from.position, point.position) > .05f && ReserveLegClear(w, device, from, point);
     };
-    if (InDaykanOuterCurtain(fort, from.position, 6.f) ||
+    if (InDaykanOuterCurtain(fort, from.position, 6.f) || ReserveRamInWard(w, device) ||
         (ReserveInsideCurtain(w, device) && !FortressOuterLineBreached(w))) {
         if (ReserveLegClear(w, device, from, destination))
             return destination;
@@ -1311,6 +1319,27 @@ std::optional<Pose> ReserveCarryWaypoint(const World &w, const SiegeEquipmentSta
         const Pose corner{{-58.f * scale, entry.position.y, 0.f}, portal->yaw};
         if (reachable(corner))
             return corner;
+    }
+    return {};
+}
+
+std::optional<Pose> ReserveRamRoadDetour(const World &world, const SiegeEquipmentState &ram) {
+    const auto destination = RamOperation(world, ram.siege_segment).pose;
+    const auto forward = Forward(destination.yaw);
+    const float scale = world.scenario.fortress->wall_half_thickness / .8f;
+    const float ahead = std::min(7.f * scale, .5f * Dot(destination.position - ram.pose.position, forward));
+    if (ahead < 2.f * scale)
+        return {};
+    for (const float side : {4.f, -4.f, 5.5f, -5.5f}) {
+        const Pose shoulder{ram.pose.position + Right(ram.pose.yaw) * (side * scale), ram.pose.yaw};
+        const Pose beyond{shoulder.position + forward * ahead, shoulder.yaw};
+        if (!ReserveLegClear(world, ram, ram.pose, shoulder) || !ReserveLegClear(world, ram, shoulder, beyond) ||
+            !ReserveLegClear(world, ram, beyond, destination) || !ClearRamTraffic(world, ram, shoulder, true))
+            continue;
+        auto on_shoulder = ram;
+        on_shoulder.pose = shoulder;
+        if (ClearRamTraffic(world, on_shoulder, beyond, true))
+            return shoulder;
     }
     return {};
 }
@@ -1402,11 +1431,20 @@ void AdvanceReserveCarry(World &w, SiegeEquipmentState &device) {
     const auto next = RamWithdrawalStep(device.pose, target);
     if (device.kind == SiegeEquipmentKind::Ram) {
         if (!ClearReserveRamLeg(w, device, device.pose, target) ||
-            !ClearReserveRamHull(w, device, device.pose, next) ||
-            (!AdvanceRamPose(w, device, next) && !ClearRamGround(w, device.pose, next))) {
-            // Equipment or terrain can invalidate a saved leg. Let the
-            // planner choose again; foot traffic alone only delays the crew.
+            !ClearReserveRamHull(w, device, device.pose, next)) {
             device.withdrawal_target.reset();
+            return;
+        }
+        if (!AdvanceRamPose(w, device, next)) {
+            if (!ClearRamGround(w, device.pose, next)) {
+                device.withdrawal_target.reset();
+            } else if (w.tick % 12 == 0 && device.siege_segment && ReserveRamInWard(w, device) &&
+                       !ClearRamTraffic(w, device, next, true)) {
+                // Once through the gate, an occupied straight leg can use a
+                // shoulder with room for the whole frame and both maneuvers.
+                if (const auto shoulder = ReserveRamRoadDetour(w, device))
+                    device.withdrawal_target = shoulder;
+            }
             return;
         }
     } else if (GroundSweep(w, device.pose, next, ReserveLadderFootprint) >= .999f) {

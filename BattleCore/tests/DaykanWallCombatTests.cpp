@@ -324,6 +324,50 @@ TEST_CASE("fortress.Daykan infantry uses a practicable open gate while queued at
     CHECK(through_gate);
 }
 
+TEST_CASE("fortress.Daykan a full infantry company enters the ward beside the gate axis") {
+    auto scenario = DaykanWall({8.f, -11.f, 0.f});
+    auto &attacker = scenario.regiments.back();
+    attacker.pose = {{-71.f, -35.f, 0.f}, 0.f};
+    attacker.formation = {14, 1.1f, .25f};
+    attacker.speed = 4.f;
+    constexpr unsigned CompanySize = 253;
+    const auto footman = scenario.units.back();
+    scenario.units.pop_back();
+    for (const auto slot : BuildFormationSlots(attacker.formation, attacker.pose, CompanySize)) {
+        auto unit = footman;
+        unit.id = {scenario.units.size() + 1};
+        unit.pose = slot;
+        scenario.units.push_back(unit);
+    }
+
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, 100));
+    auto &company = *FindRegiment(world, {2});
+    const auto size = Footprint(company);
+    for (const float extra : {2.f, 4.f, 7.f, 11.f})
+        REQUIRE_FALSE(FormationTerrainFits(world, {{-50.f + .5f * size.depth_m + extra, -20.f, 0.f}, 0.f}, size));
+
+    const FlatNavigationService nav;
+    std::set<UnitId> crossed;
+    bool transited = false;
+    for (unsigned tick = 0; tick < 240 && crossed.size() < 8; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        transited |= company.fortress_transit && company.fortress_transit->segment == gate;
+        for (const auto id : company.units) {
+            const auto point = FindUnit(world, id)->pose.position;
+            if (point.x > -49.f && std::abs(point.y + 20.f) < 1.2f && point.z == 0.f)
+                crossed.insert(id);
+        }
+    }
+    CHECK(transited);
+    CHECK(crossed.size() >= 8);
+}
+
 TEST_CASE("fortress.Daykan landing infantry descends when the nearest wall enemy is seven sections away") {
     auto scenario = DaykanWall({-50.f, -25.f, 4.8f});
     scenario.units.front().speed = 0.f;

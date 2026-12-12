@@ -246,6 +246,51 @@ TEST_CASE("fortress.DaykanReserve the reserve ram clears a carrying leg blocked 
     }
 }
 
+TEST_CASE("fortress.DaykanReserve a ram already clear of the west jamb can take the road around a hostile figure") {
+    auto created = CreateWorld(DaykanReserve(11), 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &company = *FindRegiment(world, {2});
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), company.units.front(), SiegeGateHits));
+    auto &main_ram = *std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+    main_ram.pose = {{-44.7f, -16.f, 0.f}, 0.f};
+    const auto reserve = ReserveRam(world);
+    REQUIRE(reserve != world.siege_equipment.end());
+    reserve->pose = {{-44.5f, -20.f, 0.f}, 0.f};
+    reserve->phase = SiegeEquipmentPhase::Carrying;
+    reserve->crew_regiment = company.id;
+    reserve->siege_segment = FortressGateSegment(world);
+    reserve->withdrawal_target = Pose{{-43.f, -20.f, 0.f}, 0.f};
+    std::copy_n(company.units.begin(), reserve->crew.size(), reserve->crew.begin());
+    for (size_t i = 0; i < reserve->crew.size(); ++i)
+        FindUnit(world, reserve->crew[i])->pose.position = reserve->pose.position +
+            Vec3{i < 2 ? -.75f : .65f, i % 2 == 0 ? -1.f : 1.f, 0.f};
+    auto &defender = *FindUnit(world, {101});
+    bool blocked_ahead = false;
+    SUBCASE("the parked first ram leaves the road clear") {}
+    SUBCASE("an enemy figure holds the road") {
+        defender.pose.position = {-41.23f, -20.f, 0.f};
+        blocked_ahead = true;
+    }
+
+    const FlatNavigationService nav;
+    const auto inner = reserve->siege_segment;
+    const auto hits = world.siege_segments[inner - 1].remaining_hits;
+    for (unsigned tick = 0; tick < 700 && world.siege_segments[inner - 1].remaining_hits == hits; ++tick) {
+        ++world.tick;
+        const auto previous = reserve->pose.position;
+        PlanFortressRam(world, nav, {});
+        AdvanceFortressEquipment(world);
+        CHECK(Distance(previous, reserve->pose.position) <= .11f);
+        if (blocked_ahead) {
+            const Pose hull{reserve->pose.position + Forward(reserve->pose.yaw) * .41f, reserve->pose.yaw};
+            CHECK_FALSE(RectanglesOverlap(hull, {2.28f, 5.14f}, defender.pose, {.46f, .46f}));
+        }
+    }
+    CHECK(reserve->pose.position.x > -39.f);
+    CHECK(world.siege_segments[inner - 1].remaining_hits < hits);
+}
+
 TEST_CASE("fortress.DaykanReserve a tall relief ladder reaches a climber onto the inner wall") {
     auto created = CreateWorld(DaykanReserve(11), 26);
     REQUIRE(created);

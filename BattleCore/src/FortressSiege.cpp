@@ -910,30 +910,40 @@ bool BeginOuterIngress(World &world, const RegimentState &regiment, uint32_t gat
     auto center = SiegeSegmentAimPoint(world, gate);
     center.z = 0.f;
     const auto size = Footprint(regiment);
-    for (const float extra : {2.f, 4.f, 7.f, 11.f}) {
-        if (probes && probes->remaining == 0)
-            return false;
-        const Pose goal{center + side.inward * (.5f * size.depth_m + extra), side.yaw};
-        if (!FormationTerrainFits(world, goal, size) ||
-            std::ranges::any_of(world.regiments, [&](const RegimentState &other) {
-                return other.id != regiment.id && other.team == regiment.team && !other.units.empty() &&
-                    RectanglesOverlap(goal, size, other.pose, Footprint(other));
-            }))
-            continue;
-        const auto transit = probes ? probes->Find(world, regiment, goal, gate) : FindTransit(world, regiment, goal, gate);
-        if (!transit || transit->segment != gate)
-            continue;
-        if (probes && !probes->PassageClear(world, regiment, *transit))
-            return false;
-        Order order;
-        order.recipient = regiment.id;
-        order.type = OrderType::MoveTo;
-        order.point = goal.position;
-        order.facing = goal.yaw;
-        order.priority = SiegeAssaultPriority;
-        order.pace = MovementPace::Run;
-        order.created_tick = order.delivery_tick = world.tick;
-        return SubmitOrder(world, order) == Status::Ok;
+    const auto &fort = *world.scenario.fortress;
+    const float scale = fort.wall_half_thickness / .8f;
+    constexpr std::array lateral_offsets{0.f, -2.5f, 2.5f, -5.f, 5.f};
+    // Files cross the gate on its axis. Buildings can prevent a whole
+    // company reforming on that line even on an otherwise open street.
+    for (const float lateral : std::span(lateral_offsets).first(fort.castle_town ? lateral_offsets.size() : 1)) {
+        for (const float extra : {2.f, 4.f, 7.f, 11.f}) {
+            if (probes && probes->remaining == 0)
+                return false;
+            const Pose goal{center + side.inward * (.5f * size.depth_m + extra) +
+                                side.lateral * (lateral * scale), side.yaw};
+            if ((fort.castle_town && !InDaykanOuterCurtain(fort, goal.position)) ||
+                !FormationTerrainFits(world, goal, size) ||
+                std::ranges::any_of(world.regiments, [&](const RegimentState &other) {
+                    return other.id != regiment.id && other.team == regiment.team && !other.units.empty() &&
+                        RectanglesOverlap(goal, size, other.pose, Footprint(other));
+                }))
+                continue;
+            const auto transit = probes ? probes->Find(world, regiment, goal, gate)
+                                        : FindTransit(world, regiment, goal, gate);
+            if (!transit || transit->segment != gate)
+                continue;
+            if (probes && !probes->PassageClear(world, regiment, *transit))
+                return false;
+            Order order;
+            order.recipient = regiment.id;
+            order.type = OrderType::MoveTo;
+            order.point = goal.position;
+            order.facing = goal.yaw;
+            order.priority = SiegeAssaultPriority;
+            order.pace = MovementPace::Run;
+            order.created_tick = order.delivery_tick = world.tick;
+            return SubmitOrder(world, order) == Status::Ok;
+        }
     }
     return false;
 }
@@ -1253,7 +1263,8 @@ std::optional<EquipmentApproachPost> NextEquipmentApproach(const World &world, c
     return {};
 }
 
-bool StageDaykanApproach(World &world, const RegimentState &regiment, const AssaultEntrance &entrance, bool busy) {
+bool StageDaykanApproach(World &world, const NavigationService &nav, const RegimentState &regiment,
+                         const AssaultEntrance &entrance, bool busy, bool &tried_route) {
     const auto &fort = *world.scenario.fortress;
     const auto axis = Forward(entrance.approach.yaw);
     const auto lateral = Right(entrance.approach.yaw);
@@ -1275,27 +1286,16 @@ bool StageDaykanApproach(World &world, const RegimentState &regiment, const Assa
             return true;
     }
 
-    // Let ordinary order delivery compute the route. If it fails, give other
-    // fitting posts a turn before trying the same one again.
     const bool retry = waiting && regiment.order->status == OrderStatus::Failed;
-    if (retry ? world.tick % 20 != regiment.id.value % 20 : world.tick % 10 != 0)
+    if (tried_route || (retry ? world.tick % 20 != regiment.id.value % 20 : world.tick % 10 != 0))
         return false;
     const auto retreat_step = std::max(4.f * scale, size.depth_m + 1.f);
     const std::array retreats{0.f, retreat_step, 2.f * retreat_step, 3.f * retreat_step};
     const std::array flanks{0.f, -shoulder, shoulder};
-    const unsigned preferred = busy ? 1 : 0;
-    const auto count = retreats.size() * flanks.size();
-    const auto round = world.tick / 10;
-    size_t next = 0;
-    if (retry)
-        next = world.tick / 20 % count;
-    else if (round % 4 == 3)
-        next = (round / 4) % count;
+    std::array<Pose, retreats.size() * flanks.size()> posts{};
+    size_t count = 0;
     std::optional<Pose> previous;
-    for (size_t step = 0; step < count; ++step) {
-        const auto index = (next + step + preferred) % count;
-        if (busy && index == 0)
-            continue;
+    for (size_t index = busy ? 1 : 0; index < posts.size(); ++index) {
         const Pose post{entrance.approach.position - axis * (stand_off + retreats[index / flanks.size()]) +
                             lateral * flanks[index % flanks.size()], entrance.approach.yaw};
         if (InFortressCourtyard(fort, post.position) ||
@@ -1307,12 +1307,26 @@ bool StageDaykanApproach(World &world, const RegimentState &regiment, const Assa
             previous = post;
             continue;
         }
-        StageRegiment(world, regiment, post.position, post.yaw);
-        return true;
+        posts[count++] = post;
     }
-    if (!previous)
+    if (count == 0 && previous)
+        posts[count++] = *previous;
+    if (count == 0)
         return false;
-    StageRegiment(world, regiment, previous->position, previous->yaw);
+
+    // Prefer the front post on alternating planning ticks and give every
+    // fitting post a turn, including those past an unreachable front post.
+    const auto round = world.tick / 10;
+    const size_t next = retry ? world.tick / 20 % count : (round % 2 ? round / 2 % count : 0);
+    const auto post = posts[next];
+    // Validate a straight route with the formation sweep before using the grid.
+    if (Distance(regiment.pose.position, post.position) >= .75f &&
+        FindFormationRoute(FlatNavigationService{}, world, regiment, post).status != Status::Ok) {
+        tried_route = true;
+        if (FindFormationRoute(EquipmentApproachNavigation(nav), world, regiment, post).status != Status::Ok)
+            return false;
+    }
+    StageRegiment(world, regiment, post.position, post.yaw);
     return true;
 }
 
@@ -1437,9 +1451,12 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
         const auto next = (world.tick / 20 + regiment.id.value) % near.size();
         std::rotate(near.begin(), near.begin() + next, near.end());
     }
-    for (const auto &candidate : near) {
-        const auto &entrance = entrances[candidate.second];
-        if (entrance.segment && StageDaykanApproach(world, regiment, entrance, busy(entrance.segment)))
+    bool tried_stage_route = false;
+    const auto first_portal = world.tick / 120 % near.size();
+    for (size_t step = 0; step < near.size(); ++step) {
+        const auto &entrance = entrances[near[(first_portal + step) % near.size()].second];
+        if (entrance.segment &&
+            StageDaykanApproach(world, nav, regiment, entrance, busy(entrance.segment), tried_stage_route))
             break;
     }
     return true;

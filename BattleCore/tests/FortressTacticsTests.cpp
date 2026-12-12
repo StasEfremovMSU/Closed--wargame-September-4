@@ -106,6 +106,56 @@ TEST_CASE("fortress.an active rally keeps the previous assembly point") {
     CHECK(company.route.back().position == ordered_point);
 }
 
+TEST_CASE("fortress.Daykan passage staging preflights a reachable post with bounded work") {
+    class StagingNavigation final : public NavigationService {
+    public:
+        mutable std::vector<Vec3> goals;
+        mutable unsigned edges{};
+
+        PathResult FindPath(const PathRequest &request) const override {
+            goals.push_back(request.goal);
+            const Pose destination{request.goal, request.arrival_yaw.value_or(request.start.yaw)};
+            for (unsigned attempt = 0; attempt < 10000; ++attempt) {
+                if (request.segment_clear && !request.segment_clear(request.start, destination))
+                    break;
+                ++edges;
+            }
+            return {Status::NoPath, {}};
+        }
+    };
+
+    auto built = CreateWorld(FortressTactics(true), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    world.siege_equipment.clear();
+    world.siege_towers.clear();
+    const auto &attacker = *FindRegiment(world, {2});
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, attacker.units.front(), 100));
+    const auto staging_order = [&](const Order &order) {
+        return order.recipient == attacker.id && order.type == OrderType::MoveTo;
+    };
+
+    StagingNavigation nav;
+    world.scenario.obstacles.push_back({-175.f, -62.f, -53.f, -61.f});
+    world.tick = 20;
+    PlanFortressAssault(world, nav);
+    REQUIRE(nav.goals.size() == 1);
+    CHECK(nav.edges > 0);
+    CHECK(nav.edges <= 2048);
+    CHECK(std::ranges::none_of(world.pending_orders, staging_order));
+
+    const auto blocked_post = nav.goals.front();
+    nav.goals.clear();
+    world.scenario.obstacles.pop_back();
+    world.tick = 30;
+    PlanFortressAssault(world, nav);
+    CHECK(nav.goals.empty());
+    const auto order = std::ranges::find_if(world.pending_orders, staging_order);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->point != blocked_post);
+}
+
 TEST_CASE("fortress.deploying a ladder commits distinct infantry waves") {
     auto scenario = FortressTactics(false);
     const auto gate = scenario.fortress->center.x - scenario.fortress->half_width;

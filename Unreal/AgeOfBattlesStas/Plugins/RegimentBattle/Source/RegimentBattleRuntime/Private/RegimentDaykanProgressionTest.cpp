@@ -10,6 +10,7 @@
 #include "RegimentMissionScenario.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Simulation.h"
@@ -71,6 +72,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
         return true;
     }
     const bool bTraceRams = FParse::Param(FCommandLine::Get(), TEXT("DaykanRamTrace"));
+    const bool bTraceInfantry = FParse::Param(FCommandLine::Get(), TEXT("DaykanInfantryTrace"));
 
     FMissionPreset Preset;
     if (!TestTrue(TEXT("Eastern Daykan loads at its default authored scale"),
@@ -101,7 +103,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     const FDaykanPathTrace PathTrace(Navigation, World.tick);
     const bool bTracePaths = FParse::Param(FCommandLine::Get(), TEXT("DaykanPathTrace"));
     const NavigationService& StepNavigation = bTracePaths ? static_cast<const NavigationService&>(PathTrace) : Navigation;
-    const auto RegimentStateText = [&](RegimentId Id, Vec3 RamPosition)
+    const auto RegimentStateText = [&](RegimentId Id, Vec3 ReferencePoint)
     {
         const auto* Regiment = FindRegiment(World, Id);
         if (!Regiment)
@@ -116,7 +118,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
         const auto Tower = std::ranges::find(World.siege_towers, Id, &SiegeTowerState::regiment);
         return FString::Printf(TEXT(" regiment=%llu pos=(%.1f,%.1f) gap=%.1f strength=%llu flags[P/M/D]=%d/%d/%d equip=%d tower=%d ")
             TEXT("order[id/type/status/priority]=%llu/%d/%d/%d goal=(%.1f,%.1f) waypoint=%llu/%llu"),
-            Id.value, Point.x, Point.y, std::hypot(Point.x - RamPosition.x, Point.y - RamPosition.y),
+            Id.value, Point.x, Point.y, std::hypot(Point.x - ReferencePoint.x, Point.y - ReferencePoint.y),
             uint64(Regiment->units.size()), int32(Regiment->panic), int32(Regiment->melee_engaged), int32(Regiment->disordered),
             EquipmentSlot, Tower != World.siege_towers.end() ? int32(Tower->phase) : INDEX_NONE,
             Order ? Order->id.value : 0, Order ? int32(Order->type) : INDEX_NONE, Order ? int32(Order->status) : INDEX_NONE,
@@ -194,8 +196,20 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     Tick InnerOpened = 0;
     Tick FirstCitadelHitAfterOuterOpened = 0;
     Tick FirstTownEntry = 0;
+    RegimentId FirstTownInfantryRegiment;
     Tick PeakTownInfantryTick = 0;
     int32 PeakTownInfantry = 0;
+    TSet<uint64> RamCrewHistory;
+    TSet<uint64> TownInfantryHistory;
+    const auto ObserveRamCrew = [&]
+    {
+        for (const auto& Device : World.siege_equipment)
+            if (Device.kind == SiegeEquipmentKind::Ram)
+                for (const auto Member : Device.crew)
+                    if (Member)
+                        RamCrewHistory.Add(Member.value);
+    };
+    ObserveRamCrew();
     TSet<uint64> Officers;
     Officers.Reserve(int32(World.officers.size()));
     for (const auto& Officer : World.officers)
@@ -218,6 +232,54 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
     int32 SlowSteps = 0;
     constexpr int32 MaxSlowStepLogs = 12;
     const double Started = FPlatformTime::Seconds();
+    const auto TraceInfantry = [&]
+    {
+        const auto OuterPoint = SiegeSegmentAimPoint(World, OuterGate);
+        const auto InnerPoint = SiegeSegmentAimPoint(World, InnerGate);
+        constexpr size_t ReserveRamIndex = 8;
+        if (World.siege_equipment.size() > ReserveRamIndex &&
+            World.siege_equipment[ReserveRamIndex].kind == SiegeEquipmentKind::Ram)
+        {
+            const auto& Ram = World.siege_equipment[ReserveRamIndex];
+            const auto Target = Ram.withdrawal_target ? Ram.withdrawal_target->position : Vec3{};
+            UE_LOG(LogDaykanProgression, Display,
+                TEXT("Daykan reserve ram tick=%llu slot=9 phase=%d crew=%llu pos=(%.1f,%.1f) hasWithdrawalTarget=%d withdrawalTarget=(%.1f,%.1f)"),
+                World.tick, int32(Ram.phase), Ram.crew_regiment.value, Ram.pose.position.x, Ram.pose.position.y,
+                int32(Ram.withdrawal_target.has_value()), Target.x, Target.y);
+        }
+        for (const auto& Regiment : World.regiments)
+        {
+            if (!IsSiegeAttacker(World, Regiment.team) || Regiment.flight_capable || Regiment.units.empty())
+                continue;
+            const auto Point = Regiment.pose.position;
+            const double OuterGap = std::hypot(Point.x - OuterPoint.x, Point.y - OuterPoint.y);
+            const double InnerGap = std::hypot(Point.x - InnerPoint.x, Point.y - InnerPoint.y);
+            int32 Ground = 0, Above = 0, Crew = 0, Inside = 0;
+            for (const auto Id : Regiment.units)
+            {
+                const auto* Unit = FindUnit(World, Id);
+                if (!Unit || !Unit->alive || Unit->troop == UnitTroop::Mounted || Unit->platform != BattlePlatform::None ||
+                    Unit->time_skiff || Officers.Contains(Id.value))
+                    continue;
+                const bool bGround = Unit->pose.position.z < Fort.center.z + 2.f;
+                Ground += bGround;
+                Above += !bGround;
+                Crew += IsSiegeEquipmentCrew(World, Id);
+                Inside += bGround && InDaykanOuterCurtain(Fort, Unit->pose.position, 2.f);
+            }
+            if (!Ground && !Above)
+                continue;
+            const auto* Transit = Regiment.fortress_transit ? &*Regiment.fortress_transit : nullptr;
+            const auto Company = RegimentStateText(Regiment.id, OuterPoint);
+            const auto Size = Footprint(Regiment);
+            UE_LOG(LogDaykanProgression, Display,
+                TEXT("Daykan infantry tick=%llu outerGap=%.1f innerGap=%.1f footprint=%.1fx%.1f foot[ground/above/crew/inside]=%d/%d/%d/%d ")
+                TEXT("siegeTarget=%u assaultReleaseTick=%llu transit=%u transitProgressTick=%llu%s"),
+                World.tick, OuterGap, InnerGap, Size.width_m, Size.depth_m, Ground, Above, Crew, Inside,
+                Regiment.siege_target, Regiment.siege_assault_release.value_or(0),
+                Transit ? Transit->segment : 0, Transit ? Transit->progress_tick : 0, *Company);
+        }
+    };
     auto Report = [&](const TCHAR* Label)
     {
         int32 Attackers = 0, Defenders = 0, Town = 0, Courtyard = 0, InTransit = 0, Routing = 0;
@@ -278,7 +340,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
         }
         const FString Summary = FString::Printf(
             TEXT("Daykan %s tick=%llu wallSeconds=%.2f alive[A/D]=%d/%d eastmost=%.1f town=%d courtyard=%d ")
-            TEXT("firstTownInfantryTick=%llu peakTownInfantry=%d peakTownInfantryTick=%llu ")
+            TEXT("firstTownInfantryTick=%llu firstTownInfantryRegiment=%llu uniqueTownInfantry=%d peakTownInfantry=%d peakTownInfantryTick=%llu ")
             TEXT("gateHP[outer/inner]=%u/%u openedAt=%llu/%llu wallHP[outer/inner]=%u/%u collapsed=%u/%u ")
             TEXT("hits[outer/town/inner]=%d/%d/%d melee=%d/%d/%d firstHit=%llu/%llu/%llu firstMelee=%llu/%llu/%llu ")
             TEXT("firstCitadelHitAfterOuterOpened=%llu ")
@@ -287,7 +349,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             TEXT("rams=%s towers[advancing/lowering/deployed/destroyed]=%d/%d/%d/%d boarders=%d outcome=%d winner=%d ")
             TEXT("maxStepMs=%.1f maxStepTick=%llu stepsOver500ms=%d"),
             Label, World.tick, FPlatformTime::Seconds() - Started, Attackers, Defenders, FurthestX, Town, Courtyard,
-            FirstTownEntry, PeakTownInfantry, PeakTownInfantryTick,
+            FirstTownEntry, FirstTownInfantryRegiment.value, TownInfantryHistory.Num(), PeakTownInfantry, PeakTownInfantryTick,
             World.siege_segments[OuterGate - 1].remaining_hits, World.siege_segments[InnerGate - 1].remaining_hits,
             OuterOpened, InnerOpened, OuterWallHits, InnerWallHits, OuterDown, InnerDown,
             Hits[0], Hits[1], Hits[2], Melee[0], Melee[1], Melee[2], FirstHit[0], FirstHit[1], FirstHit[2],
@@ -330,6 +392,9 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
         bool bRebuild = ObstacleCount != World.scenario.obstacles.size();
         for (const auto& Event : World.events)
         {
+            if (bTraceInfantry && Event.reason == "undead: disintegrated without leadership")
+                UE_LOG(LogDaykanProgression, Display, TEXT("Daykan undead disintegration tick=%llu regiment=%llu"),
+                    Event.tick, Event.regiment.value);
             bRebuild |= Event.kind == EventKind::SiegeBreached || Event.kind == EventKind::SiegeGateOpened;
             if (Event.kind == EventKind::SpellResolved && Event.hit)
             {
@@ -369,6 +434,7 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             ++Rebuilds;
         }
         Mission.Update(World);
+        ObserveRamCrew();
         if (bTraceRams)
             TraceRams();
         for (const auto& Regiment : World.regiments)
@@ -402,18 +468,26 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             InnerOpened = World.tick;
         if (OuterOpened)
         {
-            const int32 TownInfantry = int32(std::ranges::count_if(World.units, [&](const auto& Unit)
+            int32 TownInfantry = 0;
+            for (const auto& Unit : World.units)
             {
                 if (!Unit.alive || Unit.troop == UnitTroop::Mounted || Unit.platform != BattlePlatform::None ||
                     Unit.time_skiff || Unit.pose.position.z >= Fort.center.z + 2.f ||
                     !InDaykanOuterCurtain(Fort, Unit.pose.position, 2.f))
-                    return false;
+                    continue;
                 const auto* Regiment = FindRegiment(World, Unit.regiment);
-                return Regiment && IsSiegeAttacker(World, Regiment->team) && !Regiment->flight_capable &&
-                    !Officers.Contains(Unit.id.value) && !IsSiegeEquipmentCrew(World, Unit.id);
-            }));
-            if (TownInfantry > 0 && !FirstTownEntry)
-                FirstTownEntry = World.tick;
+                if (!Regiment || !IsSiegeAttacker(World, Regiment->team) || Regiment->flight_capable ||
+                    Officers.Contains(Unit.id.value) || RamCrewHistory.Contains(Unit.id.value) ||
+                    IsSiegeEquipmentCrew(World, Unit.id))
+                    continue;
+                ++TownInfantry;
+                TownInfantryHistory.Add(Unit.id.value);
+                if (!FirstTownEntry)
+                {
+                    FirstTownEntry = World.tick;
+                    FirstTownInfantryRegiment = Regiment->id;
+                }
+            }
             if (TownInfantry > PeakTownInfantry)
             {
                 PeakTownInfantry = TownInfantry;
@@ -422,6 +496,8 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
         }
         if (bOuterJustOpened || bInnerJustOpened || World.tick % 300 == 0)
             Report(bInnerJustOpened ? TEXT("citadel opened") : bOuterJustOpened ? TEXT("outer line opened") : TEXT("progress"));
+        if (bTraceInfantry && OuterOpened && (bOuterJustOpened || World.tick % 150 == 0))
+            TraceInfantry();
     }
     Report(TEXT("final"));
     AddInfo(Mission.Status(World).ToString());
