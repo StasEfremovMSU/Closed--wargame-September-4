@@ -683,7 +683,11 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     if (!regiment || Team(blocker) != regiment->team)
         return std::nullopt;
     const bool same_formation = blocker.regiment == u.regiment;
-    const bool closing_own_ranks = same_formation && UsesAlliedGroundPassage(world_, *regiment, true) &&
+    const bool changing_ranks = regiment->rank_layout != RankPriority::Automatic &&
+        regiment->formation.shape == FormationShape::Rectangle && u.control == ControlMode::FormationControlled &&
+        !u.skirmisher && !u.skirmisher_returning;
+    const bool closing_own_ranks = same_formation &&
+        (changing_ranks || UsesAlliedGroundPassage(world_, *regiment, true)) &&
         Distance(u.slot.position, u.pose.position) > regiment->formation.spacing_m * .55f;
     if (const auto *other = Regiment(blocker)) {
         const auto blocker_travel = Ground(blocker.slot.position - blocker.pose.position);

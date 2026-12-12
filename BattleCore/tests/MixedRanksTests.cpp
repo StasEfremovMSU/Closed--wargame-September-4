@@ -249,6 +249,40 @@ TEST_CASE("combat.explicit_rank_order_moves_soldiers_to_posts_and_overrides_auto
     CHECK(regiment.rank_layout == RankPriority::RangedFront);
 }
 
+TEST_CASE("combat.a_deep_mixed_regiment_reforms_across_occupied_own_ranks") {
+    auto scenario = test::Duel(35);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.mixed_rank_tactics = true;
+    scenario.regiments[0].pose.position = {};
+    scenario.regiments[0].formation = {7, 1.1f, .25f};
+    scenario.regiments[0].formation.slot_stagger = .37f;
+    scenario.regiments.resize(1);
+    scenario.units.resize(35);
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[0].pose;
+        if (unit.id.value >= 28 && unit.id.value < 35) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Crossbow;
+        } else if (unit.id.value == 35) {
+            unit.troop = UnitTroop::Spearman;
+        }
+    }
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    const auto ranged = RankCommand(world, 1, RankPriority::RangedFront);
+    REQUIRE(Step(world, std::span(&ranged, 1), {}, nav));
+    for (int tick = 0; tick < 240; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(world.regiments[0].rank_layout == RankPriority::RangedFront);
+    for (const auto &unit : world.units) {
+        CAPTURE(unit.id.value);
+        CHECK(Distance(unit.pose.position, unit.slot.position) < .06f);
+        if (unit.archer)
+            CHECK(unit.pose.position.x > 2.f);
+    }
+}
+
 TEST_CASE("combat.protected_bows_keep_loft_penalty_across_open_lanes_and_respect_safety") {
     auto scenario = MixedRanks();
     SUBCASE("gap between the melee files") {

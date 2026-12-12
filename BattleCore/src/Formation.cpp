@@ -7,6 +7,7 @@
 #include "battle/Control.h"
 #include "CavalryTuning.h"
 #include "Fortress.h"
+#include "GroundMarch.h"
 #include "LocalMelee.h"
 #include "Routing.h"
 #include "TerrainSpeed.h"
@@ -964,6 +965,17 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
         std::ranges::stable_sort(rank_order, {}, &UnitState::slot_index);
     }
     PrioritizeRanks(w, *r, rank_order);
+    if (r->rank_layout != RankPriority::Automatic && s.shape == FormationShape::Rectangle) {
+        const auto right = Right(r->pose.yaw);
+        for (size_t first = 0; first < rank_order.size(); first += s.columns) {
+            const auto last = std::min(rank_order.size(), first + s.columns);
+            // A partial old rank may supply soldiers from both edges. Keep their
+            // lateral order in the new rank to avoid paths crossing the entire line.
+            std::stable_sort(rank_order.begin() + first, rank_order.begin() + last, [&](const auto *a, const auto *b) {
+                return Dot(RankPosition(*a), right) < Dot(RankPosition(*b), right);
+            });
+        }
+    }
     for (size_t i = 0; i < rank_order.size(); ++i) {
         auto *u = rank_order[i];
         u->slot_index = uint32_t(i);
@@ -1232,7 +1244,7 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
             const float limited = SweepLimit(start, destination, footprint, other.pose, size);
             if (limited < 1.f && march_arrival && other.team == r.team &&
                 !RectanglesOverlap(*march_arrival, footprint, other.pose, size) &&
-                CanPassAlliedFormation(w, r, other))
+                CanPassAlliedFormation(w, r, other, start.yaw == destination.yaw ? march_arrival : nullptr))
                 continue;
             if (limited == 0.f && other.team == r.team && ActiveMarch(r) &&
                 SeparatesOverlappingAlly(start, destination, footprint, other.pose, size))
