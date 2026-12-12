@@ -800,23 +800,25 @@ void AppendDragonBreath(TArray<FTransform>& Core, TArray<FTransform>& Edges, con
         const double Along = (Index + .5) / Count;
         const double Start = FMath::Max(0., (Index - .33) * Step);
         const double Finish = FMath::Min(Length, (Index + 1.33) * Step);
-        const double Spread = FMath::Lerp(bFire ? 31. : 23., bFire ? 94. : 61., Along);
-        const double Tip = FMath::Lerp(1., .54, FMath::SmoothStep(.72, 1., Along));
-        const double Width = Spread * Tip * (1. + .14 * FMath::Sin(Along * 18. - Time));
+        const double Spread = FMath::Lerp(bFire ? 7. : 6., bFire ? 23. : 17., Along * Along);
+        const double Tip = FMath::Lerp(1., .66, FMath::SmoothStep(.72, 1., Along));
+        const double Width = Spread * Tip * (1. + .10 * FMath::Sin(Along * 18. - Time));
         Core.Emplace(Facing, Jet.Start + Forward * ((Start + Finish) * .5),
             FVector(Width, Width * .82, Finish - Start) * .01);
-        for (int32 Strand = 0; Strand < (bFire ? 3 : 2); ++Strand)
+        for (int32 Strand = 0; Strand < (bFire ? 4 : 3); ++Strand)
         {
             const double Phase = Strand * 2.4 + Along * 12. - Time * (bFire ? 1. : .64);
             const FVector Radial = Right * FMath::Cos(Phase) + Up * FMath::Sin(Phase);
-            const double Flicker = .66 + .34 * FMath::Sin(Phase + Along * 4.);
-            const double EdgeEnd = FMath::Min(Length, Finish + Step * (.1 + .26 * Flicker));
-            const FVector Root = Jet.Start + Forward * Start + Radial * Width * .18;
-            const FVector Point = Jet.Start + Forward * EdgeEnd + Radial * Width * (bFire ? .54 : .65) * Flicker;
+            const double Flicker = .62 + .38 * FMath::Sin(Phase + Along * 4.);
+            const double Reach = FMath::Lerp(4., bFire ? 37. : 29., Along);
+            const double EdgeStart = FMath::Min(Finish, Start + Step * (.15 + .35 * Flicker));
+            const double EdgeEnd = FMath::Min(Length, Finish + Step * (.12 + .25 * Flicker));
+            const FVector Root = Jet.Start + Forward * EdgeStart + Radial * Reach * (.38 + .18 * Flicker);
+            const FVector Point = Jet.Start + Forward * EdgeEnd + Radial * Reach * (.62 + .37 * Flicker);
             const FVector Delta = Point - Root;
-            const double Size = Width * (bFire ? .79 : .31) * (.68 + .32 * Flicker);
+            const double Size = FMath::Lerp(2.2, bFire ? 5. : 3.8, Along) * (.72 + .28 * Flicker);
             Edges.Emplace(FRotationMatrix::MakeFromZ(Delta).ToQuat(), (Root + Point) * .5,
-                FVector(Size, Size * (bFire ? .55 : .32), Delta.Length()) * .01);
+                FVector(Size, Size * (bFire ? .63 : .42), Delta.Length()) * .01);
         }
     }
 }
@@ -4960,6 +4962,9 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
             AppendDragonBreath(Core, Edges, Jet, 24.);
             TestTrue(TEXT("The jet has a bright core and independently moving tongues or frost streaks"),
                 Core.Num() >= 3 && Edges.Num() > Core.Num());
+            TestTrue(TEXT("The muzzle flash fits within the dragon's view"),
+                !Core.IsEmpty() && Core[0].GetScale3D().X < .09 &&
+                Edges.ContainsByPredicate([](const FTransform& Edge) { return Edge.GetScale3D().X < .04; }));
             double Covered = 0.;
             for (const auto& Piece : Core)
             {
@@ -5757,37 +5762,34 @@ bool ARegimentBattleField::StartBattle()
     const bool bIceDragon = Session->FantasyCreatures.Contains(ERegimentFantasyCreature::IceDragon);
     if (bFireDragon || bIceDragon)
     {
-        const auto BreathMesh = [&](ERegimentAncientPrimitive Primitive)
+        FRegimentAncientFigure Jet;
+        // Taper points along its local +Z, aligned to the flight segment by AppendDragonBreath.
+        Jet.Parts.Add({ERegimentAncientPrimitive::Taper, ERegimentAncientMaterial::Paint,
+            FTransform(FQuat::Identity, FVector::ZeroVector, FVector(100.))});
+        Jet.Bounds = FBox(FVector(-50.), FVector(50.));
+        int32 PaintSlot;
+        auto* JetMesh = MakeRegimentAncientMesh(*this, Jet, BaseMaterial, PaintSlot);
+        const auto AddJetLayer = [&](FColor Color, float Brightness)
         {
-            FRegimentAncientFigure Figure;
-            Figure.Parts.Add({Primitive, ERegimentAncientMaterial::Paint,
-                FTransform(FQuat::Identity, FVector::ZeroVector, FVector(100.))});
-            Figure.Bounds = FBox(FVector(-50.), FVector(50.));
-            int32 PaintSlot;
-            return MakeRegimentAncientMesh(*this, Figure, BaseMaterial, PaintSlot);
+            auto* Component = AddProjectile(JetMesh);
+            if (BaseMaterial && PaintSlot != INDEX_NONE)
+            {
+                auto* Paint = UMaterialInstanceDynamic::Create(BaseMaterial, Component);
+                Paint->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Color) * Brightness);
+                Component->SetMaterial(PaintSlot, Paint);
+            }
+            return Component;
         };
-        auto* CoreMesh = BreathMesh(ERegimentAncientPrimitive::Frustum);
-        auto* EdgeMesh = BreathMesh(ERegimentAncientPrimitive::Taper);
-        auto* Emissive = LoadObject<UMaterialInterface>(nullptr,
-            TEXT("/Engine/ArtTools/RenderToTexture/Materials/Debug/M_Emissive_Color.M_Emissive_Color"));
         for (const auto Breath : {EDragonBreath::Fire, EDragonBreath::Ice})
         {
             const bool bFire = Breath == EDragonBreath::Fire;
-            if (!(bFire ? bFireDragon : bIceDragon) || !CoreMesh || !EdgeMesh)
+            if (!(bFire ? bFireDragon : bIceDragon) || !JetMesh)
                 continue;
             const int32 Species = int32(Breath);
-            const auto Spark = DragonBreathColor(Breath);
-            const auto CoreColor = bFire ? FColor(255, 206, 93) : FColor(204, 247, 255);
-            auto* Core = AddProjectile(CoreMesh, CoreColor);
-            auto* Edges = AddProjectile(EdgeMesh, Spark);
-            if (Emissive)
-            {
-                auto* Glow = UMaterialInstanceDynamic::Create(Emissive, Core);
-                Glow->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(CoreColor) * (bFire ? 2.4f : 1.85f));
-                Core->SetMaterial(0, Glow);
-            }
-            Session->DragonBreathVisuals[Species] = Core;
-            Session->DragonBreathVisuals[Species + DragonBreathSpeciesCount] = Edges;
+            const auto CoreColor = bFire ? FColor(255, 214, 98) : FColor(177, 235, 255);
+            Session->DragonBreathVisuals[Species] = AddJetLayer(CoreColor, 3.4f);
+            Session->DragonBreathVisuals[Species + DragonBreathSpeciesCount] =
+                AddJetLayer(DragonBreathColor(Breath), 2.6f);
         }
     }
     if (ProjectileSphere && Mission && Mission->GetPreset().Era.Id == TEXT("magical_medieval"))
