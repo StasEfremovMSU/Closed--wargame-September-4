@@ -2,7 +2,9 @@
 #include "TestSupport.h"
 #include "ReplayIo.h"
 #include "battle/Control.h"
+#include "battle/Formation.h"
 #include "battle/Magic.h"
+#include "battle/Officers.h"
 #include "doctest.h"
 
 using namespace battle;
@@ -559,4 +561,94 @@ TEST_CASE("combat.magic_ai_mend_prioritizes_recoverable_health") {
     CHECK(cast->automatic);
     CHECK(cast->spell == SpellKind::Mend);
     CHECK(cast->target == casualties.id);
+}
+
+TEST_CASE("combat.magic_ai_death_ring_retreats_beyond_a_live_bows_range") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[1].pose.position.x = 40.f;
+    MakeRing(scenario, {1}, MagicSchool::Grave);
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{2})
+            continue;
+        unit.pose = scenario.regiments[1].pose;
+        unit.speed = 0.f;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.weapon.range = 40.f;
+        unit.weapon.damage = 0.f;
+        unit.health = 100.f;
+        unit.ammunition = 100;
+        unit.pose.position.y = float(int(unit.id.value) - 8) * 1.1f;
+    }
+    scenario.regiments[1].speed = 0.f;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    bool retreats = true;
+    SUBCASE("recharging Death Ring") {}
+    SUBCASE("full mana Death Ring") { FindUnit(world, {1})->magic_mana_adjustment = 15; }
+    SUBCASE("empty quivers do not force a retreat") {
+        retreats = false;
+        for (auto &unit : world.units)
+            if (unit.regiment == RegimentId{2})
+                unit.ammunition_remaining = 0;
+    }
+    SUBCASE("a player can hold the ring in range") {
+        retreats = false;
+        Order hold{.recipient = {1}, .type = OrderType::HoldLine, .priority = PlayerOrderPriority,
+                   .point = {-10.f, 0.f, 0.f}, .player_direct = true};
+        REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    }
+    FlatNavigationService nav;
+    for (unsigned i = 0; i < 180; ++i) {
+        ++world.tick;
+        UpdateOfficers(world, nav);
+        AdvanceFormations(world, .05f);
+    }
+    const auto &ring = *FindRegiment(world, {1});
+    if (retreats) {
+        // The bow's configured 40 m range scales to 60 m. Leave room for the front mage as well.
+        for (const auto id : ring.units)
+            CHECK(FindUnit(world, id)->pose.position.x < -21.f);
+    } else
+        CHECK(ring.pose.position.x == doctest::Approx(-10.f));
+}
+
+TEST_CASE("combat.magic_ai_death_ring_retreats_along_the_field_edge") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.field_bounds = TerrainFieldBounds{18.f, 44.f};
+    constexpr Vec3 ring_start{-14.f, 0.f, 0.f};
+    scenario.regiments[0].pose.position = ring_start;
+    bool south_blocked = false;
+    SUBCASE("the ring follows the field edge") {}
+    SUBCASE("an obstacle blocks the south bearing") {
+        south_blocked = true;
+        scenario.obstacles.push_back({-18.f, -9.f, -9.f, -8.f});
+    }
+    MakeRing(scenario, {1}, MagicSchool::Grave);
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{2})
+            continue;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Bow;
+        unit.weapon.range = 25.f;
+        unit.ammunition = 100;
+    }
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    GridNavigationService nav(world.scenario.obstacles, .5f, 73, 177, {-18.f, -44.f, 0.f});
+    UpdateOfficers(world, nav);
+
+    const auto &ring = *FindRegiment(world, {1});
+    REQUIRE(ring.ai_action == OrderType::MoveTo);
+    REQUIRE_FALSE(ring.route.empty());
+    const auto destination = ring.route.back().position;
+    CHECK(std::abs(destination.x) < 16.f);
+    CHECK(std::abs(destination.y) > 10.f);
+    CHECK(Distance(destination, scenario.regiments[1].pose.position) > 30.f);
+    if (south_blocked)
+        CHECK(destination.y > 10.f);
 }

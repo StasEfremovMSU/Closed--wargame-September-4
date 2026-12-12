@@ -123,12 +123,17 @@ FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash, T
     for (int32 Mode = 0; Mode < 2; ++Mode)
     {
         const FSamples& Samples = Modes[Mode];
-        if (Samples.StepMs.IsEmpty() && Samples.PresentMs.IsEmpty())
+        if (Samples.StepMs.IsEmpty() && Samples.PresentMs.IsEmpty() && Samples.GameFrameMs.IsEmpty())
             continue;
 
         const auto Step = Times(Samples.StepMs, Always);
         const auto Present = Times(Samples.PresentMs, Always);
         const auto Frame = Times(Samples.GameFrameMs, Always);
+        double FrameTotalMs = 0.0;
+        for (const double FrameMs : Frame)
+            FrameTotalMs += FrameMs;
+        const double FrameAverageMs = Frame.IsEmpty() ? 0.0 : FrameTotalMs / Frame.Num();
+        const double AverageFps = FrameAverageMs > 0.0 ? 1000.0 / FrameAverageMs : 0.0;
         const TCHAR* ModeName = Mode == 0 ? TEXT("overview") : TEXT("possessed");
         const FRegimentPresentationCounts& Counts = Samples.Last;
         const double StepCount = FMath::Max(1, Samples.StepMs.Num());
@@ -145,6 +150,8 @@ FString FRegimentPerfCapture::Finish(uint64 Tick, TOptional<uint64> StateHash, T
             Percentile(Frame, .50), Percentile(Frame, .95), Percentile(Frame, .99),
             Samples.PhaseTotals.orders_ms / StepCount, Samples.PhaseTotals.movement_ms / StepCount,
             Samples.PhaseTotals.targeting_ms / StepCount, Samples.PhaseTotals.commit_ms / StepCount);
+        Summary += FString::Printf(TEXT(" frame_avg_ms=%.3f fps_avg=%.3f step_max_ms=%.3f frame_max_ms=%.3f"),
+            FrameAverageMs, AverageFps, Step.IsEmpty() ? 0.0 : Step.Last(), Frame.IsEmpty() ? 0.0 : Frame.Last());
         const double PresentCount = FMath::Max(1, Samples.PresentMs.Num());
         Summary += FString::Printf(TEXT(" front_rank_aim_requests=%llu front_rank_aim_searches=%llu"),
             Samples.PhaseTotals.front_rank_aim_requests, Samples.PhaseTotals.front_rank_aim_searches);

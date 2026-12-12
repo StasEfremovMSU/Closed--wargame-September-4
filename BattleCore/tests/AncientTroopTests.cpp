@@ -81,7 +81,7 @@ TEST_CASE("combat.ancient_legionary_throws_two_pila_at_range_in_live_combat") {
         REQUIRE(Step(world.value, {}, {}, navigation));
         if (const auto *attack = AttackBy(world.value, {1})) {
             CHECK(attack->projectile);
-            CHECK(attack->amount == doctest::Approx(3.f));
+            CHECK(attack->amount == doctest::Approx(3.9f));
             CHECK(attack->due_tick - attack->tick == 8);
             CHECK(attack->tick == 5 * throws);
             ++throws;
@@ -140,7 +140,12 @@ TEST_CASE("replay.ancient_legionary_resumes_with_the_correct_pilum_stock_and_rel
 }
 
 TEST_CASE("combat.ancient_dedicated_bow_sling_and_javelin_troops_use_their_ranged_profile") {
-    for (const auto weapon : {RangedWeapon::Bow, RangedWeapon::Sling, RangedWeapon::Javelin}) {
+    const std::pair<RangedWeapon, float> expected_shots[]{
+        {RangedWeapon::Bow, 4.5f},
+        {RangedWeapon::Sling, 4.65f},
+        {RangedWeapon::Javelin, 3.9f},
+    };
+    for (const auto &[weapon, damage] : expected_shots) {
         auto scenario = LegionaryDuel();
         auto &shooter = scenario.units[0];
         shooter.archer = true;
@@ -154,7 +159,7 @@ TEST_CASE("combat.ancient_dedicated_bow_sling_and_javelin_troops_use_their_range
         const auto *attack = AttackBy(world.value, {1});
         REQUIRE(attack);
         CHECK(attack->projectile);
-        CHECK(attack->amount == doctest::Approx(3.f));
+        CHECK(attack->amount == doctest::Approx(damage));
         CHECK(FindUnit(world.value, {1})->ammunition_remaining == 1);
     }
 }

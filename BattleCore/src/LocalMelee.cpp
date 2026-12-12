@@ -135,7 +135,7 @@ LocalMelee::LocalMelee(const World &w, float dt)
     : world_(w), start_(w.units.size()), unit_regiments_(w.units.size()), radii_(w.units.size()),
       windup_targets_(w.units.size()),
       engaged_(w.regiments.size()), personal_contact_(w.units.size()),
-      opponents_(w.regiments.size()) {
+      opponents_(w.regiments.size()), max_step_(dt > 0.f ? std::numeric_limits<float>::min() : 0.f) {
     std::vector<UnitPosition> positions;
     positions.reserve(w.units.size());
     std::vector<bool> platform_regiments(w.regiments.size());
@@ -432,11 +432,28 @@ bool LocalMelee::DaggerDrawn(const UnitState &u) const {
 }
 
 bool LocalMelee::CanAcquire(const UnitState &u) const {
-    return coarse_groups_.empty() || coarse_groups_[unit_groups_[UnitIndex(u)]].can_acquire;
+    if (coarse_groups_.empty() || coarse_groups_[unit_groups_[UnitIndex(u)]].can_acquire)
+        return true;
+    // Ladder and tower movement runs after the broad phase. A fresh arrival
+    // can acquire immediately using its actual deck position.
+    const auto point = u.pose.position;
+    return world_.scenario.fortress && point.z > world_.scenario.fortress->center.z &&
+        FortressDeckMeleePath(world_, point, point);
 }
 
 float LocalMelee::ForwardMovement(const UnitState &unit, Vec3 forward) const {
     return Dot(unit.pose.position - start_[UnitIndex(unit)], forward);
+}
+
+std::optional<float> LocalMelee::ChargePace(const UnitState &unit, const RegimentState &regiment) const {
+    // The positive floor for a movement tick keeps an all-stationary battle
+    // distinct from combat-only entry points that have no movement interval.
+    if (max_step_ == 0.f)
+        return std::nullopt;
+    constexpr float TickSeconds = .05f;
+    constexpr float ReferenceChargeSpeed = 5.f;
+    const float stride = ReferenceChargeSpeed * TickSeconds;
+    return std::clamp(ForwardMovement(unit, Forward(regiment.pose.yaw)) / stride, 0.f, 1.45f);
 }
 
 bool LocalMelee::RangedTargetAllowed(const UnitState &u, bool skirmisher_shooter) const {
@@ -458,6 +475,16 @@ void LocalMelee::Refresh(World &w) {
 void LocalMelee::Refresh(World &w, FinalGroundIndex *positions) {
     // Keep the start-of-step index for swept collision. The max movement margin finds
     // bodies inside that index even after they have advanced to their new positions.
+    if (const auto &fort = w.scenario.fortress) {
+        for (const auto &unit : w.units) {
+            const auto point = unit.pose.position;
+            if (!unit.alive || point.z <= fort->center.z || BodyRadius(unit) <= 0.f)
+                continue;
+            const auto travel = Ground(point - start_[UnitIndex(unit)]);
+            if (Dot(travel, travel) > max_step_ * max_step_)
+                max_step_ = Length(travel);
+        }
+    }
     DetectContact(positions);
     const Tick now = w.tick + 1;
     for (auto &r : w.regiments) {
@@ -823,8 +850,15 @@ bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
         FortressDeckMeleePath(world_, u.pose.position, target.pose.position);
     const Vec3 line = Ground(target.pose.position - u.pose.position);
     const float length_squared = Dot(line, line);
+    if (on_deck) {
+        const float own_radius = our_regiment ? our_regiment->formation.body_radius_m : .25f;
+        const float target_radius = their_regiment ? their_regiment->formation.body_radius_m : .25f;
+        const float clearance = own_radius + target_radius - .001f;
+        if (clearance > 0.f && length_squared < clearance * clearance)
+            return false;
+    }
     if (length_squared <= 1e-8f)
-        return true;
+        return !on_deck;
     const auto *r = Regiment(u);
     const bool supporting_pike = world_.scenario.rules.regiment_tactics && r && IsSecondRankPike(u, *r) &&
         Dot(line, Forward(r->pose.yaw)) > .85f * std::sqrt(length_squared);
@@ -833,7 +867,7 @@ bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
         if (j == source || j == destination)
             continue;
         const auto &other = world_.units[j];
-        if (on_deck && std::abs(other.pose.position.z - u.pose.position.z) > .18f)
+        if (on_deck && (!other.alive || std::abs(other.pose.position.z - u.pose.position.z) > .18f))
             continue;
         const Vec3 offset = Ground(other.pose.position - u.pose.position);
         const float t = Dot(offset, line) / length_squared;
@@ -1711,12 +1745,15 @@ void LocalMelee::QueueCavalryShove(const UnitState &source, const UnitState &tar
     const auto &initial = world_.scenario.units[UnitIndex(target)];
     const float weight = std::min(1.f, damage / initial.health);
     const float shove = HorseCavalryTuning(source).shove_scale;
-    const bool resisted = defending && (defending->formation.shape == FormationShape::Square && IsHorseCavalry(source)
-        ? SquareResistsCavalry(*defending, source, target)
-        : defending->braced && aspect == AttackAspect::Front);
+    const bool elephant = IsElephant(source.platform);
+    const bool resisted = defending && (defending->formation.shape == FormationShape::Square &&
+        (IsHorseCavalry(source) || elephant) ? SquareResistsCavalry(*defending, source, target)
+                                           : defending->braced && aspect == AttackAspect::Front);
     const float brace = resisted ? .20f : 1.f;
+    const float distance = elephant ? (.85f + 1.4f * weight) * brace
+                                   : std::min(.55f, (.18f + weight * .55f) * shove * brace);
     shoves_.push_back({UnitIndex(source), UnitIndex(target),
-                      std::min(.55f, (.18f + weight * .55f) * shove * brace), true});
+                      distance, true, elephant && !resisted});
 }
 
 LocalMelee::ShoveClearance LocalMelee::SweepShove(const UnitState &unit, Vec3 direction,
@@ -1725,6 +1762,8 @@ LocalMelee::ShoveClearance LocalMelee::SweepShove(const UnitState &unit, Vec3 di
     const float radius = BodyRadius(unit);
     const float terrain = UnitTerrainLimit(world_, from, from + direction * distance, radius);
     ShoveClearance result{distance * terrain, {}};
+    if (world_.scenario.fortress && !FortressMeleePath(world_, from, from + direction * result.distance))
+        return {0.f, {}};
     if (result.distance < .0001f)
         return result;
     // The same broad phase encloses ordinary movement and the shoves accepted so
@@ -1732,7 +1771,7 @@ LocalMelee::ShoveClearance LocalMelee::SweepShove(const UnitState &unit, Vec3 di
     Neighbors(from, result.distance + radius + max_radius_ + .1f);
     for (const auto candidate : nearby_) {
         const auto &other = world_.units[candidate];
-        if (!other.alive || other.id == unit.id)
+        if (!other.alive || other.id == unit.id || std::abs(from.z - other.pose.position.z) > 1.8f)
             continue;
         const auto gap = Ground(from - other.pose.position);
         const double approach = -double(Dot(gap, direction));
@@ -1753,20 +1792,34 @@ LocalMelee::ShoveClearance LocalMelee::SweepShove(const UnitState &unit, Vec3 di
     return result;
 }
 
+namespace {
+bool CanBeDisplacedByElephant(const World &world, const UnitState &unit) {
+    return unit.platform == BattlePlatform::None && unit.troop != UnitTroop::Mounted &&
+        !unit.dragon_body_wound_limit && CavalryImpactGrounded(world, unit, unit) &&
+        !IsTimeSuspended(world, unit.regiment, unit.id);
+}
+} // namespace
+
 void LocalMelee::ShoveUnit(World &world, size_t index, Vec3 direction, float distance, float budget,
-                           bool pass_on) const {
+                           unsigned transfers, bool elephant_impact) const {
     auto &unit = world.units[index];
     distance = std::min(distance, budget - shoved_[index]);
     const auto *regiment = Regiment(unit);
     if (!unit.alive || distance < .0001f || IsSiegeEngine(unit.platform) ||
-        (regiment && regiment->wall_detachment))
+        (regiment && regiment->wall_detachment) ||
+        (elephant_impact && !CanBeDisplacedByElephant(world, unit)))
+        return;
+    if (elephant_impact && regiment && regiment->braced && IsAtFormationPost(*regiment, unit) &&
+        Dot(direction, Forward(regiment->formation.shape == FormationShape::Square
+                                  ? unit.slot.yaw : regiment->pose.yaw)) < -.5f)
         return;
     auto clearance = SweepShove(unit, direction, distance);
-    if (pass_on && clearance.blocker && clearance.distance < distance * .75f) {
+    if (transfers && clearance.blocker && clearance.distance < distance * .75f) {
         const auto follower = *clearance.blocker;
         if (Team(world.units[follower]) == Team(unit)) {
-            ShoveUnit(world, follower, direction, (distance - clearance.distance) * .75f,
-                      budget, false);
+            const float transfer = elephant_impact ? .92f : .75f;
+            ShoveUnit(world, follower, direction, (distance - clearance.distance) * transfer,
+                      budget, transfers - 1, elephant_impact);
             clearance = SweepShove(unit, direction, distance);
         }
     }
@@ -1783,9 +1836,9 @@ void LocalMelee::ApplyShoves(World &world) const {
     if (shoved_.empty())
         shoved_.resize(world.units.size());
     for (const auto &shove : shoves_) {
-        const auto &source = world.units[shove.source];
+        auto &source = world.units[shove.source];
         const auto &target = world.units[shove.target];
-        if (!target.alive)
+        if (!target.alive && !shove.breakthrough)
             continue;
         // A charge was confirmed before simultaneous casualties were applied.
         // Ongoing rank pressure still needs a living fighter and a clear lane.
@@ -1797,8 +1850,33 @@ void LocalMelee::ApplyShoves(World &world) const {
         const float separation = Length(offset);
         if (separation < .001f)
             continue;
-        ShoveUnit(world, shove.target, offset * (1.f / separation), shove.distance,
-                  shove.impact ? .55f : .045f, true);
+        const auto direction = offset * (1.f / separation);
+        if (!shove.breakthrough) {
+            ShoveUnit(world, shove.target, direction, shove.distance, shove.impact ? .55f : .045f, 1);
+            continue;
+        }
+
+        constexpr unsigned MaxRankTransfers = 5;
+        constexpr float FootImpactBudget = 1.7f;
+        constexpr float ElephantAdvanceBudget = 1.f;
+        ShoveUnit(world, shove.target, direction, shove.distance, FootImpactBudget, MaxRankTransfers, true);
+        if (!source.alive || (Regiment(source) && Regiment(source)->wall_detachment))
+            continue;
+        const float advance = std::min(shove.distance * .75f, ElephantAdvanceBudget - shoved_[shove.source]);
+        if (advance < .0001f)
+            continue;
+        auto clearance = SweepShove(source, direction, advance);
+        // A body checked by the wider shoulder can be in a neighboring file.
+        // Give that file the remaining impulse, then sweep the animal again.
+        if (clearance.blocker && *clearance.blocker != shove.target &&
+            Team(world.units[*clearance.blocker]) != Team(source)) {
+            ShoveUnit(world, *clearance.blocker, direction, (advance - clearance.distance) * .8f,
+                      FootImpactBudget, MaxRankTransfers, true);
+            clearance = SweepShove(source, direction, advance);
+        }
+        source.pose.position = source.pose.position + direction * clearance.distance;
+        shoved_[shove.source] += clearance.distance;
+        shove_margin_ = std::max(shove_margin_, shoved_[shove.source]);
     }
     shoves_.clear();
 }

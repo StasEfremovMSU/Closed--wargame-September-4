@@ -1025,7 +1025,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         const bool standing_position = !active && r.order && r.order->player_direct &&
             r.order->status == OrderStatus::Completed &&
             (r.order->type == OrderType::MoveTo || r.order->type == OrderType::FallBack);
-        const bool player_order = active && resolved.player_direct;
+        const bool player_order = active && (resolved.player_direct || resolved.priority >= PlayerOrderPriority);
         if (!r.panic && !r.melee_engaged && !standing_position && !player_order &&
             !(active && IsWithdrawing(resolved.type))) {
             if (const auto destination = DeathRingDestination(w, r)) {
@@ -1041,7 +1041,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                     else
                         d.path = FindSupportRoute(nav, w, r, d.point);
                     if (d.keep_route || d.path.status == Status::Ok) {
-                        d.reason = "bring the Death Ring into spell range";
+                        d.reason = "reposition the Death Ring";
                     } else {
                         d.action = OrderType::HoldLine;
                         d.reason = "wait for a clear Death Ring route";

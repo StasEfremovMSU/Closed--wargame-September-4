@@ -164,6 +164,9 @@ void UpdateFieldPosture(World &world) {
 
 bool CavalryImpactGrounded(const World &world, const UnitState &attacker, const UnitState &defender) {
     const auto airborne = [&](const UnitState &unit) {
+        if (unit.jump_started_tick || unit.fortress_descending || (world.scenario.fortress &&
+            unit.pose.position.z > world.scenario.fortress->center.z + .01f))
+            return true;
         if (unit.pose.position.z <= 0.f)
             return false;
         const auto *regiment = FindRegiment(world, unit.regiment);

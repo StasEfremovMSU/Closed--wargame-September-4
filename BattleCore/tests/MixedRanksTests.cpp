@@ -260,7 +260,17 @@ TEST_CASE("combat.protected_bows_keep_loft_penalty_across_open_lanes_and_respect
         const auto attack = ProjectileFrom(world, {3});
         REQUIRE(attack);
         CHECK(attack->high_arc);
-        CHECK(attack->amount < 8.f);
+
+        auto &bow = *FindUnit(world, {3});
+        auto &front = *FindUnit(world, {1});
+        std::swap(bow.pose, front.pose);
+        std::swap(bow.slot, front.slot);
+        std::swap(bow.slot_index, front.slot_index);
+        const auto direct = ProjectileFrom(world, bow.id);
+        REQUIRE(direct);
+        CHECK(direct->target == attack->target);
+        CHECK_FALSE(direct->high_arc);
+        CHECK(attack->amount < direct->amount);
     }
     SUBCASE("projectile-blocking cover") {
         scenario.obstacles = {{5, -2, 6, 2, true}};

@@ -89,6 +89,30 @@ TEST_CASE("combat.projectile_reach_preserves_ammunition_when_a_shot_cannot_hit")
     CHECK(created.value.attacks.empty());
 }
 
+TEST_CASE("combat.ballista hits an enemy unit independently of archer skill") {
+    auto scenario = RangedDuel({{0, 0, 0}, 0}, {{10, 0, 0}, Pi});
+    auto &gun = scenario.units[0];
+    gun.platform = BattlePlatform::Ballista;
+    gun.ranged_weapon = RangedWeapon::None;
+    gun.weapon.base_accuracy = .8f;
+    SUBCASE("zero archer skill") { gun.archer_skill = 0.f; }
+    SUBCASE("low archer skill") { gun.archer_skill = .25f; }
+    SUBCASE("full archer skill") {}
+
+    // At tick zero the seeded roll is about .527, between the old low-skill chance and .8.
+    auto created = CreateWorld(scenario, 19);
+    REQUIRE(created);
+
+    std::vector<BattleEvent> shots;
+    BuildCombatEvents(created.value, shots);
+    const auto shot = std::ranges::find_if(shots, [](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == UnitId{1} &&
+            event.target == UnitId{2} && event.projectile;
+    });
+    REQUIRE(shot != shots.end());
+    CHECK(shot->hit);
+}
+
 TEST_CASE("combat.projectile_reach_uses_daykan_wall_and_tower_bonuses_against_lower_targets") {
     Vec3 post{-50, -35, 4.8f};
     float reach = 36.f;

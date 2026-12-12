@@ -41,8 +41,13 @@ Result<World> Restore(const Snapshot &s) {
         if (hits > max_hits || std::ranges::count(w.scenario.obstacles, spec.bounds) != (hits ? 1 : 0))
             return bad("siege segment geometry does not match its damage");
         const auto capture = w.siege_segments[i].gate_capture_ticks;
-        if (capture && (!hits || capture >= FortressGateCaptureTicks || !FortressGatehouseRoof(w, uint32_t(i + 1))))
-            return bad("invalid gatehouse capture progress");
+        if (capture) {
+            const bool captured = !hits && capture == FortressGateCaptureTicks && w.scenario.fortress &&
+                w.scenario.fortress->castle_town;
+            if ((!captured && (!hits || capture >= FortressGateCaptureTicks)) ||
+                !FortressGatehouseRoof(w, uint32_t(i + 1)))
+                return bad("invalid gatehouse capture progress");
+        }
     }
     std::sort(w.units.begin(), w.units.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::sort(w.regiments.begin(), w.regiments.end(), [](auto &a, auto &b) { return a.id < b.id; });

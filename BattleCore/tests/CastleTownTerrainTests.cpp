@@ -560,3 +560,50 @@ TEST_CASE("fortress.daykan a failed staging order gives another outer opening a 
     CHECK(staged_north);
     CHECK(staged_west);
 }
+
+TEST_CASE("fortress.daykan an offset column uses both clear gate lanes") {
+    Vec3 center{-50.f, -20.f, 0.f};
+    float yaw = 0.f;
+    SUBCASE("west entrance") {}
+    SUBCASE("north entrance") {
+        center = {-30.f, 65.f, 0.f};
+        yaw = -.5f * Pi;
+    }
+    const auto axis = Forward(yaw), lateral = Right(yaw);
+    const Pose approach{center - axis * 7.f + lateral * .12f, yaw};
+    const Pose destination{center + axis * 10.f, yaw};
+    auto scenario = SiegeApproach(approach, {{5.f, -38.f, 0.f}, 0.f}, false);
+    auto &spec = scenario.regiments.front();
+    spec.formation.columns = 1;
+    const auto posts = BuildFormationSlots(spec.formation, approach, 6);
+    for (size_t i = 0; i < posts.size(); ++i)
+        scenario.units[i + 1].pose = posts[i];
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    const auto gate = SiegeSegmentAt(world, center);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, SiegeGateHits));
+    auto &company = *FindRegiment(world, {1});
+    company.order = Order{.id = {19}, .recipient = company.id, .type = OrderType::MoveTo,
+        .priority = PlayerOrderPriority, .point = destination.position,
+        .status = OrderStatus::Active, .facing = destination.yaw};
+    auto nav = CastleNavigation(world.scenario.obstacles);
+    REQUIRE(UpdateFortressTransit(world, company, &nav));
+
+    bool both_lanes_used = false;
+    for (unsigned tick = 0; tick < 250 && company.fortress_transit; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        bool left = false, right = false;
+        for (const auto id : company.units) {
+            const auto offset = FindUnit(world, id)->pose.position - center;
+            if (std::abs(Dot(offset, axis)) < 1.f) {
+                left |= Dot(offset, lateral) < -.2f;
+                right |= Dot(offset, lateral) > .2f;
+            }
+        }
+        both_lanes_used |= left && right;
+    }
+    CHECK(both_lanes_used);
+    CHECK_FALSE(company.fortress_transit);
+}

@@ -370,9 +370,68 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
     if (!w.scenario.rules.automatic_magic || w.scenario.rules.stationary_death_ring_team == regiment.team ||
         MagicCircleRegimentSchool(w, regiment) != MagicSchool::Grave)
         return {};
+    const auto position = regiment.pose.position;
+    constexpr float BowSafetyMarginM = 4.f;
+    struct BowThreat {
+        Vec3 point;
+        float range;
+    };
+    std::vector<BowThreat> threats;
+    const auto footprint = Footprint(regiment);
+    const float safety_margin = BowSafetyMarginM + .5f * footprint.width_m;
+    for (const auto &unit : w.units) {
+        const bool bow = unit.ranged_weapon == RangedWeapon::Bow || unit.ranged_weapon == RangedWeapon::Crossbow ||
+            (unit.ranged_weapon == RangedWeapon::None && unit.archer);
+        if (!bow || !EffectiveRangedAttack(w, unit) || unit.archer_skill <= 0.f ||
+            UnitTeam(w, unit) == regiment.team || IsTimeSuspended(w, unit.regiment, unit.id))
+            continue;
+        const auto *owner = FindRegiment(w, unit.regiment);
+        if (owner && (owner->panic || owner->fire_discipline == FireDiscipline::Cease))
+            continue;
+        const auto discipline = owner ? owner->fire_discipline : FireDiscipline::AtWill;
+        const float range = ProjectileRange(w, unit, position, discipline);
+        if (range > 0.f)
+            threats.push_back({{unit.pose.position.x, unit.pose.position.y, position.z}, range + safety_margin});
+    }
+
+    const BowThreat *closest = nullptr;
+    float clearance = 0.f;
+    for (const auto &threat : threats) {
+        const float gap = Distance(position, threat.point) - threat.range;
+        if (gap < clearance) {
+            closest = &threat;
+            clearance = gap;
+        }
+    }
+    if (closest) {
+        // Try the direct retreat first. In overlapping bow ranges, step toward
+        // the point with the best clearance from the entire firing line.
+        const auto away = position - closest->point;
+        const float yaw = Length(away) > .01f ? std::atan2(away.y, away.x) : regiment.pose.yaw + Pi;
+        const float step = 1.f - clearance;
+        auto retreat = position;
+        for (const float turn : {0.f, .25f, -.25f, .5f, -.5f, .75f, -.75f, 1.f}) {
+            const float heading = yaw + turn * Pi;
+            const Pose candidate{position + Forward(heading) * step, heading};
+            if (const auto &bounds = w.scenario.field_bounds) {
+                const auto inset = TerrainFieldInset(*bounds, heading, .5f * footprint.depth_m, .5f * footprint.width_m);
+                if (std::abs(candidate.position.x) > inset.x || std::abs(candidate.position.y) > inset.y)
+                    continue;
+            }
+            float margin = std::numeric_limits<float>::max();
+            for (const auto &threat : threats)
+                margin = std::min(margin, Distance(candidate.position, threat.point) - threat.range);
+            if (margin > clearance && CanContinueFormationMarch(w, regiment, candidate)) {
+                retreat = candidate.position;
+                clearance = margin;
+            }
+        }
+        return retreat;
+    }
+
     for (const auto &cast : w.magic_casts)
         if (cast.due_tick && std::ranges::find(regiment.units, cast.caster) != regiment.units.end())
-            return regiment.pose.position;
+            return position;
     const auto *leader = FindUnit(w, regiment.units.front());
     if (!leader || !DeathRingAtFullMana(w, *leader))
         return {};
@@ -411,6 +470,25 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
     for (const auto &enemy : w.units)
         if (!enemy.regiment && enemy.alive && UnitTeam(w, enemy) != regiment.team && IsHero(w, enemy))
             consider(enemy.pose.position, SpellKind::BookGraveWingedDemon);
+
+    if (goal && !threats.empty()) {
+        const auto delta = *goal - position;
+        const float length = Length(delta);
+        if (length <= .01f)
+            return position;
+        const auto direction = delta * (1.f / length);
+        float safe_travel = length;
+        for (const auto &threat : threats) {
+            // Stop before crossing a bow's effective range even if the
+            // spell destination itself would be clear on the far side.
+            const auto offset = threat.point - position;
+            const float along = Dot(offset, direction);
+            const float penetration = threat.range * threat.range - (Dot(offset, offset) - along * along);
+            if (along > 0.f && penetration > 0.f)
+                safe_travel = std::min(safe_travel, std::max(0.f, along - std::sqrt(penetration) - .25f));
+        }
+        goal = position + direction * safe_travel;
+    }
     return goal;
 }
 

@@ -298,12 +298,14 @@ pivots={'Frame':(0,0,0),'Bridge':(0,GATE_Y,.12),'Grille':(0,GRILLE_Y,0),
 def gatehouse():
     m=Part()
     r,spring,h=1.46,2.02,7.65
+    jamb_relief=.018
     for side in (-1,1):
         w=2.5-r
         m.block(side*(r+w/2),0,0,w,4.80,h-.70)
         for y in (-2.35,2.35):
             for j in range(4):
-                m.block(side*(r+.10),y,j*.505,.20,.27,.49,'Limestone')
+                # Project into the opening so the dressed face clears the pier.
+                m.block(side*(r+.10-jamb_relief/2),y,j*.505,.20+jamb_relief,.27,.49,'Limestone')
     # Split the vault at the grille track so the teeth have a real pocket to enter.
     arch=[(r*math.cos(math.pi*i/16),spring+r*math.sin(math.pi*i/16)) for i in range(16,-1,-1)]
     spandrel=arch+[(r,h-.70),(-r,h-.70)]

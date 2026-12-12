@@ -28,6 +28,7 @@ class LocalMelee {
     bool DaggerDrawn(const UnitState &) const;
     bool CanAcquire(const UnitState &) const;
     float ForwardMovement(const UnitState &, Vec3 forward) const;
+    std::optional<float> ChargePace(const UnitState &, const RegimentState &) const;
     bool RangedTargetAllowed(const UnitState &, bool skirmisher_shooter) const;
     void Refresh(World &);
     void Refresh(World &, FinalGroundIndex *);
@@ -98,13 +99,15 @@ class LocalMelee {
         size_t source, target;
         float distance;
         bool impact;
+        bool breakthrough{};
     };
     struct ShoveClearance {
         float distance;
         std::optional<size_t> blocker;
     };
     ShoveClearance SweepShove(const UnitState &, Vec3 direction, float distance) const;
-    void ShoveUnit(World &, size_t, Vec3 direction, float distance, float budget, bool pass_on) const;
+    void ShoveUnit(World &, size_t, Vec3 direction, float distance, float budget,
+                   unsigned transfers, bool elephant_impact = false) const;
     void Neighbors(Vec3, float range, std::optional<int32_t> excluded_team = {}, bool ordered = true) const;
     size_t UnitIndex(const UnitState &) const;
     const RegimentState *Regiment(const UnitState &) const;

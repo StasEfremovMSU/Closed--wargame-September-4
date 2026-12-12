@@ -5,6 +5,10 @@
 
 namespace battle {
 class LocalMelee;
+bool MarkSiegeTowerDamage(World &, uint32_t index, UnitId source, EventId cause,
+                         std::vector<UnitId> &casualties);
+void ApplyStructuralCasualties(World &, std::span<const UnitId> victims, UnitId source, EventId cause,
+                               bool projectile, std::string_view reason);
 struct FortressPassageFile {
     float offset;
     float stop{std::numeric_limits<float>::infinity()};

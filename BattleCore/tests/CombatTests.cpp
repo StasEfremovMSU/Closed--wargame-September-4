@@ -1032,3 +1032,45 @@ TEST_CASE("combat.stone_cover_blocks_archers_and_they_choose_a_visible_alternati
     archer.attack_target = {2};
     CHECK(shot() == launches.end());
 }
+
+TEST_CASE("combat.a routing regiment cannot use its defense against melee attacks") {
+    auto world = CloseDuel();
+    auto &attacker = world.units[0];
+    auto &defender = world.units[1];
+    attacker.d20 = D20Profile{.attack_bonus = 0};
+    defender.d20 = D20Profile{.defense = 24};
+    bool expected_hit = false;
+    bool expect_launch = true;
+    SUBCASE("a formed defender retains defense") {}
+    SUBCASE("an automatic melee strike ignores the routing defender's defense") {
+        world.regiments[1].panic = true;
+        expected_hit = true;
+    }
+    SUBCASE("a controlled melee strike ignores the routing defender's defense") {
+        world.regiments[1].panic = true;
+        world.controlled = attacker.id;
+        attacker.control = ControlMode::PlayerControlled;
+        attacker.attack_target = defender.id;
+        expected_hit = true;
+    }
+    SUBCASE("an ineffective melee attack roll still misses") {
+        world.regiments[1].panic = true;
+        attacker.d20->attack_bonus = -30;
+    }
+    SUBCASE("an archer still faces the routing defender's defense") {
+        world.regiments[1].panic = true;
+        attacker.archer = true;
+        attacker.ranged_weapon = RangedWeapon::Bow;
+        defender.pose.position.x = 2.f;
+        attacker.weapon.range = 30.f;
+        expect_launch = false; // The archer cannot beat this defense even on a maximum roll.
+    }
+    defender.ready_tick = 1;
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    const auto attack = std::ranges::find(launches, attacker.id, &BattleEvent::source);
+    if (expect_launch)
+        REQUIRE(attack != launches.end());
+    if (attack != launches.end())
+        CHECK(attack->hit == expected_hit);
+}

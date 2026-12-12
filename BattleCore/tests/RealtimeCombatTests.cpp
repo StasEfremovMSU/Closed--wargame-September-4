@@ -167,20 +167,28 @@ TEST_CASE("combat.tactical_bow_arcs_over_its_own_front_rank_at_midrange") {
     scenario.units[1].regiment = scenario.units[0].regiment;
     scenario.regiments.erase(scenario.regiments.begin() + 1);
     auto world = CreateBattle(scenario);
-    world.seed = 21; // The roll falls between the lofted and direct hit chances.
-
-    const auto arced = Shot(world, archer);
-    REQUIRE(arced);
-    CHECK(arced->target == enemy);
-    CHECK(arced->high_arc);
-    CHECK_FALSE(arced->hit);
-
-    FindUnit(world, front)->pose.position.y = 1.f;
-    const auto direct = Shot(world, archer);
-    REQUIRE(direct);
-    CHECK_FALSE(direct->high_arc);
-    CHECK(direct->hit);
-    FindUnit(world, front)->pose.position.y = 0.f;
+    auto clear_lane = world;
+    FindUnit(clear_lane, front)->pose.position.y = 1.f;
+    unsigned arced_hits = 0;
+    unsigned direct_hits = 0;
+    bool loft_penalty_changed_outcome = false;
+    for (uint64_t seed = 0; seed < 128; ++seed) {
+        world.seed = clear_lane.seed = seed;
+        const auto arced = Shot(world, archer);
+        const auto direct = Shot(clear_lane, archer);
+        REQUIRE(arced);
+        REQUIRE(direct);
+        CHECK(arced->target == enemy);
+        CHECK(direct->target == enemy);
+        CHECK(arced->high_arc);
+        CHECK_FALSE(direct->high_arc);
+        CHECK_FALSE((arced->hit && !direct->hit));
+        arced_hits += arced->hit;
+        direct_hits += direct->hit;
+        loft_penalty_changed_outcome |= !arced->hit && direct->hit;
+    }
+    CHECK(loft_penalty_changed_outcome);
+    CHECK(arced_hits < direct_hits);
 
     FindUnit(world, enemy)->pose.position.x = 6.f;
     CHECK_FALSE(Shot(world, archer));

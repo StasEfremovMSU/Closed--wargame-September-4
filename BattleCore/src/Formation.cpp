@@ -1790,16 +1790,58 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         return unit.alive && unit.control != ControlMode::PlayerControlled &&
             !IsFortressAssaultTrooper(world, unit) && !IsSiegeEquipmentCrew(world, unit.id);
     };
+    std::vector<unsigned> assignments;
+    if (daykan_passage && files.two_files) {
+        constexpr unsigned Unassigned = 2;
+        assignments.resize(regiment.units.size(), Unassigned);
+        std::array<size_t, 2> queued{};
+        for (size_t i = 0; i < regiment.units.size(); ++i) {
+            const auto &unit = *FindUnit(world, regiment.units[i]);
+            if (!eligible(unit))
+                continue;
+            const auto from = unit.pose.position - transit.entry;
+            const auto slot = unit.slot.position - transit.entry;
+            const float along = Dot(from, axis);
+            const float slot_along = Dot(slot, axis);
+            const float slot_offset = Dot(slot, lateral);
+            if (along >= -.025f) {
+                // A figure in the passage already has a physical lane.
+                assignments[i] = lane_index(Dot(from, lateral));
+            } else if (std::abs(std::abs(slot_offset) - lane_gap) < .02f &&
+                       (std::abs(slot_along + holding_distance) < .02f || std::abs(slot_along) < .02f)) {
+                // Keep the lane that the figure has already approached.
+                assignments[i] = lane_index(slot_offset);
+            }
+            if (assignments[i] != Unassigned && along < length)
+                ++queued[assignments[i]];
+        }
+        for (size_t i = 0; i < regiment.units.size(); ++i) {
+            const auto &unit = *FindUnit(world, regiment.units[i]);
+            if (!eligible(unit) || assignments[i] != Unassigned)
+                continue;
+            const auto index = queued[0] == queued[1] ? lane_index(Dot(unit.pose.position - transit.entry, lateral))
+                                                       : unsigned(queued[1] < queued[0]);
+            assignments[i] = index;
+            ++queued[index];
+        }
+    }
+    const auto lane_for = [&](const UnitState &unit, float offset, size_t i) {
+        if (!assignments.empty())
+            return assignments[i];
+        return court && lane_gap > 0.f ? unsigned(unit.slot_index % 2) : lane_index(offset);
+    };
+
     // Let each waiting rank move to the approach line, then admit the closest
     // figure on either file only after the preceding figure has made room.
-    for (const auto id : regiment.units) {
+    for (size_t i = 0; i < regiment.units.size(); ++i) {
+        const auto id = regiment.units[i];
         const auto &unit = *FindUnit(world, id);
         if (!eligible(unit))
             continue;
         const auto from = unit.pose.position - transit.entry;
         const float along = Dot(from, axis);
         const float offset = Dot(from, lateral);
-        const auto index = court && lane_gap > 0.f ? unsigned(unit.slot_index % 2) : lane_index(offset);
+        const auto index = lane_for(unit, offset, i);
         if (along >= -.025f && along < headway && std::abs(offset - lane_offset(index)) < headway)
             entry_occupied[index] = true;
         if (along < -.025f || (along < headway && std::abs(offset - lane_offset(index)) >= .07f)) {
@@ -1830,7 +1872,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         ? AssaultClearance : std::min(post_clearance, std::max(2.f, 4.f * body_radius));
     float remaining = 0.f;
     bool cleared = true;
-    for (const auto id : regiment.units) {
+    for (size_t i = 0; i < regiment.units.size(); ++i) {
+        const auto id = regiment.units[i];
         auto &unit = *FindUnit(world, id);
         if (!eligible(unit) || unit.slot_index >= posts.size())
             continue;
@@ -1839,7 +1882,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         const auto offset = Dot(from - transit.entry, lateral);
         // Two lanes only when both bodies and the jamb clearance fit. Once in the
         // passage, keep to the same lane until the whole body clears the exit.
-        const auto index = court && lane_gap > 0.f ? unsigned(unit.slot_index % 2) : lane_index(offset);
+        const auto index = lane_for(unit, offset, i);
         const auto lane = lateral * lane_offset(index);
         const float along = Dot(from - transit.entry, axis);
         const auto entry = transit.entry + lane;

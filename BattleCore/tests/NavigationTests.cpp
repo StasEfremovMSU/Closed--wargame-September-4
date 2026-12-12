@@ -5,6 +5,57 @@
 #include "doctest.h"
 #include <limits>
 using namespace battle;
+TEST_CASE("navigation.Patay a retreat with no room at the rounded goal cell avoids an exhaustive search") {
+    // Patay's retreat can fit at the exact edge coordinate with the column facing north.
+    // The nearest grid node is too close to the edge to hold the same formation at any heading.
+    const GridNavigationService nav({}, 2.f, 401, 241, {-400.f, -240.f, 0.f});
+    unsigned checks = 0;
+    PathRequest request{
+        .start = {{36.344f, -41.453f, 0.f}, Pi / 2},
+        .goal = {3.071f, 237.05f, 0.f},
+        .footprint = {19.840f, 7.840f},
+        .preserve_facing = true,
+        .segment_clear = [&](Pose, Pose) { ++checks; return true; }
+    };
+    REQUIRE(nav.CanTraverse({request.goal, Pi / 2}, {request.goal, Pi / 2}, request.footprint));
+    REQUIRE_FALSE(nav.CanTraverse({{4.f, 238.f, 0.f}, Pi / 2}, {{4.f, 238.f, 0.f}, Pi / 2}, request.footprint));
+    // Block only the direct segment to exercise the grid search. No callback should
+    // be used speculatively to prove that the rounded destination is impossible.
+    request.segment_clear = [&](Pose from, Pose to) {
+        ++checks;
+        return from != request.start || to.position != request.goal;
+    };
+    CHECK(nav.FindPath(request).status == Status::NoPath);
+    CHECK(checks <= 5);
+
+    checks = 0;
+    request.segment_clear = [&](Pose, Pose) { ++checks; return true; };
+    const auto direct = nav.FindPath(request);
+    REQUIRE(direct.status == Status::Ok);
+    REQUIRE_FALSE(direct.waypoints.empty());
+    CHECK(direct.waypoints.back().position == request.goal);
+    CHECK(checks == 2);
+}
+
+TEST_CASE("navigation.Patay a geometrically isolated column destination has a bounded callback search") {
+    constexpr Vec3 goal{24.f, 50.f, 0.f};
+    const GridNavigationService nav({
+        {17.f, 36.f, 18.f, 64.f}, {30.f, 36.f, 31.f, 64.f},
+        {18.f, 36.f, 30.f, 37.f}, {18.f, 63.f, 30.f, 64.f}
+    }, 2.f, 401, 241, {-400.f, -240.f, 0.f});
+    unsigned checks = 0;
+    const PathRequest request{
+        .start = {{-59.87f, 50.975f, 0.f}, 0.f},
+        .goal = goal,
+        .footprint = {19.840f, 7.840f},
+        .preserve_facing = true,
+        .segment_clear = [&](Pose, Pose) { ++checks; return true; }
+    };
+    REQUIRE(nav.CanTraverse({goal, 0.f}, {goal, 0.f}, request.footprint));
+    CHECK(nav.FindPath(request).status == Status::NoPath);
+    CHECK(checks < 5000);
+}
+
 TEST_CASE("navigation.spatial_updates_and_edges") {
     SpatialIndex index;
     std::vector<UnitPosition> p{{{9}, {10, 10, 0}}, {{2}, {13, 14, 0}}, {{7}, {-100, -100, 0}}};

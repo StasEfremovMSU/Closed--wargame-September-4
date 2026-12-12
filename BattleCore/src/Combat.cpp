@@ -415,10 +415,21 @@ bool SteadySpearFront(const RegimentState *line, const UnitState &rider, const U
 }
 
 constexpr std::string_view ChariotScythe = "chariot scythe";
+constexpr float MaxChargePace = 1.45f;
+
+bool RoutForfeitsMeleeDefense(const World &world, const UnitState &target) {
+    const auto *regiment = FindRegiment(world, target.regiment);
+    return regiment && regiment->panic;
+}
+
+float MountedChargePace(const LocalMelee *contact, const RegimentState &regiment, const UnitState &unit) {
+    return contact && (IsHorseCavalry(unit) || IsElephant(unit.platform))
+        ? contact->ChargePace(unit, regiment).value_or(1.f) : 1.f;
+}
 
 float MeleeDamage(const World &world, const UnitState &attacker, const UnitState &defender,
                   const WeaponSpec &weapon, AttackAspect aspect, bool charge, bool pursuit,
-                  bool defended_square) {
+                  bool defended_square, float pace) {
     if (pursuit)
         return defender.health;
     const float magic_power = 1.f + .10f * float(MagicMeleePower(world, attacker.regiment,attacker.id));
@@ -459,15 +470,16 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
         defender.troop == UnitTroop::Spearman && defender.platform == BattlePlatform::None)
         attack *= .6f;
     if (charge) {
+        const float speed_scale = std::lerp(.62f, 1.30f, pace / MaxChargePace);
         if (SteadySpearFront(regiment, attacker, defender, aspect))
             attack *= regiment->braced ? .28f : 1.12f;
         else if (defended_square || (regiment && regiment->braced && aspect == AttackAspect::Front &&
             (regiment->formation.shape != FormationShape::Square || IsAtFormationPost(*regiment, defender))))
             attack *= .65f;
         else if (attacker.platform == BattlePlatform::IndianElephant)
-            attack *= 2.2f;
+            attack *= 1.f + 2.32f * speed_scale;
         else if (attacker.platform == BattlePlatform::AfricanElephant)
-            attack *= 1.85f;
+            attack *= 1.f + 1.98f * speed_scale;
         else if (attacker.platform == BattlePlatform::ScythedChariot)
             attack *= 2.1f;
         else {
@@ -481,8 +493,8 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
                 (HasStaggeredRanks(regiment->formation.shape) || regiment->loose_skirmish ||
                  regiment->disordered || regiment->cohesion < .55f || regiment->formation.slot_stagger >= .5f ||
                  regiment->units.size() * 3 < regiment->slots.size() * 2))
-                momentum *= 1.25f;
-            attack *= 1.f + momentum * readiness;
+                momentum *= 1.65f;
+            attack *= 1.f + momentum * readiness * speed_scale;
         }
     }
     return std::max(0.f, attack - guard);
@@ -504,9 +516,42 @@ unsigned BallistaRangeBand(float distance) {
 
 constexpr float SmokeAccuracy = .55f;
 
+struct MarksmanBallistics {
+    float range_retention{};
+    float armour_scale{1.f};
+    float damage_scale{1.f};
+};
+
+MarksmanBallistics MarksmanProfile(const UnitState &unit) {
+    if (IsSiegeEngine(unit.platform))
+        return {};
+    switch (unit.ranged_weapon) {
+    case RangedWeapon::None:
+        return unit.archer ? MarksmanBallistics{.85f} : MarksmanBallistics{};
+    case RangedWeapon::Bow:
+        return {.85f, 1.f, unit.d20 ? 1.85f : 1.50f};
+    case RangedWeapon::Crossbow:
+        return {.95f, .78f, 1.25f};
+    case RangedWeapon::Sling:
+        return {.67f, 1.f, 1.55f};
+    case RangedWeapon::Javelin:
+        return {.50f, .90f, 1.30f};
+    case RangedWeapon::Gunpowder:
+        return {.65f, .80f, 1.12f};
+    case RangedWeapon::Musket:
+        if (unit.troop == UnitTroop::Mounted)
+            return {.60f, .75f, 1.10f};
+        return {.80f, .75f, unit.ranged_attack ? 1.f : 1.12f};
+    case RangedWeapon::Arcane:
+        return {};
+    }
+    return {};
+}
+
 float RangedHitChance(const World &world, const UnitState &shooter, const UnitState &target,
                       const RangedAim &aim, float distance, float range, bool aimed_fire) {
-    if (shooter.archer_skill <= 0.f)
+    const float skill = shooter.platform == BattlePlatform::Ballista ? 1.f : shooter.archer_skill;
+    if (skill <= 0.f)
         return 0.f;
     const auto spell_mods = MagicModifiers(world, shooter.regiment, shooter.id);
     const auto protection = MagicModifiers(world, target.regiment, target.id).ranged_defense;
@@ -529,7 +574,7 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     if (aim.contested)
         accuracy *= .8f;
     if (aim.arced && !spell_mods.time_ghost_arrows)
-        accuracy *= .8f;
+        accuracy *= aim.bow_loft ? .88f : .80f;
     if (tactics && target.skirmisher)
         accuracy *= .82f;
     if (target.skirmisher && target.ranged_weapon == RangedWeapon::Musket &&
@@ -550,7 +595,16 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     }
     if (wall_bow)
         accuracy *= 1.f + .04f * std::clamp(fall, 0.f, 5.f);
-    return siege ? accuracy * shooter.archer_skill : HitProbability(accuracy, shooter.archer_skill, distance, range);
+    if (siege)
+        return accuracy * skill;
+    if (range <= 0.f || distance >= range)
+        return 0.f;
+    // Keep the hard range limit. Each weapon recovers a fraction of the linear
+    // accuracy loss in between, and mundane weapons retain a small miss chance.
+    const float fraction = distance / range;
+    const float retention = MarksmanProfile(shooter).range_retention;
+    const float chance = HitProbability(accuracy * (1.f + retention * fraction), skill, distance, range);
+    return retention > 0.f ? std::min(chance, .98f) : chance;
 }
 
 float EnchantedProjectileRange(const World &world, const UnitState &shooter, FireDiscipline discipline) {
@@ -1964,6 +2018,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 nearest = distance;
             }
             if (target) {
+                constexpr uint64_t TowerHitSalt = 0x544f574552484954ull;
+                constexpr int hit_thresholds[]{18, 14, 12};
                 const auto point = SiegeTowerAimPoint(w.siege_towers[target - 1]);
                 BattleEvent bolt;
                 bolt.id = {w.next_event_id + out.size()};
@@ -1975,7 +2031,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                                                               u.weapon.projectile_speed_mps, false);
                 bolt.reason = "ballista bolt at siege tower";
                 bolt.projectile = true;
-                bolt.hit = Roll(w.seed, w.tick, u.id) < .68f + .30f * u.weapon.base_accuracy * u.archer_skill;
+                bolt.hit = DeterministicD20(w.seed, w.tick, u.id, TowerHitSalt) <=
+                    hit_thresholds[BallistaRangeBand(nearest)];
                 bolt.aim_point = point;
                 bolt.siege_tower = target;
                 out.push_back(std::move(bolt));
@@ -2038,7 +2095,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 constexpr float SpeedScytheMultiplier = 5.4f;
                 strike.amount = std::max(0.f, SpeedScytheMultiplier * u.weapon.damage *
                                                    AttackStrength(regiment) - victim->armour);
-                strike.hit = PassesD20Attack(w, u, *victim);
+                strike.hit = PassesD20Attack(w, u, *victim, false, RoutForfeitsMeleeDefense(w, *victim));
                 strike.due_tick = w.tick + 1;
                 strike.reason = ChariotScythe;
                 out.push_back(std::move(strike));
@@ -2177,8 +2234,10 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const bool pursuit = tactics && !projectile && regiment &&
                              regiment->pursuit_target == target->regiment &&
                              IsFormationFrontRank(*regiment, u);
-        const bool charge = tactics && !projectile && regiment && !pursuit &&
-                            ChargeReady(w, *regiment, u, *target);
+        const bool charge_ready = tactics && !projectile && regiment && !pursuit &&
+                                  ChargeReady(w, *regiment, u, *target);
+        const float charge_pace = charge_ready ? MountedChargePace(contact, *regiment, u) : 0.f;
+        const bool charge = charge_ready && charge_pace >= .25f;
         if (contact && w.scenario.rules.sustained_melee && !projectile && !pursuit && !charge &&
             regiment && regiment->units.size() > 1 && u.control == ControlMode::FormationControlled &&
             u.platform == BattlePlatform::None && u.troop != UnitTroop::Mounted &&
@@ -2191,7 +2250,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 continue;
         }
         float distance = Distance(u.pose.position, target->pose.position);
-        float damage = weapon.damage;
+        const auto ballistics = projectile ? MarksmanProfile(u) : MarksmanBallistics{};
+        float damage = weapon.damage * ballistics.damage_scale;
         if (projectile) {
             const auto spell_mods = MagicModifiers(w, u.regiment, u.id);
             if (spell_mods.flags & 32768)
@@ -2201,7 +2261,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 damage *= scale[BallistaRangeBand(ProjectileDistance(u.pose.position, target->pose.position))];
             }
             if (aim.bow_loft && !spell_mods.time_ghost_arrows)
-                damage *= .75f;
+                damage *= .82f;
         }
         const bool skiff_shot = projectile && target->time_skiff && target->pose.position.z > 0.f;
         const bool airborne_source = u.time_skiff || (shooter.regiment && shooter.regiment->flight_capable && u.pose.position.z > 0.f);
@@ -2210,7 +2270,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             ? DeterministicD20(w.seed, w.tick, u.id, 0x443230415454414bull) +
                   (u.d20 ? u.d20->attack_bonus : 0) + MagicModifiers(w, u.regiment, u.id).attack - 4 >=
                   (airborne_source && target->d20 ? target->d20->defense : 18) + MagicDefense(w, target->regiment, target->id)
-            : PassesD20Attack(w, u, *target, projectile);
+            : PassesD20Attack(w, u, *target, projectile, !projectile && RoutForfeitsMeleeDefense(w, *target));
         const bool hit = (!projectile || Roll(w.seed, w.tick, u.id) < aim.hit_chance) && d20_pass;
         constexpr uint64_t friendly_fire_roll = 0x564f4c4c4559ull;
         if (hit && aim.friendly &&
@@ -2225,7 +2285,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         e.source = u.id;
         e.target = target->id;
         e.regiment = u.regiment;
-        e.amount = std::max(0.f, damage - target->armour);
+        e.amount = std::max(0.f, damage - target->armour * ballistics.armour_scale);
         e.projectile = projectile;
         e.hit = hit;
         e.high_arc = aim.arced;
@@ -2252,7 +2312,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         if (tactics) {
             if (!e.projectile) {
                 const auto *defending = FindRegiment(w, target->regiment);
-                const bool defended_square = defending && IsHorseCavalry(u) &&
+                const bool defended_square = defending && (IsHorseCavalry(u) || (charge && IsElephant(u.platform))) &&
                     SquareResistsCavalry(*defending, u, *target);
                 if (defended_square)
                     e.aspect = AttackAspect::Front;
@@ -2260,7 +2320,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                     e.reason = "cavalry impact";
                 else if (pursuit)
                     e.reason = "pursuit";
-                e.amount = MeleeDamage(w, u, *target, weapon, e.aspect, charge, pursuit, defended_square);
+                e.amount = MeleeDamage(w, u, *target, weapon, e.aspect, charge, pursuit, defended_square, charge_pace);
                 e.reason = MeleeReason(e.reason, e.aspect);
             }
         }
@@ -2333,31 +2393,44 @@ static void AppendDragonWound(std::string &reason, const DragonWoundResult &woun
     }
 }
 
+static float LowerCombatCorpse(const World &w, UnitState &unit) {
+    const auto in_air = unit.pose.position;
+    auto landing = Ground(in_air);
+    if (const auto &fort = w.scenario.fortress) {
+        const auto consider_deck = [&](float height) {
+            if (height <= landing.z || height > in_air.z)
+                return;
+            const Vec3 point{in_air.x, in_air.y, height};
+            if (CanStandOnFortressDeck(w, point))
+                landing = point;
+        };
+        consider_deck(fort->center.z + fort->walk_height);
+        consider_deck(MarchFortressTowerWalkHeight(*fort));
+        consider_deck(MarchFortressGateWalkHeight(*fort));
+        for (const auto &deck : MarchAuxiliaryFortressDecks(*fort))
+            consider_deck(deck.center.z);
+    }
+    unit.pose.position = landing;
+    unit.desired_velocity = {};
+    return in_air.z - landing.z;
+}
+
+static void DropSiegeTowerCorpse(World &w, UnitState &unit, UnitId source, EventId cause) {
+    if (unit.pose.position.z <= 0.f)
+        return;
+    const float fall_height = LowerCombatCorpse(w, unit);
+    if (fall_height > 0.f)
+        Emit(w, EventKind::CorpseDropped, source, unit.id, unit.regiment, fall_height,
+             "corpse fell from collapsed siege tower", cause);
+}
+
 static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId source,
                                 EventId cause, AttackAspect aspect, bool projectile) {
     const bool tactics = w.scenario.rules.regiment_tactics;
     RecordMagicCasualty(w, source, *u);
     float fall_height = 0.f;
     if (((r && r->flight_capable) || u->time_skiff) && u->pose.position.z > 0.f) {
-        const auto in_air = u->pose.position;
-        auto landing = Ground(in_air);
-        if (const auto &fort = w.scenario.fortress) {
-            const auto consider_deck = [&](float height) {
-                if (height <= landing.z || height > in_air.z)
-                    return;
-                const Vec3 point{in_air.x, in_air.y, height};
-                if (CanStandOnFortressDeck(w, point))
-                    landing = point;
-            };
-            consider_deck(fort->center.z + fort->walk_height);
-            consider_deck(MarchFortressTowerWalkHeight(*fort));
-            consider_deck(MarchFortressGateWalkHeight(*fort));
-            for (const auto &deck : MarchAuxiliaryFortressDecks(*fort))
-                consider_deck(deck.center.z);
-        }
-        fall_height = in_air.z - landing.z;
-        u->pose.position = landing;
-        u->desired_velocity = {};
+        fall_height = LowerCombatCorpse(w, *u);
     }
     u->alive = false;
     u->control = ControlMode::Dead;
@@ -2413,6 +2486,42 @@ void ApplyMagicLethalHit(World &w, UnitId source, UnitState &victim) {
     UpdateBattleOutcome(w);
 }
 
+void ApplyStructuralCasualties(World &w, std::span<const UnitId> victims, UnitId source, EventId cause,
+                               bool projectile, std::string_view reason) {
+    std::set<RegimentId> close_ranks;
+    for (const auto id : victims) {
+        auto *victim = FindUnit(w, id);
+        if (!victim || !victim->alive)
+            continue;
+        Emit(w, EventKind::Hit, source, id, victim->regiment, victim->health, std::string(reason),
+             cause, AttackAspect::Front, projectile);
+        victim->health = 0.f;
+        auto *regiment = FindRegiment(w, victim->regiment);
+        if (regiment)
+            regiment->last_damage_tick = w.tick + 1;
+        ApplyCombatCasualty(w, victim, regiment, source, cause, AttackAspect::Front, projectile);
+        if (regiment && !w.scenario.rules.regiment_tactics)
+            close_ranks.insert(regiment->id);
+    }
+    for (const auto id : close_ranks) {
+        auto *regiment = FindRegiment(w, id);
+        if (!regiment->units.empty())
+            CloseCasualtyGaps(w, *regiment);
+    }
+}
+
+bool DamageSiegeTower(World &w, uint32_t id, UnitId source, EventId cause) {
+    std::vector<UnitId> casualties;
+    const bool damaged = MarkSiegeTowerDamage(w, id, source, cause, casualties);
+    if (!casualties.empty()) {
+        ApplyStructuralCasualties(w, casualties, source, cause, true, "siege tower collapsed");
+        for (const auto victim : casualties)
+            DropSiegeTowerCorpse(w, *FindUnit(w, victim), source, cause);
+        UpdateBattleOutcome(w);
+    }
+    return damaged;
+}
+
 void CommitCombatEvents(World &w, std::span<const BattleEvent> launches) {
     std::optional<LocalMelee> contact;
     if (w.scenario.rules.local_melee)
@@ -2457,6 +2566,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             w.siege_towers[e.siege_tower - 1].remaining_hits &&
             IsFortressBallista(w, *u, FindRegiment(w, u->regiment)) &&
             *e.aim_point == SiegeTowerAimPoint(w.siege_towers[e.siege_tower - 1]);
+        if (e.siege_tower && !tower_fire)
+            continue;
         if (!u || !u->alive || (!t && !area_fire && !structure_fire && !tower_fire))
             continue;
         const auto spell_mods = MagicModifiers(w,u->regiment,u->id);
@@ -2525,8 +2636,10 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             smoke_sources.push_back(u->id);
         if (!e.projectile && t && MagicWerewolfStrikes(w,*u) == 2) {
             PendingAttack second = attack;
-            second.hit = !u->d20 || !t->d20 || DeterministicD20(w.seed,w.tick,u->id,0x574F4C46ull) +
-                u->d20->attack_bonus + spell_mods.attack >= t->d20->defense + MagicDefense(w,t->regiment,t->id);
+            const auto defense = t->d20 && !RoutForfeitsMeleeDefense(w, *t)
+                ? t->d20->defense + MagicDefense(w, t->regiment, t->id) : 0;
+            second.hit = !u->d20 || !t->d20 || DeterministicD20(w.seed, w.tick, u->id, 0x574F4C46ull) +
+                u->d20->attack_bonus + spell_mods.attack >= defense;
             second_strikes.push_back(second);
         }
         auto &published = w.events.emplace_back(e);
@@ -2579,6 +2692,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         EventId cause{};
         AttackAspect aspect{AttackAspect::Front};
         bool projectile{};
+        UnitId tower_collapse_source{};
+        EventId tower_collapse_cause{};
     };
     const bool tactics = w.scenario.rules.regiment_tactics;
     AttackAspects aspects(w);
@@ -2588,6 +2703,19 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
     const auto note_armor = [&](const UnitState &armored, const UnitState &opponent, EventId cause) {
         if (MagicModifiers(w, armored.regiment, armored.id).flags & 256)
             fire_armor.try_emplace(opponent.id, ArmorExchange{armored.id, cause});
+    };
+    const auto record_damage = [&](const PendingAttack &attack, const UnitState &target, float amount,
+                                   std::string reason, AttackAspect aspect, bool projectile) {
+        Emit(w, EventKind::Hit, attack.source, target.id, target.regiment, amount,
+             std::move(reason), attack.id, aspect, projectile);
+        auto &d = damage[target.id.value];
+        d.amount += amount;
+        if (!d.cause && d.amount >= target.health && amount > 0.f) {
+            d.source = attack.source;
+            d.cause = attack.id;
+            d.aspect = aspect;
+            d.projectile = projectile;
+        }
     };
     const auto record_hit = [&](const PendingAttack &attack, const UnitState &target, float amount,
                                 std::string reason, AttackAspect aspect, bool projectile) {
@@ -2632,15 +2760,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             if (wound.lethal)
                 amount = std::max(amount, target.health);
         }
-        Emit(w, EventKind::Hit, attack.source, target.id, target.regiment, amount,
-             std::move(reason), attack.id, aspect, projectile);
-        d.amount += amount;
-        if (!d.cause && d.amount >= target.health && amount > 0.f) {
-            d.source = attack.source;
-            d.cause = attack.id;
-            d.aspect = aspect;
-            d.projectile = projectile;
-        }
+        record_damage(attack, target, amount, std::move(reason), aspect, projectile);
     };
     std::vector<Obstacle> artillery_cover;
     std::optional<LocalMelee> artillery_contact;
@@ -2663,14 +2783,30 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         auto *t = FindUnit(w, a.target);
         auto *s = FindUnit(w, a.source);
         if (a.siege_tower) {
-            if (!a.hit || !DamageSiegeTower(w, a.siege_tower, a.source, a.id)) {
+            if (a.siege_tower > w.siege_towers.size())
+                continue;
+            const auto &tower = w.siege_towers[a.siege_tower - 1];
+            constexpr uint64_t TowerResistanceSalt = 0x544f574552524553ull;
+            const uint64_t salt = TowerResistanceSalt ^ a.id.value ^ (uint64_t(a.siege_tower) << 32);
+            const bool bounced = a.hit && tower.remaining_hits &&
+                DeterministicD20(w.seed, w.tick + 1, a.source, salt) <= 13;
+            std::vector<UnitId> casualties;
+            if (!a.hit || bounced || !MarkSiegeTowerDamage(w, a.siege_tower, a.source, a.id, casualties)) {
                 BattleEvent miss{{w.next_event_id++}, w.tick + 1, EventKind::Miss, a.source, {},
-                    s ? s->regiment : RegimentId{}, 0.f, "ballista bolt missed siege tower"};
+                    s ? s->regiment : RegimentId{}, 0.f,
+                    bounced ? "ballista bolt bounced off siege tower" : "ballista bolt missed siege tower"};
                 miss.cause = a.id;
                 miss.projectile = true;
                 miss.siege_tower = a.siege_tower;
-                miss.aim_point = SiegeTowerAimPoint(w.siege_towers[a.siege_tower - 1]);
+                miss.aim_point = SiegeTowerAimPoint(tower);
                 w.events.push_back(std::move(miss));
+            }
+            for (const auto victim : casualties) {
+                const auto &unit = *FindUnit(w, victim);
+                record_damage(a, unit, unit.health, "siege tower collapsed", AttackAspect::Front, true);
+                auto &d = damage[victim.value];
+                d.tower_collapse_source = a.source;
+                d.tower_collapse_cause = a.id;
             }
             continue;
         }
@@ -2768,7 +2904,9 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             hit &= exchange;
         } else if (!a.projectile)
             hit = false;
-        const bool charge = a.charge && s && t && CavalryImpactGrounded(w, *s, *t);
+        const bool charge = a.charge && s && t && CavalryImpactGrounded(w, *s, *t) &&
+            !TerrainForbidsCharge(s->pose.position, t->pose.position, w.scenario.obstacles,
+                                  s->platform == BattlePlatform::ScythedChariot);
         if (hit && !a.projectile && !charge && w.tick + 1 < t->parry_until) {
             constexpr float ParryArcCosine = .57357644f; // 55 degrees on each side.
             const Vec3 toward_attacker = Ground(s->pose.position - t->pose.position);
@@ -2802,12 +2940,19 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 if (!a.projectile) {
                     const auto weapon = s->archer ? DaggerWeapon(*s) : s->weapon;
                     const auto *defending = FindRegiment(w, t->regiment);
-                    const bool defended_square = defending && IsHorseCavalry(*s) &&
+                    const bool defended_square = defending && (IsHorseCavalry(*s) || (charge && IsElephant(s->platform))) &&
                         SquareResistsCavalry(*defending, *s, *t);
                     if (defended_square)
                         aspect = AttackAspect::Front;
                     const bool pursuit = a.pursuit && defending && defending->panic;
-                    amount = MeleeDamage(w, *s, *t, weapon, aspect, charge, pursuit, defended_square);
+                    // Pending damage preserves the momentum at launch. Cap it against
+                    // current defenses so a spear line or square can still stop the blow.
+                    const bool committed_charge = charge && a.id.value <= w.last_launch_id &&
+                        (IsHorseCavalry(*s) || IsElephant(s->platform));
+                    amount = MeleeDamage(w, *s, *t, weapon, aspect, charge, pursuit, defended_square,
+                                         committed_charge ? MaxChargePace : 1.f);
+                    if (committed_charge)
+                        amount = std::min(amount, a.damage);
                     reason = MeleeReason(charge ? "cavalry impact" :
                                          pursuit ? "pursuit" : "melee hit", aspect);
                     if (charge) {
@@ -2856,6 +3001,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             r->last_damage_tick = w.tick + 1;
         if (u->health <= 0) {
             ApplyCombatCasualty(w, u, r, d.source, d.cause, d.aspect, d.projectile);
+            if (d.tower_collapse_cause)
+                DropSiegeTowerCorpse(w, *u, d.tower_collapse_source, d.tower_collapse_cause);
             if (r && !tactics)
                 close_ranks.insert(r->id);
         }

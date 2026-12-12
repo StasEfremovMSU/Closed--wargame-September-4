@@ -125,54 +125,35 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
 
     OpenSiegeSection(world, id);
     notify(EventKind::SiegeBreached, 0.f, "fortress breach opened");
+    if (spec.kind != SiegeSegmentKind::Wall)
+        return true;
+
     const auto &fort = *world.scenario.fortress;
-    const bool section_fell = spec.kind == SiegeSegmentKind::Wall;
     const auto on_broken_walk = [&](Vec3 point) {
         return std::abs(point.z - (fort.center.z + fort.walk_height)) <= .18f &&
             ContainsPoint(spec.bounds, point) && !FortressDeckMeleePath(world, point, point);
     };
-    const auto drop_corpse = [&](const UnitState &unit, float height) {
-        world.events.push_back({{world.next_event_id++}, world.tick + 1, EventKind::CorpseDropped,
-                                source, unit.id, unit.regiment, height, "corpse fell from collapsed wall"});
-    };
+    std::vector<UnitId> casualties;
+    std::vector<std::pair<const UnitState *, float>> drops;
     for (auto &unit : world.units) {
-        if (!section_fell)
-            break;
-        const auto *regiment = FindRegiment(world, unit.regiment);
-        if (on_broken_walk(unit.pose.position) && (!unit.alive || !regiment || !regiment->wall_detachment)) {
-            ClearPersonalActions(unit);
-            const float height = unit.pose.position.z - fort.center.z;
-            unit.pose.position.z = fort.center.z;
-            unit.desired_velocity = unit.contact_travel = {};
-            if (!unit.alive)
-                drop_corpse(unit, height);
-        }
-    }
-    for (auto &regiment : world.regiments) {
-        if (!section_fell || !regiment.wall_detachment)
+        if (!on_broken_walk(unit.pose.position))
             continue;
-        std::erase_if(regiment.units, [&](UnitId member) {
-            auto &unit = *FindUnit(world, member);
-            if (!on_broken_walk(unit.pose.position))
-                return false;
-            ClearPersonalActions(unit);
-            const float height = unit.pose.position.z - fort.center.z;
-            unit.pose.position.z = fort.center.z;
-            unit.health = 0.f;
-            unit.alive = false;
-            unit.control = ControlMode::Dead;
-            unit.dagger_drawn = unit.skirmisher = unit.skirmisher_returning = unit.bypassing = false;
-            unit.contact_travel = {};
-            regiment.last_damage_tick = world.tick + 1;
-            world.events.push_back({{world.next_event_id++}, world.tick + 1, EventKind::Died, source,
-                                    member, regiment.id, 0.f, "wall collapsed under defender", 0, false,
-                                    bool(cause), cause});
-            drop_corpse(unit, height);
-            return true;
-        });
-        if (regiment.units.empty())
-            regiment.ranged_gap_since = 0;
+        const auto *regiment = FindRegiment(world, unit.regiment);
+        if (unit.alive) {
+            if (unit.time_skiff || (regiment && regiment->flight_altitude != FlightAltitude::Ground) ||
+                IsSiegeEquipmentCrew(world, unit.id))
+                continue;
+            casualties.push_back(unit.id);
+        }
+        drops.emplace_back(&unit, unit.pose.position.z - fort.center.z);
+        ClearPersonalActions(unit);
+        unit.pose.position.z = fort.center.z;
+        unit.desired_velocity = unit.contact_travel = {};
     }
+    ApplyStructuralCasualties(world, casualties, source, cause, bool(cause), "wall walk collapsed");
+    for (const auto &[unit, height] : drops)
+        world.events.push_back({{world.next_event_id++}, world.tick + 1, EventKind::CorpseDropped,
+                                source, unit->id, unit->regiment, height, "corpse fell from collapsed wall"});
     return true;
 }
 
@@ -252,6 +233,9 @@ void AdvanceFortressGateCapture(World &world) {
         });
         if (won_fight || ++progress >= FortressGateCaptureTicks) {
             OpenSiegeSection(world, id);
+            // A captured Daykan door retains a roof to guard. A destroyed door does not recruit guards.
+            if (fort->castle_town)
+                progress = FortressGateCaptureTicks;
             BattleEvent event{{world.next_event_id++}, world.tick + 1, EventKind::SiegeGateOpened,
                 occupant->id, {}, occupant->regiment, 0.f, "captured gatehouse opened"};
             event.siege_segment = id;

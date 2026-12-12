@@ -58,6 +58,19 @@ bool FRegimentPerfWindowsTest::RunTest(const FString& Parameters)
         Report.Contains(TEXT("name=quick_orbit mode=overview steps=26")));
     TestTrue(TEXT("The report counts unique observed camera motions in the orbit window"),
         Report.Contains(TEXT("orbit_camera_ticks=2")));
+    TestTrue(TEXT("Ten millisecond frames report 100 FPS and the exact frame and step maxima"),
+        Report.Contains(TEXT("frame_avg_ms=10.000 fps_avg=100.000")) &&
+        Report.Contains(TEXT("frame_max_ms=10.000")) && Report.Contains(TEXT("step_max_ms=91.000")));
+    FRegimentPerfCapture ZeroTime(1, {}, false, false);
+    ZeroTime.RecordStep(false, 0.0, {}, 1);
+    ZeroTime.RecordGameFrame(true, 1.0, 1);
+    ZeroTime.RecordGameFrame(true, 1.0, 1);
+    const FString ZeroReport = ZeroTime.Finish(1);
+    FString EmptyFrameMode, ZeroFrameMode;
+    TestTrue(TEXT("An empty frame series and a zero-duration frame both report zero FPS"),
+        ZeroReport.Split(TEXT("\n"), &EmptyFrameMode, &ZeroFrameMode) &&
+        EmptyFrameMode.Contains(TEXT("frame_avg_ms=0.000 fps_avg=0.000")) &&
+        ZeroFrameMode.Contains(TEXT("frame_avg_ms=0.000 fps_avg=0.000")));
     TestTrue(TEXT("The benchmark exposes the retention mode, deaths, and visual overhead"),
         Report.Contains(TEXT("keep_fallen=1 fallen_archived=300 fallen_drawn=300 fallen_avg_ms=0.125")));
     return !HasAnyErrors();

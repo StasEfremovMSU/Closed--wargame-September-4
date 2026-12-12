@@ -43,12 +43,9 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
             const auto *target = FindUnit(world, event.target);
             if (attacker && defending && target && UnitTeam(world, *attacker) != defending->team) {
                 auto &pressure = pressures[defending - world.regiments.data()];
-                if (IsElephant(attacker->platform)) {
-                    const float shock = attacker->platform == BattlePlatform::AfricanElephant ? .15f : .075f;
-                    pressure.morale += shock;
-                    pressure.cohesion += shock * .5f;
-                } else if (attacker->troop == UnitTroop::Mounted ||
-                           attacker->platform == BattlePlatform::ScythedChariot) {
+                const bool elephant = IsElephant(attacker->platform);
+                if (elephant || attacker->troop == UnitTroop::Mounted ||
+                    attacker->platform == BattlePlatform::ScythedChariot) {
                     // Impacts disturb the files they reach. A blow on the narrow side
                     // hits a larger share of the exposed line than the same frontal blow.
                     const size_t positions = defending->slots.empty() ? defending->units.size()
@@ -61,11 +58,19 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                     const auto &original = world.scenario.units[target - world.units.data()];
                     const float force = std::min(1.f, event.amount / original.health);
                     const bool resisted = defending->formation.shape == FormationShape::Square &&
-                        attacker->platform == BattlePlatform::None
+                        (attacker->platform == BattlePlatform::None || elephant)
                         ? event.reason.starts_with(CavalryImpactAbsorbedBySquare)
                         : defending->braced && event.aspect == AttackAspect::Front;
                     const float resistance = resisted ? .25f : 1.f;
-                    pressure.cavalry_disruption += 1.35f * force * resistance / float(exposed);
+                    if (elephant) {
+                        const float frontage = std::min(1.f, 3.f / float(exposed));
+                        const float shock = (.7f + .3f * force) * frontage * resistance;
+                        pressure.cavalry_disruption += .30f * shock;
+                        pressure.cohesion += .27f * shock;
+                        pressure.morale += (attacker->platform == BattlePlatform::AfricanElephant ? .23f : .15f) * shock;
+                    } else {
+                        pressure.cavalry_disruption += 1.35f * force * resistance / float(exposed);
+                    }
                 }
             }
         }

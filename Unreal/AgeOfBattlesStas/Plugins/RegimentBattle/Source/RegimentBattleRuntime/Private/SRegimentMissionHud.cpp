@@ -390,6 +390,54 @@ FText BriefingHistory(const FMissionPreset& Preset)
     return FText::FromString(History.TrimStartAndEnd());
 }
 
+FText DaykanSiegeBriefing(const FMissionPreset& Preset)
+{
+    if (Preset.Terrain != battle::MarchTerrain::EasternDaykan || !Preset.StartsInBattle())
+        return FText::GetEmpty();
+
+    const auto Opening = MakeMissionOpening(Preset);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!Created || !Created.value.scenario.fortress)
+        return FText::GetEmpty();
+
+    const auto& World = Created.value;
+    const auto& Fortress = *World.scenario.fortress;
+    const auto OuterDecks = battle::MarchAuxiliaryFortressDecks(Fortress);
+    const auto OuterWall = std::ranges::find(OuterDecks, battle::MarchFortressDeckKind::Rampart,
+        &battle::MarchFortressDeck::kind);
+    if (OuterWall == OuterDecks.end())
+        return FText::GetEmpty();
+
+    const auto CountLadders = [&](bool bOuter)
+    {
+        return int32(std::ranges::count_if(World.siege_equipment, [bOuter](const auto& Device)
+        {
+            return Device.kind == battle::SiegeEquipmentKind::Ladder && Device.outer_landing.has_value() == bOuter;
+        }));
+    };
+    const int32 Rams = int32(std::ranges::count(World.siege_equipment, battle::SiegeEquipmentKind::Ram,
+        &battle::SiegeEquipmentState::kind));
+    const FText WallHeights = FText::Format(LOCTEXT("DaykanWallHeights",
+        "Боевой ход внешней стены · {0} м. Боевой ход цитадели · {1} м."),
+        FText::AsNumber(OuterWall->center.z), FText::AsNumber(Fortress.walk_height));
+    const FText Equipment = FText::Format(LOCTEXT("DaykanSiegeEquipment",
+        "Осадные средства на старте · лестницы для внешней стены ({0}) и цитадели ({1}), тараны ({2}), башни ({3}), осадные щиты ({4})."),
+        FText::AsNumber(CountLadders(true)), FText::AsNumber(CountLadders(false)), FText::AsNumber(Rams),
+        FText::AsNumber(int32(World.siege_towers.size())), FText::AsNumber(int32(World.siege_mantlets.size())));
+    return FText::Join(FText::FromString(TEXT("\n")), WallHeights, Equipment);
+}
+
+FText BuildBriefingHistory(const FMissionPreset& Preset)
+{
+    const FText History = BriefingHistory(Preset);
+    const FText Siege = DaykanSiegeBriefing(Preset);
+    if (Siege.IsEmpty())
+        return History;
+    if (History.IsEmpty())
+        return Siege;
+    return FText::Join(FText::FromString(TEXT("\n\n")), Siege, History);
+}
+
 TSharedRef<SWidget> MakeBriefingHistory(TAttribute<FText> Text)
 {
     return SNew(STextBlock).Text(Text).ColorAndOpacity(Ink)
@@ -1955,7 +2003,7 @@ void SRegimentMissionHud::RefreshScenarioBriefing()
         FText Error;
         ScenarioBriefingMap = BuildMissionAuthoringPreview(Preset, Error);
     }
-    ScenarioBriefingHistory = MissionHudSlate::BriefingHistory(Preset);
+    ScenarioBriefingHistory = MissionHudSlate::BuildBriefingHistory(Preset);
     FillBriefingSources(BriefingSources, Preset.Sources);
     if (ScenarioSourcesArea)
         ScenarioSourcesArea->SetExpanded(false);
@@ -2864,7 +2912,7 @@ FReply SRegimentMissionHud::PreviewCampaignStage(int32 Campaign, int32 Mission)
     CampaignMission = Mission;
     FText Error;
     CampaignBriefingMap = BuildMissionAuthoringPreview(Preview, Error);
-    CampaignBriefingHistory = MissionHudSlate::BriefingHistory(Preview);
+    CampaignBriefingHistory = MissionHudSlate::BuildBriefingHistory(Preview);
     CampaignPreview = MoveTemp(Preview);
     FillBriefingSources(CampaignSources, CampaignPreview->Sources);
     if (CampaignSourcesArea)

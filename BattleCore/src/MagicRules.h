@@ -37,11 +37,12 @@ inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t 
     return int32_t((x ^ (x >> 31)) % 20) + 1;
 }
 
-inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitState &target, bool projectile = false) {
+inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitState &target, bool projectile = false,
+                            bool forfeited_defense = false) {
     constexpr uint64_t AttackSalt = 0x443230415454414bull;
     return !source.d20 || !target.d20 || DeterministicD20(w.seed, w.tick, source.id, AttackSalt) +
         source.d20->attack_bonus + MagicModifiers(w, source.regiment, source.id).attack >=
-        target.d20->defense + MagicDefense(w, target.regiment, target.id) +
-        (projectile ? MagicModifiers(w, target.regiment, target.id).ranged_defense : 0);
+        (forfeited_defense ? 0 : target.d20->defense + MagicDefense(w, target.regiment, target.id) +
+            (projectile ? MagicModifiers(w, target.regiment, target.id).ranged_defense : 0));
 }
 } // namespace battle

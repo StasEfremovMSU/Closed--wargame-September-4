@@ -432,7 +432,7 @@ bool FRegimentDaykanTowerAssaultTest::RunTest(const FString&)
             }
             for (const auto& Event : World.events)
             {
-                if (Event.kind == EventKind::Hit && Event.siege_tower == Index + 1)
+                if (Event.kind == EventKind::Hit && Event.siege_tower == Index + 1 && Event.amount > 0.f)
                     ++Track.Hits;
                 if (Event.kind == EventKind::AttackLaunched && Event.target && !Event.projectile &&
                     (Track.InitialLandings.Contains(Event.source.value) || Track.ReserveLandings.Contains(Event.source.value)))

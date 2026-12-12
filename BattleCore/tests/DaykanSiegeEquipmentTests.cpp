@@ -45,6 +45,33 @@ Scenario DaykanSiege(bool with_archers = true) {
     return scenario;
 }
 
+constexpr UnitId Gun{200};
+
+Scenario DaykanBallista() {
+    auto scenario = DaykanSiege();
+    auto post = scenario.regiments.front();
+    post.id = {4};
+    post.pose = {{-50.f, -45.f, 7.58f}, Pi};
+    post.formation.columns = 1;
+    post.wall_detachment = true;
+    post.speed = 0.f;
+    scenario.regiments.push_back(post);
+    UnitSpec gun;
+    gun.id = Gun;
+    gun.regiment = post.id;
+    gun.pose = post.pose;
+    gun.platform = BattlePlatform::Ballista;
+    gun.archer = true;
+    gun.ammunition = 100;
+    gun.weapon.range = 90.f;
+    gun.weapon.damage = 10.f;
+    gun.weapon.base_accuracy = 1.f;
+    gun.weapon.cooldown_ticks = 40;
+    gun.weapon.projectile_speed_mps = 35.f;
+    scenario.units.push_back(gun);
+    return scenario;
+}
+
 void StageLadderRecovery(World &world, SiegeEquipmentState &ladder) {
     const float advance = ladder.outer_landing->x - SiegeExteriorLadderRunM - 2.f - ladder.pose.position.x;
     ladder.pose.position.x += advance;
@@ -382,37 +409,16 @@ TEST_CASE("fortress.Daykan tower roof archers shoot at an adjacent square tower 
     CHECK(Forward(shooter.pose.yaw).y < -.5f);
 }
 
-TEST_CASE("fortress.Daykan tower ballista targets the tower and can destroy it before docking") {
-    auto scenario = DaykanSiege();
-    auto post = scenario.regiments.front();
-    post.id = {4};
-    post.pose = {{-50.f, -45.f, 7.58f}, Pi};
-    post.formation.columns = 1;
-    post.wall_detachment = true;
-    post.speed = 0.f;
-    scenario.regiments.push_back(post);
-    static constexpr UnitId Gun{200};
-    UnitSpec gun;
-    gun.id = Gun;
-    gun.regiment = post.id;
-    gun.pose = post.pose;
-    gun.platform = BattlePlatform::Ballista;
-    gun.archer = true;
-    gun.ammunition = 100;
-    gun.weapon.range = 90.f;
-    gun.weapon.damage = 10.f;
-    gun.weapon.base_accuracy = 1.f;
-    gun.weapon.cooldown_ticks = 40;
-    gun.weapon.projectile_speed_mps = 35.f;
-    scenario.units.push_back(gun);
+TEST_CASE("fortress.Daykan tower ballista targets the tower and can destroy it with three marks") {
+    auto scenario = DaykanBallista();
     auto created = CreateWorld(scenario, 8513);
     REQUIRE(created);
     auto &world = created.value;
     REQUIRE(world.siege_towers.size() == 1);
     const auto &tower = world.siege_towers.front();
     bool launched = false;
-    bool hit = false;
-    for (; world.tick < 500 && tower.remaining_hits; ++world.tick) {
+    unsigned marks = 0;
+    for (; world.tick < 1000 && tower.remaining_hits; ++world.tick) {
         world.events.clear();
         std::vector<BattleEvent> shots;
         BuildCombatEvents(world, shots);
@@ -420,14 +426,135 @@ TEST_CASE("fortress.Daykan tower ballista targets the tower and can destroy it b
             return event.source == Gun && event.siege_tower == 1 && event.projectile && !event.target;
         });
         CommitCombatEvents(world, shots);
-        hit |= std::ranges::any_of(world.events, [](const auto &event) {
+        marks += static_cast<unsigned>(std::ranges::count_if(world.events, [](const auto &event) {
             return event.kind == EventKind::Hit && event.source == Gun && event.siege_tower == 1;
-        });
+        }));
     }
     CHECK(launched);
-    CHECK(hit);
+    CHECK(marks == 3);
     CHECK(tower.remaining_hits == 0);
     CHECK(tower.phase == SiegeTowerPhase::Destroyed);
     CHECK(std::ranges::none_of(tower.passengers, [](UnitId id) { return bool(id); }));
     REQUIRE(Restore(nlohmann::json(Capture(world)).get<Snapshot>()));
+}
+
+TEST_CASE("fortress.Daykan ballista hits a siege tower independently of archer skill") {
+    auto scenario = DaykanBallista();
+    auto &gun = scenario.units.back();
+    gun.weapon.base_accuracy = .8f;
+    SUBCASE("zero archer skill") { gun.archer_skill = 0.f; }
+    SUBCASE("low archer skill") { gun.archer_skill = .25f; }
+    SUBCASE("full archer skill") {}
+
+    // At tick zero this seed rolls a 14 against the tower in the middle range band.
+    auto created = CreateWorld(scenario, 4);
+    REQUIRE(created);
+    REQUIRE(created.value.siege_towers.size() == 1);
+
+    std::vector<BattleEvent> shots;
+    BuildCombatEvents(created.value, shots);
+    const auto shot = std::ranges::find_if(shots, [](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && event.source == Gun &&
+            event.siege_tower == 1 && event.projectile && !event.target;
+    });
+    REQUIRE(shot != shots.end());
+    CHECK(shot->hit);
+}
+
+TEST_CASE("fortress.Daykan tabletop ballista uses inclusive tower hit thresholds by launch range") {
+    struct Shot {
+        float distance_m;
+        uint64_t seed;
+        bool hit;
+    };
+    // The chosen seeds roll 18, 19, 18, 14, 14, 15, 14, 12, 13 respectively.
+    constexpr Shot shots[]{
+        {15.f, 27, true}, {15.f, 23, false}, {15.25f, 27, false}, {15.25f, 4, true},
+        {30.f, 4, true}, {30.f, 6, false}, {30.25f, 4, false},
+        {30.25f, 56, true}, {30.25f, 5, false}
+    };
+    for (const auto &shot : shots) {
+        CAPTURE(shot.distance_m);
+        CAPTURE(shot.seed);
+        auto created = CreateWorld(DaykanBallista(), shot.seed);
+        REQUIRE(created);
+        auto &world = created.value;
+        REQUIRE(world.siege_towers.size() == 1);
+        const auto *gun = FindUnit(world, Gun);
+        REQUIRE(gun);
+        auto &tower = world.siege_towers.front();
+        tower.pose.position.x = gun->pose.position.x - shot.distance_m;
+        tower.pose.position.y = gun->pose.position.y;
+        std::vector<BattleEvent> launches;
+        BuildCombatEvents(world, launches);
+        const auto bolt = std::ranges::find_if(launches, [](const auto &event) {
+            return event.kind == EventKind::AttackLaunched && event.source == Gun && event.siege_tower == 1;
+        });
+        REQUIRE(bolt != launches.end());
+        CHECK(bolt->hit == shot.hit);
+    }
+}
+
+TEST_CASE("fortress.Daykan tabletop tower resistance distinguishes misses and bounces and destroys on the third mark") {
+    auto created = CreateWorld(DaykanBallista(), 20261210);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_towers.size() == 1);
+    const auto &tower = world.siege_towers.front();
+    const auto *gun = FindUnit(world, Gun);
+    REQUIRE(gun);
+    CHECK(tower.remaining_hits == 3);
+
+    struct Impact {
+        Tick tick;
+        EventId attack;
+        bool hit;
+        EventKind kind;
+        unsigned remaining_hits;
+        const char *reason;
+    };
+    // The impact rolls are 14, 13, 14, 20, and 15. The first shot missed at launch.
+    constexpr Impact impacts[]{
+        {55, {100}, false, EventKind::Miss, 3, "ballista bolt missed siege tower"},
+        {99, {102}, true, EventKind::Miss, 3, "ballista bolt bounced off siege tower"},
+        {206, {104}, true, EventKind::Hit, 2, "ballista bolt struck siege tower"},
+        {247, {106}, true, EventKind::Hit, 1, "ballista bolt struck siege tower"},
+        {316, {108}, true, EventKind::Hit, 0, "siege tower destroyed"}
+    };
+    for (const auto &impact : impacts) {
+        CAPTURE(impact.tick);
+        world.events.clear();
+        world.tick = impact.tick - 8;
+        BattleEvent launch{impact.attack, world.tick, EventKind::AttackLaunched, Gun, {}, gun->regiment};
+        launch.due_tick = impact.tick;
+        launch.projectile = true;
+        launch.hit = impact.hit;
+        launch.aim_point = SiegeTowerAimPoint(tower);
+        launch.siege_tower = 1;
+        CommitCombatEvents(world, std::span(&launch, 1));
+        REQUIRE(world.attacks.size() == 1);
+        world.tick = impact.tick - 1;
+        CommitCombatEvents(world, {});
+        REQUIRE(world.attacks.empty());
+        const auto event = std::ranges::find(world.events, impact.attack, &BattleEvent::cause);
+        REQUIRE(event != world.events.end());
+        CHECK(event->kind == impact.kind);
+        CHECK(event->reason == std::string_view(impact.reason));
+        CHECK(event->amount == (impact.kind == EventKind::Hit ? 1.f : 0.f));
+        CHECK(event->siege_tower == 1);
+        CHECK(tower.remaining_hits == impact.remaining_hits);
+        CHECK((tower.phase == SiegeTowerPhase::Destroyed) == (impact.remaining_hits == 0));
+    }
+    CHECK(std::ranges::none_of(tower.passengers, [](UnitId id) { return bool(id); }));
+}
+
+TEST_CASE("fortress.Daykan tabletop tower rules preserve a legacy tower's remaining hits in a snapshot") {
+    auto created = CreateWorld(DaykanBallista(), 8513);
+    REQUIRE(created);
+    REQUIRE(created.value.siege_towers.size() == 1);
+    created.value.siege_towers.front().remaining_hits = 7;
+    auto restored = Restore(nlohmann::json(Capture(created.value)).get<Snapshot>());
+    REQUIRE(restored);
+    REQUIRE(restored.value.siege_towers.size() == 1);
+    CHECK(restored.value.siege_towers.front().remaining_hits == 7);
 }

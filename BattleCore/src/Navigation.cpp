@@ -1117,9 +1117,11 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     OccupiedNoPath negative(Geometry(), r, obstacles_);
     if (negative.Hit())
         return fail();
+    const auto geometry_clear = [&](Pose from, Pose to) {
+        return CanTraverse(from, to, r.footprint, r.occupied);
+    };
     const auto traversable = [&](Pose from, Pose to) {
-        return CanTraverse(from, to, r.footprint, r.occupied) &&
-               (!r.segment_clear || r.segment_clear(from, to));
+        return geometry_clear(from, to) && (!r.segment_clear || r.segment_clear(from, to));
     };
     if (r.arrival_yaw) {
         const Pose goal{r.goal, *r.arrival_yaw};
@@ -1207,13 +1209,28 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     auto node = [&](int x, int y, int h) { return (y * int(width_) + x) * 4 + h; };
     int begin = node(sx, sy, sh);
     size_t total = size_t(width_) * height_ * 4;
-    const auto can_finish = [&](Pose pose) {
+    const auto finish_clear = [&](Pose pose, const auto &clear) {
         if (face_travel)
-            return TravelLegClear(pose, TravelLeg(pose, r.goal, r.arrival_yaw), traversable);
+            return TravelLegClear(pose, TravelLeg(pose, r.goal, r.arrival_yaw), clear);
         const Pose approach{r.goal, pose.yaw};
-        return traversable(pose, approach) &&
-               (!r.arrival_yaw || traversable(approach, {r.goal, *r.arrival_yaw}));
+        return clear(pose, approach) && (!r.arrival_yaw || clear(approach, {r.goal, *r.arrival_yaw}));
     };
+    const auto can_finish = [&](Pose pose) { return finish_clear(pose, traversable); };
+    // The exact destination may fit while the only grid cell that can finish lies
+    // too close to an edge or obstacle. Direct and staged entry routes have already run.
+    constexpr int HeadingCount = 4;
+    const int goal_headings = r.preserve_facing ? 1 : HeadingCount;
+    std::array<bool, HeadingCount> terminal{};
+    bool has_terminal = false;
+    for (int h = 0; h < goal_headings; ++h) {
+        const auto pose = point(gx, gy, h);
+        terminal[h] = geometry_clear(pose, pose) && finish_clear(pose, geometry_clear);
+        has_terminal |= terminal[h];
+    }
+    if (!has_terminal) {
+        negative.Remember();
+        return fail();
+    }
     StaticReachability *coverage = nullptr;
     // Cache only proofs from an exhausted static search. The direct path and
     // exact entry to the start node have already been tested above.
@@ -1246,8 +1263,8 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
         constexpr size_t MaxReverseNodes = 512;
         std::array<int, MaxReverseNodes> pending;
         size_t count = 0;
-        for (int h = 0; h < 4; ++h)
-            if (can_finish(point(gx, gy, h)))
+        for (int h = 0; h < goal_headings; ++h)
+            if (terminal[h])
                 pending[count++] = node(gx, gy, h);
         for (size_t read = 0; read < count; ++read) {
             const int n = pending[read];
@@ -1259,7 +1276,10 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
                 if (face_travel && action == 1)
                     continue;
                 int xx = x, yy = y, hh = h;
-                if (action < 2) {
+                if (r.preserve_facing) {
+                    xx -= dx[action];
+                    yy -= dy[action];
+                } else if (action < 2) {
                     const int direction = action == 0 ? -1 : 1;
                     xx += dx[h] * direction;
                     yy += dy[h] * direction;
@@ -1270,7 +1290,7 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
                 const int predecessor = node(xx, yy, hh);
                 const auto end = pending.begin() + count;
                 if (std::find(pending.begin(), end, predecessor) != end ||
-                    !traversable(point(xx, yy, hh), pose))
+                    !geometry_clear(point(xx, yy, hh), pose))
                     continue;
                 if (count == pending.size())
                     return false;
@@ -1279,12 +1299,9 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
         }
         return true;
     };
-    // Let cheap routes finish before trying the reverse proof. Callback requests
-    // keep their original sequence of traversal checks.
-    int before_reverse_check = !r.preserve_facing && !r.segment_clear && !r.occupied.empty() &&
-                                       gx >= 0 && gy >= 0 && gx < int(width_) && gy < int(height_)
-                                   ? 1024
-                                   : -1;
+    // Let cheap routes finish before trying the reverse proof. Only geometry is
+    // queried in reverse, so any real route still observes the original callback order.
+    int before_reverse_check = 1024;
     while (!open.empty()) {
         const auto [estimate, negative_cost, n] = open.top();
         open.pop();

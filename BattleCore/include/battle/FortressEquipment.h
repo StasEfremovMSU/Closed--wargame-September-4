@@ -14,7 +14,7 @@ inline float SiegeExteriorLadderWallRise(const MarchFortress &fort) {
 inline constexpr Tick SiegeRamPeriodTicks = 40;
 inline constexpr Tick SiegeRamImpactTicks = 14;
 inline constexpr Tick SiegeTowerLowerTicks = 44;
-inline constexpr unsigned SiegeTowerMaxHits = 7;
+inline constexpr unsigned SiegeTowerMaxHits = 3;
 inline constexpr float SiegeTowerBridgeHingeM = 2.04f;
 inline constexpr float SiegeTowerBridgeReachM = 5.39f;
 inline constexpr float SiegeTowerBridgeHeightM = 4.8f;

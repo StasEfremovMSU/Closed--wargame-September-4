@@ -522,3 +522,54 @@ TEST_CASE("fortress.Daykan a visit leaves an undefended gate closed until attack
     CHECK_FALSE(SiegeSegmentIntact(world, gate));
     CHECK(visitor.pose.position.z == doctest::Approx(7.75f));
 }
+
+TEST_CASE("fortress.Daykan a storming file reaches the gatehouse with defenders still in the ward") {
+    auto scenario = DaykanWall({-36.f, -35.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -25.f, 4.8f};
+    const auto gate = FortressOuterGateSegment(world);
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 140 && SiegeSegmentIntact(world, gate); ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(attacker.pose.position.z == doctest::Approx(7.75f));
+}
+
+TEST_CASE("fortress.Daykan four storming figures stay to guard a captured roof") {
+    auto scenario = DaykanWall({-78.f, -20.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    for (unsigned i = 0; i < 4; ++i) {
+        auto attacker = scenario.units.back();
+        attacker.id = {scenario.units.size() + 1};
+        scenario.units.push_back(attacker);
+    }
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    constexpr std::array<Vec3, 5> roof_positions{{
+        {-49.f, -21.f, 7.75f}, {-51.f, -21.f, 7.75f}, {-49.f, -19.f, 7.75f},
+        {-51.f, -19.f, 7.75f}, {-50.f, -20.f, 7.75f},
+    }};
+    for (size_t i = 0; i < roof_positions.size(); ++i)
+        FindUnit(world, {i + 2})->pose.position = roof_positions[i];
+    const auto gate = FortressOuterGateSegment(world);
+    FlatNavigationService nav;
+    for (unsigned tick = 0; tick < 140; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    REQUIRE(Restore(Capture(world)));
+    unsigned roof_guards = 0;
+    for (size_t i = 0; i < roof_positions.size(); ++i) {
+        const auto point = FindUnit(world, {i + 2})->pose.position;
+        if (std::abs(point.z - 7.75f) <= .02f) {
+            CHECK(std::abs(point.x + 50.f) > .6f);
+            ++roof_guards;
+        }
+    }
+    CHECK(roof_guards == 4);
+}
