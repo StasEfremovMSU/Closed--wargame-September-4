@@ -1,5 +1,6 @@
 #include "battle/Simulation.h"
 #include "battle/Combat.h"
+#include "CombatGeometry.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
@@ -629,9 +630,18 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         }
     }
     AdvanceFortressEquipment(w);
+    std::optional<FinalGroundIndex> final_positions;
     if (contact) {
         contact->ApplyShoves(w);
-        contact->Refresh(w);
+        // Fire-wall casualties would change the roster between refresh and targeting.
+        if (before_fire_walls.empty() && w.units.size() >= 2048 &&
+            (w.scenario.rules.regiment_tactics || w.scenario.fortress) &&
+            std::ranges::any_of(w.units, [&](const UnitState &unit) {
+                return unit.alive && ((unit.archer && unit.ready_tick <= w.tick) ||
+                    (unit.ranged_attack && unit.ranged_ready_tick <= w.tick)) && HasProjectileAmmunition(w, unit);
+            }))
+            final_positions.emplace(w, *contact);
+        contact->Refresh(w, final_positions ? &*final_positions : nullptr);
     }
     if (controlled && controlled->alive && controlled->dragon_body_wound_limit) {
         if (auto *carrier = FindRegiment(w, controlled->regiment)) {
@@ -658,7 +668,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     }
     std::vector<BattleEvent> attacks;
     BuildCombatEvents(w, attacks, &w.neighbor_checks, contact ? &*contact : nullptr, moving_siege,
-                      field_gun_shot ? &*field_gun_shot : nullptr, profile);
+                      field_gun_shot ? &*field_gun_shot : nullptr, profile, final_positions ? &*final_positions : nullptr);
     if (w.scenario.rules.linear_infantry)
         PrepareKneelingFire(w, attacks);
     mark(&StepProfile::targeting_ms);

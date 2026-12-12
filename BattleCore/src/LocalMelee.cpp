@@ -1,4 +1,5 @@
 #include "LocalMelee.h"
+#include "CombatGeometry.h"
 #include "MagicRules.h"
 #include "battle/Combat.h"
 #include "Fortress.h"
@@ -294,14 +295,27 @@ void LocalMelee::DetectCoarseCandidates(float dt) {
     }
 }
 
-void LocalMelee::DetectContact() {
+void LocalMelee::DetectContact(FinalGroundIndex *positions) {
     std::fill(engaged_.begin(), engaged_.end(), false);
     std::fill(personal_contact_.begin(), personal_contact_.end(), false);
     std::fill(opponents_.begin(), opponents_.end(), RegimentId{});
-    std::vector<float> nearest(opponents_.size(), std::numeric_limits<float>::max());
     if (!coarse_groups_.empty() && std::none_of(coarse_groups_.begin(), coarse_groups_.end(),
             [](const auto &group) { return group.can_contact; }))
         return;
+    const SpatialIndex *final = nullptr;
+    // The swept grid still contains any casualties or suspended figures that left it during movement.
+    // A positive starting radius identifies a figure indexed by the constructor.
+    if (positions && world_.magic_effects.empty() &&
+        std::ranges::all_of(world_.units, [&](const UnitState &unit) {
+            const auto *regiment = Regiment(unit);
+            return unit.alive == (BodyRadius(unit) > 0.f) &&
+                (!regiment || regiment->id == unit.regiment);
+        })) {
+        const auto &index = positions->Index();
+        if (positions->FinitePositions())
+            final = &index;
+    }
+    std::vector<float> nearest(opponents_.size(), std::numeric_limits<float>::max());
     // A soldier cut off from the parent line can still fight personally. If
     // the rest of both regiments have already pulled apart, that duel must
     // not keep their formation anchors frozen.
@@ -323,45 +337,89 @@ void LocalMelee::DetectContact() {
                 std::abs(Dot(relative, right)) <= footprint.width_m * .5f + margin;
         }
     }
+    const float platform_reach = max_platform_radius_ > 0.f
+        ? max_platform_radius_ + max_radius_ + PlatformMeleeMargin + PlatformContactMargin : 0.f;
     for (const auto &u : world_.units) {
         if (!u.alive || !u.regiment)
             continue;
+        const auto source = UnitIndex(u);
         const auto &r = *Regiment(u);
-        if (!coarse_groups_.empty() && !coarse_groups_[unit_groups_[UnitIndex(u)]].can_contact)
+        const auto regiment_index = &r - world_.regiments.data();
+        if (!coarse_groups_.empty() && !coarse_groups_[unit_groups_[source]].can_contact)
             continue;
+        const bool source_with_formation = with_formation[source];
+        const bool large_source = HasLargeMeleeBody(u);
         const float weapon_range = u.archer ? DaggerWeapon(u).range : u.weapon.range;
         // Stay in contact while the front readjusts just outside a weapon's reach.
-        const float reach = std::min(std::max(weapon_range, radii_[UnitIndex(u)] + max_radius_) +
+        const float reach = std::min(std::max(weapon_range, radii_[source] + max_radius_) +
                                          r.formation.spacing_m * ContactSpacingMargin, 4.f);
-        const float platform_reach = max_platform_radius_ > 0.f
-            ? max_platform_radius_ + max_radius_ + PlatformMeleeMargin + PlatformContactMargin : 0.f;
-        Neighbors(u.pose.position, std::max(reach, platform_reach), r.team);
+        const float search = std::max(reach, platform_reach);
+        const float swept_radius = search + max_step_ + shove_margin_;
+        const auto center = Ground(u.pose.position);
+        const float final_radius = std::max(search, weapon_range + PlatformContactMargin);
+        const bool use_final = final && swept_radius > 0.f && swept_radius <= 12.f && final_radius <= 12.f &&
+            std::abs(center.x) <= 32768.f && std::abs(center.y) <= 32768.f;
+        Vec3 first_cell, past_last_cell;
+        if (use_final) {
+            // Pad the final bound for float distance rounding and cell boundaries. At this scale
+            // the swept 2 m query visits a rectangle, whose exact bounds can be tested below.
+            constexpr float RoundoffMargin = .02f;
+            const auto cell_edge = [](float edge) { return std::floor(edge * .5f) * 2.f; };
+            first_cell = {cell_edge(center.x - swept_radius), cell_edge(center.y - swept_radius), 0.f};
+            past_last_cell = {cell_edge(center.x + swept_radius) + 2.f, cell_edge(center.y + swept_radius) + 2.f, 0.f};
+            final->QueryEnemyRadiusPayloadsUnorderedInto(center, final_radius + RoundoffMargin, nearby_, r.team);
+        } else {
+            // Contact flags only accumulate, and both opponent choices have an explicit ID tie-break.
+            Neighbors(u.pose.position, search, r.team, false);
+        }
         for (auto index : nearby_) {
-            const auto &other = world_.units[index];
+            if (use_final) {
+                // Keep the original swept-neighborhood eligibility, including the start position.
+                const auto point = start_[index];
+                const auto delta = point - center;
+                if (!(point.x >= first_cell.x && point.x < past_last_cell.x &&
+                      point.y >= first_cell.y && point.y < past_last_cell.y &&
+                      double(delta.x) * delta.x + double(delta.y) * delta.y <= double(swept_radius) * swept_radius))
+                    continue;
+            }
             const auto *opponent = unit_regiments_[index];
             if (!opponent || FlightSeparates(r, *opponent))
                 continue;
-            const float distance = MeleeStrikeDistance(world_, u, other);
-            const float pair_reach = !HasLargeMeleeBody(u) && !HasLargeMeleeBody(other)
-                ? reach : std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin);
-            if (distance > pair_reach || !FortressMeleePath(world_, u.pose.position, other.pose.position))
+            const bool personal = !source_with_formation || !with_formation[index];
+            if (personal && personal_contact_[source] && personal_contact_[index])
                 continue;
-            if (!with_formation[UnitIndex(u)] || !with_formation[index]) {
+            const auto &other = world_.units[index];
+            const float distance = MeleeStrikeDistance(world_, u, other);
+            const float pair_reach = large_source || HasLargeMeleeBody(other)
+                ? std::max(reach, MeleeReach(u, other, weapon_range) + PlatformContactMargin) : reach;
+            if (distance > pair_reach)
+                continue;
+            if (personal) {
                 // A detached or straggling soldier can defend itself without stopping the main body.
-                personal_contact_[UnitIndex(u)] = true;
-                personal_contact_[index] = true;
-            } else {
-                const auto regiment_index = &r - world_.regiments.data();
-                const auto opposite = opponent - world_.regiments.data();
+                if (FortressMeleePath(world_, u.pose.position, other.pose.position)) {
+                    personal_contact_[source] = true;
+                    personal_contact_[index] = true;
+                }
+                continue;
+            }
+            const auto opposite = opponent - world_.regiments.data();
+            const auto improves = [&](size_t i, RegimentId id) {
+                return distance < nearest[i] || (distance == nearest[i] && id < opponents_[i]);
+            };
+            const bool improves_us = improves(regiment_index, opponent->id);
+            const bool improves_them = improves(opposite, r.id);
+            // Once both regiments are engaged, only a better opponent can change either result.
+            if ((improves_us || improves_them || !engaged_[regiment_index] || !engaged_[opposite]) &&
+                FortressMeleePath(world_, u.pose.position, other.pose.position)) {
                 engaged_[regiment_index] = engaged_[opposite] = true;
-                const auto record = [&](size_t i, RegimentId id) {
-                    if (distance < nearest[i] || (distance == nearest[i] && id < opponents_[i])) {
-                        nearest[i] = distance;
-                        opponents_[i] = id;
-                    }
-                };
-                record(regiment_index, opponent->id);
-                record(opposite, r.id);
+                if (improves_us) {
+                    nearest[regiment_index] = distance;
+                    opponents_[regiment_index] = opponent->id;
+                }
+                if (improves_them) {
+                    nearest[opposite] = distance;
+                    opponents_[opposite] = r.id;
+                }
             }
         }
     }
@@ -394,9 +452,13 @@ bool LocalMelee::RangedTargetAllowed(const UnitState &u, bool skirmisher_shooter
 }
 
 void LocalMelee::Refresh(World &w) {
+    Refresh(w, nullptr);
+}
+
+void LocalMelee::Refresh(World &w, FinalGroundIndex *positions) {
     // Keep the start-of-step index for swept collision. The max movement margin finds
     // bodies inside that index even after they have advanced to their new positions.
-    DetectContact();
+    DetectContact(positions);
     const Tick now = w.tick + 1;
     for (auto &r : w.regiments) {
         const bool engaged = Engaged(r);
@@ -475,6 +537,8 @@ std::vector<std::pair<Vec3, float>> LocalMelee::GroundBodiesNear(Vec3 point, flo
 }
 
 float MeleeStrikeDistance(const World &world, const UnitState &first, const UnitState &second) {
+    if (first.pose.position.z == second.pose.position.z)
+        return Distance(first.pose.position, second.pose.position);
     const auto *rider = &first;
     const auto *grounded = &second;
     if (rider->pose.position.z < grounded->pose.position.z)
@@ -544,10 +608,12 @@ void LocalMelee::Neighbors(Vec3 p, float range, std::optional<int32_t> excluded_
         unindexed_.clear();
     }
     const float search_radius = range + max_step_ + shove_margin_;
-    if (!ordered && !excluded_team)
-        index_.QueryRadiusPayloadsUnorderedInto(Ground(p), search_radius, nearby_);
-    else
+    if (ordered)
         index_.QueryRadiusPayloadsInto(Ground(p), search_radius, nearby_, excluded_team);
+    else if (excluded_team)
+        index_.QueryEnemyRadiusPayloadsUnorderedInto(Ground(p), search_radius, nearby_, *excluded_team);
+    else
+        index_.QueryRadiusPayloadsUnorderedInto(Ground(p), search_radius, nearby_);
 }
 
 bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination) const {
@@ -791,7 +857,7 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
     const float search = max_platform_radius_ > 0.f
         ? std::max(range + max_radius_, max_platform_radius_ + max_radius_ + PlatformMeleeMargin)
         : range + max_radius_;
-    Neighbors(u.pose.position, search);
+    Neighbors(u.pose.position, search, {}, false);
     float best = search;
     const UnitState *target = nullptr;
     for (auto index : nearby_) {
@@ -799,7 +865,9 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
         if (Team(other) == team)
             continue;
         const float distance = MeleeStrikeDistance(world_, u, other);
-        if (distance <= MeleeReach(u, other, range) && (!target || distance < best) &&
+        // The ordered query used to keep the first payload on an exact distance tie.
+        if (distance <= MeleeReach(u, other, range) &&
+            (!target || distance < best || (distance == best && index < UnitIndex(*target))) &&
             ClearStrike(u, other, nearby_)) {
             best = distance;
             target = &other;

@@ -1,5 +1,8 @@
 #include "battle/Spatial.h"
 #include "battle/command/Services.h"
+#include "CombatGeometry.h"
+#include "LocalMelee.h"
+#include "MagicRules.h"
 #include <limits>
 namespace battle {
 namespace {
@@ -71,6 +74,27 @@ struct SegmentCapsule {
     }
 };
 } // namespace
+const SpatialIndex &FinalGroundIndex::Index() {
+    if (!index_) {
+        std::vector<UnitPosition> positions;
+        positions.reserve(world_.units.size());
+        teams_.resize(world_.units.size());
+        for (size_t i = 0; i < world_.units.size(); ++i) {
+            const auto &unit = world_.units[i];
+            if (!unit.alive || IsInTimeCorridor(world_, unit.regiment))
+                continue;
+            const auto team = UnitTeam(world_, unit);
+            teams_[i] = team;
+            const auto p = unit.pose.position;
+            finite_positions_ &= Finite(p);
+            max_radius_ = std::max(max_radius_, contact_.BodyRadius(unit));
+            positions.push_back({unit.id, {p.x, p.y, 0.f}, team, i});
+        }
+        index_.emplace().Rebuild(positions);
+    }
+    return *index_;
+}
+
 void SpatialIndex::Rebuild(std::span<const UnitPosition> input) {
     all_.assign(input.begin(), input.end());
     cells_.clear();

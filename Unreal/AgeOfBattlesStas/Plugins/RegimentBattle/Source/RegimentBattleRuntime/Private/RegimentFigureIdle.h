@@ -22,6 +22,13 @@ inline constexpr std::uint64_t ProxyTick(std::uint64_t Tick)
     return Tick - Tick % FramesPerSample;
 }
 
+// Spread stationary bone refreshes over three simulation steps.
+inline constexpr std::uint64_t RichTick(std::uint64_t Tick, std::uint64_t Id)
+{
+    const auto Offset = Id % 3;
+    return Tick < Offset ? 0 : ProxyTick(Tick - Offset) + Offset;
+}
+
 inline double BreathAt(double Seconds, float Phase)
 {
     return std::sin(Seconds * 2.43 + Phase);

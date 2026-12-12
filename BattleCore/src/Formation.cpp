@@ -13,10 +13,15 @@
 #include "battle/Officers.h"
 #include "battle/command/Services.h"
 #include <array>
+#include <bit>
+#ifdef _MSC_VER
+#include <execution>
+#endif
 #include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <thread>
 #include <tuple>
 namespace battle {
 namespace {
@@ -1996,6 +2001,139 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
     }
 }
 
+namespace {
+struct RegimentMovementPreparation {
+    struct Figure {
+        size_t index;
+        bool equipment_crew;
+    };
+    std::vector<Figure> figures;
+    std::vector<Obstacle> blocking_terrain;
+    float min_x{}, min_y{}, max_x{}, max_y{};
+    bool available{};
+
+    bool ContainsSweep(Vec3 from, Vec3 to, float radius) const {
+        return std::min(from.x, to.x) - radius >= min_x &&
+               std::min(from.y, to.y) - radius >= min_y &&
+               std::max(from.x, to.x) + radius <= max_x &&
+               std::max(from.y, to.y) + radius <= max_y;
+    }
+
+    bool OnLevelCastleTownGround(const TerrainHill &hill) const {
+        return InCastleTownLevelBounds(hill, min_x, min_y, max_x, max_y);
+    }
+};
+
+bool AtUnchangedPost(const UnitState &unit, std::span<const Pose> slots, float refill_speed) {
+    if (!unit.alive)
+        return true;
+    if (unit.control != ControlMode::FormationControlled || unit.skirmisher || unit.skirmisher_returning ||
+        unit.slot_index >= slots.size() || !std::isfinite(refill_speed) ||
+        (refill_speed != 0.f && refill_speed < std::numeric_limits<float>::min()))
+        return false;
+    const auto &post = slots[unit.slot_index];
+    return unit.pose == post && unit.slot == post && !HasNegativeZero(post.position) &&
+        !HasNegativeZero(unit.pose.position) && !HasNegativeZero(unit.slot.position) &&
+        std::bit_cast<uint32_t>(unit.pose.yaw) == std::bit_cast<uint32_t>(post.yaw) &&
+        std::bit_cast<uint32_t>(unit.slot.yaw) == std::bit_cast<uint32_t>(post.yaw);
+}
+
+RegimentMovementPreparation PrepareRegimentMovement(const World &w, const RegimentState &r,
+                                                     std::span<const uint8_t> crew) {
+    RegimentMovementPreparation result;
+    result.available = true;
+    result.figures.reserve(r.units.size());
+    result.min_x = result.max_x = r.pose.position.x;
+    result.min_y = result.max_y = r.pose.position.y;
+    const auto *next = w.units.data();
+    const auto *end = next + w.units.size();
+    for (const auto id : r.units) {
+        const auto *unit = next != end && next->id == id ? next : FindUnit(w, id);
+        if (!unit)
+            continue;
+        next = unit + 1;
+        if (!unit->alive)
+            continue;
+        const size_t index = unit - w.units.data();
+        result.figures.push_back({index, !crew.empty() && crew[index]});
+        const auto p = unit->pose.position;
+        result.min_x = std::min(result.min_x, p.x);
+        result.min_y = std::min(result.min_y, p.y);
+        result.max_x = std::max(result.max_x, p.x);
+        result.max_y = std::max(result.max_y, p.y);
+    }
+    // Include a normal rank step and body clearance. Larger steps and changes
+    // made by earlier regiments fall back to the full terrain sweep.
+    constexpr float Margin = 2.f;
+    result.min_x -= Margin;
+    result.min_y -= Margin;
+    result.max_x += Margin;
+    result.max_y += Margin;
+    for (const auto &box : w.scenario.obstacles)
+        if (TerrainBlocksMovement(box) &&
+            !(result.max_x <= box.min_x || result.min_x >= box.max_x ||
+              result.max_y <= box.min_y || result.min_y >= box.max_y))
+            result.blocking_terrain.push_back(box);
+    return result;
+}
+
+std::vector<RegimentMovementPreparation> PrepareMovement(const World &w, RegimentId controlled_circle,
+                                                         RegimentId controlled_dragon,
+                                                         const std::vector<bool> &courtyard_files) {
+    constexpr size_t MinUnits = 1536;
+    constexpr size_t MinRegimentsPerWorker = 6;
+    const size_t count = w.regiments.size();
+    const auto workers = std::min({size_t(4), size_t(std::thread::hardware_concurrency()),
+                                   count / MinRegimentsPerWorker});
+    if (w.units.size() < MinUnits || workers < 2)
+        return {};
+    std::vector<uint8_t> crew;
+    if (!w.siege_equipment.empty() || !w.siege_mantlets.empty() || !w.siege_towers.empty()) {
+        crew.resize(w.units.size());
+        const auto mark = [&](UnitId id) {
+            if (id)
+                if (const auto *unit = FindUnit(w, id))
+                    crew[unit - w.units.data()] = 1;
+        };
+        for (const auto &equipment : w.siege_equipment)
+            for (const auto id : equipment.crew)
+                mark(id);
+        for (const auto &mantlet : w.siege_mantlets)
+            for (const auto id : mantlet.pushers)
+                mark(id);
+        for (const auto &tower : w.siege_towers) {
+            for (const auto id : tower.passengers)
+                mark(id);
+            for (const auto &boarder : tower.boarders)
+                mark(boarder.unit);
+        }
+    }
+    std::vector<RegimentMovementPreparation> prepared(count);
+    const auto work = [&](size_t worker) {
+        for (size_t i = worker; i < count; i += workers) {
+            const auto &r = w.regiments[i];
+            if (!r.wall_detachment && !r.fortress_transit && !r.units.empty() &&
+                r.id != controlled_circle && r.id != controlled_dragon &&
+                (courtyard_files.empty() || !courtyard_files[i]))
+                prepared[i] = PrepareRegimentMovement(w, r, crew);
+        }
+    };
+#ifdef _MSC_VER
+    // Let the MSVC execution policy reuse its system thread-pool workers.
+    constexpr std::array<size_t, 4> lanes{0, 1, 2, 3};
+    std::for_each(std::execution::par, lanes.begin(), lanes.begin() + workers, work);
+#else
+    {
+        std::array<std::jthread, 3> children;
+        for (size_t worker = 1; worker < workers; ++worker)
+            children[worker - 1] = std::jthread(work, worker);
+        work(0);
+    }
+#endif
+    return prepared;
+}
+} // namespace
+
 void AdvanceFormations(World &w, float dt) {
     CompleteDeployments(w);
     std::optional<LocalMelee> contact;
@@ -2089,6 +2227,18 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 r.pose.position = r.route[r.waypoint++].position;
             else
                 r.pose.position = r.pose.position + step;
+        }
+    }
+    const auto movement_preparation = PrepareMovement(w, controlled_circle, controlled_dragon, courtyard_files);
+    std::vector<uint8_t> melee_windup;
+    if (contact && !movement_preparation.empty() && !w.attacks.empty()) {
+        melee_windup.resize(w.regiments.size());
+        for (const auto &attack : w.attacks) {
+            if (attack.projectile)
+                continue;
+            if (const auto *source = FindUnit(w, attack.source))
+                if (const auto *owner = FindRegiment(w, source->regiment))
+                    melee_windup[owner - w.regiments.data()] = 1;
         }
     }
     for (size_t index : order) {
@@ -2462,21 +2612,49 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             UsesAlliedGroundPassage(w, r, true);
         std::optional<std::vector<FormationBlock>> rejoin_allies;
         std::vector<Obstacle> rejoin_terrain;
-        for (auto id : r.units) {
-            auto *u = FindUnit(w, id);
+        const auto *prepared = !movement_preparation.empty() && movement_preparation[index].available
+            ? &movement_preparation[index] : nullptr;
+        const bool level_march = prepared && moving_ranks && w.scenario.hill &&
+            prepared->OnLevelCastleTownGround(*w.scenario.hill);
+        const bool direct_march = prepared && moving_ranks && !launching && !back_step &&
+            !yield_for_officer && escorts.empty() && r.formation.shape == FormationShape::Rectangle &&
+            prepared->blocking_terrain.empty() && speed_terrain.empty() &&
+            (!w.scenario.hill || high_flight || level_march);
+        const bool siege_attackers = IsSiegeAttacker(w, r.team);
+        // A quiet regiment with unchanged posts has no figure movement to
+        // resolve. Re-evaluate the proof every step so orders, threats and
+        // figures displaced by collisions immediately restore the full pass.
+        const bool quiet = prepared && stage_movement && !magic_ring && !reassembling &&
+            IsHolding(r.ai_action) && !r.following_officer && !r.melee_engaged &&
+            r.waypoint >= r.route.size() && r.pose == previous &&
+            !yield_for_officer && escorts.empty() && (!siege_attackers || w.siege_equipment.empty()) &&
+            (melee_windup.empty() || !melee_windup[index]) &&
+            (!contact || !contact->CanAcquire(lead)) && std::isfinite(dt);
+        if (quiet && std::ranges::all_of(prepared->figures, [&](const auto &figure) {
+                const auto &unit = w.units[figure.index];
+                const float speed = mobility * RankRefillSpeed(unit, pace, fatigue_factor, disordered,
+                                                               1.f - .35f * r.artillery_pressure);
+                return AtUnchangedPost(unit, r.slots, speed);
+            }))
+            continue;
+        const size_t figure_count = prepared ? prepared->figures.size() : r.units.size();
+        for (size_t figure_index = 0; figure_index < figure_count; ++figure_index) {
+            const auto *figure = prepared ? &prepared->figures[figure_index] : nullptr;
+            auto *u = figure ? &w.units[figure->index] : FindUnit(w, r.units[figure_index]);
             if (!u || !u->alive || u->control == ControlMode::PlayerControlled ||
                 IsTimeSuspended(w, r.id, u->id))
                 continue;
             if (u->slot_index >= r.slots.size())
                 continue;
-            if (IsFortressAssaultTrooper(w, *u))
+            if (siege_attackers && IsFortressAssaultTrooper(w, *u))
                 continue;
+            const bool aligned = direct_march && u->pose.position == u->slot.position;
             u->slot = r.slots[u->slot_index];
-            if (IsSiegeEquipmentCrew(w, u->id))
+            if (figure ? figure->equipment_crew : IsSiegeEquipmentCrew(w, u->id))
                 continue;
             if (u->kneeling_fire_tick && (!locked || u->skirmisher) && !withdrawing)
                 continue;
-            if (contact && !locked && !w.siege_equipment.empty()) {
+            if (contact && !locked && siege_attackers && !w.siege_equipment.empty()) {
                 const auto yield = FortressRamClearanceGoal(w, r, *u, u->slot.position);
                 if (yield != u->slot.position) {
                     contact->AdvanceEscort(*u, {yield, u->pose.yaw}, u->speed, dt);
@@ -2487,7 +2665,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 contact->AdvanceSkirmisher(*u, r, dt * mobility);
                 continue;
             }
-            const auto *escort = FindRegimentEscort(escorts, id);
+            const auto *escort = FindRegimentEscort(escorts, u->id);
             if (locked && !escort &&
                 (!HasOutwardRanks(r.formation.shape) || IsAtFormationPost(r, *u)))
                 continue;
@@ -2505,7 +2683,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             }
             auto goal = yield_for_officer && !escort ? contact->OfficerClearanceGoal(*u, r)
                                                     : station.position;
-            if (!contact && !locked && !escort && !w.siege_equipment.empty())
+            if (!contact && !locked && !escort && siege_attackers && !w.siege_equipment.empty())
                 goal = FortressRamClearanceGoal(w, r, *u, goal);
             const float radius = contact ? contact->BodyRadius(*u) : r.formation.body_radius_m;
             const float regroup_distance = 2.f * r.formation.spacing_m;
@@ -2517,11 +2695,11 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                     const auto shape = Footprint(r);
                     float reach_squared = .25f * (shape.depth_m * shape.depth_m + shape.width_m * shape.width_m);
                     for (const auto member : r.units) {
-                        const auto *figure = FindUnit(w, member);
-                        if (!figure || !figure->alive || figure->control == ControlMode::PlayerControlled ||
-                            figure->skirmisher || figure->skirmisher_returning)
+                        const auto *rejoining = FindUnit(w, member);
+                        if (!rejoining || !rejoining->alive || rejoining->control == ControlMode::PlayerControlled ||
+                            rejoining->skirmisher || rejoining->skirmisher_returning)
                             continue;
-                        const auto offset = figure->pose.position - r.pose.position;
+                        const auto offset = rejoining->pose.position - r.pose.position;
                         reach_squared = std::max(reach_squared, offset.x * offset.x + offset.y * offset.y);
                     }
                     const float body_margin = 1.5f * (r.formation.body_radius_m + .08f);
@@ -2592,15 +2770,33 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                     goal_gap_squared - lag * lag < .12f * spacing * spacing)
                     refill_speed *= 1.f + .18f * std::clamp((lag - march_distance) / spacing, 0.f, 1.f);
             }
+            // Once aligned and at full march, take the common rank translation
+            // straight to the new post whenever the regular stride reaches it.
+            if (aligned && u->control == ControlMode::FormationControlled &&
+                station.position == goal && infantry && goal_gap_squared <= 1.f &&
+                advance >= -.001f && prepared->ContainsSweep(from, goal, radius) &&
+                Length(to_goal) <= refill_speed * move_time &&
+                (!level_march || from + to_goal == goal)) {
+                u->pose.position = contact ? contact->Constrain(*u, goal, refill_speed, move_time) : goal;
+                u->pose.yaw = u->slot.yaw;
+                if (magic_ring)
+                    FaceMagicCircleCenter(u->pose, r.pose.position);
+                continue;
+            }
             Vec3 destination = Towards(from, goal, refill_speed * move_time);
             if (w.scenario.hill && !high_flight) {
+                const bool level = level_march && prepared->ContainsSweep(from, destination, 0.f);
                 destination = from + (destination - from) *
-                    HillUphillSpeedMultiplier(*w.scenario.hill, from, destination, u->troop, refill_speed);
+                    (level ? 1.f : HillUphillSpeedMultiplier(*w.scenario.hill, from, destination, u->troop,
+                                                             refill_speed));
             }
             const float terrain = high_flight ? 1.f : TerrainSpeedMultiplier(from, destination, speed_terrain,
                                                          u->troop, refill_speed);
             destination = Towards(from, goal, Distance(from, destination) * terrain);
-            const float fraction = UnitTerrainLimit(w, u->pose.position, destination, radius, high_flight);
+            const auto terrain_obstacles = prepared && prepared->ContainsSweep(from, destination, radius)
+                ? std::span<const Obstacle>{prepared->blocking_terrain}
+                : std::span<const Obstacle>{w.scenario.obstacles};
+            const float fraction = UnitTerrainSweep(w, terrain_obstacles, from, destination, radius, high_flight);
             if (fraction < 1.f)
                 destination = u->pose.position + (destination - u->pose.position) * fraction;
             const float bypass_speed = !r.panic && !withdrawing && !deploying &&

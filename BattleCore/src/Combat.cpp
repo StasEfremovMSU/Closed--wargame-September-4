@@ -11,6 +11,7 @@
 #include "ArmyStaff.h"
 #include "ArtillerySupply.h"
 #include "CavalryTuning.h"
+#include "CombatGeometry.h"
 #include "LocalMelee.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -19,7 +20,11 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <thread>
 #include <tuple>
+#ifdef _MSC_VER
+#include <execution>
+#endif
 namespace battle {
 namespace {
 Vec3 Ground(Vec3 p) {
@@ -555,19 +560,21 @@ float EnchantedProjectileRange(const World &world, const UnitState &shooter, Fir
 
 class TacticalArchery {
     struct ShotUnit {
-        int32_t team{};
         std::optional<bool> in_contact;
-        std::array<const UnitState *, 2> formation_neighbors{};
         std::optional<float> fire_height;
     };
 
     const World &world_;
     const LocalMelee &contact_;
     std::span<const Obstacle> cover_;
-    SpatialIndex index_;
+    std::optional<FinalGroundIndex> owned_geometry_;
+    const SpatialIndex &index_;
+    std::span<const int32_t> teams_;
     float max_radius_{};
     std::optional<float> max_neighbor_spacing_;
-    std::vector<ShotUnit> units_;
+    std::vector<ShotUnit> owned_units_;
+    std::span<ShotUnit> units_;
+    std::vector<std::array<const UnitState *, 2>> formation_neighbors_;
     std::vector<size_t> candidates_, lane_, contact_allies_;
     using TargetRank = std::tuple<bool, int, float, size_t>;
     std::vector<TargetRank> artillery_targets_;
@@ -610,6 +617,7 @@ class TacticalArchery {
     float LinkOccupiedNeighbors() {
         if (max_neighbor_spacing_)
             return *max_neighbor_spacing_;
+        formation_neighbors_.resize(world_.units.size());
         float max_spacing = 0.f;
         std::vector<const UnitState *> rank_members;
         for (const auto &regiment : world_.regiments) {
@@ -635,7 +643,7 @@ class TacticalArchery {
                     // A marching rank can trail its slots and still occupy the lane.
                     const float spacing = Distance(Ground(figure->pose.position), Ground(neighbor->pose.position));
                     if (spacing <= 1.4f * regiment.formation.spacing_m) {
-                        units_[UnitIndex(*figure)].formation_neighbors[direction] = neighbor;
+                        formation_neighbors_[UnitIndex(*figure)][direction] = neighbor;
                         max_spacing = std::max(max_spacing, spacing);
                     }
                 };
@@ -671,7 +679,8 @@ class TacticalArchery {
 
     bool CrossesFormationFrontage(Vec3 from, Vec3 line, float length_squared, const UnitState &member,
                                   float target_height) const {
-        return std::ranges::any_of(units_[UnitIndex(member)].formation_neighbors, [&](const auto *neighbor) {
+        return !formation_neighbors_.empty() &&
+            std::ranges::any_of(formation_neighbors_[UnitIndex(member)], [&](const auto *neighbor) {
             return neighbor && CrossesOccupiedFrontage(from, line, length_squared,
                                                        member.pose.position, neighbor->pose.position, target_height);
         });
@@ -700,7 +709,7 @@ class TacticalArchery {
         float best_distance = 4.f;
         for (auto index : contact_allies_) {
             const auto &friendly = world_.units[index];
-            if (friendly.id == shooter.id || units_[index].team != team ||
+            if (friendly.id == shooter.id || teams_[index] != team ||
                 !FriendlyContact(friendly, target) ||
                 ProjectileDistance(shooter.pose.position, friendly.pose.position) > RangeAt(shooter, friendly, FireDiscipline::AtWill) ||
                 !ClearShot(shooter.pose.position, friendly.pose.position))
@@ -794,7 +803,7 @@ class TacticalArchery {
         float first = 1.f;
         for (auto index : lane_) {
             const auto &friendly = world_.units[index];
-            const bool ally = units_[index].team == team;
+            const bool ally = teams_[index] == team;
             if (friendly.id == shooter.id || (target && friendly.id == target->id) || (!ally && !siege))
                 continue;
             if (ally && (musket || require_safe) && friendly.regiment != shooter.regiment &&
@@ -853,7 +862,7 @@ class TacticalArchery {
 
     bool SelectableTarget(const UnitState &shooter, const UnitState &target, int32_t team,
                           bool explicit_screen = false) const {
-        if (!target.alive || units_[UnitIndex(target)].team == team ||
+        if (!target.alive || teams_[UnitIndex(target)] == team ||
             IsTimeSuspended(world_, target.regiment, target.id))
             return false;
         if (target.skirmisher && !explicit_screen && !shooter.skirmisher && !IsSiegeEngine(shooter.platform) &&
@@ -891,20 +900,29 @@ class TacticalArchery {
     }
 
   public:
-    TacticalArchery(const World &world, const LocalMelee &contact, std::span<const Obstacle> cover)
-        : world_(world), contact_(contact), cover_(cover), units_(world.units.size()) {
-        std::vector<UnitPosition> positions;
-        positions.reserve(world.units.size());
-        for (size_t i = 0; i < world.units.size(); ++i) {
-            const auto &unit = world.units[i];
-            if (!unit.alive || IsInTimeCorridor(world, unit.regiment))
-                continue;
-            max_radius_ = std::max(max_radius_, BodyRadius(unit));
-            const auto team = UnitTeam(world, unit);
-            units_[i].team = team;
-            positions.push_back({unit.id, Ground(unit.pose.position), team, i});
-        }
-        index_.Rebuild(positions);
+    TacticalArchery(const World &world, const LocalMelee &contact, std::span<const Obstacle> cover,
+                    FinalGroundIndex *positions = nullptr)
+        : world_(world), contact_(contact), cover_(cover),
+          owned_geometry_(positions ? std::nullopt : std::optional<FinalGroundIndex>(std::in_place, world, contact)),
+          index_((positions ? *positions : *owned_geometry_).Index()),
+          teams_((positions ? *positions : *owned_geometry_).Teams()),
+          max_radius_((positions ? *positions : *owned_geometry_).MaxRadius()),
+          owned_units_(world.units.size()), units_(owned_units_) {
+    }
+
+    // The parent remains alive until the workers finish. Buffers belong to the worker or its query session.
+    TacticalArchery(const TacticalArchery &shared, std::span<ShotUnit> units)
+        : world_(shared.world_), contact_(shared.contact_), cover_(shared.cover_),
+          index_(shared.index_), teams_(shared.teams_), max_radius_(shared.max_radius_),
+          units_(units) {}
+
+    template <class Search>
+    void SearchWithWorkerScratch(Search &&search) const {
+        thread_local std::vector<ShotUnit> cache;
+        cache.resize(world_.units.size());
+        std::ranges::fill(cache, ShotUnit{});
+        TacticalArchery queries(*this, cache);
+        search(queries);
     }
 
     FireLaneMask Preview(const UnitState &shooter, Vec3 point, float sample_radius, int32_t team,
@@ -1039,7 +1057,7 @@ class TacticalArchery {
                 break;
             }
             const auto &unit = world_.units[index];
-            if (units_[index].team == team || InContact(unit))
+            if (teams_[index] == team || InContact(unit))
                 break;
 
             if (unit.troop == UnitTroop::Mounted)
@@ -1683,6 +1701,11 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
 void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *checks,
                        const LocalMelee *contact, std::span<const UnitId> moving_siege,
                        const Command *field_gun_shot, StepProfile *profile) {
+    BuildCombatEvents(w, out, checks, contact, moving_siege, field_gun_shot, profile, nullptr);
+}
+void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *checks,
+                       const LocalMelee *contact, std::span<const UnitId> moving_siege,
+                       const Command *field_gun_shot, StepProfile *profile, FinalGroundIndex *final_positions) {
     out.clear();
     std::optional<int32_t> first_team;
     bool enemies = false;
@@ -1803,7 +1826,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         })) {
         if (!contact)
             ranged_contact.emplace(w, 0.f);
-        archery.emplace(w, contact ? *contact : *ranged_contact, projectile_cover);
+        archery.emplace(w, contact ? *contact : *ranged_contact, projectile_cover, final_positions);
     }
     SpatialIndex index, basic_index, screen_index;
     std::vector<size_t> basic_candidates;
@@ -1838,7 +1861,61 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         if (need_screen_index)
             screen_index.Rebuild(screen_positions);
     }
-    for (const auto &shooter : shooters) {
+    std::vector<std::optional<RangedAim>> parallel_aims;
+    constexpr size_t MinUnitsForParallelAim = 2048;
+    constexpr size_t AimsPerWorker = 80;
+    constexpr size_t MaxAimWorkers = 4;
+    if (archery && w.units.size() >= MinUnitsForParallelAim && shooters.size() >= 2 * AimsPerWorker) {
+        std::vector<size_t> independent_aims;
+        for (size_t i = 0; i < shooters.size(); ++i) {
+            const auto &shooter = shooters[i];
+            const auto &u = w.units[shooter.index];
+            if (shooter.projectile && u.platform == BattlePlatform::None && !u.ranged_attack &&
+                !IsMusket(u) && !UsesDirectedFire(u, shooter.regiment) &&
+                (tactics || w.scenario.fortress || ElevatedWallBow(u, shooter.regiment)))
+                independent_aims.push_back(i);
+        }
+        const auto workers = std::min({MaxAimWorkers, size_t(std::thread::hardware_concurrency()),
+                                       independent_aims.size() / AimsPerWorker});
+        if (workers > 1) {
+            parallel_aims.resize(shooters.size());
+            std::array<uint64_t, MaxAimWorkers> aim_checks{};
+            const auto search = [&](size_t worker, TacticalArchery &queries) {
+                for (size_t j = worker; j < independent_aims.size(); j += workers) {
+                    const auto i = independent_aims[j];
+                    const auto &shooter = shooters[i];
+                    const auto &u = w.units[shooter.index];
+                    const auto *regiment = tactics || ElevatedWallBow(u, shooter.regiment) ? shooter.regiment : nullptr;
+                    parallel_aims[i] = queries.Pick(u, regiment, shooter.team, checks ? &aim_checks[worker] : nullptr);
+                }
+            };
+            // Stride across the shooter order so nearby regiments with similar search costs are spread across workers.
+            // Shared musket-file aims and all launch, roll and event-ID handling stay in shooter order below.
+            const auto run = [&](size_t worker) {
+                if (!worker)
+                    search(0, *archery);
+                else
+                    archery->SearchWithWorkerScratch([&](auto &queries) { search(worker, queries); });
+            };
+#ifdef _MSC_VER
+            // MSVC runs parallel algorithms on the system thread pool and waits for callbacks before returning.
+            const std::array<size_t, MaxAimWorkers> ids{0, 1, 2, 3};
+            std::for_each(std::execution::par, ids.begin(), ids.begin() + workers, run);
+#else
+            {
+                std::array<std::jthread, MaxAimWorkers - 1> children;
+                for (size_t worker = 1; worker < workers; ++worker)
+                    children[worker - 1] = std::jthread(run, worker);
+                run(0);
+            }
+#endif
+            if (checks)
+                for (size_t worker = 0; worker < workers; ++worker)
+                    *checks += aim_checks[worker];
+        }
+    }
+    for (size_t shooter_index = 0; shooter_index < shooters.size(); ++shooter_index) {
+        const auto &shooter = shooters[shooter_index];
         const auto &u = w.units[shooter.index];
         const bool siege = IsSiegeEngine(u.platform);
         RangedAim aim;
@@ -1961,8 +2038,11 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (archery && projectile && aimed_fire) {
                 if (aim.target)
                     return aim.target;
-                aim = shooter.manual ? archery->PickManualGun(u, *manual_target, shooter.team) :
-                                       archery->PickForFile(u, regiment, shooter.team, checks, profile);
+                if (!parallel_aims.empty() && parallel_aims[shooter_index])
+                    aim = *parallel_aims[shooter_index];
+                else
+                    aim = shooter.manual ? archery->PickManualGun(u, *manual_target, shooter.team) :
+                                           archery->PickForFile(u, regiment, shooter.team, checks, profile);
                 return aim.target;
             }
             if (projectile) {

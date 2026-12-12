@@ -4,6 +4,7 @@
 #include <algorithm>
 
 namespace battle {
+class FinalGroundIndex;
 float MeleeStrikeDistance(const World &, const UnitState &, const UnitState &);
 
 struct RegimentEscort {
@@ -29,6 +30,7 @@ class LocalMelee {
     float ForwardMovement(const UnitState &, Vec3 forward) const;
     bool RangedTargetAllowed(const UnitState &, bool skirmisher_shooter) const;
     void Refresh(World &);
+    void Refresh(World &, FinalGroundIndex *);
     void AdvanceSkirmisher(UnitState &, const RegimentState &, float dt) const;
     void AdvanceLine(World &, const RegimentState &, float dt,
                      std::span<const RegimentEscort> escorts = {}, bool closing_gap = false) const;
@@ -61,7 +63,7 @@ class LocalMelee {
     bool ClearStrike(const UnitState &, const UnitState &, std::span<const size_t>) const;
     bool MoveTowards(UnitState &, Vec3 goal, float step, float turn_dt = 0.f,
                      bool allow_detour = false, bool *made_progress = nullptr) const;
-    void DetectContact();
+    void DetectContact(FinalGroundIndex *positions = nullptr);
     void DetectCoarseCandidates(float dt);
     Vec3 ScreenWaypoint(const UnitState &, Vec3 goal, Vec3 fallback) const;
     bool UseScreenCover(UnitState &, const RegimentState &, Vec3 station, float dt) const;

@@ -4,12 +4,90 @@
 #include "battle/FortressEquipment.h"
 #include "battle/Formation.h"
 #include <array>
+#include <bit>
 #include <iterator>
 #include <limits>
 #include <queue>
 #include <tuple>
 namespace battle {
 namespace {
+class OccupiedNoPath {
+    struct Key {
+        std::array<uint32_t, 14> coordinates;
+        uint32_t width, height;
+        bool arrival, direct, preserve, face_travel;
+
+        bool operator==(const Key &) const = default;
+    };
+
+    struct Entry {
+        Key key{};
+        std::vector<Obstacle> terrain;
+        std::vector<FormationBlock> occupied;
+    };
+
+    static uint32_t Bits(float value) { return std::bit_cast<uint32_t>(value); }
+
+    static bool SameBlock(const FormationBlock &a, const FormationBlock &b) {
+        const auto bits = [](const FormationBlock &block) {
+            return std::array{Bits(block.pose.position.x), Bits(block.pose.position.y),
+                              Bits(block.pose.position.z), Bits(block.pose.yaw),
+                              Bits(block.footprint.width_m), Bits(block.footprint.depth_m)};
+        };
+        return bits(a) == bits(b);
+    }
+
+    static bool SameObstacle(const Obstacle &a, const Obstacle &b) {
+        return Bits(a.min_x) == Bits(b.min_x) && Bits(a.min_y) == Bits(b.min_y) &&
+               Bits(a.max_x) == Bits(b.max_x) && Bits(a.max_y) == Bits(b.max_y) &&
+               a.feature == b.feature && a.blocks_projectiles == b.blocks_projectiles;
+    }
+
+  public:
+    OccupiedNoPath(NavigationGridGeometry grid, const PathRequest &request,
+                   std::span<const Obstacle> terrain)
+        : terrain_(terrain), occupied_(request.occupied) {
+        constexpr size_t MaxObstacles = 512;
+        if (request.segment_clear || occupied_.empty() || occupied_.size() > MaxObstacles ||
+            terrain_.size() > MaxObstacles)
+            return;
+        key_ = {{Bits(grid.cell_m), Bits(grid.origin.x), Bits(grid.origin.y), Bits(grid.origin.z),
+                 Bits(request.start.position.x), Bits(request.start.position.y), Bits(request.start.position.z),
+                 Bits(request.start.yaw), Bits(request.goal.x), Bits(request.goal.y), Bits(request.goal.z),
+                 Bits(request.footprint.width_m), Bits(request.footprint.depth_m),
+                 Bits(request.arrival_yaw.value_or(0.f))},
+                grid.width, grid.height, request.arrival_yaw.has_value(), request.prefer_direct,
+                request.preserve_facing, request.face_travel};
+        // The hash chooses a slot only. Matching requires the entire request and obstacle snapshot.
+        uint32_t hash = 2166136261u;
+        for (const auto bits : key_.coordinates)
+            hash = (hash ^ bits ^ (bits >> 16)) * 16777619u;
+        static thread_local std::array<Entry, 32> entries;
+        entry_ = &entries[(hash ^ (hash >> 11) ^ (hash >> 21)) % entries.size()];
+    }
+
+    bool Hit() const {
+        return entry_ && entry_->key == key_ &&
+               std::ranges::equal(occupied_, entry_->occupied, SameBlock) &&
+               std::ranges::equal(terrain_, entry_->terrain, SameObstacle);
+    }
+
+    void Remember() {
+        if (entry_) {
+            entry_->key.width = 0;
+            entry_->occupied.assign(occupied_.begin(), occupied_.end());
+            entry_->terrain.assign(terrain_.begin(), terrain_.end());
+            entry_->key = key_;
+        }
+    }
+
+  private:
+    Key key_{};
+    std::span<const Obstacle> terrain_;
+    std::span<const FormationBlock> occupied_;
+    Entry *entry_{};
+};
+
 class StaticReachability {
     struct Entry {
         int start;
@@ -1036,6 +1114,9 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
         !height_ || uint64_t(width_) * height_ > 1000000 ||
         (r.arrival_yaw && !std::isfinite(*r.arrival_yaw)))
         return fail();
+    OccupiedNoPath negative(Geometry(), r, obstacles_);
+    if (negative.Hit())
+        return fail();
     const auto traversable = [&](Pose from, Pose to) {
         return CanTraverse(from, to, r.footprint, r.occupied) &&
                (!r.segment_clear || r.segment_clear(from, to));
@@ -1159,6 +1240,51 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
     open.push({std::abs(gx - sx) + std::abs(gy - sy), 0, begin});
     int found = -1;
     constexpr int dx[]{1, 0, -1, 0}, dy[]{0, 1, 0, -1};
+    const auto goal_is_unreachable = [&] {
+        // A tight destination can have a much smaller incoming component than the start.
+        // Exhaust it with a fixed budget, checking each edge in its original direction.
+        constexpr size_t MaxReverseNodes = 512;
+        std::array<int, MaxReverseNodes> pending;
+        size_t count = 0;
+        for (int h = 0; h < 4; ++h)
+            if (can_finish(point(gx, gy, h)))
+                pending[count++] = node(gx, gy, h);
+        for (size_t read = 0; read < count; ++read) {
+            const int n = pending[read];
+            if (cost[n] != std::numeric_limits<int>::max())
+                return false;
+            const int h = n % 4, x = (n / 4) % int(width_), y = (n / 4) / int(width_);
+            const auto pose = point(x, y, h);
+            for (int action = 0; action < 4; ++action) {
+                if (face_travel && action == 1)
+                    continue;
+                int xx = x, yy = y, hh = h;
+                if (action < 2) {
+                    const int direction = action == 0 ? -1 : 1;
+                    xx += dx[h] * direction;
+                    yy += dy[h] * direction;
+                } else
+                    hh = (h + (action == 2 ? 3 : 1)) % 4;
+                if (xx < 0 || yy < 0 || xx >= int(width_) || yy >= int(height_))
+                    continue;
+                const int predecessor = node(xx, yy, hh);
+                const auto end = pending.begin() + count;
+                if (std::find(pending.begin(), end, predecessor) != end ||
+                    !traversable(point(xx, yy, hh), pose))
+                    continue;
+                if (count == pending.size())
+                    return false;
+                pending[count++] = predecessor;
+            }
+        }
+        return true;
+    };
+    // Let cheap routes finish before trying the reverse proof. Callback requests
+    // keep their original sequence of traversal checks.
+    int before_reverse_check = !r.preserve_facing && !r.segment_clear && !r.occupied.empty() &&
+                                       gx >= 0 && gy >= 0 && gx < int(width_) && gy < int(height_)
+                                   ? 1024
+                                   : -1;
     while (!open.empty()) {
         const auto [estimate, negative_cost, n] = open.top();
         open.pop();
@@ -1169,6 +1295,10 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
         if (x == gx && y == gy && can_finish(pose)) {
             found = n;
             break;
+        }
+        if (before_reverse_check > 0 && --before_reverse_check == 0 && goal_is_unreachable()) {
+            negative.Remember();
+            return fail();
         }
         for (int action = 0; action < 4; ++action) {
             if (face_travel && action == 1)
@@ -1197,6 +1327,7 @@ PathResult GridNavigationService::FindPath(const PathRequest &r) const {
         }
     }
     if (found < 0) {
+        negative.Remember();
         if (coverage)
             coverage->Remember(begin, r.footprint, face_travel, cost);
         return fail();

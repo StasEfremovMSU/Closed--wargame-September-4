@@ -1042,8 +1042,15 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
         return false;
     if (regiment.melee_engaged || LiveOrder(regiment, SiegeAssaultPriority))
         return true;
-    const bool plan_tick = world.tick % 10 == 0;
-    if (!plan_tick && (!daykan_probes || world.tick % 20 != regiment.id.value % 20))
+    constexpr Tick PlanInterval = 10;
+    const bool plan_tick = world.tick % PlanInterval == 0;
+    // Keep the first wave check and the shared breach cadence. Stagger the
+    // later equipment approach searches, mixing IDs separated by a full period.
+    const auto phase = (regiment.id.value / PlanInterval + regiment.id.value % PlanInterval) % PlanInterval;
+    const bool repeat_approach = daykan_probes && world.tick - *regiment.siege_assault_release >= PlanInterval;
+    const bool approach_tick = repeat_approach ? world.tick % PlanInterval == phase : plan_tick;
+    const bool stage_retry_tick = daykan_probes && world.tick % 20 == regiment.id.value % 20;
+    if (!plan_tick && !approach_tick && !stage_retry_tick)
         return true;
     const auto busy = [&](uint32_t segment) {
         return occupied.contains(segment) || (daykan_probes && daykan_probes->Blocked(segment, regiment));
@@ -1071,12 +1078,14 @@ bool AdvanceAssaultWave(World &world, const NavigationService &nav, RegimentStat
                 return true;
             }
         }
-        if ((!daykan_probes || !segment) && plan_tick &&
+        if ((!daykan_probes || !segment) && approach_tick &&
             AssignApproach(world, nav, regiment, *entrance, busy(segment)))
             return true;
     }
-    if (!daykan_probes || !has_portal)
+    if (!daykan_probes)
         return false;
+    if (!has_portal)
+        return !approach_tick && !stage_retry_tick;
     if (regiment.order && regiment.order->priority == SiegeStagePriority && regiment.order->status == OrderStatus::Failed) {
         std::erase_if(near, [](const auto *entrance) { return !entrance->segment; });
         const auto next = (world.tick / 20 + regiment.id.value) % near.size();

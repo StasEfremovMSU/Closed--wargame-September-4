@@ -57,10 +57,10 @@ double Height(const TerrainHill &hill, double x, double y) {
             .52 * HillMass(x, y, .72, .92, .42, .41)});
     case TerrainRelief::CastleTown: {
         // RoyalCastle/Town/layout.py uses metres north-up. Level placement transposes its axes.
-        const double scale = std::min({1., hill.radius_x_m / 180., hill.radius_y_m / 130.});
+        const double scale = CastleTownReliefScale(hill);
         const double east = y * hill.radius_y_m / scale, north = x * hill.radius_x_m / scale;
-        const double rise = std::clamp(std::max((std::abs(east) - 78.) / 72.,
-                                                (std::abs(north) - 64.) / 65.), 0., 1.);
+        const double rise = std::clamp(std::max((std::abs(east) - CastleTownLevelExtentY) / 72.,
+                                                (std::abs(north) - CastleTownLevelExtentX) / 65.), 0., 1.);
         const double far = std::clamp((std::max(std::abs(east), std::abs(north)) - 126.) / 220., 0., 1.);
         return scale * (rise * rise * (3.8 + 3. * std::sin(east * .044 + north * .018) +
                               2.5 * std::cos(north * .065 - east * .011)) +
@@ -111,6 +111,9 @@ bool CrossesSteepSlope(const TerrainHill &hill, Vec3 from, Vec3 to) {
     constexpr double SteepGrade = .30;
     if (!ValidHill(hill) || !std::isfinite(from.x) || !std::isfinite(from.y) ||
         !std::isfinite(to.x) || !std::isfinite(to.y))
+        return false;
+    if (InCastleTownLevelBounds(hill, std::min(from.x, to.x), std::min(from.y, to.y),
+                               std::max(from.x, to.x), std::max(from.y, to.y)))
         return false;
     if (hill.relief != TerrainRelief::CentralHill) {
         if (hill.relief == TerrainRelief::Waterloo &&
@@ -621,6 +624,9 @@ bool OnHillCrest(const TerrainHill &hill, Vec3 point) {
 float HillUphillSpeedMultiplier(const TerrainHill &hill, Vec3 from, Vec3 to) {
     const double distance = std::hypot(double(to.x) - from.x, double(to.y) - from.y);
     if (distance <= .00001 || !std::isfinite(distance))
+        return 1.f;
+    if (InCastleTownLevelBounds(hill, std::min(from.x, to.x), std::min(from.y, to.y),
+                               std::max(from.x, to.x), std::max(from.y, to.y)))
         return 1.f;
     const double rise = double(HillHeight(hill, to)) - HillHeight(hill, from);
     if (rise <= 0.)
