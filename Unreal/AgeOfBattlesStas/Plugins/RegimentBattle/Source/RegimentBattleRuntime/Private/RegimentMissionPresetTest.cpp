@@ -9,6 +9,7 @@
 #include "RegimentFigureEquipment.h"
 #include "RegimentGameModules.h"
 #include "battle/Formation.h"
+#include "battle/Navigation.h"
 #include "battle/Simulation.h"
 
 #include "Containers/Set.h"
@@ -953,6 +954,11 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
             if (Entry.Platform == BattlePlatform::FieldGun)
             {
                 GunWorks.Add(&*Station);
+                for (const auto& Unit : World.value.units)
+                    if (Unit.regiment == Regiment.id && Unit.platform == BattlePlatform::FieldGun)
+                        TestFalse(TEXT("The gunner can fire through the work's opening"),
+                            EvaluateTerrainShot(Unit.pose.position, Unit.pose.position + Forward(Unit.pose.yaw) * 36.f,
+                                Scenario.obstacles).blocked);
                 GunsInWorks += int32(std::ranges::count_if(World.value.units, [&](const UnitState& Unit)
                 {
                     return Unit.regiment == Regiment.id && Unit.platform == BattlePlatform::FieldGun &&
@@ -967,21 +973,90 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
         }
         TestEqual(TEXT("Russian infantry wholly occupies different redoubt interiors"), InfantryWorks.Num(),
             bNarva ? 2 : 4);
+        TestEqual(TEXT("Two Russian guns deploy inside the works"), GunsInWorks, 2);
+        TestEqual(TEXT("The guns occupy separate works"), GunWorks.Num(), 2);
         if (bNarva)
         {
+            for (const auto* Work : GunWorks)
+                TestTrue(TEXT("Each battery shares its work with a Russian infantry garrison"),
+                    InfantryWorks.Contains(Work));
             TestTrue(TEXT("The Swedish center keeps its lane through the two works"), bCentralLaneOpen);
             TestTrue(TEXT("Breakthrough still belongs to Swedish group two and ends behind the line"),
                 Preset.Objective.Goal == EMissionGoal::Breakthrough && Preset.Objective.CrossingTeam == 0 &&
                 Preset.Objective.Breakthrough && Preset.Objective.Breakthrough->Group == 2 &&
                 Scenario.objective && Scenario.objective->center.x == 115.f);
         }
-        else
-        {
-            TestEqual(TEXT("Both Russian guns deploy inside Poltava redoubts"), GunsInWorks, 2);
-            TestEqual(TEXT("Each Russian gun occupies a different Poltava redoubt"), GunWorks.Num(), 2);
-        }
     }
-    return true;
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCastillonBatteryTest, "RegimentBattle.MissionPresets.CastillonBattery",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCastillonBatteryTest::RunTest(const FString&)
+{
+    using namespace battle;
+    FMissionPreset Preset;
+    const FGuid Id(0x6CA83B63, 0x40274A0B, 0x92DBBDC6, 0xDCDBE4AD);
+    if (!TestTrue(TEXT("Castillon loads with French and English forces"),
+        RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+        return false;
+    const auto* Era = RegimentEraCatalog::Find(TEXT("late_medieval"));
+    if (!TestNotNull(TEXT("The late medieval era loads"), Era))
+        return false;
+    for (const auto& Faction : Era->Factions)
+        TestTrue(Faction.Name + TEXT(" has the appropriate siege platforms"),
+            (RegimentEraCatalog::PlatformTroop(Faction, BattlePlatform::FieldGun) != nullptr) ==
+            (Faction.Id == TEXT("france")));
+
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    const auto Created = CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The entire Castillon scenario deploys"), bool(Created)))
+        return false;
+    const auto& World = Created.value;
+    int32 Guns = 0;
+    TSet<uint64> Companies;
+    std::vector<FormationBlock> Stations;
+    for (const auto& Unit : World.units)
+    {
+        if (Unit.platform != BattlePlatform::FieldGun)
+            continue;
+        ++Guns;
+        const auto* Regiment = FindRegiment(World, Unit.regiment);
+        if (!TestNotNull(TEXT("Each cannon belongs to a deployed company"), Regiment))
+            continue;
+        TestEqual(TEXT("Only the French deploy artillery"), Regiment->team, 0);
+        const auto* Interior = RedoubtInteriorAt(Scenario.obstacles, Regiment->pose.position);
+        if (!TestNotNull(TEXT("The battery deploys within the camp"), Interior))
+            continue;
+        const auto Size = Footprint(*Regiment);
+        if (!Companies.Contains(Regiment->id.value))
+        {
+            Companies.Add(Regiment->id.value);
+            Stations.push_back({Regiment->pose, Size});
+        }
+        for (const float Rank : {-1.f, 1.f})
+            for (const float File : {-1.f, 1.f})
+                TestTrue(TEXT("The full battery fits in the camp"), RedoubtInteriorAt(Scenario.obstacles,
+                    Regiment->pose.position + Forward(Regiment->pose.yaw) * Rank * .5f * Size.depth_m +
+                    Right(Regiment->pose.yaw) * File * .5f * Size.width_m) == Interior);
+        TestTrue(TEXT("The cannon itself starts inside the camp"),
+            RedoubtInteriorAt(Scenario.obstacles, Unit.pose.position) == Interior);
+        TestFalse(TEXT("The cannon has a clear opening through the bank"),
+            EvaluateTerrainShot(Unit.pose.position, Unit.pose.position + Forward(Unit.pose.yaw) * 36.f,
+                Scenario.obstacles).blocked);
+    }
+    TestEqual(TEXT("Four camp guns are deployed"), Guns, 4);
+    TestEqual(TEXT("The guns are spread between two stations"), Companies.Num(), 2);
+    const auto Nav = MakeMissionNavigation(MarchObstacles(Preset.Terrain, Preset.Field), Preset.Field);
+    TestTrue(TEXT("A regiment can enter between the gun companies"), Nav.CanTraverse(
+        {{28.f, 0.f, 0.f}, Pi}, {{-35.f, 0.f, 0.f}, Pi}, {20.f, 20.f}, Stations));
+    const auto* France = RegimentEraCatalog::FindFaction(*Era, TEXT("france"));
+    const auto* Bombard = France ? RegimentEraCatalog::PlatformTroop(*France, BattlePlatform::FieldGun) : nullptr;
+    if (TestNotNull(TEXT("France fields a late medieval camp cannon"), Bombard))
+        TestEqual(TEXT("The field profile retains the early cannon's name"),
+            RegimentEraCatalog::FieldGunProfile(*Bombard, FieldGunClass::Heavy).Name, Bombard->Name);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDedicatedHistoricalTerrainTest, "RegimentBattle.MissionPresets.DedicatedHistoricalTerrain",

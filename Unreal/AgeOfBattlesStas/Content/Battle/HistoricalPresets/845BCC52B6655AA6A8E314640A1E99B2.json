@@ -25,10 +25,11 @@
       "group": 2
     }
   },
-  "briefing": "Два русских редута прикрывают разрыв в осадном валу. Проведите один шведский пехотный полк 2-й группы через этот проход к отмеченному рубежу. В зоне должна остаться в строю хотя бы половина его исходного состава.",
+  "briefing": "Орудия и русские гарнизоны стоят в двух редутах по сторонам разрыва в осадном валу. Проведите один шведский пехотный полк 2-й группы между редутами к отмеченному рубежу. Там должна остаться в строю хотя бы половина его исходного состава.",
   "sources": [
     "https://col-militarymaps-frontend.rct.uk/other-18th/19th-century-conflicts/plan-of-ivangorod-and-narva-1700-ivangorod-leningrad-russia-59deg2218n-28deg1259e-narva-ida-virumaa-0",
-    "https://journals.rudn.ru/russian-history/article/view/31793/en_US"
+    "https://journals.rudn.ru/russian-history/article/view/31793/en_US",
+    "https://journals.rudn.ru/russian-history/article/view/31793"
   ],
   "regiments": [
     {
@@ -318,6 +319,122 @@
       "archers": 0,
       "spearmen": 0,
       "mounted": 15
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 1,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 1,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 1,
+      "start_x": -11,
+      "start_y": -53,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "field_gun",
+      "platform_count": 1
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 3,
+      "start_x": -11,
+      "start_y": 53,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "field_gun",
+      "platform_count": 1
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
     }
   ],
   "field": {

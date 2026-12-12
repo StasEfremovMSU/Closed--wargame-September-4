@@ -914,6 +914,9 @@ const FRegimentEraTroop* RegimentEraCatalog::RangedTroop(const FRegimentEraFacti
 
 FRegimentEraTroop RegimentEraCatalog::FieldGunProfile(const FRegimentEraTroop& Base, battle::FieldGunClass Class)
 {
+    if (Base.ArchetypeId == TEXT("early_bombard"))
+        return Base;
+
     FRegimentEraTroop Profile = Base;
     if (Class == battle::FieldGunClass::Light)
     {

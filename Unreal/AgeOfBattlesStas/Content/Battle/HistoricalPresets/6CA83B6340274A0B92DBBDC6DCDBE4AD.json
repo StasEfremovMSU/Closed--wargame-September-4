@@ -1,5 +1,5 @@
 {
-  "schema_version": 4,
+  "schema_version": 6,
   "name": "Кастийон, 1453 · Французский лагерь",
   "terrain": "Castillon",
   "era": {
@@ -23,11 +23,12 @@
     "required_regiments": 1,
     "crossing_team": 0
   },
-  "briefing": "Французский лагерь лежит между валом со рвом и старым руслом Лидуара. Английский авангард Тальбота подходит к проёму в валу. Держите пехоту у прохода, прикройте стрелков и разгромите противника.",
+  "briefing": "Четыре французские бомбарды прикрывают проход в валу лагеря на берегу Лидуара. Авангард Тальбота уже напротив проёма. Держите пехоту поблизости, прикройте батареи от обхода и разгромите английскую армию.",
   "sources": [
     "https://royalarmouries.org/objects-and-stories/stories/the-hundred-years-war-1337-1453",
     "https://www.culture.gouv.fr/fr/Media/medias-creation-rapide/bsr2021_33_gironde.pdf",
-    "https://www.persee.fr/doc/bec_0373-6237_1847_num_8_1_452074?pageId=T1_247"
+    "https://www.persee.fr/doc/bec_0373-6237_1847_num_8_1_452074?pageId=T1_247",
+    "https://www.history.org.uk/files/download/19506/1512745789/Hundred_Years_War_Sources_14151453.pdf#page=45"
   ],
   "regiments": [
     {
@@ -161,6 +162,122 @@
       "archers": 0,
       "spearmen": 0,
       "mounted": 19
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 1,
+      "start_x": -19,
+      "start_y": -19,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "field_gun",
+      "platform_count": 2
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 3,
+      "start_x": -19,
+      "start_y": 19,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "field_gun",
+      "platform_count": 2
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 1,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 1,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 3,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
     }
   ],
   "figure_target": 3000
