@@ -1715,6 +1715,11 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
     const auto check_file = [&](FortressPassageFile &file) {
         for (const auto &body : portal_bodies)
             measure(body, file);
+        const auto shift = lateral * file.offset;
+        const auto limit = FortressRamPassageLimit(world, {transit.entry + shift, 0.f},
+                                                   {transit.exit + shift, 0.f}, {2.f * radius, 2.f * radius});
+        if (limit < .999f)
+            file.stop = std::min(file.stop, length * limit);
     };
     check_file(files.lanes[0]);
     if (files.two_files)
@@ -1735,7 +1740,9 @@ FortressPassageFiles FindFortressPassageFiles(const World &world, const Regiment
                 return {};
             const float offset = std::midpoint(from, to);
             const auto shift = lateral * offset;
-            if (UnitTerrainLimit(world, transit.entry + shift, transit.exit + shift, radius) >= 1.f)
+            if (UnitTerrainLimit(world, transit.entry + shift, transit.exit + shift, radius) >= 1.f &&
+                FortressRamPassageLimit(world, {transit.entry + shift, 0.f}, {transit.exit + shift, 0.f},
+                                        {2.f * radius, 2.f * radius}) >= .999f)
                 return FortressPassageFile{offset};
             return {};
         };

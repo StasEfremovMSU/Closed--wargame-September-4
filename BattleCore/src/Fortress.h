@@ -5,6 +5,7 @@
 
 namespace battle {
 class LocalMelee;
+struct FormationFootprint;
 bool MarkSiegeTowerDamage(World &, uint32_t index, UnitId source, EventId cause,
                          std::vector<UnitId> &casualties);
 void ApplyStructuralCasualties(World &, std::span<const UnitId> victims, UnitId source, EventId cause,
@@ -74,6 +75,8 @@ bool CanOccupyGatehouse(const World &, const UnitState &);
 std::array<Vec3, 8> GatehouseGuardPosts(const World &, uint32_t gate, const GatehouseRoof &);
 bool HasReservedGateGuardPost(const World &, const UnitState &);
 bool SiegeEquipmentOccupiesDoorway(const World &, uint32_t gate);
+float FortressRamPassageLimit(const World &, Pose from, Pose to, FormationFootprint,
+                              const SiegeEquipmentState *moving = nullptr);
 void AdvanceFortressGateCapture(World &);
 struct FortressWallBay {
     Obstacle bounds;

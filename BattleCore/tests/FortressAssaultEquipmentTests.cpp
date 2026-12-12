@@ -117,6 +117,100 @@ TEST_CASE("fortress.equipment_ram replacement marches to an abandoned ram before
     CHECK(world.siege_segments[gate - 1].remaining_hits < initial_hits);
 }
 
+TEST_CASE("fortress.Daykan a ram crew resumes the assault through a road too narrow for its regiment") {
+    constexpr MarchField field{360, 260};
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    AddCompany(scenario, {1}, 0, {8.f, -11.f, 0.f});
+    constexpr float company_start = -77.5f;
+    AddCompany(scenario, {2}, 1, {company_start, -20.f, 0.f}, 96);
+    auto &authored = scenario.regiments.back();
+    authored.formation.columns = 24;
+    const auto slots = BuildFormationSlots(authored.formation, authored.pose, 96);
+    for (size_t figure = 0; figure < slots.size(); ++figure)
+        scenario.units[8 + figure].pose = slots[figure];
+    scenario.obstacles.push_back({-66.f, -29.f, -54.f, -23.f});
+    scenario.obstacles.push_back({-66.f, -17.f, -54.f, -11.f});
+
+    auto created = CreateWorld(scenario, 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto first_ram = std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+    REQUIRE(first_ram != world.siege_equipment.end());
+    auto recovered = *first_ram;
+    float yaw = 0.f;
+    SUBCASE("ram aligned with the road") {}
+    SUBCASE("ram must turn into line before rolling") { yaw = .55f; }
+    recovered.pose = {{-73.8f, -20.f, 0.f}, yaw};
+    world.siege_equipment = {recovered};
+    auto &ram = world.siege_equipment.front();
+    world.tick = ram.phase_started = 80;
+    const auto gate = FortressOuterGateSegment(world);
+    const auto &door = world.scenario.siege_segments[gate - 1].bounds;
+    const Pose strike{{door.min_x - 3.f, -20.f, 0.f}, 0.f};
+    GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
+    auto &company = *FindRegiment(world, {2});
+    REQUIRE(nav.CanTraverse({ram.pose.position, 0.f}, strike, {2.28f, 5.14f}));
+    REQUIRE_FALSE(nav.CanTraverse(company.pose, strike, Footprint(company)));
+    const auto hits = world.siege_segments[gate - 1].remaining_hits;
+    for (unsigned tick = 0; tick < 260 && ram.pose.position.x < -72.f; ++tick) {
+        const auto previous = ram.pose;
+        REQUIRE(Step(world, {}, {}, nav));
+        if (previous.yaw != 0.f)
+            CHECK(ram.pose.position == previous.position);
+    }
+    REQUIRE(ram.pose.position.x >= -72.f);
+    REQUIRE(ram.phase == SiegeEquipmentPhase::Carrying);
+    const auto surviving_file = ram.crew;
+    auto &casualty = *FindUnit(world, ram.crew.front());
+    casualty.alive = false;
+    casualty.health = 0.f;
+    casualty.control = ControlMode::Dead;
+    std::erase(company.units, casualty.id);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(ram.phase == SiegeEquipmentPhase::Carrying);
+    for (size_t i = 1; i < surviving_file.size(); ++i)
+        CHECK(ram.crew[i] == surviving_file[i]);
+    for (unsigned tick = 0; tick < 650 && world.siege_segments[gate - 1].remaining_hits == hits; ++tick) {
+        const auto previous = ram.pose.position;
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(Distance(ram.pose.position, previous) <= .11f);
+    }
+    CHECK(ram.pose.position.x > -54.f);
+    CHECK(world.siege_segments[gate - 1].remaining_hits < hits);
+    CHECK(company.pose.position.x > company_start + 5.f);
+}
+
+TEST_CASE("fortress.Daykan the outer ram clears the road when its usual withdrawal point is obstructed") {
+    constexpr MarchField field{360, 260};
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
+    AddCompany(scenario, {1}, 0, {8.f, -11.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-75.f, -20.f, 0.f});
+    scenario.obstacles.push_back({-41.4f, -23.f, -40.5f, -17.f});
+    auto created = CreateWorld(scenario, 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressOuterGateSegment(world);
+    auto &company = *FindRegiment(world, {2});
+    REQUIRE(DamageSiegeSegment(world, gate, company.units.front(), SiegeGateHits));
+    world.siege_equipment = {{.kind = SiegeEquipmentKind::Ram, .phase = SiegeEquipmentPhase::Withdrawing,
+                             .pose = {{-44.5f, -20.f, 0.f}, 0.f}, .crew_regiment = company.id,
+                             .siege_segment = gate}};
+    auto &ram = world.siege_equipment.front();
+    std::copy_n(company.units.begin(), ram.crew.size(), ram.crew.begin());
+    for (size_t i = 0; i < ram.crew.size(); ++i)
+        FindUnit(world, ram.crew[i])->pose.position = ram.pose.position +
+            Vec3{i < 2 ? -.75f : .65f, i % 2 == 0 ? -1.f : 1.f, 0.f};
+    for (unsigned tick = 0; tick < 100 && ram.phase != SiegeEquipmentPhase::Parked; ++tick) {
+        ++world.tick;
+        const auto previous = ram.pose.position;
+        AdvanceFortressEquipment(world);
+        CHECK(Distance(ram.pose.position, previous) <= .11f);
+    }
+    CHECK(ram.phase == SiegeEquipmentPhase::Parked);
+    CHECK(std::abs(ram.pose.position.y + 20.f) >= 4.f);
+}
+
 TEST_CASE("fortress.equipment_tower support companies close in before their soldiers board distinct towers") {
     constexpr MarchField field{360, 260};
     auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);

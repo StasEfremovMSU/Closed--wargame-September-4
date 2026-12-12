@@ -1,3 +1,4 @@
+#include "../src/Fortress.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
@@ -48,7 +49,7 @@ Scenario DaykanReserve(unsigned attackers) {
     return scenario;
 }
 
-void PlaceReserveCompanyInWard(Scenario &scenario, Vec3 point) {
+void PlaceReserveCompany(Scenario &scenario, Vec3 point) {
     auto &company = scenario.regiments[1];
     const auto offset = point - company.pose.position;
     company.pose.position = point;
@@ -166,6 +167,16 @@ TEST_CASE("fortress.DaykanReserve the relief ram rolls through a usable west bre
     const auto hits = world.siege_segments[inner - 1].remaining_hits;
     const auto start = ram->pose.position;
     const FlatNavigationService nav;
+    SUBCASE("a ram abandoned in the west gate delays the reserve without becoming passable") {
+        auto &abandoned = *std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+        abandoned.pose = {{-50.f, -20.f, 0.f}, 0.f};
+        const FortressTransit pass{.segment = outer, .entry = {-54.f, -20.f, 0.f}, .exit = {-46.f, -20.f, 0.f}};
+        CHECK(FindFortressPassageFiles(world, *FindRegiment(world, {2}), pass).Blocked());
+        for (unsigned tick = 0; tick < 40; ++tick)
+            REQUIRE(Step(world, {}, {}, nav));
+        CHECK(ram->phase == SiegeEquipmentPhase::Parked);
+        abandoned.pose.position = {-44.5f, -16.f, 0.f};
+    }
     bool through = false;
     bool restored_while_carrying = false;
     for (unsigned tick = 0; tick < 1600 && world.siege_segments[inner - 1].remaining_hits == hits; ++tick) {
@@ -189,6 +200,50 @@ TEST_CASE("fortress.DaykanReserve the relief ram rolls through a usable west bre
     CHECK(through);
     CHECK(restored_while_carrying);
     CHECK(world.siege_segments[inner - 1].remaining_hits < hits);
+}
+
+TEST_CASE("fortress.DaykanReserve the reserve ram clears a carrying leg blocked by another ram") {
+    auto created = CreateWorld(DaykanReserve(11), 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &company = *FindRegiment(world, {2});
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), company.units.front(), SiegeGateHits));
+    auto &main_ram = *std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+    const auto reserve = ReserveRam(world);
+    REQUIRE(reserve != world.siege_equipment.end());
+    reserve->pose = {{-40.f, -20.f, 0.f}, 0.f};
+    reserve->phase = SiegeEquipmentPhase::Carrying;
+    reserve->crew_regiment = company.id;
+    reserve->siege_segment = FortressGateSegment(world);
+    std::copy_n(company.units.begin(), reserve->crew.size(), reserve->crew.begin());
+    for (size_t i = 0; i < reserve->crew.size(); ++i)
+        FindUnit(world, reserve->crew[i])->pose.position = reserve->pose.position +
+            Vec3{i < 2 ? -.75f : .65f, i % 2 == 0 ? -1.f : 1.f, 0.f};
+
+    const FlatNavigationService nav;
+    world.tick = Tick(reserve - world.siege_equipment.begin()) % 12;
+    SUBCASE("planning detects a ram beyond the outer gateway probe") {
+        main_ram.pose = {{-24.f, -20.f, 0.f}, 0.f};
+        PlanFortressRam(world, nav, {});
+        CHECK_FALSE(reserve->withdrawal_target);
+    }
+    SUBCASE("a ram moved onto the selected leg stops it until the road clears") {
+        main_ram.pose = {{-24.f, -30.f, 0.f}, 0.f};
+        PlanFortressRam(world, nav, {});
+        REQUIRE(reserve->withdrawal_target);
+        main_ram.pose.position.y = -20.f;
+        const auto start = reserve->pose;
+        AdvanceFortressEquipment(world);
+        CHECK(reserve->pose == start);
+        CHECK_FALSE(reserve->withdrawal_target);
+
+        main_ram.pose.position.y = -30.f;
+        world.tick += 12;
+        PlanFortressRam(world, nav, {});
+        REQUIRE(reserve->withdrawal_target);
+        AdvanceFortressEquipment(world);
+        CHECK(reserve->pose.position.x > start.position.x);
+    }
 }
 
 TEST_CASE("fortress.DaykanReserve a tall relief ladder reaches a climber onto the inner wall") {
@@ -230,7 +285,7 @@ TEST_CASE("fortress.DaykanReserve a tall relief ladder reaches a climber onto th
 
 TEST_CASE("fortress.DaykanReserve an officer can reclaim and operate reserve equipment in the ward with the gates shut") {
     auto scenario = DaykanReserve(11);
-    PlaceReserveCompanyInWard(scenario, {-14.13f, -20.f, 0.f});
+    PlaceReserveCompany(scenario, {-14.13f, -20.f, 0.f});
     scenario.officers.push_back({{1}, {201}, 2, 0, 0, 0, 16.f});
     auto created = CreateWorld(scenario, 26);
     REQUIRE(created);
@@ -280,7 +335,7 @@ TEST_CASE("fortress.DaykanReserve an officer can reclaim and operate reserve equ
 
 TEST_CASE("fortress.DaykanReserve a dropped reserve ladder inside the closed curtain can resume the inner assault") {
     auto scenario = DaykanReserve(11);
-    PlaceReserveCompanyInWard(scenario, {-19.f, -15.f, 0.f});
+    PlaceReserveCompany(scenario, {-19.f, -15.f, 0.f});
     auto created = CreateWorld(scenario, 26);
     REQUIRE(created);
     auto &world = created.value;
@@ -301,6 +356,35 @@ TEST_CASE("fortress.DaykanReserve a dropped reserve ladder inside the closed cur
     for (unsigned tick = 0; tick < 300 && ladder->phase != SiegeEquipmentPhase::Emplaced; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(ladder->phase == SiegeEquipmentPhase::Emplaced);
+}
+
+TEST_CASE("fortress.DaykanReserve rear files claim the relief ram when the company cannot march to pickup") {
+    auto scenario = DaykanReserve(11);
+    PlaceReserveCompany(scenario, {-68.5f, -20.f, 0.f});
+    scenario.obstacles.push_back({-85.f, -27.f, -72.f, -21.4f});
+    scenario.obstacles.push_back({-85.f, -18.6f, -72.f, -13.f});
+    auto created = CreateWorld(scenario, 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &company = *FindRegiment(world, {2});
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), company.units.front(), SiegeGateHits));
+    auto &main_ram = *std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+    main_ram.pose.position = {-70.f, -30.f, 0.f};
+    const auto reserve = ReserveRam(world);
+    REQUIRE(reserve != world.siege_equipment.end());
+    reserve->pose.position.x += 1.5f;
+    const GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
+    REQUIRE_FALSE(nav.CanTraverse(company.pose, reserve->pose, Footprint(company)));
+    REQUIRE(Distance(company.pose.position, reserve->pose.position) > 20.f);
+    std::set<RegimentId> players;
+    for (const auto &other : world.regiments)
+        if (other.id != company.id)
+            players.insert(other.id);
+    world.tick = Tick(reserve - world.siege_equipment.begin()) % 30;
+    PlanFortressRam(world, nav, players);
+    REQUIRE(reserve->phase == SiegeEquipmentPhase::Carrying);
+    CHECK(reserve->crew_regiment == company.id);
+    CHECK(reserve->siege_segment == FortressGateSegment(world));
 }
 
 TEST_CASE("fortress.DaykanReserve dropped exterior ladder probes at most one formation detour per retry") {
