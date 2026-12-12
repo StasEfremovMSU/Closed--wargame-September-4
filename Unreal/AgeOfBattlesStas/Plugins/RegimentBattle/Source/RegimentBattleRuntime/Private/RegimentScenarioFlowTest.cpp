@@ -224,6 +224,45 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestTrue(TEXT("The home action opens the editable custom scenario at deployment"),
         Hud->SetupStep == EStep::Deployment && !Hud->Draft.IsReadOnly() &&
         Hud->DeploymentPreview && !Hud->DeploymentPreview->Spawns.IsEmpty());
+    TestEqual(TEXT("A new custom battle starts with recruitable magical factions"),
+        Hud->Draft.Era.Id, FString(MagicalMedievalEraId));
+    Hud->SetSetupStep(EStep::Armies);
+    Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("The custom battlefield exposes factions and individual recruits in Armies"),
+        HasCaption(Hud, TEXT("Фракция синих"), true) && HasCaption(Hud, TEXT("Фракция оранжевых"), true) &&
+        HasCaption(Hud, TEXT("Добавить героя, монстра или мага"), true));
+    TestTrue(TEXT("The mixed infantry columns identify the roles directly"),
+        HasCaption(Hud, TEXT("Мечники"), true) && HasCaption(Hud, TEXT("Копейщики"), true));
+    TestTrue(TEXT("Both magical factions can be selected in the home editor"),
+        HasCaption(Hud->MakeFactionMenu(true), TEXT("Племена Круга Глины")) &&
+        HasCaption(Hud->MakeFactionMenu(false), TEXT("Эльфийские дома Межекроны")));
+    Hud->ChooseFaction(true, TEXT("orcs"));
+    Hud->ChooseFaction(false, TEXT("elves"));
+    const auto MagicEra = Hud->Draft.Era;
+    TestTrue(TEXT("Faction changes edit the battle draft on either side"),
+        MagicEra.BlueFaction == TEXT("orcs") && MagicEra.OrangeFaction == TEXT("elves"));
+    const auto OrcTroops = Hud->MakeRosterProfileMenu(0);
+    TestTrue(TEXT("The editor includes the chosen faction's archers and siege beasts"),
+        HasCaption(OrcTroops, TEXT("Стрелки Яровых оврагов")) &&
+        HasCaption(OrcTroops, TEXT("Осадный ящер орков")));
+    const auto OrcSwords = FindVisibleButton(OrcTroops, TEXT("Рубаки Красной глины"));
+    if (TestNotNull(TEXT("The named Orc swordsmen can be selected"), OrcSwords.Get()))
+        OrcSwords->SimulateClick();
+    TestEqual(TEXT("Recruiting named swordsmen updates the playable roster"), Hud->Draft.Roster[0].InfantryProfile,
+        FString(TEXT("orc_swords")));
+    TestTrue(TEXT("The army step offers both historical and magical rules"),
+        HasCaption(Hud->MakeStaffEraMenu(), TEXT("Япония эпохи Сэнгоку")) &&
+        HasCaption(Hud->MakeStaffEraMenu(), TEXT("Магическое Средневековье")));
+    const auto BeforeEraChange = Hud->Draft.Roster[0];
+    Hud->ChooseStaffEra(TEXT("sengoku"));
+    TestTrue(TEXT("Changing the army era keeps the map and returns to a usable army editor"),
+        Hud->SetupStep == EStep::Armies && Hud->ModuleId.IsEmpty() && Hud->Draft.Era.Id == TEXT("sengoku") &&
+        Hud->Draft.Roster[0].StartX == BeforeEraChange.StartX);
+    Hud->ChooseStaffEra(MagicalMedievalEraId);
+    TestTrue(TEXT("Returning to the first era restores the configured factions"),
+        Hud->Draft.Era.BlueFaction == MagicEra.BlueFaction && Hud->Draft.Era.OrangeFaction == MagicEra.OrangeFaction &&
+        Hud->Draft.Roster[0].InfantryProfile == TEXT("orc_swords"));
+    Hud->SetSetupStep(EStep::Deployment);
     Hud->SlatePrepass(1.f);
     TestTrue(TEXT("Deployment provides immediate access to the named save action"),
         HasCaption(Hud, TEXT("Сохранить копию"), true));
@@ -255,6 +294,22 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         const bool bLoaded = RegimentMissionPresets::Load(PresetDirectory, StaffCopyId, Reloaded, Error);
         TestTrue(TEXT("The saved scenario retains the drawn area and starts in battle"),
             bLoaded && Reloaded.StartsInBattle() && Reloaded.PaintedTerrain == Hud->Draft.PaintedTerrain);
+        const auto* SavedOption = Hud->ScenarioOptions.FindByPredicate([StaffCopyId](const FMissionPresetListItem& Option)
+        {
+            return Option.Id == StaffCopyId;
+        });
+        if (TestNotNull(TEXT("The home editor lists saved copies with a chosen era"), SavedOption))
+        {
+            Hud->SetPreset(Custom);
+            Hud->SetSetupStep(EStep::Scenario);
+            Hud->PreviewScenario(*SavedOption);
+            Hud->AdvanceSetup();
+            TestTrue(TEXT("Reopening a copy restores its era, factions and drawn map"),
+                Hud->Draft.Era.Id == MagicalMedievalEraId && Hud->Draft.Era.BlueFaction == MagicEra.BlueFaction &&
+                Hud->Draft.Era.OrangeFaction == MagicEra.OrangeFaction &&
+                Hud->Draft.Roster[0].InfantryProfile == TEXT("orc_swords") &&
+                Hud->Draft.PaintedTerrain == Reloaded.PaintedTerrain);
+        }
         IFileManager::Get().Delete(*(PresetDirectory / (StaffCopyId.ToString(EGuidFormats::Digits) + TEXT(".json"))));
     }
 

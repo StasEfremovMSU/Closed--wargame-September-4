@@ -12,7 +12,7 @@ THIRD_PARTY_INCLUDES_START
 THIRD_PARTY_INCLUDES_END
 
 enum class EMissionGoal : uint8 { Eliminate, Crossing, ReserveExercise, HillHold, Breakthrough, HillDefense };
-enum class ERegimentTutorial : uint8 { None, Infantry, Cavalry, Artillery, Command };
+enum class ERegimentTutorial : uint8 { None, Infantry, Cavalry, Artillery, Command, Mage, Dragon };
 inline constexpr float MissionStartMaxX = battle::MarchHalfWidth - 4.f;
 inline constexpr float MissionStartMaxY = battle::MarchHalfHeight - 4.f;
 inline constexpr int32 MissionMinTimeLimit = 10;
@@ -94,11 +94,14 @@ struct FMissionTimeLoadout
     bool operator==(const FMissionTimeLoadout&) const = default;
 };
 
+enum class EMissionCommanderStyle : uint8 { Generated, Rapid, Watchful };
+
 struct FMissionEraSelection
 {
     FString Id;
     int32 Version = 0;
     uint8 MountedOrcCommandTeams = 0;
+    EMissionCommanderStyle ArmyCommanderStyles[2] = {};
     FString BlueFaction;
     FString OrangeFaction;
     TStaticArray<FMissionTimeLoadout, 2> TimeLoadouts;

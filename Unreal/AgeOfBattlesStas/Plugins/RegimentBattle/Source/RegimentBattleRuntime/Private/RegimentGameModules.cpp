@@ -166,10 +166,11 @@ bool RegimentGameModules::OpenPlayable(FStringView Id, FMissionPreset& Out)
         Out.Name = LOCTEXT("CustomBattle", "Своя битва").ToString();
         Out.Terrain = battle::MarchTerrain::OpenField;
         Out.Field = {680, 450};
-        Out.FigureTarget = MissionStandardFigureTarget;
         Out.bRegimentTactics = true;
         Out.bAdaptiveBattle = true;
         Out.bDirectDeployment = true;
+        if (const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId))
+            RegimentMissionPresets::ApplyEra(Out, *Era);
         for (int32 Index = 0; Index < Out.Roster.Num(); ++Index)
         {
             auto& Regiment = Out.Roster[Index];

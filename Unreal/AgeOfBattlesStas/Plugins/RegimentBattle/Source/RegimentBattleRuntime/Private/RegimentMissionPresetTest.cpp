@@ -104,6 +104,79 @@ bool FRegimentOrcCommanderPresetTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentArmyCommanderPresetTest, "RegimentBattle.MissionPresets.ArmyCommander",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentArmyCommanderPresetTest::RunTest(const FString&)
+{
+    const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
+    if (!TestNotNull(TEXT("The magical medieval era is available"), Era))
+        return false;
+
+    FMissionPreset Draft;
+    RegimentMissionPresets::ApplyEra(Draft, *Era);
+    Draft.Name = TEXT("Army commander styles");
+    Draft.bDirectDeployment = true;
+    Draft.Terrain = battle::MarchTerrain::OpenField;
+    Draft.Era.ArmyCommanderStyles[0] = EMissionCommanderStyle::Rapid;
+    Draft.Era.ArmyCommanderStyles[1] = EMissionCommanderStyle::Watchful;
+
+    const FMissionPresetTestFolder Folder;
+    FGuid Id;
+    FText Error;
+    FMissionPreset Loaded;
+    if (!TestTrue(TEXT("Both staff choices survive saving and loading"),
+        RegimentMissionPresets::SaveCopy(Folder.Path, Draft, Id, Error) &&
+        RegimentMissionPresets::Load(Folder.Path, Id, Loaded, Error)))
+        return false;
+    TestTrue(TEXT("Each side keeps its own choice"),
+        Loaded.Era.ArmyCommanderStyles[0] == EMissionCommanderStyle::Rapid &&
+        Loaded.Era.ArmyCommanderStyles[1] == EMissionCommanderStyle::Watchful);
+
+    const auto Scenario = BuildPresetBattle(Loaded, MakeMissionOpening(Loaded), EMissionDeployment::AuthoredStart);
+    if (!TestTrue(TEXT("The battle uses a command hierarchy"), Scenario.command_setup.has_value()))
+        return false;
+    const auto& Hierarchy = Scenario.command_setup->hierarchy;
+    const auto ArmyProfile = [&](int32 Team) -> const battle::command::OfficerProfile*
+    {
+        const auto Army = std::ranges::find_if(Hierarchy.nodes, [Team](const auto& Node)
+            { return Node.level == battle::command::Level::Army && Node.team == Team; });
+        if (Army == Hierarchy.nodes.end())
+            return nullptr;
+        const auto Profile = std::ranges::find(Hierarchy.officers, Army->commander,
+            &battle::command::OfficerProfile::officer);
+        return Profile == Hierarchy.officers.end() ? nullptr : &*Profile;
+    };
+    const auto* Rapid = ArmyProfile(0);
+    const auto* Watchful = ArmyProfile(1);
+    if (!TestNotNull(TEXT("Blue has a chief"), Rapid) || !TestNotNull(TEXT("Orange has a chief"), Watchful))
+        return false;
+
+    TestTrue(TEXT("The rapid chief reconsiders orders more often"), Rapid->reevaluation_ticks < Watchful->reevaluation_ticks);
+    TestTrue(TEXT("The watchful chief sees farther"),
+        Rapid->command_radius_m.value_or(0.f) < Watchful->command_radius_m.value_or(0.f));
+    TestTrue(TEXT("The watchful chief inspires more confidence"), Rapid->charisma < Watchful->charisma);
+
+    const auto BeforeSave = BuildPresetBattle(Draft, MakeMissionOpening(Draft), EMissionDeployment::AuthoredStart);
+    for (const auto* Profile : {Rapid, Watchful})
+    {
+        const auto Officer = std::ranges::find(Scenario.officers, Profile->officer, &battle::OfficerSpec::id);
+        if (!TestTrue(TEXT("The chosen chief has a battle officer"), Officer != Scenario.officers.end()))
+            return false;
+        const auto Figure = std::ranges::find(Scenario.units, Officer->unit, &battle::UnitSpec::id);
+        const auto Authored = std::ranges::find(BeforeSave.units, Officer->unit, &battle::UnitSpec::id);
+        if (!TestTrue(TEXT("The chosen chief's name survives saving and loading"),
+            Figure != Scenario.units.end() && Authored != BeforeSave.units.end() &&
+            !Figure->name.empty() && Figure->name == Authored->name))
+            return false;
+    }
+
+    Draft.Era.ArmyCommanderStyles[0] = static_cast<EMissionCommanderStyle>(255);
+    TestFalse(TEXT("Unknown commander styles are rejected"), RegimentMissionPresets::Validate(Draft, Error));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionIndividualsTest, "RegimentBattle.MissionPresets.Individuals",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

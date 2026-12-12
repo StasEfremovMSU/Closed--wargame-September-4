@@ -542,6 +542,13 @@ bool ReadVersionTwoFields(const FJsonObject& Root, FMissionPreset& Preset, FStri
 constexpr const TCHAR* MountedOrcCommanderKeys[] = {
     TEXT("blue_mounted_orc_commander"), TEXT("orange_mounted_orc_commander")
 };
+constexpr const TCHAR* ArmyCommanderStyleKeys[] = {
+    TEXT("blue_army_commander"), TEXT("orange_army_commander")
+};
+constexpr const TCHAR* ArmyCommanderStyleIds[] = {
+    TEXT("generated"), TEXT("rapid"), TEXT("watchful")
+};
+static_assert(UE_ARRAY_COUNT(ArmyCommanderStyleIds) == uint8(EMissionCommanderStyle::Watchful) + 1);
 constexpr const TCHAR* TimeRingIds[] = {TEXT("none"), TEXT("power"), TEXT("range"), TEXT("area")};
 
 bool ReadTimeLoadout(const FJsonObject& Era, const TCHAR* Key, FMissionTimeLoadout& Loadout)
@@ -583,6 +590,22 @@ bool ReadEraSelection(const FJsonObject& Root, FMissionEraSelection& Selection)
             return false;
         Selection.SetMountedOrcCommander(Team, bMounted);
     }
+    for (int32 Team = 0; Team < UE_ARRAY_COUNT(ArmyCommanderStyleKeys); ++Team)
+    {
+        const TCHAR* Key = ArmyCommanderStyleKeys[Team];
+        if (!Object.HasField(Key))
+            continue;
+
+        FString StyleId;
+        if (!ReadId(Key, StyleId))
+            return false;
+        int32 Index = 0;
+        while (Index < UE_ARRAY_COUNT(ArmyCommanderStyleIds) && StyleId != ArmyCommanderStyleIds[Index])
+            ++Index;
+        if (Index == UE_ARRAY_COUNT(ArmyCommanderStyleIds))
+            return false;
+        Selection.ArmyCommanderStyles[Team] = static_cast<EMissionCommanderStyle>(Index);
+    }
     return ReadId(TEXT("id"), Selection.Id) &&
         ReadWholeNumber(Object, TEXT("version"), MAX_int32, Selection.Version) && Selection.Version > 0 &&
         ReadId(TEXT("blue_faction"), Selection.BlueFaction) &&
@@ -593,6 +616,13 @@ bool ReadEraSelection(const FJsonObject& Root, FMissionEraSelection& Selection)
 
 bool ValidateEraSelection(const FMissionEraSelection& Selection, FText& OutError)
 {
+    for (const auto Style : Selection.ArmyCommanderStyles)
+        if (uint8(Style) >= UE_ARRAY_COUNT(ArmyCommanderStyleIds) ||
+            (!Selection.IsSet() && Style != EMissionCommanderStyle::Generated))
+        {
+            OutError = LOCTEXT("InvalidArmyCommanderStyle", "Выберите допустимый стиль главнокомандующего для выбранной эпохи.");
+            return false;
+        }
     for (const auto& Loadout : Selection.TimeLoadouts)
         if (Loadout.Crystals < 0 || Loadout.Crystals > FMissionTimeLoadout::MaxCrystals ||
             uint8(Loadout.Ring) >= UE_ARRAY_COUNT(TimeRingIds))
@@ -648,7 +678,7 @@ FText RosterFieldError(int32 Index, const TCHAR* Field, const FText& Message)
 
 void RegimentMissionPresets::ApplyEra(FMissionPreset& Preset, const FRegimentEraDefinition& Era)
 {
-    Preset.Era = {Era.Id, Era.Version, 0, Era.BlueFaction, Era.OrangeFaction};
+    Preset.Era = {Era.Id, Era.Version, 0, {}, Era.BlueFaction, Era.OrangeFaction};
     Preset.bRegimentTactics = Era.Rules.regiment_tactics;
     Preset.bRiskyVolley = Era.Rules.risky_volley;
 }
@@ -1452,6 +1482,9 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         EraObject->SetStringField(TEXT("orange_faction"), Preset.Era.OrangeFaction);
         for (int32 Team = 0; Team < 2; ++Team)
         {
+            const auto Style = Preset.Era.ArmyCommanderStyles[Team];
+            if (Style != EMissionCommanderStyle::Generated)
+                EraObject->SetStringField(ArmyCommanderStyleKeys[Team], ArmyCommanderStyleIds[uint8(Style)]);
             const auto& Loadout = Preset.Era.TimeLoadouts[Team];
             const FString& Faction = Team == 0 ? Preset.Era.BlueFaction : Preset.Era.OrangeFaction;
             if (Preset.Era.Id != MagicalMedievalEraId)

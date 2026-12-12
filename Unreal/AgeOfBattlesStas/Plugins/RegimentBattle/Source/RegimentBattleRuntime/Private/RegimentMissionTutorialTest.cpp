@@ -6,6 +6,7 @@
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionTutorial.h"
 #include "RegimentOfficerOrders.h"
+#include "RegimentTacticalSpellTarget.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Combat.h"
@@ -19,7 +20,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDeploymentTest, "RegimentBattl
 bool FRegimentTutorialDeploymentTest::RunTest(const FString&)
 {
     const auto Lessons = RegimentMissionTutorial::Lessons();
-    TestEqual(TEXT("The academy offers four lessons"), Lessons.Num(), 4);
+    TestEqual(TEXT("The academy offers six lessons"), Lessons.Num(), 6);
     for (const auto& Lesson : Lessons)
     {
         FMissionPreset Preset;
@@ -514,6 +515,149 @@ bool FRegimentTutorialCommandTest::RunTest(const FString&)
             return false;
     TestTrue(TEXT("Delivery of the army order completes the lesson"),
         World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialMageTest, "RegimentBattle.Tutorials.Mage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialMageTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The mage lesson loads"), RegimentMissionTutorial::Load(ERegimentTutorial::Mage, Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The mage and practice squad deploy"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    FRegimentMissionProgress Progress(Preset, World);
+    const auto* Mage = battle::FindUnit(World, MissionIndividualId(0, 0));
+    const auto* Targets = battle::FindRegiment(World, {MissionRegimentsPerTeam + 1});
+    TestEqual(TEXT("Only the player mage is a caster"), int32(std::ranges::count_if(World.officers, [](const auto& Officer)
+    { return Officer.magic_school != battle::MagicSchool::None; })), 1);
+    TestFalse(TEXT("No faction rings are deployed"), std::ranges::any_of(World.officers, &battle::OfficerSpec::magic_circle));
+    if (!TestNotNull(TEXT("There is a recruitable human mage"), Mage) ||
+        !TestNotNull(TEXT("There is a practice squad"), Targets))
+        return false;
+
+    auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    uint64 Sequence = 1;
+    const auto Step = [&](const battle::Command* Command = nullptr)
+    {
+        std::vector<battle::CommandEnvelope> Commands;
+        if (Command)
+            Commands.push_back({World.tick, Sequence++, *Command});
+        if (!battle::Step(World, Commands, {}, Nav))
+            return false;
+        Progress.Update(World);
+        return true;
+    };
+    const auto Opening = Progress.Status(World).ToString();
+    for (int32 Tick = 0; Tick < 100; ++Tick)
+        if (!Step())
+            return false;
+    TestTrue(TEXT("Waiting on the map neither casts nor advances the lesson"), World.magic_casts.empty() &&
+        Progress.Status(World).ToString() == Opening && World.outcome == battle::BattleOutcome::Running);
+
+    if (!TestTrue(TEXT("The real mage can be possessed"), battle::AcquireControl(World, Mage->id) == battle::Status::Ok) ||
+        !Step() || !TestTrue(TEXT("Possessing the mage reveals the casting target"), Progress.TutorialMarker().has_value()))
+        return false;
+    const auto Cast = RegimentTacticalSpellTarget(World, *Mage, battle::SpellKind::FireBolt,
+        Targets->pose.position, 0.f, 0);
+    if (!TestTrue(TEXT("Fireball can be aimed at the marked squad through the tactical spell targeting path"),
+        Cast && Cast->regiment == Targets->id) || !Step(&*Cast))
+        return false;
+    TestTrue(TEXT("Queueing the cast still leaves the lesson running"), World.outcome == battle::BattleOutcome::Running);
+    for (int32 Tick = 0; Tick < 60 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+        if (!Step())
+            return false;
+    TestTrue(TEXT("The player's resolved Fireball completes the exercise"), World.outcome == battle::BattleOutcome::Victory &&
+        World.winner_team == 0 && std::ranges::any_of(World.events, [Mage](const auto& Event)
+        { return Event.kind == battle::EventKind::SpellResolved && Event.source == Mage->id && Event.hit; }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialDragonTest, "RegimentBattle.Tutorials.Dragon",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialDragonTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The dragon lesson loads"), RegimentMissionTutorial::Load(ERegimentTutorial::Dragon, Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The dragon and practice squad deploy"), bool(Created)))
+        return false;
+    auto& World = Created.value;
+    FRegimentMissionProgress Progress(Preset, World);
+    const auto Dragon = std::ranges::find_if(World.units, [](const auto& Unit) { return Unit.dragon_body_wound_limit > 0; });
+    const auto* Targets = battle::FindRegiment(World, {MissionRegimentsPerTeam + 1});
+    if (!TestTrue(TEXT("The lesson fields a real dragon"), Dragon != World.units.end()) ||
+        !TestNotNull(TEXT("There is a practice squad"), Targets))
+        return false;
+
+    auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    uint64 Sequence = 1;
+    const auto Step = [&](const battle::Command* Command = nullptr)
+    {
+        std::vector<battle::CommandEnvelope> Commands;
+        if (Command)
+            Commands.push_back({World.tick, Sequence++, *Command});
+        if (!battle::Step(World, Commands, {}, Nav))
+            return false;
+        Progress.Update(World);
+        return true;
+    };
+    const auto Ammo = Dragon->ammunition_remaining;
+    for (int32 Tick = 0; Tick < 80; ++Tick)
+        if (!Step())
+            return false;
+    TestTrue(TEXT("The unmanned dragon waits on the ground with its breaths available"),
+        Dragon->pose.position.z == 0.f && Dragon->ammunition_remaining == Ammo &&
+        World.outcome == battle::BattleOutcome::Running);
+    if (!TestTrue(TEXT("The player can take control of the dragon"), battle::AcquireControl(World, Dragon->id) == battle::Status::Ok) ||
+        !Step())
+        return false;
+
+    battle::Command Altitude;
+    Altitude.kind = battle::CommandKind::SetFlightAltitude;
+    Altitude.unit = Dragon->id;
+    Altitude.regiment = Dragon->regiment;
+    Altitude.flight_altitude = battle::FlightAltitude::Low;
+    if (!Step(&Altitude))
+        return false;
+    for (int32 Tick = 0; Tick < 40 && Dragon->pose.position.z < battle::FlightHeight(battle::FlightAltitude::Low); ++Tick)
+        if (!Step())
+            return false;
+    const auto Mark = Progress.TutorialMarker();
+    if (!TestTrue(TEXT("Actually climbing unlocks the flight waypoint"), Mark &&
+        Dragon->pose.position.z == battle::FlightHeight(battle::FlightAltitude::Low)))
+        return false;
+
+    battle::Command Move;
+    Move.kind = battle::CommandKind::MoveControlledUnit;
+    Move.unit = Dragon->id;
+    Move.velocity = battle::Forward(Dragon->pose.yaw) * Dragon->speed;
+    for (int32 Tick = 0; Tick < 150 && Progress.TutorialMarker() &&
+        Progress.TutorialMarker()->center == Mark->center; ++Tick)
+        if (!Step(&Move))
+            return false;
+    if (!TestTrue(TEXT("Flying through the waypoint unlocks the marked targets"), Progress.TutorialMarker() &&
+        Progress.TutorialMarker()->center == Targets->pose.position))
+        return false;
+    TestTrue(TEXT("Flying alone does not complete the lesson"), World.outcome == battle::BattleOutcome::Running);
+
+    battle::Command Attack;
+    Attack.kind = battle::CommandKind::AttackControlledUnit;
+    Attack.unit = Dragon->id;
+    Attack.target = RegimentOfficerOrders::PersonalTarget(World, Dragon->pose.yaw);
+    if (!TestTrue(TEXT("Direct aim can select a target at the real breath range"), bool(Attack.target)) || !Step(&Attack))
+        return false;
+    for (int32 Tick = 0; Tick < 60 && World.outcome == battle::BattleOutcome::Running; ++Tick)
+        if (!Step())
+            return false;
+    TestTrue(TEXT("The player's breath launch completes the lesson"),
+        World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0 && Dragon->ammunition_remaining < Ammo);
     return true;
 }
 #endif

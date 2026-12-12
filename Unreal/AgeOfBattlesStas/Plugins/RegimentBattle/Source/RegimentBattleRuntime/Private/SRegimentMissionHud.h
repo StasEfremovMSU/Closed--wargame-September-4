@@ -99,6 +99,7 @@ private:
     FText SetupStatus() const;
     void SetSetupStep(ESetupStep Step);
     TSharedRef<SWidget> MakeFactionTab();
+    TSharedRef<SWidget> MakeStaffEraMenu();
     TSharedRef<SWidget> MakeFactionMenu(bool bBlue);
     TSharedRef<SWidget> MakeTerrainSelector();
     TSharedRef<SWidget> MakeFieldSizeControls();
@@ -140,6 +141,7 @@ private:
     FReply ReturnToModules();
     void ChooseTerrain(battle::MarchTerrain InTerrain);
     void ChooseFieldSize(battle::MarchField Field);
+    void ChooseStaffEra(FString Id);
     void ChooseFaction(bool bBlue, FString Id);
     void ClearPresetNotice();
 
@@ -189,6 +191,7 @@ private:
     bool bPresetError = false;
     FString ModuleId;
     TMap<FString, FText> PendingCopyNames;
+    TMap<FString, FMissionPreset> StaffEraDrafts;
     FMissionPreset Draft;
     ESetupStep SetupStep = ESetupStep::Scenario;
     EMissionHudStage Stage = EMissionHudStage::Modules;

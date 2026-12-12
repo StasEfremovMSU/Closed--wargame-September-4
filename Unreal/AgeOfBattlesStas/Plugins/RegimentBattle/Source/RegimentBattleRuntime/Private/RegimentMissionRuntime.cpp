@@ -69,7 +69,7 @@ FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke,
     FString Workload;
     int32 Tutorial = 0;
     if (!bSmoke && FParse::Value(StartupArguments, TEXT("RegimentTutorial="), Tutorial) &&
-        Tutorial >= int32(ERegimentTutorial::Infantry) && Tutorial <= int32(ERegimentTutorial::Command))
+        Tutorial >= int32(ERegimentTutorial::Infantry) && Tutorial <= int32(ERegimentTutorial::Dragon))
         StartTutorial(ERegimentTutorial(Tutorial));
     else if (FParse::Value(StartupArguments, TEXT("RegimentPerfPreset="), Workload))
     {
@@ -444,7 +444,7 @@ void FRegimentMissionRuntime::CloseStatisticsOverlay()
 void FRegimentMissionRuntime::StartMission(FMissionPreset Setup)
 {
     if (bChoosingModule || March || DirectOpening || TacticalScenario ||
-        !Setup.Era.Id.Equals(ModuleId, ESearchCase::CaseSensitive))
+        (!Setup.Era.Id.Equals(ModuleId, ESearchCase::CaseSensitive) && (!ModuleId.IsEmpty() || Setup.IsReadOnly())))
         return;
     FText Error;
     if (!RegimentMissionPresets::Validate(Setup, Error))

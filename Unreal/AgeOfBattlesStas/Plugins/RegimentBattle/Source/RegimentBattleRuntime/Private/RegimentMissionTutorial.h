@@ -41,7 +41,9 @@ private:
         CavalryPossess, CavalryFlank, CavalryFlankAttack, CavalryRear, CavalryAttack, CavalryWithdraw, CavalryLoss,
         ReservePossess, ReserveLine, ReserveShoot,
         ArtilleryShoot,
-        GroupPossess, GroupPanel, GroupOrder, ArmyPossess, ArmyPanel, ArmyOrder
+        GroupPossess, GroupPanel, GroupOrder, ArmyPossess, ArmyPanel, ArmyOrder,
+        MagePossess, MageCast,
+        DragonPossess, DragonClimb, DragonFly, DragonAttack
     };
 
     void Advance(EStep Next, const battle::World& World);
@@ -51,6 +53,8 @@ private:
     void UpdateCavalry(battle::World& World);
     void UpdateArtillery(battle::World& World);
     void UpdateCommand(battle::World& World, bool bOfficerCommandsOpen);
+    void UpdateMage(battle::World& World);
+    void UpdateDragon(battle::World& World);
     FText Instruction() const;
 
     ERegimentTutorial Lesson;

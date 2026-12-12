@@ -1,4 +1,7 @@
 #include "RegimentCommanderProfiles.h"
+#include "StaffCommanderPanel.h"
+
+#include "Framework/Application/SlateApplication.h"
 
 #include "Engine/Texture2D.h"
 #include "HAL/FileManager.h"
@@ -6,8 +9,15 @@
 #include "Internationalization/Internationalization.h"
 #include "Misc/Crc.h"
 #include "Misc/Paths.h"
-#include "RegimentMissionPreset.h"
+#include "RegimentMissionScenario.h"
+#include "Styling/CoreStyle.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SComboButton.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/World.h"
@@ -117,6 +127,11 @@ FString SeededName(const FNamePool* Pool, uint64 Seed)
     const FString Given = NamePart(Pool->Given, Seed);
     const FString Family = NamePart(Pool->Family, Mix(Seed));
     return Family.IsEmpty() ? Given : Given + TEXT(" ") + Family;
+}
+
+FString ArmyCandidateName(const FNamePool* Pool, uint64 Seed, EMissionCommanderStyle Style)
+{
+    return SeededName(Pool, Seed + uint8(Style));
 }
 
 enum class EHeadwear : uint8 { Hair, Diadem, Helmet, Turban, Crown, Bicorne, Kabuto, Shako, Tricorne };
@@ -560,13 +575,27 @@ void Apply(battle::Scenario& Scenario, const FMissionPreset& Preset)
         }
         const auto* Named = Identity == NoCommander ? nullptr : &Historical[Identity];
         const uint64 Seed = ProfileSeed(Preset, *Factions[Team], Node);
-        const FString Name = Named ? FString(Named->Name) : SeededName(Pools[Team], Seed);
+        const auto Style = Node.level == Level::Army && Preset.Era.IsSet() && !Preset.IsReadOnly()
+            ? Preset.Era.ArmyCommanderStyles[Team] : EMissionCommanderStyle::Generated;
+        const FString Name = Named ? FString(Named->Name) : ArmyCandidateName(Pools[Team], Seed, Style);
         Unit->name = TCHAR_TO_UTF8(*Name);
-        ApplyTraits(*Unit, *Officer, *Profile, Node.level,
-            Named ? Named->Personal : uint8(Seed % 10),
-            Named ? Named->General : uint8((Seed >> 16) % 10),
-            Named ? Named->Rank : uint8((Seed >> 32) % 10),
-            Scenario.rules.adaptive_battle);
+
+        uint8 Personal = Named ? Named->Personal : uint8(Seed % 10);
+        uint8 General = Named ? Named->General : uint8((Seed >> 16) % 10);
+        uint8 Rank = Named ? Named->Rank : uint8((Seed >> 32) % 10);
+        if (!Named && Style == EMissionCommanderStyle::Rapid)
+        {
+            Personal = Personal % 5 + 5;
+            General %= 5;
+            Rank %= 5;
+        }
+        else if (!Named && Style == EMissionCommanderStyle::Watchful)
+        {
+            Personal %= 5;
+            General = General % 5 + 5;
+            Rank = Rank % 5 + 5;
+        }
+        ApplyTraits(*Unit, *Officer, *Profile, Node.level, Personal, General, Rank, Scenario.rules.adaptive_battle);
     }
 }
 
@@ -673,4 +702,208 @@ FCommanderCard Describe(const battle::World& World, battle::OfficerId OfficerId,
         FText::AsPercent(Profile->tactical_skill));
     return Card;
 }
+}
+
+namespace
+{
+#define LOCTEXT_NAMESPACE "RegimentStaffCommanderPanel"
+
+FText StaffStyleName(EMissionCommanderStyle Style)
+{
+    switch (Style)
+    {
+    case EMissionCommanderStyle::Rapid: return LOCTEXT("RapidStyle", "Быстрый штаб");
+    case EMissionCommanderStyle::Watchful: return LOCTEXT("WatchfulStyle", "Дальний обзор");
+    default: return LOCTEXT("GeneratedStyle", "Обычный профиль");
+    }
+}
+
+FText StaffStyleDescription(EMissionCommanderStyle Style)
+{
+    switch (Style)
+    {
+    case EMissionCommanderStyle::Rapid:
+        return LOCTEXT("RapidDescription", "Чаще оценивает обстановку. Радиус обзора меньше. Быстрее передвигается и чаще контратакует.");
+    case EMissionCommanderStyle::Watchful:
+        return LOCTEXT("WatchfulDescription", "Видит дальше. Реже оценивает обстановку. Стойкий, с высокой харизмой.");
+    default:
+        return LOCTEXT("GeneratedDescription", "Черты определяются обычным подбором для этой фракции.");
+    }
+}
+
+FText StaffOfficerName(const battle::Scenario& Scenario, battle::OfficerId Id)
+{
+    const auto Officer = std::ranges::find(Scenario.officers, Id, &battle::OfficerSpec::id);
+    if (Officer != Scenario.officers.end())
+    {
+        const auto Unit = std::ranges::find(Scenario.units, Officer->unit, &battle::UnitSpec::id);
+        if (Unit != Scenario.units.end() && !Unit->name.empty())
+            return FText::FromString(UTF8_TO_TCHAR(Unit->name.c_str()));
+    }
+    return FText::GetEmpty();
+}
+
+void AddStaffRow(const TSharedRef<SVerticalBox>& List, const FText& Text, float Left = 0.f, bool bHeading = false)
+{
+    List->AddSlot().AutoHeight().Padding(Left, 4.f, 0.f, 1.f)
+    [
+        SNew(STextBlock).Text(Text).AutoWrapText(true)
+        .Font(FCoreStyle::GetDefaultFontStyle(bHeading ? "Bold" : "Regular", 13))
+    ];
+}
+
+TSharedRef<SWidget> MakeStaffCommanderMenu(FMissionPreset& Draft, int32 Team, FSimpleDelegate OnChanged)
+{
+    using namespace RegimentCommanderProfiles;
+    using battle::command::CommandNode;
+    using battle::command::Level;
+    FText Error;
+    if (!RegimentMissionPresets::Validate(Draft, Error))
+    {
+        return SNew(SBox).WidthOverride(460.f).Padding(12.f)
+        [
+            SNew(STextBlock).Text(Error).AutoWrapText(true)
+        ];
+    }
+
+    const auto Opening = MakeMissionOpening(Draft);
+    const auto Scenario = BuildPresetBattle(Draft, Opening,
+        Draft.StartsInBattle() ? EMissionDeployment::AuthoredStart : EMissionDeployment::MarchContact);
+    const auto List = SNew(SVerticalBox);
+    const auto* Hierarchy = Scenario.command_setup ? &Scenario.command_setup->hierarchy : nullptr;
+    const CommandNode* Chief = nullptr;
+    if (Hierarchy)
+    {
+        const auto Army = std::ranges::find_if(Hierarchy->nodes, [Team](const CommandNode& Node)
+            { return Node.level == Level::Army && Node.team == Team; });
+        if (Army != Hierarchy->nodes.end())
+            Chief = &*Army;
+    }
+
+    if (Chief)
+    {
+        AddStaffRow(List, FText::Format(LOCTEXT("NamedArmyChief", "Главнокомандующий — {0}"),
+            StaffOfficerName(Scenario, Chief->commander)), 0.f, true);
+        if (Draft.Era.IsSet() && !Draft.IsReadOnly())
+        {
+            const FString& Faction = Team == 0 ? Draft.Era.BlueFaction : Draft.Era.OrangeFaction;
+            const auto* Pool = FindPool(Draft.Era.Id, Faction);
+            const uint64 Seed = ProfileSeed(Draft, Faction, *Chief);
+            for (auto Style : {EMissionCommanderStyle::Generated, EMissionCommanderStyle::Rapid, EMissionCommanderStyle::Watchful})
+            {
+                const FText State = Draft.Era.ArmyCommanderStyles[Team] == Style
+                    ? LOCTEXT("SelectedStyleChoice", "✓ {0} · {1}") : LOCTEXT("StyleChoice", "{0} · {1}");
+                List->AddSlot().AutoHeight().Padding(0.f, 4.f, 0.f, 0.f)
+                [
+                    SNew(SButton)
+                    .HAlign(HAlign_Left)
+                    .OnClicked_Lambda([&Draft, Team, Style, OnChanged]
+                    {
+                        const bool bChanged = Draft.Era.IsSet() && !Draft.IsReadOnly() &&
+                            Draft.Era.ArmyCommanderStyles[Team] != Style;
+                        if (bChanged)
+                            Draft.Era.ArmyCommanderStyles[Team] = Style;
+                        const FSimpleDelegate Notify = OnChanged;
+                        FSlateApplication::Get().DismissAllMenus();
+                        if (bChanged)
+                            Notify.ExecuteIfBound();
+                        return FReply::Handled();
+                    })
+                    [
+                        SNew(SVerticalBox)
+                        + SVerticalBox::Slot().AutoHeight()
+                        [
+                            SNew(STextBlock).Text(FText::Format(State, StaffStyleName(Style),
+                                FText::FromString(ArmyCandidateName(Pool, Seed, Style)))).AutoWrapText(true)
+                            .Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                        ]
+                        + SVerticalBox::Slot().AutoHeight()
+                        [
+                            SNew(STextBlock).Text(StaffStyleDescription(Style)).AutoWrapText(true)
+                            .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+                        ]
+                    ]
+                ];
+            }
+        }
+        else if (!Draft.Era.IsSet())
+        {
+            AddStaffRow(List, LOCTEXT("EraRequired", "Выберите эпоху, чтобы назначить главнокомандующего."));
+        }
+    }
+    else
+    {
+        AddStaffRow(List, LOCTEXT("NoArmyChief", "У этой стороны нет главнокомандующего."), 0.f, true);
+    }
+
+    if (Hierarchy)
+    {
+        for (const CommandNode& Group : Hierarchy->nodes)
+        {
+            if (Group.team != Team || Group.level != Level::Group)
+                continue;
+            const FText Name = FText::FromString(UTF8_TO_TCHAR(Group.name.c_str()));
+            const FText Commander = StaffOfficerName(Scenario, Group.commander);
+            const auto AuthoredMember = std::ranges::find_if(Hierarchy->nodes, [&](const CommandNode& Node)
+                { return Node.parent == Group.id && Node.regiment && Node.regiment.value <= MissionRosterCapacity; });
+            const FText Label = AuthoredMember != Hierarchy->nodes.end()
+                ? FText::Format(LOCTEXT("NumberedStaffGroup", "Группа {0} · {1} — {2}"),
+                    FText::AsNumber(MissionGroup(int32(AuthoredMember->regiment.value - 1),
+                        Draft.Roster[int32(AuthoredMember->regiment.value - 1)])), Name, Commander)
+                : FText::Format(LOCTEXT("StaffGroup", "{0} — {1}"), Name, Commander);
+            AddStaffRow(List, Label, 0.f, true);
+            for (const CommandNode& Regiment : Hierarchy->nodes)
+            {
+                if (Regiment.parent != Group.id || Regiment.level != Level::Regiment)
+                    continue;
+                AddStaffRow(List, FText::Format(LOCTEXT("StaffRegiment", "{0} — {1}"),
+                    FText::FromString(UTF8_TO_TCHAR(Regiment.name.c_str())),
+                    StaffOfficerName(Scenario, Regiment.commander)), 16.f);
+            }
+        }
+    }
+
+    const auto Solo = [Team](const battle::RegimentSpec& Regiment)
+        { return Regiment.team == Team && Regiment.autonomous_single_figure; };
+    if (std::ranges::any_of(Scenario.regiments, Solo) || MissionIndividualCount(Draft, Team) > 0)
+    {
+        AddStaffRow(List, LOCTEXT("StaffSolo", "Самостоятельные бойцы"), 0.f, true);
+        for (const auto& Regiment : Scenario.regiments)
+            if (Solo(Regiment))
+                AddStaffRow(List, FText::Format(LOCTEXT("SoloSlot", "Место {0} · {1}"),
+                    FText::AsNumber(MissionTeamSlot(int32(Regiment.id.value - 1)) + 1),
+                    FText::FromString(UTF8_TO_TCHAR(Regiment.name.c_str()))), 16.f);
+        for (int32 Slot = 0; Slot < MissionIndividualSlots; ++Slot)
+            if (const auto* Profile = MissionIndividualProfile(Draft.Individuals[Team][Slot].Kind))
+                AddStaffRow(List, Profile->Name, 16.f);
+    }
+
+    return SNew(SBox).WidthOverride(460.f).MaxDesiredHeight(350.f).Padding(12.f)
+    [
+        SNew(SScrollBox)
+        + SScrollBox::Slot()[List]
+    ];
+}
+
+#undef LOCTEXT_NAMESPACE
+}
+
+TSharedRef<SWidget> MakeStaffCommanderPanel(FMissionPreset& Draft, int32 Team, FSimpleDelegate OnChanged)
+{
+    check(Team == 0 || Team == 1);
+    return SNew(SComboButton)
+        .ContentPadding(FMargin(10.f, 6.f))
+        .OnGetMenuContent_Lambda([&Draft, Team, OnChanged] { return MakeStaffCommanderMenu(Draft, Team, OnChanged); })
+        .ButtonContent()
+        [
+            SNew(STextBlock)
+            .Text_Lambda([&Draft, Team]
+            {
+                return Draft.Era.IsSet() && !Draft.IsReadOnly()
+                    ? FText::Format(NSLOCTEXT("RegimentStaffCommanderPanel", "CommanderStyle", "Командиры · {0}"),
+                        StaffStyleName(Draft.Era.ArmyCommanderStyles[Team]))
+                    : NSLOCTEXT("RegimentStaffCommanderPanel", "Commanders", "Командиры");
+            })
+            .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+        ];
 }

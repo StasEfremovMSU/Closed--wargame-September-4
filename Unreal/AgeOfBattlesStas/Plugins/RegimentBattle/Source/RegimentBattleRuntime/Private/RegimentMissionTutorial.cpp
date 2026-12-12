@@ -22,6 +22,14 @@ constexpr float FarBank = battle::MarchRiverHalfWidth + 2.f;
 constexpr float LongShotDistance = 80.f;
 constexpr battle::Vec3 BridgeEntry{-12.f, BridgeY, 0.f};
 constexpr battle::Vec3 BridgeExit{24.f, BridgeY, 0.f};
+constexpr battle::UnitId TrainingMage = MissionIndividualId(0, 0);
+constexpr battle::Vec3 DragonFlightPoint{-8.f, 0.f, 0.f};
+constexpr float DragonFlightRadius = 3.f;
+
+bool IsMagicLesson(ERegimentTutorial Id)
+{
+    return Id == ERegimentTutorial::Mage || Id == ERegimentTutorial::Dragon;
+}
 
 void Place(FMissionPreset& Preset, battle::RegimentId Regiment, FMissionRosterEntry Entry, float X, float Y, int32 Group = 2)
 {
@@ -53,6 +61,15 @@ void SetGunSafety(battle::World& World, battle::RegimentId Id, bool bOn)
             else if (Unit.ready_tick == TrainingSafety)
                 Unit.ready_tick = World.tick;
         }
+}
+
+void SetExerciseWeapons(battle::UnitState& Unit, battle::Tick Tick, bool bEnabled)
+{
+    for (auto* Ready : {&Unit.ready_tick, &Unit.ranged_ready_tick, &Unit.dagger_ready_tick})
+        if (!bEnabled)
+            *Ready = TrainingSafety;
+        else if (*Ready == TrainingSafety)
+            *Ready = Tick;
 }
 
 const battle::UnitState* ControlledOfficer(const battle::World& World, battle::RegimentId Id)
@@ -161,7 +178,11 @@ TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lesso
         { ERegimentTutorial::Artillery, LOCTEXT("Artillery", "Артиллерийская батарея"),
           LOCTEXT("ArtilleryDescription", "Вручную наведите полевую пушку и поразите отряд вдалеке.") },
         { ERegimentTutorial::Command, LOCTEXT("Command", "Группа и армия"),
-          LOCTEXT("CommandDescription", "Откройте панели группы и армии и передайте приказы нескольким полкам.") }
+          LOCTEXT("CommandDescription", "Откройте панели группы и армии и передайте приказы нескольким полкам.") },
+        { ERegimentTutorial::Mage, LOCTEXT("Mage", "Маг огня"),
+          LOCTEXT("MageDescription", "Возьмите мага Медного Двора, выберите заклинание и поразите учебный отряд.") },
+        { ERegimentTutorial::Dragon, LOCTEXT("Dragon", "Огненный дракон"),
+          LOCTEXT("DragonDescription", "Взлетите на драконе, подведите его к цели и отработайте атаку.") },
     };
     return MakeArrayView(Catalogue);
 }
@@ -169,7 +190,7 @@ TConstArrayView<RegimentMissionTutorial::FLesson> RegimentMissionTutorial::Lesso
 bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
 {
     const auto* Lesson = Lessons().FindByPredicate([Id](const auto& Entry) { return Entry.Id == Id; });
-    const auto* Era = RegimentEraCatalog::Find(TEXT("napoleonic"));
+    const auto* Era = RegimentEraCatalog::Find(IsMagicLesson(Id) ? MagicalMedievalEraId : TEXT("napoleonic"));
     if (!Lesson || !Era)
         return false;
 
@@ -228,6 +249,23 @@ bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
                     float(Group - 2) * 37.f, Group);
             }
         break;
+    case ERegimentTutorial::Mage:
+        Preset.Era.BlueFaction = Preset.Era.OrangeFaction = TEXT("humans");
+        Preset.Field = {96, 72};
+        Preset.Individuals[0][0] = {EMissionIndividualKind::Fire, false, -15.f, 0.f};
+        Place(Preset, Lead, {8, 0}, -25.f, -22.f);
+        Place(Preset, FirstEnemy, {16, 0}, 9.f, 0.f);
+        break;
+    case ERegimentTutorial::Dragon:
+    {
+        Preset.Era.BlueFaction = Preset.Era.OrangeFaction = TEXT("humans");
+        Preset.Field = {96, 72};
+        FMissionRosterEntry Dragon{1, 0};
+        Dragon.InfantryProfile = TEXT("fire_dragon");
+        Place(Preset, Lead, Dragon, -22.f, 0.f);
+        Place(Preset, FirstEnemy, {16, 0}, 5.f, 0.f);
+        break;
+    }
     case ERegimentTutorial::None:
         return false;
     }
@@ -254,6 +292,23 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
     }
     else if (Id == ERegimentTutorial::Artillery)
         Rename(Scenario, Lead, LOCTEXT("TrainingBattery", "Учебная полевая батарея"));
+    else if (IsMagicLesson(Id))
+    {
+        Scenario.rules.automatic_magic = false;
+        for (auto& Officer : Scenario.officers)
+            if (Officer.unit != TrainingMage)
+                Officer.magic_school = battle::MagicSchool::None;
+        if (Id == ERegimentTutorial::Dragon)
+            Rename(Scenario, Lead, LOCTEXT("TrainingDragon", "Огненный дракон"));
+        Rename(Scenario, FirstEnemy, LOCTEXT("MagicPracticeTargets", "Учебные мишени"));
+        for (auto& Unit : Scenario.units)
+            if (Unit.regiment == FirstEnemy)
+            {
+                if (!Unit.d20)
+                    Unit.d20.emplace();
+                Unit.d20->magic_resistance = 0;
+            }
+    }
 }
 
 FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battle::World& World)
@@ -279,9 +334,20 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
     case ERegimentTutorial::Command:
         Step = EStep::GroupPossess;
         return;
+    case ERegimentTutorial::Mage:
+        Step = EStep::MagePossess;
+        break;
+    case ERegimentTutorial::Dragon:
+        Step = EStep::DragonPossess;
+        if (auto* Mount = battle::FindRegiment(World, Lead))
+            Mount->manual_flight_control = true;
+        break;
     case ERegimentTutorial::None:
         return;
     }
+    if (IsMagicLesson(Lesson))
+        for (auto& Unit : World.units)
+            SetExerciseWeapons(Unit, World.tick, false);
     for (const auto& Regiment : World.regiments)
         HoldExercisePosition(World, Regiment);
 }
@@ -335,6 +401,8 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
     case ERegimentTutorial::Cavalry: UpdateCavalry(World); break;
     case ERegimentTutorial::Artillery: UpdateArtillery(World); break;
     case ERegimentTutorial::Command: UpdateCommand(World, bOfficerCommandsOpen); break;
+    case ERegimentTutorial::Mage: UpdateMage(World); break;
+    case ERegimentTutorial::Dragon: UpdateDragon(World); break;
     case ERegimentTutorial::None: return;
     }
     if (Result.IsEmpty() && World.outcome != battle::BattleOutcome::Running)
@@ -653,6 +721,100 @@ void FRegimentTutorialProgress::UpdateCommand(battle::World& World, bool bOffice
     }
 }
 
+void FRegimentTutorialProgress::UpdateMage(battle::World& World)
+{
+    const auto* Mage = battle::FindUnit(World, TrainingMage);
+    const auto* Targets = battle::FindRegiment(World, FirstEnemy);
+    if (!Mage || !Mage->alive || !Targets)
+    {
+        Fail(World);
+        return;
+    }
+
+    if (Step == EStep::MagePossess && World.controlled == TrainingMage)
+    {
+        Advance(EStep::MageCast, World);
+        TargetZone = Zone(Targets->pose.position, 4.f);
+    }
+    if (Step != EStep::MageCast)
+        return;
+
+    // This scenario disables automatic magic. The caster can be out of the player's
+    // control when a spell that they already set in motion resolves.
+    const auto Cast = std::ranges::find(World.magic_casts, TrainingMage, &battle::MagicCastState::caster);
+    if (Cast != World.magic_casts.end() && Cast->spell == battle::SpellKind::FireBolt && Cast->target == FirstEnemy &&
+        std::ranges::any_of(World.events, [this](const auto& Event)
+        {
+            return Event.kind == battle::EventKind::SpellResolved && Event.tick >= StepStarted &&
+                Event.source == TrainingMage && Event.regiment == FirstEnemy && Event.hit;
+        }))
+    {
+        Finish(World);
+    }
+    else if (World.controlled != TrainingMage && (Cast == World.magic_casts.end() || !Cast->due_tick))
+    {
+        Advance(EStep::MagePossess, World);
+    }
+}
+
+void FRegimentTutorialProgress::UpdateDragon(battle::World& World)
+{
+    const auto* Mount = battle::FindRegiment(World, Lead);
+    const auto* Targets = battle::FindRegiment(World, FirstEnemy);
+    auto* Dragon = Mount && !Mount->units.empty() ? battle::FindUnit(World, Mount->units.front()) : nullptr;
+    if (!Dragon || !Dragon->alive || !Dragon->dragon_body_wound_limit || !Targets)
+    {
+        Fail(World);
+        return;
+    }
+
+    const bool bControlled = World.controlled == Dragon->id;
+    SetExerciseWeapons(*Dragon, World.tick, bControlled);
+    if (!bControlled)
+    {
+        if (Step != EStep::DragonPossess)
+            Advance(EStep::DragonPossess, World);
+        return;
+    }
+
+    const auto Position = Dragon->pose.position;
+    const bool bFlying = Position.z >= battle::FlightHeight(battle::FlightAltitude::Low);
+    switch (Step)
+    {
+    case EStep::DragonPossess:
+        Advance(EStep::DragonClimb, World);
+        break;
+    case EStep::DragonClimb:
+        if (bFlying)
+        {
+            Advance(EStep::DragonFly, World);
+            StartLocation = Position;
+            TargetZone = Zone(DragonFlightPoint, DragonFlightRadius);
+        }
+        break;
+    case EStep::DragonFly:
+        if (bFlying && StartLocation &&
+            std::hypot(Position.x - StartLocation->x, Position.y - StartLocation->y) >= 2.f &&
+            std::hypot(Position.x - DragonFlightPoint.x, Position.y - DragonFlightPoint.y) <= DragonFlightRadius)
+        {
+            Advance(EStep::DragonAttack, World);
+            TargetZone = Zone(Targets->pose.position, 4.f);
+        }
+        break;
+    case EStep::DragonAttack:
+        if (Dragon->attack_target && std::ranges::any_of(World.events, [&](const auto& Event)
+        {
+            if (Event.kind != battle::EventKind::AttackLaunched || Event.tick < StepStarted || Event.source != Dragon->id)
+                return false;
+            const auto* Target = battle::FindUnit(World, Event.target);
+            return Target && Target->regiment == FirstEnemy;
+        }))
+            Finish(World);
+        break;
+    default: break;
+    }
+}
+
 FText FRegimentTutorialProgress::Status() const
 {
     const auto* Info = RegimentMissionTutorial::Lessons().FindByPredicate(
@@ -662,13 +824,19 @@ FText FRegimentTutorialProgress::Status() const
     if (!Result.IsEmpty())
         return FText::Format(LOCTEXT("LessonResult", "{0}\n{1}"), Info->Name, Result);
     const auto Index = int32(Step);
-    const int32 First = Lesson == ERegimentTutorial::Infantry ? int32(EStep::InfantryMove) :
-        Lesson == ERegimentTutorial::Cavalry ? int32(EStep::CavalryPossess) :
-        Lesson == ERegimentTutorial::Artillery ? int32(EStep::ArtilleryShoot) : int32(EStep::GroupPossess);
-    const int32 Count = Lesson == ERegimentTutorial::Artillery ? 1 :
-        Lesson == ERegimentTutorial::Command ? 6 : Lesson == ERegimentTutorial::Cavalry ? 10 : 9;
+    EStep First = EStep::InfantryMove;
+    EStep Last = EStep::InfantryWithdraw;
+    switch (Lesson)
+    {
+    case ERegimentTutorial::Cavalry: First = EStep::CavalryPossess; Last = EStep::ReserveShoot; break;
+    case ERegimentTutorial::Artillery: First = Last = EStep::ArtilleryShoot; break;
+    case ERegimentTutorial::Command: First = EStep::GroupPossess; Last = EStep::ArmyOrder; break;
+    case ERegimentTutorial::Mage: First = EStep::MagePossess; Last = EStep::MageCast; break;
+    case ERegimentTutorial::Dragon: First = EStep::DragonPossess; Last = EStep::DragonAttack; break;
+    default: break;
+    }
     return FText::Format(LOCTEXT("LessonProgress", "{0} · {1}/{2}\n{3}"),
-        Info->Name, Index - First + 1, Count, Instruction());
+        Info->Name, Index - int32(First) + 1, int32(Last) - int32(First) + 1, Instruction());
 }
 
 FText FRegimentTutorialProgress::Instruction() const
@@ -734,6 +902,20 @@ FText FRegimentTutorialProgress::Instruction() const
         return LOCTEXT("OpenArmy", "Нажмите Tab, чтобы открыть панель армии и посмотреть подчинённые группы, навыки и черты командующего.");
     case EStep::ArmyOrder:
         return LOCTEXT("ArmyOrder", "Нажмите K, чтобы приказать крылу армии удерживать позицию. Дождитесь, пока адъютант доставит приказ.");
+    case EStep::MagePossess:
+        return LOCTEXT("ChooseMage", "Нажмите G, выберите «Маг огня» и нажмите «Взять управление».");
+    case EStep::MageCast:
+        return LOCTEXT("AimFireball", "Нажмите колёсико мыши и выберите «Огненный шар». Щёлкните ЛКМ по отряду на золотой отметке и дождитесь попадания.");
+    case EStep::DragonPossess:
+        return LOCTEXT("ChooseDragon", "Выберите карточку «Огненный дракон» и нажмите H или «Вселиться в монстра».");
+    case EStep::DragonClimb:
+        return LOCTEXT("ClimbDragon", "Нажмите Page Up, чтобы поднять дракона над землёй. Page Down уменьшает высоту.");
+    case EStep::DragonFly:
+        return FText::Format(LOCTEXT("FlyDragon", "Поверните к золотой отметке мышью и летите к ней клавишей {0}. Держитесь над землёй."),
+            TutorialKey(Keys.Key(Action::Forward)));
+    case EStep::DragonAttack:
+        return FText::Format(LOCTEXT("AttackDragon", "Держите малую высоту. Направьте дракона на отмеченный отряд и удерживайте {0} для огненного выдоха. Вблизи той же клавишей можно укусить цель."),
+            TutorialKey(Keys.Key(Action::Attack)));
     }
     return FText::GetEmpty();
 }

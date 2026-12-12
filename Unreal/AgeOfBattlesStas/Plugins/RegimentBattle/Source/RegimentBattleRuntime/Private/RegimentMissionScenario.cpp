@@ -1609,6 +1609,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     FMissionMagicCircles MagicCircles;
     std::array<const FMissionTimeLoadout*, TeamCount> TimeLoadouts{};
     uint8 OrcCommandTeams = 0;
+    const bool bIndividualTraining = Preset.Tutorial == ERegimentTutorial::Mage || Preset.Tutorial == ERegimentTutorial::Dragon;
     if (Era && Era->Id == TEXT("magical_medieval"))
         for (int32 Team = 0; Team < TeamCount; ++Team)
         {
@@ -1618,7 +1619,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 TimeLoadouts[Team] = &Preset.Era.TimeLoadouts[Team];
             if (Faction.Id == TEXT("orcs") && !Preset.Era.UsesMountedOrcCommander(Team))
                 OrcCommandTeams |= uint8(1u << Team);
-            if (!bSinenaBridge && ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
+            if (!bSinenaBridge && !bIndividualTraining && ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
                 (Faction.Id == TEXT("undead") && Schools.Num() == 1 && Schools[0] == battle::MagicSchool::Grave)))
                 MagicCircles[Team] = Schools;
         }
