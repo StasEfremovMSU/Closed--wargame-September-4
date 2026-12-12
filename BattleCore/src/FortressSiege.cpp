@@ -1835,7 +1835,13 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         wall_breached = SiegeWallSectionCollapsed(world, id);
     const auto court_gate = !fort.castle_town ? FortressOuterGateSegment(world) : 0;
     const auto gate_point = gate_open ? std::optional{SiegeSegmentAimPoint(world, court_gate ? court_gate : gate)} : std::nullopt;
-    const auto gate_approach = court_gate && !SiegeSegmentIntact(world, court_gate)
+    // On a small assault the devices can commit every company. Keep the
+    // companies on the gate axis in reserve as soon as the first door is open.
+    const bool reserve_gate_company = court_gate &&
+        std::ranges::count_if(world.scenario.regiments, [&](const RegimentSpec &company) {
+            return IsSiegeAttacker(world, company.team);
+        }) <= std::ssize(world.siege_equipment);
+    const auto gate_approach = reserve_gate_company && !SiegeSegmentIntact(world, court_gate)
         ? std::optional{SiegeSegmentAimPoint(world, court_gate)} : gate_point;
     std::set<uint32_t> occupied_breaches;
     for (const auto &equipment : world.siege_equipment)
@@ -1992,7 +1998,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             side.inward == ForSide(fort, *gate_approach).inward &&
             std::abs(Dot(authored->pose.position - *gate_approach, side.lateral)) <= Footprint(regiment).width_m;
         bool entering = LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo;
-        if (court_gate && gate_company && !inside && entering && !regiment.fortress_transit &&
+        if (reserve_gate_company && gate_company && !inside && entering && !regiment.fortress_transit &&
             !InFortressCourtyard(fort, regiment.order->point)) {
             // Once the first door falls, the gate company must not march away
             // to a ladder merely because its previous assault approach is still active.
