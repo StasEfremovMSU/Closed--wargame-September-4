@@ -1255,6 +1255,10 @@ class TacticalArchery {
         const auto frontage_cache = IsMusket(shooter) ? &last_frontage : nullptr;
         const bool field_gun = shooter.platform == BattlePlatform::FieldGun;
         const bool fortress_ballista = IsFortressBallista(world_, shooter, regiment);
+        const auto *fort = world_.scenario.fortress ? &*world_.scenario.fortress : nullptr;
+        const bool suppress_wall_archers = fort && fort->castle_town && IsSiegeAttacker(world_, team) &&
+            shooter.pose.position.z <= fort->center.z &&
+            (shooter.ranged_weapon == RangedWeapon::Bow || shooter.ranged_weapon == RangedWeapon::Crossbow);
         // Share the surviving battery's ammunition between wall posts and counterbattery work.
         const bool prefer_battery = shooter.ammunition_remaining % 2 != 0;
         const float cosine_half_arc = IsSiegeEngine(shooter.platform) ? SiegeArcCosine : InfantryArcCosine;
@@ -1322,9 +1326,11 @@ class TacticalArchery {
             constexpr float BallistaCloseSupportRange = 20.f * ProjectileRangeScale;
             const bool preferred_target = bombard_posts ? enemy_battery == prefer_battery :
                 fortress_ballista && (distance <= BallistaCloseSupportRange || target.platform == BattlePlatform::Catapult);
+            const bool wall_archer = suppress_wall_archers && target.archer && target.platform == BattlePlatform::None &&
+                target.pose.position.z >= fort->center.z + .5f * fort->walk_height;
             const int priority = target.id == ordered_unit ? 0 :
                                  ordered_regiment && target.regiment == ordered_regiment ? 1 :
-                                 preferred_target ? 2 : 3;
+                                 preferred_target || wall_archer ? 2 : 3;
             auto rank = TargetRank{InContact(target), priority, distance, index};
             if (field_gun) {
                 if (!tactical_contact || !std::get<0>(rank))
@@ -2416,13 +2422,18 @@ static float LowerCombatCorpse(const World &w, UnitState &unit) {
     return in_air.z - landing.z;
 }
 
-static void DropSiegeTowerCorpse(World &w, UnitState &unit, UnitId source, EventId cause) {
+static void DropSiegeTowerCorpse(World &w, UnitState &unit, UnitId source, EventId cause,
+                                const char *reason = "corpse fell from collapsed siege tower") {
     if (unit.pose.position.z <= 0.f)
         return;
     const float fall_height = LowerCombatCorpse(w, unit);
     if (fall_height > 0.f)
-        Emit(w, EventKind::CorpseDropped, source, unit.id, unit.regiment, fall_height,
-             "corpse fell from collapsed siege tower", cause);
+        Emit(w, EventKind::CorpseDropped, source, unit.id, unit.regiment, fall_height, reason, cause);
+}
+
+void DropFallenSiegeTowerOccupant(World &w, UnitState &unit, UnitId source, EventId cause) {
+    if (ReleaseSiegeTowerOccupant(w, unit.id))
+        DropSiegeTowerCorpse(w, unit, source, cause, "corpse fell from siege tower");
 }
 
 static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId source,
@@ -2471,6 +2482,7 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
     if (fall_height > 0.f)
         Emit(w, EventKind::CorpseDropped, source, u->id, u->regiment, fall_height,
              u->dragon_body_wound_limit ? "fallen dragon landed" : "fallen Pegasus landed");
+    DropFallenSiegeTowerOccupant(w, *u, source, cause);
 }
 
 void ApplyMagicLethalHit(World &w, UnitId source, UnitState &victim) {

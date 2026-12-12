@@ -374,11 +374,11 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
         return {};
     const auto position = regiment.pose.position;
     constexpr float BowSafetyMarginM = 4.f;
-    struct BowThreat {
+    struct StandoffThreat {
         Vec3 point;
         float range;
     };
-    std::vector<BowThreat> threats;
+    std::vector<StandoffThreat> threats;
     const auto footprint = Footprint(regiment);
     const float safety_margin = BowSafetyMarginM + .5f * footprint.width_m;
     for (const auto &unit : w.units) {
@@ -396,7 +396,17 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
             threats.push_back({{unit.pose.position.x, unit.pose.position.y, position.z}, range + safety_margin});
     }
 
-    const BowThreat *closest = nullptr;
+    constexpr float MeleeSafetyMarginM = 18.f;
+    for (const auto &enemy : w.regiments) {
+        if (enemy.team == regiment.team || enemy.units.empty() || enemy.panic || enemy.wall_detachment)
+            continue;
+        const Vec3 point{enemy.pose.position.x, enemy.pose.position.y, position.z};
+        const auto size = Footprint(enemy);
+        const float reach = MeleeSafetyMarginM + .5f * (footprint.width_m + std::hypot(size.depth_m, size.width_m));
+        threats.push_back({point, reach});
+    }
+
+    const StandoffThreat *closest = nullptr;
     float clearance = 0.f;
     for (const auto &threat : threats) {
         const float gap = Distance(position, threat.point) - threat.range;
@@ -406,8 +416,8 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
         }
     }
     if (closest) {
-        // Try the direct retreat first. In overlapping bow ranges, step toward
-        // the point with the best clearance from the entire firing line.
+        // Try the direct retreat first. In overlapping threat ranges, step
+        // toward the point with the best clearance from the entire enemy line.
         const auto away = position - closest->point;
         const float yaw = Length(away) > .01f ? std::atan2(away.y, away.x) : regiment.pose.yaw + Pi;
         const float step = 1.f - clearance;
@@ -436,7 +446,7 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
             return position;
     const auto *leader = FindUnit(w, regiment.units.front());
     if (!leader || !DeathRingAtFullMana(w, *leader))
-        return {};
+        return position;
     bool can_cast = false;
     for (const auto id : regiment.units) {
         const auto &mage = *FindUnit(w, id);
@@ -458,9 +468,9 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
         if (gap <= .01f || gap >= nearest)
             return;
         const auto range = FindSpellSpec(spell)->range_m;
-        // Leave room for the mage on the far side of the circle. If a cast
-        // is blocked at that station, move nearer to get a new line of sight.
-        const auto standoff = std::max(3.f, std::min(range - 6.f, gap - 4.f));
+        // Leave room for the mage on the far side of the circle. An obstructed
+        // cast at this range does not justify walking into the enemy ranks.
+        const auto standoff = range - 6.f;
         if (standoff >= gap)
             return;
         nearest = gap;
@@ -491,7 +501,7 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
         }
         goal = position + direction * safe_travel;
     }
-    return goal;
+    return goal.value_or(position);
 }
 
 std::vector<UnitId> MagicCircleRoster(const World &w, UnitId member) {
@@ -904,14 +914,20 @@ static Status StartMagicCast(World &w, const Command &command, bool automatic) {
     const auto preview = PreviewSpellCast(w, command.unit, command.spell, command.spell_boost,
                                           command.spell_extra_mana, command.spell_additional_range_mana);
     const int cost = preview.mana_cost;
-    if (SpellAvailableMana(w,command.unit,command.spell) < cost)
+    const bool automatic_shaman = automatic && IsShamanSchool(CasterSchool(w, caster->id));
+    // Automatic decisions happen after this tick's actions. Charge a shaman
+    // against the same cycle in which the pending cast first becomes visible.
+    const Tick start = w.tick + automatic_shaman;
+    const auto mana = automatic_shaman ? PersonalStableMana(w, *caster, start) :
+        SpellAvailableMana(w, command.unit, command.spell);
+    if (mana < cost || start > UINT64_MAX - MagicWindupTicks - MagicRecoveryTicks)
         return Status::InvalidInput;
     auto existing = std::ranges::lower_bound(w.magic_casts, command.unit, {}, &MagicCastState::caster);
     const bool new_caster = existing == w.magic_casts.end() || existing->caster != command.unit;
     if (!new_caster && (existing->due_tick || w.tick < existing->ready_tick))
         return Status::Conflict;
     const bool instantaneous = command.spell == SpellKind::BookTimeRift;
-    const Tick due = w.tick + (instantaneous ? 1 : MagicWindupTicks);
+    const Tick due = start + (instantaneous ? 1 : MagicWindupTicks);
     MagicCastState cast = new_caster ? MagicCastState{} : *existing;
     cast.caster = command.unit;
     cast.target = command.regiment;
@@ -937,7 +953,7 @@ static Status StartMagicCast(World &w, const Command &command, bool automatic) {
         SelectBookTarget(w,*caster,*FindBookSpell(cast.spell),cast);
     else cast.fallen_unit = spec->target == SpellTarget::FallenAlly
         ? RaiseCandidate(w, *caster, command.regiment, w.tick, preview.range_m, command.target)->id : UnitId{};
-    ChangeMana(w, *caster, -cost);
+    ChangeMana(w, *caster, -cost, start);
     if (instantaneous) {
         FindPendingTimeRift(w, cast.selected_unit)->time_rift = true;
         cast.last_succeeded = true;
@@ -973,6 +989,10 @@ void UpdateAutomaticMagic(World &w, std::span<const UnitId> requested) {
         const auto *caster = FindUnit(w, officer.unit);
         if (!caster || !caster->alive || PlayerReservesMage(w, *caster) || ManualPowerRing(w, *caster) ||
             (MagicModifiers(w, caster->regiment, caster->id).flags & 4))
+            continue;
+        // Leave the remaining personal mana available for explicit orders.
+        if (IsShamanSchool(officer.magic_school) &&
+            caster->shaman_mana_spent_cycle == ManaCycle(w, w.tick + 1))
             continue;
         const auto cast = std::ranges::lower_bound(w.magic_casts, caster->id, {}, &MagicCastState::caster);
         if (cast == w.magic_casts.end() || cast->caster != caster->id ||
@@ -1198,13 +1218,38 @@ bool IsMaintainedSpell(SpellKind spell) {
            spell == SpellKind::NatureSnare || spell == SpellKind::NatureBark || spell == SpellKind::NatureBear;
 }
 
-void AddBookTerrainBlocks(const World &w, std::vector<FormationBlock> &blocks) {
+void AddBookTerrainBlocks(const World &w, std::vector<FormationBlock> &blocks,
+                          std::vector<FormationBlock> &fire_walls) {
     for (const auto &effect : w.magic_effects) {
         const auto *book = FindBookSpell(effect.spell);
-        if (!book || !PhysicalTerrain(*book)) continue;
-        const auto box = BookTerrain(*book,effect);
-        blocks.push_back({{effect.location,0.f},{box.max_y-box.min_y,box.max_x-box.min_x}});
+        if (!book || (!PhysicalTerrain(*book) && effect.spell != SpellKind::BookFireWall))
+            continue;
+        const auto box = BookTerrain(*book, effect);
+        auto &destination = effect.spell == SpellKind::BookFireWall ? fire_walls : blocks;
+        destination.push_back({{effect.location, 0.f}, {box.max_y - box.min_y, box.max_x - box.min_x}});
     }
+}
+
+float FireWallMovementLimit(const World &w, Pose from, Pose to, FormationFootprint footprint) {
+    const float padding = .5f * (footprint.depth_m + footprint.width_m);
+    float limit = 1.f;
+    for (const auto &effect : w.magic_effects) {
+        if (effect.spell != SpellKind::BookFireWall ||
+            std::min(from.position.z, to.position.z) >= effect.location.z + FireWallClearanceM)
+            continue;
+        const auto box = BookTerrain(*FindBookSpell(effect.spell), effect);
+        if (std::max(from.position.x, to.position.x) + padding <= box.min_x ||
+            std::min(from.position.x, to.position.x) - padding >= box.max_x ||
+            std::max(from.position.y, to.position.y) + padding <= box.min_y ||
+            std::min(from.position.y, to.position.y) - padding >= box.max_y)
+            continue;
+        const Pose wall{effect.location, 0.f};
+        const FormationFootprint size{box.max_y - box.min_y, box.max_x - box.min_x};
+        // A wall may be conjured under a formation. Let it move out.
+        if (!RectanglesOverlap(from, footprint, wall, size))
+            limit = std::min(limit, SweepLimit(from, to, footprint, wall, size));
+    }
+    return limit;
 }
 
 bool IsInTimeCorridor(const World &w, RegimentId regiment) {
@@ -1272,6 +1317,20 @@ void CheckFireWallCrossing(World &w, UnitState &unit, Vec3 previous) {
         if (BurnAtFireWall(w, effect, unit))
             break;
     }
+}
+
+void ConstrainFireWallMovement(World &w, UnitState &unit, Vec3 previous) {
+    if (!unit.alive || previous == unit.pose.position)
+        return;
+    if (unit.control == ControlMode::PlayerControlled) {
+        CheckFireWallCrossing(w, unit, previous);
+        return;
+    }
+    const auto *regiment = FindRegiment(w, unit.regiment);
+    const float width = regiment ? 2.f * regiment->formation.body_radius_m : .6f;
+    const float limit = FireWallMovementLimit(w, {previous, unit.pose.yaw}, unit.pose, {width, width});
+    if (limit < 1.f)
+        unit.pose.position = previous + (unit.pose.position - previous) * limit;
 }
 
 bool IsTransformedWolf(const World &w, const MagicEffectState &effect, RegimentId regiment, UnitId unit) {

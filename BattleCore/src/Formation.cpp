@@ -1223,7 +1223,7 @@ Vec3 AlliedRankRejoinGoal(const World &world, Vec3 from, Vec3 goal, float radius
 float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, Pose destination,
                            FormationFootprint footprint, const RegimentState **blocker = nullptr,
                            const Pose *march_arrival = nullptr) {
-    float fraction = 1.f;
+    float fraction = w.magic_effects.empty() ? 1.f : FireWallMovementLimit(w, start, destination, footprint);
     const bool ram_escort = RamHasTravelPriority(w, r.id);
     for (const auto &other : w.regiments) {
         if (other.id != r.id && !other.units.empty() && !FlightSeparates(r, other) &&

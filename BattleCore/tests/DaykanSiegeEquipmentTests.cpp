@@ -4,6 +4,7 @@
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/FortressEquipment.h"
+#include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
@@ -90,6 +91,56 @@ TEST_CASE("fortress.Daykan attacking infantry carry their assigned ladder from d
     CHECK(std::ranges::any_of(created.value.siege_equipment, [](const auto &device) {
         return device.kind == SiegeEquipmentKind::Ladder && device.phase == SiegeEquipmentPhase::Carrying &&
                device.crew_regiment == RegimentId{2} && device.crew[0] && device.crew[1];
+    }));
+}
+
+TEST_CASE("fortress.Daykan supplied bows close on a wall archer while a ladder company assaults") {
+    auto scenario = DaykanSiege();
+    std::erase_if(scenario.units, [](const UnitSpec &unit) {
+        return unit.regiment == RegimentId{2} && unit.id.value > 18;
+    });
+    auto &archers = scenario.regiments.back();
+    archers.pose.position = {-108.f, -46.f, 0.f};
+    archers.speed = 3.f;
+    auto post = scenario.regiments.front();
+    post.id = {4};
+    post.pose = {{-50.f, -45.f, 7.58f}, Pi};
+    post.wall_detachment = true;
+    post.speed = 0.f;
+    scenario.regiments.push_back(post);
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != RegimentId{3})
+            continue;
+        unit.pose = scenario.regiments[2].pose;
+        unit.speed = 3.f;
+        unit.weapon = {.damage = 1.f, .range = 25.f, .base_accuracy = 1.f};
+    }
+    UnitSpec defender = scenario.units.back();
+    defender.id = {200};
+    defender.regiment = post.id;
+    defender.pose = post.pose;
+    defender.speed = 0.f;
+    defender.health = 100.f;
+    defender.weapon.damage = .01f;
+    scenario.units.push_back(defender);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    FlatNavigationService nav;
+    bool shot = false;
+    for (unsigned tick = 0; tick < 460 && !shot; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        shot = std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+            return event.kind == EventKind::AttackLaunched && event.projectile &&
+                event.target == defender.id && event.regiment == RegimentId{3} &&
+                FindUnit(world, event.source)->pose.position.z == 0.f;
+        });
+    }
+    CHECK(FindRegiment(world, {3})->pose.position.x > -87.f);
+    CHECK(shot);
+    CHECK(std::ranges::any_of(world.siege_equipment, [](const auto &equipment) {
+        return equipment.kind == SiegeEquipmentKind::Ladder && equipment.outer_landing &&
+            equipment.phase != SiegeEquipmentPhase::Parked;
     }));
 }
 
@@ -273,12 +324,26 @@ TEST_CASE("fortress.Daykan leaves a dropped ladder in place until an eligible cr
     CHECK(ladder->phase == SiegeEquipmentPhase::Emplaced);
 }
 
-TEST_CASE("fortress.Daykan archers walk behind a slower movable mantlet") {
+TEST_CASE("fortress.Daykan restores a legacy mantlet attached to an archer company") {
     auto created = CreateWorld(DaykanSiege(), 8513);
     REQUIRE(created);
     auto &world = created.value;
     REQUIRE(world.siege_mantlets.size() == 1);
-    const auto &mantlet = world.siege_mantlets.front();
+    auto &mantlet = world.siege_mantlets.front();
+    mantlet.regiment = {3};
+    mantlet.pushers = {};
+    for (const auto id : FindRegiment(world, {3})->units) {
+        if (IsSiegeEquipmentCrew(world, id))
+            continue;
+        if (!mantlet.pushers[0])
+            mantlet.pushers[0] = id;
+        else {
+            mantlet.pushers[1] = id;
+            break;
+        }
+    }
+    REQUIRE(mantlet.pushers[1]);
+    REQUIRE(Restore(Capture(world)));
     CHECK(mantlet.regiment == RegimentId{3});
     const auto &archers = *FindRegiment(world, mantlet.regiment);
     CHECK(SiegeEquipmentTravelLimit(world, archers.id) == SiegeMantletSpeed);
@@ -294,6 +359,75 @@ TEST_CASE("fortress.Daykan archers walk behind a slower movable mantlet") {
         CHECK(archer->pose.position.x < mantlet.pose.position.x);
         CHECK(archer->pose.position.x > archers.pose.position.x);
     }
+}
+
+TEST_CASE("fortress.Daykan nearby infantry roll an independent mantlet short of the wall and release it") {
+    auto created = CreateWorld(DaykanSiege(), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.siege_mantlets.size() == 1);
+    auto &mantlet = world.siege_mantlets.front();
+    CHECK_FALSE(mantlet.regiment);
+    CHECK_FALSE(mantlet.pushers[0]);
+    CHECK_FALSE(mantlet.pushers[1]);
+    world.siege_towers.clear();
+    world.siege_equipment.clear();
+    mantlet.pose = {{-71.f, -20.f, 0.f}, 0.f};
+    auto &company = *FindRegiment(world, {2});
+    for (const auto id : company.units) {
+        auto &soldier = *FindUnit(world, id);
+        soldier.pose.position.x = -73.f;
+        soldier.pose.position.y = -20.f + .75f * (id.value % 4) - 1.125f;
+        soldier.pose.position.z = 0.f;
+    }
+    UnitId first_pusher;
+    bool replaced = false;
+    for (unsigned tick = 0; tick < 460; ++tick) {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+        if (mantlet.pose.position.x > -69.f && !first_pusher && mantlet.pushers[0]) {
+            first_pusher = mantlet.pushers[0];
+            REQUIRE(Restore(Capture(world)));
+            auto &casualty = *FindUnit(world, first_pusher);
+            casualty.alive = false;
+            casualty.health = 0.f;
+            casualty.control = ControlMode::Dead;
+            std::erase(company.units, first_pusher);
+            for (const auto id : company.units)
+                if (!IsSiegeEquipmentCrew(world, id))
+                    FindUnit(world, id)->pose.position.x += 3.f;
+        } else if (first_pusher && mantlet.pushers[0] && mantlet.pushers[0] != first_pusher) {
+            replaced = true;
+            CHECK_FALSE(FindUnit(world, mantlet.pushers[0])->archer);
+        }
+    }
+    CHECK(first_pusher);
+    CHECK(replaced);
+    CHECK(mantlet.pose.position.x > -62.f);
+    CHECK(mantlet.pose.position.x < -54.f);
+    CHECK_FALSE(mantlet.regiment);
+    CHECK_FALSE(mantlet.pushers[0]);
+    CHECK_FALSE(mantlet.pushers[1]);
+    CHECK(Restore(Capture(world)));
+
+    const auto parked = mantlet.pose;
+    company.pose.position = parked.position + Vec3{-2.f, 0.f, 0.f};
+    for (const auto id : company.units) {
+        auto &soldier = *FindUnit(world, id);
+        soldier.pose.position = parked.position + Vec3{-2.f, .75f * (id.value % 4) - 1.125f, 0.f};
+    }
+    for (unsigned tick = 0; tick < 30; ++tick) {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+        CHECK_FALSE(mantlet.regiment);
+        CHECK(mantlet.pose == parked);
+    }
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), company.units.front(), SiegeGateHits));
+    for (unsigned tick = 0; tick < 80; ++tick) {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+    }
+    CHECK(mantlet.pose.position.x > parked.position.x + 1.f);
 }
 
 TEST_CASE("fortress.Daykan siege tower carries three levels, lowers its bridge and sends soldiers onto the deck") {

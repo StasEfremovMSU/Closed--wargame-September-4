@@ -230,6 +230,12 @@ const UnitState *BookCorpse(const World &w, const UnitState &caster, RegimentId 
 
 #include "TimeMagicTargeting.inl"
 
+float BookGroundDistance(const BookSpellSpec &book, Vec3 origin, Vec3 point) {
+    if (book.spell == SpellKind::BookWolfBlizzard)
+        point.z = origin.z;
+    return Distance(origin, point);
+}
+
 bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSpec &book,
                       MagicCastState &cast) {
     const auto kind = book.spec.target;
@@ -275,7 +281,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
         cast.target = {};
         cast.selected_unit = {};
         return Finite(cast.location) &&
-               Distance(origin, cast.location) <= range;
+               BookGroundDistance(book, origin, cast.location) <= range;
     }
     if (kind == SpellTarget::Structure) {
         cast.target = {};

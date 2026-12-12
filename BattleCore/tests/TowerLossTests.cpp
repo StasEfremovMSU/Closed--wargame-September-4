@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "JsonBindings.h"
+#include "../src/RegimentDiscipline.h"
 #include "battle/Combat.h"
 #include "battle/FortressEquipment.h"
 #include "battle/Magic.h"
@@ -70,6 +71,54 @@ std::size_t Deaths(const World &world, UnitId victim) {
         return event.kind == EventKind::Died && event.target == victim;
     });
 }
+}
+
+TEST_CASE("fortress.Daykan TowerLoss ordinary deaths drop occupied tower bodies") {
+    auto world = DockedTower();
+    auto &bridge = *FindUnit(world, Bridge);
+    const auto position = bridge.pose.position;
+    PendingAttack hit;
+    hit.id = {107};
+    hit.source = {1};
+    hit.target = Bridge;
+    hit.due_tick = world.tick + 1;
+    hit.hit = true;
+    hit.projectile = true;
+    hit.damage = 100.f;
+    hit.range_m = 100.f;
+    world.attacks.push_back(hit);
+    CommitCombatEvents(world, {});
+
+    CHECK_FALSE(bridge.alive);
+    CHECK(bridge.pose.position == Vec3{position.x, position.y, 0.f});
+    CHECK(Deaths(world, Bridge) == 1);
+    CHECK(std::ranges::count_if(world.events, [&](const auto &event) {
+        return event.kind == EventKind::CorpseDropped && event.target == Bridge &&
+            event.cause == hit.id && event.amount == doctest::Approx(position.z);
+    }) == 1);
+    CHECK(world.siege_towers.front().phase == SiegeTowerPhase::Deployed);
+}
+
+TEST_CASE("fortress.Daykan TowerLoss leaderless skeletons drop from tower but stay on stone deck") {
+    auto world = DockedTower();
+    auto &regiment = *FindRegiment(world, {2});
+    regiment.requires_undead_leadership = true;
+    auto &boarder = *FindUnit(world, Boarder);
+    auto &landed = *FindUnit(world, Disembarked);
+    boarder.raiseable_skeleton = landed.raiseable_skeleton = true;
+    const auto position = boarder.pose.position;
+    const auto deck = landed.pose.position;
+    UpdateRegimentDiscipline(world, nullptr);
+
+    CHECK_FALSE(boarder.alive);
+    CHECK_FALSE(landed.alive);
+    CHECK(boarder.pose.position == Vec3{position.x, position.y, 0.f});
+    CHECK(landed.pose.position == deck);
+    CHECK(Deaths(world, Boarder) == 1);
+    CHECK(std::ranges::count_if(world.events, [&](const auto &event) {
+        return event.kind == EventKind::CorpseDropped && event.target == Boarder &&
+            event.amount == doctest::Approx(position.z);
+    }) == 1);
 }
 
 TEST_CASE("fortress.Daykan TowerLoss records and credits elevated occupants as casualties") {

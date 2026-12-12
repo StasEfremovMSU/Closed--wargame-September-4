@@ -758,6 +758,54 @@ TEST_CASE("fortress.Daykan a visit leaves an undefended gate closed until attack
     CHECK(visitor.pose.position.z == doctest::Approx(7.75f));
 }
 
+TEST_CASE("fortress.Daykan the second gatehouse guard fights on the next tower and then descends") {
+    auto scenario = DaykanWall({-49.4f, -45.f, 7.58f});
+    scenario.units.front().speed = 0.f;
+    scenario.units.front().health = 2.f;
+    scenario.units.back().weapon.damage = 10.f;
+    auto reinforcement = scenario.units.back();
+    reinforcement.id = {3};
+    scenario.units.push_back(reinforcement);
+    auto reserve = scenario.units.front();
+    reserve.id = {4};
+    reserve.pose.position = {-28.f, -35.f, 0.f};
+    reserve.health = 100.f;
+    reserve.regiment = {3};
+    auto ground_post = scenario.regiments.front();
+    ground_post.id = reserve.regiment;
+    ground_post.wall_detachment = false;
+    ground_post.pose = reserve.pose;
+    scenario.regiments.push_back(ground_post);
+    scenario.units.push_back(reserve);
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressOuterGateSegment(world);
+    const auto roof = FortressGatehouseRoof(world, gate);
+    REQUIRE(roof);
+    const auto posts = GatehouseGuardPosts(world, gate, *roof);
+    auto &guard = *FindUnit(world, {2});
+    guard.pose.position = guard.slot.position = posts[0];
+    auto &attacker = *FindUnit(world, {3});
+    attacker.pose.position = attacker.slot.position = posts[1];
+    FlatNavigationService nav;
+    bool attacked = false;
+    for (unsigned tick = 0; tick < 540 && (!attacked || attacker.pose.position.z > 0.f); ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacked |= Launched(world, attacker.id, {1}, false);
+    }
+    CAPTURE(attacker.pose.position.x);
+    CAPTURE(attacker.pose.position.y);
+    CAPTURE(attacker.pose.position.z);
+    CAPTURE(attacker.fortress_descending);
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(attacked);
+    CHECK_FALSE(FindUnit(world, {1})->alive);
+    CHECK(attacker.pose.position.z == doctest::Approx(0.f));
+    CHECK(InDaykanOuterCurtain(*world.scenario.fortress, attacker.pose.position));
+    CHECK(guard.pose.position == posts[0]);
+}
+
 TEST_CASE("fortress.Daykan a storming file reaches the gatehouse with defenders still in the ward") {
     auto scenario = DaykanWall({-36.f, -35.f, 0.f});
     scenario.units.front().speed = 0.f;

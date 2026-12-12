@@ -167,11 +167,11 @@ TEST_CASE("fortress.DaykanReserve the relief ram rolls through a usable west bre
     const auto hits = world.siege_segments[inner - 1].remaining_hits;
     const auto start = ram->pose.position;
     const FlatNavigationService nav;
-    SUBCASE("a ram abandoned in the west gate delays the reserve without becoming passable") {
+    SUBCASE("infantry can pass an abandoned ram that delays the reserve equipment") {
         auto &abandoned = *std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
         abandoned.pose = {{-50.f, -20.f, 0.f}, 0.f};
         const FortressTransit pass{.segment = outer, .entry = {-54.f, -20.f, 0.f}, .exit = {-46.f, -20.f, 0.f}};
-        CHECK(FindFortressPassageFiles(world, *FindRegiment(world, {2}), pass).Blocked());
+        CHECK_FALSE(FindFortressPassageFiles(world, *FindRegiment(world, {2}), pass).Blocked());
         for (unsigned tick = 0; tick < 40; ++tick)
             REQUIRE(Step(world, {}, {}, nav));
         CHECK(ram->phase == SiegeEquipmentPhase::Parked);

@@ -774,7 +774,7 @@ public:
     explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
         : world_(world), fort_(*world.scenario.fortress), topology_(GetDeckTopology(world)),
           links_(topology_->links), ends_(topology_->ends),
-          bays_(topology_->bays), local_advance_(bays_.size()) {
+          bays_(topology_->bays), local_advance_(bays_.size()), gate_advance_(topology_->gates.size()) {
         std::vector<const UnitState *> roof_attackers;
         for (const auto &unit : world.units) {
             if (!unit.alive)
@@ -798,11 +798,12 @@ public:
         }
         advance_ = RouteToDeck(garrison_);
         if (!ordered) {
-            for (const auto &[id, roof] : topology_->gates) {
+            for (size_t i = 0; i < topology_->gates.size(); ++i) {
+                const auto &[id, roof] = topology_->gates[i];
                 const auto &state = world.siege_segments[id - 1];
                 const bool captured = IsCapturedFortressGate(state);
                 const size_t guards = fort_.castle_town && (state.remaining_hits || captured)
-                    ? ReadGateGuards(id, roof, roof_attackers, captured) : 0;
+                    ? ReadGateGuards(i, roof_attackers, captured) : 0;
                 if (state.remaining_hits || (captured && guards < FortressGateGuardCount))
                     gates_.push_back(roof.center);
             }
@@ -1325,16 +1326,47 @@ private:
     }
 
     const DeckAdvance *LocalAdvance(Vec3 from) const {
-        const auto start = ConnectingBay(from);
-        if (!start)
-            return nullptr;
-        auto &cached = local_advance_[*start];
-        if (cached)
+        if (const auto start = ConnectingBay(from)) {
+            auto &cached = local_advance_[*start];
+            if (!cached)
+                cached = BuildLocalAdvance(std::span(&*start, 1));
             return &*cached;
+        }
+        if (fort_.castle_town)
+            for (size_t i = 0; i < topology_->gates.size(); ++i) {
+                const auto &roof = topology_->gates[i].second;
+                if (OnGatehouseRoof(roof, from, .12f * (fort_.wall_half_thickness / .8f)))
+                    return &GateAdvance(i);
+            }
+        return nullptr;
+    }
+
+    const DeckAdvance &GateAdvance(size_t gate) const {
+        auto &cached = gate_advance_[gate];
+        if (!cached) {
+            const auto roof = topology_->gates[gate].second.center;
+            std::vector<size_t> approaches;
+            for (const auto &link : links_) {
+                if (!link.connected || !SameDeck(roof, link.upper))
+                    continue;
+                if (const auto bay = ConnectingBay(link.lower))
+                    approaches.push_back(*bay);
+            }
+            cached = BuildLocalAdvance(approaches);
+        }
+        return *cached;
+    }
+
+    DeckAdvance BuildLocalAdvance(std::span<const size_t> starts) const {
         constexpr unsigned Reach = 5;
         std::vector<unsigned> hops(bays_.size(), Reach + 1);
-        std::vector<size_t> frontier{*start};
-        hops[*start] = 0;
+        std::vector<size_t> frontier;
+        for (const auto start : starts) {
+            if (hops[start] == 0)
+                continue;
+            hops[start] = 0;
+            frontier.push_back(start);
+        }
         for (size_t i = 0; i < frontier.size() && hops[frontier[i]] < Reach; ++i) {
             for (const size_t j : topology_->adjacent_bays[frontier[i]]) {
                 if (hops[j] <= Reach)
@@ -1343,7 +1375,7 @@ private:
                 frontier.push_back(j);
             }
         }
-        auto &advance = cached.emplace();
+        DeckAdvance advance;
         const auto near = [&](Vec3 point) {
             const auto bay = ConnectingBay(point);
             return bay && hops[*bay] <= Reach;
@@ -1361,7 +1393,7 @@ private:
                 advance.targets.push_back(unit);
         }
         advance.route = RouteToDeck(advance.targets);
-        return &advance;
+        return advance;
     }
 
     bool GroundLadderHasSpace(Vec3 from, float radius, Vec3 foot) const {
@@ -1444,8 +1476,8 @@ private:
         return route;
     }
 
-    size_t ReadGateGuards(uint32_t id, const GatehouseRoof &roof,
-                          std::span<const UnitState *const> attackers, bool captured) {
+    size_t ReadGateGuards(size_t gate, std::span<const UnitState *const> attackers, bool captured) {
+        const auto &[id, roof] = topology_->gates[gate];
         const float tolerance = .12f * (fort_.wall_half_thickness / .8f);
         const auto posts = GatehouseGuardPosts(world_, id, roof);
         const bool holding = captured || !std::ranges::any_of(garrison_, [&](const UnitState *unit) {
@@ -1459,7 +1491,11 @@ private:
             const auto post = std::ranges::find(posts, unit->slot.position);
             if (post == posts.end() || filled[post - posts.begin()] || !CanOccupyGatehouse(world_, *unit))
                 continue;
-            guards_.push_back({unit->id, *post, holding});
+            // Keep a sentry in control of the door. The other guards are
+            // needed on the neighboring curtain while defenders still hold it.
+            const bool support_wall = captured && count && !garrison_.empty() &&
+                ChooseRoute(unit->pose.position, 0.f, false, true, nullptr).distance != NoRoute;
+            guards_.push_back({unit->id, *post, holding && !support_wall});
             filled[post - posts.begin()] = true;
             if (++count == FortressGateGuardCount)
                 break;
@@ -1478,7 +1514,7 @@ private:
     std::vector<DeckDestination> advance_, capture_;
     mutable std::optional<DeckDescents> descents_;
     const std::vector<FortressWallBay> &bays_;
-    mutable std::vector<std::optional<DeckAdvance>> local_advance_;
+    mutable std::vector<std::optional<DeckAdvance>> local_advance_, gate_advance_;
 };
 
 float CourtyardBodyRadius(const RegimentState &regiment, const UnitState &unit, const LocalMelee *contact) {

@@ -1176,7 +1176,8 @@ void AdvanceAutomaticMagicSupport(World &w, float dt, const NavigationService &n
         Vec3 station = reference.pose.position - forward * spacing + (origin - center) * (detached ? 2.5f : 1.f);
         station.z = mage->pose.position.z;
         const auto clear = [&](Pose goal) {
-            return PersonalObstacleLimit(w, mage->pose, goal, IndependentFootprint) >= .99999f;
+            return PersonalObstacleLimit(w, mage->pose, goal, IndependentFootprint) >= .99999f &&
+                (w.magic_effects.empty() || FireWallMovementLimit(w, mage->pose, goal, IndependentFootprint) >= .99999f);
         };
         const auto move = [&](Pose goal) {
             const auto offset = goal.position - mage->pose.position;

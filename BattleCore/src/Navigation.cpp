@@ -3,6 +3,8 @@
 #include "CavalryTuning.h"
 #include "battle/FortressEquipment.h"
 #include "battle/Formation.h"
+#include "battle/MarchMission.h"
+#include "MagicRules.h"
 #include <array>
 #include <bit>
 #include <iterator>
@@ -342,6 +344,131 @@ float FlankStagingDistance(FormationFootprint size) {
     const float turn_padding = (std::hypot(size.width_m, size.depth_m) - size.depth_m) * .5f;
     return 2.2f + turn_padding;
 }
+
+bool HasSinenaSpan(const Scenario &scenario) {
+    const auto &field = scenario.field_bounds;
+    if (!field || field->half_width_m <= SinenaBridgeHalfLength ||
+        field->half_height_m <= SinenaBridgeHalfWidth || scenario.fortress)
+        return false;
+    bool south = false, north = false;
+    for (const auto &box : scenario.obstacles) {
+        if (box.feature != TerrainFeature::River || box.min_x != -SinenaBridgeHalfLength ||
+            box.max_x != SinenaBridgeHalfLength)
+            continue;
+        south |= box.min_y <= -field->half_height_m && box.max_y == -SinenaBridgeHalfWidth;
+        north |= box.max_y >= field->half_height_m && box.min_y == SinenaBridgeHalfWidth;
+    }
+    return south && north;
+}
+
+float SinenaApron(float radius) {
+    // Leave room to change lanes outside the footprint of the end towers.
+    return SinenaWatchtowers.front().center.x + SinenaWatchtowers.front().radius_m + radius;
+}
+
+bool UsesSinenaLanes(Vec3 start, Vec3 goal, float radius) {
+    const bool same_bank = (start.x >= SinenaBridgeHalfLength && goal.x >= SinenaBridgeHalfLength) ||
+                           (start.x <= -SinenaBridgeHalfLength && goal.x <= -SinenaBridgeHalfLength);
+    if (!same_bank)
+        return true;
+    const float limit = SinenaBridgeHalfWidth + radius;
+    return std::min(std::abs(start.x), std::abs(goal.x)) <= SinenaApron(radius) &&
+           std::min(start.y, goal.y) <= limit && std::max(start.y, goal.y) >= -limit;
+}
+
+bool SinenaSweepClear(const World &world, Pose from, Pose to, FormationFootprint size, float radius) {
+    const bool turns = std::abs(std::remainder(to.yaw - from.yaw, 2 * Pi)) > .00001f;
+    const auto &bounds = *world.scenario.field_bounds;
+    const auto inside = [&](Pose pose) {
+        const auto limit = turns ? Vec3{bounds.half_width_m - radius, bounds.half_height_m - radius, 0.f} :
+            TerrainFieldInset(bounds, pose.yaw, .5f * size.depth_m, .5f * size.width_m);
+        return std::abs(pose.position.x) <= limit.x && std::abs(pose.position.y) <= limit.y;
+    };
+    if (!inside(from) || !inside(to))
+        return false;
+    if (turns && std::ranges::any_of(world.scenario.obstacles, [&](const Obstacle &box) {
+            if (!TerrainBlocksMovement(box) || box.min_x > box.max_x || box.min_y > box.max_y)
+                return false;
+            const auto [x, y, z] = from.position;
+            const float dx = x - std::clamp(x, box.min_x, box.max_x);
+            const float dy = y - std::clamp(y, box.min_y, box.max_y);
+            return dx * dx + dy * dy < radius * radius;
+        }))
+        return false;
+    return ClearTerrain(from, to, size, world) &&
+           (world.magic_effects.empty() || FireWallMovementLimit(world, from, to, size) >= .99999f);
+}
+
+PathResult FindSinenaLane(const PathRequest &request, float radius, const auto &clear) {
+    const Pose goal{request.goal, *request.arrival_yaw};
+    if (!clear(goal, goal))
+        return {Status::NoPath, {}};
+    auto direct = DirectPath(request, clear);
+    if (direct.status == Status::Ok)
+        return direct;
+
+    // The full-length river shoulders leave one corridor. Check a small set of
+    // longitudinal lanes with bank and contact legs, even when troops block the span.
+    const auto start = request.start;
+    const float apron = SinenaApron(radius);
+    const auto bank = [&](float x) {
+        return std::abs(x) > SinenaBridgeHalfLength ?
+            std::copysign(apron, x) : x;
+    };
+    const float entry = bank(start.position.x), exit = bank(goal.position.x);
+    for (const float yaw : {start.yaw, goal.yaw, exit >= entry ? 0.f : Pi}) {
+        const float side = .5f * (std::abs(std::sin(yaw)) * request.footprint.depth_m +
+                                  std::abs(std::cos(yaw)) * request.footprint.width_m);
+        const float room = SinenaBridgeHalfWidth - side - .05f;
+        const Pose aligned{start.position, yaw};
+        if (room < 0.f || (start != aligned && !clear(start, aligned)))
+            continue;
+        const auto lane_point = [&](float x, float y) { return Pose{{x, y, start.position.z}, yaw}; };
+        const auto try_legs = [&](std::initializer_list<Pose> legs) {
+            auto from = aligned;
+            for (const auto point : legs) {
+                if (from != point && !clear(from, point))
+                    return PathResult{Status::NoPath, {}};
+                from = point;
+            }
+            PathResult route;
+            if (start != aligned)
+                route.waypoints.push_back(aligned);
+            from = aligned;
+            for (const auto point : legs) {
+                if (from != point)
+                    route.waypoints.push_back(point);
+                from = point;
+            }
+            return route;
+        };
+        const Pose approach{goal.position, yaw};
+        for (const float y : {0.f, std::clamp(start.position.y, -room, room),
+                              std::clamp(goal.position.y, -room, room), room * .45f, -room * .45f}) {
+            auto route = try_legs({lane_point(entry, y), lane_point(exit, y), approach, goal});
+            if (route.status == Status::Ok)
+                return route;
+            const bool skirts_entry = std::abs(start.position.x) > apron + .5f;
+            const bool skirts_exit = std::abs(goal.position.x) > apron + .5f;
+            if (!skirts_entry && !skirts_exit)
+                continue;
+            // Make room for a formation queued directly in front of the bridge mouth.
+            const float edge = 6.f + side;
+            for (const float bank_y : {std::copysign(edge, start.position.y + goal.position.y),
+                                       -std::copysign(edge, start.position.y + goal.position.y)}) {
+                const float entry_y = skirts_entry ? bank_y : y;
+                const float exit_y = skirts_exit ? bank_y : y;
+                route = try_legs({skirts_entry ? lane_point(start.position.x, entry_y) : aligned,
+                                   lane_point(entry, entry_y), lane_point(entry, y), lane_point(exit, y),
+                                   lane_point(exit, exit_y), skirts_exit ? lane_point(goal.position.x, exit_y) : approach,
+                                   approach, goal});
+                if (route.status == Status::Ok)
+                    return route;
+            }
+        }
+    }
+    return {Status::NoPath, {}};
+}
 } // namespace
 
 bool UsesPegasusMelee(const World &world, const RegimentState &regiment) {
@@ -388,11 +515,18 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
     if (HighFlight(moving))
         return FindFlightRoute(world, moving, goal.position, goal.yaw);
     const auto size = Footprint(moving);
+    const float radius = std::hypot(size.width_m, size.depth_m) * .5f;
+    const bool sinena = !moving.wall_detachment && size.width_m > 0.f && size.depth_m > 0.f &&
+        moving.pose.position.z == goal.position.z && HasSinenaSpan(world.scenario) &&
+        UsesSinenaLanes(moving.pose.position, goal.position, radius);
     const auto occupied = FormationBlocks(world, moving.id);
     const auto slope = HillConstraint(world, moving);
+    const auto terrain = [&](Pose from, Pose to) {
+        return (!slope || slope(from, to)) && (sinena ? SinenaSweepClear(world, from, to, size, radius) :
+                                                             ClearTerrain(from, to, size, world));
+    };
     const auto clear = [&](Pose from, Pose to) {
-        return (!slope || slope(from, to)) && ClearFormationBlocks(from, to, size, occupied) &&
-               ClearTerrain(from, to, size, world);
+        return ClearFormationBlocks(from, to, size, occupied) && terrain(from, to);
     };
     const auto forward = Forward(goal.yaw);
     const auto difference = goal.position - moving.pose.position;
@@ -406,6 +540,9 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
     if (!clear(staging, goal))
         return {Status::NoPath, {}};
     const auto padded = FormationBlocks(world, moving.id, target);
+    const auto padded_clear = [&](Pose from, Pose to) {
+        return ClearFormationBlocks(from, to, size, padded) && terrain(from, to);
+    };
     PathResult best{Status::NoPath, {}};
     float best_length = std::numeric_limits<float>::infinity();
     const auto right = Right(goal.yaw);
@@ -416,8 +553,9 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
         const Pose turn{staging.position + right * shift, staging.yaw};
         if (!clear(turn, staging))
             continue;
-        auto route = navigation.FindPath({moving.pose, turn.position, size, turn.yaw, padded,
-                                          world.scenario.rules.adaptive_battle, false, slope});
+        const PathRequest request{moving.pose, turn.position, size, turn.yaw, padded,
+                                  world.scenario.rules.adaptive_battle, false, slope};
+        auto route = sinena ? FindSinenaLane(request, radius, padded_clear) : navigation.FindPath(request);
         if (route.status != Status::Ok)
             continue;
         if (shift != 0.f)
@@ -449,6 +587,9 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
     const auto offset = moving.pose.position - observed_enemy.position;
     if (HighFlight(moving) && FlightSeparates(moving, *enemy))
         return FindFlightRoute(world, moving, observed_enemy.position, observed_enemy.yaw);
+    if (!moving.flight_capable && !moving.wall_detachment && enemy->wall_detachment && enemy->speed == 0.f &&
+        std::abs(moving.pose.position.z - enemy->pose.position.z) > 5.f && HasSinenaSpan(world.scenario))
+        return {Status::NoPath, {}};
     if (world.scenario.rules.regiment_tactics && !moving.units.empty() &&
         FindUnit(world, moving.units.front())->platform == BattlePlatform::ScythedChariot) {
         const auto forward = Forward(observed_enemy.yaw);
@@ -929,7 +1070,10 @@ bool FormationTerrainFits(const World &world, Pose pose, FormationFootprint size
 bool FormationRouteSegmentClear(const World &world, const RegimentState &moving, Pose goal) {
     const auto occupied = FormationBlocks(world, moving.id, {}, {}, RamHasTravelPriority(world, moving.id));
     const auto slope = HillConstraint(world, moving);
-    return (!slope || slope(moving.pose, goal)) && ClearFormationBlocks(moving.pose, goal, Footprint(moving), occupied);
+    const auto footprint = Footprint(moving);
+    return (!slope || slope(moving.pose, goal)) &&
+        (world.magic_effects.empty() || FireWallMovementLimit(world, moving.pose, goal, footprint) >= .99999f) &&
+        ClearFormationBlocks(moving.pose, goal, footprint, occupied);
 }
 
 bool CanContinueFormationMarch(const World &world, const RegimentState &moving, Pose waypoint,
@@ -937,6 +1081,7 @@ bool CanContinueFormationMarch(const World &world, const RegimentState &moving, 
     const auto footprint = Footprint(moving);
     const auto slope = HillConstraint(world, moving);
     if ((slope && !slope(moving.pose, waypoint)) ||
+        (!world.magic_effects.empty() && FireWallMovementLimit(world, moving.pose, waypoint, footprint) < .99999f) ||
         !ClearTerrain(moving.pose, waypoint, footprint, world,
                       moving.flight_capable ? moving.pose.position.z : 0.f))
         return false;

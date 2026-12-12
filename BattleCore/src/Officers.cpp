@@ -566,9 +566,11 @@ RegimentStaffEffects GetStaffEffects(const World &w, const RegimentState &regime
             if (!unit || !unit->alive || UnitTeam(w, *unit) != regiment.team)
                 continue;
             const bool embedded = unit->regiment == regiment.id;
+            constexpr float CrossRegimentSkeletonReachScale = .5f;
             const float reach = embedded && !regiment.requires_undead_leadership
                 ? std::max(regiment.formation.spacing_m, officer.lead_dist)
-                                         : officer.lead_dist;
+                : !embedded && regiment.requires_undead_leadership && unit->raiseable_skeleton
+                    ? CrossRegimentSkeletonReachScale * officer.lead_dist : officer.lead_dist;
             if (reach <= 0.f)
                 continue;
             const bool commands = officer.role == 1 || officer.role == 2;

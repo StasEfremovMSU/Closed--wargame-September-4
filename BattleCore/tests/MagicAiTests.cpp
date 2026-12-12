@@ -1,4 +1,5 @@
 #include "JsonBindings.h"
+#include "../src/MagicRules.h"
 #include "TestSupport.h"
 #include "ReplayIo.h"
 #include "battle/Control.h"
@@ -670,4 +671,64 @@ TEST_CASE("combat.magic_ai_death_ring_retreats_along_the_field_edge") {
     CHECK(Distance(destination, scenario.regiments[1].pose.position) > 30.f);
     if (south_blocked)
         CHECK(destination.y > 10.f);
+}
+
+TEST_CASE("combat.magic_ai_shaman_charges_a_boundary_cast_to_the_visible_cycle") {
+    auto scenario = test::Duel(2);
+    scenario.rules.automatic_magic = true;
+    scenario.rules.magic_cycle_seconds = 1;
+    scenario.regiments.front().pose.position.x = -20.f;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    AddMage(scenario, 19, MagicSchool::Wolf, 0.f);
+
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    Advance(world, 20);
+    const auto *cast = CastBy(world, {19});
+    REQUIRE(cast);
+    REQUIRE(cast->spell == SpellKind::BookWolfBlizzard);
+    CHECK(AvailableMana(world, {19}) == 4);
+    Advance(world, 1);
+    CHECK(AvailableMana(world, {19}) == 4);
+}
+
+TEST_CASE("combat.magic_ai_blizzard_targets_live_defenders_away_from_the_gate_formation_anchor") {
+    auto scenario = test::Duel(2);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[0].pose.position.x = -32.f;
+    scenario.regiments[1].pose.position = {35.f, 18.f, 8.f};
+    AddMage(scenario, 19, MagicSchool::Wolf, -10.f);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &defenders = *FindRegiment(world, {2});
+    defenders.wall_detachment = true;
+    FindUnit(world, {3})->pose.position = {15.f, 0.f, 8.f};
+    FindUnit(world, {4})->pose.position = {15.f, 1.f, 8.f};
+    world.tick = 19;
+    UpdateAutomaticMagic(world, {});
+    const auto *cast = CastBy(world, {19});
+    REQUIRE(cast);
+    CHECK(cast->spell == SpellKind::BookWolfBlizzard);
+    CHECK(cast->location.x == doctest::Approx(15.f));
+}
+
+TEST_CASE("combat.magic_ai_recharging_death_ring_retreats_from_nearby_infantry") {
+    auto scenario = test::Duel(5);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[1].pose.position.x = 4.f;
+    MakeRing(scenario, {1}, MagicSchool::Grave);
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{2})
+            unit.pose = scenario.regiments[1].pose;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FlatNavigationService nav;
+    UpdateOfficers(world, nav);
+    const auto &ring = *FindRegiment(world, {1});
+    REQUIRE_FALSE(ring.route.empty());
+    CHECK(ring.route.back().position.x < -12.f);
 }

@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "../src/Fortress.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
@@ -209,6 +210,30 @@ TEST_CASE("fortress.Daykan the outer ram clears the road when its usual withdraw
     }
     CHECK(ram.phase == SiegeEquipmentPhase::Parked);
     CHECK(std::abs(ram.pose.position.y + 20.f) >= 4.f);
+}
+
+TEST_CASE("fortress.Daykan an abandoned ram in the breached gateway yields to the assault files") {
+    constexpr MarchField field{360, 260};
+    auto scenario = EquipmentTerrain(MarchTerrain::EasternDaykan, field);
+    AddCompany(scenario, {1}, 0, {8.f, -11.f, 0.f});
+    AddCompany(scenario, {2}, 1, {-57.f, -20.f, 0.f});
+    auto created = CreateWorld(scenario, 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto gate = FortressOuterGateSegment(world);
+    const auto actor = FindRegiment(world, {2})->units.front();
+    world.siege_equipment = {{.kind = SiegeEquipmentKind::Ram,
+                             .phase = SiegeEquipmentPhase::Parked,
+                             .pose = {{-51.f, -20.f, 0.f}, 0.f}}};
+    const Pose outside{{-54.f, -20.f, 0.f}, 0.f}, inside{{-46.f, -20.f, 0.f}, 0.f};
+    constexpr FormationFootprint file{.46f, .46f};
+    CHECK(FortressRamPassageLimit(world, outside, inside, file) < 1.f);
+    REQUIRE(DamageSiegeSegment(world, gate, actor, SiegeGateHits));
+    CHECK(FortressRamPassageLimit(world, outside, inside, file) == 1.f);
+    GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
+    for (unsigned tick = 0; tick < 200 && FindUnit(world, actor)->pose.position.x < -48.f; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindUnit(world, actor)->pose.position.x > -48.f);
 }
 
 TEST_CASE("fortress.equipment_tower support companies close in before their soldiers board distinct towers") {

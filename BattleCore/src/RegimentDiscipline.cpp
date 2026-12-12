@@ -306,12 +306,12 @@ bool ColumnInsideLine(const World &world, const RegimentState &line) {
 }
 
 void Emit(World &world, const RegimentState &regiment, std::string reason,
-          EventKind kind = EventKind::OrderChanged) {
+          EventKind kind = EventKind::OrderChanged, UnitId target = {}) {
     world.events.push_back({{world.next_event_id++},
                             world.tick + 1,
                             kind,
                             {},
-                            {},
+                            target,
                             regiment.id,
                             0,
                             std::move(reason)});
@@ -345,10 +345,17 @@ void LeaveBattlefield(World &world, UnitId id) {
     }
 }
 
-void RemoveRoutedRegiment(World &world, RegimentState &regiment, const char *reason) {
+void RemoveRoutedRegiment(World &world, RegimentState &regiment, const char *reason, bool leave_corpses = false) {
     ClearRegimentFollowing(world, regiment.following_officer);
-    for (const auto id : regiment.units)
+    for (const auto id : regiment.units) {
+        if (leave_corpses) {
+            auto &unit = *FindUnit(world, id);
+            RecordMagicCasualty(world, {}, unit);
+            Emit(world, regiment, "unit died", EventKind::Died, id);
+            DropFallenSiegeTowerOccupant(world, unit);
+        }
         LeaveBattlefield(world, id);
+    }
     regiment.units.clear();
     regiment.slots.clear();
     regiment.ranged_gap_since = 0;
@@ -412,7 +419,7 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
 void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &pressure) {
     const auto staff = GetStaffEffects(world, regiment);
     if (regiment.requires_undead_leadership && !staff.has_leadership) {
-        RemoveRoutedRegiment(world, regiment, "undead: disintegrated without leadership");
+        RemoveRoutedRegiment(world, regiment, "undead: disintegrated without leadership", true);
         return;
     }
     if (regiment.requires_undead_leadership) {

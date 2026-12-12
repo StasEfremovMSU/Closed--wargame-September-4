@@ -3,6 +3,7 @@
 #include "JsonBindings.h"
 #include "ReplayIo.h"
 #include "battle/Control.h"
+#include "battle/Formation.h"
 #include "battle/Combat.h"
 #include "battle/Magic.h"
 #include "../src/MagicRules.h"
@@ -1961,4 +1962,62 @@ TEST_CASE("combat.magic_water_counters_accept_paid_threshold_increases") {
     CHECK(solo.boost_valid);
     CHECK(solo.power == 2);
     CHECK(solo.mana_cost == 3);
+}
+
+TEST_CASE("combat.magic_blizzard_reaches_elevated_gate_defenders_at_ground_range") {
+    auto scenario = test::Duel(2);
+    scenario.officers.push_back({{1}, {1}, 1});
+    scenario.officers.back().magic_school = MagicSchool::Wolf;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    auto &gate = *FindRegiment(world, {2});
+    const auto origin = FindUnit(world, {1})->pose.position;
+    const auto range = PreviewSpellCast(world, {1}, SpellKind::BookWolfBlizzard).range_m;
+    const Vec3 point{origin.x + range - .25f, origin.y, origin.z + 8.f};
+    gate.wall_detachment = true;
+    gate.pose.position = point;
+    FindUnit(world, {3})->pose.position = point;
+    FindUnit(world, {4})->pose.position = point + Vec3{0.f, 2.f, 0.f};
+
+    Command cast{};
+    cast.kind = CommandKind::CastSpell;
+    cast.unit = {1};
+    cast.spell = SpellKind::BookWolfBlizzard;
+    cast.pose.position = point;
+    REQUIRE(StartMagicCast(world, cast) == Status::Ok);
+    const auto due = world.magic_casts.front().due_tick;
+    world.tick = due - 1;
+    ResolveMagicCasts(world);
+    REQUIRE(world.magic_casts.front().last_succeeded);
+    CHECK(MagicModifiers(world, {2}, {3}).movement < 1.f);
+    CHECK((MagicModifiers(world, {2}, {4}).flags & 2) != 0);
+}
+
+TEST_CASE("combat.magic_fire_wall_halts_an_existing_formation_route_at_the_flames") {
+    auto scenario = test::Duel(2);
+    scenario.regiments.front().pose = {{0.f, -5.f, 0.f}, Pi * .5f};
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &regiment = *FindRegiment(world, {1});
+    regiment.route = {{{0.f, 8.f, 0.f}, Pi * .5f}};
+    regiment.ai_action = OrderType::MoveTo;
+    MagicEffectState wall{};
+    wall.spell = SpellKind::BookFireWall;
+    wall.caster = {3};
+    wall.expires_tick = 600;
+    world.magic_effects.push_back(wall);
+
+    for (int i = 0; i < 80; ++i) {
+        ++world.tick;
+        AdvanceFormations(world, .05f);
+    }
+    CHECK(regiment.pose.position.y > -4.f);
+    CHECK(regiment.pose.position.y < -1.f);
+    for (auto id : regiment.units)
+        CHECK(FindUnit(world, id)->pose.position.y < -1.f);
 }

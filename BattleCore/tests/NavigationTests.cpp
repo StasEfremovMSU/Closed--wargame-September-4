@@ -1,10 +1,81 @@
 #include "JsonBindings.h"
 #include "TestSupport.h"
 #include "battle/Formation.h"
+#include "battle/MarchMission.h"
 #include "battle/Spatial.h"
 #include "doctest.h"
 #include <limits>
 using namespace battle;
+namespace {
+class CountingBridgeGrid : public GridNavigationService {
+  public:
+    explicit CountingBridgeGrid(const Scenario &scenario)
+        : GridNavigationService(scenario.obstacles, 1.f, 301, 161, {-150.f, -80.f, 0.f}) {}
+
+    PathResult FindPath(const PathRequest &request) const override {
+        ++searches;
+        return GridNavigationService::FindPath(request);
+    }
+
+    mutable unsigned searches{};
+};
+
+Scenario BridgeDuel(Pose start, Pose enemy) {
+    auto scenario = test::Duel();
+    scenario.field_bounds = TerrainFieldBounds{150.f, 80.f};
+    scenario.obstacles = MarchTerrainAreas(MarchTerrain::SinenaBridge, MarchField{300, 160});
+    // The UE mission avoids the normal crossing formation changes by marking the span as road.
+    for (auto &area : scenario.obstacles)
+        if (area.feature == TerrainFeature::Bridge)
+            area.feature = TerrainFeature::Road;
+    scenario.regiments[0].pose = scenario.units[0].pose = start;
+    scenario.regiments[1].pose = scenario.units[1].pose = enemy;
+    return scenario;
+}
+} // namespace
+
+TEST_CASE("navigation.Sinena ground attack on an elevated tower avoids a grid search") {
+    auto scenario = BridgeDuel({{82.f, -14.f, 0.f}, Pi}, {{63.6f, -14.f, 11.f}, 0.f});
+    scenario.regiments[1].wall_detachment = true;
+    scenario.regiments[1].speed = 0.f;
+    scenario.regiments[1].formation = {5, .82f, .29f};
+    const auto defender = scenario.units[1];
+    for (uint64_t id = 3; id <= 21; ++id) {
+        scenario.units.push_back(defender);
+        scenario.units.back().id = {id};
+    }
+    const auto world = CreateWorld(scenario, 42);
+    REQUIRE(world);
+    const CountingBridgeGrid navigation(scenario);
+    const auto &moving = world.value.regiments[0];
+    const auto &tower = world.value.regiments[1];
+    CHECK(FindAttackRoute(navigation, world.value, moving, tower.pose, tower.id).status == Status::NoPath);
+    CHECK(navigation.searches == 0);
+}
+
+TEST_CASE("navigation.Sinena ground attack stages through the bridge opening with a swept route") {
+    const auto scenario = BridgeDuel({{80.f, 34.f, 0.f}, Pi}, {{45.f, 0.f, 0.f}, 0.f});
+    const auto world = CreateWorld(scenario, 42);
+    REQUIRE(world);
+    const CountingBridgeGrid navigation(scenario);
+    const auto &moving = world.value.regiments[0];
+    const auto &enemy = world.value.regiments[1];
+    const auto footprint = Footprint(moving);
+    CHECK_FALSE(navigation.CanTraverse(moving.pose, {{48.f, 0.f, 0.f}, Pi}, footprint));
+    const auto route = FindAttackRoute(navigation, world.value, moving, enemy.pose, enemy.id);
+    REQUIRE(route.status == Status::Ok);
+    REQUIRE(route.waypoints.size() > 1);
+    CHECK(navigation.searches == 0);
+    const std::array occupied{FormationBlock{enemy.pose, Footprint(enemy)}};
+    auto from = moving.pose;
+    for (const auto point : route.waypoints) {
+        CHECK(point.position.z == 0.f);
+        CHECK(navigation.CanTraverse(from, point, footprint, occupied));
+        from = point;
+    }
+    CHECK(Distance(from.position, enemy.pose.position) < 2.f);
+}
+
 TEST_CASE("navigation.Patay a retreat with no room at the rounded goal cell avoids an exhaustive search") {
     // Patay's retreat can fit at the exact edge coordinate with the column facing north.
     // The nearest grid node is too close to the edge to hold the same formation at any heading.

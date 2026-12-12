@@ -63,6 +63,7 @@ bool RoutineOrderBlockedBySiegeEquipment(const World &, const RegimentState &, c
 bool HoldAutonomousSiegeStation(const World &, const RegimentState &);
 bool IsSiegeEquipmentCrew(const World &, UnitId);
 bool IsSiegeTowerArcher(const World &, UnitId);
+bool ReleaseSiegeTowerOccupant(World &, UnitId);
 Vec3 SiegeTowerAimPoint(const SiegeTowerState &);
 bool DamageSiegeTower(World &, uint32_t index, UnitId source, EventId cause);
 bool IsFortressAssaultTrooper(const World &, const UnitState &);

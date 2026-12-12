@@ -80,23 +80,27 @@ bool DispelHelps(const World &w, const Command &command, int team) {
 }
 
 bool MagicAlreadyPlanned(const World &w, const Command &command) {
+    const auto *spec = FindSpellSpec(command.spell);
+    const auto same_area = [&](Vec3 center) {
+        return command.spell == SpellKind::BookWolfBlizzard
+            ? BookGroundArea(*FindBookSpell(command.spell), center, command.pose.position)
+            : Distance(center, command.pose.position) < 7.f;
+    };
     if (std::ranges::any_of(w.magic_casts, [&](const MagicCastState &cast) {
             return cast.due_tick && cast.spell == command.spell && cast.target == command.regiment &&
                    cast.selected_unit == command.target && cast.siege_segment == command.siege_segment &&
-                   (FindSpellSpec(command.spell)->target != SpellTarget::Ground ||
-                    Distance(cast.location, command.pose.position) < 7.f);
+                   (spec->target != SpellTarget::Ground || same_area(cast.location));
         }))
         return true;
     if (!IsMaintainedSpell(command.spell))
         return false;
-    const auto spec = FindSpellSpec(command.spell);
     return std::ranges::any_of(w.magic_effects, [&](const MagicEffectState &effect) {
         if (effect.spell != command.spell)
             return false;
         if (spec->target == SpellTarget::Structure)
             return effect.result == int(command.siege_segment);
         if (spec->target == SpellTarget::Ground)
-            return Distance(effect.location, command.pose.position) < 7.f;
+            return !effect.unit && same_area(effect.location);
         return effect.caster == command.unit || EffectOn(effect, command.regiment, command.target);
     });
 }
@@ -269,8 +273,16 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
     const auto origin = CastOrigin(cast, caster);
     const bool power_ring = cast.circle == SpellCircle::Power;
     const bool independent_demon = cast.circle != SpellCircle::Death;
+    const bool shaman = IsShamanSchool(school);
+    const auto shaman_mana = shaman ? PersonalStableMana(w, caster, w.tick + 1) : 0;
     const auto can_cast = [&](SpellKind spell, int cost) {
-        return CanAutoCast(w, caster.id, spell) && SpellAvailableMana(w, caster.id, spell) >= cost;
+        return CanAutoCast(w, caster.id, spell) &&
+            (shaman ? shaman_mana : SpellAvailableMana(w, caster.id, spell)) >= cost;
+    };
+    const auto *blizzard = school == MagicSchool::Wolf ? FindBookSpell(SpellKind::BookWolfBlizzard) : nullptr;
+    const float blizzard_range = blizzard ? FindSpellSpec(blizzard->spell)->range_m : 0.f;
+    const auto in_blizzard_range = [&](Vec3 point) {
+        return blizzard && BookGroundDistance(*blizzard, origin, point) <= blizzard_range;
     };
     float contact_range = grave_attack ? FindSpellSpec(SpellKind::BookGraveWeakness)->range_m : MagicAiContactM;
     if (independent_demon)
@@ -292,9 +304,28 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             return local(FindUnit(w, id)->pose.position);
         }));
     };
-    for (const auto &regiment : w.regiments)
-        if (regiment.team != team && !regiment.units.empty() && regiment_in_contact(regiment))
-            threats.push_back({regiment.pose.position, &regiment, nullptr});
+    for (const auto &regiment : w.regiments) {
+        if (regiment.team == team || regiment.units.empty())
+            continue;
+        auto point = regiment.pose.position;
+        // A wall detachment's anchor can still mark a different tower or the
+        // far end of the gate. Aim at a live figure's current station.
+        if (blizzard && regiment.wall_detachment) {
+            float nearest = blizzard_range;
+            for (const auto id : regiment.units) {
+                const auto *defender = FindUnit(w, id);
+                if (!defender || !defender->alive)
+                    continue;
+                const float gap = BookGroundDistance(*blizzard, origin, defender->pose.position);
+                if (gap <= nearest) {
+                    point = defender->pose.position;
+                    nearest = gap;
+                }
+            }
+        }
+        if (regiment_in_contact(regiment) || in_blizzard_range(point))
+            threats.push_back({point, &regiment, nullptr});
+    }
     const auto add_hero = [&](const UnitState &unit) {
         if (unit.alive && local(unit.pose.position))
             heroes.push_back(&unit);
@@ -330,9 +361,12 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
             const bool cast_on_rank = power_ring && formation && !unit && IsFireAttack(spell);
             const float distance = Distance(origin, point);
             const bool ranged_demon = spell == demon && independent_demon;
-            if (ranged_demon ? distance > demon_range :
-                ((!local(point) && !(cast_on_rank && regiment_in_contact(*formation))) ||
-                 (!power_ring && spec.target != SpellTarget::FallenAlly && distance > spec.range_m)))
+            if (spell == SpellKind::BookWolfBlizzard) {
+                if (!in_blizzard_range(point))
+                    return;
+            } else if (ranged_demon ? distance > demon_range :
+                       ((!local(point) && !(cast_on_rank && regiment_in_contact(*formation))) ||
+                        (!power_ring && spec.target != SpellTarget::FallenAlly && distance > spec.range_m)))
                 return;
             // A deployed circle becomes a demon priority once fighting reaches it.
             // Independent commanders and other targets retain the book's boosted range.

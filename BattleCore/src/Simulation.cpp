@@ -22,13 +22,19 @@ namespace {
 class BookTerrainNavigation final : public NavigationService {
     const NavigationService &base_;
     std::vector<FormationBlock> blocks_;
+    std::vector<FormationBlock> fire_walls_;
 public:
     BookTerrainNavigation(const World &w, const NavigationService &base) : base_(base) {
-        AddBookTerrainBlocks(w,blocks_);
+        AddBookTerrainBlocks(w, blocks_, fire_walls_);
     }
-    bool Active() const { return !blocks_.empty(); }
+    bool Active() const { return !blocks_.empty() || !fire_walls_.empty(); }
+    bool HasFireWalls() const { return !fire_walls_.empty(); }
     PathResult FindPath(const PathRequest &request) const override {
         auto occupied = blocks_;
+        for (const auto &wall : fire_walls_)
+            if (std::min(request.start.position.z, request.goal.z) < wall.pose.position.z + FireWallClearanceM &&
+                !RectanglesOverlap(request.start, request.footprint, wall.pose, wall.footprint))
+                occupied.push_back(wall);
         occupied.insert(occupied.end(),request.occupied.begin(),request.occupied.end());
         auto constrained = request;
         constrained.occupied = occupied;
@@ -611,7 +617,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     }
     const auto *rear_rank = ReadyRearRankRegiment(w);
     std::vector<std::pair<UnitId,Vec3>> before_fire_walls;
-    if (std::ranges::any_of(w.magic_effects, [](const auto &effect) { return effect.spell == SpellKind::BookFireWall; }))
+    if (book_navigation.HasFireWalls())
         for (const auto &unit : w.units)
             if (unit.alive) before_fire_walls.emplace_back(unit.id,unit.pose.position);
     struct InfantryFigureMove {
@@ -653,9 +659,12 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     }
     AdvanceFortressEquipment(w);
     std::optional<FinalGroundIndex> final_positions;
-    if (contact) {
+    if (contact)
         contact->ApplyShoves(w);
-        // Fire-wall casualties would change the roster between refresh and targeting.
+    for (const auto &[id, position_before_movement] : before_fire_walls)
+        ConstrainFireWallMovement(w, *FindUnit(w, id), position_before_movement);
+    if (contact) {
+        // Fire-wall crossings may have changed the roster.
         if (before_fire_walls.empty() && w.units.size() >= 2048 &&
             (w.scenario.rules.regiment_tactics || w.scenario.fortress) &&
             std::ranges::any_of(w.units, [&](const UnitState &unit) {
@@ -673,8 +682,6 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 carrier->slots.front() = controlled->pose;
         }
     }
-    for (const auto &[id,previous] : before_fire_walls)
-        CheckFireWallCrossing(w,*FindUnit(w,id),previous);
     AdvanceArtillerySupply(w, nav);
     mark(&StepProfile::movement_ms);
     std::vector<UnitId> moving_siege;

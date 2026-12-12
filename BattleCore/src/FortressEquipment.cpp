@@ -9,6 +9,7 @@
 #include "battle/MarchMission.h"
 #include "battle/Navigation.h"
 #include <limits>
+#include <numeric>
 #include <tuple>
 
 namespace battle {
@@ -2436,46 +2437,136 @@ void InitializeDaykanDevices(World &w) {
     }
 
     for (const auto *regiment : bowmen) {
-        SiegeMantletState mantlet{{MantletLead(*regiment), regiment->pose.yaw}, regiment->id};
+        const SiegeMantletState mantlet{{MantletLead(*regiment), regiment->pose.yaw}};
         if (GroundSweep(w, mantlet.pose, mantlet.pose, 2.25f) < .999f)
             continue;
-        std::vector<std::pair<float, UnitId>> candidates;
-        for (const auto id : regiment->units) {
-            const auto &unit = *FindUnit(w, id);
-            if (IsEngineArcher(w, unit))
-                candidates.emplace_back(Distance(unit.pose.position, mantlet.pose.position), id);
-        }
-        std::ranges::sort(candidates);
-        if (candidates.size() < mantlet.pushers.size())
-            continue;
-        for (size_t i = 0; i < mantlet.pushers.size(); ++i) {
-            mantlet.pushers[i] = candidates[i].second;
-            FindUnit(w, mantlet.pushers[i])->pose = {MantletStation(mantlet, i), mantlet.pose.yaw};
-        }
         w.siege_mantlets.push_back(mantlet);
         if (w.siege_mantlets.size() == 4)
             break;
     }
 }
 
-void AdvanceDaykanMantlet(World &w, SiegeMantletState &mantlet) {
-    const auto *regiment = FindRegiment(w, mantlet.regiment);
-    const auto release = !regiment || regiment->panic;
+bool LegacyMantletCrew(const World &w, const SiegeMantletState &mantlet) {
+    return std::ranges::any_of(mantlet.pushers, [&](UnitId id) {
+        const auto *member = FindUnit(w, id);
+        return member && member->archer;
+    });
+}
+
+void AdvanceLegacyMantlet(World &w, SiegeMantletState &mantlet, const RegimentState &regiment) {
     for (auto &id : mantlet.pushers) {
         auto *archer = FindUnit(w, id);
-        if (!archer || !archer->alive || archer->control != ControlMode::FormationControlled || release)
+        if (!archer || !archer->alive || archer->control != ControlMode::FormationControlled || regiment.panic)
             id = {};
     }
-    if (!mantlet.pushers[0] && !mantlet.pushers[1])
+    if (!mantlet.pushers[0] && !mantlet.pushers[1]) {
+        mantlet.regiment = {};
         return;
-    const auto goal = MantletLead(*regiment);
+    }
+    const auto goal = MantletLead(regiment);
     const auto unclipped = LadderClimbStep(mantlet.pose.position, goal, .05f * SiegeMantletSpeed);
-    const Pose next{unclipped, regiment->pose.yaw};
+    const Pose next{unclipped, regiment.pose.yaw};
     if (GroundSweep(w, mantlet.pose, next, {2.25f, .75f}) >= .999f)
         mantlet.pose = next;
     for (size_t i = 0; i < mantlet.pushers.size(); ++i)
         if (auto *archer = FindUnit(w, mantlet.pushers[i]))
             archer->pose = {MantletStation(mantlet, i), mantlet.pose.yaw};
+}
+
+void ReleaseMantletCrew(World &w, SiegeMantletState &mantlet) {
+    for (const auto id : mantlet.pushers)
+        if (auto *member = FindUnit(w, id); member && member->alive &&
+            member->control == ControlMode::FormationControlled)
+            member->control = ControlMode::Returning;
+    mantlet.regiment = {};
+    mantlet.pushers = {};
+}
+
+bool JoinMantletCrew(const World &w, const RegimentState &regiment, SiegeMantletState &mantlet) {
+    if (!IsSiegeAttacker(w, regiment.team) || regiment.wall_detachment || regiment.fortress_transit ||
+        FortressAssaultOrdersOverride(w, regiment))
+        return false;
+    auto pushers = mantlet.pushers;
+    for (size_t i = 0; i < pushers.size(); ++i) {
+        if (pushers[i])
+            continue;
+        const auto station = MantletStation(mantlet, i);
+        std::pair<float, UnitId> nearest{CrewRange, {}};
+        for (const auto id : regiment.units) {
+            const auto &candidate = *FindUnit(w, id);
+            const std::pair rank{Distance(candidate.pose.position, station), id};
+            if (rank < nearest && id != pushers[1 - i] && candidate.pose.position.z == station.z &&
+                AvailableCrewMember(w, candidate) &&
+                UnitTerrainLimit(w, candidate.pose.position, station, CrewCollisionWidth * .5f) >= 1.f)
+                nearest = rank;
+        }
+        if (!nearest.second)
+            return false;
+        pushers[i] = nearest.second;
+    }
+    mantlet.regiment = regiment.id;
+    mantlet.pushers = pushers;
+    return true;
+}
+
+void AdvanceDaykanMantlet(World &w, SiegeMantletState &mantlet) {
+    const auto *regiment = FindRegiment(w, mantlet.regiment);
+    if (regiment && LegacyMantletCrew(w, mantlet)) {
+        AdvanceLegacyMantlet(w, mantlet, *regiment);
+        return;
+    }
+    const bool recruit = w.tick % 10 == 0;
+    if (!regiment && !recruit)
+        return;
+    for (auto &id : mantlet.pushers)
+        if (!WorkingRamCarrier(w, id))
+            id = {};
+    if (regiment && (regiment->fortress_transit || FortressAssaultOrdersOverride(w, *regiment))) {
+        ReleaseMantletCrew(w, mantlet);
+        return;
+    }
+    const auto forward = Forward(mantlet.pose.yaw);
+    const float stand_off = 8.f * DaykanScale(w);
+    const float step = SiegeMantletSpeed * .05f;
+    const float look_ahead = stand_off + step;
+    const auto end = mantlet.pose.position + forward * look_ahead;
+    const float clear = GroundSweep(w, mantlet.pose, {end, mantlet.pose.yaw}, {2.25f, .75f}) * look_ahead;
+    const float travel = clear - stand_off;
+    if (travel <= .001f || Dot(w.scenario.fortress->center - mantlet.pose.position, forward) <= stand_off) {
+        ReleaseMantletCrew(w, mantlet);
+        return;
+    }
+    if (!mantlet.pushers[0] || !mantlet.pushers[1]) {
+        if (!recruit)
+            return;
+        if (regiment && !JoinMantletCrew(w, *regiment, mantlet))
+            ReleaseMantletCrew(w, mantlet);
+        if (!mantlet.regiment) {
+            for (const auto &candidate : w.regiments)
+                if (Distance(candidate.pose.position, mantlet.pose.position) < 2.f * CrewRange &&
+                    JoinMantletCrew(w, candidate, mantlet))
+                    break;
+        }
+        if (!mantlet.regiment)
+            return;
+    }
+    bool at_stations = true;
+    for (size_t i = 0; i < mantlet.pushers.size(); ++i) {
+        auto &soldier = *FindUnit(w, mantlet.pushers[i]);
+        const auto station = MantletStation(mantlet, i);
+        const auto approach = LadderClimbStep(soldier.pose.position, station, .05f * soldier.speed);
+        const float reach = UnitTerrainLimit(w, soldier.pose.position, approach, CrewCollisionWidth * .5f);
+        soldier.pose.position = soldier.pose.position + (approach - soldier.pose.position) * reach;
+        soldier.pose.yaw = mantlet.pose.yaw;
+        soldier.attack_target = {};
+        soldier.desired_velocity = {};
+        at_stations &= Distance(soldier.pose.position, station) <= .01f;
+    }
+    if (at_stations) {
+        mantlet.pose.position = mantlet.pose.position + forward * std::min(step, travel);
+        for (size_t i = 0; i < mantlet.pushers.size(); ++i)
+            FindUnit(w, mantlet.pushers[i])->pose.position = MantletStation(mantlet, i);
+    }
 }
 
 void AdvanceDaykanTower(World &w, FortressBodies &bodies, SiegeTowerState &tower) {
@@ -2700,9 +2791,36 @@ bool SiegeEquipmentOccupiesDoorway(const World &world, uint32_t gate) {
 float FortressRamPassageLimit(const World &world, Pose from, Pose to, FormationFootprint footprint,
                               const SiegeEquipmentState *moving) {
     float limit = 1.f;
-    for (const auto &ram : world.siege_equipment)
-        if (&ram != moving && ram.kind == SiegeEquipmentKind::Ram)
-            limit = std::min(limit, SweepLimit(from, to, footprint, RamFootprintPose(ram.pose), RamFootprint));
+    std::optional<bool> crosses_open_gate;
+    for (const auto &ram : world.siege_equipment) {
+        if (&ram == moving || ram.kind != SiegeEquipmentKind::Ram)
+            continue;
+        const auto stop = SweepLimit(from, to, footprint, RamFootprintPose(ram.pose), RamFootprint);
+        if (stop >= limit)
+            continue;
+        if (!moving && (ram.phase == SiegeEquipmentPhase::Parked || ram.phase == SiegeEquipmentPhase::Emplaced)) {
+            if (!crosses_open_gate) {
+                crosses_open_gate = false;
+                for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+                    const auto &segment = world.scenario.siege_segments[id - 1];
+                    if (segment.kind == SiegeSegmentKind::Wall || SiegeSegmentIntact(world, id))
+                        continue;
+                    const auto &door = segment.bounds;
+                    const Vec3 center{std::midpoint(door.min_x, door.max_x), std::midpoint(door.min_y, door.max_y),
+                                      from.position.z};
+                    const FormationFootprint opening{door.max_y - door.min_y, door.max_x - door.min_x};
+                    if (SweepLimit(from, to, footprint, {center, 0.f}, opening) < 1.f) {
+                        crosses_open_gate = true;
+                        break;
+                    }
+                }
+            }
+            // Infantry can file around a stranded hull in an open gateway.
+            if (*crosses_open_gate)
+                continue;
+        }
+        limit = stop;
+    }
     return limit;
 }
 
@@ -2772,8 +2890,12 @@ bool ValidateFortressEquipment(const World &w) {
     };
     for (const auto &mantlet : w.siege_mantlets) {
         const auto *regiment = FindRegiment(w, mantlet.regiment);
-        if (!regiment || !IsSiegeAttacker(w, regiment->team) || !Finite(mantlet.pose) ||
-            !std::ranges::all_of(mantlet.pushers, [&](UnitId id) { return member(id, true, mantlet.regiment); }))
+        const bool legacy = LegacyMantletCrew(w, mantlet);
+        if (!Finite(mantlet.pose) ||
+            (mantlet.regiment && (!regiment || !IsSiegeAttacker(w, regiment->team))) ||
+            !std::ranges::all_of(mantlet.pushers, [&](UnitId id) {
+                return !id || (regiment && member(id, legacy, mantlet.regiment));
+            }))
             return false;
     }
     // Older snapshots can contain towers that started with seven hits.
@@ -3107,7 +3229,7 @@ bool RamHasTravelPriority(const World &world, RegimentId regiment) {
 float SiegeEquipmentTravelLimit(const World &w, RegimentId regiment) {
     float maximum = std::numeric_limits<float>::max();
     for (const auto &mantlet : w.siege_mantlets)
-        if (mantlet.regiment == regiment && (mantlet.pushers[0] || mantlet.pushers[1]))
+        if (mantlet.regiment == regiment && LegacyMantletCrew(w, mantlet))
             maximum = SiegeMantletSpeed;
     for (const auto &equipment : w.siege_equipment) {
         if (equipment.crew_regiment != regiment)
@@ -3142,6 +3264,21 @@ bool IsSiegeTowerArcher(const World &w, UnitId id) {
         return tower.phase != SiegeTowerPhase::Destroyed &&
             std::find(tower.passengers.begin() + TowerArcherStart, tower.passengers.end(), id) != tower.passengers.end();
     });
+}
+
+bool ReleaseSiegeTowerOccupant(World &w, UnitId id) {
+    for (auto &tower : w.siege_towers) {
+        if (auto slot = std::ranges::find(tower.passengers, id); slot != tower.passengers.end()) {
+            *slot = {};
+            return true;
+        }
+        if (auto slot = std::ranges::find(tower.boarders, id, &SiegeTowerBoarder::unit);
+            slot != tower.boarders.end()) {
+            *slot = {};
+            return true;
+        }
+    }
+    return false;
 }
 
 Vec3 SiegeTowerAimPoint(const SiegeTowerState &tower) {

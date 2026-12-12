@@ -74,3 +74,39 @@ TEST_CASE("combat.undead ranks retain leadership from their captain in a deep fo
         return event.regiment == RegimentId{1} && event.reason == "undead: disintegrated without leadership";
     }));
 }
+
+TEST_CASE("combat.undead_captain_sustains_a_nearby_regiment_at_reduced_reach") {
+    auto scenario = test::Duel(2);
+    scenario.regiments[0].requires_undead_leadership = true;
+    auto neighbour = scenario.regiments[0];
+    neighbour.id = {3};
+    neighbour.pose.position.x += 3.f;
+    scenario.regiments.push_back(neighbour);
+    auto figure = scenario.units.front();
+    figure.id = {5};
+    figure.regiment = neighbour.id;
+    figure.pose = neighbour.pose;
+    figure.raiseable_skeleton = true;
+    scenario.units.push_back(figure);
+    scenario.officers.push_back({{1}, {1}, 2, .8f, .7f, .6f, 10.f});
+    scenario.units.front().raiseable_skeleton = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &captain = *FindUnit(world, {1});
+    auto &borrower = *FindUnit(world, {5});
+    FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(borrower.alive);
+
+    captain.pose.position.x = borrower.pose.position.x - 7.f;
+    const auto last_position = borrower.pose.position;
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(captain.alive);
+    CHECK_FALSE(borrower.alive);
+    CHECK(borrower.pose.position == last_position);
+    CHECK(borrower.fallen_magic_tick == world.tick);
+    CHECK(std::ranges::any_of(world.events, [](const BattleEvent &event) {
+        return event.kind == EventKind::Died && event.target == UnitId{5};
+    }));
+}

@@ -1479,6 +1479,82 @@ bool BowCompanySpent(const World &world, const RegimentState &regiment) {
     });
 }
 
+bool StageDaykanBowSupport(World &world, const NavigationService &nav, RegimentState &regiment,
+                            const Approach &side, float range) {
+    constexpr Tick RetryTicks = 40;
+    if (regiment.speed <= 0.f || regiment.melee_engaged || regiment.fire_discipline == FireDiscipline::Cease ||
+        IsFireDesignation(regiment.fire_directive.mode) || world.tick % RetryTicks != regiment.id.value % RetryTicks)
+        return false;
+
+    const auto &fort = *world.scenario.fortress;
+    const auto stand = regiment.pose.position;
+    const bool ward = InDaykanOuterCurtain(fort, stand);
+    const auto clear = [&](Pose post, Vec3 target) {
+        const auto displacement = target - post.position;
+        const float gap = std::hypot(displacement.x, displacement.y);
+        return gap <= range && Dot(Forward(post.yaw), displacement) > .75f * gap &&
+            FortressAllowsShot(world, post.position, target) &&
+            !EvaluateTerrainShot(post.position, target, world.scenario.obstacles).blocked &&
+            (!world.scenario.hill || HillHasLineOfSight(*world.scenario.hill, post.position, target));
+    };
+    using Target = std::pair<float, const UnitState *>;
+    std::array<Target, 3> nearest{};
+    const bool failed = regiment.order && regiment.order->priority == SiegeStagePriority &&
+        regiment.order->status == OrderStatus::Failed;
+    for (const auto &unit : world.units) {
+        const auto point = unit.pose.position;
+        if (!unit.alive || !unit.archer || unit.platform != BattlePlatform::None ||
+            point.z < fort.center.z + .5f * fort.walk_height || UnitTeam(world, unit) != fort.defending_team)
+            continue;
+        if (!failed && regiment.siege_firing_post && clear(*regiment.siege_firing_post, point))
+            return false;
+        const float gap = Distance(stand, point);
+        for (auto &candidate : nearest) {
+            if (!candidate.second || gap < candidate.first) {
+                std::move_backward(&candidate, nearest.data() + nearest.size() - 1, nearest.data() + nearest.size());
+                candidate = {gap, &unit};
+                break;
+            }
+        }
+    }
+    regiment.siege_firing_post.reset();
+    if (!nearest.front().second)
+        return false;
+    DeploySiegeBowFormation(world, nav, regiment);
+    const auto size = Footprint(regiment);
+    const float depth = std::max(.58f * range, .5f * size.depth_m + 4.f * (fort.wall_half_thickness / .8f));
+    const float shoulder = .5f * size.width_m + .5f;
+    for (const auto &[distance, target] : nearest) {
+        if (!target)
+            break;
+        auto wall = target->pose.position;
+        wall.z = fort.center.z;
+        const auto post_at = [&](Vec3 point) {
+            const auto aim = wall - point;
+            return Pose{point, std::atan2(aim.y, aim.x)};
+        };
+        const auto use_post = [&](Pose post) {
+            if (InDaykanOuterCurtain(fort, post.position) != ward || InFortressCourtyard(fort, post.position) ||
+                !clear(post, target->pose.position) || !SiegePostFree(world, regiment, post))
+                return false;
+            if (post.position != stand && FindFormationRoute(nav, world, regiment, post).status != Status::Ok)
+                return false;
+            regiment.siege_firing_post = post;
+            StageRegiment(world, regiment, post.position, post.yaw);
+            return true;
+        };
+        if (distance <= range && use_post(post_at(stand)))
+            return true;
+        const auto origin = wall - side.inward * depth;
+        const auto rotation = world.tick / RetryTicks % 3;
+        constexpr std::array offsets{0.f, -1.f, 1.f};
+        const auto post = post_at(origin + side.lateral * (offsets[rotation] * shoulder));
+        if (use_post(post))
+            return true;
+    }
+    return false;
+}
+
 constexpr int SiegeBowWithdrawalPriority = SiegeAssaultPriority;
 
 bool StageBowRotation(World &world, const NavigationService &nav, RegimentState &regiment) {
@@ -1901,6 +1977,13 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             continue;
         const bool entering = LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo;
         const bool inside = InFortressCourtyard(fort, regiment.pose.position);
+        const float bow_range = SiegeBowRange(world, regiment);
+        if (fort.castle_town && bow_range > 0.f && !inside && !entering &&
+            StageDaykanBowSupport(world, nav, regiment,
+                InDaykanOuterCurtain(fort, regiment.pose.position) || !first_outer_gate
+                    ? side : ForOuterGate(fort, world.scenario.siege_segments[first_outer_gate - 1].bounds, west),
+                bow_range))
+            continue;
         if (StageBowRotation(world, nav, regiment))
             continue;
         const bool siege_testudo = authored->siege_testudo && authored->formation.shape == FormationShape::Rectangle;
@@ -1926,7 +2009,6 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         if (outer_gate && (outer_depth < 0.f || regiment.pose.position.x < west.x)) {
             if (entering)
                 continue;
-            const float bow_range = SiegeBowRange(world, regiment);
             if (bow_range > 0.f)
                 DeploySiegeBowFormation(world, nav, regiment);
             const auto size = Footprint(regiment);
@@ -1966,7 +2048,6 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             StageFootRegiment(world, nav, regiment, outer_side, {post, outer_side.yaw}, bow_range > 0.f);
             continue;
         }
-        const float bow_range = SiegeBowRange(world, regiment);
         if (bow_range > 0.f && !entering)
             DeploySiegeBowFormation(world, nav, regiment);
         if (entering && regiment.fortress_transit)
