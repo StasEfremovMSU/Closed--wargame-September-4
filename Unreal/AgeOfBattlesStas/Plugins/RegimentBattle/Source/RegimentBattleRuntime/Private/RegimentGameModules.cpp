@@ -40,7 +40,7 @@ TConstArrayView<FModuleDefinition> ModuleDefinitions()
             FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33),
             FGuid(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58)}, // Jena
         {MagicalMedievalEraId, LOCTEXT("MagicalMedieval", "Магическое Средневековье"),
-            MissionLargeCopperRoadBridgeId, {}},
+            MissionSinenaBridgeId, {}},
     };
     return Definitions;
 }
@@ -61,7 +61,8 @@ const FRegimentEraDefinition* FindInstalledModule(FStringView Id)
 bool LoadStartingPreset(const FRegimentEraDefinition& Era, FMissionPreset& Preset)
 {
     FText Error;
-    return RegimentMissionPresets::LoadBuiltIn(CurrentPlayableMissionId(Era.MissionId), Preset) &&
+    const FGuid Id = FStringView(Era.Id).Equals(MagicalMedievalEraId) ? MissionSinenaBridgeId : Era.MissionId;
+    return RegimentMissionPresets::LoadBuiltIn(Id, Preset) &&
         FStringView(Era.Id).Equals(Preset.Era.Id) &&
         RegimentMissionPresets::Validate(Preset, Error);
 }
@@ -124,21 +125,29 @@ TArray<FMissionPresetListItem> RegimentGameModules::Presets(FStringView Id, cons
     return Items;
 }
 
+TArray<FMissionPresetListItem> RegimentGameModules::Catalog()
+{
+    return RegimentMissionPresets::BuiltIns().FilterByPredicate([](const FMissionPresetListItem& Item)
+    {
+        const auto* Module = FindModule(Item.EraId);
+        return Item.bHistorical && (!Module || Item.Id != Module->DelistedBattle);
+    });
+}
+
 TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView Id, const FString& Directory)
 {
-    auto Items = Presets(Id, Directory);
-    const auto* Module = FindModule(Id);
-    Items.RemoveAll([Id, Module](const FMissionPresetListItem& Item)
+    FMissionPreset StartingPreset;
+    if (!Open(Id, StartingPreset))
+        return {};
+
+    auto Items = Catalog();
+    Items.RemoveAll([Id](const FMissionPresetListItem& Item)
     {
-        if (!Item.bBuiltIn || Item.bPlayableFiction)
-            return false;
-        if (Item.bHistorical)
-            return Module && Item.Id == Module->DelistedBattle;
-        return !Item.bPlayableExercise && !(Id.IsEmpty() && !Item.Id.IsValid());
+        return !Id.Equals(Item.EraId);
     });
-    for (auto& Item : Items)
-        if (Item.bBuiltIn && !Item.Id.IsValid())
-            Item.Name = LOCTEXT("CustomBattle", "Своя битва").ToString();
+    if (Id.IsEmpty())
+        Items.Insert({FGuid{}, LOCTEXT("CustomBattle", "Своя битва").ToString(), true}, 0);
+    Items.Append(RegimentMissionPresets::ListForEra(Directory, Id));
     return Items;
 }
 

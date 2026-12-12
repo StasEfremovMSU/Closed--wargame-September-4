@@ -283,7 +283,10 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
             Preset.EditableCopyId.Invalidate();
             Item.bBuiltIn = true;
             Item.bPlayableExercise = Item.Id == MissionWaterlooStressId;
-            Item.bHistorical = Item.Id != CannaeBenchmarkId && !Item.bPlayableExercise && Preset.Era.Id != TEXT("fantasy");
+            const bool bChronicle = Item.Id == MissionDaykanId || Item.Id == MissionSoLeylId ||
+                Item.Id == MissionThirdOutpostId || Item.Id == MissionSinenaBridgeId;
+            Item.bHistorical = Preset.Era.Id == MagicalMedievalEraId ? bChronicle :
+                Item.Id != CannaeBenchmarkId && !Item.bPlayableExercise && Preset.Era.Id != TEXT("fantasy");
             Item.bPlayableFiction = Item.Id == MissionDaykanId;
             Item.EraId = Preset.Era.Id;
             if (Item.bHistorical)
@@ -522,7 +525,10 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
         Presets.Add({MissionFantasyFiguresId, FantasyFiguresName().ToString(),
             true, MagicalMedievalEraId, false, false, true});
         for (const auto& Map : LargeMaps())
-            Presets.Add({Map.Id, Map.Name.ToString(), true, MagicalMedievalEraId, false, false, false, true});
+        {
+            const bool bChronicle = Map.Id == MissionLargeSoLeylId || Map.Id == MissionLargeThirdOutpostId;
+            Presets.Add({Map.Id, Map.Name.ToString(), true, MagicalMedievalEraId, false, bChronicle, false, true});
+        }
     }
     if (const auto* Era = RegimentEraCatalog::Find(TEXT("ancient")))
     {

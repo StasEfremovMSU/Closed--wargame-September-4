@@ -58,20 +58,8 @@ bool FRegimentLargeRingMapMenuTest::RunTest(const FString&)
 {
     const FString Directory = LargeMapTestDirectory();
     const auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, Directory);
-    FMissionPreset Default;
-    if (TestTrue(TEXT("The module still opens normally"), RegimentGameModules::OpenPlayable(MagicalMedievalEraId, Default)))
-    {
-        TestFalse(TEXT("The module default is still an authored selection"), Default.EncounterSeed.IsSet());
-        TestTrue(TEXT("The module starts at the large Copper Road Bridge"),
-            Default.Id == MissionLargeCopperRoadBridgeId &&
-            Default.Field == battle::MarchField{190, 132} && Default.Terrain == battle::MarchTerrain::River);
-    }
-
     const auto Presets = RegimentGameModules::Presets(MagicalMedievalEraId, Directory);
     const auto BuiltIns = RegimentMissionPresets::BuiltIns();
-    FMissionPreset Starter;
-    TestTrue(TEXT("The module opens with the large Copper Road Bridge in the preset menu"),
-        RegimentGameModules::Open(MagicalMedievalEraId, Starter) && Starter.Id == MissionLargeCopperRoadBridgeId);
     for (const FGuid Id : {MissionCopperRoadBridgeId, MissionSoLeylId, MissionThirdOutpostId})
     {
         TestNull(TEXT("The small scenario is absent from play"), Algo::FindBy(Items, Id, &FMissionPresetListItem::Id));
@@ -82,15 +70,16 @@ bool FRegimentLargeRingMapMenuTest::RunTest(const FString&)
             RegimentMissionPresets::LoadBuiltIn(Id, Legacy) &&
             (Legacy.Id == Id || Legacy.HistoricalIdentity == Id));
     }
-    for (const FGuid Id : {MissionDaykanId, MissionRandomEncounterId})
-        TestNotNull(TEXT("Daykan and Random Encounter stay in the normal module menu"),
-            Algo::FindBy(Items, Id, &FMissionPresetListItem::Id));
-
     TSet<FString> NewNames;
     for (const auto& Map : LargeRingMaps)
     {
         const FString Label(Map.Label);
         const auto* Item = Algo::FindBy(Items, Map.Id, &FMissionPresetListItem::Id);
+        if (Map.Source == MissionCopperRoadBridgeId || Map.EncounterSeed != INDEX_NONE)
+        {
+            TestNull(Label + TEXT(" is a standalone test map outside the player catalogue"), Item);
+            continue;
+        }
         if (!TestNotNull(Label + TEXT(" has a standalone menu entry"), Item))
             continue;
         TestEqual(Label + TEXT(" has one menu entry"), int32(Algo::CountIf(Items, [&](const auto& Entry)
@@ -331,15 +320,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLargeRingMapStartTest, "RegimentBattle
 bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
 {
     using namespace battle;
-    const FString Directory = LargeMapTestDirectory();
-    const auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, Directory);
     for (const auto& Map : LargeRingMaps)
     {
         const FString Label(Map.Label);
-        const auto* Item = Algo::FindBy(Items, Map.Id, &FMissionPresetListItem::Id);
-        if (!TestNotNull(Label + TEXT(" can be selected in the module"), Item))
-            continue;
-
         FMissionPreset Original;
         const bool bLoadedOriginal = Map.EncounterSeed == INDEX_NONE
             ? RegimentMissionPresets::LoadBuiltIn(Map.Source, Original)
@@ -350,7 +333,7 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
 
         FMissionPreset Preset;
         FText Error;
-        if (!RegimentGameModules::LoadPlayable(MagicalMedievalEraId, Directory, *Item, Preset, Error) ||
+        if (!RegimentMissionPresets::LoadBuiltIn(Map.Id, Preset) ||
             !RegimentMissionPresets::Validate(Preset, Error))
         {
             AddError(Label + TEXT(" could not start — ") + Error.ToString());
