@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "../src/Fortress.h"
 #include "JsonBindings.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
@@ -160,6 +161,86 @@ TEST_CASE("fortress.infantry approaches the only ladder around an exterior corne
     CHECK(order->type == OrderType::MoveTo);
     CHECK(order->pace == MovementPace::Run);
     CHECK(order->point.x < ladder.pose.position.x);
+}
+
+TEST_CASE("fortress.assault waves use a free ladder when the closer ladder already has a company") {
+    auto scenario = FortressTactics(false);
+    const auto &fort = *scenario.fortress;
+    const float west = fort.center.x - fort.half_width;
+    const RegimentId leader{11}, following{22};
+    AddCompany(scenario, leader.value, 1, {west - 17.f, -7.f, 0.f});
+    AddCompany(scenario, following.value, 1, {west - 20.f, -8.f, 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    world.siege_equipment.clear();
+    for (const float y : {-7.f, -15.f}) {
+        auto &ladder = world.siege_equipment.emplace_back();
+        ladder.kind = SiegeEquipmentKind::Ladder;
+        ladder.phase = SiegeEquipmentPhase::Emplaced;
+        ladder.pose = {{west - 3.f, y, 0.f}, 0.f};
+        ladder.siege_segment = SiegeSegmentAt(world, {west, y, fort.walk_height});
+        REQUIRE(SiegeSegmentIntact(world, ladder.siege_segment));
+    }
+    auto &front = *FindRegiment(world, leader);
+    front.siege_assault_release = 0;
+    FindRegiment(world, following)->siege_assault_release = 0;
+    world.tick = 100;
+    const Vec3 reserved = {west - 7.f, -7.f, 0.f};
+    front.order = Order{.recipient = leader, .type = OrderType::MoveTo, .priority = SiegeAssaultPriority,
+        .point = reserved, .status = OrderStatus::Active, .pace = MovementPace::Run, .facing = 0.f};
+    SUBCASE("the lead company is still on its way") {}
+    SUBCASE("the lead company is already waiting to board") {
+        front.order->status = OrderStatus::Completed;
+        front.pose.position = reserved;
+        for (const auto id : front.units)
+            FindUnit(world, id)->pose.position = reserved;
+    }
+
+    const GridNavigationService nav(world.scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    PlanFortressAssault(world, nav);
+    const auto order = std::ranges::find(world.pending_orders, following, &Order::recipient);
+    REQUIRE(order != world.pending_orders.end());
+    CHECK(order->type == OrderType::MoveTo);
+    CHECK(order->pace == MovementPace::Run);
+    CHECK(order->point.y < -12.f);
+    CHECK(front.order->point == reserved);
+    CHECK(std::ranges::find(world.pending_orders, leader, &Order::recipient) == world.pending_orders.end());
+}
+
+TEST_CASE("fortress.a_company_at_a_generic_tower_post_can_move_to_an_open_ladder") {
+    auto scenario = FortressTactics(true);
+    const auto &fort = *scenario.fortress;
+    const float scale = fort.wall_half_thickness / .8f;
+    const float west = -50.f * scale;
+    const RegimentId company_id{11};
+    const Vec3 old_post{west - 8.f, -28.f * scale, 0.f};
+    AddCompany(scenario, company_id.value, 1, old_post);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &company = *FindRegiment(world, company_id);
+    company.siege_assault_release = 0;
+    company.order = Order{.recipient = company_id, .type = OrderType::MoveTo, .priority = SiegeAssaultPriority,
+        .point = old_post, .status = OrderStatus::Completed, .pace = MovementPace::Run, .facing = 0.f};
+    auto &tower = world.siege_towers.emplace_back();
+    tower.phase = SiegeTowerPhase::Deployed;
+    tower.pose = {{west - 2.f, old_post.y, 0.f}, 0.f};
+    tower.remaining_hits = 10;
+    auto &ladder = world.siege_equipment.emplace_back();
+    ladder.kind = SiegeEquipmentKind::Ladder;
+    ladder.phase = SiegeEquipmentPhase::Emplaced;
+    ladder.pose = {{west - 3.f, -36.f * scale, 0.f}, 0.f};
+    ladder.outer_landing = Vec3{west, ladder.pose.position.y, fort.walk_height};
+    world.tick = 100;
+
+    const GridNavigationService nav(world.scenario.obstacles, 1.f, 361, 261, {-180.f, -130.f, 0.f});
+    PlanFortressAssault(world, nav);
+    UpdateOfficers(world, nav);
+    REQUIRE(company.order);
+    CHECK(company.order->type == OrderType::MoveTo);
+    CHECK(company.order->pace == MovementPace::Run);
+    CHECK(company.order->point.y < old_post.y - 3.f);
 }
 
 TEST_CASE("fortress.spent archers yield a firing post to supplied bowmen") {

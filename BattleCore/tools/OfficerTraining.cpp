@@ -21,6 +21,7 @@ namespace c = battle::command;
 namespace {
 constexpr c::NodeId Group{10};
 constexpr c::NodeId Wing{12};
+constexpr c::NodeId Lead{11};
 constexpr RegimentId LeadRegiment{1};
 constexpr RegimentId Primary{2};
 constexpr RegimentId WingRegiment{3};
@@ -465,7 +466,7 @@ Scenario Setup(const Job &job) {
     group.children = {{11}, Wing};
     setup.hierarchy.nodes.push_back(group);
     for (const auto &[node_id, regiment, commander] :
-         {std::tuple{c::NodeId{11}, LeadRegiment, OfficerId{1}},
+         {std::tuple{Lead, LeadRegiment, OfficerId{1}},
           std::tuple{Wing, WingRegiment, OfficerId{2}}}) {
         c::CommandNode child;
         child.id = node_id;
@@ -520,6 +521,7 @@ struct Probe final : c::ITacticalEvaluator {
     mutable std::optional<Decision> decision;
     bool capture{};
     std::optional<c::TaskKind> force;
+    c::NodeId force_recipient{};
     Tick until{};
     const c::GroupPolicy *model{};
 
@@ -534,7 +536,8 @@ struct Probe final : c::ITacticalEvaluator {
                         {request.features.begin(), request.features.end()}};
         if (model)
             return model->Evaluate(request);
-        if (force && request.tick < until) {
+        if (force && request.tick < until && !request.options.empty() &&
+            request.options.front().recipient == force_recipient) {
             std::vector<c::ActionScore> scores;
             for (uint32_t i = 0; i < request.options.size(); ++i)
                 scores.push_back({i, request.options[i].action == force ? 1.f : 0.f, {}});
@@ -543,17 +546,18 @@ struct Probe final : c::ITacticalEvaluator {
         return {};
     }
 };
-const c::CommandTask *WingTask(const World &world) {
+const c::CommandTask *TaskFor(const World &world, c::NodeId recipient) {
     const auto &tasks = world.command_state->nodes.front().sent_tasks;
     auto task = std::find_if(tasks.begin(), tasks.end(),
-                             [](const auto &candidate) { return candidate.recipient == Wing; });
+                             [&](const auto &candidate) { return candidate.recipient == recipient; });
     return task == tasks.end() ? nullptr : &*task;
 }
 struct Orders {
+    c::NodeId recipient{Wing};
     c::TaskId last{};
     unsigned issued{}, changes{};
     void Observe(const World &world) {
-        if (const auto *task = WingTask(world); task && task->id != last) {
+        if (const auto *task = TaskFor(world, recipient); task && task->id != last) {
             changes += bool(last);
             ++issued;
             last = task->id;
@@ -576,8 +580,9 @@ unsigned Count(const World &world, RegimentId id) {
 }
 Outcome Measure(const World &before, const World &after, const Orders &orders) {
     const auto lost = [&](RegimentId id) { return Count(before, id) - Count(after, id); };
-    const unsigned primary = lost(Primary), wing = lost(WingRegiment);
-    const unsigned blue = lost(LeadRegiment) + wing;
+    const unsigned primary = lost(Primary);
+    const unsigned wing = lost(orders.recipient == Wing ? WingRegiment : LeadRegiment);
+    const unsigned blue = lost(LeadRegiment) + lost(WingRegiment);
     const unsigned red = primary + lost(Alternate);
     const auto &task = after.scenario.command_setup->missions.front();
     const auto *enemy = FindRegiment(after, Primary);
@@ -687,9 +692,11 @@ JobOutput Simulate(const Job &job, const c::GroupPolicy *model, bool evaluate) {
                 Probe intervention;
                 if (index != decision.baseline)
                     intervention.force = option.action;
+                intervention.force_recipient = option.recipient;
                 intervention.until = before.tick + InterventionTicks;
-                Orders orders;
-                orders.last = WingTask(before) ? WingTask(before)->id : c::TaskId{};
+                Orders orders{.recipient = option.recipient};
+                if (const auto *prior = TaskFor(before, option.recipient))
+                    orders.last = prior->id;
                 const auto end = historical ? std::min(episode_ticks, before.tick + rollout_ticks)
                                             : before.tick + rollout_ticks;
                 while (rollout.tick < end && rollout.outcome == BattleOutcome::Running) {
@@ -697,7 +704,7 @@ JobOutput Simulate(const Job &job, const c::GroupPolicy *model, bool evaluate) {
                             intervention.force && rollout.tick < intervention.until ? &intervention
                                                                                     : nullptr);
                     if (rollout.tick == before.tick + 1) {
-                        const auto *executed = WingTask(rollout);
+                        const auto *executed = TaskFor(rollout, option.recipient);
                         if (!executed || executed->action != option.action)
                             throw std::runtime_error(
                                 "Counterfactual did not execute its first assignment.");
@@ -705,7 +712,7 @@ JobOutput Simulate(const Job &job, const c::GroupPolicy *model, bool evaluate) {
                     orders.Observe(rollout);
                 }
                 identity(rows);
-                rows << ',' << decision.tick << ',' << Group.value << ',' << Wing.value << ','
+                rows << ',' << decision.tick << ',' << Group.value << ',' << option.recipient.value << ','
                      << ActionName(decision.options[decision.baseline].action) << ','
                      << ActionName(option.action) << ',' << decision.options.size();
                 LocalFeatures(rows, option, Row(decision, index));
@@ -730,7 +737,7 @@ JobOutput Simulate(const Job &job, const c::GroupPolicy *model, bool evaluate) {
                 orders.Observe(world);
                 if (probe.decision) {
                     const auto &decision = *probe.decision;
-                    const auto *task = WingTask(world);
+                    const auto *task = TaskFor(world, decision.options[decision.baseline].recipient);
                     if (!task)
                         throw std::runtime_error("Missing selected second-regiment task.");
                     const auto baseline = decision.options[decision.baseline].action;
@@ -740,7 +747,7 @@ JobOutput Simulate(const Job &job, const c::GroupPolicy *model, bool evaluate) {
                         const auto &option = decision.options[index];
                         identity(trace);
                         trace << ',' << entry.first << ',' << decision.tick << ',' << Group.value
-                              << ',' << Wing.value << ',' << ActionName(baseline) << ','
+                              << ',' << option.recipient.value << ',' << ActionName(baseline) << ','
                               << ActionName(task->action) << ',' << ActionName(option.action) << ','
                               << (task->action == option.action);
                         LocalFeatures(trace, option, Row(decision, index));
@@ -800,7 +807,8 @@ struct CommitmentProbe final : c::ITacticalEvaluator {
                 request.baseline_option != forced_decision->baseline)
                 throw std::runtime_error("Counterfactual options changed after copying the same world.");
             chosen = forced_index;
-        } else if (request.tick < retain_until) {
+        } else if (forced_decision && request.tick < retain_until && !request.options.empty() &&
+                   request.options.front().recipient == forced_decision->options[forced_index].recipient) {
             // Keep receives a score only when the runtime still presents it as feasible.
             const auto keep = std::ranges::find(request.options, true,
                                                 &c::TacticalOption::keep_current_order);
@@ -831,17 +839,17 @@ struct CommitmentProbe final : c::ITacticalEvaluator {
     }
 };
 
-struct WingOrderMetrics {
+struct AssignmentMetrics {
     Orders counts;
     unsigned meaningful_changes{}, early_changes{}, emergency_changes{};
     std::optional<c::CommandTask> assignment;
     bool began{};
 
     void Observe(const World &world) {
-        const auto *task = WingTask(world);
-        const auto *regiment = FindRegiment(world, WingRegiment);
+        const auto *task = TaskFor(world, counts.recipient);
+        const auto *regiment = FindRegiment(world, counts.recipient == Wing ? WingRegiment : LeadRegiment);
         const auto &nodes = world.command_state->nodes;
-        const auto receiver = std::ranges::find(nodes, Wing, &c::NodeRuntime::node);
+        const auto receiver = std::ranges::find(nodes, counts.recipient, &c::NodeRuntime::node);
         if (assignment && regiment && receiver != nodes.end()) {
             const auto delivered = std::ranges::find(receiver->orders, assignment->id,
                                                       &c::CommandTask::id);
@@ -874,20 +882,20 @@ constexpr std::string_view CommitmentOutcomeHeader =
     ",meaningful_order_changes,early_order_changes,emergency_order_changes";
 
 void OutputCommitment(std::ostream &out, const World &before, const World &after,
-                      const WingOrderMetrics &orders) {
+                      const AssignmentMetrics &orders) {
     Output(out, Measure(before, after, orders.counts), orders.counts);
     out << ',' << orders.meaningful_changes << ',' << orders.early_changes << ','
         << orders.emergency_changes << '\n';
 }
 
-c::TaskId PreviousWingTask(const World &world) {
-    if (const auto *previous = WingTask(world))
+c::TaskId AssignmentId(const World &world, c::NodeId recipient) {
+    if (const auto *previous = TaskFor(world, recipient))
         return previous->id;
     return {};
 }
 
 void VerifyChoice(const World &world, const c::TacticalOption &option, c::TaskId previous) {
-    const auto *task = WingTask(world);
+    const auto *task = TaskFor(world, option.recipient);
     if (!task || (option.keep_current_order
                       ? !previous || task->id != previous
                       : task->action != option.action ||
@@ -931,24 +939,26 @@ JobOutput SimulateCommitment(const Job &job, const c::GroupPolicy *model, bool e
             if (!recorder.decision)
                 continue;
             const auto &decision = *recorder.decision;
-            const auto previous = PreviousWingTask(before);
-            VerifyChoice(world, decision.options[recorder.chosen], previous);
+            const auto &selected = decision.options[recorder.chosen];
+            VerifyChoice(world, selected, AssignmentId(before, selected.recipient));
             for (size_t index = 0; index < decision.options.size(); ++index) {
                 const auto &option = decision.options[index];
+                const auto previous = AssignmentId(before, option.recipient);
                 auto rollout = before;
                 CommitmentProbe intervention;
                 intervention.capture = false;
                 intervention.forced_decision = &decision;
                 intervention.forced_index = index;
                 intervention.retain_until = before.tick + CounterfactualKeepTicks;
-                WingOrderMetrics orders;
+                AssignmentMetrics orders;
+                orders.counts.recipient = option.recipient;
                 orders.Observe(rollout);
                 orders.counts.issued = 0;
                 const auto end = std::min(CommitmentEpisodeTicks, before.tick + CommitmentRolloutTicks);
                 const auto &before_messages = before.command_state->communications.messages;
                 const auto prior_message_count = std::ranges::count_if(before_messages, [&](const auto &msg) {
                     const auto *task = std::get_if<c::CommandTask>(&msg.payload);
-                    return task && task->recipient == Wing && task->id == previous;
+                    return task && task->recipient == option.recipient && task->id == previous;
                 });
                 Advance(rollout, nav, &intervention, true);
                 VerifyChoice(rollout, option, previous);
@@ -956,7 +966,7 @@ JobOutput SimulateCommitment(const Job &job, const c::GroupPolicy *model, bool e
                     const auto &messages = rollout.command_state->communications.messages;
                     const auto message_count = std::ranges::count_if(messages, [&](const auto &msg) {
                         const auto *task = std::get_if<c::CommandTask>(&msg.payload);
-                        return task && task->recipient == Wing && task->id == previous;
+                        return task && task->recipient == option.recipient && task->id == previous;
                     });
                     if (message_count > prior_message_count)
                         throw std::runtime_error("Keep resent the current assignment.");
@@ -968,7 +978,7 @@ JobOutput SimulateCommitment(const Job &job, const c::GroupPolicy *model, bool e
                     orders.Observe(rollout);
                 }
                 identity(rows);
-                rows << ',' << decision.tick << ',' << Group.value << ',' << Wing.value << ','
+                rows << ',' << decision.tick << ',' << Group.value << ',' << option.recipient.value << ','
                      << ActionName(decision.options[decision.baseline]) << ',' << ActionName(option) << ','
                      << decision.options.size() << ',' << (model ? "trained" : "held");
                 LocalFeatures(rows, option, Row(decision, index, c::GroupPolicyCommitmentFeatureNames.size()));
@@ -983,7 +993,7 @@ JobOutput SimulateCommitment(const Job &job, const c::GroupPolicy *model, bool e
     for (const auto policy : {"fsm", "held", "trained"}) {
         const bool committed = std::string_view(policy) != "fsm";
         auto world = initial;
-        WingOrderMetrics orders;
+        AssignmentMetrics orders;
         CommitmentProbe probe;
         if (std::string_view(policy) == "trained")
             probe.model = model;
@@ -992,26 +1002,29 @@ JobOutput SimulateCommitment(const Job &job, const c::GroupPolicy *model, bool e
         unsigned decisions = 0, overrides = 0;
         while (world.tick < CommitmentEpisodeTicks && world.outcome == BattleOutcome::Running) {
             probe.decision.reset();
-            const auto previous = PreviousWingTask(world);
+            const auto previous_lead = AssignmentId(world, Lead);
+            const auto previous_wing = AssignmentId(world, Wing);
             Advance(world, nav, &probe, committed);
             orders.Observe(world);
             if (!probe.decision)
                 continue;
             const auto &decision = *probe.decision;
-            VerifyChoice(world, decision.options[probe.chosen], previous);
+            const auto &selected = decision.options[probe.chosen];
+            const auto previous = selected.recipient == Wing ? previous_wing : previous_lead;
+            VerifyChoice(world, selected, previous);
             ++decisions;
             overrides += probe.chosen != decision.baseline;
             for (size_t index = 0; index < decision.options.size(); ++index) {
                 const auto &option = decision.options[index];
                 identity(trace);
                 trace << ',' << policy << ',' << decision.tick << ',' << Group.value << ','
-                      << Wing.value << ',' << ActionName(decision.options[decision.baseline]) << ','
+                      << option.recipient.value << ',' << ActionName(decision.options[decision.baseline]) << ','
                       << ActionName(decision.options[probe.chosen]) << ',' << ActionName(option) << ','
                       << (probe.chosen == index);
                 LocalFeatures(trace, option, Row(decision, index, feature_count));
                 for (auto column = feature_count; column < c::GroupPolicyCommitmentFeatureNames.size(); ++column)
                     trace << ",0";
-                trace << ',' << previous.value << ',' << PreviousWingTask(world).value << '\n';
+                trace << ',' << previous.value << ',' << AssignmentId(world, option.recipient).value << '\n';
             }
         }
         auto uninstrumented = initial;

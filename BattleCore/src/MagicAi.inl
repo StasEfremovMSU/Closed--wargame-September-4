@@ -118,10 +118,14 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
         if (command.spell == SpellKind::Ward)
             return 16.f * (1.f - regiment->cohesion) + 10.f * (1.f - regiment->morale);
         if (command.spell == SpellKind::Mend) {
-            float wounded = 0.f;
-            for (auto id : regiment->units)
-                wounded += MissingHealth(w, *FindUnit(w, id)) > 0.001f;
-            return 5.f * std::min(wounded, 5.f);
+            float recovered = 0.f;
+            for (const auto id : regiment->units) {
+                const auto *unit = FindUnit(w, id);
+                const auto *original = OriginalUnit(w, id);
+                if (unit->alive && original && original->health > 0.f)
+                    recovered += std::clamp(1.f - unit->health / original->health, 0.f, MendRecoveryFraction);
+            }
+            return 5.f * std::min(recovered / MendRecoveryFraction, 5.f);
         }
         return 0.f;
     }
@@ -233,7 +237,19 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
                    Distance(point, unit.pose.position) < margin;
         }))
         return 0.f;
-    return book.action == BookAction::Forest ? 12.f : 17.f;
+    if (book.action == BookAction::Forest)
+        return 12.f;
+    if (book.action == BookAction::Barrier && book.spell != SpellKind::BookFireWall)
+        return 17.f;
+
+    // The target marker can outlive a compact formation. Count figures that
+    // are actually in the spell's footprint, using the same area as resolution.
+    const auto caught = [&](const UnitState &unit) {
+        return unit.alive && BookGroundArea(book, point, unit.pose.position);
+    };
+    const auto affected = threat.hero ? std::ptrdiff_t(caught(*threat.hero)) :
+        std::ranges::count_if(threat.regiment->units, [&](UnitId id) { return caught(*FindUnit(w, id)); });
+    return affected ? 17.f + 2.5f * float(std::min<std::ptrdiff_t>(affected - 1, 5)) : 0.f;
 }
 
 std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caster, bool grave_attack = false) {

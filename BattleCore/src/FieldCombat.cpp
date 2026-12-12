@@ -95,23 +95,33 @@ void UpdateBrace(World &world, RegimentState &regiment) {
 }
 
 void UpdatePursuit(World &world, RegimentState &regiment) {
-    const bool authorized = regiment.order && regiment.order->status == OrderStatus::Active &&
-                            regiment.order->type == OrderType::Pursue;
+    const auto *order = regiment.order ? &*regiment.order : nullptr;
+    const bool authorized = order && order->status == OrderStatus::Active && order->type == OrderType::Pursue;
+    const bool player_assignment = order && order->player_direct &&
+        (order->status == OrderStatus::Active || (order->status == OrderStatus::Completed &&
+            (order->type == OrderType::MoveTo || order->type == OrderType::FallBack)));
     if (regiment.units.empty() || regiment.panic || regiment.disordered ||
-        (!authorized && IsFireDesignation(regiment.fire_directive.mode)) ||
-        (!IsAttacking(regiment.ai_action) && !regiment.pursuit_target)) {
+        (player_assignment && !authorized) ||
+        (!authorized && (IsFireDesignation(regiment.fire_directive.mode) ||
+                         (!IsAttacking(regiment.ai_action) && !regiment.pursuit_target)))) {
         regiment.pursuit_target = {};
         return;
     }
-    const auto target_id = authorized && regiment.ai_action == OrderType::Pursue ? regiment.ai_target :
-        regiment.pursuit_target ? regiment.pursuit_target : regiment.melee_opponent;
+    RegimentId target_id = regiment.pursuit_target ? regiment.pursuit_target : regiment.melee_opponent;
+    if (authorized) {
+        target_id = order->target_regiment;
+        if (order->target_unit) {
+            const auto *unit = FindUnit(world, order->target_unit);
+            target_id = unit && unit->alive ? unit->regiment : RegimentId{};
+        }
+    }
     const auto *target = FindRegiment(world, target_id);
-    if (!target || !target->panic || target->units.empty() ||
+    if (!target || target->team == regiment.team || !target->panic || target->units.empty() ||
         (regiment.melee_engaged && regiment.melee_opponent != target->id)) {
         regiment.pursuit_target = {};
         return;
     }
-    if (authorized && regiment.ai_action == OrderType::Pursue && regiment.ai_target == target->id) {
+    if (authorized) {
         regiment.pursuit_target = target->id;
         return;
     }

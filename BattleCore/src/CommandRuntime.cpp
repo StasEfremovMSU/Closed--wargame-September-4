@@ -1736,8 +1736,26 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             };
             if (auto staff = detail::ThinkStaffGroup(world, navigation, context))
                 decision = {StubStatus::Ready, std::move(staff), "Player staff directive."};
-            else
-                decision = GroupBrain{}.Think(context);
+            else {
+                std::vector<NodeId> player_regiments;
+                const auto *controlled = FindUnit(world, world.controlled);
+                for (const auto &child : children) {
+                    const auto *regiment = regiment_of(child.id);
+                    if (!regiment)
+                        continue;
+                    const auto assigned = regiment->order && regiment->order->player_direct &&
+                        (regiment->order->status == OrderStatus::Active ||
+                         regiment->order->status == OrderStatus::Completed);
+                    const auto pending = std::ranges::any_of(world.pending_orders, [&](const auto &order) {
+                        return order.recipient == regiment->id && order.player_direct &&
+                               order.status == OrderStatus::Pending;
+                    });
+                    if (assigned || pending || regiment->following_officer ||
+                        (controlled && controlled->alive && controlled->regiment == regiment->id))
+                        player_regiments.push_back(child.id);
+                }
+                decision = detail::ThinkGroup(context, player_regiments);
+            }
             break;
         }
         case Level::Regiment:

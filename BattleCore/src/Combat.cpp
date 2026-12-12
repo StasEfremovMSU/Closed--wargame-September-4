@@ -502,6 +502,8 @@ unsigned BallistaRangeBand(float distance) {
     return distance <= 10.f * ProjectileRangeScale ? 0 : distance <= 20.f * ProjectileRangeScale ? 1 : 2;
 }
 
+constexpr float SmokeAccuracy = .55f;
+
 float RangedHitChance(const World &world, const UnitState &shooter, const UnitState &target,
                       const RangedAim &aim, float distance, float range, bool aimed_fire) {
     if (shooter.archer_skill <= 0.f)
@@ -538,7 +540,7 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     if (aimed_fire) {
         accuracy = std::max(0.f, accuracy + .1f * aim.cover_modifier);
         if (SmokeObscures(world, shooter.pose.position, target.pose.position))
-            accuracy *= .55f;
+            accuracy *= SmokeAccuracy;
     }
     const float fall = shooter.pose.position.z - target.pose.position.z;
     if (!world.siege_segments.empty() && fall < -1.f) {
@@ -1191,7 +1193,7 @@ class TacticalArchery {
             }
         }
 
-        // A safe shot is preferred. Within either class, honor orders, then range and ID.
+        // Prefer a safe shot and respect target orders before comparing firing opportunities.
         RangedAim result;
         bool impossible = false;
         TargetRank best;
@@ -1207,6 +1209,8 @@ class TacticalArchery {
         // keeps its heading while an archer on the gallery turns to a clear target.
         const bool can_pivot = tower_archer || DaykanWallPostCanPivot(world_, shooter, regiment);
         const bool tactical_contact = world_.scenario.rules.local_melee || world_.scenario.rules.regiment_tactics;
+        const bool prefer_clear_aim = world_.scenario.rules.regiment_tactics && !directed &&
+            !IsSiegeEngine(shooter.platform) && !world_.smoke.empty();
         if (field_gun)
             artillery_targets_.clear();
         // World units are ID-sorted, so dense payload order preserves target and blocker ties.
@@ -1251,7 +1255,8 @@ class TacticalArchery {
             if (!can_pivot && outside_arc && !obstruction)
                 continue;
             const float distance = ground_distance;
-            if (distance > RangeAt(shooter, target, discipline))
+            const float target_range = RangeAt(shooter, target, discipline);
+            if (distance > target_range)
                 continue;
             target_in_range = true;
             if (outside_arc && !can_pivot) {
@@ -1266,7 +1271,7 @@ class TacticalArchery {
             const int priority = target.id == ordered_unit ? 0 :
                                  ordered_regiment && target.regiment == ordered_regiment ? 1 :
                                  preferred_target ? 2 : 3;
-            const auto rank = TargetRank{InContact(target), priority, distance, index};
+            auto rank = TargetRank{InContact(target), priority, distance, index};
             if (field_gun) {
                 if (!tactical_contact || !std::get<0>(rank))
                     artillery_targets_.push_back(rank);
@@ -1274,6 +1279,14 @@ class TacticalArchery {
             }
             if (result.target && rank >= best)
                 continue;
+            // To compare shots at a glance, treat smoke as the extra distance
+            // that would produce the same loss of accuracy. Test only shots
+            // that could displace the current choice even without smoke.
+            if (prefer_clear_aim && priority != 0 && SmokeObscures(world_, shooter.pose.position, target.pose.position)) {
+                std::get<2>(rank) = std::lerp(target_range, distance, SmokeAccuracy);
+                if (result.target && rank >= best)
+                    continue;
+            }
             const auto aim = AimAt(shooter, target, team, discipline, frontage_cache, directed,
                                    designation.mode == RegimentFireMode::TargetScreen, obstruction);
             impossible |= aim.impossible;

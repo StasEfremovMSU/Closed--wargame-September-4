@@ -51,12 +51,37 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
         return finish();
     }
     if (!p.task) {
-        if (auto *target = Contact(c); target && AttackWorthwhile(c, *target)) {
+        const KnownContact *target = nullptr;
+        const KnownContact *incumbent = nullptr;
+        float best_opportunity = 0.f;
+        const auto own = c.situation->own;
+        for (const auto &contact : c.situation->contacts) {
+            if (contact.source != ObservationSource::Direct || !KnownEnemy(c, contact))
+                continue;
+            if (p.memory.state == FsmState::Attacking && contact.regiment == p.memory.target) {
+                incumbent = &contact;
+                continue;
+            }
+            const float distance = Distance(own.pose.position, contact.estimated_pose.position);
+            const float strength = contact.estimated_strength.value_or(float(own.living));
+            const float opportunity = contact.confidence / (std::max(1.f, strength) *
+                                                               (1.f + distance / 25.f));
+            if ((opportunity > best_opportunity ||
+                 (opportunity == best_opportunity && target && contact.regiment < target->regiment)) &&
+                AttackWorthwhile(c, contact)) {
+                best_opportunity = opportunity;
+                target = &contact;
+            }
+        }
+        if (incumbent && AttackWorthwhile(c, *incumbent))
+            target = incumbent;
+        if (target) {
             state = FsmState::Attacking;
             option.action = TaskKind::Attack;
             option.target_regiment = target->regiment;
-            option.destination = target->estimated_pose.position;
-            reason = "Authorized local opportunity.";
+            option.destination = target == incumbent ? p.memory.goal : target->estimated_pose.position;
+            reason = target == incumbent ? "Maintain the current local attack."
+                                         : "Attack a viable observed enemy.";
         }
         return finish();
     }

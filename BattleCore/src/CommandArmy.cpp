@@ -23,12 +23,8 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
     });
     const bool commands_groups = std::any_of(children.begin(), children.end(),
         [](auto child) { return child->level == Level::Group; });
-    auto previous_assignment = [&](NodeId id) -> const CommandTask * {
-        const auto found = std::find_if(c.previous_subordinate_tasks.begin(),
-            c.previous_subordinate_tasks.end(), [&](const auto &task) {
-                return task.recipient == id && task.parent_task == p.memory.active_task;
-            });
-        return found == c.previous_subordinate_tasks.end() ? nullptr : &*found;
+    const auto previous_assignment = [&](NodeId child) {
+        return LiveAssignment(c, p.memory.active_task, child);
     };
 
     TaskKind action = p.task ? p.task->action : TaskKind::HoldArea;
@@ -55,43 +51,30 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
         p.task->authority.may_pursue;
     const bool search_for_contact = area_attack && !target;
 
-    bool threatened = c.situation->own.initial &&
-                      double(c.situation->own.living) <= double(c.situation->own.initial) * .75;
-    const CommandNode *supported = nullptr;
+    const bool losses = c.situation->own.initial &&
+        double(c.situation->own.living) <= double(c.situation->own.initial) * .75;
+    struct SupportNeed {
+        const CommandNode *sector;
+        bool panic;
+        std::optional<Tick> request;
+    };
+    std::vector<SupportNeed> support_needs;
     for (const auto *child : children) {
-        if (status_of(child->id).panic && child->sector_role != SectorRole::Reserve) {
-            threatened = true;
-            if (!supported)
-                supported = child;
-        } else if (status_of(child->id).panic) {
-            threatened = true;
-        }
+        if (child->sector_role == SectorRole::Reserve)
+            continue;
+        const bool panic = status_of(child->id).panic;
+        const auto request = RecentSupportRequest(c, child->id, previous_assignment(child->id));
+        if (losses || panic || request)
+            support_needs.push_back({child, panic, request});
     }
-    if (!supported) {
-        Tick request_tick = 0;
-        for (const auto &report : c.reports) {
-            if (report.kind != ReportKind::NeedSupport || report.recipient != c.node->id ||
-                report.observed_tick > c.tick)
-                continue;
-            const auto sender = std::ranges::find_if(children, [&](const CommandNode *child) {
-                return child->id == report.sender && child->sector_role != SectorRole::Reserve;
-            });
-            if (sender == children.end())
-                continue;
-            if (!supported || report.observed_tick > request_tick ||
-                (report.observed_tick == request_tick && report.sender < supported->id)) {
-                supported = *sender;
-                request_tick = report.observed_tick;
-            }
-            threatened = true;
-        }
-    }
-    if (!supported)
-        for (const auto *child : children)
-            if (child->sector_role != SectorRole::Reserve) {
-                supported = child;
-                break;
-            }
+    std::sort(support_needs.begin(), support_needs.end(), [](const auto &a, const auto &b) {
+        if (std::tie(a.panic, a.request) != std::tie(b.panic, b.request))
+            return std::tie(a.panic, a.request) > std::tie(b.panic, b.request);
+        return a.sector->id < b.sector->id;
+    });
+    const bool can_release = !support_needs.empty() && action != TaskKind::Reserve &&
+        (!p.task || p.task->priority < PlayerOrderPriority ||
+         p.task->authority.initiative != InitiativePolicy::AwaitOrders);
 
     FsmState state = FsmState::Holding;
     TaskStatus task_status = TaskStatus::Active;
@@ -166,7 +149,7 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
             break;
         }
     }
-    if (threatened && state != FsmState::Withdrawing && state != FsmState::Failed &&
+    if (can_release && state != FsmState::Withdrawing && state != FsmState::Failed &&
         state != FsmState::Complete && state != FsmState::Regrouping) {
         state = FsmState::Supporting;
         reason = "Release the army reserve to support a threatened sector.";
@@ -230,7 +213,7 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
     Vec3 direction = option.destination - c.situation->own.pose.position;
     float yaw =
         Length(direction) > 0 ? std::atan2(direction.y, direction.x) : c.situation->own.pose.yaw;
-    const bool release_reserve = state == FsmState::Supporting;
+    const bool release_reserve = state == FsmState::Supporting && can_release;
     const bool searching = search_for_contact && action == TaskKind::MoveToArea;
     const bool meeting_probe = searching && c.meeting_engagement && IsAutomaticAreaAttack(*p.task);
     // Keep the search on the mission axis even when a local detour turns the formation.
@@ -304,6 +287,7 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
         TaskKind child_action = action;
         Vec3 goal = option.destination;
         RegimentId target_id = option.target_regiment;
+        NodeId support_command;
         if (task_status == TaskStatus::Failed || task_status == TaskStatus::Cancelled) {
             child_action = TaskKind::HoldArea;
             goal = child_status.pose.position;
@@ -316,25 +300,36 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
             child_action = TaskKind::Rally;
             goal = c.situation->rally_point;
             target_id = {};
-        } else if (child->sector_role == SectorRole::Reserve && !release_reserve) {
+        } else if (child->sector_role == SectorRole::Reserve) {
+            const auto *old = previous_assignment(child->id);
             child_action = TaskKind::Reserve;
-            goal = child_status.pose.position;
+            goal = old && old->action == child_action ? old->intent.objective_position
+                                                       : child_status.pose.position;
             target_id = {};
-        } else if (child->sector_role == SectorRole::Reserve && supported) {
-            // A released reserve serves the threatened sector, even during a coordinated attack.
-            child_action = TaskKind::Support;
-            goal = status_of(supported->id).pose.position;
-            target_id = {};
-            if (target && c.choose_group_support && child->level == Level::Group &&
-                supported->level == Level::Group) {
-                const auto *old = previous_assignment(child->id);
-                if (old && old->action == TaskKind::Support && old->intent.target_command == supported->id) {
+            if (release_reserve) {
+                const auto committed = old && old->action == TaskKind::Support ?
+                    std::ranges::find_if(support_needs, [&](const auto &need) {
+                        return need.sector->id == old->intent.target_command &&
+                            (need.panic || !support_needs.front().panic);
+                    }) : support_needs.end();
+                if (committed != support_needs.end()) {
+                    child_action = TaskKind::Support;
+                    support_command = committed->sector->id;
                     goal = old->intent.objective_position;
-                } else if (const auto staging = c.choose_group_support(child->id, supported->id, *target)) {
-                    goal = *staging;
                 } else {
-                    child_action = TaskKind::Reserve;
-                    goal = child_status.pose.position;
+                    for (const auto &need : support_needs) {
+                        const auto supported = need.sector->id;
+                        const auto staging = target && c.choose_group_support && child->level == Level::Group &&
+                            need.sector->level == Level::Group ?
+                            c.choose_group_support(child->id, supported, *target) :
+                            std::optional{status_of(supported).pose.position};
+                        if (!staging)
+                            continue;
+                        child_action = TaskKind::Support;
+                        support_command = supported;
+                        goal = *staging;
+                        break;
+                    }
                 }
             }
         } else if (searching && child->level == Level::Group) {
@@ -481,8 +476,13 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
             if (const auto *old = previous_assignment(child->id); old && old->action == child_action)
                 goal = old->intent.objective_position;
         auto task = ChildTask(c, p, *child, child_action, goal, target_id);
-        if (child_action == TaskKind::Support && supported)
-            task.intent.target_command = supported->id;
+        if (child_action == TaskKind::Support) {
+            task.intent.target_command = support_command;
+            if (!support_command && p.task && p.task->action == TaskKind::Support) {
+                task.intent.target_command = p.task->intent.target_command;
+                task.intent.target_regiment = p.task->intent.target_regiment;
+            }
+        }
         out.subordinate_tasks.push_back(std::move(task));
     }
     if (center || (searching && !probe_issued)) {

@@ -15,6 +15,11 @@ struct Prepared {
     bool new_task{}, expired{};
 };
 StubResult<Prepared> Prepare(const BrainContext &, Level);
+const CommandTask *LiveAssignment(const BrainContext &, TaskId parent, NodeId child);
+std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
+                                         const CommandTask *assignment);
+bool KnownEnemy(const BrainContext &, const KnownContact &);
+StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments);
 const KnownContact *Contact(const BrainContext &, RegimentId = {}, bool enemy = true);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &);
 bool AttackWorthwhile(const BrainContext &, const KnownContact &);

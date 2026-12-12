@@ -164,6 +164,10 @@ WingChoice ScoreSecondRegiment(const BrainContext &context, const ChildStatus &l
 }
 } // namespace
 StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
+    return detail::ThinkGroup(c, {});
+}
+
+StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span<const NodeId> player_regiments) {
     using namespace detail;
     auto checked = Prepare(c, Level::Group);
     if (checked.status != StubStatus::Ready)
@@ -178,6 +182,9 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
         if (status_of(child.id).living)
             children.push_back(&child);
     std::sort(children.begin(), children.end(), [](auto a, auto b) { return a->id < b->id; });
+    const auto previous_assignment = [&](NodeId child) {
+        return LiveAssignment(c, p.memory.active_task, child);
+    };
     TacticalOption option;
     option.destination =
         p.task ? p.task->intent.objective_position : c.situation->own.pose.position;
@@ -207,9 +214,15 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
     const auto fire_support = [&](const CommandNode *child) {
         return line_maneuver && status_of(child->id).field_battery;
     };
+    const auto player_assigned = [&](const CommandNode *child) {
+        return line_maneuver && (!p.task || (p.task->priority < PlayerOrderPriority &&
+            !p.task->supersede_player_orders_through)) &&
+            std::ranges::find(player_regiments, child->id) != player_regiments.end();
+    };
     const auto select_lead = [&](bool require_commander) -> const CommandNode * {
         for (auto *child : children)
-            if (!fire_support(child) && child->sector_role != SectorRole::Reserve && !status_of(child->id).panic &&
+            if (!fire_support(child) && !player_assigned(child) &&
+                child->sector_role != SectorRole::Reserve && !status_of(child->id).panic &&
                 (!require_commander || child->commander))
                 return child;
         return nullptr;
@@ -218,12 +231,56 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
     if (!lead)
         lead = select_lead(false);
     if (!lead) {
-        const auto candidate = std::ranges::find_if_not(children, fire_support);
+        const auto candidate = std::ranges::find_if(children, [&](const auto *child) {
+            return !fire_support(child) && !player_assigned(child);
+        });
         if (candidate != children.end())
             lead = *candidate;
     }
     const auto planned_flank = p.task && action == TaskKind::Flank ? p.task->intent.flank_waypoint
                                                                  : std::nullopt;
+    if (lead && p.task && target && target->source == ObservationSource::Direct &&
+        (action == TaskKind::Attack || action == TaskKind::Exploit) &&
+        p.task->priority < PlayerOrderPriority && p.task->authority.may_pursue && c.can_approach &&
+        (p.task->authority.initiative == InitiativePolicy::WithinIntent ||
+         p.task->authority.initiative == InitiativePolicy::Free)) {
+        const auto eligible = [&](const CommandNode *child) {
+            return child->commander && child->sector_role != SectorRole::Reserve &&
+                !fire_support(child) && !player_assigned(child) && !status_of(child->id).panic;
+        };
+        const auto engaged = [&](const CommandNode *child) {
+            const auto &status = status_of(child->id);
+            return eligible(child) && status.melee_engaged && status.attack_target == target->regiment;
+        };
+        const auto pinned = std::ranges::find_if(children, engaged);
+        if (pinned != children.end()) {
+            lead = *pinned;
+        } else {
+            const auto prior_lead = std::ranges::find_if(children, [&](const auto *child) {
+                if (!eligible(child))
+                    return false;
+                const auto *old = previous_assignment(child->id);
+                return old && old->action == TaskKind::Attack &&
+                    old->intent.target_regiment == target->regiment;
+            });
+            if (prior_lead != children.end())
+                lead = *prior_lead;
+
+            const auto *assignment = prior_lead != children.end() ? previous_assignment(lead->id) : nullptr;
+            const auto observation = assignment && assignment->id && c.observe_order ?
+                c.observe_order(*assignment) : std::nullopt;
+            const auto alternative = [&](const auto *child) { return child != lead && eligible(child); };
+            const bool has_alternative = std::ranges::any_of(children, alternative);
+            if (has_alternative && (!observation || !observation->pending) &&
+                !c.can_approach(lead->id, *target)) {
+                const auto replacement = std::ranges::find_if(children, [&](const auto *child) {
+                    return alternative(child) && c.can_approach(child->id, *target);
+                });
+                if (replacement != children.end())
+                    lead = *replacement;
+            }
+        }
+    }
     float yaw = c.situation->own.pose.yaw;
     const bool can_regroup = p.task && (army_attack || p.task->authority.may_pursue);
     if (children.empty() || !c.node->commander || p.expired ||
@@ -241,6 +298,10 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
         attack = false;
         option.destination = c.situation->rally_point;
         reason = "Coordinate group withdrawal.";
+    } else if (attack && !lead && !player_regiments.empty()) {
+        action = TaskKind::HoldArea;
+        attack = false;
+        reason = "Wait for a regiment available to lead the attack.";
     } else if (!target && planned_flank && can_regroup) {
         state = FsmState::Attacking;
         option.target_regiment = p.task->intent.target_regiment;
@@ -287,7 +348,12 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
             (status_of(lead->id).attack_target == target->regiment ||
              Distance(status_of(lead->id).pose.position, target->estimated_pose.position) <=
                  AssemblyDistance);
-        const bool under_pressure = c.situation->own.living < c.situation->own.initial ||
+        const bool incoming_fire = c.situation->own.under_ranged_fire && p.task &&
+            p.task->authority.may_pursue && target->source == ObservationSource::Direct &&
+            (p.task->authority.initiative == InitiativePolicy::WithinIntent ||
+             p.task->authority.initiative == InitiativePolicy::Free);
+        const bool under_pressure = incoming_fire ||
+            c.situation->own.living < c.situation->own.initial ||
             std::any_of(c.situation->threats.begin(), c.situation->threats.end(),
                         [](const auto &threat) { return threat.under_ranged_fire; });
         const bool executing = planned_flank || lead_was_committed || under_pressure ||
@@ -306,6 +372,7 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
                  : planned_flank ? "Advance along the assigned flank."
                  : p.memory.state == FsmState::Regrouping
                      ? "Contact restored. Resume the attack."
+                     : incoming_fire ? "Attack the observed enemy instead of assembling under fire."
                      : executing ? "Lead regiment attacks with coordinated support."
                                  : "Deploy regiments before joint attack.";
     } else {
@@ -342,13 +409,6 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
         (action == TaskKind::Defend || action == TaskKind::MoveToArea);
     float left_edge = defend_objective ? status_of(lead->id).width_m * .5f : 0.f;
     float right_edge = left_edge;
-    const auto previous_assignment = [&](NodeId id) -> const CommandTask * {
-        const auto it = std::find_if(c.previous_subordinate_tasks.begin(),
-                                     c.previous_subordinate_tasks.end(), [&](const auto &task) {
-            return task.recipient == id && task.parent_task == out.source_task;
-        });
-        return it == c.previous_subordinate_tasks.end() ? nullptr : &*it;
-    };
     const bool can_plan_support = p.task && target && target->regiment == option.target_regiment &&
         target->source != ObservationSource::Memory && p.task->authority.may_pursue &&
         (p.task->authority.initiative == InitiativePolicy::WithinIntent ||
@@ -424,7 +484,7 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
             goal = previous && previous->action == kind ? previous->intent.objective_position
                                                          : s.pose.position;
             child_target = {};
-        } else if (state == FsmState::Attacking && option.target_regiment) {
+        } else if (lead && state == FsmState::Attacking && option.target_regiment) {
             kind = child == lead ? (action == TaskKind::Flank ? TaskKind::Flank : TaskKind::Attack)
                                  : TaskKind::Support;
             if (child != lead) {
@@ -447,7 +507,7 @@ StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
                 };
                 std::optional<Vec3> staged_support;
                 bool reuse_support_goal = !commitment;
-                if (can_plan_support && child->commander) {
+                if (can_plan_support && child->commander && !player_assigned(child)) {
                     const bool use_policy = c.group_policy && children.size() == 2 && !reserve &&
                         !s.melee_engaged && !planned_flank;
                     const auto execution_window = std::max<Tick>(

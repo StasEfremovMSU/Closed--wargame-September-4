@@ -858,18 +858,32 @@ const UnitState *LocalMelee::StrikeTarget(const UnitState &u, int32_t team) cons
         ? std::max(range + max_radius_, max_platform_radius_ + max_radius_ + PlatformMeleeMargin)
         : range + max_radius_;
     Neighbors(u.pose.position, search, {}, false);
-    float best = search;
+    const bool tactics = world_.scenario.rules.regiment_tactics;
+    const auto *regiment = tactics ? Regiment(u) : nullptr;
+    const auto *order = regiment && regiment->order && regiment->order->status == OrderStatus::Active &&
+        IsAttacking(regiment->order->type) ? &*regiment->order : nullptr;
+    std::pair<int, float> best;
     const UnitState *target = nullptr;
     for (auto index : nearby_) {
         const auto &other = world_.units[index];
-        if (Team(other) == team)
+        if (Team(other) == team || (tactics && IsTimeSuspended(world_, other.regiment, other.id)))
             continue;
         const float distance = MeleeStrikeDistance(world_, u, other);
-        // The ordered query used to keep the first payload on an exact distance tie.
-        if (distance <= MeleeReach(u, other, range) &&
-            (!target || distance < best || (distance == best && index < UnitIndex(*target))) &&
+        if (distance > MeleeReach(u, other, range))
+            continue;
+        const int priority = order && other.id == order->target_unit ? 0 :
+            order && order->target_regiment && other.regiment == order->target_regiment ? 1 : 2;
+        const auto *enemy = tactics ? Regiment(other) : nullptr;
+        // Answer an enemy that can already hit us. A short reach still wins when
+        // the nearer figure is significantly closer or named by an active order.
+        const bool immediate = tactics && (!enemy || !enemy->panic) &&
+            distance <= MeleeReach(other, u, other.archer ? DaggerWeapon(other).range : other.weapon.range);
+        const auto rank = std::pair{priority, distance - (immediate ? .5f : 0.f)};
+        // Without tactics, preserve the original payload order for exact ties.
+        if ((!target || rank < best || (rank == best &&
+             (tactics ? other.id < target->id : index < UnitIndex(*target)))) &&
             ClearStrike(u, other, nearby_)) {
-            best = distance;
+            best = rank;
             target = &other;
         }
     }

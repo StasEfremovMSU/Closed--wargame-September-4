@@ -3,6 +3,46 @@
 #include "doctest.h"
 using namespace battle;
 namespace c = battle::command;
+
+TEST_CASE("group_fsm.a_reachable_regiment_takes_over_a_blocked_assault") {
+    test::UpperBrainFixture f;
+    f.children[0].commander = {1};
+    f.children[1].commander = {2};
+    f.tasks[0].authority.initiative = c::InitiativePolicy::WithinIntent;
+    f.tasks[0].authority.may_pursue = true;
+    f.situation.contacts[0].estimated_pose.position = {8.f, 3.f, 0.f};
+    f.tasks[0].intent.objective_position = f.situation.contacts[0].estimated_pose.position;
+    bool first_route_open = false;
+    auto think = [&](Tick tick, std::span<const c::CommandTask> previous = {}) {
+        auto context = f.Context(tick);
+        context.previous_subordinate_tasks = previous;
+        context.can_approach = [&](c::NodeId child, const c::KnownContact &) {
+            return child == f.children[1].id || first_route_open;
+        };
+        return c::GroupBrain{}.Think(context);
+    };
+
+    const auto attack = think(0);
+    REQUIRE(attack.value);
+    REQUIRE(attack.value->subordinate_tasks.size() == 3);
+    CHECK(attack.value->subordinate_tasks[1].action == c::TaskKind::Attack);
+    CHECK(attack.value->subordinate_tasks[1].intent.target_regiment == RegimentId{2});
+    CHECK(attack.value->subordinate_tasks[0].action == c::TaskKind::Support);
+
+    first_route_open = true;
+    f.memory = *attack.value->next_memory;
+    const auto kept = think(1, attack.value->subordinate_tasks);
+    REQUIRE(kept.value);
+    CHECK(kept.value->subordinate_tasks[1].action == c::TaskKind::Attack);
+    CHECK(kept.value->subordinate_tasks[0].action == c::TaskKind::Support);
+
+    f.tasks[0].action = c::TaskKind::Withdraw;
+    f.tasks[0].id = {2};
+    const auto withdrawn = think(2, kept.value->subordinate_tasks);
+    REQUIRE(withdrawn.value);
+    for (const auto &assignment : withdrawn.value->subordinate_tasks)
+        CHECK(assignment.action == c::TaskKind::Withdraw);
+}
 TEST_CASE("group_fsm.deploys_then_attacks") {
     test::UpperBrainFixture f;
     auto result = c::GroupBrain{}.Think(f.Context());
@@ -22,6 +62,25 @@ TEST_CASE("group_fsm.deploys_then_attacks") {
     CHECK(result.value->subordinate_tasks[0].action == c::TaskKind::Attack);
     CHECK(result.value->subordinate_tasks[1].action == c::TaskKind::Support);
     CHECK(result.value->subordinate_tasks[1].intent.target_regiment.value == 100);
+}
+
+TEST_CASE("group_fsm.observed_incoming_fire_ends_vulnerable_assembly") {
+    test::UpperBrainFixture f;
+    f.tasks[0].authority.initiative = c::InitiativePolicy::WithinIntent;
+    f.tasks[0].authority.may_pursue = true;
+    const auto forming = c::GroupBrain{}.Think(f.Context());
+    REQUIRE(forming.value);
+    REQUIRE(forming.value->next_memory->state == c::FsmState::Deploying);
+    f.memory = *forming.value->next_memory;
+
+    f.situation.own.under_ranged_fire = true;
+    const auto reacting = c::GroupBrain{}.Think(f.Context(1));
+    REQUIRE(reacting.value);
+    REQUIRE(reacting.value->subordinate_tasks.size() == 3);
+    CHECK(reacting.value->next_memory->state == c::FsmState::Attacking);
+    CHECK(reacting.value->subordinate_tasks[0].action == c::TaskKind::Attack);
+    CHECK(reacting.value->subordinate_tasks[0].intent.target_regiment == RegimentId{2});
+    CHECK(reacting.value->subordinate_tasks[2].action == c::TaskKind::Reserve);
 }
 TEST_CASE("group_fsm.a_battery_holds_during_assault_but_can_take_an_assigned_position") {
     test::UpperBrainFixture f;

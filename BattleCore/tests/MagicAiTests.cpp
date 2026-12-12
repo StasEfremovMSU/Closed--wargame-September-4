@@ -490,3 +490,73 @@ TEST_CASE("combat.magic_ai_grave_buffs_allied_archers_before_approaching") {
     CHECK(cast->target == RegimentId{1});
     CHECK(FindUnit(world, {7})->pose.position == origin);
 }
+
+TEST_CASE("combat.magic_ai_blizzard_values_the_formation_it_can_disrupt") {
+    auto scenario = test::Duel(4);
+    scenario.rules.automatic_magic = true;
+    scenario.regiments[0].pose.position.x = -20.f;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto scout = scenario.regiments[1];
+    scout.id = {3};
+    scout.pose.position = {0.f, 15.f, 0.f};
+    scenario.regiments.push_back(scout);
+    auto figure = scenario.units.back();
+    figure.id = {9};
+    figure.regiment = scout.id;
+    figure.pose = scout.pose;
+    scenario.units.push_back(figure);
+    AddMage(scenario, 10, MagicSchool::Wolf, -10.f);
+
+    Vec3 expected = scenario.regiments[1].pose.position;
+    SUBCASE("the exposed main force is worth more than a closer scout") {}
+    SUBCASE("friendly infantry near the main force rule out that cast") {
+        scenario.regiments[0].pose.position = {8.f, -5.f, 0.f};
+        for (auto &unit : scenario.units)
+            if (unit.regiment == RegimentId{1})
+                unit.pose = scenario.regiments[0].pose;
+        expected = scout.pose.position;
+    }
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    const int mana_before = AvailableMana(world, {10});
+    Advance(world, 20);
+    const auto *cast = CastBy(world, {10});
+    REQUIRE(cast);
+    CHECK(cast->automatic);
+    CHECK(cast->spell == SpellKind::BookWolfBlizzard);
+    CHECK(cast->location == expected);
+    CHECK(AvailableMana(world, {10}) == mana_before - 2);
+}
+
+TEST_CASE("combat.magic_ai_mend_prioritizes_recoverable_health") {
+    auto scenario = test::Duel(4);
+    scenario.rules.automatic_magic = true;
+    auto casualties = scenario.regiments.front();
+    casualties.id = {3};
+    casualties.pose.position = {-9.f, -5.f, 0.f};
+    scenario.regiments.push_back(casualties);
+    for (const uint64_t id : {9, 10}) {
+        auto figure = scenario.units.front();
+        figure.id = {id};
+        figure.regiment = casualties.id;
+        figure.pose = casualties.pose;
+        scenario.units.push_back(figure);
+    }
+    AddMage(scenario, 11, MagicSchool::Crown, -13.f);
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    for (const auto id : FindRegiment(world, {1})->units)
+        FindUnit(world, id)->health *= .99f;
+    for (const auto id : FindRegiment(world, casualties.id)->units)
+        FindUnit(world, id)->health *= .50f;
+
+    Advance(world, 20);
+    const auto *cast = CastBy(world, {11});
+    REQUIRE(cast);
+    CHECK(cast->automatic);
+    CHECK(cast->spell == SpellKind::Mend);
+    CHECK(cast->target == casualties.id);
+}

@@ -1025,6 +1025,7 @@ std::optional<Pose> FindEquipmentEscortApproach(const World &w, const Navigation
 }
 
 std::vector<uint32_t> LadderTargets(const World &w, const SiegeEquipmentState &ladder) {
+    constexpr float clear_approach_m = 12.f;
     std::vector<std::pair<float, uint32_t>> walls;
     for (uint32_t id = 1; id <= w.scenario.siege_segments.size(); ++id) {
         const auto &segment = w.scenario.siege_segments[id - 1];
@@ -1032,12 +1033,23 @@ std::vector<uint32_t> LadderTargets(const World &w, const SiegeEquipmentState &l
             continue;
         const auto operation = LadderOperation(w, id);
         const auto relative = ladder.pose.position - operation.pose.position;
-        if (Dot(relative, Forward(operation.pose.yaw)) < 0.f)
-            walls.emplace_back(Length(relative), id);
+        if (Dot(relative, Forward(operation.pose.yaw)) >= 0.f)
+            continue;
+        // Different wall modules can still feed the same narrow approach. Spread the
+        // crews when another wall is reachable, and keep close sites as fallbacks.
+        float crowding = 0.f;
+        for (const auto &other : w.siege_equipment) {
+            if (&other == &ladder || other.kind != SiegeEquipmentKind::Ladder || other.outer_landing ||
+                other.phase == SiegeEquipmentPhase::Parked || !SiegeSegmentIntact(w, other.siege_segment))
+                continue;
+            const auto occupied = LadderOperation(w, other.siege_segment).pose.position;
+            crowding = std::max(crowding, clear_approach_m - Distance(operation.pose.position, occupied));
+        }
+        walls.emplace_back(Length(relative) + 2.f * crowding, id);
     }
     std::ranges::sort(walls);
     std::vector<uint32_t> result;
-    for (const auto &[distance, id] : walls)
+    for (const auto &[cost, id] : walls)
         result.push_back(id);
     return result;
 }
