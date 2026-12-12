@@ -646,19 +646,21 @@ FTransform RegimentCreaturePartPose(C Creature, Part Section, const FRegimentCre
     const double Throw = FMath::SmoothStep(-LiftSeconds, 0., M.ShotAge) *
         (1. - FMath::SmoothStep(0., RegimentLizardTailRecoverySeconds, M.ShotAge));
     const double Recover = FMath::SmoothStep(.16, .40, M.ShotAge) * (1. - FMath::SmoothStep(.40, .85, M.ShotAge));
+    const double IdleWeight = 1. - Throw;
     const double Walk = M.Walk * (1. - FMath::Max(Throw, Lunge));
     const double WeightShift = Walk * FMath::Sin(.78 * M.Phase);
     auto Body = RotateAround(LizardHips,
-        FRotator(1.7 * FMath::Sin(.34 * M.Phase) + 10. * Brace - 14. * Lunge - 8. * Throw + 4. * Recover,
+        FRotator(1.7 * IdleWeight * FMath::Sin(.34 * M.Phase) + 10. * Brace - 14. * Lunge - 8. * Throw + 4. * Recover,
             1.8 * WeightShift, 6. * WeightShift));
     Body.AddToTranslation(FVector(-8. * Brace + 17. * Lunge + 9. * Throw - 5. * Recover,
-        5. * WeightShift, 1.5 * FMath::Sin(.69 * M.Phase) + 4.2 * Walk * FMath::Square(FMath::Cos(.78 * M.Phase))));
+        5. * WeightShift, 1.5 * IdleWeight * FMath::Sin(.69 * M.Phase) + 4.2 * Walk * FMath::Square(FMath::Cos(.78 * M.Phase))));
     switch (Section)
     {
     case Part::Tail: case Part::LoadedStone:
-        // Keep the loaded stone and cradle welded together through the cast.
-        return RotateAround(FVector(-77, 0, 83), FRotator(-61. * Throw + 15. * Recover + 6. * Brace,
-            3. * FMath::Sin(.45 * M.Phase) + 12. * Walk * FMath::Sin(.78 * M.Phase - .62), 0.)) * Body;
+        // The hull also pitches during the throw. Keep their combined rotation short of
+        // carrying the cradle past vertical so its height peaks on the release frame.
+        return RotateAround(FVector(-77, 0, 83), FRotator(-50. * Throw + 24. * Recover + 6. * Brace,
+            3. * IdleWeight * FMath::Sin(.45 * M.Phase) + 12. * Walk * FMath::Sin(.78 * M.Phase - .62), 0.)) * Body;
     case Part::Neck: case Part::Head: case Part::Jaw:
     {
         const auto Neck = RotateAround(LizardRaised({67, 0, 95}),
