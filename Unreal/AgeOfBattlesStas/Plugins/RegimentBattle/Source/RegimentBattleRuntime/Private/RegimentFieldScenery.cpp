@@ -31,9 +31,9 @@ void PlaceRun(FRegimentFieldScenery& Layout, FName Middle, FName Tip, FVector2D 
     }
 }
 
-void NarvaRevetment(FRegimentFieldScenery& Layout, const battle::Obstacle& Area,
+void EarthworkRevetment(FRegimentFieldScenery& Layout, const battle::Obstacle& Area,
     std::span<const battle::Obstacle> Areas, FVector2D Center, FVector2D Size,
-    FRegimentFieldScenery::FHeight Height)
+    FRegimentFieldScenery::FHeight Height, bool bWeathered)
 {
     const bool bAlongX = Area.feature == Feature::RedoubtBank && Size.X > Size.Y;
     FVector2D Inward(1.0, 0.0);
@@ -64,8 +64,10 @@ void NarvaRevetment(FRegimentFieldScenery& Layout, const battle::Obstacle& Area,
         const FVector2D At = Center + Axis * Along + Inward * Across;
         const double Soil = Height(At) + RegimentEarthworkHeightCm(Area, At.X, At.Y);
         const double SetIn = Random.FRandRange(25.f, 33.f);
-        Layout.Place(TEXT("TimberRail"), FVector(At, Soil - SetIn), Yaw + Random.FRandRange(-1.1f, 1.1f),
-            {Span * Random.FRandRange(.94f, .985f) / 400.0, 1.0, Random.FRandRange(.66f, .77f)});
+        const double Scale = Random.FRandRange(.66f, .77f);
+        if (!bWeathered || Index % 7 != 2)
+            Layout.PlaceDecoration(TEXT("TimberRail"), FVector(At, Soil - SetIn), Yaw + Random.FRandRange(-1.1f, 1.1f),
+                {Span * Random.FRandRange(.94f, .985f) / 400.0, 1.0, bWeathered ? .74 * Scale : Scale});
     }
 }
 
@@ -406,7 +408,27 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         // Seat the timbers in the inner slope of the continuous earthwork.
         if (MapId == Map::Narva)
         {
-            NarvaRevetment(*this, Area, Areas, Center, Size, Height);
+            EarthworkRevetment(*this, Area, Areas, Center, Size, Height, false);
+            return true;
+        }
+        if (MapId == Map::Poltava)
+        {
+            EarthworkRevetment(*this, Area, Areas, Center, Size, Height, true);
+            const FVector2D Axis = AlongX ? FVector2D(1., 0.) : FVector2D(0., 1.);
+            const FVector2D Across(-Axis.Y, Axis.X);
+            FRandomStream Toe(GetTypeHash(Center) ^ 0xD43B);
+            const int32 Patches = FMath::Clamp(FMath::CeilToInt(Long / 410.), 2, 19);
+            for (int32 Index = 0; Index < Patches; ++Index)
+            {
+                const double T = (Index + Toe.FRandRange(.20f, .80f)) / Patches - .5;
+                const double Outward = Index % 2 == 0 ? 1. : -1.;
+                const FVector2D Side = Outward * Across;
+                const FVector2D Site = Center + Axis * (Long * T) + Side * (.5 * Short + Toe.FRandRange(35.f, 145.f));
+                const float Yaw = Toe.FRandRange(-180.f, 180.f);
+                Decorate(TEXT("FieldFlints"), Site, Toe.FRandRange(.83f, 1.52f), Yaw, 55.);
+                if (Index % 3 == 1)
+                    Decorate(TEXT("HazelShrub"), Site + Side * 120., Toe.FRandRange(.55f, .87f), Yaw + 37.f, 130.);
+            }
             return true;
         }
         // Alesia has its own timber palisade over the shaped bank.
@@ -461,7 +483,7 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
             return true;
         }
     case Feature::RedoubtRamp: {
-        if (MapId == Map::Narva)
+        if (MapId == Map::Narva || MapId == Map::Poltava)
             return true;
         // Only the forward, recessed portion of this native profile carries the ditch lining.
         const FVector2D Cut(100. * Area.min_x + .255 * Size.X, Center.Y);
