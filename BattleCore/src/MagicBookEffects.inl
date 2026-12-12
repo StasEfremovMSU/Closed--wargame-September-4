@@ -316,16 +316,8 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
     if (cast.selected_unit &&
         (!unit || !unit->alive || (regiment && unit->regiment != regiment->id)))
         return false;
-    if (!unit && regiment && regiment->units.size() == 1) {
-        const auto *sole = FindUnit(w, regiment->units.front());
-        if (sole && EffectiveMonsterKind(*sole) != MonsterKind::None) {
-            if (SpellExcludesMonsters(cast.spell))
-                return false;
-            // Front-line count spells follow the individual target rules on a lone monster.
-            if (IsFireAttack(cast.spell) || HeroTarget(kind))
-                unit = sole;
-        }
-    }
+    if (!unit && regiment)
+        unit = SolitaryMonster(w, *regiment);
     if (SpellTargetsIndividual(cast.spell) && !unit && regiment) {
         float nearest = range;
         for (auto id : regiment->units) {
@@ -351,7 +343,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
         }
     }
     const bool monster = unit && EffectiveMonsterKind(*unit) != MonsterKind::None;
-    if (monster && !SpellCanTargetMonster(cast.spell))
+    if (monster && (!unit->alive || !SpellCanTargetMonster(cast.spell)))
         return false;
     if (!monster && HeroTarget(kind) && (!unit || !IsHero(w, *unit)))
         return false;
@@ -365,10 +357,14 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
     }
     if (!unit && (!regiment || regiment->units.empty()))
         return false;
-    if (IsTimeSuspended(w, cast.target, cast.selected_unit) ||
-        (!unit && (cast.spell == SpellKind::FireEdge || cast.spell == SpellKind::NatureSnare ||
-                   cast.spell == SpellKind::NatureBark || cast.spell == SpellKind::NatureBear) &&
-         HasEffect(w, cast.target, cast.spell)))
+    if (IsTimeSuspended(w, cast.target, cast.selected_unit))
+        return false;
+    if ((!unit || monster) &&
+        (cast.spell == SpellKind::FireEdge || cast.spell == SpellKind::NatureSnare ||
+         cast.spell == SpellKind::NatureBark || cast.spell == SpellKind::NatureBear) &&
+        std::ranges::any_of(w.magic_effects, [&](const MagicEffectState &effect) {
+            return effect.spell == cast.spell && EffectOn(effect, cast.target, cast.selected_unit);
+        }))
         return false;
     if (IllusionImmune(w, book, unit, regiment))
         return false;

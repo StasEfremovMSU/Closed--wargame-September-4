@@ -212,6 +212,13 @@ unsigned FrontHitCount(SpellKind spell, bool power_ring) {
     return spell == SpellKind::FireRing ? (power_ring ? 5u : 3u) : power_ring ? 2u : 1u;
 }
 
+const UnitState *SolitaryMonster(const World &w, const RegimentState &regiment) {
+    if (regiment.units.size() != 1)
+        return nullptr;
+    const auto *unit = FindUnit(w, regiment.units.front());
+    return unit && EffectiveMonsterKind(*unit) != MonsterKind::None ? unit : nullptr;
+}
+
 bool EligibleTarget(const World &w, const UnitState &caster, const RegimentState &target, SpellKind spell,
                     float range_bonus_m = 0.f, UnitId selected = {}) {
     const auto spec = CastingSpec(spell, range_bonus_m);
@@ -219,6 +226,8 @@ bool EligibleTarget(const World &w, const UnitState &caster, const RegimentState
         return false;
     if (spec.target == SpellTarget::FallenAlly)
         return !target.wall_detachment && RaiseCandidate(w, caster, target.id, w.tick, spec.range_m, selected);
+    if (FindBookSpell(spell) && SolitaryMonster(w, target) && !SpellCanTargetMonster(spell))
+        return false;
     if (target.units.empty() || IsTimeSuspended(w, target.id) ||
         Distance(caster.pose.position, target.pose.position) > spec.range_m ||
         (IsMaintainedSpell(spell) && HasEffect(w, target.id, spell)))
@@ -646,6 +655,9 @@ bool SpellCanTargetMonster(SpellKind spell) {
     if (!book || SpellExcludesMonsters(spell))
         return false;
     switch (spell) {
+    case SpellKind::BookGraveTemptation: case SpellKind::BookGraveCurse:
+    case SpellKind::BookGraveWeakness: case SpellKind::BookGraveGhostArmor:
+    case SpellKind::BookGraveSubstitution:
     case SpellKind::BookTimeWinds: case SpellKind::BookTimeReturn:
     case SpellKind::BookWolfWildChase: case SpellKind::BookTigerFlamingArrows: case SpellKind::BookTigerCatEyes:
     case SpellKind::BookAurochsMight: case SpellKind::BookAurochsRegeneration: case SpellKind::BookAurochsGraniteArmor:

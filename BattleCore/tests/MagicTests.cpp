@@ -2014,6 +2014,79 @@ TEST_CASE("combat.magic tagged solitary monster takes distinct fire wounds and o
     }
 }
 
+TEST_CASE("combat.magic grave spells apply the same targeting rules to monsters and their regiments") {
+    for (const auto kind : {MonsterKind::Troll, MonsterKind::SiegeLizard, MonsterKind::Dragon, MonsterKind::None}) {
+        CAPTURE(kind);
+        auto scenario = test::Duel();
+        scenario.regiments[1].autonomous_single_figure = true;
+        scenario.units[1].monster_kind = kind;
+        if (kind == MonsterKind::Dragon) {
+            scenario.regiments[1].flight_capable = true;
+            scenario.units[1].dragon_body_wound_limit = 4;
+        } else if (kind == MonsterKind::SiegeLizard) {
+            scenario.units[1].platform = BattlePlatform::Catapult;
+            scenario.units[1].archer = true;
+            scenario.units[1].weapon.range = 30.f;
+        }
+        scenario.officers.push_back({.id = {1}, .unit = {1}, .magic_school = MagicSchool::Grave});
+        auto built = CreateWorld(scenario, 42);
+        REQUIRE(built);
+        auto &world = built.value;
+        REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+        FindUnit(world, {2})->d20 = D20Profile{.magic_resistance = 0};
+        const bool monster = kind != MonsterKind::None;
+        for (const auto spell : {SpellKind::BookGraveWeakness, SpellKind::BookGraveCurse,
+                                 SpellKind::BookGraveWingedDemon, SpellKind::BookGraveDeathHand,
+                                 SpellKind::BookGraveTemptation, SpellKind::BookGraveSubstitution,
+                                 SpellKind::GraveGloom}) {
+            CAPTURE(spell);
+            const bool gloom = spell == SpellKind::GraveGloom;
+            const bool temptation = spell == SpellKind::BookGraveTemptation;
+            const bool hits = spell == SpellKind::BookGraveDeathHand || spell == SpellKind::BookGraveWingedDemon;
+            CHECK(SpellCanTargetMonster(spell) == !gloom);
+            CHECK(CanTargetSpell(world, {1}, {2}, spell) == (monster ? !gloom : !temptation));
+            Command cast{};
+            cast.kind = CommandKind::CastSpell;
+            cast.unit = {1};
+            cast.regiment = {2};
+            cast.target = {2};
+            cast.spell = spell;
+            CHECK(CanTargetSpell(world, cast) == (monster ? !gloom : hits || gloom));
+        }
+        if (!monster)
+            continue;
+        for (const auto spell : {SpellKind::BookGraveWeakness, SpellKind::BookGraveCurse}) {
+            CAPTURE(spell);
+            for (const bool explicit_figure : {false, true}) {
+                CAPTURE(explicit_figure);
+                world.magic_effects.clear();
+                world.magic_casts = {{.caster = {1}, .target = {2}, .spell = spell, .due_tick = 1,
+                    .selected_unit = explicit_figure ? UnitId{2} : UnitId{}}};
+                ResolveMagicCasts(world);
+                REQUIRE(world.magic_casts.front().last_succeeded);
+                REQUIRE(world.magic_effects.size() == 1);
+                CHECK(world.magic_effects.front().unit == UnitId{2});
+                CHECK(MagicModifiers(world, {2}, {2}).power ==
+                      (spell == SpellKind::BookGraveWeakness ? -1 : 0));
+            }
+        }
+        FindRegiment(world, {2})->team = 0;
+        for (const auto spell : {SpellKind::BookGravePoisonWeapon, SpellKind::BookGraveVenomBreath,
+                                 SpellKind::BookGraveGhostArmor, SpellKind::BookGraveDemonPortal}) {
+            CAPTURE(spell);
+            CHECK(SpellCanTargetMonster(spell));
+            CHECK(CanTargetSpell(world, {1}, {2}, spell));
+            Command cast{};
+            cast.kind = CommandKind::CastSpell;
+            cast.unit = {1};
+            cast.regiment = {2};
+            cast.target = {2};
+            cast.spell = spell;
+            CHECK(CanTargetSpell(world, cast));
+        }
+    }
+}
+
 TEST_CASE("combat.magic fire strikes hit a monster repeatedly through either target picker") {
     for (const auto spell : {SpellKind::FireBolt, SpellKind::FireRing}) {
         for (const bool circle : {false, true}) {
