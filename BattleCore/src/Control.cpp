@@ -874,7 +874,8 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         velocity = velocity * (u->pose.position.z > 0.f ? DragonFlightSpeedScale(*u) : DragonGroundSpeedScale(*u));
     next.position = next.position + velocity * dt;
     const float speed = Length(velocity);
-    if (!circle && rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f)
+    if (!u->dragon_body_wound_limit &&
+        (!circle && rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f))
         next.yaw = std::atan2(u->desired_velocity.y, u->desired_velocity.x);
     if (u->parry_until && w.tick + 1 >= u->parry_until)
         EndParry(*u);

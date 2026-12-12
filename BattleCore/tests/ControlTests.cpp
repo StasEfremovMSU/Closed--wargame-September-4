@@ -44,6 +44,22 @@ TEST_CASE("control.dragon_without_officer_owns_its_movement_and_altitude") {
     CHECK(unit->pose.position.x > start + 1.f);
     CHECK(unit->pose.position.z == FlightHeight(FlightAltitude::High));
     CHECK(regiment->pose == unit->pose);
+
+    Command face{CommandKind::FaceControlledUnit};
+    face.pose.yaw = .25f;
+    submit(face);
+    const auto before_strafe = unit->pose.position;
+    move.velocity = {0.f, 1.f, 0.f};
+    submit(move);
+    CHECK(unit->pose.position.y > before_strafe.y);
+    CHECK(unit->pose.yaw == doctest::Approx(.25f));
+
+    const auto before_reverse = unit->pose.position;
+    move.velocity = {-1.f, 0.f, 0.f};
+    submit(move);
+    CHECK(unit->pose.position.x < before_reverse.x);
+    CHECK(unit->pose.yaw == doctest::Approx(.25f));
+    CHECK(regiment->pose == unit->pose);
     submit({CommandKind::ReleaseControl});
     CHECK_FALSE(world.controlled);
 }
