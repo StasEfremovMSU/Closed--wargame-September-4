@@ -8,6 +8,7 @@
 
 class SEditableTextBox;
 class SButton;
+class SBox;
 class SSearchBox;
 class SScrollBox;
 class SExpandableArea;
@@ -173,6 +174,8 @@ private:
     TSharedPtr<SEditableTextBox> BriefingCopyName;
     FText ScenarioBriefingHistory;
     FText CampaignBriefingHistory;
+    TSharedPtr<SBox> ScenarioBriefingArt;
+    TSharedPtr<SBox> CampaignBriefingArt;
     TSharedPtr<SScrollBox> ScenarioBriefingScroll;
     TSharedPtr<SScrollBox> CampaignBriefingScroll;
     TSharedPtr<SExpandableArea> ScenarioSourcesArea;

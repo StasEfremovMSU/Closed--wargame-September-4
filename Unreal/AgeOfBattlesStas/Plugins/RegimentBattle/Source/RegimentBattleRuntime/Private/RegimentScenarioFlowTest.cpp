@@ -135,8 +135,11 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestEqual(TEXT("Preview shows the selected scenario"), Hud->PreviewedPreset().Name, Alternate->Name);
     TestTrue(TEXT("Historical previews carry both terrain and opening geometry"),
         Hud->ScenarioBriefingMap.IsSet() && !Hud->ScenarioBriefingMap->Spawns.IsEmpty());
-    TestTrue(TEXT("The historical briefing labels both map views"),
-        HasCaption(Hud, TEXT("Местность")) && HasCaption(Hud, TEXT("Стартовая расстановка")));
+    Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("The historical briefing presents a plan and an oblique panorama"),
+        HasCaption(Hud, TEXT("План поля"), true) && HasCaption(Hud, TEXT("Панорама позиций"), true));
+    TestFalse(TEXT("The historical plates replace the two default map views"),
+        HasCaption(Hud, TEXT("Стартовая расстановка"), true));
     Hud->SetSetupStep(EStep::Launch);
     TestTrue(TEXT("Navigation cannot accidentally launch the old draft"), Hud->SetupStep == EStep::Scenario);
 
@@ -183,6 +186,9 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         Hud->SetSetupStep(EStep::Scenario);
         TestTrue(TEXT("Returning to the briefing refreshes the edited copy"),
             Hud->ScenarioBriefingMap && Hud->ScenarioBriefingMap->Field.width_m == InitialWidth + 20.f);
+        Hud->SlatePrepass(1.f);
+        TestFalse(TEXT("The historical plates do not persist on an edited copy"),
+            HasCaption(Hud, TEXT("Панорама позиций"), true));
         Hud->SetSetupStep(EStep::Deployment);
         TestTrue(TEXT("Opening deployment immediately previews the editable copy"), Hud->DeploymentPreview.IsSet());
         Hud->Draft.Roster[0].StartX = 5000.f;
@@ -326,6 +332,8 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestTrue(TEXT("Opening a campaign stage presents its briefing first"),
         Hud->CampaignPreview.IsSet() && Hud->CampaignBriefingMap.IsSet());
     Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("The campaign briefing presents the same pair of illustrations"),
+        HasCaption(Hud, TEXT("План поля"), true) && HasCaption(Hud, TEXT("Панорама позиций"), true));
     TestFalse(TEXT("A campaign briefing hides the template and its dimensions"),
         HasCaption(Hud, TEXT("Шаблон карты"), true, true));
     TestEqual(TEXT("Viewing the stage never launches the mission"), Launches, 0);

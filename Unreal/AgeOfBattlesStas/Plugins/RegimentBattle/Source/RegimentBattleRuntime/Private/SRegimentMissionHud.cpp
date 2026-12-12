@@ -6,6 +6,7 @@
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionScenario.h"
 #include "RegimentMissionTutorial.h"
+#include "SRegimentHistoricalIllustrations.h"
 #include "SRegimentMissionDeploymentMap.h"
 #include "battle/Combat.h"
 
@@ -467,6 +468,37 @@ TSharedRef<SWidget> MakeBriefingMaps(const TOptional<FMissionAuthoringPreview>* 
         [View(LOCTEXT("BriefingTerrainMap", "Местность"), EMissionMapView::Terrain)]
         + SHorizontalBox::Slot().FillWidth(1.f)
         [View(LOCTEXT("BriefingDeploymentMap", "Стартовая расстановка"), EMissionMapView::Opening)];
+}
+
+TSharedRef<SWidget> MakeBriefingArt(const TOptional<FMissionAuthoringPreview>& Preview,
+    bool bHistorical, bool bStacked = false)
+{
+    if (!bHistorical || !Preview)
+        return MakeBriefingMaps(&Preview);
+
+    auto Illustrations = DrawHistoricalBriefing(*Preview);
+    const auto Captioned = [bStacked](FText Caption, FHistoricalPlate Plate)
+    {
+        return SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(2, 0, 0, 4)
+            [SNew(STextBlock).Text(Caption).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                .ColorAndOpacity(AtlasAccent)]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(SBox).HeightOverride(bStacked ? 174.f : 149.f)
+                [MakeHistoricalPlate(MoveTemp(Plate))]
+            ];
+    };
+    const auto Plan = Captioned(LOCTEXT("IllustratedBattlefield", "План поля"), MoveTemp(Illustrations.Plan));
+    const auto Panorama = Captioned(LOCTEXT("IllustratedPositions", "Панорама позиций"), MoveTemp(Illustrations.Panorama));
+    if (bStacked)
+        return SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 0, 0, 12)[Plan]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[Panorama];
+
+    return SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)[Plan]
+        + SHorizontalBox::Slot().FillWidth(1.f)[Panorama];
 }
 
 FText RegimentNumber(int32 RegimentIndex)
@@ -2003,6 +2035,9 @@ void SRegimentMissionHud::RefreshScenarioBriefing()
         FText Error;
         ScenarioBriefingMap = BuildMissionAuthoringPreview(Preset, Error);
     }
+    if (ScenarioBriefingArt)
+        ScenarioBriefingArt->SetContent(MissionHudSlate::MakeBriefingArt(ScenarioBriefingMap,
+            Preset.HistoricalIdentity.IsValid()));
     ScenarioBriefingHistory = MissionHudSlate::BuildBriefingHistory(Preset);
     FillBriefingSources(BriefingSources, Preset.Sources);
     if (ScenarioSourcesArea)
@@ -2058,7 +2093,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeScenarioStep()
                     }), 33.f)
                 ]
                 + SScrollBox::Slot().Padding(0, 0, 0, 13)
-                [MakeBriefingMaps(&ScenarioBriefingMap)]
+                [SAssignNew(ScenarioBriefingArt, SBox)]
                 + SScrollBox::Slot().Padding(0, 5, 12, 4)
                 [MakeText(LOCTEXT("ScenarioGoal", "Ваша цель"), 17, FSlateColor(Ink), true)]
                 + SScrollBox::Slot().Padding(0, 0, 12, 8)
@@ -2912,6 +2947,8 @@ FReply SRegimentMissionHud::PreviewCampaignStage(int32 Campaign, int32 Mission)
     CampaignMission = Mission;
     FText Error;
     CampaignBriefingMap = BuildMissionAuthoringPreview(Preview, Error);
+    CampaignBriefingArt->SetContent(MissionHudSlate::MakeBriefingArt(CampaignBriefingMap,
+        Preview.HistoricalIdentity.IsValid(), true));
     CampaignBriefingHistory = MissionHudSlate::BuildBriefingHistory(Preview);
     CampaignPreview = MoveTemp(Preview);
     FillBriefingSources(CampaignSources, CampaignPreview->Sources);
@@ -2978,7 +3015,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeCampaignBriefing()
                     + SScrollBox::Slot()[MakeBriefingSources(CampaignSourcesArea, CampaignSources)]
                 ]
                 + SHorizontalBox::Slot().FillWidth(.84f).VAlign(VAlign_Top)
-                [MakeBriefingMaps(&CampaignBriefingMap)]
+                [SAssignNew(CampaignBriefingArt, SBox)]
             ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 8)
             [MakeText(TAttribute<FText>::CreateLambda([this] { return GetCampaignNotice(); }), 15, FSlateColor(Brass))]
