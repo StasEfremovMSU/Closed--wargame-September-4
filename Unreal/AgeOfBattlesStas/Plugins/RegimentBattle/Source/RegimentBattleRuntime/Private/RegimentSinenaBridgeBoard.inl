@@ -3,8 +3,6 @@ UE::Geometry::FDynamicMesh3 MakeSinenaBanks(FVector2D HalfExtent)
     using namespace UE::Geometry;
     FDynamicMesh3 Mesh;
     Mesh.EnableAttributes();
-    Mesh.Attributes()->EnableMaterialID();
-    auto* Materials = Mesh.Attributes()->GetMaterialID();
     auto* Normals = Mesh.Attributes()->PrimaryNormals();
     auto* UVs = Mesh.Attributes()->PrimaryUV();
     const double Bank = FMath::Min(Cm * battle::SinenaBridgeHalfLength, HalfExtent.X);
@@ -39,13 +37,9 @@ UE::Geometry::FDynamicMesh3 MakeSinenaBanks(FVector2D HalfExtent)
         for (int32 Column = 0; Column + 1 < Width; ++Column)
         {
             const int32 A = (Row - 1) * Width + Column, D = A + Width + 1;
-            const double Height = .5 * (Mesh.GetVertex(A).Z + Mesh.GetVertex(D).Z);
-            const double X = FMath::Abs(.5 * (Axis[Column] + Axis[Column + 1]));
-            const int32 Material = Height < -85. && X < Bank + 160. ? 1 : 0;
             for (const FIndex3i Face : {FIndex3i(A, D, A + 1), FIndex3i(A, D - 1, D)})
             {
                 const int32 Id = Mesh.AppendTriangle(Face);
-                Materials->SetValue(Id, Material);
                 Normals->SetTriangle(Id, Face);
                 UVs->SetTriangle(Id, Face);
             }
@@ -128,10 +122,21 @@ void DressSinenaBanks(FRegimentFieldScenery& Layout, FVector2D HalfExtent)
                 const FVector2D Gravel = Shore + FVector2D(XSide * Random.FRandRange(160.f, 350.f), 150.);
                 Layout.PlaceDecoration(TEXT("RiverPebbles"), FVector(Gravel, SinenaShoreHeight(Gravel, HalfExtent) - 6.),
                     Yaw + 94., FVector(Scale));
-                const double Setback = FMath::Min(HalfExtent.X - Bank - 200., Random.FRandRange(650.f, 7700.f));
+                for (int32 Clump = 0; Clump < 3; ++Clump)
+                {
+                    const FVector2D Tuft = Shore + FVector2D(XSide * Random.FRandRange(450.f, 1510.f),
+                        Random.FRandRange(-245.f, 245.f));
+                    const double Turf = SinenaShoreHeight(Tuft, HalfExtent);
+                    if (FMath::Abs(Tuft.X) < HalfExtent.X - 100. && Turf > SinenaWaterZ + 25.)
+                        Layout.PlaceDecoration(TEXT("MeadowTuft"), FVector(Tuft, Turf - 12.), Yaw + Clump * 53.,
+                            FVector(Random.FRandRange(1.35f, 2.45f)));
+                }
+                const double Setback = FMath::Min(HalfExtent.X - Bank - 200., Random.FRandRange(830.f, 3390.f));
                 const FVector2D Grove(XSide * (Bank + Setback), YSide * (Y + Random.FRandRange(-120.f, 120.f)));
-                Layout.PlaceDecoration(Random.RandRange(0, 3) == 0 ? TEXT("BankWillow") : TEXT("HazelShrub"),
-                    FVector(Grove, SinenaShoreHeight(Grove, HalfExtent) - 5.), Yaw, FVector(Scale));
+                const bool bWillow = Random.RandRange(0, 2) == 0;
+                Layout.PlaceDecoration(bWillow ? TEXT("BankWillow") : TEXT("HazelShrub"),
+                    FVector(Grove, SinenaShoreHeight(Grove, HalfExtent) - 5.), Yaw,
+                    FVector(bWillow ? Scale * 1.75 : Scale));
             }
 }
 
