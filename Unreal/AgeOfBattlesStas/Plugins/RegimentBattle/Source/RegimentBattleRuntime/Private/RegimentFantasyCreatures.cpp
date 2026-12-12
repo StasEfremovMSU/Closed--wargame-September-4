@@ -68,10 +68,11 @@ void DragonWing(FBuild& Model, double Side, M Bone, M Membrane, M Horn)
     const FVector Origin(-16, Side * 168, 181);
     const FVector Size(205, Side * 305, 24);
     const FTransform Wing(FRotator(0, 0, -Side * 17), Origin, Size);
-    Piece(Model, P::BatMembrane, Membrane, Origin, Size, Wing.Rotator());
     const FVector Wrist = Wing.TransformPosition({.5, -.11, 0});
     const FVector Elbow(5, Side * 63, 154);
     Link(Model, P::Ellipsoid, Bone, {34, Side * 25, 137}, Elbow, 28, 29);
+    Model.Current = Side < 0. ? Part::LeftWingTip : Part::RightWingTip;
+    Piece(Model, P::BatMembrane, Membrane, Origin, Size, Wing.Rotator());
     Link(Model, P::Frustum, Bone, Wrist, Elbow, 16, 16);
     Link(Model, P::Taper, Horn, Wrist, Wrist + FVector(12, Side * 1, 21), 9, 9);
     for (const FVector Tip : {FVector(-.12,.5,0), FVector(-.48,.30,0), FVector(-.5,-.04,0), FVector(-.35,-.48,0)})
@@ -87,11 +88,12 @@ void Dragon(FBuild& Model, bool bIce)
     const M Horn = bIce ? M::Linen : M::Ivory;
     Piece(Model, P::Ellipsoid, Hide, {-19,0,110}, {182,85,91});
     Piece(Model, P::Ellipsoid, Hide, {44,0,124}, {92,88,102}, FRotator(20,0,0));
-    Model.Current = Part::Head;
+    Model.Current = Part::Neck;
     Link(Model, P::Frustum, Hide, {105,0,167}, {46,0,121}, 66, 66);
     Link(Model, P::Frustum, Hide, {129,0,222}, {96,0,157}, 48, 48);
-    Link(Model, P::Frustum, Hide, {160,0,244}, {122,0,214}, 38, 38);
     Link(Model, P::Ellipsoid, Throat, {82,0,127}, {141,0,223}, 32, 34);
+    Model.Current = Part::Head;
+    Link(Model, P::Frustum, Hide, {160,0,244}, {122,0,214}, 38, 38);
     Piece(Model, P::Ellipsoid, Hide, {158,0,242}, {65,48,43});
     Piece(Model, P::BeveledBlock, Hide, {192,0,245}, {50,36,19}, FRotator(-3,0,0));
     Model.Current = Part::Jaw;
@@ -99,6 +101,7 @@ void Dragon(FBuild& Model, bool bIce)
     Piece(Model, P::Ellipsoid, Ridge, DragonBreath, {3,20,4}, FRotator::ZeroRotator, F::LaunchPoint);
     Model.Current = Part::Tail;
     Link(Model, P::Frustum, Hide, {-158,6,91}, {-76,0,106}, 67, 67);
+    Model.Current = Part::TailTip;
     Link(Model, P::Frustum, Hide, {-220,24,71}, {-148,5,92}, 44, 44);
     Link(Model, P::Taper, Hide, {-211,21,72}, {-307,41,98}, 32, 32);
     for (double S : {-1.,1.})
@@ -122,7 +125,10 @@ void Dragon(FBuild& Model, bool bIce)
     for (const FVector Root : {FVector(-174,9,101), FVector(-128,4,117), FVector(-80,0,137),
         FVector(-42,0,150), FVector(-4,0,152), FVector(70,0,161), FVector(99,0,192), FVector(121,0,222)})
     {
-        Model.Current = Root.X < -85 ? Part::Tail : Root.X > 60 ? Part::Head : Part::Body;
+        if (Root.X < -85)
+            Model.Current = Root.X < -150 ? Part::TailTip : Part::Tail;
+        else
+            Model.Current = Root.X > 60 ? Part::Neck : Part::Body;
         Link(Model, P::Taper, Ridge, Root, Root + FVector(-12,0,24), 15, 15);
     }
 }
@@ -227,11 +233,111 @@ FVector RegimentFantasyCreatureMuzzle(C Creature)
     return Creature == C::OrcSiegeLizard ? TailCradle : DragonBreath * 2.;
 }
 
+namespace
+{
+FTransform RotateAround(FVector Pivot, FRotator Rotation)
+{
+    const FQuat Q = Rotation.Quaternion();
+    return FTransform(Q, Pivot - Q.RotateVector(Pivot));
+}
+
+FTransform DragonPartPose(Part Section, const FRegimentCreatureMotion& M)
+{
+    const double Flight = FMath::Clamp(M.Flight, 0., 1.);
+    const double Side = Section == Part::LeftWing || Section == Part::LeftWingTip ||
+        Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
+    const double Phase = M.Phase;
+    const double Climb = M.Climb * 4. * Flight * (1. - Flight);
+    const double Bank = 13. * FMath::Sin(.39 * Phase) * Flight;
+    const double Glide = FMath::SmoothStep(-.2, .75, FMath::Sin(.27 * Phase));
+    const double Stroke = FMath::Lerp(43., 10., Glide);
+
+    // The battle clock places bite contact at phase .5 and starts breath at age zero.
+    const double Strike = M.StrikePhase;
+    const double Brace = FMath::SmoothStep(.02, .20, Strike) * (1. - FMath::SmoothStep(.22, .49, Strike));
+    const double Lunge = FMath::SmoothStep(.25, .50, Strike) * (1. - FMath::SmoothStep(.50, .83, Strike));
+    const double Bite = FMath::SmoothStep(.14, .38, Strike) * (1. - FMath::SmoothStep(.42, .61, Strike));
+    const double Release = FMath::SmoothStep(0., .11, M.ShotAge) *
+        (1. - FMath::SmoothStep(.13, .62, M.ShotAge));
+    const double Recoil = M.ShotAge >= 0. ? FMath::SmoothStep(.08, .30, M.ShotAge) *
+        (1. - FMath::SmoothStep(.30, .92, M.ShotAge)) : 0.;
+    const double Charge = FMath::SmoothStep(.03, .55, M.SpellWindup) *
+        (1. - FMath::SmoothStep(.78, 1., M.SpellWindup));
+    const double Walk = M.Walk * (1. - FMath::Max(Release, Charge));
+    const double Step = Walk * FMath::Sin(Phase);
+
+    auto Body = RotateAround(FVector(0, 0, 206),
+        FRotator(8. * Climb + 2. * Recoil - 3. * Lunge + 2. * Step, 0., Bank + 3. * Step));
+    Body.AddToTranslation(FVector(0., 0., Flight * 7. * FMath::Sin(Phase - .65) +
+        (1. - Flight) * (2. * FMath::Sin(.52 * Phase) + 3. * FMath::Square(Step))));
+
+    switch (Section)
+    {
+    case Part::LeftWing: case Part::RightWing: case Part::LeftWingTip: case Part::RightWingTip:
+    {
+        const double WingPhase = Phase + Side * .18;
+        const double Fold = FMath::Lerp(57. + 3. * Side * Step,
+            -5. + Stroke * FMath::Sin(WingPhase) + 10. * Climb - 6. * Lunge, Flight);
+        const auto Wing = RotateAround(FVector(68, Side * 50, 274),
+            FRotator(Flight * (5. * FMath::Sin(WingPhase - .6) + 8. * Climb),
+                Side * FMath::Lerp(9., 7. * FMath::Sin(WingPhase - 1.), Flight), -Side * Fold));
+        if (Section == Part::LeftWing || Section == Part::RightWing)
+            return Wing * Body;
+        // The membrane follows through after the shoulder stroke and rotates at the elbow.
+        const auto Tip = RotateAround(FVector(10, Side * 126, 308),
+            FRotator(0., Side * 4. * Flight * FMath::Sin(WingPhase - .9),
+                -Side * Flight * (9. * FMath::Sin(WingPhase - .72) - 6. * Climb)));
+        return Tip * Wing * Body;
+    }
+    case Part::Neck: case Part::Head: case Part::Jaw:
+    {
+        const double Aim = 13. * Brace - 16. * Lunge - 12. * Release + 7. * Recoil + 13. * Charge;
+        auto Neck = RotateAround(FVector(92, 0, 242),
+            FRotator(Aim - 2. * Step + 3. * Climb, 3. * FMath::Sin(Phase - .45) * Flight, -Bank * .35));
+        Neck.AddToTranslation(FVector(-13. * Brace + 18. * Lunge + 19. * Release - 13. * Recoil, 0., 0.));
+        if (Section == Part::Neck)
+            return Neck * Body;
+        const auto Head = RotateAround(FVector(244, 0, 428),
+            FRotator(-6. * Brace + 4. * Lunge + 5. * Release - 3. * Charge, -2. * Step, -Bank * .25));
+        if (Section == Part::Head)
+            return Head * Neck * Body;
+        const auto Jaw = RotateAround(FVector(316, 0, 474),
+            FRotator(-32. * Release - 15. * Recoil - 29. * Bite - 19. * Charge, 0., 0.));
+        return Jaw * Head * Neck * Body;
+    }
+    case Part::Tail: case Part::TailTip:
+    {
+        const auto Tail = RotateAround(FVector(-152, 0, 212),
+            FRotator(Flight * (4. + 6. * FMath::Sin(Phase - .75)) + 6. * Lunge - 7. * Climb,
+                8. * Walk * FMath::Sin(Phase - .4) + Flight * 7. * FMath::Sin(.55 * Phase - .65), -Bank * .3));
+        if (Section == Part::Tail)
+            return Tail * Body;
+        const auto Tip = RotateAround(FVector(-296, 10, 184),
+            FRotator(Flight * 8. * FMath::Sin(Phase - 1.35) + 8. * Recoil,
+                11. * Walk * FMath::Sin(Phase - 1.2) + Flight * 11. * FMath::Sin(.55 * Phase - 1.3), 0.));
+        return Tip * Tail * Body;
+    }
+    case Part::LeftForeleg: case Part::RightForeleg: case Part::LeftHindleg: case Part::RightHindleg:
+    {
+        const bool bFore = Section == Part::LeftForeleg || Section == Part::RightForeleg;
+        const FVector Pivot = bFore ? FVector(108, Side * 52, 236) : FVector(-130, Side * 44, 226);
+        const double Stride = (bFore ? 1. : -1.) * Side * Walk * FMath::Sin(Phase - (bFore ? 0. : .25));
+        const double Tuck = Flight * ((bFore ? -36. : -50.) + 5. * FMath::Sin(Phase - 1.2));
+        return RotateAround(Pivot, FRotator(18. * Stride + Tuck - (bFore ? 32. : 12.) * Climb +
+            (bFore ? 26. * Lunge : -7. * Brace), 0., Side * (6. * Flight - 7. * Climb))) * Body;
+    }
+    default:
+        return Body;
+    }
+}
+}
+
 FTransform RegimentCreaturePartPose(C Creature, Part Section, const FRegimentCreatureMotion& M)
 {
-    const bool bDragon = Creature != C::OrcSiegeLizard;
-    const double Size = bDragon ? 2. : 1.;
-    const double Side = Section == Part::LeftWing || Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
+    if (Creature != C::OrcSiegeLizard)
+        return DragonPartPose(Section, M);
+
+    const double Side = Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
     const double Swing = FMath::Sin(M.Phase) * M.Walk;
     const double Strike = FMath::Sin(PI * M.StrikePhase);
     const double Shot = M.ShotAge >= 0. && M.ShotAge < .85 ? FMath::Sin(PI * M.ShotAge / .85) : 0.;
@@ -239,41 +345,20 @@ FTransform RegimentCreaturePartPose(C Creature, Part Section, const FRegimentCre
     FRotator Turn = FRotator::ZeroRotator;
     switch (Section)
     {
-    case Part::LeftWing: case Part::RightWing:
-    {
-        Pivot = {34, Side * 25, 137};
-        const double Glide = FMath::SmoothStep(-.2, .5, FMath::Sin(M.Phase * .24));
-        Turn.Roll = -Side * FMath::Lerp(57. + 2. * Swing, -8. + 38. * Glide * FMath::Sin(M.Phase), M.Flight);
-        break;
-    }
-    case Part::Head: case Part::Jaw:
-        Pivot = {46,0,121};
-        Turn.Pitch = -16. * Strike + 8. * Shot;
-        break;
     case Part::Tail: case Part::LoadedStone:
-        Pivot = bDragon ? FVector(-76,0,106) : FVector(-77,0,83);
-        Turn.Yaw = bDragon ? 9. * Swing + 13. * Strike : 0.;
-        Turn.Pitch = bDragon ? 6. * M.Flight : -62. * Shot;
+        Pivot = FVector(-77,0,83);
+        Turn.Pitch = -62. * Shot;
         break;
     case Part::LeftForeleg: case Part::RightForeleg: case Part::LeftHindleg: case Part::RightHindleg:
     {
         const bool Fore = Section == Part::LeftForeleg || Section == Part::RightForeleg;
-        Pivot = Fore ? FVector(54,Side*26,118) : FVector(-65,Side*22,113);
-        if (!bDragon)
-            Pivot = Fore ? FVector(40,Side*36,155) : FVector(-68,Side*36,90);
+        Pivot = Fore ? FVector(40,Side*36,155) : FVector(-68,Side*36,90);
         Turn.Pitch = Side * Swing * (Fore ? 23. : -23.) + M.Flight * (Fore ? -36. : -51.) + (Fore ? 25. * Strike : 0.);
         break;
     }
     default: break;
     }
-    Pivot *= Size;
-    const auto Around = [](FVector Center, FQuat Q) { return FTransform(Q, Center - Q.RotateVector(Center)); };
-    FTransform Delta = Around(Pivot, Turn.Quaternion());
-    if (Section == Part::Jaw)
-        Delta = Around(FVector(158,0,237)*Size, FRotator(-25.*Shot - 18.*Strike,0,0).Quaternion()) * Delta;
-    if (bDragon)
-        Delta.AddToTranslation(FVector(-19.*Shot + 16.*Strike,0,0));
-    return Delta;
+    return RotateAround(Pivot, Turn);
 }
 
 FVector RegimentCreatureLaunchAt(C Creature, const FRegimentCreatureMotion& Motion)
@@ -291,15 +376,16 @@ FRegimentAncientFigure BuildRegimentFallenCreature(C Creature)
     {
         const Part Section = Part(I);
         auto Pieces = BuildCreature(Creature, false, Section);
-        const double Side = Section == Part::LeftWing ? -1. : 1.;
+        const double Side = Section == Part::LeftWing || Section == Part::LeftWingTip ? -1. : 1.;
         FQuat Turn = FQuat::Identity;
         FVector Pivot = FVector::ZeroVector;
-        if (bDragon && (Section == Part::Head || Section == Part::Jaw))
+        if (bDragon && (Section == Part::Head || Section == Part::Jaw || Section == Part::Neck))
         {
             Turn = FRotator(-46,12,0).Quaternion();
             Pivot = FVector(46,0,121) * 2.;
         }
-        else if (Section == Part::LeftWing || Section == Part::RightWing)
+        else if (Section == Part::LeftWing || Section == Part::RightWing ||
+            Section == Part::LeftWingTip || Section == Part::RightWingTip)
         {
             Turn = FRotator(0,Side*22,Side*19).Quaternion();
             Pivot = FVector(34,Side*25,137) * 2.;

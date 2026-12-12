@@ -10,7 +10,8 @@ FVector RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature Creature);
 
 enum class ERegimentCreaturePart : uint8
 {
-    Body, Head, Jaw, Tail, LeftWing, RightWing, LeftForeleg, RightForeleg, LeftHindleg, RightHindleg, LoadedStone, Count
+    Body, Head, Jaw, Tail, LeftWing, RightWing, LeftForeleg, RightForeleg, LeftHindleg, RightHindleg, LoadedStone,
+    Neck, TailTip, LeftWingTip, RightWingTip, Count
 };
 
 struct FRegimentCreatureMotion
@@ -20,6 +21,8 @@ struct FRegimentCreatureMotion
     double Flight = 0.;
     double ShotAge = -1.;
     double StrikePhase = 0.;
+    double Climb = 0.; // Signed altitude change intent near takeoff and landing.
+    double SpellWindup = 0.;
 };
 
 FRegimentAncientFigure RegimentCreatureSection(ERegimentFantasyCreature Creature, ERegimentCreaturePart Part);

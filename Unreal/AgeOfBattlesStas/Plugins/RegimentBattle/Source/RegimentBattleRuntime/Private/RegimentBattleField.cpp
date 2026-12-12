@@ -2489,8 +2489,61 @@ struct FRegimentBattleSession
         return Origin;
     }
 
+    FRegimentCreatureMotion CreatureMotionAt(const battle::UnitState& Unit, ERegimentFantasyCreature Creature,
+        const FUnitView* View, const FAttackVisual* Attack, uint64 DisplayTick) const
+    {
+        FRegimentCreatureMotion Motion;
+        Motion.Phase = double(DisplayTick) * FRegimentBattlePlayback::StepSeconds * 5.2 +
+            (View ? View->IdlePhase : RegimentInitialStridePhase(Unit.id.value));
+        const bool bDragon = Creature != ERegimentFantasyCreature::OrcSiegeLizard;
+        const double Height = Unit.pose.position.z;
+        Motion.Flight = FMath::SmoothStep(.05, bDragon ? double(battle::FlightHeight(battle::FlightAltitude::Low)) : 2.8, Height);
+        Motion.Walk = View && View->bIdleWalking ? 1. - Motion.Flight : 0.;
+        if (bDragon)
+        {
+            if (const auto* Regiment = battle::FindRegiment(Simulation, Unit.regiment); Regiment && Regiment->flight_capable)
+                Motion.Climb = FMath::Clamp((battle::FlightHeight(Regiment->flight_altitude) - Height) * 4., -1., 1.);
+            if (const auto* Cast = AnimatedWindup(Unit.id))
+                Motion.SpellWindup = WindupProgress(*Cast);
+            else if (const auto* Finishing = MagicPulses.FindByPredicate([&](const FRegimentMagicPulse& Pulse)
+                { return Pulse.Caster == Unit.id && MagicPulseAge(Pulse, PostBattleTicks) < 0.; }))
+            {
+                Motion.SpellWindup = FMath::Clamp(1. + MagicPulseAge(*Finishing, PostBattleTicks) /
+                    (battle::MagicWindupTicks * RegimentMagicEffects::AnimationTimeScale), 0., 1.);
+            }
+            if (Motion.SpellWindup > 0.)
+                Motion.Walk = 0.;
+        }
+        if (Attack && DisplayTick >= Attack->StartTick)
+        {
+            const double Age = double(DisplayTick - Attack->StartTick);
+            if (Attack->bProjectile)
+                Motion.ShotAge = Age * FRegimentBattlePlayback::StepSeconds;
+            else
+            {
+                const double Windup = FMath::Max(1., double(Attack->MeleeImpactTick) - double(Attack->StartTick));
+                Motion.StrikePhase = Age <= Windup ? .5 * Age / Windup : FMath::Min(1., .5 + (Age - Windup) / 12.);
+            }
+        }
+        return Motion;
+    }
+
     FVector CasterSource(const battle::UnitState& Unit, battle::SpellKind Spell, double Windup, const FVector& Origin) const
     {
+        if (const auto Creature = FantasyCreature(Unit); Creature && *Creature != ERegimentFantasyCreature::OrcSiegeLizard)
+        {
+            const auto* Attack = Attacks.Find(Unit.id.value);
+            const uint64 DisplayTick = GetDisplayTick();
+            auto Motion = CreatureMotionAt(Unit, *Creature, Units.Find(Unit.id.value), Attack, DisplayTick);
+            Motion.SpellWindup = Windup;
+            if (Windup > 0.)
+                Motion.Walk = 0.;
+            const FVector Feet = WorldLocation(Unit.pose.position, Origin);
+            const FQuat Facing = Attack && Attack->bProjectile && DisplayTick >= Attack->StartTick &&
+                DisplayTick <= Attack->ProjectileImpactTick ? AncientArtilleryFacing(Feet, Attack->Target, Unit.pose.yaw)
+                : FQuat(FVector::UpVector, Unit.pose.yaw);
+            return Feet + Facing.RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
+        }
         const int32 Index = int32(&Unit - Simulation.units.data());
         const auto Dress = HistoricalFigures.IsValidIndex(Index) ? HistoricalFigures[Index] : ERegimentHistoricalFigure::None;
         const auto* Faction = Factions[battle::UnitTeam(Simulation, Unit)];
@@ -2501,7 +2554,7 @@ struct FRegimentBattleSession
         const double RiderHeight = Unit.troop == battle::UnitTroop::Mounted
             ? Seat - (Dress == ERegimentHistoricalFigure::None ? 53. : 65.) * Scale : 0.;
         const auto* Book = RegimentMagicEffects::BookVisual(Spell);
-        const bool bHand = Book || Spell == battle::SpellKind::FireBolt;
+        const bool bHand = Spell != battle::SpellKind::GraveRaise;
         const FVector Local = bHand
             ? (Book ? RegimentBookMagic::CastingHand(Book->Gesture, Windup)
                 : RegimentMagicEffects::CastingHand(Spell, Windup)) + FVector(0, 0, 13)
@@ -2636,8 +2689,13 @@ struct FRegimentBattleSession
                             Regiment ? Regiment->pose.position : Effect.location, Origin);
                         const double Phase = FMath::Fmod(GroveTick + double(Effect.caster.value % 31), 54.) / 20.;
                         if (Phase < 1.)
+                        {
                             RegimentBookMagic::AppendPulse(MagicPulseBatches[RegimentMagicEffects::BatchIndex(Effect.spell)].Transforms,
                                 *Visual, At, At, Phase, Effect.result >= 0);
+                            RegimentMagicEffects::AppendDetailPulse(
+                                MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Effect.spell)].Transforms,
+                                Effect.spell, At, At, Phase, Effect.result >= 0);
+                        }
                         continue;
                     }
                     const bool bFire = Effect.spell == battle::SpellKind::BookFireWall;
@@ -2707,6 +2765,9 @@ struct FRegimentBattleSession
                         const FVector Source = CasterSource(*Caster, Preparing->spell, Progress, Origin);
                         const FVector Aim = Preparing->spell == battle::SpellKind::BookGraveWingedDemon ? Source : SpellCenter(*Preparing, Origin);
                         RegimentBookMagic::AppendWindup(MagicPulseBatches[Index].Transforms, *Book, Source, Aim, Progress);
+                        RegimentMagicEffects::AppendDetailWindup(
+                            MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Preparing->spell)].Transforms,
+                            Preparing->spell, Source, Aim, Progress);
                     }
                 }
                 else if (Caster && (bInHand || Target))
@@ -2723,8 +2784,21 @@ struct FRegimentBattleSession
                             EmberReleases.Add(Preparing->caster.value, {Preparing->due_tick, Source});
                         }
                     }
+                    const FVector Aim = Target ? WorldLocation(Target->pose.position, Origin) : Source;
                     RegimentMagicEffects::AppendWindup(MagicPulseBatches[bFire ? RegimentMagicEffects::EmberBatch : 0].Transforms,
-                        Preparing->spell, Source, Target ? WorldLocation(Target->pose.position, Origin) : FVector::ZeroVector, Progress);
+                        Preparing->spell, Source, Aim, Progress);
+                    RegimentMagicEffects::AppendDetailWindup(
+                        MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Preparing->spell)].Transforms,
+                        Preparing->spell, Source, Aim, Progress);
+                }
+                else if (Caster)
+                {
+                    const FVector Source = CasterSource(*Caster, Preparing->spell, Progress, Origin);
+                    const FVector Aim = bFire || Preparing->spell == battle::SpellKind::GraveRaise
+                        ? Source : SpellCenter(*Preparing, Origin);
+                    RegimentMagicEffects::AppendDetailWindup(
+                        MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Preparing->spell)].Transforms,
+                        Preparing->spell, Source, Aim, Progress);
                 }
             }
             for (auto& Pulse : MagicPulses)
@@ -2742,17 +2816,33 @@ struct FRegimentBattleSession
                         {
                             const auto* Book = RegimentMagicEffects::BookVisual(Pulse.Spell);
                             auto& Transforms = MagicPulseBatches[Index].Transforms;
+                            const auto Creature = FantasyCreature(*Caster);
+                            const bool bDragon = Creature && *Creature != ERegimentFantasyCreature::OrcSiegeLizard;
+                            const FVector Source = bDragon ? CasterSource(*Caster, Pulse.Spell, Windup, Origin) : Pulse.Source;
+                            const FVector Aim = Pulse.Spell == battle::SpellKind::BookGraveWingedDemon ? Source : Pulse.Center;
                             if (Book)
-                                RegimentBookMagic::AppendWindup(Transforms, *Book, Pulse.Source,
-                                    Pulse.Spell == battle::SpellKind::BookGraveWingedDemon ? Pulse.Source : Pulse.Center, Windup);
+                                RegimentBookMagic::AppendWindup(Transforms, *Book, Source, Aim, Windup);
                             else
-                                RegimentMagicEffects::AppendWindup(Transforms, Pulse.Spell, Pulse.Source, Pulse.Center, Windup);
+                                RegimentMagicEffects::AppendWindup(Transforms, Pulse.Spell, Source, Aim, Windup);
+                            RegimentMagicEffects::AppendDetailWindup(
+                                MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Pulse.Spell)].Transforms,
+                                Pulse.Spell, Source, Aim, Windup);
                         }
                     }
                     continue;
                 }
                 const double Progress = Age / RegimentMagicEffects::PulseDuration(Pulse.Spell);
-                if (RegimentMagicEffects::HasWingedDemon(Pulse.Spell, Pulse.bSucceeded))
+                const bool bDemon = RegimentMagicEffects::HasWingedDemon(Pulse.Spell, Pulse.bSucceeded);
+                if (bDemon && !Pulse.bResultShown && !Pulse.bVictimKilled)
+                {
+                    // Track a moving survivor until the rake lands, then keep the contact point for the recovery.
+                    if (const auto* Victim = battle::FindUnit(Simulation, Pulse.DemonVictim); Victim && Victim->alive)
+                        Pulse.Center = WorldLocation(Victim->pose.position, Origin);
+                }
+                RegimentMagicEffects::AppendDetailPulse(
+                    MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Pulse.Spell)].Transforms,
+                    Pulse.Spell, Pulse.Source, Pulse.Center, Progress, Pulse.bSucceeded);
+                if (bDemon)
                 {
                     const FVector Aim = Pulse.Center;
                     if (!Pulse.bResultShown && Progress >= RegimentMagicEffects::DemonContact)
@@ -3386,8 +3476,17 @@ struct FRegimentBattleSession
                     auto Breath = EDragonBreath::Count;
                     if (Creature)
                     {
+                        FRegimentCreatureMotion Motion;
+                        if (*Creature != ERegimentFantasyCreature::OrcSiegeLizard)
+                        {
+                            Motion = CreatureMotionAt(*Source, *Creature, View, Attacks.Find(Event.source.value), GetDisplayTick());
+                            Motion.ShotAge = 0.;
+                            // Events are consumed before presentation updates the gait from this step's pose.
+                            if (Motion.SpellWindup == 0.)
+                                Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
+                        }
                         Start = SourcePos + AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw)
-                            .RotateVector(RegimentCreatureLaunchAt(*Creature, {}));
+                            .RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
                         ForwardOffset = 0.0;
                         if (*Creature == ERegimentFantasyCreature::FireDragon)
                             Breath = EDragonBreath::Fire;
@@ -4342,6 +4441,111 @@ bool FRegimentVisualRootTest::RunTest(const FString&)
     Frame.Present(1.);
     TestTrue(TEXT("Settled root"), Frame.Roots[Root].Delta.Equals(FTransform::Identity));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCinematicSpellDispatchTest, "RegimentBattle.Presentation.CinematicSpellDispatch",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCinematicSpellDispatchTest::RunTest(const FString&)
+{
+    using namespace RegimentMagicEffects;
+    using battle::SpellKind;
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    auto* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    if (!TestNotNull(TEXT("Battlefield"), Field) || !TestNotNull(TEXT("Particle mesh"), Sphere))
+        return false;
+    auto OwnedSession = MakeUnique<FRegimentBattleSession>(battle::World{}, false, battle::MarchField{},
+        battle::MarchTerrain::OpenField);
+    auto& Session = *OwnedSession;
+    for (int32 Index = FirstDetailBatch; Index < BatchCount; ++Index)
+    {
+        auto* Mesh = NewFigureComponent<UInstancedStaticMeshComponent>(*Field, *Field->GetRootComponent());
+        Mesh->SetStaticMesh(Sphere);
+        Mesh->RegisterComponent();
+        Session.MagicPulseMeshes[Index] = Mesh;
+    }
+
+    auto& Simulation = Session.Simulation;
+    Simulation.tick = 100;
+    auto& Caster = Simulation.units.emplace_back();
+    Caster.id = {1};
+    const FVector Origin(2100., -3200., 0.);
+    const FVector Target = Origin + FVector(1000., 500., 12.);
+    for (int32 Number = 0; Number < int32(SpellKind::Count); ++Number)
+    {
+        const auto Spell = static_cast<SpellKind>(Number);
+        const auto Name = FString::Printf(TEXT("Spell %d"), Number);
+        const auto Detail = Session.MagicPulseMeshes[DetailBatchIndex(Spell)];
+        const double Phase = Spell == SpellKind::BookGraveWingedDemon ? DemonContact + .01 : .32;
+        Session.MagicPulses.Reset();
+        const FVector Source = Spell == SpellKind::GraveRaise ? Target - FVector(70., 30., 0.) : Origin + FVector(0., 0., 140.);
+        Session.MagicPulses.Add({Source, Target, Simulation.tick, Spell, true, {}});
+        Session.PostBattleTicks = Phase * PulseDuration(Spell);
+        Session.PresentMagicEffects(Origin);
+        FTransform Particle;
+        if (TestTrue(Name + TEXT(" presents detail geometry in its palette"), Detail->GetInstanceCount() > 0) &&
+            TestTrue(Name + TEXT(" has a world transform"), Detail->GetInstanceTransform(0, Particle, true)))
+            TestTrue(Name + TEXT(" resolves at the stored cast site"), FVector::Dist(Particle.GetLocation(), Target) < 280.);
+    }
+
+    Session.MagicPulses.Reset();
+    Session.PostBattleTicks = 0.;
+    const struct { SpellKind Spell; battle::SpellCircle Circle; } CastingModes[] = {
+        {SpellKind::BookFirePillar, battle::SpellCircle::Power},
+        {SpellKind::BookGraveWingedDemon, battle::SpellCircle::Death},
+        {SpellKind::BookTimeLoop, battle::SpellCircle::None},
+    };
+    for (const auto& Entry : CastingModes)
+    {
+        Simulation.magic_casts = {{.caster = Caster.id, .spell = Entry.Spell,
+            .due_tick = Simulation.tick + battle::MagicWindupTicks / 2, .location = {10.f, 5.f, 0.f},
+            .circle = Entry.Circle}};
+        Session.PresentMagicEffects(Origin);
+        TestTrue(TEXT("Power, Death and Time casts gather detail through the live windup path"),
+            Session.MagicPulseMeshes[DetailBatchIndex(Entry.Spell)]->GetInstanceCount() > 0);
+    }
+    Simulation.magic_casts.clear();
+    Session.PresentMagicEffects(Origin);
+    for (int32 Index = FirstDetailBatch; Index < BatchCount; ++Index)
+        TestEqual(TEXT("An idle battlefield clears detail instances"), Session.MagicPulseMeshes[Index]->GetInstanceCount(), 0);
+
+    auto* DemonMesh = NewFigureComponent<UInstancedStaticMeshComponent>(*Field, *Field->GetRootComponent());
+    DemonMesh->SetStaticMesh(Sphere);
+    DemonMesh->RegisterComponent();
+    Session.MagicPulseMeshes[DemonBodyBatch] = DemonMesh;
+    constexpr auto DemonSpell = SpellKind::BookGraveWingedDemon;
+    auto& Victim = Simulation.units.emplace_back();
+    Victim.id = {2};
+    Victim.alive = true;
+    Victim.pose.position = {10.f, 0.f, 0.f};
+    const FVector InitialTarget = Session.WorldLocation(Victim.pose.position, Origin);
+    Session.MagicPulses.Add({.Source = Origin + FVector(0., 0., 140.), .Center = InitialTarget,
+        .Start = Simulation.tick, .Spell = DemonSpell, .bSucceeded = true, .DemonVictim = Victim.id});
+    const auto PresentDemon = [&](double Phase, FTransform& Pose)
+    {
+        Session.PostBattleTicks = Phase * PulseDuration(DemonSpell);
+        Session.PresentMagicEffects(Origin);
+        return DemonMesh->GetInstanceTransform(0, Pose, true);
+    };
+    FTransform BeforeMove, AfterMove, ContactPose, Recovery;
+    TestTrue(TEXT("The demon is visible during the dive"), PresentDemon(DemonContact - .08, BeforeMove));
+    Victim.pose.position.x += 4.f;
+    TestTrue(TEXT("The demon continues diving at a moving survivor"), PresentDemon(DemonContact - .07, AfterMove));
+    TestTrue(TEXT("The dive follows the victim's movement"), AfterMove.GetLocation().X - BeforeMove.GetLocation().X > 300.);
+    Victim.pose.position.x += 4.f;
+    const FVector ContactChest = Session.WorldLocation(Victim.pose.position, Origin) + FVector(0., 0., 90.);
+    TestTrue(TEXT("The demon is visible at contact"), PresentDemon(DemonContact + .002, ContactPose));
+    TestTrue(TEXT("The rake meets the victim at its current position"),
+        FVector::Dist(ContactPose.GetLocation(), ContactChest) < 10.);
+    Victim.pose.position.x += 12.f;
+    TestTrue(TEXT("The demon remains visible in recovery"), PresentDemon(DemonContact + .04, Recovery));
+    TestTrue(TEXT("Recovery stays anchored to the point of contact"),
+        FVector::Dist(Recovery.GetLocation(), ContactChest) < 100.);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFireWallLifecycleTest, "RegimentBattle.Presentation.FireWallLifecycle",
@@ -5302,13 +5506,15 @@ bool ARegimentBattleField::StartBattle()
                 continue;
             }
             const FLinearColor Color = RegimentMagicEffects::BatchColor(Index);
+            const bool bDetail = Index >= RegimentMagicEffects::FirstDetailBatch;
             auto* Mesh = AddProjectile(Index == RegimentMagicEffects::FireGlowBatch && FlameMesh ? FlameMesh :
                 Index == RegimentMagicEffects::EmberBatch && EmberMesh ? EmberMesh : ProjectileSphere.Get(),
                 Color.ToFColorSRGB());
-            if (CrossingMaterial && (Index == RegimentMagicEffects::FireGlowBatch || Index == RegimentMagicEffects::EmberBatch))
+            if (CrossingMaterial && (bDetail || Index == RegimentMagicEffects::FireGlowBatch || Index == RegimentMagicEffects::EmberBatch))
             {
                 auto* Glow = UMaterialInstanceDynamic::Create(CrossingMaterial, Mesh);
-                Glow->SetVectorParameterValue(TEXT("Color"), Color * (Index == RegimentMagicEffects::FireGlowBatch ? 5.f : 3.2f));
+                const float Intensity = bDetail ? 2.45f : Index == RegimentMagicEffects::FireGlowBatch ? 5.f : 3.2f;
+                Glow->SetVectorParameterValue(TEXT("Color"), Color * Intensity);
                 Mesh->SetMaterial(0, Glow);
             }
             Session->MagicPulseMeshes[Index] = Mesh;
@@ -10566,22 +10772,7 @@ bool ARegimentBattleField::PresentFrame()
                     ModelPose.SetRotation(AncientArtilleryFacing(Location, FigureAttack->Target, Unit.pose.yaw));
                 if (Creature)
                 {
-                    FRegimentCreatureMotion CreatureMotion;
-                    CreatureMotion.Phase = IdleSeconds * 5.2 + View.IdlePhase;
-                    CreatureMotion.Flight = FMath::SmoothStep(.05, 2.8, double(Position.z));
-                    CreatureMotion.Walk = View.bIdleWalking ? 1. - CreatureMotion.Flight : 0.;
-                    if (FigureAttack && DisplayTick >= FigureAttack->StartTick)
-                    {
-                        const double Age = double(DisplayTick - FigureAttack->StartTick);
-                        if (FigureAttack->bProjectile)
-                            CreatureMotion.ShotAge = Age * FRegimentBattlePlayback::StepSeconds;
-                        else
-                        {
-                            const double Windup = FMath::Max(1., double(FigureAttack->MeleeImpactTick) - double(FigureAttack->StartTick));
-                            CreatureMotion.StrikePhase = Age <= Windup ? .5 * Age / Windup :
-                                FMath::Min(1., .5 + (Age - Windup) / 12.);
-                        }
-                    }
+                    const auto CreatureMotion = Session->CreatureMotionAt(Unit, *Creature, &View, FigureAttack, DisplayTick);
                     Session->FantasyCreatures.FindChecked(*Creature).AddPose(Side, *Creature, CreatureMotion, ModelPose);
                     ++Proxy;
                     continue;
