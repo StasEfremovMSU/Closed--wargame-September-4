@@ -955,6 +955,19 @@ bool FRegimentDragonPossessionTest::RunTest(const FString&)
     World.units[1].pose.position = {4.f, 0.f, 0.f};
     TestEqual(TEXT("Claws retain their own cooldown"), PersonalTarget(World, 0.f, false, true).value, uint64(2));
     TestFalse(TEXT("Distant breath does not select a claw target"), bool(PersonalTarget(World, 0.f, true)));
+
+    Controlled.pose.position.z = 0.f;
+    Controlled.ranged_ready_tick = 0;
+    World.units[2].independent_team = 1;
+    World.units[2].pose.position = {8.f, 0.f, 0.f};
+    TestEqual(TEXT("Primary attack prefers ready claws over an aligned breath target"),
+        PersonalTarget(World, 0.f, false, true).value, uint64(2));
+    TestEqual(TEXT("Secondary breath targets the farther enemy"),
+        PersonalTarget(World, 0.f, true, true).value, uint64(3));
+    Controlled.ready_tick = 10;
+    TestEqual(TEXT("Primary attack uses breath while claws recover"),
+        PersonalTarget(World, 0.f, false, true).value, uint64(3));
+
     World.units.front().alive = false;
     TestFalse(TEXT("The picker refuses a fallen dragon"), bool(ResolvePickerUnit(World, DragonPickerNode({1}))));
     return true;

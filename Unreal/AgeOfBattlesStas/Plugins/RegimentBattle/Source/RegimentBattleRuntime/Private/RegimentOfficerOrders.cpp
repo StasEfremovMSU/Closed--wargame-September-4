@@ -2045,7 +2045,7 @@ battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDr
         return {};
     const auto Forward = battle::Forward(AimYaw);
     battle::UnitId Target;
-    float BestScore = 1.f;
+    std::pair<bool, float> BestRank{true, 1.f};
     for (const auto& Candidate : World.units)
     {
         if (!Candidate.alive)
@@ -2065,12 +2065,13 @@ battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDr
         const float Reach = bClawReach ? Distance : Horizontal;
         if (Range <= 0.f || Reach > Range)
             continue;
-        const float Score = 1.f - Alignment + .35f * Reach / Range;
-        if (Score >= BestScore ||
+        // Ready claws take priority for a dragon's primary attack. Breath-only targeting already excludes them.
+        const std::pair Rank{!bClawReach, 1.f - Alignment + .35f * Reach / Range};
+        if (Rank >= BestRank ||
             !battle::command::HasLineOfSight(Officer->pose.position, Candidate.pose.position, World.scenario.obstacles))
             continue;
         Target = Candidate.id;
-        BestScore = Score;
+        BestRank = Rank;
     }
     return Target;
 }
