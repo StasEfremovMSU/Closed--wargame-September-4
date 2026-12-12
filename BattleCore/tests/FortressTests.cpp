@@ -1018,6 +1018,7 @@ TEST_CASE("fortress.a distant wall assault cannot reserve an open gate ahead of 
     world.siege_equipment.clear();
     world.tick = 2;
     const auto gate = FortressGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), {1}, SiegeGateHits));
     REQUIRE(DamageSiegeSegment(world, gate, {1}, SiegeGateHits));
     REQUIRE(DamageSiegeSegment(world, 7, {1}, SiegeWallHits));
     const GridNavigationService nav(world.scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
@@ -1087,7 +1088,7 @@ TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct appr
     const auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
     const auto &world = created.value;
-    REQUIRE(world.siege_equipment.size() == (terrain == MarchTerrain::Palaepaphos ? 5 : 2));
+    REQUIRE(world.siege_equipment.size() == (terrain == MarchTerrain::Palaepaphos ? 6 : 2));
     CHECK(world.siege_equipment[0].kind == SiegeEquipmentKind::Ladder);
     CHECK(world.siege_equipment[1].kind == SiegeEquipmentKind::Ram);
     if (terrain == MarchTerrain::Palaepaphos) {
@@ -1102,6 +1103,7 @@ TEST_CASE("fortress.Palaepaphos stages four assault ladders across distinct appr
         CHECK(world.siege_equipment[3].pose.position.y < fort.center.y - .5f * fort.half_height);
         CHECK(world.siege_equipment[4].kind == SiegeEquipmentKind::Ladder);
         CHECK(world.siege_equipment[4].pose.position.y < fort.center.y - fort.half_height);
+        CHECK(IsPalaepaphosLightRam(world, world.siege_equipment[5]));
     }
     const auto reloaded = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
     REQUIRE(reloaded);
@@ -1142,6 +1144,7 @@ TEST_CASE("fortress.two infantry companies clear the Palaepaphos gate in turn") 
     REQUIRE(gate_id);
     const auto gate = scenario.siege_segments[gate_id - 1].bounds;
     world.siege_equipment.clear();
+    REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), {1}, SiegeGateHits));
     REQUIRE(DamageSiegeSegment(world, gate_id, {1}, SiegeGateHits));
     const GridNavigationService navigation(world.scenario.obstacles, 1.f, 201, 123, {-100.f, -61.f, 0.f});
     std::array<unsigned, 2> deepest_ranks{};

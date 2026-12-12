@@ -9,6 +9,7 @@ void UpdateFieldPosture(World &);
 void DropFallenSiegeTowerOccupant(World &, UnitState &, UnitId source = {}, EventId cause = {});
 bool CavalryImpactGrounded(const World &, const UnitState &, const UnitState &);
 bool ChargeReady(const World &, const RegimentState &, const UnitState &, const UnitState &);
+bool IsFormedHeavyWedge(const RegimentState &, const UnitSpec &);
 bool SquareResistsCavalry(const RegimentState &, const UnitState &rider, const UnitState &defender);
 void RegisterCharge(World &, RegimentState &);
 bool DisciplineTest(const World &, const RegimentState &, float probability, uint64_t salt);

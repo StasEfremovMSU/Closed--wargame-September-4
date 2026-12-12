@@ -38,7 +38,7 @@ enum class ERegimentSound : uint8
     FlintlockMusket, BakerRifle, SixPounder, TwelvePounder,
     PhalanxImpact, CasualtyVoice, MagicRingWind,
     SpellInvocation, SpellRelease, SpellResisted, SpellFire, SpellTornado,
-    SiegeStoneImpact, SiegeWoodImpact,
+    SiegeStoneImpact, SiegeWoodImpact, PhalanxRoll,
     Count
 };
 
@@ -92,7 +92,7 @@ private:
     USoundAttenuation* GetAttenuation(UWorld& World, int32 Range);
     void UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position = nullptr, int32 Range = 0);
 
-    static constexpr int32 AttenuationCount = 5;
+    static constexpr int32 AttenuationCount = 6;
     TArray<TStrongObjectPtr<USoundWave>> Samples[int32(ERegimentSound::Count)];
     TMap<uint64, FSourcePlayback> LastPlayed[int32(ERegimentSound::Count)];
     TArray<FVoice> Voices;

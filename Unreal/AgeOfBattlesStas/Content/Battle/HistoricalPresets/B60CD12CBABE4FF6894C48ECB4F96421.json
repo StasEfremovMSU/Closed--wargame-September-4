@@ -1,5 +1,5 @@
 {
-  "schema_version": 4,
+  "schema_version": 6,
   "name": "Креси, 1346",
   "terrain": "Crecy",
   "era": {
@@ -106,7 +106,8 @@
       "swords": 0,
       "archers": 0,
       "spearmen": 69,
-      "mounted": 0
+      "mounted": 0,
+      "formation_files": 24
     },
     {
       "type": "Infantry",
@@ -117,7 +118,8 @@
       "swords": 41,
       "archers": 0,
       "spearmen": 0,
-      "mounted": 0
+      "mounted": 0,
+      "formation_files": 22
     },
     {
       "type": "Infantry",
@@ -128,7 +130,8 @@
       "swords": 17,
       "archers": 24,
       "spearmen": 0,
-      "mounted": 0
+      "mounted": 0,
+      "formation_files": 23
     },
     {
       "type": "Infantry",
@@ -139,7 +142,8 @@
       "swords": 0,
       "archers": 36,
       "spearmen": 0,
-      "mounted": 0
+      "mounted": 0,
+      "formation_files": 28
     },
     {
       "type": "Infantry",
@@ -150,7 +154,8 @@
       "swords": 0,
       "archers": 36,
       "spearmen": 0,
-      "mounted": 0
+      "mounted": 0,
+      "formation_files": 28
     },
     {
       "type": "Infantry",
@@ -159,6 +164,127 @@
       "start_x": 205,
       "start_y": 0,
       "swords": 58,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "formation_files": 24
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -76,
+      "start_y": -116,
+      "formation_files": 25,
+      "swords": 0,
+      "archers": 65,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -82,
+      "start_y": 117,
+      "formation_files": 25,
+      "swords": 0,
+      "archers": 65,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -152,
+      "start_y": -114,
+      "formation_files": 23,
+      "swords": 42,
+      "archers": 0,
+      "spearmen": 24,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -155,
+      "start_y": 114,
+      "formation_files": 23,
+      "swords": 42,
+      "archers": 0,
+      "spearmen": 24,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
       "archers": 0,
       "spearmen": 0,
       "mounted": 0

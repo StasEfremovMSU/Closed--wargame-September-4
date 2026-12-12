@@ -193,6 +193,9 @@ constexpr float SiegeArcCosine = .70710678f;
 constexpr float InfantryArcCosine = .5735764f;
 
 bool CanReachSiegeSegment(const World &world, const UnitState &unit, uint32_t id, FireDiscipline discipline) {
+    if (world.scenario.fortress && !world.scenario.fortress->castle_town && FortressOuterGateSegment(world) &&
+        world.scenario.siege_segments[id - 1].kind == SiegeSegmentKind::Gate && !FortressOuterLineBreached(world))
+        return false;
     const auto point = SiegeSegmentAimPoint(world, id);
     const float distance = ProjectileDistance(unit.pose.position, point);
     return distance >= CatapultMinimumRange(world, unit) && distance <= ProjectileRange(world, unit, point, discipline);
@@ -208,9 +211,13 @@ uint32_t SelectSiegeTarget(const World &world, const UnitState &unit, const Regi
     uint32_t best = 0;
     float nearest = MaxProjectileRange(world, unit, regiment.fire_discipline);
     bool best_reserved = true;
+    const bool two_gate_court = world.scenario.fortress && !world.scenario.fortress->castle_town &&
+        FortressOuterGateSegment(world);
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if (!SiegeSegmentIntact(world, id) || !CanReachSiegeSegment(world, unit, id, regiment.fire_discipline))
             continue;
+        if (two_gate_court && world.scenario.siege_segments[id - 1].kind != SiegeSegmentKind::Wall)
+            continue; // Leave both sets of doors to the ram crews. Explicit fire orders are handled above.
         const float gap = ProjectileDistance(unit.pose.position, SiegeSegmentAimPoint(world, id));
         const bool reserved = std::ranges::any_of(world.siege_equipment, [&](const SiegeEquipmentState &equipment) {
             return equipment.kind == SiegeEquipmentKind::Ladder && equipment.siege_segment == id &&
@@ -488,7 +495,7 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
                                                   (1.f - .2f * formation->fatigue) : 1.f;
             float momentum = HorseCavalryTuning(attacker).charge_momentum;
             if (formation && formation->formation.shape == FormationShape::Wedge && formation->cohesion >= .8f)
-                momentum *= 1.12f;
+                momentum *= IsFormedHeavyWedge(*formation, attacker) ? 1.55f : 1.12f;
             if (regiment && defender.troop != UnitTroop::Mounted && defender.platform == BattlePlatform::None &&
                 (HasStaggeredRanks(regiment->formation.shape) || regiment->loose_skirmish ||
                  regiment->disordered || regiment->cohesion < .55f || regiment->formation.slot_stagger >= .5f ||

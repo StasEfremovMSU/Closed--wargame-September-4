@@ -358,14 +358,19 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("The full siege deploys two Persian catapults"), Catapults, bFullGarrison ? 2 : 0);
     TestEqual(TEXT("The catapults share their own regiment"), BatteryRegiments.Num(), bFullGarrison ? 1 : 0);
     const uint32 GateId = FortressGateSegment(World);
-    if (!TestTrue(TEXT("The offset gate starts closed and damageable"), GateId && SiegeSegmentIntact(World, GateId)))
+    const uint32 OuterGateId = FortressOuterGateSegment(World);
+    if (!TestTrue(TEXT("Both doors of the dogleg start closed"),
+        GateId && OuterGateId && SiegeSegmentIntact(World, GateId) && SiegeSegmentIntact(World, OuterGateId)))
         return false;
     const auto& Gate = Scenario.siege_segments[GateId - 1].bounds;
     const float GateY = .5f * (Gate.min_y + Gate.max_y);
     TestTrue(TEXT("The gate is offset toward one flank"), GateY > Scenario.fortress->center.y + 3.f);
     auto Grid = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
     bool bBatteryHitWall = false;
-    for (int32 TickIndex = 0; TickIndex < 2400 &&
+    bool bHeavyRamStruck = false;
+    bool bLightRamStruck = false;
+    bool bBatterySupportedAfterOuterBreach = false;
+    for (int32 TickIndex = 0; TickIndex < 3600 &&
         (SiegeSegmentIntact(World, GateId) || (bFullGarrison && !bBatteryHitWall)); ++TickIndex)
     {
         const auto ObstacleCount = World.scenario.obstacles.size();
@@ -373,17 +378,45 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
             return false;
         if (World.scenario.obstacles.size() != ObstacleCount)
             Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        for (const auto& Ram : World.siege_equipment)
+        {
+            if (Ram.kind != SiegeEquipmentKind::Ram || Ram.phase != SiegeEquipmentPhase::Striking)
+                continue;
+            if (IsPalaepaphosLightRam(World, Ram))
+                bLightRamStruck |= Ram.siege_segment == GateId && !SiegeSegmentIntact(World, OuterGateId);
+            else
+                bHeavyRamStruck |= Ram.siege_segment == OuterGateId && SiegeSegmentIntact(World, GateId);
+        }
         bBatteryHitWall |= std::ranges::any_of(World.events, [&](const auto& Event)
         {
             return Event.kind == EventKind::SiegeDamaged && Event.projectile && Event.siege_segment &&
                 Scenario.siege_segments[Event.siege_segment - 1].kind == SiegeSegmentKind::Wall &&
                 BatteryRegiments.Contains(Event.regiment.value);
         });
+        if (!SiegeSegmentIntact(World, OuterGateId))
+            bBatterySupportedAfterOuterBreach |= std::ranges::any_of(World.events, [&](const auto& Event)
+            {
+                return Event.kind == EventKind::AttackLaunched && Event.projectile &&
+                    BatteryRegiments.Contains(Event.regiment.value);
+            });
     }
     if (bFullGarrison)
+    {
         TestTrue(TEXT("The Persian battery lands a stone on the wall from outside the fortress"), bBatteryHitWall);
-    if (!TestFalse(TEXT("The autonomous Persian ram breaks this gate"), SiegeSegmentIntact(World, GateId)))
+        TestTrue(TEXT("The battery continues to fire after the first breach"), bBatterySupportedAfterOuterBreach);
+    }
+    TestTrue(TEXT("The heavy ram attacks the first gate while the inner gate holds"), bHeavyRamStruck);
+    TestTrue(TEXT("The light ram attacks the inner gate after the first breach"), bLightRamStruck);
+    if (!TestTrue(TEXT("The Persian rams open both gates"), !SiegeSegmentIntact(World, OuterGateId) &&
+        !SiegeSegmentIntact(World, GateId)))
+    {
+        for (const auto& Ram : World.siege_equipment)
+            if (Ram.kind == SiegeEquipmentKind::Ram)
+                AddInfo(FString::Printf(TEXT("Ram at %.2f,%.2f on tick %llu. Phase %d, target %u, crew %llu, waypoint %d"),
+                    Ram.pose.position.x, Ram.pose.position.y, World.tick, int32(Ram.phase), Ram.siege_segment,
+                    Ram.crew_regiment.value, int32(Ram.withdrawal_target.has_value())));
         return false;
+    }
     Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
 
     struct FInfantryTrack
@@ -417,14 +450,22 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
         }
 
     const auto& Fort = *Scenario.fortress;
+    const auto Court = MarchPalaepaphosCourt(Fort);
+    if (!TestTrue(TEXT("The authored gate court exists"), Court.has_value()))
+        return false;
     const float GatePlane = .5f * (Gate.min_x + Gate.max_x);
+    const float CourtyardOutlet = Court->Passage().back().x;
     int32 EngagedInfantry = 0;
+    bool bBatterySupportedAfterInnerBreach = false;
     // Both armies field additional echelons, still entering through a two-file gate.
     const int32 AssaultTicks = bFullGarrison ? 3600 : 1600;
     for (int32 TickIndex = 0; TickIndex < AssaultTicks && World.outcome == BattleOutcome::Running; ++TickIndex)
     {
+        const auto ObstacleCount = World.scenario.obstacles.size();
         if (!TestTrue(TEXT("Simulation advances after the breach"), bool(Step(World, {}, {}, Grid))))
             return false;
+        if (World.scenario.obstacles.size() != ObstacleCount)
+            Grid = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
         for (auto& [Id, Regiment] : Regiments)
             Regiment.InCourt = 0;
         for (auto& Track : Infantry)
@@ -447,10 +488,10 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
                     ++Regiment.CrossedGate;
                 }
             }
-            const bool bWithinCourt = P.x > GatePlane + Fort.wall_half_thickness &&
+            const bool bWithinCourt = P.x >= CourtyardOutlet - .025f &&
                 P.x < Fort.center.x + Fort.half_width - Fort.wall_half_thickness &&
                 FMath::Abs(P.y - Fort.center.y) < Fort.half_height - Fort.wall_half_thickness;
-            if (!Track.bReachedCourt && Track.bCrossedGate && bWithinCourt && P.x > Gate.max_x + 5.f &&
+            if (!Track.bReachedCourt && Track.bCrossedGate && bWithinCourt &&
                 FMath::Abs(P.z - Fort.center.z) < .25f)
             {
                 Track.bReachedCourt = true;
@@ -462,7 +503,7 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
             if (Track.bReachedCourt && Track.bInCourt)
                 ++Regiment.InCourt;
             if (Track.bReachedCourt && !Track.bAdvancedInCourt && Track.bInCourt &&
-                (P.x > Gate.max_x + 10.f || FMath::Abs(P.y - GateY) > 6.f))
+                (P.x > CourtyardOutlet + 5.f || FMath::Abs(P.y - GateY) > 6.f))
             {
                 Track.bAdvancedInCourt = true;
                 ++Regiment.AdvancedInCourt;
@@ -472,6 +513,8 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
             Regiment.PeakInCourt = FMath::Max(Regiment.PeakInCourt, Regiment.InCourt);
         for (const auto& Event : World.events)
         {
+            bBatterySupportedAfterInnerBreach |= Event.kind == EventKind::AttackLaunched && Event.projectile &&
+                BatteryRegiments.Contains(Event.regiment.value);
             if (Event.kind != EventKind::Hit || Event.projectile || Event.amount <= 0.f)
                 continue;
             const auto* Target = FindUnit(World, Event.target);
@@ -509,6 +552,7 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
         FormedCompanies), FormedCompanies >= 2);
     if (bFullGarrison)
     {
+        TestTrue(TEXT("The battery supports the infantry after the second gate opens"), bBatterySupportedAfterInnerBreach);
         const int32 Participating = Algo::CountIf(Infantry, [](const FInfantryTrack& Track)
         {
             return Track.bAdvancedInCourt || Track.bSustainedMelee;
@@ -542,9 +586,10 @@ bool FRegimentPalaepaphosSiegeTest::RunTest(const FString& Parameters)
     const auto ParkedBounds = MeshBounds.TransformBy(RegimentSiegePresentation::DeviceTransform(
         World, *Ram, FVector::ZeroVector, FVector(100. * P.x, 100. * P.y, 100. * P.z), 0., MeshBounds,
         [](const FVector&) { return 0.; }));
-    TestTrue(FString::Printf(TEXT("The parked mesh clears the full gate lane (mesh %.2f..%.2f m, gate %.2f..%.2f m)"),
-        ParkedBounds.Min.Y * .01, ParkedBounds.Max.Y * .01, Gate.min_y, Gate.max_y),
-        ParkedBounds.Min.Y > 100. * Gate.max_y || ParkedBounds.Max.Y < 100. * Gate.min_y);
+    const auto& OuterGate = Scenario.siege_segments[OuterGateId - 1].bounds;
+    TestTrue(FString::Printf(TEXT("The parked mesh clears the outer gate lane (mesh %.2f..%.2f m, gate %.2f..%.2f m)"),
+        ParkedBounds.Min.Y * .01, ParkedBounds.Max.Y * .01, OuterGate.min_y, OuterGate.max_y),
+        ParkedBounds.Min.Y > 100. * OuterGate.max_y || ParkedBounds.Max.Y < 100. * OuterGate.min_y);
     return !HasAnyErrors();
 }
 
@@ -640,6 +685,41 @@ bool FRegimentPalaepaphosSkirmishersTest::RunTest(const FString&)
     for (const auto& Company : Skirmishers)
         TestTrue(FString::Printf(TEXT("Team %d · %s expends its own ammunition against the enemy"),
             Company.Team, Company.Name), Company.bLaunched);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPalaepaphosLightRamVisualTest,
+    "RegimentBattle.Presentation.PalaepaphosLightRam",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPalaepaphosLightRamVisualTest::RunTest(const FString&)
+{
+    constexpr auto Map = battle::MarchTerrain::Palaepaphos;
+    const battle::MarchField Field{200, 122};
+    battle::World World;
+    World.scenario.fortress = battle::MarchFortressLayout(Field, Map);
+    World.scenario.obstacles = battle::MarchTerrainAreas(Map, Field);
+    World.siege_equipment.resize(2);
+    const FVector Origin(80., 130., 50.);
+    const FBox HeavyBounds(FVector(-114., -298., -4.), FVector(114., 216., 282.));
+    const auto Ground = [&](const FVector&) { return Origin.Z; };
+    for (auto& Ram : World.siege_equipment)
+        Ram.kind = battle::SiegeEquipmentKind::Ram;
+
+    const auto Heavy = RegimentSiegePresentation::DeviceTransform(
+        World, World.siege_equipment.front(), Origin, Origin, 0., HeavyBounds, Ground);
+    const auto Light = RegimentSiegePresentation::DeviceTransform(
+        World, World.siege_equipment.back(), Origin, Origin, 0., HeavyBounds, Ground);
+    TestTrue(TEXT("The entrance ram keeps the original size"), Heavy.GetScale3D().Equals(FVector::OneVector));
+    TestTrue(TEXT("The second ram matches the simulation's smaller footprint and sits on the ground"),
+        Light.GetScale3D().Equals(FVector(battle::PalaepaphosLightRamScale)) && Light.GetTranslation().Equals(Origin));
+
+    FBox Bounds(ForceInit);
+    for (const auto& Part : RegimentSiegePresentation::LightRamParts)
+        Bounds += FBox(FVector(-50.), FVector(50.)).TransformBy(Part.Pose * Light);
+    TestTrue(TEXT("The exposed beam and carriage fit through the bend"),
+        FMath::IsNearlyEqual(Bounds.Min.Z, Origin.Z) && Bounds.GetSize().X <= 514. * battle::PalaepaphosLightRamScale &&
+        Bounds.GetSize().Y <= 228. * battle::PalaepaphosLightRamScale && Bounds.GetSize().Z < 90.);
     return !HasAnyErrors();
 }
 

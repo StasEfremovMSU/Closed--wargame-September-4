@@ -904,3 +904,44 @@ TEST_CASE("terrain.pratzen_road_reaches_the_ford_without_flooding_the_villages")
                        area.min_y >= water.max_y || area.max_y <= water.min_y));
     }
 }
+
+TEST_CASE("terrain.Patay cross-track meets the open lane by a shallow swale") {
+    using namespace battle;
+    const MarchField field{765, 480};
+    const auto areas = MarchTerrainAreas(MarchTerrain::Patay, field);
+    const auto hill = MarchHill(MarchTerrain::Patay, field);
+    REQUIRE(hill);
+    const float junction_x = -.11f * field.HalfWidth();
+    const auto on_road = [&](float x, float y) {
+        return std::ranges::any_of(areas, [&](const Obstacle &area) {
+            return area.feature == TerrainFeature::Road &&
+                x >= area.min_x && x <= area.max_x && y >= area.min_y && y <= area.max_y;
+        });
+    };
+    CHECK(on_road(-.50f * field.HalfWidth(), 0.f));
+    CHECK(on_road(junction_x, 0.f));
+    CHECK(on_road(junction_x, -.45f * field.HalfHeight()));
+    CHECK(on_road(junction_x, .45f * field.HalfHeight()));
+    CHECK(HillHeight(*hill, {-.32f * field.HalfWidth(), 0.f, 0.f}) < -2.5f);
+    CHECK(HillHeight(*hill, {junction_x, 0.f, 0.f}) > -1.f);
+
+    const GridNavigationService navigation(areas, 2.5f, 307, 193,
+                                           {-field.HalfWidth(), -field.HalfHeight(), 0.f});
+    CHECK(navigation.CanTraverse({{junction_x, -105.f, 0.f}, Pi / 2},
+                                 {{junction_x, 105.f, 0.f}, Pi / 2}, {13.f, 6.f}));
+    CHECK(navigation.CanTraverse({{-120.f, 0.f, 0.f}, 0.f}, {{145.f, 0.f, 0.f}, 0.f}, {14.f, 12.f}));
+}
+
+TEST_CASE("terrain.Bouvines keeps a low plateau above the Marque crossing") {
+    using namespace battle;
+    const MarchField field{790, 510};
+    const auto hill = MarchHill(MarchTerrain::Bouvines, field);
+    REQUIRE(hill);
+    const auto height_on_road = [&](float normalized_x) {
+        return HillHeight(*hill, {normalized_x * field.HalfWidth(), 0.f, 0.f});
+    };
+    CHECK(height_on_road(-.675f) < -2.f);
+    CHECK(height_on_road(-.34f) > 4.f);
+    CHECK(height_on_road(-.10f) < 7.f);
+    CHECK(height_on_road(-.34f) > height_on_road(-.51f) + 2.5f);
+}

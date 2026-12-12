@@ -7,6 +7,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 THIRD_PARTY_INCLUDES_END
 
 namespace
@@ -307,7 +308,7 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     {
     case BattlePlatform::IndianElephant: return {2, 3.8f, 1.75f};
     case BattlePlatform::AfricanElephant: return {2, 4.5f, 2.05f};
-    case BattlePlatform::ScythedChariot: return {2, 5.2f, 2.45f};
+    case BattlePlatform::ScythedChariot: return {2, 6.4f, 2.45f};
     case BattlePlatform::Catapult:
     case BattlePlatform::Ballista:
         return {uint32(Entry.PlatformCount + Entry.CommandStaffCount()), 3.1f, 1.4f};
@@ -805,7 +806,9 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             Unit.id = {Base + uint64(Slot) + 1};
             Unit.regiment = Regiment.id;
             Unit.pose = Regiment.pose;
-            const bool bMounted = bMountedRegiment;
+            const bool bChariotStaff = Entry.Platform == battle::BattlePlatform::ScythedChariot &&
+                Slot >= StaffStart && Slot < StaffStart + StaffCount;
+            const bool bMounted = bMountedRegiment || bChariotStaff;
             const bool bSpearman = Slot < Entry.Spearmen;
             Unit.troop = bMounted ? battle::UnitTroop::Mounted
                        : bSpearman ? battle::UnitTroop::Spearman : battle::UnitTroop::Infantry;
@@ -1525,6 +1528,41 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     }
     Scenario.rules.local_player_signals = true;
 }
+
+void PrepareNarvaGuards(battle::Scenario& Scenario)
+{
+    namespace Command = battle::command;
+    auto& Setup = *Scenario.command_setup;
+    auto& Nodes = Setup.hierarchy.nodes;
+
+    // Each work's guard is a standing command. The rest of the Russian army
+    // can react to a breakthrough without ordering the guards out of the works.
+    for (auto& Group : Nodes)
+    {
+        if (Group.team != 1 || Group.level != Command::Level::Group || Group.children.size() != 1)
+            continue;
+        const auto Leaf = std::ranges::find(Nodes, Group.children.front(), &Command::CommandNode::id);
+        if (Leaf == Nodes.end())
+            continue;
+        const auto Guard = std::ranges::find(Scenario.regiments, Leaf->regiment, &battle::RegimentSpec::id);
+        if (Guard == Scenario.regiments.end() || !battle::RedoubtInteriorAt(Scenario.obstacles, Guard->pose.position))
+            continue;
+
+        const auto Army = std::ranges::find(Nodes, Group.parent, &Command::CommandNode::id);
+        if (Army != Nodes.end())
+            std::erase(Army->children, Group.id);
+        Group.parent = {};
+        Group.sector_role = Command::SectorRole::Detached;
+
+        Command::CommandTask Post;
+        Post.recipient = Group.id;
+        Post.action = Command::TaskKind::HoldArea;
+        Post.intent.objective_position = Guard->pose.position;
+        Post.intent.objective_radius_m = 2.f;
+        Post.status = Command::TaskStatus::Active;
+        Setup.missions.push_back(Post);
+    }
+}
 }
 
 battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const battle::MarchRegiment> Opening,
@@ -1632,12 +1670,19 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 bSinenaBridge ? 6.f : Crossing.half_width, 1 - Preset.Objective.CrossingTeam};
         }
     }
+    const FGuid NarvaId(0x845BCC52, 0xB6655AA6, 0xA8E31464, 0x0A1E99B2);
+    if (Preset.HistoricalIdentity == NarvaId && Deployment == EMissionDeployment::AuthoredStart)
+        PrepareNarvaGuards(Scenario);
+
     // The breakthrough line is a victory condition behind a contested front. Keep the
     // opening contact assignments so the defenders do not abandon their own center.
     if (Scenario.objective && Scenario.command_setup && Preset.Objective.Goal != EMissionGoal::Breakthrough)
     {
         using namespace battle::command;
         const auto& Objective = *Scenario.objective;
+        const FGuid WaterlooRidge(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33);
+        const bool bWaterlooRidge = Preset.HistoricalIdentity == WaterlooRidge &&
+            Preset.Objective.Goal == EMissionGoal::HillHold;
         auto& Setup = *Scenario.command_setup;
         for (auto& Task : Setup.missions)
         {
@@ -1659,6 +1704,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             // on the approach is outside this objective and beyond the Legion's melee reach.
             if (Task.authority.may_pursue)
                 Task.authority.pursuit_limit_m = FMath::Abs(Objective.center.x) + battle::SinenaBridgeHalfLength;
+            if (!bDefending && bWaterlooRidge)
+            {
+                Task.authority.may_pursue = true;
+                Task.authority.pursuit_limit_m = 1.5f * Objective.radius_m;
+            }
         }
     }
     if (Era)
@@ -1796,6 +1846,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 continue;
             Unit.ranged_weapon = Troop.RangedWeapon;
             Unit.ammunition = Troop.Ammunition;
+            if (Unit.platform == battle::BattlePlatform::Catapult && Preset.HistoricalIdentity == MissionPalaepaphosId)
+                Unit.ammunition = battle::PalaepaphosCatapultAmmunition;
             Unit.kneeling_fire = Troop.bKneelingFire && Unit.archer && !bPlatform &&
                 Troop.RangedWeapon == battle::RangedWeapon::Musket && Unit.troop != battle::UnitTroop::Mounted;
             Unit.name = TCHAR_TO_UTF8(*Troop.Name);

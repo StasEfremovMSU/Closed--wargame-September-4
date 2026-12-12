@@ -163,7 +163,8 @@ constexpr int32 SurveyFieldMaterialSlot = int32(ERegimentGroundMaterial::Limesto
 bool UsesSurveyGroundSlot(int32 Slot)
 {
     using G = ERegimentGroundMaterial;
-    return Slot == int32(G::Meadow) || Slot == int32(G::Crest) || Slot == int32(G::Wood) || Slot == SurveyFieldMaterialSlot;
+    return Slot == int32(G::Meadow) || Slot == int32(G::Crest) || Slot == int32(G::Wood) ||
+        Slot == int32(G::Marsh) || Slot == SurveyFieldMaterialSlot;
 }
 
 void MarkScenicFieldsForSurvey(UE::Geometry::FDynamicMesh3& Mesh, std::span<const battle::Obstacle> Areas,
@@ -337,12 +338,20 @@ struct FShapeBatch
     bool bCastShadow = true;
 };
 
+struct FFortressGateVisual
+{
+    TWeakObjectPtr<USkeletalMeshComponent> Component;
+    int32 Segment = INDEX_NONE;
+    bool bOpen = false;
+};
+
 struct FBoardVisual
 {
     TWeakObjectPtr<USceneComponent> Root;
     TArray<TWeakObjectPtr<UDynamicMeshComponent>> Surfaces;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
-    TWeakObjectPtr<USkeletalMeshComponent> Gatehouse;
+    FFortressGateVisual Gatehouse;
+    FFortressGateVisual OuterGatehouse;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> FortressWalls;
     TArray<int32> FortressWallInstances;
     TArray<FTransform> FortressIntactWalls;
@@ -361,8 +370,6 @@ struct FBoardVisual
         TOptional<FTransform> Turret;
     };
     TOptional<FHiddenCanopy> HiddenCanopy;
-    int32 FortressGateSegment = INDEX_NONE;
-    bool bGateOpen = false;
     TWeakObjectPtr<UTextRenderComponent> Label;
 
     void Destroy()
@@ -371,9 +378,12 @@ struct FBoardVisual
             Tower->DestroyComponent();
         OpenFortressTower.Reset();
         HiddenCanopy.Reset();
-        if (auto* Gate = Gatehouse.Get())
-            Gate->DestroyComponent();
-        Gatehouse.Reset();
+        for (auto* Visual : {&Gatehouse, &OuterGatehouse})
+        {
+            if (auto* Gate = Visual->Component.Get())
+                Gate->DestroyComponent();
+            *Visual = {};
+        }
         if (UTextRenderComponent* Text = Label.Get())
             Text->DestroyComponent();
         Label.Reset();
@@ -858,6 +868,63 @@ TArray<FShapeBatch> MakeHistoricTerrain(battle::MarchTerrain Terrain, battle::Ma
     return Batches;
 }
 
+void AddBouvinesBridge(FRegimentFieldScenery& Scenery, const battle::Obstacle& Area,
+    FRegimentFieldScenery::FHeight Height)
+{
+    const double Start = Cm * Area.min_x, End = Cm * Area.max_x;
+    const double Y = Cm * .5 * (Area.min_y + Area.max_y);
+    constexpr int32 Spans = 3;
+    const double Span = (End - Start) / Spans;
+    const double Width = FMath::Min(475., Cm * .34 * (Area.max_y - Area.min_y));
+    const double West = Height({Start, Y}), East = Height({End, Y});
+    for (int32 Index = 0; Index < Spans; ++Index)
+    {
+        const double T = (Index + .5) / Spans;
+        const double X = FMath::Lerp(Start, End, T);
+        Scenery.Place(TEXT("BridgeSpan"), {X, Y, FMath::Lerp(West, East, T) + 22.}, 0.,
+            {Span / 400., Width / 365., .54});
+        if (Index > 0)
+        {
+            const double PierX = Start + Index * Span;
+            const double PierZ = FMath::Lerp(West, East, double(Index) / Spans);
+            Scenery.Place(TEXT("BridgeSupport"), {PierX, Y, PierZ}, 0., {1., Width / 365., .72});
+        }
+    }
+    for (const double Side : {-1., 1.})
+    {
+        const double X = (Side < 0. ? Start : End) + Side * 131.;
+        Scenery.Place(TEXT("BridgeApproach"), {X, Y, Height({X, Y}) + 12.}, Side < 0. ? 0. : 180.,
+            {.71, Width / 380., .47});
+    }
+}
+
+void DressKalkaWoods(FRegimentFieldScenery& Scenery, battle::MarchField Field,
+    std::span<const battle::Obstacle> Areas, FRegimentFieldScenery::FHeight Height)
+{
+    using Feature = battle::TerrainFeature;
+    const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+    FRandomStream Random(5119);
+    for (const FVector2D Center : {FVector2D(-.76, .77), FVector2D(.70, -.72), FVector2D(.77, .70)})
+        for (int32 Index = 0; Index < 21; ++Index)
+        {
+            const double Angle = Random.FRandRange(0.f, 2.f * UE_PI);
+            const double Radius = FMath::Sqrt(Random.FRand());
+            const FVector2D Point = Half * (Center +
+                FVector2D(.18 * FMath::Cos(Angle), .21 * FMath::Sin(Angle)) * Radius);
+            if (std::ranges::any_of(Areas, [&](const battle::Obstacle& Area)
+            {
+                return Area.feature != Feature::Forest &&
+                    Point.X >= Cm * Area.min_x - 290. && Point.X <= Cm * Area.max_x + 290. &&
+                    Point.Y >= Cm * Area.min_y - 290. && Point.Y <= Cm * Area.max_y + 290.;
+            }))
+                continue;
+            const FName Mesh = Radius < .87 ? TEXT("WoodEdgeDense") : TEXT("WoodEdgeSparse");
+            const double Yaw = Random.FRandRange(-180.f, 180.f);
+            const double Scale = Random.FRandRange(.76f, 1.23f);
+            Scenery.PlaceDecoration(Mesh, FVector(Point, Height(Point) - 6.), Yaw, FVector(Scale));
+        }
+}
+
 TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::MarchField Field,
     FRegimentFieldScenery* Scenery, bool bSurveyRiver)
 {
@@ -899,6 +966,9 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
                 return Ground(P.X, P.Y) + RegimentPalaepaphosReliefCm(Areas, P);
             }, false);
     }
+    if (Scenery && Terrain == battle::MarchTerrain::Kalka)
+        DressKalkaWoods(*Scenery, Field, Areas, [&](FVector2D P) { return Ground(P.X, P.Y); });
+
     const auto ScenicTracks = Scenery && bBorodino ? BuildRegimentBorodinoTracks(Field) : TArray<FRegimentScenicTrack>{};
     const auto IsScenicTrack = [&](FVector2D Point, double Margin)
     {
@@ -911,7 +981,24 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
             Area.feature == T::RedoubtRamp || Area.feature == T::RedoubtBank))
             continue; // The fortress and fitted earthworks supply these features.
         if (bSurveyRiver && Area.feature == T::Ford)
+        {
+            if (Scenery && (Terrain == battle::MarchTerrain::Lesnaya || Terrain == battle::MarchTerrain::Granicus))
+            {
+                // A gravel wash highlights each shallow crossing without laying a deck across the river.
+                const double Mid = Cm * .5 * (Area.min_y + Area.max_y);
+                const double Frontage = Cm * (Area.max_y - Area.min_y);
+                for (int32 Stone = 0; Stone < 13; ++Stone)
+                {
+                    const double X = Cm * FMath::Lerp(Area.min_x, Area.max_x, (Stone + .5) / 13.);
+                    const double Y = Mid + FMath::Min(Frontage * .15, 265.) * Random.FRandRange(-1.f, 1.f);
+                    const double Yaw = Random.FRandRange(-180.f, 180.f);
+                    const double Scale = Random.FRandRange(.68f, 1.15f);
+                    Scenery->PlaceDecoration(TEXT("RiverPebbles"), {X, Y, Ground(X, Y) - 2.}, Yaw,
+                        {Scale, Scale, .34 * Scale});
+                }
+            }
             continue;
+        }
         const double X = Cm * .5 * (Area.min_x + Area.max_x);
         const double Y = Cm * .5 * (Area.min_y + Area.max_y);
         const double SizeX = Cm * (Area.max_x - Area.min_x);
@@ -922,6 +1009,10 @@ TArray<FShapeBatch> MakeDetailedTerrain(battle::MarchTerrain Terrain, battle::Ma
             continue;
         switch (Area.feature)
         {
+        case T::Bridge:
+            if (Scenery && Terrain == battle::MarchTerrain::Bouvines)
+                AddBouvinesBridge(*Scenery, Area, [&](const FVector2D& P) { return Ground(P.X, P.Y); });
+            break;
         case T::Forest:
         {
             const double AreaPerTree = bBorodino ? 1370000.0 : 515000.0;
@@ -1392,7 +1483,7 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         int32 RoadIndex = 0;
         for (const auto& Crossing : Crossings)
         {
-            if (Terrain == T::River && RoadIndex < 3 &&
+            if ((Terrain == T::River || Terrain == T::Granicus || Terrain == T::Lesnaya) && RoadIndex < 3 &&
                 FMath::Abs(Crossing.y) < Field.HalfHeight() + Crossing.half_width)
                 RoadCenters.Component(RoadIndex++) = float(Cm * Crossing.y);
             if (!Crossing.ford)
@@ -1412,6 +1503,7 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
 
     TArray<FLinearColor, TInlineAllocator<SurveyRiverRegionLimit>> Regions;
     uint32 AlongXMask = 0, FordMask = 0;
+    int32 BasinStart = INDEX_NONE;
     FBox2D Extent(ForceInit);
     const double HalfX = Cm * Field.HalfWidth(), HalfY = Cm * Field.HalfHeight();
     const double BeyondField = Terrain == T::Narva ? LandscapeReach : 29000.0;
@@ -1419,7 +1511,8 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         bool bNarvaEastReach = false)
     {
         const uint32 Bit = 1u << Regions.Num();
-        if (Terrain == T::Narva ? bNarvaEastReach : High.X - Low.X >= High.Y - Low.Y)
+        const bool bAusterlitzBasin = Terrain == T::Austerlitz && Low.X > 0.;
+        if (Terrain == T::Narva ? bNarvaEastReach : bAusterlitzBasin || High.X - Low.X >= High.Y - Low.Y)
             AlongXMask |= Bit;
         if (bFord)
             FordMask |= Bit;
@@ -1427,7 +1520,13 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         if (High.X >= HalfX - .1 && (Terrain != T::Narva || bNarvaEastReach))
             High.X += BeyondField;
         if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord) Low.Y -= BeyondField;
-        if (bExtendAcrossField && High.Y >= HalfY - .1 && !bFord) High.Y += BeyondField;
+        if (bExtendAcrossField && High.Y >= HalfY - .1)
+        {
+            if (Terrain == T::Austerlitz && bFord)
+                High.Y += 900.;
+            else if (!bFord)
+                High.Y += BeyondField;
+        }
         Extent += Low;
         Extent += High;
         Regions.Emplace(float(Low.X), float(Low.Y), float(High.X), float(High.Y));
@@ -1440,16 +1539,51 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
     else
     {
         const battle::Obstacle* EastMouth = nullptr;
-        for (const auto& Area : Areas)
+        const battle::Obstacle* Basin = nullptr;
+        for (size_t Index = 0; Index < Areas.size(); ++Index)
         {
-            if (Area.feature != F::River && Area.feature != F::Ford)
+            const auto& Area = Areas[Index];
+            const bool bBridge = Terrain == T::Bouvines && Area.feature == F::Bridge;
+            if (Area.feature != F::River && Area.feature != F::Ford && !bBridge)
                 continue;
+            if (Terrain == T::Austerlitz && Area.min_x > 0. && Area.feature == F::River)
+            {
+                Basin = &Area;
+                continue;
+            }
             if (Regions.Num() == SurveyRiverRegionLimit)
                 return false;
+
+            // Both reaches are unbroken water. Sharing a single material slot keeps
+            // room for the two curved sections of the basin without removing any ford.
+            if (Terrain == T::Austerlitz && Area.feature == F::River && Index + 1 < Areas.size() &&
+                Cm * Area.min_y <= -HalfY + .1 && Areas[Index + 1].feature == F::River &&
+                FMath::IsNearlyEqual(Area.max_y, Areas[Index + 1].min_y))
+            {
+                const auto& Next = Areas[++Index];
+                AddRegion({Cm * FMath::Min(Area.min_x, Next.min_x), Cm * Area.min_y},
+                    {Cm * FMath::Max(Area.max_x, Next.max_x), Cm * Next.max_y}, false);
+                continue;
+            }
             AddRegion({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y},
                 Area.feature == F::Ford);
             if (Terrain == T::Narva && Area.feature == F::River && Cm * Area.max_x >= HalfX - .1)
                 EastMouth = &Area;
+        }
+        if (Basin)
+        {
+            if (Regions.Num() + 2 > SurveyRiverRegionLimit)
+                return false;
+            const auto AddAusterlitzBasin = [&]()
+            {
+                BasinStart = Regions.Num();
+                const double Low = Cm * Basin->min_x, High = Cm * Basin->max_x;
+                const double Middle = FMath::Lerp(Low, High, .53);
+                const double South = Cm * Basin->min_y, North = Cm * Basin->max_y;
+                AddRegion({Low, South}, {Middle, North + 1600.}, false, false);
+                AddRegion({Middle, South + 330.}, {High, North + 1130.}, false, false);
+            };
+            AddAusterlitzBasin();
         }
         // Narva's seven transverse slices form one longitudinal reach. Let the
         // short finishing reach turn east while overlapping the last slice.
@@ -1521,7 +1655,19 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
             }
             return Joined;
         };
-        const FVector2D Entry = AtJoin(false), Exit = AtJoin(true);
+        FVector2D Entry = AtJoin(false), Exit = AtJoin(true);
+        if (BasinStart != INDEX_NONE && Index >= BasinStart)
+        {
+            // An elongated pond bulges at the shared cross section then curls
+            // inward at both ends. Offset the two tips along opposite banks.
+            const double BasinWidth = Banks.Y - Banks.X;
+            const bool bWest = Index == BasinStart;
+            const double Tip = FMath::Lerp(Banks.X, Banks.Y, bWest ? .64 : .43);
+            FVector2D& TipBanks = bWest ? Entry : Exit;
+            TipBanks = {Tip - .043 * BasinWidth, Tip + .043 * BasinWidth};
+        }
+        else if (Terrain == T::Austerlitz && bFord && Water.A > HalfY)
+            Exit = FVector2D(.5 * (Exit.X + Exit.Y));
         Ground.SetVectorParameterValue(BanksParameter, FLinearColor(Entry.X, Entry.Y, Exit.X, Exit.Y));
     }
     Ground.SetVectorParameterValue(TEXT("StreamRegionInfo"),
@@ -1540,6 +1686,7 @@ struct FSurroundingLandscape
     FRegimentFieldScenery Scenery;
     TArray<FShapeBatch> Village;
     UE::Geometry::FDynamicMesh3 VillageRoads;
+    UE::Geometry::FDynamicMesh3 ExteriorRoads;
 };
 
 
@@ -2091,6 +2238,17 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             return EdgeHeight + (720. + 2650. * Undulation + 1040. * Shoulder) *
                 FMath::SmoothStep(3250., 22000., Distance);
         }
+        if ((Terrain == T::Hastings || Terrain == T::Austerlitz || Terrain == T::Kawanakajima) &&
+            Point.Y > HalfExtent.Y)
+        {
+            // The distant saddle grows out of the land surface on the far side of the battlefield.
+            const double Up = Point.Y - HalfExtent.Y;
+            const double Saddle = Point.X + .37 * HalfExtent.X - .22 * Up;
+            const double Shoulders = 1500. * FMath::Exp(-FMath::Square((Saddle + 3500.) / 6600.)) +
+                1110. * FMath::Exp(-FMath::Square((Saddle - 5100.) / 5100.));
+            const double Hill = Shoulders * FMath::Exp(-FMath::Square((Up - 8300.) / 6400.));
+            return OrdinaryHeight + Hill * FMath::SmoothStep(0., 3900., Up);
+        }
         if (bValley && FMath::Abs(Point.Y) > HalfExtent.Y)
         {
             // Extend the side hills outside the game board while leaving the central road corridor open.
@@ -2249,6 +2407,46 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const auto Sample = SampleExteriorHeight(Point);
         return Sample ? Sample.GetValue() : GroundHeight(Point);
     };
+    if (Terrain == T::Patay)
+    {
+        const battle::MarchField Field{float(2. * HalfExtent.X / Cm), float(2. * HalfExtent.Y / Cm)};
+        const auto PatayHill = battle::MarchHill(Terrain, Field);
+        std::vector<battle::Obstacle> RoadAreas;
+        for (auto Area : Areas)
+        {
+            if (Area.feature != battle::TerrainFeature::Road)
+                continue;
+            const bool bAlongX = Area.max_x - Area.min_x >= Area.max_y - Area.min_y;
+            // Keep the west approach and both arms of the cross-track visible beyond the playable field.
+            if (bAlongX && Area.min_x < -.5f * Field.HalfWidth())
+                Area.min_x = -1.60f * Field.HalfWidth();
+            if (!bAlongX && Area.min_y < -.5f * Field.HalfHeight())
+                Area.min_y = -1.60f * Field.HalfHeight();
+            if (!bAlongX && Area.max_y > .5f * Field.HalfHeight())
+                Area.max_y = 1.60f * Field.HalfHeight();
+            RoadAreas.push_back(Area);
+        }
+
+        auto& Roads = Result.ExteriorRoads;
+        Roads = BuildRegimentRoadMesh(nullptr, 1.64 * HalfExtent.X, 1.64 * HalfExtent.Y, RoadAreas);
+        const auto RoadGround = [&](FVector2D Point)
+        {
+            if (ExteriorDistance(Point) >= 0.0)
+                return RenderedHeight(Point);
+            return PatayHill ? Cm * battle::HillHeight(*PatayHill, {float(Point.X / Cm), float(Point.Y / Cm), 0.f}) : 0.;
+        };
+        auto* RoadNormals = Roads.Attributes()->PrimaryNormals();
+        for (const int32 Id : Roads.VertexIndicesItr())
+        {
+            FVector Vertex = Roads.GetVertex(Id);
+            const FVector2D Point(Vertex.X, Vertex.Y);
+            Vertex.Z += RoadGround(Point);
+            Roads.SetVertex(Id, Vertex);
+            const double SlopeX = (RoadGround(Point + FVector2D(25, 0)) - RoadGround(Point - FVector2D(25, 0))) / 50.;
+            const double SlopeY = (RoadGround(Point + FVector2D(0, 25)) - RoadGround(Point - FVector2D(0, 25))) / 50.;
+            RoadNormals->SetElement(Id, FVector3f(FVector(-SlopeX, -SlopeY, 1.).GetSafeNormal()));
+        }
+    }
     if (bFieldScenery)
     {
         const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
@@ -3328,7 +3526,7 @@ struct FRegimentMarchBoard::FScene
         return Level && Level->IsLevelVisible();
     }
 
-    static bool PlayDaykanGate(USkeletalMeshComponent& Gate, bool bOpen)
+    static bool PlayFortressGate(USkeletalMeshComponent& Gate, bool bOpen)
     {
         const TCHAR* Path = bOpen ? TEXT("/BattleScenery/Meshes/AntiqueFortress/GateOpen.GateOpen")
             : TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose");
@@ -3391,7 +3589,7 @@ struct FRegimentMarchBoard::FScene
                     FMath::IsNearlyEqual(Local.X, double(Part.bounds.min_x + Part.bounds.max_x) * .5, .15) &&
                     FMath::IsNearlyEqual(Local.Y, double(Part.bounds.min_y + Part.bounds.max_y) * .5, .15);
             });
-            if (Segment != Sections.end() && PlayDaykanGate(*Gate, false))
+            if (Segment != Sections.end() && PlayFortressGate(*Gate, false))
                 DaykanOuterGates.Add({Gate, int32(Segment - Sections.begin()), false});
         }
         ensureMsgf(DaykanOuterGates.Num() == 2, TEXT("Daykan's authored outer gates must match the siege segments"));
@@ -3524,31 +3722,29 @@ struct FRegimentMarchBoard::FScene
                 Visual.OpenFortressTower = Tower;
             }
         }
-        if (Layout.FortressGatehouse)
+        const auto AddGate = [&](const TOptional<FTransform>& Pose, int32 Segment, FFortressGateVisual& GateVisual)
         {
+            if (!Pose)
+                return;
             auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
                 Layout.bSeparateGateMechanism ? TEXT("/BattleScenery/Meshes/AntiqueFortress/FortGateMechanism.FortGateMechanism")
                     : TEXT("/BattleScenery/Meshes/AntiqueFortress/FortGatehouse.FortGatehouse"));
-            auto* Closed = LoadObject<UAnimSequence>(nullptr,
-                TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose"));
-            if (ensureMsgf(Mesh && Closed, TEXT("Missing closed fortress gatehouse assets")))
-            {
-                auto* Gate = NewObject<USkeletalMeshComponent>(Actor, NAME_None, RF_Transient);
-                Gate->SetMobility(EComponentMobility::Movable);
-                Gate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-                Gate->SetCanEverAffectNavigation(false);
-                Gate->SetSkeletalMeshAsset(Mesh);
-                Actor->AddInstanceComponent(Gate);
-                Gate->SetupAttachment(&Parent);
-                Gate->SetRelativeTransform(Layout.FortressGatehouse.GetValue());
-                Gate->RegisterComponent();
-                Gate->PlayAnimation(Closed, false);
-                Gate->SetPosition(Closed->GetPlayLength(), false);
-                Gate->Stop();
-                Visual.Gatehouse = Gate;
-                Visual.FortressGateSegment = Layout.FortressGateSegment;
-            }
-        }
+            if (!ensureMsgf(Mesh, TEXT("Missing fortress gatehouse mesh")))
+                return;
+            auto* Gate = NewObject<USkeletalMeshComponent>(Actor, NAME_None, RF_Transient);
+            Gate->SetMobility(EComponentMobility::Movable);
+            Gate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Gate->SetCanEverAffectNavigation(false);
+            Gate->SetSkeletalMeshAsset(Mesh);
+            Actor->AddInstanceComponent(Gate);
+            Gate->SetupAttachment(&Parent);
+            Gate->SetRelativeTransform(Pose.GetValue());
+            Gate->RegisterComponent();
+            ensureMsgf(PlayFortressGate(*Gate, false), TEXT("Missing closed fortress gatehouse animation"));
+            GateVisual = {Gate, Segment, false};
+        };
+        AddGate(Layout.FortressGatehouse, Layout.FortressGateSegment, Visual.Gatehouse);
+        AddGate(Layout.FortressOuterGatehouse, Layout.FortressOuterGateSegment, Visual.OuterGatehouse);
     }
 
     void SetFortressTowerCanopy(const battle::World* World, battle::UnitId OverviewMage)
@@ -3645,26 +3841,21 @@ struct FRegimentMarchBoard::FScene
         for (auto& Outer : DaykanOuterGates)
         {
             const bool bOpen = Collapsed(Outer.Segment);
-            if (auto* Gate = Outer.Component.Get(); Gate && bOpen != Outer.bOpen && PlayDaykanGate(*Gate, bOpen))
+            if (auto* Gate = Outer.Component.Get(); Gate && bOpen != Outer.bOpen && PlayFortressGate(*Gate, bOpen))
                 Outer.bOpen = bOpen;
         }
-        if (auto* Gate = Terrain.Gatehouse.Get())
+        const auto& Outer = Terrain.OuterGatehouse;
+        // A saved battle from before the second gate retains its single panel at the entrance.
+        const bool bSinglePalaepaphosGate = World && Outer.Segment != INDEX_NONE &&
+            std::size_t(Outer.Segment) >= World->siege_segments.size();
+        if (auto* Inner = Terrain.Gatehouse.Component.Get())
+            Inner->SetVisibility(!bSinglePalaepaphosGate);
+        for (auto* Visual : {&Terrain.Gatehouse, &Terrain.OuterGatehouse})
         {
-            const bool bOpen = Collapsed(Terrain.FortressGateSegment);
-            if (bOpen == Terrain.bGateOpen)
-                return;
-            const TCHAR* Path = bOpen ? TEXT("/BattleScenery/Meshes/AntiqueFortress/GateOpen.GateOpen")
-                : TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose");
-            if (auto* Pose = LoadObject<UAnimSequence>(nullptr, Path))
-            {
-                Gate->PlayAnimation(Pose, false);
-                if (!bOpen)
-                {
-                    Gate->SetPosition(Pose->GetPlayLength(), false);
-                    Gate->Stop();
-                }
-                Terrain.bGateOpen = bOpen;
-            }
+            const int32 Segment = bSinglePalaepaphosGate ? Terrain.Gatehouse.Segment : Visual->Segment;
+            const bool bOpen = Collapsed(Segment);
+            if (auto* Gate = Visual->Component.Get(); Gate && bOpen != Visual->bOpen && PlayFortressGate(*Gate, bOpen))
+                Visual->bOpen = bOpen;
         }
     }
 
@@ -3687,6 +3878,11 @@ struct FRegimentMarchBoard::FScene
         {
             AddFieldScenery(*Root, Exterior, Landscape.Scenery, true);
             AddSurface(*Root, Exterior, MoveTemp(Landscape.Ground), Landscape.Materials, true, Survey);
+            if (Landscape.ExteriorRoads.TriangleCount() > 0)
+            {
+                constexpr EBoardColor LaneMaterials[] = {EBoardColor::Dust};
+                AddSurface(*Root, Exterior, MoveTemp(Landscape.ExteriorRoads), LaneMaterials, true, {}, RoadMaterial.Get());
+            }
         }
         if (!Landscape.Village.IsEmpty())
         {
@@ -4241,7 +4437,8 @@ struct FRegimentMarchBoard::FScene
             if (bHasGroundMesh)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
-                    Choice == T::Thermopylae, Choice == T::Narva || Choice == T::Poltava, Choice == T::Palaepaphos);
+                    Choice == T::Thermopylae,
+                    Choice == T::Narva || Choice == T::Poltava || Choice == T::Nordlingen, Choice == T::Palaepaphos);
                 PlacePaintedTerrain(&Mesh);
                 PlantMeadow(&Mesh);
                 if (bStockMap)
@@ -4256,7 +4453,8 @@ struct FRegimentMarchBoard::FScene
                 if (Survey.Ground)
                 {
                     MarkScenicFieldsForSurvey(Mesh, Areas,
-                        Choice == T::Alesia || Choice == T::Borodino || Choice == T::Palaepaphos || Choice == T::Poltava,
+                        Choice == T::Alesia || Choice == T::Narva || Choice == T::Nordlingen ||
+                            Choice == T::Borodino || Choice == T::Palaepaphos || Choice == T::Poltava,
                         Choice == T::Palaepaphos);
                     TArray<B> SurveyMaterials;
                     SurveyMaterials.Append(GroundMaterials, UE_ARRAY_COUNT(GroundMaterials));
@@ -4304,9 +4502,10 @@ struct FRegimentMarchBoard::FScene
             // Surveyed river routes and the worn gate path are painted into the ground.
             FLinearColor StreamRoads;
             const bool bPaintedRoad = Survey.Ground && (Choice == T::Palaepaphos ||
-                (Choice == T::River && Survey.Ground->GetVectorParameterValue(
-                    FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), StreamRoads) && StreamRoads.A > 0.f));
-            if (!bPaintedRoad)
+                ((Choice == T::River || Choice == T::Granicus || Choice == T::Lesnaya) &&
+                    Survey.Ground->GetVectorParameterValue(
+                        FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), StreamRoads) && StreamRoads.A > 0.f));
+            if (!bPaintedRoad && !(bStockMap && Choice == T::Patay))
                 AddSurface(*Root, Terrain,
                     BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
                     RoadMaterials, true, {}, RoadMaterial.Get());
@@ -4781,13 +4980,15 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
 
             Board.SetTerrain(Terrain, {380, 250});
             TInlineComponentArray<UMeshComponent*> Meshes(Owner);
+            const bool bGeneratedAtlas = Terrain == T::Poltava;
             const bool bHasAtlas = Meshes.ContainsByPredicate([&](const UMeshComponent* Mesh)
             {
                 for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
                 {
                     UTexture* Applied = nullptr;
                     if (const auto* Material = Mesh->GetMaterial(Slot);
-                        Material && Material->GetTextureParameterValue(AtlasParameter, Applied) && Applied == Atlas)
+                        Material && Material->GetTextureParameterValue(AtlasParameter, Applied) && Applied &&
+                        (bGeneratedAtlas ? Applied->HasAnyFlags(RF_Transient) : Applied == Atlas))
                         return true;
                 }
                 return false;
@@ -4980,6 +5181,87 @@ bool FRegimentSurveyGroundContinuityTest::RunTest(const FString&)
         }
     }
     World->DestroyWorld(false);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalGroundTest, "RegimentBattle.Presentation.HistoricalGround",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalGroundTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    using G = ERegimentGroundMaterial;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    AActor* Owner = World->SpawnActor<AActor>();
+    {
+        FRegimentMarchBoard Board(*Owner, FVector::ZeroVector);
+        for (const T Terrain : {T::Hydaspes, T::Hastings, T::Dorylaeum, T::Kalka, T::Castillon,
+             T::Nordlingen, T::Rocroi, T::Kawanakajima, T::Lesnaya, T::Fraustadt, T::Austerlitz,
+             T::Alesia, T::Narva, T::Granicus, T::Bouvines})
+        {
+            Board.SetTerrain(Terrain, {560, 380});
+            const TInlineComponentArray<UDynamicMeshComponent*> Surfaces(Owner);
+            const auto* Ground = Surfaces.FindByPredicate([](const UDynamicMeshComponent* Surface)
+            {
+                return Surface->GetNumMaterials() > SurveyFieldMaterialSlot;
+            });
+            const TCHAR* Key = RegimentMissionPresets::TerrainKey(Terrain);
+            if (!TestNotNull(Key, Ground))
+                continue;
+            const auto* Surface = (*Ground)->GetMaterial(int32(G::Meadow));
+            TestTrue(FString::Printf(TEXT("%s softens field and wetland transitions on a shared surface"), Key),
+                Surface && Surface == (*Ground)->GetMaterial(SurveyFieldMaterialSlot) &&
+                Surface == (*Ground)->GetMaterial(int32(G::Marsh)));
+            if (!Surface)
+                continue;
+            UTexture* Atlas = nullptr;
+            TestTrue(FString::Printf(TEXT("%s keeps the high-resolution authored atlas"), Key),
+                Surface->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SurveyAtlas")), Atlas) &&
+                Atlas == LoadGroundSurvey(Terrain));
+            if (Terrain == T::Granicus || Terrain == T::Lesnaya)
+            {
+                FLinearColor Roads;
+                const auto Crossings = battle::MarchCrossingsFor(Terrain);
+                TestTrue(FString::Printf(TEXT("%s approaches reach the actual three fords"), Key),
+                    Crossings.size() == 3 && Surface->GetVectorParameterValue(
+                        FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), Roads) &&
+                    Roads.Equals(FLinearColor(Cm * Crossings[0].y, Cm * Crossings[1].y, Cm * Crossings[2].y, 3.f), .1f));
+            }
+        }
+        Board.SetTerrain(T::Austerlitz, {560, 380});
+        const TInlineComponentArray<UDynamicMeshComponent*> Surfaces(Owner);
+        const auto* Ground = Surfaces.FindByPredicate([](const UDynamicMeshComponent* Surface)
+        {
+            return Surface->GetNumMaterials() > SurveyFieldMaterialSlot;
+        });
+        FLinearColor NearBank, FarBank;
+        TestTrue(TEXT("Austerlitz basin narrows at both ends with a wider middle"),
+            Ground && (*Ground)->GetMaterial(int32(G::Meadow)) &&
+            (*Ground)->GetMaterial(int32(G::Meadow))->GetVectorParameterValue(
+                FMaterialParameterInfo(TEXT("StreamBanks6")), NearBank) &&
+            (*Ground)->GetMaterial(int32(G::Meadow))->GetVectorParameterValue(
+                FMaterialParameterInfo(TEXT("StreamBanks7")), FarBank) &&
+            NearBank.A - NearBank.B > 3.f * (NearBank.G - NearBank.R) &&
+            FarBank.G - FarBank.R > 3.f * (FarBank.A - FarBank.B));
+    }
+    World->DestroyWorld(false);
+
+    FRegimentFieldScenery Alesia, Nordlingen, Lesnaya, Kalka, Bouvines;
+    MakeTerrain(T::Alesia, {560, 380}, true, false, &Alesia, true);
+    MakeTerrain(T::Nordlingen, {560, 380}, true, false, &Nordlingen, true);
+    MakeTerrain(T::Lesnaya, {560, 380}, true, false, &Lesnaya, true);
+    MakeTerrain(T::Kalka, {560, 380}, true, false, &Kalka, true);
+    MakeTerrain(T::Bouvines, {560, 380}, true, false, &Bouvines, true);
+    TestEqual(TEXT("Bouvines carries its road across the authored bridge opening"),
+        Bouvines.Instances.FindRef(TEXT("BridgeSpan")).Num(), 3);
+    TestFalse(TEXT("Alesia's sloped ditch carries no angular model caps"),
+        Alesia.Instances.Contains(TEXT("Ditch")) || Alesia.Instances.Contains(TEXT("DitchEnd")));
+    TestFalse(TEXT("Nordlingen earthworks carry no intersecting bank models"),
+        Nordlingen.Instances.Contains(TEXT("RedoubtStraight")) || Nordlingen.Instances.Contains(TEXT("RedoubtEnd")));
+    TestTrue(TEXT("Lesnaya has a cluster of houses within the existing village"),
+        Lesnaya.Instances.FindRef(TEXT("Farmhouse")).Num() >= 3);
+    TestTrue(TEXT("Kalka has additional woods without adding simulation cover"),
+        Kalka.Instances.FindRef(TEXT("WoodEdgeDense")).Num() >= 24 && Kalka.ScreenCover.empty());
     return !HasAnyErrors();
 }
 
@@ -5967,6 +6249,39 @@ bool FRegimentBorodinoVillageTest::RunTest(const FString&)
         const FVector Vertex = Landscape.VillageRoads.GetVertex(Id);
         TestTrue(TEXT("The exterior lane follows the same ground sample as the houses"),
             FMath::IsNearlyEqual(Vertex.Z - Slope(FVector2D(Vertex.X, Vertex.Y)), RegimentScenicRoadLiftCm, .51));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPatayExteriorRoadsTest, "RegimentBattle.Presentation.PatayExteriorRoads",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPatayExteriorRoadsTest::RunTest(const FString&)
+{
+    constexpr auto Terrain = battle::MarchTerrain::Patay;
+    const battle::MarchField Field{765, 480};
+    const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+    const auto Hill = battle::MarchHill(Terrain, Field);
+    if (!TestTrue(TEXT("Patay has the dry swale relief"), Hill.has_value()))
+        return false;
+    const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+    const auto Core = BuildRegimentGroundMesh(&*Hill, HalfExtent.X, HalfExtent.Y, Areas);
+    const auto Landscape = MakeSurroundingLandscape(Terrain, HalfExtent, &Core, Areas);
+    if (!TestTrue(TEXT("Patay roads continue onto the exterior"), Landscape.ExteriorRoads.TriangleCount() > 0))
+        return false;
+
+    const auto Bounds = Landscape.ExteriorRoads.GetBounds();
+    TestTrue(TEXT("The west lane reaches the exterior"), Bounds.Min.X < -1.5 * HalfExtent.X);
+    TestTrue(TEXT("The east lane ends inside the field"), Bounds.Max.X < HalfExtent.X);
+    TestTrue(TEXT("Both cross-track ends reach the exterior"),
+        Bounds.Min.Y < -1.5 * HalfExtent.Y && Bounds.Max.Y > 1.5 * HalfExtent.Y);
+    for (const auto& Area : Areas)
+    {
+        if (Area.feature != battle::TerrainFeature::Road)
+            continue;
+        TestTrue(TEXT("Gameplay roads still end inside the field"),
+            Cm * Area.min_x > -HalfExtent.X && Cm * Area.max_x < HalfExtent.X &&
+            Cm * Area.min_y > -HalfExtent.Y && Cm * Area.max_y < HalfExtent.Y);
     }
     return !HasAnyErrors();
 }

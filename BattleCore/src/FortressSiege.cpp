@@ -106,7 +106,9 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
     const auto &spec = world.scenario.siege_segments[id - 1];
     const auto &fort = *world.scenario.fortress;
     if (spec.kind != SiegeSegmentKind::OuterGate && FortressOuterGateSegment(world) &&
-        !FortressOuterLineBreached(world) && !InDaykanOuterCurtain(fort, actor->pose.position, fort.wall_half_thickness))
+        !FortressOuterLineBreached(world) &&
+        (fort.castle_town ? !InDaykanOuterCurtain(fort, actor->pose.position, fort.wall_half_thickness)
+                          : spec.kind == SiegeSegmentKind::Gate))
         return false;
     auto &remaining = world.siege_segments[id - 1].remaining_hits;
     const auto lost = std::min(hits, remaining);
@@ -558,6 +560,9 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
         return {};
     const bool inward = InFortressCourtyard(*fort, goal.position);
     const bool crosses_citadel = inward != InFortressCourtyard(*fort, regiment.pose.position);
+    const auto court = ActivePalaepaphosCourt(*fort, world.scenario.obstacles);
+    const auto outer_court_gate = court ? FortressOuterGateSegment(world) : 0;
+    const auto inner_court_gate = court ? FortressGateSegment(world) : 0;
     const float radius = regiment.formation.body_radius_m;
     const auto posts = BuildFormationSlots(regiment.formation, goal, uint32_t(regiment.slots.size()));
     float best_distance = std::numeric_limits<float>::max();
@@ -567,7 +572,11 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
         if ((required_segment && id != required_segment) || SiegeSegmentIntact(world, id))
             continue;
         const auto &spec = world.scenario.siege_segments[id - 1];
-        const auto &box = spec.bounds;
+        if (outer_court_gate && (id == outer_court_gate ||
+            (id == inner_court_gate && SiegeSegmentIntact(world, outer_court_gate))))
+            continue;
+        const auto &box = inward && outer_court_gate && id == inner_court_gate
+            ? world.scenario.siege_segments[outer_court_gate - 1].bounds : spec.bounds;
         const Vec3 center{.5f * (box.min_x + box.max_x), .5f * (box.min_y + box.max_y), fort->center.z};
         const bool exterior = spec.kind == SiegeSegmentKind::OuterGate;
         if (exterior == crosses_citadel)
@@ -589,13 +598,11 @@ std::optional<FortressTransit> FindTransit(const World &world, const RegimentSta
             continue;
         // A file can turn inside the open court before spreading into formation.
         auto fan_out = exit;
-        if (inward && id == FortressGateSegment(world)) {
-            if (const auto court = ActivePalaepaphosCourt(*fort, world.scenario.obstacles); court && goal.position.x >= court->Passage().back().x) {
-                for (const auto p : court->Passage()) {
-                    if (UnitTerrainLimit(world, fan_out, p, radius) < 1.f)
-                        break;
-                    fan_out = p;
-                }
+        if (court && id == inner_court_gate && (inward || outer_court_gate)) {
+            for (const auto turn : inward ? court->Passage() : court->ExitPassage()) {
+                if (UnitTerrainLimit(world, fan_out, turn, radius) < 1.f)
+                    break;
+                fan_out = turn;
             }
         }
         const float distance = Distance(regiment.pose.position, entry) + Distance(exit, goal.position);
@@ -1026,6 +1033,8 @@ std::vector<AssaultEntrance> AssaultEntrances(const World &world) {
             continue;
         const auto &segment = world.scenario.siege_segments[id - 1];
         const bool outer = segment.kind == SiegeSegmentKind::OuterGate;
+        if (outer && !fort.castle_town)
+            continue;
         auto point = SiegeSegmentAimPoint(world, id);
         point.z = fort.center.z;
         const auto side = outer ? ForOuterGate(fort, segment.bounds, point) : ForSide(fort, point);
@@ -1647,7 +1656,7 @@ std::optional<Pose> FortressGateDefensePost(const World &world) {
         return {};
     const auto &fort = *world.scenario.fortress;
     if (const auto court = ActivePalaepaphosCourt(fort, world.scenario.obstacles))
-        return Pose{court->Point(2.5f, 9.5f), Pi};
+        return Pose{court->Point(2.5f, FortressOuterGateSegment(world) ? 11.5f : 9.5f), Pi};
     auto point = SiegeSegmentAimPoint(world, gate);
     point.z = fort.center.z;
     const auto side = ForSide(fort, point);
@@ -1679,10 +1688,10 @@ PathResult FindFortressTransitRoute(const World &world, const RegimentState &reg
     const auto heading = transit->exit - transit->entry;
     const float yaw = std::atan2(heading.y, heading.x);
     PathResult path{Status::Ok, {{transit->entry, yaw}, {transit->exit, yaw}}};
-    if (heading.x > 0.f && transit->segment == FortressGateSegment(world)) {
+    if (transit->segment == FortressGateSegment(world)) {
         const auto court = ActivePalaepaphosCourt(*world.scenario.fortress, world.scenario.obstacles);
-        if (court && goal.position.x >= court->Passage().back().x) {
-            for (const Vec3 turn : court->Passage()) {
+        if (court && (heading.x > 0.f || FortressOuterGateSegment(world))) {
+            for (const Vec3 turn : heading.x > 0.f ? court->Passage() : court->ExitPassage()) {
                 const auto leg = turn - path.waypoints.back().position;
                 path.waypoints.push_back({turn, std::atan2(leg.y, leg.x)});
             }
@@ -1812,8 +1821,8 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         return part.remaining_hits == 0;
     });
     const auto gate = FortressGateSegment(world);
-    const auto first_outer_gate = FortressOuterGateSegment(world);
-    const auto breached_outer_gate = BreachedOuterGate(world);
+    const auto first_outer_gate = fort.castle_town ? FortressOuterGateSegment(world) : 0;
+    const auto breached_outer_gate = fort.castle_town ? BreachedOuterGate(world) : 0;
     const auto outer_gate = breached_outer_gate ? breached_outer_gate : first_outer_gate;
     const auto outer = outer_gate ? SiegeSegmentAimPoint(world, outer_gate) : Vec3{};
     const auto outer_side = outer_gate
@@ -1824,7 +1833,8 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     bool wall_breached = false;
     for (uint32_t id = 1; id <= world.siege_segments.size() && !wall_breached; ++id)
         wall_breached = SiegeWallSectionCollapsed(world, id);
-    const auto gate_point = gate_open ? std::optional{SiegeSegmentAimPoint(world, gate)} : std::nullopt;
+    const auto court_gate = !fort.castle_town ? FortressOuterGateSegment(world) : 0;
+    const auto gate_point = gate_open ? std::optional{SiegeSegmentAimPoint(world, court_gate ? court_gate : gate)} : std::nullopt;
     std::set<uint32_t> occupied_breaches;
     for (const auto &equipment : world.siege_equipment)
         if (equipment.kind == SiegeEquipmentKind::Ram && equipment.phase == SiegeEquipmentPhase::Withdrawing)

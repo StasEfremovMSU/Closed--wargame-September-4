@@ -472,6 +472,52 @@ TEST_CASE("combat.ancient_chariot_runs_along_the_flank_and_sweeps_edge_files") {
     CHECK(killed_by_scythe);
 }
 
+TEST_CASE("combat.ancient_chariot_can_sweep_across_the_front_when_both_flanks_are_blocked") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.rules.adaptive_battle = scenario.rules.sustained_melee = true;
+    scenario.regiments[0].pose = {{-20.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[0].formation = {1, 5.2f, 2.45f};
+    scenario.regiments[0].speed = 7.3f;
+    scenario.regiments[1].pose = {{0.f, 0.f, 0.f}, Pi};
+    scenario.regiments[1].formation = {4, 1.1f, .25f};
+    scenario.units.erase(scenario.units.begin() + 1, scenario.units.begin() + 12);
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.health = 20.f;
+        unit.troop = UnitTroop::Spearman;
+        unit.weapon = {0.f, 3.25f, 25, 4};
+    }
+    auto &chariot = scenario.units.front();
+    chariot.platform = BattlePlatform::ScythedChariot;
+    chariot.troop = UnitTroop::Mounted;
+    chariot.speed = 7.3f;
+    chariot.health = 43.f;
+    chariot.weapon = {4.15f, 2.3f, 24, 3};
+    scenario.obstacles.push_back({2.f, -8.f, 6.f, -3.f, true, TerrainFeature::StoneWall});
+    scenario.obstacles.push_back({2.f, 3.f, 6.f, 8.f, true, TerrainFeature::StoneWall});
+    auto world = MakeWorld(scenario);
+    Order assault;
+    assault.recipient = {1};
+    assault.target_regiment = {2};
+    assault.type = OrderType::MeleeAssault;
+    REQUIRE(SubmitOrder(world, assault) == Status::Ok);
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::Brace;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    const GridNavigationService nav(scenario.obstacles, 1.f, 121, 121, {-60.f, -60.f, 0.f});
+    bool swept = false;
+    for (int tick = 0; tick < 280 && !swept; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        swept = std::ranges::any_of(world.events, [](const auto &event) {
+            return event.kind == EventKind::Hit && event.source == UnitId{1} &&
+                event.reason.starts_with("chariot scythe");
+        });
+    }
+    CHECK(swept);
+}
+
 TEST_CASE("combat.ancient_melee_can_hit_between_the_edges_of_large_bodies") {
     auto scenario = PlatformDuel(BattlePlatform::ScythedChariot);
     scenario.rules.local_melee = true;

@@ -94,7 +94,7 @@
     {
       "type": "Platform",
       "platform": "field_gun",
-      "platform_count": 2,
+      "platform_count": 3,
       "enabled": true,
       "group": 3,
       "start_x": -58,
@@ -147,7 +147,7 @@
       "start_x": 202,
       "start_y": -10,
       "formation_files": 13,
-      "swords": 8,
+      "swords": 13,
       "archers": 10,
       "spearmen": 0,
       "mounted": 0
@@ -167,7 +167,7 @@
     {
       "type": "Platform",
       "platform": "field_gun",
-      "platform_count": 2,
+      "platform_count": 4,
       "enabled": true,
       "group": 3,
       "start_x": 109,
@@ -243,7 +243,7 @@
     {
       "type": "Platform",
       "platform": "field_gun",
-      "platform_count": 2,
+      "platform_count": 3,
       "enabled": true,
       "group": 3,
       "start_x": -62,
@@ -298,7 +298,7 @@
       "formation_files": 13,
       "swords": 0,
       "archers": 0,
-      "spearmen": 15,
+      "spearmen": 20,
       "mounted": 0
     },
     {
@@ -316,11 +316,127 @@
     {
       "type": "Platform",
       "platform": "field_gun",
-      "platform_count": 2,
+      "platform_count": 4,
       "enabled": true,
       "group": 3,
       "start_x": 157,
       "start_y": 54,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 1,
+      "start_x": 98,
+      "start_y": -63,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "field_gun",
+      "platform_count": 4
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 3,
+      "start_x": 142,
+      "start_y": 88,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "field_gun",
+      "platform_count": 4
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
       "swords": 0,
       "archers": 0,
       "spearmen": 0,

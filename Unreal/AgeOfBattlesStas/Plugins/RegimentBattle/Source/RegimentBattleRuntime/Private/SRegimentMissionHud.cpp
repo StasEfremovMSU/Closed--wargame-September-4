@@ -1537,7 +1537,6 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeTerrainSelector()
     AddOption(Historic, MarchTerrain::Cannae);
     AddOption(Historic, MarchTerrain::Peipus);
     AddOption(EuropeanBattlefields, MarchTerrain::Agincourt);
-    AddOption(EuropeanBattlefields, MarchTerrain::Pavia);
     AddOption(EuropeanBattlefields, MarchTerrain::Waterloo);
     AddOption(OtherBattlefields, MarchTerrain::Poltava);
     AddOption(OtherBattlefields, MarchTerrain::Nagashino);

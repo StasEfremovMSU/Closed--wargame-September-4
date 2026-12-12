@@ -671,7 +671,7 @@ TEST_CASE("fortress.a second autonomous ladder opens a separate approach") {
                    SiegeSegmentAimPoint(world, second.siege_segment)) >= 8.f);
 }
 
-TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of the opened gate") {
+TEST_CASE("fortress.palaepaphos rams open the staggered doors in order") {
     auto scenario = RamApproachScenario();
     const MarchField field{200, 122};
     scenario.fortress = MarchFortressLayout(field, MarchTerrain::Palaepaphos);
@@ -681,7 +681,7 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
     scenario.obstacles = MarchObstacles(MarchTerrain::Palaepaphos, field);
     scenario.rules.local_melee = true;
     scenario.rules.regiment_tactics = true;
-    const auto gate_spec = std::ranges::find(scenario.siege_segments, SiegeSegmentKind::Gate,
+    const auto gate_spec = std::ranges::find(scenario.siege_segments, SiegeSegmentKind::OuterGate,
                                              &SiegeSegmentSpec::kind);
     REQUIRE(gate_spec != scenario.siege_segments.end());
     const auto gate = gate_spec->bounds;
@@ -692,9 +692,7 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
     for (auto &soldier : scenario.units)
         soldier.pose = scenario.regiments[soldier.regiment.value - 1].pose;
 
-    bool crowded = false;
     SUBCASE("a friendly company is holding the approach") {
-        crowded = true;
         RegimentSpec blocker = scenario.regiments.front();
         blocker.id = {3};
         blocker.pose.position = {gate.min_x - 7.f, gate_y, 0.f};
@@ -709,7 +707,9 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
             scenario.units.push_back(soldier);
         }
     }
+    bool stranded = false;
     SUBCASE("the approach is clear") {}
+    SUBCASE("the heavy ram lost its crew halfway through withdrawal") { stranded = true; }
 
     auto made = CreateWorld(scenario, 7);
     REQUIRE(made);
@@ -717,35 +717,83 @@ TEST_CASE("fortress.palaepaphos ram passes friendly infantry and rolls clear of 
     const auto ram_entry = std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram,
                                              &SiegeEquipmentState::kind);
     REQUIRE(ram_entry != world.siege_equipment.end());
-    const auto &ram = *ram_entry;
-    const auto gate_id = FortressGateSegment(world);
+    auto &ram = *ram_entry;
+    const auto gate_id = FortressOuterGateSegment(world);
+    const auto inner_gate = FortressGateSegment(world);
     REQUIRE(gate_id);
-    const GridNavigationService terrain(scenario.obstacles, .5f, 401, 245, {-100.f, -61.f, 0.f});
-
-    for (int tick = 0; tick < 1600 && SiegeSegmentIntact(world, gate_id); ++tick)
-        REQUIRE(Step(world, {}, {}, terrain));
-    if (crowded)
-        CHECK(std::abs(FindRegiment(world, {3})->pose.position.y - gate_y) > 3.f);
-    REQUIRE_FALSE(SiegeSegmentIntact(world, gate_id));
-    const auto strike_position = ram.pose.position;
-    CHECK(std::abs(strike_position.y - gate_y) < .1f);
-    CHECK(ram.crew_regiment == RegimentId{1});
+    REQUIRE(inner_gate);
+    REQUIRE(inner_gate != gate_id);
+    auto light = std::ranges::find(ram_entry + 1, world.siege_equipment.end(),
+                                  SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
+    REQUIRE(light != world.siege_equipment.end());
+    const auto inner_start = world.siege_segments[inner_gate - 1].remaining_hits;
+    GridNavigationService terrain(scenario.obstacles, .5f, 401, 245, {-100.f, -61.f, 0.f});
+    bool large_struck = false;
+    bool light_struck = false;
     bool restored_in_motion = false;
-    for (int tick = 0; tick < 240 && ram.crew_regiment; ++tick) {
-        const auto previous = ram.pose.position;
+    bool lost_heavy_crew = false;
+    for (int tick = 0; tick < 2800 && SiegeSegmentIntact(world, inner_gate); ++tick) {
+        const auto before = world.scenario.obstacles.size();
+        const auto large_pose = ram.pose;
+        const auto light_pose = light->pose;
+        const bool outer_intact = SiegeSegmentIntact(world, gate_id);
         REQUIRE(Step(world, {}, {}, terrain));
-        CHECK(Distance(previous, ram.pose.position) < .11f);
-        if (!restored_in_motion && Distance(strike_position, ram.pose.position) > .3f) {
+        if (world.scenario.obstacles.size() != before)
+            terrain = GridNavigationService(world.scenario.obstacles, .5f, 401, 245, {-100.f, -61.f, 0.f});
+        CAPTURE(world.tick);
+        CHECK(Distance(large_pose.position, ram.pose.position) < .11f);
+        CHECK(Distance(light_pose.position, light->pose.position) < .11f);
+        if (outer_intact) {
+            CHECK(light->pose == light_pose);
+            CHECK(world.siege_segments[inner_gate - 1].remaining_hits == inner_start);
+        }
+        large_struck |= ram.phase == SiegeEquipmentPhase::Striking && ram.siege_segment == gate_id;
+        light_struck |= light->phase == SiegeEquipmentPhase::Striking && light->siege_segment == inner_gate;
+        if (stranded && !lost_heavy_crew && ram.phase == SiegeEquipmentPhase::Withdrawing) {
+            // The authored full garrison battle stranded the frame with its nose against the masonry.
+            ram.pose.position.x = gate.min_x - 5.31f;
+            ram.phase = SiegeEquipmentPhase::Emplaced;
+            ram.crew_regiment = {};
+            ram.crew = {};
+            ram.withdrawal_target.reset();
+            lost_heavy_crew = true;
+        }
+        if (!restored_in_motion && light->phase == SiegeEquipmentPhase::Carrying && light_pose != light->pose) {
             auto restored = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
             REQUIRE(restored);
             CHECK(StateHash(restored.value) == StateHash(world));
             restored_in_motion = true;
         }
     }
+    CAPTURE(ram.pose.position.x);
+    CAPTURE(ram.pose.position.y);
+    CAPTURE(int(ram.phase));
+    CAPTURE(ram.siege_segment);
+    CAPTURE(ram.crew_regiment.value);
+    CAPTURE(light->pose.position.x);
+    CAPTURE(light->pose.position.y);
+    CAPTURE(int(light->phase));
+    CAPTURE(FindRegiment(world, {1})->pose.position.x);
+    CAPTURE(FindRegiment(world, {1})->pose.position.y);
+    CHECK(large_struck);
+    CHECK(light_struck);
     CHECK(restored_in_motion);
+    REQUIRE_FALSE(SiegeSegmentIntact(world, gate_id));
+    REQUIRE_FALSE(SiegeSegmentIntact(world, inner_gate));
+    CHECK(std::ranges::find(world.scenario.obstacles, gate) == world.scenario.obstacles.end());
     CHECK_FALSE(ram.crew_regiment);
-    CHECK(RamClearsGate(ram.pose, gate));
-    CHECK(ram.pose.position.x < gate.min_x);
+    CHECK(ram.phase == SiegeEquipmentPhase::Emplaced);
+    for (int tick = 0; tick < 240 && light->crew_regiment; ++tick)
+        REQUIRE(Step(world, {}, {}, terrain));
+    REQUIRE(light->phase == SiegeEquipmentPhase::Emplaced);
+
+    auto entrant = *FindRegiment(world, {1});
+    auto defender = *FindRegiment(world, {2});
+    defender.formation.columns = 4;
+    entrant.pose = {{west - 17.f, gate_y, 0.f}, 0.f};
+    defender.pose = {{west + 13.f, gate_y + 5.f, 0.f}, Pi};
+    CHECK(FindFortressTransitRoute(world, entrant, {defender.pose.position, 0.f}).status == Status::Ok);
+    CHECK(FindFortressTransitRoute(world, defender, {entrant.pose.position, Pi}).status == Status::Ok);
 }
 
 TEST_CASE("fortress.ram has priority through a player-ordered company holding its route") {

@@ -13,6 +13,9 @@ inline float SiegeExteriorLadderWallRise(const MarchFortress &fort) {
 }
 inline constexpr Tick SiegeRamPeriodTicks = 40;
 inline constexpr Tick SiegeRamImpactTicks = 14;
+inline constexpr float PalaepaphosLightRamScale = .55f;
+inline constexpr uint32_t PalaepaphosCatapultAmmunition = 24;
+bool IsPalaepaphosLightRam(const World &, const SiegeEquipmentState &);
 inline constexpr Tick SiegeTowerLowerTicks = 44;
 inline constexpr unsigned SiegeTowerMaxHits = 3;
 inline constexpr float SiegeTowerBridgeHingeM = 2.04f;

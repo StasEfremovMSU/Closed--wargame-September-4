@@ -30,7 +30,7 @@ using RegimentAudioSettings::GetVolume;
 constexpr int32 MaximumCombatVoices = 7;
 constexpr int32 MaximumVoices = 11;
 
-enum ERange : int32 { Close, Field, Distant, Water, MagicRing };
+enum ERange : int32 { Close, Field, Distant, Water, MagicRing, Phalanx };
 
 struct FRange
 {
@@ -40,7 +40,7 @@ struct FRange
 
 constexpr FRange Ranges[] = {{240.f, 2200.f}, {650.f, 9400.f}, {1450.f, 32000.f}, {320.f, 3200.f},
     {FRegimentMagicRingFeedback::FullStrengthCm,
-        FRegimentMagicRingFeedback::FarLimitCm - FRegimentMagicRingFeedback::FullStrengthCm}};
+        FRegimentMagicRingFeedback::FarLimitCm - FRegimentMagicRingFeedback::FullStrengthCm}, {6000.f, 50000.f}};
 
 enum class ESignalTone : uint8 { None, Kettle, Cornu, Aulos, Fife, Conch, Carnyx, Zurna };
 
@@ -126,7 +126,7 @@ constexpr FCue Cues[] = {
         {TEXT("Combat/Six_Pounder_01"), TEXT("Combat/Six_Pounder_02")}},
     {TEXT("twelve_pounder"), EBus::Combat, .69f, 21, 3, 1050., Distant,
         {TEXT("Combat/Twelve_Pounder_01"), TEXT("Combat/Twelve_Pounder_02")}},
-    {TEXT("phalanx_impact"), EBus::Combat, .68f, 0, 2, 650., Distant,
+    {TEXT("phalanx_impact"), EBus::Combat, .58f, 0, 3, 300., Phalanx,
         {TEXT("Combat/Phalanx_Impact_01")}},
     {TEXT("casualty_voice"), EBus::Combat, .32f, 14, 2, 650., Close,
         {TEXT("Combat/Casualty_Voice_01"), TEXT("Combat/Casualty_Voice_02"), TEXT("Combat/Casualty_Voice_03")}},
@@ -139,6 +139,7 @@ constexpr FCue Cues[] = {
     {TEXT("siege_stone_impact"), EBus::Combat, .59f, 9, 2, 450., Field, {}},
     {TEXT("siege_wood_impact"), EBus::Combat, .47f, 9, 2, 450., Field,
         {TEXT("Siege/Wood_Resonance_01"), TEXT("Siege/Wood_Resonance_02")}},
+    {TEXT("phalanx_roll"), EBus::Combat, .90f, 0, 3, 300., Phalanx, {}},
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -362,6 +363,41 @@ TArray<int16> GenerateStoneImpact(uint32 Seed)
         const float Edge = FMath::SmoothStep(0.f, .002f, Time) *
             (1.f - FMath::SmoothStep(.18f, Duration - 1.f / SignalSampleRate, Time));
         Data[Index] = int16(FMath::RoundToInt(FMath::Clamp((Thud + Crack) * Edge, -.96f, .96f) * 32767.f));
+    }
+    return Data;
+}
+
+TArray<int16> GeneratePhalanxRoll(uint32 Seed)
+{
+    constexpr float Duration = .62f;
+    constexpr float Ranks[] = {0.f, .041f, .099f, .168f, .249f, .319f};
+    TArray<int16> Data;
+    Data.SetNumUninitialized(FMath::RoundToInt(SignalSampleRate * Duration));
+    FRandomStream Random(int32(Seed & 0x7fffffffu));
+    const float Pitch = 63.f + 8.f * Random.GetFraction();
+    float SlowNoise = 0.f;
+    float FastNoise = 0.f;
+    for (int32 Index = 0; Index < Data.Num(); ++Index)
+    {
+        const float Time = float(Index) / SignalSampleRate;
+        const float Noise = Random.FRandRange(-1.f, 1.f);
+        SlowNoise += .045f * (Noise - SlowNoise);
+        FastNoise += .32f * (Noise - FastNoise);
+        float Value = .37f * SlowNoise * FMath::Exp(-3.2f * Time) * FMath::SmoothStep(0.f, .027f, Time);
+        for (int32 Rank = 0; Rank < UE_ARRAY_COUNT(Ranks); ++Rank)
+        {
+            const float Age = Time - Ranks[Rank];
+            if (Age < 0.f)
+                break;
+            const float Phase = 2.f * UE_PI * Age;
+            const float Thud = (.79f * FMath::Sin(Phase * (Pitch - 2.8f * Rank)) + .29f * SlowNoise) *
+                FMath::Exp(-18.f * Age);
+            const float Crack = (.47f * (FastNoise - SlowNoise) +
+                .22f * FMath::Sin(Phase * (710.f + 46.f * Rank))) * FMath::Exp(-57.f * Age);
+            Value += (Thud + Crack) * FMath::SmoothStep(0.f, .003f, Age) * (1.f - .11f * Rank);
+        }
+        const float Tail = 1.f - FMath::SmoothStep(.42f, Duration - 1.f / SignalSampleRate, Time);
+        Data[Index] = int16(FMath::RoundToInt(FMath::Clamp(Value * Tail, -.94f, .94f) * 32767.f));
     }
     return Data;
 }
@@ -603,14 +639,15 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     const bool bRingWind = Sound == ERegimentSound::MagicRingWind;
     const bool bSpellCue = IsProceduralSpellCue(Sound);
     const bool bStoneImpact = Sound == ERegimentSound::SiegeStoneImpact;
-    const bool bGenerated = bRingWind || bSpellCue || bStoneImpact || Cue.Tone != ESignalTone::None;
+    const bool bPhalanxRoll = Sound == ERegimentSound::PhalanxRoll;
+    const bool bGenerated = bRingWind || bSpellCue || bStoneImpact || bPhalanxRoll || Cue.Tone != ESignalTone::None;
     if (Variants.IsEmpty() && !bGenerated)
         return;
 
     Voices.RemoveAll([](const FVoice& Voice) { return !Voice.Component.IsValid() || !Voice.Component->IsPlaying(); });
     const bool bPriority = Cue.Bus == EBus::Commands || bPersonal ||
         Sound == ERegimentSound::OfficerHit || Sound == ERegimentSound::OfficerParry ||
-        Sound == ERegimentSound::PhalanxImpact || bRingWind;
+        Sound == ERegimentSound::PhalanxImpact || bPhalanxRoll || bRingWind;
     int32 CombatVoices = 0;
     int32 SameCueVoices = 0;
     int32 FurthestSame = INDEX_NONE;
@@ -638,7 +675,8 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
             (!bPersonal || Voice.bPriority))
             return;
         const bool bReplaceLowerPriority = bPersonal && !Voice.bPriority && FurthestSame == INDEX_NONE;
-        if (bReplaceLowerPriority || ((!Voice.bPriority || Cue.Bus == EBus::Commands) && OtherDistance > SameDistance))
+        if (bReplaceLowerPriority ||
+            ((!Voice.bPriority || Cue.Bus == EBus::Commands || Cue.Range == Phalanx) && OtherDistance > SameDistance))
         {
             FurthestSame = VoiceIndex;
             SameDistance = OtherDistance;
@@ -673,6 +711,8 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
         Wave = CreateProceduralWave(World, GenerateSpellCue(Sound, Choice));
     else if (bStoneImpact)
         Wave = CreateProceduralWave(World, GenerateStoneImpact(Choice));
+    else if (bPhalanxRoll)
+        Wave = CreateProceduralWave(World, GeneratePhalanxRoll(Choice));
     else if (bGenerated)
         Wave = CreateProceduralWave(World, GenerateSignal(Cue.Tone));
     else
@@ -882,6 +922,30 @@ bool FRegimentPhalanxAudioContactTest::RunTest(const FString&)
     Contacts.Refresh(World);
     Right.melee_engaged = true;
     TestTrue(TEXT("A fresh charge after sustained separation can be heard"), Hit(A, B, E::Hoplite, E::Sarissa));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPhalanxRollTest, "RegimentAudio.PhalanxRoll",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPhalanxRollTest::RunTest(const FString&)
+{
+    const auto Samples = GeneratePhalanxRoll(22u);
+    const auto Peak = [&](float Start, float End)
+    {
+        int32 Amplitude = 0;
+        for (int32 Index = int32(Start * SignalSampleRate); Index < int32(End * SignalSampleRate); ++Index)
+            Amplitude = FMath::Max(Amplitude, FMath::Abs(int32(Samples[Index])));
+        return Amplitude;
+    };
+    if (!TestTrue(TEXT("The shield roll gives several ranks time to hit"), Samples.Num() > .55f * SignalSampleRate))
+        return false;
+    TestTrue(TEXT("The first rank produces a strong, unclipped impact"), Peak(0.f, .08f) > 14000 && Peak(0.f, .08f) < 32767);
+    TestTrue(TEXT("The following ranks produce audible overlapping impacts"), Peak(.14f, .29f) > 8000);
+    TestTrue(TEXT("The rumble rolls off at the end"), Peak(.53f, .55f) < 2600);
+    const auto& Cue = Cues[int32(ERegimentSound::PhalanxRoll)];
+    TestTrue(TEXT("The battle camera can hear a formation impact from high overview"),
+        Ranges[Cue.Range].Inner + Ranges[Cue.Range].Falloff > 50000.f);
     return !HasAnyErrors();
 }
 

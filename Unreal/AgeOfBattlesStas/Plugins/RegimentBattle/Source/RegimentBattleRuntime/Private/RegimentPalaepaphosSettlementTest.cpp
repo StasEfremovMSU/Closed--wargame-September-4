@@ -91,6 +91,25 @@ bool FPalaepaphosGateCourtTest::RunTest(const FString&)
     FRegimentFieldScenery Layout;
     Layout.Fortress(Fort);
     TestTrue(TEXT("Only the moving gate parts are mounted in the new masonry"), Layout.bSeparateGateMechanism);
+    const auto Segments = battle::MarchFortressSegments(Fort);
+    const auto CheckPanel = [&](const TOptional<FTransform>& Panel, int32 Segment, battle::SiegeSegmentKind Kind,
+        battle::Vec3 Expected)
+    {
+        if (!TestTrue(TEXT("Each gate panel has its own live siege segment"),
+            Panel.IsSet() && Segment >= 0 && std::size_t(Segment) < Segments.size()))
+            return;
+        TestEqual(TEXT("The panel tracks the matching gate"), Segments[Segment].kind, Kind);
+        const auto Center = Panel->GetTranslation();
+        const auto& Bounds = Segments[Segment].bounds;
+        TestTrue(TEXT("The panel spans its own opening"),
+            Center.Equals(FVector(100. * Expected.x, 100. * Expected.y, 100. * Expected.z), .01) &&
+            FMath::IsNearlyEqual(Center.X, 50. * (Bounds.min_x + Bounds.max_x), .01) &&
+            FMath::IsNearlyEqual(Center.Y, 50. * (Bounds.min_y + Bounds.max_y), .01));
+    };
+    CheckPanel(Layout.FortressGatehouse, Layout.FortressGateSegment, battle::SiegeSegmentKind::Gate,
+        Court->Point(2.5f, 5.75f));
+    CheckPanel(Layout.FortressOuterGatehouse, Layout.FortressOuterGateSegment, battle::SiegeSegmentKind::OuterGate,
+        Court->Point(-2.5f, -4.95f));
     TestEqual(TEXT("Both adjoining wall sections are plain"), Layout.FortressPlainWallSegments.Num(), 2);
     TestEqual(TEXT("The court is centered on the west curtain"), Court->center.x, Fort.center.x - Fort.half_width);
     const auto Gate = Layout.Instances.Find(TEXT("AntiqueFortress/FortGateBent"));
@@ -101,13 +120,16 @@ bool FPalaepaphosGateCourtTest::RunTest(const FString&)
             return battle::TerrainBlocksMovement(Area) && battle::TerrainAreaOverlaps(Area, {P, 0.f}, .32f, .32f);
         });
     };
-    // Trace a figure down the two aisles and across the central court in model coordinates.
+    TestFalse(TEXT("The outer panel closes the entrance"), Free(Court->Point(-2.5f, -4.95f)));
+    TestFalse(TEXT("The inner panel closes the exit"), Free(Court->Point(2.5f, 5.75f)));
+    // Trace a figure down the two aisles up to (and across) each panel.
     for (const float Along : {-2.5f, 2.5f})
         for (int32 I = 0; I <= 30; ++I)
         {
             const float Inward = FMath::Sign(Along) * .24f * I;
-            if (Along < 0.f && Inward <= -2.25f)
-                continue; // The intact movable gate closes the entrance.
+            const float Door = Along < 0.f ? -4.95f : 5.75f;
+            if (FMath::Abs(Inward - Door) <= .2f + .32f / Court->scale)
+                continue;
             const auto World = (*Gate)[0].TransformPosition(FVector(100. * Along, -100. * Inward, 0.)) / 100.;
             TestTrue(TEXT("Rendered passage agrees with the movement footprint"),
                 Free({float(World.X), float(World.Y), 0.f}));

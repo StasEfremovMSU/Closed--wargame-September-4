@@ -72,8 +72,8 @@ Profile MedievalProfile(MarchTerrain terrain) {
         static constexpr HeightLobe heights[] = {
             {-.71f, .02f, .21f, 1.24f, -3.7f},
             {-.80f, -.66f, .25f, .40f, -1.2f},
-            {.09f, -.07f, .73f, 1.01f, 5.5f},
-            {.62f, .09f, .56f, .76f, 2.6f},
+            {-.105f, -.06f, .53f, 1.05f, 6.65f},
+            {.43f, .10f, .61f, .80f, 4.f},
         };
         return {areas, heights};
     }
@@ -99,22 +99,31 @@ Profile MedievalProfile(MarchTerrain terrain) {
         return {areas, heights, Crest{.16f, 0.f, .075f, .34f}};
     }
     case MarchTerrain::Patay: {
-        // A dry swale precedes the hedge-lined track at the edge of the Lignerolles wood.
+        // A cross-track links the fields between the dry swale and the wooded edge.
         static constexpr Obstacle areas[] = {
-            {-.60f, -.025f, -.07f, .030f, false, Feature::Road},
-            {-.07f, -.033f, .51f, .023f, false, Feature::Road},
+            {-.71f, -.049f, -.40f, .004f, false, Feature::Road},
+            {-.40f, -.026f, -.07f, .026f, false, Feature::Road},
+            {-.07f, -.033f, .24f, .023f, false, Feature::Road},
+            {.24f, -.008f, .57f, .047f, false, Feature::Road},
+            {-.134f, -.65f, -.097f, -.27f, false, Feature::Road},
+            {-.130f, -.27f, -.095f, .28f, false, Feature::Road},
+            {-.123f, .28f, -.088f, .64f, false, Feature::Road},
             {-.08f, -.164f, .067f, -.141f, true, Feature::Hedge},
             {-.02f, .144f, .052f, .168f, true, Feature::Hedge},
             {.052f, .130f, .107f, .152f, true, Feature::Hedge},
+            {-.084f, -.38f, -.070f, -.164f, true, Feature::Hedge},
+            {-.151f, .38f, -.136f, .55f, true, Feature::Hedge},
             {-.71f, -.54f, -.36f, -.18f, false, Feature::PloughedField},
             {-.65f, .24f, -.30f, .62f, false, Feature::PloughedField},
+            {.16f, .59f, .30f, .71f, false, Feature::Forest},
             {.29f, .34f, .72f, .73f, false, Feature::Forest},
             {.51f, .11f, .91f, .58f, false, Feature::Forest},
             {.56f, -.65f, .89f, -.33f, false, Feature::Forest},
         };
         static constexpr HeightLobe heights[] = {
-            {-.41f, -.42f, .14f, .66f, -2.3f},
-            {-.32f, .44f, .15f, .67f, -2.2f},
+            {-.41f, -.42f, .16f, .56f, -2.6f},
+            {-.32f, .00f, .21f, .65f, -3.2f},
+            {-.32f, .44f, .18f, .60f, -2.5f},
             {.44f, .47f, .56f, .60f, 3.4f},
             {-.80f, -.03f, .59f, .77f, 1.6f},
         };

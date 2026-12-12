@@ -73,6 +73,26 @@ inline const FVector LadderRailTip(0., -164., 612.);
 inline constexpr double LadderRailWidth = 38.;
 inline constexpr double LadderRailEnvelope = 8.2;
 
+struct FLightRamPart
+{
+    FTransform Pose;
+    bool bWheel = false;
+    bool bIron = false;
+};
+
+// Open wheeled carriage in the same local axes and proportions as FortRam.
+inline const FLightRamPart LightRamParts[] = {
+    {FTransform(FRotator::ZeroRotator, {0., 0., 52.}, {1.56, 3.40, .20})},
+    {FTransform(FRotator::ZeroRotator, {0., -145., 88.}, {1.55, .18, .52})},
+    {FTransform(FRotator::ZeroRotator, {0., 136., 88.}, {1.55, .18, .52})},
+    {FTransform(FRotator::ZeroRotator, {0., -16., 123.}, {.34, 4.00, .34})},
+    {FTransform(FRotator::ZeroRotator, {0., -254., 123.}, {.49, .88, .43}), false, true},
+    {FTransform(FRotator(90., 0., 0.), {-94., -136., 37.}, {.74, .74, .22}), true},
+    {FTransform(FRotator(90., 0., 0.), {94., -136., 37.}, {.74, .74, .22}), true},
+    {FTransform(FRotator(90., 0., 0.), {-94., 136., 37.}, {.74, .74, .22}), true},
+    {FTransform(FRotator(90., 0., 0.), {94., 136., 37.}, {.74, .74, .22}), true},
+};
+
 inline FTransform DeviceTransform(const battle::World& World, const battle::SiegeEquipmentState& Device,
     const FVector& Origin, const FVector& Ground, double Alpha, const FBox& MeshBounds,
     TFunctionRef<double(const FVector&)> GroundZ)
@@ -154,15 +174,18 @@ inline FTransform DeviceTransform(const battle::World& World, const battle::Sieg
         return FTransform(Rotation, At, Scale);
     }
 
+    const bool bLightRam = battle::IsPalaepaphosLightRam(World, Device);
+    const double RamScale = bLightRam ? battle::PalaepaphosLightRamScale : 1.;
     if (Device.phase == Phase::Striking)
     {
         const double Impact = double(battle::SiegeRamImpactTicks) / 20.;
         const double Extend = FMath::SmoothStep(0., Impact, Seconds);
         const double Recoil = 1. - FMath::SmoothStep(Impact, Impact + .37, Seconds);
-        At += Forward * (31. * Extend * Recoil - 12. * FMath::Sin(PI * (1. - Extend)));
+        At += Forward * (RamScale * (31. * Extend * Recoil - 12. * FMath::Sin(PI * (1. - Extend))));
     }
-    At.Z -= MeshBounds.Min.Z;
-    return FTransform(Facing, At);
+    if (!bLightRam)
+        At.Z -= MeshBounds.Min.Z;
+    return FTransform(Facing, At, FVector(RamScale));
 }
 
 inline uint32 PointedSegment(const battle::World& World, const FVector& Origin, const FVector& EyeCm,

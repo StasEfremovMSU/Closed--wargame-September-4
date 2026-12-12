@@ -1872,7 +1872,12 @@ struct FRegimentBattleSession
     bool bAncient = false;
     TOptional<FRegimentBattleOpening> Opening;
     TUniquePtr<battle::NavigationService> Navigation;
-    TArray<TWeakObjectPtr<UStaticMeshComponent>> SiegeMeshes;
+    struct FEquipmentVisual
+    {
+        TWeakObjectPtr<UStaticMeshComponent> Mesh;
+        TArray<TWeakObjectPtr<UStaticMeshComponent>> LightRam;
+    };
+    TArray<FEquipmentVisual> SiegeMeshes;
     TWeakObjectPtr<UInstancedStaticMeshComponent> SiegeMantlets;
     struct FTowerVisual
     {
@@ -1955,7 +1960,8 @@ struct FRegimentBattleSession
         }
     }
 
-    void PresentSiegeEquipment(AActor& Owner, const FVector& Origin, UStaticMesh* Cylinder, UMaterialInterface* PartMaterial)
+    void PresentSiegeEquipment(AActor& Owner, const FVector& Origin, UStaticMesh* Block, UStaticMesh* Cylinder,
+        UMaterialInterface* PartMaterial)
     {
         PresentDaykanEquipment(Owner, Origin, Cylinder, PartMaterial);
         if (Simulation.siege_equipment.empty())
@@ -1968,21 +1974,48 @@ struct FRegimentBattleSession
                 TEXT("/BattleScenery/Meshes/AntiqueFortress/FortRam.FortRam");
             for (int32 Index = 0; Index < Count; ++Index)
             {
-                const auto Kind = Simulation.siege_equipment[Index].kind;
-                if (auto* Mesh = LoadObject<UStaticMesh>(nullptr, Kind == battle::SiegeEquipmentKind::Ladder
+                const auto& Device = Simulation.siege_equipment[Index];
+                auto& Visual = SiegeMeshes[Index];
+                if (Block && Cylinder && battle::IsPalaepaphosLightRam(Simulation, Device))
+                {
+                    const auto Material = [&](FColor Color) -> UMaterialInstanceDynamic*
+                    {
+                        if (auto* Instance = PartMaterial ? UMaterialInstanceDynamic::Create(PartMaterial, &Owner) : nullptr)
+                        {
+                            Instance->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Color));
+                            return Instance;
+                        }
+                        return nullptr;
+                    };
+                    auto* Timber = Material(FColor(132, 87, 47));
+                    auto* Iron = Material(FColor(73, 71, 66));
+                    for (const auto& Part : RegimentSiegePresentation::LightRamParts)
+                        Visual.LightRam.Add(NewFigureProp(Owner, *Owner.GetRootComponent(),
+                            Part.bWheel ? *Cylinder : *Block, Part.bIron ? Iron : Timber));
+                }
+                else if (auto* Mesh = LoadObject<UStaticMesh>(nullptr, Device.kind == battle::SiegeEquipmentKind::Ladder
                     ? RegimentSiegePresentation::LadderAsset : RamAsset))
-                    SiegeMeshes[Index] = NewFigureProp(Owner, *Owner.GetRootComponent(), *Mesh, nullptr);
+                    Visual.Mesh = NewFigureProp(Owner, *Owner.GetRootComponent(), *Mesh, nullptr);
             }
         }
         for (int32 Index = 0; Index < Count; ++Index)
-            if (auto* Component = SiegeMeshes[Index].Get())
-            {
-                const auto& Device = Simulation.siege_equipment[Index];
-                const auto Ground = WorldLocation(Device.pose.position, Origin);
-                Component->SetWorldTransform(RegimentSiegePresentation::DeviceTransform(
-                    Simulation, Device, Origin, Ground, VisualAlpha(), Component->GetStaticMesh()->GetBoundingBox(),
-                    [&](const FVector& Point) { return TerrainZAt(Point, Origin); }));
-            }
+        {
+            const auto& Visual = SiegeMeshes[Index];
+            auto* Component = Visual.Mesh.Get();
+            if (!Component && Visual.LightRam.IsEmpty())
+                continue;
+            const auto& Device = Simulation.siege_equipment[Index];
+            const auto Ground = WorldLocation(Device.pose.position, Origin);
+            const auto Pose = RegimentSiegePresentation::DeviceTransform(
+                Simulation, Device, Origin, Ground, VisualAlpha(),
+                Component ? Component->GetStaticMesh()->GetBoundingBox() : FBox(ForceInit),
+                [&](const FVector& Point) { return TerrainZAt(Point, Origin); });
+            if (Component)
+                Component->SetWorldTransform(Pose);
+            for (int32 Part = 0; Part < Visual.LightRam.Num(); ++Part)
+                if (auto* Mesh = Visual.LightRam[Part].Get())
+                    Mesh->SetWorldTransform(RegimentSiegePresentation::LightRamParts[Part].Pose * Pose);
+        }
     }
     TMap<uint64, ECommandFigure> OfficerUnits;
     TSet<uint64> ZombieNecromancers;
@@ -3930,9 +3963,10 @@ struct FRegimentBattleSession
                         HistoricalFigures[int32(Attacker - Simulation.units.data())],
                         HistoricalFigures[int32(Unit - Simulation.units.data())]))
                     {
-                        Audio.Play(World, ERegimentSound::PhalanxImpact,
-                            WorldLocation(Unit->pose.position, Origin) + FVector(0, 0, 90),
-                            Attacker->regiment.value, Event.tick);
+                        const auto Center = (Attacker->pose.position + Unit->pose.position) * .5f;
+                        const FVector Clash = WorldLocation(Center, Origin) + FVector(0., 0., 90.);
+                        Audio.Play(World, ERegimentSound::PhalanxRoll, Clash, Attacker->regiment.value, Event.tick);
+                        Audio.Play(World, ERegimentSound::PhalanxImpact, Clash, Attacker->regiment.value, Event.tick);
                         continue;
                     }
                     Sound = Attacker && battle::IsElephant(Attacker->platform) ? ERegimentSound::ElephantImpact
@@ -10435,7 +10469,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 OverviewMage = RegimentOfficerOrders::ResolvePickerUnit(Simulation, Card->Command);
         }
         Mission->PresentFortressDamage(Simulation, OverviewMage.value);
-        Session->PresentSiegeEquipment(*this, GetBattleOrigin(), StaffCylinder.Get(), FigurePartMaterial.Get());
+        Session->PresentSiegeEquipment(*this, GetBattleOrigin(), StaffBlock.Get(), StaffCylinder.Get(), FigurePartMaterial.Get());
     }
     const bool bLargeBattle = Simulation.units.size() > 1000;
     if (!Session->Worker && bLargeBattle && !Session->IsOpening() && !bSmokeRun &&
@@ -12794,9 +12828,14 @@ void ARegimentBattleField::ClearBattle()
             if (auto* Component = Mesh.Get())
                 Component->DestroyComponent();
         ArrowVisuals->ClearInstances();
-        for (const auto& Mesh : Session->SiegeMeshes)
-            if (auto* Component = Mesh.Get())
+        for (const auto& Visual : Session->SiegeMeshes)
+        {
+            if (auto* Component = Visual.Mesh.Get())
                 Component->DestroyComponent();
+            for (const auto& Part : Visual.LightRam)
+                if (auto* Component = Part.Get())
+                    Component->DestroyComponent();
+        }
         for (const auto& Tower : Session->SiegeTowers)
         {
             if (auto* Body = Tower.Body.Get())

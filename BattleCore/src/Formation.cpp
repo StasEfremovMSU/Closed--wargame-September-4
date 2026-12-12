@@ -1789,8 +1789,19 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         regiment.order->id == transit.order && regiment.order->priority != SiegeAssaultPriority;
     const bool outer_gate = world.scenario.siege_segments[transit.segment - 1].kind == SiegeSegmentKind::OuterGate;
     const bool close_files = inward_assault || outer_gate;
-    const auto court = axis.x > .99f && transit.segment == FortressGateSegment(world)
+    const auto court = (axis.x > .99f || (axis.x < -.99f && FortressOuterGateSegment(world))) &&
+        transit.segment == FortressGateSegment(world)
         ? ActivePalaepaphosCourt(*world.scenario.fortress, world.scenario.obstacles) : std::nullopt;
+    const auto turns = court ? (axis.x > 0.f ? court->Passage() : court->ExitPassage()) : std::array<Vec3, 3>{};
+    const bool passes_court = court && Dot(transit.destination.position - turns.back(), axis) >= 0.f;
+    // Keep an uncontested file together longer. Under fire the men clear the masonry
+    // and can turn into the courtyard before they run into the reserve's front rank.
+    const bool release_at_outlet = passes_court && inward_assault && FortressOuterGateSegment(world) &&
+        std::ranges::any_of(world.units, [&](const UnitState &unit) {
+            return unit.alive && UnitTeam(world, unit) != regiment.team &&
+                std::abs(unit.pose.position.z - turns.back().z) < .25f &&
+                Dot(unit.pose.position - turns.back(), axis) >= 0.f && Distance(unit.pose.position, turns.back()) <= 8.f;
+        });
     std::array<UnitId, 2> next_in_file{};
     std::array<bool, 2> entry_occupied{};
     std::array<float, 2> approach_distance{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
@@ -1897,24 +1908,23 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         const auto mouth = transit.exit + lane;
         const auto clear_point = mouth + axis * clear_run;
         const auto exit = UnitTerrainLimit(world, mouth, clear_point, radius) >= 1.f ? clear_point : mouth;
-        const bool passes_court = court && transit.destination.position.x >= court->Passage().back().x;
-        const Vec3 rear = passes_court ? court->Passage().back() : exit;
-        const float spread_run = passes_court ? std::clamp(transit.destination.position.x - rear.x, 0.f, 4.f) : 0.f;
+        const Vec3 rear = passes_court ? turns.back() : exit;
+        const float spread_run = passes_court && !release_at_outlet
+            ? std::clamp(Dot(transit.destination.position - rear, axis), 0.f, 4.f) : 0.f;
         float court_lane = lane_offset(index);
         // Keep the file selected at the jamb while the middle leg runs sideways.
         if (passes_court && Dot(from - mouth, axis) >= -.025f) {
             const auto prior = unit.slot.position;
             if (std::abs(std::abs(prior.x - court->center.x) - lane_gap) < .02f)
-                court_lane = prior.x > court->center.x ? -lane_gap : lane_gap;
-            else if (prior.x >= rear.x - .02f)
-                court_lane = prior.y < rear.y ? -lane_gap : lane_gap;
+                court_lane = Dot(prior - court->center, axis) > 0.f ? -lane_gap : lane_gap;
+            else if (Dot(prior - rear, axis) >= -.02f)
+                court_lane = Dot(prior - rear, lateral) < 0.f ? -lane_gap : lane_gap;
         }
-        const Vec3 bend{-court_lane, court_lane, 0.f};
-        const auto outlet = passes_court ? rear + Vec3{spread_run, court_lane * (1.f + spread_run), 0.f} : exit;
+        const auto bend = (lateral - axis) * court_lane;
+        const auto outlet = passes_court ? rear + axis * spread_run + lateral * (court_lane * (1.f + spread_run)) : exit;
         std::array<Vec3, 4> stops{};
         if (passes_court)
-            stops = {court->Point(-2.5f, 0.f) + bend, court->Point(2.5f, 0.f) + bend,
-                     rear + Vec3{0.f, court_lane, 0.f}, outlet};
+            stops = {turns[0] + bend, turns[1] + bend, rear + lateral * court_lane, outlet};
         size_t leg = 0;
         // A post is assigned beyond the jamb only after the file physically crosses.
         // Keep letting these soldiers fight if they turn back along the inside wall for a ladder.
@@ -1953,7 +1963,7 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
                         leg = i;
                 while (leg + 1 < stops.size() &&
                        (Distance(from, stops[leg]) <= radius * 2.f + .18f ||
-                        (leg == 0 ? from.x >= stops[0].x : leg == 1 ? from.y >= stops[1].y : from.x >= stops[2].x)) &&
+                        Dot(from - stops[leg], leg == 1 ? lateral : axis) >= 0.f) &&
                        UnitTerrainLimit(world, from, stops[leg + 1], radius) >= 1.f)
                     ++leg;
                 target = stops[leg];

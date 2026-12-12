@@ -69,7 +69,11 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                         pressure.cohesion += .27f * shock;
                         pressure.morale += (attacker->platform == BattlePlatform::AfricanElephant ? .23f : .15f) * shock;
                     } else {
-                        pressure.cavalry_disruption += 1.35f * force * resistance / float(exposed);
+                        const auto *formation = FindRegiment(world, attacker->regiment);
+                        // The following ranks of a formed wedge carry the shock into the line.
+                        const float shock = !resisted && formation && IsFormedHeavyWedge(*formation, *attacker)
+                            ? 2.45f : 1.35f;
+                        pressure.cavalry_disruption += shock * force * resistance / float(exposed);
                     }
                 }
             }

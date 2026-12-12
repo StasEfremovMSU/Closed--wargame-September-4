@@ -615,29 +615,35 @@ PathResult FindAttackRoute(const NavigationService &navigation, const World &wor
         const auto right = Right(observed_enemy.yaw);
         const auto occupied = FormationBlocks(world, moving.id);
         const auto slope = HillConstraint(world, moving);
-        const float side = Dot(offset, right) < 0.f ? -1.f : 1.f;
-        const float heading = Dot(offset, forward) >= 0.f ? -1.f : 1.f;
-        for (const float bank : {side, -side}) {
-            const auto travel = forward * heading;
-            const auto lane = observed_enemy.position + right * bank *
-                (.5f * (enemy_size.width_m + moving_size.width_m) + .16f);
-            const float edge = .5f * (enemy_size.depth_m + moving_size.depth_m);
+        const auto sweep = [&](Vec3 normal, Vec3 axis, float span, float length) -> PathResult {
+            const float side = Dot(offset, normal) < 0.f ? -1.f : 1.f;
+            const auto travel = axis * (Dot(offset, axis) >= 0.f ? -1.f : 1.f);
+            const float edge = .5f * (length + moving_size.depth_m);
             const float yaw = std::atan2(travel.y, travel.x);
-            const Pose entry{lane - travel * (edge + 6.5f), yaw};
-            const Pose exit{lane + travel * (edge + 4.f), yaw};
-            if ((slope && !slope(entry, exit)) ||
-                !ClearTerrain(entry, exit, moving_size, world) ||
-                !ClearFormationBlocks(entry, exit, moving_size, occupied) ||
-                TerrainForbidsCharge(entry.position, exit.position, world.scenario.obstacles, true))
-                continue;
-            auto route = navigation.FindPath({moving.pose, entry.position, moving_size, yaw,
-                                               occupied, true, false, slope, true});
-            if (route.status == Status::Ok) {
-                route.waypoints.push_back(exit);
-                return route;
+            for (const float bank : {side, -side}) {
+                const auto lane = observed_enemy.position + normal * bank *
+                    (.5f * (span + moving_size.width_m) + .16f);
+                const Pose entry{lane - travel * (edge + 6.5f), yaw};
+                const Pose exit{lane + travel * (edge + 4.f), yaw};
+                if ((slope && !slope(entry, exit)) ||
+                    !ClearTerrain(entry, exit, moving_size, world) ||
+                    !ClearFormationBlocks(entry, exit, moving_size, occupied) ||
+                    TerrainForbidsCharge(entry.position, exit.position, world.scenario.obstacles, true))
+                    continue;
+                auto route = navigation.FindPath({moving.pose, entry.position, moving_size, yaw,
+                                                   occupied, true, false, slope, true});
+                if (route.status == Status::Ok) {
+                    route.waypoints.push_back(exit);
+                    return route;
+                }
             }
-        }
-        return {Status::NoPath, {}};
+            return {Status::NoPath, {}};
+        };
+        auto flank = sweep(right, forward, enemy_size.width_m, enemy_size.depth_m);
+        if (flank.status == Status::Ok)
+            return flank;
+        // A chariot can also rake the leading or trailing files across their frontage.
+        return sweep(forward, right, enemy_size.depth_m, enemy_size.width_m);
     }
     std::array<float, 4> sides{0.f, Pi / 2, Pi, -Pi / 2};
     std::stable_sort(sides.begin(), sides.end(), [&](float a, float b) {

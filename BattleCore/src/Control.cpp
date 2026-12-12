@@ -633,14 +633,16 @@ std::optional<Vec3> FortressLadderDestination(const World &w, UnitId id, bool as
         nearest = gap;
         destination = ascend ? upper : lower;
     };
-    for (size_t i = 0; i < fortress.ladder_feet.size(); ++i)
-        if (fortress.ladder_tops[i].z > fortress.ladder_feet[i].z)
-            consider(fortress.ladder_feet[i], fortress.ladder_tops[i], true);
+    const bool attacker = IsSiegeAttacker(w, UnitTeam(w, *officer));
+    if (!attacker || !ActivePalaepaphosCourt(fortress, w.scenario.obstacles))
+        for (size_t i = 0; i < fortress.ladder_feet.size(); ++i)
+            if (fortress.ladder_tops[i].z > fortress.ladder_feet[i].z)
+                consider(fortress.ladder_feet[i], fortress.ladder_tops[i], true);
     for (const auto &[lower, upper] : FortressGroundStairs(fortress))
         consider(lower, upper, true);
     for (const auto &ladder : FortressRoofLadderPaths(fortress))
         consider(ladder.lower, ladder.upper, ladder.lower.z == fortress.center.z);
-    if (IsSiegeAttacker(w, UnitTeam(w, *officer)) && ascend != on_deck)
+    if (attacker && ascend != on_deck)
         if (const auto exterior = ExternalFortressLadderDestination(w, position, ascend, nearest))
             return exterior;
     return destination;

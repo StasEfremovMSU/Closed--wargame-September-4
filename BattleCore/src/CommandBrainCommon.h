@@ -21,7 +21,8 @@ std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
 bool KnownEnemy(const BrainContext &, const KnownContact &);
 StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments);
 const KnownContact *Contact(const BrainContext &, RegimentId = {}, bool enemy = true);
-const KnownContact *AttackContact(const BrainContext &, const Prepared &);
+const KnownContact *AttackContact(const BrainContext &, const Prepared &,
+                                  std::optional<float> maximum_distance = std::nullopt);
 bool AttackWorthwhile(const BrainContext &, const KnownContact &);
 DecisionProposal Finish(const BrainContext &, Prepared, FsmState, TaskStatus, TacticalOption,
                         std::string);

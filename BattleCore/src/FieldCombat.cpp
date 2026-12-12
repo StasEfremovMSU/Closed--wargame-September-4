@@ -204,6 +204,13 @@ bool ChargeReady(const World &world, const RegimentState &regiment, const UnitSt
                                  world.scenario.obstacles, chariot);
 }
 
+bool IsFormedHeavyWedge(const RegimentState &regiment, const UnitSpec &rider) {
+    return IsHorseCavalry(rider) && rider.cavalry == CavalryClass::Heavy &&
+        regiment.formation.shape == FormationShape::Wedge && !regiment.disordered &&
+        regiment.cohesion >= .8f && regiment.formation.columns >= 2 &&
+        regiment.units.size() >= 2 * size_t(regiment.formation.columns);
+}
+
 bool SquareResistsCavalry(const RegimentState &regiment, const UnitState &rider,
                          const UnitState &defender) {
     return regiment.formation.shape == FormationShape::Square && regiment.braced &&

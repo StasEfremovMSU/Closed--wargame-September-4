@@ -765,10 +765,19 @@ std::vector<SiegeSegmentSpec> MarchFortressSegments(const MarchFortress &fort) {
     auto gate = gatehouse;
     gate.min_y = piers[0].max_y;
     gate.max_y = piers[1].min_y;
+    const auto court_door = [&](float across, float along) {
+        const auto min = court->Point(across - 1.25f, along - .20f);
+        const auto max = court->Point(across + 1.25f, along + .20f);
+        return Obstacle{min.x, min.y, max.x, max.y, false, TerrainFeature::Barrier};
+    };
+    if (court)
+        gate = court_door(2.5f, 5.75f);
     segments.push_back({gate, SiegeSegmentKind::Gate});
     append_run(walls[2], false, north, y + half_y, half_y - fort.gate_y_offset - old_half);
     append_run(walls[3], false, y - half_y, y + half_y);
-    if (fort.castle_town) {
+    if (court) {
+        segments.push_back({court_door(-2.5f, -4.95f), SiegeSegmentKind::OuterGate});
+    } else if (fort.castle_town) {
         // Match the openings between the jambs of the two authored gatehouses.
         const float scale = fort.wall_half_thickness / .8f;
         segments.push_back({{-50.35f * scale, -21.48f * scale, -49.65f * scale,

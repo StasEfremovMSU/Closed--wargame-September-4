@@ -4,6 +4,7 @@
 #include "battle/FortressSiege.h"
 #include "battle/FortressEquipment.h"
 #include "battle/MagicCircle.h"
+#include "battle/MarchMission.h"
 #include <map>
 #include <set>
 namespace battle {
@@ -66,11 +67,14 @@ Result<Scenario> ValidateScenario(Scenario s) {
     }
     if ((!s.fortress && !s.siege_segments.empty()) || s.siege_segments.size() > 256)
         return bad("invalid siege segment layout");
+    const bool palaepaphos_court = s.fortress && ActivePalaepaphosCourt(*s.fortress, s.obstacles).has_value() &&
+        std::ranges::find(s.siege_segments, SiegeSegmentKind::OuterGate, &SiegeSegmentSpec::kind) != s.siege_segments.end();
     unsigned gates = 0;
     for (size_t i = 0; i < s.siege_segments.size(); ++i) {
         const auto &segment = s.siege_segments[i];
         if (segment.kind > SiegeSegmentKind::OuterGate || !ValidObstacle(segment.bounds) ||
-            (segment.kind == SiegeSegmentKind::OuterGate && (!s.fortress || !s.fortress->castle_town)) ||
+            (segment.kind == SiegeSegmentKind::OuterGate && (!s.fortress ||
+                (!s.fortress->castle_town && !palaepaphos_court))) ||
             segment.bounds.feature != TerrainFeature::Barrier || segment.bounds.blocks_projectiles ||
             std::ranges::count(s.obstacles, segment.bounds) > 1 ||
             (segment.kind == SiegeSegmentKind::Gate && ++gates > 1) ||
@@ -183,7 +187,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
                 (catapult && u.weapon.range < (solitary_regiments.contains(u.regiment) ? 16.f : 10.f)))
                 return bad("invalid siege engine profile");
             const uint32_t stock = field_gun ? 10u : catapult ? 12u : 14u;
-            u.ammunition = u.ammunition ? std::min(u.ammunition, stock) : stock;
+            const uint32_t limit = catapult && palaepaphos_court ? PalaepaphosCatapultAmmunition : stock;
+            u.ammunition = u.ammunition ? std::min(u.ammunition, limit) : stock;
             const float catapult_limit = solitary_regiments.contains(u.regiment) ? 55.f : 40.f;
             u.weapon.range = std::min(u.weapon.range, field_gun ? 220.f : catapult ? catapult_limit : 30.f);
             u.weapon.cooldown_ticks = std::max(u.weapon.cooldown_ticks, field_gun ? Tick{160} : catapult ? Tick{80} : Tick{60});

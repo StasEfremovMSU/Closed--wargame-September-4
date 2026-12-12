@@ -247,14 +247,21 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         {TEXT("high_medieval"), 5, FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45), Peipus},
         {TEXT("late_medieval"), 6, FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859),
             FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9)},
-        {TEXT("renaissance"), 4, FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B),
-            FGuid(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60)},
+        {TEXT("renaissance"), 3, FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B),
+            FGuid(0x704AA980, 0xC0865695, 0x80FC7766, 0xDE9388EC)},
         {TEXT("sengoku"), 4, FGuid(0x6D7EE258, 0x07D4514B, 0x8F6C6E69, 0xA2C87431),
             FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD)},
         {TEXT("great_northern_war"), 4, FGuid(0x2DB8DD75, 0x30105076, 0x9300FF90, 0x6C1C84DE),
             FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84)},
         {TEXT("napoleonic"), 5, Jena, FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33)},
     };
+    const FGuid Pavia(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60);
+    FMissionPreset Retired;
+    TestFalse(TEXT("The retired Pavia mission does not load by ID"), RegimentMissionPresets::LoadBuiltIn(Pavia, Retired));
+    const auto Catalog = RegimentGameModules::Catalog();
+    TestNull(TEXT("The retired Pavia mission does not appear in the historical catalogue"),
+        Algo::FindBy(Catalog, Pavia, &FMissionPresetListItem::Id));
+
     TSet<FGuid> HistoricalIds;
     TSet<FString> HistoricalNames;
     TSet<FString> HistoricalBriefings;

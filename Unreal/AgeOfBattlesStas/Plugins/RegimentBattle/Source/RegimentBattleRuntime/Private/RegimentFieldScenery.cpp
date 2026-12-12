@@ -146,16 +146,25 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
     // The authored wall segment is 5 m long with its parapet on local +Y.
     for (std::size_t Index = 0; Index < Segments.size(); ++Index)
     {
-        // The streamed town supplies the two outer gatehouses, including their mechanisms.
+        // Daykan's streamed town supplies its own outer gatehouses.
         if (Segments[Index].kind == battle::SiegeSegmentKind::OuterGate)
+        {
+            if (Court)
+            {
+                FortressOuterGatehouse.Emplace(FRotator(0., 90., 0.),
+                    ToCentimetres(Court->Point(-2.5f, -4.95f)),
+                    FVector(.81 * Court->scale, Court->scale, Court->scale));
+                FortressOuterGateSegment = int32(Index);
+            }
             continue;
+        }
         const auto& Wall = Segments[Index].bounds;
         const FVector Center(50. * (Wall.min_x + Wall.max_x), 50. * (Wall.min_y + Wall.max_y), 0.);
         if (Segments[Index].kind == battle::SiegeSegmentKind::Gate)
         {
             bSeparateGateMechanism = Court.has_value();
             if (Court)
-                FortressGatehouse.Emplace(FRotator(0., 90., 0.), ToCentimetres(Court->Point(-2.5f, -4.95f)),
+                FortressGatehouse.Emplace(FRotator(0., 90., 0.), ToCentimetres(Court->Point(2.5f, 5.75f)),
                     FVector(.81 * Court->scale, Court->scale, Court->scale));
             else
                 FortressGatehouse.Emplace(FRotator(0., 90., 0.), Center,
@@ -414,7 +423,7 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         // Seat the timbers in the inner slope of the continuous earthwork.
         if (MapId == Map::Narva)
         {
-            EarthworkRevetment(*this, Area, Areas, Center, Size, Height, false);
+            EarthworkRevetment(*this, Area, Areas, Center, Size, Height, true);
             return true;
         }
         if (MapId == Map::Poltava)
@@ -440,6 +449,8 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         // Alesia has its own timber palisade over the shaped bank.
         if (MapId == Map::Alesia)
             return false;
+        if (MapId == Map::Nordlingen)
+            return true; // Use the joined heightfield at the abutting bank ends.
         {
             double First = (AlongX ? Center.X : Center.Y) - Long * .5, Last = First + Long;
             bool StartTip = true, EndTip = true;
@@ -489,7 +500,8 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
             return true;
         }
     case Feature::RedoubtRamp: {
-        if (MapId == Map::Narva || MapId == Map::Poltava)
+        if (MapId == Map::Narva || MapId == Map::Poltava ||
+            MapId == Map::Alesia || MapId == Map::Nordlingen)
             return true;
         // Only the forward, recessed portion of this native profile carries the ditch lining.
         const FVector2D Cut(100. * Area.min_x + .255 * Size.X, Center.Y);
@@ -516,6 +528,16 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         return true;
     }
     case Feature::Barrier:
+        if (MapId == Map::Lesnaya)
+        {
+            // Three log farmhouses share the authored village footprint around a narrow yard.
+            const FVector2D House(FMath::Min(605., .28 * Size.X), FMath::Min(402., .26 * Size.Y));
+            for (const FVector2D Lot : {FVector2D(-.26, -.28), FVector2D(.24, -.25), FVector2D(-.19, .23)})
+                Farm(*this, Center + Size * Lot, House, Height, false,
+                    Lot.Y < 0. ? TEXT("RoofHipped") : TEXT("RoofSlate"));
+            Farm(*this, Center + Size * FVector2D(.29, .29), House * .82, Height, true, TEXT("RoofHipped"));
+            return true;
+        }
         if (MapId == Map::Narva)
         {
             // Keep a yard and a lane through the occupied camp footprint.
@@ -612,8 +634,7 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
         if (!IsWater(House))
             Farm(*this, House, {670., 450.}, Height, false, TEXT("RoofTile"));
     }
-    if (MapId == Map::Hastings || MapId == Map::Agincourt || MapId == Map::Grunwald || MapId == Map::Austerlitz ||
-        MapId == Map::Jena || MapId == Map::Kawanakajima || MapId == Map::Sekigahara)
+    if (MapId == Map::Agincourt || MapId == Map::Grunwald || MapId == Map::Jena || MapId == Map::Sekigahara)
     {
         At(TEXT("Ridge"), {-.37 * Half.X, Half.Y + 5900.}, 18., {3.1, 2.1, 1.7}, 145.);
         At(TEXT("Saddle"), {-.37 * Half.X + 6900., Half.Y + 6750.}, -12., {2.6, 2., 1.5}, 125.);

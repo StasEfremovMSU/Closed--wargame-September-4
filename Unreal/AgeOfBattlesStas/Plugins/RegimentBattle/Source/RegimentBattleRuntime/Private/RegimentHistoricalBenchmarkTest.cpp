@@ -98,7 +98,8 @@ bool FRegimentCannaeFormationTest::RunTest(const FString&)
         return false;
     }
     const auto Footprint = battle::Footprint(*Lead);
-    TestTrue(TEXT("The Roman lead has a deep assault formation"), Footprint.depth_m > 1.5f * Footprint.width_m);
+    TestTrue(TEXT("The Roman lead deploys in line with more depth than the Carthaginian center"),
+        Footprint.width_m > Footprint.depth_m && Footprint.depth_m > battle::Footprint(*Center).depth_m);
     TestTrue(TEXT("The Carthaginian center is forward of the infantry wing"),
         Center->pose.position.x + 22.f < Wing->pose.position.x);
     TestTrue(TEXT("The Roman cavalry occupies a separate flank lane"),
@@ -298,7 +299,7 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
                 battle::EvaluateTerrainShot(Unit.pose.position, Unit.pose.position + Forward * 36.f,
                     World.scenario.obstacles).blocked);
         }
-    TestEqual(TEXT("The defence keeps its five field guns"), RussianGuns, 5);
+    TestEqual(TEXT("The main battery and two side works field three guns apiece"), RussianGuns, 9);
     TestEqual(TEXT("Three separate Russian gun companies deploy"), RussianGunCompanies.Num(), 3);
     TestEqual(TEXT("The three gun companies occupy separate earthworks"), OccupiedWorks.Num(), 3);
     int32 FrenchLightGuns = 0;
@@ -315,6 +316,7 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
 
     int32 SupportingBattalions = 0;
     int32 Skirmishers = 0;
+    TSet<const battle::Obstacle*> GarrisonedSideWorks;
     for (const auto& Regiment : World.regiments)
     {
         const auto Slot = int32(Regiment.id.value - 1);
@@ -331,13 +333,25 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
         }
         else if (Profile == TEXT("russian_line") || Profile == TEXT("russian_grenadiers"))
         {
-            ++SupportingBattalions;
+            const auto* Work = battle::RedoubtInteriorAt(World.scenario.obstacles, Regiment.pose.position);
             const auto Size = battle::Footprint(Regiment);
+            if (Work && Work != &*Inside)
+            {
+                TestTrue(TEXT("The side work contains the full infantry formation"),
+                    Regiment.pose.position.x - .5f * Size.depth_m >= Work->min_x &&
+                    Regiment.pose.position.x + .5f * Size.depth_m <= Work->max_x &&
+                    Regiment.pose.position.y - .5f * Size.width_m >= Work->min_y &&
+                    Regiment.pose.position.y + .5f * Size.width_m <= Work->max_y);
+                GarrisonedSideWorks.Add(Work);
+                continue;
+            }
+            ++SupportingBattalions;
             TestTrue(TEXT("The supporting battalions form a wide line just behind the main redoubt"),
                 Regiment.pose.position.x - .5f * Size.depth_m > Inside->max_x &&
                 Regiment.pose.position.x < Inside->max_x + 24.f && Size.width_m > 2.f * Size.depth_m);
         }
     }
+    TestEqual(TEXT("Both side works have infantry garrisons"), GarrisonedSideWorks.Num(), 2);
     TestEqual(TEXT("Four jaeger screens deploy"), Skirmishers, 4);
     TestEqual(TEXT("Eight Russian battalions form the supporting line"), SupportingBattalions, 8);
 
@@ -383,6 +397,107 @@ bool FRegimentBorodinoRedoubtTest::RunTest(const FString&)
 }
 
 #if WITH_EDITOR
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalFrontageTest, "RegimentBattle.HistoricalBenchmark.Frontage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalFrontageTest::RunTest(const FString&)
+{
+    const struct { FGuid Id; float MinimumFrontage; } Cases[] = {
+        {CannaeId, 240.f},
+        {FGuid(0x6DC62DF8, 0x9CFA521A, 0xB4829690, 0x956C5B22), 370.f},
+    };
+    for (const auto& Case : Cases)
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The widened historical battle loads"), RegimentMissionPresets::LoadBuiltIn(Case.Id, Preset)))
+            continue;
+        FText Error;
+        const auto Preview = BuildMissionAuthoringPreview(Preset, Error);
+        const auto Created = battle::CreateWorld(
+            BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+        if (!TestTrue(Preset.Name + TEXT(" has both a tactical preview and a deployed battle"),
+                Preview.IsSet() && bool(Created)))
+            continue;
+
+        float South[2] = {TNumericLimits<float>::Max(), TNumericLimits<float>::Max()};
+        float North[2] = {-TNumericLimits<float>::Max(), -TNumericLimits<float>::Max()};
+        for (const auto& Spawn : Preview->Spawns)
+        {
+            const auto* Regiment = battle::FindRegiment(Created.value, {uint64(Spawn.Slot + 1)});
+            if (!TestNotNull(TEXT("The previewed company deploys"), Regiment))
+                continue;
+            const auto Size = battle::Footprint(*Regiment);
+            TestTrue(TEXT("The preview displays the deployed tactical position and frontage"),
+                battle::Distance(Spawn.Actual.position, Regiment->pose.position) < .01f &&
+                FMath::IsNearlyEqual(Spawn.Size.width_m, Size.width_m, .01f));
+            const auto& Entry = Preset.Roster[Spawn.Slot];
+            if (!Entry.bCavalry && Entry.Platform == battle::BattlePlatform::None)
+                TestTrue(FString::Printf(TEXT("%s infantry %d deploys in line"), *Preset.Name, Spawn.Slot + 1),
+                    Size.width_m > Size.depth_m);
+            const int32 Team = Regiment->team;
+            South[Team] = FMath::Min(South[Team], Regiment->pose.position.y - .5f * Size.width_m);
+            North[Team] = FMath::Max(North[Team], Regiment->pose.position.y + .5f * Size.width_m);
+        }
+        for (int32 Team : {0, 1})
+            TestTrue(Preset.Name + TEXT(" deploys each army across the widened front"),
+                North[Team] - South[Team] >= Case.MinimumFrontage);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalStrengthTest, "RegimentBattle.HistoricalBenchmark.Strength",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalStrengthTest::RunTest(const FString&)
+{
+    const struct { FGuid Id; int32 FigureTotal; } Cases[] = {
+        {FGuid(0xB60CD12C, 0xBABE4FF6, 0x894C48EC, 0xB4F96421), 4700},
+        {FGuid(0x99B894D5, 0xBDAE4DEC, 0x91627D84, 0xD24FE7C9), 4400},
+    };
+    for (const auto& Case : Cases)
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The historical roster loads"), RegimentMissionPresets::LoadBuiltIn(Case.Id, Preset)))
+            continue;
+        auto Created = MakeHistoricalWorld(Preset);
+        if (!TestTrue(Preset.Name + TEXT(" deploys its entire roster"), bool(Created)))
+            continue;
+        auto& World = Created.value;
+        TestEqual(Preset.Name + TEXT(" preserves the authored figure budget"), int32(World.units.size()), Case.FigureTotal);
+        int32 Figures[2]{};
+        int32 Guns[2]{};
+        for (const auto& Unit : World.units)
+        {
+            const auto Team = battle::UnitTeam(World, Unit);
+            if (Team < 0 || Team > 1)
+                continue;
+            ++Figures[Team];
+            Guns[Team] += Unit.platform == battle::BattlePlatform::FieldGun;
+        }
+        if (Preset.Terrain == battle::MarchTerrain::Crecy)
+        {
+            TestTrue(TEXT("The French field roughly twice as many figures as the English"),
+                Figures[0] * 100 >= 185 * Figures[1] && Figures[0] * 100 <= 215 * Figures[1]);
+            for (const auto& Regiment : World.regiments)
+                if (Regiment.team == 1)
+                    TestFalse(TEXT("The English ridge troops fight on foot"), Preset.Roster[Regiment.id.value - 1].bCavalry);
+        }
+        else
+        {
+            TestEqual(TEXT("Marengo deploys six French guns"), Guns[0], 6);
+            TestEqual(TEXT("Marengo deploys sixteen Austrian guns"), Guns[1], 16);
+            FRegimentMissionProgress Progress(Preset, World);
+            int32 Relief = 0;
+            for (const auto& Regiment : World.scenario.regiments)
+                if (Regiment.team == 0 && Progress.AwaitsReinforcement(Regiment.id))
+                    Relief += int32(std::ranges::count(World.scenario.units, Regiment.id, &battle::UnitSpec::regiment));
+            TestTrue(TEXT("Austria has the larger army at Marengo even after Desaix arrives"),
+                Relief > 0 && Figures[1] > Figures[0] && Figures[1] - Figures[0] < Relief);
+        }
+    }
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNapoleonicDeploymentsTest, "RegimentBattle.HistoricalBenchmark.NapoleonicDeployments",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

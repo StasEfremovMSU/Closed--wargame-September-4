@@ -28,7 +28,7 @@ TConstArrayView<FModuleDefinition> ModuleDefinitions()
             FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9),
             FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859)}, // Bosworth
         {TEXT("renaissance"), LOCTEXT("Renaissance", "Возрождение и раннее Новое время"),
-            FGuid(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60),
+            FGuid(0x704AA980, 0xC0865695, 0x80FC7766, 0xDE9388EC), // Breitenfeld
             FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B)}, // Lutzen
         {TEXT("sengoku"), LOCTEXT("Sengoku", "Япония эпохи Сэнгоку"),
             FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD),

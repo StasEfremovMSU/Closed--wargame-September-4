@@ -15,11 +15,12 @@ const FGuid TacticsId(0x2C6CDE24, 0x1F8F47C4, 0x8A20B991, 0x284BDC14);
 const FGuid HillHoldId(0xA16D79C4, 0xB2474F66, 0x98D7143E, 0x622FCE91);
 const FGuid CannaeBenchmarkId(0x39FA5E9A, 0x273F4DCE, 0xB950627B, 0xFA9D8921);
 const FGuid RetiredAncientRangeId(0x6C326E44, 0xB6484ABB, 0x893D83EE, 0xDB4F9D6F);
+const FGuid RetiredPaviaId(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60);
 
 bool IsEraMissionId(FGuid Id)
 {
     return Id.IsValid() && Id != StirlingId && Id != ReserveId && Id != TacticsId && Id != HillHoldId &&
-        Id != MissionSmokeExerciseId && Id != RetiredAncientRangeId && Id != MissionPalaepaphosId;
+        Id != MissionSmokeExerciseId && Id != RetiredAncientRangeId && Id != RetiredPaviaId && Id != MissionPalaepaphosId;
 }
 
 void EmptyRoster(FMissionPreset& Preset)
@@ -163,7 +164,8 @@ FMissionPreset PalaepaphosPreset(const FRegimentEraDefinition& Era)
     Preset.bDirectDeployment = true;
     Preset.HistoricalIdentity = MissionPalaepaphosId;
     Preset.Briefing = LOCTEXT("PalaepaphosSkirmisherBriefing",
-        "Персы идут на укрепления Марчелло с тараном, лестницами и катапультами. "
+        "Персы идут на укрепления Марчелло с лестницами и катапультами. Тяжёлый таран бьёт внешние ворота, "
+        "лёгкий следует через двор к внутренним. "
         "Кипрские пращники прикрывают ворота со стены и из двора. Если створки падут, "
         "сведите копейщиков у входа и прикройте двор. Разгромите осаждающих или к концу двадцатой "
         "минуты сохраните в строю большую долю исходного войска.").ToString();

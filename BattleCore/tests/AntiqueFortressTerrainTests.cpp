@@ -16,7 +16,7 @@ TEST_CASE("navigation.palaepaphos_rear_houses_leave_the_wall_lane_clear") {
     CHECK(FortressHasLineOfFire(fort, {66, 7, 0}, {98, 7, 0}, obstacles));
 }
 
-TEST_CASE("navigation.palaepaphos_offset_gate_opens_without_a_second_barrier") {
+TEST_CASE("navigation.palaepaphos dogleg remains sealed until both gates open") {
     using namespace battle;
     const MarchField field{200, 122};
     constexpr auto terrain = MarchTerrain::Palaepaphos;
@@ -30,24 +30,30 @@ TEST_CASE("navigation.palaepaphos_offset_gate_opens_without_a_second_barrier") {
     CHECK(layout.half_width < generic.half_width);
     const auto segments = MarchFortressSegments(layout);
     const auto gate = std::ranges::find(segments, SiegeSegmentKind::Gate, &SiegeSegmentSpec::kind);
+    const auto outer = std::ranges::find(segments, SiegeSegmentKind::OuterGate, &SiegeSegmentSpec::kind);
     REQUIRE(gate != segments.end());
+    REQUIRE(outer != segments.end());
     const float gate_y = (gate->bounds.min_y + gate->bounds.max_y) * .5f;
+    const float outer_y = (outer->bounds.min_y + outer->bounds.max_y) * .5f;
     CHECK(gate_y > layout.center.y + 3.f);
     const Vec3 origin{-field.HalfWidth(), -field.HalfHeight(), 0};
-    const Pose outside{{gate->bounds.min_x - 30.f, gate_y, 0}, 0};
+    const Pose outside{{outer->bounds.min_x - 30.f, outer_y, 0}, 0};
     const Pose courtyard{{layout.center.x, gate_y, 0}, 0};
     auto obstacles = MarchObstacles(terrain, field);
     const GridNavigationService closed(obstacles, .5f, 401, 245, origin);
     const PathRequest request{outside, courtyard.position, {1, 1}};
     CHECK(closed.FindPath(request).status == Status::NoPath);
+    CHECK(std::erase(obstacles, outer->bounds) == 1);
+    const GridNavigationService outer_breached(obstacles, .5f, 401, 245, origin);
+    CHECK(outer_breached.FindPath(request).status == Status::NoPath);
     CHECK(std::erase(obstacles, gate->bounds) == 1);
     const GridNavigationService breached(obstacles, .5f, 401, 245, origin);
     const auto route = breached.FindPath(request);
     REQUIRE(route.status == Status::Ok);
     REQUIRE_FALSE(route.waypoints.empty());
     CHECK(route.waypoints.back().position == courtyard.position);
-    CHECK(std::ranges::any_of(route.waypoints, [gate_y](const Pose &waypoint) {
-        return waypoint.position.y > gate_y + 1.f;
+    CHECK(std::ranges::any_of(route.waypoints, [outer_y](const Pose &waypoint) {
+        return waypoint.position.y > outer_y + 1.f;
     }));
 }
 

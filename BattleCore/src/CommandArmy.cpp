@@ -37,6 +37,18 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
     const KnownContact *target = nullptr;
     if (p.task && attack && (p.task->intent.target_regiment || p.task->authority.may_change_target))
         target = commands_groups ? AttackContact(c, p) : Contact(c, p.task->intent.target_regiment);
+    // An army with authority to clear a bounded objective keeps marching to it
+    // while no opposition is known there.
+    const bool bounded_advance = p.task && action == TaskKind::MoveToArea &&
+        p.task->intent.objective_radius_m > 0.f && p.task->authority.may_change_target &&
+        p.task->authority.may_pursue && p.task->authority.pursuit_limit_m;
+    if (bounded_advance) {
+        target = AttackContact(c, p, p.task->intent.objective_radius_m);
+        if (target) {
+            action = TaskKind::Attack;
+            attack = true;
+        }
+    }
     if (!p.task) {
         if (const auto *visible = Contact(c); visible && AttackWorthwhile(c, *visible)) {
             target = visible;
@@ -470,7 +482,29 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                 sector_offset = -frontage * .5f - 4;
             else if (child->sector_role == SectorRole::RightFlank)
                 sector_offset = frontage * .5f + 4;
+            if (bounded_advance && action == TaskKind::MoveToArea) {
+                const float lane_limit = .85f * *p.task->authority.pursuit_limit_m;
+                sector_offset = std::clamp(sector_offset, -lane_limit, lane_limit);
+            }
             goal = option.destination + Right(yaw) * sector_offset;
+            if (bounded_advance && action == TaskKind::MoveToArea && c.can_stage &&
+                child->level == Level::Group) {
+                // A defender or a farm can close the end of a lane before contact
+                // reaches army command. Give the wing a reachable approach station.
+                const auto *old = previous_assignment(child->id);
+                if (old && old->action == TaskKind::MoveToArea) {
+                    goal = old->intent.objective_position;
+                } else {
+                    const auto forward = Forward(yaw);
+                    for (float setback : {0.f, 18.f, 36.f, 54.f, 72.f}) {
+                        const auto station = goal - forward * setback;
+                        if (c.can_stage(child->id, station)) {
+                            goal = station;
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (c.meeting_engagement && state == FsmState::Holding && child_action == TaskKind::HoldArea)
             if (const auto *old = previous_assignment(child->id); old && old->action == child_action)

@@ -210,7 +210,10 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
         }
     // Field artillery provides fire from its post while the line scouts, assaults
     // or takes a flank. An ordinary movement task can still reposition the battery.
-    const bool line_maneuver = attack || action == TaskKind::Screen;
+    const bool bounded_advance = p.task && action == TaskKind::MoveToArea &&
+        p.task->intent.objective_radius_m > 0.f && p.task->authority.may_change_target &&
+        p.task->authority.may_pursue && p.task->authority.pursuit_limit_m;
+    const bool line_maneuver = attack || action == TaskKind::Screen || bounded_advance;
     const auto fire_support = [&](const CommandNode *child) {
         return line_maneuver && status_of(child->id).field_battery;
     };
@@ -450,6 +453,7 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
     bool policy_kept_support = false;
     bool retained_order = false;
     std::vector<Vec3> support_goals;
+    float approach_interval = 0.f;
     for (auto *child : children) {
         const auto &s = status_of(child->id);
         const auto *previous = previous_assignment(child->id);
@@ -484,6 +488,17 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
             goal = previous && previous->action == kind ? previous->intent.objective_position
                                                          : s.pose.position;
             child_target = {};
+        } else if (bounded_advance && state == FsmState::Advancing) {
+            // Use depth to fit multiple formations through this group's approach.
+            // Expanding every formation abreast sends the outer files beyond the objective.
+            if (child != lead) {
+                approach_interval += 14.f;
+                const auto across = Right(yaw);
+                const float lane_width = .5f * p.task->intent.objective_radius_m;
+                const float lateral = std::clamp(Dot(s.pose.position - option.destination, across),
+                                                 -lane_width, lane_width);
+                goal = option.destination - Forward(yaw) * approach_interval + across * lateral;
+            }
         } else if (lead && state == FsmState::Attacking && option.target_regiment) {
             kind = child == lead ? (action == TaskKind::Flank ? TaskKind::Flank : TaskKind::Attack)
                                  : TaskKind::Support;

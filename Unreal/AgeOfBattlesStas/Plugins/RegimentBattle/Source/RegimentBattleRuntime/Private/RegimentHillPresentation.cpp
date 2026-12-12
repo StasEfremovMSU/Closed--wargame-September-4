@@ -67,6 +67,12 @@ double HillHeightCm(const battle::TerrainHill* Hill, double Xcm, double Ycm)
     return Hill ? 100.0 * battle::HillHeight(*Hill, {float(Xcm / 100.0), float(Ycm / 100.0), 0.f}) : 0.0;
 }
 
+double EarthworkCapFraction(const battle::Obstacle& Area)
+{
+    const double Width = Area.max_x - Area.min_x, Depth = Area.max_y - Area.min_y;
+    return FMath::Clamp(.53 * (EarthworkProfileAlongX(Area) ? Width / Depth : Depth / Width), .035, .24);
+}
+
 double EarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
 {
     const double MinX = 100.0 * Area.min_x, MaxX = 100.0 * Area.max_x;
@@ -77,9 +83,11 @@ double EarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
     const bool bAlongX = EarthworkProfileAlongX(Area);
     const double Along = bAlongX ? X : Y;
     const double End = bAlongX ? Y : X;
-    const double Taper = FMath::SmoothStep(0.0, .08, FMath::Min(End, 1.0 - End));
-    const double CrossSection = .54 + .46 * Taper;
-    const double Across = FMath::Clamp(.5 + (Along - .5) / CrossSection, 0.0, 1.0);
+    const double Cap = EarthworkCapFraction(Area);
+    const double FromTip = FMath::Clamp(FMath::Min(End, 1.0 - End) / Cap, 0.0, 1.0);
+    const double CapWidth = FMath::Sqrt(FromTip * (2.0 - FromTip));
+    const double Taper = FMath::SmoothStep(0.0, 1.0, FromTip);
+    const double Across = FMath::Clamp(.5 + (Along - .5) / FMath::Max(.001, CapWidth), 0.0, 1.0);
     const double Height = Area.feature == TFeature::RedoubtBank && bAlongX ? 1.30 : 1.0;
     return ProfileHeight(EarthworkProfile(Area.feature), Across) * Taper * Height;
 }
@@ -127,8 +135,12 @@ TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSp
                     Coordinates.Add(FMath::Lerp(Low, High, Step.Along));
             else
             {
-                for (const double End : {.08, .92})
-                    Coordinates.Add(FMath::Lerp(Low, High, End));
+                const double Cap = EarthworkCapFraction(Area);
+                for (const double T : {.25, .6, 1.})
+                {
+                    Coordinates.Add(FMath::Lerp(Low, High, T * Cap));
+                    Coordinates.Add(FMath::Lerp(High, Low, T * Cap));
+                }
                 if (bJoinEarthworks)
                 {
                     const int32 Count = FMath::CeilToInt((High - Low) / 275.0);
@@ -254,6 +266,32 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
         if (Area.feature == TFeature::River && !bCoastalEscarpment)
             Rivers.Add(&Area);
     }
+    struct FJoinedBankCorner
+    {
+        FVector2D Center;
+        FVector2D Radius;
+    };
+    TArray<FJoinedBankCorner> Corners;
+    if (bJoinEarthworks && !bMarcelloEarthworks)
+    {
+        for (const auto* Front : Earthworks)
+        {
+            if (Front->feature == TFeature::RedoubtRamp || !EarthworkProfileAlongX(*Front))
+                continue;
+            for (const auto* Side : Earthworks)
+            {
+                if (Side->feature != TFeature::RedoubtBank || EarthworkProfileAlongX(*Side) ||
+                    Side->max_x < Front->min_x - .01f || Side->min_x > Front->max_x + .01f ||
+                    Side->max_y < Front->min_y || Side->min_y > Front->max_y)
+                    continue;
+                // The center of a short return should meet the crest of the long face.
+                const float CornerX = FMath::Clamp(.5f * (Front->min_x + Front->max_x), Side->min_x, Side->max_x);
+                const float CornerY = FMath::Clamp(.5f * (Side->min_y + Side->max_y), Front->min_y, Front->max_y);
+                Corners.Add({{100. * CornerX, 100. * CornerY}, {59. * (Front->max_x - Front->min_x),
+                    76. * (Side->max_y - Side->min_y)}});
+            }
+        }
+    }
     const auto Height = [&](double Xcm, double Ycm)
     {
         double HeightCm = HillHeightCm(Hill, Xcm, Ycm);
@@ -272,6 +310,11 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
             }
             else
                 HeightCm += Height;
+        }
+        for (const auto& Corner : Corners)
+        {
+            const FVector2D Away = (FVector2D(Xcm, Ycm) - Corner.Center) / Corner.Radius;
+            Crest = FMath::Max(Crest, 153. * (1. - FMath::SmoothStep(.04, 1., Away.SizeSquared())));
         }
         return HeightCm + Crest + Ditch;
     };

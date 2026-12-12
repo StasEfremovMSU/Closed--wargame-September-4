@@ -1089,6 +1089,33 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d = Evaluate(p, traits, &attack);
         } else
             d = Evaluate(p, traits, active ? &resolved : nullptr);
+        const bool released_to_sweep = !active ? bool(commander) :
+            resolved.type == OrderType::MoveTo && task && task->parent_task && task->authority.may_pursue &&
+            task->authority.may_change_target &&
+            (task->authority.initiative == command::InitiativePolicy::WithinIntent ||
+             task->authority.initiative == command::InitiativePolicy::Free);
+        if (w.scenario.rules.regiment_tactics && released_to_sweep && !standing_position &&
+            !player_order && !r.panic && !r.disordered && !flank && !positional_support &&
+            FindUnit(w, r.units.front())->platform == BattlePlatform::ScythedChariot) {
+            // A scythed squadron attacks a footprint it can rake, even when it
+            // has far fewer figures than the infantry it has sighted.
+            const auto target = [&](const Contact &contact) {
+                const auto *enemy = FindRegiment(w, contact.id);
+                return !enemy->panic && !enemy->units.empty() &&
+                    FindUnit(w, enemy->units.front())->platform == BattlePlatform::None &&
+                    (!active || !task->authority.pursuit_limit_m ||
+                     Distance(task->intent.objective_position, contact.position) <= *task->authority.pursuit_limit_m);
+            };
+            auto contact = std::ranges::find(p.enemies, r.ai_target, &Contact::id);
+            if (!IsAttacking(r.ai_action) || contact == p.enemies.end() || !target(*contact))
+                contact = std::ranges::find_if(p.enemies, target);
+            if (contact != p.enemies.end()) {
+                d.action = OrderType::Attack;
+                d.target = contact->id;
+                d.point = contact->position;
+                d.reason = "chariot: charge an observed formation";
+            }
+        }
         if (!active && !r.panic && HasOutwardRanks(r.formation.shape) && !IsWithdrawing(d.action)) {
             d.action = OrderType::HoldLine;
             d.target = {};
@@ -1270,12 +1297,22 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 const bool same_target = IsAttacking(r.ai_action) && r.ai_target == d.target;
                 if (same_target && w.tick < r.decision_tick)
                     continue;
-                existing_route = same_target && r.waypoint < r.route.size() &&
-                    FormationRouteSegmentClear(w, r, r.route[r.waypoint]);
+                if (same_target && r.waypoint < r.route.size()) {
+                    auto next = r.route[r.waypoint];
+                    if (r.waypoint + 1 == r.route.size()) {
+                        // Stay on the run while there is space ahead. A moving
+                        // opponent may cross the distant end of the sweep.
+                        const auto travel = next.position - r.pose.position;
+                        const float distance = Length(travel);
+                        if (distance > .4f)
+                            next.position = r.pose.position + travel * (.4f / distance);
+                    }
+                    existing_route = FormationRouteSegmentClear(w, r, next);
+                }
                 if (!existing_route) {
                     d.path = FindAttackRoute(nav, w, r, enemy->pose, d.target);
                     if (d.path.status == Status::Ok)
-                        d.reason = "chariot: pass the enemy flank";
+                        d.reason = "chariot: make a scythed pass";
                     else {
                         d.path = {Status::Ok, {}};
                         d.reason = "chariot: wait for a clear flank";

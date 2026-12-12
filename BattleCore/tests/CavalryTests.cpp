@@ -363,3 +363,52 @@ TEST_CASE("combat.a_heavy_wedge_keeps_its_approach_until_its_lances_reach") {
     CHECK(advanced_in_contact_margin);
     CHECK(charged);
 }
+
+TEST_CASE("combat.a_formed_heavy_wedge_disrupts_unbraced_spear_files_on_impact") {
+    auto scenario = test::Duel(120);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = scenario.rules.sustained_melee = true;
+    scenario.regiments.front().pose.position.x = -28.f;
+    scenario.regiments.front().formation = {12, 1.2f, .32f, FormationShape::Wedge, .88f};
+    scenario.regiments.front().speed = 5.9f;
+    scenario.regiments.back().formation = {15, 1.1f, .25f, FormationShape::Rectangle, .37f};
+    for (auto &unit : scenario.units) {
+        const bool rider = unit.regiment == RegimentId{1};
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.troop = rider ? UnitTroop::Mounted : UnitTroop::Spearman;
+        unit.cavalry = rider ? CavalryClass::Heavy : CavalryClass::None;
+        unit.weapon = {rider ? 4.4f : 2.8f, rider ? 2.85f : 3.25f, 25, 5};
+        unit.health = rider ? 30.f : 20.f;
+        unit.speed = rider ? 5.9f : 3.5f;
+        unit.armour = rider ? 1.25f : .35f;
+    }
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    Order assault;
+    assault.recipient = {1};
+    assault.type = OrderType::MeleeAssault;
+    assault.target_regiment = {2};
+    REQUIRE(SubmitOrder(world, assault) == Status::Ok);
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::HoldLine;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    const FlatNavigationService nav;
+    std::optional<Tick> first_impact;
+    float peak_damage = 0.f;
+    for (int tick = 0; tick < 180; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::CavalryImpact || event.regiment != RegimentId{2})
+                continue;
+            if (!first_impact)
+                first_impact = world.tick;
+            peak_damage = std::max(peak_damage, event.amount);
+        }
+        if (first_impact && world.tick >= *first_impact + 12)
+            break;
+    }
+    REQUIRE(first_impact);
+    CHECK(peak_damage >= 16.f);
+    CHECK(world.regiments.back().disordered);
+}

@@ -29,6 +29,8 @@ struct FRegimentFieldScenery
     bool bSeparateGateMechanism = false;
     TOptional<FTransform> FortressGatehouse;
     int32 FortressGateSegment = INDEX_NONE;
+    TOptional<FTransform> FortressOuterGatehouse;
+    int32 FortressOuterGateSegment = INDEX_NONE;
     std::vector<battle::SceneryCover> ScreenCover;
     void AddCover(const FVector& Position, double RadiusCm);
 

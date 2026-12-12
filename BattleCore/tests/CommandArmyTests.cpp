@@ -264,6 +264,49 @@ TEST_CASE("army_fsm.an_unassigned_attack_respects_its_area_and_target_authority"
     }
 }
 
+TEST_CASE("army_fsm.an_authorized_objective_advance_attacks_observed_opposition_on_the_objective") {
+    test::UpperBrainFixture f(c::Level::Army);
+    f.situation.contacts.clear();
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.children[1].sector_role = c::SectorRole::RightFlank;
+    for (auto &child : f.children) {
+        child.level = c::Level::Group;
+        child.commander = {child.id.value};
+    }
+    auto &mission = f.tasks.front();
+    mission.action = c::TaskKind::MoveToArea;
+    mission.intent.target_regiment = {};
+    mission.intent.objective_position = {20, 0, 0};
+    mission.intent.objective_radius_m = 4.f;
+    mission.authority.may_change_target = true;
+    mission.authority.may_pursue = true;
+    mission.authority.pursuit_limit_m = 6.f;
+
+    c::KnownContact enemy;
+    enemy.regiment = {4};
+    enemy.allegiance = c::Allegiance::Enemy;
+    enemy.source = c::ObservationSource::Direct;
+    enemy.confidence = 1.f;
+    enemy.estimated_pose.position = {25, 0, 0};
+    f.situation.contacts.push_back(enemy);
+    const auto march = c::ArmyBrain{}.Think(f.Context());
+    REQUIRE(march.value);
+    REQUIRE_FALSE(march.value->subordinate_tasks.empty());
+    const auto &anchor = march.value->subordinate_tasks.front();
+    CHECK(anchor.action == c::TaskKind::MoveToArea);
+    CHECK(anchor.intent.objective_position == Vec3{20, 0, 0});
+    REQUIRE(march.value->subordinate_tasks.size() >= 2);
+    CHECK(Distance(march.value->subordinate_tasks[1].intent.objective_position,
+                   mission.intent.objective_position) <= 6.01f);
+
+    f.situation.contacts.front().estimated_pose.position = {22, 0, 0};
+    const auto assault = c::ArmyBrain{}.Think(f.Context());
+    REQUIRE(assault.value);
+    REQUIRE_FALSE(assault.value->subordinate_tasks.empty());
+    CHECK(assault.value->subordinate_tasks.front().action == c::TaskKind::Attack);
+    CHECK(assault.value->subordinate_tasks.front().intent.target_regiment == RegimentId{4});
+}
+
 TEST_CASE("army_fsm.a_blocked_search_holds_by_the_formation_instead_of_the_officer") {
     test::UpperBrainFixture f(c::Level::Army);
     f.situation.contacts.clear();

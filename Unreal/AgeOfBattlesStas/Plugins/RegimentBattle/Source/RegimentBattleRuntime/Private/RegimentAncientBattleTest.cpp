@@ -110,6 +110,9 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
                 {
                     ++StaffCount;
                     TestFalse(TEXT("Command staff in platform detachments keep ordinary weapons"), Unit.archer);
+                    if (Platforms[Index] == BattlePlatform::ScythedChariot)
+                        TestEqual(TEXT("Chariot commanders and support ride horses"),
+                            Unit.troop, battle::UnitTroop::Mounted);
                     continue;
                 }
                 ++EngineCount;
@@ -123,6 +126,12 @@ bool FRegimentAncientBattleTest::RunTest(const FString& Parameters)
                 }
             }
             TestEqual(TEXT("Scaling preserves each specialist count"), EngineCount, 2);
+            if (Platforms[Index] == BattlePlatform::ScythedChariot)
+            {
+                const auto Regiment = std::ranges::find(Scenario.regiments, RegimentId, &battle::RegimentSpec::id);
+                TestTrue(TEXT("Chariot teams leave clearance between ranks"),
+                    Regiment != Scenario.regiments.end() && Regiment->formation.spacing_m >= 6.4f);
+            }
             const bool bArtillery = battle::IsSiegeEngine(Platforms[Index]);
             TestEqual(TEXT("Artillery retains its commander and musician, and other platforms retain all three"),
                 StaffCount, bArtillery ? 2 : MissionCommandStaffCount);
@@ -310,8 +319,10 @@ bool FRegimentPalaepaphosGarrisonTest::RunTest(const FString& Parameters)
             UnitTeam(World, *Figure) != Fort.defending_team;
     });
     const auto GateId = FortressGateSegment(World);
-    if (!TestTrue(TEXT("A Persian officer and the closed fortress gate exist"),
-        Attacker != World.officers.end() && GateId && SiegeSegmentIntact(World, GateId)))
+    const auto OuterGateId = FortressOuterGateSegment(World);
+    if (!TestTrue(TEXT("A Persian officer faces both closed gates"),
+        Attacker != World.officers.end() && GateId && OuterGateId &&
+        SiegeSegmentIntact(World, GateId) && SiegeSegmentIntact(World, OuterGateId)))
         return false;
     const UnitId AttackerId = Attacker->unit;
 
@@ -334,7 +345,10 @@ bool FRegimentPalaepaphosGarrisonTest::RunTest(const FString& Parameters)
         }
     }
     TestEqual(TEXT("The gate roof has four defenders with bows"), int32(RoofBowmen.size()), 4);
-    TestTrue(TEXT("The gate opens when it takes enough siege damage"),
+    TestTrue(TEXT("The outer door opens independently, leaving the inner door closed"),
+        DamageSiegeSegment(World, OuterGateId, AttackerId, SiegeGateHits) &&
+        !SiegeSegmentIntact(World, OuterGateId) && SiegeSegmentIntact(World, GateId));
+    TestTrue(TEXT("The second door opens when it takes enough siege damage"),
         DamageSiegeSegment(World, GateId, AttackerId, SiegeGateHits) && !SiegeSegmentIntact(World, GateId));
     TestTrue(TEXT("Breaching the doors leaves the masonry and its bowmen on the roof"),
         std::ranges::all_of(RoofBowmen, [&](UnitId Id)

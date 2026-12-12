@@ -972,8 +972,7 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
             continue;
 
         TSet<const Obstacle*> InfantryWorks;
-        TSet<const Obstacle*> GunWorks;
-        int32 GunsInWorks = 0;
+        TMap<const Obstacle*, int32> GunWorks;
         bool bCentralLaneOpen = true;
         for (const auto& Regiment : World.value.regiments)
         {
@@ -985,7 +984,11 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
                     Distance(Regiment.pose.position, Authored) < .01f);
             }
             if (Regiment.team != 1)
+            {
+                if (bNarva)
+                    TestTrue(TEXT("Swedish companies start well west of the works"), Regiment.pose.position.x <= -120.f);
                 continue;
+            }
             const auto Foot = Footprint(Regiment);
             const auto Position = Regiment.pose.position;
             const auto FitsInside = [&](const Obstacle& Work)
@@ -1000,13 +1003,12 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
             TestTrue(TEXT("Redoubt defenders face the attack from the west"), Forward(Regiment.pose.yaw).x < -.99f);
             if (Entry.Platform == BattlePlatform::FieldGun)
             {
-                GunWorks.Add(&*Station);
                 for (const auto& Unit : World.value.units)
                     if (Unit.regiment == Regiment.id && Unit.platform == BattlePlatform::FieldGun)
                         TestFalse(TEXT("The gunner can fire through the work's opening"),
                             EvaluateTerrainShot(Unit.pose.position, Unit.pose.position + Forward(Unit.pose.yaw) * 36.f,
                                 Scenario.obstacles).blocked);
-                GunsInWorks += int32(std::ranges::count_if(World.value.units, [&](const UnitState& Unit)
+                GunWorks.FindOrAdd(&*Station) += int32(std::ranges::count_if(World.value.units, [&](const UnitState& Unit)
                 {
                     return Unit.regiment == Regiment.id && Unit.platform == BattlePlatform::FieldGun &&
                         Unit.pose.position.x >= Station->min_x && Unit.pose.position.x <= Station->max_x &&
@@ -1018,15 +1020,36 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
             if (bNarva && FMath::Abs(Position.y) - Foot.width_m * .5f < 18.f)
                 bCentralLaneOpen = false;
         }
-        TestEqual(TEXT("Russian infantry wholly occupies different redoubt interiors"), InfantryWorks.Num(),
-            bNarva ? 2 : 4);
-        TestEqual(TEXT("Two Russian guns deploy inside the works"), GunsInWorks, 2);
-        TestEqual(TEXT("The guns occupy separate works"), GunWorks.Num(), 2);
+        const int32 WorkCount = bNarva ? 2 : 10;
+        TestEqual(TEXT("Russian infantry wholly occupies every work"), InfantryWorks.Num(), WorkCount);
+        TestEqual(TEXT("Artillery occupies every work"), GunWorks.Num(), WorkCount);
+        for (const auto& Pair : GunWorks)
+        {
+            TestEqual(TEXT("Each work fields its full battery"), Pair.Value, bNarva ? 3 : 2);
+            TestTrue(TEXT("Each battery shares its work with an infantry garrison"), InfantryWorks.Contains(Pair.Key));
+        }
         if (bNarva)
         {
-            for (const auto* Work : GunWorks)
-                TestTrue(TEXT("Each battery shares its work with a Russian infantry garrison"),
-                    InfantryWorks.Contains(Work));
+            namespace Command = battle::command;
+            const auto& Setup = *Scenario.command_setup;
+            int32 PostedGuards = 0;
+            for (const auto& Task : Setup.missions)
+            {
+                if (Task.action != Command::TaskKind::HoldArea)
+                    continue;
+                const auto Group = std::ranges::find(Setup.hierarchy.nodes, Task.recipient, &Command::CommandNode::id);
+                if (Group == Setup.hierarchy.nodes.end() || Group->team != 1 || Group->children.size() != 1)
+                    continue;
+                const auto Leaf = std::ranges::find(Setup.hierarchy.nodes, Group->children.front(), &Command::CommandNode::id);
+                const auto* Guard = Leaf != Setup.hierarchy.nodes.end() ? FindRegiment(World.value, Leaf->regiment) : nullptr;
+                if (Guard && InfantryWorks.Contains(RedoubtInteriorAt(Scenario.obstacles, Guard->pose.position)))
+                {
+                    TestTrue(TEXT("The guard holds its posted position without pursuit"),
+                        Distance(Guard->pose.position, Task.intent.objective_position) < .01f && !Task.authority.may_pursue);
+                    ++PostedGuards;
+                }
+            }
+            TestEqual(TEXT("Both guards have independent standing orders"), PostedGuards, 2);
             TestTrue(TEXT("The Swedish center keeps its lane through the two works"), bCentralLaneOpen);
             TestTrue(TEXT("Breakthrough still belongs to Swedish group two and ends behind the line"),
                 Preset.Objective.Goal == EMissionGoal::Breakthrough && Preset.Objective.CrossingTeam == 0 &&
@@ -1092,6 +1115,19 @@ bool FRegimentCastillonBatteryTest::RunTest(const FString&)
         TestFalse(TEXT("The cannon has a clear opening through the bank"),
             EvaluateTerrainShot(Unit.pose.position, Unit.pose.position + Forward(Unit.pose.yaw) * 36.f,
                 Scenario.obstacles).blocked);
+    }
+    for (const auto& Regiment : World.regiments)
+    {
+        if (Regiment.team == 1)
+            TestTrue(TEXT("Talbot approaches from beyond the immediate camp entrance"), Regiment.pose.position.x >= 85.f);
+        else if (Companies.Contains(Regiment.id.value))
+            TestTrue(TEXT("The French infantry supports each gun station"), std::ranges::any_of(World.regiments,
+                [&](const auto& Infantry)
+                {
+                    const auto& UnitEntry = Preset.Roster[Infantry.id.value - 1];
+                    return Infantry.team == 0 && !UnitEntry.bCavalry && UnitEntry.Platform == BattlePlatform::None &&
+                        Distance(Infantry.pose.position, Regiment.pose.position) < 25.f;
+                }));
     }
     TestEqual(TEXT("Four camp guns are deployed"), Guns, 4);
     TestEqual(TEXT("The guns are spread between two stations"), Companies.Num(), 2);

@@ -484,16 +484,64 @@
       "mounted": 0,
       "infantry_profile": "russian_jaegers_skirmish"
     },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
     {
       "type": "Platform",
       "platform": "field_gun",
-      "platform_count": 1,
+      "platform_count": 3,
       "enabled": true,
       "group": 1,
       "start_x": -42,
@@ -506,7 +554,7 @@
     {
       "type": "Platform",
       "platform": "field_gun",
-      "platform_count": 1,
+      "platform_count": 3,
       "enabled": true,
       "group": 3,
       "start_x": -42,
@@ -516,10 +564,50 @@
       "spearmen": 0,
       "mounted": 0
     },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 },
-    { "type": "Infantry", "enabled": false, "group": 2, "swords": 0, "archers": 0, "spearmen": 0, "mounted": 0 }
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": -27,
+      "start_y": -111,
+      "formation_files": 14,
+      "swords": 0,
+      "archers": 6,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "russian_line"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -27,
+      "start_y": 111,
+      "formation_files": 14,
+      "swords": 0,
+      "archers": 6,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "russian_line"
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    },
+    {
+      "type": "Infantry",
+      "enabled": false,
+      "group": 2,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0
+    }
   ],
   "field": {
     "width_m": 820,
