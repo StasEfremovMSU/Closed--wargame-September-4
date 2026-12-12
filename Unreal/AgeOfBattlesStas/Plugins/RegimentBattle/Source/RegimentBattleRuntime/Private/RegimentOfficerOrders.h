@@ -89,6 +89,7 @@ FText DescribeSiegeTarget(const battle::World&, const battle::RegimentState&, ui
 battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId);
 uint64 MagicPickerNode(battle::UnitId Caster);
 uint64 DragonPickerNode(battle::UnitId Dragon);
+bool IsDragonPickerNode(uint64 NodeId);
 battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId);
 battle::UnitId PendingOfficer(const battle::World&, std::span<const battle::CommandEnvelope>);
 std::vector<battle::RegimentId> HoldRecipients(const battle::World&, battle::RegimentId Selected, bool bWing);
@@ -115,6 +116,6 @@ struct FEnemyOrderPick
 std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World&, const FVector& OriginMetres,
     const FVector& Direction, const TOptional<FVector>& GroundMetres, bool bFleeingOnly = false,
     bool bDetachedScreen = false);
-battle::UnitId PersonalTarget(const battle::World& World, float AimYaw);
+battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly = false);
 bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward);
 }

@@ -20,7 +20,9 @@ inline constexpr int32 DemonRightWingBatch = 16;
 inline constexpr int32 ForestBatch = 17;
 inline constexpr int32 FirstDetailBatch = 18;
 inline constexpr int32 DetailPaletteCount = 10;
-inline constexpr int32 BatchCount = FirstDetailBatch + DetailPaletteCount;
+inline constexpr int32 StoneSlabBatch = FirstDetailBatch + DetailPaletteCount;
+inline constexpr int32 StoneChipBatch = StoneSlabBatch + 1;
+inline constexpr int32 BatchCount = StoneChipBatch + 1;
 // Across all simultaneous casts: at most 192 detail instances per palette, 1920 per frame.
 inline constexpr int32 MaxDetailInstancesPerPalette = 192;
 inline constexpr double DemonContact = .8;

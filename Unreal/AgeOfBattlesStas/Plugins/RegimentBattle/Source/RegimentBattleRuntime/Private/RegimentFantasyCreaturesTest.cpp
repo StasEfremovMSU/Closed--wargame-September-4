@@ -213,6 +213,23 @@ bool FRegimentDragonFlightPoseTest::RunTest(const FString& Parameters)
     }
     TestTrue(TEXT("Opposing wings differ in height as the dragon banks"), LargestWingHeightDifference > 55.);
     TestTrue(TEXT("The torso leans into the airborne bank"), GreatestBodyBank > 5.);
+    for (const C Species : {C::FireDragon, C::IceDragon})
+    {
+        Motion.HighFlight = 1.;
+        double Min = 10000.;
+        double Max = -10000.;
+        for (int32 Sample = 0; Sample <= 24; ++Sample)
+        {
+            Motion.Phase = Sample * .23;
+            const auto Body = RegimentCreaturePartPose(Species, Part::Body, Motion);
+            const auto Wing = RegimentCreaturePartPose(Species, Part::RightWingTip, Motion);
+            const double Height = Body.InverseTransformPosition(Wing.TransformPosition(RightTip)).Z;
+            Min = FMath::Min(Min, Height);
+            Max = FMath::Max(Max, Height);
+        }
+        TestTrue(TEXT("High hover gives a full wingbeat within about one second"), Max - Min > 200.);
+    }
+    Motion.HighFlight = 0.;
     Motion.Flight = .5;
     Motion.Climb = 1.;
     const FVector Claw(138, 92, 16);
