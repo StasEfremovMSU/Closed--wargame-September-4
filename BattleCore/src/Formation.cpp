@@ -1794,9 +1794,10 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         ? ActivePalaepaphosCourt(*world.scenario.fortress, world.scenario.obstacles) : std::nullopt;
     const auto turns = court ? (axis.x > 0.f ? court->Passage() : court->ExitPassage()) : std::array<Vec3, 3>{};
     const bool passes_court = court && Dot(transit.destination.position - turns.back(), axis) >= 0.f;
+    const bool two_gate_court = passes_court && FortressOuterGateSegment(world);
     // Keep an uncontested file together longer. Under fire the men clear the masonry
     // and can turn into the courtyard before they run into the reserve's front rank.
-    const bool release_at_outlet = passes_court && inward_assault && FortressOuterGateSegment(world) &&
+    const bool release_at_outlet = two_gate_court && inward_assault &&
         std::ranges::any_of(world.units, [&](const UnitState &unit) {
             return unit.alive && UnitTeam(world, unit) != regiment.team &&
                 std::abs(unit.pose.position.z - turns.back().z) < .25f &&
@@ -1929,7 +1930,10 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         // A post is assigned beyond the jamb only after the file physically crosses.
         // Keep letting these soldiers fight if they turn back along the inside wall for a ladder.
         const bool already_inside = inward_assault && !unit.archer && unit.slot == posts[unit.slot_index];
-        const bool crossed = already_inside || Dot(from - outlet, axis) >= -.025f;
+        // The last waypoint adds a metre beyond the masonry for an orderly march.
+        // Assault files can start to fan out once their backs have cleared the wall.
+        const float spare_run = release_at_outlet ? std::max(0.f, court->scale - radius - .05f) : 0.f;
+        const bool crossed = already_inside || Dot(from - outlet, axis) >= -.025f - spare_run;
         const bool in_file = along >= -.025f && std::abs(offset - lane_offset(index)) < .07f;
         if (crossed && unit.slot != posts[unit.slot_index]) {
             // Fill the foremost posts first. A parked rear rank would obstruct
@@ -1961,6 +1965,14 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
                 for (size_t i = 1; i < stops.size(); ++i)
                     if (Distance(unit.slot.position, stops[i]) < .02f)
                         leg = i;
+                if (release_at_outlet) {
+                    if (leg < 2 && Dot(from - turns[1], axis) > radius &&
+                        UnitTerrainLimit(world, from, stops[2], radius) >= 1.f)
+                        leg = 2;
+                    else if (leg == 0 && Dot(from - turns[0], lateral) > radius &&
+                        UnitTerrainLimit(world, from, stops[1], radius) >= 1.f)
+                        leg = 1;
+                }
                 while (leg + 1 < stops.size() &&
                        (Distance(from, stops[leg]) <= radius * 2.f + .18f ||
                         Dot(from - stops[leg], leg == 1 ? lateral : axis) >= 0.f) &&

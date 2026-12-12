@@ -1835,6 +1835,8 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         wall_breached = SiegeWallSectionCollapsed(world, id);
     const auto court_gate = !fort.castle_town ? FortressOuterGateSegment(world) : 0;
     const auto gate_point = gate_open ? std::optional{SiegeSegmentAimPoint(world, court_gate ? court_gate : gate)} : std::nullopt;
+    const auto gate_approach = court_gate && !SiegeSegmentIntact(world, court_gate)
+        ? std::optional{SiegeSegmentAimPoint(world, court_gate)} : gate_point;
     std::set<uint32_t> occupied_breaches;
     for (const auto &equipment : world.siege_equipment)
         if (equipment.kind == SiegeEquipmentKind::Ram && equipment.phase == SiegeEquipmentPhase::Withdrawing)
@@ -1985,8 +1987,21 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
         }
         if (!FootRegiment(world, regiment))
             continue;
-        const bool entering = LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo;
         const bool inside = InFortressCourtyard(fort, regiment.pose.position);
+        const bool gate_company = gate_approach && !fort.castle_town &&
+            side.inward == ForSide(fort, *gate_approach).inward &&
+            std::abs(Dot(authored->pose.position - *gate_approach, side.lateral)) <= Footprint(regiment).width_m;
+        bool entering = LiveOrder(regiment, SiegeAssaultPriority) && regiment.order->type == OrderType::MoveTo;
+        if (court_gate && gate_company && !inside && entering && !regiment.fortress_transit &&
+            !InFortressCourtyard(fort, regiment.order->point)) {
+            // Once the first door falls, the gate company must not march away
+            // to a ladder merely because its previous assault approach is still active.
+            regiment.order->status = OrderStatus::Cancelled;
+            regiment.route.clear();
+            regiment.waypoint = 0;
+            regiment.decision_tick = 0;
+            entering = false;
+        }
         const float bow_range = SiegeBowRange(world, regiment);
         if (fort.castle_town && bow_range > 0.f && !inside && !entering &&
             StageDaykanBowSupport(world, nav, regiment,
@@ -2001,9 +2016,6 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             SetSiegeTestudo(world, regiment, !inside && FacesDefendedWall(world, regiment));
         // Companies on the main gate road keep their place while the leading files clear it.
         // The wave release still controls when those companies can enter.
-        const bool gate_company = gate_point && !fort.castle_town &&
-            side.inward == ForSide(fort, *gate_point).inward &&
-            std::abs(Dot(authored->pose.position - *gate_point, side.lateral)) <= Footprint(regiment).width_m;
         auto *probes = fort.castle_town ? &daykan_probes : nullptr;
         if (!inside && !gate_company &&
             AdvanceAssaultWave(world, nav, regiment, entrances, occupied_breaches, equipment_queues, probes))

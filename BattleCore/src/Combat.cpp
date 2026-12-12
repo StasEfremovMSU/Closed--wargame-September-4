@@ -2471,7 +2471,7 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
                 r->order->status = OrderStatus::Cancelled;
             }
         } else if (tactics && w.scenario.rules.close_ranged_casualty_gaps &&
-                 projectile && !r->ranged_gap_since && !r->loose_skirmish &&
+                 projectile && !r->ranged_gap_since && !r->loose_skirmish && !r->wall_detachment &&
                  r->formation.shape == FormationShape::Rectangle &&
                  u->troop == UnitTroop::Infantry && u->platform == BattlePlatform::None)
             r->ranged_gap_since = w.tick + 1;

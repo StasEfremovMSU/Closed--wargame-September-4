@@ -4132,8 +4132,12 @@ struct FRegimentMarchBoard::FScene
         UTexture2D* SurveyAtlas = bDressedField ? MakeDressedFieldAtlas(Field, Areas, Choice == T::SinenaBridge) :
             bSiteGround ? BuildRegimentRingGround(ActiveRingSite, Field) : nullptr;
         if (!SurveyAtlas)
+        {
+            // The Hydaspes atlas contains painted crop strips across the open floodplain.
+            const T SurveyTerrain = Choice == T::Hydaspes ? T::Hastings : Choice;
             SurveyAtlas = bPalaepaphos ? PalaepaphosAtlas.Get() :
-                LoadGroundSurvey(Choice == T::SinenaBridge ? T::OpenField : Choice);
+                LoadGroundSurvey(Choice == T::SinenaBridge ? T::OpenField : SurveyTerrain);
+        }
         const TStrongObjectPtr<UTexture2D> Atlas(SurveyAtlas);
         if (!Atlas.IsValid())
             return {};
@@ -4981,6 +4985,7 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
             Board.SetTerrain(Terrain, {380, 250});
             TInlineComponentArray<UMeshComponent*> Meshes(Owner);
             const bool bGeneratedAtlas = Terrain == T::Poltava;
+            const auto* ExpectedAtlas = Terrain == T::Hydaspes ? LoadGroundSurvey(T::Hastings) : Atlas;
             const bool bHasAtlas = Meshes.ContainsByPredicate([&](const UMeshComponent* Mesh)
             {
                 for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
@@ -4988,7 +4993,7 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
                     UTexture* Applied = nullptr;
                     if (const auto* Material = Mesh->GetMaterial(Slot);
                         Material && Material->GetTextureParameterValue(AtlasParameter, Applied) && Applied &&
-                        (bGeneratedAtlas ? Applied->HasAnyFlags(RF_Transient) : Applied == Atlas))
+                        (bGeneratedAtlas ? Applied->HasAnyFlags(RF_Transient) : Applied == ExpectedAtlas))
                         return true;
                 }
                 return false;
@@ -5217,7 +5222,14 @@ bool FRegimentHistoricalGroundTest::RunTest(const FString&)
             UTexture* Atlas = nullptr;
             TestTrue(FString::Printf(TEXT("%s keeps the high-resolution authored atlas"), Key),
                 Surface->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SurveyAtlas")), Atlas) &&
-                Atlas == LoadGroundSurvey(Terrain));
+                Atlas && Atlas == LoadGroundSurvey(Terrain == T::Hydaspes ? T::Hastings : Terrain));
+            if (Terrain == T::Hydaspes)
+            {
+                FLinearColor River;
+                TestTrue(TEXT("Hydaspes retains its four authored river reaches"),
+                    Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRegionInfo")), River) &&
+                    FMath::IsNearlyEqual(River.R, 4.f));
+            }
             if (Terrain == T::Granicus || Terrain == T::Lesnaya)
             {
                 FLinearColor Roads;

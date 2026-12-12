@@ -177,6 +177,10 @@ const KnownContact *Contact(const BrainContext &c, RegimentId id, bool enemy) {
     }
     return best;
 }
+const KnownContact *AttackContact(const BrainContext &c, const Prepared &p) {
+    return AttackContact(c, p, std::nullopt);
+}
+
 const KnownContact *AttackContact(const BrainContext &c, const Prepared &p,
                                   std::optional<float> maximum_distance) {
     if (!p.task)
@@ -184,6 +188,8 @@ const KnownContact *AttackContact(const BrainContext &c, const Prepared &p,
     const auto &intent = p.task->intent;
     const auto &authority = p.task->authority;
     const auto within_intent = [&](const KnownContact &contact) {
+        if (!authority.pursuit_limit_m && !maximum_distance)
+            return true;
         const float distance = Distance(intent.objective_position, contact.estimated_pose.position);
         return (!authority.pursuit_limit_m || distance <= *authority.pursuit_limit_m) &&
                (!maximum_distance || distance <= *maximum_distance);

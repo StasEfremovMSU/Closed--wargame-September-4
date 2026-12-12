@@ -64,6 +64,8 @@ TEST_CASE("fortress.wall detachment shoots beyond ordinary bow range while keepi
 
 TEST_CASE("fortress.reinforcement transfers a compatible survivor and preserves the snapshot") {
     auto scenario = Siege();
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.close_ranged_casualty_gaps = true;
     RegimentSpec reserve;
     reserve.id = {3};
     reserve.pose = {{6.f, 0.f, 0.f}, Pi};
@@ -82,10 +84,9 @@ TEST_CASE("fortress.reinforcement transfers a compatible survivor and preserves 
     auto result = CreateWorld(scenario, 321);
     REQUIRE(result);
     auto &world = result.value;
-    world.units[0].alive = false;
-    world.units[0].health = 0.f;
-    world.units[0].control = ControlMode::Dead;
-    std::erase(world.regiments[0].units, UnitId{1});
+    world.attacks.push_back({{world.next_event_id++}, {5}, {1}, world.tick, 200.f, true, 200.f, true});
+    CommitCombatEvents(world, {});
+    REQUIRE_FALSE(world.units[0].alive);
     auto &incoming = world.units[8];
     incoming.health = 60.f;
     incoming.ammunition_remaining = 2;

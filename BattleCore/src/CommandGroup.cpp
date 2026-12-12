@@ -453,7 +453,16 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
     bool policy_kept_support = false;
     bool retained_order = false;
     std::vector<Vec3> support_goals;
-    float approach_interval = 0.f;
+    std::vector<const CommandNode *> followers;
+    if (bounded_advance)
+        for (auto *child : children)
+            if (child != lead && !fire_support(child) && !player_assigned(child) &&
+                !status_of(child->id).panic && (child->sector_role != SectorRole::Reserve || release))
+                followers.push_back(child);
+    std::stable_sort(followers.begin(), followers.end(), [&](const auto *a, const auto *b) {
+        return Distance(status_of(a->id).pose.position, option.destination) <
+               Distance(status_of(b->id).pose.position, option.destination);
+    });
     for (auto *child : children) {
         const auto &s = status_of(child->id);
         const auto *previous = previous_assignment(child->id);
@@ -491,10 +500,10 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
         } else if (bounded_advance && state == FsmState::Advancing) {
             // Use depth to fit multiple formations through this group's approach.
             // Expanding every formation abreast sends the outer files beyond the objective.
-            if (child != lead) {
-                approach_interval += 14.f;
+            if (const auto place = std::ranges::find(followers, child); place != followers.end()) {
+                const float approach_interval = 14.f * float(place - followers.begin() + 1);
                 const auto across = Right(yaw);
-                const float lane_width = .5f * p.task->intent.objective_radius_m;
+                const float lane_width = .25f * p.task->intent.objective_radius_m;
                 const float lateral = std::clamp(Dot(s.pose.position - option.destination, across),
                                                  -lane_width, lane_width);
                 goal = option.destination - Forward(yaw) * approach_interval + across * lateral;
@@ -690,6 +699,10 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
             }
         }
         auto task = ChildTask(c, p, *child, kind, goal, child_target);
+        // The parent radius describes the battle objective. A regiment must
+        // travel to its assigned station before completing the advance.
+        if (bounded_advance && kind == TaskKind::MoveToArea)
+            task.intent.objective_radius_m = 2.f;
         task.intent.target_command = supported;
         task.intent.flank_waypoint = flank;
         if (flank || (kind == TaskKind::Attack && (army_attack || child != lead)))
