@@ -20,8 +20,14 @@ FTransform RegimentHistoricalDressPose(const FTransform& FigureTransform, double
 
 enum class ERegimentFigureAnchor : uint8
 {
-    Torso, Head, LeftShoulder, RightShoulder, LeftForearm, LeftThigh, RightThigh, RightForearm, LeftShin, RightShin, Count
+    Torso, Head, LeftShoulder, RightShoulder, LeftForearm, LeftThigh, RightThigh, RightForearm, LeftShin, RightShin,
+    LeftHand, RightHand, LeftFoot, RightFoot, Count
 };
+
+inline FVector RegimentElvenProxyGrip(bool bLeftHand)
+{
+    return FVector(19, bLeftHand ? -29 : 29, 93);
+}
 
 struct FRegimentFigureAnchors
 {

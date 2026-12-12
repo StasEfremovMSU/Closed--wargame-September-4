@@ -234,7 +234,8 @@ FRegimentFigureRig::FRegimentFigureRig(const FReferenceSkeleton& Skeleton)
         JointByBone[Bone] = static_cast<int8>(Joint);
     }
     const FName AttachmentBones[] = { NAME_None, TEXT("spine_006"), TEXT("upper_arm_L"), TEXT("upper_arm_R"), TEXT("forearm_L"),
-        TEXT("thigh_L"), TEXT("thigh_R"), TEXT("forearm_R"), TEXT("shin_L"), TEXT("shin_R") };
+        TEXT("thigh_L"), TEXT("thigh_R"), TEXT("forearm_R"), TEXT("shin_L"), TEXT("shin_R"),
+        TEXT("hand_L"), TEXT("hand_R"), TEXT("foot_L"), TEXT("foot_R") };
     static_assert(UE_ARRAY_COUNT(AttachmentBones) == int32(ERegimentFigureAnchor::Count));
     for (int32 Index = 1; Index < UE_ARRAY_COUNT(AttachmentBones); ++Index)
         AnchorBones[Index] = Skeleton.FindBoneIndex(AttachmentBones[Index]);

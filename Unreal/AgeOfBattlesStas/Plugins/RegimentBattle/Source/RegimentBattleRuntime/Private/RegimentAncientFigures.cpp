@@ -589,11 +589,13 @@ FRegimentAncientFigure FieldGun(bool bLight = false, bool bLimbered = false)
     return Model;
 }
 
-// Primitives share normalized geometry. A face carries a flat normal and no seams depend on UVs.
+// Primitives share normalized geometry. Faces carry flat normals and receive surface UVs at bake time.
 struct FAncientPrimitiveMesh
 {
     TArray<FVector> Points;
     TArray<FIntVector> Faces;
+    bool bAuthoredWinding = false;
+    int32 UVRingSides = 0;
 
     void Fan(int32 First, int32 Sides)
     {
@@ -612,8 +614,105 @@ struct FAncientPrimitiveMesh
     }
 };
 
+double ElfLeafHalfWidth(double Height)
+{
+    constexpr double Shoulder = .60;
+    const double Curve = Height < Shoulder
+        ? FMath::Sin((Height / Shoulder) * HALF_PI)
+        : FMath::Sin(((1.0 - Height) / (1.0 - Shoulder)) * HALF_PI);
+    return .5 * FMath::Pow(Curve, Height < Shoulder ? 1.18 : .74);
+}
+
+FVector ElfLeafFace(double Height, double Span, bool bFront)
+{
+    const double Bulge = (1.0 - Span * Span) * FMath::Sin(Height * PI);
+    const double Depth = bFront ? .08 + .42 * Bulge : -.08 - .24 * Bulge;
+    return FVector(Depth, Span * ElfLeafHalfWidth(Height), Height - .5);
+}
+
+FAncientPrimitiveMesh ElfLeafShieldPrimitive(bool bSimplified)
+{
+    static constexpr double NearRows[] = {.06, .13, .22, .32, .43, .52, .60, .70, .80, .89, .95};
+    static constexpr double FarRows[] = {.18, .38, .60, .79, .92};
+    const TArrayView<const double> Rows = bSimplified ? MakeArrayView(FarRows) : MakeArrayView(NearRows);
+    const int32 SpanSteps = bSimplified ? 2 : 8;
+    const int32 PerRow = SpanSteps + 1;
+    FAncientPrimitiveMesh Mesh;
+    const auto AddFace = [&](bool bFront)
+    {
+        const int32 Bottom = Mesh.Points.Add(ElfLeafFace(0.0, 0.0, bFront));
+        for (const double Height : Rows)
+            for (int32 Column = 0; Column <= SpanSteps; ++Column)
+                Mesh.Points.Add(ElfLeafFace(Height, 2.0 * Column / SpanSteps - 1.0, bFront));
+        const int32 Top = Mesh.Points.Add(ElfLeafFace(1.0, 0.0, bFront));
+        const int32 LastRow = Top - PerRow;
+        for (int32 Column = 0; Column < SpanSteps; ++Column)
+        {
+            Mesh.Faces.Emplace(Bottom, Bottom + 1 + Column, Bottom + 2 + Column);
+            Mesh.Faces.Emplace(Top, LastRow + Column, LastRow + Column + 1);
+        }
+        for (int32 Row = 0; Row + 1 < Rows.Num(); ++Row)
+            for (int32 Column = 0; Column < SpanSteps; ++Column)
+            {
+                const int32 Vertex = Bottom + 1 + PerRow * Row + Column;
+                Mesh.Faces.Emplace(Vertex, Vertex + 1, Vertex + PerRow);
+                Mesh.Faces.Emplace(Vertex + 1, Vertex + PerRow + 1, Vertex + PerRow);
+            }
+    };
+    AddFace(true);
+    const int32 Back = Mesh.Points.Num();
+    AddFace(false);
+    for (const int32 Column : {0, SpanSteps})
+    {
+        int32 Last = 0;
+        for (int32 Row = 0; Row <= Rows.Num(); ++Row)
+        {
+            const int32 Edge = Row == Rows.Num() ? Back - 1 : 1 + PerRow * Row + Column;
+            Mesh.Faces.Emplace(Last, Edge, Last + Back);
+            Mesh.Faces.Emplace(Edge, Edge + Back, Last + Back);
+            Last = Edge;
+        }
+    }
+    return Mesh;
+}
+
+FAncientPrimitiveMesh ElfBladePrimitive(bool bSimplified)
+{
+    FAncientPrimitiveMesh Mesh;
+    const auto Ring = [&](double Z, double Width, double Ridge)
+    {
+        const int32 Start = Mesh.Points.Num();
+        Mesh.Points.Emplace(Ridge, 0, Z);
+        Mesh.Points.Emplace(0, Width, Z);
+        Mesh.Points.Emplace(-Ridge, 0, Z);
+        Mesh.Points.Emplace(0, -Width, Z);
+        if (Start > 0)
+            Mesh.JoinRings(Start - 4, Start, 4);
+    };
+    Ring(-.5, .36, .44);
+    Ring(-.31, .5, .5);
+    if (!bSimplified)
+    {
+        Ring(.11, .38, .41);
+        Ring(.34, .22, .25);
+    }
+    Mesh.Fan(0, 4);
+    const int32 Point = Mesh.Points.Add(FVector(0, 0, .5));
+    for (int32 Side = 0; Side < 4; ++Side)
+        Mesh.Faces.Emplace(Point - 4 + Side, Point - 4 + (Side + 1) % 4, Point);
+    return Mesh;
+}
+
+FAncientPrimitiveMesh ElvenPrimitive(P Shape, bool bSimplified);
+
 FAncientPrimitiveMesh Primitive(P Shape, bool bSimplified)
 {
+    if (Shape == P::ElfLeafShield)
+        return ElfLeafShieldPrimitive(bSimplified);
+    if (Shape == P::ElfBlade)
+        return ElfBladePrimitive(bSimplified);
+    if (Shape >= P::ElfFace && Shape <= P::ElfBow)
+        return ElvenPrimitive(Shape, bSimplified);
     FAncientPrimitiveMesh Result;
     if (Shape == P::BatMembrane)
     {
@@ -999,18 +1098,74 @@ FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield)
         Part(Model, P::Ellipsoid, M::Iron, {10, 0, 13}, {9, 13, 13});
         break;
     case ERegimentAncientShield::ElvenLeaf:
-        Part(Model, P::Taper, M::Bronze, {0, 0, 17}, {9, 55, 37});
-        Part(Model, P::Taper, M::Bronze, {0, 0, -26}, {9, 55, 50}, FRotator(0, 0, 180));
-        Part(Model, P::Taper, M::Paint, {4, 0, 16}, {7, 48, 32});
-        Part(Model, P::Taper, M::Paint, {4, 0, -22}, {7, 48, 46}, FRotator(0, 0, 180));
-        Bar(Model, M::Ochre, {8, 0, -40}, {9, 0, 26}, 3);
+    {
+        const FVector Center(0, 0, -6);
+        const FVector Size(13, 51, 112);
+        Part(Model, P::ElfLeafShield, M::ElfGold, Center, Size);
+        Model.bGenerateSimplifiedLod = true;
+        const auto Surface = [&](double Height, double Span)
+        {
+            return Center + ElfLeafFace(Height, Span, true) * Size + FVector(.16, 0, 0);
+        };
+        const auto Stroke = [&](M Material, FVector Start, FVector End, double Width)
+        {
+            const FVector Overlap = (End - Start).GetSafeNormal() * .12;
+            Bar(Model, Material, Start - Overlap, End + Overlap, Width,
+                P::Block, F::ElvenFineDetail);
+        };
+        const auto Spine = [](double Height)
+        {
+            return .09 * FMath::Sin(2.0 * PI * (Height - .22)) * FMath::Sin(PI * Height);
+        };
+        constexpr int32 SpineSteps = 10;
+        FVector Previous = Surface(.085, Spine(.085));
+        for (int32 Segment = 1; Segment <= SpineSteps; ++Segment)
+        {
+            const double T = double(Segment) / SpineSteps;
+            const double Height = FMath::Lerp(.085, .944, T);
+            const FVector Point = Surface(Height, Spine(Height));
+            Stroke(M::Chestnut, Previous, Point, FMath::Lerp(.70, .31, T));
+            Previous = Point;
+        }
         for (const double Side : {-1., 1.})
         {
-            Bar(Model, M::Ochre, {8, 0, -18}, {8, Side * 16, -2}, 2);
-            Bar(Model, M::Ochre, {8, 0, -1}, {8, Side * 13, 14}, 2);
+            constexpr int32 TendrilSteps = 5;
+            for (int32 Branch = 0; Branch < 6; ++Branch)
+            {
+                const double Root = .146 + .094 * Branch + Side * .009;
+                const double Rise = .212 + .013 * Branch;
+                Previous = Surface(Root, Spine(Root));
+                for (int32 Segment = 1; Segment <= TendrilSteps; ++Segment)
+                {
+                    const double T = double(Segment) / TendrilSteps;
+                    const double U = 1.0 - T;
+                    const double Height = Root + Rise * T * (2.0 - T);
+                    // The vein leaves the stem nearly upright, sweeps outward and curls at the tip.
+                    const double Curl = 3.0 * U * T * (.11 * U + 1.02 * T) + .78 * T * T * T;
+                    const FVector Point = Surface(Height, Spine(Height) * U + Side * Curl);
+                    Stroke(M::Chestnut, Previous, Point, FMath::Lerp(.60, .27, T));
+                    Previous = Point;
+                }
+            }
+            // Follow the shell's curved edge and separate the raised gold lip with an inset incision.
+            constexpr double RimHeights[] = {.015, .06, .13, .22, .32, .43, .52, .60, .70, .80, .89, .95, .984};
+            constexpr int32 RimSteps = UE_ARRAY_COUNT(RimHeights) - 1;
+            FVector RimPoint = Surface(RimHeights[0], 0);
+            FVector InsetPoint = Surface(.032, 0);
+            for (int32 Segment = 1; Segment <= RimSteps; ++Segment)
+            {
+                const double Height = RimHeights[Segment];
+                const bool bTip = Segment == RimSteps;
+                const FVector Outer = Surface(Height, bTip ? 0. : Side * .974);
+                const FVector Inner = Surface(bTip ? .968 : Height, bTip ? 0. : Side * .893);
+                Stroke(M::ElfGold, RimPoint, Outer, .79);
+                Stroke(M::Chestnut, InsetPoint, Inner, .43);
+                RimPoint = Outer;
+                InsetPoint = Inner;
+            }
         }
-        Part(Model, P::Ellipsoid, M::Iron, {10, 0, -1}, {8, 10, 13});
         break;
+    }
     case ERegimentAncientShield::Pavise:
         Part(Model, P::BeveledBlock, M::Wood, {0, 0, -4}, {11, 54, 89});
         Part(Model, P::BeveledBlock, M::Paint, {5, 0, -4}, {8, 48, 83});
@@ -1127,15 +1282,16 @@ constexpr FFantasyVariant FantasyVariants[] = {
     {TEXT("grave_artillery_crew"), FantasyFigure::GraveArtilleryCrew, FantasyFigure::GraveSword, FFantasyRole::Sword},
     {TEXT("orc_artillery_crew"), FantasyFigure::OrcArtilleryCrew, FantasyFigure::OrcSword, FFantasyRole::Sword},
     {TEXT("elf_artillery_crew"), FantasyFigure::ElfArtilleryCrew, FantasyFigure::ElfSword, FFantasyRole::Sword},
-    {TEXT("undead_mounted_necromancer"), FantasyFigure::GraveMountedNecromancer, FantasyFigure::GraveSword, FFantasyRole::Rider}
+    {TEXT("undead_mounted_necromancer"), FantasyFigure::GraveMountedNecromancer, FantasyFigure::GraveSword, FFantasyRole::Rider},
+    {nullptr, FantasyFigure::ElfSwordMail, FantasyFigure::ElfSword, FFantasyRole::Sword}
 };
 
 constexpr int32 FirstFantasyVariant = int32(FantasyFigure::CrownCrossbow);
-static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::GraveMountedNecromancer) + 1 - FirstFantasyVariant);
+static_assert(UE_ARRAY_COUNT(FantasyVariants) == int32(FantasyFigure::ElfSwordMail) + 1 - FirstFantasyVariant);
 
 bool IsFantasyFigure(FantasyFigure Style)
 {
-    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::GraveMountedNecromancer;
+    return Style >= FantasyFigure::CrownSword && Style <= FantasyFigure::ElfSwordMail;
 }
 
 bool IsMercenaryOrCrew(FantasyFigure Style)
@@ -1193,7 +1349,7 @@ FantasyFigure FantasyStyle(FantasyFigure Army, FFantasyRole Role)
 FantasyFigure FantasyProfile(FStringView Profile)
 {
     for (const auto& Variant : FantasyVariants)
-        if (Profile == Variant.Key)
+        if (Variant.Key && Profile == Variant.Key)
             return Variant.Style;
     const auto Army = Profile.StartsWith(TEXT("human_")) ? FantasyFigure::CrownSword :
         Profile.StartsWith(TEXT("undead_")) ? FantasyFigure::GraveSword :
@@ -1316,6 +1472,10 @@ ERegimentHistoricalFigure RegimentHistoricalStyle(ERegimentHistoricalFigure Prof
         if (!bMounted && Profile >= S::BerserkerDualSwords && Profile <= S::BerserkerGreatsword)
             return Profile;
         const auto Army = FantasyArmy(Faction);
+        if (Army == S::ElfSword && Unit.troop == T::Infantry && !Unit.archer &&
+            (Profile == S::ElfSword || Profile == S::None) && Unit.id &&
+            RegimentFigureHash(Unit.id.value ^ 0x843d514c09f8ac3full) % 3 == 0)
+            return S::ElfSwordMail;
         if (IsFantasyFigure(Profile) && FantasyFigureArmy(Profile) == Army &&
             IsFantasyMountedRole(FantasyRole(Profile)) == bMounted)
             return Profile;
@@ -1439,12 +1599,13 @@ ERegimentHistoricalFigure RegimentHistoricalOfficerStyle(FStringView Faction, co
     FStringView Era, bool bArmoured)
 {
     using S = ERegimentHistoricalFigure;
+    if (Era == TEXT("magical_medieval") && Faction == TEXT("elves") && Unit.troop != battle::UnitTroop::Mounted)
+        return bArmoured ? S::ElfWarden : S::ElfSword;
     if (Era == TEXT("magical_medieval") && Faction == TEXT("undead") && Unit.troop == battle::UnitTroop::Mounted)
         return S::GraveMountedNecromancer;
     if (Era == TEXT("magical_medieval") && bArmoured && Unit.troop != battle::UnitTroop::Mounted)
     {
         if (Faction == TEXT("orcs")) return S::OrcVeteranSword;
-        if (Faction == TEXT("elves")) return S::ElfWarden;
         return FantasyStyle(FantasyArmy(Faction), FFantasyRole::VeteranSword);
     }
     if (Era == TEXT("high_medieval") && Faction == TEXT("livonian_order") &&
@@ -1472,6 +1633,7 @@ TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFi
     case S::Steppe: case S::Iranian: case S::SteppeRider: case S::AncientLightHorse:
     case S::AncientHeavyHorse: return H::CavalryOval;
     case S::PaviseInfantry: return H::Pavise;
+    case S::ElfSword: case S::ElfSwordMail: case S::ElfVeteranSword: return H::ElvenLeaf;
     default: return {};
     }
 }
@@ -1495,8 +1657,9 @@ TOptional<ERegimentAncientShield> RegimentHistoricalShield(ERegimentHistoricalFi
             return H::Scutum;
         case S::GraveSpear: case S::GraveVeteranSpear:
             return H::RoundMedieval;
-        case S::ElfSword: case S::ElfVeteranSword: case S::ElfSpear:
-            return H::ElvenLeaf;
+        case S::ElfSpear: return {};
+        case S::ElfSword: case S::ElfSwordMail: case S::ElfVeteranSword:
+            return RegimentHistoricalShield(Style);
         default:
             return FactionShield == ERegimentEraShield::Kite ? H::Kite : H::RoundMedieval;
         }
@@ -2669,7 +2832,7 @@ bool RegimentHistoricalHasCustomFace(ERegimentHistoricalFigure Dress)
     if (!IsFantasyFigure(Dress))
         return false;
     const auto Army = FantasyFigureArmy(Dress);
-    return Army == S::GraveSword || Army == S::OrcSword || Dress == S::ElfSorceress || IsMercenaryOrCrew(Dress);
+    return Army == S::GraveSword || Army == S::OrcSword || Army == S::ElfSword || IsMercenaryOrCrew(Dress);
 }
 
 bool RegimentOrcSkinFigure(ERegimentHistoricalFigure Style)
@@ -2890,6 +3053,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     Model.bSimplified = true;
     if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || Style == S::OrcTroll || IsMercenaryOrCrew(Style))
         return Model;
+    const bool bElf = bFantasy && FantasyFigureArmy(Style) == S::ElfSword;
     const bool bMounted = !bDismounted && IsHistoricalRider(Style);
     const auto Tack = RegimentHistoricalRiderTack(Style);
     const double RideHeight = bMounted ? RegimentHistoricalSeatOffset(Style) : 0.0;
@@ -2914,7 +3078,8 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     const bool bKilt = Style == S::Highlander;
     const bool bCrownPlate = IsCrownPlateKnight(Style);
     const bool bSkeletonArcher = RegimentSkeletonArcher(Style);
-    const M Coat = RegimentZombieFigure(Style) ? M::GreyWool : bCrownPlate ? M::Iron :
+    const M Coat = bElf ? ElvenTunic(FantasyRole(Style), Style) :
+        RegimentZombieFigure(Style) ? M::GreyWool : bCrownPlate ? M::Iron :
         bFantasy || bSengoku || bRefreshed ? M::Paint : Style >= S::BritishLine ? M::Scarlet : Style >= S::RussianLine ? M::Green :
         Style >= S::Fusilier ? M::Navy : Style == S::Numidian ? M::Linen : M::Paint;
     const bool bBareLegs = bKilt || Style == S::Numidian;
@@ -2924,7 +3089,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         bFantasy && FantasyFigureArmy(Style) == S::GraveSword ? M::Ivory : M::Skin;
     const M Trousers = bCrownPlate ? M::Iron : bFantasy || bSengoku || bRefreshed ? M::Dark : bBareLegs ? M::Skin
         : Style >= S::Fusilier ? M::Linen : M::Paint;
-    if (!bSkeletonArcher)
+    if (!bSkeletonArcher && !bElf)
         Part(Model, P::BeveledBlock, Coat, {RiderX, 0, 89 + RideHeight}, {32, 43, 64});
     if (!RegimentHistoricalHasCustomFace(Style))
     {
@@ -2955,6 +3120,15 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
             Bar(Model, M::Ivory, Offset + Elbow, Offset + Hand, 8, P::BeveledBlock);
             Part(Model, P::BeveledBlock, M::Ivory, Offset + Hand, {10, 10, 11});
         }
+        else if (bElf)
+        {
+            Part(Model, P::ElfTunic, Coat, {6 + RiderX, Side * 24.7, 114 + RideHeight}, {16.5, 15.0, 27.0},
+                FRotator(-23, 0, Side * -9.));
+            Part(Model, P::ElfTunic, M::Leather, {14 + RiderX, Side * 28, 102 + RideHeight}, {12, 12, 19},
+                FRotator(-25, 0, Side * -5.));
+            Part(Model, P::Ellipsoid, Hands, RegimentElvenProxyGrip(Side < 0.) + FVector(RiderX, 0, RideHeight),
+                {10.5, 10.5, 13});
+        }
         else
         {
             Part(Model, P::BeveledBlock, Coat, {9 + RiderX, Side * 26, 110 + RideHeight}, {22, 14, 35}, FRotator(-22, 0, 0));
@@ -2967,8 +3141,12 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
             Ankle.Y *= Side;
             const auto Leg = SolveRegimentLimb(Hip, Ankle, 39, 38, FVector::ForwardVector);
             const auto Thigh = Side < 0 ? ERegimentFigureAnchor::LeftThigh : ERegimentFigureAnchor::RightThigh;
+            const auto Shin = Side < 0 ? ERegimentFigureAnchor::LeftShin : ERegimentFigureAnchor::RightShin;
             const FQuat Turn = FQuat::FindBetweenNormals(-FVector::UpVector, (Leg.Joint - Hip).GetSafeNormal());
+            const FQuat ShinTurn = FQuat::FindBetweenNormals(-FVector::UpVector, (Leg.End - Leg.Joint).GetSafeNormal());
+            const FVector StandingKnee(RiderX, Side * 12.0, RideHeight + 40.0);
             for (auto& Piece : Model.Parts)
+            {
                 if (Piece.Anchor == Thigh)
                 {
                     const auto Offset = Piece.Transform.GetLocation() - Hip;
@@ -2976,15 +3154,28 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
                     Piece.Transform.SetRotation((Turn * Piece.Transform.GetRotation()).GetNormalized());
                     Model.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Piece.Transform);
                 }
+                else if (bElf && Piece.Anchor == Shin)
+                {
+                    Piece.Transform.SetLocation(Leg.Joint + ShinTurn.RotateVector(Piece.Transform.GetLocation() - StandingKnee));
+                    Piece.Transform.SetRotation((ShinTurn * Piece.Transform.GetRotation()).GetNormalized());
+                    Model.Bounds += FBox(FVector(-.5), FVector(.5)).TransformBy(Piece.Transform);
+                }
+            }
             Bar(Model, bSkeletonArcher ? M::Ivory : Trousers, Hip, Leg.Joint, bSkeletonArcher ? 11. : 17., P::BeveledBlock);
-            const M Foot = bCrownPlate ? M::Iron : Style == S::Numidian ? M::Skin : M::Dark;
+            const M Foot = bElf ? M::Leather : bCrownPlate ? M::Iron : Style == S::Numidian ? M::Skin : M::Dark;
             Bar(Model, bSkeletonArcher ? M::Ivory : Foot, Leg.Joint, Leg.End, bSkeletonArcher ? 10. : 14., P::BeveledBlock);
-            Part(Model, P::BeveledBlock, Foot, Leg.End + FVector(4, 0, -4), {23, 16, 12});
+            Part(Model, bElf ? P::Ellipsoid : P::BeveledBlock, Foot, Leg.End + FVector(4, 0, -4), {23, 16, 12});
         }
         else if (bSkeletonArcher)
         {
             Part(Model, P::BeveledBlock, M::Ivory, {1, Side * 11, 40}, {9, 10, 53});
             Part(Model, P::BeveledBlock, M::Leather, {4, Side * 11, 8}, {20, 12, 12});
+        }
+        else if (bElf)
+        {
+            Part(Model, P::ElfTunic, Trousers, {0, Side * 11.8, 48}, {17.2, 17.2, 48});
+            Part(Model, P::Ellipsoid, M::Leather, {4, Side * 12, 5.2}, {23, 15.5, 10.4},
+                FRotator(0, Side * 5., 0));
         }
         else
         {
@@ -3338,6 +3529,14 @@ FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Styl
         constexpr double HeadOffset = 9.0;
         constexpr double HeadHeight = 27.0;
         double Tip = bLance ? (Role == FFantasyRole::LightLanceRider ? 127. : 145.) : bHalberd ? 112. : 133.;
+        if (Style == S::ElfSpear)
+        {
+            Model.bGenerateSimplifiedLod = true;
+            Part(Model, P::Disc, M::Wood, {0, 0, (Butt + Tip) * .5}, {3.8, 3.8, Tip - Butt});
+            Part(Model, P::Disc, M::ElfGold, {0, 0, Tip - 3}, {4.7, 4.7, 9.0});
+            Part(Model, P::ElfBlade, M::ElfSteel, {0, 0, Tip + 9}, {2.6, 8.5, 23});
+            return Model;
+        }
         if (bSpear && Army == FantasyFigure::GraveSword)
             Tip = RegimentHistoricalSpearLength(Style) + Butt - HeadOffset - HeadHeight * .5;
         Bar(Model, M::Wood, {0, 0, Butt}, {0, 0, Tip}, bLance ? 6.0 : 4.5, P::Disc);
@@ -3382,6 +3581,21 @@ FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Styl
         Part(Model, P::Disc, M::Iron, {-7, 2, 66}, {27, 24, 6}, FRotator(9, 0, 4));
         for (double Side : {-1., 1.})
             Part(Model, P::BeveledBlock, M::Bronze, {-8, 13 * Side, 66}, {8, 7, 8}, FRotator(8, 0, Side * 17));
+    }
+    else if (Style == S::ElfSword || Style == S::ElfSwordMail || Style == S::ElfVeteranSword || Style == S::ElfWarden)
+    {
+        Model.bGenerateSimplifiedLod = true;
+        Part(Model, P::ElfBlade, M::ElfSteel, {0, 0, 45}, {2.2, 5.2, 76});
+        Part(Model, P::BeveledBlock, M::ElfGold, {0, 0, 8}, {4.3, 15, 3.6});
+        for (const double Side : {-1., 1.})
+        {
+            Bar(Model, M::ElfGold, {0, 6.5 * Side, 8}, {0, 9.3 * Side, 8.3}, 2.8,
+                P::BeveledBlock, F::ElvenFineDetail);
+            Bar(Model, M::ElfGold, {0, 8.5 * Side, 8.2}, {0, 12.5 * Side, 10.7}, 2.2,
+                P::Taper, F::ElvenFineDetail);
+        }
+        Part(Model, P::Disc, M::Leather, {0, 0, -3}, {4.5, 4.5, 19.0});
+        Part(Model, P::Ellipsoid, M::ElfGold, {0, 0, -14.5}, {5.4, 6.0, 6.0});
     }
     else if (Role == FFantasyRole::Sword || Role == FFantasyRole::VeteranSword ||
         (IsFantasyMountedRole(Role) && !IsFantasyBowRole(Role) && Role != FFantasyRole::CrossbowRider))
@@ -3638,6 +3852,60 @@ FRegimentAncientFigure BuildRegimentSiegeMantlet()
     return Shield;
 }
 
+namespace
+{
+bool HasElfSurface(M Material)
+{
+    return Material >= M::ElfGold && Material <= M::ElfSteel;
+}
+
+// Tile in part space so detailed surfaces follow animated armor, cloth and carried gear.
+void MapElfSurface(const FRegimentAncientPart& Part, const FAncientPrimitiveMesh& Geometry,
+    const FIntVector& Face, const FVector& Normal, FVector2D (&Out)[3])
+{
+    constexpr double TileSize = 26.0;
+    const FVector Scale = Part.Transform.GetScale3D();
+    const int32 Vertices[] = {Face.X, Face.Y, Face.Z};
+    const FVector Local[] = {Geometry.Points[Face.X] * Scale, Geometry.Points[Face.Y] * Scale, Geometry.Points[Face.Z] * Scale};
+    const int32 RingSides = Geometry.UVRingSides;
+    const bool bLoftCap = RingSides > 0 && Face.X / RingSides == Face.Y / RingSides && Face.X / RingSides == Face.Z / RingSides;
+    const bool bRevolvedSide = Part.Primitive >= P::Ellipsoid && Part.Primitive <= P::Ring
+        && (!FMath::IsNearlyEqual(Local[0].Z, Local[1].Z) || !FMath::IsNearlyEqual(Local[0].Z, Local[2].Z));
+    if ((RingSides > 0 && !bLoftCap) || bRevolvedSide)
+    {
+        constexpr double Turn = 2.0 * UE_DOUBLE_PI;
+        const double Circumference = UE_DOUBLE_PI * .5 * (FMath::Abs(Scale.X) + FMath::Abs(Scale.Y));
+        // Integer repeats keep an unwrapped azimuth continuous across the wrap seam.
+        const double TilesAround = FMath::Max(1, FMath::RoundToInt(Circumference / TileSize));
+        const auto AngleAt = [&](int32 Index)
+        {
+            // Swept lofts use ring columns so recentered and tapered sections keep their orientation.
+            return RingSides > 0 ? (Vertices[Index] % RingSides) * Turn / RingSides
+                : FMath::Atan2(Local[Index].Y, Local[Index].X);
+        };
+        const double FirstAngle = AngleAt(0);
+        for (int32 Index = 0; Index < 3; ++Index)
+        {
+            const double Height = RingSides > 0
+                ? Geometry.Points[(Vertices[Index] / RingSides) * RingSides].Z * Scale.Z : Local[Index].Z;
+            const double Unwrapped = FirstAngle + FMath::FindDeltaAngleRadians(FirstAngle, AngleAt(Index));
+            Out[Index] = FVector2D(Unwrapped * TilesAround / Turn, -Height / TileSize);
+        }
+        return;
+    }
+
+    const FVector Projection = Part.Transform.InverseTransformVectorNoScale(Normal).GetAbs();
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        const FVector& Point = Local[Index];
+        if (bLoftCap || Projection.Z >= FMath::Max(Projection.X, Projection.Y))
+            Out[Index] = FVector2D(Point.X, Point.Y) / TileSize;
+        else
+            Out[Index] = FVector2D(Projection.X >= Projection.Y ? Point.Y : Point.X, -Point.Z) / TileSize;
+    }
+}
+}
+
 UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigure& Figure,
     UMaterialInterface* MaterialParent, int32& PaintSlot, int32* TintSlot, ERegimentAncientMaterial TintMaterial)
 {
@@ -3647,12 +3915,17 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
     if (Figure.Parts.IsEmpty())
         return nullptr;
     auto* Mesh = NewObject<UStaticMesh>(&Owner, NAME_None, RF_Transient);
+    UMaterialInterface* ElfSurfaces = nullptr;
+    if (Figure.Parts.ContainsByPredicate([](const FRegimentAncientPart& Part) { return HasElfSurface(Part.Material); }))
+        ElfSurfaces = LoadObject<UMaterialInterface>(nullptr,
+            TEXT("/Game/Battle/Materials/M_RegimentElfSurfaces.M_RegimentElfSurfaces"), nullptr, LOAD_NoWarn | LOAD_Quiet);
     const FColor Colors[] = {FColor(115, 79, 139), FColor(185, 129, 65), FColor(121, 77, 43),
         FColor(86, 48, 37), FColor(238, 220, 174), FColor(103, 111, 121), FColor(41, 39, 40),
         FColor(192, 137, 97), FColor(159, 169, 178), FColor(209, 201, 176), FColor(176, 42, 37), FColor(42, 91, 55),
         FColor(37, 51, 95), FColor(44, 77, 78), FColor(119, 53, 42), FColor(189, 121, 56),
         FColor(109, 106, 98), FColor(177, 130, 72), FColor(110, 62, 34), FColor(143, 72, 38),
-        FColor(162, 153, 138), FColor(159, 130, 84), FColor(116, 145, 78), FColor(174, 169, 174), FColor(34, 111, 173), FColor(122, 66, 156), FColor(103, 180, 174), FColor(248, 204, 37)};
+        FColor(162, 153, 138), FColor(159, 130, 84), FColor(116, 145, 78), FColor(174, 169, 174), FColor(34, 111, 173), FColor(122, 66, 156), FColor(103, 180, 174), FColor(248, 204, 37),
+        FColor(207, 165, 92), FColor(141, 139, 131), FColor(175, 93, 52), FColor(201, 203, 208)};
     static_assert(UE_ARRAY_COUNT(Colors) == int32(M::Count));
     const auto BuildDescription = [&](FMeshDescription& Description, bool bSimplified, bool bCreateMaterials)
     {
@@ -3662,33 +3935,46 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
         auto Normals = Attributes.GetVertexInstanceNormals();
         auto Tangents = Attributes.GetVertexInstanceTangents();
         auto Signs = Attributes.GetVertexInstanceBinormalSigns();
-        Attributes.GetVertexInstanceUVs().SetNumChannels(1);
+        auto UVs = Attributes.GetVertexInstanceUVs();
+        UVs.SetNumChannels(ElfSurfaces ? 2 : 1);
         auto SlotNames = Attributes.GetPolygonGroupMaterialSlotNames();
-        TMap<M, FPolygonGroupID> Groups;
+        TMap<int32, FPolygonGroupID> Groups;
         TMap<P, FAncientPrimitiveMesh> Geometry;
         for (const auto& Part : Figure.Parts)
         {
-            if (!Groups.Contains(Part.Material))
+            if (bSimplified && Part.Feature == F::ElvenFineDetail)
+                continue;
+            const bool bTextured = ElfSurfaces && HasElfSurface(Part.Material);
+            const bool bTint = TintSlot && Part.Material == TintMaterial;
+            const bool bSharedSurface = bTextured && !bTint;
+            const int32 GroupKey = int32(bSharedSurface ? M::Count : Part.Material);
+            if (!Groups.Contains(GroupKey))
             {
                 const auto Group = Description.CreatePolygonGroup();
-                const FName Name = FName(*FString::Printf(TEXT("Ancient_%d"), int32(Part.Material)));
+                const FName Name = bSharedSurface ? FName(TEXT("ElfSurfaces"))
+                    : FName(*FString::Printf(TEXT("Ancient_%d"), int32(Part.Material)));
                 SlotNames[Group] = Name;
                 if (bCreateMaterials)
                 {
-                    auto* Material = MaterialParent ? UMaterialInstanceDynamic::Create(MaterialParent, Mesh) : nullptr;
-                    if (Material)
+                    UMaterialInterface* Material = bTextured ? ElfSurfaces : nullptr;
+                    if (!Material && MaterialParent)
                     {
+                        auto* Palette = UMaterialInstanceDynamic::Create(MaterialParent, Mesh);
                         const auto Color = FLinearColor::FromSRGBColor(Colors[int32(Part.Material)]);
-                        Material->SetVectorParameterValue(TEXT("Color"), Figure.bFaded ? Color.Desaturate(.38f) * .78f : Color);
-                        Material->SetScalarParameterValue(TEXT("Roughness"), .88f);
+                        if (Palette)
+                        {
+                            Palette->SetVectorParameterValue(TEXT("Color"), Figure.bFaded ? Color.Desaturate(.38f) * .78f : Color);
+                            Palette->SetScalarParameterValue(TEXT("Roughness"), .88f);
+                        }
+                        Material = Palette;
                     }
                     const int32 Index = Mesh->GetStaticMaterials().Emplace(Material, Name);
                     if (Part.Material == M::Paint)
                         PaintSlot = Index;
-                    if (TintSlot && Part.Material == TintMaterial)
+                    if (bTint)
                         *TintSlot = Index;
                 }
-                Groups.Add(Part.Material, Group);
+                Groups.Add(GroupKey, Group);
             }
             if (!Geometry.Contains(Part.Primitive))
                 Geometry.Add(Part.Primitive, Primitive(Part.Primitive, bSimplified));
@@ -3700,31 +3986,74 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
                 Positions[Vertex] = FVector3f(Part.Transform.TransformPosition(Point));
                 Vertices.Add(Vertex);
             }
-            const FPolygonGroupID Group = Groups.FindChecked(Part.Material);
+            const bool bSmooth = Part.Primitive == P::ElfFace || Part.Primitive == P::ElfHair ||
+                (Part.Primitive == P::ElfCuirass && Part.Material == M::ElfGold);
+            TArray<FVector> SmoothNormals;
+            if (bSmooth)
+            {
+                SmoothNormals.Init(FVector::ZeroVector, Vertices.Num());
+                for (const FIntVector& Face : PrimitiveGeometry.Faces)
+                {
+                    const FVector A(Positions[Vertices[Face.X]]);
+                    const FVector B(Positions[Vertices[Face.Y]]);
+                    const FVector C(Positions[Vertices[Face.Z]]);
+                    const FVector AreaNormal = FVector::CrossProduct(B - A, C - A);
+                    SmoothNormals[Face.X] += AreaNormal;
+                    SmoothNormals[Face.Y] += AreaNormal;
+                    SmoothNormals[Face.Z] += AreaNormal;
+                }
+                for (auto& Normal : SmoothNormals)
+                    Normal.Normalize();
+            }
+            const FPolygonGroupID Group = Groups.FindChecked(GroupKey);
             for (const FIntVector& Face : PrimitiveGeometry.Faces)
             {
                 const FVector A(Positions[Vertices[Face.X]]);
                 const FVector B(Positions[Vertices[Face.Y]]);
                 const FVector C(Positions[Vertices[Face.Z]]);
                 FVector Normal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
-                // The inner wall of a rim faces its opening. All other primitives face away from their centers.
+                // Legacy rims face their openings and legacy exterior surfaces face away from their centers.
                 const bool bInnerWall = Part.Primitive == P::Ring &&
                     FMath::Min3(Face.X, Face.Y, Face.Z) >= PrimitiveGeometry.Points.Num() / 2;
-                const bool bOutward = (FVector::DotProduct(Normal,
-                    (A + B + C) / 3 - Part.Transform.GetLocation()) > 0) != bInnerWall;
+                const bool bOutward = PrimitiveGeometry.bAuthoredWinding || ((FVector::DotProduct(Normal,
+                    (A + B + C) / 3 - Part.Transform.GetLocation()) > 0) != bInnerWall);
                 if (!bOutward)
                     Normal = -Normal;
-                const FVector3f Tangent((B - A).GetSafeNormal());
-                const FVertexInstanceID Corners[] = {
-                    Description.CreateVertexInstance(Vertices[Face.X]),
-                    Description.CreateVertexInstance(Vertices[bOutward ? Face.Z : Face.Y]),
-                    Description.CreateVertexInstance(Vertices[bOutward ? Face.Y : Face.Z])
-                };
-                for (const auto Corner : Corners)
+                FVector Tangent = (B - A).GetSafeNormal();
+                float BinormalSign = 1.f;
+                FVector2D SurfaceUV[3];
+                if (bTextured)
                 {
-                    Normals[Corner] = FVector3f(Normal);
-                    Tangents[Corner] = Tangent;
-                    Signs[Corner] = 1.f;
+                    MapElfSurface(Part, PrimitiveGeometry, Face, Normal, SurfaceUV);
+                    const FVector2D UV1 = SurfaceUV[1] - SurfaceUV[0];
+                    const FVector2D UV2 = SurfaceUV[2] - SurfaceUV[0];
+                    const double Determinant = UV1.X * UV2.Y - UV1.Y * UV2.X;
+                    if (!FMath::IsNearlyZero(Determinant))
+                    {
+                        const double Direction = FMath::Sign(Determinant);
+                        Tangent = (((B - A) * UV2.Y - (C - A) * UV1.Y) * Direction).GetSafeNormal();
+                        const FVector Bitangent = ((C - A) * UV1.X - (B - A) * UV2.X) * Direction;
+                        BinormalSign = FMath::Sign(FVector::DotProduct(FVector::CrossProduct(Normal, Tangent), Bitangent));
+                    }
+                }
+                const int32 VertexOrder[] = {Face.X, bOutward ? Face.Z : Face.Y, bOutward ? Face.Y : Face.Z};
+                FVertexInstanceID Corners[3];
+                const int32 UVOrder[] = {0, bOutward ? 2 : 1, bOutward ? 1 : 2};
+                for (int32 Index = 0; Index < 3; ++Index)
+                {
+                    const int32 VertexIndex = VertexOrder[Index];
+                    const auto Corner = Description.CreateVertexInstance(Vertices[VertexIndex]);
+                    Corners[Index] = Corner;
+                    const FVector CornerNormal = bSmooth ? SmoothNormals[VertexIndex] : Normal;
+                    Normals[Corner] = FVector3f(CornerNormal);
+                    Tangents[Corner] = FVector3f(bSmooth ? (Tangent - CornerNormal * (CornerNormal | Tangent)).GetSafeNormal() : Tangent);
+                    Signs[Corner] = BinormalSign;
+                    if (bTextured)
+                    {
+                        UVs.Set(Corner, 0, FVector2f(SurfaceUV[UVOrder[Index]]));
+                        // Keep the profile order in sync with PrepareRegimentElfSurfaces.py.
+                        UVs.Set(Corner, 1, FVector2f(int32(Part.Material) - int32(M::ElfGold), Figure.bFaded ? 1.f : 0.f));
+                    }
                 }
                 Description.CreateTriangle(Group, Corners);
             }

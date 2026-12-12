@@ -30,8 +30,15 @@ bool FRegimentMusicianInstrumentTest::RunTest(const FString&)
     {
         TestTrue(TEXT("Royal musicians carry trumpets"), Instrument(TEXT("magical_medieval"), TEXT("humans"), bMounted) == E::Trumpet);
         TestTrue(TEXT("Legion musicians carry cornu"), Instrument(TEXT("magical_medieval"), TEXT("undead"), bMounted) == E::RomanCornu);
-        TestTrue(TEXT("Elven musicians carry flute"), Instrument(TEXT("magical_medieval"), TEXT("elves"), bMounted) == E::ElvenFlute);
     }
+    const E FootElf = Instrument(TEXT("magical_medieval"), TEXT("elves"), false);
+    TestTrue(TEXT("Mounted elven musicians keep the flute"),
+        Instrument(TEXT("magical_medieval"), TEXT("elves"), true) == E::ElvenFlute);
+    TestTrue(TEXT("The foot musician's horn keeps the existing musical signal"),
+        FootElf == E::ElvenHorn && RegimentMusicians::Signal(FootElf) == ERegimentSound::FifeSignal);
+    const auto Horn = RegimentMusicians::Build(FootElf);
+    TestTrue(TEXT("The horn has a grip at the mesh origin and a wide bell"),
+        Horn.Bounds.IsInside(FVector::ZeroVector) && Horn.Bounds.GetSize().Y > 18.);
     TestTrue(TEXT("Orc foot musicians wear paired drums"),
         Instrument(TEXT("magical_medieval"), TEXT("orcs"), false) == E::OrcDrums);
     TestTrue(TEXT("Orc horse musicians retain saddle-mounted percussion"),

@@ -269,6 +269,58 @@ ERegimentLodPriority FigurePriority(ECommandFigure Command)
     return Command == ECommandFigure::None ? ERegimentLodPriority::Troop : ERegimentLodPriority::Rank;
 }
 
+bool UsesWardenBlade(ECommandFigure Command, ERegimentHistoricalFigure Dress)
+{
+    return Dress == ERegimentHistoricalFigure::ElfWarden &&
+        (FigurePriority(Command) == ERegimentLodPriority::Command || Command == ECommandFigure::Bodyguard);
+}
+
+bool UsesElvenSword(ERegimentHistoricalFigure Dress)
+{
+    using S = ERegimentHistoricalFigure;
+    return Dress == S::ElfSword || Dress == S::ElfSwordMail || Dress == S::ElfVeteranSword || Dress == S::ElfWarden;
+}
+
+bool UsesCompleteElvenOutfit(ERegimentHistoricalFigure Dress)
+{
+    using S = ERegimentHistoricalFigure;
+    return UsesElvenSword(Dress) || Dress == S::ElfSpear || Dress == S::ElfHalberd || Dress == S::ElfVeteranHalberd ||
+        Dress == S::ElfBow || Dress == S::ElfVeteranBow || Dress == S::ElfRider || Dress == S::ElfBowRider;
+}
+
+void ConfigureStockFigureRender(UPoseableMeshComponent& Figure, ERegimentHistoricalFigure Dress, bool bHasValidOutfit)
+{
+    if (!bHasValidOutfit || (!UsesCompleteElvenOutfit(Dress) && !RegimentSkeletonArcher(Dress)))
+        return;
+    // Keep the stock component active to drive the outfit and its attached props.
+    Figure.SetRenderInMainPass(false);
+    Figure.SetRenderInDepthPass(false);
+    Figure.SetVisibleInRayTracing(false);
+    Figure.SetCastShadow(false);
+}
+
+const FVector ElvenSwordCarryAxis(.30, .12, -1.0);
+
+FQuat ElvenSwordGripRotation(const FQuat& Grip, const FVector& Forward, const FRegimentFigureMotion& Motion)
+{
+    const double Phase = Motion.AttackPhase;
+    const double Raised = FMath::SmoothStep(0.0, .14, FMath::Max(Phase, double(Motion.Windup))) *
+        (1.0 - FMath::SmoothStep(.85, 1.0, Phase));
+    if (Motion.bParrying || Raised >= 1.0)
+        return Grip;
+    const FVector Up = FVector::UpVector;
+    const FVector Right = FVector::CrossProduct(Up, Forward);
+    const FVector Carry = Forward * ElvenSwordCarryAxis.X + Right * ElvenSwordCarryAxis.Y + Up * ElvenSwordCarryAxis.Z;
+    const auto Swing = FQuat::FindBetweenNormals(Grip.GetAxisZ(), Carry.GetSafeNormal());
+    return (FQuat::Slerp(FQuat::Identity, Swing, 1.0 - Raised) * Grip).GetNormalized();
+}
+
+FTransform ElvenHornGripPose(FTransform Grip, double Scale)
+{
+    Grip.SetScale3D(FVector(Scale));
+    return Grip;
+}
+
 FText DecisionState(battle::command::FsmState State)
 {
     using battle::command::FsmState;
@@ -1321,7 +1373,7 @@ struct FAncientMeshBatch
     }
 
     void Present(AActor& Owner, USceneComponent& Parent, UMaterialInterface* Blue, UMaterialInterface* Orange,
-        UMaterialInterface* CoatMaterial = nullptr)
+        UMaterialInterface* CoatMaterial = nullptr, bool bProxyEquipment = false)
     {
         if (!Mesh)
             return;
@@ -1332,6 +1384,8 @@ struct FAncientMeshBatch
             {
                 auto* Component = NewFigureComponent<UInstancedStaticMeshComponent>(Owner, Parent);
                 Component->SetStaticMesh(Mesh.Get());
+                if (bProxyEquipment && Mesh->GetNumLODs() > 1)
+                    Component->SetForcedLodModel(2);
                 Component->SetCastShadow(bCastShadow);
                 if (auto* Paint = Side == 0 ? Blue : Orange; PaintSlot != INDEX_NONE && Paint)
                     Component->SetMaterial(PaintSlot, Paint);
@@ -1347,6 +1401,11 @@ struct FAncientMeshBatch
             if (auto* Component = Components[Side].Get())
                 Batch.Present(*Component);
         }
+    }
+
+    void PresentEquipment(AActor& Owner, USceneComponent& Parent, UMaterialInterface* Blue, UMaterialInterface* Orange)
+    {
+        Present(Owner, Parent, Blue, Orange, nullptr, true);
     }
 
     void Destroy() const
@@ -2300,8 +2359,10 @@ struct FRegimentBattleSession
         return OfficerUnits.FindRef(Unit.value);
     }
 
-    FAncientMeshBatch* CommandKit(ECommandFigure Command)
+    FAncientMeshBatch* CommandKit(ECommandFigure Command, ERegimentHistoricalFigure Dress)
     {
+        if (Dress == ERegimentHistoricalFigure::ElfWarden)
+            return nullptr;
         if (Command == ECommandFigure::Adjutant)
             return &AdjutantKit;
         if (FigurePriority(Command) == ERegimentLodPriority::Command)
@@ -3928,7 +3989,7 @@ struct FRegimentBattleSession
                 FQuat(Axis, FMath::DegreesToRadians(88.0)) * Facing, BodyScale, Death.GroundNormal);
             Place(&BodyMesh, Posed, Former.Appearance.Skin);
             Place(Hat, HatLocal * Posed);
-            Place(CommandKit(Command), Posed);
+            Place(CommandKit(Command, Dress), Posed);
             if (Command == ECommandFigure::None && Visual == ERegimentEraVisual::Sengoku &&
                 Dress != ERegimentHistoricalFigure::None && Unit.id.value % 6 == 0)
                 Place(&SengokuBanners[RegimentSengokuBannerVariant(Unit.id.value)], Posed);
@@ -4001,7 +4062,7 @@ struct FRegimentBattleSession
             }
             else if (Former.bLastDaggerDrawn && !RegimentZombieFigure(Dress))
                 Drop(E::Dagger, Grip);
-            else if ((Command == ECommandFigure::None || RegimentFantasyMageFigure(Dress)) &&
+            else if ((Command == ECommandFigure::None || UsesWardenBlade(Command, Dress) || RegimentFantasyMageFigure(Dress)) &&
                 RiggedWeapon && RiggedWeapon->Mesh)
             {
                 const double Pitch = Dress == ERegimentHistoricalFigure::SengokuArquebusier ? 0.0 : -89.0;
@@ -4024,7 +4085,7 @@ struct FRegimentBattleSession
                 Drop(Weapon == W::Sling ? E::Sling : Weapon == W::Crossbow ? E::Crossbow :
                     Weapon == W::Arcane ? E::Staff : E::Bow, Grip);
             }
-            else if (!RegimentZombieFigure(Dress))
+            else if (!RegimentZombieFigure(Dress) && !UsesWardenBlade(Command, Dress))
                 Drop(E::Blade, Grip);
         }
         if (!Body.Pieces.IsEmpty())
@@ -4358,6 +4419,35 @@ struct FRegimentBattleSession
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenStockBodyTest, "RegimentBattle.Presentation.ElvenStockBody",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElvenStockBodyTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    for (const S Dress : {S::ElfSword, S::ElfSwordMail, S::ElfSpear, S::ElfHalberd, S::ElfVeteranSword,
+        S::ElfVeteranHalberd, S::ElfBow, S::ElfVeteranBow, S::ElfRider, S::ElfBowRider, S::ElfWarden})
+    {
+        auto* Driver = NewObject<UPoseableMeshComponent>();
+        ConfigureStockFigureRender(*Driver, Dress, true);
+        TestTrue(TEXT("A complete elf outfit keeps its pose component visible to attachments"), Driver->IsVisible());
+        TestFalse(TEXT("The stock body is absent from the color pass"), bool(Driver->bRenderInMainPass));
+        TestFalse(TEXT("The stock body is absent from the depth pass"), bool(Driver->bRenderInDepthPass));
+        TestFalse(TEXT("The stock body is absent from ray tracing"), bool(Driver->bVisibleInRayTracing));
+        TestFalse(TEXT("The stock body casts no shadow"), bool(Driver->CastShadow));
+    }
+    for (const S Other : {S::ElfArtilleryCrew, S::ElfSorceress, S::CrownSword})
+    {
+        auto* Driver = NewObject<UPoseableMeshComponent>();
+        ConfigureStockFigureRender(*Driver, Other, true);
+        TestTrue(TEXT("Existing partial outfits keep their stock body"), bool(Driver->bRenderInMainPass));
+    }
+    auto* Fallback = NewObject<UPoseableMeshComponent>();
+    ConfigureStockFigureRender(*Fallback, S::ElfSword, false);
+    TestTrue(TEXT("An unavailable elf outfit keeps the stock body"), bool(Fallback->bRenderInMainPass));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVisualRootTest, "RegimentBattle.Presentation.VisualRoot",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -4872,6 +4962,92 @@ bool FRegimentCinderMeshTest::RunTest(const FString&)
             }));
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenEquipmentLodTest, "RegimentBattle.Presentation.ElvenEquipmentLod",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElvenEquipmentLodTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Root = NewObject<USceneComponent>(Owner);
+    Owner->SetRootComponent(Root);
+    Root->RegisterComponent();
+    const auto Verify = [&](const TCHAR* Name, const FRegimentAncientFigure& Model, int32 TriangleBudget)
+    {
+        FAncientMeshBatch Gear;
+        Gear.Create(*Owner, Model, nullptr);
+        Gear.Batches[0].Transforms.Add(FTransform::Identity);
+        Gear.PresentEquipment(*Owner, *Root, nullptr, nullptr);
+        const auto* Component = Gear.Components[0].Get();
+        if (TestNotNull(Name, Component))
+        {
+            const auto& Lods = Component->GetStaticMesh()->GetRenderData()->LODResources;
+            if (TestEqual(TEXT("Equipment has two baked render LODs"), Lods.Num(), 2))
+            {
+                TestEqual(TEXT("The instanced equipment submits the cheap LOD"), Component->GetForcedLodModel(), 2);
+                TestTrue(TEXT("The distant equipment fits its triangle budget"),
+                    Lods[1].GetNumTriangles() > 0 && Lods[1].GetNumTriangles() <= TriangleBudget &&
+                    Lods[1].GetNumTriangles() < Lods[0].GetNumTriangles());
+            }
+        }
+        Gear.Destroy();
+    };
+    Verify(TEXT("Elven sword proxy"), BuildRegimentFantasyWeapon(S::ElfSword), 112);
+    Verify(TEXT("Elven spear proxy"), BuildRegimentFantasyWeapon(S::ElfSpear), 64);
+    Verify(TEXT("Elven shield proxy"), BuildRegimentAncientShield(ERegimentAncientShield::ElvenLeaf), 80);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenEquipmentMotionTest, "RegimentBattle.Presentation.ElvenEquipmentMotion",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElvenEquipmentMotionTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("Swordsman skeleton"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    if (!TestTrue(TEXT("Swordsman rig is valid"), Rig.IsValid()))
+        return false;
+    TArray<FTransform> Local;
+    FRegimentFigureMotion Motion;
+    Motion.StrikeWeapon = ERegimentStrikeWeapon::Blade;
+    const auto Rest = Rig.Evaluate(Motion, Local);
+    const auto Carried = ElvenSwordGripRotation(Rest.GetRotation(), Rig.GetMeshForward(), Motion);
+    TestTrue(TEXT("The blade points down at rest"), Carried.GetAxisZ().Z < -.9);
+
+    Motion.AttackPhase = .36f;
+    const auto Strike = Rig.Evaluate(Motion, Local);
+    // Include explicit axial roll so an orientation rebuilt from blade direction cannot pass.
+    const auto RolledStrike = Strike.GetRotation() * FQuat(FVector::UpVector, .5);
+    TestTrue(TEXT("The raised sword retains attack edge alignment"),
+        ElvenSwordGripRotation(RolledStrike, Rig.GetMeshForward(), Motion).Equals(RolledStrike, .001));
+    TestTrue(TEXT("The horn's grip stays in the animated right hand"),
+        ElvenHornGripPose(Rest, 1.).GetLocation().Equals(Rest.GetLocation(), .01) &&
+        ElvenHornGripPose(Strike, 1.).GetLocation().Equals(Strike.GetLocation(), .01) &&
+        !Rest.GetLocation().Equals(Strike.GetLocation(), .1));
+    Motion.bParrying = true;
+    const auto Parry = Rig.Evaluate(Motion, Local);
+    TestTrue(TEXT("Entering the parry uses its evaluated edge alignment"),
+        ElvenSwordGripRotation(Parry.GetRotation(), Rig.GetMeshForward(), Motion).Equals(Parry.GetRotation(), .001));
+
+    using E = ERegimentInstrument;
+    const auto HornCarry = RegimentMusicians::Carry(E::ElvenHorn, false);
+    const auto Elf = BuildRegimentHistoricalProxy(ERegimentHistoricalFigure::ElfSword);
+    TestTrue(TEXT("The horn's proxy grip lies in the baked right hand"), Elf.Parts.ContainsByPredicate([&](const auto& Piece)
+    {
+        return Piece.Material == ERegimentAncientMaterial::Skin &&
+            Piece.Transform.GetLocation().Equals(FVector(19, 29, 93), .01) &&
+            Piece.Transform.GetLocation().Equals(HornCarry.GetLocation(), .01);
+    }));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIceDragonMeshTest, "RegimentBattle.Presentation.IceDragonMesh",
@@ -5502,9 +5678,6 @@ bool ARegimentBattleField::StartBattle()
                     Session->FieldStandards.Add(Style).Create(*this, BuildRegimentFieldStandard(Style), BaseMaterial);
             }
         }
-        if (auto* Kit = Session->CommandKit(Command); Kit && !Kit->Mesh && Session->bCampaign)
-            Kit->Create(*this, Command == ECommandFigure::Adjutant ? BuildRegimentAdjutantKit() :
-                BuildRegimentLeaderKit(Command == ECommandFigure::General), BaseMaterial);
         if (const auto* Faction = Session->FigureFaction(Unit, Side); Faction && Unit.platform == battle::BattlePlatform::None)
         {
             if (Faction->Visual != ERegimentEraVisual::Classic && !Session->EraHeadgear.Contains(Faction->Visual))
@@ -5549,6 +5722,8 @@ bool ARegimentBattleField::StartBattle()
                 Dress = RegimentHistoricalStyle(Profile, Faction->Id, Unit, EraId);
             else if (bFantasy && Faction->Id == TEXT("orcs") && Command == ECommandFigure::General && !bMounted)
                 Dress = ERegimentHistoricalFigure::OrcChief;
+            else if (bFantasy && Faction->Id == TEXT("elves") && !bMounted && Command == ECommandFigure::Standard)
+                Dress = ERegimentHistoricalFigure::ElfWarden;
             else
                 Dress = RegimentHistoricalOfficerStyle(Faction->Id, Unit, EraId,
                     FigurePriority(Command) == ERegimentLodPriority::Command || Command == ECommandFigure::Bodyguard);
@@ -5602,6 +5777,9 @@ bool ARegimentBattleField::StartBattle()
                 !Session->LooseWeapons.Contains(HandProp))
                 Session->LooseWeapons.Add(HandProp).Create(*this, BuildRegimentLooseWeapon(HandProp), BaseMaterial);
         }
+        if (auto* Kit = Session->CommandKit(Command, Dress); Kit && !Kit->Mesh && Session->bCampaign)
+            Kit->Create(*this, Command == ECommandFigure::Adjutant ? BuildRegimentAdjutantKit() :
+                BuildRegimentLeaderKit(Command == ECommandFigure::General), BaseMaterial);
         Session->HistoricalFigures.Add(Dress);
     }
     const auto AddProjectile = [&](UStaticMesh* Shape, TOptional<FColor> Color = {})
@@ -8903,22 +9081,29 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
 {
     const auto* Officer = battle::FindUnit(Session->Simulation, Session->Simulation.controlled);
     const bool bDagger = Officer && Officer->dagger_drawn;
-    const FAncientMeshBatch* Staff = nullptr;
-    if (Officer && (Session->ZombieNecromancers.Contains(Officer->id.value) || OfficerHudState.bMage))
+    const FAncientMeshBatch* Authored = nullptr;
+    bool bStaff = false;
+    if (Officer)
     {
         const int32 Index = int32(Officer - Session->Simulation.units.data());
-        if (Session->HistoricalFigures.IsValidIndex(Index) && RegimentFantasyMageFigure(Session->HistoricalFigures[Index]))
-            Staff = Session->RiggedWeapons.Find(Session->HistoricalFigures[Index]);
+        if (Session->HistoricalFigures.IsValidIndex(Index))
+        {
+            const auto Dress = Session->HistoricalFigures[Index];
+            bStaff = (Session->ZombieNecromancers.Contains(Officer->id.value) || OfficerHudState.bMage) &&
+                RegimentFantasyMageFigure(Dress);
+            if (bStaff || (!bDagger && UsesWardenBlade(Session->CommandFigure(Officer->id), Dress)))
+                Authored = Session->RiggedWeapons.Find(Dress);
+        }
     }
-    const bool bStaff = Staff && Staff->Mesh;
-    auto* Weapon = bStaff ? Staff->Mesh.Get() : bDagger && SwordsmanWeapon ? SwordsmanWeapon.Get()
+    const bool bAuthored = Authored && Authored->Mesh;
+    auto* Weapon = bAuthored ? Authored->Mesh.Get() : bDagger && SwordsmanWeapon ? SwordsmanWeapon.Get()
         : CaptainWeapon ? CaptainWeapon.Get() : SwordsmanWeapon.Get();
     if (!Weapon)
         return;
     if (!OfficerViewBlade.IsValid())
     {
         auto* Blade = NewFigureProp(Camera, *Camera.GetCameraComponent(), *Weapon,
-            bStaff ? nullptr : WeaponMaterial.Get());
+            bAuthored ? nullptr : WeaponMaterial.Get());
         Blade->SetCastShadow(false);
         OfficerViewBlade = Blade;
     }
@@ -8927,7 +9112,7 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
     {
         Blade->SetStaticMesh(Weapon);
         Blade->EmptyOverrideMaterials();
-        if (!bStaff)
+        if (!bAuthored)
             Blade->SetMaterial(0, WeaponMaterial.Get());
     }
     const auto Bounds = Weapon->GetBounds();
@@ -8947,7 +9132,7 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
     const FVector Travel = (bDagger ? DaggerTravel : BladeTravel)[Index];
     const FVector Direction = FMath::Lerp(FMath::Lerp(Rest, Attack, Swing), Guard, OfficerGuardAlpha).GetSafeNormal();
     const FQuat Rotation = FQuat::FindBetweenNormals(MeshAxis, Direction);
-    const double Scale = (bStaff ? 74.0 : bDagger ? 27.0 : 56.0) /
+    const double Scale = (bStaff && bAuthored ? 74.0 : bDagger ? 27.0 : 56.0) /
         FMath::Max(1.0, 2.0 * Bounds.BoxExtent[Longest]);
     const FVector Center = FMath::Lerp(FVector(56, 33, -29) + Travel * Swing, FVector(54, 8, -14), OfficerGuardAlpha);
     Blade->SetRelativeTransform(FTransform(Rotation, Center - Rotation.RotateVector(Bounds.Origin * Scale), FVector(Scale)));
@@ -11064,6 +11249,7 @@ bool ARegimentBattleField::PresentFrame()
         const double EraScale = RegimentEraFigureScale(Visual);
         const auto Dress = Session->HistoricalFigures[Index];
         const bool bBareHands = RegimentZombieFigure(Dress);
+        const bool bCompleteElvenOutfit = UsesCompleteElvenOutfit(Dress);
         const bool bTintSkin = bBareHands || RegimentOrcSkinFigure(Dress);
         const bool bOrcChief = Dress == ERegimentHistoricalFigure::OrcChief;
         const double Stature = FigureStature(CommandFigure, Dress);
@@ -11077,7 +11263,7 @@ bool ARegimentBattleField::PresentFrame()
         const double RiderHeight = bMounted ?
             MountedTack.Seat.Z * MountScale - ProxyPelvisHeight * EraScale * Stature : 0.0;
         const bool bAdjutant = CommandFigure == ECommandFigure::Adjutant;
-        auto* CommandKit = Session->CommandKit(CommandFigure);
+        auto* CommandKit = Session->CommandKit(CommandFigure, Dress);
         auto* HistoricalDress = Session->HistoricalDress.Find(Dress);
         if (HistoricalDress && !HistoricalDress->Segments[int32(ERegimentFigureAnchor::Torso)].Mesh)
             HistoricalDress = nullptr;
@@ -11132,8 +11318,10 @@ bool ARegimentBattleField::PresentFrame()
         const bool bHasJavelinReserve = !bPrimaryJavelin || Unit.ranged_weapon != battle::RangedWeapon::Javelin ||
             battle::HasProjectileAmmunition(Simulation, Unit);
         const bool bOrcTroll = Dress == ERegimentHistoricalFigure::OrcTroll;
-        const bool bRiggedWeapon = !bFantasyBow && (CommandFigure == ECommandFigure::None || bOrcChief || bOrcTroll || RegimentFantasyMageFigure(Dress)) &&
-            RiggedWeapon && RiggedWeapon->Mesh;
+        const bool bWardenBlade = UsesWardenBlade(CommandFigure, Dress);
+        const bool bElvenSword = UsesElvenSword(Dress);
+        const bool bRiggedWeapon = !bFantasyBow && (CommandFigure == ECommandFigure::None || bOrcChief || bOrcTroll ||
+            bWardenBlade || RegimentFantasyMageFigure(Dress)) && RiggedWeapon && RiggedWeapon->Mesh;
         const bool bSengokuYumi = bRiggedWeapon && Dress == ERegimentHistoricalFigure::SengokuArcher;
         const bool bSengokuGun = bRiggedWeapon && Dress == ERegimentHistoricalFigure::SengokuArquebusier;
         auto* Sashimono = CommandFigure == ECommandFigure::None &&
@@ -11154,7 +11342,8 @@ bool ARegimentBattleField::PresentFrame()
         const bool bUsesShield = !bBareHands && (ShieldStyle.IsSet() || bFallbackShield) && !Unit.archer && !bMusket && !bMountedArchery &&
             CommandFigure == ECommandFigure::None;
         auto* PaintedShield = bUsesShield && ShieldStyle ? Session->AncientShields.Find(*ShieldStyle) : nullptr;
-        const FVector ShieldAt = bMounted ? FVector(17, -30, 106 + RiderHeight) : FVector(26, -24, 104);
+        const FVector ShieldAt = bMounted ? FVector(17, -30, 106 + RiderHeight)
+            : ShieldStyle == ERegimentAncientShield::ElvenLeaf ? FVector(29, -29, 100) : FVector(26, -24, 104);
         const auto* ShieldRegiment = bHasTestudo && PaintedShield && !bMounted &&
             Unit.control == battle::ControlMode::FormationControlled && !Unit.skirmisher && !Unit.skirmisher_returning
             ? battle::FindRegiment(Simulation, Unit.regiment) : nullptr;
@@ -11203,6 +11392,8 @@ bool ARegimentBattleField::PresentFrame()
             }
             const auto Stretch = ProxyPose.GetScale3D();
             const FQuat ProxyRotation = bOrcTroll ? ProxyPose.GetRotation() : Rotation;
+            const FVector ElvenRiderOffset = bMounted
+                ? FVector(MountedTack.Seat.X, 0, RegimentHistoricalSeatOffset(Dress)) : FVector::ZeroVector;
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
                 ? (bPegasusFlying ? Session->FlyingProxies : Session->HistoricalProxies).Find(Dress)
                 : &Session->SarissaProxies[int32(SarissaRank) - 1];
@@ -11227,7 +11418,8 @@ bool ARegimentBattleField::PresentFrame()
             const int32 FirstPart = Session->ProxyBatches[Side].Transforms.Num();
             AddProxyFigure(Session->ProxyBatches[Side], ProxyPose, Unit, CommandFigure,
                 bBakedBody, bShowProxyFace || (ProxyHat && bCoveredProxy),
-                bBareHands || bShowHandProp || bEmptyJavelinHand || bShowRiggedWeapon, bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
+                bBareHands || bShowHandProp || bEmptyJavelinHand || bShowRiggedWeapon || (bWardenBlade && !Unit.dagger_drawn),
+                bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
                 Session->bAncient || Dress >= ERegimentHistoricalFigure::Egyptian, SarissaRank, MountedProfile,
                 bMountedShot ? MountedFirearm : nullptr,
                 ProxyColors[Side], View.Appearance, bPatternedStandard, Stature);
@@ -11272,9 +11464,11 @@ bool ARegimentBattleField::PresentFrame()
             if (bShowHandProp)
             {
                 const bool bBowProp = HandWeapon == battle::RangedWeapon::Bow;
+                const bool bElvenBow = bFantasyBow && bCompleteElvenOutfit;
                 const double SeatX = bMounted ? MountedTack.Seat.X * MountScale : 0.;
                 const bool bSkeletonBow = bBowProp && RegimentSkeletonArcher(Dress);
-                const FVector ProxyGrip = bOrcBow ? RegimentOrcProxyBowGrip * (EraScale * Stature) : FVector(
+                const FVector ProxyGrip = bElvenBow ? (RegimentElvenProxyGrip(true) + ElvenRiderOffset) * (EraScale * Stature) :
+                    bOrcBow ? RegimentOrcProxyBowGrip * (EraScale * Stature) : FVector(
                     (bSkeletonBow ? 20. : 22.) + SeatX, bBowProp ? (bSkeletonBow ? -24. : -29.) : 29.,
                     (bSkeletonBow ? 93. : 92.) + RiderHeight);
                 const FVector Grip = ProxyPose.TransformPosition(ProxyGrip);
@@ -11284,7 +11478,7 @@ bool ARegimentBattleField::PresentFrame()
                 if (bOrcBow)
                     Pitch *= FQuat(FVector::ForwardVector, FMath::DegreesToRadians(RegimentOrcBowCantDegrees));
                 HandProp->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip,
-                    FVector(EraScale * (bBowProp && !bFantasyBow ? RegimentAncientBowScale : 1.)) * Stretch);
+                    FVector(EraScale * (bElvenBow ? Stature : bBowProp && !bFantasyBow ? RegimentAncientBowScale : 1.)) * Stretch);
                 HandProp->Batches[Side].TrackLast(VisualFrame, VisualRoot);
             }
             if (bShowRiggedWeapon)
@@ -11293,9 +11487,12 @@ bool ARegimentBattleField::PresentFrame()
                     bOrcChief ? RegimentOrcProxyAxeGrip * (EraScale * Stature) :
                     bOrcTroll ? FVector(19, 38, 82) * (EraScale * Stature) :
                     Dress == ERegimentHistoricalFigure::ElfSorceress ? FVector(21, 28, 93) * (EraScale * Stature) :
+                    bCompleteElvenOutfit ? (RegimentElvenProxyGrip(false) + ElvenRiderOffset) * (EraScale * Stature) :
                     (bBareHands ? FVector(19, 29, 93) : FVector(21, bSengokuYumi ? -28 : 28, 94)) * Stature);
                 const auto Pitch = Dress == ERegimentHistoricalFigure::ElfSorceress
                     ? FQuat::FindBetweenNormals(FVector::UpVector, RegimentHourglassCarryAxis())
+                    : bElvenSword ? FQuat::FindBetweenNormals(FVector::UpVector, ElvenSwordCarryAxis.GetSafeNormal())
+                    : Dress == ERegimentHistoricalFigure::ElfSpear ? FRotator(15, 0, 0).Quaternion()
                     : bOrcTroll ? FRotator(-27. + 59. * TrollWindup - 111. * TrollImpact,
                         0., -9. - 19. * TrollWindup + 30. * TrollImpact).Quaternion()
                     : FRotator(bSengokuGun ? 8.0 : bSengokuYumi ? -12.0 : -35.0, 0, 0).Quaternion();
@@ -11354,8 +11551,12 @@ bool ARegimentBattleField::PresentFrame()
                         Session->ReleasedSlingGrip = Rig->Evaluate(ThrowPose, ReleasePose).GetLocation();
                     }
                 }
-                const auto Bounds = Asset->GetBounds();
-                View.MeshScale = FMath::Clamp(Height / FMath::Max(1.0, 2.0 * Bounds.BoxExtent.Z), 0.01, 100.0);
+                const bool bHasValidOutfit = HistoricalDress && Rig->IsValid();
+                const bool bElvenPoseDriver = bCompleteElvenOutfit && bHasValidOutfit;
+                const auto Bounds = bElvenPoseDriver && SwordsmanMesh ? SwordsmanMesh->GetBounds() : Asset->GetBounds();
+                // Match the authored elf skeleton across stock meshes with different hat bounds.
+                const double ReferenceHeight = bElvenPoseDriver ? 155.0 : FMath::Max(1.0, 2.0 * Bounds.BoxExtent.Z);
+                View.MeshScale = FMath::Clamp(Height / ReferenceHeight, 0.01, 100.0);
                 View.FeetOffset = (Bounds.BoxExtent.Z - Bounds.Origin.Z) * View.MeshScale;
                 View.Facing = FMath::RadiansToDegrees(double(Unit.pose.yaw));
                 View.LastLocation = Location;
@@ -11370,16 +11571,9 @@ bool ARegimentBattleField::PresentFrame()
                 Figure->SetDefaultCustomPrimitiveDataVector4f(0, FVector4f(Skin.R, Skin.G, Skin.B, 1.f));
                 Figure->SetDefaultCustomPrimitiveDataVector4f(4,
                     FVector4f(View.Appearance.ClothShade, View.Appearance.LeatherShade, 0.f, 0.f));
+                ConfigureStockFigureRender(*Figure, Dress, bHasValidOutfit);
                 Figure->RegisterComponent();
                 Figure->SetComponentTickEnabled(false);
-                if (RegimentSkeletonArcher(Dress) && HistoricalDress && Rig->IsValid())
-                {
-                    // The stock mesh still drives the rig and the visibility of the attached outfit.
-                    Figure->SetRenderInMainPass(false);
-                    Figure->SetRenderInDepthPass(false);
-                    Figure->SetVisibleInRayTracing(false);
-                    Figure->SetCastShadow(false);
-                }
                 View.Figure = Figure;
                 if (Unit.time_skiff && Session->TimeSkiff.Mesh)
                 {
@@ -11523,7 +11717,7 @@ bool ARegimentBattleField::PresentFrame()
                         View.Weapon = NewFigureProp(*this, *Figure, *StaffCylinder, WoodProp);
                         View.Insignia = NewFigureProp(*this, *Figure, *SpearPoint, SteelProp);
                     }
-                    else if (!bAdjutant && !bBareHands)
+                    else if (!bAdjutant && !bBareHands && !bWardenBlade)
                     {
                         if (auto* Sword = UnitRole == Captain ? CaptainWeapon.Get()
                                          : UnitRole == Swordsman ? SwordsmanWeapon.Get() : nullptr)
@@ -11791,7 +11985,8 @@ bool ARegimentBattleField::PresentFrame()
                     (AttackPhase > 0.f || Windup > 0.f);
                 const bool bThrust = bPolearm || bKneelingCarry || (bMusket && !bDagger && !bBow) || (bSengokuGun && !bDagger) ||
                     (!bDagger && bHeldLoose && HandWeapon == battle::RangedWeapon::Javelin) || bShowPilum;
-                const bool bBowPose = bBow && !bHeldLoose && !bSengokuGun && !bGunSwing && !bKneelingCarry;
+                const bool bElvenHorn = Instrument == ERegimentInstrument::ElvenHorn;
+                const bool bBowPose = bBow && !bHeldLoose && !bSengokuGun && !bGunSwing && !bKneelingCarry && !bElvenHorn;
                 FRegimentFigureMotion Pose{ View.StridePhase, Gait, AttackPhase, bBowPose,
                     bMounted, bThrust, bAirborne, bParrying, Windup };
                 Pose.bElfTimeSorceress = Dress == ERegimentHistoricalFigure::ElfSorceress;
@@ -11839,7 +12034,7 @@ bool ARegimentBattleField::PresentFrame()
                     CommandFigure == ECommandFigure::Musician))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
                 auto Grip = Rig->Evaluate(Pose, Figure->BoneSpaceTransforms, View.Anchors.Get());
-                if (HandWeapon == battle::RangedWeapon::Crossbow && !bDagger && (!bRangedSidearm || bShowSidearm))
+                if (!bElvenHorn && HandWeapon == battle::RangedWeapon::Crossbow && !bDagger && (!bRangedSidearm || bShowSidearm))
                     Grip.SetRotation(FRotationMatrix::MakeFromXZ(Rig->GetMeshForward(), FVector::UpVector).ToQuat());
                 Figure->RefreshBoneTransforms();
                 if (CommandFigure == ECommandFigure::Standard && View.Insignia.IsValid())
@@ -11854,14 +12049,19 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 else if (CommandFigure == ECommandFigure::Musician && View.Weapon.IsValid())
                 {
-                    const auto Carry = RegimentMusicians::Carry(Instrument, bMounted);
                     const double Scale = EraScale * Stature / View.MeshScale;
-                    const FQuat MeshAxes(FVector::UpVector, Rig->GetMeshForwardYaw());
-                    FTransform InstrumentPose(MeshAxes * Carry.GetRotation(),
-                        MeshAxes.RotateVector(Carry.GetLocation() * Scale), FVector(Scale));
-                    if (View.Anchors && bAnimateIdle)
-                        InstrumentPose *= View.Anchors->At(ERegimentFigureAnchor::Torso);
-                    View.Weapon->SetRelativeTransform(InstrumentPose);
+                    if (bElvenHorn)
+                        View.Weapon->SetRelativeTransform(ElvenHornGripPose(Grip, Scale));
+                    else
+                    {
+                        const auto Carry = RegimentMusicians::Carry(Instrument, bMounted);
+                        const FQuat MeshAxes(FVector::UpVector, Rig->GetMeshForwardYaw());
+                        FTransform InstrumentPose(MeshAxes * Carry.GetRotation(),
+                            MeshAxes.RotateVector(Carry.GetLocation() * Scale), FVector(Scale));
+                        if (View.Anchors && bAnimateIdle)
+                            InstrumentPose *= View.Anchors->At(ERegimentFigureAnchor::Torso);
+                        View.Weapon->SetRelativeTransform(InstrumentPose);
+                    }
                 }
                 else if (bShowMountedGun)
                 {
@@ -11894,6 +12094,8 @@ bool ARegimentBattleField::PresentFrame()
                         const auto Forward = bGunSwing ? Grip.GetRotation().GetAxisZ() : Rig->GetMeshForward();
                         Grip.SetRotation(FRotationMatrix::MakeFromXZ(Forward, Up).ToQuat());
                     }
+                    if (bElvenSword)
+                        Grip.SetRotation(ElvenSwordGripRotation(Grip.GetRotation(), Rig->GetMeshForward(), Pose));
                     Grip.SetScale3D(FVector(EraScale * Stature / View.MeshScale));
                     View.Weapon->SetRelativeTransform(Grip);
                 }
@@ -11935,7 +12137,7 @@ bool ARegimentBattleField::PresentFrame()
                 else if (bShowSidearm && View.Insignia.IsValid())
                 {
                     const double Scale = !bFantasyBow && bShowMountedBow && HandWeapon == battle::RangedWeapon::Bow
-                        ? RegimentAncientBowScale : 1.0;
+                        ? RegimentAncientBowScale : bFantasyBow && bCompleteElvenOutfit ? Stature : 1.0;
                     Grip.SetScale3D(FVector(Scale * EraScale / View.MeshScale));
                     View.Insignia->SetRelativeTransform(Grip);
                 }
@@ -11949,7 +12151,8 @@ bool ARegimentBattleField::PresentFrame()
                     if (bDagger)
                         Grip.SetScale3D(Grip.GetScale3D() * .42);
                     else if (Pose.bAncientBow)
-                        Grip.SetScale3D(FVector((bFantasyBow ? 1.0 : RegimentAncientBowScale) * EraScale / View.MeshScale));
+                        Grip.SetScale3D(FVector((bFantasyBow ? (bCompleteElvenOutfit ? Stature : 1.0) : RegimentAncientBowScale)
+                            * EraScale / View.MeshScale));
                     Props->SetRelativeTransform(Grip);
                 }
                 View.bPoseInitialized = true;
@@ -12099,9 +12302,14 @@ bool ARegimentBattleField::PresentFrame()
     Session->LightGunCrew.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->TimeSkiff.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->AncientShields)
-        Entry.Value.Present(*this, *GetRootComponent(),
-            Session->ShieldPaint[0] ? Session->ShieldPaint[0].Get() : FactionMaterials[0].Get(),
-            Session->ShieldPaint[1] ? Session->ShieldPaint[1].Get() : FactionMaterials[1].Get());
+    {
+        auto* Blue = Session->ShieldPaint[0] ? Session->ShieldPaint[0].Get() : FactionMaterials[0].Get();
+        auto* Orange = Session->ShieldPaint[1] ? Session->ShieldPaint[1].Get() : FactionMaterials[1].Get();
+        if (Entry.Key == ERegimentAncientShield::ElvenLeaf)
+            Entry.Value.PresentEquipment(*this, *GetRootComponent(), Blue, Orange);
+        else
+            Entry.Value.Present(*this, *GetRootComponent(), Blue, Orange);
+    }
     for (auto& Entry : Session->Instruments)
         Entry.Value.Present(*this, *GetRootComponent(),
             FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
@@ -12131,7 +12339,12 @@ bool ARegimentBattleField::PresentFrame()
     for (auto& Entry : Session->LooseWeapons)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->RiggedWeapons)
-        Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    {
+        if (UsesElvenSword(Entry.Key) || Entry.Key == ERegimentHistoricalFigure::ElfSpear)
+            Entry.Value.PresentEquipment(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+        else
+            Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    }
     for (auto& Banner : Session->SengokuBanners)
         Banner.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     MeasurePhase(Profile.InstanceSubmitMs);

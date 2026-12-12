@@ -134,6 +134,114 @@ bool FRegimentAncientMeshBakeTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElfSurfaceBakeTest, "RegimentBattle.Presentation.ElfSurfaceBake",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElfSurfaceBakeTest::RunTest(const FString&)
+{
+    using M = ERegimentAncientMaterial;
+    using P = ERegimentAncientPrimitive;
+    UMaterialInterface* Basic = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    UMaterialInterface* Surface = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Battle/Materials/M_RegimentElfSurfaces.M_RegimentElfSurfaces"));
+    if (!TestNotNull(TEXT("The shared elven surface material is available"), Surface))
+        return false;
+
+    FRegimentAncientFigure Figure;
+    Figure.bGenerateSimplifiedLod = true;
+    Figure.bFaded = true;
+    int32 PieceIndex = 0;
+    for (const M Material : {M::ElfGold, M::ElfMail, M::ElfCloth, M::ElfSteel})
+    {
+        const FTransform Placement(FQuat::Identity, FVector(0, PieceIndex++ * 60, 0), FVector(18, 30, 40));
+        Figure.Parts.Add({P::Ellipsoid, Material, Placement, ERegimentAncientFeature::None});
+    }
+    int32 PaintSlot = INDEX_NONE;
+    const UStaticMesh* Mesh = MakeRegimentAncientMesh(*GetTransientPackage(), Figure, Basic, PaintSlot);
+    if (!TestNotNull(TEXT("Textured pieces bake into a static mesh"), Mesh))
+        return false;
+    if (TestEqual(TEXT("Four textured surfaces share one material slot"), Mesh->GetStaticMaterials().Num(), 1))
+        TestTrue(TEXT("The mesh references the cooked elven surface material"), Mesh->GetMaterial(0) == Surface);
+
+    const auto* RenderData = Mesh->GetRenderData();
+    if (!RenderData || !TestEqual(TEXT("The textured bake has a simplified LOD"), RenderData->LODResources.Num(), 2))
+        return false;
+    for (const FStaticMeshLODResources& Lod : RenderData->LODResources)
+    {
+        const auto& Buffer = Lod.VertexBuffers.StaticMeshVertexBuffer;
+        // The UE fast builder pads the render buffer to MAX_STATIC_TEXCOORDS.
+        if (!TestTrue(TEXT("Both LODs carry surface UV and profile data"), Buffer.GetNumTexCoords() >= 2u))
+            continue;
+        bool bProfiles[4] = {};
+        bool bProfileMatchesPiece = true;
+        bool bFaded = true;
+        bool bMapped = false;
+        for (uint32 Vertex = 0; Vertex < Buffer.GetNumVertices(); ++Vertex)
+        {
+            const FVector2f Profile = Buffer.GetVertexUV(Vertex, 1);
+            const int32 Index = FMath::RoundToInt(Profile.X);
+            const float Y = Lod.VertexBuffers.PositionVertexBuffer.VertexPosition(Vertex).Y;
+            bProfileMatchesPiece &= Profile.X == FMath::RoundToFloat(Y / 60.f);
+            if (Index >= 0 && Index < UE_ARRAY_COUNT(bProfiles))
+                bProfiles[Index] = true;
+            bFaded &= Profile.Y == 1.f;
+            bMapped |= !Buffer.GetVertexUV(Vertex, 0).IsNearlyZero();
+        }
+        TestTrue(TEXT("Each LOD retains its four surface profiles"), bProfiles[0] && bProfiles[1] && bProfiles[2] && bProfiles[3]);
+        TestTrue(TEXT("Every vertex keeps its piece's surface profile"), bProfileMatchesPiece);
+        TestTrue(TEXT("Both LODs retain the faded palette flag"), bFaded);
+        TestTrue(TEXT("Both LODs have nonzero surface UVs"), bMapped);
+        TestEqual(TEXT("Both LODs batch the surfaces in one section"), Lod.Sections.Num(), 1);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElfCrestUVTest, "RegimentBattle.Presentation.ElfCrestUV",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElfCrestUVTest::RunTest(const FString&)
+{
+    FRegimentAncientFigure Crest;
+    Crest.bGenerateSimplifiedLod = true;
+    Crest.Parts.Add({ERegimentAncientPrimitive::ElfCrest, ERegimentAncientMaterial::ElfSteel,
+        FTransform(FQuat::Identity, FVector::ZeroVector, FVector(10, 4, 30)), ERegimentAncientFeature::None});
+    int32 PaintSlot = INDEX_NONE;
+    const auto* Mesh = MakeRegimentAncientMesh(*GetTransientPackage(), Crest, nullptr, PaintSlot);
+    if (!TestNotNull(TEXT("The swept crest bakes into a textured mesh"), Mesh) || !Mesh->GetRenderData())
+        return false;
+
+    for (const FStaticMeshLODResources& Lod : Mesh->GetRenderData()->LODResources)
+    {
+        const auto& Buffer = Lod.VertexBuffers.StaticMeshVertexBuffer;
+        const auto& Positions = Lod.VertexBuffers.PositionVertexBuffer;
+        // The procedural baker emits three vertex instances per triangle in winding order.
+        float MinSideU = TNumericLimits<float>::Max();
+        float MaxSideU = -TNumericLimits<float>::Max();
+        bool bContinuous = true;
+        for (uint32 I = 0; I + 2 < Buffer.GetNumVertices(); I += 3)
+        {
+            const uint32 J = I + 1;
+            const uint32 K = I + 2;
+            const float Z = Positions.VertexPosition(I).Z;
+            if (Z == Positions.VertexPosition(J).Z && Z == Positions.VertexPosition(K).Z)
+                continue;
+            const FVector2f A = Buffer.GetVertexUV(I, 0);
+            const FVector2f B = Buffer.GetVertexUV(J, 0);
+            const FVector2f C = Buffer.GetVertexUV(K, 0);
+            const float MinU = FMath::Min3(A.X, B.X, C.X);
+            const float MaxU = FMath::Max3(A.X, B.X, C.X);
+            MinSideU = FMath::Min(MinSideU, MinU);
+            MaxSideU = FMath::Max(MaxSideU, MaxU);
+            const float Determinant = (B.X - A.X) * (C.Y - A.Y) - (B.Y - A.Y) * (C.X - A.X);
+            bContinuous &= Determinant > UE_SMALL_NUMBER && MaxU - MinU <= .26f;
+        }
+        TestTrue(TEXT("Swept side UVs preserve orientation and unwrap over the ring seam"), bContinuous);
+        TestTrue(TEXT("The side chart covers a full texture repeat"), FMath::IsNearlyEqual(MaxSideU - MinSideU, 1.f, .01f));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAncientStyleTest, "RegimentBattle.Presentation.AncientFactionStyles",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -1239,6 +1347,77 @@ bool FRegimentRoyalMageDressTest::RunTest(const FString&)
     }
     TestEqual(TEXT("Each royal school has its own style"), Styles.Num(), 5);
     TestEqual(TEXT("Each royal school has its own hat cloth"), Cloth.Num(), 5);
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenKitTest, "RegimentBattle.Presentation.ElvenKit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElvenKitTest::RunTest(const FString&)
+{
+    using S = ERegimentHistoricalFigure;
+    using P = ERegimentAncientPrimitive;
+    using M = ERegimentAncientMaterial;
+    using H = ERegimentAncientShield;
+    constexpr auto Faction = TEXT("elves");
+    constexpr auto Era = TEXT("magical_medieval");
+    battle::UnitSpec Soldier;
+    const S SwordProfile = RegimentHistoricalProfile(TEXT("elf_swords"));
+    int32 MailCount = 0;
+    bool bStable = true;
+    bool bOrdinarySword = true;
+    for (uint64 Id = 1; Id <= 96; ++Id)
+    {
+        Soldier.id = {Id};
+        const auto Dress = RegimentHistoricalStyle(SwordProfile, Faction, Soldier, Era);
+        MailCount += Dress == S::ElfSwordMail;
+        bStable &= Dress == RegimentHistoricalStyle(SwordProfile, Faction, Soldier, Era);
+        bOrdinarySword &= Dress == S::ElfSword || Dress == S::ElfSwordMail;
+    }
+    TestTrue(TEXT("Ordinary swordsmen get a stable mix of plated and mail outfits"),
+        bStable && bOrdinarySword && MailCount > 0 && MailCount < 48);
+    TestTrue(TEXT("Elf sword costume selection leaves the veteran profile intact"),
+        RegimentHistoricalStyle(S::ElfVeteranSword, Faction, Soldier, Era) == S::ElfVeteranSword);
+    TestTrue(TEXT("A foot elf officer wears the warden outfit"),
+        RegimentHistoricalOfficerStyle(Faction, Soldier, Era, true) == S::ElfWarden);
+    TestTrue(TEXT("A foot elf musician uses the plated sword outfit"),
+        RegimentHistoricalOfficerStyle(Faction, Soldier, Era, false) == S::ElfSword);
+    Soldier.troop = battle::UnitTroop::Mounted;
+    const auto Mounted = RegimentHistoricalOfficerStyle(Faction, Soldier, Era, true);
+    TestTrue(TEXT("A mounted elf officer keeps the rider and its mount"),
+        Mounted == S::ElfRider && BuildRegimentHistoricalProxy(Mounted).Count(ERegimentAncientFeature::Horse) == 1);
+    TestFalse(TEXT("Elven spearmen carry no battlefield shield"),
+        RegimentHistoricalShield(S::ElfSpear, ERegimentEraShield::Kite).IsSet());
+    for (const S Dress : {S::ElfSword, S::ElfSwordMail, S::ElfVeteranSword})
+    {
+        TestTrue(TEXT("Every elven sword outfit selects the leaf shield"),
+            RegimentHistoricalShield(Dress, ERegimentEraShield::Kite) == H::ElvenLeaf);
+    }
+    for (const S Dress : {S::ElfSword, S::ElfSwordMail, S::ElfVeteranSword, S::ElfWarden})
+    {
+        const auto Sword = BuildRegimentFantasyWeapon(Dress);
+        TestTrue(TEXT("The elven sword has a slim silver blade and a gold hilt"),
+            Sword.Parts.ContainsByPredicate([](const auto& Piece)
+            {
+                const FVector Size = Piece.Transform.GetScale3D();
+                return Piece.Material == M::ElfSteel && Size.Y <= 6.0 && Size.Z >= 65.0;
+            }) &&
+            Sword.Parts.ContainsByPredicate([](const auto& Piece) { return Piece.Material == M::ElfGold; }));
+    }
+    const auto Spear = BuildRegimentFantasyWeapon(S::ElfSpear);
+    TestTrue(TEXT("Elf spearmen have a full-length weapon with an authored steel point"),
+        Spear.Bounds.GetSize().Z > 210.0 &&
+        Spear.Parts.ContainsByPredicate([](const auto& Piece) { return Piece.Material == M::ElfSteel; }));
+    const auto Shield = BuildRegimentAncientShield(H::ElvenLeaf);
+    const FVector Size = Shield.Bounds.GetSize();
+    TestTrue(TEXT("A continuous elongated gold shell is the largest shield part"),
+        Shield.Parts.ContainsByPredicate([Size](const auto& Piece)
+        {
+            return Piece.Primitive == P::ElfLeafShield && Piece.Material == M::ElfGold &&
+                Piece.Transform.GetScale3D().Z == Size.Z && Size.Z > 2.0 * Size.Y;
+        }));
+    int32 PaintSlot = INDEX_NONE;
+    const auto* Mesh = MakeRegimentAncientMesh(*GetTransientPackage(), Shield, nullptr, PaintSlot);
+    TestTrue(TEXT("Leaf shield builds with no team-paint overlay"), Mesh && PaintSlot == INDEX_NONE);
     return !HasAnyErrors();
 }
 #endif

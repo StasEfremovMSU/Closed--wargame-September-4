@@ -164,7 +164,7 @@ ERegimentInstrument RegimentMusicians::Instrument(FStringView Era, FStringView F
         if (Faction.Equals(TEXT("undead")))
             return E::RomanCornu;
         if (Faction.Equals(TEXT("elves")))
-            return E::ElvenFlute;
+            return bMounted ? E::ElvenFlute : E::ElvenHorn;
         if (Faction.Equals(TEXT("orcs")))
             return bMounted ? E::KettleDrums : E::OrcDrums;
     }
@@ -189,7 +189,7 @@ ERegimentSound RegimentMusicians::Signal(E Instrument)
     case E::Trumpet: case E::StraightTrumpet: return ERegimentSound::Rally;
     case E::RomanCornu: return ERegimentSound::CornuSignal;
     case E::Aulos: return ERegimentSound::AulosSignal;
-    case E::Fife: case E::ElvenFlute: return ERegimentSound::FifeSignal;
+    case E::Fife: case E::ElvenFlute: case E::ElvenHorn: return ERegimentSound::FifeSignal;
     case E::Horagai: case E::WarConch: return ERegimentSound::ConchSignal;
     case E::Carnyx: return ERegimentSound::CarnyxSignal;
     case E::Zurna: return ERegimentSound::ZurnaSignal;
@@ -203,7 +203,7 @@ FText RegimentMusicians::RoleName(E Instrument)
     {
     case E::Drum: case E::OrcDrums: return LOCTEXT("Drummer", "Барабанщик");
     case E::KettleDrums: return LOCTEXT("Kettledrummer", "Литаврист");
-    case E::Horn: return LOCTEXT("HornPlayer", "Горнист");
+    case E::Horn: case E::ElvenHorn: return LOCTEXT("HornPlayer", "Горнист");
     case E::Trumpet: case E::StraightTrumpet: return LOCTEXT("Trumpeter", "Трубач");
     case E::RomanCornu: return LOCTEXT("CornuPlayer", "Горнист с корну");
     case E::Aulos: return LOCTEXT("AulosPlayer", "Музыкант с авлосом");
@@ -237,6 +237,27 @@ FRegimentAncientFigure RegimentMusicians::Build(E Instrument)
         Bell(Figure, {13, 0, 0}, {28, 0, 12}, 25., M::Ivory);
         Add(Figure, P::Ring, M::Bronze, {-20, 0, -6}, {8.5, 8.5, 3.}, FRotator(90, 0, 0));
         break;
+    case E::ElvenHorn:
+    {
+        // The narrow throat passes through the grip. The flare sweeps out past the forearm.
+        const FVector Neck(0, 0, -2);
+        const FVector Heel(6, 2, -15);
+        const FVector Turn(18, 5, -20);
+        const FVector Flare(29, 8, -16);
+        Tube(Figure, {-3, 0, 16}, {0, 0, -4}, 6.5, M::Ivory);
+        Tube(Figure, {-4, 0, 15}, {-5, 0, 20}, 8.5, M::ElfGold, P::Frustum);
+        Tube(Figure, Neck, Heel, 8.5, M::Ivory, P::Frustum);
+        Tube(Figure, Heel, Turn, 12.0, M::Ivory, P::Frustum);
+        Tube(Figure, Turn, Flare, 16.0, M::Ivory, P::Frustum);
+        Tube(Figure, Heel - FVector(1.0, 0, .6), Heel + FVector(1.2, .4, -.4), 10.8, M::ElfGold);
+        const FVector Mouth(39, 11, -7);
+        const FVector Axis = (Mouth - Flare).GetSafeNormal();
+        const FRotator TurnToMouth = FRotationMatrix::MakeFromZ(Axis).Rotator();
+        Tube(Figure, Flare, Mouth - Axis * .4, 25.0, M::ElfGold, P::Frustum);
+        Add(Figure, P::Ring, M::ElfGold, Mouth + Axis, {26, 26, 3.2}, TurnToMouth);
+        Add(Figure, P::Disc, M::Dark, Mouth, {22, 22, .7}, TurnToMouth);
+        break;
+    }
     case E::Trumpet:
         Tube(Figure, {-37, 0, 0}, {19, 0, 0}, 4.7, M::Bronze);
         Tube(Figure, {-42, 0, 0}, {-36, 0, 0}, 8., M::Bronze, P::Frustum);
@@ -335,6 +356,7 @@ FTransform RegimentMusicians::Carry(E Instrument, bool bMounted)
     case E::Carnyx: return FTransform(FRotator(-10, -7, 0), FVector(21, 29, 127));
     case E::Fife: return FTransform(FRotator(-8, 75, 0), FVector(25, 5, 126));
     case E::ElvenFlute: return FTransform(FRotator(-7, 83, 0), FVector(21, 0, 130));
+    case E::ElvenHorn: return FTransform(FRotator(0, 18, 0), RegimentElvenProxyGrip(false));
     case E::Aulos: case E::Zurna:
         return FTransform(FRotator(-34, -6, 8), FVector(33, 5, 126));
     case E::Horagai: case E::WarConch:

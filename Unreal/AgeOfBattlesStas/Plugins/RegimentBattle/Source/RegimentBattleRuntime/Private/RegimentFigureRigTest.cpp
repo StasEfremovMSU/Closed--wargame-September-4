@@ -48,6 +48,24 @@ bool FRegimentStandingFigureTest::RunTest(const FString&)
         TestFalse(TEXT("The torso and its armor move while standing"),
             RestAttachments.At(ERegimentFigureAnchor::Torso).Equals(BreathingAttachments.At(ERegimentFigureAnchor::Torso), .001));
         TestFalse(TEXT("A carried weapon follows the moving grip"), RestGrip.Equals(BreathingGrip, .01));
+
+        using A = ERegimentFigureAnchor;
+        Motion.GaitWeight = .65f;
+        Motion.StridePhase = .75f;
+        const auto Grip = Rig.Evaluate(Motion, Breathing, &BreathingAttachments);
+        const auto VerifyAnchor = [&](A Anchor, const TCHAR* Bone)
+        {
+            const auto Bind = ComponentPose(Skeleton.GetRefBonePose(), Bone);
+            const auto Attached = Bind * BreathingAttachments.At(Anchor);
+            TestTrue(Bone, Attached.Equals(ComponentPose(Breathing, Bone), .001));
+            return Attached.GetLocation();
+        };
+        const FVector LeftHand = VerifyAnchor(A::LeftHand, TEXT("hand_L"));
+        const FVector RightHand = VerifyAnchor(A::RightHand, TEXT("hand_R"));
+        VerifyAnchor(A::LeftFoot, TEXT("foot_L"));
+        VerifyAnchor(A::RightFoot, TEXT("foot_R"));
+        TestTrue(TEXT("The carried prop starts at the animated hand anchor"),
+            Grip.GetLocation().Equals(Motion.bArcher ? LeftHand : RightHand, .001));
     }
     return !HasAnyErrors();
 }
@@ -936,6 +954,69 @@ bool FRegimentTrollClubStrikeTest::RunTest(const FString&)
     TestTrue(TEXT("Left and right diagonal impacts point across opposite sides"),
         (Contacts[0].GetRotation().GetAxisZ() | Right) < -.16 &&
         (Contacts[2].GetRotation().GetAxisZ() | Right) > .16);
+    return !HasAnyErrors();
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenDressAnchorsTest, "RegimentBattle.Graphics.ElvenDressAnchors",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentElvenDressAnchorsTest::RunTest(const FString&)
+{
+    using A = ERegimentFigureAnchor;
+    using F = ERegimentAncientFeature;
+    using M = ERegimentAncientMaterial;
+    using S = ERegimentHistoricalFigure;
+    for (const auto Style : {S::ElfSword, S::ElfSwordMail, S::ElfSpear, S::ElfHalberd, S::ElfVeteranSword,
+            S::ElfVeteranHalberd, S::ElfWarden, S::ElfBow, S::ElfVeteranBow, S::ElfRider, S::ElfBowRider})
+    {
+        const auto Near = BuildRegimentHistoricalDress(Style);
+        const auto Head = RegimentHistoricalDressSegment(Near, A::Head);
+        const auto Far = BuildRegimentHistoricalProxy(Style);
+        TestTrue(TEXT("The authored head replaces the stock head"), RegimentHistoricalHasCustomFace(Style));
+        TestTrue(TEXT("An open face and the base of its neck stay on the head anchor"), Head.Parts.ContainsByPredicate(
+            [](const FRegimentAncientPart& Piece)
+            {
+                return Piece.Material == M::Skin && Piece.Transform.GetLocation().Z < 134.;
+            }) && Head.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)
+            {
+                return Piece.Material == M::Skin && Piece.Transform.GetLocation().Z > 140. &&
+                    Piece.Transform.GetScale3D().Z > 22.;
+            }));
+        const bool bFootArcher = Style == S::ElfBow || Style == S::ElfVeteranBow;
+        if (bFootArcher)
+        {
+            TestEqual(TEXT("Bareheaded archers have two close-set ears"), Head.Count(F::Ear), 2);
+            TestFalse(TEXT("Archer ear tips stay close to the head"), Head.Parts.ContainsByPredicate(
+                [](const FRegimentAncientPart& Piece)
+                {
+                    if (Piece.Feature != F::Ear)
+                        return false;
+                    const auto Bounds = FBox(FVector(-.5), FVector(.5)).TransformBy(Piece.Transform);
+                    return Bounds.Min.Y < -17.5 || Bounds.Max.Y > 17.5;
+                }));
+            TestEqual(TEXT("The distant foot archer retains a quiver"), Far.Count(F::Quiver), 1);
+        }
+        for (const auto Anchor : {A::LeftShin, A::RightShin})
+        {
+            const auto Segment = RegimentHistoricalDressSegment(Near, Anchor);
+            TestEqual(TEXT("Metal greaves move with each shin and leave foot archers in leather"),
+                Segment.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)
+                {
+                    return Piece.Material == M::Bronze;
+                }), !bFootArcher);
+        }
+        for (const auto Anchor : {A::LeftHand, A::RightHand})
+        {
+            const auto Segment = RegimentHistoricalDressSegment(Near, Anchor);
+            TestTrue(TEXT("A dressed hand follows each actual grip"), Segment.Parts.ContainsByPredicate(
+                [](const FRegimentAncientPart& Piece) { return Piece.Material == M::Skin; }));
+        }
+        for (const auto Anchor : {A::LeftFoot, A::RightFoot})
+        {
+            const auto Segment = RegimentHistoricalDressSegment(Near, Anchor);
+            TestTrue(TEXT("Each articulated boot reaches the standing contact plane"),
+                Segment.Bounds.IsValid && FMath::Abs(Segment.Bounds.Min.Z) < .5);
+        }
+    }
     return !HasAnyErrors();
 }
 #endif

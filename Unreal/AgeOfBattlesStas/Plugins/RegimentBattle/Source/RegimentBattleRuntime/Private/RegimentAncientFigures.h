@@ -19,18 +19,24 @@ namespace battle { enum class BattlePlatform : uint8; enum class RangedWeapon : 
 enum class ERegimentEraVisual : uint8;
 enum class ERegimentEraShield : uint8;
 
-enum class ERegimentAncientPrimitive : uint8 { Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring, BatMembrane };
+enum class ERegimentAncientPrimitive : uint8
+{
+    Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring, BatMembrane,
+    ElfFace, ElfHair, ElfTunic, ElfSkirt, ElfCuirass, ElfHelm, ElfCrest, ElfPanel, ElfCape, ElfBow, ElfLeafShield,
+    ElfBlade
+};
 enum class ERegimentAncientMaterial : uint8
 {
     Paint, Bronze, Wood, Leather, Ivory, Hide, Dark, Skin, Iron, Linen, Scarlet, Green, Navy, Tartan,
-    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, OrcSkin, ZombieSkin, RoyalAzure, RoyalViolet, Seafoam, SunYellow, Count
+    TartanStripe, Ochre, GreyWool, Wicker, Bay, Chestnut, Dapple, Hemp, OrcSkin, ZombieSkin, RoyalAzure, RoyalViolet, Seafoam, SunYellow,
+    ElfGold, ElfMail, ElfCloth, ElfSteel, Count
 };
 enum class ERegimentAncientFeature : uint8
 {
     None, Driver, TowerCrew, EngineCrew, Ear, Tusk, Horse, Scythe, ThrowingArm, BowArm,
     Quiver, Greatcoat, Kilt, SlingPouch, Kabuto, Jingasa, Sode, Lamellar, Sashimono, Matchlock,
     WheelRim, WheelSpoke, MuzzleLip, DispatchSatchel, CrewSpear, Reins, BreastStrap,
-    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead, OffhandEquipment, ServiceTool
+    TorsionBundle, Winch, LaunchPoint, HorseNeck, HorseHead, OffhandEquipment, ServiceTool, ElvenFineDetail
 };
 enum class ERegimentAncientShield : uint8
 {
@@ -67,7 +73,8 @@ enum class ERegimentHistoricalFigure : uint8
     CrownNatureMage, CrownAirMage, CrownWaterMage, CrownIllusionMage, CrownThunderMage, CrownAbsoluteMage,
     ElfSorceress,
     BerserkerDualSwords, BerserkerSwordShield, BerserkerDualAxes, BerserkerAxeShield, BerserkerGreatsword,
-    RoyalArtilleryCrew, GraveArtilleryCrew, OrcArtilleryCrew, ElfArtilleryCrew, GraveMountedNecromancer
+    RoyalArtilleryCrew, GraveArtilleryCrew, OrcArtilleryCrew, ElfArtilleryCrew, GraveMountedNecromancer,
+    ElfSwordMail
 };
 
 struct FRegimentAncientPart
