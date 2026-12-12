@@ -16,6 +16,15 @@ inline constexpr float CatapultMinimumRangeM = 10.f;
 inline constexpr float BaseProjectileRange(const WeaponSpec &weapon) {
     return weapon.range * ProjectileRangeScale;
 }
+inline bool IsAirbornePegasus(const World &world, const UnitState &unit) {
+    if (unit.pose.position.z <= 0.f || unit.troop != UnitTroop::Mounted)
+        return false;
+    const auto *regiment = FindRegiment(world, unit.regiment);
+    return regiment && regiment->flight_capable;
+}
+inline bool ArtilleryCanTarget(const World &world, const UnitState &source, const UnitState &target) {
+    return !IsSiegeEngine(source.platform) || !IsAirbornePegasus(world, target);
+}
 float BaseProjectileRange(const UnitSpec &);
 float ProjectileDistance(Vec3 from, Vec3 to);
 float ProjectileRange(const World &, const UnitState &, Vec3 target, FireDiscipline = FireDiscipline::AtWill);

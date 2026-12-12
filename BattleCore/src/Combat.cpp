@@ -350,6 +350,8 @@ float FiringSectorYaw(const World &world, const UnitState &shooter, const Regime
 }
 
 ManualFieldGunStatus FieldGunTargetGeometry(const World &world, const UnitState &gun, const UnitState &target) {
+    if (!ArtilleryCanTarget(world, gun, target))
+        return ManualFieldGunStatus::NoTarget;
     const auto delta = Ground(target.pose.position) - Ground(gun.pose.position);
     const float distance = Length(delta);
     if (!(distance <= ProjectileRange(world, gun, target.pose.position)))
@@ -506,10 +508,11 @@ constexpr float SmokeAccuracy = .55f;
 
 float RangedHitChance(const World &world, const UnitState &shooter, const UnitState &target,
                       const RangedAim &aim, float distance, float range, bool aimed_fire) {
-    if (shooter.archer_skill <= 0.f)
+    if (shooter.archer_skill <= 0.f || !ArtilleryCanTarget(world, shooter, target))
         return 0.f;
     const auto spell_mods = MagicModifiers(world, shooter.regiment, shooter.id);
-    const auto protection = MagicModifiers(world, target.regiment, target.id).ranged_defense;
+    const int protection = MagicModifiers(world, target.regiment, target.id).ranged_defense +
+        (IsAirbornePegasus(world, target) ? 2 : 0);
     if (shooter.d20 && target.d20 && 20 + shooter.d20->attack_bonus + spell_mods.attack <
         target.d20->defense + MagicDefense(world, target.regiment, target.id) + protection)
         return 0.f;
@@ -864,7 +867,7 @@ class TacticalArchery {
 
     bool SelectableTarget(const UnitState &shooter, const UnitState &target, int32_t team,
                           bool explicit_screen = false) const {
-        if (!target.alive || teams_[UnitIndex(target)] == team ||
+        if (!target.alive || teams_[UnitIndex(target)] == team || !ArtilleryCanTarget(world_, shooter, target) ||
             IsTimeSuspended(world_, target.regiment, target.id))
             return false;
         if (target.skirmisher && !explicit_screen && !shooter.skirmisher && !IsSiegeEngine(shooter.platform) &&
@@ -1034,7 +1037,7 @@ class TacticalArchery {
         };
         for (const auto index : candidates_) {
             const auto &unit = world_.units[index];
-            if (unit.id != shooter.id)
+            if (unit.id != shooter.id && ArtilleryCanTarget(world_, shooter, unit))
                 add_intersection(index, unit.pose.position, BodyRadius(unit));
         }
         for (size_t i = 0; i < world_.regiments.size(); ++i) {
@@ -2395,22 +2398,49 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
              u->dragon_body_wound_limit ? "fallen dragon landed" : "fallen Pegasus landed");
 }
 
-void ApplyMagicLethalHit(World &w, UnitId source, UnitState &victim) {
-    if (w.outcome == BattleOutcome::Running && IsTimeSuspended(w, victim.regiment, victim.id))
+float MonsterWoundDamage(const World &w, const UnitState &victim) {
+    const auto initial = std::ranges::lower_bound(w.scenario.units, victim.id, {}, &UnitSpec::id);
+    const float full_health = initial != w.scenario.units.end() && initial->id == victim.id ? initial->health : victim.health;
+    // Trolls die after two body wounds. Siege lizards use the same health conversion.
+    return .5f * full_health;
+}
+
+static void ApplyMagicHit(World &w, UnitId source, UnitState &victim, bool wound_only) {
+    if (!victim.alive || (w.outcome == BattleOutcome::Running && IsTimeSuspended(w, victim.regiment, victim.id)))
         return;
     const EventId cause{w.next_event_id};
+    const auto wound = RecordDragonWound(w, victim, cause);
     std::string reason = "spell hit";
-    if (victim.alive)
-        AppendDragonWound(reason, RecordDragonWound(w, victim, cause));
-    Emit(w, EventKind::Hit, source, victim.id, victim.regiment, victim.health, std::move(reason));
-    victim.health = 0.f;
+    AppendDragonWound(reason, wound);
+    float amount = victim.health;
+    if (wound_only && !wound.lethal) {
+        const auto kind = EffectiveMonsterKind(victim);
+        if (kind == MonsterKind::Dragon)
+            amount = 0.f;
+        else if (kind != MonsterKind::None)
+            amount = std::min(amount, MonsterWoundDamage(w, victim));
+        if (victim.time_returned && kind == MonsterKind::Dragon)
+            amount = victim.health;
+    }
+    Emit(w, EventKind::Hit, source, victim.id, victim.regiment, amount, std::move(reason));
+    victim.health -= amount;
     auto *regiment = FindRegiment(w, victim.regiment);
     if (regiment)
         regiment->last_damage_tick = w.tick + 1;
+    if (victim.health > 0.f)
+        return;
     ApplyCombatCasualty(w, &victim, regiment, source, cause, AttackAspect::Front, false);
     if (regiment && !regiment->units.empty() && !w.scenario.rules.regiment_tactics)
         CloseCasualtyGaps(w, *regiment);
     UpdateBattleOutcome(w);
+}
+
+void ApplyMagicLethalHit(World &w, UnitId source, UnitState &victim) {
+    ApplyMagicHit(w, source, victim, false);
+}
+
+void ApplyMagicWound(World &w, UnitId source, UnitState &victim) {
+    ApplyMagicHit(w, source, victim, true);
 }
 
 void CommitCombatEvents(World &w, std::span<const BattleEvent> launches) {
@@ -2457,7 +2487,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             w.siege_towers[e.siege_tower - 1].remaining_hits &&
             IsFortressBallista(w, *u, FindRegiment(w, u->regiment)) &&
             *e.aim_point == SiegeTowerAimPoint(w.siege_towers[e.siege_tower - 1]);
-        if (!u || !u->alive || (!t && !area_fire && !structure_fire && !tower_fire))
+        if (!u || !u->alive || (!t && !area_fire && !structure_fire && !tower_fire) ||
+            (e.projectile && t && !ArtilleryCanTarget(w, *u, *t)))
             continue;
         const auto spell_mods = MagicModifiers(w,u->regiment,u->id);
         if (spell_mods.flags & (e.projectile ? 2 : 1))
@@ -2602,7 +2633,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 const auto attacker = MagicModifiers(w, source->regiment, source->id);
                 if (second_roll + source->d20->attack_bonus + attacker.attack <
                     target.d20->defense + MagicDefense(w, target.regiment, target.id) +
-                    (ranged ? defender.ranged_defense : 0))
+                    (ranged ? defender.ranged_defense + (IsAirbornePegasus(w, target) ? 2 : 0) : 0))
                     return;
             } else if (second_roll > 10)
                 return;
@@ -2611,14 +2642,21 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             const auto attacker = MagicModifiers(w,source->regiment,source->id);
             if ((attacker.flags & 4096) && DeterministicD20(w.seed,w.tick,target.id,attack.id.value) >
                 std::clamp((target.d20 ? target.d20->magic_resistance : 10) + defender.resistance - 3,0,20))
-                amount = std::max(amount,target.health);
+                amount = std::max(amount, target.dragon_body_wound_limit ? .0001f :
+                    EffectiveMonsterKind(target) != MonsterKind::None ? MonsterWoundDamage(w, target) : target.health);
             if ((defender.flags & 8192) &&
                 DeterministicD20(w.seed,w.tick,source->id,attack.id.value ^ 0x56454E4FULL) >
                     std::clamp((source->d20 ? source->d20->magic_resistance : 10) + attacker.resistance - 1,0,20)) {
                 auto &counter = damage[source->id.value];
-                if (counter.amount < source->health && source->dragon_body_wound_limit)
-                    RecordDragonWound(w, *FindUnit(w, source->id), attack.id);
-                counter.amount += source->health;
+                if (counter.amount < source->health) {
+                    if (source->dragon_body_wound_limit) {
+                        if (RecordDragonWound(w, *FindUnit(w, source->id), attack.id).lethal)
+                            counter.amount = source->health;
+                    } else {
+                        counter.amount += EffectiveMonsterKind(*source) != MonsterKind::None
+                            ? MonsterWoundDamage(w, *source) : source->health;
+                    }
+                }
                 counter.source = target.id;
                 counter.cause = attack.id;
             }
@@ -2730,7 +2768,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             }
             continue;
         }
-        bool hit = a.hit && t && t->alive && s;
+        bool hit = a.hit && t && t->alive && s && (!a.projectile || ArtilleryCanTarget(w, *s, *t));
         if (hit && a.officer_arrow) {
             const Vec3 aim = a.officer_arrow->aim;
             const Vec3 feet = t->pose.position;
@@ -2868,7 +2906,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             MagicModifiers(w, foe->regiment, foe->id).resistance;
         if (DeterministicD20(w.seed, w.tick, id, counter.cause.value ^ 0x4649524541524Dull) >
             std::clamp(resistance, 0, 20))
-            ApplyMagicLethalHit(w, counter.armored, *foe);
+            ApplyMagicWound(w, counter.armored, *foe);
     }
     if (contact)
         contact->ApplyShoves(w);

@@ -184,7 +184,7 @@ Result<World> Restore(const Snapshot &s) {
         const int64_t mana_floor = time_mage ? -int64_t(officer->time_mana_crystals) :
                                    -int64_t(w.tick / MagicCycleTicks(w)) - 3;
         const auto mana_ceiling = time_mage ? 0 : INT32_MAX;
-        if (initial == w.scenario.units.end() || initial->id != u.id || !std::isfinite(u.health) ||
+        if (initial == w.scenario.units.end() || initial->id != u.id || u.monster_kind != initial->monster_kind || !std::isfinite(u.health) ||
             (u.fallen_magic_tick && (u.alive || !u.raiseable_skeleton || u.fallen_magic_tick > w.tick)) ||
             u.magic_mana_adjustment < (u.shaman_mana_spent_cycle ? -ShamanManaPerCycle : mana_floor) ||
             u.magic_mana_adjustment > mana_ceiling ||
@@ -729,6 +729,10 @@ struct Hash {
         if (u.dragon_body_wound_limit) {
             text("dragon wound limit");
             n(u.dragon_body_wound_limit);
+        }
+        if (u.monster_kind != MonsterKind::None) {
+            text("monster kind");
+            n(uint8_t(u.monster_kind));
         }
         if (u.raiseable_skeleton)
             text("raiseable skeleton");

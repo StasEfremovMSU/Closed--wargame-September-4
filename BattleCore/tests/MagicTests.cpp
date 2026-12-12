@@ -1961,3 +1961,103 @@ TEST_CASE("combat.magic_water_counters_accept_paid_threshold_increases") {
     CHECK(solo.power == 2);
     CHECK(solo.mana_cost == 3);
 }
+
+TEST_CASE("combat.magic tagged solitary monster takes distinct fire wounds and ordinary artillery dies once") {
+    for (const auto kind : {MonsterKind::Troll, MonsterKind::SiegeLizard, MonsterKind::Dragon, MonsterKind::None}) {
+        CAPTURE(kind);
+        auto scenario = test::Duel();
+        scenario.regiments[1].autonomous_single_figure = true;
+        auto &target = scenario.units[1];
+        target.monster_kind = kind;
+        target.health = 40.f;
+        target.d20 = D20Profile{.magic_resistance = 0};
+        if (kind == MonsterKind::Dragon) {
+            scenario.regiments[1].flight_capable = true;
+            target.dragon_body_wound_limit = 4;
+        } else if (kind != MonsterKind::Troll) {
+            target.platform = BattlePlatform::Catapult;
+            target.archer = true;
+            target.weapon.range = 30.f;
+        }
+        scenario.officers.push_back({.id = {1}, .unit = {1}, .magic_school = MagicSchool::Fire});
+        auto built = CreateWorld(scenario, 42);
+        REQUIRE(built);
+        auto &world = built.value;
+        REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+        Command cast{};
+        cast.kind = CommandKind::CastSpell;
+        cast.unit = {1};
+        cast.regiment = {2};
+        cast.spell = SpellKind::FireBolt;
+        auto &victim = *FindUnit(world, {2});
+        const auto snapshot = nlohmann::json(Capture(world)).get<Snapshot>();
+        CHECK(FindUnit(snapshot.state, {2})->monster_kind == kind);
+        REQUIRE(Restore(snapshot));
+        if (kind != MonsterKind::None) {
+            cast.target = {2};
+            CHECK(CanTargetSpell(world, cast));
+            cast.target = {};
+        }
+        constexpr uint64_t wound_salt = 0x445241474F4Eull;
+        while (DeterministicD20(world.seed, world.tick, {2}, wound_salt ^ world.next_event_id) != 11)
+            ++world.next_event_id;
+        world.magic_casts.push_back({.caster = {1}, .target = {2}, .spell = SpellKind::FireBolt, .due_tick = 1});
+        ResolveMagicCasts(world);
+        switch (kind) {
+        case MonsterKind::None: CHECK_FALSE(victim.alive); break;
+        case MonsterKind::Dragon:
+            CHECK(victim.alive);
+            CHECK(victim.dragon_wounds.forelegs == 1);
+            break;
+        default: CHECK(victim.health == 20.f); break;
+        }
+    }
+}
+
+TEST_CASE("combat.magic fire strikes hit a monster repeatedly through either target picker") {
+    for (const auto spell : {SpellKind::FireBolt, SpellKind::FireRing}) {
+        for (const bool circle : {false, true}) {
+            for (const bool selected : {false, true}) {
+                CAPTURE(spell);
+                CAPTURE(circle);
+                CAPTURE(selected);
+                auto scenario = test::Duel();
+                scenario.officers.push_back({.id = {1}, .unit = {1}, .magic_school = MagicSchool::Fire});
+                scenario.regiments[1].flight_capable = scenario.regiments[1].autonomous_single_figure = true;
+                auto &target = scenario.units[1];
+                target.monster_kind = MonsterKind::Dragon;
+                target.dragon_body_wound_limit = 4;
+                target.health = 60.f;
+                target.d20 = D20Profile{.magic_resistance = 0};
+                auto built = CreateWorld(scenario, 2);
+                REQUIRE(built);
+                auto &world = built.value;
+                REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+                // Pick a sequence with low torso rolls and no fatal head strike.
+                constexpr uint64_t wound_salt = 0x445241474F4Eull;
+                while (true) {
+                    unsigned torso = 0;
+                    bool head = false;
+                    for (unsigned attempt = 0; attempt < 5; ++attempt) {
+                        const auto roll = DeterministicD20(world.seed, world.tick, {2}, wound_salt ^ (world.next_event_id + attempt));
+                        head |= roll == 1;
+                        torso += roll < 11;
+                    }
+                    if (!head && torso <= 1)
+                        break;
+                    ++world.seed;
+                }
+                world.magic_casts.push_back({.caster = {1}, .target = {2}, .spell = spell, .due_tick = 1,
+                    .selected_unit = selected ? UnitId{2} : UnitId{},
+                    .circle = circle ? SpellCircle::Power : SpellCircle::None,
+                    .circle_origin = FindUnit(world, {1})->pose.position});
+                ResolveMagicCasts(world);
+                REQUIRE(FindUnit(world, {2})->alive);
+                const auto hits = std::ranges::count_if(world.events, [](const BattleEvent &event) {
+                    return event.kind == EventKind::Hit && event.target == UnitId{2};
+                });
+                CHECK(hits == (spell == SpellKind::FireBolt ? (circle ? 2 : 1) : (circle ? 5 : 3)));
+            }
+        }
+    }
+}

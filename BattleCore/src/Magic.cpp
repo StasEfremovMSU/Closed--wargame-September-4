@@ -641,6 +641,20 @@ bool SpellCanTargetHero(SpellKind spell) {
     }
 }
 
+bool SpellCanTargetMonster(SpellKind spell) {
+    const auto *book = FindBookSpell(spell);
+    if (!book || SpellExcludesMonsters(spell))
+        return false;
+    switch (spell) {
+    case SpellKind::BookTimeWinds: case SpellKind::BookTimeReturn:
+    case SpellKind::BookWolfWildChase: case SpellKind::BookTigerFlamingArrows: case SpellKind::BookTigerCatEyes:
+    case SpellKind::BookAurochsMight: case SpellKind::BookAurochsRegeneration: case SpellKind::BookAurochsGraniteArmor:
+        return true;
+    default:
+        return !HeroTarget(book->spec.target) && (SpellCanTargetHero(spell) || book->action == BookAction::SingleHit);
+    }
+}
+
 bool HasSpellSchool(const World &w, UnitId caster, SpellKind spell) {
     const auto *spec = FindSpellSpec(spell);
     const auto school = CasterSchool(w, caster);
@@ -1008,7 +1022,7 @@ void UpdateMagicEffects(World &w) {
                 for (auto &victim : w.units) {
                     if (victim.id == puppet->id || !victim.alive || UnitTeam(w,victim) != UnitTeam(w,*puppet) ||
                         Distance(puppet->pose.position,victim.pose.position) > puppet->weapon.range) continue;
-                    if (PassesD20Attack(w,*puppet,victim)) ApplyMagicLethalHit(w,puppet->id,victim);
+                    if (PassesD20Attack(w,*puppet,victim)) ApplyMagicWound(w,puppet->id,victim);
                     break;
                 }
         }
@@ -1115,7 +1129,7 @@ bool IsInTimeCorridor(const World &w, RegimentId regiment) {
 }
 
 bool IsTimeReturnTarget(const World &w, const UnitState &unit) {
-    if (unit.alive || unit.time_returned || (!unit.dragon_body_wound_limit && !IsHero(w, unit)))
+    if (unit.alive || unit.time_returned || (EffectiveMonsterKind(unit) == MonsterKind::None && !IsHero(w, unit)))
         return false;
     const auto *regiment = FindRegiment(w, unit.regiment);
     return !regiment || !regiment->wall_detachment;
@@ -1177,6 +1191,9 @@ void CheckFireWallCrossing(World &w, UnitState &unit, Vec3 previous) {
 
 bool IsTransformedWolf(const World &w, const MagicEffectState &effect, RegimentId regiment, UnitId unit) {
     if (effect.target != regiment || !unit) return false;
+    const auto *figure = FindUnit(w, unit);
+    if (!figure || EffectiveMonsterKind(*figure) != MonsterKind::None)
+        return false;
     const auto *r = FindRegiment(w,regiment);
     if (!r) return false;
     const size_t count = effect.result < 0 ? 4 : effect.result > 0 ? 5 : 3;

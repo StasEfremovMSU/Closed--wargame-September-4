@@ -169,7 +169,7 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
         if (friendly)
             return 0.f;
         if (command.spell == SpellKind::BookGraveWingedDemon) {
-            if (hero && (IsHero(w, *hero) || EffectiveRangedAttack(w, *hero)))
+            if (hero && (IsHero(w, *hero) || EffectiveMonsterKind(*hero) != MonsterKind::None || EffectiveRangedAttack(w, *hero)))
                 return 120.f;
             return 100.f;
         }
@@ -303,7 +303,7 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
         if (const auto *unit = FindUnit(w, officer.unit))
             add_hero(*unit);
     for (const auto &unit : w.units)
-        if (IsElephant(unit.platform))
+        if (IsElephant(unit.platform) || EffectiveMonsterKind(unit) != MonsterKind::None)
             add_hero(unit);
     std::ranges::sort(heroes, {}, &UnitState::id);
     heroes.erase(std::unique(heroes.begin(), heroes.end()), heroes.end());

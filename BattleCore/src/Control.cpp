@@ -632,7 +632,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
             return Status::Ok;
         }
         auto *t = FindUnit(w, c.target);
-        if (!t || !t->alive ||
+        if (!t || !t->alive || !ArtilleryCanTarget(w, *u, *t) ||
             UnitTeam(w, *t) == UnitTeam(w, *u))
             return Status::NotFound;
         u->attack_target = c.target;
