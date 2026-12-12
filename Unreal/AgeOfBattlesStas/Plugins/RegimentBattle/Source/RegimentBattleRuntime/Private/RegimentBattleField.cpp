@@ -10291,7 +10291,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     const auto PreviousSignalWarning = MoveTemp(OfficerHudState.SignalWarning);
     OfficerHudState.SignalStatus = OfficerHudState.SignalWarning = OfficerHudState.SignalSupport = FText::GetEmpty();
     OfficerHudState.bTemporaryCommand = false;
-    if (Regiment && World.scenario.rules.local_player_signals)
+    if (OfficerHudState.bCanCommand && World.scenario.rules.local_player_signals)
     {
         const auto Signal = battle::AssessLocalSignal(World, Unit->id, Regiment->id);
         OfficerHudState.bTemporaryCommand = Signal.temporary_command;
@@ -10325,7 +10325,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             &Session->PlayerOrderJournal)
         : FRegimentOrderPresentation{};
     OfficerHudState.ContextHint = ERegimentContextHint::None;
-    const bool bCanSuggest = Regiment && !Regiment->wall_detachment && RegimentOfficerSettings().ShowContextHints() &&
+    const bool bCanSuggest = OfficerHudState.bCanCommand && !Regiment->wall_detachment &&
+        RegimentOfficerSettings().ShowContextHints() &&
         OfficerHudState.CommandTier == 1 && !OfficerHudState.bPlanning && !Regiment->panic &&
         !Regiment->melee_engaged && !Regiment->following_officer && !IsSelectedArtillery(World, Regiment) &&
         (!Mission || Mission->GetPreset().Tutorial == ERegimentTutorial::None) &&
