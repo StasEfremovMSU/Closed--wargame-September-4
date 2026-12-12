@@ -11,6 +11,11 @@ namespace RegimentAreaSpells
 {
 enum class ELayer : uint8 { Storm, Snow, Flame, Smoke, Embers, Leaves, Pollen, Count };
 
+inline bool IsBlizzardBackfire(const battle::MagicEffectState& Effect)
+{
+    return Effect.spell == battle::SpellKind::BookWolfBlizzard && Effect.result < 0 && bool(Effect.unit);
+}
+
 constexpr bool UsesAreaPresentation(battle::SpellKind Spell)
 {
     using battle::SpellKind;
@@ -139,19 +144,19 @@ public:
         if (bRunning)
         {
             int32 Blizzards = 0, Walls = 0;
-            const auto IsLive = [&](const battle::MagicEffectState& Effect)
+            const auto IsLiveArea = [&](const battle::MagicEffectState& Effect)
             {
-                return !Effect.expires_tick || World.tick < Effect.expires_tick;
+                return !IsBlizzardBackfire(Effect) && (!Effect.expires_tick || World.tick < Effect.expires_tick);
             };
             for (const auto& Effect : World.magic_effects)
-                if (IsLive(Effect))
+                if (IsLiveArea(Effect))
                 {
                     Blizzards += Effect.spell == battle::SpellKind::BookWolfBlizzard;
                     Walls += Effect.spell == battle::SpellKind::BookFireWall;
                 }
             for (const auto& Effect : World.magic_effects)
             {
-                if (!IsLive(Effect))
+                if (!IsLiveArea(Effect))
                     continue;
                 switch (Effect.spell)
                 {

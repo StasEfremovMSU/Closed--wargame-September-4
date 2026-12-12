@@ -347,6 +347,12 @@ bool FRegimentMissionScenarioTest::RunTest(const FString& Parameters)
     const auto* MountedOnly = battle::FindRegiment(MountedOnlyWorld.value, {1});
     TestEqual(TEXT("Command staff ride in a wholly mounted regiment"), int32(MountedOnly->units.size()), 18);
     TestTrue(TEXT("A wholly mounted regiment marches faster"), MountedOnly->speed > 5.f);
+    TestTrue(TEXT("Ordinary horses get at least 1.8 m between riders in battle"),
+        MountedOnly->formation.spacing_m >= 1.8f);
+    const auto MountedOpening = MakeMissionOpening(MountedOnlyRoster, battle::MarchTerrain::River);
+    const auto MarchHorse = std::ranges::find(MountedOpening, battle::RegimentId{1}, &battle::MarchRegiment::id);
+    TestTrue(TEXT("The same spacing applies on the march"), MarchHorse != MountedOpening.end() &&
+        MarchHorse->formation.spacing_m >= 1.8f);
     const auto HasMountedUnit = [&](battle::UnitId Id)
     {
         const auto* Unit = battle::FindUnit(MountedOnlyWorld.value, Id);
@@ -355,6 +361,10 @@ bool FRegimentMissionScenarioTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("No dismounted member slows the mounted regiment"),
         std::all_of(MountedOnly->units.begin(), MountedOnly->units.end(), HasMountedUnit));
     CheckRallyStations(MountedOnlyWorld.value);
+    const auto OpenFieldOpening = MakeMissionOpening(MountedOnlyRoster, battle::MarchTerrain::OpenField);
+    const auto OpenFieldHorse = std::ranges::find(OpenFieldOpening, battle::RegimentId{2}, &battle::MarchRegiment::id);
+    TestTrue(TEXT("A large open-field cavalry regiment keeps more than five files"),
+        OpenFieldHorse != OpenFieldOpening.end() && OpenFieldHorse->formation.columns > 5);
     const auto* MaximumMounted = battle::FindRegiment(MountedOnlyWorld.value, {2});
     TestTrue(TEXT("Maximum mounted strength fits the river crossings"),
         battle::Footprint(*MaximumMounted).width_m < 2.f * battle::MarchCrossings.front().half_width);
@@ -536,6 +546,10 @@ bool FRegimentHistoricalCavalryTest::RunTest(const FString&)
     for (const battle::RegimentId Id : {battle::RegimentId{4}, battle::RegimentId{10}})
         TestTrue(TEXT("The opposing flanks field light cavalry"),
             Count(Peipus, Id, [](const auto& Unit) { return Unit.cavalry == battle::CavalryClass::Light; }) > 3);
+    const auto Waterloo = Build(FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33));
+    TestTrue(TEXT("Waterloo ordinary cavalry deploys with more room"), std::ranges::any_of(Waterloo.regiments,
+        [&](const auto& Regiment) { return Regiment.formation.spacing_m >= 1.8f &&
+            Count(Waterloo, Regiment.id, [](const auto& Unit) { return Unit.troop == battle::UnitTroop::Mounted; }) > 3; }));
     const auto Dorylaeum = Build(FGuid(0x115D6F1C, 0x63C940E8, 0x8FE9C6BD, 0x3E612001));
     TestTrue(TEXT("A separate camel detachment uses the mounted combat simulation"),
         Count(Dorylaeum, {11}, [](const auto& Unit) {

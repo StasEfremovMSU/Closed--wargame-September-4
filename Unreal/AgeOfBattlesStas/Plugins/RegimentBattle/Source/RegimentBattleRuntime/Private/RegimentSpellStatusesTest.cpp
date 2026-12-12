@@ -248,7 +248,11 @@ bool FRegimentSpellStatusAuraTest::RunTest(const FString&)
     World.magic_effects[0].result = -1;
     Collect(World, Targets);
     if (TestEqual(TEXT("A failed blizzard retains one backfire effect"), Targets.Num(), 1))
+    {
         TestTrue(TEXT("Backfire labels its caster"), Targets[0].Unit == battle::UnitId{1});
+        TestTrue(TEXT("The caster label identifies blocked magic"), Targets[0].Names.Num() == 1 &&
+            Targets[0].Names[0].ToString().Contains(TEXT("магия заблокирована")));
+    }
     return !HasAnyErrors();
 }
 

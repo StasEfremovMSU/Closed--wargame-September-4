@@ -741,6 +741,7 @@ struct FArrowFlight
     FVector GroundDirection = FVector::ZeroVector;
     double LengthScale = 1.0;
     EDragonBreath Breath = EDragonBreath::Count;
+    bool bFlaming = false;
 
     FTransform At(double Tick, double TipOffset, double JavelinTipOffset) const
     {
@@ -776,6 +777,26 @@ struct FArrowFlight
             Location + Forward * (ReleaseTipLead - TipOffset * (Scale.Y / ArrowScale)), Scale);
     }
 };
+
+void AppendArrowFlame(TArray<FTransform>& Core, TArray<FTransform>& Edges,
+    const FTransform& Arrow, double TipOffset, double FlightAge)
+{
+    // Arrow tips point along local -Y. Taper tips point along local +Z, away from the head.
+    const FVector Head = Arrow.TransformPosition(FVector(0, -TipOffset / ArrowScale, 0));
+    const FVector Back = Arrow.GetUnitAxis(EAxis::Y);
+    const FQuat Facing = FRotationMatrix::MakeFromZ(Back).ToQuat();
+    const double Flicker = .86 + .14 * FMath::Sin(2.4 * FlightAge);
+    Core.Emplace(Facing, Head + Back * 7., FVector(.168, .147, .29 * Flicker));
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        const double Phase = Index * (2. * UE_PI / 3.) - 1.6 * FlightAge;
+        const FVector Radial = Arrow.GetUnitAxis(EAxis::X) * FMath::Cos(Phase) +
+            Arrow.GetUnitAxis(EAxis::Z) * FMath::Sin(Phase);
+        const double Reach = 22. + 4. * FMath::Sin(Phase + FlightAge);
+        const FQuat EdgeFacing = FRotationMatrix::MakeFromZ(Back + .18 * Radial).ToQuat();
+        Edges.Emplace(EdgeFacing, Head + Back * Reach + Radial * 4., FVector(.112, .096, .468 * Flicker));
+    }
+}
 
 void AppendDragonBreath(TArray<FTransform>& Core, TArray<FTransform>& Edges, const FArrowFlight& Jet, double Frame)
 {
@@ -2202,6 +2223,7 @@ struct FRegimentBattleSession
     TWeakObjectPtr<URegimentArtilleryCameraKick> ArtilleryKick;
     TOptional<FMeleeSmoke> MeleeSmoke;
     TArray<FArrowFlight> Arrows;
+    TSet<uint64> FlamingBowLaunchers;
     FRegimentBattlePlayback Playback;
     TOptional<FOfficerSwingVisual> OfficerSwing;
     TMap<uint64, FOfficerFigureMotion> OfficerMotion;
@@ -3256,6 +3278,32 @@ struct FRegimentBattleSession
         return Target ? battle::AssessManualFieldGun(Simulation, Simulation.controlled, Target) : Aim;
     }
 
+    void CaptureFlamingBowLaunchers()
+    {
+        FlamingBowLaunchers.Reset();
+        constexpr auto Enchantment = battle::SpellKind::BookTigerFlamingArrows;
+        constexpr uint16 FlamingArrowsModifier = 32768;
+        const auto* Book = battle::FindBookSpell(Enchantment);
+        if (!Book || !(Book->modifiers.flags & FlamingArrowsModifier))
+            return;
+
+        TArray<const battle::MagicEffectState*, TInlineAllocator<4>> ActiveEffects;
+        for (const auto& Effect : Simulation.magic_effects)
+            if (Effect.spell == Enchantment && Effect.result >= 0 &&
+                (!Effect.expires_tick || Simulation.tick < Effect.expires_tick))
+                ActiveEffects.Add(&Effect);
+        if (ActiveEffects.IsEmpty())
+            return;
+
+        for (const auto& Unit : Simulation.units)
+            if (Unit.alive && Unit.ranged_weapon == battle::RangedWeapon::Bow &&
+                Unit.platform == battle::BattlePlatform::None &&
+                ActiveEffects.ContainsByPredicate([&](const auto* Effect)
+                    { return battle::MagicEffectHasModifiers(Simulation, *Effect, Unit.regiment, Unit.id); }) &&
+                !battle::IsTimeSuspended(Simulation, Unit.regiment, Unit.id))
+                FlamingBowLaunchers.Add(Unit.id.value);
+    }
+
     void RecordCombatEvents(UWorld& World, const FVector& Origin, const FVector& CameraLocation, bool bTrainingInfantry,
         const TMap<uint64, battle::Vec3>& CorpsesBeforeStep = {})
     {
@@ -3647,7 +3695,8 @@ struct FRegimentBattleSession
                         Source->platform == battle::BattlePlatform::None && Source->ranged_weapon == battle::RangedWeapon::Bow;
                     Arrows.Add({ Start, End, Event.tick,
                         FMath::Max(Event.due_tick, Event.tick + 2), Event.high_arc, ClearanceApex, Source->platform,
-                        Source->ranged_weapon, Event.id, Aim, bOrcArrow ? RegimentOrcArrowLengthScale : 1., Breath });
+                        Source->ranged_weapon, Event.id, Aim, bOrcArrow ? RegimentOrcArrowLengthScale : 1., Breath,
+                        Breath == EDragonBreath::Count && FlamingBowLaunchers.Contains(Source->id.value) });
                 }
             }
         }
@@ -4418,7 +4467,16 @@ struct FRegimentBattleSession
             else if (Arrow.Weapon == battle::RangedWeapon::Arcane)
                 ArcaneBatch.Transforms.Add(Transform);
             else
+            {
                 ArrowBatch.Transforms.Add(Transform);
+                if (Arrow.bFlaming && Mesh && Fire)
+                {
+                    constexpr int32 Species = int32(EDragonBreath::Fire);
+                    AppendArrowFlame(DragonBreathBatches[Species].Transforms,
+                        DragonBreathBatches[Species + DragonBreathSpeciesCount].Transforms,
+                        Transform, TipOffset, Frame - double(Arrow.StartTick));
+                }
+            }
         }
         if (Mesh)
             ArrowBatch.Present(Visuals);
@@ -4760,7 +4818,19 @@ bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
         Present();
         TestFalse(TEXT("Snow travels as the battle clock advances"), Before.Equals(Flurry->GetComponentLocation()));
     }
-    Effect.spell = battle::SpellKind::BookNatureForest;
+    const int32 ActiveStormCount = Visible(TEXT("SpellStorm")).Num();
+    const int32 ActiveSnowCount = Visible(TEXT("SpellSnow")).Num();
+    auto FailedBlizzard = Simulation.magic_effects.front();
+    FailedBlizzard.unit = {1048588};
+    FailedBlizzard.result = -1;
+    FailedBlizzard.location.x += 40.f;
+    Simulation.magic_effects.push_back(FailedBlizzard);
+    Present();
+    TestTrue(TEXT("A personal blizzard backfire adds no second storm or snow layer"),
+        Visible(TEXT("SpellStorm")).Num() == ActiveStormCount &&
+        Visible(TEXT("SpellSnow")).Num() == ActiveSnowCount);
+    Simulation.magic_effects.pop_back();
+    Simulation.magic_effects.front().spell = battle::SpellKind::BookNatureForest;
     Present();
     TestTrue(TEXT("The blizzard clears when the effect is removed"), Visible(TEXT("SpellStorm")).IsEmpty());
     Simulation.tick += 20;
@@ -4927,6 +4997,91 @@ bool FRegimentOrcArrowFlightTest::RunTest(const FString&)
     TestTrue(TEXT("The arrowhead stays on the trajectory at impact"),
         Orc.At(24., TipOffset, 0.).TransformPosition(FVector(0, MeshTipY, 0)).Equals(Impact, .001));
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFlamingArrowsTest, "RegimentBattle.Presentation.FlamingArrows",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFlamingArrowsTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    if (!TestNotNull(TEXT("Projectile test mesh"), Mesh))
+        return false;
+    const auto Layer = [&]()
+    {
+        auto* Component = NewObject<UInstancedStaticMeshComponent>(Owner);
+        Component->SetStaticMesh(Mesh);
+        Component->RegisterComponent();
+        return Component;
+    };
+    auto* Arrows = Layer();
+    auto* Core = Layer();
+    auto* Edges = Layer();
+    FRegimentBattleSession Session({}, false, {}, battle::MarchTerrain::OpenField);
+    Session.DragonBreathVisuals[int32(EDragonBreath::Fire)] = Core;
+    Session.DragonBreathVisuals[int32(EDragonBreath::Fire) + DragonBreathSpeciesCount] = Edges;
+    auto& Simulation = Session.Simulation;
+    auto& Shooter = Simulation.units.emplace_back();
+    Shooter.id = {1};
+    Shooter.archer = true;
+    Shooter.ranged_weapon = battle::RangedWeapon::Bow;
+    Simulation.magic_effects = {{.caster = Shooter.id, .spell = battle::SpellKind::BookTigerFlamingArrows,
+        .expires_tick = 10, .result = 1, .unit = Shooter.id}};
+    const auto Shoot = [&](battle::Tick Tick, battle::RangedWeapon Weapon)
+    {
+        Simulation.tick = Tick;
+        Shooter.ranged_weapon = Weapon;
+        Session.CaptureFlamingBowLaunchers();
+        if (Tick == 8)
+            Simulation.magic_effects.clear();
+        Simulation.events = {{.id = {Tick}, .tick = Tick, .kind = battle::EventKind::AttackLaunched,
+            .source = Shooter.id, .due_tick = Tick + 16, .hit = true, .projectile = true,
+            .aim_point = battle::Vec3{12.f, 2.f, 0.f}}};
+        Session.RecordCombatEvents(*World, FVector::ZeroVector, FVector::ZeroVector, false);
+    };
+    const auto Enchantment = Simulation.magic_effects[0];
+    Shoot(8, battle::RangedWeapon::Bow);
+    Simulation.magic_effects = {Enchantment};
+    Shoot(9, battle::RangedWeapon::Javelin);
+    Shoot(10, battle::RangedWeapon::Bow);
+    if (!TestEqual(TEXT("Three live flights were recorded"), Session.Arrows.Num(), 3))
+        return false;
+    Session.Arrows[0].LengthScale = RegimentOrcArrowLengthScale;
+    Session.Arrows[0].bHighArc = true;
+    Simulation.tick = 16;
+    Session.PresentArrows(*Arrows, nullptr);
+    TestEqual(TEXT("Both ordinary and enchanted bows still display their shafts"), Arrows->GetInstanceCount(), 2);
+    if (TestEqual(TEXT("Only the enchanted bow contributes a flame core after its buff expires"), Core->GetInstanceCount(), 1))
+    {
+        FTransform Shaft;
+        FTransform Flame;
+        Arrows->GetInstanceTransform(0, Shaft, true);
+        Core->GetInstanceTransform(0, Flame, true);
+        const FVector Tip = Shaft.TransformPosition(FVector(0, -50., 0));
+        TestTrue(TEXT("The flame follows the tip of the scaled arrow mid-arc"), FVector::Dist(Tip, Flame.GetLocation()) < 12.);
+        TestTrue(TEXT("The tail points back along the arrow's local Y"),
+            FVector::DotProduct(Flame.GetUnitAxis(EAxis::Z), Shaft.GetUnitAxis(EAxis::Y)) > .95);
+        TestTrue(TEXT("The flame has trailing edges"), Edges->GetInstanceCount() > 0);
+    }
+    Simulation.tick = 25;
+    Session.PresentArrows(*Arrows, nullptr);
+    TestTrue(TEXT("Both fire layers clear when the enchanted flight expires"),
+        Core->GetInstanceCount() == 0 && Edges->GetInstanceCount() == 0);
+    Simulation.magic_effects[0].expires_tick = 45;
+    Shoot(30, battle::RangedWeapon::Bow);
+    Simulation.tick = 31;
+    Session.PresentArrows(*Arrows, nullptr);
+    TestTrue(TEXT("A fresh enchanted flight renders before battle ends"), Core->GetInstanceCount() > 0);
+    Simulation.outcome = battle::BattleOutcome::Draw;
+    Session.PresentArrows(*Arrows, nullptr);
+    TestTrue(TEXT("Battle end clears flights and both fire layers"),
+        Session.Arrows.IsEmpty() && Core->GetInstanceCount() == 0 && Edges->GetInstanceCount() == 0);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonBreathFlightTest, "RegimentBattle.Presentation.DragonBreath",
@@ -5556,6 +5711,7 @@ bool ARegimentBattleField::StartBattle()
     bool bArcane = false;
     bool bSling = false;
     bool bJavelin = false;
+    bool bBowProjectiles = false;
     if (Session->bCampaign && Session->Simulation.command_state &&
         std::ranges::any_of(Session->Simulation.command_state->hierarchy.nodes, [](const auto& Node)
         {
@@ -5613,6 +5769,8 @@ bool ARegimentBattleField::StartBattle()
         bArcane |= !Creature && Unit.ranged_weapon == battle::RangedWeapon::Arcane;
         bSling |= Unit.ranged_weapon == battle::RangedWeapon::Sling;
         bJavelin |= Unit.ranged_weapon == battle::RangedWeapon::Javelin;
+        bBowProjectiles |= !Creature && Unit.ranged_weapon == battle::RangedWeapon::Bow &&
+            Unit.platform == battle::BattlePlatform::None;
         auto Dress = ERegimentHistoricalFigure::None;
         const auto Command = Session->CommandFigure(Unit.id);
         if (Command == ECommandFigure::Standard)
@@ -5758,9 +5916,9 @@ bool ARegimentBattleField::StartBattle()
             Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
     if (ProjectileSphere && bArcane)
         Session->ArcaneVisuals = AddProjectile(ProjectileSphere, FColor(89, 183, 254));
-    const bool bFireDragon = Session->FantasyCreatures.Contains(ERegimentFantasyCreature::FireDragon);
+    const bool bFireProjectiles = bBowProjectiles || Session->FantasyCreatures.Contains(ERegimentFantasyCreature::FireDragon);
     const bool bIceDragon = Session->FantasyCreatures.Contains(ERegimentFantasyCreature::IceDragon);
-    if (bFireDragon || bIceDragon)
+    if (bFireProjectiles || bIceDragon)
     {
         FRegimentAncientFigure Jet;
         // Taper points along its local +Z, aligned to the flight segment by AppendDragonBreath.
@@ -5783,7 +5941,7 @@ bool ARegimentBattleField::StartBattle()
         for (const auto Breath : {EDragonBreath::Fire, EDragonBreath::Ice})
         {
             const bool bFire = Breath == EDragonBreath::Fire;
-            if (!(bFire ? bFireDragon : bIceDragon) || !JetMesh)
+            if (!(bFire ? bFireProjectiles : bIceDragon) || !JetMesh)
                 continue;
             const int32 Species = int32(Breath);
             const auto CoreColor = bFire ? FColor(255, 214, 98) : FColor(177, 235, 255);
@@ -6984,7 +7142,9 @@ void RegimentSpellStatuses::Collect(const battle::World& World, TArray<FTarget>&
         const auto* Spell = battle::FindSpellSpec(Effect.spell);
         if (!Spell || Spell->target == battle::SpellTarget::Structure)
             continue;
-        const FText Name = MagicSpellName(Effect.spell);
+        const FText Name = RegimentAreaSpells::IsBlizzardBackfire(Effect)
+            ? LOCTEXT("BlizzardBackfireStatus", "Неудачный каст · магия заблокирована")
+            : MagicSpellName(Effect.spell);
         if (Name.IsEmpty())
             continue;
 
@@ -10302,6 +10462,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         battle::StepProfile StepProfile{};
         const size_t ObstacleCountBeforeStep = Simulation.scenario.obstacles.size();
         auto& StepCommands = Worker ? Worker->Commands : Session->PendingCommands;
+        // Combat launches before the step resolves casts or removes expired enchantments.
+        Session->CaptureFlamingBowLaunchers();
         const bool bStepped = Worker ? Worker->Commit(Simulation)
             : bool(battle::Step(Simulation, StepCommands, Options, *Session->Navigation, bMeasureStep ? &StepProfile : nullptr));
         if (bMeasureStep && bStepped)

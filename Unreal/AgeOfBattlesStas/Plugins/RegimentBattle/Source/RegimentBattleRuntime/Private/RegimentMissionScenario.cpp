@@ -283,8 +283,8 @@ FMissionRoster ResolveMissionRoster(const FMissionRoster& Roster, int32 FigureTa
     return Resolved;
 }
 
-battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bLinearInfantry = false,
-    FRegimentMissionInfantry Infantry = {})
+battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, battle::MarchTerrain Terrain,
+    battle::MarchField Field, bool bLinearInfantry, FRegimentMissionInfantry Infantry)
 {
     if (Entry.IsSoloFigure())
     {
@@ -310,7 +310,8 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     const int32 SquareColumns = FMath::RoundToInt(FMath::Sqrt(float(Count)));
     const int32 DefaultColumns = Count <= MissionMaxRegiment ? FMath::Clamp(SquareColumns, 3, 7) : SquareColumns;
     const int32 Columns = Entry.FormationFiles > 0 ? FMath::Min(Entry.FormationFiles, Count) : DefaultColumns;
-    battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? 1.2f : Spacing,
+    constexpr float OrdinaryHorseSpacing = 1.8f;
+    battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? OrdinaryHorseSpacing : Spacing,
         Entry.bCavalry ? .32f : FigureRadius};
     if (Infantry.Mounted)
     {
@@ -353,6 +354,29 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
         const bool bRangedMajority = Infantry.Profile ? Infantry.Profile->Role == ERegimentEraRole::Archers
                                                        : Entry.Archers > Count / 2;
         return battle::LinearInfantryFormation(Formation, uint32(Count), bRangedMajority);
+    }
+    const auto Crossings = battle::MarchCrossingsFor(Terrain);
+    if (Entry.bCavalry && Formation.spacing_m == OrdinaryHorseSpacing && Entry.FormationFiles == 0 && !Crossings.empty())
+    {
+        const float HalfWidth = std::ranges::min(Crossings, {}, &battle::MarchCrossing::half_width).half_width;
+        float OuterLaneEdge = 0.f;
+        for (const auto& Crossing : Crossings)
+            OuterLaneEdge = FMath::Max(OuterLaneEdge, FMath::Abs(Crossing.y) + Crossing.half_width);
+        const float BankClearance = 2.f * (Field.HalfHeight() - FMath::FloorToFloat(OuterLaneEdge) - 1.f);
+        const float Available = 2.f * (HalfWidth - Formation.body_radius_m);
+        // Wider spacing can add too many ranks to stage beside the crossing. Try tighter spacing
+        // before falling back to the original formation for a large company on a narrow field.
+        for (const float Pitch : {OrdinaryHorseSpacing, 1.6f, 1.45f})
+        {
+            auto Candidate = Formation;
+            Candidate.spacing_m = Pitch;
+            const int32 MaxFiles = FMath::Max(1, FMath::CeilToInt(Available / Pitch));
+            Candidate.columns = FMath::Min(Candidate.columns, uint32(MaxFiles));
+            const auto Size = battle::Footprint(Candidate, uint32(Count));
+            if (Size.width_m < 2.f * HalfWidth && FMath::Max(Size.width_m, Size.depth_m) <= BankClearance)
+                return Candidate;
+        }
+        Formation.spacing_m = 1.2f;
     }
     return Formation;
 }
@@ -515,7 +539,7 @@ TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
             continue;
         const auto Infantry = MissionInfantry(RegimentEraCatalog::RosterFaction(Era,
             MissionTeam(Index) == 0 ? Blue : Orange, Entry), Entry);
-        const auto Size = FormationSize(MissionFormation(Entry, bLinearInfantry, Infantry),
+        const auto Size = FormationSize(MissionFormation(Entry, Preset.Terrain, Preset.Field, bLinearInfantry, Infantry),
             TroopCount(Entry) + Entry.CommandStaffCount());
         if (Size.depth_m > Preset.Field.width_m || Size.width_m > Preset.Field.height_m)
             return Index;
@@ -560,7 +584,7 @@ std::vector<battle::MarchRegiment> MakeOpening(const FMissionRoster& Roster, bat
             {uint64(Index + 1)}, Team, {Start, Team == 0 ? 0.f : battle::Pi},
             battle::Vec3{WaypointX, Lane->y, 0.f}});
         const auto Infantry = Index < int32(InfantrySetup.size()) ? InfantrySetup[Index] : FRegimentMissionInfantry{};
-        Regiments.back().formation = MissionFormation(ResolvedRoster[Index], false, Infantry);
+        Regiments.back().formation = MissionFormation(ResolvedRoster[Index], Terrain, Field, false, Infantry);
         Regiments.back().figure_count = TroopCount(ResolvedRoster[Index]) + ResolvedRoster[Index].CommandStaffCount();
         Regiments.back().troop = Entry.bCavalry ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
         Regiments.back().fixed_frontage = battle::IsSiegeEngine(Entry.Platform);
@@ -748,7 +772,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         Regiment.disallow_temporary_command = Entry.HasZombieNecromancer() || Regiment.autonomous_single_figure;
         if (Entry.InfantryProfile == TEXT("fire_dragon"))
             Regiment.initial_morale = .9f;
-        Regiment.formation = MissionFormation(Entry, bLinearInfantry, Infantry);
+        Regiment.formation = MissionFormation(Entry, Terrain, Field, bLinearInfantry, Infantry);
         const auto Size = FormationSize(Regiment.formation, Count);
         auto DeploymentSize = Size;
         if (bRegimentTactics && DeploymentMode == EMissionDeployment::MarchContact &&
