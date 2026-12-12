@@ -887,7 +887,7 @@ FText CenterOrderMessage(TWeakObjectPtr<ARegimentBattleField> Field)
             return Preview.IsEmpty() ? State.TargetInstruction
                 : FText::Format(LOCTEXT("TargetPickerMessage", "{0}\n{1}"), State.TargetInstruction, Preview);
         }
-        if (!State.Notice.IsEmpty())
+        if (!State.Notice.IsEmpty() || State.DragonTorsoLimit)
             return State.Notice;
         if (!State.SignalWarning.IsEmpty())
             return State.SignalWarning;
@@ -2289,7 +2289,11 @@ TSharedRef<SWidget> MakeTimeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
                             SNew(STextBlock).Text_Lambda([Index]
                             {
                                 const auto Key = ARegimentBattleField::OfficerSpellShortcut(Index);
-                                return Key.IsValid() ? Key.GetDisplayName() : FText::GetEmpty();
+                                if (Key == EKeys::Comma) return FText::FromString(TEXT(","));
+                                if (Key == EKeys::Period) return FText::FromString(TEXT("."));
+                                if (Key == EKeys::Slash) return FText::FromString(TEXT("/"));
+                                if (Key == EKeys::Semicolon) return FText::FromString(TEXT(";"));
+                                return Key.IsValid() ? Key.GetDisplayName(false) : FText::GetEmpty();
                             })
                             .ColorAndOpacity(TimeAccent).Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
                         ]
@@ -3586,12 +3590,10 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
         })
         + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
         [
-            MakeControl(TAttribute<FText>::CreateLambda([Field]
+            MakeControl(TAttribute<FText>::CreateLambda([]
             {
-                const auto Key = OfficerKeyHint(ERegimentOfficerInputAction::Camera);
-                return FText::Format(OfficerState(Field).bFirstPerson
-                    ? LOCTEXT("CameraFromEyes", "{0} · 1-е лицо")
-                    : LOCTEXT("CameraOverShoulder", "{0} · От плеча"), Key);
+                return FText::Format(LOCTEXT("ToggleOfficerCamera", "{0} · Сменить вид"),
+                    OfficerKeyHint(ERegimentOfficerInputAction::Camera));
             }), LOCTEXT("SwitchOfficerView", "Переключить вид от первого лица и вид от плеча. В виде от плеча колесо отдаляет камеру до общего плана."),
                 146.f, FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]
                 {

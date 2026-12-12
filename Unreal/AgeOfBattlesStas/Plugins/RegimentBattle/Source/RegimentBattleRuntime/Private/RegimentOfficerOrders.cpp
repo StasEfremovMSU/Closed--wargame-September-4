@@ -2030,7 +2030,7 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
     return FText::Format(LOCTEXT("ManeuverQueued", "Манёвр передаётся. Полков {0}."), Routes.size());
 }
 
-battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly)
+battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly, bool bReadyOnly)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
     if (!Officer || (!Officer->dragon_body_wound_limit && !OfficerRecord(World, Officer->id)) || !std::isfinite(AimYaw))
@@ -2040,9 +2040,8 @@ battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDr
     const bool bCanBreathe = bDragon && bLow && Officer->ranged_attack && Officer->ammunition_remaining;
     if ((bDragon && !bLow) || (bDragonBreathOnly && !bCanBreathe))
         return {};
-    const float Range = bCanBreathe ? std::max(Officer->weapon.range, Officer->ranged_attack->range)
-                                    : Officer->weapon.range;
-    if (Range <= 0.f)
+    const float ClawRange = Officer->weapon.range;
+    if (ClawRange <= 0.f && !bCanBreathe)
         return {};
     const auto Forward = battle::Forward(AimYaw);
     battle::UnitId Target;
@@ -2053,14 +2052,21 @@ battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDr
             continue;
         const auto Offset = Candidate.pose.position - Officer->pose.position;
         const float Distance = battle::Length(Offset);
-        if (Distance > Range || (bDragonBreathOnly && Distance <= Officer->weapon.range))
+        const bool bClawReach = ClawRange > 0.f && Distance <= ClawRange;
+        if ((bDragonBreathOnly && bClawReach) || (!bClawReach && !bCanBreathe))
             continue;
-        const float Horizontal = std::hypot(Offset.x, Offset.y);
+        if (bReadyOnly && World.tick < (bClawReach ? Officer->ready_tick : Officer->ranged_ready_tick))
+            continue;
+        const float Horizontal = battle::ProjectileDistance(Officer->pose.position, Candidate.pose.position);
         const float Alignment = Horizontal > .001f ? battle::Dot(Offset, Forward) / Horizontal : 1.f;
-        if (Alignment < .5f)
+        if (Alignment < .5f || battle::UnitTeam(World, Candidate) == 0)
             continue;
-        const float Score = 1.f - Alignment + .35f * Distance / Range;
-        if (Score >= BestScore || battle::UnitTeam(World, Candidate) == 0 ||
+        const float Range = bClawReach ? ClawRange : battle::ProjectileRange(World, *Officer, Candidate.pose.position);
+        const float Reach = bClawReach ? Distance : Horizontal;
+        if (Range <= 0.f || Reach > Range)
+            continue;
+        const float Score = 1.f - Alignment + .35f * Reach / Range;
+        if (Score >= BestScore ||
             !battle::command::HasLineOfSight(Officer->pose.position, Candidate.pose.position, World.scenario.obstacles))
             continue;
         Target = Candidate.id;

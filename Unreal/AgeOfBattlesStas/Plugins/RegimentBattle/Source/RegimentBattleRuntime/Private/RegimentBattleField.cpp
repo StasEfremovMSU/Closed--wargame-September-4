@@ -2585,9 +2585,9 @@ struct FRegimentBattleSession
             if (Windup > 0.)
                 Motion.Walk = 0.;
             const FVector Feet = WorldLocation(Unit.pose.position, Origin);
-            const FQuat Facing = Attack && Attack->bProjectile && DisplayTick >= Attack->StartTick &&
-                DisplayTick <= Attack->ProjectileImpactTick ? AncientArtilleryFacing(Feet, Attack->Target, Unit.pose.yaw)
-                : FQuat(FVector::UpVector, Unit.pose.yaw);
+            const auto* View = Units.Find(Unit.id.value);
+            const double Yaw = View ? FMath::DegreesToRadians(View->Facing) : Unit.pose.yaw;
+            const FQuat Facing(FVector::UpVector, Yaw);
             return Feet + Facing.RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
         }
         const int32 Index = int32(&Unit - Simulation.units.data());
@@ -3541,7 +3541,8 @@ struct FRegimentBattleSession
                         // Events are consumed before presentation updates the gait from this step's pose.
                         if (Motion.SpellWindup == 0.)
                             Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
-                        Start = SourcePos + AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw)
+                        const double Yaw = View ? FMath::DegreesToRadians(View->Facing) : Source->pose.yaw;
+                        Start = SourcePos + FQuat(FVector::UpVector, Yaw)
                             .RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
                         ForwardOffset = 0.0;
                         if (*Creature == ERegimentFantasyCreature::FireDragon)
@@ -8565,7 +8566,7 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
         Attack.unit = World.controlled;
         if (Actions.Attack == FRegimentOfficerInput::EAttack::Strike)
         {
-            Attack.target = RegimentOfficerOrders::PersonalTarget(World, AimYaw, bBreathOnly);
+            Attack.target = RegimentOfficerOrders::PersonalTarget(World, AimYaw, bBreathOnly, bDragon);
             if (bDragon && !Attack.target)
             {
                 const auto* Dragon = battle::FindUnit(World, World.controlled);
@@ -8573,6 +8574,8 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
                     ShowOfficerNotice(LOCTEXT("DragonAttackTooHigh", "Снизьтесь для атаки."));
                 else if (Dragon && bBreathOnly && !Dragon->ammunition_remaining)
                     ShowOfficerNotice(LOCTEXT("DragonBreathEmpty", "Дыхание исчерпано."));
+                else if (RegimentOfficerOrders::PersonalTarget(World, AimYaw, bBreathOnly))
+                    ShowOfficerNotice(LOCTEXT("DragonAttackCooldown", "Восстановление после атаки."));
                 else if (bBreathOnly && RegimentOfficerOrders::PersonalTarget(World, AimYaw))
                     ShowOfficerNotice(LOCTEXT("DragonBreathClawRange", "Цель близко. Атакуйте когтями или увеличьте дистанцию."));
                 else
@@ -9371,7 +9374,9 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     OfficerHudState.bParryReady = !Unit->jump_started_tick &&
         World.tick >= Unit->parry_ready_tick;
     OfficerHudState.bParryActive = World.tick < Unit->parry_until;
-    OfficerHudState.bAttackReady = World.tick >= Unit->ready_tick && !OfficerHudState.bParryActive;
+    const bool bBreathReady = bDragon && Unit->ranged_attack && Unit->ammunition_remaining &&
+        World.tick >= Unit->ranged_ready_tick;
+    OfficerHudState.bAttackReady = (bBreathReady || World.tick >= Unit->ready_tick) && !OfficerHudState.bParryActive;
     OfficerHudState.Pace = Session->Pace == battle::MovementPace::Walk ? LOCTEXT("PaceWalk", "Шаг")
         : Session->Pace == battle::MovementPace::March ? LOCTEXT("PaceMarch", "Марш") : LOCTEXT("PaceRun", "Бег");
     const auto* Entry = Session->DecisionEntries.FindByPredicate(
@@ -9732,7 +9737,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     const auto PreviousSignalWarning = MoveTemp(OfficerHudState.SignalWarning);
     OfficerHudState.SignalStatus = OfficerHudState.SignalWarning = OfficerHudState.SignalSupport = FText::GetEmpty();
     OfficerHudState.bTemporaryCommand = false;
-    if (Regiment && World.scenario.rules.local_player_signals)
+    if (!bDragon && Regiment && World.scenario.rules.local_player_signals)
     {
         const auto Signal = battle::AssessLocalSignal(World, Unit->id, Regiment->id);
         OfficerHudState.bTemporaryCommand = Signal.temporary_command;
@@ -9889,7 +9894,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             OfficerHudState.AimPoint.Reset();
             if (OfficerHudState.bAttackReady && !OfficerHudState.bFieldGunNearby)
                 if (const auto* Aim = battle::FindUnit(World,
-                    RegimentOfficerOrders::PersonalTarget(World, float(FMath::DegreesToRadians(OfficerCameraYaw)))))
+                    RegimentOfficerOrders::PersonalTarget(World, float(FMath::DegreesToRadians(OfficerCameraYaw)),
+                        false, bDragon)))
                     OfficerHudState.AimPoint = Session->WorldLocation(Aim->pose.position, Origin) +
                         FVector(0, 0, Aim->troop == battle::UnitTroop::Mounted ? 176.0 : 113.0);
             OfficerHudState.bIncomingArrow = std::ranges::any_of(World.attacks, [Unit, &World](const auto& Attack)
@@ -10963,15 +10969,22 @@ bool ARegimentBattleField::PresentFrame()
         }
 
         const bool bControlledYaw = Simulation.controlled == Unit.id;
+        const auto Creature = Session->FantasyCreature(Unit);
+        const auto* FigureAttack = Session->Attacks.Find(Id);
+        const bool bCreatureShot = Creature && FigureAttack && FigureAttack->bProjectile &&
+            DisplayTick >= FigureAttack->StartTick && DisplayTick <= FigureAttack->ProjectileImpactTick;
         const double NativeFacing = FMath::RadiansToDegrees(double(Unit.pose.yaw));
+        const double DesiredYaw = bCreatureShot
+            ? AncientArtilleryFacing(Location, FigureAttack->Target, Unit.pose.yaw).Rotator().Yaw : NativeFacing;
         const bool bSnapYaw = bMassOriginChanged ||
             (bSimulationFrame && battle::Length(Position - View.PreviousVisualPose.position) > 5.f);
         if (bSimulationFrame || bSnapYaw)
         {
-            const double TurnRate = Unit.platform != battle::BattlePlatform::None ? 150.
+            const double TurnRate = bCreatureShot ? 320. : bControlledYaw && Creature ? 390.
+                : Unit.platform != battle::BattlePlatform::None ? 150.
                 : Unit.troop == battle::UnitTroop::Mounted ? 210. : 360.;
-            View.Facing = bControlledYaw || bSnapYaw ? NativeFacing
-                : AdvanceVisualFacing(View.PreviousVisualFacing, NativeFacing, FrameSeconds, TurnRate);
+            View.Facing = bSnapYaw || (bControlledYaw && !Creature) ? DesiredYaw
+                : AdvanceVisualFacing(View.PreviousVisualFacing, DesiredYaw, FrameSeconds, TurnRate);
         }
         Rotation = FQuat(FVector::UpVector, FMath::DegreesToRadians(View.Facing));
         Transform = FTransform(Rotation, Location);
@@ -11024,7 +11037,6 @@ bool ARegimentBattleField::PresentFrame()
             VisualRoot = VisualFrame.AddRoot(FTransform(FQuat(FVector::UpVector, OldYaw), Previous),
                 FTransform(FQuat(FVector::UpVector, NewYaw), Location));
         };
-        const auto* FigureAttack = Session->Attacks.Find(Id);
         const auto* Preparing = Session->AnimatedWindup(Unit.id);
         const bool bStanding = !View.bIdleWalking && RiseWeight == 0. && !Unit.jump_started_tick &&
             Unit.parry_until <= Simulation.tick && !Unit.kneeling_fire_tick && !Preparing;
@@ -11076,8 +11088,7 @@ bool ARegimentBattleField::PresentFrame()
                         const double Recoil = RegimentFieldGun::RecoilAt(double(DisplayTick - Shot->StartTick));
                         ModelPose.AddToTranslation(-Rotation.GetForwardVector() * Recoil);
                     }
-                const auto Creature = Session->FantasyCreature(Unit);
-                const bool bAimModel = Creature || (!Simulation.siege_segments.empty() && IsAncientArtillery(Unit.platform));
+                const bool bAimModel = !Creature && !Simulation.siege_segments.empty() && IsAncientArtillery(Unit.platform);
                 const bool bAncientShot = bAimModel &&
                     FigureAttack && FigureAttack->bProjectile && DisplayTick >= FigureAttack->StartTick &&
                     DisplayTick <= FigureAttack->ProjectileImpactTick;

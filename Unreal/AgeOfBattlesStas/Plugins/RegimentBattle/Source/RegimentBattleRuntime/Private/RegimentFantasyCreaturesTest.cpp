@@ -227,7 +227,8 @@ bool FRegimentDragonFlightPoseTest::RunTest(const FString& Parameters)
             Min = FMath::Min(Min, Height);
             Max = FMath::Max(Max, Height);
         }
-        TestTrue(TEXT("High hover gives a full wingbeat within about one second"), Max - Min > 200.);
+        TestTrue(FString::Printf(TEXT("%s high hover wingbeat spans %.1f cm within about one second"),
+            Species == C::FireDragon ? TEXT("Fire dragon") : TEXT("Ice dragon"), Max - Min), Max - Min > 200.);
     }
     Motion.HighFlight = 0.;
     Motion.Flight = .5;

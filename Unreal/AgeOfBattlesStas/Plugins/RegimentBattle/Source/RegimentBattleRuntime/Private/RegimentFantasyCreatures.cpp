@@ -467,7 +467,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         // Cinder's bind wings are raised. Lower them through the shoulder;
         // the outer mesh shares the transform so the continuous membrane cannot split.
         const double Open = FMath::SmoothStep(0., .84, Air);
-        const double Swing = 52. + 1.24 * (Flight.Wing - 52.) * Stroke + 7. * Climb;
+        const double Swing = 52. + 1.58 * (Flight.Wing - 52.) * Stroke + 7. * Climb;
         return RotateAround(FVector(68, Side * 50, 274),
             FRotator(3. * Open + 4. * Climb, 3. * Side * Open,
                 Side * (Open * Swing + Idle.Wing * IdleWeight + Breath.Wing - 3. * Lunge))) * Body;
@@ -526,7 +526,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Climb = M.Climb * 4. * Flight * (1. - Flight);
     const double Bank = 15. * FMath::Sin(.31 * Phase) * Flight;
     const double High = FMath::Clamp(M.HighFlight, 0., 1.) * Flight;
-    const double Stroke = FMath::Lerp(27., 21., High);
+    const double Stroke = FMath::Lerp(27., 25., High);
 
     // The battle clock places bite contact at phase .5 and starts breath at age zero.
     const double Strike = M.StrikePhase;

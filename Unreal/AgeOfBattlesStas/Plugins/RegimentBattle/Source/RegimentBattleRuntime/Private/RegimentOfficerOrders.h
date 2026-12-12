@@ -116,6 +116,6 @@ struct FEnemyOrderPick
 std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World&, const FVector& OriginMetres,
     const FVector& Direction, const TOptional<FVector>& GroundMetres, bool bFleeingOnly = false,
     bool bDetachedScreen = false);
-battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly = false);
+battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly = false, bool bReadyOnly = false);
 bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward);
 }
