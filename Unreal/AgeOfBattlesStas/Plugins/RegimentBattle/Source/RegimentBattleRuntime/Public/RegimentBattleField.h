@@ -168,7 +168,7 @@ struct FRegimentFieldCard
 };
 
 enum class ERegimentFollowStatus : uint8 { Off, Active, Melee, Panic, Deploying };
-enum class ERegimentFollowMode : uint8 { None, OfficerInFront, OfficerAtRear };
+enum class ERegimentFollowMode : uint8 { None, OfficerInFront, OfficerAtRear, JoinInfantry, LeaveInfantry };
 enum class ERegimentOrderDelivery : uint8
 {
     None, Queued, InTransit, Paused, Executing, Complete, Unapplied, AwaitingCourier, Delivered, Blocked

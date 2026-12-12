@@ -139,6 +139,7 @@ FText OrderAction(battle::OrderType Type)
     case OrderType::MoveTo: return LOCTEXT("OrderMoveAction", "Манёвр");
     case OrderType::Attack: return LOCTEXT("OrderAttackAction", "Атака");
     case OrderType::MeleeAssault: return LOCTEXT("OrderMeleeAssaultAction", "В рукопашную");
+    case OrderType::AttachToInfantry: return LOCTEXT("OrderAttachToInfantry", "Присоединиться к пехоте");
     case OrderType::Withdraw:
     case OrderType::FallBack: return LOCTEXT("OrderWithdrawAction", "Отход");
     case OrderType::Rally: return LOCTEXT("OrderRallyAction", "Сбор");
@@ -894,6 +895,7 @@ namespace
 {
 constexpr uint64 MagicPickerFlag = uint64(1) << 63;
 constexpr uint64 DragonPickerFlag = uint64(1) << 62;
+constexpr uint64 IndependentMeleePickerFlag = uint64(1) << 61;
 }
 
 uint64 MagicPickerNode(battle::UnitId Caster)
@@ -906,12 +908,22 @@ uint64 DragonPickerNode(battle::UnitId Dragon)
     return DragonPickerFlag | Dragon.value;
 }
 
+uint64 IndependentMeleePickerNode(battle::UnitId Unit)
+{
+    return IndependentMeleePickerFlag | Unit.value;
+}
+
 battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId)
 {
     if ((NodeId & (MagicPickerFlag | DragonPickerFlag)) == DragonPickerFlag)
     {
         const auto* Dragon = LivingBlueUnit(World, {NodeId & ~DragonPickerFlag});
         return Dragon && Dragon->dragon_body_wound_limit ? Dragon->id : battle::UnitId{};
+    }
+    if ((NodeId & (MagicPickerFlag | DragonPickerFlag | IndependentMeleePickerFlag)) == IndependentMeleePickerFlag)
+    {
+        const auto* Unit = LivingBlueUnit(World, {NodeId & ~IndependentMeleePickerFlag});
+        return Unit && battle::IsIndependentMeleeFigure(World, *Unit) ? Unit->id : battle::UnitId{};
     }
     if (!(NodeId & MagicPickerFlag))
         return FindOfficer(World, NodeId);

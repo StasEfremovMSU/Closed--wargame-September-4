@@ -967,7 +967,8 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
     for (size_t i = 0; i < rank_order.size(); ++i) {
         auto *u = rank_order[i];
         u->slot_index = uint32_t(i);
-        u->slot = r->slots[i];
+        if (!HasReservedGateGuardPost(w, *u))
+            u->slot = r->slots[i];
     }
     r->ranged_gap_since = 0;
     return Status::Ok;
@@ -2026,7 +2027,8 @@ static void AdvanceFortressTransit(World &world, RegimentState &regiment, float 
         PrioritizeRanks(world, regiment, members);
         for (size_t i = 0; i < members.size(); ++i) {
             members[i]->slot_index = uint32_t(i);
-            members[i]->slot = regiment.slots[i];
+            if (!HasReservedGateGuardPost(world, *members[i]))
+                members[i]->slot = regiment.slots[i];
         }
         regiment.fortress_transit.reset();
         regiment.decision_tick = 0;
@@ -2287,6 +2289,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
     for (size_t index : order) {
         auto &r = w.regiments[index];
         if (r.id == controlled_circle || r.id == controlled_dragon || r.wall_detachment || r.units.empty() ||
+            AttachedInfantry(r) ||
             (!courtyard_files.empty() && courtyard_files[index]))
             continue;
         const bool high_flight = r.flight_capable && r.pose.position.z >= 5.f;
@@ -2695,7 +2698,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             u->slot = r.slots[u->slot_index];
             if (figure ? figure->equipment_crew : IsSiegeEquipmentCrew(w, u->id))
                 continue;
-            if (u->kneeling_fire_tick && (!locked || u->skirmisher) && !withdrawing)
+            if (u->kneeling_fire_tick && u->platform == BattlePlatform::None &&
+                (!locked || u->skirmisher) && !withdrawing)
                 continue;
             if (contact && !locked && siege_attackers && !w.siege_equipment.empty()) {
                 const auto yield = FortressRamClearanceGoal(w, r, *u, u->slot.position);

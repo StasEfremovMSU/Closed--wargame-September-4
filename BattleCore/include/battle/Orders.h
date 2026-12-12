@@ -1,7 +1,9 @@
 #pragma once
 #include "Scenario.h"
 namespace battle {
-enum class OrderType : uint8_t { Hold, MoveTo, Attack, Withdraw, Rally, HoldLine, FallBack, Brace, Pursue, MeleeAssault };
+enum class OrderType : uint8_t {
+    Hold, MoveTo, Attack, Withdraw, Rally, HoldLine, FallBack, Brace, Pursue, MeleeAssault, AttachToInfantry
+};
 enum class OrderStatus : uint8_t { Pending, Active, Completed, Failed, Cancelled };
 enum class MovementPace : uint8_t { Walk, March, Run };
 enum class RankPriority : uint8_t { Automatic, RangedFront, MeleeFront };

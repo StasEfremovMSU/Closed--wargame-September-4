@@ -33,6 +33,16 @@ inline constexpr std::string_view FortressLadderAscended = "fortress ladder asce
 inline constexpr std::string_view FortressLadderDescended = "fortress ladder descended";
 void ClearRegimentFollowing(World &, UnitId);
 bool UpdateRegimentFollowing(World &, RegimentState &, const NavigationService &);
+inline RegimentId AttachedInfantry(const RegimentState &figure) {
+    return figure.order && figure.order->status == OrderStatus::Active &&
+        figure.order->type == OrderType::AttachToInfantry ? figure.order->target_regiment : RegimentId{};
+}
+bool IsIndependentMeleeFigure(const World &, const UnitState &);
+bool CanAttachToInfantry(const World &, const RegimentState &figure, const RegimentState &infantry);
+RegimentId NearbyInfantryRegiment(const World &, const UnitState &);
+void DetachFromInfantry(RegimentState &);
+void UpdateInfantryAttachment(World &, RegimentState &, UnitState &, Vec3 previous);
+void AdvanceInfantryAttachment(World &, RegimentState &, float dt, const NavigationService &, const LocalMelee *);
 bool IsRearRankMarching(const World &, const RegimentState &);
 const RegimentState *ReadyRearRankRegiment(const World &);
 Pose RearRankCommandPost(const RegimentState &);

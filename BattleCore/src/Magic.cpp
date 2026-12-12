@@ -204,7 +204,9 @@ SpellSpec CastingSpec(SpellKind spell, float range_bonus_m, SpellCircle circle =
     return spec;
 }
 
-Vec3 CastOrigin(const MagicCastState &cast, const UnitState &caster) {
+Vec3 CastOrigin(const MagicCastState &cast, const UnitState &caster, Tick tick = 0) {
+    if (WingedDemonInFlight(cast, tick))
+        return cast.location;
     return cast.circle == SpellCircle::Power ? cast.circle_origin : caster.pose.position;
 }
 
@@ -430,7 +432,7 @@ std::optional<Vec3> DeathRingDestination(const World &w, const RegimentState &re
     }
 
     for (const auto &cast : w.magic_casts)
-        if (cast.due_tick && std::ranges::find(regiment.units, cast.caster) != regiment.units.end())
+        if (cast.due_tick > w.tick && std::ranges::find(regiment.units, cast.caster) != regiment.units.end())
             return position;
     const auto *leader = FindUnit(w, regiment.units.front());
     if (!leader || !DeathRingAtFullMana(w, *leader))
@@ -993,32 +995,51 @@ bool GraveMagicActionInRange(const World &w, const UnitState &caster) {
 }
 
 void ResolveMagicCasts(World &w) {
+    const Tick resolved_tick = w.tick + 1;
     for (auto &cast : w.magic_casts) {
         if (!cast.due_tick)
             continue;
+        const bool demon = cast.spell == SpellKind::BookGraveWingedDemon;
+        const bool in_flight = WingedDemonInFlight(cast, w.tick);
+        if (in_flight && resolved_tick - cast.due_tick < WingedDemonContactDelayTicks)
+            continue;
         auto *caster = FindUnit(w, cast.caster);
+        if (in_flight)
+            if (const auto *victim = FindUnit(w, cast.selected_unit))
+                cast.target = victim->regiment;
         auto *target = FindRegiment(w, cast.target);
         const bool is_book = UsesBookTargeting(cast.spell, cast.selected_unit, cast.circle);
         const auto *book = is_book ? FindBookSpell(cast.spell) : nullptr;
-        const bool authorized = cast.automatic ? CanAutoCast(w, cast.caster, cast.spell)
-                                               : CanDirectSpellCaster(w, cast.caster);
-        const bool valid = authorized && HasSpellSchool(w,caster->id,cast.spell) &&
-            !(MagicModifiers(w,caster->regiment,caster->id).flags & 4) &&
+        const bool authorized = in_flight || (cast.automatic ? CanAutoCast(w, cast.caster, cast.spell)
+                                                               : CanDirectSpellCaster(w, cast.caster));
+        const bool valid = caster && authorized &&
+            (in_flight || (HasSpellSchool(w,caster->id,cast.spell) &&
+                           !(MagicModifiers(w,caster->regiment,caster->id).flags & 4))) &&
             (is_book ? SelectBookTarget(w,*caster,*book,cast) :
              target && EligibleTarget(w,*caster,*target,cast.spell,EffectiveCastRangeBonus(cast),cast.fallen_unit));
-        if (valid && cast.due_tick > w.tick + 1)
+        if (valid && cast.due_tick > resolved_tick)
             continue;
+        if (valid && demon && !in_flight) {
+            const auto origin = CastOrigin(cast, *caster);
+            if (!cast.selected_unit) {
+                const auto range = CastingSpec(cast.spell, EffectiveCastRangeBonus(cast), cast.circle).range_m;
+                const auto front = FireTargets(w, origin, *target, range);
+                cast.selected_unit = front.front(); // SelectBookTarget verified a reachable front.
+            }
+            // The summoned demon keeps its target and launch origin if the mage releases control.
+            cast.location = origin;
+            continue;
+        }
         auto *corpse = valid && cast.fallen_unit &&
                       RaiseCandidate(w, *caster, cast.target, w.tick + 1,
                                      CastingSpec(cast.spell, EffectiveCastRangeBonus(cast)).range_m, cast.fallen_unit,
                                      cast.spell == SpellKind::BookGraveRaiseCommander)
             ? FindUnit(w, cast.fallen_unit) : nullptr;
-        const bool cancelled = !valid || (cast.spell == SpellKind::GraveRaise && !corpse);
+        const bool cancelled = (!valid && !in_flight) || (cast.spell == SpellKind::GraveRaise && !corpse);
         cast.last_roll = 0;
         cast.last_threshold = 0;
         cast.last_roll_is_resistance = cast.last_succeeded = false;
-        const auto affected = cancelled ? UnitId{} : ResolveWithReactions(w,cast,*caster,target,corpse);
-        const Tick resolved_tick = w.tick + 1;
+        const auto affected = !valid || cancelled ? UnitId{} : ResolveWithReactions(w,cast,*caster,target,corpse);
         if (!cast.last_succeeded && caster && IsShamanSchool(CasterSchool(w, cast.caster))) {
             ExhaustShamanMana(w, *caster, resolved_tick);
             const Tick cycle_ticks = MagicCycleTicks(w);
@@ -1029,8 +1050,8 @@ void ResolveMagicCasts(World &w) {
                          cast.caster, affected, cast.target, float(cast.last_roll),
                          cancelled ? "spell cancelled" : cast.last_succeeded ? "spell succeeded" : "spell failed",
                          cast.due_tick, cast.last_succeeded};
-        if (cast.spell == SpellKind::BookGraveWingedDemon && cast.last_succeeded)
-            if (const auto *victim = FindUnit(w, affected))
+        if (in_flight)
+            if (const auto *victim = FindUnit(w, affected ? affected : cast.selected_unit))
                 event.aim_point = victim->pose.position;
         w.events.push_back(event);
         cast.due_tick = 0;

@@ -8,6 +8,209 @@
 #include <array>
 using namespace battle;
 
+namespace {
+Scenario BerserkerDuel(Vec3 position = {-11.f, 2.f, 0.f}) {
+    auto scenario = test::Duel(2);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.local_melee = true;
+    scenario.rules.local_player_signals = true;
+    auto figure = scenario.regiments.front();
+    figure.id = {3};
+    figure.autonomous_single_figure = true;
+    figure.disallow_temporary_command = true;
+    figure.pose.position = position;
+    scenario.regiments.push_back(figure);
+    UnitSpec mercenary;
+    mercenary.id = {5};
+    mercenary.regiment = figure.id;
+    mercenary.pose = figure.pose;
+    mercenary.speed = 4.f;
+    scenario.units.push_back(mercenary);
+    return scenario;
+}
+}
+
+TEST_CASE("control.berserker_joins_infantry_without_yielding_possession") {
+    const auto scenario = BerserkerDuel();
+    const auto mercenary = scenario.units.back();
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto nav = FlatNavigationService{};
+    const auto submit = [&](Command command) {
+        command.unit = mercenary.id;
+        const CommandEnvelope input{world.tick, world.tick + 1, command};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+    auto *unit = FindUnit(world, mercenary.id);
+    submit({CommandKind::AcquireControl});
+    Command join{CommandKind::SetRegimentFollowing};
+    join.unit = mercenary.id;
+    join.regiment = {2};
+    join.follow_enabled = true;
+    CHECK(ApplyControlCommand(world, join) == Status::Conflict);
+    join.regiment = {1};
+    REQUIRE(ApplyControlCommand(world, join) == Status::Ok);
+
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(AttachedInfantry(*FindRegiment(world, mercenary.regiment)) == RegimentId{1});
+    const test::TempDir temporary;
+    const auto file = temporary.path / "attached-berserker.json";
+    REQUIRE(io::SaveSnapshot(file, Capture(world)));
+    const auto saved = io::LoadSnapshot(file);
+    REQUIRE(saved);
+    auto resumed = Restore(saved.value);
+    REQUIRE(resumed);
+    Order march;
+    march.type = OrderType::MoveTo;
+    march.recipient = {1};
+    march.point = {-3.f, 0.f, 0.f};
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    REQUIRE(SubmitOrder(resumed.value, march) == Status::Ok);
+    for (unsigned i = 0; i < 110; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(resumed.value, {}, {}, nav));
+    }
+    CHECK(StateHash(world) == StateHash(resumed.value));
+    CHECK(unit->pose.position.x > -6.f);
+    CHECK(world.controlled == mercenary.id);
+    CHECK(unit->regiment == mercenary.regiment);
+    CHECK(world.officers.empty());
+    CHECK(FindRegiment(world, {1})->units.size() == 2);
+
+    Command leave{CommandKind::MoveControlledUnit};
+    leave.velocity = {0.f, 3.f, 0.f};
+    const float y = unit->pose.position.y;
+    submit(leave);
+    for (unsigned i = 0; i < 25; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(unit->pose.position.y > y + 3.f);
+    CHECK(world.controlled == mercenary.id);
+    CHECK_FALSE(AttachedInfantry(*FindRegiment(world, mercenary.regiment)));
+}
+
+TEST_CASE("control.berserker_delayed_attachment_requires_infantry_still_in_reach") {
+    auto created = CreateWorld(BerserkerDuel(), 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    const UnitId mercenary{5};
+    REQUIRE(AcquireControl(world, mercenary) == Status::Ok);
+
+    Order join;
+    join.recipient = {3};
+    join.target_regiment = {1};
+    join.type = OrderType::AttachToInfantry;
+    join.delivery_tick = world.tick + 100;
+    REQUIRE(SubmitOrder(world, join) == Status::Ok);
+
+    Order march;
+    march.recipient = {1};
+    march.type = OrderType::MoveTo;
+    march.point = {-3.f, 0.f, 0.f};
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    while (world.tick < join.delivery_tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE_FALSE(NearbyInfantryRegiment(world, *FindUnit(world, mercenary)));
+
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(AttachedInfantry(*FindRegiment(world, join.recipient)));
+    CHECK(world.controlled == mercenary);
+}
+
+TEST_CASE("control.berserker_attached_controlled_unit_still_attacks_local_enemies") {
+    auto scenario = BerserkerDuel();
+    scenario.regiments[1].pose.position = {-9.7f, 3.f, 0.f};
+    for (auto &enemy : std::span(scenario.units).subspan(2, 2)) {
+        enemy.pose = scenario.regiments[1].pose;
+        enemy.health = 90.f;
+    }
+    scenario.units.back().health = 90.f;
+    auto created = CreateWorld(scenario, 3);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    const UnitId mercenary{5};
+    REQUIRE(AcquireControl(world, mercenary) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::SetRegimentFollowing,
+        .regiment = {1}, .unit = mercenary, .follow_enabled = true}) == Status::Ok);
+    bool attacked = false;
+    for (unsigned i = 0; i < 30 && !attacked; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        attacked = std::ranges::any_of(world.events, [&](const auto &event) {
+            return event.kind == EventKind::AttackLaunched && event.source == mercenary &&
+                UnitTeam(world, *FindUnit(world, event.target)) == 1;
+        });
+    }
+    CHECK(attacked);
+    CHECK(world.controlled == mercenary);
+    CHECK(AttachedInfantry(*FindRegiment(world, {3})) == RegimentId{1});
+}
+
+TEST_CASE("control.berserker_detaches_on_death_or_an_independent_order") {
+    auto created = CreateWorld(BerserkerDuel(), 3);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &figure = *FindRegiment(world, {3});
+    const UnitId mercenary{5};
+    const FlatNavigationService nav;
+    REQUIRE(AcquireControl(world, mercenary) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::SetRegimentFollowing,
+        .regiment = {1}, .unit = mercenary, .follow_enabled = true}) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(AttachedInfantry(figure) == RegimentId{1});
+
+    SUBCASE("a lower priority ordinary order replaces attachment") {
+        Order hold;
+        hold.recipient = figure.id;
+        hold.type = OrderType::Hold;
+        REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(figure.order);
+        CHECK(figure.order->type == OrderType::Hold);
+    }
+    SUBCASE("death of the friendly formation leaves the hero alive") {
+        for (const UnitId target : {UnitId{1}, UnitId{2}})
+            world.attacks.push_back({{world.next_event_id++}, {3}, target, world.tick, 200.f, true, 100.f, true});
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(FindRegiment(world, {1})->units.empty());
+        CHECK(FindUnit(world, mercenary)->alive);
+        CHECK(world.controlled == mercenary);
+    }
+    SUBCASE("death of the hero leaves the friendly formation intact") {
+        world.attacks.push_back({{world.next_event_id++}, {3}, mercenary, world.tick, 200.f, true, 100.f, true});
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK(figure.units.empty());
+        CHECK(FindRegiment(world, {1})->units.size() == 2);
+        CHECK_FALSE(world.controlled);
+    }
+    CHECK_FALSE(AttachedInfantry(figure));
+    REQUIRE(Restore(Capture(world)));
+}
+
+TEST_CASE("control.berserker_ai_joins_only_as_it_enters_friendly_infantry") {
+    auto scenario = BerserkerDuel({-14.f, 1.8f, 0.f});
+    scenario.regiments[1].pose.position.y = 1.8f;
+    for (auto &enemy : std::span(scenario.units).subspan(2, 2))
+        enemy.pose = scenario.regiments[1].pose;
+    auto created = CreateWorld(scenario, 5);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &figure = *FindRegiment(world, {3});
+    const GridNavigationService nav({}, .4f, 100, 100, {-20.f, -20.f, 0.f});
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(AttachedInfantry(figure));
+    for (unsigned i = 0; i < 90 && !AttachedInfantry(figure); ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CAPTURE(figure.pose.position.x);
+    CAPTURE(figure.pose.position.y);
+    CAPTURE(int(figure.ai_action));
+    CAPTURE(figure.route.size());
+    CHECK(AttachedInfantry(figure) == RegimentId{1});
+    CHECK(FindRegiment(world, {1})->units.size() == 2);
+    CHECK(FindUnit(world, {5})->regiment == figure.id);
+}
+
 TEST_CASE("control.dragon_without_officer_owns_its_movement_and_altitude") {
     auto scenario = test::Duel();
     scenario.units[0].dragon_body_wound_limit = 4;

@@ -448,7 +448,7 @@ TEST_CASE("combat.magic_ai_grave_uses_winged_demon_before_approaching") {
     CHECK(mage->pose.position == origin);
 }
 
-TEST_CASE("combat.magic_ai_grave_picks_an_independent_enemy_commander") {
+TEST_CASE("combat.magic_ai_winged_demon_hits_its_independent_target_at_contact") {
     auto scenario = test::Duel(3);
     scenario.rules.automatic_magic = true;
     AddMage(scenario, 7, MagicSchool::Grave, -34.f);
@@ -466,11 +466,30 @@ TEST_CASE("combat.magic_ai_grave_picks_an_independent_enemy_commander") {
     CHECK(cast->range_bonus_m == 0.f);
     const Tick due = cast->due_tick;
     Advance(world, int(due - world.tick));
+    REQUIRE(FindUnit(world, {8})->alive);
+    CHECK(std::ranges::none_of(world.events, [](const auto &event) {
+        return event.kind == EventKind::SpellResolved && event.source == UnitId{7};
+    }));
+
+    constexpr Tick contact_delay = 63;
+    Advance(world, int(contact_delay - 1));
+    REQUIRE(FindUnit(world, {8})->alive);
+    FindUnit(world, {8})->pose.position.y += 3.f;
+    auto resumed = Restore(nlohmann::json(Capture(world)).get<Snapshot>());
+    REQUIRE(resumed);
+    Advance(world, 1);
+    Advance(resumed.value, 1);
+    CHECK(StateHash(world) == StateHash(resumed.value));
     CHECK_FALSE(FindUnit(world, {8})->alive);
     const auto resolved = std::ranges::find(world.events, EventKind::SpellResolved, &BattleEvent::kind);
     REQUIRE(resolved != world.events.end());
+    CHECK(resolved->tick == due + contact_delay);
     CHECK(resolved->target == UnitId{8});
     CHECK(resolved->aim_point == FindUnit(world, {8})->pose.position);
+    const auto death = std::ranges::find(world.events, EventKind::Died, &BattleEvent::kind);
+    REQUIRE(death != world.events.end());
+    CHECK(death->tick == resolved->tick);
+    CHECK(death->target == resolved->target);
 }
 
 TEST_CASE("combat.magic_ai_grave_buffs_allied_archers_before_approaching") {

@@ -232,10 +232,25 @@ TEST_CASE("formation.solo siege lizard alone can throw a rock beyond artillery r
     REQUIRE(built);
     CHECK(FindUnit(built.value, {1})->weapon.range == 55.f);
     const FlatNavigationService nav;
-    REQUIRE(Step(built.value, {}, {}, nav));
-    CHECK(std::ranges::any_of(built.value.events, [](const auto &event) {
+    const auto launchedByLizard = [](const auto &event) {
         return event.kind == EventKind::AttackLaunched && event.source == UnitId{1} && event.projectile;
-    }));
+    };
+    constexpr Tick lift_ticks = 8;
+    for (Tick tick = 0; tick < lift_ticks; ++tick) {
+        REQUIRE(Step(built.value, {}, {}, nav));
+        REQUIRE(std::ranges::none_of(built.value.events, launchedByLizard));
+        CHECK(built.value.attacks.empty());
+    }
+    auto restored = Restore(nlohmann::json(Capture(built.value)).get<Snapshot>());
+    REQUIRE(restored);
+    REQUIRE(Step(restored.value, {}, {}, nav));
+    REQUIRE(Step(built.value, {}, {}, nav));
+    CHECK(StateHash(built.value) == StateHash(restored.value));
+    const auto release = std::ranges::find_if(built.value.events, launchedByLizard);
+    REQUIRE(release != built.value.events.end());
+    CHECK(release->tick == lift_ticks);
+    REQUIRE(built.value.attacks.size() == 1);
+    CHECK(built.value.attacks.front().due_tick == release->due_tick);
 
     scenario.regiments[0].pose.position.x = lizard.pose.position.x = 12.f;
     auto close_lizard = CreateWorld(scenario, 2);

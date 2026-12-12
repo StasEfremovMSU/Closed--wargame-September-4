@@ -234,7 +234,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
                       MagicCastState &cast) {
     const auto kind = book.spec.target;
     const auto range = CastingSpec(book.spell, EffectiveCastRangeBonus(cast), cast.circle).range_m;
-    const auto origin = CastOrigin(cast, caster);
+    const auto origin = CastOrigin(cast, caster, w.tick);
     if (cast.spell == SpellKind::BookTimeRift) {
         const auto *enemy = FindUnit(w, cast.selected_unit);
         if (!enemy || !enemy->alive || UnitTeam(w, *enemy) == UnitTeam(w, caster) ||
@@ -682,7 +682,7 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
                                                          : nullptr;
     const auto id = book.id;
     const bool ring = cast.circle == SpellCircle::Power;
-    const auto origin = CastOrigin(cast, caster);
+    const auto origin = CastOrigin(cast, caster, w.tick);
     const auto range = CastingSpec(cast.spell, cast.range_bonus_m, cast.circle).range_m;
     int result = 0;
     const bool hits = book.action == BookAction::SingleHit ||

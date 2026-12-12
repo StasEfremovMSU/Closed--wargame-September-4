@@ -104,7 +104,9 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
     if (!actor || !IsSiegeAttacker(world, UnitTeam(world, *actor)))
         return false;
     const auto &spec = world.scenario.siege_segments[id - 1];
-    if (spec.kind != SiegeSegmentKind::OuterGate && FortressOuterGateSegment(world) && !FortressOuterLineBreached(world))
+    const auto &fort = *world.scenario.fortress;
+    if (spec.kind != SiegeSegmentKind::OuterGate && FortressOuterGateSegment(world) &&
+        !FortressOuterLineBreached(world) && !InDaykanOuterCurtain(fort, actor->pose.position, fort.wall_half_thickness))
         return false;
     auto &remaining = world.siege_segments[id - 1].remaining_hits;
     const auto lost = std::min(hits, remaining);
@@ -128,7 +130,6 @@ bool DamageSiegeSegment(World &world, uint32_t id, UnitId source, unsigned hits,
     if (spec.kind != SiegeSegmentKind::Wall)
         return true;
 
-    const auto &fort = *world.scenario.fortress;
     const auto on_broken_walk = [&](Vec3 point) {
         return std::abs(point.z - (fort.center.z + fort.walk_height)) <= .18f &&
             ContainsPoint(spec.bounds, point) && !FortressDeckMeleePath(world, point, point);
@@ -185,11 +186,225 @@ std::optional<GatehouseRoof> FortressGatehouseRoof(const World &world, uint32_t 
                          center + Vec3{0.f, 0.f, fort->center.z}};
 }
 
+bool OnGatehouseRoof(const GatehouseRoof &roof, Vec3 point, float tolerance) {
+    return std::abs(point.z - roof.center.z) <= tolerance && ContainsPoint(roof.bounds, point);
+}
+
+bool CanOccupyGatehouse(const World &world, const UnitState &unit) {
+    if (!unit.alive || unit.control == ControlMode::PlayerControlled || unit.troop == UnitTroop::Mounted ||
+        unit.platform != BattlePlatform::None || unit.time_skiff)
+        return false;
+    const auto *company = FindRegiment(world, unit.regiment);
+    return company && IsSiegeAttacker(world, company->team) && !company->wall_detachment &&
+        company->flight_altitude == FlightAltitude::Ground && !FortressAssaultOrdersOverride(world, *company) &&
+        !IsSiegeEquipmentCrew(world, unit.id);
+}
+
+std::array<Vec3, 8> GatehouseGuardPosts(const World &world, uint32_t gate, const GatehouseRoof &roof) {
+    const auto &section = world.scenario.siege_segments[gate - 1];
+    const auto &door = section.bounds;
+    // The inner gate's collider spans its entire tunnel on the west wall.
+    const bool east_west = section.kind == SiegeSegmentKind::Gate ||
+        door.max_x - door.min_x < door.max_y - door.min_y;
+    const float width = roof.bounds.max_x - roof.bounds.min_x;
+    const float depth = roof.bounds.max_y - roof.bounds.min_y;
+    std::array<Vec3, 8> posts;
+    size_t i = 0;
+    // Two rows on each side of the ladder axis. Keep the landings and
+    // through route clear while leaving a choice of sheltered positions.
+    for (const float bank : {-.39f, -.19f, .19f, .39f})
+        for (const float along : {-.23f, .23f})
+            posts[i++] = roof.center + Vec3{width * (east_west ? bank : along),
+                                          depth * (east_west ? along : bank), 0.f};
+    return posts;
+}
+
+bool HasReservedGateGuardPost(const World &world, const UnitState &unit) {
+    const auto &fort = world.scenario.fortress;
+    if (!fort || !fort->castle_town || unit.slot.position.z <= fort->center.z ||
+        std::abs(unit.pose.position.z - unit.slot.position.z) > .12f * (fort->wall_half_thickness / .8f))
+        return false;
+    for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+        const auto &state = world.siege_segments[id - 1];
+        if (!state.remaining_hits && !IsCapturedFortressGate(state))
+            continue;
+        const auto roof = FortressGatehouseRoof(world, id);
+        if (!roof || !OnGatehouseRoof(*roof, unit.pose.position, .12f * (fort->wall_half_thickness / .8f)))
+            continue;
+        const auto posts = GatehouseGuardPosts(world, id, *roof);
+        if (std::ranges::find(posts, unit.slot.position) != posts.end() && CanOccupyGatehouse(world, unit))
+            return true;
+    }
+    return false;
+}
+
+namespace {
+std::array<int, 8> GatehouseExposure(const World &world, std::span<const Vec3, 8> posts) {
+    const auto &fort = *world.scenario.fortress;
+    auto towers = MarchFortressTowers(fort);
+    for (auto &point : towers)
+        point.z = fort.center.z + MarchFortressTowerWalkHeight(fort);
+    std::array<int, 8> exposure{};
+    for (size_t i = 0; i < posts.size(); ++i) {
+        const auto post = posts[i];
+        const auto assess = [&](Vec3 from) {
+            const auto shot = EvaluateTerrainShot(from, post, world.scenario.obstacles);
+            if (!shot.blocked && FortressAllowsShot(world, from, post) &&
+                (!world.scenario.hill || HillHasLineOfSight(*world.scenario.hill, from, post)))
+                exposure[i] += 4 + shot.shooting_modifier;
+        };
+        assess(fort.center);
+        for (const auto point : towers)
+            assess(point);
+    }
+    return exposure;
+}
+
+struct GatehouseOccupation {
+    uint32_t id;
+    GatehouseRoof roof;
+    std::array<Vec3, 8> posts;
+    std::array<UnitState *, 8> guards{};
+    std::array<UnitState *, FortressGateGuardCount> arrivals{};
+    size_t guard_count{}, arrival_count{};
+    bool defended{};
+
+    void NoteArrival(UnitState &unit) {
+        // A figure keeps the post reserved on its first eligible step onto the
+        // roof. Figures first seen in the same step are visited in unit ID order.
+        const auto seat = std::ranges::find(posts, unit.slot.position);
+        if (seat != posts.end() && !guards[seat - posts.begin()] && guard_count < FortressGateGuardCount) {
+            guards[seat - posts.begin()] = &unit;
+            ++guard_count;
+        } else if (arrival_count < arrivals.size()) {
+            arrivals[arrival_count++] = &unit;
+        }
+    }
+
+    const UnitState *AssignVacancies(const World &world) {
+        if (arrival_count && guard_count < FortressGateGuardCount) {
+            const auto exposure = GatehouseExposure(world, posts);
+            for (size_t i = 0; i < arrival_count && guard_count < FortressGateGuardCount; ++i) {
+                auto &unit = *arrivals[i];
+                size_t seat = posts.size();
+                for (size_t j = 0; j < posts.size(); ++j) {
+                    if (guards[j])
+                        continue;
+                    const auto priority = [&](size_t p) {
+                        return std::tuple{exposure[p],
+                            -Distance(posts[p], world.scenario.fortress->center),
+                            Distance(posts[p], unit.pose.position), p};
+                    };
+                    if (seat == posts.size() || priority(j) < priority(seat))
+                        seat = j;
+                }
+                unit.slot.position = posts[seat];
+                unit.fortress_descending = false;
+                guards[seat] = &unit;
+                ++guard_count;
+            }
+        }
+        const auto first = std::ranges::find_if(guards, [](const auto *unit) { return unit != nullptr; });
+        return first == guards.end() ? nullptr : *first;
+    }
+};
+
+bool GatehouseDoorOccupied(const World &world, uint32_t id, const GatehouseRoof &roof) {
+    if (std::ranges::any_of(world.regiments, [id](const RegimentState &regiment) {
+        return !regiment.units.empty() && regiment.fortress_transit && regiment.fortress_transit->segment == id;
+    }) || SiegeEquipmentOccupiesDoorway(world, id))
+        return true;
+    const auto &door = world.scenario.siege_segments[id - 1].bounds;
+    float max_radius = .38f;
+    for (const auto &regiment : world.regiments)
+        max_radius = std::max(max_radius, regiment.formation.body_radius_m);
+    return std::ranges::any_of(world.units, [&](const UnitState &unit) {
+        const auto point = unit.pose.position;
+        const auto overlaps = [&](float radius) {
+            return point.x >= door.min_x - radius && point.x <= door.max_x + radius &&
+                point.y >= door.min_y - radius && point.y <= door.max_y + radius;
+        };
+        if (!unit.alive || point.z >= roof.center.z - .18f || !overlaps(max_radius))
+            return false;
+        const auto *company = FindRegiment(world, unit.regiment);
+        return overlaps(company ? company->formation.body_radius_m : .38f);
+    });
+}
+
+void UpdateGatehouseDoor(World &world, uint32_t id, const GatehouseRoof &roof,
+                         const UnitState *occupant, bool defended, float tolerance) {
+    auto &state = world.siege_segments[id - 1];
+    auto &progress = state.gate_capture_ticks;
+    const auto &fort = *world.scenario.fortress;
+    if (IsCapturedFortressGate(state)) {
+        if (!occupant && !GatehouseDoorOccupied(world, id, roof)) {
+            state = {SiegeGateHits - (progress - FortressGateCaptureTicks), 0};
+            world.scenario.obstacles.push_back(world.scenario.siege_segments[id - 1].bounds);
+            for (auto &regiment : world.regiments)
+                if (!regiment.wall_detachment)
+                    regiment.decision_tick = 0;
+        }
+        return;
+    }
+    if (defended || !occupant) {
+        progress = 0;
+        return;
+    }
+    // A cleared fight gives immediate control. An already empty roof must
+    // be held long enough to distinguish occupation from a passing file.
+    const bool won_fight = std::ranges::any_of(world.events, [&](const auto &event) {
+        if (event.kind != EventKind::Died)
+            return false;
+        const auto *unit = FindUnit(world, event.target);
+        return unit && UnitTeam(world, *unit) == fort.defending_team &&
+            OnGatehouseRoof(roof, unit->pose.position, tolerance) &&
+            FortressDeckMeleePath(world, unit->pose.position, unit->pose.position);
+    });
+    if (!won_fight && ++progress < FortressGateCaptureTicks)
+        return;
+    const auto hits = state.remaining_hits;
+    OpenSiegeSection(world, id);
+    if (fort.castle_town)
+        progress = FortressGateCaptureTicks + SiegeGateHits - hits;
+    BattleEvent event{{world.next_event_id++}, world.tick + 1, EventKind::SiegeGateOpened,
+                      occupant->id, {}, occupant->regiment, 0.f, "captured gatehouse opened"};
+    event.siege_segment = id;
+    world.events.push_back(std::move(event));
+}
+} // namespace
+
 void AdvanceFortressGateCapture(World &world) {
     const auto &fort = world.scenario.fortress;
     if (!fort || world.siege_segments.empty())
         return;
     const float tolerance = .12f * (fort->wall_half_thickness / .8f);
+    if (fort->castle_town) {
+        std::vector<GatehouseOccupation> gates;
+        for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+            const auto &state = world.siege_segments[id - 1];
+            if (state.remaining_hits || IsCapturedFortressGate(state))
+                if (const auto roof = FortressGatehouseRoof(world, id))
+                    gates.push_back({id, *roof, GatehouseGuardPosts(world, id, *roof)});
+        }
+        if (gates.empty())
+            return;
+        for (auto &unit : world.units) {
+            if (!unit.alive || unit.pose.position.z <= fort->center.z)
+                continue;
+            for (auto &gate : gates) {
+                if (!OnGatehouseRoof(gate.roof, unit.pose.position, tolerance))
+                    continue;
+                if (UnitTeam(world, unit) == fort->defending_team)
+                    gate.defended = true;
+                else if (CanOccupyGatehouse(world, unit))
+                    gate.NoteArrival(unit);
+                break;
+            }
+        }
+        for (auto &gate : gates)
+            UpdateGatehouseDoor(world, gate.id, gate.roof, gate.AssignVacancies(world), gate.defended, tolerance);
+        return;
+    }
     for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
         if (!SiegeSegmentIntact(world, id))
             continue;
@@ -198,7 +413,7 @@ void AdvanceFortressGateCapture(World &world) {
             continue;
         const auto on_roof = [&](const UnitState &unit) {
             const auto point = unit.pose.position;
-            return std::abs(point.z - roof->center.z) <= tolerance && ContainsPoint(roof->bounds, point) &&
+            return OnGatehouseRoof(*roof, point, tolerance) &&
                 FortressDeckMeleePath(world, point, point);
         };
         const UnitState *occupant = nullptr;
@@ -218,29 +433,7 @@ void AdvanceFortressGateCapture(World &world) {
                     occupant = &unit;
             }
         }
-        auto &progress = world.siege_segments[id - 1].gate_capture_ticks;
-        if (defended || !occupant) {
-            progress = 0;
-            continue;
-        }
-        // A cleared fight gives immediate control. An already empty roof must
-        // be held long enough to distinguish occupation from a passing file.
-        const bool won_fight = std::ranges::any_of(world.events, [&](const auto &event) {
-            if (event.kind != EventKind::Died)
-                return false;
-            const auto *unit = FindUnit(world, event.target);
-            return unit && UnitTeam(world, *unit) == fort->defending_team && on_roof(*unit);
-        });
-        if (won_fight || ++progress >= FortressGateCaptureTicks) {
-            OpenSiegeSection(world, id);
-            // A captured Daykan door retains a roof to guard. A destroyed door does not recruit guards.
-            if (fort->castle_town)
-                progress = FortressGateCaptureTicks;
-            BattleEvent event{{world.next_event_id++}, world.tick + 1, EventKind::SiegeGateOpened,
-                occupant->id, {}, occupant->regiment, 0.f, "captured gatehouse opened"};
-            event.siege_segment = id;
-            world.events.push_back(std::move(event));
-        }
+        UpdateGatehouseDoor(world, id, *roof, occupant, defended, tolerance);
     }
 }
 

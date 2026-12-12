@@ -126,7 +126,7 @@ double PulseDuration(SpellKind Spell)
     switch (Spell)
     {
     case SpellKind::FireBolt: return 6. * AnimationTimeScale;
-    case SpellKind::BookGraveWingedDemon: return 44. * AnimationTimeScale;
+    case SpellKind::BookGraveWingedDemon: return DemonDiveTicks / DemonContact;
     case SpellKind::BookAirTornado: return 32. * AnimationTimeScale;
     case SpellKind::BookFirePillar: return 24. * AnimationTimeScale;
     default: return DurationTicks;
@@ -139,13 +139,8 @@ double WindupPhase(double TicksSinceDue)
         (battle::MagicWindupTicks * AnimationTimeScale), 0., 1.);
 }
 
-bool HasWingedDemon(SpellKind Spell, bool bSucceeded)
-{
-    return bSucceeded && Spell == SpellKind::BookGraveWingedDemon;
-}
-
 void AppendWingedDemon(TArray<FTransform>& Bodies, TArray<FTransform>& Left, TArray<FTransform>& Right,
-    TArray<FTransform>& Smoke, const FVector& Hand, const FVector& Victim, double Progress)
+    TArray<FTransform>& Smoke, const FVector& Hand, const FVector& Victim, double Progress, bool bHitAtContact)
 {
     if (Progress < 0. || Progress >= 1.)
         return;
@@ -161,13 +156,15 @@ void AppendWingedDemon(TArray<FTransform>& Bodies, TArray<FTransform>& Left, TAr
     if (Progress >= Contact)
     {
         const double Fade = (Progress - Contact) / (1. - Contact);
-        for (int32 I = 0; I < 5; ++I)
-        {
-            const FVector Ray = Radial(I * 2. * PI / 5.);
-            const FVector Spark = Chest + Ray * (12. + 55. * Fade) + FVector::UpVector * (40. * Fade);
-            Stroke(Smoke, Spark, Spark + (Ray + FVector::UpVector) * (31. * (1. - Fade)), 12. * (1. - Fade));
-        }
-        At = Chest + Forward * (230. * Fade) + FVector::UpVector * (200. * Fade * Fade);
+        if (bHitAtContact)
+            for (int32 I = 0; I < 5; ++I)
+            {
+                const FVector Ray = Radial(I * 2. * PI / 5.);
+                const FVector Spark = Chest + Ray * (12. + 55. * Fade) + FVector::UpVector * (40. * Fade);
+                Stroke(Smoke, Spark, Spark + (Ray + FVector::UpVector) * (31. * (1. - Fade)), 12. * (1. - Fade));
+            }
+        const double Lift = bHitAtContact ? 200. * Fade * Fade : 240. * Fade;
+        At = Chest + Forward * (230. * Fade) + FVector::UpVector * Lift;
         const FQuat ContactFacing = (Chest - Portal - FVector::UpVector * (48. * UE_PI)).Rotation().Quaternion();
         const FQuat Climb = (Forward + FVector::UpVector * (1.4 * Fade)).Rotation().Quaternion();
         Facing = FQuat::Slerp(ContactFacing, Climb, FMath::SmoothStep(0., .45, Fade));

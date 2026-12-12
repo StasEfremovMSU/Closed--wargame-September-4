@@ -948,7 +948,8 @@ TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
         REQUIRE(Step(world, {&input, 1}, {}, nav));
         REQUIRE(world.magic_casts.size() == 1);
         CHECK(AvailableMana(world, {1}) == mana_before_cast - card.spec.mana_cost);
-        const Tick due = input.tick + MagicWindupTicks;
+        const Tick due = input.tick + MagicWindupTicks +
+            (card.spell == SpellKind::BookGraveWingedDemon ? WingedDemonContactDelayTicks : 0);
         while (world.tick < due)
             REQUIRE(Step(world, {}, {}, nav));
         CHECK(world.magic_casts.front().due_tick == 0);

@@ -50,6 +50,10 @@ bool IsTransformedWolf(const World &, const MagicEffectState &, RegimentId, Unit
 
 inline constexpr Tick MagicWindupTicks = 20;
 inline constexpr Tick MagicRecoveryTicks = 120;
+inline constexpr Tick WingedDemonContactDelayTicks = 63;
+inline constexpr bool WingedDemonInFlight(const MagicCastState &cast, Tick tick) {
+    return cast.spell == SpellKind::BookGraveWingedDemon && cast.due_tick && cast.due_tick <= tick;
+}
 inline constexpr int32_t StableManaCap = 30;
 inline constexpr int32_t ShamanManaPerCycle = 6;
 struct SpellCastPreview {

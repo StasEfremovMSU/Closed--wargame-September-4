@@ -614,7 +614,29 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     if (std::ranges::any_of(w.magic_effects, [](const auto &effect) { return effect.spell == SpellKind::BookFireWall; }))
         for (const auto &unit : w.units)
             if (unit.alive) before_fire_walls.emplace_back(unit.id,unit.pose.position);
+    struct InfantryFigureMove {
+        RegimentState *figure;
+        UnitState *member;
+        Vec3 previous;
+    };
+    std::vector<InfantryFigureMove> figure_moves;
+    for (auto &figure : w.regiments) {
+        if (!figure.autonomous_single_figure || figure.flight_capable || figure.units.size() != 1 ||
+            (figure.order && figure.order->type != OrderType::AttachToInfantry))
+            continue;
+        auto *member = FindUnit(w, figure.units.front());
+        if (member && IsIndependentMeleeFigure(w, *member) &&
+            (AttachedInfantry(figure) || (member->control != ControlMode::PlayerControlled &&
+                (figure.waypoint < figure.route.size() || figure.melee_engaged))))
+            figure_moves.push_back({&figure, member, member->pose.position});
+    }
     AdvanceFormations(w, .05f, contact ? &*contact : nullptr);
+    for (auto [figure, member, previous] : figure_moves) {
+        if (AttachedInfantry(*figure))
+            AdvanceInfantryAttachment(w, *figure, .05f, nav, contact ? &*contact : nullptr);
+        else
+            UpdateInfantryAttachment(w, *figure, *member, previous);
+    }
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
@@ -643,7 +665,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             final_positions.emplace(w, *contact);
         contact->Refresh(w, final_positions ? &*final_positions : nullptr);
     }
-    if (controlled && controlled->alive && controlled->dragon_body_wound_limit) {
+    if (controlled && controlled->alive &&
+        (controlled->dragon_body_wound_limit || IsIndependentMeleeFigure(w, *controlled))) {
         if (auto *carrier = FindRegiment(w, controlled->regiment)) {
             carrier->pose = controlled->slot = controlled->pose;
             if (!carrier->slots.empty())
@@ -657,7 +680,11 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     std::vector<UnitId> moving_siege;
     for (const auto &[id, pose] : siege_before_movement) {
         auto &unit = *FindUnit(w, id);
-        if (unit.pose != pose) {
+        const bool changed_pose = unit.pose != pose;
+        if (unit.platform == BattlePlatform::Catapult && unit.kneeling_fire_tick &&
+            (changed_pose || unit.kneeling_fire_tick < w.tick))
+            unit.kneeling_fire_tick = 0;
+        if (changed_pose) {
             moving_siege.push_back(id);
             if (unit.field_gun_class == FieldGunClass::Light && unit.pose.position != pose.position)
                 unit.field_gun_deploy_until = std::min(w.tick, UINT64_MAX - LightFieldGunDeployTicks) +

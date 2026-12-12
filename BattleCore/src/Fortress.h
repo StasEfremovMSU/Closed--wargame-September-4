@@ -25,6 +25,13 @@ FortressPassageFiles FindFortressPassageFiles(const World &, const RegimentState
 bool UsesDaykanPassageFiles(const World &, const FortressTransit &);
 inline constexpr Tick FortressAssaultClimbTicks = 30;
 inline constexpr unsigned FortressGateCaptureTicks = 40;
+inline constexpr size_t FortressGateGuardCount = 4;
+inline bool IsCapturedFortressGate(const SiegeSegmentState &state) {
+    // The open door has no collider. Its capture counter retains any damage,
+    // with an unhurt captured door using the original snapshot value of 40.
+    return !state.remaining_hits && state.gate_capture_ticks >= FortressGateCaptureTicks &&
+        state.gate_capture_ticks < FortressGateCaptureTicks + SiegeGateHits;
+}
 inline constexpr int SiegeAssaultPriority = PlayerOrderPriority - 1;
 inline constexpr float WallReinforcementRadiusM = 30.f;
 inline constexpr float DaykanWallGuardRadiusM = 4.f;
@@ -62,6 +69,11 @@ struct GatehouseRoof {
     Vec3 center;
 };
 std::optional<GatehouseRoof> FortressGatehouseRoof(const World &, uint32_t gate);
+bool OnGatehouseRoof(const GatehouseRoof &, Vec3, float tolerance);
+bool CanOccupyGatehouse(const World &, const UnitState &);
+std::array<Vec3, 8> GatehouseGuardPosts(const World &, uint32_t gate, const GatehouseRoof &);
+bool HasReservedGateGuardPost(const World &, const UnitState &);
+bool SiegeEquipmentOccupiesDoorway(const World &, uint32_t gate);
 void AdvanceFortressGateCapture(World &);
 struct FortressWallBay {
     Obstacle bounds;

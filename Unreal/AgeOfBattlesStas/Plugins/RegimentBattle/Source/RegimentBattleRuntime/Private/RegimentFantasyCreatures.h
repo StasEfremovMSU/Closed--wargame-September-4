@@ -25,6 +25,12 @@ struct FRegimentCreatureMotion
     double SpellWindup = 0.;
 };
 
+inline constexpr double RegimentLizardTailRecoverySeconds = .45;
+inline constexpr bool RegimentLizardShowsStone(double ShotAge)
+{
+    return ShotAge < 0. || ShotAge >= RegimentLizardTailRecoverySeconds;
+}
+
 FRegimentAncientFigure RegimentCreatureSection(ERegimentFantasyCreature Creature, ERegimentCreaturePart Part);
 FTransform RegimentCreaturePartPose(ERegimentFantasyCreature Creature, ERegimentCreaturePart Part,
     const FRegimentCreatureMotion& Motion);

@@ -48,6 +48,15 @@ Scenario DaykanReserve(unsigned attackers) {
     return scenario;
 }
 
+void PlaceReserveCompanyInWard(Scenario &scenario, Vec3 point) {
+    auto &company = scenario.regiments[1];
+    const auto offset = point - company.pose.position;
+    company.pose.position = point;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == company.id)
+            unit.pose.position = unit.pose.position + offset;
+}
+
 auto ReserveRam(World &world) {
     const auto first = std::ranges::find(world.siege_equipment, SiegeEquipmentKind::Ram, &SiegeEquipmentState::kind);
     return first == world.siege_equipment.end() ? first
@@ -217,6 +226,81 @@ TEST_CASE("fortress.DaykanReserve a tall relief ladder reaches a climber onto th
     }
     CHECK_FALSE(crossed.empty());
     CHECK(landed);
+}
+
+TEST_CASE("fortress.DaykanReserve an officer can reclaim and operate reserve equipment in the ward with the gates shut") {
+    auto scenario = DaykanReserve(11);
+    PlaceReserveCompanyInWard(scenario, {-14.13f, -20.f, 0.f});
+    scenario.officers.push_back({{1}, {201}, 2, 0, 0, 0, 16.f});
+    auto created = CreateWorld(scenario, 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto ram = ReserveRam(world);
+    REQUIRE(ram != world.siege_equipment.end());
+    auto device = ram;
+    Vec3 placement{-10.93f, -20.f, 0.f};
+    SUBCASE("ram") {}
+    SUBCASE("ladder") {
+        device = std::find_if(ram + 1, world.siege_equipment.end(), [](const auto &equipment) {
+            return equipment.kind == SiegeEquipmentKind::Ladder;
+        });
+        const auto wall = SiegeSegmentAt(world, {-5.f, -31.f, 0.f});
+        REQUIRE(wall);
+        const auto &bounds = scenario.siege_segments[wall - 1].bounds;
+        placement = {-5.f - SiegeExteriorLadderRunM, .5f * (bounds.min_y + bounds.max_y), 0.f};
+    }
+    REQUIRE(device != world.siege_equipment.end());
+    REQUIRE_FALSE(FortressOuterLineBreached(world));
+    auto &officer = *FindUnit(world, {201});
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    device->pose = {placement, 0.f};
+    auto &company = *FindRegiment(world, {2});
+    const auto offset = placement - Vec3{3.2f, 0.f, 0.f} - company.pose.position;
+    company.pose.position = company.pose.position + offset;
+    for (const auto id : company.units)
+        FindUnit(world, id)->pose.position = FindUnit(world, id)->pose.position + offset;
+    officer.pose.position = placement + Vec3{-4.f, 0.f, 0.f};
+    Command claim{.kind = CommandKind::ClaimSiegeEquipment, .regiment = {2}, .unit = officer.id,
+                  .siege_segment = uint32_t(device - world.siege_equipment.begin() + 1)};
+    REQUIRE(AssessFortressPickup(world, claim) == FortressPickupStatus::Ready);
+    REQUIRE(HandleFortressEquipmentCommand(world, claim) == Status::Ok);
+    for (const auto id : company.units)
+        if (id != officer.id && std::ranges::find(device->crew, id) == device->crew.end())
+            FindUnit(world, id)->pose.position = placement + Vec3{-5.f, float(id.value % 4), 0.f};
+    auto operate = claim;
+    operate.kind = CommandKind::OperateSiegeEquipment;
+    for (unsigned tick = 0; tick < 200 && !CanOperateFortressEquipment(world, operate); ++tick) {
+        ++world.tick;
+        AdvanceFortressEquipment(world);
+    }
+    REQUIRE(HandleFortressEquipmentCommand(world, operate) == Status::Ok);
+    CHECK(device->phase == (device->kind == SiegeEquipmentKind::Ram ? SiegeEquipmentPhase::Striking
+                                                                  : SiegeEquipmentPhase::Raising));
+}
+
+TEST_CASE("fortress.DaykanReserve a dropped reserve ladder inside the closed curtain can resume the inner assault") {
+    auto scenario = DaykanReserve(11);
+    PlaceReserveCompanyInWard(scenario, {-19.f, -15.f, 0.f});
+    auto created = CreateWorld(scenario, 26);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE_FALSE(FortressOuterLineBreached(world));
+    const auto ram = ReserveRam(world);
+    REQUIRE(ram != world.siege_equipment.end());
+    const auto ladder = std::find_if(ram + 1, world.siege_equipment.end(), [](const auto &equipment) {
+        return equipment.kind == SiegeEquipmentKind::Ladder;
+    });
+    REQUIRE(ladder != world.siege_equipment.end());
+    ladder->pose = {{-14.f, -15.f, 0.f}, 0.f};
+    world.tick = Tick(ladder - world.siege_equipment.begin()) % 30;
+    const FlatNavigationService nav;
+    PlanFortressLadder(world, nav, {});
+    REQUIRE(ladder->phase == SiegeEquipmentPhase::Carrying);
+    CHECK(ladder->crew_regiment == RegimentId{2});
+    CHECK(ladder->siege_segment == SiegeSegmentAt(world, {-5.f, -15.f, 0.f}));
+    for (unsigned tick = 0; tick < 300 && ladder->phase != SiegeEquipmentPhase::Emplaced; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(ladder->phase == SiegeEquipmentPhase::Emplaced);
 }
 
 TEST_CASE("fortress.DaykanReserve dropped exterior ladder probes at most one formation detour per retry") {

@@ -56,7 +56,15 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
         FRegimentCreatureMotion Motion;
         Motion.ShotAge = 0.;
         if (Creature == C::OrcSiegeLizard)
-            TestTrue(TEXT("The lizard releases at the loaded socket"), RegimentCreatureLaunchAt(Creature, Motion).Equals(RegimentFantasyCreatureMuzzle(Creature)));
+        {
+            const auto Release = RegimentCreatureLaunchAt(Creature, Motion);
+            Motion.ShotAge = -.20;
+            const auto Cocking = RegimentCreatureLaunchAt(Creature, Motion);
+            Motion.ShotAge = .20;
+            const auto Recovering = RegimentCreatureLaunchAt(Creature, Motion);
+            TestTrue(TEXT("The stone leaves at the highest point of the tail swing"),
+                Release.Z > Cocking.Z && Release.Z > Recovering.Z);
+        }
         Motion.ShotAge = .32;
         TestTrue(TEXT("Socket follows the animated jaw or tail"), FVector::Dist(RegimentCreatureLaunchAt(Creature, Motion),
             RegimentFantasyCreatureMuzzle(Creature)) > 8.);

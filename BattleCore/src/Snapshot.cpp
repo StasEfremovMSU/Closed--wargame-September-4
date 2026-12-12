@@ -42,7 +42,7 @@ Result<World> Restore(const Snapshot &s) {
             return bad("siege segment geometry does not match its damage");
         const auto capture = w.siege_segments[i].gate_capture_ticks;
         if (capture) {
-            const bool captured = !hits && capture == FortressGateCaptureTicks && w.scenario.fortress &&
+            const bool captured = IsCapturedFortressGate(w.siege_segments[i]) && w.scenario.fortress &&
                 w.scenario.fortress->castle_town;
             if ((!captured && (!hits || capture >= FortressGateCaptureTicks)) ||
                 !FortressGatehouseRoof(w, uint32_t(i + 1)))
@@ -72,6 +72,9 @@ Result<World> Restore(const Snapshot &s) {
                                                spell->target == SpellTarget::Structure ||
                                                (cast.spell == SpellKind::NatureBear && cast.circle == SpellCircle::Power));
         const bool raise = spell && spell->target == SpellTarget::FallenAlly;
+        const bool invalid_due_tick = WingedDemonInFlight(cast, w.tick)
+            ? w.tick - cast.due_tick >= WingedDemonContactDelayTicks || !cast.selected_unit
+            : cast.due_tick <= w.tick || cast.due_tick - w.tick >= MagicWindupTicks;
         if (!cast.caster || cast.caster == previous_caster || !spell ||
             (cast.automatic && (!w.scenario.rules.automatic_magic || !cast.due_tick)) ||
             (cast.target ? !FindRegiment(w, cast.target) : !position_target && !cast.selected_unit) ||
@@ -89,7 +92,7 @@ Result<World> Restore(const Snapshot &s) {
             cast.range_bonus_m > float(StableManaCap) * 10.f ||
             cast.siege_segment > w.siege_segments.size() || (cast.last_die != 20 && cast.last_die != 6) ||
             !HasSpellSchool(w, cast.caster, cast.spell) || !cast.ready_tick ||
-            (cast.due_tick && (cast.due_tick <= w.tick || cast.due_tick - w.tick >= MagicWindupTicks ||
+            (cast.due_tick && (invalid_due_tick ||
                               cast.ready_tick <= cast.due_tick || cast.ready_tick - cast.due_tick != MagicRecoveryTicks)) ||
             cast.last_roll < 0 || cast.last_roll > cast.last_die || cast.last_threshold < 0 || cast.last_threshold > 20 ||
             (!cast.last_roll && (cast.last_roll_is_resistance || cast.last_threshold)) ||
@@ -221,9 +224,11 @@ Result<World> Restore(const Snapshot &s) {
             ((u.jump_started_tick || u.parry_ready_tick) && u.platform != BattlePlatform::None) ||
             (u.parry_ready_tick && !u.alive) ||
             (u.ranged_ready_tick && !u.ranged_attack) ||
-            (u.kneeling_fire_tick && (!w.scenario.rules.linear_infantry || !u.archer ||
-                u.ranged_weapon != RangedWeapon::Musket || u.troop == UnitTroop::Mounted ||
-                u.platform != BattlePlatform::None)) ||
+            (u.kneeling_fire_tick && !((w.scenario.rules.linear_infantry && u.archer &&
+                u.ranged_weapon == RangedWeapon::Musket && u.troop != UnitTroop::Mounted &&
+                u.platform == BattlePlatform::None) ||
+                (u.platform == BattlePlatform::Catapult && FindRegiment(w, u.regiment) &&
+                 FindRegiment(w, u.regiment)->autonomous_single_figure))) ||
             (u.field_gun_deploy_until && u.field_gun_class != FieldGunClass::Light) ||
             ((u.dagger_drawn || u.skirmisher || u.skirmisher_returning) && (!u.archer || !u.alive)) ||
             (u.skirmisher && u.skirmisher_returning))
@@ -422,6 +427,12 @@ Result<World> Restore(const Snapshot &s) {
             (r.order->recipient != r.id || !ValidOrderShape(*r.order) ||
              uint8_t(r.order->status) > uint8_t(OrderStatus::Cancelled)))
             return bad("invalid current order");
+        if (const auto id = AttachedInfantry(r)) {
+            const auto *infantry = FindRegiment(w, id);
+            if (!infantry || !r.autonomous_single_figure || r.flight_capable || r.units.size() != 1 ||
+                infantry->autonomous_single_figure || infantry->wall_detachment || infantry->team != r.team)
+                return bad("invalid infantry attachment");
+        }
         const auto enemy_regiment = [&](RegimentId id) {
             const auto *enemy = FindRegiment(w, id);
             return enemy && enemy->team != r.team;

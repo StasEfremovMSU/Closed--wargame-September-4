@@ -764,14 +764,26 @@ std::shared_ptr<const DeckTopology> GetDeckTopology(const World &world) {
 }
 
 class DeckRoutes {
+    struct GateGuard {
+        UnitId id;
+        Vec3 point;
+        bool holding;
+    };
+
 public:
     explicit DeckRoutes(const World &world, const Order *ordered = nullptr)
         : world_(world), fort_(*world.scenario.fortress), topology_(GetDeckTopology(world)),
           links_(topology_->links), ends_(topology_->ends),
           bays_(topology_->bays), local_advance_(bays_.size()) {
+        std::vector<const UnitState *> roof_attackers;
         for (const auto &unit : world.units) {
-            if (!unit.alive || UnitTeam(world, unit) != fort_.defending_team)
+            if (!unit.alive)
                 continue;
+            if (UnitTeam(world, unit) != fort_.defending_team) {
+                if (!ordered && fort_.castle_town && unit.slot.position.z > fort_.center.z)
+                    roof_attackers.push_back(&unit);
+                continue;
+            }
             const auto position = unit.pose.position;
             if (std::abs(position.z - fort_.center.z) <= .18f) {
                 if (InFortressCourtyard(fort_, position))
@@ -787,9 +799,11 @@ public:
         advance_ = RouteToDeck(garrison_);
         if (!ordered) {
             for (const auto &[id, roof] : topology_->gates) {
-                if (SiegeSegmentIntact(world, id) ||
-                    (world.siege_segments[id - 1].gate_capture_ticks == FortressGateCaptureTicks &&
-                     AssignGateGuards(roof) < 4))
+                const auto &state = world.siege_segments[id - 1];
+                const bool captured = IsCapturedFortressGate(state);
+                const size_t guards = fort_.castle_town && (state.remaining_hits || captured)
+                    ? ReadGateGuards(id, roof, roof_attackers, captured) : 0;
+                if (state.remaining_hits || (captured && guards < FortressGateGuardCount))
                     gates_.push_back(roof.center);
             }
             if (!gates_.empty())
@@ -797,9 +811,9 @@ public:
         }
     }
 
-    std::optional<Vec3> GateGuardPost(UnitId id) const {
+    const GateGuard *GateGuardPost(UnitId id) const {
         const auto guard = std::ranges::find(guards_, id, &GateGuard::id);
-        return guard == guards_.end() ? std::nullopt : std::optional{guard->point};
+        return guard == guards_.end() ? nullptr : &*guard;
     }
 
     const UnitState *BowTarget(const UnitState &unit, Vec3 from, FireDiscipline discipline,
@@ -1427,56 +1441,25 @@ private:
         return route;
     }
 
-    struct GateGuard {
-        UnitId id;
-        Vec3 point;
-    };
-
-    size_t AssignGateGuards(const GatehouseRoof &roof) {
+    size_t ReadGateGuards(uint32_t id, const GatehouseRoof &roof,
+                          std::span<const UnitState *const> attackers, bool captured) {
         const float tolerance = .12f * (fort_.wall_half_thickness / .8f);
-        const float x = .23f * (roof.bounds.max_x - roof.bounds.min_x);
-        const float y = .23f * (roof.bounds.max_y - roof.bounds.min_y);
-        // Keep the roof centerline clear for traffic between its two ladder landings.
-        const std::array<Vec3, 4> posts{
-            roof.center + Vec3{x, y, 0.f}, roof.center + Vec3{x, -y, 0.f},
-            roof.center + Vec3{-x, y, 0.f}, roof.center + Vec3{-x, -y, 0.f}
-        };
-        std::vector<const UnitState *> candidates;
-        for (const auto &unit : world_.units) {
-            const auto point = unit.pose.position;
-            if (!unit.alive || unit.control == ControlMode::PlayerControlled || unit.troop == UnitTroop::Mounted ||
-                unit.platform != BattlePlatform::None || std::abs(point.z - roof.center.z) > tolerance ||
-                point.x < roof.bounds.min_x || point.x > roof.bounds.max_x ||
-                point.y < roof.bounds.min_y || point.y > roof.bounds.max_y ||
-                !IsSiegeAttacker(world_, UnitTeam(world_, unit)) || IsSiegeEquipmentCrew(world_, unit.id))
+        const auto posts = GatehouseGuardPosts(world_, id, roof);
+        const bool holding = captured || !std::ranges::any_of(garrison_, [&](const UnitState *unit) {
+            return OnGatehouseRoof(roof, unit->pose.position, tolerance);
+        });
+        size_t count = 0;
+        std::array<bool, posts.size()> filled{};
+        for (const auto *unit : attackers) {
+            if (!OnGatehouseRoof(roof, unit->pose.position, tolerance))
                 continue;
-            const auto *regiment = FindRegiment(world_, unit.regiment);
-            if (regiment && !regiment->wall_detachment && !FortressAssaultOrdersOverride(world_, *regiment))
-                candidates.push_back(&unit);
-        }
-
-        const size_t count = std::min(posts.size(), candidates.size());
-        std::array<bool, 4> filled{};
-        for (size_t i = 0; i < count; ++i) {
-            size_t seat = 0, occupant = 0;
-            auto best = std::tuple{true, NoRoute, UnitId{}};
-            for (size_t j = 0; j < candidates.size(); ++j) {
-                const auto &unit = *candidates[j];
-                for (size_t k = 0; k < posts.size(); ++k) {
-                    if (filled[k])
-                        continue;
-                    const auto priority = std::tuple{unit.slot.position != posts[k],
-                        Distance(unit.pose.position, posts[k]), unit.id};
-                    if (priority < best) {
-                        best = priority;
-                        seat = k;
-                        occupant = j;
-                    }
-                }
-            }
-            guards_.push_back({candidates[occupant]->id, posts[seat]});
-            filled[seat] = true;
-            candidates.erase(candidates.begin() + occupant);
+            const auto post = std::ranges::find(posts, unit->slot.position);
+            if (post == posts.end() || filled[post - posts.begin()] || !CanOccupyGatehouse(world_, *unit))
+                continue;
+            guards_.push_back({unit->id, *post, holding});
+            filled[post - posts.begin()] = true;
+            if (++count == FortressGateGuardCount)
+                break;
         }
         return count;
     }
@@ -1916,9 +1899,9 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
             const float radius = CourtyardBodyRadius(regiment, unit, contact);
             DeckDestination goal;
             bool keep_bow_post = false;
-            const auto guard_post = on_ground ? std::nullopt : routes->GateGuardPost(id);
-            if (guard_post) {
-                goal = {*guard_post, Distance(from, *guard_post), false};
+            const auto *guard = on_ground ? nullptr : routes->GateGuardPost(id);
+            if (guard && guard->holding) {
+                goal = {guard->point, Distance(from, guard->point), false};
                 unit.fortress_descending = false;
             } else if (!on_ground) {
                 if (directed) {
@@ -1984,7 +1967,7 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
             MoveCourtyardFile(world, bodies(), unit, goal, radius, dt, contact);
             if (unit.slot_index < regiment.slots.size()) {
                 if (!keep_bow_post) {
-                    unit.slot = guard_post ? Pose{*guard_post, unit.pose.yaw} : unit.pose;
+                    unit.slot = guard ? Pose{guard->point, unit.pose.yaw} : unit.pose;
                     if (autonomous || targeted)
                         regiment.slots[unit.slot_index] = unit.slot;
                 }

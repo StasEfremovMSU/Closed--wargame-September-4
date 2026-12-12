@@ -60,6 +60,11 @@ bool DaykanReserveEquipment(const World &w, const SiegeEquipmentState &device) {
         &device < w.siege_equipment.data() + w.siege_equipment.size();
 }
 
+bool ReserveInsideCurtain(const World &w, const SiegeEquipmentState &device) {
+    const auto &fort = *w.scenario.fortress;
+    return InDaykanOuterCurtain(fort, device.pose.position, fort.wall_half_thickness);
+}
+
 const SiegeEquipmentState *Device(const World &w, uint32_t id) {
     return id > 0 && id <= w.siege_equipment.size() ? &w.siege_equipment[id - 1] : nullptr;
 }
@@ -335,7 +340,7 @@ std::optional<Operation> FindOperation(const World &w, const SiegeEquipmentState
     const auto gate_id = reserve ? FortressGateSegment(w) :
         FortressOuterGateSegment(w) && DaykanReserveBegin(w) != w.siege_equipment.end()
             ? FortressOuterGateSegment(w) : FortressAssaultGateSegment(w);
-    if (reserve && !FortressOuterLineBreached(w))
+    if (reserve && !ReserveInsideCurtain(w, equipment) && !FortressOuterLineBreached(w))
         return {};
     const auto &segments = w.scenario.siege_segments;
     if (equipment.kind == SiegeEquipmentKind::Ram) {
@@ -1195,7 +1200,8 @@ std::optional<Pose> ReserveCarryWaypoint(const World &w, const SiegeEquipmentSta
         // A rotating leg at an unchanged position is unnecessary unless it is the final pose.
         return Distance(from.position, point.position) > .05f && ReserveLegClear(w, device.kind, from, point);
     };
-    if (InDaykanOuterCurtain(fort, from.position, 6.f)) {
+    if (InDaykanOuterCurtain(fort, from.position, 6.f) ||
+        (ReserveInsideCurtain(w, device) && !FortressOuterLineBreached(w))) {
         if (ReserveLegClear(w, device.kind, from, destination))
             return destination;
         // The west road joins the two gates, and the central lane runs south from the north gate.
@@ -1250,11 +1256,10 @@ void PlanDaykanReserve(World &w, const NavigationService &nav, const std::set<Re
         }
         return;
     }
-    if (device.phase != SiegeEquipmentPhase::Parked || w.tick % 30 != index % 30 ||
-        !FortressOuterLineBreached(w))
+    if (device.phase != SiegeEquipmentPhase::Parked || w.tick % 30 != index % 30)
         return;
     const auto &fort = *w.scenario.fortress;
-    if (!InDaykanOuterCurtain(fort, device.pose.position, 6.f) && !ReservePortal(w, device.kind))
+    if (!ReserveInsideCurtain(w, device) && !ReservePortal(w, device.kind))
         return;
     const auto gate = FortressGateSegment(w);
     uint32_t target = ram && SiegeSegmentIntact(w, gate) ? gate : 0;
@@ -1704,14 +1709,17 @@ void PlanFortressLadder(World &w, const NavigationService &nav, const std::set<R
             PlanOuterLadderRecovery(w, nav, players, ladder);
             PlanOuterLadderSupport(w, nav, players, ladder);
         }
-    if (!FortressOuterGateSegment(w) || FortressOuterLineBreached(w))
-        for (auto &ladder : w.siege_equipment)
-            if (ladder.kind == SiegeEquipmentKind::Ladder && !ladder.outer_landing) {
-                if (DaykanReserveEquipment(w, ladder))
-                    PlanDaykanReserve(w, nav, players, ladder);
-                else
-                    PlanLadderPlacement(w, nav, players, ladder);
-            }
+    const bool outer_access = !FortressOuterGateSegment(w) || FortressOuterLineBreached(w);
+    for (auto &ladder : w.siege_equipment) {
+        if (ladder.kind != SiegeEquipmentKind::Ladder || ladder.outer_landing)
+            continue;
+        if (DaykanReserveEquipment(w, ladder)) {
+            if (outer_access || ReserveInsideCurtain(w, ladder))
+                PlanDaykanReserve(w, nav, players, ladder);
+        } else if (outer_access) {
+            PlanLadderPlacement(w, nav, players, ladder);
+        }
+    }
     AdmitLadderAssault(w, players);
 }
 
@@ -2508,6 +2516,20 @@ void InitializeFortressEquipment(World &w) {
     }
 }
 
+bool SiegeEquipmentOccupiesDoorway(const World &world, uint32_t gate) {
+    const auto &door = world.scenario.siege_segments[gate - 1].bounds;
+    return std::ranges::any_of(world.siege_equipment, [&](const SiegeEquipmentState &equipment) {
+        if (equipment.kind == SiegeEquipmentKind::Ram) {
+            return (equipment.phase == SiegeEquipmentPhase::Withdrawing && equipment.siege_segment == gate) ||
+                TerrainAreaOverlaps(door, RamFootprintPose(equipment.pose),
+                                    RamFootprint.depth_m * .5f, RamFootprint.width_m * .5f);
+        }
+        return equipment.phase == SiegeEquipmentPhase::Carrying &&
+            TerrainAreaOverlaps(door, equipment.pose, ReserveLadderFootprint.depth_m * .5f,
+                                ReserveLadderFootprint.width_m * .5f);
+    });
+}
+
 bool ValidateFortressEquipment(const World &w) {
     if (!w.siege_equipment.empty() && !w.scenario.fortress)
         return false;
@@ -2607,7 +2629,7 @@ FortressPickupStatus AssessFortressPickup(const World &w, const Command &command
     const auto *equipment = Device(w, command.siege_segment);
     if (!equipment || (equipment->phase != SiegeEquipmentPhase::Parked && !PlayerCanTakeEquipment(*equipment)))
         return FortressPickupStatus::Unavailable;
-    if (DaykanReserveEquipment(w, *equipment) && !FortressOuterLineBreached(w))
+    if (DaykanReserveEquipment(w, *equipment) && !ReserveInsideCurtain(w, *equipment) && !FortressOuterLineBreached(w))
         return FortressPickupStatus::Unavailable;
     const auto *regiment = FindRegiment(w, command.regiment);
     const bool retain_crew = equipment->phase == SiegeEquipmentPhase::Carrying &&

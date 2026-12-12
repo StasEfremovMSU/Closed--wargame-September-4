@@ -2,6 +2,7 @@
 #include "../src/Fortress.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/Formation.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "battle/Navigation.h"
@@ -552,12 +553,24 @@ TEST_CASE("fortress.Daykan four storming figures stay to guard a captured roof")
     auto &world = created.value;
     constexpr std::array<Vec3, 5> roof_positions{{
         {-49.f, -21.f, 7.75f}, {-51.f, -21.f, 7.75f}, {-49.f, -19.f, 7.75f},
-        {-51.f, -19.f, 7.75f}, {-50.f, -20.f, 7.75f},
+        {-51.8f, -19.8f, 7.75f}, {-51.15f, -19.057f, 7.75f},
     }};
-    for (size_t i = 0; i < roof_positions.size(); ++i)
-        FindUnit(world, {i + 2})->pose.position = roof_positions[i];
     const auto gate = FortressOuterGateSegment(world);
     FlatNavigationService nav;
+    // The highest IDs arrive first. The newcomer reaches the center before the
+    // gate opens, where a nearest-post selection could displace an early arrival.
+    for (size_t i = 0; i < roof_positions.size(); ++i) {
+        FindUnit(world, {6 - i})->pose.position = roof_positions[i];
+        REQUIRE(Step(world, {}, {}, nav));
+        if (i == 3) {
+            auto saved = Restore(Capture(world));
+            REQUIRE(saved);
+            world = std::move(saved.value);
+            auto formation = FindRegiment(world, {2})->formation;
+            formation.columns = 2;
+            REQUIRE(ReformRegiment(world, {2}, formation) == Status::Ok);
+        }
+    }
     for (unsigned tick = 0; tick < 140; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
 
@@ -568,8 +581,126 @@ TEST_CASE("fortress.Daykan four storming figures stay to guard a captured roof")
         const auto point = FindUnit(world, {i + 2})->pose.position;
         if (std::abs(point.z - 7.75f) <= .02f) {
             CHECK(std::abs(point.x + 50.f) > .6f);
+            CHECK(i != 0);
             ++roof_guards;
         }
     }
     CHECK(roof_guards == 4);
+
+    const auto *survivor = FindUnit(world, {4});
+    const auto post = survivor->slot;
+    auto &casualty = *FindUnit(world, {6});
+    casualty.alive = false;
+    casualty.health = 0.f;
+    casualty.control = ControlMode::Dead;
+    auto &company = *FindRegiment(world, {2});
+    std::erase(company.units, casualty.id);
+    REQUIRE(ReformRegiment(world, company.id, company.formation) == Status::Ok);
+    auto &relief = *FindUnit(world, {2});
+    relief.pose.position = {-50.f, -20.f, 7.75f};
+    for (unsigned tick = 0; tick < 50; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(survivor->slot.position == post.position);
+    CHECK(relief.pose.position.z == doctest::Approx(7.75f));
+    CHECK(std::abs(relief.pose.position.x + 50.f) > .6f);
+}
+
+TEST_CASE("fortress.Daykan a captured gate closes on loss of its guard after the doorway clears") {
+    auto scenario = DaykanWall({-78.f, -20.f, 0.f});
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    Vec3 threshold{-50.f, -20.f, 0.f};
+    Vec3 inside{-44.f, -20.f, 0.f};
+    SUBCASE("western gate") {}
+    SUBCASE("northern gate") {
+        threshold = {-30.f, 65.f, 0.f};
+        inside = {-30.f, 60.f, 0.f};
+    }
+    SUBCASE("inner gate after the outer assault") {
+        REQUIRE(DamageSiegeSegment(world, FortressOuterGateSegment(world), {2}, SiegeGateHits));
+        threshold = {-5.f, -20.f, 0.f};
+        inside = {-.8f, -20.f, 0.f};
+    }
+    const auto gate = SiegeSegmentAt(world, threshold);
+    REQUIRE(gate);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, 2));
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = threshold + Vec3{0.f, 0.f, 7.75f};
+    for (unsigned tick = 0; tick < FortressGateCaptureTicks; ++tick)
+        AdvanceFortressGateCapture(world);
+    REQUIRE_FALSE(SiegeSegmentIntact(world, gate));
+    auto &defender = *FindUnit(world, {1});
+    const auto &door = world.scenario.siege_segments[gate - 1].bounds;
+    defender.pose.position = threshold;
+    auto &company = *FindRegiment(world, {2});
+    company.order = Order{.id = {world.next_order_id++}, .recipient = company.id,
+                          .type = OrderType::MoveTo, .priority = PlayerOrderPriority,
+                          .point = inside, .status = OrderStatus::Active, .player_direct = true};
+    AdvanceFortressGateCapture(world);
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(defender.pose.position == threshold);
+    defender.pose.position = inside;
+    AdvanceFortressGateCapture(world);
+    CHECK(SiegeSegmentIntact(world, gate));
+    CHECK(std::ranges::count(world.scenario.obstacles, door) == 1);
+    CHECK(world.siege_segments[gate - 1].remaining_hits == 3);
+    company.order.reset();
+    CHECK(Restore(Capture(world)));
+
+    for (unsigned tick = 0; tick < FortressGateCaptureTicks; ++tick)
+        AdvanceFortressGateCapture(world);
+    REQUIRE_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(std::ranges::count(world.scenario.obstacles, door) == 0);
+    CHECK(Restore(Capture(world)));
+
+    company.following_officer = {1};
+    AdvanceFortressGateCapture(world);
+    REQUIRE(DamageSiegeSegment(world, gate, attacker.id, 3));
+    AdvanceFortressGateCapture(world);
+    CHECK_FALSE(SiegeSegmentIntact(world, gate));
+    CHECK(std::ranges::count(world.scenario.obstacles, door) == 0);
+}
+
+TEST_CASE("fortress.Daykan a gate guard uses cover against the citadel") {
+    auto scenario = DaykanWall({-78.f, -20.f, 0.f});
+    // Keep the fortress geometry and isolate one asymmetric terrain screen.
+    std::erase_if(scenario.obstacles, [](const Obstacle &area) { return area.feature != TerrainFeature::Barrier; });
+    scenario.obstacles.push_back({-48.5f, -24.f, -48.f, -21.4f, true, TerrainFeature::Forest});
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &soldier = *FindUnit(world, {2});
+    soldier.pose.position = {-50.f, -18.2f, 7.75f};
+    const auto &fort = *world.scenario.fortress;
+    const auto citadel = MarchFortressTowers(fort)[0] + Vec3{0.f, 0.f, MarchFortressTowerWalkHeight(fort)};
+    const auto clear = [&](Vec3 post) {
+        return !EvaluateTerrainShot(citadel, post, world.scenario.obstacles).blocked;
+    };
+    REQUIRE(clear(soldier.pose.position));
+    AdvanceFortressGateCapture(world);
+    CHECK(soldier.slot.position.y < -20.f);
+    CHECK_FALSE(clear(soldier.slot.position));
+}
+
+TEST_CASE("fortress.Daykan a reclosed outer gate lets an earlier wave fight at the inner gate") {
+    auto created = CreateWorld(DaykanWall({-78.f, -20.f, 0.f}), 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto outer = FortressOuterGateSegment(world);
+    const auto inner = FortressGateSegment(world);
+    auto &attacker = *FindUnit(world, {2});
+    attacker.pose.position = {-50.f, -20.f, 7.75f};
+    for (unsigned tick = 0; tick < FortressGateCaptureTicks; ++tick)
+        AdvanceFortressGateCapture(world);
+    REQUIRE_FALSE(SiegeSegmentIntact(world, outer));
+
+    attacker.pose.position = {-9.f, -20.f, 0.f};
+    AdvanceFortressGateCapture(world);
+    REQUIRE(SiegeSegmentIntact(world, outer));
+    CHECK(DamageSiegeSegment(world, inner, attacker.id, 1));
+    attacker.pose.position = {-55.f, -20.f, 0.f};
+    CHECK_FALSE(DamageSiegeSegment(world, inner, attacker.id, 1));
 }

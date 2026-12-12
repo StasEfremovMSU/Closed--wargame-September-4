@@ -1,4 +1,5 @@
 #include "battle/Orders.h"
+#include "battle/Control.h"
 #include "battle/World.h"
 namespace battle {
 bool ValidFireDirective(const RegimentFireDirective &directive) {
@@ -12,7 +13,9 @@ bool ValidFireDirective(const RegimentFireDirective &directive) {
 }
 
 bool ValidOrderShape(const Order &order) {
-    return Finite(order.point) && uint8_t(order.type) <= uint8_t(OrderType::MeleeAssault) &&
+    return Finite(order.point) && uint8_t(order.type) <= uint8_t(OrderType::AttachToInfantry) &&
+           (order.type != OrderType::AttachToInfantry ||
+            (order.target_regiment && !order.target_unit && !order.issuer && !order.maneuver_group)) &&
            uint8_t(order.pace) <= uint8_t(MovementPace::Run) &&
            (!order.facing || std::isfinite(*order.facing)) &&
            (!order.maneuver_group || order.type == OrderType::MoveTo) &&
@@ -27,6 +30,13 @@ Status SubmitOrder(World &w, const Order &input) {
     if (!ValidOrderShape(input) || input.id.value == UINT64_MAX ||
         (!input.id && w.next_order_id == UINT64_MAX))
         return Status::InvalidInput;
+    if (input.type == OrderType::AttachToInfantry) {
+        const auto *infantry = FindRegiment(w, input.target_regiment);
+        const auto *member = r->units.size() == 1 ? FindUnit(w, r->units.front()) : nullptr;
+        if (!infantry || !member || !CanAttachToInfantry(w, *r, *infantry) ||
+            NearbyInfantryRegiment(w, *member) != infantry->id)
+            return Status::Conflict;
+    }
     Order o = input;
     if (!o.id)
         o.id = {w.next_order_id++};

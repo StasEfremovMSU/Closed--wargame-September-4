@@ -522,6 +522,10 @@ bool IsOfficerOrderEnabled(const FRegimentOfficerHudState& State, ERegimentPlaye
         return false;
     if (Order == ERegimentPlayerOrder::Release)
         return true;
+    if (Order == ERegimentPlayerOrder::Follow &&
+        (State.Order.FollowMode == ERegimentFollowMode::JoinInfantry ||
+         State.Order.FollowMode == ERegimentFollowMode::LeaveInfantry))
+        return true;
     if (Order == ERegimentPlayerOrder::NextRegiment)
         return State.bAdditionalRegiments;
     if (Order == ERegimentPlayerOrder::NextWallPost)
@@ -560,6 +564,13 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
         .ToolTipText_Lambda([Field, Order, Help]
         {
             const auto& State = OfficerState(Field);
+            if (Order == ERegimentPlayerOrder::Follow)
+            {
+                if (State.Order.FollowMode == ERegimentFollowMode::JoinInfantry)
+                    return LOCTEXT("BerserkerJoinInfantryHelp", "Подойдите к союзной пехоте, чтобы присоединиться.");
+                if (State.Order.FollowMode == ERegimentFollowMode::LeaveInfantry)
+                    return LOCTEXT("BerserkerLeaveInfantryHelp", "Отделиться от полка и продолжить самостоятельно.");
+            }
             if (IsOfficerOrderEnabled(State, Order))
             {
                 return Order == ERegimentPlayerOrder::Attack
@@ -586,7 +597,8 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
             {
                 const auto& State = OfficerState(Field);
                 const bool bActiveFollow = (Order == ERegimentPlayerOrder::Follow &&
-                    State.Order.FollowMode == ERegimentFollowMode::OfficerInFront) ||
+                    (State.Order.FollowMode == ERegimentFollowMode::OfficerInFront ||
+                     State.Order.FollowMode == ERegimentFollowMode::LeaveInfantry)) ||
                     (Order == ERegimentPlayerOrder::FollowRearRank &&
                     State.Order.FollowMode == ERegimentFollowMode::OfficerAtRear);
                 const bool bActiveRank = IsRegimentRankOrder(Order) && State.Order.RankOrder == Order;
@@ -631,7 +643,15 @@ TSharedRef<SWidget> MakeOfficerOrder(TWeakObjectPtr<ARegimentBattleField> Field,
                     SNew(STextBlock)
                     .Text_Lambda([Field, Order, Label]
                     {
-                        return Order == ERegimentPlayerOrder::Pace ? OfficerState(Field).Pace : Label;
+                        const auto& State = OfficerState(Field);
+                        if (Order == ERegimentPlayerOrder::Follow)
+                        {
+                            if (State.Order.FollowMode == ERegimentFollowMode::JoinInfantry)
+                                return LOCTEXT("BerserkerJoinInfantryButton", "Присоединиться к пехоте");
+                            if (State.Order.FollowMode == ERegimentFollowMode::LeaveInfantry)
+                                return LOCTEXT("BerserkerLeaveInfantryButton", "Отделиться от полка");
+                        }
+                        return Order == ERegimentPlayerOrder::Pace ? State.Pace : Label;
                     })
                     .ColorAndOpacity(Ink)
                     .Font(FCoreStyle::GetDefaultFontStyle(bPrimary ? "Bold" : "Regular", 14))

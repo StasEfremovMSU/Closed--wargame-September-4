@@ -11,6 +11,7 @@
 #include "RegimentMissionScenario.h"
 #include "RegimentOfficerOrders.h"
 #include "RegimentTacticalSpellTarget.h"
+#include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Magic.h"
 #include "battle/Officers.h"
@@ -962,6 +963,16 @@ bool FRegimentFantasyFiguresMissionTest::RunTest(const FString&)
         const auto* Carrier = battle::FindRegiment(Created.value, FindProfile(Profile));
         TestTrue(FString(Profile) + TEXT(" deploys alone"),
             Carrier && Carrier->units.size() == 1 && !battle::Commander(Created.value, Carrier->id));
+        if (Carrier && Carrier->units.size() == 1)
+        {
+            const auto Id = Carrier->units.front();
+            const auto* Unit = battle::FindUnit(Created.value, Id);
+            TestTrue(FString(Profile) + TEXT(" uses the independent melee rules"),
+                Unit && battle::IsIndependentMeleeFigure(Created.value, *Unit));
+            TestTrue(FString(Profile) + TEXT(" can be possessed only by its own side"),
+                RegimentOfficerOrders::ResolvePickerUnit(Created.value,
+                    RegimentOfficerOrders::IndependentMeleePickerNode(Id)) == (Carrier->team == 0 ? Id : battle::UnitId{}));
+        }
     }
     TSet<FString> BallistaFactions;
     int32 LizardCount = 0;

@@ -1873,7 +1873,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     const auto projectile_cover = ProjectileCover(w);
     const bool need_index = std::any_of(shooters.begin(), shooters.end(), [&](auto s) {
         const auto &u = w.units[s.index];
-        return u.control != ControlMode::PlayerControlled && !contact && (!s.projectile || u.ranged_attack);
+        return (u.control != ControlMode::PlayerControlled || (s.regiment && AttachedInfantry(*s.regiment))) &&
+               !contact && (!s.projectile || u.ranged_attack);
     });
     const bool need_basic_index = std::any_of(shooters.begin(), shooters.end(), [&](auto s) {
         const auto &u = w.units[s.index];
@@ -2167,7 +2168,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 }
                 return best;
             }
-            if (u.control == ControlMode::PlayerControlled) {
+            if (u.control == ControlMode::PlayerControlled && (!regiment || !AttachedInfantry(*regiment))) {
                 const auto *target = FindUnit(w, u.attack_target);
                 const float range = target && contact
                     ? contact->MeleeReach(u, *target, weapon_range) : weapon_range;
@@ -2330,7 +2331,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
 void UpdateKneelingFire(World &world) {
     for (auto &unit : world.units) {
         const auto fire_tick = unit.kneeling_fire_tick;
-        if (!fire_tick)
+        if (!fire_tick || unit.platform == BattlePlatform::Catapult)
             continue;
         const bool released_or_cancelled = world.tick > fire_tick;
         if (!CanKneelToFire(world, unit, FindRegiment(world, unit.regiment)) ||
@@ -2443,6 +2444,10 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
         DissolveBrokenMagicCircle(w, *r, w.tick + 1);
         if (r->units.empty()) {
             r->ranged_gap_since = 0;
+            DetachFromInfantry(*r);
+            for (auto &figure : w.regiments)
+                if (AttachedInfantry(figure) == r->id)
+                    DetachFromInfantry(figure);
             if (r->fortress_transit) {
                 r->fortress_transit.reset();
                 r->order->status = OrderStatus::Cancelled;
@@ -2576,6 +2581,13 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         if (MagicBlocksShot(w,u->pose.position,
                 e.aim_point ? *e.aim_point : t ? t->pose.position : u->pose.position))
             continue;
+        if (e.projectile && IsSiegeLizard(w, *u)) {
+            if (u->kneeling_fire_tick != w.tick || !u->kneeling_fire_tick) {
+                u->kneeling_fire_tick = w.tick + SiegeLizardWindupTicks;
+                continue;
+            }
+            u->kneeling_fire_tick = 0;
+        }
         w.last_launch_id = e.id.value;
         w.next_event_id = std::max(w.next_event_id, e.id.value + 1);
         if (e.projectile && u->ammunition && !UsesFortressArrowSupply(w, *u)) {

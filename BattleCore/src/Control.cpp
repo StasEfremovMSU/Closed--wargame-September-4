@@ -163,6 +163,114 @@ bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
     return false;
 }
 
+bool IsIndependentMeleeFigure(const World &w, const UnitState &unit) {
+    const auto *figure = FindRegiment(w, unit.regiment);
+    return figure && figure->autonomous_single_figure && !figure->flight_capable &&
+           figure->units.size() == 1 && figure->units.front() == unit.id &&
+           unit.alive && !unit.archer && !unit.ranged_attack && !unit.raiseable_skeleton &&
+           unit.troop != UnitTroop::Mounted && unit.platform == BattlePlatform::None &&
+           std::ranges::none_of(w.officers, [&](const auto &officer) { return officer.unit == unit.id; });
+}
+
+namespace {
+bool IsInfantryCompanion(const World &w, const RegimentState &figure, const RegimentState &infantry,
+                         const UnitState &member) {
+    if (infantry.autonomous_single_figure || infantry.wall_detachment || infantry.flight_capable ||
+        infantry.panic || infantry.units.empty() || infantry.team != figure.team ||
+        infantry.requires_undead_leadership || infantry.fortress_transit ||
+        IsDeploying(w, infantry) || std::abs(member.pose.position.z - infantry.pose.position.z) >= .25f)
+        return false;
+    const auto *lead = FindUnit(w, infantry.units.front());
+    return lead && lead->troop != UnitTroop::Mounted && lead->platform == BattlePlatform::None;
+}
+
+constexpr float InfantryJoinReachM = 2.2f;
+constexpr float InfantryApproachReachM = 1.5f;
+
+float InfantryContactGap(const World &w, const RegimentState &infantry, Vec3 point, float reach) {
+    const auto foot = Footprint(infantry);
+    const auto offset = point - infantry.pose.position;
+    if (std::abs(Dot(offset, Forward(infantry.pose.yaw))) > .5f * foot.depth_m + reach ||
+        std::abs(Dot(offset, Right(infantry.pose.yaw))) > .5f * foot.width_m + reach)
+        return std::numeric_limits<float>::infinity();
+    float best = std::numeric_limits<float>::infinity();
+    for (const auto id : infantry.units) {
+        const auto *unit = FindUnit(w, id);
+        if (!unit || !unit->alive || unit->skirmisher || unit->troop == UnitTroop::Mounted ||
+            unit->platform != BattlePlatform::None)
+            continue;
+        const float gap = Distance(unit->pose.position, point);
+        if (gap <= reach && gap < best && UnitTerrainLimit(w, point, unit->pose.position, .02f) >= 1.f)
+            best = gap;
+    }
+    return best;
+}
+
+Status QueueInfantryAttachment(World &w, RegimentState &figure, UnitState &member, RegimentId target, bool player) {
+    Order order;
+    order.type = OrderType::AttachToInfantry;
+    order.recipient = figure.id;
+    order.target_regiment = target;
+    order.point = member.pose.position;
+    order.created_tick = order.delivery_tick = w.tick;
+    order.priority = player ? PlayerOrderPriority : 0;
+    const auto status = SubmitOrder(w, order);
+    if (status == Status::Ok) {
+        member.desired_velocity = {};
+        member.attack_target = {};
+    }
+    return status;
+}
+} // namespace
+
+bool CanAttachToInfantry(const World &w, const RegimentState &figure, const RegimentState &infantry) {
+    if (!figure.autonomous_single_figure || figure.panic || figure.units.size() != 1 || IsDeploying(w, figure))
+        return false;
+    const auto *member = FindUnit(w, figure.units.front());
+    return member && !member->jump_started_tick && IsIndependentMeleeFigure(w, *member) &&
+           IsInfantryCompanion(w, figure, infantry, *member);
+}
+
+RegimentId NearbyInfantryRegiment(const World &w, const UnitState &member) {
+    const auto *figure = FindRegiment(w, member.regiment);
+    if (!figure || member.jump_started_tick || figure->panic || IsDeploying(w, *figure) ||
+        !IsIndependentMeleeFigure(w, member))
+        return {};
+    float best = std::numeric_limits<float>::infinity();
+    RegimentId target;
+    for (const auto &infantry : w.regiments) {
+        if (!IsInfantryCompanion(w, *figure, infantry, member))
+            continue;
+        const float gap = InfantryContactGap(w, infantry, member.pose.position, InfantryJoinReachM);
+        if (gap < best) {
+            best = gap;
+            target = infantry.id;
+        }
+    }
+    return target;
+}
+
+void DetachFromInfantry(RegimentState &figure) {
+    if (!AttachedInfantry(figure))
+        return;
+    figure.order->status = OrderStatus::Cancelled;
+    figure.route.clear();
+    figure.waypoint = 0;
+    figure.march_lane.reset();
+    figure.ai_action = OrderType::Hold;
+    figure.decision_tick = figure.decision_until = 0;
+}
+
+void UpdateInfantryAttachment(World &w, RegimentState &figure, UnitState &member, Vec3 previous) {
+    if (member.control == ControlMode::PlayerControlled || previous == member.pose.position)
+        return;
+    const auto *infantry = FindRegiment(w, NearbyInfantryRegiment(w, member));
+    if (!infantry || !std::isfinite(InfantryContactGap(w, *infantry, member.pose.position, InfantryApproachReachM)) ||
+        std::isfinite(InfantryContactGap(w, *infantry, previous, InfantryApproachReachM)))
+        return;
+    QueueInfantryAttachment(w, figure, member, infantry->id, false);
+}
+
 bool CanTemporarilyCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
     const auto *sender = FindUnit(w, unit);
     const auto *target = FindRegiment(w, regiment);
@@ -449,6 +557,19 @@ Status AcquireControl(World &w, UnitId id) {
     Changed(w, id, "player acquired control");
     return Status::Ok;
 }
+
+namespace {
+void TakeOverInfantryFollower(World &w, const UnitState &unit) {
+    auto *figure = FindRegiment(w, unit.regiment);
+    if (!figure || !figure->autonomous_single_figure || figure->flight_capable)
+        return;
+    DetachFromInfantry(*figure);
+    std::erase_if(w.pending_orders, [&](const Order &order) {
+        return order.recipient == figure->id && order.type == OrderType::AttachToInfantry;
+    });
+}
+} // namespace
+
 Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
     if (tick != w.tick || !Finite(pose))
         return Status::InvalidInput;
@@ -466,6 +587,8 @@ Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
     }
     ClearJump(*u);
     EndParry(*u);
+    if (pose.position != u->pose.position)
+        TakeOverInfantryFollower(w, *u);
     u->pose = pose;
     u->desired_velocity = {};
     u->rear_rank_march = false;
@@ -543,6 +666,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         const auto destination = FortressLadderDestination(w, u->id, ascend);
         if (!destination || *destination != c.pose.position)
             return Status::Conflict;
+        TakeOverInfantryFollower(w, *u);
         ClearRegimentFollowing(w, u->id);
         u->desired_velocity = {};
         u->attack_target = {};
@@ -566,6 +690,14 @@ Status ApplyControlCommand(World &w, const Command &c) {
             return Status::Conflict;
         if (c.follow_position > RegimentFollowPosition::RearRank)
             return Status::InvalidInput;
+        if (IsIndependentMeleeFigure(w, *u)) {
+            if (!c.follow_enabled) {
+                TakeOverInfantryFollower(w, *u);
+                return Status::Ok;
+            }
+            auto &figure = *FindRegiment(w, u->regiment);
+            return QueueInfantryAttachment(w, figure, *u, c.regiment, true);
+        }
         auto *r = FindRegiment(w, c.regiment);
         if (!r || r->units.empty())
             return Status::NotFound;
@@ -598,6 +730,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         if (u->platform != BattlePlatform::None || u->time_skiff || u->dragon_body_wound_limit || u->jump_started_tick ||
             w.tick + 1 < u->parry_until || ControlledMagicCircleRegiment(w))
             return Status::Conflict;
+        TakeOverInfantryFollower(w, *u);
         u->jump_started_tick = w.tick + 1;
         u->jump_base_z = u->pose.position.z;
         return Status::Ok;
@@ -608,6 +741,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         if (u->platform != BattlePlatform::None || u->dragon_body_wound_limit || u->jump_started_tick ||
             w.tick < u->parry_ready_tick)
             return Status::Conflict;
+        TakeOverInfantryFollower(w, *u);
         // Impacts carry the result tick. Store the first result tick outside the window.
         u->parry_until = w.tick + 1 + ParryWindowTicks;
         u->parry_ready_tick = w.tick + ParryCooldownTicks;
@@ -619,6 +753,8 @@ Status ApplyControlCommand(World &w, const Command &c) {
         if (w.scenario.fortress || u->time_skiff || u->dragon_body_wound_limit)
             velocity.z = 0.f;
         const float speed = Length(velocity);
+        if (speed > .01f)
+            TakeOverInfantryFollower(w, *u);
         u->desired_velocity = speed > u->speed ? velocity * (u->speed / speed) : velocity;
         u->rear_rank_march = c.rear_rank_march && Length(u->desired_velocity) > .01f &&
             std::ranges::any_of(w.regiments, [&](const auto &r) {
@@ -635,6 +771,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         if (!t || !t->alive ||
             UnitTeam(w, *t) == UnitTeam(w, *u))
             return Status::NotFound;
+        TakeOverInfantryFollower(w, *u);
         u->attack_target = c.target;
         return Status::Ok;
     }
@@ -854,6 +991,13 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         return;
     if (IsTimeSuspended(w, u->regiment, u->id))
         return;
+    if (const auto *figure = FindRegiment(w, u->regiment); figure && AttachedInfantry(*figure)) {
+        if (u->parry_until && w.tick + 1 >= u->parry_until)
+            EndParry(*u);
+        if (u->parry_ready_tick && w.tick + 1 >= u->parry_ready_tick)
+            u->parry_ready_tick = 0;
+        return;
+    }
     auto *circle = FindRegiment(w, ControlledMagicCircleRegiment(w));
     Pose next = u->pose;
     Vec3 velocity = u->desired_velocity;
@@ -901,6 +1045,74 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
     }
 }
 
+void AdvanceInfantryAttachment(World &w, RegimentState &figure, float dt, const NavigationService &navigation,
+                               const LocalMelee *contact) {
+    const auto *infantry = FindRegiment(w, AttachedInfantry(figure));
+    if (!infantry || !CanAttachToInfantry(w, figure, *infantry)) {
+        DetachFromInfantry(figure);
+        return;
+    }
+    auto &member = *FindUnit(w, figure.units.front());
+    if (IsTimeSuspended(w, figure.id, member.id) || (contact && contact->HoldForWindup(member)))
+        return;
+    const auto foot = Footprint(*infantry);
+    const auto offset = member.pose.position - infantry->pose.position;
+    if (Length(offset) > .5f * std::hypot(foot.depth_m, foot.width_m) + 10.f) {
+        DetachFromInfantry(figure);
+        return;
+    }
+    Pose station = infantry->pose;
+    const auto right = Right(station.yaw);
+    const auto forward = Forward(station.yaw);
+    const float side = Dot(offset, right);
+    const float flank = .5f * foot.width_m + figure.formation.body_radius_m + .24f;
+    station.position = station.position + right * std::copysign(flank, side);
+    if (infantry->melee_engaged)
+        station.position = station.position + forward * (.5f * foot.depth_m);
+    if (const auto *target = contact ? contact->StrikeTarget(member, figure.team) : nullptr) {
+        const auto facing = target->pose.position - member.pose.position;
+        station = {member.pose.position, std::atan2(facing.y, facing.x)};
+    }
+    if (const auto &field = w.scenario.field_bounds) {
+        const float radius = figure.formation.body_radius_m;
+        const auto inset = TerrainFieldInset(*field, station.yaw, radius, radius);
+        station.position.x = std::clamp(station.position.x, -inset.x, inset.x);
+        station.position.y = std::clamp(station.position.y, -inset.y, inset.y);
+    }
+    const float radius = figure.formation.body_radius_m;
+    if (UnitTerrainLimit(w, member.pose.position, station.position, radius) < 1.f) {
+        if (w.tick >= figure.decision_tick) {
+            const auto path = FindSupportRoute(navigation, w, figure, station.position, infantry->id);
+            figure.route = path.waypoints;
+            figure.waypoint = 0;
+            figure.decision_tick = w.tick + 10;
+        }
+        while (figure.waypoint < figure.route.size() &&
+               Distance(member.pose.position, figure.route[figure.waypoint].position) < .05f)
+            ++figure.waypoint;
+        if (figure.waypoint >= figure.route.size())
+            return;
+        station = figure.route[figure.waypoint];
+    } else {
+        figure.route.clear();
+        figure.waypoint = 0;
+    }
+    const float speed = member.speed * MagicMovementMultiplier(w, figure.id, member.id);
+    if (contact)
+        contact->AdvanceEscort(member, station, speed, dt);
+    else {
+        const auto to = station.position - member.pose.position;
+        const float gap = Length(to);
+        const auto next = gap > speed * dt && gap > 0.f
+            ? Pose{member.pose.position + to * (speed * dt / gap), std::atan2(to.y, to.x)} : station;
+        MovePersonalPose(w, member, next, speed);
+    }
+    figure.pose = member.slot = member.pose;
+    figure.slots[member.slot_index] = member.slot;
+    if (member.control == ControlMode::Returning)
+        member.control = ControlMode::FormationControlled;
+}
+
 void AdvanceAutomaticMagicSupport(World &w, float dt, const NavigationService &navigation) {
     if (!w.scenario.rules.automatic_magic || w.outcome != BattleOutcome::Running || dt <= 0.f)
         return;
@@ -914,7 +1126,7 @@ void AdvanceAutomaticMagicSupport(World &w, float dt, const NavigationService &n
             CanDirectSpellCaster(w, mage->id) || (MagicModifiers(w, {}, mage->id).flags & 4))
             continue;
         const auto cast = std::ranges::lower_bound(w.magic_casts, mage->id, {}, &MagicCastState::caster);
-        if (cast != w.magic_casts.end() && cast->caster == mage->id && cast->due_tick) {
+        if (cast != w.magic_casts.end() && cast->caster == mage->id && cast->due_tick > w.tick) {
             const auto offset = cast->location - mage->pose.position;
             if (Length(offset) > reached_m)
                 mage->pose.yaw = std::atan2(offset.y, offset.x);

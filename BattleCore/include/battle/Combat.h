@@ -72,5 +72,6 @@ void UpdateKneelingFire(World &);
 void PrepareKneelingFire(World &, std::vector<BattleEvent> &);
 inline constexpr Tick KneelingFireWindupTicks = 12;
 inline constexpr Tick KneelingFireRecoveryTicks = 54;
+inline constexpr Tick SiegeLizardWindupTicks = 8;
 void UpdateMorale(World &);
 } // namespace battle

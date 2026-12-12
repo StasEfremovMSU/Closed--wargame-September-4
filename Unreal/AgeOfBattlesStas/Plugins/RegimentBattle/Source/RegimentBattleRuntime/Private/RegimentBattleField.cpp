@@ -1375,7 +1375,7 @@ struct FCreatureMeshBatch : FAncientMeshBatch
         for (int32 I = 0; I < int32(ERegimentCreaturePart::Count); ++I)
         {
             const auto Part = ERegimentCreaturePart(I);
-            if (Part == ERegimentCreaturePart::LoadedStone && Motion.ShotAge >= 0. && Motion.ShotAge < .85)
+            if (Part == ERegimentCreaturePart::LoadedStone && !RegimentLizardShowsStone(Motion.ShotAge))
                 continue;
             if (Sections[I].Mesh)
                 Sections[I].Batches[Side].Transforms.Add(RegimentCreaturePartPose(Creature, Part, Motion) * World);
@@ -1618,9 +1618,6 @@ struct FRegimentMagicPulse
     FVector WallExtent = FVector::ZeroVector;
     battle::UnitId Caster;
     bool bContinueWindup = false;
-    battle::UnitId DemonVictim{};
-    bool bVictimKilled = false;
-    bool bResultShown = false;
 };
 
 struct FRegimentGraveHarvest
@@ -1630,7 +1627,6 @@ struct FRegimentGraveHarvest
     battle::Tick Start;
 };
 
-constexpr double MagicWindupTailTicks = battle::MagicWindupTicks * (RegimentMagicEffects::AnimationTimeScale - 1.);
 constexpr int32 MaxGraveHarvests = 128;
 
 static const auto& OfficerDigitKeys()
@@ -2013,7 +2009,6 @@ struct FRegimentBattleSession
     FInstanceBatch DragonBreathBatches[int32(EDragonBreath::Count)];
     TWeakObjectPtr<UInstancedStaticMeshComponent> DragonBreathVisuals[int32(EDragonBreath::Count)];
     TArray<FRegimentMagicPulse> MagicPulses;
-    TMap<uint64, FDeathVisual> PendingDemonDeaths;
     struct FSpellGrove
     {
         battle::UnitId Caster;
@@ -2141,7 +2136,8 @@ struct FRegimentBattleSession
         const auto* Unit = Id ? battle::FindUnit(Simulation, Id) : nullptr;
         if (!Unit || !Unit->alive || battle::UnitTeam(Simulation, *Unit) != 0 ||
             (!Unit->dragon_body_wound_limit &&
-                std::ranges::find(Simulation.officers, Id, &battle::OfficerSpec::unit) == Simulation.officers.end()))
+                std::ranges::find(Simulation.officers, Id, &battle::OfficerSpec::unit) == Simulation.officers.end() &&
+                !battle::IsIndependentMeleeFigure(Simulation, *Unit)))
             return false;
         const auto* Regiment = battle::FindRegiment(Simulation, Unit->regiment);
         return (!Regiment || !Regiment->wall_detachment) &&
@@ -2334,8 +2330,10 @@ struct FRegimentBattleSession
     bool IsAnimatedWindup(const battle::MagicCastState& Cast) const
     {
         const auto* Caster = battle::FindUnit(Simulation, Cast.caster);
+        const bool bFinishingSummon = battle::WingedDemonInFlight(Cast, Simulation.tick) &&
+            double(Simulation.tick - Cast.due_tick) < RegimentMagicEffects::WindupTailTicks;
         return Simulation.outcome == battle::BattleOutcome::Running &&
-            Cast.due_tick > Simulation.tick && Caster && Caster->alive;
+            (Cast.due_tick > Simulation.tick || bFinishingSummon) && Caster && Caster->alive;
     }
 
     const battle::MagicCastState* AnimatedWindup(battle::UnitId Id) const
@@ -2420,25 +2418,16 @@ struct FRegimentBattleSession
     double MagicPulseAge(const FRegimentMagicPulse& Pulse, double PostBattleAge) const
     {
         return double(Simulation.tick - Pulse.Start) + PostBattleAge -
-            (Pulse.bContinueWindup ? MagicWindupTailTicks : 0.);
+            (Pulse.bContinueWindup ? RegimentMagicEffects::WindupTailTicks : 0.);
     }
 
-    bool DemonDeathAwaitingContact(uint64 UnitId) const
+    void AppendDemonBody(const FVector& Source, const FVector& Target, double Progress, bool bHitAtContact)
     {
-        return MagicPulses.ContainsByPredicate([&](const FRegimentMagicPulse& Pulse)
-        {
-            return Pulse.bVictimKilled && Pulse.DemonVictim.value == UnitId &&
-                MagicPulseAge(Pulse, PostBattleTicks) <
-                    RegimentMagicEffects::DemonContact * RegimentMagicEffects::PulseDuration(Pulse.Spell);
-        });
-    }
-
-    bool HasDemonDeathsReady() const
-    {
-        for (const auto& Entry : PendingDemonDeaths)
-            if (!DemonDeathAwaitingContact(Entry.Key))
-                return true;
-        return false;
+        using namespace RegimentMagicEffects;
+        AppendWingedDemon(MagicPulseBatches[DemonBodyBatch].Transforms,
+            MagicPulseBatches[DemonLeftWingBatch].Transforms, MagicPulseBatches[DemonRightWingBatch].Transforms,
+            MagicPulseBatches[BatchIndex(battle::SpellKind::BookGraveWingedDemon)].Transforms,
+            Source, Target, Progress, bHitAtContact);
     }
 
     void ArchiveFallen(const battle::UnitState& Unit, const FDeathVisual& Death, bool bTrainingInfantry)
@@ -2452,25 +2441,6 @@ struct FRegimentBattleSession
         FallenArchive.Add(Death.GroundLocation, Unit.pose.yaw + Turn,
             battle::UnitTeam(Simulation, Unit) == 0 ? 0 : 1, Unit.troop == battle::UnitTroop::Mounted,
             Death.GroundNormal, Unit.id.value, Style);
-    }
-
-    void ReleaseDemonDeathsAtContact(bool bTrainingInfantry)
-    {
-        for (auto Death = PendingDemonDeaths.CreateIterator(); Death; ++Death)
-        {
-            if (DemonDeathAwaitingContact(Death.Key()))
-                continue;
-            const auto* Unit = battle::FindUnit(Simulation, battle::UnitId{Death.Key()});
-            if (Unit && !Unit->alive)
-            {
-                Death.Value().Tick = Simulation.tick;
-                Death.Value().PostBattleAge = PostBattleTicks;
-                ArchiveFallen(*Unit, Death.Value(), bTrainingInfantry);
-                if (auto* View = Units.Find(Death.Key()))
-                    View->Death = Death.Value();
-            }
-            Death.RemoveCurrent();
-        }
     }
 
     FVector SpellCenter(const battle::MagicCastState& Cast, const FVector& Origin) const
@@ -2514,11 +2484,17 @@ struct FRegimentBattleSession
             if (Motion.SpellWindup > 0.)
                 Motion.Walk = 0.;
         }
-        if (Attack && DisplayTick >= Attack->StartTick)
+        if (!bDragon && Unit.kneeling_fire_tick && Unit.kneeling_fire_tick >= Simulation.tick)
+        {
+            // Simulation events are sampled after the step containing the release.
+            Motion.ShotAge = (double(Simulation.tick) - double(Unit.kneeling_fire_tick) - 1.) *
+                FRegimentBattlePlayback::StepSeconds;
+        }
+        else if (Attack && DisplayTick >= Attack->StartTick)
         {
             const double Age = double(DisplayTick - Attack->StartTick);
             if (Attack->bProjectile)
-                Motion.ShotAge = Age * FRegimentBattlePlayback::StepSeconds;
+                Motion.ShotAge = (Age - (bDragon ? 0. : 1.)) * FRegimentBattlePlayback::StepSeconds;
             else
             {
                 const double Windup = FMath::Max(1., double(Attack->MeleeImpactTick) - double(Attack->StartTick));
@@ -2612,8 +2588,11 @@ struct FRegimentBattleSession
                 Spell == battle::SpellKind::BookAurochsStoneSquall || Spell == battle::SpellKind::BookTimeStasis;
         };
         const bool bGroundFeatures = std::ranges::any_of(Simulation.magic_effects, IsGroundFeature);
+        const bool bDemonFlying = Simulation.outcome == battle::BattleOutcome::Running &&
+            std::ranges::any_of(Simulation.magic_casts, [this](const auto& Cast)
+                { return battle::WingedDemonInFlight(Cast, Simulation.tick); });
         bPresentedFireWall = false;
-        if (HasAnimatedWindup() || bGroundFeatures || !SpellGroves.IsEmpty() || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
+        if (HasAnimatedWindup() || bDemonFlying || bGroundFeatures || !SpellGroves.IsEmpty() || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
             std::ranges::any_of(MagicPulseMeshes, [](const auto& Handle)
             {
                 const auto* Mesh = Handle.Get();
@@ -2745,6 +2724,16 @@ struct FRegimentBattleSession
             }
             for (const auto& Cast : Simulation.magic_casts)
             {
+                if (bDemonFlying && battle::WingedDemonInFlight(Cast, Simulation.tick))
+                {
+                    const double Age = double(Simulation.tick - Cast.due_tick) - RegimentMagicEffects::WindupTailTicks;
+                    if (Age >= 0.)
+                    {
+                        AppendDemonBody(WorldLocation(Cast.location, Origin), SpellCenter(Cast, Origin),
+                            Age / RegimentMagicEffects::PulseDuration(Cast.spell), false);
+                        continue;
+                    }
+                }
                 if (!IsAnimatedWindup(Cast))
                     continue;
                 const auto* Preparing = &Cast;
@@ -2801,7 +2790,7 @@ struct FRegimentBattleSession
                         Preparing->spell, Source, Aim, Progress);
                 }
             }
-            for (auto& Pulse : MagicPulses)
+            for (const auto& Pulse : MagicPulses)
             {
                 const double Age = MagicPulseAge(Pulse, PostBattleTicks);
                 if (Age < 0.)
@@ -2832,33 +2821,12 @@ struct FRegimentBattleSession
                     continue;
                 }
                 const double Progress = Age / RegimentMagicEffects::PulseDuration(Pulse.Spell);
-                const bool bDemon = RegimentMagicEffects::HasWingedDemon(Pulse.Spell, Pulse.bSucceeded);
-                if (bDemon && !Pulse.bResultShown && !Pulse.bVictimKilled)
-                {
-                    // Track a moving survivor until the rake lands, then keep the contact point for the recovery.
-                    if (const auto* Victim = battle::FindUnit(Simulation, Pulse.DemonVictim); Victim && Victim->alive)
-                        Pulse.Center = WorldLocation(Victim->pose.position, Origin);
-                }
                 RegimentMagicEffects::AppendDetailPulse(
                     MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Pulse.Spell)].Transforms,
                     Pulse.Spell, Pulse.Source, Pulse.Center, Progress, Pulse.bSucceeded);
-                if (bDemon)
+                if (Pulse.Spell == battle::SpellKind::BookGraveWingedDemon && Pulse.bContinueWindup)
                 {
-                    const FVector Aim = Pulse.Center;
-                    if (!Pulse.bResultShown && Progress >= RegimentMagicEffects::DemonContact)
-                    {
-                        Pulse.bResultShown = true;
-                        MagicCastResult.bSucceeded = true;
-                        MagicCastResult.Title = MagicSpellName(Pulse.Spell);
-                        MagicCastResult.Roll = Pulse.bVictimKilled ? LOCTEXT("WingedDemonVictimFell", "Цель погибла") :
-                            LOCTEXT("WingedDemonVictimHeld", "Цель пережила атаку");
-                        MagicCastResultEnd = FPlatformTime::Seconds() + 3.5;
-                    }
-                    RegimentMagicEffects::AppendWingedDemon(
-                        MagicPulseBatches[RegimentMagicEffects::DemonBodyBatch].Transforms,
-                        MagicPulseBatches[RegimentMagicEffects::DemonLeftWingBatch].Transforms,
-                        MagicPulseBatches[RegimentMagicEffects::DemonRightWingBatch].Transforms,
-                        MagicPulseBatches[RegimentMagicEffects::BatchIndex(Pulse.Spell)].Transforms, Pulse.Source, Aim, Progress);
+                    AppendDemonBody(Pulse.Source, Pulse.Center, Progress, Pulse.bSucceeded);
                     continue;
                 }
                 if (Pulse.bSucceeded && (Pulse.Spell == battle::SpellKind::BookFirePillar ||
@@ -3157,7 +3125,7 @@ struct FRegimentBattleSession
         Notices.Expire(Simulation.tick);
         for (const auto& Cast : Simulation.magic_casts)
         {
-            if (!IsAnimatedWindup(Cast))
+            if (Cast.due_tick <= Simulation.tick || !IsAnimatedWindup(Cast))
                 continue;
             const battle::Tick Left = Cast.due_tick - Simulation.tick;
             const auto* Book = RegimentMagicEffects::BookVisual(Cast.spell);
@@ -3227,20 +3195,13 @@ struct FRegimentBattleSession
                     for (auto& Proxies : FallenProxies)
                         Proxies.Remove(Affected->id.value);
                     FallenArchive.Remove(Affected->id.value);
-                    PendingDemonDeaths.Remove(Affected->id.value);
                     WallFalls.Remove(Affected->id.value);
                 }
                 if (Cast != Simulation.magic_casts.end())
                 {
                     const bool bTornado = Cast->spell == battle::SpellKind::BookAirTornado;
                     const bool bDemon = Cast->spell == battle::SpellKind::BookGraveWingedDemon;
-                    if (bDemon && !Event.hit)
-                    {
-                        MagicCastResult.bSucceeded = false;
-                        MagicCastResult.Title = MagicSpellName(Cast->spell);
-                        MagicCastResult.Roll = LOCTEXT("WingedDemonFailed", "Атака не удалась");
-                        MagicCastResultEnd = FPlatformTime::Seconds() + 3.5;
-                    }
+                    const bool bDemonContact = bDemon && Event.reason != "spell cancelled";
                     const FVector At = bDemon && Event.aim_point ? WorldLocation(*Event.aim_point, Origin) : Affected && !bTornado
                         ? WorldLocation(Affected->pose.position, Origin) : SpellCenter(*Cast, Origin);
                     const auto* Card = battle::FindBookSpell(Cast->spell);
@@ -3255,6 +3216,8 @@ struct FRegimentBattleSession
                             Simulation.tick, Event.source == Simulation.controlled);
                     }
                     FVector From = Caster ? CasterSource(*Caster, Cast->spell, RegimentMagicEffects::WindupPhase(0.), Origin) : At;
+                    if (bDemonContact)
+                        From = WorldLocation(Cast->location, Origin);
                     if (const auto* Release = EmberReleases.Find(Event.source.value); Release && Release->Key == Event.due_tick)
                         From = Release->Value;
                     const auto* CorpseBeforeStep = CorpsesBeforeStep.Find(Event.source.value);
@@ -3274,12 +3237,10 @@ struct FRegimentBattleSession
                             WallExtent = FVector((Box.max_x - Box.min_x) * 50., (Box.max_y - Box.min_y) * 50.,
                                 Simulation.scenario.fortress->walk_height * 50.);
                         }
-                        MagicPulses.Add({From, At, Simulation.tick, Cast->spell, Event.hit,
-                            bRaised ? Event.target : battle::UnitId{}, WallExtent, Event.source, bool(Event.due_tick),
-                            bDemon ? Event.target : battle::UnitId{}, bDemon && Affected &&
-                                std::ranges::any_of(Simulation.events, [&](const auto& Death) {
-                                    return Death.kind == battle::EventKind::Died && Death.source == Event.source && Death.target == Event.target;
-                                })});
+                        const battle::Tick Start = bDemonContact ? Event.due_tick : Simulation.tick;
+                        MagicPulses.Add({From, At, Start, Cast->spell, Event.hit,
+                            bRaised ? Event.target : battle::UnitId{}, WallExtent, Event.source,
+                            bDemonContact || (!bDemon && bool(Event.due_tick))});
                     }
 
                 }
@@ -3363,27 +3324,9 @@ struct FRegimentBattleSession
                 if (Event.kind == battle::EventKind::Died)
                 {
                     const FDeathVisual Death{Event.tick, Axis, GroundLocation, GroundNormal, bElevated};
-                    const auto Cast = std::ranges::find(Simulation.magic_casts, Event.source, &battle::MagicCastState::caster);
-                    // The lethal spell records the casualty before SpellResolved adds its visual pulse.
-                    const bool bDemon = Cast != Simulation.magic_casts.end() &&
-                        Cast->spell == battle::SpellKind::BookGraveWingedDemon &&
-                        std::ranges::any_of(Simulation.events, [&](const auto& Result)
-                        {
-                            return Result.kind == battle::EventKind::SpellResolved && Result.hit &&
-                                Result.source == Event.source && Result.target == Event.target;
-                        });
-                    if (bDemon)
-                    {
-                        PendingDemonDeaths.Add(Target->id.value, Death);
-                        if (View)
-                            View->Hit.Reset();
-                    }
-                    else
-                    {
-                        ArchiveFallen(*Target, Death, bTrainingInfantry);
-                        if (View)
-                            View->Death = Death;
-                    }
+                    ArchiveFallen(*Target, Death, bTrainingInfantry);
+                    if (View)
+                        View->Death = Death;
                 }
                 else if (View)
                     View->Hit = FHitVisual{ Event.tick, Axis };
@@ -3473,11 +3416,12 @@ struct FRegimentBattleSession
                         ForwardOffset = bSling ? 65.0 : 119.0;
                     }
                     const auto Creature = FantasyCreature(*Source);
+                    const bool bLizard = Creature && *Creature == ERegimentFantasyCreature::OrcSiegeLizard;
                     auto Breath = EDragonBreath::Count;
                     if (Creature)
                     {
                         FRegimentCreatureMotion Motion;
-                        if (*Creature != ERegimentFantasyCreature::OrcSiegeLizard)
+                        if (!bLizard)
                         {
                             Motion = CreatureMotionAt(*Source, *Creature, View, Attacks.Find(Event.source.value), GetDisplayTick());
                             Motion.ShotAge = 0.;
@@ -3485,6 +3429,8 @@ struct FRegimentBattleSession
                             if (Motion.SpellWindup == 0.)
                                 Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
                         }
+                        else
+                            Motion.ShotAge = 0.;
                         Start = SourcePos + AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw)
                             .RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
                         ForwardOffset = 0.0;
@@ -3543,7 +3489,7 @@ struct FRegimentBattleSession
                     const auto* Faction = FigureFaction(*Source, battle::UnitTeam(Simulation, *Source));
                     const bool bOrcArrow = EraId == TEXT("magical_medieval") && Faction && Faction->Id == TEXT("orcs") &&
                         Source->platform == battle::BattlePlatform::None && Source->ranged_weapon == battle::RangedWeapon::Bow;
-                    Arrows.Add({ Start, End, Event.tick,
+                    Arrows.Add({ Start, End, Event.tick + (bLizard ? 1 : 0),
                         FMath::Max(Event.due_tick, Event.tick + 2), Event.high_arc, ClearanceApex, Source->platform,
                         Source->ranged_weapon, Event.id, Aim, bOrcArrow ? RegimentOrcArrowLengthScale : 1., Breath });
                 }
@@ -4156,7 +4102,7 @@ struct FRegimentBattleSession
         for (const auto Id : DragonFigures)
         {
             const auto* Unit = battle::FindUnit(Simulation, Id);
-            if (!Unit || Unit->alive || PendingDemonDeaths.Contains(Id.value))
+            if (!Unit || Unit->alive)
                 continue;
             const auto Creature = FantasyCreature(*Unit);
             auto* Batch = Creature ? FantasyCreatures.Find(*Creature) : nullptr;
@@ -4518,33 +4464,63 @@ bool FRegimentCinematicSpellDispatchTest::RunTest(const FString&)
     DemonMesh->RegisterComponent();
     Session.MagicPulseMeshes[DemonBodyBatch] = DemonMesh;
     constexpr auto DemonSpell = SpellKind::BookGraveWingedDemon;
+    auto* DemonEffects = NewFigureComponent<UInstancedStaticMeshComponent>(*Field, *Field->GetRootComponent());
+    DemonEffects->SetStaticMesh(Sphere);
+    DemonEffects->RegisterComponent();
+    Session.MagicPulseMeshes[BatchIndex(DemonSpell)] = DemonEffects;
+    constexpr battle::Tick Summon = 100;
+    const auto CasterId = Caster.id;
     auto& Victim = Simulation.units.emplace_back();
     Victim.id = {2};
     Victim.alive = true;
     Victim.pose.position = {10.f, 0.f, 0.f};
-    const FVector InitialTarget = Session.WorldLocation(Victim.pose.position, Origin);
-    Session.MagicPulses.Add({.Source = Origin + FVector(0., 0., 140.), .Center = InitialTarget,
-        .Start = Simulation.tick, .Spell = DemonSpell, .bSucceeded = true, .DemonVictim = Victim.id});
-    const auto PresentDemon = [&](double Phase, FTransform& Pose)
+    Simulation.magic_casts = {{.caster = CasterId, .spell = DemonSpell, .due_tick = Summon, .selected_unit = Victim.id}};
+    const auto PresentDemon = [&](battle::Tick Tick, FTransform& Pose)
     {
-        Session.PostBattleTicks = Phase * PulseDuration(DemonSpell);
+        Simulation.tick = Tick;
         Session.PresentMagicEffects(Origin);
         return DemonMesh->GetInstanceTransform(0, Pose, true);
     };
+    constexpr battle::Tick Contact = Summon + battle::WingedDemonContactDelayTicks;
     FTransform BeforeMove, AfterMove, ContactPose, Recovery;
-    TestTrue(TEXT("The demon is visible during the dive"), PresentDemon(DemonContact - .08, BeforeMove));
+    TestTrue(TEXT("The demon is visible during the simulation's dive"), PresentDemon(Contact - 6, BeforeMove));
     Victim.pose.position.x += 4.f;
-    TestTrue(TEXT("The demon continues diving at a moving survivor"), PresentDemon(DemonContact - .07, AfterMove));
+    TestTrue(TEXT("The demon follows a moving victim"), PresentDemon(Contact - 5, AfterMove));
     TestTrue(TEXT("The dive follows the victim's movement"), AfterMove.GetLocation().X - BeforeMove.GetLocation().X > 300.);
+    const auto* Sparks = Session.MagicPulseMeshes[DetailBatchIndex(DemonSpell)].Get();
+    TestEqual(TEXT("Contact sparks wait for the real hit"), Sparks->GetInstanceCount(), 0);
     Victim.pose.position.x += 4.f;
     const FVector ContactChest = Session.WorldLocation(Victim.pose.position, Origin) + FVector(0., 0., 90.);
-    TestTrue(TEXT("The demon is visible at contact"), PresentDemon(DemonContact + .002, ContactPose));
+    Simulation.tick = Contact;
+    Simulation.magic_casts.front().due_tick = 0;
+    Simulation.events = {{{1}, Contact, battle::EventKind::SpellResolved, CasterId, Victim.id, {},
+        0.f, "spell succeeded", Summon, true}};
+    Simulation.events.front().aim_point = Victim.pose.position;
+    Session.RecordCombatEvents(*World, Origin, Origin, false);
+    TestTrue(TEXT("The demon is visible on the hit event's first frame"), PresentDemon(Contact, ContactPose));
     TestTrue(TEXT("The rake meets the victim at its current position"),
         FVector::Dist(ContactPose.GetLocation(), ContactChest) < 10.);
+    TestTrue(TEXT("The first contact frame displays impact sparks"), Sparks->GetInstanceCount() > 0);
+    TestTrue(TEXT("The hit emits a burst at the target"), DemonEffects->GetInstanceCount() > 0);
     Victim.pose.position.x += 12.f;
-    TestTrue(TEXT("The demon remains visible in recovery"), PresentDemon(DemonContact + .04, Recovery));
+    TestTrue(TEXT("The demon remains visible in recovery"), PresentDemon(Contact + 2, Recovery));
     TestTrue(TEXT("Recovery stays anchored to the point of contact"),
         FVector::Dist(Recovery.GetLocation(), ContactChest) < 100.);
+
+    constexpr battle::Tick SecondSummon = Contact + 20;
+    constexpr battle::Tick Miss = SecondSummon + battle::WingedDemonContactDelayTicks;
+    Simulation.magic_casts.front().due_tick = SecondSummon;
+    TestTrue(TEXT("The second demon is already visible before the failed contact"), PresentDemon(Miss - 1, BeforeMove));
+    Simulation.tick = Miss;
+    Simulation.magic_casts.front().due_tick = 0;
+    Simulation.events = {{{2}, Miss, battle::EventKind::SpellResolved, CasterId, {}, {},
+        0.f, "spell failed", SecondSummon, false}};
+    Simulation.events.front().aim_point = Victim.pose.position;
+    Session.RecordCombatEvents(*World, Origin, Origin, false);
+    TestTrue(TEXT("A failed contact keeps the demon visible"), PresentDemon(Miss, ContactPose));
+    TestEqual(TEXT("A failed contact emits no hit burst"), DemonEffects->GetInstanceCount(), 0);
+    TestTrue(TEXT("The demon climbs away after failing to hit"), PresentDemon(Miss + 5, Recovery) &&
+        Recovery.GetLocation().Z > ContactPose.GetLocation().Z + 30.);
     return !HasAnyErrors();
 }
 
@@ -4848,6 +4824,58 @@ bool FRegimentFlyingFigureShadowsTest::RunTest(const FString&)
     Infantry.Batches[0].Transforms.Add(FTransform::Identity);
     Infantry.Present(*Owner, *Root, nullptr, nullptr);
     CheckShadow(TEXT("Ordinary infantry proxy"), Infantry, false);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeLizardReleaseTest, "RegimentBattle.Presentation.SiegeLizardRelease",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeLizardReleaseTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    using Creature = ERegimentFantasyCreature;
+    constexpr battle::Tick ReleaseTick = 108;
+    FRegimentBattleSession Session(battle::World{}, false, {}, battle::MarchTerrain::OpenField);
+    FRegimentEraFaction Orcs;
+    Orcs.Id = TEXT("orcs");
+    Session.EraId = TEXT("magical_medieval");
+    Session.Factions[0] = &Orcs;
+    auto& Simulation = Session.Simulation;
+    auto& Lizard = Simulation.units.emplace_back();
+    Lizard.id = {1};
+    Lizard.independent_team = 0;
+    Lizard.platform = battle::BattlePlatform::Catapult;
+    Lizard.kneeling_fire_tick = ReleaseTick;
+    Simulation.tick = ReleaseTick;
+    Session.RecordCombatEvents(*World, FVector::ZeroVector, FVector::ZeroVector, false);
+    TestEqual(TEXT("No released boulder during the lift"), Session.Arrows.Num(), 0);
+    const auto Lift = Session.CreatureMotionAt(Lizard, Creature::OrcSiegeLizard, nullptr, nullptr, Simulation.tick);
+    TestTrue(TEXT("The boulder remains on the tail during the lift"), RegimentLizardShowsStone(Lift.ShotAge));
+
+    Simulation.tick = ReleaseTick + 1;
+    Lizard.kneeling_fire_tick = 0;
+    auto& Event = Simulation.events.emplace_back();
+    Event.id = {1};
+    Event.source = Lizard.id;
+    Event.kind = battle::EventKind::AttackLaunched;
+    Event.tick = ReleaseTick;
+    Event.due_tick = ReleaseTick + 12;
+    Event.hit = Event.projectile = Event.high_arc = true;
+    Event.aim_point = battle::Vec3{30.f, 0.f, 0.f};
+    Session.RecordCombatEvents(*World, FVector::ZeroVector, FVector::ZeroVector, false);
+    if (!TestEqual(TEXT("Exactly one boulder leaves the tail"), Session.Arrows.Num(), 1))
+        return false;
+    const auto Release = Session.CreatureMotionAt(Lizard, Creature::OrcSiegeLizard, nullptr,
+        Session.Attacks.Find(Lizard.id.value), Simulation.tick);
+    TestFalse(TEXT("The loaded boulder disappears on the release frame"), RegimentLizardShowsStone(Release.ShotAge));
+    const FVector Socket = RegimentCreatureLaunchAt(Creature::OrcSiegeLizard, Release);
+    TestTrue(TEXT("The tail reaches its apex on release"), Socket.Z > RegimentCreatureLaunchAt(Creature::OrcSiegeLizard, Lift).Z);
+    TestTrue(TEXT("The visible projectile begins at the presented tail socket"),
+        Session.Arrows[0].At(double(Simulation.tick), 0., 0.).GetLocation().Equals(Socket, .01));
+    TestEqual(TEXT("The visual flight ends at the simulation impact tick"), Session.Arrows[0].EndTick, Event.due_tick);
     return !HasAnyErrors();
 }
 
@@ -6073,6 +6101,23 @@ void ARegimentBattleField::RefreshDecisionEntries()
         Entry.Duty = LOCTEXT("PickerDragonDuty", "Дракон");
         Entry.Detail = LOCTEXT("PickerDragonDetail", "Управление драконом. Высота — Page Up / Page Down.");
     }
+    for (const auto& Figure : Battle.regiments)
+    {
+        if (!Figure.autonomous_single_figure || Figure.flight_capable || Figure.units.size() != 1 || Figure.team != 0)
+            continue;
+        const auto* Unit = battle::FindUnit(Battle, Figure.units.front());
+        if (!Unit || !battle::IsIndependentMeleeFigure(Battle, *Unit) || !Session->IsOfficerAvailable(Unit->id))
+            continue;
+        auto& Entry = Entries.AddDefaulted_GetRef();
+        Entry.Node = RegimentOfficerOrders::IndependentMeleePickerNode(Unit->id);
+        Entry.Commander = Unit->id.value;
+        Entry.Regiment = Figure.id.value;
+        Entry.Team = 0;
+        Entry.CommandTier = 1;
+        Entry.Name = Entry.CommanderName = RegimentName(Figure);
+        Entry.Duty = LOCTEXT("PickerBerserkerDuty", "Берсерк");
+        Entry.Detail = LOCTEXT("PickerBerserkerDetail", "Подойдите к союзной пехоте и нажмите F, чтобы присоединиться.");
+    }
 }
 
 bool ARegimentBattleField::CanPossessOfficer(uint64 NodeId) const
@@ -6083,7 +6128,8 @@ bool ARegimentBattleField::CanPossessOfficer(uint64 NodeId) const
         return true;
     return !NodeId && std::ranges::any_of(Session->Simulation.units, [this](const auto& Unit)
     {
-        return Unit.dragon_body_wound_limit && Session->CanQueueOfficerPossession(Unit.id);
+        return (Unit.dragon_body_wound_limit || battle::IsIndependentMeleeFigure(Session->Simulation, Unit)) &&
+            Session->CanQueueOfficerPossession(Unit.id);
     });
 }
 
@@ -6362,6 +6408,27 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
         return;
     }
     using O = ERegimentPlayerOrder;
+    if (Order == O::Follow)
+    {
+        const auto* Unit = battle::FindUnit(World, World.controlled);
+        if (Unit && battle::IsIndependentMeleeFigure(World, *Unit))
+        {
+            const auto* Figure = battle::FindRegiment(World, Unit->regiment);
+            const auto Attached = battle::AttachedInfantry(*Figure);
+            const auto Target = Attached ? Attached : battle::NearbyInfantryRegiment(World, *Unit);
+            if (!Target)
+            {
+                ShowOfficerNotice(LOCTEXT("BerserkerNeedsNearbyInfantry", "Подойдите к союзной пехоте, чтобы присоединиться."));
+                return;
+            }
+            battle::Command Command{battle::CommandKind::SetRegimentFollowing};
+            Command.unit = Unit->id;
+            Command.regiment = Target;
+            Command.follow_enabled = !Attached;
+            Session->QueueCommand(Command);
+            return;
+        }
+    }
     if (Order == O::FlightGround || Order == O::FlightLow || Order == O::FlightHigh)
     {
         if (const auto* Unit = battle::FindUnit(World, World.controlled); Unit && Unit->dragon_body_wound_limit)
@@ -8055,7 +8122,8 @@ bool ARegimentBattleField::TryCastOfficerSpell(battle::SpellKind Spell, const AP
     }
     Session->QueueCommand(*Target);
     Session->PendingMagicResultCaster = Caster->id;
-    Session->PendingMagicResultDeadline = World.tick + battle::MagicWindupTicks + 2;
+    Session->PendingMagicResultDeadline = World.tick + battle::MagicWindupTicks + 2 +
+        (Spell == battle::SpellKind::BookGraveWingedDemon ? battle::WingedDemonContactDelayTicks : 0);
     return true;
 }
 
@@ -9002,6 +9070,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
 
     auto* Controller = GetWorld()->GetFirstPlayerController();
     const bool bDragon = Unit->dragon_body_wound_limit > 0;
+    const bool bBerserker = battle::IsIndependentMeleeFigure(World, *Unit);
     const bool bFirstPerson = RegimentOfficerSettings().IsFirstPerson() && !bDragon;
     const bool bNewOfficer = PossessedOfficer != Unit->id.value;
     const auto MagicRoster = battle::MagicCircleRoster(World, Unit->id);
@@ -9087,7 +9156,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         : Session->Pace == battle::MovementPace::March ? LOCTEXT("PaceMarch", "Марш") : LOCTEXT("PaceRun", "Бег");
     const auto* Entry = Session->DecisionEntries.FindByPredicate(
         [Unit](const auto& Decision) { return Decision.Commander == Unit->id.value; });
-    OfficerHudState.Officer = bDragon && Entry ? Entry->Name
+    OfficerHudState.Officer = (bDragon || bBerserker) && Entry ? Entry->Name
         : OfficerHudState.bMagicCircle ? MagicCircleName(ControlledMagicSchool(World))
         : Entry ? FText::Format(LOCTEXT("OfficerIdentity", "{0} · {1}"), Entry->Duty, Entry->CommanderName)
         : LOCTEXT("RegimentOfficerCaption", "Командир полка");
@@ -9247,7 +9316,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 return FText::AsNumber(double(Deadline > World.tick ? Deadline - World.tick : 0)
                     * FRegimentBattlePlayback::StepSeconds, &Format);
             };
-            if (bCasting)
+            if (bCasting && battle::WingedDemonInFlight(*Cast, World.tick))
+                OfficerHudState.MagicActivity = FText::Format(LOCTEXT("MagicDemonDiving", "{0} · удар через {1} с"),
+                    MagicSpellName(Cast->spell), TimeLeft(Cast->due_tick + battle::WingedDemonContactDelayTicks));
+            else if (bCasting)
                 OfficerHudState.MagicActivity = FText::Format(LOCTEXT("MagicWindup", "{0} · произнесение {1} с"),
                     MagicSpellName(Cast->spell), TimeLeft(Cast->due_tick));
             else if (bRecovering)
@@ -9259,7 +9331,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 OfficerHudState.MagicActivity = FText::Format(LOCTEXT("MagicPausedActivity", "Пауза · {0}"),
                     OfficerHudState.MagicActivity);
             OfficerHudState.MagicRoll = LOCTEXT("MagicAwaitRoll", "Бросок · —");
-            if (Cast && Cast->last_roll > 0)
+            if (Cast && Cast->last_roll > 0 && !(bCasting && Cast->spell == battle::SpellKind::BookGraveWingedDemon))
             {
                 const auto Roll = FText::AsNumber(Cast->last_roll);
                 const auto Threshold = FText::AsNumber(Cast->last_threshold);
@@ -9507,6 +9579,16 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     OfficerHudState.RegimentCondition = Regiment ? FText::Format(LOCTEXT("OfficerRegimentCondition",
         "{0}/{1} в строю  ·  Дух {2}  ·  Усталость {3}"), int32(Regiment->units.size()), int32(Regiment->initial_count),
         FText::AsPercent(Regiment->morale), FText::AsPercent(Regiment->fatigue)) : FText::GetEmpty();
+    if (bBerserker)
+    {
+        const auto* Figure = battle::FindRegiment(World, Unit->regiment);
+        const auto* Infantry = battle::FindRegiment(World, battle::AttachedInfantry(*Figure));
+        OfficerHudState.Order.FollowMode = Infantry ? ERegimentFollowMode::LeaveInfantry : ERegimentFollowMode::JoinInfantry;
+        OfficerHudState.Regiment = FText::GetEmpty();
+        OfficerHudState.RegimentCondition = Infantry
+            ? FText::Format(LOCTEXT("BerserkerWithInfantry", "Рядом с {0} · F — отделиться"), RegimentName(*Infantry))
+            : LOCTEXT("BerserkerJoinInfantry", "Рядом с союзной пехотой · F — присоединиться");
+    }
     OfficerHudState.Formation = Regiment ? RegimentOfficerOrders::FormationName(Regiment->formation.shape) : FText::GetEmpty();
     OfficerHudState.ActiveSpecialFormation = Regiment ? RegimentSpecialFormationBit(
         RegimentOfficerOrders::FormationOrder(Regiment->formation.shape)) : 0;
@@ -9942,8 +10024,17 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                             Cast->last_roll_is_resistance ? LOCTEXT("MagicRollDefender", "Бросок цели") : LOCTEXT("MagicRollCaster", "Бросок мага"),
                             FText::AsNumber(Cast->last_die == 6 ? 6 : 20), FText::AsNumber(Cast->last_roll))
                         : bCancelled ? FText::GetEmpty() : LOCTEXT("MagicCastCenterNoRoll", "Без броска");
-                    Session->MagicCastResultEnd = Cast->spell == battle::SpellKind::BookGraveWingedDemon && Event.hit
-                        ? 0. : FPlatformTime::Seconds() + 3.5;
+                    if (Cast->spell == battle::SpellKind::BookGraveWingedDemon && !bCancelled)
+                    {
+                        const bool bKilled = Event.hit && std::ranges::any_of(Simulation.events, [&](const auto& Death)
+                        {
+                            return Death.kind == battle::EventKind::Died && Death.source == Event.source && Death.target == Event.target;
+                        });
+                        Result.Roll = bKilled ? LOCTEXT("WingedDemonVictimFell", "Цель погибла") :
+                            Event.hit ? LOCTEXT("WingedDemonVictimHeld", "Цель пережила атаку") :
+                                LOCTEXT("WingedDemonFailed", "Атака не удалась");
+                    }
+                    Session->MagicCastResultEnd = FPlatformTime::Seconds() + 3.5;
                     if (bCancelled)
                     {
                         ShowOfficerNotice(LOCTEXT("SpellCancelled", "Заклинание прервано. Проверьте дальность до цели."));
@@ -10312,8 +10403,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 return (Pulse.RaisedUnit && PreviousAge < RegimentMagicEffects::DurationTicks) || PreviousAge < 0.;
             });
         Session->Notices.Expire(GetBattleNoticeTick());
-        // Finish the demon's impact and the raise animation even after the battle ends.
-        const bool bResampleFigures = bSpellPoseFrame || Session->HasDemonDeathsReady();
+        const bool bResampleFigures = bSpellPoseFrame;
         if (bResampleFigures)
         {
             if (!PresentFrame())
@@ -10413,7 +10503,6 @@ bool ARegimentBattleField::PresentFrame()
     const bool bCacheLocations = !bAllRich && !Session->bPerfBaselinePresentation;
     const bool bTrainingInfantry = Mission && Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry;
     constexpr battle::RegimentId PracticeTargets{MissionRegimentsPerTeam + 1};
-    Session->ReleaseDemonDeathsAtContact(bTrainingInfantry);
     const auto HiddenOfficer = OfficerCamera.IsValid() && OfficerHudState.bFirstPerson && !IsOfficerTacticalOverview()
         ? Simulation.controlled : battle::UnitId{};
     if (bCacheLocations)
@@ -10486,7 +10575,7 @@ bool ARegimentBattleField::PresentFrame()
         for (int32 Index = 0; Index < int32(Simulation.units.size()); ++Index)
         {
             const auto& Unit = Simulation.units[Index];
-            if (!Unit.alive && !Session->PendingDemonDeaths.Contains(Unit.id.value))
+            if (!Unit.alive)
                 continue;
             const bool bControlled = CameraUnit == Unit.id;
             const FVector Ground = Session->WorldLocation(Unit.pose.position, Origin);
@@ -10572,7 +10661,7 @@ bool ARegimentBattleField::PresentFrame()
         auto* Motion = Unit.time_skiff && Unit.alive ? &Session->OfficerMotion.FindOrAdd(Id) : Session->OfficerMotion.Find(Id);
         const bool bBlue = battle::UnitTeam(Simulation, Unit) == 0;
         const bool bTrainingTarget = bTrainingInfantry && Unit.regiment == PracticeTargets;
-        if (!Unit.alive && !Session->PendingDemonDeaths.Contains(Id))
+        if (!Unit.alive)
         {
             FUnitView Removed;
             if (Session->Units.RemoveAndCopyValue(Id, Removed))

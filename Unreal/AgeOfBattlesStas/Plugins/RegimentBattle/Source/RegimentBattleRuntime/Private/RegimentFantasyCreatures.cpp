@@ -1,4 +1,9 @@
 #include "RegimentFantasyCreatures.h"
+#include "RegimentBattlePlayback.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/Combat.h"
+THIRD_PARTY_INCLUDES_END
 
 namespace
 {
@@ -340,7 +345,9 @@ FTransform RegimentCreaturePartPose(C Creature, Part Section, const FRegimentCre
     const double Side = Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
     const double Swing = FMath::Sin(M.Phase) * M.Walk;
     const double Strike = FMath::Sin(PI * M.StrikePhase);
-    const double Shot = M.ShotAge >= 0. && M.ShotAge < .85 ? FMath::Sin(PI * M.ShotAge / .85) : 0.;
+    const double LiftSeconds = battle::SiegeLizardWindupTicks * FRegimentBattlePlayback::StepSeconds;
+    const double Shot = FMath::SmoothStep(-LiftSeconds, 0., M.ShotAge) *
+        (1. - FMath::SmoothStep(0., RegimentLizardTailRecoverySeconds, M.ShotAge));
     FVector Pivot = FVector::ZeroVector;
     FRotator Turn = FRotator::ZeroRotator;
     switch (Section)

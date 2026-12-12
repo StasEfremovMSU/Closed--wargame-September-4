@@ -739,7 +739,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         }
         const bool standing_fire_order = r->order && r->order->player_direct &&
             r->order->status == OrderStatus::Completed && IsFireDesignation(r->fire_directive.mode);
-        if (r->order && (r->order->status == OrderStatus::Active || standing_fire_order) &&
+        if (r->order && !AttachedInfantry(*r) && (r->order->status == OrderStatus::Active || standing_fire_order) &&
             r->order->priority > o.priority) {
             Emit(w, EventKind::CommandRejected, r->id, "lower priority order rejected");
             continue;
@@ -770,6 +770,20 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 }
             }
         }
+        if (o.type == OrderType::AttachToInfantry) {
+            const auto *member = r->units.size() == 1 ? FindUnit(w, r->units.front()) : nullptr;
+            if (!member || NearbyInfantryRegiment(w, *member) != o.target_regiment) {
+                Emit(w, EventKind::CommandRejected, r->id, "infantry attachment no longer in reach");
+                continue;
+            }
+            r->route.clear();
+            r->waypoint = 0;
+            r->march_lane.reset();
+            r->retreat_waypoint.reset();
+            r->ai_action = OrderType::Hold;
+            r->ai_target = {};
+        }
+        DetachFromInfantry(*r);
         o.status = OrderStatus::Active;
         if (w.scenario.rules.regiment_tactics && o.type == OrderType::Withdraw)
             o.point = r->rally_point;
@@ -813,6 +827,13 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
     for (auto &r : w.regiments) {
         if (r.id == controlled_circle)
             continue;
+        if (const auto id = AttachedInfantry(r)) {
+            const auto *infantry = FindRegiment(w, id);
+            if (infantry && CanAttachToInfantry(w, r, *infantry) &&
+                (!r.order->expiry_tick || w.tick < r.order->expiry_tick))
+                continue;
+            DetachFromInfantry(r);
+        }
         if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick)
             r.fortress_transit.reset();
         else if (UpdateFortressTransit(w, r))

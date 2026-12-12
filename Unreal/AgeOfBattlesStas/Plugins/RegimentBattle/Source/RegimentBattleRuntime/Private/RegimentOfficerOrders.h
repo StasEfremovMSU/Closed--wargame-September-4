@@ -89,6 +89,7 @@ FText DescribeSiegeTarget(const battle::World&, const battle::RegimentState&, ui
 battle::UnitId FindOfficer(const battle::World& World, uint64 NodeId);
 uint64 MagicPickerNode(battle::UnitId Caster);
 uint64 DragonPickerNode(battle::UnitId Dragon);
+uint64 IndependentMeleePickerNode(battle::UnitId Unit);
 battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId);
 battle::UnitId PendingOfficer(const battle::World&, std::span<const battle::CommandEnvelope>);
 std::vector<battle::RegimentId> HoldRecipients(const battle::World&, battle::RegimentId Selected, bool bWing);

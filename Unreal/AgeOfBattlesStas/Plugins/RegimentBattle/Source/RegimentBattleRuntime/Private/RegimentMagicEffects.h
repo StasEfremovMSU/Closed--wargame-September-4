@@ -4,7 +4,7 @@
 #include "RegimentBookMagicVisuals.h"
 
 THIRD_PARTY_INCLUDES_START
-#include "battle/Types.h"
+#include "battle/Magic.h"
 THIRD_PARTY_INCLUDES_END
 
 namespace RegimentMagicEffects
@@ -26,6 +26,8 @@ inline constexpr int32 MaxDetailInstancesPerPalette = 192;
 inline constexpr double DemonContact = .8;
 inline constexpr double FireRelease = .48;
 inline constexpr double AnimationTimeScale = 1.5;
+inline constexpr double WindupTailTicks = battle::MagicWindupTicks * (AnimationTimeScale - 1.);
+inline constexpr double DemonDiveTicks = battle::WingedDemonContactDelayTicks - WindupTailTicks;
 inline constexpr double DurationTicks = 13. * AnimationTimeScale;
 inline constexpr double WallDispersalTicks = 28. * AnimationTimeScale;
 inline constexpr double GraveHarvestTicks = 20. * AnimationTimeScale;
@@ -36,9 +38,8 @@ const RegimentBookMagic::FSpellVisual* BookVisual(battle::SpellKind Spell);
 
 double PulseDuration(battle::SpellKind Spell);
 double WindupPhase(double TicksSinceDue);
-bool HasWingedDemon(battle::SpellKind Spell, bool bSucceeded);
 void AppendWingedDemon(TArray<FTransform>& Bodies, TArray<FTransform>& Left, TArray<FTransform>& Right,
-    TArray<FTransform>& Smoke, const FVector& Hand, const FVector& Victim, double Progress);
+    TArray<FTransform>& Smoke, const FVector& Hand, const FVector& Victim, double Progress, bool bHitAtContact);
 void AppendGraveHarvest(TArray<FTransform>& Out, const FVector& Body, const FVector& Mage, double Progress);
 void AppendElementImpact(TArray<FTransform>& Out, battle::SpellKind Spell, const FVector& Center, double Progress);
 void AppendWallDispersal(TArray<FTransform>& Out, const FVector& Center, const FVector& HalfExtent, double Progress);

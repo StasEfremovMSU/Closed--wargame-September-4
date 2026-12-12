@@ -33,16 +33,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentWingedDemonTest, "RegimentBattle.Effec
 bool FRegimentWingedDemonTest::RunTest(const FString&)
 {
     using namespace RegimentMagicEffects;
-    TestTrue(TEXT("A successful demon cast summons the model"), HasWingedDemon(battle::SpellKind::BookGraveWingedDemon, true));
-    TestFalse(TEXT("Resisting the spell suppresses the demon"), HasWingedDemon(battle::SpellKind::BookGraveWingedDemon, false));
-    TestFalse(TEXT("Other successful spells do not summon a demon"), HasWingedDemon(battle::SpellKind::FireBolt, true));
     TestTrue(TEXT("The dive lasts at least three seconds at twenty ticks per second"), PulseDuration(battle::SpellKind::BookGraveWingedDemon) >= 60.);
     TestTrue(TEXT("Illusion magic has a golden hue"), BatchColor(6).G > BatchColor(6).B * 3);
     const FVector Hand(0, 0, 140), Victim(1200, 0, 20);
     const auto Sample = [&](double T, FVector& Body, FVector& LeftTip, FVector& RightTip)
     {
         TArray<FTransform> Bodies, Left, Right, Smoke;
-        AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, T);
+        AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, T, false);
         if (Bodies.Num() != 1 || Left.Num() != 1 || Right.Num() != 1)
             return false;
         Body = Bodies[0].GetLocation();
@@ -60,7 +57,7 @@ bool FRegimentWingedDemonTest::RunTest(const FString&)
             FMath::Abs((R1.Z - High.Z) - (R2.Z - Dive.Z)) > 12.);
     }
     TArray<FTransform> Bodies, Left, Right, Smoke;
-    AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, .9);
+    AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, .9, true);
     TestTrue(TEXT("After contact the demon pulls up and away while smoke stays on the struck unit"),
         Bodies.Num() == 1 && Left.Num() == 1 && Right.Num() == 1 &&
         Bodies[0].GetLocation().X > Victim.X + 28. && Bodies[0].GetLocation().Z > Victim.Z + 120. &&
@@ -69,7 +66,7 @@ bool FRegimentWingedDemonTest::RunTest(const FString&)
     Left.Reset();
     Right.Reset();
     Smoke.Reset();
-    AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, 1.);
+    AppendWingedDemon(Bodies, Left, Right, Smoke, Hand, Victim, 1., true);
     TestTrue(TEXT("Effect ends"), Bodies.IsEmpty() && Left.IsEmpty() && Right.IsEmpty() && Smoke.IsEmpty());
     return true;
 }
