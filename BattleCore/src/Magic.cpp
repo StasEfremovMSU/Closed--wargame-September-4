@@ -212,13 +212,6 @@ unsigned FrontHitCount(SpellKind spell, bool power_ring) {
     return spell == SpellKind::FireRing ? (power_ring ? 5u : 3u) : power_ring ? 2u : 1u;
 }
 
-const UnitState *SolitaryMonster(const World &w, const RegimentState &regiment) {
-    if (regiment.units.size() != 1)
-        return nullptr;
-    const auto *unit = FindUnit(w, regiment.units.front());
-    return unit && EffectiveMonsterKind(*unit) != MonsterKind::None ? unit : nullptr;
-}
-
 bool EligibleTarget(const World &w, const UnitState &caster, const RegimentState &target, SpellKind spell,
                     float range_bonus_m = 0.f, UnitId selected = {}) {
     const auto spec = CastingSpec(spell, range_bonus_m);
@@ -226,7 +219,7 @@ bool EligibleTarget(const World &w, const UnitState &caster, const RegimentState
         return false;
     if (spec.target == SpellTarget::FallenAlly)
         return !target.wall_detachment && RaiseCandidate(w, caster, target.id, w.tick, spec.range_m, selected);
-    if (FindBookSpell(spell) && SolitaryMonster(w, target) && !SpellCanTargetMonster(spell))
+    if (FindBookSpell(spell) && FindSolitaryMonster(w, target) && !SpellCanTargetMonster(spell))
         return false;
     if (target.units.empty() || IsTimeSuspended(w, target.id) ||
         Distance(caster.pose.position, target.pose.position) > spec.range_m ||
@@ -366,6 +359,13 @@ int CastManaCost(const World &w, const UnitState &caster, const SpellSpec &spec)
 #include "MagicBookEffects.inl"
 #include "MagicAi.inl"
 } // namespace
+
+const UnitState *FindSolitaryMonster(const World &w, const RegimentState &regiment) {
+    if (regiment.units.size() != 1)
+        return nullptr;
+    const auto *unit = FindUnit(w, regiment.units.front());
+    return unit && EffectiveMonsterKind(*unit) != MonsterKind::None ? unit : nullptr;
+}
 
 MagicSchool MagicCircleRegimentSchool(const World &w, const RegimentState &regiment) {
     if (regiment.formation.shape != FormationShape::Circle || regiment.units.empty())
@@ -1232,7 +1232,15 @@ std::optional<BookModifiers> BookModifiersForEffect(const World &w, const MagicE
     const auto *army_figure = owner ? FindUnit(w,unit) : nullptr;
     const bool same_army = owner && (group ? group->team == UnitTeam(w,*owner) :
                                     army_figure && UnitTeam(w,*army_figure) == UnitTeam(w,*owner));
-    if (bear_area) {
+    if (IsWolfGroundWeather(effect.spell) && !effect.unit) {
+        const auto *figure = FindUnit(w, unit);
+        const auto *r = FindRegiment(w, figure ? figure->regiment : regiment);
+        const auto *monster = r ? FindSolitaryMonster(w, *r) : nullptr;
+        if (effect.result < 0 || (!r && !figure) ||
+            !BookGroundArea(book, effect.location,
+                            monster ? monster->pose.position : r ? r->pose.position : figure->pose.position))
+            return std::nullopt;
+    } else if (bear_area) {
         const auto *bear = FindUnit(w, effect.caster);
         const auto *r = FindRegiment(w, regiment);
         const auto *u = FindUnit(w, unit);
@@ -1249,15 +1257,8 @@ std::optional<BookModifiers> BookModifiersForEffect(const World &w, const MagicE
             const auto circle = MagicCircleRoster(w, burdened->id);
             shared_burden = std::ranges::find(circle, figure->id) != circle.end();
         }
-        if (!shared_burden) {
-            if (book.spec.target != SpellTarget::Ground || effect.unit ||
-                (book.id != "wolf_blizzard" && book.id != "wolf_satiety"))
-                return std::nullopt;
-            const auto *r = FindRegiment(w,regiment);
-            if ((!figure && !r) ||
-                !BookGroundArea(book, effect.location, figure ? figure->pose.position : r->pose.position))
-                return std::nullopt;
-        }
+        if (!shared_burden)
+            return std::nullopt;
     }
     if (effect.spell == SpellKind::BookWolfWerewolf && !IsTransformedWolf(w,effect,regiment,unit))
         return std::nullopt;

@@ -7016,20 +7016,20 @@ void RegimentSpellStatuses::Collect(const battle::World& World, TArray<FTarget>&
         }
         if (bArmy || bGround)
         {
-            const bool bAffectsIndividuals = Effect.spell == battle::SpellKind::BookWolfBlizzard;
+            const bool bBlizzard = Effect.spell == battle::SpellKind::BookWolfBlizzard;
             for (const auto& Regiment : World.regiments)
             {
                 if (Regiment.units.empty())
                     continue;
-                if (battle::MagicEffectHasModifiers(World, Effect, Regiment.id))
+                if (const auto* Monster = bBlizzard ? battle::FindSolitaryMonster(World, Regiment) : nullptr)
+                {
+                    if (Monster->alive && battle::MagicEffectHasModifiers(World, Effect, Regiment.id, Monster->id))
+                        Append(Monster->id, Regiment.id, Monster->pose.position);
+                }
+                else if (battle::MagicEffectHasModifiers(World, Effect, Regiment.id))
                     Append({}, Regiment.id, Regiment.pose.position);
-                else if (bAffectsIndividuals)
-                    for (battle::UnitId Id : Regiment.units)
-                        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive &&
-                            battle::MagicEffectHasModifiers(World, Effect, Regiment.id, Id))
-                            Append(Id, Regiment.id, Unit->pose.position);
             }
-            if (bArmy || bAffectsIndividuals)
+            if (bArmy || bBlizzard)
                 for (const auto& Unit : World.units)
                     if (Unit.alive && !Unit.regiment && battle::MagicEffectHasModifiers(World, Effect, {}, Unit.id))
                         Append(Unit.id, {}, Unit.pose.position);

@@ -82,6 +82,45 @@ void CheckMagicCircleFacesCenter(const World &world, std::span<const UnitId> ros
 }
 } // namespace
 
+TEST_CASE("combat.magic_wolf_weather_follows_the_formation_center") {
+    auto built = CreateWorld(test::Duel(2), 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &solo = world.units.emplace_back();
+    solo.id = {5};
+    auto &regiment = *FindRegiment(world, {1});
+    auto &fringe = *FindUnit(world, {1});
+    auto &rear = *FindUnit(world, {2});
+    world.magic_effects = {{{5}, {}, SpellKind::BookWolfBlizzard, 200}};
+    auto &effect = world.magic_effects.front();
+    SUBCASE("Blizzard") {}
+    SUBCASE("Wolf Satiety") { effect.spell = SpellKind::BookWolfSatiety; }
+
+    regiment.pose.position.x = 2.f;
+    fringe.pose.position.x = 0.f;
+    rear.pose.position.x = 12.f;
+    CHECK(MagicEffectHasModifiers(world, effect, regiment.id));
+    CHECK(MagicEffectHasModifiers(world, effect, regiment.id, rear.id));
+    CHECK(MagicEffectHasModifiers(world, effect, {}, rear.id));
+    CHECK(MagicEffectHasModifiers(world, effect, {}, solo.id));
+
+    regiment.pose.position.x = 12.f;
+    CHECK_FALSE(MagicEffectHasModifiers(world, effect, regiment.id));
+    CHECK_FALSE(MagicEffectHasModifiers(world, effect, regiment.id, fringe.id));
+    CHECK_FALSE(MagicEffectHasModifiers(world, effect, {}, fringe.id));
+
+    effect.spell = SpellKind::BookWolfBlizzard;
+    effect.caster = fringe.id;
+    effect.target = regiment.id;
+    effect.unit = fringe.id;
+    effect.result = -1;
+    regiment.pose.position.x = 0.f;
+    CHECK(MagicEffectHasModifiers(world, effect, {}, fringe.id));
+    CHECK_FALSE(MagicEffectHasModifiers(world, effect, regiment.id));
+    CHECK_FALSE(MagicEffectHasModifiers(world, effect, regiment.id, rear.id));
+    CHECK_FALSE(MagicEffectHasModifiers(world, effect, {}, solo.id));
+}
+
 TEST_CASE("combat.magic_circle_faces_its_actual_center_at_spawn_and_idle") {
     auto scenario = MagicCircleRegiments();
     scenario.units[2].pose.position.x += .4f;

@@ -317,7 +317,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
         (!unit || !unit->alive || (regiment && unit->regiment != regiment->id)))
         return false;
     if (!unit && regiment)
-        unit = SolitaryMonster(w, *regiment);
+        unit = FindSolitaryMonster(w, *regiment);
     if (SpellTargetsIndividual(cast.spell) && !unit && regiment) {
         float nearest = range;
         for (auto id : regiment->units) {
@@ -523,6 +523,10 @@ BookModifiers OutcomeModifiers(const BookSpellSpec &book, int result, SpellCircl
             m.flags = 7;
     }
     return m;
+}
+
+bool IsWolfGroundWeather(SpellKind spell) {
+    return spell == SpellKind::BookWolfBlizzard || spell == SpellKind::BookWolfSatiety;
 }
 
 bool BookGroundArea(const BookSpellSpec &book, Vec3 center, Vec3 point) {

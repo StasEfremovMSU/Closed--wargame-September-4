@@ -46,6 +46,7 @@ struct BookSpellSpec {
 std::span<const BookSpellSpec> AllBookSpells();
 const BookSpellSpec *FindBookSpell(SpellKind);
 bool MagicEffectHasModifiers(const World &, const MagicEffectState &, RegimentId, UnitId = {});
+const UnitState *FindSolitaryMonster(const World &, const RegimentState &);
 bool IsTransformedWolf(const World &, const MagicEffectState &, RegimentId, UnitId);
 
 inline constexpr Tick MagicWindupTicks = 20;
