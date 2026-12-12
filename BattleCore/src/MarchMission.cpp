@@ -1073,16 +1073,29 @@ void AppendHistoricalAreas(std::vector<Obstacle> &areas, MarchTerrain terrain, M
         add(.22f, .61f, .62f, .76f, T::Forest);
         add(-.11f, -.035f, .82f, -.012f, T::Road);
         break;
-    case MarchTerrain::Poltava:
-        for (const float x : {-.26f, -.09f, .08f, .24f})
-            redoubt(x - .030f, x + .035f, -.060f, .060f);
-        for (const float y : {-.27f, .27f})
-            redoubt(.205f, .280f, y - .069f, y + .069f);
+    case MarchTerrain::Poltava: {
+        const auto defended_work = [&](float front, float back, float center_y, float half_width) {
+            const float low = center_y - half_width, high = center_y + half_width;
+            // Keep a gap in the parapet for fire and a narrow assault, and leave the rear open.
+            constexpr float wing = .025f;
+            add(front - .012f, low, front + .003f, low + wing, T::RedoubtFrontBank, true);
+            add(front - .012f, high - wing, front + .003f, high, T::RedoubtFrontBank, true);
+            redoubt(front, back, low, high);
+        };
+        // Four works extend towards the Swedish approach from the six-work transverse line.
+        // Leave the two forward works with only the ditch and sides of an unfinished parapet.
+        for (const float x : {-.335f, -.175f})
+            redoubt(x - .048f, x + .048f, -.073f, .073f);
+        for (const float x : {-.015f, .145f})
+            defended_work(x - .048f, x + .048f, 0.f, .073f);
+        for (const float y : {-.525f, -.315f, -.105f, .105f, .315f, .525f})
+            defended_work(.267f, .363f, y, .055f);
         add(-.86f, -.99f, -.15f, -.61f, T::Forest);
         add(.24f, -.99f, .86f, -.66f, T::Forest);
         add(-.80f, .68f, .04f, .99f, T::Forest);
         add(-.83f, -.09f, -.27f, -.064f, T::Road);
         break;
+    }
     case MarchTerrain::Nagashino:
         for (const auto y : {std::pair{-.91f, -.51f}, std::pair{-.25f, -.14f},
                              std::pair{.14f, .25f}, std::pair{.51f, .91f}})

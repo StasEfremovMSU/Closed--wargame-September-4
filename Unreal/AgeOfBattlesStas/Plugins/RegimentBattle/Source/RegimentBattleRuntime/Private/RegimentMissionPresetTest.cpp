@@ -924,13 +924,20 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
             continue;
 
         TSet<const Obstacle*> InfantryWorks;
+        TSet<const Obstacle*> GunWorks;
         int32 GunsInWorks = 0;
         bool bCentralLaneOpen = true;
         for (const auto& Regiment : World.value.regiments)
         {
+            const auto& Entry = Preset.Roster[Regiment.id.value - 1];
+            if (!bNarva)
+            {
+                const auto Authored = MissionStartingPosition(int32(Regiment.id.value - 1), Entry, Preset.Field);
+                TestTrue(TEXT("Poltava companies deploy at their authored coordinates"),
+                    Distance(Regiment.pose.position, Authored) < .01f);
+            }
             if (Regiment.team != 1)
                 continue;
-            const auto& Entry = Preset.Roster[Regiment.id.value - 1];
             const auto Foot = Footprint(Regiment);
             const auto Position = Regiment.pose.position;
             const auto FitsInside = [&](const Obstacle& Work)
@@ -944,12 +951,15 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
                 continue;
             TestTrue(TEXT("Redoubt defenders face the attack from the west"), Forward(Regiment.pose.yaw).x < -.99f);
             if (Entry.Platform == BattlePlatform::FieldGun)
+            {
+                GunWorks.Add(&*Station);
                 GunsInWorks += int32(std::ranges::count_if(World.value.units, [&](const UnitState& Unit)
                 {
                     return Unit.regiment == Regiment.id && Unit.platform == BattlePlatform::FieldGun &&
                         Unit.pose.position.x >= Station->min_x && Unit.pose.position.x <= Station->max_x &&
                         Unit.pose.position.y >= Station->min_y && Unit.pose.position.y <= Station->max_y;
                 }));
+            }
             else if (!Entry.bCavalry)
                 InfantryWorks.Add(&*Station);
             if (bNarva && FMath::Abs(Position.y) - Foot.width_m * .5f < 18.f)
@@ -966,7 +976,10 @@ bool FRegimentRedoubtOpeningTest::RunTest(const FString&)
                 Scenario.objective && Scenario.objective->center.x == 115.f);
         }
         else
-            TestEqual(TEXT("Two Russian guns physically deploy in a Poltava redoubt"), GunsInWorks, 2);
+        {
+            TestEqual(TEXT("Both Russian guns deploy inside Poltava redoubts"), GunsInWorks, 2);
+            TestEqual(TEXT("Each Russian gun occupies a different Poltava redoubt"), GunWorks.Num(), 2);
+        }
     }
     return true;
 }
