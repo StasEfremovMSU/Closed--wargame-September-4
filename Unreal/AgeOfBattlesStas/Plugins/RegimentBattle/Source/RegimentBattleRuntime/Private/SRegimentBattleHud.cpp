@@ -3592,7 +3592,7 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
         [
             MakeControl(TAttribute<FText>::CreateLambda([]
             {
-                return FText::Format(LOCTEXT("ToggleOfficerCamera", "{0} · Сменить вид"),
+                return FText::Format(LOCTEXT("ToggleOfficerCamera", "{0} · Камера"),
                     OfficerKeyHint(ERegimentOfficerInputAction::Camera));
             }), LOCTEXT("SwitchOfficerView", "Переключить вид от первого лица и вид от плеча. В виде от плеча колесо отдаляет камеру до общего плана."),
                 146.f, FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]

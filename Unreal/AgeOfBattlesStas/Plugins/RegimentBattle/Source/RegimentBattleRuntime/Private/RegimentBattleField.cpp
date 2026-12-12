@@ -682,6 +682,8 @@ FQuat AncientArtilleryFacing(const FVector& Source, const FVector& Target, doubl
 }
 
 enum class EDragonBreath : uint8 { Fire, Ice, Count };
+constexpr int32 DragonBreathSpeciesCount = int32(EDragonBreath::Count);
+constexpr int32 DragonBreathLayerCount = 2 * DragonBreathSpeciesCount;
 
 TOptional<ERegimentFantasyCreature> DragonProfile(FStringView Profile)
 {
@@ -747,10 +749,7 @@ struct FArrowFlight
         if (Breath != EDragonBreath::Count)
         {
             const FQuat Facing = FRotationMatrix::MakeFromX(Span.GetSafeNormal()).ToQuat();
-            const FVector Scale = Breath == EDragonBreath::Fire
-                ? FVector(.77, .24 + Alpha * .36, .24 + Alpha * .36)
-                : FVector(1.05, .19 + Alpha * .11, .19 + Alpha * .11);
-            return FTransform(Facing, FMath::Lerp(Start, End, Alpha), Scale);
+            return FTransform(Facing, FMath::Lerp(Start, End, Alpha));
         }
         const bool bFieldGun = Platform == battle::BattlePlatform::FieldGun;
         const bool bBolt = Platform == battle::BattlePlatform::Ballista;
@@ -777,6 +776,50 @@ struct FArrowFlight
             Location + Forward * (ReleaseTipLead - TipOffset * (Scale.Y / ArrowScale)), Scale);
     }
 };
+
+void AppendDragonBreath(TArray<FTransform>& Core, TArray<FTransform>& Edges, const FArrowFlight& Jet, double Frame)
+{
+    if (Frame <= double(Jet.StartTick) || Frame > double(Jet.EndTick))
+        return;
+    const FVector Head = Jet.At(Frame, 0., 0.).GetLocation();
+    const FVector Span = Head - Jet.Start;
+    const double Length = Span.Length();
+    if (Length < 1.)
+        return;
+    const bool bFire = Jet.Breath == EDragonBreath::Fire;
+    const FVector Forward = Span / Length;
+    const auto Basis = FRotationMatrix::MakeFromZ(Forward);
+    const auto Right = Basis.GetUnitAxis(EAxis::X);
+    const auto Up = Basis.GetUnitAxis(EAxis::Y);
+    const FQuat Facing = Basis.ToQuat();
+    const int32 Count = FMath::Clamp(FMath::CeilToInt(Length / 102.), 3, 17);
+    const double Step = Length / Count;
+    const double Time = (Frame - double(Jet.StartTick)) * .96;
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        const double Along = (Index + .5) / Count;
+        const double Start = FMath::Max(0., (Index - .33) * Step);
+        const double Finish = FMath::Min(Length, (Index + 1.33) * Step);
+        const double Spread = FMath::Lerp(bFire ? 31. : 23., bFire ? 94. : 61., Along);
+        const double Tip = FMath::Lerp(1., .54, FMath::SmoothStep(.72, 1., Along));
+        const double Width = Spread * Tip * (1. + .14 * FMath::Sin(Along * 18. - Time));
+        Core.Emplace(Facing, Jet.Start + Forward * ((Start + Finish) * .5),
+            FVector(Width, Width * .82, Finish - Start) * .01);
+        for (int32 Strand = 0; Strand < (bFire ? 3 : 2); ++Strand)
+        {
+            const double Phase = Strand * 2.4 + Along * 12. - Time * (bFire ? 1. : .64);
+            const FVector Radial = Right * FMath::Cos(Phase) + Up * FMath::Sin(Phase);
+            const double Flicker = .66 + .34 * FMath::Sin(Phase + Along * 4.);
+            const double EdgeEnd = FMath::Min(Length, Finish + Step * (.1 + .26 * Flicker));
+            const FVector Root = Jet.Start + Forward * Start + Radial * Width * .18;
+            const FVector Point = Jet.Start + Forward * EdgeEnd + Radial * Width * (bFire ? .54 : .65) * Flicker;
+            const FVector Delta = Point - Root;
+            const double Size = Width * (bFire ? .79 : .31) * (.68 + .32 * Flicker);
+            Edges.Emplace(FRotationMatrix::MakeFromZ(Delta).ToQuat(), (Root + Point) * .5,
+                FVector(Size, Size * (bFire ? .55 : .32), Delta.Length()) * .01);
+        }
+    }
+}
 
 ERegimentLooseThrow LooseThrowFor(battle::RangedWeapon Weapon)
 {
@@ -2061,8 +2104,8 @@ struct FRegimentBattleSession
     TWeakObjectPtr<UInstancedStaticMeshComponent> JavelinVisuals;
     FInstanceBatch ArcaneBatch;
     TWeakObjectPtr<UInstancedStaticMeshComponent> ArcaneVisuals;
-    FInstanceBatch DragonBreathBatches[int32(EDragonBreath::Count)];
-    TWeakObjectPtr<UInstancedStaticMeshComponent> DragonBreathVisuals[int32(EDragonBreath::Count)];
+    FInstanceBatch DragonBreathBatches[DragonBreathLayerCount];
+    TWeakObjectPtr<UInstancedStaticMeshComponent> DragonBreathVisuals[DragonBreathLayerCount];
     TArray<FRegimentMagicPulse> MagicPulses;
     TMap<uint64, FDeathVisual> PendingDemonDeaths;
     RegimentAreaSpells::FPresentation AreaSpells;
@@ -4325,9 +4368,12 @@ struct FRegimentBattleSession
             Arrows.Reset();
             if (Visuals.GetInstanceCount() != 0)
                 Visuals.ClearInstances();
-            for (auto* Other : {Stones, SlingShots, Javelins, Arcane, Fire, Ice})
+            for (auto* Other : {Stones, SlingShots, Javelins, Arcane})
                 if (Other && Other->GetInstanceCount() != 0)
                     Other->ClearInstances();
+            for (const auto& Breath : DragonBreathVisuals)
+                if (auto* Component = Breath.Get(); Component && Component->GetInstanceCount() != 0)
+                    Component->ClearInstances();
             return;
         }
         Arrows.RemoveAllSwap([this](const FArrowFlight& Arrow) { return Arrow.EndTick < Simulation.tick; });
@@ -4348,22 +4394,18 @@ struct FRegimentBattleSession
             const double Frame = Arrow.Platform == battle::BattlePlatform::FieldGun || Arrow.Breath != EDragonBreath::Count
                 ? GunFrame : double(Simulation.tick);
             const FTransform Transform = Arrow.At(Frame, TipOffset, JavelinTipOffset);
-            const float Radius = Arrow.Platform == battle::BattlePlatform::Ballista ? 180.f : float(110. * Arrow.LengthScale);
-            if (Camera && !Camera->Sees(Transform.GetTranslation(), Radius))
+            const bool bDragonBreath = Arrow.Breath != EDragonBreath::Count;
+            const FVector Head = Transform.GetTranslation();
+            const FVector Center = bDragonBreath ? (Head + Arrow.Start) * .5 : Head;
+            const double Radius = bDragonBreath ? FVector::Distance(Center, Head) + 60.
+                : Arrow.Platform == battle::BattlePlatform::Ballista ? 180. : 110. * Arrow.LengthScale;
+            if (Camera && !Camera->Sees(Center, Radius))
                 continue;
-            if (Arrow.Breath != EDragonBreath::Count)
+            if (bDragonBreath)
             {
-                auto& Trail = DragonBreathBatches[int32(Arrow.Breath)].Transforms;
-                Trail.Add(Transform);
-                for (int32 Segment = 1; Segment <= 6; ++Segment)
-                {
-                    const double Sample = Frame - Segment * 1.2;
-                    if (Sample < double(Arrow.StartTick))
-                        break;
-                    auto Plume = Arrow.At(Sample, 0., 0.);
-                    Plume.SetScale3D(Plume.GetScale3D() * (1. - Segment * .11));
-                    Trail.Add(Plume);
-                }
+                const int32 Species = int32(Arrow.Breath);
+                AppendDragonBreath(DragonBreathBatches[Species].Transforms,
+                    DragonBreathBatches[Species + DragonBreathSpeciesCount].Transforms, Arrow, Frame);
             }
             else if (Arrow.Platform == battle::BattlePlatform::Catapult || Arrow.Platform == battle::BattlePlatform::FieldGun)
                 StoneBatch.Transforms.Add(Transform);
@@ -4386,7 +4428,7 @@ struct FRegimentBattleSession
             JavelinBatch.Present(*Javelins);
         if (Arcane)
             ArcaneBatch.Present(*Arcane);
-        for (int32 Index = 0; Index < int32(EDragonBreath::Count); ++Index)
+        for (int32 Index = 0; Index < DragonBreathLayerCount; ++Index)
             if (auto* Breath = DragonBreathVisuals[Index].Get())
                 DragonBreathBatches[Index].Present(*Breath);
     }
@@ -4906,8 +4948,33 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
         Frost.At(24., 0., 0.).GetLocation().Equals(Target));
     TestTrue(TEXT("Fire is warm and frost is cool"), DragonBreathColor(Flame.Breath).R > DragonBreathColor(Flame.Breath).B &&
         DragonBreathColor(Frost.Breath).B > DragonBreathColor(Frost.Breath).R);
-    TestTrue(TEXT("The fire plume grows wider than the frost jet"),
-        Flame.At(21., 0., 0.).GetScale3D().Y > Frost.At(21., 0., 0.).GetScale3D().Y);
+    for (FArrowFlight Jet : {Flame, Frost})
+    {
+        for (const double Length : {120., 1600.})
+        {
+            Jet.End = Jet.Start + FVector(Length, 0, 0);
+            TArray<FTransform> Core, Edges;
+            AppendDragonBreath(Core, Edges, Jet, 9.9);
+            AppendDragonBreath(Core, Edges, Jet, 24.1);
+            TestTrue(TEXT("No jet before release or after impact"), Core.IsEmpty() && Edges.IsEmpty());
+            AppendDragonBreath(Core, Edges, Jet, 24.);
+            TestTrue(TEXT("The jet has a bright core and independently moving tongues or frost streaks"),
+                Core.Num() >= 3 && Edges.Num() > Core.Num());
+            double Covered = 0.;
+            for (const auto& Piece : Core)
+            {
+                const double Start = Piece.TransformPosition(FVector(0, 0, -50)).X - Jet.Start.X;
+                const double End = Piece.TransformPosition(FVector(0, 0, 50)).X - Jet.Start.X;
+                TestTrue(TEXT("Successive jet pieces overlap"), Start <= Covered + .01);
+                Covered = FMath::Max(Covered, End);
+            }
+            TestTrue(TEXT("The core reaches the actual impact on short and long paths"), FMath::IsNearlyEqual(Covered, Length, .01));
+            TArray<FTransform> MovingCore, MovingEdges;
+            AppendDragonBreath(MovingCore, MovingEdges, Jet, 22.);
+            TestTrue(TEXT("Jet tongues change over the flight"), !Edges.IsEmpty() && !MovingEdges.IsEmpty() &&
+                !Edges[0].Equals(MovingEdges[0], .01));
+        }
+    }
     TSet<ERegimentHistoricalFigure> Crews;
     for (const TCHAR* Faction : {TEXT("humans"), TEXT("undead"), TEXT("orcs"), TEXT("elves")})
         if (const auto Crew = FantasyArtilleryCrew(Faction))
@@ -5686,12 +5753,43 @@ bool ARegimentBattleField::StartBattle()
             Session->CostumeFaces[Covered].Create(*this, BuildRegimentCostumeFace(Covered != 0), BaseMaterial, true);
     if (ProjectileSphere && bArcane)
         Session->ArcaneVisuals = AddProjectile(ProjectileSphere, FColor(89, 183, 254));
-    if (ProjectileSphere && Session->FantasyCreatures.Contains(ERegimentFantasyCreature::FireDragon))
-        Session->DragonBreathVisuals[int32(EDragonBreath::Fire)] =
-            AddProjectile(ProjectileSphere, DragonBreathColor(EDragonBreath::Fire));
-    if (ProjectileSphere && Session->FantasyCreatures.Contains(ERegimentFantasyCreature::IceDragon))
-        Session->DragonBreathVisuals[int32(EDragonBreath::Ice)] =
-            AddProjectile(ProjectileSphere, DragonBreathColor(EDragonBreath::Ice));
+    const bool bFireDragon = Session->FantasyCreatures.Contains(ERegimentFantasyCreature::FireDragon);
+    const bool bIceDragon = Session->FantasyCreatures.Contains(ERegimentFantasyCreature::IceDragon);
+    if (bFireDragon || bIceDragon)
+    {
+        const auto BreathMesh = [&](ERegimentAncientPrimitive Primitive)
+        {
+            FRegimentAncientFigure Figure;
+            Figure.Parts.Add({Primitive, ERegimentAncientMaterial::Paint,
+                FTransform(FQuat::Identity, FVector::ZeroVector, FVector(100.))});
+            Figure.Bounds = FBox(FVector(-50.), FVector(50.));
+            int32 PaintSlot;
+            return MakeRegimentAncientMesh(*this, Figure, BaseMaterial, PaintSlot);
+        };
+        auto* CoreMesh = BreathMesh(ERegimentAncientPrimitive::Frustum);
+        auto* EdgeMesh = BreathMesh(ERegimentAncientPrimitive::Taper);
+        auto* Emissive = LoadObject<UMaterialInterface>(nullptr,
+            TEXT("/Engine/ArtTools/RenderToTexture/Materials/Debug/M_Emissive_Color.M_Emissive_Color"));
+        for (const auto Breath : {EDragonBreath::Fire, EDragonBreath::Ice})
+        {
+            const bool bFire = Breath == EDragonBreath::Fire;
+            if (!(bFire ? bFireDragon : bIceDragon) || !CoreMesh || !EdgeMesh)
+                continue;
+            const int32 Species = int32(Breath);
+            const auto Spark = DragonBreathColor(Breath);
+            const auto CoreColor = bFire ? FColor(255, 206, 93) : FColor(204, 247, 255);
+            auto* Core = AddProjectile(CoreMesh, CoreColor);
+            auto* Edges = AddProjectile(EdgeMesh, Spark);
+            if (Emissive)
+            {
+                auto* Glow = UMaterialInstanceDynamic::Create(Emissive, Core);
+                Glow->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(CoreColor) * (bFire ? 2.4f : 1.85f));
+                Core->SetMaterial(0, Glow);
+            }
+            Session->DragonBreathVisuals[Species] = Core;
+            Session->DragonBreathVisuals[Species + DragonBreathSpeciesCount] = Edges;
+        }
+    }
     if (ProjectileSphere && Mission && Mission->GetPreset().Era.Id == TEXT("magical_medieval"))
     {
         FRegimentAncientFigure Ember;
