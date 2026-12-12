@@ -109,6 +109,8 @@ THIRD_PARTY_INCLUDES_START
 #include <sstream>
 THIRD_PARTY_INCLUDES_END
 
+#include "RegimentAreaSpellPresentation.inl"
+
 DEFINE_LOG_CATEGORY_STATIC(LogRegimentBattle, Log, All);
 
 #define LOCTEXT_NAMESPACE "RegimentBattle"
@@ -2050,20 +2052,11 @@ struct FRegimentBattleSession
     TWeakObjectPtr<UInstancedStaticMeshComponent> DragonBreathVisuals[int32(EDragonBreath::Count)];
     TArray<FRegimentMagicPulse> MagicPulses;
     TMap<uint64, FDeathVisual> PendingDemonDeaths;
-    struct FSpellGrove
-    {
-        battle::UnitId Caster;
-        battle::Vec3 Site;
-        double FirstSeen;
-        double LastSeen;
-        bool bPowerRing;
-    };
-    TArray<FSpellGrove> SpellGroves;
+    RegimentAreaSpells::FPresentation AreaSpells;
     TArray<FRegimentGraveHarvest> GraveHarvests;
     TMap<uint64, TPair<battle::Tick, FVector>> EmberReleases;
     FInstanceBatch MagicPulseBatches[RegimentMagicEffects::BatchCount];
     TWeakObjectPtr<UInstancedStaticMeshComponent> MagicPulseMeshes[RegimentMagicEffects::BatchCount];
-    bool bPresentedFireWall = false;
     TArray<FRegimentMagicRingCue> MagicRingCues;
     FRegimentMagicRingCue MagicRingFeedbackCue;
     TSharedRef<FRegimentMagicRingFeedback> MagicRingFeedback = MakeShared<FRegimentMagicRingFeedback>();
@@ -2644,15 +2637,13 @@ struct FRegimentBattleSession
         const auto IsGroundFeature = [&](const battle::MagicEffectState& Effect)
         {
             const auto Spell = Effect.spell;
-            if (Spell == battle::SpellKind::BookFireWall)
-                return Simulation.outcome == battle::BattleOutcome::Running &&
-                    (!Effect.expires_tick || Simulation.tick < Effect.expires_tick);
-            return IsTotem(Spell) || Spell == battle::SpellKind::BookNatureForest ||
+            if (RegimentAreaSpells::UsesAreaPresentation(Spell))
+                return false;
+            return IsTotem(Spell) ||
                 Spell == battle::SpellKind::BookAurochsStoneSquall || Spell == battle::SpellKind::BookTimeStasis;
         };
         const bool bGroundFeatures = std::ranges::any_of(Simulation.magic_effects, IsGroundFeature);
-        bPresentedFireWall = false;
-        if (HasAnimatedWindup() || bGroundFeatures || !SpellGroves.IsEmpty() || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
+        if (HasAnimatedWindup() || bGroundFeatures || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
             std::ranges::any_of(MagicPulseMeshes, [](const auto& Handle)
             {
                 const auto* Mesh = Handle.Get();
@@ -2684,7 +2675,7 @@ struct FRegimentBattleSession
                 RegimentMagicEffects::AppendGraveHarvest(MagicPulseBatches[RegimentMagicEffects::GraveHarvestBatch].Transforms,
                     Harvest.Body, At, HarvestAge(Harvest) / RegimentMagicEffects::GraveHarvestTicks);
             }
-            const double GroveTick = double(Simulation.tick) + PostBattleTicks;
+            const double EffectTick = double(Simulation.tick) + PostBattleTicks;
             if (bGroundFeatures)
                 for (const auto& Effect : Simulation.magic_effects)
                 {
@@ -2709,24 +2700,13 @@ struct FRegimentBattleSession
                             }
                         continue;
                     }
-                    const bool bRing = Effect.circle == battle::SpellCircle::Power;
-                    if (Effect.spell == battle::SpellKind::BookNatureForest)
-                    {
-                        auto* Grove = SpellGroves.FindByPredicate([&](const FSpellGrove& G)
-                            { return G.Caster == Effect.caster && G.Site == Effect.location; });
-                        if (Grove)
-                            Grove->LastSeen = GroveTick;
-                        else
-                            SpellGroves.Add({Effect.caster, Effect.location, GroveTick, GroveTick, bRing});
-                        continue;
-                    }
                     if (IsTotem(Effect.spell) && Effect.spell != battle::SpellKind::BookAurochsStoneSquall)
                     {
                         const auto* Unit = battle::FindUnit(Simulation, Effect.unit);
                         const auto* Regiment = battle::FindRegiment(Simulation, Effect.target);
                         const auto At = WorldLocation(Unit && Unit->alive ? Unit->pose.position :
                             Regiment ? Regiment->pose.position : Effect.location, Origin);
-                        const double Phase = FMath::Fmod(GroveTick + double(Effect.caster.value % 31), 54.) / 20.;
+                        const double Phase = FMath::Fmod(EffectTick + double(Effect.caster.value % 31), 54.) / 20.;
                         if (Phase < 1.)
                         {
                             RegimentBookMagic::AppendPulse(MagicPulseBatches[RegimentMagicEffects::BatchIndex(Effect.spell)].Transforms,
@@ -2737,51 +2717,21 @@ struct FRegimentBattleSession
                         }
                         continue;
                     }
-                    const bool bFire = Effect.spell == battle::SpellKind::BookFireWall;
-                    const bool bWide = (bRing && bFire) ||
-                        (Effect.spell == battle::SpellKind::BookAurochsStoneSquall && Effect.result > 0);
+                    const bool bWide = Effect.result > 0;
                     const int32 Count = bWide ? 12 : 8;
                     const double HalfWidth = bWide ? 950. : 470.;
-                    const int32 BatchIndex = bFire ? RegimentMagicEffects::FireGlowBatch
-                        : RegimentMagicEffects::BatchIndex(Effect.spell);
-                    bPresentedFireWall |= bFire && MagicPulseMeshes[BatchIndex].IsValid();
+                    const int32 BatchIndex = RegimentMagicEffects::BatchIndex(Effect.spell);
                     auto& Instances = MagicPulseBatches[BatchIndex].Transforms;
                     for (int32 Part = 0; Part < Count; ++Part)
                     {
                         auto Point = Effect.location;
                         Point.x += float(FMath::Lerp(-HalfWidth, HalfWidth, double(Part) / (Count - 1)) / 100.);
-                        const double Wave = FMath::Sin(double(Simulation.tick) * .28 /
-                            RegimentMagicEffects::AnimationTimeScale + Part * 1.7);
-                        const double Height = bFire ? 230. + 77. * Wave : 140.;
+                        constexpr double Height = 140.;
                         const FVector Base = WorldLocation(Point, Origin);
                         Instances.Emplace(FQuat::Identity, Base + FVector(0, 0, Height * .46),
                             FVector(bWide ? 1.85 : 1.25, .92, Height / 100.));
-                        if (bFire)
-                        {
-                            const double CoreHeight = Height * (.83 + .23 * Wave);
-                            Instances.Emplace(FRotator(6. * Wave, 0, -8. * Wave).Quaternion(),
-                                Base + FVector(0, 34. * Wave, CoreHeight * .42), FVector(.60, .46, CoreHeight * .01));
-                        }
                     }
                 }
-            SpellGroves.RemoveAll([&](const FSpellGrove& G) { return GroveTick - G.LastSeen >= 18.; });
-            for (const auto& Grove : SpellGroves)
-            {
-                const double Lift = FMath::SmoothStep(0., 18., Grove.LastSeen - Grove.FirstSeen) *
-                    (1. - FMath::SmoothStep(0., 18., GroveTick - Grove.LastSeen));
-                if (Lift <= 0.) continue;
-                const int32 Count = Grove.bPowerRing ? 17 : 9;
-                for (int32 I = 0; I < Count; ++I)
-                {
-                    auto Site = Grove.Site;
-                    Site.x += (I - Count / 2) * 1.08f;
-                    Site.y += float((I * 5 % 7) - 3) * (Grove.bPowerRing ? 1.32f : .44f);
-                    const double Size = 2.45 + .22 * (I % 4);
-                    const FVector Root = WorldLocation(Site, Origin) - FVector::UpVector * ((1. - Lift) * Size * 100.);
-                    MagicPulseBatches[RegimentMagicEffects::ForestBatch].Transforms.Emplace(
-                        FRotator(0, I * 67., 0).Quaternion(), Root, FVector(Size));
-                }
-            }
             for (const auto& Cast : Simulation.magic_casts)
             {
                 if (!IsAnimatedWindup(Cast))
@@ -2871,6 +2821,8 @@ struct FRegimentBattleSession
                     continue;
                 }
                 const double Progress = Age / RegimentMagicEffects::PulseDuration(Pulse.Spell);
+                if (Pulse.bSucceeded && RegimentAreaSpells::UsesAreaPresentation(Pulse.Spell))
+                    continue;
                 const bool bDemon = RegimentMagicEffects::HasWingedDemon(Pulse.Spell, Pulse.bSucceeded);
                 if (bDemon && !Pulse.bResultShown && !Pulse.bVictimKilled)
                 {
@@ -2926,6 +2878,12 @@ struct FRegimentBattleSession
                 if (auto* Mesh = MagicPulseMeshes[Index].Get())
                     MagicPulseBatches[Index].Present(*Mesh);
         }
+    }
+
+    void PresentAreaSpells(AActor& Owner, const FVector& Origin)
+    {
+        AreaSpells.Update(Owner, Simulation, double(Simulation.tick) + VisualAlpha(),
+            [&](battle::Vec3 Point) { return WorldLocation(Point, Origin); });
     }
 
     double TerrainZAt(const FVector& WorldPosition, const FVector& Origin) const
@@ -4525,6 +4483,12 @@ bool FRegimentCinematicSpellDispatchTest::RunTest(const FString&)
         Session.MagicPulses.Add({Source, Target, Simulation.tick, Spell, true, {}});
         Session.PostBattleTicks = Phase * PulseDuration(Spell);
         Session.PresentMagicEffects(Origin);
+        if (Spell == SpellKind::BookFireWall || Spell == SpellKind::BookNatureForest ||
+            Spell == SpellKind::BookWolfBlizzard)
+        {
+            TestEqual(Name + TEXT(" leaves the cast site to its persistent area presentation"), Detail->GetInstanceCount(), 0);
+            continue;
+        }
         FTransform Particle;
         if (TestTrue(Name + TEXT(" presents detail geometry in its palette"), Detail->GetInstanceCount() > 0) &&
             TestTrue(Name + TEXT(" has a world transform"), Detail->GetInstanceTransform(0, Particle, true)))
@@ -4605,50 +4569,111 @@ bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
     auto& Session = *Field->Session;
     auto& Simulation = Session.Simulation;
     Simulation.tick = 100;
+    const auto Present = [&]() { Session.PresentAreaSpells(*Field, Origin); };
+    const auto Visible = [&](const TCHAR* Tag)
+    {
+        TArray<UPrimitiveComponent*> Components;
+        Field->GetComponents(Components);
+        Components.RemoveAll([&](const auto* Component)
+        {
+            return !Component->IsVisible() || !Component->ComponentHasTag(FName(Tag));
+        });
+        return Components;
+    };
 
-    auto* Flames = NewFigureComponent<UInstancedStaticMeshComponent>(*Field, *Field->GetRootComponent());
-    Flames->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone")));
-    Flames->RegisterComponent();
-    Session.MagicPulseMeshes[RegimentMagicEffects::FireGlowBatch] = Flames;
-
-    Session.PresentMagicEffects(Origin);
-    TestEqual(TEXT("A fresh battlefield has no fire-wall instances"), Flames->GetInstanceCount(), 0);
-
+    Present();
+    TestTrue(TEXT("A fresh battlefield has no fire-wall sprites"), Visible(TEXT("SpellFlame")).IsEmpty());
     const battle::MagicEffectState Wall{.caster = {1}, .spell = battle::SpellKind::BookFireWall,
         .location = {27.f, -11.f, 0.f}};
+    const FVector Site = Origin + FVector(2700., -1100., 0.);
     Simulation.magic_effects = {Wall};
-    Session.PresentMagicEffects(Origin);
-    TestTrue(TEXT("The active spell renders a wall"), Flames->GetInstanceCount() > 0);
-    FTransform FirstFlame;
-    if (TestTrue(TEXT("The wall has a world-space instance"), Flames->GetInstanceTransform(0, FirstFlame, true)))
-        TestTrue(TEXT("The wall is centered at the cast site"),
-            FVector::Dist2D(FirstFlame.GetLocation(), Origin + FVector(2700., -1100., 0.)) <= 471.);
+    Present();
+    const auto Flames = Visible(TEXT("SpellFlame"));
+    TestTrue(TEXT("The active spell renders a textured wall"), Flames.Num() > 0);
+    TestTrue(TEXT("Smoke and embers rise above the burning wall"),
+        !Visible(TEXT("SpellSmoke")).IsEmpty() && !Visible(TEXT("SpellEmbers")).IsEmpty());
+    for (double Sign : {-1., 1.})
+        TestTrue(TEXT("Flames cover both ends of a ten-metre wall"), Flames.ContainsByPredicate([&](const auto* Flame)
+        {
+            const FVector Offset = Flame->GetComponentLocation() - Site;
+            return Sign * Offset.X > 420. && FMath::Abs(Offset.Y) <= 100.;
+        }));
 
     Simulation.magic_effects.clear();
-    Session.PresentMagicEffects(Origin);
-    TestEqual(TEXT("Removing a wall rendered for only one frame clears every instance"), Flames->GetInstanceCount(), 0);
+    Present();
+    TestTrue(TEXT("Removing a one-frame wall clears all its layers"),
+        Visible(TEXT("SpellFlame")).IsEmpty() && Visible(TEXT("SpellSmoke")).IsEmpty() &&
+        Visible(TEXT("SpellEmbers")).IsEmpty());
 
     Simulation.magic_effects = {Wall};
     Simulation.magic_effects.front().expires_tick = 101;
-    Session.PresentMagicEffects(Origin);
-    TestTrue(TEXT("A timed wall renders before its deadline"), Flames->GetInstanceCount() > 0);
+    Present();
+    TestTrue(TEXT("A timed wall renders before its deadline"), !Visible(TEXT("SpellFlame")).IsEmpty());
     Simulation.tick = 101;
-    Session.PresentMagicEffects(Origin);
-    TestEqual(TEXT("A timed wall is no longer visible at its deadline"), Flames->GetInstanceCount(), 0);
+    Present();
+    TestTrue(TEXT("A timed wall disappears at its deadline"), Visible(TEXT("SpellFlame")).IsEmpty());
 
     Simulation.magic_effects = {Wall};
-    Session.PresentMagicEffects(Origin);
+    Present();
     Simulation.outcome = battle::BattleOutcome::Draw;
-    Field->PresentedTick = Simulation.tick;
-    Field->Tick(.05f);
-    TestEqual(TEXT("The battle outcome extinguishes a wall whose upkeep can no longer run"), Flames->GetInstanceCount(), 0);
+    Present();
+    TestTrue(TEXT("Battle outcome extinguishes a wall whose upkeep can no longer run"), Visible(TEXT("SpellFlame")).IsEmpty());
 
     Simulation.outcome = battle::BattleOutcome::Running;
-    Session.PresentMagicEffects(Origin);
-    TestTrue(TEXT("The battlefield has a wall before teardown"), Flames->GetInstanceCount() > 0);
+    auto& Effect = Simulation.magic_effects.front();
+    Effect.spell = battle::SpellKind::BookWolfBlizzard;
+    Present();
+    const auto Storm = Visible(TEXT("SpellStorm"));
+    const auto Snow = Visible(TEXT("SpellSnow"));
+    TestTrue(TEXT("The blizzard covers ground and is filled with snow"), !Storm.IsEmpty() && !Snow.IsEmpty());
+    for (double X : {-610., 0., 610.})
+        for (double Y : {-430., 0., 430.})
+            TestTrue(TEXT("Dense mist reaches every part of the 16 by 12 metre footprint"),
+                Storm.ContainsByPredicate([&](const auto* Fog)
+                { return FVector::Dist2D(Fog->GetComponentLocation(), Site + FVector(X, Y, 0.)) < 240.; }));
+    if (!Snow.IsEmpty())
+    {
+        const auto* Flurry = Snow[0];
+        const FVector Before = Flurry->GetComponentLocation();
+        Session.Playback.SetPaused(true);
+        Session.Playback.AddTime(.032);
+        Present();
+        TestTrue(TEXT("With the presentation clock frozen, snow stays in place"), Before.Equals(Flurry->GetComponentLocation()));
+        Session.Playback.SetPaused(false);
+        ++Simulation.tick;
+        Present();
+        TestFalse(TEXT("Snow travels as the battle clock advances"), Before.Equals(Flurry->GetComponentLocation()));
+    }
+    Effect.spell = battle::SpellKind::BookNatureForest;
+    Present();
+    TestTrue(TEXT("The blizzard clears when the effect is removed"), Visible(TEXT("SpellStorm")).IsEmpty());
+    Simulation.tick += 20;
+    Present();
+    const auto Grove = Visible(TEXT("SpellGrove"));
+    TestTrue(TEXT("The grove grows textured trees and undergrowth"), Grove.Num() >= 4 &&
+        Grove.ContainsByPredicate([](const auto* Component)
+        {
+            const auto* Mesh = Cast<UStaticMeshComponent>(Component);
+            return Mesh && Mesh->GetStaticMesh() && Mesh->GetStaticMesh()->GetFName() == TEXT("HazelShrub");
+        }));
+    TestTrue(TEXT("The grove has airborne pollen"), !Visible(TEXT("SpellPollen")).IsEmpty());
+    Simulation.magic_effects.clear();
+    Simulation.tick += 18;
+    Present();
+    TestTrue(TEXT("The grove and its pollen clear after expiry"),
+        Visible(TEXT("SpellGrove")).IsEmpty() && Visible(TEXT("SpellPollen")).IsEmpty());
+
+    TArray<UActorComponent*> Owned;
+    for (auto* Component : Field->GetInstanceComponents())
+        if (Component->ComponentHasTag(TEXT("SpellFlame")) || Component->ComponentHasTag(TEXT("SpellStorm")) ||
+            Component->ComponentHasTag(TEXT("SpellGrove")))
+            Owned.Add(Component);
     Field->ClearBattle();
-    TestFalse(TEXT("Battle teardown unregisters the flame component"), Flames->IsRegistered());
-    TestFalse(TEXT("The battlefield no longer owns the flame component"), Field->GetInstanceComponents().Contains(Flames));
+    for (auto* Component : Owned)
+    {
+        TestFalse(TEXT("Battle teardown unregisters the effect component"), Component->IsRegistered());
+        TestFalse(TEXT("Battle teardown removes the effect from its owner"), Field->GetInstanceComponents().Contains(Component));
+    }
     return !HasAnyErrors();
 }
 
@@ -5602,12 +5627,8 @@ bool ARegimentBattleField::StartBattle()
                     Session->MagicPulseMeshes[Index] = AddProjectile(Shape);
                 continue;
             }
-            if (Index == RegimentMagicEffects::ForestBatch && BaseMaterial)
-            {
-                if (auto* Tree = MakeRegimentForestSpellTree(*this, *BaseMaterial))
-                    Session->MagicPulseMeshes[Index] = AddProjectile(Tree, FColor(65,107,48));
+            if (Index == RegimentMagicEffects::ForestBatch)
                 continue;
-            }
             const FLinearColor Color = RegimentMagicEffects::BatchColor(Index);
             const bool bDetail = Index >= RegimentMagicEffects::FirstDetailBatch;
             auto* Mesh = AddProjectile(Index == RegimentMagicEffects::FireGlowBatch && FlameMesh ? FlameMesh :
@@ -10303,9 +10324,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     Session->VisualFrame.Present(Session->VisualAlpha());
     Session->PresentOfficerMotion(Session->VisualAlpha());
     Session->PresentMagicRing();
-    const bool bClearEndedFireWall = Simulation.outcome != battle::BattleOutcome::Running && Session->bPresentedFireWall;
+    Session->PresentAreaSpells(*this, GetBattleOrigin());
     if (Session->HasAnimatedWindup() ||
-        (Simulation.outcome == battle::BattleOutcome::Running && !Session->GraveHarvests.IsEmpty()) || bClearEndedFireWall)
+        (Simulation.outcome == battle::BattleOutcome::Running && !Session->GraveHarvests.IsEmpty()))
         Session->PresentMagicEffects(GetBattleOrigin());
     bOfficerPresentationDirty = false;
     if (Session->Perf && (Session->Perf->IsReady() || Simulation.outcome != battle::BattleOutcome::Running))
@@ -12133,6 +12154,7 @@ void ARegimentBattleField::ClearBattle()
         if (auto* Camera = Session->PerfCamera.Get())
             Camera->Destroy();
         Session->Smoke.Clear();
+        Session->AreaSpells.Clear();
         Session->ReportPerf();
         if (auto* Subsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>())
         {
