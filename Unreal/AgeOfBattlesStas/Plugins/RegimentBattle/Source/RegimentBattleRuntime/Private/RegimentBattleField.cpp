@@ -4503,6 +4503,8 @@ bool FRegimentVisualRootTest::RunTest(const FString&)
             AdvanceVisualFacing(0., 140., .04, 250.)));
     TestTrue(TEXT("Pause freezes visual facing"),
         FMath::IsNearlyEqual(AdvanceVisualFacing(32., -140., 0., 250.), 32.));
+    TestEqual(TEXT("The complete time spellbook fits the eight shortcut positions"),
+        int32(battle::SpellsForSchool(battle::MagicSchool::Time).size()), 8);
     const auto Eyes = RegimentOfficerView::DragonEyes(FVector(0, 0, 600), 90.);
     TestTrue(TEXT("Dragon eyes follow altitude and turn at a stable dragon-scale offset"),
         Eyes.Equals(FVector(0., 310., 1085.), .01));
@@ -5741,7 +5743,7 @@ bool ARegimentBattleField::StartBattle()
             const bool bFilament = Index == RegimentMagicEffects::TimeBatch ||
                 Index == RegimentMagicEffects::DetailBatchIndex(battle::SpellKind::BookTimeStasis);
             auto* Mesh = AddProjectile(bStone && StoneMesh ? StoneMesh :
-                bFilament && StaffBlock.IsValid() ? StaffBlock.Get() :
+                bFilament && StaffBlock ? StaffBlock.Get() :
                 Index == RegimentMagicEffects::FireGlowBatch && FlameMesh ? FlameMesh :
                 Index == RegimentMagicEffects::EmberBatch && EmberMesh ? EmberMesh : ProjectileSphere.Get(),
                 Color.ToFColorSRGB());
@@ -7963,7 +7965,8 @@ FText MagicSpellHelp(battle::SpellKind Spell)
 
 FKey ARegimentBattleField::OfficerSpellShortcut(int32 SpellIndex)
 {
-    const FKey Keys[] = {EKeys::Z, EKeys::X, EKeys::C};
+    const FKey Keys[] = {EKeys::Z, EKeys::X, EKeys::C, EKeys::N, EKeys::Comma, EKeys::Period,
+        EKeys::Slash, EKeys::Semicolon};
     if (SpellIndex < 0 || SpellIndex >= UE_ARRAY_COUNT(Keys))
         return {};
     const FKey& Key = Keys[SpellIndex];
@@ -7981,7 +7984,8 @@ FText ARegimentBattleField::GetOfficerSpellTargetPreview(int32 SpellIndex) const
     const auto& World = Session->Simulation;
     const auto School = SelectedMagicSchool.Get(ControlledMagicSchool(World));
     const auto Book = battle::SpellsForSchool(School);
-    const int32 Index = OfficerHudState.MagicPage * FRegimentOfficerHudState::SpellsPerPage + SpellIndex;
+    const int32 Index = OfficerHudState.bTimeSpellBook ? SpellIndex
+        : OfficerHudState.MagicPage * FRegimentOfficerHudState::SpellsPerPage + SpellIndex;
     if (Index < 0 || size_t(Index) >= Book.size())
         return FText::GetEmpty();
     const auto* Caster = SpellCaster(World, School, Book[Index]);
@@ -8002,11 +8006,13 @@ void ARegimentBattleField::ChangeOfficerSpellPage(int32 Delta)
 
 void ARegimentBattleField::CastOfficerSpell(int32 SpellIndex)
 {
-    if (!Session || SpellIndex < 0 || SpellIndex >= FRegimentOfficerHudState::SpellsPerPage)
+    if (!Session || SpellIndex < 0 ||
+        (!OfficerHudState.bTimeSpellBook && SpellIndex >= FRegimentOfficerHudState::SpellsPerPage))
         return;
     const auto& World = Session->Simulation;
     const auto Book = battle::SpellsForSchool(SelectedMagicSchool.Get(ControlledMagicSchool(World)));
-    SpellIndex += OfficerHudState.MagicPage * FRegimentOfficerHudState::SpellsPerPage;
+    if (!OfficerHudState.bTimeSpellBook)
+        SpellIndex += OfficerHudState.MagicPage * FRegimentOfficerHudState::SpellsPerPage;
     if (size_t(SpellIndex) < Book.size())
         SelectOfficerSpell(Book[SpellIndex]);
 }
@@ -8567,6 +8573,8 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
                     ShowOfficerNotice(LOCTEXT("DragonAttackTooHigh", "Снизьтесь для атаки."));
                 else if (Dragon && bBreathOnly && !Dragon->ammunition_remaining)
                     ShowOfficerNotice(LOCTEXT("DragonBreathEmpty", "Дыхание исчерпано."));
+                else if (bBreathOnly && RegimentOfficerOrders::PersonalTarget(World, AimYaw))
+                    ShowOfficerNotice(LOCTEXT("DragonBreathClawRange", "Цель близко. Атакуйте когтями или увеличьте дистанцию."));
                 else
                     ShowOfficerNotice(LOCTEXT("DragonAttackNoTarget", "Наведитесь на противника в пределах досягаемости."));
             }
@@ -8720,7 +8728,9 @@ void ARegimentBattleField::ProcessOfficerInput()
             ChangeOfficerSpellPage(-1);
         else if (Controller->WasInputKeyJustPressed(EKeys::PageDown))
             ChangeOfficerSpellPage(1);
-        for (int32 Index = 0; Index < FRegimentOfficerHudState::SpellsPerPage; ++Index)
+        const int32 ShortcutCount = OfficerHudState.bTimeSpellBook ? OfficerHudState.MagicSpells.Num()
+            : FRegimentOfficerHudState::SpellsPerPage;
+        for (int32 Index = 0; Index < ShortcutCount; ++Index)
         {
             const auto Shortcut = OfficerSpellShortcut(Index);
             if (Shortcut.IsValid() && Controller->WasInputKeyJustPressed(Shortcut))
@@ -9494,9 +9504,10 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                             MagicSpellHelp(Spell), MagicRange(Preview.range_m));
                     }
             }
-            const int32 FirstSlot = OfficerHudState.MagicPage * FRegimentOfficerHudState::SpellsPerPage;
-            const int32 LastSlot = FMath::Min(OfficerHudState.MagicSpells.Num(),
-                FirstSlot + FRegimentOfficerHudState::SpellsPerPage);
+            const int32 FirstSlot = OfficerHudState.bTimeSpellBook ? 0
+                : OfficerHudState.MagicPage * FRegimentOfficerHudState::SpellsPerPage;
+            const int32 LastSlot = OfficerHudState.bTimeSpellBook ? OfficerHudState.MagicSpells.Num()
+                : FMath::Min(OfficerHudState.MagicSpells.Num(), FirstSlot + FRegimentOfficerHudState::SpellsPerPage);
             for (int32 Slot = FirstSlot; Slot < LastSlot; ++Slot)
             {
                 auto& Listed = OfficerHudState.MagicSpells[Slot];
@@ -9518,6 +9529,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             const auto* CastTarget = bCasting ? battle::FindRegiment(World, Cast->target) : nullptr;
             OfficerHudState.MagicTarget = CastTarget
                 ? FText::Format(LOCTEXT("MagicCastingTarget", "Цель заклинания · {0}"), RegimentName(*CastTarget))
+                : OfficerHudState.bTimeSpellBook ? FText::GetEmpty()
                 : LOCTEXT("MagicTargetHint", "Выберите заклинание, чтобы указать цель.");
             const auto TimeLeft = [&](battle::Tick Deadline)
             {
@@ -9533,7 +9545,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 OfficerHudState.MagicActivity = FText::Format(LOCTEXT("MagicRecovery", "Восстановление · {0} с"),
                     TimeLeft(Cast->ready_tick));
             else
-                OfficerHudState.MagicActivity = LOCTEXT("MagicReady", "Готов к заклинанию");
+                OfficerHudState.MagicActivity = OfficerHudState.bTimeSpellBook
+                    ? LOCTEXT("TimeMagicReady", "Готова к заклинанию") : LOCTEXT("MagicReady", "Готов к заклинанию");
             if (IsBattlePaused())
                 OfficerHudState.MagicActivity = FText::Format(LOCTEXT("MagicPausedActivity", "Пауза · {0}"),
                     OfficerHudState.MagicActivity);
