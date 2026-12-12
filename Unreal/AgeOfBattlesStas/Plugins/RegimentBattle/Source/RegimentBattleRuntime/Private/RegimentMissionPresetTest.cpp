@@ -10,6 +10,7 @@
 #include "RegimentGameModules.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
+#include "battle/Officers.h"
 #include "battle/Simulation.h"
 
 #include "Containers/Set.h"
@@ -116,9 +117,19 @@ bool FRegimentMissionIndividualsTest::RunTest(const FString& Parameters)
         Thunder->magic_school == battle::MagicSchool::Thunder && Thunder->simplification_medallion && !Thunder->magic_circle);
     const auto* Mage = battle::FindUnit(World, Thunder->unit);
     TestTrue(TEXT("The mage honors a free authored start"), Mage && Mage->pose.position.x == -22.f && Mage->pose.position.y == -8.f);
-    const auto* Troll = battle::FindUnit(World, MissionIndividualId(1, 0));
-    TestTrue(TEXT("The troll spawns as one enemy figure"),
-        Troll && !Troll->regiment && battle::UnitTeam(World, *Troll) == 1);
+    const auto TrollId = MissionIndividualId(1, 0);
+    const auto* Troll = battle::FindUnit(World, TrollId);
+    if (!TestNotNull(TEXT("The selected troll spawns with its individual roster ID"), Troll))
+        return false;
+    TestTrue(TEXT("The individual troll is alive and belongs to the enemy"),
+        Troll->alive && Troll->monster_kind == battle::MonsterKind::Troll && battle::UnitTeam(World, *Troll) == 1);
+    TestEqual(TEXT("Exactly one living troll is spawned"), std::ranges::count_if(World.units,
+        [](const auto& Unit) { return Unit.alive && Unit.monster_kind == battle::MonsterKind::Troll; }), std::ptrdiff_t{1});
+    const auto* Carrier = battle::FindRegiment(World, Troll->regiment);
+    TestTrue(TEXT("The troll is the only member of an autonomous regiment"),
+        Carrier && Carrier->autonomous_single_figure && Carrier->units.size() == 1 && Carrier->units.front() == TrollId);
+    TestTrue(TEXT("The troll has no officer and no regiment commander"),
+        FindOfficer(1, 0) == World.officers.end() && !battle::Commander(World, Troll->regiment));
     const auto Hero = MissionIndividualId(0, 0);
     TestTrue(TEXT("The standalone hero can be picked for possession"),
         RegimentOfficerOrders::ResolvePickerUnit(World, RegimentOfficerOrders::MagicPickerNode(Hero)) == Hero);
