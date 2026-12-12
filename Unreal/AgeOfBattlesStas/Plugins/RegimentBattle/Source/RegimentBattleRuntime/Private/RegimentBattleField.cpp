@@ -3336,6 +3336,9 @@ struct FRegimentBattleSession
                 NoticeLocation = Book ? RegimentBookMagic::FlightCenter(*Book, Source, Target, Progress)
                     : FMath::Lerp(Source, Target, .48);
             }
+            if (bFlight && Book && Cast.due_tick % 3 == 0 &&
+                Cast.spell != battle::SpellKind::BookAirTornado && Cast.spell != battle::SpellKind::BookWolfBlizzard)
+                Audio.Play(World, ERegimentSound::MagicSwirl, NoticeLocation, Cast.caster.value, Simulation.tick);
             Notices.ObserveSpell(MagicSpellName(Cast.spell), battle::UnitTeam(Simulation, *Caster),
                 Simulation.tick, NoticeLocation, bFlight);
         }
@@ -3406,6 +3409,9 @@ struct FRegimentBattleSession
                             : bFire ? ERegimentSound::SpellFire : ERegimentSound::SpellRelease;
                         Audio.Play(World, Cue, At + FVector(0, 0, 85), Event.source.value,
                             Simulation.tick, Event.source == Simulation.controlled);
+                        if (bTornado && Event.hit)
+                            Audio.Play(World, ERegimentSound::MagicSwirl, At + FVector(0, 0, 85),
+                                Event.source.value, Simulation.tick);
                     }
                     FVector From = Caster ? CasterSource(*Caster, Cast->spell, RegimentMagicEffects::WindupPhase(0.), Origin) : At;
                     if (const auto* Release = EmberReleases.Find(Event.source.value); Release && Release->Key == Event.due_tick)
@@ -3747,6 +3753,23 @@ struct FRegimentBattleSession
             (uint64(1) << 62) | Officer->id.value, Simulation.tick, /*bPersonal=*/true, /*bUseCooldown=*/false);
     }
 
+    bool IsOrcVoice(const battle::UnitState& Unit) const
+    {
+        const auto* Faction = FigureFaction(Unit, battle::UnitTeam(Simulation, Unit));
+        return Faction && Faction->Id == TEXT("orcs");
+    }
+
+    ERegimentSound ChargeVoice(const battle::UnitState& Unit) const
+    {
+        if (battle::EffectiveMonsterKind(Unit) != battle::MonsterKind::None)
+            return ERegimentSound::MonsterGrowl;
+        const auto* Faction = FigureFaction(Unit, battle::UnitTeam(Simulation, Unit));
+        if (Faction && Faction->Id == TEXT("orcs"))
+            return ERegimentSound::OrcShout;
+        return EraId != TEXT("magical_medieval") || (Faction && Faction->Id == TEXT("humans"))
+            ? ERegimentSound::HumanShout : ERegimentSound::ChargeShout;
+    }
+
     void PlayMovementSounds(UWorld& World, const FVector& Origin, battle::RegimentId ReadyBeforeStep)
     {
         const auto* Unit = battle::FindUnit(Simulation, Simulation.controlled);
@@ -3808,6 +3831,19 @@ struct FRegimentBattleSession
             const ERegimentSound Cue = !bMounted ? ERegimentSound::March
                 : (bCharging || Travel > 100.0 ? ERegimentSound::HorseGallop : ERegimentSound::HorseWalk);
             Audio.Play(World, Cue, At, Regiment.id.value, Simulation.tick);
+            // Stagger the 5.5-second phrases across marching formations.
+            if (Simulation.tick % 110 != (Regiment.id.value % 22) * 5)
+                continue;
+            for (const auto Id : Regiment.units)
+                if (CommandFigure(Id) == ECommandFigure::Musician)
+                    if (const auto* Musician = battle::FindUnit(Simulation, Id); Musician && Musician->alive)
+                    {
+                        const auto Instrument = MusicianInstrument(*Musician, Regiment.team);
+                        Audio.PlayMarchInstrument(World, RegimentMusicians::Signal(Instrument),
+                            WorldLocation(Musician->pose.position, Origin) + FVector(0, 0, 120),
+                            Regiment.id.value, Simulation.tick);
+                        break;
+                    }
         }
     }
 
@@ -3899,15 +3935,23 @@ struct FRegimentBattleSession
             {
             case EventKind::Died:
                 if (const auto* Victim = RegimentCasualtyVoiceTarget(Simulation, Event, PracticeTargets))
-                    Audio.Play(World, ERegimentSound::CasualtyVoice, WorldLocation(Victim->pose.position, Origin) +
+                    Audio.Play(World, battle::EffectiveMonsterKind(*Victim) != battle::MonsterKind::None
+                        ? ERegimentSound::MonsterGrowl : IsOrcVoice(*Victim) ? ERegimentSound::OrcDeath
+                        : ERegimentSound::CasualtyVoice, WorldLocation(Victim->pose.position, Origin) +
                         FVector(0, 0, Victim->troop == battle::UnitTroop::Mounted ? 205.0 : 125.0),
                         Victim->regiment ? Victim->regiment.value : (uint64(1) << 63) | Victim->id.value, Event.tick);
                 continue;
             case EventKind::AttackLaunched:
-                if (!Event.projectile)
+                if (!Event.projectile && EraId != TEXT("magical_medieval"))
                     continue;
                 Unit = battle::FindUnit(Simulation, Event.source);
                 if (!Unit)
+                    continue;
+                if (battle::EffectiveMonsterKind(*Unit) != battle::MonsterKind::None)
+                    Audio.Play(World, ERegimentSound::MonsterGrowl,
+                        WorldLocation(Unit->pose.position, Origin) + FVector(0, 0, 180),
+                        Unit->regiment ? Unit->regiment.value : (uint64(1) << 63) | Unit->id.value, Event.tick);
+                if (!Event.projectile)
                     continue;
                 switch (Unit->platform)
                 {
@@ -3983,7 +4027,7 @@ struct FRegimentBattleSession
                 if (Unit)
                 {
                     const auto* Charging = battle::FindRegiment(Simulation, Unit->regiment);
-                    Audio.Play(World, ERegimentSound::ChargeShout,
+                    Audio.Play(World, ChargeVoice(*Unit),
                         WorldLocation(Charging ? Charging->pose.position : Unit->pose.position, Origin),
                         Charging ? Charging->id.value : (uint64(1) << 63) | Unit->id.value, Event.tick);
                 }
@@ -4052,10 +4096,22 @@ struct FRegimentBattleSession
             if (!AudibleMeleeContacts.Contains(Company.id.value))
             {
                 AudibleMeleeContacts.Add(Company.id.value);
-                Audio.Play(World, ERegimentSound::ChargeShout, WorldLocation(Company.pose.position, Origin),
-                    Company.id.value, Simulation.tick);
+                for (const auto Id : Company.units)
+                    if (const auto* Soldier = battle::FindUnit(Simulation, Id); Soldier && Soldier->alive)
+                    {
+                        Audio.Play(World, ChargeVoice(*Soldier), WorldLocation(Company.pose.position, Origin),
+                            Company.id.value, Simulation.tick);
+                        break;
+                    }
             }
         }
+        for (const auto& Effect : Simulation.magic_effects)
+            if (Effect.spell == battle::SpellKind::BookWolfBlizzard &&
+                !RegimentAreaSpells::IsBlizzardBackfire(Effect) &&
+                (!Effect.expires_tick || Simulation.tick < Effect.expires_tick) &&
+                Simulation.tick % 90 == Effect.caster.value % 90)
+                Audio.Play(World, ERegimentSound::MagicSwirl, WorldLocation(Effect.location, Origin) + FVector(0, 0, 90),
+                    Effect.caster.value, Simulation.tick);
         PlayMovementSounds(World, Origin, ReadyBeforeStep);
     }
 
