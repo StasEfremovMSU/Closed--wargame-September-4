@@ -29,7 +29,9 @@
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Base64.h"
 #include "Misc/CommandLine.h"
+#include "Misc/Compression.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -38,6 +40,7 @@
 #include "RegimentBattleTrace.h"
 #include "RegimentStepWorker.h"
 #include "RegimentVisualClock.h"
+#include "Serialization/MemoryReader.h"
 #include "HAL/PlatformProcess.h"
 #include "RegimentGroupPolicy.h"
 #include "RegimentBattleGround.h"
@@ -82,6 +85,7 @@
 #include "SceneView.h"
 #include "RegimentTacticalSpellTarget.h"
 #include "SRegimentBattleHud.h"
+#include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "StaticMeshResources.h"
 #endif
@@ -1351,14 +1355,19 @@ struct FAncientMeshBatch
     }
 };
 
+#include "RegimentCinderMesh.inl"
+
 struct FCreatureMeshBatch : FAncientMeshBatch
 {
     FAncientMeshBatch Sections[int32(ERegimentCreaturePart::Count)];
 
     void CreateCreature(AActor& Owner, ERegimentFantasyCreature Creature, UMaterialInterface* Material)
     {
-        FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
         bCastShadow = Creature == ERegimentFantasyCreature::FireDragon || Creature == ERegimentFantasyCreature::IceDragon;
+        if (Creature == ERegimentFantasyCreature::FireDragon && CreateCinder(Owner, Material))
+            return;
+
+        FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
         for (int32 I = 0; I < int32(ERegimentCreaturePart::Count); ++I)
         {
             const auto Section = RegimentCreatureSection(Creature, ERegimentCreaturePart(I));
@@ -1368,6 +1377,33 @@ struct FCreatureMeshBatch : FAncientMeshBatch
                 Sections[I].bCastShadow = bCastShadow;
             }
         }
+    }
+
+    bool CreateCinder(AActor& Owner, UMaterialInterface* Material)
+    {
+        using Part = ERegimentCreaturePart;
+        FCinderMesh Cinder;
+        if (!ensure(Cinder.Read(Owner, Material)))
+            return false;
+        TStrongObjectPtr<UStaticMesh> Fallen(Cinder.Build(Owner, Part::Count));
+        if (!Fallen)
+            return false;
+        TStrongObjectPtr<UStaticMesh> Parts[int32(Part::Count)];
+        for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+        {
+            if (Part(Index) == Part::LoadedStone)
+                continue;
+            Parts[Index].Reset(Cinder.Build(Owner, Part(Index)));
+            if (!Parts[Index])
+                return false;
+        }
+        Mesh = MoveTemp(Fallen);
+        for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+        {
+            Sections[Index].Mesh = MoveTemp(Parts[Index]);
+            Sections[Index].bCastShadow = bCastShadow;
+        }
+        return true;
     }
 
     void AddPose(int32 Side, ERegimentFantasyCreature Creature, const FRegimentCreatureMotion& Motion, const FTransform& World)
@@ -2498,6 +2534,9 @@ struct FRegimentBattleSession
         const bool bDragon = Creature != ERegimentFantasyCreature::OrcSiegeLizard;
         const double Height = Unit.pose.position.z;
         Motion.Flight = FMath::SmoothStep(.05, bDragon ? double(battle::FlightHeight(battle::FlightAltitude::Low)) : 2.8, Height);
+        if (Creature == ERegimentFantasyCreature::FireDragon)
+            Motion.HighFlight = FMath::SmoothStep(double(battle::FlightHeight(battle::FlightAltitude::Low)),
+                double(battle::FlightHeight(battle::FlightAltitude::High)), Height);
         Motion.Walk = View && View->bIdleWalking ? 1. - Motion.Flight : 0.;
         if (bDragon)
         {
@@ -4773,6 +4812,66 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
         if (const auto Crew = FantasyArtilleryCrew(Faction))
             Crews.Add(*Crew);
     TestEqual(TEXT("Three factions field separate artillery crews"), Crews.Num(), 3);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCinderMeshTest, "RegimentBattle.Presentation.CinderMesh",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCinderMeshTest::RunTest(const FString&)
+{
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (!TestNotNull(TEXT("Creature palette material"), Material))
+        return false;
+    FCreatureMeshBatch Dragon;
+    Dragon.CreateCreature(*Owner, Creature::FireDragon, Material);
+    int32 LiveTriangles = 0;
+    int32 Sections = 0;
+    FBox Standing(ForceInit);
+    for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+    {
+        const auto* Mesh = Dragon.Sections[Index].Mesh.Get();
+        if (Part(Index) == Part::LoadedStone)
+        {
+            TestNull(TEXT("A fire dragon carries no siege ammunition"), Mesh);
+            continue;
+        }
+        if (!TestNotNull(FString::Printf(TEXT("Authored mesh part %d"), Index), Mesh))
+            continue;
+        const auto& Lod = Mesh->GetRenderData()->LODResources[0];
+        LiveTriangles += Lod.GetNumTriangles();
+        Sections += Lod.Sections.Num();
+        Standing += Mesh->GetBounds().GetBox();
+    }
+    TestEqual(TEXT("All authored faces survived mesh construction"), LiveTriangles, 24994);
+    TestTrue(TEXT("Instanced parts share similar paint shades"), Sections < 140);
+    TestTrue(TEXT("Rest model matches authored length, width and height in centimetres"),
+        Standing.GetSize().Equals(FVector(1072.58, 1123.6, 650.2), .1));
+    TestTrue(TEXT("Rest model stands at ground level"), FMath::IsNearlyZero(Standing.Min.Z, .01));
+
+    const auto* Fallen = Dragon.Mesh.Get();
+    if (TestNotNull(TEXT("A fallen dragon uses Cinder geometry"), Fallen))
+    {
+        TestEqual(TEXT("The corpse retains all authored faces"), int32(Fallen->GetRenderData()->LODResources[0].GetNumTriangles()), 24994);
+        TestTrue(TEXT("The fallen model lies below the standing model"), Fallen->GetBounds().GetBox().GetSize().Z < 460.);
+        TestTrue(TEXT("The fallen model retains its warm palette"), Fallen->GetStaticMaterials().ContainsByPredicate(
+            [](const FStaticMaterial& Slot)
+            {
+                auto* Paint = Cast<UMaterialInstanceDynamic>(Slot.MaterialInterface.Get());
+                if (!Paint)
+                    return false;
+                const auto Color = Paint->K2_GetVectorParameterValue(TEXT("Color"));
+                return Color.R > .28f && Color.R > 5.f * Color.G;
+            }));
+    }
     return true;
 }
 
