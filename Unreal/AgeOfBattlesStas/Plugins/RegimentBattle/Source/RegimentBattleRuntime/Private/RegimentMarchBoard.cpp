@@ -28,6 +28,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "DynamicMesh/DynamicMeshAABBTree3.h"
 #include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -135,7 +136,7 @@ enum class EBoardColor : uint8
     Plain, Reed, Snow, ShelteredSnow, Ice, IceBand, IceStreak, RouteOpen, RouteBlocked,
     DistantGrass, DistantField, DistantTrees, WinterTrees, Rut, WetGravel, Ditch, EarthBank, BankTurf, Scree, Limestone, RockSeam,
     PaphosLimestone, PaphosStoneShade, PaphosPlaster, PaphosClayPlaster, PaphosRoof, PaphosRoofLight,
-    PaphosTimber, PaphosReed, PaphosShadow, PaphosTerracotta, Count
+    PaphosTimber, PaphosReed, PaphosShadow, PaphosTerracotta, MarshSurface, Count
 };
 
 const TCHAR* const ShapePaths[] =
@@ -157,7 +158,7 @@ constexpr uint32 BoardColors[] =
     0x8FF4BB, 0xFE6F62, 0x82927F, 0xA49E80, 0x586E60, 0x60736F,
     0x89724A, 0x958974, 0x715941, 0x967551, 0x9A8E5C, 0x9F9273, 0xA39B89, 0x847D70,
     0xBDA981, 0x9B8C73, 0xDECB9F, 0xC6A17A, 0xAD8F61, 0xC4AE84,
-    0x574332, 0xB29B63, 0x382C22, 0x985938
+    0x574332, 0xB29B63, 0x382C22, 0x985938, 0x4B7065
 };
 
 static_assert(UE_ARRAY_COUNT(ShapePaths) == int32(EShape::Canopy));
@@ -407,6 +408,102 @@ void AddTree(TArray<FShapeBatch>& Batches, FRandomStream& Random, const FVector&
     const EShape CrownShape = bConifer ? EShape::Cone : bFaceted ? EShape::Canopy : EShape::Sphere;
     AddShape(Batches, CrownShape, Color, Raised(bLayered ? .74 : .69),
         {Crown * (bLayered ? .78 : 1.0), Crown * Random.FRandRange(.72f, .94f), .64 * Height}, Lean);
+}
+
+constexpr EBoardColor PaintedPatchMaterials[] = {
+    EBoardColor::Earth, EBoardColor::Rut, EBoardColor::MarshSurface, EBoardColor::Dust
+};
+
+struct FPaintedTerrainVisual
+{
+    UE::Geometry::FDynamicMesh3 Ground;
+    TArray<FShapeBatch> Trees;
+};
+
+FPaintedTerrainVisual MakePaintedTerrain(TConstArrayView<battle::Obstacle> Areas,
+    const battle::TerrainHill* Hill, const UE::Geometry::FDynamicMesh3* RenderedGround)
+{
+    using namespace UE::Geometry;
+    using F = battle::TerrainFeature;
+    FPaintedTerrainVisual Result;
+    auto& Mesh = Result.Ground;
+    Mesh.EnableAttributes();
+    Mesh.Attributes()->EnableMaterialID();
+    auto* Materials = Mesh.Attributes()->GetMaterialID();
+    auto* Normals = Mesh.Attributes()->PrimaryNormals();
+    auto* UVs = Mesh.Attributes()->PrimaryUV();
+    const bool bSampleGround = RenderedGround && RenderedGround->TriangleCount() > 0;
+    const FDynamicMeshAABBTree3 GroundTree(RenderedGround, bSampleGround);
+    const double RayHeight = bSampleGround ? RenderedGround->GetBounds().Max.Z + 50. : 0.;
+    const auto GroundAt = [&](double X, double Y)
+    {
+        double Distance = 0.;
+        int32 Face = INDEX_NONE;
+        if (bSampleGround && GroundTree.FindNearestHitTriangle(
+                FRay3d(FVector(X, Y, RayHeight), -FVector::UpVector), Distance, Face))
+            return RayHeight - Distance;
+        return Hill ? Cm * battle::HillHeight(*Hill, {float(X / Cm), float(Y / Cm), 0.f}) : 0.;
+    };
+    FRandomStream Forest(4189);
+    for (int32 Index = 0; Index < Areas.Num(); ++Index)
+    {
+        const auto& Area = Areas[Index];
+        const FVector2D Min(Cm * Area.min_x, Cm * Area.min_y);
+        const FVector2D Max(Cm * Area.max_x, Cm * Area.max_y);
+        const FVector2D Size = Max - Min;
+        if (Area.feature == F::Forest)
+        {
+            const int32 Count = FMath::Clamp(FMath::CeilToInt(Size.X * Size.Y / 300000.), 1, 24);
+            for (int32 Tree = 0; Tree < Count; ++Tree)
+            {
+                const double X = Min.X + Size.X * Forest.FRandRange(.04f, .96f);
+                const double Y = Min.Y + Size.Y * Forest.FRandRange(.04f, .96f);
+                const double Height = Forest.FRandRange(350.f, 710.f);
+                AddTree(Result.Trees, Forest, {X, Y, GroundAt(X, Y) - 6.}, Height, false, false, true);
+            }
+            continue;
+        }
+
+        const double Lift = 4. + .04 * Index;
+        const bool bTessellate = Hill || bSampleGround;
+        const int32 Cols = bTessellate ? FMath::Clamp(FMath::CeilToInt(Size.X / 240.), 1, 24) : 1;
+        const bool bFurrows = Area.feature == F::PloughedField;
+        const int32 Rows = bTessellate || bFurrows
+            ? FMath::Clamp(FMath::CeilToInt(Size.Y / (bFurrows ? 80. : 240.)), bFurrows ? 3 : 1, 32)
+            : 1;
+        const int32 Start = Mesh.VertexCount();
+        const int32 Stride = Cols + 1;
+        for (int32 Row = 0; Row <= Rows; ++Row)
+            for (int32 Col = 0; Col <= Cols; ++Col)
+            {
+                const double X = FMath::Lerp(Min.X, Max.X, double(Col) / Cols);
+                const double Y = FMath::Lerp(Min.Y, Max.Y, double(Row) / Rows);
+                Mesh.AppendVertex({X, Y, GroundAt(X, Y) + Lift});
+                Normals->AppendElement(FVector3f::UpVector);
+                UVs->AppendElement(FVector2f(float(X / Cm), float(Y / Cm)));
+            }
+        const auto Face = [&](int32 A, int32 B, int32 C, int32 Material)
+        {
+            const int32 Id = Mesh.AppendTriangle(A, B, C);
+            Materials->SetValue(Id, Material);
+            Normals->SetTriangle(Id, {A, B, C});
+            UVs->SetTriangle(Id, {A, B, C});
+        };
+        for (int32 Row = 0; Row < Rows; ++Row)
+        {
+            const int32 Material = bFurrows ? Row % 2 : Area.feature == F::Marsh ? 2 : 3;
+            for (int32 Col = 0; Col < Cols; ++Col)
+            {
+                const int32 A = Start + Row * Stride + Col;
+                const int32 B = A + 1;
+                const int32 C = A + Stride;
+                const int32 D = C + 1;
+                Face(A, D, B, Material);
+                Face(A, C, D, Material);
+            }
+        }
+    }
+    return Result;
 }
 
 void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const battle::TerrainHill* Hill = nullptr,
@@ -3075,6 +3172,7 @@ struct FRegimentMarchBoard::FScene
         Exterior.Destroy();
         Village.Destroy();
         RallyFlags.Destroy();
+        PaintedTrees.Destroy();
         Terrain.Destroy();
         if (ACameraActor* Camera = OverviewCamera.Get())
             Camera->Destroy();
@@ -3728,12 +3826,16 @@ struct FRegimentMarchBoard::FScene
         return Result;
     }
 
-    void SetTerrain(battle::MarchTerrain Choice, const battle::MarchField& Field, const FGuid& MissionId = {})
+    void SetTerrain(battle::MarchTerrain Choice, const battle::MarchField& Field, const FGuid& MissionId = {},
+        TConstArrayView<battle::Obstacle> PaintedTerrain = {})
     {
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
-        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite && Terrain.Root.IsValid()))
+        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite && Terrain.Root.IsValid() &&
+            ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
+            (PaintedTerrain.IsEmpty() || std::equal(ActivePaintedTerrain.GetData(),
+                ActivePaintedTerrain.GetData() + ActivePaintedTerrain.Num(), PaintedTerrain.GetData()))))
             return;
 
         ClearMarkers();
@@ -3741,10 +3843,14 @@ struct FRegimentMarchBoard::FScene
         Exterior.Destroy();
         Village.Destroy();
         RallyFlags.Destroy();
+        PaintedTrees.Destroy();
         Terrain.Destroy();
         ActiveTerrain = Choice;
         ActiveField = Field;
         ActiveRingSite = RingSite;
+        ActivePaintedTerrain.Reset();
+        if (!PaintedTerrain.IsEmpty())
+            ActivePaintedTerrain.Append(PaintedTerrain.GetData(), PaintedTerrain.Num());
         const bool bDaykan = Choice == battle::MarchTerrain::EasternDaykan;
         if (!bDaykan && HasDaykanScenery())
         {
@@ -3810,6 +3916,15 @@ struct FRegimentMarchBoard::FScene
             Root->SetWorldLocationAndRotation(BoardOrigin, FRotator::ZeroRotator);
             Root->SetWorldScale3D(FVector::OneVector);
             AddFieldScenery(*Root, Terrain, Scenery);
+            const auto PlacePaintedTerrain = [&](const UE::Geometry::FDynamicMesh3* Ground)
+            {
+                if (PaintedTerrain.IsEmpty())
+                    return;
+                auto Painted = MakePaintedTerrain(PaintedTerrain, Hill ? &*Hill : nullptr, Ground);
+                AddSurface(*Root, Terrain, MoveTemp(Painted.Ground), PaintedPatchMaterials);
+                if (!Painted.Trees.IsEmpty())
+                    PaintedTrees = CreateVisual(Root, Painted.Trees);
+            };
             if (battle::MarchHasFortress(Choice))
             {
                 TArray<FShapeBatch> Banners;
@@ -3838,7 +3953,10 @@ struct FRegimentMarchBoard::FScene
                 RallyFlags = CreateVisual(Root, Banners);
             }
             if (bAuthoredDaykan)
+            {
+                PlacePaintedTerrain(nullptr);
                 return;
+            }
             using B = EBoardColor;
             using T = battle::MarchTerrain;
             const auto Tracks = Choice == T::Borodino ? BuildRegimentBorodinoTracks(Field)
@@ -3846,8 +3964,14 @@ struct FRegimentMarchBoard::FScene
             const auto PlantMeadow = [&](const UE::Geometry::FDynamicMesh3* Surface)
             {
                 if (bStockMap && GrassMesh.Get() && RingSite != S::SaltPillars)
+                {
+                    auto PaintedMeadow = PaintedTerrain.IsEmpty() ? std::vector<battle::Obstacle>{} : Areas;
+                    for (const auto& Area : PaintedTerrain)
+                        PaintedMeadow.push_back(Area);
+                    const auto& MeadowAreas = PaintedTerrain.IsEmpty() ? Areas : PaintedMeadow;
                     AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
-                        Areas, Tracks, Surface), Areas);
+                        MeadowAreas, Tracks, Surface), MeadowAreas);
+                }
             };
             const bool bHasGroundMesh = Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
                 Choice == T::OpenField || Choice == T::Cannae;
@@ -3855,6 +3979,7 @@ struct FRegimentMarchBoard::FScene
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
                     Choice == T::Thermopylae, Choice == T::Narva, Choice == T::Palaepaphos);
+                PlacePaintedTerrain(&Mesh);
                 PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
@@ -3924,7 +4049,10 @@ struct FRegimentMarchBoard::FScene
                     RoadMaterials, true, {}, RoadMaterial.Get());
             }
             if (!bHasGroundMesh)
+            {
+                PlacePaintedTerrain(nullptr);
                 PlantMeadow(nullptr);
+            }
         }
     }
 
@@ -4071,6 +4199,7 @@ struct FRegimentMarchBoard::FScene
     TStrongObjectPtr<UMaterialInstanceDynamic> Colors[int32(EBoardColor::Count)];
     FBoardVisual Terrain;
     FBoardVisual RallyFlags;
+    FBoardVisual PaintedTrees;
     std::vector<battle::SceneryCover> ScreenCover;
     TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
     FBoardVisual Exterior;
@@ -4081,6 +4210,7 @@ struct FRegimentMarchBoard::FScene
     TArray<FMarchBoardRouteSegment> RouteSegments;
     battle::MarchTerrain ActiveTerrain = battle::MarchTerrain::River;
     battle::MarchField ActiveField;
+    TArray<battle::Obstacle> ActivePaintedTerrain;
     ERegimentRingMapScenery ActiveRingSite = ERegimentRingMapScenery::None;
     TMap<uint64, FRegimentVisual> Regiments;
 };
@@ -4110,9 +4240,10 @@ TUniquePtr<FRegimentMarchBoard> FRegimentMarchBoard::CreateStandalone(AActor& Ow
         : TUniquePtr<FRegimentMarchBoard>();
 }
 
-void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId)
+void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId,
+    TConstArrayView<battle::Obstacle> PaintedTerrain)
 {
-    Scene->SetTerrain(Terrain, Field, MissionId);
+    Scene->SetTerrain(Terrain, Field, MissionId, PaintedTerrain);
 }
 
 bool FRegimentMarchBoard::HasDaykanScenery() const
@@ -4146,6 +4277,41 @@ ACameraActor* FRegimentMarchBoard::GetOverviewCamera() const
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPaintedTerrainBoardTest, "RegimentBattle.Presentation.PaintedTerrain",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPaintedTerrainBoardTest::RunTest(const FString&)
+{
+    using F = battle::TerrainFeature;
+    using T = battle::MarchTerrain;
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    AActor* Owner = World->SpawnActor<AActor>();
+    {
+        FRegimentMarchBoard Board(*Owner, FVector::ZeroVector);
+        Board.SetTerrain(T::OpenField, {});
+        const int32 GroundSurfaces = TInlineComponentArray<UDynamicMeshComponent*>(Owner).Num();
+        const int32 BaseInstances = TInlineComponentArray<UInstancedStaticMeshComponent*>(Owner).Num();
+        const battle::Obstacle Paint[] = {
+            {-28.f, 10.f, -15.f, 21.f, false, F::Forest},
+            {12.f, -18.f, 22.f, -8.f, false, F::PloughedField},
+            {22.f, 8.f, 29.f, 16.f, false, F::Marsh},
+            {14.f, 19.f, 32.f, 22.f, false, F::Road}
+        };
+        Board.SetTerrain(T::OpenField, {}, {}, Paint);
+        TestEqual(TEXT("Painted surfaces render on top of the existing map"),
+            TInlineComponentArray<UDynamicMeshComponent*>(Owner).Num(), GroundSurfaces + 1);
+        TestTrue(TEXT("Painted forest places visible tree geometry"),
+            TInlineComponentArray<UInstancedStaticMeshComponent*>(Owner).Num() > BaseInstances);
+        Board.SetTerrain(T::OpenField, {});
+        TestEqual(TEXT("Reloading the same map without strokes removes the painted surface"),
+            TInlineComponentArray<UDynamicMeshComponent*>(Owner).Num(), GroundSurfaces);
+        TestEqual(TEXT("Reloading the same map without strokes removes the painted forest"),
+            TInlineComponentArray<UInstancedStaticMeshComponent*>(Owner).Num(), BaseInstances);
+    }
+    World->DestroyWorld(false);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanSceneryTest, "RegimentBattle.Presentation.DaykanScenery",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

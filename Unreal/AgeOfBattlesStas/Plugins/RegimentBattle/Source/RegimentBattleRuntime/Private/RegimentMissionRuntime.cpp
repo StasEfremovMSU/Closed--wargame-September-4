@@ -454,7 +454,7 @@ void FRegimentMissionRuntime::StartMission(FMissionPreset Setup)
     }
     CampaignRun.Reset();
     Preset = MoveTemp(Setup);
-    Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id);
+    Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id, Preset.PaintedTerrain);
     auto Opening = MakeMissionOpening(Preset);
     Accumulator = 0.0;
     Selected = Opening.front().id.value;

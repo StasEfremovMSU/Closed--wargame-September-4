@@ -216,6 +216,59 @@ bool ReadOptionalCoordinate(const FJsonObject& Object, const TCHAR* Key, float L
     return true;
 }
 
+struct FPaintedTerrainKind
+{
+    const TCHAR* Key;
+    battle::TerrainFeature Feature;
+};
+
+constexpr FPaintedTerrainKind PaintedTerrainKinds[] = {
+    {TEXT("Forest"), battle::TerrainFeature::Forest},
+    {TEXT("PloughedField"), battle::TerrainFeature::PloughedField},
+    {TEXT("Marsh"), battle::TerrainFeature::Marsh},
+    {TEXT("Road"), battle::TerrainFeature::Road}
+};
+
+FText PaintedTerrainError()
+{
+    return FText::Format(LOCTEXT("InvalidPaintedTerrain",
+        "Укажите не более {0} участков леса, пашни, болота или дороги размером от {1} × {1} м внутри поля."),
+        MissionMaxPaintedAreas, FText::AsNumber(MissionMinPaintedAreaSize));
+}
+
+bool ReadPaintedTerrain(const FJsonObject& Root, FMissionPreset& Preset)
+{
+    if (!Root.HasField(TEXT("painted_terrain")))
+        return true;
+    const TArray<TSharedPtr<FJsonValue>>* Areas;
+    if (!Root.TryGetArrayField(TEXT("painted_terrain"), Areas) || Areas->Num() > MissionMaxPaintedAreas)
+        return false;
+
+    for (const auto& Value : *Areas)
+    {
+        if (!Value || Value->Type != EJson::Object)
+            return false;
+        const auto& Object = Value->AsObject();
+        FString Key;
+        if (!Object || !Object->HasTypedField<EJson::String>(TEXT("feature")) ||
+            !Object->TryGetStringField(TEXT("feature"), Key))
+            return false;
+        const auto* Kind = Algo::FindByPredicate(PaintedTerrainKinds, [&](const FPaintedTerrainKind& Candidate)
+        {
+            return Key.Equals(Candidate.Key, ESearchCase::CaseSensitive);
+        });
+        std::optional<float> X0, Y0, X1, Y1;
+        if (!Kind ||
+            !ReadOptionalCoordinate(*Object, TEXT("min_x"), Preset.Field.HalfWidth(), X0) || !X0 ||
+            !ReadOptionalCoordinate(*Object, TEXT("min_y"), Preset.Field.HalfHeight(), Y0) || !Y0 ||
+            !ReadOptionalCoordinate(*Object, TEXT("max_x"), Preset.Field.HalfWidth(), X1) || !X1 ||
+            !ReadOptionalCoordinate(*Object, TEXT("max_y"), Preset.Field.HalfHeight(), Y1) || !Y1)
+            return false;
+        Preset.PaintedTerrain.Add({*X0, *Y0, *X1, *Y1, false, Kind->Feature});
+    }
+    return true;
+}
+
 bool ReadIndividuals(const FJsonObject& Root, FMissionPreset& Preset)
 {
     const TArray<TSharedPtr<FJsonValue>>* Entries;
@@ -595,6 +648,29 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         OutError = FieldSizeError();
         return false;
     }
+    if (!Preset.PaintedTerrain.IsEmpty() && Preset.IsReadOnly())
+    {
+        OutError = LOCTEXT("PaintedTerrainRequiresEditableMission", "Рисовать местность можно в своей битве.");
+        return false;
+    }
+    if (Preset.PaintedTerrain.Num() > MissionMaxPaintedAreas)
+    {
+        OutError = PaintedTerrainError();
+        return false;
+    }
+    for (const auto& Area : Preset.PaintedTerrain)
+    {
+        if (!Algo::FindBy(PaintedTerrainKinds, Area.feature, &FPaintedTerrainKind::Feature) || Area.blocks_projectiles ||
+            !FMath::IsFinite(Area.min_x) || !FMath::IsFinite(Area.min_y) ||
+            !FMath::IsFinite(Area.max_x) || !FMath::IsFinite(Area.max_y) ||
+            Area.min_x < -Preset.Field.HalfWidth() || Area.max_x > Preset.Field.HalfWidth() ||
+            Area.min_y < -Preset.Field.HalfHeight() || Area.max_y > Preset.Field.HalfHeight() ||
+            Area.max_x - Area.min_x < MissionMinPaintedAreaSize || Area.max_y - Area.min_y < MissionMinPaintedAreaSize)
+        {
+            OutError = PaintedTerrainError();
+            return false;
+        }
+    }
     if (!ValidateEraSelection(Preset.Era, OutError))
         return false;
     if (Preset.bSmokeExercise && (Preset.Era.IsSet() || !Preset.bRegimentTactics || !Preset.StartsInBattle()))
@@ -650,7 +726,10 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
                 return false;
             }
         }
-    const auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
+    auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
+    for (const auto& Area : Preset.PaintedTerrain)
+        if (battle::TerrainBlocksMovement(Area))
+            Obstacles.push_back(Area);
     int32 EnabledPerTeam[2] = {};
     bool bStartsWithRegiment[2] = {};
     int32 BlueGroups[MissionGroupsPerTeam] = {};
@@ -1078,6 +1157,11 @@ bool RegimentMissionPresets::Load(const FString& Directory, FGuid Id, FMissionPr
         OutError = FieldSizeError();
         return false;
     }
+    if (!ReadPaintedTerrain(*Object, Loaded))
+    {
+        OutError = PaintedTerrainError();
+        return false;
+    }
     FString Terrain;
     const TArray<TSharedPtr<FJsonValue>>* Entries;
     if (!ReadPresetName(*Object, Loaded.Name) || !Object->HasTypedField<EJson::String>(TEXT("terrain")) ||
@@ -1303,6 +1387,23 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
     Root->SetNumberField(TEXT("schema_version"), Version);
     Root->SetStringField(TEXT("name"), Name);
     Root->SetStringField(TEXT("terrain"), TerrainMatch->Value);
+    if (!Preset.PaintedTerrain.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> Areas;
+        Areas.Reserve(Preset.PaintedTerrain.Num());
+        for (const auto& Area : Preset.PaintedTerrain)
+        {
+            const auto* Kind = Algo::FindBy(PaintedTerrainKinds, Area.feature, &FPaintedTerrainKind::Feature);
+            const auto Object = MakeShared<FJsonObject>();
+            Object->SetStringField(TEXT("feature"), Kind->Key);
+            Object->SetNumberField(TEXT("min_x"), Area.min_x);
+            Object->SetNumberField(TEXT("min_y"), Area.min_y);
+            Object->SetNumberField(TEXT("max_x"), Area.max_x);
+            Object->SetNumberField(TEXT("max_y"), Area.max_y);
+            Areas.Add(MakeShared<FJsonValueObject>(Object));
+        }
+        Root->SetArrayField(TEXT("painted_terrain"), MoveTemp(Areas));
+    }
     if (Preset.Field != battle::MarchField{})
     {
         const auto FieldObject = MakeShared<FJsonObject>();

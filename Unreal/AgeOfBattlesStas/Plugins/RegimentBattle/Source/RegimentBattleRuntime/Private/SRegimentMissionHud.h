@@ -133,6 +133,7 @@ private:
     FReply SavePresetCopy(bool bFromBriefing = false);
     FReply StartMission();
     FReply SelectModule(FString Id);
+    FReply OpenStaffEditor();
     FReply SwitchScenarioEra(FString Id);
     void RememberDraftAndShowModules();
     FReply ReturnToModules();
@@ -156,6 +157,7 @@ private:
     int32 CampaignIndex = 0;
     int32 TutorialIndex = 0;
     int32 CampaignMission = INDEX_NONE;
+    uint64 StaffMapDraftRevision = 0;
     TOptional<FMissionAuthoringPreview> DeploymentPreview;
     TSharedPtr<SWidget> DeploymentMap;
     FText DeploymentReport;

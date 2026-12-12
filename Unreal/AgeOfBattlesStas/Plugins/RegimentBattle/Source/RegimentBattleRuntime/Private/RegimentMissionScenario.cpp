@@ -499,7 +499,10 @@ TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
 {
     const auto* Era = Preset.Era.IsSet() ? RegimentEraCatalog::Find(Preset.Era.Id) : nullptr;
     const auto Roster = ResolveMissionRoster(DeploymentRoster(Preset), RegimentFigureTarget(Preset), IncludesArmyStaff(Preset, Era));
-    const auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
+    auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
+    for (const auto& Area : Preset.PaintedTerrain)
+        if (battle::TerrainBlocksMovement(Area))
+            Obstacles.push_back(Area);
     const auto Navigation = MakeMissionNavigation(Obstacles, Preset.Field);
     const bool bLinearInfantry = Preset.bRegimentTactics && Era && Era->Rules.linear_infantry;
     const auto* Blue = Era ? RegimentEraCatalog::FindFaction(*Era, Preset.Era.BlueFaction) : nullptr;
@@ -632,7 +635,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
     const FMissionMagicCircles& MagicCircles, int32 FootCommandTeam = INDEX_NONE, int32 GarrisonTeam = INDEX_NONE,
     bool bFantasyDeputies = false, int32 MagicOpeningCrossing = INDEX_NONE, uint8 OrcCommandTeams = 0,
     const FMissionPreset* IndividualPreset = nullptr, const FRegimentEraFaction* const* Factions = nullptr,
-    const std::array<const FMissionTimeLoadout*, TeamCount>& TimeLoadouts = {})
+    const std::array<const FMissionTimeLoadout*, TeamCount>& TimeLoadouts = {},
+    TConstArrayView<battle::Obstacle> PaintedTerrain = {})
 {
     namespace Command = battle::command;
     const auto FacesEast = [bReverseFacing](int32 Team) { return (Team == 0) != bReverseFacing; };
@@ -674,6 +678,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
     Scenario.rules.individual_rout = bRegimentTactics;
     Scenario.rules.controlled_arrow_aim = true;
     Scenario.obstacles = battle::MarchTerrainAreas(Terrain, Field);
+    for (const auto& Area : PaintedTerrain)
+        Scenario.obstacles.push_back(Area);
     Scenario.hill = battle::MarchHill(Terrain, Field);
     Scenario.field_bounds = battle::TerrainFieldBounds{Field.HalfWidth(), Field.HalfHeight()};
     auto& Setup = Scenario.command_setup.emplace();
@@ -1544,7 +1550,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         Preset.Era.Id == MagicalMedievalEraId,
         Preset.Id == MissionCopperRoadBridgeId || Preset.Id == MissionLargeCopperRoadBridgeId
             ? Preset.Objective.Crossing : INDEX_NONE, OrcCommandTeams,
-        Preset.Era.Id == MagicalMedievalEraId ? &Preset : nullptr, Factions, TimeLoadouts);
+        Preset.Era.Id == MagicalMedievalEraId ? &Preset : nullptr, Factions, TimeLoadouts, Preset.PaintedTerrain);
     if (!Scenario.command_setup)
         return {};
     if (Preset.Objective.Goal == EMissionGoal::Eliminate && Scenario.command_setup)

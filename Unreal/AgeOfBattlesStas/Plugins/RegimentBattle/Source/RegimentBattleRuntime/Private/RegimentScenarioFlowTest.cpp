@@ -7,6 +7,7 @@
 #include "RegimentHistoricalCampaign.h"
 #include "RegimentMissionTutorial.h"
 #include "SRegimentMissionHud.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Text/STextBlock.h"
@@ -28,6 +29,19 @@ bool HasCaption(const TSharedRef<SWidget>& Widget, const FString& Caption, bool 
             if (HasCaption(Children->GetChildAt(Index), Caption, bVisibleOnly, bContains))
                 return true;
     return false;
+}
+
+TSharedPtr<SButton> FindVisibleButton(const TSharedRef<SWidget>& Widget, const FString& Caption)
+{
+    if (!Widget->GetVisibility().IsVisible())
+        return nullptr;
+    if (Widget->GetType() == FName(TEXT("SButton")) && HasCaption(Widget, Caption, true))
+        return StaticCastSharedRef<SButton>(Widget);
+    if (auto* Children = Widget->GetChildren())
+        for (int32 Index = 0; Index < Children->Num(); ++Index)
+            if (auto Button = FindVisibleButton(Children->GetChildAt(Index), Caption))
+                return Button;
+    return nullptr;
 }
 
 TSharedPtr<SSearchBox> FindSearchBox(const TSharedRef<SWidget>& Widget)
@@ -170,9 +184,7 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
         TestTrue(TEXT("Returning to the briefing refreshes the edited copy"),
             Hud->ScenarioBriefingMap && Hud->ScenarioBriefingMap->Field.width_m == InitialWidth + 20.f);
         Hud->SetSetupStep(EStep::Deployment);
-        TestFalse(TEXT("Opening the deployment editor is lazy"), Hud->DeploymentPreview.IsSet());
-        Hud->RefreshDeploymentPreview();
-        TestTrue(TEXT("The deployment editor previews the editable copy"), Hud->DeploymentPreview.IsSet());
+        TestTrue(TEXT("Opening deployment immediately previews the editable copy"), Hud->DeploymentPreview.IsSet());
         Hud->Draft.Roster[0].StartX = 5000.f;
         Hud->ClearPresetNotice();
         TestFalse(TEXT("Editing invalidates the old preview snapshot"), Hud->DeploymentPreview.IsSet());
@@ -185,6 +197,61 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     FMissionPreset Custom;
     if (!TestTrue(TEXT("The custom scenario is available"), RegimentGameModules::OpenPlayable(FStringView{}, Custom)))
         return false;
+    Hud->ShowModuleMenu();
+    Hud->OnSelectModule = [&Hud](const FString& Id)
+    {
+        FMissionPreset Starter;
+        if (RegimentGameModules::OpenPlayable(Id, Starter))
+            Hud->SetModuleContext(Id, Starter);
+    };
+    Hud->SlatePrepass(1.f);
+    const auto FantasyButton = FindVisibleButton(Hud, TEXT("Магическое Средневековье"));
+    if (TestNotNull(TEXT("The main menu offers a dedicated fantasy entry"), FantasyButton.Get()))
+        FantasyButton->SimulateClick();
+    TestTrue(TEXT("The fantasy entry opens its own scenario catalogue"),
+        Hud->ModuleId == MagicalMedievalEraId && Hud->SetupStep == EStep::Scenario);
+    Hud->ShowModuleMenu();
+    Hud->SlatePrepass(1.f);
+    const auto StaffButton = FindVisibleButton(Hud, TEXT("Открыть редактор"));
+    if (TestNotNull(TEXT("The main menu exposes the staff editor"), StaffButton.Get()))
+        StaffButton->SimulateClick();
+    TestTrue(TEXT("The home action opens the editable custom scenario at deployment"),
+        Hud->SetupStep == EStep::Deployment && !Hud->Draft.IsReadOnly() &&
+        Hud->DeploymentPreview && !Hud->DeploymentPreview->Spawns.IsEmpty());
+    Hud->SlatePrepass(1.f);
+    TestTrue(TEXT("Deployment provides immediate access to the named save action"),
+        HasCaption(Hud, TEXT("Сохранить копию"), true));
+    Hud->SetSetupStep(EStep::Battlefield);
+    const auto OriginalField = Hud->Draft.Field;
+    Hud->Draft.bDirectDeployment = false;
+    Hud->Draft.PaintedTerrain.Add({OriginalField.HalfWidth() - 12.f, -8.f,
+        OriginalField.HalfWidth() - 3.f, 8.f, false, battle::TerrainFeature::Forest});
+    auto CroppingField = OriginalField;
+    CroppingField.width_m -= 40;
+    Hud->ChooseFieldSize(CroppingField);
+    TestTrue(TEXT("Shrinking the battlefield preserves terrain that would be cropped"),
+        Hud->Draft.Field == OriginalField && Hud->Draft.PaintedTerrain.Num() == 1 && Hud->bPresetError);
+    Hud->ChooseTerrain(battle::MarchTerrain::Hill);
+    TestTrue(TEXT("Changing the base map keeps the painted area"),
+        Hud->Draft.Terrain == battle::MarchTerrain::Hill && Hud->Draft.PaintedTerrain.Num() == 1);
+    Hud->SetSetupStep(EStep::Deployment);
+    TestTrue(TEXT("Returning to deployment previews the current field"), Hud->DeploymentPreview.IsSet());
+    Hud->PresetName->SetText(FText::FromString(TEXT("Staff Map ") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    const uint64 BeforeSaveRevision = Hud->StaffMapDraftRevision;
+    Hud->SavePresetCopy();
+    const auto StaffCopyId = Hud->Draft.EditableCopyId;
+    if (TestTrue(TEXT("Saving at deployment creates a selectable scenario"), StaffCopyId.IsValid()))
+    {
+        TestEqual(TEXT("Saving preserves the map undo history"), Hud->StaffMapDraftRevision, BeforeSaveRevision);
+        const auto PresetDirectory = RegimentMissionPresets::Directory();
+        FMissionPreset Reloaded;
+        FText Error;
+        const bool bLoaded = RegimentMissionPresets::Load(PresetDirectory, StaffCopyId, Reloaded, Error);
+        TestTrue(TEXT("The saved scenario retains the drawn area and starts in battle"),
+            bLoaded && Reloaded.StartsInBattle() && Reloaded.PaintedTerrain == Hud->Draft.PaintedTerrain);
+        IFileManager::Get().Delete(*(PresetDirectory / (StaffCopyId.ToString(EGuidFormats::Digits) + TEXT(".json"))));
+    }
+
     Hud->SetModuleContext(FString(), Custom);
     Hud->SetSetupStep(EStep::Launch);
     Hud->SlatePrepass(1.f);

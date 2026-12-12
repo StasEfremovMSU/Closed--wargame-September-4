@@ -19,6 +19,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+#include <limits>
 #include <tuple>
 
 namespace
@@ -202,6 +203,82 @@ bool FRegimentMissionPresetLegacyTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Old presets play under current regiment rules"), Loaded.bRegimentTactics);
     TestFalse(TEXT("Old presets do not allow shooting into a melee"), Loaded.bRiskyVolley);
     TestFalse(TEXT("Old presets retain the march opening"), Loaded.bDirectDeployment);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionPaintedTerrainTest, "RegimentBattle.MissionPresets.PaintedTerrain",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMissionPaintedTerrainTest::RunTest(const FString& Parameters)
+{
+    const FMissionPresetTestFolder Folder;
+    const FGuid Id = FGuid::NewGuid();
+    const FString Fixture = PresetFixture(1, TEXT(""),
+        TEXT(",\"painted_terrain\":[{\"feature\":\"Forest\",\"min_x\":-30,\"min_y\":-8,\"max_x\":-14,\"max_y\":6},"
+             "{\"feature\":\"PloughedField\",\"min_x\":-32,\"min_y\":8,\"max_x\":-12,\"max_y\":20}]"));
+    if (!TestTrue(TEXT("Writes an authored terrain fixture"), Folder.WriteFixture(Id, *Fixture)))
+        return false;
+
+    FMissionPreset Loaded;
+    FText Error;
+    if (!TestTrue(TEXT("Loads a preset with painted terrain"), RegimentMissionPresets::Load(Folder.Path, Id, Loaded, Error)))
+        return false;
+    TestTrue(TEXT("Painted terrain takes the mission directly into battle"), Loaded.StartsInBattle());
+    Loaded.Name = TEXT("Painted forest copy");
+    FGuid CopyId;
+    if (!TestTrue(TEXT("The painted map saves"), RegimentMissionPresets::SaveCopy(Folder.Path, Loaded, CopyId, Error)) ||
+        !TestTrue(TEXT("The painted map reloads"), RegimentMissionPresets::Load(Folder.Path, CopyId, Loaded, Error)))
+        return false;
+
+    const auto Opening = MakeMissionOpening(Loaded);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Loaded, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("Painted terrain enters a valid tactical world"), bool(Created)))
+        return false;
+    const battle::Obstacle Forest{-30.f, -8.f, -14.f, 6.f, false, battle::TerrainFeature::Forest};
+    const auto& Areas = Created.value.scenario.obstacles;
+    TestTrue(TEXT("The tactical world receives the authored forest"), std::ranges::find(Areas, Forest) != Areas.end());
+    TestTrue(TEXT("The ploughed field prevents a wheeled charge"),
+        battle::TerrainForbidsCharge({-30.f, 14.f, 0.f}, {-14.f, 14.f, 0.f}, Areas, true));
+    const auto Preview = BuildMissionAuthoringPreview(Loaded, Error);
+    TestTrue(TEXT("The deployment preview displays the authored forest"), Preview && Preview->Terrain.Contains(Forest));
+
+    const FString Legacy = PresetFixture(1, TEXT(""), TEXT(""));
+    if (!TestTrue(TEXT("Writes a legacy preset"), Folder.WriteFixture(Id, *Legacy)))
+        return false;
+    TestTrue(TEXT("Loading an old map clears painted areas and restores the march"),
+        RegimentMissionPresets::Load(Folder.Path, Id, Loaded, Error) &&
+        Loaded.PaintedTerrain.IsEmpty() && !Loaded.StartsInBattle());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionPaintedTerrainValidationTest, "RegimentBattle.MissionPresets.PaintedTerrainValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMissionPaintedTerrainValidationTest::RunTest(const FString& Parameters)
+{
+    using F = battle::TerrainFeature;
+    const battle::Obstacle Road{-56.f, 28.f, -54.f, 30.f, false, F::Road};
+    FMissionPreset Draft;
+    Draft.PaintedTerrain.Init(Road, 64);
+    FText Error;
+    TestTrue(TEXT("64 two-metre patches fit in the default field"), RegimentMissionPresets::Validate(Draft, Error));
+    Draft.PaintedTerrain.Add(Road);
+    TestFalse(TEXT("Rejects a 65th painted zone"), RegimentMissionPresets::Validate(Draft, Error));
+
+    Draft.PaintedTerrain.SetNum(1);
+    Draft.PaintedTerrain[0].max_x = -55.f;
+    TestFalse(TEXT("Rejects a painted zone shorter than two metres"), RegimentMissionPresets::Validate(Draft, Error));
+    Draft.PaintedTerrain[0] = {-62.f, 28.f, -58.f, 30.f, false, F::Road};
+    TestFalse(TEXT("Rejects a painted zone crossing the board edge"), RegimentMissionPresets::Validate(Draft, Error));
+    Draft.PaintedTerrain[0] = Road;
+    Draft.PaintedTerrain[0].feature = F::StoneWall;
+    TestFalse(TEXT("Rejects a terrain feature outside the palette"), RegimentMissionPresets::Validate(Draft, Error));
+    Draft.PaintedTerrain[0] = Road;
+    Draft.PaintedTerrain[0].max_x = std::numeric_limits<float>::infinity();
+    TestFalse(TEXT("Rejects a non-finite world coordinate"), RegimentMissionPresets::Validate(Draft, Error));
+    Draft.PaintedTerrain[0] = Road;
+    Draft.bReadOnlyPreset = true;
+    TestFalse(TEXT("Rejects paint on a read-only mission"), RegimentMissionPresets::Validate(Draft, Error));
     return true;
 }
 

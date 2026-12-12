@@ -42,7 +42,8 @@ public:
     ~FRegimentMarchBoard();
     static TUniquePtr<FRegimentMarchBoard> CreateStandalone(AActor& Owner, const FVector& Origin);
 
-    void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId = {});
+    void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId = {},
+        TConstArrayView<battle::Obstacle> PaintedTerrain = {});
     bool HasDaykanScenery() const;
     void SetFortressDamage(const battle::World* World);
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);

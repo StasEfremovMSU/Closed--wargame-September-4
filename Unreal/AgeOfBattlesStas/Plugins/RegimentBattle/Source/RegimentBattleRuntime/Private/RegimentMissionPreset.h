@@ -23,6 +23,8 @@ inline constexpr int32 MissionMinFieldWidth = 80;
 inline constexpr int32 MissionMaxFieldWidth = 1000;
 inline constexpr int32 MissionMinFieldHeight = 60;
 inline constexpr int32 MissionMaxFieldHeight = 700;
+inline constexpr int32 MissionMaxPaintedAreas = 64;
+inline constexpr float MissionMinPaintedAreaSize = 2.f;
 inline constexpr int32 MissionStandardFigureTarget = 5000;
 inline constexpr int32 MissionMaxFigureTarget = 10000;
 inline const FGuid MissionSmokeExerciseId(0x8A5DF38B, 0x7650418A, 0x96349670, 0x0BAFEC20);
@@ -127,7 +129,9 @@ struct FMissionPreset
 
     bool IsReadOnly() const { return bReadOnlyPreset || HistoricalIdentity.IsValid(); }
 
-    bool StartsInBattle() const { return bDirectDeployment || Objective.Goal != EMissionGoal::Eliminate; }
+    bool StartsInBattle() const { return bDirectDeployment || Objective.Goal != EMissionGoal::Eliminate || !PaintedTerrain.IsEmpty(); }
+
+    TArray<battle::Obstacle> PaintedTerrain;
 };
 
 struct FMissionPresetListItem
