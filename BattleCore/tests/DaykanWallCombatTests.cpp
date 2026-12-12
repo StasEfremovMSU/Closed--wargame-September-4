@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "../src/Fortress.h"
+#include "../src/LocalMelee.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
@@ -184,6 +185,32 @@ TEST_CASE("fortress.Daykan landing infantry descends toward defenders inside the
     }
     CHECK(attacker.pose.position.z == doctest::Approx(0.f));
     CHECK(attacker.pose.position.x > -39.f);
+    CHECK(attacks);
+}
+
+TEST_CASE("fortress.Daykan landed infantry pursues a ward defender around an authored house") {
+    constexpr Vec3 defender{-39.4f, -30.f, 0.f};
+    auto scenario = DaykanWall(defender);
+    scenario.units.front().speed = 0.f;
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &attacker = *FindUnit(world, {2});
+    const auto [foot, top] = FortressGroundStairs(*scenario.fortress).front();
+    attacker.pose.position = top;
+    const float radius = FindRegiment(world, {2})->formation.body_radius_m;
+    REQUIRE(UnitTerrainLimit(world, foot, defender, radius) < 1.f);
+    REQUIRE(UnitTerrainLimit(world, defender, defender, radius) == 1.f);
+    const FlatNavigationService nav;
+    bool attacks = false;
+    for (unsigned tick = 0; tick < 240 && !attacks; ++tick) {
+        const auto previous = attacker.pose.position;
+        REQUIRE(Step(world, {}, {}, nav));
+        if (previous.z == 0.f && attacker.pose.position.z == 0.f)
+            CHECK(Distance(previous, attacker.pose.position) <= .21f);
+        attacks = Launched(world, {2}, {1}, false);
+    }
+    CHECK(attacker.pose.position.z == 0.f);
     CHECK(attacks);
 }
 

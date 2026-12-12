@@ -946,13 +946,16 @@ public:
         std::vector<Vec3> corners;
         std::vector<DeckDestination> approach;
         const float margin = radius + .035f;
+        const bool in_ward = InDaykanOuterCurtain(fort_, from, -fort_.wall_half_thickness) &&
+            !InFortressCourtyard(fort_, from);
         for (const auto &box : world_.scenario.obstacles) {
             if (!TerrainBlocksMovement(box))
                 continue;
             for (float x : {box.min_x - margin, box.max_x + margin}) {
                 for (float y : {box.min_y - margin, box.max_y + margin}) {
                     const Vec3 point{x, y, fort_.center.z};
-                    if (!InFortressCourtyard(fort_, point) || !clear(point, point))
+                    const bool inner = InFortressCourtyard(fort_, point);
+                    if ((in_ward ? inner || !InDaykanOuterCurtain(fort_, point) : !inner) || !clear(point, point))
                         continue;
                     corners.push_back(point);
                     approach.push_back(clear(from, point) ? DeckDestination{point, Distance(from, point), false} :
