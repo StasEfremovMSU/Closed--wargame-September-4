@@ -32,8 +32,8 @@ const FLayer Layers[] = {
     {TEXT("SpellFlame"),   95.f, 183.f, FLinearColor(1.70f, 1.12f, .84f)},
     {TEXT("SpellSmoke"),  178.f, 147.f, FLinearColor(.086f, .073f, .065f)},
     {TEXT("SpellEmbers"), 101.f, 135.f, FLinearColor(3.2f, 1.58f, .76f)},
-    {TEXT("SpellLeaves"), 172.f, 123.f, FLinearColor(1.10f, 1.17f, .83f)},
-    {TEXT("SpellPollen"), 140.f, 112.f, FLinearColor(1.9f, 3.3f, .61f)},
+    {TEXT("SpellLeaves"), 184.f, 137.f, FLinearColor(.86f, 1.13f, .99f)},
+    {TEXT("SpellPollen"), 140.f, 112.f, FLinearColor(2.2f, 3.8f, .62f)},
 };
 static_assert(UE_ARRAY_COUNT(Layers) == int32(ELayer::Count));
 
@@ -50,14 +50,14 @@ UTexture2D* MakeTexture(ELayer Layer, int32 Variant)
     Pixels.SetNumUninitialized(Size * Size);
     FRandomStream Random(8937 + int32(Layer) * 1129 + Variant * 301);
     struct FPoint { FVector2D Center; double Radius; double Brightness; };
-    TArray<FPoint, TInlineAllocator<64>> Points;
+    TArray<FPoint> Points;
     if (bPoints)
-        for (int32 I = 0, Count = bFoliage ? 62 : bSnow ? 40 : 17; I < Count; ++I)
+        for (int32 I = 0, Count = bFoliage ? 230 : bSnow ? 40 : 17; I < Count; ++I)
         {
             const FVector2D Center(Random.FRandRange(-.86f, .86f), Random.FRandRange(-.84f, .84f));
-            if (!bFoliage || Center.SizeSquared() < .77)
-                Points.Add({Center, bFoliage ? Random.FRandRange(.025f, .071f) : Random.FRandRange(.017f, .044f),
-                    Random.FRandRange(.45f, 1.f)});
+            if (!bFoliage || Center.SizeSquared() + .68 * Noise(Center, 2.8) < .76)
+                Points.Add({Center, bFoliage ? Random.FRandRange(.026f, .082f) : Random.FRandRange(.017f, .044f),
+                    bFoliage ? Random.FRandRange(.65f, 1.f) : Random.FRandRange(.45f, 1.f)});
         }
     for (int32 Y = 0; Y < Size; ++Y)
         for (int32 X = 0; X < Size; ++X)
@@ -93,10 +93,12 @@ UTexture2D* MakeTexture(ELayer Layer, int32 Variant)
                     const double RadiusSq = Tail.SizeSquared() / FMath::Square(Point.Radius);
                     const double Value = Point.Brightness * FMath::Max(0., 1. - RadiusSq);
                     if (Value > Alpha && bFoliage)
-                        Color = FMath::Lerp(FLinearColor(.035f, .096f, .009f), FLinearColor(.49f, .68f, .12f),
-                            float(FMath::Clamp(Point.Center.X * .39 + Point.Brightness * .71, 0., 1.)));
+                        Color = FMath::Lerp(FLinearColor(.013f, .078f, .029f), FLinearColor(.37f, .55f, .13f),
+                            float(FMath::Clamp(.15 - Point.Center.Y * .49 + (Point.Brightness - .65) * 1.58, 0., 1.)));
                     Alpha = FMath::Max(Alpha, Value);
                 }
+                if (bFoliage)
+                    Alpha = FMath::SmoothStep(.02, .50, Alpha) * (.79 + .19 * Alpha);
                 if (Layer == ELayer::Embers)
                     Color = FMath::Lerp(FLinearColor(1.f, .22f, .032f), FLinearColor(1.f, .81f, .28f), float(Alpha));
             }
@@ -217,11 +219,21 @@ private:
     TArray<FSprite> Sprites[int32(ELayer::Count)];
     TArray<TWeakObjectPtr<UStaticMeshComponent>> Foliage[int32(ETree::Count)];
     TStrongObjectPtr<UMaterialInterface> Material;
+    TStrongObjectPtr<UMaterialInstanceDynamic> HiddenCanopy;
     TStrongObjectPtr<UTexture2D> Textures[int32(ELayer::Count)][2];
     TStrongObjectPtr<UStaticMesh> Trees[int32(ETree::Count)];
     TArray<FGrove> Groves;
     bool bTriedMaterial = false;
     bool bTriedTrees[int32(ETree::Count)]{};
+
+    void EnsureMaterial()
+    {
+        if (bTriedMaterial)
+            return;
+        bTriedMaterial = true;
+        Material.Reset(LoadObject<UMaterialInterface>(nullptr,
+            TEXT("/Engine/EngineMaterials/Widget3DPassThrough_Translucent.Widget3DPassThrough_Translucent")));
+    }
 
     template<class T, size_t N>
     static void HideUnused(TArray<T> (&Pools)[N], const int32 (&Used)[N])
@@ -263,12 +275,7 @@ private:
                     Billboard->SetVisibility(false);
             return;
         }
-        if (!bTriedMaterial)
-        {
-            bTriedMaterial = true;
-            Material.Reset(LoadObject<UMaterialInterface>(nullptr,
-                TEXT("/Engine/EngineMaterials/Widget3DPassThrough_Translucent.Widget3DPassThrough_Translucent")));
-        }
+        EnsureMaterial();
         if (!Material)
             return;
         if (Slot >= Pool.Num())
@@ -380,7 +387,8 @@ private:
         }
     }
 
-    void Plant(AActor& Owner, ETree Tree, int32* Used, FVector Point, double Yaw, FVector Size, double Growth)
+    void Plant(AActor& Owner, ETree Tree, int32* Used, int32* SpritesUsed, FVector Point, double Yaw,
+        FVector Size, double Growth, double Tick, int32 Simultaneous)
     {
         static constexpr const TCHAR* Paths[] = {
             TEXT("/BattleScenery/Meshes/WoodEdgeDense.WoodEdgeDense"),
@@ -409,6 +417,19 @@ private:
             Component = NewObject<UStaticMeshComponent>(&Owner, NAME_None, RF_Transient);
             Setup(Owner, *Component);
             Component->SetStaticMesh(Mesh);
+            EnsureMaterial();
+            if (Material && Tree != ETree::Hazel)
+            {
+                if (!HiddenCanopy)
+                {
+                    HiddenCanopy.Reset(UMaterialInstanceDynamic::Create(Material.Get(), &Owner));
+                    HiddenCanopy->SetVectorParameterValue(TEXT("TintColorAndOpacity"), FLinearColor::Transparent);
+                }
+                for (int32 SlotIndex = 0; SlotIndex < Mesh->GetStaticMaterials().Num(); ++SlotIndex)
+                    if (const auto* SlotMaterial = Component->GetMaterial(SlotIndex);
+                        SlotMaterial && SlotMaterial->GetName().Contains(TEXT("Canopy")))
+                        Component->SetMaterial(SlotIndex, HiddenCanopy.Get());
+            }
             Component->ComponentTags.Add(TEXT("SpellGrove"));
             Component->RegisterComponent();
             Pool[Slot] = Component;
@@ -418,9 +439,52 @@ private:
             FVector(.40 + .60 * Growth, .40 + .60 * Growth, Growth);
         const FQuat Rotation(FVector::UpVector, Yaw);
         const FVector Pivot = Rotation.RotateVector(FVector(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Min.Z) * Scale);
-        Component->SetWorldTransform(FTransform(Rotation, Point - Pivot, Scale));
+        const FTransform Transform(Rotation, Point - Pivot, Scale);
+        Component->SetWorldTransform(Transform);
         if (!Component->IsVisible())
             Component->SetVisibility(true);
+        if (Tree == ETree::Hazel)
+            return;
+
+        const auto Crown = [&](double X, double Y, double CrownHeight, double Phase)
+        {
+            const FVector Base = Transform.TransformPosition(FVector(X, Y, Bounds.Min.Z));
+            const double Flutter = FMath::Sin(Tick * .091 + Phase);
+            const double Z = Size.Z * Growth;
+            const FVector Top = Base + Rotation.RotateVector(FVector(13. * Flutter, 7. * Flutter, Z * CrownHeight));
+            const double Opacity = FMath::SmoothStep(.13, .86, Growth);
+            Sprite(Owner, ELayer::Leaves, SpritesUsed, Top, .96 * Opacity);
+            if (Simultaneous <= 4)
+                Sprite(Owner, ELayer::Leaves, SpritesUsed,
+                    Top + Rotation.RotateVector(FVector(58. * FMath::Cos(Phase), 68. * FMath::Sin(Phase),
+                        Z * (.13 + .045 * Flutter))), .96 * Opacity);
+            if (Simultaneous <= 2)
+                Sprite(Owner, ELayer::Leaves, SpritesUsed, Top + Rotation.RotateVector(
+                    FVector(-67. * FMath::Sin(Phase), -61. * FMath::Cos(Phase), -Z * .23)), .84 * Opacity);
+        };
+        // The compound scenery meshes use these trunk pivots in imported centimetres.
+        switch (Tree)
+        {
+        case ETree::Dense:
+            Crown(-300., 40., .71, .8);
+            Crown(-165., -135., .61, 2.3);
+            Crown(65., 45., .79, 3.8);
+            Crown(290., -85., .68, 5.3);
+            break;
+        case ETree::Sparse:
+            Crown(-250., -65., .71, 2.6);
+            Crown(190., 45., .82, 4.1);
+            break;
+        case ETree::Opening:
+            Crown(-330., -35., .72, 1.4);
+            Crown(330., -115., .68, 4.6);
+            break;
+        case ETree::Willow:
+            Crown(0., 0., .72, 1.9);
+            break;
+        default:
+            break;
+        }
     }
 
     void Forest(AActor& Owner, const FGrove& Grove, double Tick, FSurface Surface, int32* Used,
@@ -433,26 +497,27 @@ private:
         const bool bPower = Grove.Circle == battle::SpellCircle::Power;
         const auto At = [&](double X, double Y, double Z = 0.) { return PointAt(Surface, Grove.Site, X, Y, Z); };
         const double Seed = double(Grove.Caster.value % 47);
-        Plant(Owner, ETree::Dense, TreesUsed, At(bPower ? -4.7 : -.25, -.31), .044 * FMath::Sin(Seed),
-            bPower ? FVector(884., 570., 617.) : FVector(829., 329., 466.), Growth);
+        const auto Grow = [&](ETree Tree, double X, double Y, double Yaw, FVector Size)
+        {
+            Plant(Owner, Tree, TreesUsed, Used, At(X, Y), Yaw, Size, Growth, Tick, Simultaneous);
+        };
+        Grow(ETree::Dense, bPower ? -4.7 : -.25, -.31, .044 * FMath::Sin(Seed),
+            bPower ? FVector(884., 570., 617.) : FVector(829., 329., 466.));
         if (bPower)
         {
-            Plant(Owner, ETree::Sparse, TreesUsed, At(4.05, 2.02), -.17, FVector(829., 459., 547.), Growth);
-            Plant(Owner, ETree::Opening, TreesUsed, At(3.55, -2.63), .09, FVector(921., 334., 441.), Growth);
+            Grow(ETree::Sparse, 4.05, 2.02, -.17, FVector(829., 459., 547.));
+            Grow(ETree::Opening, 3.55, -2.63, .09, FVector(921., 334., 441.));
         }
-        Plant(Owner, ETree::Willow, TreesUsed, At(bPower ? -6.73 : 3.67, bPower ? 2.76 : .27), .11,
-            bPower ? FVector(344., 350., 473.) : FVector(216., 221., 376.), Growth);
+        Grow(ETree::Willow, bPower ? -6.73 : 3.67, bPower ? 2.76 : .27, .11,
+            bPower ? FVector(344., 350., 473.) : FVector(216., 221., 376.));
         for (int32 I = 0, Count = bPower ? 5 : 3; I < Count; ++I)
-            Plant(Owner, ETree::Hazel, TreesUsed, At((I - (Count - 1) * .5) * (bPower ? 3.65 : 2.63),
-                (I % 2 == 0 ? 1. : -1.) * (bPower ? 3.38 : 1.27)), I * 1.32,
-                FVector(111. + 17. * I, 89., 78. + 17. * (I % 3)), Growth);
+            Grow(ETree::Hazel, (I - (Count - 1) * .5) * (bPower ? 3.65 : 2.63),
+                (I % 2 == 0 ? 1. : -1.) * (bPower ? 3.38 : 1.27), I * 1.32,
+                FVector(111. + 17. * I, 89., 78. + 17. * (I % 3)));
         for (int32 I = 0, Count = FMath::Clamp(24 / Simultaneous, 2, bPower ? 9 : 6); I < Count; ++I)
         {
             const double Phase = Tick * .079 + I * 2.39996 + Seed;
             const double X = (I / double(Count - 1) - .5) * (bPower ? 17. : 8.);
-            Sprite(Owner, ELayer::Leaves, Used, At(X + .27 * FMath::Sin(Phase),
-                (bPower ? 2.7 : 1.18) * FMath::Sin(I * 2.19), (bPower ? 386. : 294.) * Growth + 42. * (I % 4)),
-                Growth * (.62 + .18 * FMath::Cos(Phase)));
             Sprite(Owner, ELayer::Pollen, Used, At(X + .51 * FMath::Sin(Phase),
                 (bPower ? 3.4 : 1.26) * FMath::Cos(Phase), 44. + 27. * (I % 4) + 134. * Growth),
                 Growth * (.56 + .32 * FMath::Sin(Phase * 1.23)));
