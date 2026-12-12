@@ -9,7 +9,7 @@
 
 namespace RegimentAreaSpells
 {
-enum class ELayer : uint8 { Storm, Snow, Flame, Smoke, Embers, Pollen, Count };
+enum class ELayer : uint8 { Storm, Snow, Flame, Smoke, Embers, Leaves, Pollen, Count };
 
 constexpr bool UsesAreaPresentation(battle::SpellKind Spell)
 {
@@ -21,19 +21,19 @@ constexpr bool UsesAreaPresentation(battle::SpellKind Spell)
 struct FLayer
 {
     const TCHAR* Tag;
-    int32 Budget;
     float HalfWidth;
     float HalfHeight;
     FLinearColor Tint;
 };
 
 const FLayer Layers[] = {
-    {TEXT("SpellStorm"), 72, 285.f, 220.f, FLinearColor(.61f, .73f, .85f)},
-    {TEXT("SpellSnow"),  72, 180.f, 143.f, FLinearColor(.92f, .98f, 1.f)},
-    {TEXT("SpellFlame"), 52,  98.f, 183.f, FLinearColor(1.75f, 1.26f, .92f)},
-    {TEXT("SpellSmoke"), 26, 169.f, 132.f, FLinearColor(.14f, .115f, .105f)},
-    {TEXT("SpellEmbers"), 26, 101.f, 135.f, FLinearColor(2.10f, 1.30f, .76f)},
-    {TEXT("SpellPollen"), 18, 140.f, 112.f, FLinearColor(.82f, 1.f, .43f)},
+    {TEXT("SpellStorm"),  306.f, 220.f, FLinearColor(.72f, .82f, .91f)},
+    {TEXT("SpellSnow"),   183.f, 150.f, FLinearColor(2.9f, 3.2f, 3.55f)},
+    {TEXT("SpellFlame"),   95.f, 183.f, FLinearColor(1.70f, 1.12f, .84f)},
+    {TEXT("SpellSmoke"),  178.f, 147.f, FLinearColor(.086f, .073f, .065f)},
+    {TEXT("SpellEmbers"), 101.f, 135.f, FLinearColor(3.2f, 1.58f, .76f)},
+    {TEXT("SpellLeaves"), 172.f, 123.f, FLinearColor(1.10f, 1.17f, .83f)},
+    {TEXT("SpellPollen"), 140.f, 112.f, FLinearColor(1.9f, 3.3f, .61f)},
 };
 static_assert(UE_ARRAY_COUNT(Layers) == int32(ELayer::Count));
 
@@ -41,24 +41,30 @@ UTexture2D* MakeTexture(ELayer Layer, int32 Variant)
 {
     constexpr int32 Size = 128;
     const bool bFire = Layer == ELayer::Flame;
-    const bool bPoints = Layer == ELayer::Snow || Layer == ELayer::Embers || Layer == ELayer::Pollen;
+    const bool bFoliage = Layer == ELayer::Leaves;
+    const bool bSnow = Layer == ELayer::Snow;
+    const bool bPoints = bSnow || bFoliage || Layer == ELayer::Embers || Layer == ELayer::Pollen;
     const FVector2D Seed(24.1 + Variant * 12.2, 63.7 - Variant * 19.8);
     const auto Noise = [&](FVector2D P, double Scale) { return FMath::PerlinNoise2D(P * Scale + Seed); };
     TArray<FColor> Pixels;
     Pixels.SetNumUninitialized(Size * Size);
     FRandomStream Random(8937 + int32(Layer) * 1129 + Variant * 301);
     struct FPoint { FVector2D Center; double Radius; double Brightness; };
-    TArray<FPoint, TInlineAllocator<42>> Points;
+    TArray<FPoint, TInlineAllocator<64>> Points;
     if (bPoints)
-        for (int32 I = 0, Count = Layer == ELayer::Snow ? 38 : 17; I < Count; ++I)
-            Points.Add({FVector2D(Random.FRandRange(-.88f, .88f), Random.FRandRange(-.87f, .87f)),
-                Random.FRandRange(.009f, .036f), Random.FRandRange(.32f, 1.f)});
+        for (int32 I = 0, Count = bFoliage ? 62 : bSnow ? 40 : 17; I < Count; ++I)
+        {
+            const FVector2D Center(Random.FRandRange(-.86f, .86f), Random.FRandRange(-.84f, .84f));
+            if (!bFoliage || Center.SizeSquared() < .77)
+                Points.Add({Center, bFoliage ? Random.FRandRange(.025f, .071f) : Random.FRandRange(.017f, .044f),
+                    Random.FRandRange(.45f, 1.f)});
+        }
     for (int32 Y = 0; Y < Size; ++Y)
         for (int32 X = 0; X < Size; ++X)
         {
             const FVector2D P(2. * (X + .5) / Size - 1., 2. * (Y + .5) / Size - 1.);
             const double Height = .5 * (1. - P.Y);
-            const double Edge = FMath::SmoothStep(0., .18, 1. - FMath::Max(FMath::Abs(P.X), FMath::Abs(P.Y)));
+            const double Edge = FMath::SmoothStep(0., .22, 1. - FMath::Max(FMath::Abs(P.X), FMath::Abs(P.Y)));
             double Alpha = 0.;
             FLinearColor Color = FLinearColor::White;
             if (bFire)
@@ -70,21 +76,26 @@ UTexture2D* MakeTexture(ELayer Layer, int32 Variant)
                 const double Radial = (P.X - Lean + Warp) / Width;
                 const double Filaments = Noise(FVector2D(P.X * 1.6 + .5 * Turbulence, P.Y * .62), 4.1);
                 const double Body = FMath::Clamp(1. - Radial * Radial + .96 * Filaments - .62 * Height, 0., 1.);
-                Alpha = FMath::SmoothStep(.04, .63, Body) * FMath::SmoothStep(.01, .16, Height) *
+                Alpha = FMath::SmoothStep(.04, .63, Body) *
+                    FMath::SmoothStep(-.02, .25, Height + .095 * Turbulence) *
                     (1. - FMath::SmoothStep(.65, 1., Height + Turbulence * .2));
                 const double Heat = (1. - FMath::SmoothStep(.10, .82, Height)) * FMath::SmoothStep(.22, 1., Body);
                 Color = FMath::Lerp(FLinearColor(.93f, .088f, .004f), FLinearColor(1.f, .87f, .27f), float(Heat));
             }
             else if (bPoints)
             {
-                const double Stretch = Layer == ELayer::Snow ? .30 : Layer == ELayer::Embers ? .65 : 1.;
-                const double Slant = Layer == ELayer::Snow ? .32 : -.52;
+                const double Stretch = bSnow ? .37 : bFoliage ? .66 : Layer == ELayer::Embers ? .65 : 1.;
+                const double Slant = bSnow ? -1.12 : bFoliage ? .64 - 1.28 * Variant : -.52;
                 for (const auto& Point : Points)
                 {
                     const FVector2D D = P - Point.Center;
-                    const FVector2D Tail((D.X - Slant * D.Y) * Stretch, D.Y);
+                    const FVector2D Tail((D.X - Slant * D.Y) * Stretch, D.Y - .22 * D.X);
                     const double RadiusSq = Tail.SizeSquared() / FMath::Square(Point.Radius);
-                    Alpha = FMath::Max(Alpha, Point.Brightness * FMath::Max(0., 1. - RadiusSq));
+                    const double Value = Point.Brightness * FMath::Max(0., 1. - RadiusSq);
+                    if (Value > Alpha && bFoliage)
+                        Color = FMath::Lerp(FLinearColor(.035f, .096f, .009f), FLinearColor(.49f, .68f, .12f),
+                            float(FMath::Clamp(Point.Center.X * .39 + Point.Brightness * .71, 0., 1.)));
+                    Alpha = FMath::Max(Alpha, Value);
                 }
                 if (Layer == ELayer::Embers)
                     Color = FMath::Lerp(FLinearColor(1.f, .22f, .032f), FLinearColor(1.f, .81f, .28f), float(Alpha));
@@ -92,9 +103,9 @@ UTexture2D* MakeTexture(ELayer Layer, int32 Variant)
             else
             {
                 const double Turbulence = Noise(P, 2.4) + .43 * Noise(P, 6.8) + .17 * Noise(P, 16.);
-                const double Contour = FMath::Max(0., 1. - P.SizeSquared() + .32 * Turbulence);
+                const double Contour = FMath::Max(0., 1. - P.SizeSquared() + .23 * Turbulence);
                 const double Wisps = Noise(FVector2D(P.X * .49 + .19 * P.Y, P.Y * 1.42), 4.9);
-                Alpha = FMath::Clamp(Contour * Contour * (.73 + .59 * Turbulence + .38 * Wisps), 0., .90);
+                Alpha = FMath::Clamp(Contour * Contour * (.80 + .69 * Turbulence + .48 * Wisps), 0., .94);
                 const float Shade = float(FMath::Clamp(.80 + .24 * Turbulence + .12 * Wisps, .55, 1.));
                 Color = FLinearColor(Shade, Shade, Shade);
             }
@@ -125,23 +136,34 @@ public:
         const bool bRunning = World.outcome == battle::BattleOutcome::Running;
         if (bRunning)
         {
+            int32 Blizzards = 0, Walls = 0;
+            const auto IsLive = [&](const battle::MagicEffectState& Effect)
+            {
+                return !Effect.expires_tick || World.tick < Effect.expires_tick;
+            };
+            for (const auto& Effect : World.magic_effects)
+                if (IsLive(Effect))
+                {
+                    Blizzards += Effect.spell == battle::SpellKind::BookWolfBlizzard;
+                    Walls += Effect.spell == battle::SpellKind::BookFireWall;
+                }
             for (const auto& Effect : World.magic_effects)
             {
-                if (Effect.expires_tick && World.tick >= Effect.expires_tick)
+                if (!IsLive(Effect))
                     continue;
                 switch (Effect.spell)
                 {
                 case battle::SpellKind::BookWolfBlizzard:
-                    Blizzard(Owner, Effect, Tick, Surface, Used);
+                    Blizzard(Owner, Effect, Tick, Surface, Used, Blizzards);
                     break;
                 case battle::SpellKind::BookFireWall:
-                    FireWall(Owner, Effect, Tick, Surface, Used);
+                    FireWall(Owner, Effect, Tick, Surface, Used, Walls);
                     break;
                 case battle::SpellKind::BookNatureForest:
                     if (auto* Active = Groves.FindByPredicate([&](const FGrove& G)
                         { return G.Caster == Effect.caster && G.Site == Effect.location && G.Circle == Effect.circle; }))
                         Active->Seen = Tick;
-                    else if (Groves.Num() < 8)
+                    else
                         Groves.Add({Effect.caster, Effect.location, Effect.circle, Tick, Tick});
                     break;
                 default:
@@ -151,7 +173,7 @@ public:
         }
         Groves.RemoveAll([&](const FGrove& Grove) { return !bRunning || Tick - Grove.Seen >= 16.; });
         for (const auto& Grove : Groves)
-            Forest(Owner, Grove, Tick, Surface, Used, TreesUsed);
+            Forest(Owner, Grove, Tick, Surface, Used, TreesUsed, Groves.Num());
         HideUnused(Sprites, Used);
         HideUnused(Foliage, TreesUsed);
     }
@@ -232,8 +254,6 @@ private:
     {
         const int32 Index = int32(Layer);
         const auto& Style = Layers[Index];
-        if (Used[Index] >= Style.Budget)
-            return;
         auto& Pool = Sprites[Index];
         const int32 Slot = Used[Index]++;
         if (Opacity <= .012)
@@ -299,43 +319,47 @@ private:
         return Surface(Site) + FVector::UpVector * Z;
     }
 
-    void Blizzard(AActor& Owner, const battle::MagicEffectState& Effect, double Tick, FSurface Surface, int32* Used)
+    void Blizzard(AActor& Owner, const battle::MagicEffectState& Effect, double Tick, FSurface Surface,
+        int32* Used, int32 Simultaneous)
     {
         // Footprint matches the area queried by BookGroundArea. Fog sits at infantry height
         // and a second bank obscures the same ground from the map camera.
         const double Time = Tick * .05;
         const double Seed = double(Effect.caster.value % 193) * .712;
-        for (int32 Y = 0; Y < 4; ++Y)
-            for (int32 X = 0; X < 5; ++X)
+        const int32 Rows = Simultaneous <= 2 ? 4 : Simultaneous <= 4 ? 3 : 2;
+        const int32 Columns = Rows + 1;
+        for (int32 Y = 0; Y < Rows; ++Y)
+            for (int32 X = 0; X < Columns; ++X)
             {
                 const double Phase = Seed + X * 2.76 + Y * 1.96;
-                const double Across = (X - 2.) * 3.14 + .41 * FMath::Sin(2.4 * Time + Phase);
-                const double Depth = (Y - 1.5) * 2.76 + .31 * FMath::Cos(1.7 * Time + Phase);
+                const double Across = 13.1 * (X / double(Columns - 1) - .5) + .43 * FMath::Sin(2.4 * Time + Phase);
+                const double Depth = 9.0 * (Y / double(Rows - 1) - .5) + .36 * FMath::Cos(1.7 * Time + Phase);
                 Sprite(Owner, ELayer::Storm, Used, PointAt(Surface, Effect.location, Across, Depth,
                     145. + 48. * FMath::Sin(2.1 * Time + Phase)), .87 + .11 * FMath::Cos(2.5 * Time + Phase));
-                if (X % 2 == Y % 2)
+                if (Simultaneous <= 2 && X % 2 == Y % 2)
                     Sprite(Owner, ELayer::Storm, Used, PointAt(Surface, Effect.location, Across + .39, Depth + .32,
-                        325. + 60. * FMath::Cos(1.4 * Time + Phase)), .77);
+                        343. + 72. * FMath::Cos(1.4 * Time + Phase)), .78);
             }
         // Three independent wind lanes carry fine streaks through the full cloud.
-        for (int32 I = 0; I < 30; ++I)
+        for (int32 I = 0, Count = FMath::Clamp(72 / Simultaneous, 7, 37); I < Count; ++I)
         {
             const double U = FMath::Fmod(I * .61803398875 + Time * (.74 + .08 * (I % 3)) + Seed, 1.);
             const double V = FMath::Fmod(I * .38196601125 + Time * .18 + Seed, 1.);
             const double Fade = FMath::SmoothStep(0., .14, U) * (1. - FMath::SmoothStep(.85, 1., U)) *
                 FMath::SmoothStep(0., .12, V) * (1. - FMath::SmoothStep(.88, 1., V));
             Sprite(Owner, ELayer::Snow, Used, PointAt(Surface, Effect.location, 14.8 * (U - .5),
-                10.8 * (V - .5), 52. + 68. * (I % 5) + 32. * FMath::Sin(Time * 5. + I)), .94 * Fade);
+                10.8 * (V - .5), 70. + 81. * (I % 5) + 38. * FMath::Sin(Time * 5. + I)), .99 * Fade);
         }
     }
 
-    void FireWall(AActor& Owner, const battle::MagicEffectState& Effect, double Tick, FSurface Surface, int32* Used)
+    void FireWall(AActor& Owner, const battle::MagicEffectState& Effect, double Tick, FSurface Surface,
+        int32* Used, int32 Simultaneous)
     {
         // Same terrain rectangle as the projectile and crossing checks, including Power and the lucky roll.
         const bool bPower = Effect.circle == battle::SpellCircle::Power;
         const double Width = bPower ? 20. : 10.;
         const double Depth = Effect.result > 0 ? 2. : 1.;
-        const int32 Count = bPower ? 16 : 9;
+        const int32 Count = FMath::Clamp(28 / Simultaneous, bPower ? 6 : 4, bPower ? 16 : 9);
         const double Time = Tick * .05;
         for (int32 I = 0; I < Count; ++I)
         {
@@ -345,11 +369,12 @@ private:
             const double Hot = FMath::Sin(Time * 11.6 + Phase * .73);
             for (double Side : {-1., 1.})
                 Sprite(Owner, ELayer::Flame, Used, PointAt(Surface, Effect.location, X + Side * .24,
-                    Side * Depth * .24 + .11 * Gust, 119. + 35. * Gust + Side * 18.), .83 + .13 * Hot);
+                    Side * Depth * .25 + .16 * Gust, 127. + 47. * Gust + Side * (24. + 21. * Hot)),
+                    .77 + .17 * Hot + Side * .04);
             const double Rise = FMath::Fmod(Time * .73 + I * .381966, 1.);
             const double Fade = FMath::Sin(UE_PI * Rise);
             Sprite(Owner, ELayer::Smoke, Used, PointAt(Surface, Effect.location, X + .72 * Rise,
-                .17 * Gust + .75 * Depth * Rise, 214. + 490. * Rise), .67 * Fade);
+                .17 * Gust + .75 * Depth * Rise, 236. + 488. * Rise), .87 * Fade);
             Sprite(Owner, ELayer::Embers, Used, PointAt(Surface, Effect.location, X + .37 * Rise,
                 .24 * Gust + .47 * Depth * Rise, 183. + 315. * Rise), .93 * Fade);
         }
@@ -398,7 +423,8 @@ private:
             Component->SetVisibility(true);
     }
 
-    void Forest(AActor& Owner, const FGrove& Grove, double Tick, FSurface Surface, int32* Used, int32* TreesUsed)
+    void Forest(AActor& Owner, const FGrove& Grove, double Tick, FSurface Surface, int32* Used,
+        int32* TreesUsed, int32 Simultaneous)
     {
         const double Growth = FMath::SmoothStep(0., 17., Tick - Grove.Born) *
             (1. - FMath::SmoothStep(0., 16., Tick - Grove.Seen));
@@ -420,10 +446,13 @@ private:
             Plant(Owner, ETree::Hazel, TreesUsed, At((I - (Count - 1) * .5) * (bPower ? 3.65 : 2.63),
                 (I % 2 == 0 ? 1. : -1.) * (bPower ? 3.38 : 1.27)), I * 1.32,
                 FVector(111. + 17. * I, 89., 78. + 17. * (I % 3)), Growth);
-        for (int32 I = 0, Count = bPower ? 8 : 5; I < Count; ++I)
+        for (int32 I = 0, Count = FMath::Clamp(24 / Simultaneous, 2, bPower ? 9 : 6); I < Count; ++I)
         {
             const double Phase = Tick * .079 + I * 2.39996 + Seed;
             const double X = (I / double(Count - 1) - .5) * (bPower ? 17. : 8.);
+            Sprite(Owner, ELayer::Leaves, Used, At(X + .27 * FMath::Sin(Phase),
+                (bPower ? 2.7 : 1.18) * FMath::Sin(I * 2.19), (bPower ? 386. : 294.) * Growth + 42. * (I % 4)),
+                Growth * (.62 + .18 * FMath::Cos(Phase)));
             Sprite(Owner, ELayer::Pollen, Used, At(X + .51 * FMath::Sin(Phase),
                 (bPower ? 3.4 : 1.26) * FMath::Cos(Phase), 44. + 27. * (I % 4) + 134. * Growth),
                 Growth * (.56 + .32 * FMath::Sin(Phase * 1.23)));
@@ -431,4 +460,3 @@ private:
     }
 };
 }
-
