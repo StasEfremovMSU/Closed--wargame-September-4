@@ -292,6 +292,7 @@ TEST_CASE("control.monster_melee_dragon_sweeps_close_enemies_before_using_breath
     CHECK(launches[0].target == UnitId{3});
     CHECK(launches[1].target == UnitId{4});
     CHECK(launches[1].reason.starts_with(ControlledDragonSweepReason));
+    CHECK(launches[1].due_tick == launches[0].due_tick + 3);
     CommitCombatEvents(world, launches);
     CHECK(source.ammunition_remaining == 5);
 
@@ -308,6 +309,7 @@ TEST_CASE("control.monster_melee_dragon_sweeps_close_enemies_before_using_breath
 
     FindUnit(world, {3})->pose.position.z = 8.f;
     FindUnit(world, {4})->pose.position.z = 8.f;
+    FindUnit(world, {6})->pose.position.x = -8.f;
     CHECK(SelectControlledFigureTarget(world, source, 0.f) == UnitId{5});
     launches.clear();
     BuildCombatEvents(world, launches);
@@ -371,6 +373,61 @@ TEST_CASE("control.monster_melee_dual_axes_land_in_two_separate_impacts") {
     }
     CHECK(FindUnit(world, {2})->health < after_first);
     CHECK(StateHash(world) == StateHash(resumed.value));
+}
+
+TEST_CASE("control.monster_targeting_replaces_an_unusable_ranged_target") {
+    auto scenario = test::Duel(2);
+    auto &source = scenario.units[0];
+    auto &friendly = scenario.units[1];
+    auto &preferred = scenario.units[2];
+    auto &alternative = scenario.units[3];
+    source.pose = {};
+    scenario.regiments[0].pose = {};
+    scenario.regiments[0].autonomous_single_figure = true;
+    friendly.pose.position = {6.f, 0.f, 0.f};
+    friendly.regiment = {3};
+    scenario.regiments.push_back({.id = friendly.regiment, .pose = friendly.pose});
+    scenario.rules.regiment_tactics = true;
+    SUBCASE("a friendly figure obstructs the dragon's preferred breath target") {
+        source.dragon_body_wound_limit = 4;
+        source.weapon.range = 5.f;
+        source.ranged_weapon = RangedWeapon::Arcane;
+        source.ranged_attack = WeaponSpec{.range = 20.f};
+        source.ammunition = 5;
+        scenario.regiments[0].flight_capable = true;
+        preferred.pose.position = {12.f, 0.f, 0.f};
+        alternative.pose.position = {12.f, 6.f, 0.f};
+    }
+    SUBCASE("the lizard's preferred target is outside the actual firing sector") {
+        source.archer = true;
+        source.platform = BattlePlatform::Catapult;
+        source.weapon.range = 55.f;
+        preferred.pose.position = {15.f, 16.f, 0.f};
+        alternative.pose.position = {32.f, -31.f, 0.f};
+    }
+    SUBCASE("terrain obstructs the lizard's preferred shot") {
+        source.archer = true;
+        source.platform = BattlePlatform::Catapult;
+        source.weapon.range = 55.f;
+        preferred.pose.position = {22.f, 0.f, 0.f};
+        alternative.pose.position = {22.f, -12.f, 0.f};
+        scenario.obstacles.push_back({9.f, -1.f, 10.f, 1.f, true});
+    }
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    for (const auto &unit : scenario.units)
+        FindUnit(world, unit.id)->pose = unit.pose;
+    REQUIRE(AcquireControl(world, source.id) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::AttackControlledUnit,
+        .unit = source.id, .target = preferred.id}) == Status::Ok);
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    CHECK(std::ranges::any_of(launches, [&](const auto &event) {
+        return event.source == source.id && event.projectile && event.target == alternative.id;
+    }));
+    if (source.platform == BattlePlatform::Catapult)
+        CHECK(SelectControlledFigureTarget(world, *FindUnit(world, source.id), 0.f) == alternative.id);
 }
 
 TEST_CASE("control.hill_slows_a_possessed_independent_officer_uphill") {

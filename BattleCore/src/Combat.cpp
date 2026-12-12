@@ -234,6 +234,16 @@ const UnitState *ClosestControlledMeleeTarget(const World &world, const UnitStat
 constexpr float SiegeArcCosine = .70710678f;
 constexpr float InfantryArcCosine = .5735764f;
 
+bool InProjectileArc(Vec3 offset, Vec3 forward, float distance, bool siege) {
+    return Dot(forward, offset) + .00001f >= distance * (siege ? SiegeArcCosine : InfantryArcCosine);
+}
+
+std::pair<float, UnitId> ControlledProjectileTargetRank(const UnitState &target, Vec3 offset, Vec3 forward,
+                                                       float distance, float range) {
+    const float alignment = distance > .001f ? Dot(offset, forward) / distance : 1.f;
+    return {1.f - alignment + .35f * distance / range, target.id};
+}
+
 bool CanReachSiegeSegment(const World &world, const UnitState &unit, uint32_t id, FireDiscipline discipline) {
     if (world.scenario.fortress && !world.scenario.fortress->castle_town && FortressOuterGateSegment(world) &&
         world.scenario.siege_segments[id - 1].kind == SiegeSegmentKind::Gate && !FortressOuterLineBreached(world))
@@ -844,13 +854,12 @@ class TacticalArchery {
         const Vec3 line = Ground(point) - from;
         const float length_squared = Dot(line, line);
         const float length = std::sqrt(length_squared);
-        const float cosine_half_arc = siege ? SiegeArcCosine : InfantryArcCosine;
         if (catapult && length < CatapultMinimumRange(world_, shooter)) {
             NoteFireObstruction(obstruction, RegimentFireStatus::OutOfRange);
             return FireLaneMask::Terrain;
         }
         const auto *post = world_.scenario.fortress ? FindRegiment(world_, shooter.regiment) : nullptr;
-        if (Dot(Forward(FiringSectorYaw(world_, shooter, post)), line) + .00001f < length * cosine_half_arc &&
+        if (!InProjectileArc(line, Forward(FiringSectorYaw(world_, shooter, post)), length, siege) &&
             !IsSiegeTowerArcher(world_, shooter.id) &&
             !(target && DaykanWallPostCanPivot(world_, shooter, post) &&
               FortressDeckMeleePath(world_, shooter.pose.position, point))) {
@@ -1282,7 +1291,40 @@ class TacticalArchery {
         const float max_range = EnchantedProjectileRange(world_, shooter, discipline) + FireHeight(shooter);
         if (shooter.control == ControlMode::PlayerControlled) {
             const auto *target = FindUnit(world_, shooter.attack_target);
-            return target ? AimAt(shooter, *target, team, discipline) : RangedAim{};
+            if (!target)
+                return {};
+            auto result = AimAt(shooter, *target, team, discipline);
+            const bool lizard = IsSiegeLizard(world_, shooter);
+            if (result.target || (!shooter.dragon_body_wound_limit && !lizard))
+                return result;
+
+            // The input can name a target before movement or firing-lane checks.
+            // Keep its bearing preference among the actual clear shots.
+            const auto origin = Ground(shooter.pose.position);
+            const auto forward = Forward(FiringSectorYaw(world_, shooter, regiment));
+            index_.QueryEnemyRadiusPayloadsUnorderedInto(origin, max_range, candidates_, team);
+            if (checks)
+                *checks += candidates_.size();
+            std::pair<float, UnitId> best_rank;
+            for (const auto i : candidates_) {
+                const auto &candidate = world_.units[i];
+                if (candidate.id == target->id)
+                    continue;
+                const auto offset = Ground(candidate.pose.position) - origin;
+                const float distance = Length(offset);
+                const float range = RangeAt(shooter, candidate, discipline);
+                if (range <= 0.f || distance > range || !InProjectileArc(offset, forward, distance, lizard))
+                    continue;
+                const auto rank = ControlledProjectileTargetRank(candidate, offset, forward, distance, range);
+                if (result.target && rank >= best_rank)
+                    continue;
+                const auto alternate = AimAt(shooter, candidate, team, discipline);
+                if (alternate.target) {
+                    result = alternate;
+                    best_rank = rank;
+                }
+            }
+            return result;
         }
 
         UnitId ordered_unit{};
@@ -1443,23 +1485,21 @@ UnitId SelectControlledFigureTarget(const World &world, const UnitState &unit, f
     const auto forward = Forward(aim_yaw);
     for (const auto &candidate : world.units) {
         if (!candidate.alive || UnitTeam(world, candidate) == team ||
-            IsTimeSuspended(world, candidate.regiment, candidate.id) ||
-            !InControlledAttackArc(unit, candidate, aim_yaw))
+            IsTimeSuspended(world, candidate.regiment, candidate.id))
             continue;
         const auto to = candidate.pose.position;
-        const float distance = ProjectileDistance(from, to);
-        const float range = ProjectileRange(world, unit, to);
-        if (range <= 0.f || distance > range || (lizard && distance < CatapultMinimumRange(world, unit)))
-            continue;
         const auto offset = Ground(to - from);
-        const float horizontal = Length(offset);
-        const float alignment = horizontal > .001f ? Dot(offset, forward) / horizontal : 1.f;
-        const auto rank = std::pair{1.f - alignment + .35f * distance / range, candidate.id};
+        const float distance = Length(offset);
+        const float range = ProjectileRange(world, unit, to);
+        if (range <= 0.f || distance > range || !InProjectileArc(offset, forward, distance, lizard) ||
+            (lizard && distance < CatapultMinimumRange(world, unit)))
+            continue;
+        const auto rank = ControlledProjectileTargetRank(candidate, offset, forward, distance, range);
         if (target && rank >= best_rank)
             continue;
-        if (MagicBlocksShot(world, from, to) ||
-            (!lizard && (!command::HasLineOfSight(from, to, cover) ||
-                         (world.scenario.hill && !HillHasLineOfSight(*world.scenario.hill, from, to)))))
+        if (EvaluateTerrainShot(from, to, cover).blocked || !FortressAllowsShot(world, from, to) ||
+            MagicBlocksShot(world, from, to) ||
+            (world.scenario.hill && !HillHasLineOfSight(*world.scenario.hill, from, to)))
             continue;
         target = candidate.id;
         best_rank = rank;
@@ -1988,6 +2028,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             const auto &u = w.units[s.index];
             return s.projectile && (tactics || w.scenario.fortress || ElevatedWallBow(u, s.regiment) ||
                                     IsSiegeEngine(u.platform) || IsMusket(u) ||
+                                    (u.dragon_body_wound_limit && u.control == ControlMode::PlayerControlled &&
+                                     u.attack_target) ||
                                     UsesDirectedFire(u, s.regiment));
         })) {
         if (!contact)
@@ -2177,7 +2219,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             continue;
         const bool directed = !shooter.manual && UsesDirectedFire(u, shooter.regiment);
         const bool wall_bow = ElevatedWallBow(u, shooter.regiment);
-        const bool aimed_fire = tactics || w.scenario.fortress || wall_bow || siege || IsMusket(u) || directed;
+        const bool aimed_fire = tactics || w.scenario.fortress || wall_bow || siege || IsMusket(u) || directed ||
+            (u.dragon_body_wound_limit && u.control == ControlMode::PlayerControlled && u.attack_target);
         const auto *regiment = tactics || siege || directed || wall_bow ? shooter.regiment : nullptr;
         const bool direct_melee = ControlledMeleeFigure(w, u);
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
@@ -2297,7 +2340,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 if (u.ready_tick > w.tick)
                     continue;
                 projectile = false;
-            } else if (!projectile || !InControlledAttackArc(u, *selected, u.pose.yaw))
+            } else if (!projectile)
                 continue;
         } else if (projectile && u.ranged_attack) {
             target = pick_target(false, u.weapon.range);
@@ -2444,6 +2487,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (second) {
                 e.id = {w.next_event_id + out.size()};
                 e.target = second->id;
+                e.due_tick += 3;
                 e.aspect = aspects.Classify(u, *second);
                 e.hit = PassesD20Attack(w, u, *second, false, RoutForfeitsMeleeDefense(w, *second));
                 e.amount = .6f * (tactics
@@ -2747,7 +2791,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             u->control == ControlMode::PlayerControlled;
         const Tick recovery = player_dragon_melee ? std::min<Tick>(weapon.cooldown_ticks, 26) : weapon.cooldown_ticks;
         cooldown = w.tick + (scythe ? 3 : recovery);
-        if (e.reason.starts_with(ControlledOffHandStrikeReason))
+        if (e.reason.starts_with(ControlledOffHandStrikeReason) ||
+            e.reason.starts_with(ControlledDragonSweepReason))
             cooldown = std::max(cooldown, e.due_tick + 1);
         const bool charge = e.reason.starts_with("cavalry impact");
         const bool pursuit = e.reason.starts_with("pursuit");

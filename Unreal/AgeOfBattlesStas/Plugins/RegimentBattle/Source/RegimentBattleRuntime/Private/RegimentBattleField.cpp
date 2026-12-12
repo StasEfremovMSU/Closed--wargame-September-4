@@ -9043,7 +9043,6 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
     const auto* Regiment = Officer ? battle::FindRegiment(World, Officer->regiment) : nullptr;
     const bool bSoloFigure = Regiment && Regiment->autonomous_single_figure;
     const bool bDragon = Officer && Officer->dragon_body_wound_limit;
-    const bool bSoloMelee = bDragon || (Officer && battle::IsIndependentMeleeFigure(World, *Officer));
     if (bDirect && bSoloFigure)
         if (const auto* Controller = GetWorld()->GetFirstPlayerController())
             OfficerInput.RememberActions(Controller->IsInputKeyDown(
@@ -9091,7 +9090,7 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
         if (Actions.Attack == FRegimentOfficerInput::EAttack::Strike)
         {
             Attack.target = RegimentOfficerOrders::PersonalTarget(World, AimYaw);
-            if (bSoloMelee && Attack.target &&
+            if ((bDragon || bSoloFigure) && Attack.target &&
                 std::abs(std::remainder(AimYaw - Officer->pose.yaw, 2.f * battle::Pi)) > .001f)
             {
                 battle::Command Face;
@@ -9103,7 +9102,9 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
             if (!bSoloFigure && Officer && (!Officer->archer || Officer->dagger_drawn) && OfficerHudState.bAttackReady)
                 Session->AttemptedMeleeWindup = FMath::Max<battle::Tick>(1, Officer->weapon.windup_ticks);
         }
-        if (!bSoloFigure || Attack.target != Officer->attack_target)
+        // An input release must clear the target even when the displayed state has yet to show the strike.
+        if (Actions.Attack == FRegimentOfficerInput::EAttack::Clear || !bSoloFigure ||
+            Attack.target != Officer->attack_target)
             Session->QueueCommand(Attack);
     }
 }
