@@ -1403,15 +1403,15 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             } else if (!existing_route && r.autonomous_single_figure && r.flight_capable) {
                 d.point.z = r.pose.position.z;
                 d.path = FindFormationRoute(nav, w, r, {d.point, r.pose.yaw});
-            } else if (!existing_route && active && d.action == OrderType::MoveTo && allied_ground_passage) {
-                d.path = FindGroundMarchRoute(nav, w, r, d.point, {});
             } else if (!existing_route) {
                 const auto *lead = FindUnit(w, r.units.front());
                 const bool face_travel = w.scenario.rules.regiment_tactics &&
                     (r.panic || (lead && lead->troop == UnitTroop::Mounted)) &&
                     (d.action == OrderType::MoveTo || IsWithdrawing(d.action));
                 const auto footprint = Footprint(r);
-                if (active && d.action == OrderType::MoveTo && !r.flight_capable && !r.wall_detachment &&
+                if (active && d.action == OrderType::MoveTo && allied_ground_passage)
+                    d.path = FindGroundMarchRoute(nav, w, r, d.point, {});
+                else if (active && d.action == OrderType::MoveTo && !r.flight_capable && !r.wall_detachment &&
                     footprint.width_m > 0.f && footprint.depth_m > 0.f &&
                     DaykanGroundDisconnected(w, r.pose.position, d.point))
                     d.path = {Status::NoPath, {}};

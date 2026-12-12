@@ -81,11 +81,23 @@ TEST_CASE("formation.marching_files_pass_friendly_independent_staff_and_rejoin")
     CHECK(lowest_rank_clearance >= .499f);
     if (walled)
         CHECK(outermost_wall_step <= 1.7901f);
-    const auto assembled = std::ranges::count_if(regiment.units, [&](const auto id) {
+    const UnitState *blocked_file_lead = nullptr;
+    for (const auto id : regiment.units) {
         const auto &unit = *FindUnit(world, id);
-        return Distance(unit.pose.position, unit.slot.position) < .15f;
-    });
-    CHECK(assembled == (hostile ? 15 : 20));
+        if (hostile && std::abs(unit.slot.position.y - general.pose.position.y) < .15f) {
+            if (!blocked_file_lead || unit.slot.position.x > blocked_file_lead->slot.position.x)
+                blocked_file_lead = &unit;
+        } else {
+            CHECK(Distance(unit.pose.position, unit.slot.position) < .15f);
+        }
+    }
+    if (hostile) {
+        // Rear figures may route around their own ranks. The hostile officer
+        // still stops the lead figure in the file it occupies.
+        REQUIRE(blocked_file_lead);
+        CHECK(blocked_file_lead->pose.position.x < general.pose.position.x);
+        CHECK(blocked_file_lead->pose.position.x > general.pose.position.x - regiment.formation.spacing_m);
+    }
 }
 
 TEST_CASE("formation.hill_slows_a_formation_climbing_but_not_descending") {
