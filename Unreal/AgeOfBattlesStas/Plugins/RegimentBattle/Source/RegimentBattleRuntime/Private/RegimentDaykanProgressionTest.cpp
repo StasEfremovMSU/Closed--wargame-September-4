@@ -280,6 +280,94 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
                 Transit ? Transit->segment : 0, Transit ? Transit->progress_tick : 0, *Company);
         }
     };
+    const auto TraceWestGate = [&]
+    {
+        constexpr size_t ReserveRamIndex = 8;
+        const auto* Ram = World.siege_equipment.size() > ReserveRamIndex &&
+            World.siege_equipment[ReserveRamIndex].kind == SiegeEquipmentKind::Ram
+            ? &World.siege_equipment[ReserveRamIndex] : nullptr;
+        const bool bProbeRam = Ram && Ram->withdrawal_target.has_value();
+        // Use the reserve ram's current hull and next movement increment to probe individual body collisions.
+        constexpr FormationFootprint RamHull{2.28f, 5.14f};
+        Pose From{}, To{};
+        if (bProbeRam)
+        {
+            const auto Target = *Ram->withdrawal_target;
+            From = Ram->pose;
+            To = From;
+            const float Turn = std::remainder(Target.yaw - From.yaw, 2.f * Pi);
+            if (FMath::Abs(Turn) > .001f)
+                To.yaw += FMath::Clamp(Turn, -.1f, .1f);
+            else
+            {
+                const auto Delta = Target.position - From.position;
+                const float Gap = Length(Delta);
+                To = Gap <= .105f ? Target : Pose{From.position + Delta * (.105f / Gap), Target.yaw};
+            }
+            From.position = From.position + Forward(From.yaw) * .41f;
+            To.position = To.position + Forward(To.yaw) * .41f;
+        }
+
+        int32 Occupants = 0, Defenders = 0, DefenderBlocks = 0, OtherBlocks = 0;
+        TArray<const UnitState*> Sample;
+        Sample.Reserve(24);
+        const auto BlocksRam = [&](const UnitState& Unit, const FormationFootprint& Body)
+        {
+            if (!bProbeRam || FMath::Abs(Unit.pose.position.z - Ram->pose.position.z) > .8f ||
+                std::ranges::find(Ram->crew, Unit.id) != Ram->crew.end() ||
+                SweepLimit(From, To, RamHull, Unit.pose, Body) >= .999f)
+                return false;
+            return FMath::Abs(std::remainder(To.yaw - From.yaw, 2.f * Pi)) >= .00001f ||
+                !RectanglesOverlap(From, RamHull, Unit.pose, Body) ||
+                RectanglesOverlap(To, RamHull, Unit.pose, Body);
+        };
+        const auto BodySize = [&](const UnitState& Unit)
+        {
+            if (Unit.platform != BattlePlatform::None)
+                return FormationFootprint{2.f, 2.f};
+            if (Unit.troop == UnitTroop::Mounted)
+                return FormationFootprint{1.f, 1.6f};
+            const auto* Regiment = FindRegiment(World, Unit.regiment);
+            const float Width = Regiment ? 2.f * Regiment->formation.body_radius_m : .55f;
+            return FormationFootprint{Width, Width};
+        };
+        for (const auto& Unit : World.units)
+        {
+            if (!Unit.alive)
+                continue;
+            const auto Point = Unit.pose.position;
+            const bool bInGate = Point.x >= -55.f && Point.x <= -39.f && Point.y >= -24.f && Point.y <= -16.f;
+            const bool bNearRam = bProbeRam && FMath::Abs(Point.x - From.position.x) < 6.f &&
+                FMath::Abs(Point.y - From.position.y) < 6.f;
+            if (!bInGate && !bNearRam)
+                continue;
+            const bool bDefender = UnitTeam(World, Unit) == Fort.defending_team;
+            if (bNearRam && BlocksRam(Unit, BodySize(Unit)))
+                (bDefender ? DefenderBlocks : OtherBlocks) += 1;
+            if (bInGate)
+            {
+                ++Occupants;
+                Defenders += bDefender;
+                if (Sample.Num() < 24)
+                    Sample.Add(&Unit);
+            }
+        }
+        UE_LOG(LogDaykanProgression, Display,
+            TEXT("Daykan west gate tick=%llu occupants=%d defenders=%d sampled=%d ramNextProbe=%d defenderBlocks=%d otherBlocks=%d"),
+            World.tick, Occupants, Defenders, Sample.Num(), int32(bProbeRam), DefenderBlocks, OtherBlocks);
+        for (const auto* Unit : Sample)
+        {
+            const auto Point = Unit->pose.position;
+            const auto Body = BodySize(*Unit);
+            UE_LOG(LogDaykanProgression, Display,
+                TEXT("Daykan west gate unit tick=%llu id=%llu team=%d regiment=%llu pos=(%.2f,%.2f,%.2f) yaw=%.2f ")
+                TEXT("body=%.2fx%.2f ground=%d equipment=%d control=%d bypass=%d descending=%d ramHullBlock=%d"),
+                World.tick, Unit->id.value, UnitTeam(World, *Unit), Unit->regiment.value, Point.x, Point.y, Point.z,
+                Unit->pose.yaw, Body.width_m, Body.depth_m, int32(Point.z < Fort.center.z + 2.f),
+                int32(IsSiegeEquipmentCrew(World, Unit->id)), int32(Unit->control), int32(Unit->bypassing),
+                int32(Unit->fortress_descending), int32(BlocksRam(*Unit, Body)));
+        }
+    };
     auto Report = [&](const TCHAR* Label)
     {
         int32 Attackers = 0, Defenders = 0, Town = 0, Courtyard = 0, InTransit = 0, Routing = 0;
@@ -498,6 +586,8 @@ bool FRegimentDaykanProgressionTest::RunTest(const FString&)
             Report(bInnerJustOpened ? TEXT("citadel opened") : bOuterJustOpened ? TEXT("outer line opened") : TEXT("progress"));
         if (bTraceInfantry && OuterOpened && (bOuterJustOpened || World.tick % 150 == 0))
             TraceInfantry();
+        if (bTraceInfantry && OuterOpened && (bOuterJustOpened || World.tick % 300 == 0))
+            TraceWestGate();
     }
     Report(TEXT("final"));
     AddInfo(Mission.Status(World).ToString());

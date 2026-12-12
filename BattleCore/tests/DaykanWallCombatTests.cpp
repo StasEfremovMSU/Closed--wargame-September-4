@@ -4,6 +4,7 @@
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
 #include "battle/Navigation.h"
@@ -366,6 +367,58 @@ TEST_CASE("fortress.Daykan a full infantry company enters the ward beside the ga
     }
     CHECK(transited);
     CHECK(crossed.size() >= 8);
+}
+
+TEST_CASE("fortress.Daykan a deployed tower feeder uses the open outer gate when its files have room") {
+    auto scenario = DaykanWall({8.f, -11.f, 0.f});
+    constexpr Vec3 post{-60.f, -27.f, 0.f};
+    scenario.regiments.back().speed = 4.f;
+    scenario.regiments.back().pose.position = post;
+    scenario.units.back().pose.position = post;
+    bool blocked = false;
+    SUBCASE("clear gate") {}
+    SUBCASE("defenders fill the gate mouth") {
+        blocked = true;
+        for (const float y : {-21.f, -20.5f, -20.f, -19.5f, -19.f}) {
+            auto defender = scenario.units.front();
+            defender.id = {scenario.units.size() + 1};
+            defender.pose.position = {-50.f, y, 0.f};
+            defender.speed = 0.f;
+            scenario.units.push_back(defender);
+        }
+    }
+
+    auto created = CreateWorld(scenario, 8513);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.siege_equipment.clear();
+    world.siege_towers = {{.pose = {{-54.f, -29.f, 0.f}, 0.f}, .landing = {-50.f, -29.f, 4.8f},
+                           .regiment = {2}, .phase = SiegeTowerPhase::Deployed, .remaining_hits = 5}};
+    const auto gate = FortressOuterGateSegment(world);
+    REQUIRE(DamageSiegeSegment(world, gate, {2}, 100));
+    world.tick = 100;
+    auto &company = *FindRegiment(world, {2});
+    company.order = Order{.id = {world.next_order_id++}, .recipient = company.id, .type = OrderType::MoveTo,
+        .priority = SiegeAssaultPriority, .point = post, .target_regiment = company.id,
+        .status = OrderStatus::Completed, .facing = 0.f};
+    REQUIRE(AssignedToSiegeTower(world, company));
+
+    const FlatNavigationService nav;
+    REQUIRE(Step(world, {}, {}, nav));
+    if (blocked) {
+        CHECK(AssignedToSiegeTower(world, company));
+        CHECK_FALSE(company.fortress_transit);
+        return;
+    }
+    REQUIRE(company.fortress_transit);
+    CHECK(company.fortress_transit->segment == gate);
+    bool through_gate = false;
+    for (unsigned tick = 0; tick < 160 && !through_gate; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        const auto point = FindUnit(world, {2})->pose.position;
+        through_gate = point.x > -49.f && std::abs(point.y + 20.f) < 1.f && point.z == 0.f;
+    }
+    CHECK(through_gate);
 }
 
 TEST_CASE("fortress.Daykan landing infantry descends when the nearest wall enemy is seven sections away") {

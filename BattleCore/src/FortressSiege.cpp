@@ -1756,11 +1756,27 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     for (const auto &regiment : world.regiments)
         if (regiment.fortress_transit && !regiment.units.empty() && IsSiegeAttacker(world, regiment.team))
             occupied_breaches.insert(regiment.fortress_transit->segment);
+    auto outer_ground = outer;
+    outer_ground.z = fort.center.z;
+    const AssaultEntrance outer_entrance{{outer_ground, outer_side.yaw}, breached_outer_gate, true};
+    const bool consider_tower_feeders = fort.castle_town && breached_outer_gate && world.tick % 10 == 0 &&
+        !occupied_breaches.contains(breached_outer_gate);
+    std::set<RegimentId> tower_feeders;
     std::vector<RegimentState *> candidates;
     for (auto &regiment : world.regiments) {
-        if (player_regiments.contains(regiment.id) || ImmuneToSiegeAI(world, regiment) ||
-            AssignedToSiegeTower(world, regiment))
+        if (player_regiments.contains(regiment.id) || ImmuneToSiegeAI(world, regiment))
             continue;
+        if (AssignedToSiegeTower(world, regiment)) {
+            const auto &order = regiment.order;
+            if (!consider_tower_feeders || regiment.melee_engaged || !order || order->status != OrderStatus::Completed ||
+                !order->target_regiment || !AssaultInfantry(world, regiment) || !HasEntrance(fort, regiment, outer_entrance) ||
+                !NearDaykanEntrance(fort, regiment, outer_entrance) ||
+                std::ranges::none_of(world.siege_towers, [&](const SiegeTowerState &tower) {
+                    return tower.phase == SiegeTowerPhase::Deployed && tower.regiment == order->target_regiment;
+                }))
+                continue;
+            tower_feeders.insert(regiment.id);
+        }
         if (IsSiegeAttacker(world, regiment.team)) {
             candidates.push_back(&regiment);
         } else if (regiment.team == fort.defending_team &&
@@ -1851,6 +1867,15 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     });
     for (auto *candidate : candidates) {
         auto &regiment = *candidate;
+        if (tower_feeders.contains(regiment.id)) {
+            // A company waiting behind a deployed tower can use a clear gate.
+            // The passage controller skips figures already using the tower.
+            if (!occupied_breaches.contains(breached_outer_gate) &&
+                (!regiment.siege_assault_release || world.tick >= *regiment.siege_assault_release) &&
+                BeginOuterIngress(world, regiment, breached_outer_gate, outer_side, &daykan_probes))
+                occupied_breaches.insert(breached_outer_gate);
+            continue;
+        }
         const auto authored = std::ranges::lower_bound(world.scenario.regiments, regiment.id, {}, &RegimentSpec::id);
         if (authored == world.scenario.regiments.end() || authored->id != regiment.id)
             continue;
