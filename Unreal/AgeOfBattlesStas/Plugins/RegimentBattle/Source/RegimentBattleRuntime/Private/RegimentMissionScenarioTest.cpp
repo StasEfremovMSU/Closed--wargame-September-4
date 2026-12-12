@@ -131,9 +131,9 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
         return false;
     const auto VanguardId = Vanguard->id;
     const float StartX = Vanguard->pose.position.x;
-    const float NearBank = StartX - 8.f;
     float ClosestX = StartX;
-    for (int32 Tick = 0; Tick < 600 && ClosestX > NearBank; ++Tick)
+    bool bReachedDeck = false;
+    for (int32 Tick = 0; Tick < 600 && !bReachedDeck; ++Tick)
     {
         if (!battle::Step(Created.value, {}, {}, Navigation))
         {
@@ -141,11 +141,18 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
             return false;
         }
         if (const auto* Lead = battle::FindRegiment(Created.value, VanguardId); Lead && !Lead->units.empty())
+        {
             ClosestX = FMath::Min(ClosestX, Lead->pose.position.x);
+            bReachedDeck = std::ranges::any_of(Lead->units, [&](const auto Fighter)
+            {
+                const auto* Unit = battle::FindUnit(Created.value, Fighter);
+                return Unit && Unit->alive && Unit->pose.position.x < 60.f && FMath::Abs(Unit->pose.position.y) < 15.f;
+            });
+        }
     }
     AddInfo(FString::Printf(TEXT("Sinena vanguard X: start %.2f m, closest %.2f m after %llu ticks."),
         StartX, ClosestX, Created.value.tick));
-    TestTrue(TEXT("The Legion's vanguard moves toward the bridge under AI command"), ClosestX <= NearBank);
+    TestTrue(TEXT("The Legion's vanguard reaches the bridge deck under AI command"), bReachedDeck);
     return !HasAnyErrors();
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionScenarioTest, "RegimentBattle.MissionRoster",

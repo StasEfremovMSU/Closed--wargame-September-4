@@ -678,6 +678,12 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
     Scenario.rules.individual_rout = bRegimentTactics;
     Scenario.rules.controlled_arrow_aim = true;
     Scenario.obstacles = battle::MarchTerrainAreas(Terrain, Field);
+    // The full-width pavement carries whole formations abreast. Narrow bridge traffic rules
+    // reserve a crossing for a single regiment, which would let its garrison seal the deck.
+    if (Terrain == battle::MarchTerrain::SinenaBridge)
+        for (auto& Area : Scenario.obstacles)
+            if (Area.feature == battle::TerrainFeature::Bridge)
+                Area.feature = battle::TerrainFeature::Road;
     for (const auto& Area : PaintedTerrain)
         Scenario.obstacles.push_back(Area);
     Scenario.hill = battle::MarchHill(Terrain, Field);
@@ -1614,6 +1620,10 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Task.intent.objective_radius_m = Objective.radius_m;
             Task.authority.may_pursue = bSinenaBridge && !bDefending;
             Task.authority.pursuit_limit_m.reset();
+            // Attack along the bridge up to its southern abutment. The tower detachment
+            // on the approach is outside this objective and beyond the Legion's melee reach.
+            if (Task.authority.may_pursue)
+                Task.authority.pursuit_limit_m = FMath::Abs(Objective.center.x) + battle::SinenaBridgeHalfLength;
         }
     }
     if (Era)
