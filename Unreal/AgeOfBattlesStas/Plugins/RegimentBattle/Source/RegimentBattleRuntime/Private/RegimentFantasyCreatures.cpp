@@ -69,14 +69,17 @@ void Leg(FBuild& Model, M Hide, M Claw, FVector Hip, FVector Knee, FVector Hock,
     }
 }
 
-void DragonWing(FBuild& Model, double Side, M Bone, M Membrane, M Horn)
+void DragonWing(FBuild& Model, double Side, M Bone, M Membrane, M Horn, bool bIce)
 {
-    const FVector Origin(-16, Side * 168, 181);
+    const FVector Shoulder(34, Side * 25, 137);
+    const FVector BindOrigin(-16, Side * 168, 181);
     const FVector Size(205, Side * 305, 24);
-    const FTransform Wing(FRotator(0, 0, -Side * 17), Origin, Size);
+    const FRotator Fold(0, 0, bIce ? -Side * 37. : 0.);
+    const FVector Origin = Shoulder + Fold.RotateVector(BindOrigin - Shoulder);
+    const FTransform Wing(FRotator(0, 0, -Side * 17) + Fold, Origin, Size);
     const FVector Wrist = Wing.TransformPosition({.5, -.11, 0});
-    const FVector Elbow(5, Side * 63, 154);
-    Link(Model, P::Ellipsoid, Bone, {34, Side * 25, 137}, Elbow, 28, 29);
+    const FVector Elbow = Shoulder + Fold.RotateVector(FVector(5, Side * 63, 154) - Shoulder);
+    Link(Model, P::Ellipsoid, Bone, Shoulder, Elbow, 28, 29);
     Model.Current = Side < 0. ? Part::LeftWingTip : Part::RightWingTip;
     Piece(Model, P::BatMembrane, Membrane, Origin, Size, Wing.Rotator());
     Link(Model, P::Frustum, Bone, Wrist, Elbow, 16, 16);
@@ -113,7 +116,7 @@ void Dragon(FBuild& Model, bool bIce)
     for (double S : {-1.,1.})
     {
         Model.Current = S < 0 ? Part::LeftWing : Part::RightWing;
-        DragonWing(Model, S, Ridge, Wing, Horn);
+        DragonWing(Model, S, Ridge, Wing, Horn, bIce);
         Model.Current = S < 0 ? Part::LeftForeleg : Part::RightForeleg;
         Leg(Model, Hide, Horn, {54,26*S,118}, {35,45*S,67}, {63,46*S,21}, {69,46*S,8}, 28);
         Model.Current = S < 0 ? Part::LeftHindleg : Part::RightHindleg;
@@ -542,7 +545,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     {
         const double Aim = 13. * Brace - 16. * Lunge - 12. * Release + 7. * Recoil + 13. * Charge;
         auto Neck = RotateAround(FVector(92, 0, 242),
-            FRotator(Aim - 2. * Step + 3. * Climb - 16. * Flight + 1.8 * FMath::Sin(.43 * Phase) * (1. - Flight), 3. * FMath::Sin(Phase - .45) * Flight, -Bank * .35));
+            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 1.8 * FMath::Sin(.43 * Phase) * (1. - Flight), 3. * FMath::Sin(Phase - .45) * Flight, -Bank * .35));
         Neck.AddToTranslation(FVector(-13. * Brace + 18. * Lunge + 19. * Release - 13. * Recoil, 0., 0.));
         if (Section == Part::Neck)
             return Neck * Body;
@@ -570,10 +573,33 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     {
         const bool bFore = Section == Part::LeftForeleg || Section == Part::RightForeleg;
         const FVector Pivot = bFore ? FVector(108, Side * 52, 236) : FVector(-130, Side * 44, 226);
-        const double Stride = (bFore ? 1. : -1.) * Side * Walk * FMath::Sin(Phase - (bFore ? 0. : .25));
+        const double StepPhase = Phase - (bFore ? 0. : .25);
+        const double Direction = (bFore ? 1. : -1.) * Side;
+        const double Stride = Direction * Walk * FMath::Sin(StepPhase);
         const double Tuck = Flight * ((bFore ? -39. : -48.) + 5. * FMath::Sin(Phase - 1.2));
-        return RotateAround(Pivot, FRotator(18. * Stride + Tuck - (bFore ? 34. : 14.) * Climb +
+        auto Leg = RotateAround(Pivot, FRotator(18. * Stride + Tuck - (bFore ? 34. : 14.) * Climb +
             (bFore ? 26. * Lunge : -7. * Brace), 0., Side * (6. * Flight - 7. * Climb))) * Body;
+
+        const double Ground = 1. - FMath::SmoothStep(0., .34, Flight);
+        if (Ground > 0.)
+        {
+            // The plane through the lowest authored heel and toes surrounds each foot.
+            // Shortening the limb about its joint raises that plane without sliding the shoulder.
+            const double Heel = bFore ? 131. : -165.;
+            const double Toe = bFore ? 241. : -55.;
+            const double Inner = bFore ? 52. : 54.;
+            const double Outer = bFore ? 137. : 140.;
+            const double Floor = FMath::Min(
+                FMath::Min(Leg.TransformPosition({Heel, Side * Inner, 0.}).Z, Leg.TransformPosition({Toe, Side * Inner, 0.}).Z),
+                FMath::Min(Leg.TransformPosition({Heel, Side * Outer, 0.}).Z, Leg.TransformPosition({Toe, Side * Outer, 0.}).Z));
+            const double Lift = 15. * Walk * FMath::Square(FMath::Max(0., Direction * FMath::Cos(StepPhase)));
+            const double VerticalReach = Pivot.Z * Leg.GetRotation().GetAxisZ().Z;
+            const double Flex = Ground * (Floor - Lift) / VerticalReach;
+            const FVector Joint = Leg.TransformPosition(Pivot);
+            Leg.SetScale3D(FVector(1., 1., 1. + Flex));
+            Leg.AddToTranslation(Joint - Leg.TransformPosition(Pivot));
+        }
+        return Leg;
     }
     default:
         return Body;

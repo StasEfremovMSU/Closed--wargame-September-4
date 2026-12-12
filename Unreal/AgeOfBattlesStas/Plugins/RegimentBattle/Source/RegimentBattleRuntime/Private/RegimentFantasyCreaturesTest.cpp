@@ -92,6 +92,40 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIceDragonGroundContactTest, "RegimentBattle.Presentation.IceDragonGroundContact",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentIceDragonGroundContactTest::RunTest(const FString&)
+{
+    constexpr auto Frost = ERegimentFantasyCreature::IceDragon;
+    using Part = ERegimentCreaturePart;
+    const auto CheckFoot = [&](Part Section, FVector Heel, FVector Toe)
+    {
+        double GroundClearance = 0.;
+        double SwingClearance = 0.;
+        for (int32 Sample = 0; Sample < 32; ++Sample)
+        {
+            FRegimentCreatureMotion Motion{.Phase = Sample * (2. * UE_DOUBLE_PI / 32.), .Walk = 1.};
+            const auto Ground = RegimentCreaturePartPose(Frost, Section, Motion);
+            const double Height = FMath::Min(Ground.TransformPosition(Heel).Z, Ground.TransformPosition(Toe).Z);
+            GroundClearance = FMath::Min(GroundClearance, Height);
+            SwingClearance = FMath::Max(SwingClearance, Height);
+            Motion.Flight = .001;
+            const auto Transition = RegimentCreaturePartPose(Frost, Section, Motion);
+            TestTrue(TEXT("A claw blends continuously out of the grounded pose when taking off"),
+                FVector::Dist(Ground.TransformPosition(Toe), Transition.TransformPosition(Toe)) < 2.);
+        }
+        TestTrue(FString::Printf(TEXT("Authored claw %d clears the ground throughout a stride (lowest %.1f cm)"),
+            int32(Section), GroundClearance), GroundClearance > -1.);
+        TestTrue(TEXT("The moving claw lifts visibly during its return swing"), SwingClearance > 6.);
+    };
+    CheckFoot(Part::RightForeleg, FVector(132, 92, 0), FVector(240.2, 110, 0));
+    CheckFoot(Part::LeftForeleg, FVector(132, -92, 0), FVector(240.2, -110, 0));
+    CheckFoot(Part::RightHindleg, FVector(-165, 94, 0), FVector(-55, 111, 0));
+    CheckFoot(Part::LeftHindleg, FVector(-165, -94, 0), FVector(-55, -111, 0));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonAttackPoseTest, "RegimentBattle.Presentation.DragonAttackPose",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
