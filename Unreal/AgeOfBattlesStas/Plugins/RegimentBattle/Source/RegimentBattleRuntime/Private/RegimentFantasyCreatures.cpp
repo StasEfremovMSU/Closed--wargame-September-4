@@ -712,7 +712,7 @@ FRegimentAncientFigure BuildRegimentFallenCreature(C Creature)
         else if (Section == Part::LeftWing || Section == Part::RightWing ||
             Section == Part::LeftWingTip || Section == Part::RightWingTip)
         {
-            Turn = FRotator(0,Side*22,Side*19).Quaternion();
+            Turn = FRotator(0, Side * 22, Side * (Creature == C::IceDragon ? 56. : 19.)).Quaternion();
             Pivot = FVector(34,Side*25,137) * 2.;
         }
         if (!bDragon)

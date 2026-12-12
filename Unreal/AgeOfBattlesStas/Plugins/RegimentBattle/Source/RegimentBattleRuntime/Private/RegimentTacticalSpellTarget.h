@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include "Containers/Array.h"
 #include "Math/Box.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/Optional.h"
@@ -82,11 +83,20 @@ const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World
     const auto GroundDistance = Ground ? FVector::Dist(Origin, *Ground) : std::numeric_limits<double>::max();
     double Closest = GroundDistance;
     const battle::UnitState* Picked = nullptr;
+    FBox FrontBounds(ForceInit);
+    struct FDragonHit
+    {
+        const battle::UnitState* Unit;
+        FBox Bounds;
+        double Reach;
+    };
+    TArray<FDragonHit, TInlineAllocator<8>> DragonHits;
     RegimentSpellTargets::ForEachFigure(World, Spell, Profile->target, [&](const battle::UnitState& Unit, bool)
     {
         FBox Body(ForceInit);
         if (!Unit.alive && LocateCorpseBounds)
             Body = LocateCorpseBounds(Unit);
+        const bool bDragonCorpse = Body.IsValid && !Unit.alive && Unit.dragon_body_wound_limit;
         if (!Body.IsValid)
         {
             const auto Feet = Locate(Unit.pose.position);
@@ -98,11 +108,7 @@ const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World
         }
         if (Body.IsInsideOrOn(Origin))
             return;
-        // The box intersection reports its fraction as a float, even for double-precision rays.
-        constexpr double DepthTolerance = .01;
-        const bool bCompareDragonCorpses = Picked && !Picked->alive && Picked->dragon_body_wound_limit &&
-            !Unit.alive && Unit.dragon_body_wound_limit;
-        const double HitLimit = bCompareDragonCorpses ? FMath::Min(GroundDistance, Closest + DepthTolerance) : Closest;
+        const double HitLimit = bDragonCorpse ? GroundDistance : Closest;
         const double Reach = FMath::Min(HitLimit, FVector::Dist(Origin, Body.GetCenter()) + Body.GetExtent().Size());
         FVector Hit, Normal;
         float Fraction = 0.f;
@@ -112,17 +118,46 @@ const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World
         const double Depth = Fraction * Reach;
         if (Depth >= GroundDistance)
             return;
-        const bool bEqualDragonDepth = bCompareDragonCorpses && FMath::IsNearlyEqual(Depth, Closest, DepthTolerance);
-        const bool bPreferred = bEqualDragonDepth
-            ? FVector::DistSquared2D(Hit, Locate(Unit.pose.position)) <
-                FVector::DistSquared2D(Hit, Locate(Picked->pose.position))
-            : Depth < Closest;
-        if (bPreferred)
+        if (bDragonCorpse)
+            DragonHits.Add(FDragonHit{&Unit, Body, Reach});
+        if (Depth < Closest)
         {
             Closest = Depth;
             Picked = &Unit;
+            FrontBounds = Body;
         }
     });
+    if (!Picked || Picked->alive || !Picked->dragon_body_wound_limit || DragonHits.Num() < 2)
+        return Picked;
+
+    // Where the ray crosses the same volume for two corpses, a raised wing
+    // should not steal a click closer to the other dragon's torso.
+    const auto AnchorDistanceSquared = [&](const battle::UnitState& Unit)
+    {
+        constexpr double FallenTorsoHeight = 100.;
+        const FVector Offset = Locate(Unit.pose.position) + FVector::UpVector * FallenTorsoHeight - Origin;
+        const double AlongRay = FMath::Clamp(FVector::DotProduct(Offset, Direction), 0., GroundDistance);
+        return (Offset - Direction * AlongRay).SizeSquared();
+    };
+    const battle::UnitState* Front = Picked;
+    double NearestAnchor = AnchorDistanceSquared(*Front);
+    for (const auto& Corpse : DragonHits)
+    {
+        if (Corpse.Unit == Front || !FrontBounds.Intersect(Corpse.Bounds))
+            continue;
+        const FBox Shared(FrontBounds.Min.ComponentMax(Corpse.Bounds.Min), FrontBounds.Max.ComponentMin(Corpse.Bounds.Max));
+        FVector Hit, Normal;
+        float Fraction = 0.f;
+        if (!FMath::LineExtentBoxIntersection(Shared, Origin, Origin + Direction * Corpse.Reach,
+            FVector::ZeroVector, Hit, Normal, Fraction))
+            continue;
+        const double Anchor = AnchorDistanceSquared(*Corpse.Unit);
+        if (Anchor < NearestAnchor)
+        {
+            NearestAnchor = Anchor;
+            Picked = Corpse.Unit;
+        }
+    }
     return Picked;
 }
 
