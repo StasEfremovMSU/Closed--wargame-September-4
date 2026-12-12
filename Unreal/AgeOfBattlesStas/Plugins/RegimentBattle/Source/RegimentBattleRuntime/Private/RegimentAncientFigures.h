@@ -22,7 +22,7 @@ enum class ERegimentEraShield : uint8;
 enum class ERegimentAncientPrimitive : uint8
 {
     Block, BeveledBlock, Ellipsoid, Disc, Taper, Frustum, Ring, BatMembrane,
-    ElfFace, ElfHair, ElfTunic, ElfSkirt, ElfCuirass, ElfHelm, ElfCrest, ElfPanel, ElfCape, ElfBow, ElfLeafShield,
+    ElfHair = 9, ElfTunic, ElfSkirt, ElfCuirass, ElfHelm, ElfCrest, ElfPanel, ElfCape, ElfBow, ElfLeafShield,
     ElfBlade
 };
 enum class ERegimentAncientMaterial : uint8

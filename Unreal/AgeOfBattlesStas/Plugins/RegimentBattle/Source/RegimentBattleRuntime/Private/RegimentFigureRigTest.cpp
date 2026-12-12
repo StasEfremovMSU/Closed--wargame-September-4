@@ -5,6 +5,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentFallenPresentation.h"
 #include "RegimentFieldGunFigure.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureEquipment.h"
@@ -971,16 +972,38 @@ bool FRegimentElvenDressAnchorsTest::RunTest(const FString&)
         const auto Near = BuildRegimentHistoricalDress(Style);
         const auto Head = RegimentHistoricalDressSegment(Near, A::Head);
         const auto Far = BuildRegimentHistoricalProxy(Style);
-        TestTrue(TEXT("The authored head replaces the stock head"), RegimentHistoricalHasCustomFace(Style));
-        TestTrue(TEXT("An open face and the base of its neck stay on the head anchor"), Head.Parts.ContainsByPredicate(
+        TestFalse(TEXT("The near rig uses the shared costume face"), RegimentHistoricalHasCustomFace(Style));
+        TestFalse(TEXT("Elven headwear leaves the shared face exposed"),
+            RegimentHeadgearCoversFace(Style, ERegimentEraVisual::Classic));
+        TestFalse(TEXT("The headwear has no separate skin geometry except pointed ears"), Head.Parts.ContainsByPredicate(
             [](const FRegimentAncientPart& Piece)
             {
-                return Piece.Material == M::Skin && Piece.Transform.GetLocation().Z < 134.;
-            }) && Head.Parts.ContainsByPredicate([](const FRegimentAncientPart& Piece)
-            {
-                return Piece.Material == M::Skin && Piece.Transform.GetLocation().Z > 140. &&
-                    Piece.Transform.GetScale3D().Z > 22.;
+                return Piece.Material == M::Skin && Piece.Feature != F::Ear;
             }));
+        const bool bMounted = Style == S::ElfRider || Style == S::ElfBowRider;
+        const FVector RiderOffset = bMounted
+            ? FVector(RegimentHistoricalRiderTack(Style).Seat.X, 0, RegimentHistoricalSeatOffset(Style))
+            : FVector::ZeroVector;
+        const auto Fallen = BuildRegimentFallenBody(Style);
+        const auto HasClassicProxyFace = [](const FRegimentAncientFigure& Model, M Skin, const FVector& Offset)
+        {
+            int32 Heads = 0;
+            int32 Necks = 0;
+            for (const auto& Piece : Model.Parts)
+            {
+                if (Piece.Material != Skin || Piece.Primitive != ERegimentAncientPrimitive::BeveledBlock)
+                    continue;
+                const FVector At = Piece.Transform.GetLocation() - Offset;
+                const FVector Size = Piece.Transform.GetScale3D();
+                Heads += At.Equals({2, 0, 144}, .01) && Size.Equals({27, 26, 27}, .01);
+                Necks += At.Equals({0, 0, 123}, .01) && Size.Equals({24, 23, 30}, .01);
+            }
+            return Heads == 1 && Necks == 1;
+        };
+        TestTrue(TEXT("The proxy contains one classic head and neck at rider height when mounted"),
+            HasClassicProxyFace(Far, M::Skin, RiderOffset));
+        TestTrue(TEXT("The dismounted fallen figure keeps one classic head and neck with tintable skin"),
+            HasClassicProxyFace(Fallen, M::Hide, FVector::ZeroVector));
         const bool bFootArcher = Style == S::ElfBow || Style == S::ElfVeteranBow;
         if (bFootArcher)
         {

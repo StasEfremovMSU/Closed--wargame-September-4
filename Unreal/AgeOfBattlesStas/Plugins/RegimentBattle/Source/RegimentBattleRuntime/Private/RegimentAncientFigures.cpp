@@ -711,7 +711,7 @@ FAncientPrimitiveMesh Primitive(P Shape, bool bSimplified)
         return ElfLeafShieldPrimitive(bSimplified);
     if (Shape == P::ElfBlade)
         return ElfBladePrimitive(bSimplified);
-    if (Shape >= P::ElfFace && Shape <= P::ElfBow)
+    if (Shape >= P::ElfHair && Shape <= P::ElfBow)
         return ElvenPrimitive(Shape, bSimplified);
     FAncientPrimitiveMesh Result;
     if (Shape == P::BatMembrane)
@@ -2832,7 +2832,7 @@ bool RegimentHistoricalHasCustomFace(ERegimentHistoricalFigure Dress)
     if (!IsFantasyFigure(Dress))
         return false;
     const auto Army = FantasyFigureArmy(Dress);
-    return Army == S::GraveSword || Army == S::OrcSword || Army == S::ElfSword || IsMercenaryOrCrew(Dress);
+    return Army == S::GraveSword || Army == S::OrcSword || Dress == S::ElfSorceress || IsMercenaryOrCrew(Dress);
 }
 
 bool RegimentOrcSkinFigure(ERegimentHistoricalFigure Style)
@@ -3986,7 +3986,7 @@ UStaticMesh* MakeRegimentAncientMesh(UObject& Owner, const FRegimentAncientFigur
                 Positions[Vertex] = FVector3f(Part.Transform.TransformPosition(Point));
                 Vertices.Add(Vertex);
             }
-            const bool bSmooth = Part.Primitive == P::ElfFace || Part.Primitive == P::ElfHair ||
+            const bool bSmooth = Part.Primitive == P::ElfHair ||
                 (Part.Primitive == P::ElfCuirass && Part.Material == M::ElfGold);
             TArray<FVector> SmoothNormals;
             if (bSmooth)

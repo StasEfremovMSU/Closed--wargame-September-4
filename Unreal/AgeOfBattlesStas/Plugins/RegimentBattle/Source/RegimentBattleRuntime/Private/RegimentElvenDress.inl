@@ -38,50 +38,6 @@ FAncientPrimitiveMesh ElfLoft(const FElfLoftRow (&Rows)[N], int32 Sides, int32 R
     return Mesh;
 }
 
-FAncientPrimitiveMesh ElfFaceMesh(bool bProxy)
-{
-    // Five front profile points trace the midline, nose wing, eye, cheek and temple.
-    // The remaining contour runs around the ear and into the back of the skull.
-    struct FRow
-    {
-        double Z, Width, Back;
-        double Front[5];
-    };
-    constexpr FRow Rows[] = {
-        {133.5,  6.6, -8.0, { 8.4,  8.1,  6.1,  3.3,  1.0}},
-        {136.4,  9.0, -9.0, {11.8, 11.1,  9.1,  5.9,  1.4}},
-        {140.1, 10.1,-11.2, {11.5, 11.4,  9.9,  7.3,  1.8}},
-        {142.4, 10.8,-12.1, {12.1, 11.7, 10.5,  8.1,  2.2}},
-        {145.2, 11.9,-12.7, {15.4, 13.1, 10.8,  8.9,  2.7}},
-        {147.1, 12.2,-13.6, {15.1, 12.3, 11.0,  9.4,  3.3}},
-        {150.0, 12.0,-14.0, {14.0, 11.8, 10.7,  9.1,  3.25}},
-        {152.7, 11.7,-14.3, {12.8, 12.1, 11.4,  9.3,  3.3}},
-        {156.6, 11.4,-14.4, {11.8, 11.6, 10.5,  8.7,  3.5}},
-        {160.7, 10.3,-13.2, { 8.9,  8.7,  7.8,  6.0,  2.5}},
-        {163.5,  6.8,-10.3, { 3.5,  3.4,  3.0,  2.3,  0.6}}
-    };
-    constexpr double Across[] = {0., .20, .47, .72, .90, 1., .86, .54, 0.};
-    const int32 Step = bProxy ? 2 : 1;
-    const int32 RingSize = 16 / Step;
-    FAncientPrimitiveMesh Mesh;
-    for (int32 Row = 0; Row < UE_ARRAY_COUNT(Rows); Row += Step)
-    {
-        const auto& Profile = Rows[Row];
-        for (int32 Space = 0; Space < 16; Space += Step)
-        {
-            const int32 Index = FMath::Min(Space, 16 - Space);
-            const double Side = Space < 8 ? 1. : -1.;
-            const double X = Index < 5 ? Profile.Front[Index] : Profile.Back * ((Index - 4.) / 4.);
-            Mesh.Points.Emplace(X / 34., Profile.Width * Across[Index] * Side / 26., (Profile.Z - 148.5) / 31.);
-        }
-        const int32 Last = Mesh.Points.Num() - RingSize;
-        if (Last > 0)
-            Mesh.JoinRings(Last - RingSize, Last, RingSize);
-    }
-    CapElfLoft(Mesh, RingSize);
-    return Mesh;
-}
-
 const FVector ElfBowProfile[] = {{0, 0, 0}, {0, 0, 11}, {-1.0, 0, 24}, {-3.6, 0, 37},
     {-8.6, 0, 48}, {-16.2, 0, 57}, {-21.0, 0, 63}, {-22.4, 0, 67}, {-20.4, 0, 72}};
 
@@ -89,8 +45,6 @@ FAncientPrimitiveMesh ElvenPrimitive(P Shape, bool bProxy)
 {
     switch (Shape)
     {
-    case P::ElfFace:
-        return ElfFaceMesh(bProxy);
     case P::ElfHair:
     case P::ElfHelm:
     {
@@ -262,11 +216,13 @@ FRegimentAncientFigure BuildElvenDress(FantasyFigure Style, bool bProxy)
     const auto Add = [&](P Shape, M Surface, FVector At, FVector Size, A Anchor = A::Torso,
                          FRotator Rotation = FRotator::ZeroRotator, F Feature = F::None)
     {
-        if (Anchor == A::Head && Shape != P::Frustum)
+        if (Anchor == A::Head)
         {
             const FVector EyeLine(0, 0, 149.7);
-            const FVector Proportion(.92, .92, .86);
+            const FVector Proportion(1.0, 1.04, .86);
             At = EyeLine + (At - EyeLine) * Proportion;
+            if (Shape == P::ElfHelm || Shape == P::ElfHair)
+                At.X += 1.5;
             Size *= Proportion;
         }
         Part(Model, Shape, Surface, At, Size, Rotation, Feature);
@@ -279,8 +235,6 @@ FRegimentAncientFigure BuildElvenDress(FantasyFigure Style, bool bProxy)
             FRotationMatrix::MakeFromZ(To - From).Rotator(), Feature);
     };
 
-    Add(P::ElfFace, M::Skin, {0, 0, 148.5}, {34, 26, 31}, A::Head);
-    Add(P::Frustum, M::Skin, {-3, 0, 130.4}, {19.5, 18, 19.5}, A::Head, FRotator(-7, 0, 0));
     if (bFootArcher)
     {
         Add(P::ElfHair, M::Leather, {-1.6, 0, 152.8}, {34.5, 27.1, 31.7}, A::Head, FRotator(0, 0, -4));
@@ -289,8 +243,8 @@ FRegimentAncientFigure BuildElvenDress(FantasyFigure Style, bool bProxy)
             Add(P::Ellipsoid, M::Hide, {-15.7, 1, 136.5}, {8, 11, 2.8}, A::Head);
         for (const double Side : {-1., 1.})
         {
-            Add(P::ElfCrest, M::Skin, {-2.8, Side * 12.45, 145.4}, {9.0, 4.2, 9.7}, A::Head,
-                FRotator(-3, 0, Side * -17), F::Ear);
+            Add(P::ElfCrest, M::Skin, {-1.6, Side * 13.7, 149.3}, {8.3, 4.0, 8.3}, A::Head,
+                FRotator(-3, 0, Side * 12), F::Ear);
         }
     }
     else
@@ -330,22 +284,6 @@ FRegimentAncientFigure BuildElvenDress(FantasyFigure Style, bool bProxy)
                         FRotator(-12, Side * 6, Side * -12));
             }
         }
-    }
-
-    if (!bProxy)
-    {
-        for (const double Side : {-1., 1.})
-        {
-            // White is tucked into the upper lid; the cheek and brow are part of the continuous face.
-            const FRotator EyeAngle(0, Side * 23, Side * 4);
-            Add(P::Ellipsoid, M::Leather, {10.93, Side * 5.7, 150.02}, {.91, 5.4, 1.76}, A::Head, EyeAngle);
-            Add(P::Ellipsoid, M::Ivory, {11.26, Side * 5.65, 149.99}, {.53, 4.22, 1.23}, A::Head, EyeAngle);
-            Add(P::Ellipsoid, M::Dark, {11.56, Side * 5.29, 150.01}, {.41, 2.12, 1.43}, A::Head);
-            Add(P::Ellipsoid, M::Leather, {11.4, Side * 5.69, 151.95}, {.94, 6.25, 1.02}, A::Head,
-                FRotator(0, Side * 25., Side * -3.));
-        }
-        Add(P::Ellipsoid, M::Hide, {11.88, 0, 141.6}, {.56, 6.4, .94}, A::Head);
-        Add(P::Ellipsoid, M::Leather, {12.05, 0, 141.73}, {.32, 5.05, .34}, A::Head);
     }
 
     Add(P::ElfTunic, Tunic, {0, 0, 103.4}, {45, 52, 53});
