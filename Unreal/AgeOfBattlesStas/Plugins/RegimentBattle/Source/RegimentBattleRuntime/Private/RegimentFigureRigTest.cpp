@@ -71,6 +71,41 @@ bool FRegimentStandingFigureTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcChiefAxeGripTest, "RegimentBattle.Graphics.OrcChiefAxeGrips",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrcChiefAxeGripTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Captain.Mercenary_Captain"));
+    if (!TestNotNull(TEXT("The chief's rig loads"), Mesh))
+        return false;
+    const auto& Skeleton = Mesh->GetRefSkeleton();
+    const FRegimentFigureRig Rig(Skeleton);
+    if (!TestTrue(TEXT("The chief's rig is valid"), Rig.IsValid()))
+        return false;
+    FRegimentFigureMotion Motion;
+    Motion.bOrcGait = true;
+    Motion.StrikeWeapon = ERegimentStrikeWeapon::Blade;
+    TArray<FTransform> Pose;
+    FRegimentFigureAnchors Anchors;
+    for (const float Phase : {0.f, .2f, .5f, .8f})
+    {
+        Motion.GaitWeight = Phase;
+        Motion.StridePhase = 4.f * Phase;
+        Motion.AttackPhase = Phase;
+        const auto Right = Rig.Evaluate(Motion, Pose, &Anchors);
+        const auto Left = Rig.LeftAxeGrip(Anchors);
+        FTransform Palm = FTransform::Identity;
+        for (int32 Bone = Skeleton.FindBoneIndex(TEXT("hand_L")); Bone != INDEX_NONE;
+            Bone = Skeleton.GetParentIndex(Bone))
+            Palm *= Pose[Bone];
+        TestTrue(TEXT("The offhand axe follows the animated left palm"), Left.GetLocation().Equals(Palm.GetLocation(), .01));
+        TestFalse(TEXT("The axes stay in separate hands"), Left.GetLocation().Equals(Right.GetLocation(), 5.));
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandingInstanceTest, "RegimentBattle.Graphics.StandingFigureInstances",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

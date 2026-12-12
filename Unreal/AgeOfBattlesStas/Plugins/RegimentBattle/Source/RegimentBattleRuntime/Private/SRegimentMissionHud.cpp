@@ -1754,9 +1754,44 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeFactionTab()
                     }), true)
             ];
         }
+        const auto CommanderChoices = SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(4.f, 4.f));
+        const FText CommanderNames[] = {LOCTEXT("OrcWarchiefChoice", "Вождь с двумя топорами"),
+            LOCTEXT("MountedOrcCommanderChoice", "Конный военачальник")};
+        const FText CommanderHelp[] = {LOCTEXT("OrcWarchiefChoiceHelp", "Пеший герой с большим запасом здоровья."),
+            LOCTEXT("MountedOrcCommanderChoiceHelp", "Конный командующий со штабом.")};
+        for (bool bMounted : {false, true})
+            CommanderChoices->AddSlot()
+            [
+                MakeControl(CommanderNames[bMounted], CommanderHelp[bMounted], 185.f, 31.f,
+                    TAttribute<FSlateColor>::CreateLambda([this, Index, bMounted]
+                    {
+                        return FSlateColor(Draft.Era.UsesMountedOrcCommander(Index) == bMounted ? SelectedTint : ControlTint);
+                    }),
+                    FOnClicked::CreateLambda([this, Index, bMounted]
+                    {
+                        Draft.Era.SetMountedOrcCommander(Index, bMounted);
+                        ClearPresetNotice();
+                        return FReply::Handled();
+                    }), true)
+            ];
         return SNew(SVerticalBox)
             + SVerticalBox::Slot().AutoHeight()
             [FactionPicker(Index == 0, Heading, Color)]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
+            [
+                SNew(SVerticalBox)
+                .IsEnabled_Lambda([this] { return !Draft.IsReadOnly(); })
+                .Visibility_Lambda([this, Index]
+                {
+                    const auto& Faction = Index == 0 ? Draft.Era.BlueFaction : Draft.Era.OrangeFaction;
+                    return Draft.Era.Id == MagicalMedievalEraId && Faction == TEXT("orcs")
+                        ? EVisibility::Visible : EVisibility::Collapsed;
+                })
+                + SVerticalBox::Slot().AutoHeight()
+                [MakeText(LOCTEXT("OrcCommanderChoice", "Командующий орков"), 15, FSlateColor(Muted), true)]
+                + SVerticalBox::Slot().AutoHeight()
+                [CommanderChoices]
+            ]
             + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
             [
                 SNew(SVerticalBox)

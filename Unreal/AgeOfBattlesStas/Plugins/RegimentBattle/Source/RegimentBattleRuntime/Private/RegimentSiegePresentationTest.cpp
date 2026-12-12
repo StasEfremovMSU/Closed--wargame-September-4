@@ -13,8 +13,76 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
+#include "battle/Magic.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeTowerRopeTest, "RegimentBattle.Eras.SiegeTowerRopes",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSiegeTowerRopeTest::RunTest(const FString&)
+{
+    using namespace battle;
+    using namespace RegimentSiegePresentation;
+    const FTransform Body(FRotator(0., 34., 0.), FVector(470., 230., -85.), FVector(114., 114., 151.));
+    const auto Bridge = [&](SiegeTowerPhase Phase, double Ticks)
+    {
+        return TowerBridgePose(Body, Phase, Ticks);
+    };
+    const auto Raised = Bridge(SiegeTowerPhase::Advancing, 0.);
+    const auto Middle = Bridge(SiegeTowerPhase::Lowering, .5 * SiegeTowerLowerTicks);
+    const auto Lowered = Bridge(SiegeTowerPhase::Deployed, 0.);
+    for (const double Side : {-1., 1.})
+    {
+        const auto RaisedLine = TowerRopePose(Body, Raised, Side);
+        const auto MiddleLine = TowerRopePose(Body, Middle, Side);
+        const auto LoweredLine = TowerRopePose(Body, Lowered, Side);
+        const auto End = [](const FTransform& Line, double Z) { return Line.TransformPosition({0., 0., Z}); };
+        TestTrue(TEXT("The upper fairlead moves with the tower, and stays fixed as its bridge turns"),
+            End(RaisedLine, -50.).Equals(End(MiddleLine, -50.), .01) &&
+            End(RaisedLine, -50.).Equals(End(LoweredLine, -50.), .01));
+        TestTrue(TEXT("The lower attachment follows the offset on the moving deck"),
+            End(MiddleLine, 50.).Equals(Middle.TransformPosition({Side * 1.41, 3.14, .02}), .01) &&
+            End(LoweredLine, 50.).Equals(Lowered.TransformPosition({Side * 1.41, 3.14, .02}), .01));
+        TestTrue(TEXT("Both strands pay out as the bridge lowers"),
+            RaisedLine.GetScale3D().Z < MiddleLine.GetScale3D().Z &&
+            MiddleLine.GetScale3D().Z < LoweredLine.GetScale3D().Z);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCoveredTowerMageTest, "RegimentBattle.Eras.CoveredTowerMage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCoveredTowerMageTest::RunTest(const FString&)
+{
+    using namespace battle;
+    using namespace RegimentSiegePresentation;
+    World WorldState;
+    WorldState.scenario.fortress = MarchFortressLayout(MarchField{360, 260}, MarchTerrain::EasternDaykan);
+    const auto& Fort = *WorldState.scenario.fortress;
+    auto& Mage = WorldState.units.emplace_back();
+    Mage.id = {1};
+    Mage.alive = true;
+    Mage.pose.position = MarchFortressTowers(Fort)[1];
+    Mage.pose.position.z += MarchFortressTowerWalkHeight(Fort);
+    auto& Officer = WorldState.officers.emplace_back();
+    Officer.unit = Mage.id;
+    Officer.magic_school = MagicSchool::Fire;
+    WorldState.controlled = Mage.id;
+    TestEqual(TEXT("Selecting the gallery mage opens the correct corner canopy"), SelectedMageTower(&WorldState), 1);
+    Mage.pose.position.z -= 1.;
+    TestEqual(TEXT("A mage below the gallery keeps its canopy"), SelectedMageTower(&WorldState), INDEX_NONE);
+    Mage.pose.position.z += 1.;
+    Officer.magic_school = MagicSchool::None;
+    TestEqual(TEXT("Selecting a nonmagical officer leaves the canopy visible"), SelectedMageTower(&WorldState), INDEX_NONE);
+    Officer.magic_school = MagicSchool::Fire;
+    WorldState.controlled = {};
+    TestEqual(TEXT("Selecting the mage's marker opens the canopy without possession"),
+        SelectedMageTower(&WorldState, Mage.id), 1);
+    TestEqual(TEXT("Deselecting the mage closes the canopy on the same tick"), SelectedMageTower(&WorldState), INDEX_NONE);
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSiegeEquipmentPoseTest, "RegimentBattle.Eras.SiegeEquipmentPose",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

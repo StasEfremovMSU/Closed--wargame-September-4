@@ -539,6 +539,9 @@ bool ReadVersionTwoFields(const FJsonObject& Root, FMissionPreset& Preset, FStri
     return true;
 }
 
+constexpr const TCHAR* MountedOrcCommanderKeys[] = {
+    TEXT("blue_mounted_orc_commander"), TEXT("orange_mounted_orc_commander")
+};
 constexpr const TCHAR* TimeRingIds[] = {TEXT("none"), TEXT("power"), TEXT("range"), TEXT("area")};
 
 bool ReadTimeLoadout(const FJsonObject& Era, const TCHAR* Key, FMissionTimeLoadout& Loadout)
@@ -572,6 +575,14 @@ bool ReadEraSelection(const FJsonObject& Root, FMissionEraSelection& Selection)
     {
         return Object.HasTypedField<EJson::String>(Key) && Object.TryGetStringField(Key, Id) && !Id.IsEmpty();
     };
+    for (int32 Team = 0; Team < UE_ARRAY_COUNT(MountedOrcCommanderKeys); ++Team)
+    {
+        const TCHAR* Key = MountedOrcCommanderKeys[Team];
+        bool bMounted = false;
+        if (Object.HasField(Key) && !Object.TryGetBoolField(Key, bMounted))
+            return false;
+        Selection.SetMountedOrcCommander(Team, bMounted);
+    }
     return ReadId(TEXT("id"), Selection.Id) &&
         ReadWholeNumber(Object, TEXT("version"), MAX_int32, Selection.Version) && Selection.Version > 0 &&
         ReadId(TEXT("blue_faction"), Selection.BlueFaction) &&
@@ -637,7 +648,7 @@ FText RosterFieldError(int32 Index, const TCHAR* Field, const FText& Message)
 
 void RegimentMissionPresets::ApplyEra(FMissionPreset& Preset, const FRegimentEraDefinition& Era)
 {
-    Preset.Era = {Era.Id, Era.Version, Era.BlueFaction, Era.OrangeFaction};
+    Preset.Era = {Era.Id, Era.Version, 0, Era.BlueFaction, Era.OrangeFaction};
     Preset.bRegimentTactics = Era.Rules.regiment_tactics;
     Preset.bRiskyVolley = Era.Rules.risky_volley;
 }
@@ -1443,7 +1454,11 @@ bool SerializePreset(const FMissionPreset& Preset, const FString& Name, FString&
         {
             const auto& Loadout = Preset.Era.TimeLoadouts[Team];
             const FString& Faction = Team == 0 ? Preset.Era.BlueFaction : Preset.Era.OrangeFaction;
-            if (Preset.Era.Id != MagicalMedievalEraId || Faction != TEXT("elves") || Loadout == FMissionTimeLoadout{})
+            if (Preset.Era.Id != MagicalMedievalEraId)
+                continue;
+            if (Faction == TEXT("orcs") && Preset.Era.UsesMountedOrcCommander(Team))
+                EraObject->SetBoolField(MountedOrcCommanderKeys[Team], true);
+            if (Faction != TEXT("elves") || Loadout == FMissionTimeLoadout{})
                 continue;
             const auto Object = MakeShared<FJsonObject>();
             Object->SetNumberField(TEXT("crystals"), Loadout.Crystals);

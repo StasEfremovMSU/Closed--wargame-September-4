@@ -207,9 +207,15 @@ void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)
         const FVector At = ToCentimetres(Towers[Corner]);
         if (Fort.castle_town)
         {
-            Place(TEXT("RoyalCastle/TowerRoundHigh"), At, CastleTownTowerYaws[Corner], FVector(DepthScale));
+            const int32 BodyInstance = Instances.FindOrAdd(CastleRoundTowerMesh).Num();
+            int32 TurretInstance = INDEX_NONE;
+            Place(CastleRoundTowerMesh, At, CastleTownTowerYaws[Corner], FVector(DepthScale));
             if (Corner != 1)
-                Place(TEXT("RoyalCastle/RoofTurret"), At + FVector(0., 0., 1240. * DepthScale), 90., FVector(DepthScale));
+            {
+                TurretInstance = Instances.FindOrAdd(CastleRoofTurretMesh).Num();
+                Place(CastleRoofTurretMesh, At + FVector(0., 0., 1240. * DepthScale), 90., FVector(DepthScale));
+            }
+            FortressRoundTowers.Add({BodyInstance, TurretInstance});
         }
         else
             Place(TEXT("AntiqueFortress/FortTowerCorner"), At, TowerYaws[Corner], {DepthScale, DepthScale, HeightScale});

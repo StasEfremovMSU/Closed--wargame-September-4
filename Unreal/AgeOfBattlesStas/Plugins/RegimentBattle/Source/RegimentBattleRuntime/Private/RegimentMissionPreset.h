@@ -33,6 +33,7 @@ inline constexpr const TCHAR* MagicalMedievalEraId = TEXT("magical_medieval");
 inline const FGuid MissionCopperRoadBridgeId(0x7D34A2CE, 0xCCF14C09, 0x9805607A, 0x1419DF84);
 inline const FGuid MissionElvenTimeScoutId(0x9E08ED99, 0xCE4E4C16, 0xBE2B1D61, 0xA452DA17);
 inline const FGuid MissionFantasyFiguresId(0xDB4DFC2F, 0x482C48AB, 0xA924F061, 0x6F62B8AF);
+inline const FGuid MissionFirstEncounterId(0x136B393A, 0x7E464613, 0xBFA31798, 0x71F7BDCF);
 inline const FGuid MissionRandomEncounterId(0x9AD3BF03, 0xB4374C77, 0xBE409F05, 0x5CAFD273);
 inline const FGuid MissionSoLeylId(0xA92D43EC, 0x60724DAC, 0x83494967, 0x380A7A3A);
 inline const FGuid MissionSinenaBridgeId(0xA96EEDE4, 0x1D1C4E3B, 0x91750DE6, 0x5A102ADE);
@@ -97,11 +98,23 @@ struct FMissionEraSelection
 {
     FString Id;
     int32 Version = 0;
+    uint8 MountedOrcCommandTeams = 0;
     FString BlueFaction;
     FString OrangeFaction;
     TStaticArray<FMissionTimeLoadout, 2> TimeLoadouts;
 
     bool IsSet() const { return !Id.IsEmpty(); }
+    bool UsesMountedOrcCommander(int32 Team) const
+    {
+        return Team >= 0 && Team < 2 && (MountedOrcCommandTeams & (1u << Team)) != 0;
+    }
+    void SetMountedOrcCommander(int32 Team, bool bMounted)
+    {
+        if (Team < 0 || Team >= 2)
+            return;
+        const uint8 TeamBit = uint8(1u << Team);
+        MountedOrcCommandTeams = bMounted ? MountedOrcCommandTeams | TeamBit : MountedOrcCommandTeams & ~TeamBit;
+    }
 };
 
 struct FMissionPreset

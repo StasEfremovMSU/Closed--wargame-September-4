@@ -40,6 +40,10 @@ bool FRegimentMagicRingGeometry::RunTest(const FString&)
     TArray<FTransform> First[BatchCount], Repeat[BatchCount], Grave[BatchCount], Release[BatchCount], Faded[BatchCount];
     Append(First, Cue);
     Append(Repeat, Cue);
+    auto EarlierCue = Cue;
+    EarlierCue.Phase = .92f;
+    TArray<FTransform> Earlier[BatchCount];
+    Append(Earlier, EarlierCue);
     for (int32 Index = 0; Index < StrandCount; ++Index)
     {
         if (TestFalse(TEXT("Each mage gets a colored strand"), First[Index].IsEmpty()))
@@ -63,6 +67,9 @@ bool FRegimentMagicRingGeometry::RunTest(const FString&)
                 CrestWidth >= 27. && CrestWidth < BodyWidth * .6);
             TestTrue(TEXT("The broad ribbon has a visible bevel in depth"),
                 100. * Strand[Strand.Num() / 2].GetScale3D().Z >= 20.);
+            if (TestFalse(TEXT("The earlier ribbon remains visible"), Earlier[Index].IsEmpty()))
+                TestTrue(TEXT("A gust moves the upper streams sideways as they grow"),
+                    FVector::Dist2D(Earlier[Index].Last().GetLocation(), Strand.Last().GetLocation()) > 140.);
 
             for (int32 Part = Strand.Num() / 2; Part + 1 < Strand.Num(); ++Part)
             {
@@ -79,6 +86,8 @@ bool FRegimentMagicRingGeometry::RunTest(const FString&)
         for (int32 Other = 0; Other < Index; ++Other)
             TestFalse(TEXT("Human schools use distinguishable colors"), BatchColor(Index).Equals(BatchColor(Other), .08f));
     }
+    TestTrue(TEXT("Motes separate from the colored ribbons above the hands"), First[AshBatch].Num() >= StrandCount &&
+        First[AshBatch].Last().GetLocation().Z > Cue.Center.Z + 1200.);
     if (TestEqual(TEXT("Both weave crossings get two accent links"), First[AccentBatch].Num(), 4))
     {
         TestTrue(TEXT("Weave accents have the scale of the surrounding broad ribbons"),
@@ -112,6 +121,9 @@ bool FRegimentMagicRingGeometry::RunTest(const FString&)
             EdgeOffset.Size() < DarkWidth * .55);
     }
     TestTrue(TEXT("Grave edges and ash share the instance budget"), InstanceCount(Grave) <= InstanceBudget);
+    if (TestFalse(TEXT("Grave ring has a dark column"), Grave[DarkBatch].IsEmpty()))
+        TestTrue(TEXT("The dark column rises far above the colored braid"),
+            Grave[DarkBatch].Last().GetLocation().Z > Cue.Center.Z + 3500.);
 
     Cue.bReleased = true;
     Cue.Phase = float(ReleaseSeconds * .65);
@@ -239,9 +251,10 @@ bool FRegimentMagicRingConcurrentCasts::RunTest(const FString&)
     const auto Ground = [](const battle::Vec3& Point) { return FVector(Point.x * 100., Point.y * 100., 0.); };
     TArray<FRegimentMagicRingCue> Cues;
     UpdateCues(Cues, CollectWindups(World, Ground));
-    if (!TestEqual(TEXT("Basic AI spell, manual ritual and Grave ritual each have a cue"), Cues.Num(), 3))
+    if (!TestEqual(TEXT("Basic spells and rituals cast from either ring each have a cue"), Cues.Num(), 4))
         return false;
     TestTrue(TEXT("Ring of Death retains its black ritual"), Cues[2].bGrave);
+    TestTrue(TEXT("A Grave school spell also raises a black column"), Cues[3].bGrave);
     TestFalse(TEXT("Basic school cast in the Ring of Power uses the colored braid"), Cues[0].bGrave);
     TestTrue(TEXT("Each ring has its own world-space center"), Cues[0].Center.X < Cues[1].Center.X);
     const auto First = Cues[0];
@@ -250,7 +263,7 @@ bool FRegimentMagicRingConcurrentCasts::RunTest(const FString&)
     World.units[1].alive = false;
     const auto PartialWindups = CollectWindups(World, Ground);
     TestTrue(TEXT("A basic spell from a surviving Ring of Power mage keeps all five strands"),
-        PartialWindups.Num() == 3 && !PartialWindups[0].Anchors[1].Equals(First.Anchors[1]));
+        PartialWindups.Num() == 4 && !PartialWindups[0].Anchors[1].Equals(First.Anchors[1]));
     World.units[1].alive = true;
 
     battle::BattleEvent Resisted;
@@ -264,9 +277,9 @@ bool FRegimentMagicRingConcurrentCasts::RunTest(const FString&)
     World.units[6].pose.position.y += 1.f;
     UpdateCues(Cues, CollectWindups(World, Ground), {&Resisted, 1});
     TestTrue(TEXT("Resistance freezes the releasing cast's own last anchor"),
-        Cues.Num() == 3 && Cues[0].bReleased && Cues[0].Anchors[0].Equals(First.Anchors[0]));
+        Cues.Num() == 4 && Cues[0].bReleased && Cues[0].Anchors[0].Equals(First.Anchors[0]));
     TestTrue(TEXT("The other cast stays in windup and follows its mage"),
-        Cues.Num() == 3 && !Cues[1].bReleased && !Cues[1].Anchors[0].Equals(Second.Anchors[0]));
+        Cues.Num() == 4 && !Cues[1].bReleased && !Cues[1].Anchors[0].Equals(Second.Anchors[0]));
 
     World.tick = Second.DueTick;
     battle::BattleEvent Resolved = Resisted;

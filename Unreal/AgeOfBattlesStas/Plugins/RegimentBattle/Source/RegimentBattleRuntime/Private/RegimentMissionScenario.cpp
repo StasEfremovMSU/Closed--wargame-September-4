@@ -22,6 +22,15 @@ constexpr int32 ArmyAdjutants = 4;
 constexpr int32 ArmyStaffCount = ArmyBodyguards + ArmyAdjutants + 1;
 constexpr uint64 MinimumUnitIdStride = 128;
 constexpr int32 CircleMageCount = 5;
+// The northwest citadel tower is the only one with an open casting gallery.
+constexpr std::size_t DaykanCastingTower = 1;
+
+battle::Pose DaykanCastingPose(const battle::MarchFortress& Fortress)
+{
+    auto Center = battle::MarchFortressTowers(Fortress)[DaykanCastingTower];
+    Center.z += battle::MarchFortressTowerWalkHeight(Fortress);
+    return {Center, battle::Pi};
+}
 using FMissionMagicCircles = std::array<TConstArrayView<battle::MagicSchool>, TeamCount>;
 
 static_assert(MissionGroupsPerTeam == battle::MarchCrossings.size());
@@ -612,6 +621,17 @@ std::vector<battle::MarchRegiment> MakeMissionOpening(const FMissionPreset& Pres
         for (auto& Regiment : Opening)
             Regiment.pose.yaw = Regiment.team == DefendingTeam ? battle::Pi : 0.f;
     }
+    if (Preset.Id == MissionFirstEncounterId)
+    {
+        const auto Center = std::ranges::find(Opening, battle::RegimentId{2}, &battle::MarchRegiment::id);
+        if (Center != Opening.end())
+            for (auto& Regiment : Opening)
+                if (Regiment.team == 1)
+                {
+                    const auto Direction = Center->pose.position - Regiment.pose.position;
+                    Regiment.pose.yaw = std::atan2(Direction.y, Direction.x);
+                }
+    }
     if (Preset.Objective.Goal == EMissionGoal::HillDefense)
     {
         double SumX[2] = {};
@@ -1062,11 +1082,13 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         const auto Schools = MagicCircles[Team];
         if (!Schools.IsEmpty())
         {
-            constexpr float CircleRadius = 1.6f;
+            constexpr float BaseCircleRadius = 1.6f;
             constexpr float MageWidth = .6f;
-            constexpr float CircleWidth = 2.f * CircleRadius + MageWidth;
+            constexpr float CircleWidth = 2.f * BaseCircleRadius + MageWidth;
             constexpr float FieldInset = 2.2f;
             constexpr battle::FormationFootprint CircleSize{CircleWidth, CircleWidth};
+            const bool bCastingTower = Courtyard && Courtyard->castle_town && Schools.Num() == CircleMageCount;
+            const float CircleRadius = bCastingTower ? BaseCircleRadius * Courtyard->wall_half_thickness / .8f : BaseCircleRadius;
             auto Station = !Courtyard && CenterSupport[Team] ? *CenterSupport[Team] : General.pose;
             Station.position = Station.position - battle::Forward(Station.yaw) * 2.8f;
             const auto Crossings = battle::MarchCrossingsFor(Terrain);
@@ -1081,9 +1103,12 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             Station.position.y = FMath::Clamp(Station.position.y, -Field.HalfHeight() + FieldInset, Field.HalfHeight() - FieldInset);
             if (Courtyard)
                 KeepInCourtyard(Station, *Courtyard, FieldInset);
-            if (const auto Circle = FindDeployment(Station, CircleSize, Navigation, Deployed, Terrain, Field, Courtyard))
+            const auto Circle = bCastingTower ? std::optional{DaykanCastingPose(*Courtyard)}
+                : FindDeployment(Station, CircleSize, Navigation, Deployed, Terrain, Field, Courtyard);
+            if (Circle)
             {
-                Deployed.push_back({*Circle, CircleSize});
+                if (!bCastingTower)
+                    Deployed.push_back({*Circle, CircleSize});
                 for (int32 Index = 0; Index < CircleMageCount; ++Index)
                 {
                     const uint64 Offset = GroupCount + TeamCount + TeamCount * ArmyStaffCount +
@@ -1344,13 +1369,19 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     }
 
     const auto Towers = battle::MarchFortressTowers(Fortress);
+    const bool bCastingTowerOccupied = bDaykan && Defenders.MagicSchools.Num() == CircleMageCount;
     const float TowerScale = battle::MarchFortressTowerHalfWidth(Fortress) / 2.5f;
     for (std::size_t Index = 0; Index < Towers.size(); ++Index)
     {
         auto Center = Towers[Index];
         Center.z = battle::MarchFortressTowerWalkHeight(Fortress);
+        // The casting gallery holds the mages. Its archers stay in their company;
+        // the second citadel ballista covers the courtyard from the opposite corner.
+        if (bCastingTowerOccupied && Index == DaykanCastingTower)
+            continue;
         const bool bWest = Center.x < Fortress.center.x;
-        const bool bBallista = !bPalaepaphos && bWest &&
+        const bool bRelocatedBallista = bCastingTowerOccupied && Index == 3;
+        const bool bBallista = !bPalaepaphos && (bWest || bRelocatedBallista) &&
             RegimentEraCatalog::PlatformTroop(Defenders, battle::BattlePlatform::Ballista);
         const float Yaw = bWest ? battle::Pi : 0.f;
         const auto Archers = Center + battle::Forward(Yaw) * ((bDaykan ? 1.12f : 1.85f) * TowerScale);
@@ -1360,7 +1391,7 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
                 battle::BattlePlatform::None, (bBallista && !bDaykan) ? .5f * TowerScale : 0.f, nullptr, bDaykan ? 2 : 0);
         if (bBallista)
             AddPost(FText::Format(NSLOCTEXT("RegimentMission", "FortressTowerBallista", "Башня {0} · баллиста"),
-                        int32(Index + 1)), {Center, Yaw}, 1, 1.f, 1, battle::BattlePlatform::Ballista);
+                        int32(Index + 1)), {Center, bRelocatedBallista ? battle::Pi : Yaw}, 1, 1.f, 1, battle::BattlePlatform::Ballista);
     }
 
     const float GateY = .5f * (Gate.min_y + Gate.max_y);
@@ -1531,6 +1562,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     const auto InfantrySetup = MissionInfantrySetup(Roster, Era, Factions[0], Factions[1]);
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
     const bool bSinenaBridge = Preset.Terrain == battle::MarchTerrain::SinenaBridge;
+    const bool bFirstEncounter = Preset.Id == MissionFirstEncounterId;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
     const bool bFortress = battle::MarchHasFortress(Preset.Terrain);
     const auto Defender = FortressDefendingTeam(Preset);
@@ -1545,7 +1577,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             const auto& Schools = Faction.MagicSchools;
             if (Faction.Id == TEXT("elves") && Schools.Contains(battle::MagicSchool::Time))
                 TimeLoadouts[Team] = &Preset.Era.TimeLoadouts[Team];
-            if (Faction.Id == TEXT("orcs"))
+            if (Faction.Id == TEXT("orcs") && !Preset.Era.UsesMountedOrcCommander(Team))
                 OrcCommandTeams |= uint8(1u << Team);
             if (!bSinenaBridge && ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
                 (Faction.Id == TEXT("undead") && Schools.Num() == 1 && Schools[0] == battle::MagicSchool::Grave)))
@@ -1566,11 +1598,14 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     {
         // This is a terrain checkpoint. Enemy identity and position come from contact reports in battle.
         const float SearchDepth = FMath::Clamp(.20f * Preset.Field.HalfWidth(), 12.f, 24.f);
+        const auto BlueArmy = ArmyId(0, MissionRosterExtent(Preset.Roster));
         for (auto& Task : Scenario.command_setup->missions)
         {
+            const bool bBlueArmy = Task.recipient == BlueArmy;
             Task.intent.target_regiment = {};
-            Task.intent.objective_position = {Task.recipient == ArmyId(0, MissionRosterExtent(Preset.Roster))
-                ? SearchDepth : -SearchDepth, 0.f, 0.f};
+            Task.intent.objective_position = {bBlueArmy ? SearchDepth : -SearchDepth, 0.f, 0.f};
+            if (bFirstEncounter && bBlueArmy)
+                Task.action = battle::command::TaskKind::MoveToArea;
             Task.authority.pursuit_limit_m.reset();
         }
     }
@@ -1850,7 +1885,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     Scenario.rules.close_ranged_casualty_gaps = Preset.bRegimentTactics;
     Scenario.rules.individual_rout = Preset.bRegimentTactics && Preset.Tutorial == ERegimentTutorial::None;
     const bool bAuthoredHistoricalOpening = Preset.StartsInBattle() && Preset.HistoricalIdentity.IsValid();
-    Scenario.rules.meeting_engagement = Preset.bRegimentTactics && !bAuthoredHistoricalOpening &&
+    Scenario.rules.meeting_engagement = Preset.bRegimentTactics && !bFirstEncounter && !bAuthoredHistoricalOpening &&
         !Scenario.rules.linear_infantry && Preset.Objective.Goal == EMissionGoal::Eliminate &&
         Preset.Tutorial == ERegimentTutorial::None && !Preset.bSmokeExercise;
     Scenario.rules.risky_volley = Preset.bRiskyVolley;
@@ -1952,6 +1987,12 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Regiment.rally_point = Regiment.pose.position;
             Regiment.formation = {5, 1.8f, .3f, battle::FormationShape::Circle};
             Regiment.speed = 3.8f;
+            if (Scenario.fortress && Scenario.fortress->castle_town && Team == Scenario.fortress->defending_team &&
+                Circle.front()->magic_school != battle::MagicSchool::Grave)
+            {
+                Regiment.formation.spacing_m *= Scenario.fortress->wall_half_thickness / .8f;
+                Regiment.speed = 0.f;
+            }
             Regiment.disallow_testudo = true;
             Regiment.name = Circle.front()->magic_school == battle::MagicSchool::Grave
                 ? TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "DeathCircleRegiment", "Кольцо Смерти").ToString())

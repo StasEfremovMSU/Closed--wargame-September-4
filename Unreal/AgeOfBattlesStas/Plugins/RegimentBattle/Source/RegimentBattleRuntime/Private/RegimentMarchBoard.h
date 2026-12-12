@@ -45,7 +45,7 @@ public:
     void SetTerrain(battle::MarchTerrain Terrain, const battle::MarchField& Field, const FGuid& MissionId = {},
         TConstArrayView<battle::Obstacle> PaintedTerrain = {});
     bool HasDaykanScenery() const;
-    void SetFortressDamage(const battle::World* World);
+    void SetFortressDamage(const battle::World* World, uint64 OverviewMage = 0);
     void Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected);
     void SetRoutePreview(TConstArrayView<FMarchBoardRouteSegment> Segments);
     void ClearMarkers();

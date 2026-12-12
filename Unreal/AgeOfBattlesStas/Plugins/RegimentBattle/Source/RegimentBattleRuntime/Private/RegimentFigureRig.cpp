@@ -275,6 +275,15 @@ FTransform FRegimentFigureRig::LeftShieldDelta(const FRegimentFigureAnchors& Anc
     return NeutralLeftForearm.Inverse() * Anchors.At(ERegimentFigureAnchor::LeftForearm);
 }
 
+FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors) const
+{
+    const auto& Hand = Anchors.At(ERegimentFigureAnchor::LeftHand);
+    const FVector Up = FVector::UpVector;
+    const auto RestGrip = FRotationMatrix::MakeFromZY((Up + .45 * Forward - .12 * Right).GetSafeNormal(),
+        Forward).ToQuat();
+    return FTransform(Hand.GetRotation() * RestGrip, Hand.TransformPosition(RestSpace[LeftHand].GetLocation()));
+}
+
 FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TArray<FTransform>& LocalPose,
     FRegimentFigureAnchors* Anchors) const
 {

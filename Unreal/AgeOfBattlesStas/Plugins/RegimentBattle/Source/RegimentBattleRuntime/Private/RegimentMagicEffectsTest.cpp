@@ -9,6 +9,56 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Magic.h"
 THIRD_PARTY_INCLUDES_END
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersistentSpellEffectsTest, "RegimentBattle.Effects.PersistentSpellGeometry",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersistentSpellEffectsTest::RunTest(const FString&)
+{
+    using namespace RegimentMagicEffects;
+    using battle::SpellKind;
+    const FVector Feet(100., 200., 300.);
+    const FTransform Anchor(FQuat(FVector::UpVector, UE_PI / 2.), Feet);
+    TArray<FTransform> Warm, Granite, Grass, GrassLater, Poison, Net, NetLater, Wind, WindLater, Rocks;
+    AppendPersistent(Warm, SpellKind::BookWaterLightImmunity, Anchor, 100., 0);
+    AppendPersistent(Granite, SpellKind::BookAurochsGraniteArmor, Anchor, 100., 0);
+    AppendPersistent(Grass, SpellKind::NatureSnare, Anchor, 100., 0);
+    AppendPersistent(GrassLater, SpellKind::NatureSnare, Anchor, 103.5, 0);
+    TestTrue(TEXT("Light Immunity surrounds the target with a warm glow"), Warm.Num() == 1 &&
+        FVector::Dist(Warm[0].GetLocation(), Feet) < 70. &&
+        BatchColor(PersistentBatchIndex(SpellKind::BookWaterLightImmunity)).R > .8f);
+    TestTrue(TEXT("Granite Armor adds one glow close to an affected soldier's body"), Granite.Num() == 1 &&
+        Granite[0].GetLocation().Z > Feet.Z + 50. && Granite[0].GetLocation().Z < Feet.Z + 170.);
+    TestTrue(TEXT("Living Grass grows and sways near the soldier's feet"), Grass.Num() == 3 && GrassLater.Num() == 3 &&
+        Grass[0].GetLocation().Z > Feet.Z && Grass[0].GetLocation().Z < Feet.Z + 65. && !Grass[0].Equals(GrassLater[0]));
+
+    const FTransform Blade(FQuat(FVector::ForwardVector, .5), Feet + FVector(16., 40., 110.), FVector(.12, .12, .5));
+    AppendPersistent(Poison, SpellKind::BookGravePoisonWeapon, Blade, 100., 0);
+    TestTrue(TEXT("Poison Glow follows the visible blade pose in one instance"), Poison.Num() == 1 &&
+        Poison[0].GetLocation().Equals(Blade.GetLocation()) && Poison[0].GetRotation().Equals(Blade.GetRotation()));
+
+    AppendPersistent(Net, SpellKind::BookGraveMagicNet, Anchor, 100., 0);
+    AppendPersistent(NetLater, SpellKind::BookGraveMagicNet, Anchor, 104., 0);
+    TestTrue(TEXT("The mesh of the Magic Net rises above the affected soldiers"), Net.Num() >= 12 &&
+        NetLater.Num() == Net.Num() && Net.Last().GetLocation().Z > Feet.Z + 150.);
+    TestTrue(TEXT("The net moves as it rises"), Net.Num() && NetLater.Num() &&
+        !FMath::IsNearlyEqual(Net.Last().GetLocation().Z, NetLater.Last().GetLocation().Z));
+
+    AppendPersistent(Wind, SpellKind::BookAirStrongWind, Anchor, 100., 0);
+    AppendPersistent(WindLater, SpellKind::BookAirStrongWind, Anchor, 102., 0);
+    TestTrue(TEXT("Strong Wind carries streaks along the cast direction above the target"), Wind.Num() >= 8 &&
+        WindLater.Num() == Wind.Num() && Wind[0].GetLocation().Z > Feet.Z + 200. &&
+        FMath::Abs(Wind[0].GetLocation().Y - WindLater[0].GetLocation().Y) > 15.);
+
+    AppendStoneWall(Rocks, Feet, battle::SpellCircle::Power, 0, 0,
+        [&](const FVector& Point) { return Point.Z + (Point.X - Feet.X) * .1; });
+    TestTrue(TEXT("The rocks span the full Power wall width and follow its slope"), Rocks.Num() >= 12 &&
+        Rocks[0].GetLocation().X < Feet.X - 850. && Rocks.Last().GetLocation().X > Feet.X + 850. &&
+        Rocks.Last().GetLocation().Z > Rocks[0].GetLocation().Z + 100.);
+    TestTrue(TEXT("Neighboring rocks show irregular silhouettes"), Rocks.Num() >= 2 &&
+        !Rocks[0].GetRotation().Equals(Rocks[1].GetRotation()) && !Rocks[0].GetScale3D().Equals(Rocks[1].GetScale3D()));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpellAnimationTimingTest, "RegimentBattle.Effects.SpellAnimationTiming",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -84,7 +134,7 @@ bool FRegimentCinematicSpellCoverageTest::RunTest(const FString&)
         const auto Spell = static_cast<SpellKind>(I);
         const FString Name = FString::Printf(TEXT("Spell %d"), I);
         const int32 Palette = DetailBatchIndex(Spell);
-        TestTrue(Name + TEXT(" has a detail palette"), Palette >= FirstDetailBatch && Palette < BatchCount);
+        TestTrue(Name + TEXT(" has a detail palette"), Palette >= FirstDetailBatch && Palette < FirstPersistentBatch);
         TArray<FTransform> Charge, Flight, Impact, Self, Failure, Ended;
         AppendDetailWindup(Charge, Spell, Hand, Victim, .26);
         AppendDetailWindup(Flight, Spell, Hand, Victim, .86);

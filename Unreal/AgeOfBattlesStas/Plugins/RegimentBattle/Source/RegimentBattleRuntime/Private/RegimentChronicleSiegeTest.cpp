@@ -13,6 +13,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/Magic.h"
 #include "battle/Officers.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
@@ -322,6 +323,46 @@ bool FRegimentChronicleSiegeTest::RunTest(const FString&)
         }
         TestTrue(TEXT("Besieging regiments advance to the west wall under AI orders"), bAdvanced);
     }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanCastingTowerTest, "RegimentBattle.Mission.DaykanCastingTower",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDaykanCastingTowerTest::RunTest(const FString&)
+{
+    using namespace battle;
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The East Daykan preset loads"), RegimentMissionPresets::LoadBuiltIn(MissionDaykanId, Preset)))
+        return false;
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto Created = CreateChronicleWorld(*this, Preset, Scenario);
+    if (!Created || !Created.value.scenario.fortress)
+        return false;
+    auto& World = Created.value;
+    const auto& Fort = *World.scenario.fortress;
+    auto CastingDeck = MarchFortressTowers(Fort)[1];
+    CastingDeck.z = MarchFortressTowerWalkHeight(Fort);
+    std::vector<UnitId> TowerMages;
+    for (const auto& Officer : World.officers)
+    {
+        if (!Officer.magic_circle)
+            continue;
+        const auto* Mage = FindUnit(World, Officer.unit);
+        if (!Mage || UnitTeam(World, *Mage) != Fort.defending_team)
+            continue;
+        TowerMages.push_back(Mage->id);
+        TestTrue(TEXT("The Ring of Power mage stands on the open round tower deck"),
+            FMath::Abs(Mage->pose.position.z - CastingDeck.z) < .02f &&
+            Distance(Mage->pose.position, CastingDeck) <= MarchRoundTowerGalleryRadius(Fort) &&
+            CanStandOnFortressDeck(World, Mage->pose.position));
+    }
+    if (!TestEqual(TEXT("All five mages occupy the casting tower"), int32(TowerMages.size()), 5))
+        return false;
+    if (!TestTrue(TEXT("A player can select a tower mage"), AcquireControl(World, TowerMages.front()) == Status::Ok))
+        return false;
+    TestTrue(TEXT("The other four schools are available through the Ring of Power"),
+        std::ranges::all_of(TowerMages, [&](UnitId Mage) { return CanDirectSpellCaster(World, Mage); }));
     return !HasAnyErrors();
 }
 

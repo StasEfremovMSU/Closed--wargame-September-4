@@ -57,6 +57,53 @@ FString PresetFixture(int32 Version, const TCHAR* AdditionalEntryFields, const T
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcCommanderPresetTest, "RegimentBattle.MissionPresets.OrcCommander",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOrcCommanderPresetTest::RunTest(const FString&)
+{
+    FMissionPreset Draft;
+    if (!TestTrue(TEXT("The orc army is available"), RegimentMissionPresets::LoadBuiltIn(MissionElvenTimeScoutId, Draft)))
+        return false;
+
+    const FMissionPresetTestFolder Folder;
+    FText Error;
+    for (bool bMounted : {false, true})
+    {
+        Draft.Name = bMounted ? TEXT("Mounted Orc QA") : TEXT("Foot Orc QA");
+        Draft.Era.SetMountedOrcCommander(1, bMounted);
+        FGuid Id;
+        FMissionPreset Loaded;
+        if (!RegimentMissionPresets::SaveCopy(Folder.Path, Draft, Id, Error) ||
+            !RegimentMissionPresets::Load(Folder.Path, Id, Loaded, Error))
+        {
+            AddError(FString::Printf(TEXT("The commander choice must survive saving and loading the mission: %s"),
+                *Error.ToString()));
+            return false;
+        }
+        const auto Scenario = BuildPresetBattle(Loaded, MakeMissionOpening(Loaded), EMissionDeployment::AuthoredStart);
+        if (!TestTrue(TEXT("The orc side remains part of the command hierarchy"), Scenario.command_setup.has_value()))
+            return false;
+        const auto& Nodes = Scenario.command_setup->hierarchy.nodes;
+        const auto Army = std::ranges::find_if(Nodes, [](const auto& Node)
+            { return Node.level == battle::command::Level::Army && Node.team == 1; });
+        if (!TestTrue(TEXT("The orc army retains a general"), Army != Nodes.end()))
+            return false;
+        const auto Officer = std::ranges::find(Scenario.officers, Army->commander, &battle::OfficerSpec::id);
+        if (!TestTrue(TEXT("The army commander is an officer in the actual battle"), Officer != Scenario.officers.end()))
+            return false;
+        const auto General = std::ranges::find(Scenario.units, Officer->unit, &battle::UnitSpec::id);
+        if (!TestTrue(TEXT("The chosen general's tactical figure is deployed"), General != Scenario.units.end()))
+            return false;
+        if (bMounted)
+            TestTrue(TEXT("Choosing the mounted general deploys a rider"), General->troop == battle::UnitTroop::Mounted);
+        else
+            TestTrue(TEXT("Choosing the warchief deploys the durable foot hero as general"),
+                General->troop == battle::UnitTroop::Infantry && General->health >= 30.f && General->weapon.damage >= 5.f);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionIndividualsTest, "RegimentBattle.MissionPresets.Individuals",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

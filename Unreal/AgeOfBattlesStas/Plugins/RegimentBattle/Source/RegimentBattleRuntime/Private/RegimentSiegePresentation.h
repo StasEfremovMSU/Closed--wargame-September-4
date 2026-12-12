@@ -5,6 +5,7 @@
 THIRD_PARTY_INCLUDES_START
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
 THIRD_PARTY_INCLUDES_END
 
 namespace RegimentSiegePresentation
@@ -15,6 +16,56 @@ inline constexpr const TCHAR* TowerBodyAsset =
     TEXT("/BattleScenery/Meshes/SiegeTower8513/FortSiegeTower8513Body.FortSiegeTower8513Body");
 inline constexpr const TCHAR* TowerBridgeAsset =
     TEXT("/BattleScenery/Meshes/SiegeTower8513/FortSiegeTower8513Bridge.FortSiegeTower8513Bridge");
+inline constexpr const TCHAR* OpenRoundTowerAsset =
+    TEXT("/BattleScenery/Meshes/RoyalCastle/TowerRoundHighOpen.TowerRoundHighOpen");
+
+inline FTransform TowerBridgePose(const FTransform& Tower, battle::SiegeTowerPhase Phase, double SincePhase)
+{
+    using E = battle::SiegeTowerPhase;
+    const double Progress = Phase == E::Deployed ? 1. : Phase == E::Lowering
+        ? FMath::SmoothStep(0., 1., SincePhase / double(battle::SiegeTowerLowerTicks)) : 0.;
+    const FQuat Lift(FVector::ForwardVector, (1. - Progress) * UE_DOUBLE_HALF_PI);
+    return FTransform(Tower.GetRotation() * Lift,
+        Tower.TransformPosition({0., battle::SiegeTowerBridgeHingeM, battle::SiegeTowerBridgeHeightM}),
+        Tower.GetScale3D());
+}
+
+inline FTransform TowerRopePose(const FTransform& Body, const FTransform& Bridge, double Side)
+{
+    // The split FBXs are in metres, with the bridge's hinge as its origin.
+    const auto Fairlead = Body.TransformPosition({Side * 1.41, 2.115, 9.30});
+    const auto Eye = Bridge.TransformPosition({Side * 1.41, 3.14, .02});
+    const FVector Delta = Eye - Fairlead;
+    const double Width = .0004 * Body.GetScale3D().X;
+    return FTransform(FQuat::FindBetweenNormals(FVector::UpVector, Delta.GetSafeNormal()),
+        (Fairlead + Eye) * .5, FVector(Width, Width, Delta.Length() / 100.));
+}
+
+inline int32 SelectedMageTower(const battle::World* World, battle::UnitId OverviewMage = {})
+{
+    if (!World || !World->scenario.fortress || !World->scenario.fortress->castle_town ||
+        World->outcome != battle::BattleOutcome::Running)
+        return INDEX_NONE;
+    const auto* Mage = battle::FindUnit(*World, World->controlled ? World->controlled : OverviewMage);
+    if (!Mage || !Mage->alive)
+        return INDEX_NONE;
+    const auto Officer = std::ranges::find(World->officers, Mage->id, &battle::OfficerSpec::unit);
+    if (Officer == World->officers.end() || Officer->magic_school == battle::MagicSchool::None)
+        return INDEX_NONE;
+    const auto& Fort = *World->scenario.fortress;
+    const float Radius = battle::MarchRoundTowerGalleryRadius(Fort);
+    const float Gallery = battle::MarchFortressTowerWalkHeight(Fort);
+    const auto Towers = battle::MarchFortressTowers(Fort);
+    for (int32 Corner = 0; Corner < int32(Towers.size()); ++Corner)
+    {
+        auto Center = Towers[Corner];
+        Center.z += Gallery;
+        if (FMath::Abs(Mage->pose.position.z - Center.z) <= .25f && battle::Distance(Mage->pose.position, Center) <= Radius)
+            return Corner;
+    }
+    return INDEX_NONE;
+}
+
 
 // Centre line of the authored FortLadder rails in imported Unreal coordinates.
 inline const FVector LadderRailFoot(0., 0., 1.2);

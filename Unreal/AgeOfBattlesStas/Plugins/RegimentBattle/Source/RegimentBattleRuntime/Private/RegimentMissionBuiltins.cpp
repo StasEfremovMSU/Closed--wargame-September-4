@@ -306,6 +306,44 @@ FMissionPreset EraPreset(const FRegimentEraDefinition& Era)
     return Preset;
 }
 
+FText FirstEncounterName()
+{
+    return LOCTEXT("FirstEncounterTitle", "Первая встреча");
+}
+
+FMissionPreset FirstEncounterPreset(const FRegimentEraDefinition& Era)
+{
+    FMissionPreset Preset;
+    RegimentMissionPresets::ApplyEra(Preset, Era);
+    Preset.Id = MissionFirstEncounterId;
+    Preset.Name = FirstEncounterName().ToString();
+    Preset.Briefing = LOCTEXT("FirstEncounterBriefing",
+        "Пехота Королевства и Кольцо Власти идут походной колонной. Эльфы атакуют с трёх направлений, "
+        "пока полки не успели развернуться. Удержите строй, прикройте магов и разгромите противника.").ToString();
+    Preset.Era.BlueFaction = TEXT("humans");
+    Preset.Era.OrangeFaction = TEXT("elves");
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {144, 106};
+    Preset.bDirectDeployment = true;
+    Preset.bReadOnlyPreset = true;
+    EmptyRoster(Preset);
+
+    FMissionRosterEntry Vanguard{16, 0, 12};
+    Vanguard.FormationFiles = 4;
+    FMissionRosterEntry Bowmen{0, 22};
+    Bowmen.FormationFiles = 4;
+    FMissionRosterEntry RearGuard{21, 0, 4};
+    RearGuard.FormationFiles = 4;
+    Place(Preset, MissionRosterIndex(0, 0), Vanguard, -12.f, 0.f);
+    Place(Preset, MissionRosterIndex(0, 1), Bowmen, -27.f, 0.f);
+    Place(Preset, MissionRosterIndex(0, 2), RearGuard, -42.f, 0.f);
+
+    Place(Preset, MissionRosterIndex(1, 0), {0, 14, 14}, -14.f, -33.f, 1);
+    Place(Preset, MissionRosterIndex(1, 1), {20, 0, 8}, 19.f, 0.f, 2);
+    Place(Preset, MissionRosterIndex(1, 2), {0, 16, 12}, -14.f, 33.f, 3);
+    return Preset;
+}
+
 FText ElvenTimeScoutName()
 {
     return LOCTEXT("ElvenTimeScout", "Дозор Межекроны");
@@ -507,6 +545,7 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
                 Era.Id == MagicalMedievalEraId});
     if (RegimentEraCatalog::Find(MagicalMedievalEraId))
     {
+        Presets.Add({MissionFirstEncounterId, FirstEncounterName().ToString(), true, MagicalMedievalEraId});
         Presets.Add({MissionRandomEncounterId, LOCTEXT("RandomEncounter", "Случайная встреча").ToString(),
             true, MagicalMedievalEraId, false, false, true});
         Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
@@ -562,12 +601,17 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         return LoadLargeMap(*Map, OutPreset);
     if (Id == MissionRandomEncounterId)
         return LoadEncounter(0, OutPreset);
-    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId)
+    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId || Id == MissionFirstEncounterId)
     {
         const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
         if (!Era)
             return false;
-        OutPreset = Id == MissionFantasyFiguresId ? FantasyFiguresPreset(*Era) : ElvenTimeScoutPreset(*Era);
+        if (Id == MissionFantasyFiguresId)
+            OutPreset = FantasyFiguresPreset(*Era);
+        else if (Id == MissionFirstEncounterId)
+            OutPreset = FirstEncounterPreset(*Era);
+        else
+            OutPreset = ElvenTimeScoutPreset(*Era);
     }
     else if (Id == StirlingId)
     {

@@ -90,7 +90,7 @@ int32 BatchIndex(SpellKind Spell)
 
 FLinearColor BatchColor(int32 Index)
 {
-    if (Index >= FirstDetailBatch && Index < BatchCount)
+    if (Index >= FirstDetailBatch && Index < FirstPersistentBatch)
         return FMath::Lerp(BatchColor(DetailPalettes[Index - FirstDetailBatch]), FLinearColor::White, .29f);
     switch (Index)
     {
@@ -100,6 +100,13 @@ FLinearColor BatchColor(int32 Index)
     case TornadoDustBatch: return FLinearColor(.53f, .41f, .28f);
     case EmberBatch: return FLinearColor(1.f, .48f, .035f);
     case ForestBatch: return FLinearColor(.12f, .32f, .07f);
+    case LightAuraBatch: return FLinearColor(1.f, .61f, .17f);
+    case GrassBatch: return FLinearColor(.14f, .69f, .035f);
+    case PoisonBladeBatch: return FLinearColor(.24f, .91f, .09f);
+    case GraniteAuraBatch: return FLinearColor(.36f, .55f, .68f);
+    case NetBatch: return FLinearColor(.48f, .22f, .78f);
+    case WindBatch: return FLinearColor(.58f, .79f, .94f);
+    case StoneWallBatch: return FLinearColor(.29f, .25f, .20f);
     case 1: return FLinearColor(1.f, .22f, .025f);
     case 2: return FLinearColor(.29f, .85f, .14f);
     case 4: return FLinearColor(.65f, .88f, 1.f);
@@ -119,6 +126,131 @@ int32 DetailBatchIndex(SpellKind Spell)
         if (DetailPalettes[Index] == Palette)
             return FirstDetailBatch + Index;
     return FirstDetailBatch;
+}
+
+int32 PersistentBatchIndex(SpellKind Spell)
+{
+    switch (Spell)
+    {
+    case SpellKind::BookFireLightImmunity:
+    case SpellKind::BookAirLightImmunity:
+    case SpellKind::BookIllusionLightImmunity:
+    case SpellKind::BookNatureLightImmunity:
+    case SpellKind::BookWaterLightImmunity: return LightAuraBatch;
+    case SpellKind::NatureSnare: return GrassBatch;
+    case SpellKind::BookGravePoisonWeapon: return PoisonBladeBatch;
+    case SpellKind::BookAurochsGraniteArmor: return GraniteAuraBatch;
+    case SpellKind::BookGraveMagicNet: return NetBatch;
+    case SpellKind::BookAirStrongWind: return WindBatch;
+    case SpellKind::BookAurochsStoneSquall: return StoneWallBatch;
+    default: return INDEX_NONE;
+    }
+}
+
+void AppendPersistent(TArray<FTransform>& Out, SpellKind Spell, const FTransform& Anchor, double Tick, uint64 Seed)
+{
+    const FVector At = Anchor.GetLocation();
+    const double Time = Tick * .05;
+    const double Phase = double(Seed % 211) * .93;
+    const int32 Remaining = MaxPersistentInstancesPerBatch - Out.Num();
+    if (Remaining <= 0)
+        return;
+    switch (PersistentBatchIndex(Spell))
+    {
+    case LightAuraBatch:
+    case GraniteAuraBatch:
+    {
+        const bool bLight = Spell != SpellKind::BookAurochsGraniteArmor;
+        const double Pulse = .94 + .06 * FMath::Cos(Time * 4.1 + Phase);
+        const FVector Scale = bLight ? FVector(.86, .86, .72) : FVector(.62, .62, .37);
+        const double Height = bLight ? 27. : 108.;
+        Out.Emplace(FQuat(FVector::UpVector, Phase + Time * .66), At + FVector::UpVector * Height, Scale * Pulse);
+        break;
+    }
+    case GrassBatch:
+        if (Remaining >= 3)
+            for (int32 Sprout = 0; Sprout < 3; ++Sprout)
+            {
+                const double Angle = Phase + Sprout * 2.4;
+                const double Wave = FMath::Sin(3.1 * Time + Angle);
+                const double Height = 25. + 13. * Wave + 4. * Sprout;
+                const FVector Base = At + Radial(Angle) * (28. + 9. * Sprout);
+                Out.Emplace(FRotator(6. + 18. * Wave, FMath::RadiansToDegrees(Angle), 7.).Quaternion(),
+                    Base + FVector::UpVector * (Height * .42), FVector(.48, .48, .01 * Height));
+            }
+        break;
+    case PoisonBladeBatch:
+        Out.Add(Anchor);
+        break;
+    case NetBatch:
+    {
+        constexpr int32 Cords = 6, Links = 5;
+        if (Remaining < Cords * Links)
+            break;
+        const double Lift = 115. + 68. * FMath::Sin(Time * 2.25 + Phase);
+        for (int32 Cord = 0; Cord < Cords; ++Cord)
+        {
+            const double Side = Cord % 2 == 0 ? 1. : -1.;
+            const double Track = (Cord / 2 - 1) * 157.;
+            const auto Node = [&](double U)
+            {
+                const double Arch = FMath::Sin(UE_PI * U);
+                const FVector Local(550. * (U - .5), Track + Side * (174. * (U - .5) + 77. * Arch),
+                    37. + (Lift + 156.) * Arch + 143. * U);
+                return Anchor.TransformPosition(Local);
+            };
+            FVector From = Node(0.);
+            for (int32 Link = 1; Link <= Links; ++Link)
+            {
+                const FVector To = Node(double(Link) / Links);
+                Stroke(Out, From, To, 8. + 3. * FMath::Sin(Time * 4. + Link + Cord));
+                From = To;
+            }
+        }
+        break;
+    }
+    case WindBatch:
+        if (Remaining >= 12)
+            for (int32 Streak = 0; Streak < 12; ++Streak)
+            {
+                const double Travel = FMath::Fmod(Time * (.64 + .04 * (Streak % 3)) + Streak * .618034 + Phase, 1.);
+                const double Sweep = Phase + Time * 4. + Streak * 2.4;
+                const FVector From = Anchor.TransformPosition(FVector(2100. * (Travel - .5),
+                    (Streak / 3 - 1.5) * 144. + 57. * FMath::Sin(Sweep),
+                    218. + 109. * (Streak % 3) + 26. * FMath::Sin(Sweep)));
+                const double Length = 36. + 282. * FMath::Sin(UE_PI * Travel);
+                const FVector To = From + Anchor.TransformVector(FVector(Length, 30. * FMath::Cos(Sweep), 19. * FMath::Sin(Sweep)));
+                Stroke(Out, From, To, 4. + 6. * FMath::Sin(UE_PI * Travel));
+            }
+        break;
+    default:
+        break;
+    }
+}
+
+void AppendStoneWall(TArray<FTransform>& Out, const FVector& Center, battle::SpellCircle Circle, int32 Result,
+    uint64 Seed, TFunctionRef<double(const FVector&)> GroundHeight)
+{
+    const bool bWide = Circle == battle::SpellCircle::Power || Result > 0;
+    const int32 Rows = bWide ? 14 : 8;
+    if (Out.Num() + 2 * Rows > MaxPersistentInstancesPerBatch)
+        return;
+    const double Width = bWide ? 2000. : 1000.;
+    const double HalfDepth = Result > 0 ? 200. : 100.;
+    const double Spacing = Width / Rows;
+    const double Phase = double(Seed % 97);
+    for (int32 Row = 0; Row < Rows; ++Row)
+        for (int32 Layer = 0; Layer < 2; ++Layer)
+        {
+            const double Wave = Phase + Row * 2.4 + Layer * 1.8;
+            const double Height = Layer ? 102. + 34. * FMath::Cos(Wave) : 114. + 19. * FMath::Sin(Wave);
+            FVector Site = Center + FVector(Spacing * (Row + .5 + .11 * FMath::Sin(Wave)) - Width * .5,
+                HalfDepth * (Layer ? .41 : -.24) + 27. * FMath::Sin(Wave * 1.6), 0.);
+            Site.Z = GroundHeight(Site) + Height * .32 + Layer * 21.;
+            Out.Emplace(FRotator(22. * FMath::Sin(Wave), 24. * FMath::Cos(Wave), 19. * FMath::Cos(Wave * 1.4)).Quaternion(),
+                Site, FVector(Spacing * (1.14 + .14 * FMath::Sin(Wave)) / 85.,
+                    HalfDepth * (1.08 + .19 * FMath::Cos(Wave)) / 76., Height / 100.));
+        }
 }
 
 double PulseDuration(SpellKind Spell)

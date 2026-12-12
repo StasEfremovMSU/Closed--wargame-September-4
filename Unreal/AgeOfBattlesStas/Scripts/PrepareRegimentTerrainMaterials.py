@@ -106,6 +106,37 @@ float2 Across = float2(-FlowDirection.y, FlowDirection.x);
 float2 P = World.xy - Origin.xy;
 float U = dot(P, Across);
 float V = dot(P, FlowDirection.xy) - Time * Speed;
+if (Breakup > .5)
+{
+    struct Current
+    {
+        float Hash(float2 P)
+        {
+            float3 H = frac(float3(P.xyx) * .1031);
+            H += dot(H, H.yzx + 33.33);
+            return frac((H.x + H.y) * H.z);
+        }
+
+        float Sample(float2 P)
+        {
+            float2 Cell = floor(P);
+            float2 F = frac(P);
+            F = F * F * (3.0 - 2.0 * F);
+            return lerp(lerp(Hash(Cell), Hash(Cell + float2(1, 0)), F.x),
+                        lerp(Hash(Cell + float2(0, 1)), Hash(Cell + 1.0), F.x), F.y);
+        }
+    };
+    Current Water;
+    float Flow = Water.Sample(float2(U * .0014, V * .00068) + 3.7);
+    float Detail = Water.Sample(float2(U * .0079, V * .0032) + 9.1);
+    float Broad = Water.Sample(float2(U * .00037, V * .00029) + 4.3);
+    float Wave = U * .041 + V * .015 + (Flow - .5) * 16.0;
+    float CrossWave = U * -.023 + V * .027 + (Detail - .5) * 9.0;
+    float Ripples = .62 * sin(Wave) * (1.0 - smoothstep(.58, 2.1, fwidth(Wave))) +
+                    .38 * sin(CrossWave) * (1.0 - smoothstep(.58, 2.1, fwidth(CrossWave)));
+    float Luster = .19 + .27 * Broad + .19 * Flow + .12 * Ripples * smoothstep(.10, .80, Detail);
+    return float4(lerp(Color, Sheen, Luster), lerp(.46, .33, saturate(Luster + .18 * Ripples)));
+}
 float Bend = sin(U * 0.014 + V * 0.0017);
 float Swell = 0.5 + 0.5 * sin(V * 0.018 + U * 0.043 + Bend);
 float Ripples = 0.5 + 0.5 * sin(U * 0.076 - V * 0.008 + Bend);
@@ -224,6 +255,7 @@ def river(material):
         ("FlowDirection", vector(material, "FlowDirection", (0., 1., 0.), 535), "RGB"),
         ("Time", expression(material, unreal.MaterialExpressionTime, -620, 680), ""),
         ("Speed", scalar(material, "Speed", 63., 785), ""),
+        ("Breakup", scalar(material, "SurfaceBreakup", 0., 905), ""),
     ])
     rgb = expression(material, unreal.MaterialExpressionComponentMask, 0, -25, r=True, g=True, b=True)
     alpha = expression(material, unreal.MaterialExpressionComponentMask, 0, 175, a=True)
@@ -277,6 +309,6 @@ def compile_material(material):
 
 if __name__ == "__main__":
     prepare("M_RegimentTerrain", ground, GROUND_COLOR)
-    prepare("M_RegimentRiver", river)
+    prepare("M_RegimentRiver", river, rebuild=True)
     prepare("M_RegimentRoad", road, rebuild=True)
     prepare("M_RegimentMeadow", meadow, rebuild=True)

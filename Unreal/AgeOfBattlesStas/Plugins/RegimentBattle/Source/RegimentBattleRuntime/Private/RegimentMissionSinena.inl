@@ -24,8 +24,8 @@ void PrepareSinenaBridge(battle::Scenario& Scenario, const FMissionPreset& Prese
         Post.speed = 0.f;
         Post.wall_detachment = true;
         Scenario.regiments.push_back(Post);
-        // Each figure on the deck represents ten of the two hundred in the chronicle.
-        for (int32 Figure = 0; Figure < 10; ++Figure)
+        // Twenty figures in four ranks fit on each deck without extending past the parapet.
+        for (int32 Figure = 0; Figure < 20; ++Figure)
         {
             battle::UnitSpec Unit;
             Unit.id = {NextUnit++};
@@ -41,6 +41,8 @@ void PrepareSinenaBridge(battle::Scenario& Scenario, const FMissionPreset& Prese
             Unit.speed = 0.f;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
+            // These tower crossbows cover the open southern approach before the Legion reaches the bridge.
+            Unit.weapon.range = 34.f;
             Unit.d20 = Troop.D20;
             Scenario.units.push_back(std::move(Unit));
         }

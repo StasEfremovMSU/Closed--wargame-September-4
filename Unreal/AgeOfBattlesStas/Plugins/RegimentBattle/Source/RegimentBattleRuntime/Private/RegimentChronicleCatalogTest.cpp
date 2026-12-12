@@ -19,7 +19,7 @@ bool FRegimentChronicleCatalogTest::RunTest(const FString&)
     const FGuid Chronicles[] = {MissionSinenaBridgeId, MissionLargeSoLeylId, MissionDaykanId, MissionLargeThirdOutpostId};
     const auto EditorCatalog = RegimentGameModules::Catalog();
     TestEqual(TEXT("The fantasy game menu lists four shipped chronicles"),
-        int32(Algo::CountIf(Items, [](const auto& Item) { return Item.bBuiltIn; })), 4);
+        int32(Algo::CountIf(Items, [](const auto& Item) { return Item.bBuiltIn && Item.bHistorical; })), 4);
     TestEqual(TEXT("The editor lists the same four shipped chronicles"),
         int32(Algo::CountIf(EditorCatalog, [](const auto& Item) { return Item.EraId == MagicalMedievalEraId; })), 4);
     for (const FGuid Id : Chronicles)

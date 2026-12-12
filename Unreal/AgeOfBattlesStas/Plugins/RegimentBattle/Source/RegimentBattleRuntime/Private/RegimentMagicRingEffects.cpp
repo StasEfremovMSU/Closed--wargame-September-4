@@ -10,13 +10,13 @@ namespace RegimentMagicRing
 namespace
 {
 constexpr int32 Segments = 24;
-constexpr int32 AshPerStrand = 3;
+constexpr int32 MotesPerStrand = 4;
 constexpr double CoilEnd = .19;
 constexpr double FirstWeave = 2. / 3.;
 constexpr double SecondWeave = 5. / 6.;
 
-static_assert(StrandCount * (Segments * 2 + AshPerStrand) <= InstanceBudget);
-static_assert(StrandCount * Segments + 4 <= InstanceBudget);
+static_assert(StrandCount * (Segments * 2 + MotesPerStrand) <= InstanceBudget);
+static_assert(StrandCount * (Segments + MotesPerStrand) + 4 <= InstanceBudget);
 
 double Smooth(double Value)
 {
@@ -24,7 +24,7 @@ double Smooth(double Value)
     return T * T * (3. - 2. * T);
 }
 
-FVector StrandPoint(const FRegimentMagicRingCue& Cue, int32 Mage, double U, double Turn, double Lift)
+FVector StrandPoint(const FRegimentMagicRingCue& Cue, int32 Mage, double U, double Turn, double Lift, const FVector& Gust)
 {
     const FVector Hand = Cue.Anchors[Mage];
     const double Azimuth = 2. * UE_PI * Mage / StrandCount;
@@ -35,13 +35,22 @@ FVector StrandPoint(const FRegimentMagicRingCue& Cue, int32 Mage, double U, doub
     const double BraidAngle = Azimuth + (U - FirstWeave) * 3. * UE_PI - Turn;
     const FVector Coil(FMath::Cos(CoilAngle) * CoilRadius, FMath::Sin(CoilAngle) * CoilRadius, 0.);
     const FVector Braid(FMath::Cos(BraidAngle) * BraidRadius, FMath::Sin(BraidAngle) * BraidRadius, 0.);
-    const FVector Drift(FMath::Max(0., U - .42) * 189., 54. * FMath::Sin(U * UE_PI) * Join, 0.);
+    const FVector Drift = Gust * Smooth((U - .36) / .64);
     const FVector Axis(Cue.Center.X, Cue.Center.Y, Cue.Center.Z + 115.);
     // Keep the hand coils low, then ease the extra height into the climb.
     const double Climb = FMath::Max(0., U - CoilEnd);
-    const double Height = 710. * U * FMath::Lerp(.48, 1., Smooth(U / .65)) +
+    double Height = 710. * U * FMath::Lerp(.48, 1., Smooth(U / .65)) +
         1620. * Climb * Smooth(Climb / .35);
-    return FMath::Lerp(Hand, Axis, Join) + Coil + Braid + Drift + FVector::UpVector * (Height + Lift);
+    FVector Crown = Braid;
+    if (Cue.bGrave)
+    {
+        const double Rise = Smooth((U - .35) / .58);
+        const double Twist = Azimuth + 13. * U - Turn + .35 * FMath::Sin(Turn * 2. + Azimuth);
+        const double Radius = Rise * (205. + 95. * FMath::Sin(U * 11. - Turn + Azimuth));
+        Crown += FVector(FMath::Cos(Twist), FMath::Sin(Twist), 0.) * Radius;
+        Height += 2600. * FMath::Max(0., (U - .24) / .76) * Rise;
+    }
+    return FMath::Lerp(Hand, Axis, Join) + Coil + Crown + Drift + FVector::UpVector * (Height + Lift);
 }
 }
 
@@ -99,11 +108,11 @@ TArray<FRegimentMagicRingCue> CollectWindups(const battle::World& World,
         std::rotate(Roster.begin(), Leader, Leader + 1);
 
         const auto CasterOfficer = std::ranges::find(World.officers, Cast.caster, &battle::OfficerSpec::unit);
+        if (CasterOfficer == World.officers.end())
+            continue;
         FRegimentMagicRingCue Cue;
         Cue.bGrave = CasterOfficer->magic_school == School::Grave;
         const auto* Book = battle::FindBookSpell(Cast.spell);
-        if (Cue.bGrave && (!Book || !Book->circle_only))
-            continue;
 
         Cue.bActive = true;
         Cue.Caster = Cast.caster;
@@ -136,7 +145,7 @@ TArray<FRegimentMagicRingCue> CollectWindups(const battle::World& World,
                     FVector(18. + 24. * FMath::Cos(Angle), -26. + 24. * FMath::Sin(Angle), 108.));
             }
         }
-        if (Cue.bGrave && NearbyMembers != StrandCount)
+        if (Cue.bGrave && Book && Book->circle_only && NearbyMembers != StrandCount)
             continue;
         Cue.Center = Center / NearbyMembers;
         if (!Cue.bGrave)
@@ -231,24 +240,30 @@ void Append(TArray<FTransform>* Batches, const FRegimentMagicRingCue& Cue)
     const double Growth = GrowthPhase(Cue);
     const double Lift = 62. * Release;
     const double Fade = 1. - Smooth(Release);
-    const double Turn = 2.4 * (Growth + Release);
+    const double Clock = Growth + Release;
+    const double Turn = 2.4 * Clock;
+    // The gust bends the free end of each stream while the hand coils remain anchored.
+    const double Turbulence = 16. * (Clock - .92);
+    const FVector Gust(210. + 215. * FMath::Sin(Turbulence), 100. * FMath::Cos(Turbulence * .61), 0.);
     const double Extent = FMath::Lerp(.13, 1., Smooth(Growth));
     const double Tail = .27 * Smooth(Release);
     for (int32 Mage = 0; Mage < StrandCount; ++Mage)
     {
         const int32 Batch = Cue.bGrave ? DarkBatch : Cue.SchoolBatches[Mage];
-        FVector From = StrandPoint(Cue, Mage, Tail, Turn, Lift);
+        FVector From = StrandPoint(Cue, Mage, Tail, Turn, Lift, Gust);
         for (int32 Part = 1; Part <= Segments; ++Part)
         {
             const double Sample = double(Part) / Segments;
             const double U = FMath::Lerp(Tail, Extent, Sample * (.45 + .55 * Sample));
-            const FVector To = StrandPoint(Cue, Mage, U, Turn, Lift);
+            const FVector To = StrandPoint(Cue, Mage, U, Turn, Lift, Gust);
             const FVector Direction = To - From;
             const FVector Tangent = Direction.GetSafeNormal();
             const FVector Broadside(-Tangent.Y, Tangent.X, .22);
             const FQuat Rotation = FRotationMatrix::MakeFromXY(Tangent, Broadside).ToQuat();
-            const double Width = Fade * FMath::Lerp(28., 82., Smooth(U / CoilEnd)) *
+            double Width = Fade * FMath::Lerp(28., 82., Smooth(U / CoilEnd)) *
                 FMath::Lerp(1., .36, Smooth((U - .81) / .19));
+            if (Cue.bGrave)
+                Width *= FMath::Lerp(1., 1.75 + .36 * FMath::Sin(19. * U + Mage - Turn), Smooth((U - .25) / .47));
             const FVector Middle = (From + To) * .5;
             // Keep the short coil links from piling up and overlap the beveled ends higher in the braid.
             const double OverlapLimit = FMath::Lerp(8., 24., Smooth((U - CoilEnd) / .30));
@@ -261,15 +276,19 @@ void Append(TArray<FTransform>* Batches, const FRegimentMagicRingCue& Cue)
             }
             From = To;
         }
-        if (Cue.bGrave)
-            for (int32 Flake = 0; Flake < AshPerStrand; ++Flake)
-            {
-                const double U = FMath::Lerp(Tail, Extent, (.22 + .24 * Flake) + .05 * FMath::Sin(Turn * 2. + Mage));
-                const double Angle = Turn + Flake * 2.3 + Mage * 1.9;
-                const FVector Drift(68. * FMath::Cos(Angle), 68. * FMath::Sin(Angle), 24. + 45. * Release);
-                const FVector Point = StrandPoint(Cue, Mage, U, Turn, Lift) + Drift;
-                Batches[AshBatch].Emplace(FQuat(FVector::UpVector, Angle), Point, FVector(.105, .129, .21) * Fade);
-            }
+        for (int32 Flake = 0; Flake < MotesPerStrand; ++Flake)
+        {
+            const double U = FMath::Lerp(Tail, Extent, (.21 + .23 * Flake) + .055 * FMath::Sin(Clock * 8. + Mage));
+            const double Angle = Turn * 2. + Flake * 2.3 + Mage * 1.9;
+            const double Orbit = 54. + 37. * Flake;
+            const FVector Drift = FVector(Orbit * FMath::Cos(Angle), Orbit * FMath::Sin(Angle), 24. + 45. * Release) +
+                Gust * U * (.07 + .05 * Flake);
+            const FVector Point = StrandPoint(Cue, Mage, U, Turn, Lift, Gust) + Drift;
+            const double Flicker = .91 + .12 * FMath::Cos(Angle * 1.8);
+            const FVector Scale = Flake % 2 == 0 ? FVector(.105, .129, .24) : FVector(.072, .082, .32);
+            Batches[AshBatch].Emplace(FRotator(19. + Gust.X * .15, FMath::RadiansToDegrees(Angle), 12.).Quaternion(),
+                Point, Scale * Fade * Flicker);
+        }
     }
 
     if (!Cue.bGrave)
@@ -278,7 +297,7 @@ void Append(TArray<FTransform>* Batches, const FRegimentMagicRingCue& Cue)
             if (Extent < Weave)
                 continue;
             const double Pulse = .55 + .45 * FMath::Square(FMath::Cos((Growth + Release) * 8. + Weave * 11.));
-            const FVector Crossing = StrandPoint(Cue, 0, Weave, Turn, Lift);
+            const FVector Crossing = StrandPoint(Cue, 0, Weave, Turn, Lift, Gust);
             const FQuat Tilt(FVector::ForwardVector, .28 + .2 * FMath::Sin(Turn));
             Batches[AccentBatch].Emplace(Tilt, Crossing, FVector(.27, .27, 1.65) * Fade * Pulse);
             const FQuat Crossbar(FVector::UpVector, Turn + Weave);

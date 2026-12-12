@@ -17,11 +17,14 @@ float2 Map = World.xy - Origin.xy;
 float2 Span = max(Size.xy, 1.0);
 float2 Field = Map / Span;
 float2 Outside = max(abs(Field) - 0.5, 0.0);
-// Keep the playable texture exact. Ease into less frequent, wider patches beyond the edges.
 float2 Survey = Field - sign(Field) * (0.64 * Outside * Outside / (0.36 + Outside));
 float Exterior = smoothstep(.025, .86, max(Outside.x, Outside.y));
 Survey += Exterior * .19 * float2(sin(Field.y * 4.2 + Field.x * 1.3), sin(Field.x * 3.1 - Field.y * 1.8));
 float2 AtlasUV = 1.0 - abs(2.0 * frac((Survey + 0.5) * 0.5) - 1.0);
+// Round the point of reflection across a few metres to keep sharp paint gradients from tracing the edge.
+float2 EdgeBlend = min(320.0 / Span, .025);
+float2 NearFold = max(EdgeBlend - min(AtlasUV, 1.0 - AtlasUV), 0.0);
+AtlasUV += (1.0 - 2.0 * step(.5, AtlasUV)) * NearFold * NearFold / (2.0 * EdgeBlend);
 float Distance = distance(Camera, World);
 float FarDetail = smoothstep(8000.0, 27000.0, Distance);
 float3 Atlas = Texture2DSampleBias(SurveyAtlas, SurveyAtlasSampler, AtlasUV, -0.36 * FarDetail).rgb;
@@ -46,6 +49,29 @@ float Micro = 1.0 + (clamp(Grain / .25, .52, 1.51) - 1.0) * DetailStrength * Det
     (clamp(MiddleGrain / .25, .56, 1.50) - 1.0) * .23 * Meso;
 float Luma = dot(Atlas, float3(0.2126, 0.7152, 0.0722));
 float3 Land = lerp(Atlas, Accent.rgb * clamp(0.72 + Luma, 0.80, 1.32), Accent.a);
+if (StreamRoadCenters.w > .5)
+{
+    // The openings pin the lanes to the bridges and ford. Farther away their verges and centerlines vary.
+    float ClearOfBridge = max(0.0, abs(Map.x) - StreamHalfWidth - 180.0);
+    float BendWeight = smoothstep(0.0, 2600.0, ClearOfBridge);
+    float Trampled = 0.0;
+    float Ruts = 0.0;
+    [loop] for (int Route = 0; Route < (int)StreamRoadCenters.w; ++Route)
+    {
+        float Center = StreamRoadCenters[Route];
+        float Bend = BendWeight * (540.0 * sin(Map.x * .00029 + Center * .00041) +
+            180.0 * sin(Map.x * .00067 - Center * .00101) + Center * .16);
+        float FromCenter = abs(Map.y - Center - Bend);
+        float Width = lerp(202.0, 185.0 + 43.0 * sin(Map.x * .00091 + Center * .00021), BendWeight);
+        float Verge = FromCenter + (Grain - .25) * 110.0 + (MiddleGrain - .25) * 130.0;
+        Trampled = max(Trampled, 1.0 - smoothstep(Width * .66, Width * 1.4, Verge));
+        Ruts = max(Ruts, 1.0 - smoothstep(15.0, 54.0, abs(FromCenter - Width * .48)));
+    }
+    float RoadReach = 1.0 - smoothstep(.72, 1.20, abs(Field.x));
+    float3 RoadSoil = (.88 + .21 * Grain + .37 * MiddleGrain - .15 * Ruts) *
+        float3(.238, .184, .107);
+    Land = lerp(Land, RoadSoil, Trampled * RoadReach * .82);
+}
 if (Lake > .5)
 {
     // Whole-lake shading on the same surface avoids the perimeter of stacked ice and snow boxes.
@@ -115,6 +141,9 @@ def prepare_mapped_ground():
         ("Valley", scalar(material, "ValleyLandscape", 0., 1080), ""),
         ("Lake", scalar(material, "LakeLandscape", 0., 1200), ""),
         ("Coast", scalar(material, "CoastLandscape", 0., 1320), ""),
+        ("StreamRoadCenters", expression(material, unreal.MaterialExpressionVectorParameter, -980, 1440,
+                                        parameter_name="StreamRoadCentersCm",
+                                        default_value=unreal.LinearColor(0., 0., 0., 0.)), "RGBA"),
     ] + river_inputs(material))
     connect(color, unreal.MaterialProperty.MP_BASE_COLOR)
     connect(scalar(material, "Roughness", .89, 1080), unreal.MaterialProperty.MP_ROUGHNESS)
@@ -123,7 +152,9 @@ def prepare_mapped_ground():
     EDITOR.set_base_material_usage(material, usage)
     if not EDITOR.has_material_usage(material, usage):
         raise RuntimeError(f"Could not enable instanced mesh usage on {path}")
-    EDITOR.recompile_material(material)
+    errors = EDITOR.recompile_material(material)
+    if errors:
+        raise RuntimeError(f"Could not compile {path}: " + "\n".join(errors))
     if not ASSETS.save_loaded_asset(material):
         raise RuntimeError(f"Could not save {path}")
     unreal.log(f"Prepared shared battlefield ground {path}")

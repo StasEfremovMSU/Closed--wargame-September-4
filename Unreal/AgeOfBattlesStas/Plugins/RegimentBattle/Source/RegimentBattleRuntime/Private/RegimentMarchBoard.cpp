@@ -1,6 +1,7 @@
 #include "RegimentMarchBoard.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentFieldScenery.h"
+#include "RegimentSiegePresentation.h"
 #include "RegimentGeneratedGround.h"
 #include "RegimentRingMapScenery.h"
 #include "RegimentGrassPresentation.h"
@@ -349,12 +350,27 @@ struct FBoardVisual
     TBitArray<> CollapsedWalls;
     TMap<int32, battle::Tick> ActiveWallCollapses;
     TOptional<battle::Tick> FortressDamageTick;
+    TArray<FRegimentFieldScenery::FRoundTower> FortressRoundTowers;
+    TWeakObjectPtr<UInstancedStaticMeshComponent> FortressTowerBodies;
+    TWeakObjectPtr<UInstancedStaticMeshComponent> FortressTowerTurrets;
+    TWeakObjectPtr<UStaticMeshComponent> OpenFortressTower;
+    struct FHiddenCanopy
+    {
+        int32 Corner;
+        FTransform Body;
+        TOptional<FTransform> Turret;
+    };
+    TOptional<FHiddenCanopy> HiddenCanopy;
     int32 FortressGateSegment = INDEX_NONE;
     bool bGateOpen = false;
     TWeakObjectPtr<UTextRenderComponent> Label;
 
     void Destroy()
     {
+        if (auto* Tower = OpenFortressTower.Get())
+            Tower->DestroyComponent();
+        OpenFortressTower.Reset();
+        HiddenCanopy.Reset();
         if (auto* Gate = Gatehouse.Get())
             Gate->DestroyComponent();
         Gatehouse.Reset();
@@ -1371,9 +1387,14 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
     {
         const auto Crossings = battle::MarchCrossingsFor(Terrain);
         FLinearColor Centers(0, 0, 0, 0), HalfWidths(0, 0, 0, 0);
+        FLinearColor RoadCenters(0, 0, 0, 0);
         int32 Index = 0;
+        int32 RoadIndex = 0;
         for (const auto& Crossing : Crossings)
         {
+            if (Terrain == T::River && RoadIndex < 3 &&
+                FMath::Abs(Crossing.y) < Field.HalfHeight() + Crossing.half_width)
+                RoadCenters.Component(RoadIndex++) = float(Cm * Crossing.y);
             if (!Crossing.ford)
                 continue;
             if (Index == 3)
@@ -1384,6 +1405,8 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         Ground.SetScalarParameterValue(Width, FMath::Min(RiverHalfWidth, Cm * Field.HalfWidth()));
         Ground.SetVectorParameterValue(TEXT("StreamFordCentersCm"), Centers);
         Ground.SetVectorParameterValue(TEXT("StreamFordHalfWidthsCm"), HalfWidths);
+        RoadCenters.A = float(RoadIndex);
+        Ground.SetVectorParameterValue(TEXT("StreamRoadCentersCm"), RoadCenters);
         return true;
     }
 
@@ -2535,6 +2558,11 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
     static constexpr FRegimentSkyProfile Cyprus{
         {.057f, .26f, .57f}, {.54f, .66f, .76f}, {.49f, .53f, .57f}, {1.02f, .98f, .91f},
         {.40f, .30f, .17f}, {.42f, .78f, .085f, .32f}, -36.f, 5900.f, 22.f, 6.05f, 1.62f, 1.4f, .08f };
+    static constexpr FRegimentSkyProfile Daykan{
+        {.073f, .24f, .53f}, {.46f, .63f, .78f}, {.38f, .47f, .61f}, {.96f, .99f, 1.06f},
+        {.31f, .22f, .11f}, {.37f, .89f, .44f, .53f}, -49.f, 6150.f, 0.f, 8.f, 1.38f, 1.4f, .34f };
+    if (Terrain == T::EasternDaykan)
+        return Daykan;
     if (Terrain == T::Borodino)
         return Harvest;
     if (Terrain == T::Sekigahara || Terrain == T::Nagashino || Terrain == T::Mikatagahara)
@@ -3239,7 +3267,8 @@ struct FRegimentMarchBoard::FScene
                     Shapes[int32(EShape::HorizonBroadleaf)].Reset(MakeHorizonTreeMesh(InOwner, *Basic, false));
                     Shapes[int32(EShape::HorizonConifer)].Reset(MakeHorizonTreeMesh(InOwner, *Basic, true));
                 }
-                Daylight.Initialize(*World, InOwner, BoardOrigin);
+                Daylight = MakeUnique<FRegimentDaylight>();
+                Daylight->Initialize(*World, InOwner, BoardOrigin);
                 if (!FParse::Param(FCommandLine::Get(), TEXT("RegimentNoGrass")))
                 {
                     auto* Meadow = LoadObject<UMaterialInterface>(nullptr,
@@ -3452,6 +3481,13 @@ struct FRegimentMarchBoard::FScene
             Component->AddInstances(Entry.Value, false, false, false);
             Component->RegisterComponent();
             Visual.Meshes.Add(Component);
+            if (!Layout.FortressRoundTowers.IsEmpty())
+            {
+                if (Entry.Key == FRegimentFieldScenery::CastleRoundTowerMesh)
+                    Visual.FortressTowerBodies = Component;
+                else if (Entry.Key == FRegimentFieldScenery::CastleRoofTurretMesh)
+                    Visual.FortressTowerTurrets = Component;
+            }
             const TArray<int32>* Segments = nullptr;
             if (Entry.Key == Layout.FortressWallAsset)
                 Segments = &Layout.FortressWallSegments;
@@ -3469,6 +3505,23 @@ struct FRegimentMarchBoard::FScene
                     Visual.FortressWallSegments.Add((*Segments)[I]);
                     Visual.CollapsedWalls.Add(false);
                 }
+            }
+        }
+        if (Visual.FortressTowerBodies.IsValid())
+        {
+            Visual.FortressRoundTowers = Layout.FortressRoundTowers;
+            if (auto* Mesh = LoadObject<UStaticMesh>(nullptr, RegimentSiegePresentation::OpenRoundTowerAsset))
+            {
+                auto* Tower = NewObject<UStaticMeshComponent>(Actor, NAME_None, RF_Transient);
+                Tower->SetMobility(EComponentMobility::Movable);
+                Tower->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Tower->SetCanEverAffectNavigation(false);
+                Tower->SetStaticMesh(Mesh);
+                Tower->SetVisibility(false);
+                Actor->AddInstanceComponent(Tower);
+                Tower->SetupAttachment(&Parent);
+                Tower->RegisterComponent();
+                Visual.OpenFortressTower = Tower;
             }
         }
         if (Layout.FortressGatehouse)
@@ -3498,8 +3551,56 @@ struct FRegimentMarchBoard::FScene
         }
     }
 
-    void SetFortressDamage(const battle::World* World)
+    void SetFortressTowerCanopy(const battle::World* World, battle::UnitId OverviewMage)
     {
+        auto* Open = Terrain.OpenFortressTower.Get();
+        auto* Bodies = Terrain.FortressTowerBodies.Get();
+        if (!Open || !Bodies)
+            return;
+        const int32 Corner = RegimentSiegePresentation::SelectedMageTower(World, OverviewMage);
+        const int32 Previous = Terrain.HiddenCanopy ? Terrain.HiddenCanopy->Corner : INDEX_NONE;
+        if (Corner == Previous)
+            return;
+
+        auto* Turrets = Terrain.FortressTowerTurrets.Get();
+        if (Terrain.HiddenCanopy)
+        {
+            const auto& Saved = *Terrain.HiddenCanopy;
+            const auto& Slots = Terrain.FortressRoundTowers[Saved.Corner];
+            Bodies->UpdateInstanceTransform(Slots.BodyInstance, Saved.Body, false, true, true);
+            if (Turrets && Saved.Turret)
+                Turrets->UpdateInstanceTransform(Slots.TurretInstance, *Saved.Turret, false, true, true);
+            Terrain.HiddenCanopy.Reset();
+        }
+        FTransform Body;
+        if (!Terrain.FortressRoundTowers.IsValidIndex(Corner) ||
+            !Bodies->GetInstanceTransform(Terrain.FortressRoundTowers[Corner].BodyInstance, Body))
+        {
+            Open->SetVisibility(false);
+            return;
+        }
+
+        const auto& Slots = Terrain.FortressRoundTowers[Corner];
+        auto& Saved = Terrain.HiddenCanopy.Emplace(FBoardVisual::FHiddenCanopy{Corner, Body, {}});
+        const auto Hide = [](UInstancedStaticMeshComponent& Component, int32 Index, FTransform Pose)
+        {
+            Pose.SetScale3D(FVector::ZeroVector);
+            Component.UpdateInstanceTransform(Index, Pose, false, true, true);
+        };
+        Hide(*Bodies, Slots.BodyInstance, Body);
+        FTransform Turret;
+        if (Turrets && Slots.TurretInstance != INDEX_NONE && Turrets->GetInstanceTransform(Slots.TurretInstance, Turret))
+        {
+            Saved.Turret = Turret;
+            Hide(*Turrets, Slots.TurretInstance, Turret);
+        }
+        Open->SetRelativeTransform(Body);
+        Open->SetVisibility(true);
+    }
+
+    void SetFortressDamage(const battle::World* World, battle::UnitId OverviewMage)
+    {
+        SetFortressTowerCanopy(World, OverviewMage);
         if (World && Terrain.FortressDamageTick && World->tick == Terrain.FortressDamageTick.GetValue())
             return;
         if (World)
@@ -3666,6 +3767,7 @@ struct FRegimentMarchBoard::FScene
                     LinearColor(RingSite == S::SoLeyl ? 0x7C8270 :
                         RingSite == S::SinenaBridge ? 0x638989 : 0x709DAD));
                 Material->SetScalarParameterValue(TEXT("Speed"), RingSite == S::SinenaBridge ? 29.f : 66.f);
+                Material->SetScalarParameterValue(TEXT("SurfaceBreakup"), RingSite == S::SinenaBridge ? 1.f : 0.f);
             }
         }
     }
@@ -4038,8 +4140,15 @@ struct FRegimentMarchBoard::FScene
         ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
-        if (bStockMap)
-            Daylight.UseProfile(Choice, Field);
+        if (bAuthoredDaykan && !Daylight)
+        {
+            Daylight = MakeUnique<FRegimentDaylight>();
+            Daylight->Initialize(*Actor->GetWorld(), *Actor, BoardOrigin);
+        }
+        else if (!bAuthoredDaykan && !bStockMap)
+            Daylight.Reset();
+        if (Daylight)
+            Daylight->UseProfile(Choice, Field);
         if (auto* Camera = OverviewCamera.Get())
         {
             const double Distance = DefaultViewDistance * MissionCameraScale(Field);
@@ -4192,8 +4301,12 @@ struct FRegimentMarchBoard::FScene
                     Areas.push_back({-19.5f, Crossing.y - 2.2f, 19.5f, Crossing.y + 2.2f, false, battle::TerrainFeature::Road});
             }
             constexpr B RoadMaterials[] = {B::Dust};
-            // The worn gate path is painted into the ground, including its soft verges.
-            if (Choice != T::Palaepaphos || !Survey.Ground)
+            // Surveyed river routes and the worn gate path are painted into the ground.
+            FLinearColor StreamRoads;
+            const bool bPaintedRoad = Survey.Ground && (Choice == T::Palaepaphos ||
+                (Choice == T::River && Survey.Ground->GetVectorParameterValue(
+                    FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), StreamRoads) && StreamRoads.A > 0.f));
+            if (!bPaintedRoad)
                 AddSurface(*Root, Terrain,
                     BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
                     RoadMaterials, true, {}, RoadMaterial.Get());
@@ -4358,7 +4471,7 @@ struct FRegimentMarchBoard::FScene
     TArray<battle::Obstacle, TInlineAllocator<2>> PalaepaphosEarthworks;
     FBoardVisual Exterior;
     FBoardVisual Village;
-    FRegimentDaylight Daylight;
+    TUniquePtr<FRegimentDaylight> Daylight;
     bool bStockMap = false;
     FBoardVisual RoutePreview;
     TArray<FMarchBoardRouteSegment> RouteSegments;
@@ -4405,9 +4518,9 @@ bool FRegimentMarchBoard::HasDaykanScenery() const
     return Scene->HasDaykanScenery();
 }
 
-void FRegimentMarchBoard::SetFortressDamage(const battle::World* World)
+void FRegimentMarchBoard::SetFortressDamage(const battle::World* World, uint64 OverviewMage)
 {
-    Scene->SetFortressDamage(World);
+    Scene->SetFortressDamage(World, {OverviewMage});
 }
 
 void FRegimentMarchBoard::Update(TConstArrayView<FMarchBoardMarker> Markers, uint64 Selected)
@@ -4486,7 +4599,33 @@ bool FRegimentDaykanSceneryTest::RunTest(const FString&)
             TestTrue(TEXT("The authored citadel gate overlaps the simulation gate"),
                 Scenery->LevelTransform.TransformPosition(FVector(-2000., 500., 0.)).Equals(
                     Origin + FVector(-500., -2000., 0.)));
+            bool bHorizonGround = false;
+            if (const ULevel* Level = Scenery->GetLoadedLevel())
+                for (const AActor* Actor : Level->Actors)
+                {
+                    const auto* Ground = Actor ? Actor->FindComponentByClass<UStaticMeshComponent>() : nullptr;
+                    if (Ground && Ground->GetStaticMesh() &&
+                        Ground->GetStaticMesh()->GetFName() == FName(TEXT("TownGround")))
+                    {
+                        float Start = 0.f;
+                        bHorizonGround = Ground->GetMaterial(0) && Ground->GetMaterial(0)->GetScalarParameterValue(
+                            FMaterialParameterInfo(TEXT("HorizonStartCm")), Start) && Start > 10000.f && Start < 15000.f;
+                        break;
+                    }
+                }
+            TestTrue(TEXT("The authored paint feathers into local terrain before the UV skirt"), bHorizonGround);
         }
+        bool bCloudShadows = false;
+        const FMaterialParameterInfo CloudStrength(TEXT("CloudShadowStrength"));
+        for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+        {
+            const auto* Light = It->GetLightComponent();
+            float Strength = 0.f;
+            if (Light->LightFunctionMaterial &&
+                Light->LightFunctionMaterial->GetScalarParameterValue(CloudStrength, Strength) && Strength >= .62f)
+                bCloudShadows = true;
+        }
+        TestTrue(TEXT("Streamed Daykan projects moving cloud shadows onto the town"), bCloudShadows);
         TestEqual(TEXT("The authored ground replaces the generated board surface"),
             TInlineComponentArray<UDynamicMeshComponent*>(Owner).Num(), 0);
         Board.SetTerrain(T::EasternDaykan, {360, 260});
@@ -4494,6 +4633,7 @@ bool FRegimentDaykanSceneryTest::RunTest(const FString&)
         Board.SetTerrain(T::OpenField, {360, 260});
         World->FlushLevelStreaming();
         TestEqual(TEXT("Leaving Daykan removes the streamed level"), World->GetStreamingLevels().Num(), 0);
+        TestFalse(TEXT("Leaving Daykan restores the host's daylight"), bool(TActorIterator<ADirectionalLight>(World)));
     }
     World->DestroyWorld(false);
     return !HasAnyErrors();
@@ -4773,6 +4913,21 @@ bool FRegimentSurveyGroundContinuityTest::RunTest(const FString&)
                 TestTrue(FString::Printf(TEXT("%s uses the fixed-width channel"), Key),
                     Surface->GetScalarParameterValue(FMaterialParameterInfo(TEXT("StreamHalfWidthCm")), HalfWidth) &&
                     FMath::IsNearlyEqual(HalfWidth, 500.f));
+                if (Terrain == T::River)
+                {
+                    FLinearColor RoadCenters;
+                    TestTrue(TEXT("The three continuous land routes meet the two bridges and middle ford"),
+                        Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), RoadCenters) &&
+                        RoadCenters.Equals(FLinearColor(-2400.f, 0.f, 2400.f, 3.f), .1f));
+                    const FMaterialParameterInfo TrackDetail(TEXT("RoadTrackDetail"));
+                    TestFalse(TEXT("River crossings have no short floating road sections"),
+                        Surfaces.ContainsByPredicate([&](const UDynamicMeshComponent* Piece)
+                        {
+                            float Detail = 0.f;
+                            const auto* Material = Piece->GetMaterial(0);
+                            return Material && Material->GetScalarParameterValue(TrackDetail, Detail) && Detail > .5f;
+                        }));
+                }
             }
             else
             {
@@ -4781,6 +4936,20 @@ bool FRegimentSurveyGroundContinuityTest::RunTest(const FString&)
                     Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRegionInfo")), Channels) &&
                     Channels.R >= 1.f && Channels.R <= 8.f);
             }
+        }
+
+        const FMaterialParameterInfo WaterBreakup(TEXT("SurfaceBreakup"));
+        for (const T Terrain : {T::SinenaBridge, T::River})
+        {
+            Board.SetTerrain(Terrain, {316, 200});
+            const TInlineComponentArray<UInstancedStaticMeshComponent*> Instances(Owner);
+            const auto* Water = Instances.FindByPredicate([&](const UInstancedStaticMeshComponent* Piece)
+            {
+                float Strength = 0.f;
+                const auto* Material = Piece->GetMaterial(0);
+                return Material && Material->GetScalarParameterValue(WaterBreakup, Strength) && Strength > .5f;
+            });
+            TestEqual(TEXT("Only Sinena selects the irregular surface recipe"), Water != nullptr, Terrain == T::SinenaBridge);
         }
 
         Board.SetTerrain(T::Nagashino, {735, 480});

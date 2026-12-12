@@ -495,9 +495,9 @@ void FRegimentMissionRuntime::StartMission(FMissionPreset Setup)
     }
 }
 
-void FRegimentMissionRuntime::PresentFortressDamage(const battle::World& World)
+void FRegimentMissionRuntime::PresentFortressDamage(const battle::World& World, uint64 OverviewMage)
 {
-    Board.SetFortressDamage(&World);
+    Board.SetFortressDamage(&World, OverviewMage);
 }
 
 void FRegimentMissionRuntime::ReturnToSetup()

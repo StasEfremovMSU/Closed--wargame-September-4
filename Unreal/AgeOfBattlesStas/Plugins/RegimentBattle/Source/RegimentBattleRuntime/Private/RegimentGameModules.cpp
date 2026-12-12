@@ -147,6 +147,12 @@ TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView 
     });
     if (Id.IsEmpty())
         Items.Insert({FGuid{}, LOCTEXT("CustomBattle", "Своя битва").ToString(), true}, 0);
+    else if (Id.Equals(MagicalMedievalEraId))
+    {
+        const auto BuiltIns = RegimentMissionPresets::BuiltIns();
+        if (const auto* Encounter = Algo::FindBy(BuiltIns, MissionFirstEncounterId, &FMissionPresetListItem::Id))
+            Items.Add(*Encounter);
+    }
     Items.Append(RegimentMissionPresets::ListForEra(Directory, Id));
     return Items;
 }

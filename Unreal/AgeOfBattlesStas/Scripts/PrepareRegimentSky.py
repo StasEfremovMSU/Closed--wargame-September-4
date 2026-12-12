@@ -30,9 +30,12 @@ if (Ray.z > 0.0)
     float2 Disk = Ray.xy / (1.0 + Height);
     // The mask tiles horizontally. Keep both samples inside its vertical edges.
     float Phase = 0.18 * (CloudLayout.w - 0.5);
-    float2 UV = Disk * float2(0.62, 0.32) + float2(CloudLayout.z, 0.52 + Phase);
+    float2 Drift = Seconds * CloudWind.xy;
+    float2 UV = Disk * float2(0.62, 0.32) + float2(CloudLayout.z, 0.52 + Phase) - Drift;
     float2 DetailUV = float2(Disk.x + Disk.y, Disk.y - Disk.x) * float2(0.94, 0.19)
-                      + float2(CloudLayout.z + 0.43, 0.52 - Phase);
+                      + float2(CloudLayout.z + 0.43, 0.52 - Phase) - Drift * .72;
+    UV.y = 1.0 - abs(frac(UV.y * .5) * 2.0 - 1.0);
+    DetailUV.y = 1.0 - abs(frac(DetailUV.y * .5) * 2.0 - 1.0);
     float Body = Texture2DSample(CloudMask, CloudMaskSampler, UV).r;
     float Detail = Texture2DSample(CloudMask, CloudMaskSampler, DetailUV).r;
     float Field = Body * 0.78 + Detail * 0.22;
@@ -56,6 +59,19 @@ def prepare():
         if not isinstance(node, unreal.MaterialExpressionCustom):
             raise RuntimeError(f"Expected sky color expression in {path}")
         node.set_editor_property("code", SKY_COLOR)
+        inputs = list(node.get_editor_property("inputs"))
+        for name, source, output in (
+            ("Seconds", lambda: expression(material, unreal.MaterialExpressionTime, -620, 1090, ignore_pause=True), ""),
+            ("CloudWind", lambda: vector(material, "CloudWind", (.0021, .00073, 0.), 1210), "RGB"),
+        ):
+            if any(str(pin.get_editor_property("input_name")) == name for pin in inputs):
+                continue
+            pin = unreal.CustomInput()
+            pin.set_editor_property("input_name", name)
+            inputs.append(pin)
+            node.set_editor_property("inputs", inputs)
+            if not EDITOR.connect_material_expressions(source(), output, node, name):
+                raise RuntimeError(f"Could not connect sky dome input {name}")
     else:
         material = TOOLS.create_asset(NAME, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
         if not material:
@@ -81,10 +97,14 @@ def prepare():
             ("SunDirection", vector(material, "SunDirection", (-.55, .37, .75), 620), "RGB"),
             ("SunGlow", vector(material, "SunGlow", (.47, .30, .10), 740), "RGB"),
             ("CloudLayout", layout, "RGBA"),
+            ("Seconds", expression(material, unreal.MaterialExpressionTime, -620, 1090, ignore_pause=True), ""),
+            ("CloudWind", vector(material, "CloudWind", (.0021, .00073, 0.), 1210), "RGB"),
         ])
         connect(value, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
-    EDITOR.recompile_material(material)
+    errors = EDITOR.recompile_material(material)
+    if errors:
+        raise RuntimeError(f"Could not compile {path}: " + "\n".join(errors))
     if not ASSETS.save_loaded_asset(material):
         raise RuntimeError(f"Could not save {path}")
     unreal.log(f"Prepared battlefield sky material {path}")

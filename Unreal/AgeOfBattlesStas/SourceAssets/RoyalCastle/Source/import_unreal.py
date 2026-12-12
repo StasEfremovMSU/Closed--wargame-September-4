@@ -6,6 +6,7 @@ root=Path(__file__).resolve().parents[1]
 folder='/BattleScenery/Meshes/RoyalCastle'
 tower_chamber_floors={'TowerRound':740,'TowerRoundHigh':980}
 towers_only='--towers-only' in sys.argv[1:]
+open_tower_only='--open-tower-only' in sys.argv[1:]
 lib=ue.AssetToolsHelpers.get_asset_tools()
 assets=ue.get_editor_subsystem(ue.EditorAssetSubsystem)
 registry=ue.AssetRegistryHelpers.get_asset_registry()
@@ -25,7 +26,7 @@ materials={n:ue.load_asset('/BattleScenery/Meshes/AntiqueFortress/Materials/M_Fo
 assert all(materials.values())
 for name,colour in [('Clay',None),('Slate',None),('Glass',(.055,.105,.115)),('Shadow',(.06,.041,.025))]:
     path=folder+'/Materials/M_'+name
-    if towers_only:
+    if towers_only or open_tower_only:
         materials[name]=ue.load_asset(path)
         assert materials[name],path
         continue
@@ -70,9 +71,11 @@ ui.import_mesh=True;ui.import_as_skeletal=False;ui.import_animations=False
 ui.import_textures=False;ui.import_materials=False
 ui.static_mesh_import_data.combine_meshes=True
 ui.static_mesh_import_data.auto_generate_collision=False
-expected={'KeepTerrace':(1530.5,1627.5),'KeepTerraceBase':(1524,869.5),'KeepUpperTower':(537,869.5),'KeepGabled':(1549,1627.5),'TowerRound':(600,1205),'TowerRoundHigh':(600,1445),'WallBartizan':(221.76,522),'RoofTurret':(257.04,488.75),'BridgeArch':(500,219),'BridgePier':(76,80),'BridgeRamp':(500,299)}
+expected={'KeepTerrace':(1530.5,1627.5),'KeepTerraceBase':(1524,869.5),'KeepUpperTower':(537,869.5),'KeepGabled':(1549,1627.5),'TowerRound':(600,1205),'TowerRoundHigh':(600,1445),'TowerRoundHighOpen':(556,1177),'WallBartizan':(221.76,522),'RoofTurret':(257.04,488.75),'BridgeArch':(500,219),'BridgePier':(76,80),'BridgeRamp':(500,299)}
 for file in sorted((root/'Models').glob('*.fbx')):
     if towers_only and file.stem not in tower_chamber_floors:
+        continue
+    if open_tower_only and file.stem != 'TowerRoundHighOpen':
         continue
     mesh=imported(file,folder,ui)
     for index, slot in enumerate(mesh.static_materials):

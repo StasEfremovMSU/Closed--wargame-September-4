@@ -134,7 +134,10 @@ FReply SRegimentFieldOverlay::SelectMarker(const FGeometry& Geometry, const FPoi
     const auto Point = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition());
     const auto* Hit = MarkerHits.FindByPredicate([Point](const auto& Marker) { return Marker.Bounds.IsInside(Point); });
     if (!Hit)
+    {
+        Battle->SelectRegimentCard(0, false);
         return FReply::Unhandled();
+    }
     Battle->SelectRegimentCard(Hit->Id, bFollowCamera);
     return FReply::Handled();
 }

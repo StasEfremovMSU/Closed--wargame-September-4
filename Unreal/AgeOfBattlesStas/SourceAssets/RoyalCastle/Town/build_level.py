@@ -6,6 +6,7 @@ src=Path(__file__).resolve().parent
 sys.path.insert(0,str(src))
 from layout import INNER,OUTER,KEEP_GATE,TOWN_GATES,BARTIZANS,LOTS,ring,plantings,height
 from garrison import add_garrison
+import town_ground
 common=src.parents[1]/'AntiqueFortress'/'Source'
 sys.path.insert(0,str(common))
 spec=importlib.util.spec_from_file_location('fortress_tools',common/'import_unreal.py')
@@ -19,14 +20,7 @@ u.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous(['/BattleScen
 assets.make_directory(local)
 texture=kit.imported(src/'TownGroundColor.jpg',local)
 ground=kit.ensure('M_TownGround',local,u.Material,u.MaterialFactoryNew)
-edit=u.MaterialEditingLibrary
-edit.delete_all_material_expressions(ground)
-sample=edit.create_material_expression(ground,u.MaterialExpressionTextureSample,-300,0)
-sample.texture=texture
-edit.connect_material_property(sample,'RGB',u.MaterialProperty.MP_BASE_COLOR)
-rough=edit.create_material_expression(ground,u.MaterialExpressionConstant,-300,160)
-rough.r=.93;edit.connect_material_property(rough,'',u.MaterialProperty.MP_ROUGHNESS)
-edit.recompile_material(ground);assets.save_loaded_asset(ground,False)
+town_ground.prepare(ground, texture)
 mats={name:u.load_asset(kit.MAT+'/M_Fort'+name) for name in ('Cedar','Limestone','Ochre')}
 mats.update(Ground=ground,Timber=u.load_asset('/BattleScenery/Materials/MI_Field_Timber'))
 ui=kit.options(u.FBXImportType.FBXIT_STATIC_MESH)

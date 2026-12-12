@@ -13,11 +13,19 @@ struct FRegimentFieldScenery
     using FHeight = TFunctionRef<double(const FVector2D&)>;
     static inline const FName FortressWallMesh = TEXT("AntiqueFortress/FortWall");
     static inline const FName CastleTownBartizanMesh = TEXT("RoyalCastle/WallBartizan");
+    static inline const FName CastleRoundTowerMesh = TEXT("RoyalCastle/TowerRoundHigh");
+    static inline const FName CastleRoofTurretMesh = TEXT("RoyalCastle/RoofTurret");
     FName FortressWallAsset = FortressWallMesh;
     TMap<FName, TArray<FTransform>> Instances;
     TArray<int32> FortressWallSegments;
     TArray<int32> FortressPlainWallSegments;
     TArray<int32> FortressBartizanSegments;
+    struct FRoundTower
+    {
+        int32 BodyInstance;
+        int32 TurretInstance;
+    };
+    TArray<FRoundTower> FortressRoundTowers;
     bool bSeparateGateMechanism = false;
     TOptional<FTransform> FortressGatehouse;
     int32 FortressGateSegment = INDEX_NONE;

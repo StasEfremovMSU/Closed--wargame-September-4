@@ -137,6 +137,7 @@ public:
     FTransform Evaluate(const FRegimentFigureMotion& Motion, TArray<FTransform>& LocalPose,
         FRegimentFigureAnchors* Anchors = nullptr) const;
     FTransform LeftShieldDelta(const FRegimentFigureAnchors& Anchors) const;
+    FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors) const;
 
 private:
     enum EJoint : uint8

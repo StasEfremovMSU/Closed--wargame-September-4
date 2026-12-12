@@ -97,6 +97,13 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The mission starts with valid deployment and command"), bool(Created)))
         return false;
 
+    int32 AuthoredCombatants[2] = {};
+    for (int32 Index = 0; Index < MissionRosterCapacity; ++Index)
+        if (const auto& Entry = Preset.Roster[Index]; Entry.bEnabled)
+            AuthoredCombatants[MissionTeam(Index)] += Entry.Total() - Entry.CommandStaffCount();
+    TestEqual(TEXT("The kingdom has twice the original bridge infantry and artillery"), AuthoredCombatants[0], 168);
+    TestEqual(TEXT("The Legion has twice the original bridge infantry"), AuthoredCombatants[1], 446);
+
     int32 GuardPosts = 0;
     for (const auto& Post : Scenario.regiments)
     {
@@ -105,9 +112,9 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
         ++GuardPosts;
         TestTrue(TEXT("The two elevated crossbow posts begin on the southern shore"),
             Post.team == 0 && Post.pose.position.x > 60.f && Post.pose.position.z == 11.f);
-        TestEqual(TEXT("Each post has a scaled hundred crossbowmen"),
+        TestEqual(TEXT("Each post fields twice the original crossbowmen"),
             int32(std::ranges::count_if(Scenario.units, [&](const auto& Unit)
-            { return Unit.regiment == Post.id && Unit.ranged_weapon == battle::RangedWeapon::Crossbow; })), 10);
+            { return Unit.regiment == Post.id && Unit.ranged_weapon == battle::RangedWeapon::Crossbow; })), 20);
     }
     TestEqual(TEXT("The north towers start vacant"), GuardPosts, 2);
     TestTrue(TEXT("The bridge has no fortress gates"), !Scenario.fortress && Scenario.siege_segments.empty());
@@ -119,42 +126,142 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
         TestTrue(TEXT("The illusionist starts with the tower guard"),
             Mage && Mage->pose.position.x > 60.f && Mage->pose.position.z == 11.f);
     }
-    TestEqual(TEXT("Three working catapults cover the interval between barricades"),
+    TestEqual(TEXT("Six working catapults cover the interval between barricades"),
         int32(std::ranges::count_if(Scenario.units, [](const auto& Unit)
-        { return Unit.platform == battle::BattlePlatform::Catapult && Unit.pose.position.x < 18.f; })), 3);
+        { return Unit.platform == battle::BattlePlatform::Catapult && Unit.pose.position.x < 18.f; })), 6);
     TestTrue(TEXT("The attackers' objective is beyond the north abutment"),
         Scenario.objective && Scenario.objective->center.x < -60.f && Scenario.objective->defending_team == 0);
 
     const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
     const auto* Vanguard = battle::FindRegiment(Created.value, {MissionRegimentsPerTeam + 1});
-    if (!TestTrue(TEXT("The Legion starts south of the first barricade"), Vanguard && Vanguard->pose.position.x > 60.f))
+    if (!TestTrue(TEXT("The Legion vanguard begins well south of the first barricade"), Vanguard && Vanguard->pose.position.x >= 105.f))
         return false;
     const auto VanguardId = Vanguard->id;
     const float StartX = Vanguard->pose.position.x;
     float ClosestX = StartX;
     bool bReachedDeck = false;
-    for (int32 Tick = 0; Tick < 600 && !bReachedDeck; ++Tick)
+    bool bMeleeOnDeck = false;
+    bool bOpeningCrossbowFire = false;
+    const auto OnBridgeDeck = [](const battle::UnitState& Unit)
+    {
+        return Unit.pose.position.z == 0.f && FMath::Abs(Unit.pose.position.x) < battle::SinenaBridgeHalfLength &&
+            FMath::Abs(Unit.pose.position.y) < battle::SinenaBridgeHalfWidth;
+    };
+    for (int32 Tick = 0; Tick < 900 && !(bReachedDeck && bMeleeOnDeck && bOpeningCrossbowFire); ++Tick)
     {
         if (!battle::Step(Created.value, {}, {}, Navigation))
         {
             AddError(TEXT("Sinena's opening battle failed to step."));
             return false;
         }
-        if (const auto* Lead = battle::FindRegiment(Created.value, VanguardId); Lead && !Lead->units.empty())
+        for (const auto& Event : Created.value.events)
         {
-            ClosestX = FMath::Min(ClosestX, Lead->pose.position.x);
-            bReachedDeck = std::ranges::any_of(Lead->units, [&](const auto Fighter)
-            {
-                const auto* Unit = battle::FindUnit(Created.value, Fighter);
-                return Unit && Unit->alive && Unit->pose.position.x < 60.f && FMath::Abs(Unit->pose.position.y) < 15.f;
-            });
+            if (Event.kind != battle::EventKind::AttackLaunched)
+                continue;
+            const auto* Source = battle::FindUnit(Created.value, Event.source);
+            const auto* Target = battle::FindUnit(Created.value, Event.target);
+            if (!Source || !Target)
+                continue;
+            if (Event.projectile && Source->pose.position.z > 10.f &&
+                Source->ranged_weapon == battle::RangedWeapon::Crossbow && Target->pose.position.x > 85.f)
+                bOpeningCrossbowFire = true;
+            if (!Event.projectile && OnBridgeDeck(*Source) && battle::UnitTeam(Created.value, *Source) == 1 &&
+                battle::UnitTeam(Created.value, *Target) == 0)
+                bMeleeOnDeck = true;
         }
+        if (const auto* Lead = battle::FindRegiment(Created.value, VanguardId); Lead && !Lead->units.empty())
+            ClosestX = FMath::Min(ClosestX, Lead->pose.position.x);
+        if (!bReachedDeck)
+            bReachedDeck = std::ranges::any_of(Created.value.units, [&](const auto& Unit)
+            {
+                return Unit.alive && OnBridgeDeck(Unit) && battle::UnitTeam(Created.value, Unit) == 1;
+            });
     }
     AddInfo(FString::Printf(TEXT("Sinena vanguard X: start %.2f m, closest %.2f m after %llu ticks."),
         StartX, ClosestX, Created.value.tick));
-    TestTrue(TEXT("The Legion's vanguard reaches the bridge deck under AI command"), bReachedDeck);
+    TestTrue(TEXT("The kingdom crossbows fire at the Legion while it is still distant"), bOpeningCrossbowFire);
+    TestTrue(TEXT("A Legion regiment reaches the bridge deck under AI command"), bReachedDeck);
+    TestTrue(TEXT("The Legion launches a melee attack from the bridge deck"), bMeleeOnDeck);
     return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFirstEncounterTest, "RegimentBattle.Mission.FirstEncounter",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFirstEncounterTest::RunTest(const FString&)
+{
+    const auto Catalog = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, FString{});
+    const auto* Item = Catalog.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionFirstEncounterId; });
+    FMissionPreset Preset;
+    FText Error;
+    if (!TestTrue(TEXT("First Encounter appears in the magical era battle menu"),
+        Item && !Item->bHistorical && !Item->bPlayableExercise &&
+            RegimentGameModules::LoadPlayable(MagicalMedievalEraId, FString{}, *Item, Preset, Error)))
+        return false;
+
+    TestTrue(TEXT("The mission starts directly as a regular battle"),
+        Preset.StartsInBattle() && Preset.Objective.Goal == EMissionGoal::Eliminate &&
+            RegimentMissionPresets::Validate(Preset, Error));
+    TestTrue(TEXT("The human column meets the elves"),
+        Preset.Era.BlueFaction == TEXT("humans") && Preset.Era.OrangeFaction == TEXT("elves"));
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    auto World = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The encounter deploys successfully"), bool(World)))
+        return false;
+    const auto& Setup = *Scenario.command_setup;
+    const auto HasOpeningOrder = [&](int32 Team, battle::command::TaskKind Kind)
+    {
+        const auto Army = std::ranges::find_if(Setup.hierarchy.nodes, [Team](const auto& Node)
+            { return Node.level == battle::command::Level::Army && Node.team == Team; });
+        return Army != Setup.hierarchy.nodes.end() && std::ranges::any_of(Setup.missions, [&](const auto& Task)
+            { return Task.recipient == Army->id && Task.action == Kind; });
+    };
+    TestTrue(TEXT("Humans begin marching and elves are assigned to attack"),
+        !Scenario.rules.meeting_engagement && HasOpeningOrder(0, battle::command::TaskKind::MoveToArea) &&
+        HasOpeningOrder(1, battle::command::TaskKind::Attack));
+    const auto* Front = battle::FindRegiment(World.value, {1});
+    const auto* Center = battle::FindRegiment(World.value, {2});
+    const auto* Rear = battle::FindRegiment(World.value, {3});
+    if (!TestTrue(TEXT("Three human infantry companies form the marching column"), Front && Center && Rear))
+        return false;
+    TestTrue(TEXT("The human infantry starts in narrow ranks along one line"),
+        Front->formation.columns <= 4 && Center->formation.columns <= 4 && Rear->formation.columns <= 4 &&
+        Front->pose.position.x > Center->pose.position.x + 8.f && Center->pose.position.x > Rear->pose.position.x + 8.f &&
+        FMath::Abs(Front->pose.position.y - Rear->pose.position.y) < 2.f);
+    TestEqual(TEXT("Five mages accompany the human column"), int32(std::ranges::count_if(Scenario.officers,
+        [](const auto& Officer) { return Officer.magic_circle; })), 5);
+
+    bool Approaches[3] = {};
+    for (const auto& Regiment : World.value.regiments)
+    {
+        if (Regiment.team != 1)
+            continue;
+        const auto TowardColumn = Center->pose.position - Regiment.pose.position;
+        if (battle::Dot(battle::Forward(Regiment.pose.yaw), TowardColumn) <= 0.f)
+            continue;
+        if (TowardColumn.y > 18.f)
+            Approaches[0] = true;
+        else if (TowardColumn.y < -18.f)
+            Approaches[2] = true;
+        else if (TowardColumn.x < -18.f)
+            Approaches[1] = true;
+    }
+    TestTrue(TEXT("Elves face the human column from three separate directions"), Approaches[0] && Approaches[1] && Approaches[2]);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentThirdOutpostTimerTest, "RegimentBattle.Mission.ThirdOutpostTimer",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentThirdOutpostTimerTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The selectable Drikkh outpost loads"),
+        RegimentMissionPresets::LoadBuiltIn(CurrentPlayableMissionId(MissionThirdOutpostId), Preset)))
+        return false;
+    TestEqual(TEXT("The siege allows fifteen minutes to reach the inner line"), Preset.Objective.TimeLimitSeconds, 900);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionScenarioTest, "RegimentBattle.MissionRoster",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
