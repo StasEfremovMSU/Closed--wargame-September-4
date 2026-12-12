@@ -9162,19 +9162,14 @@ void ARegimentBattleField::ProcessOfficerInput()
     if (!Session->Simulation.controlled)
     {
         if (Controller->WasInputKeyJustPressed(EKeys::G))
+            OpenOfficerPicker();
+        else if (Controller->WasInputKeyJustPressed(EKeys::H))
         {
-            const bool bShiftHeld = Controller->IsInputKeyDown(EKeys::LeftShift) ||
-                Controller->IsInputKeyDown(EKeys::RightShift);
-            if (!bShiftHeld)
-                OpenOfficerPicker();
-            else
-            {
-                const auto Selected = GetSelectedRegimentCard();
-                const auto* Card = Session->FieldCards.FindByPredicate([Selected](const auto& Row) { return Row.Id == Selected; });
-                if (Card && Card->bCanEnterOfficer &&
-                    RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
-                    EnterRegimentCardOfficer(Selected);
-            }
+            const auto Selected = GetSelectedRegimentCard();
+            const auto* Card = Session->FieldCards.FindByPredicate([Selected](const auto& Row) { return Row.Id == Selected; });
+            if (Card && Card->bCanEnterOfficer &&
+                RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
+                EnterRegimentCardOfficer(Selected);
         }
         return;
     }

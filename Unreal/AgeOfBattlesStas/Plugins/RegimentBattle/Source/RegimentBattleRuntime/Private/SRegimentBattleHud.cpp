@@ -515,7 +515,7 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
                 }), TAttribute<FText>::CreateLambda([Field]
                 {
                     if (SelectedDirectPossessionCard(Field.Get()))
-                        return LOCTEXT("PossessDirectHelp", "Shift+G — взять управление выбранным персонажем.");
+                        return LOCTEXT("PossessDirectHelp", "H — взять управление выбранным персонажем.");
                     return LOCTEXT("PossessOfficerHelp",
                         "G — выбрать офицера на карте. Клавиша 1 по умолчанию выбирает командующего армией.");
                 }), 220.f, FSlateColor(SelectedTint), FOnClicked::CreateLambda([Field]
@@ -2571,7 +2571,7 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                     SNew(STextBlock).Text_Lambda([]
                     {
                         return FText::Format(LOCTEXT("DragonAttackControls",
-                            "{0} — когти вблизи, дыхание издали на малой высоте. Page Up / Page Down — высота."),
+                            "Удерживайте {0} для укусов и взмахов вблизи или дыхания издали на малой высоте. Page Up / Page Down — высота."),
                             OfficerKeyHint(ERegimentOfficerInputAction::Attack));
                     }).AutoWrapText(true).ColorAndOpacity(Muted)
                 ]
@@ -2889,7 +2889,7 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                     {
                         if (Item == Action::Attack)
                             return OfficerState(Field).DragonTorsoLimit
-                                ? LOCTEXT("DragonAttackHint", "Когти / дыхание")
+                                ? LOCTEXT("DragonAttackHint", "Укус / дыхание")
                                 : LOCTEXT("PersonalAttackHint", "Личный удар");
                         return OfficerState(Field).bParryActive ? LOCTEXT("PersonalGuardActive", "В защите")
                                                                : LOCTEXT("PersonalGuardHint", "Парирование");
@@ -3080,7 +3080,7 @@ public:
                                     return ManaReserveText(*Card);
                                 if (Card && Card->bCanEnterOfficer &&
                                     RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
-                                    return LOCTEXT("PossessDirectHelp", "Shift+G — взять управление выбранным персонажем.");
+                                    return LOCTEXT("PossessDirectHelp", "H — взять управление выбранным персонажем.");
                                 return LOCTEXT("RegimentMapHelp", "Двойной щелчок по маркеру ведёт к полку");
                             }).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                             .AutoWrapText(true)
@@ -3261,7 +3261,7 @@ private:
                 const auto* Card = FindCard(ReadTarget());
                 if (Card && RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
                     return bOfficerMode ? LOCTEXT("CardDirectTransferTip", "Взять управление персонажем.")
-                        : LOCTEXT("PossessDirectHelp", "Shift+G — взять управление выбранным персонажем.");
+                        : LOCTEXT("PossessDirectHelp", "H — взять управление выбранным персонажем.");
                 return Card && Card->bMagic ? LOCTEXT("CardMageOfficerTip", "Перейти к управлению магом или кольцом.")
                     : LOCTEXT("CardOfficerTip", "Приостановить бой и открыть выбор с выделением командира этого полка.");
             })
