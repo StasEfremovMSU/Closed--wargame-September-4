@@ -250,19 +250,28 @@ TEST_CASE("combat.explicit_rank_order_moves_soldiers_to_posts_and_overrides_auto
 }
 
 TEST_CASE("combat.a_deep_mixed_regiment_reforms_across_occupied_own_ranks") {
-    auto scenario = test::Duel(35);
+    unsigned soldiers = 35, files = 7, crossbows = 7, spearmen = 1;
+    SUBCASE("historical proportions") {}
+    SUBCASE("scaled historical regiment") {
+        soldiers = 507;
+        files = 23;
+        crossbows = 101;
+        spearmen = 14;
+    }
+    auto scenario = test::Duel(soldiers);
     scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.mixed_rank_tactics = true;
+    scenario.rules.sustained_melee = true;
     scenario.regiments[0].pose.position = {};
-    scenario.regiments[0].formation = {7, 1.1f, .25f};
+    scenario.regiments[0].formation = {files, 1.1f, .25f};
     scenario.regiments[0].formation.slot_stagger = .37f;
     scenario.regiments.resize(1);
-    scenario.units.resize(35);
+    scenario.units.resize(soldiers);
     for (auto &unit : scenario.units) {
         unit.pose = scenario.regiments[0].pose;
-        if (unit.id.value >= 28 && unit.id.value < 35) {
+        if (unit.id.value > soldiers - spearmen - crossbows && unit.id.value <= soldiers - spearmen) {
             unit.archer = true;
             unit.ranged_weapon = RangedWeapon::Crossbow;
-        } else if (unit.id.value == 35) {
+        } else if (unit.id.value > soldiers - spearmen) {
             unit.troop = UnitTroop::Spearman;
         }
     }
@@ -272,7 +281,7 @@ TEST_CASE("combat.a_deep_mixed_regiment_reforms_across_occupied_own_ranks") {
     const FlatNavigationService nav;
     const auto ranged = RankCommand(world, 1, RankPriority::RangedFront);
     REQUIRE(Step(world, std::span(&ranged, 1), {}, nav));
-    for (int tick = 0; tick < 240; ++tick)
+    for (int tick = 0; tick < 420; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(world.regiments[0].rank_layout == RankPriority::RangedFront);
     for (const auto &unit : world.units) {

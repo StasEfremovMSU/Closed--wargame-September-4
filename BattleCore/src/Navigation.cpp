@@ -1,7 +1,6 @@
 #include "battle/Navigation.h"
 #include "battle/DaykanGraph.h"
 #include "CavalryTuning.h"
-#include "GroundMarch.h"
 #include "battle/FortressEquipment.h"
 #include "battle/Formation.h"
 #include <array>
@@ -211,8 +210,7 @@ bool QueuesAtCrossing(const World &world, const RegimentState &r, FormationFootp
 std::vector<FormationBlock> FormationBlocks(const World &world, RegimentId moving,
                                             RegimentId padded = {}, RegimentId excluded = {},
                                             bool ram_escort = false,
-                                            const RegimentState *ground_march = nullptr,
-                                            const Pose *straight_arrival = nullptr) {
+                                            const RegimentState *ground_march = nullptr) {
     std::vector<FormationBlock> occupied;
     const auto *escort = ram_escort ? FindRegiment(world, moving) : nullptr;
     const auto *flight = FindRegiment(world, moving);
@@ -222,7 +220,7 @@ std::vector<FormationBlock> FormationBlocks(const World &world, RegimentId movin
             (!escort || escort->team != regiment.team)) {
             auto footprint = Footprint(regiment);
             if (ground_march && regiment.team == ground_march->team &&
-                (CanPassAlliedFormation(world, *ground_march, regiment, straight_arrival) ||
+                (CanPassAlliedFormation(world, *ground_march, regiment) ||
                  QueuesAtCrossing(world, regiment, footprint)))
                 continue;
             if (regiment.id == padded) {
@@ -829,8 +827,7 @@ bool UsesAlliedGroundPassage(const World &world, const RegimentState &r, bool re
     return lead && lead->platform == BattlePlatform::None && !lead->dragon_body_wound_limit && !lead->time_skiff;
 }
 
-bool CanPassAlliedFormation(const World &world, const RegimentState &moving, const RegimentState &other,
-                            const Pose *straight_arrival) {
+bool CanPassAlliedFormation(const World &world, const RegimentState &moving, const RegimentState &other) {
     if (moving.team != other.team || other.units.empty() || other.wall_detachment || other.fortress_transit ||
         other.siege_assault_release || other.melee_engaged || other.pose.position.z != 0.f ||
         RamHasTravelPriority(world, other.id))
@@ -850,47 +847,22 @@ bool CanPassAlliedFormation(const World &world, const RegimentState &moving, con
                area.min_y < other.pose.position.y + extent && area.max_y > other.pose.position.y - extent &&
                TerrainAreaOverlaps(area, other.pose, depth, width);
     };
-    if (std::ranges::any_of(world.scenario.obstacles, [&](const auto &area) {
-            return (TerrainIsCrossing(area) || area.feature == TerrainFeature::RedoubtRamp ||
-                    area.feature == TerrainFeature::RedoubtInterior) && near_ranks(area);
-        }) || std::ranges::any_of(world.scenario.siege_segments, [&](const auto &segment) {
-            return near_ranks(segment.bounds);
-        }) || ContainsSpecialGroundBody(world, moving) || ContainsSpecialGroundBody(world, other))
-        return false;
-
-    // A straight infantry march can use the space between stationary files even when
-    // there is no room to send its individual soldiers around the whole regiment.
-    if (straight_arrival && moving.formation.shape == FormationShape::Rectangle &&
-        IsHolding(other.ai_action) && !other.following_officer &&
-        straight_arrival->yaw == moving.pose.yaw) {
-        const auto travel = straight_arrival->position - moving.pose.position;
-        const auto side = Right(moving.pose.yaw);
-        if (Length(travel) > .001f && std::abs(Dot(travel, side)) < .001f) {
-            const float contact_margin = world.scenario.rules.sustained_melee ? .16f : 0.f;
-            const float clearance = moving.formation.body_radius_m + other.formation.body_radius_m + contact_margin;
-            const bool clear_files = std::ranges::all_of(other.units, [&](UnitId id) {
-                const auto *unit = FindUnit(world, id);
-                return !unit || !unit->alive || std::ranges::none_of(moving.slots, [&](const Pose &slot) {
-                    return std::abs(Dot(unit->pose.position - slot.position, side)) < clearance;
-                });
-            });
-            if (clear_files)
-                return true;
-        }
-    }
-
     if (const auto &bounds = world.scenario.field_bounds) {
         const auto limit = TerrainFieldInset(*bounds, other.pose.yaw, depth, width);
         if (std::abs(other.pose.position.x) > limit.x || std::abs(other.pose.position.y) > limit.y)
             return false;
     }
-    return std::ranges::none_of(world.scenario.obstacles, [&](const auto &area) {
-        return TerrainBlocksMovement(area) && near_ranks(area);
+    if (std::ranges::any_of(world.scenario.obstacles, [&](const auto &area) {
+            return (TerrainBlocksMovement(area) || TerrainIsCrossing(area) ||
+                    area.feature == TerrainFeature::RedoubtRamp || area.feature == TerrainFeature::RedoubtInterior) &&
+                   near_ranks(area);
+        }))
+        return false;
+    // Destroyed gate doors and breached wall spans disappear from movement obstacles.
+    const bool clear_of_siege_works = std::ranges::none_of(world.scenario.siege_segments, [&](const auto &segment) {
+        return near_ranks(segment.bounds);
     });
-}
-
-bool CanPassAlliedFormation(const World &world, const RegimentState &moving, const RegimentState &other) {
-    return CanPassAlliedFormation(world, moving, other, nullptr);
+    return clear_of_siege_works && !ContainsSpecialGroundBody(world, moving) && !ContainsSpecialGroundBody(world, other);
 }
 
 bool FormationMarchArrivalClear(const World &world, const RegimentState &moving, Pose goal) {
@@ -922,28 +894,36 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
     const PathRequest request{moving.pose, point, footprint, facing, occupied,
                               true, preserve_facing, slope, face_travel};
     auto route = navigation.FindPath(request);
-    if (route.status == Status::NoPath && ground_march && facing.value_or(moving.pose.yaw) == moving.pose.yaw) {
-        const Pose arrival{point, moving.pose.yaw};
-        auto lane = FormationBlocks(world, moving.id, {}, {}, false, &moving, &arrival);
-        AddRedoubtApproachBarriers(world.scenario.obstacles, moving.pose.position, point, lane);
-        if (lane.size() < occupied.size() && FormationMarchArrivalClear(world, moving, arrival)) {
-            auto straight = request;
-            straight.occupied = lane;
-            straight.segment_clear = [&](Pose from, Pose to) {
-                return (from == moving.pose || from == arrival) && to == arrival && (!slope || slope(from, to)) &&
-                       ClearTerrain(from, to, footprint, world);
-            };
-            const auto checked = navigation.FindPath(straight);
-            if (checked.status == Status::Ok && checked.waypoints == std::vector{arrival})
-                return checked;
-        }
-    }
     if (route.status == Status::NoPath && !preserve_facing && !face_travel)
         route = FindTurnPocket(navigation, world, moving, request);
     if (route.status != Status::Ok)
         return route;
     if (ground_march && (route.waypoints.empty() || !FormationMarchArrivalClear(world, moving, route.waypoints.back())))
         return FindFormationPath(navigation, world, moving, point, facing, preserve_facing, ram_escort, false);
+    if (ground_march && world.scenario.rules.sustained_melee) {
+        const auto crosses_deep_ranks = [&](const RegimentState &ally) {
+            if (ally.id == moving.id || !IsHolding(ally.ai_action) || ally.following_officer ||
+                ally.formation.shape != FormationShape::Rectangle || ally.units.size() <= 4ull * ally.formation.columns ||
+                !CanPassAlliedFormation(world, moving, ally))
+                return false;
+            const auto body = Footprint(ally);
+            auto start = moving.pose;
+            for (const auto end : route.waypoints) {
+                if (SweepLimit(start, end, footprint, ally.pose, body) < .99999f)
+                    return true;
+                start = end;
+            }
+            return false;
+        };
+        if (std::ranges::any_of(world.regiments, crosses_deep_ranks)) {
+            // A wide march can leave files queued behind deep ranks long after
+            // its anchor passes. Take an available route around the stationary line.
+            const bool keep_facing = preserve_facing || facing.value_or(moving.pose.yaw) == moving.pose.yaw;
+            auto outside = FindFormationPath(navigation, world, moving, point, facing, keep_facing, ram_escort, false);
+            if (outside.status == Status::Ok)
+                return outside;
+        }
+    }
     auto from = moving.pose;
     for (const auto waypoint : route.waypoints) {
         if (!Finite(waypoint) || (slope && !slope(from, waypoint)) || !ClearTerrain(from, waypoint, footprint, world) ||

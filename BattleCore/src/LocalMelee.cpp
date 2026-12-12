@@ -780,6 +780,39 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     const UnitState *blocker = nullptr;
     if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout, translated_regiment))
         return destination;
+    const auto *formation = Regiment(u);
+    if (blocker && formation && blocker->regiment == u.regiment && !translated_regiment &&
+        world_.scenario.rules.regiment_tactics && HoldsContact(*formation) && !formation->melee_engaged &&
+        !formation->wall_detachment && !formation->fortress_transit && !formation->flight_capable &&
+        u.control == ControlMode::FormationControlled && !u.skirmisher && !u.skirmisher_returning &&
+        u.troop != UnitTroop::Mounted && !HasLargeMeleeBody(u) && !u.time_skiff) {
+        const auto to_post = Ground(u.slot.position - from);
+        const float gap = Length(to_post);
+        const bool refiling = formation->rank_layout != RankPriority::Automatic &&
+            formation->formation.shape == FormationShape::Rectangle;
+        const bool rejoining = world_.scenario.rules.sustained_melee && formation->order &&
+            formation->order->status == OrderStatus::Completed && UsesAlliedGroundPassage(world_, *formation, true);
+        if ((refiling || rejoining) && gap > .18f && Dot(to_post, Ground(travel)) > .95f * gap * distance &&
+            UnitTerrainLimit(world_, from, destination, BodyRadius(u)) >= 1.f &&
+            UnitTerrainLimit(world_, u.slot.position, u.slot.position, BodyRadius(u)) >= 1.f) {
+            std::vector<size_t> solid_bodies;
+            solid_bodies.reserve(nearby_.size());
+            for (const auto i : nearby_) {
+                const auto &other = world_.units[i];
+                const float clearance = BodyRadius(u) + radii_[i];
+                // Narrowly yield while passing through our own rank towards a distinct
+                // vacant post. Every figure outside our own formation stays solid.
+                if (other.regiment != u.regiment || other.control != ControlMode::FormationControlled ||
+                    other.skirmisher || other.skirmisher_returning || other.troop == UnitTroop::Mounted ||
+                    HasLargeMeleeBody(other) || other.time_skiff ||
+                    Length(Ground(other.pose.position - u.slot.position)) <= clearance ||
+                    Length(Ground(other.slot.position - u.slot.position)) <= clearance)
+                    solid_bodies.push_back(i);
+            }
+            if (ClearMove(u, destination, solid_bodies))
+                return destination;
+        }
+    }
     if (blocker)
         if (const auto way_around = BypassAlliedBody(u, *blocker, from, travel, march_speed, dt))
             return *way_around;

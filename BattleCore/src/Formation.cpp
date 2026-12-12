@@ -7,7 +7,6 @@
 #include "battle/Control.h"
 #include "CavalryTuning.h"
 #include "Fortress.h"
-#include "GroundMarch.h"
 #include "LocalMelee.h"
 #include "Routing.h"
 #include "TerrainSpeed.h"
@@ -1244,7 +1243,7 @@ float FormationMotionLimit(const World &w, const RegimentState &r, Pose start, P
             const float limited = SweepLimit(start, destination, footprint, other.pose, size);
             if (limited < 1.f && march_arrival && other.team == r.team &&
                 !RectanglesOverlap(*march_arrival, footprint, other.pose, size) &&
-                CanPassAlliedFormation(w, r, other, start.yaw == destination.yaw ? march_arrival : nullptr))
+                CanPassAlliedFormation(w, r, other))
                 continue;
             if (limited == 0.f && other.team == r.team && ActiveMarch(r) &&
                 SeparatesOverlappingAlly(start, destination, footprint, other.pose, size))
