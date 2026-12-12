@@ -811,6 +811,11 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
         formation->formation.shape == FormationShape::Rectangle && IsReformingMember(u) &&
         !formation->flight_capable && !formation->wall_detachment && !formation->fortress_transit &&
         !formation->loose_skirmish;
+    // Independent enemies do not lock the regiment's anchor. A halted
+    // formation may still have a file in personal contact with one.
+    refiling = refiling && std::ranges::none_of(nearby_, [&](size_t i) {
+        return Team(world_.units[i]) != formation->team;
+    });
     const bool open_pair = refiling && formation->units.size() == 2;
     if (blocker && formation && !open_pair && blocker->regiment == u.regiment && !translated_regiment &&
         world_.scenario.rules.regiment_tactics && HoldsContact(*formation) && !formation->melee_engaged &&

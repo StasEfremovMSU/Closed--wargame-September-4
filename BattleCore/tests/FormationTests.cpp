@@ -363,8 +363,14 @@ TEST_CASE("formation.march_start_reaches_the_back_ranks_after_the_front") {
 
 TEST_CASE("formation.own_ranks_settle_after_an_isolated_frontage_change") {
     unsigned figures = 5, from = 5, to = 2;
-    bool mounted = false, adaptive = false;
+    bool mounted = false, adaptive = false, sustained = true;
     SUBCASE("infantry narrows around a stationary rank member") {}
+    SUBCASE("ordinary close-quarters rules without sustained melee") {
+        figures = 18;
+        from = 5;
+        to = 2;
+        sustained = false;
+    }
     SUBCASE("infantry widens past a stationary rank member") {
         figures = 6;
         from = 2;
@@ -383,7 +389,8 @@ TEST_CASE("formation.own_ranks_settle_after_an_isolated_frontage_change") {
         adaptive = true;
     }
     auto scenario = test::Duel(figures);
-    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.sustained_melee = true;
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.rules.sustained_melee = sustained;
     scenario.rules.adaptive_battle = adaptive;
     scenario.units.resize(figures);
     scenario.regiments.resize(1);
@@ -437,7 +444,7 @@ TEST_CASE("formation.own_ranks_settle_after_an_isolated_frontage_change") {
             nearest = std::min(nearest, Distance(unit.pose.position, world.units[other].pose.position));
     }
     CHECK(occupied.size() == figures);
-    CHECK(nearest >= (mounted ? .8f : .64f) - .001f);
+    CHECK(nearest >= (mounted ? .8f : sustained ? .64f : .5f) - .001f);
 }
 
 TEST_CASE("formation.own_ranks_settle_after_a_new_facing_interrupts_reformation") {

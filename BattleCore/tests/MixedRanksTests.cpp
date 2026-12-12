@@ -514,25 +514,25 @@ TEST_CASE("combat.a_single_file_can_reverse_rank_priority_without_passing_throug
 }
 
 TEST_CASE("formation.own_ranks_respect_solid_terrain_and_external_bodies") {
-    auto scenario = test::Duel(2);
+    auto scenario = test::Duel(4);
     scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.sustained_melee = true;
     scenario.regiments.resize(1);
-    scenario.units.resize(2);
-    scenario.regiments.front().formation = {1, 3.f, .25f};
+    scenario.units.resize(4);
+    scenario.regiments.front().formation = {2, 1.1f, .25f};
     const auto center = scenario.regiments.front().pose.position;
     bool wall = false;
-    SUBCASE("a wall between the two files") {
+    SUBCASE("a wall between the two ranks") {
         wall = true;
         scenario.obstacles.push_back({center.x - .10f, -10.f, center.x + .10f, 10.f, true});
     }
     SUBCASE("another allied regiment between the assignments") {
         RegimentSpec ally;
         ally.id = {2};
-        ally.pose.position = center;
+        ally.pose.position = center + Vec3{0.f, -1.1f, 0.f};
         ally.formation = {1, 3.f, .25f};
         scenario.regiments.push_back(ally);
         UnitSpec sentinel;
-        sentinel.id = {3};
+        sentinel.id = {5};
         sentinel.regiment = ally.id;
         sentinel.pose = ally.pose;
         scenario.units.push_back(sentinel);
@@ -541,24 +541,25 @@ TEST_CASE("formation.own_ranks_respect_solid_terrain_and_external_bodies") {
     REQUIRE(created);
     auto &world = created.value;
     // Resume two members facing a reciprocal blockage on their way to new posts.
-    std::swap(world.units[0].pose.position, world.units[1].pose.position);
+    std::swap(world.units[0].pose.position, world.units[2].pose.position);
     const FlatNavigationService nav;
-    float nearest = 3.f;
-    float wall_side = 1.5f;
+    float nearest = 1.1f;
+    float wall_side = .55f;
     for (int tick = 0; tick < 260; ++tick) {
         REQUIRE(Step(world, {}, {}, nav));
         if (wall) {
             wall_side = std::min({wall_side, center.x - world.units[0].pose.position.x,
-                                 world.units[1].pose.position.x - center.x});
+                                 world.units[2].pose.position.x - center.x});
         } else {
-            for (size_t figure = 0; figure < 2; ++figure)
-                nearest = std::min(nearest, Distance(world.units[figure].pose.position, world.units[2].pose.position));
+            const auto sentry = world.units.back().pose.position;
+            for (size_t figure = 0; figure < 4; ++figure)
+                nearest = std::min(nearest, Distance(world.units[figure].pose.position, sentry));
         }
     }
     if (wall) {
         CHECK(wall_side >= .419f);
     } else {
         CHECK(nearest >= .639f);
-        CHECK(world.units[2].pose.position == center);
+        CHECK(world.units.back().pose.position == center + Vec3{0.f, -1.1f, 0.f});
     }
 }
