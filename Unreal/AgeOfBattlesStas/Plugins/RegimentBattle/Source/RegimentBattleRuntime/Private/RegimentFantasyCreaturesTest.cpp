@@ -22,7 +22,9 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
         {
             const auto& A = Fire.Parts[I];
             const auto& B = Ice.Parts[I];
-            TestTrue(TEXT("Dragon primitive and placement match"), A.Primitive == B.Primitive && A.Transform.Equals(B.Transform));
+            TestTrue(TEXT("Dragon fallback pieces share placement around individual muzzle sockets"),
+                A.Primitive == B.Primitive && A.Feature == B.Feature &&
+                    (A.Feature == F::LaunchPoint || A.Transform.Equals(B.Transform)));
             Wings += A.Primitive == P::BatMembrane;
             PaletteChanges += A.Material != B.Material;
         }
@@ -180,6 +182,81 @@ bool FRegimentDragonFlightPoseTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The landing pose blends into the grounded pose"),
         FVector::Dist(RegimentCreaturePartPose(C::FireDragon, Part::RightForeleg, Motion).TransformPosition(Claw),
             RegimentCreaturePartPose(C::FireDragon, Part::RightForeleg, Ground).TransformPosition(Claw)) < 3.);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCinderCrownAuthoredPoseTest, "RegimentBattle.Presentation.CinderCrownAuthoredPose",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCinderCrownAuthoredPoseTest::RunTest(const FString& Parameters)
+{
+    constexpr auto Cinder = ERegimentFantasyCreature::FireDragon;
+    using Part = ERegimentCreaturePart;
+
+    // Points from the sculpt's upper wing fingers, membrane seam and foreclaw.
+    const FVector RightFinger(-240., 469., 532.);
+    const FVector Seam(10., 240., 628.);
+    const FVector Claw(138., 82., 16.);
+    FRegimentCreatureMotion Motion;
+    const auto Ground = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+    const auto Stand = RegimentCreaturePartPose(Cinder, Part::RightForeleg, Motion);
+    const auto Muzzle = RegimentCreatureLaunchAt(Cinder, Motion);
+    TestTrue(TEXT("The launch origin meets the opening between Cinder's jaws"),
+        Muzzle.X > 428. && Muzzle.X < 438. && Muzzle.Z > 456. && Muzzle.Z < 470.);
+
+    Motion.Phase = 5.2;
+    const auto IdleWing = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+    const auto IdleHead = RegimentCreaturePartPose(Cinder, Part::Head, Motion);
+    const auto IdleTail = RegimentCreaturePartPose(Cinder, Part::TailTip, Motion);
+    TestTrue(TEXT("The idle clip shifts the wings, head and tail"),
+        !Ground.Equals(IdleWing) && !IdleHead.Equals(FTransform::Identity) && !IdleTail.Equals(FTransform::Identity));
+    Motion.Walk = 1.;
+    const auto Walk = RegimentCreaturePartPose(Cinder, Part::RightForeleg, Motion);
+    TestTrue(TEXT("The front foot takes a step without digging into the floor"),
+        FMath::Abs(Walk.TransformPosition(Claw).X - Stand.TransformPosition(Claw).X) > 25. &&
+            Walk.TransformPosition(Claw).Z >= Stand.TransformPosition(Claw).Z - 3.);
+
+    Motion.Phase = 0.;
+    Motion.Walk = 0.;
+    Motion.Flight = 1.;
+    const auto Cruise = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+    TestTrue(TEXT("Flight lowers Cinder's raised rest wing and opens its span"),
+        Cruise.TransformPosition(RightFinger).Y > Ground.TransformPosition(RightFinger).Y + 25. &&
+            Cruise.TransformPosition(RightFinger).Z < Ground.TransformPosition(RightFinger).Z - 160.);
+
+    double LowMin = 10000.;
+    double LowMax = -10000.;
+    double HighMin = 10000.;
+    double HighMax = -10000.;
+    for (int32 Sample = 0; Sample <= 24; ++Sample)
+    {
+        Motion.Phase = Sample * (42. / 24. * 5.2 / 24.);
+        Motion.HighFlight = 0.;
+        const auto LowRoot = RegimentCreaturePartPose(Cinder, Part::RightWing, Motion);
+        const auto LowTip = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+        TestTrue(TEXT("Both edges of Cinder's continuous membrane move together"),
+            LowRoot.Equals(LowTip, .001) && LowRoot.TransformPosition(Seam).Equals(LowTip.TransformPosition(Seam), .1));
+        const double LowHeight = LowTip.TransformPosition(RightFinger).Z;
+        LowMin = FMath::Min(LowMin, LowHeight);
+        LowMax = FMath::Max(LowMax, LowHeight);
+
+        Motion.HighFlight = 1.;
+        const auto HighTip = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+        const double HighHeight = HighTip.TransformPosition(RightFinger).Z;
+        HighMin = FMath::Min(HighMin, HighHeight);
+        HighMax = FMath::Max(HighMax, HighHeight);
+    }
+    TestTrue(TEXT("High cruise carries a longer glide while low cruise uses a full wingbeat"),
+        HighMax - HighMin + 45. < LowMax - LowMin);
+
+    Motion.Phase = 0.;
+    Motion.Flight = .42;
+    Motion.HighFlight = 0.;
+    Motion.Climb = 1.;
+    const auto Takeoff = RegimentCreaturePartPose(Cinder, Part::Body, Motion).Rotator();
+    Motion.Climb = -1.;
+    const auto Landing = RegimentCreaturePartPose(Cinder, Part::Body, Motion).Rotator();
+    TestTrue(TEXT("A low takeoff lifts the chest and a landing pitches it forward"),
+        Takeoff.Pitch > 5. && Landing.Pitch < -4.);
     return true;
 }
 #endif

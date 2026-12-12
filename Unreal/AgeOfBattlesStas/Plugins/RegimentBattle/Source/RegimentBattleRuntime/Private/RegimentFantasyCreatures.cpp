@@ -8,6 +8,7 @@ using M = ERegimentAncientMaterial;
 using F = ERegimentAncientFeature;
 
 const FVector DragonBreath(215, 0, 237);
+const FVector CinderBreath(434, 0, 463);
 const FVector TailCradle(-243, 20, 162);
 using Part = ERegimentCreaturePart;
 struct FBuild : FRegimentAncientFigure
@@ -98,7 +99,7 @@ void Dragon(FBuild& Model, bool bIce)
     Piece(Model, P::BeveledBlock, Hide, {192,0,245}, {50,36,19}, FRotator(-3,0,0));
     Model.Current = Part::Jaw;
     Piece(Model, P::BeveledBlock, Throat, {190,0,229}, {49,29,10}, FRotator(-4,0,0));
-    Piece(Model, P::Ellipsoid, Ridge, DragonBreath, {3,20,4}, FRotator::ZeroRotator, F::LaunchPoint);
+    Piece(Model, P::Ellipsoid, Ridge, bIce ? DragonBreath : CinderBreath * .5, {3,20,4}, FRotator::ZeroRotator, F::LaunchPoint);
     Model.Current = Part::Tail;
     Link(Model, P::Frustum, Hide, {-158,6,91}, {-76,0,106}, 67, 67);
     Model.Current = Part::TailTip;
@@ -230,6 +231,8 @@ FRegimentAncientFigure RegimentCreatureSection(C Creature, Part Section)
 
 FVector RegimentFantasyCreatureMuzzle(C Creature)
 {
+    if (Creature == C::FireDragon)
+        return CinderBreath;
     return Creature == C::OrcSiegeLizard ? TailCradle : DragonBreath * 2.;
 }
 
@@ -240,6 +243,180 @@ FTransform RotateAround(FVector Pivot, FRotator Rotation)
     const FQuat Q = Rotation.Quaternion();
     return FTransform(Q, Pivot - Q.RotateVector(Pivot));
 }
+
+struct FCinderKey
+{
+    double Frame;
+    FRotator Neck;
+    FRotator Head;
+    double Jaw;
+    FRotator Tail;
+    FRotator TailTip;
+    double Wing;
+    double Bank = 0.;
+    double Bob = 0.;
+};
+
+// Cinder's Blender clips use 24 frames per second. Angles below are converted
+// to Unreal pitch/yaw/roll, with one signed shoulder stroke for both wings.
+const FCinderKey CinderIdle[] = {
+    {1, {}, {}, 0., {}, {}, 0.},
+    {25, {1.7, 1., 0.}, {-1., -.6, 0.}, 0., {-.35, 2.5, 0.}, {1., 2.2, 0.}, -2.1, -.65, 1.},
+    {49, {}, {}, 0., {}, {}, 0.},
+    {73, {.7, -1., 0.}, {-.6, .65, 0.}, 0., {.4, -2., 0.}, {1., -2.2, 0.}, 1.5, .65, 1.},
+    {97, {}, {}, 0., {}, {}, 0.}
+};
+
+const FCinderKey CinderFlight[] = {
+    {1, {-10., 0., 0.}, {-7., 0., 0.}, -2.5, {6., 0., 0.}, {4., 0., -25.}, 52.},
+    {9, {-7., 0., 0.}, {-7., 0., 0.}, -2.5, {6., 1., 0.}, {4., 2., -25.}, 38., -2., 12.},
+    {21, {-14., 0., 0.}, {-7., 0., 0.}, -2.5, {6., 0., 0.}, {4., 0., -25.}, 66., 0., -20.},
+    {32, {-10., 0., 0.}, {-7., 0., 0.}, -2.5, {6., -1., 0.}, {4., -2., -25.}, 57., 2., -10.},
+    {43, {-10., 0., 0.}, {-7., 0., 0.}, -2.5, {6., 0., 0.}, {4., 0., -25.}, 52.}
+};
+
+const FCinderKey CinderBreathWindup[] = {
+    {1, {}, {}, 0., {}, {}, 0.},
+    {13, {5., -2., 0.}, {4., 1., 0.}, -6., {}, {}, -4.},
+    {26, {13., -2., 0.}, {-1.4, 2., 0.}, -22., {.8, -5., 0.}, {2., -3., 0.}, -8.},
+    {32, {-6.5, 0., 0.}, {5., 0., 0.}, -29., {2., 4., 0.}, {-2., 2., 0.}, 6.},
+    {42, {-6., 0., 0.}, {4.5, 0., 0.}, -23., {1.5, 2., 0.}, {-1., 5., 0.}, 0.},
+    {60, {}, {}, 0., {}, {}, 0.}
+};
+
+template <SIZE_T Count>
+FCinderKey SampleCinder(const FCinderKey (&Keys)[Count], double Frame)
+{
+    for (SIZE_T Next = 1; Next < Count; ++Next)
+    {
+        const auto& A = Keys[Next - 1];
+        const auto& B = Keys[Next];
+        if (Frame > B.Frame)
+            continue;
+        const double Alpha = FMath::SmoothStep(A.Frame, B.Frame, Frame);
+        return {Frame, A.Neck + (B.Neck - A.Neck) * Alpha, A.Head + (B.Head - A.Head) * Alpha,
+            FMath::Lerp(A.Jaw, B.Jaw, Alpha), A.Tail + (B.Tail - A.Tail) * Alpha,
+            A.TailTip + (B.TailTip - A.TailTip) * Alpha, FMath::Lerp(A.Wing, B.Wing, Alpha),
+            FMath::Lerp(A.Bank, B.Bank, Alpha), FMath::Lerp(A.Bob, B.Bob, Alpha)};
+    }
+    return Keys[Count - 1];
+}
+
+double CinderClipFrame(double Phase, double Frames)
+{
+    const double Progress = FMath::Fmod(Phase * (24. / 5.2), Frames);
+    return 1. + (Progress < 0. ? Progress + Frames : Progress);
+}
+
+double CinderBreathFrame(double Age, double SpellWindup)
+{
+    // At age zero the projectile and the visible muzzle share the neutral frame.
+    // The following pose reaches the authored release before settling into recoil.
+    if (Age >= 0. && Age < .92)
+    {
+        if (Age < .12)
+            return FMath::Lerp(1., 32., Age / .12);
+        if (Age < .32)
+            return FMath::Lerp(32., 42., (Age - .12) / .20);
+        return FMath::Lerp(42., 60., (Age - .32) / .60);
+    }
+
+    // Spell casting gives the full anticipation room to play before the pulse.
+    if (SpellWindup < .62)
+        return FMath::Lerp(1., 26., FMath::Clamp(SpellWindup / .62, 0., 1.));
+    return FMath::Lerp(26., 60., FMath::Clamp((SpellWindup - .62) / .38, 0., 1.));
+}
+
+FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
+{
+    const double Air = FMath::Clamp(M.Flight, 0., 1.);
+    const double Transition = 4. * Air * (1. - Air);
+    const double Rise = FMath::Clamp(M.Climb, -1., 1.);
+    const double Climb = Rise * Transition;
+    const double HighAir = FMath::Clamp(M.HighFlight, 0., 1.) * Air;
+    const double Side = Section == Part::LeftWing || Section == Part::LeftWingTip ||
+        Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
+    const double Phase = M.Phase;
+    const auto Idle = SampleCinder(CinderIdle, CinderClipFrame(Phase, 96.));
+    const auto Flight = SampleCinder(CinderFlight, CinderClipFrame(Phase, 42.));
+    const auto Breath = SampleCinder(CinderBreathWindup, CinderBreathFrame(M.ShotAge, M.SpellWindup));
+
+    // The battle clock places bite contact at phase .5 and starts breath at age zero.
+    const double Strike = M.StrikePhase;
+    const double Brace = FMath::SmoothStep(.02, .20, Strike) * (1. - FMath::SmoothStep(.22, .49, Strike));
+    const double Lunge = FMath::SmoothStep(.25, .50, Strike) * (1. - FMath::SmoothStep(.50, .78, Strike));
+    const double Bite = FMath::SmoothStep(.14, .38, Strike) * (1. - FMath::SmoothStep(.42, .61, Strike));
+    const double Release = FMath::SmoothStep(0., .12, M.ShotAge) * (1. - FMath::SmoothStep(.14, .49, M.ShotAge));
+    const double Recoil = FMath::SmoothStep(.12, .31, M.ShotAge) * (1. - FMath::SmoothStep(.31, .92, M.ShotAge));
+    const double Walk = M.Walk * (1. - FMath::Max(Release, Lunge));
+    const double Step = Walk * FMath::Sin(Phase);
+    const double IdleWeight = (1. - Air) * (1. - .65 * Walk);
+    const double Bank = Air * (Flight.Bank + 10. * FMath::Sin(.39 * Phase));
+    const double Glide = FMath::Lerp(.16 * FMath::SmoothStep(-.2, .75, FMath::Sin(.27 * Phase)), .78, HighAir);
+    const double Stroke = 1. - Glide;
+
+    auto Body = RotateAround(FVector(0, 0, 210),
+        FRotator(3. * Air + 13. * Climb + 4. * Rise * Air - 3. * Lunge + 2. * Recoil + Step,
+            0., Bank + Idle.Bank * IdleWeight + 1.3 * Step));
+    Body.AddToTranslation(FVector(20. * Air * Release, 0., Air * Flight.Bob * Stroke +
+        IdleWeight * Idle.Bob + (1. - Air) * 2. * FMath::Square(Step)));
+
+    switch (Section)
+    {
+    case Part::LeftWing: case Part::RightWing: case Part::LeftWingTip: case Part::RightWingTip:
+    {
+        // Cinder's bind wings are raised. Lower them through the shoulder;
+        // the outer mesh shares the transform so the continuous membrane cannot split.
+        const double Open = FMath::SmoothStep(0., .84, Air);
+        const double Swing = 52. + (Flight.Wing - 52.) * Stroke + 7. * Climb;
+        return RotateAround(FVector(68, Side * 50, 274),
+            FRotator(3. * Open + 4. * Climb, 3. * Side * Open,
+                Side * (Open * Swing + Idle.Wing * IdleWeight + Breath.Wing - 3. * Lunge))) * Body;
+    }
+    case Part::Neck: case Part::Head: case Part::Jaw:
+    {
+        auto Neck = RotateAround(FVector(92, 0, 242),
+            Idle.Neck * IdleWeight + Flight.Neck * Air + Breath.Neck +
+                FRotator(13. * Brace - 16. * Lunge - 1.5 * Step + 3. * Climb + 6. * Recoil,
+                    0., -Bank * .35));
+        Neck.AddToTranslation(FVector(-8. * Brace + 12. * Lunge + 12. * Release - 14. * Recoil, 0., 0.));
+        if (Section == Part::Neck)
+            return Neck * Body;
+        const auto Head = RotateAround(FVector(244, 0, 428),
+            Idle.Head * IdleWeight + Flight.Head * Air + Breath.Head +
+                FRotator(-6. * Brace + 4. * Lunge - 3. * Climb, -2. * Step, -Bank * .20));
+        if (Section == Part::Head)
+            return Head * Neck * Body;
+        const auto Jaw = RotateAround(FVector(316, 0, 474), FRotator(Air * Flight.Jaw + Breath.Jaw - 27. * Bite, 0., 0.));
+        return Jaw * Head * Neck * Body;
+    }
+    case Part::Tail: case Part::TailTip:
+    {
+        const auto Tail = RotateAround(FVector(-152, 0, 212),
+            Idle.Tail * IdleWeight + Flight.Tail * Air + Breath.Tail +
+                FRotator(5. * Lunge - 6. * Climb, 8. * Walk * FMath::Sin(Phase - .4) + .4 * Bank, -Bank * .2));
+        if (Section == Part::Tail)
+            return Tail * Body;
+        const auto Tip = RotateAround(FVector(-296, 10, 184),
+            Idle.TailTip * IdleWeight + Flight.TailTip * Air + Breath.TailTip +
+                FRotator(5. * Recoil, 11. * Walk * FMath::Sin(Phase - 1.2) + .5 * Bank, 0.));
+        return Tip * Tail * Body;
+    }
+    case Part::LeftForeleg: case Part::RightForeleg: case Part::LeftHindleg: case Part::RightHindleg:
+    {
+        const bool bFore = Section == Part::LeftForeleg || Section == Part::RightForeleg;
+        const FVector Pivot = bFore ? FVector(108, Side * 52, 236) : FVector(-130, Side * 44, 226);
+        const double Stride = (bFore ? 1. : -1.) * Side * Walk * FMath::Sin(Phase - (bFore ? 0. : .35));
+        const double Tuck = Air * (bFore ? -33. : -23.);
+        const auto Turn = FRotator(12. * Stride + Tuck - (bFore ? 38. : 19.) * Climb +
+            (bFore ? 18. * Lunge : -5. * Brace), -Side * Air * (bFore ? 2. : 3.), Side * (4. * Air - 6. * Climb));
+        return RotateAround(Pivot, Turn) * Body;
+    }
+    default:
+        return Body;
+    }
+}
+
 
 FTransform DragonPartPose(Part Section, const FRegimentCreatureMotion& M)
 {
@@ -334,7 +511,9 @@ FTransform DragonPartPose(Part Section, const FRegimentCreatureMotion& M)
 
 FTransform RegimentCreaturePartPose(C Creature, Part Section, const FRegimentCreatureMotion& M)
 {
-    if (Creature != C::OrcSiegeLizard)
+    if (Creature == C::FireDragon)
+        return CinderPartPose(Section, M);
+    if (Creature == C::IceDragon)
         return DragonPartPose(Section, M);
 
     const double Side = Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
