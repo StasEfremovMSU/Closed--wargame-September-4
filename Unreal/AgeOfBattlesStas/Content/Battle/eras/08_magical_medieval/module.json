@@ -142,6 +142,21 @@
         "magic_resistance": 12
       }
     },
+    "royal_catapult": {
+      "name": "Катапульта Медного Двора",
+      "description": "Расчёт бросает камни по дуге. Дальность 55 м, запас 12 выстрелов.",
+      "health": 38,
+      "speed": 0.9,
+      "armour": 0.55,
+      "damage": 8.5,
+      "range": 55,
+      "cooldown_ticks": 90,
+      "windup_ticks": 12,
+      "projectile_speed_mps": 17,
+      "base_accuracy": 0.5,
+      "platform": "catapult",
+      "ammunition": 12
+    },
     "royal_ballista": {
       "name": "Баллиста Медного Двора",
       "description": "Расчёт обстреливает противника тяжёлыми болтами. Дальность 30 м, запас 14 выстрелов.",
@@ -961,6 +976,7 @@
         "mounted": "human_cavalry"
       },
       "platforms": {
+        "catapult": "royal_catapult",
         "ballista": "royal_ballista"
       },
       "infantry_profiles": {

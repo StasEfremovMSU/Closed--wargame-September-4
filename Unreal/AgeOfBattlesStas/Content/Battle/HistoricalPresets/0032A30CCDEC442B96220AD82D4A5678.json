@@ -542,7 +542,7 @@
       "type": "Infantry",
       "enabled": true,
       "group": 2,
-      "start_x": 23,
+      "start_x": 24,
       "start_y": -38,
       "formation_files": 1,
       "swords": 1,

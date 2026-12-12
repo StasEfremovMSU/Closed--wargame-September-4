@@ -54,8 +54,4 @@ void PrepareSinenaBridge(battle::Scenario& Scenario, const FMissionPreset& Prese
             Mage->name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "SinenaIllusionist", "Молодой иллюзионист").ToString());
             Mage->pose.position = Tower.center + battle::Vec3{-1.6f, 0.f, Tower.deck_m};
         }
-    if (Preset.Individuals[0][1].Kind == EMissionIndividualKind::Hero)
-        if (const auto Hero = std::ranges::find(Scenario.units, MissionIndividualId(0, 1), &battle::UnitSpec::id);
-            Hero != Scenario.units.end())
-            Hero->name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "SinenaBerserker", "Берсеркер Элагона").ToString());
 }
