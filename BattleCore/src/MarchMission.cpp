@@ -43,6 +43,8 @@ constexpr std::array<MarchCrossing, 3> WallOpenings{{{-24, 5, false}, {0, 5, fal
 constexpr std::array<MarchCrossing, 1> StirlingOpening{{{0, 4, false}}};
 constexpr CrossingStrip StoneWalls{.75f, WallOpenings, true};
 constexpr CrossingStrip Stirling{MarchRiverHalfWidth, StirlingOpening};
+constexpr std::array<MarchCrossing, 1> SinenaOpening{{{0.f, SinenaBridgeHalfWidth, false}}};
+constexpr CrossingStrip Sinena{SinenaBridgeHalfLength, SinenaOpening};
 constexpr std::array<MarchCrossing, 3> NagashinoOpenings{{{-65.f, 17.f, true},
                                                          {  0.f, 19.f, true},
                                                          { 65.f, 17.f, true}}};
@@ -92,6 +94,8 @@ const CrossingStrip *StripFor(MarchTerrain terrain) {
         return &River;
     case MarchTerrain::StirlingBridge:
         return &Stirling;
+    case MarchTerrain::SinenaBridge:
+        return &Sinena;
     case MarchTerrain::Nagashino:
         return &NagashinoStream;
     case MarchTerrain::Kalka:
@@ -482,6 +486,7 @@ bool MarchUsesDetailedTerrain(MarchTerrain terrain) {
     case MarchTerrain::Palaepaphos:
     case MarchTerrain::EasternDaykan:
     case MarchTerrain::ThirdOutpost:
+    case MarchTerrain::SinenaBridge:
         return true;
     default:
         return false;
@@ -1250,6 +1255,19 @@ std::vector<Obstacle> MarchTerrainAreas(MarchTerrain terrain, MarchField field) 
     if (MarchHasFortress(terrain)) return FortressAreas(field, terrain);
     auto areas = StripObstacles(terrain, field);
     AppendHistoricalAreas(areas, terrain, field);
+    if (terrain == MarchTerrain::SinenaBridge && field.HalfWidth() > 66.f) {
+        // Two low rubble shoulders at each position leave an open lane for relief and withdrawal.
+        for (const auto [x, opening_y] : {std::pair{58.f, 1.f}, std::pair{18.f, -1.f}}) {
+            areas.push_back({x - .85f, -SinenaBridgeHalfWidth, x + .85f, opening_y - 8.f, true, TerrainFeature::StoneWall});
+            areas.push_back({x - .85f, opening_y + 8.f, x + .85f, SinenaBridgeHalfWidth, true, TerrainFeature::StoneWall});
+        }
+        for (const auto &tower : SinenaWatchtowers) {
+            // Inscribed square: a formation can pass the actual round tower's outer corners.
+            const float edge = tower.radius_m * .70f;
+            const auto [x, y, z] = tower.center;
+            areas.push_back({x - edge, y - edge, x + edge, y + edge, false, TerrainFeature::Barrier});
+        }
+    }
     const auto *strip = StripFor(terrain);
     if (!strip || strip->blocks_projectiles || !ValidField(field))
         return areas;
@@ -1411,8 +1429,8 @@ std::optional<MarchMission::CrossingPlan> MarchMission::PlanCrossing(const March
         !MarchHasWaterCrossings(terrain_))
         return std::nullopt;
     const auto extent = LineHalfSize(regiment);
-    if (std::abs(regiment.pose.position.x) <= MarchRiverHalfWidth + regiment.formation.body_radius_m ||
-        regiment.pose.position.x * goal.x >= 0.f || std::abs(goal.x) <= MarchRiverHalfWidth + extent.x + 1.f ||
+    if (std::abs(regiment.pose.position.x) <= MarchCrossingBankX(terrain_) + regiment.formation.body_radius_m ||
+        regiment.pose.position.x * goal.x >= 0.f || std::abs(goal.x) <= MarchCrossingBankX(terrain_) + extent.x + 1.f ||
         std::abs(goal.x) + extent.x > field_.HalfWidth() || std::abs(goal.y) + extent.y > field_.HalfHeight())
         return std::nullopt;
     for (const auto &other : regiments_) {
@@ -1465,7 +1483,7 @@ void MarchMission::ScheduleEnemyCrossings() {
         const auto extent = LineHalfSize(*r);
         const float side = r->pose.position.x < 0.f ? 1.f : -1.f;
         Vec3 base = *r->waypoint;
-        base.x = side * std::max(std::abs(base.x), MarchRiverHalfWidth + extent.x + 2.f);
+        base.x = side * std::max(std::abs(base.x), MarchCrossingBankX(terrain_) + extent.x + 2.f);
         const float spacing = std::max(3.f, 2.f * extent.y + 1.f);
         bool assigned = false;
         for (std::size_t i = 0; i <= 2 * staff.size(); ++i) {

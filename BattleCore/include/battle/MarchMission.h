@@ -12,7 +12,7 @@ enum class MarchTerrain { River, OpenField, StoneWalls, StirlingBridge, Cannae, 
                           Thermopylae, Issus, Alesia, Chaeronea, Hydaspes, Granicus,
                           Fraustadt, Kliszow, Bouvines, Hastings, Patay, Bosworth, Castillon,
                           Jena, Marengo, Wachau, Nordlingen, Rocroi, Mikatagahara, Okehazama,
-                          AntiqueFortress, Palaepaphos, EasternDaykan, ThirdOutpost };
+                          AntiqueFortress, Palaepaphos, EasternDaykan, ThirdOutpost, SinenaBridge };
 enum class MarchPosture { TravelColumn, BattleLine };
 
 struct MarchCrossing {
@@ -30,6 +30,21 @@ struct MarchField {
 };
 
 inline constexpr float MarchRiverHalfWidth = 5.f;
+inline constexpr float SinenaBridgeHalfLength = 60.f;
+inline constexpr float SinenaBridgeHalfWidth = 15.f;
+struct SinenaWatchtower {
+    Vec3 center;
+    float radius_m;
+    float deck_m;
+};
+// Positive X approaches the bridge from the south. The north towers are taller and narrower.
+inline constexpr std::array<SinenaWatchtower, 4> SinenaWatchtowers{{
+    {{62.f, -14.f, 0.f}, 4.f, 11.f}, {{62.f, 14.f, 0.f}, 4.f, 11.f},
+    {{-62.f, -14.f, 0.f}, 3.f, 15.f}, {{-62.f, 14.f, 0.f}, 3.f, 15.f},
+}};
+inline constexpr float MarchCrossingBankX(MarchTerrain terrain) {
+    return terrain == MarchTerrain::SinenaBridge ? SinenaBridgeHalfLength : MarchRiverHalfWidth;
+}
 inline constexpr float MarchHalfWidth = MarchField{}.HalfWidth();
 inline constexpr float MarchHalfHeight = MarchField{}.HalfHeight();
 inline constexpr std::array<MarchCrossing, 3> MarchCrossings{

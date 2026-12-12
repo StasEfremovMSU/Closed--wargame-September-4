@@ -74,8 +74,8 @@ std::optional<battle::Pose> FindDeployment(battle::Pose Anchor, battle::Formatio
     };
     const auto Fits = [&](battle::Pose Pose)
     {
-        if (bHasRiver && std::abs(Anchor.position.x) >= battle::MarchRiverHalfWidth &&
-            (Pose.position.x * (Anchor.position.x < 0.f ? -1.f : 1.f)) < battle::MarchRiverHalfWidth)
+        if (bHasRiver && std::abs(Anchor.position.x) >= battle::MarchCrossingBankX(Terrain) &&
+            (Pose.position.x * (Anchor.position.x < 0.f ? -1.f : 1.f)) < battle::MarchCrossingBankX(Terrain))
             return false;
         if (std::abs(Pose.position.x) > Field.HalfWidth() ||
             std::abs(Pose.position.y) > Field.HalfHeight())
@@ -976,7 +976,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         const float Direction = FacesEast(Team) ? 1.f : -1.f;
         Rear.yaw = FacesEast(Team) ? 0.f : battle::Pi;
         Rear.position.x = -Direction * std::clamp(-Direction * Rear.position.x + 6.f,
-            battle::MarchRiverHalfWidth + 2.f, Field.HalfWidth() - 2.f);
+            battle::MarchCrossingBankX(Terrain) + 2.f, Field.HalfWidth() - 2.f);
         Rear.position.y = 0.f;
         const battle::FormationFootprint GeneralSize = bMountedGeneral
             ? battle::FormationFootprint{.75f, 1.65f} : battle::FormationFootprint{.6f, .6f};
@@ -1191,6 +1191,8 @@ battle::Scenario BuildMissionBattle(const FMissionRoster& Roster, std::span<cons
 
 namespace
 {
+#include "RegimentMissionSinena.inl"
+
 void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
     const FRegimentEraFaction& Defenders, int32 DefendingTeam)
 {
@@ -1522,6 +1524,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     const auto Roster = DeploymentRoster(Preset);
     const auto InfantrySetup = MissionInfantrySetup(Roster, Era, Factions[0], Factions[1]);
     const bool bDefendingCrest = Preset.Objective.Goal == EMissionGoal::HillDefense;
+    const bool bSinenaBridge = Preset.Terrain == battle::MarchTerrain::SinenaBridge;
     const auto BlueLead = std::ranges::find(Opening, 0, &battle::MarchRegiment::team);
     const bool bFortress = battle::MarchHasFortress(Preset.Terrain);
     const auto Defender = FortressDefendingTeam(Preset);
@@ -1538,8 +1541,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 TimeLoadouts[Team] = &Preset.Era.TimeLoadouts[Team];
             if (Faction.Id == TEXT("orcs"))
                 OrcCommandTeams |= uint8(1u << Team);
-            if ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
-                (Faction.Id == TEXT("undead") && Schools.Num() == 1 && Schools[0] == battle::MagicSchool::Grave))
+            if (!bSinenaBridge && ((Faction.Id == TEXT("humans") && Schools.Num() == CircleMageCount) ||
+                (Faction.Id == TEXT("undead") && Schools.Num() == 1 && Schools[0] == battle::MagicSchool::Grave)))
                 MagicCircles[Team] = Schools;
         }
     auto Scenario = BuildMissionBattleWithCircles(Roster, Opening, Preset.Terrain, Deployment,
@@ -1581,9 +1584,11 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         if (Index >= 0 && size_t(Index) < Crossings.size())
         {
             const auto& Crossing = Crossings[Index];
-            const float Bank = (Preset.Objective.CrossingTeam == 0 ? 1.f : -1.f) * (battle::MarchRiverHalfWidth + 2.f);
+            const float Inset = bSinenaBridge ? 13.f : 2.f;
+            const float Bank = (Preset.Objective.CrossingTeam == 0 ? 1.f : -1.f) *
+                (battle::MarchCrossingBankX(Preset.Terrain) + Inset);
             Scenario.objective = battle::ScenarioObjective{{Bank, Crossing.y, 0.f},
-                Crossing.half_width, 1 - Preset.Objective.CrossingTeam};
+                bSinenaBridge ? 6.f : Crossing.half_width, 1 - Preset.Objective.CrossingTeam};
         }
     }
     // The breakthrough line is a victory condition behind a contested front. Keep the
@@ -1850,7 +1855,9 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
         Scenario.rules.meeting_engagement = false;
         PrepareFortress(Scenario, Preset, *Factions[*Defender], *Defender);
     }
-    if (Era && Scenario.command_setup)
+    if (bSinenaBridge && Factions[0] && Factions[0]->Id == TEXT("humans"))
+        PrepareSinenaBridge(Scenario, Preset, *Factions[0]);
+    if (Era && Scenario.command_setup && !bSinenaBridge)
     {
         using namespace battle::command;
         const auto& Nodes = Scenario.command_setup->hierarchy.nodes;

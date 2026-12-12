@@ -82,6 +82,64 @@ bool FRegimentMeetingEngagementTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSinenaBridgeTest, "RegimentBattle.Mission.SinenaBridge",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSinenaBridgeTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The Sinena chronicle loads through the built-in catalog"),
+        RegimentMissionPresets::LoadBuiltIn(MissionSinenaBridgeId, Preset)))
+        return false;
+    const auto Opening = MakeMissionOpening(Preset);
+    const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
+    auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The mission starts with valid deployment and command"), bool(Created)))
+        return false;
+
+    int32 GuardPosts = 0;
+    for (const auto& Post : Scenario.regiments)
+    {
+        if (!Post.wall_detachment)
+            continue;
+        ++GuardPosts;
+        TestTrue(TEXT("The two elevated crossbow posts begin on the southern shore"),
+            Post.team == 0 && Post.pose.position.x > 60.f && Post.pose.position.z == 11.f);
+        TestEqual(TEXT("Each post has a scaled hundred crossbowmen"),
+            int32(std::ranges::count_if(Scenario.units, [&](const auto& Unit)
+            { return Unit.regiment == Post.id && Unit.ranged_weapon == battle::RangedWeapon::Crossbow; })), 10);
+    }
+    TestEqual(TEXT("The north towers start vacant"), GuardPosts, 2);
+    TestTrue(TEXT("The bridge has no fortress gates"), !Scenario.fortress && Scenario.siege_segments.empty());
+    const auto Illusionist = std::ranges::find(Scenario.officers, battle::MagicSchool::Illusion,
+        &battle::OfficerSpec::magic_school);
+    if (TestTrue(TEXT("The illusionist takes part in the defense"), Illusionist != Scenario.officers.end()))
+    {
+        const auto* Mage = battle::FindUnit(Created.value, Illusionist->unit);
+        TestTrue(TEXT("The illusionist starts with the tower guard"),
+            Mage && Mage->pose.position.x > 60.f && Mage->pose.position.z == 11.f);
+    }
+    TestEqual(TEXT("Three working catapults cover the interval between barricades"),
+        int32(std::ranges::count_if(Scenario.units, [](const auto& Unit)
+        { return Unit.platform == battle::BattlePlatform::Catapult && Unit.pose.position.x < 18.f; })), 3);
+    TestTrue(TEXT("The attackers' objective is beyond the north abutment"),
+        Scenario.objective && Scenario.objective->center.x < -60.f && Scenario.objective->defending_team == 0);
+
+    const auto Navigation = MakeMissionNavigation(Scenario.obstacles, Preset.Field);
+    const auto* Vanguard = battle::FindRegiment(Created.value, {MissionRegimentsPerTeam + 1});
+    if (!TestTrue(TEXT("The Legion starts south of the first barricade"), Vanguard && Vanguard->pose.position.x > 60.f))
+        return false;
+    const float StartX = Vanguard->pose.position.x;
+    for (int32 Tick = 0; Tick < 600 && Vanguard->pose.position.x > StartX - 8.f; ++Tick)
+        if (!battle::Step(Created.value, {}, {}, Navigation))
+        {
+            AddError(TEXT("Sinena's opening battle failed to step."));
+            return false;
+        }
+    TestTrue(TEXT("The Legion's vanguard moves toward the bridge under AI command"),
+        Vanguard->pose.position.x <= StartX - 8.f);
+    return !HasAnyErrors();
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionScenarioTest, "RegimentBattle.MissionRoster",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

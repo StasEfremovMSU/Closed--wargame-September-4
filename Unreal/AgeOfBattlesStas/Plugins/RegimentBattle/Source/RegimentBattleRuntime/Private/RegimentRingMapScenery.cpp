@@ -1,5 +1,6 @@
 #include "RegimentRingMapScenery.h"
 #include "RegimentMissionPreset.h"
+#include "Engine/StaticMesh.h"
 
 namespace
 {
@@ -74,14 +75,49 @@ ERegimentRingMapScenery RegimentRingMapSceneryFor(const FGuid& MissionId, battle
         return S::WatchHill;
     if (Terrain == T::StoneWalls && MissionId == MissionLargeStoneWallsEncounterId)
         return S::RuinedEstate;
+    if (Terrain == T::SinenaBridge)
+        return S::SinenaBridge;
     return S::None;
 }
 
 void AddRegimentRingFieldScenery(FRegimentFieldScenery& Layout, ERegimentRingMapScenery Site,
-    battle::MarchTerrain Terrain)
+    battle::MarchTerrain Terrain, battle::MarchField Field)
 {
     using S = ERegimentRingMapScenery;
     constexpr double Bank = 100. * battle::MarchRiverHalfWidth;
+    if (Site == S::SinenaBridge)
+    {
+        for (const auto& Tower : battle::SinenaWatchtowers)
+        {
+            const FVector Base(100. * Tower.center.x, 100. * Tower.center.y, 0.);
+            const bool bSouth = Tower.center.x > 0.f;
+            const double Width = Tower.radius_m / 2.5;
+            const double Height = Tower.deck_m / 12.4;
+            const FVector Scale(Width, Width, Height);
+            Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), Base, bSouth ? 0. : 180., Scale);
+            if (!bSouth)
+                Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"),
+                    Base + FVector(0., 0., 100. * Tower.deck_m), 180., Scale);
+        }
+        // Fit the textured rubble walls to the navigation shoulders, leaving both openings clear.
+        if (const auto* Rubble = LoadObject<UStaticMesh>(nullptr, TEXT("/BattleScenery/Meshes/WallBreach.WallBreach")))
+        {
+            const auto Bounds = Rubble->GetBounds();
+            const auto Size = 2. * Bounds.BoxExtent;
+            const FRotator Rotation(0., 90., 0.);
+            for (const auto& Area : battle::MarchTerrainAreas(Terrain, Field))
+            {
+                if (Area.feature != battle::TerrainFeature::StoneWall)
+                    continue;
+                const FVector Scale = FVector(100. * (Area.max_y - Area.min_y),
+                    100. * (Area.max_x - Area.min_x), 224.) / Size;
+                const FVector Center(50. * (Area.min_x + Area.max_x), 50. * (Area.min_y + Area.max_y), 112.);
+                Layout.PlaceDecoration(TEXT("WallBreach"), Center - Rotation.RotateVector(Bounds.Origin * Scale),
+                    Rotation.Yaw, Scale);
+            }
+        }
+        return;
+    }
     if (Site == S::CopperRoad)
     {
         // The surviving towers stand in the channel beyond each deck. Low posts mark its opposite edge.

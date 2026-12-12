@@ -1846,7 +1846,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         }
     }
     const bool bChannel = !bSurveyRiver &&
-        (Terrain == T::River || Terrain == T::StirlingBridge || Terrain == T::Granicus);
+        (Terrain == T::River || Terrain == T::StirlingBridge || Terrain == T::Granicus || Terrain == T::SinenaBridge);
+    const double ChannelHalfWidth = Cm * battle::MarchCrossingBankX(Terrain);
     const bool bValley = Terrain == T::Sekigahara;
     const bool bThermopylae = Terrain == T::Thermopylae;
     const bool bCoast = bThermopylae || Terrain == T::Issus;
@@ -1860,8 +1861,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 if (Cm * Area.max_x >= HalfExtent.X - .01)
                     CoastAtFieldEdge.Y = Cm * Area.max_y;
             }
-    const double ChannelSamples[] = {-RiverHalfWidth, -RiverHalfWidth + 90.0,
-        RiverHalfWidth - 90.0, RiverHalfWidth};
+    const double ChannelSamples[] = {-ChannelHalfWidth, -ChannelHalfWidth + 90.0,
+        ChannelHalfWidth - 90.0, ChannelHalfWidth};
     const double CannaeSamples[] = {-HalfExtent.Y - 1765.0, -HalfExtent.Y - 235.0};
     TConstArrayView<double> WaterXSamples, WaterYSamples;
     double EastRiverMouth[2] = {}, SouthRiverMouth[2] = {};
@@ -1928,7 +1929,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (Terrain == T::Borodino)
             return BorodinoRiverBankDistance(BorodinoRiver, Point) <= 0.;
         if (bChannel)
-            return FMath::Abs(Point.Y) >= HalfExtent.Y && FMath::Abs(Point.X) < RiverHalfWidth;
+            return FMath::Abs(Point.Y) >= HalfExtent.Y && FMath::Abs(Point.X) < ChannelHalfWidth;
         if (bThermopylae)
             return Point.Y < (Point.X < 0 ? CoastAtFieldEdge.X : CoastAtFieldEdge.Y);
         if (bCoast)
@@ -1959,8 +1960,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             return 0.0;
         if (Terrain == T::Cannae && Point.Y <= -HalfExtent.Y - 235.0 && Point.Y >= -HalfExtent.Y - 1765.0)
             return -42.0;
-        if (bChannel && FMath::Abs(Point.X) < RiverHalfWidth && FMath::Abs(Point.Y) >= HalfExtent.Y)
-            return -40.0;
+        if (bChannel && IsWater(Point))
+            return Terrain == T::SinenaBridge ? -224.0 : -40.0;
         if (bCoast && (Point.Y <= -HalfExtent.Y || (bThermopylae && IsWater(Point))))
             return EdgeHeight * FMath::Exp(-Distance / 4200.0) - 30.0 * FMath::Min(1.0, Distance / 4200.0);
         const double Undulation = FMath::PerlinNoise2D(Point / 38200.0 + FVector2D(3.7, 5.8)) +
@@ -2320,7 +2321,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
             (bSnow && CellColor(Point) == EBoardColor::Ice) ||
             (battle::MarchHasWaterCrossings(Terrain) && FMath::Abs(Point.Y) >= HalfExtent.Y &&
-                FMath::Abs(Point.X) < RiverHalfWidth + 850.) ||
+                FMath::Abs(Point.X) < ChannelHalfWidth + 850.) ||
             (bVillage && FMath::Abs(VillageOffset.X) < 5400. && FMath::Abs(VillageOffset.Y) < 3550.) ||
             EdgeCorridors.ContainsByPredicate([&](const FBox2D& Corridor) { return Corridor.IsInside(Point); }) ||
             LandmarkPivots.ContainsByPredicate([&](FVector2D Pivot) { return (Point - Pivot).SizeSquared() < FMath::Square(2200.); }))
@@ -2963,9 +2964,13 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
     return FMath::Lerp(Base, LinearColor(0x766244), .24f);
 }
 
+#include "RegimentSinenaBridgeBoard.inl"
+
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
     bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false)
 {
+    if (Terrain == battle::MarchTerrain::SinenaBridge)
+        return MakeSinenaBridgeTerrain(Field);
     if (Terrain == battle::MarchTerrain::Cannae || Terrain == battle::MarchTerrain::Peipus)
         return MakeHistoricTerrain(Terrain, Field, bSurveyLake, bSurveyRiver, Scenery);
     if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge)
@@ -3878,7 +3883,7 @@ struct FRegimentMarchBoard::FScene
             Terrain = CreateVisual(Actor->GetRootComponent(), {});
         else
         {
-            if (RingSite != S::SaltPillars)
+            if (RingSite != S::SaltPillars && RingSite != S::SinenaBridge)
                 Survey = PrepareGround(Choice, Field, Areas, *Actor);
             if (RingSite == S::SaltPillars)
             {
@@ -3897,7 +3902,7 @@ struct FRegimentMarchBoard::FScene
             Terrain = CreateVisual(Actor->GetRootComponent(),
                 MakeTerrain(Choice, Field, Survey.Ground != nullptr || RingSite == S::SaltPillars, Survey.bSurveyLake,
                     bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
-            AddRegimentRingFieldScenery(Scenery, RingSite, Choice);
+            AddRegimentRingFieldScenery(Scenery, RingSite, Choice, Field);
         }
         ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
@@ -3973,8 +3978,9 @@ struct FRegimentMarchBoard::FScene
                         MeadowAreas, Tracks, Surface), MeadowAreas);
                 }
             };
-            const bool bHasGroundMesh = Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
-                Choice == T::OpenField || Choice == T::Cannae;
+            const bool bHasGroundMesh = Choice != T::SinenaBridge &&
+                (Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
+                 Choice == T::OpenField || Choice == T::Cannae);
             if (bHasGroundMesh)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
