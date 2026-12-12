@@ -241,11 +241,11 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
     if (std::ranges::any_of(w.units, [&](const UnitState &unit) {
             if (!unit.alive || UnitTeam(w, unit) != team)
                 return false;
-            // Blizzard and walls can also catch moving friendly troops.
+            // Moving friendly figures can bring their regiment into the weather during windup.
             const float margin = book.spell == SpellKind::BookAurochsStoneSquall ? 10.f : 5.f;
             const auto *r = weather ? FindRegiment(w, unit.regiment) : nullptr;
             const auto position = r && !FindSolitaryMonster(w, *r) ? r->pose.position : unit.pose.position;
-            return BookGroundArea(book, point, position) || Distance(point, position) < margin;
+            return BookGroundArea(book, point, position) || Distance(point, unit.pose.position) < margin;
         }))
         return 0.f;
     if (book.action == BookAction::Forest)
