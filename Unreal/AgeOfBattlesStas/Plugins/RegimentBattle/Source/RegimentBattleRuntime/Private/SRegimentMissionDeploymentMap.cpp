@@ -1144,13 +1144,13 @@ public:
                             + SHorizontalBox::Slot().AutoWidth().Padding(Gap)
                             [ToolButton(ETool::Forest, LOCTEXT("ForestTool", "Лес"), LOCTEXT("ForestTip", "Нанести лес"), 75)]
                             + SHorizontalBox::Slot().AutoWidth().Padding(Gap)
-                            [ToolButton(ETool::Field, LOCTEXT("FieldTool", "Пашня"), LOCTEXT("FieldTip", "Нанести пашню"), 88)]
+                            [ToolButton(ETool::Field, LOCTEXT("FieldTool", "Пашня"), LOCTEXT("FieldTip", "Нанести пашню"), 116)]
                             + SHorizontalBox::Slot().AutoWidth().Padding(Gap)
-                            [ToolButton(ETool::Marsh, LOCTEXT("MarshTool", "Болото"), LOCTEXT("MarshTip", "Нанести болото"), 88)]
+                            [ToolButton(ETool::Marsh, LOCTEXT("MarshTool", "Болото"), LOCTEXT("MarshTip", "Нанести болото"), 116)]
                             + SHorizontalBox::Slot().AutoWidth().Padding(Gap)
-                            [ToolButton(ETool::Road, LOCTEXT("RoadTool", "Дорога"), LOCTEXT("RoadTip", "Нанести дорогу"), 89)]
+                            [ToolButton(ETool::Road, LOCTEXT("RoadTool", "Дорога"), LOCTEXT("RoadTip", "Нанести дорогу"), 116)]
                             + SHorizontalBox::Slot().AutoWidth().Padding(Gap)
-                            [ToolButton(ETool::Erase, LOCTEXT("EraseTool", "Ластик"), LOCTEXT("EraseTip", "Стереть нанесённый участок"), 89)]
+                            [ToolButton(ETool::Erase, LOCTEXT("EraseTool", "Ластик"), LOCTEXT("EraseTip", "Стереть нанесённый участок"), 116)]
                             + SHorizontalBox::Slot().FillWidth(1)[SNew(SSpacer)]
                             + SHorizontalBox::Slot().AutoWidth()
                             [

@@ -7,4 +7,3 @@ class SWidget;
 struct FMissionPreset;
 
 TSharedRef<SWidget> MakeStaffCommanderPanel(FMissionPreset& Draft, int32 Team, FSimpleDelegate OnChanged);
-

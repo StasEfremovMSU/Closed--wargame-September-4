@@ -245,9 +245,18 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestTrue(TEXT("The editor includes the chosen faction's archers and siege beasts"),
         HasCaption(OrcTroops, TEXT("Стрелки Яровых оврагов")) &&
         HasCaption(OrcTroops, TEXT("Осадный ящер орков")));
-    const auto OrcSwords = FindVisibleButton(OrcTroops, TEXT("Рубаки Красной глины"));
-    if (TestNotNull(TEXT("The named Orc swordsmen can be selected"), OrcSwords.Get()))
-        OrcSwords->SimulateClick();
+    const auto MixedOrcs = Hud->Draft.Roster[0];
+    Hud->Draft.Roster[0].FormationFiles = 6;
+    Hud->Draft.Roster[0].bCavalry = true;
+    Hud->Draft.Roster[0].bStartInWedge = true;
+    Hud->ChoosePlatform(0, battle::BattlePlatform::Catapult, battle::FieldGunClass::Heavy);
+    const auto& SiegeBeast = Hud->Draft.Roster[0];
+    TestTrue(TEXT("Replacing a cavalry formation with an Orc siege beast clears its deployment stance"),
+        SiegeBeast.Platform == battle::BattlePlatform::Catapult && SiegeBeast.PlatformCount == 1 &&
+        SiegeBeast.FormationFiles == 0 && !SiegeBeast.bStartInWedge && !SiegeBeast.bCavalry);
+    Hud->Draft.Roster[0] = MixedOrcs;
+    TestTrue(TEXT("Orc swordsmen are exposed as a named option"), HasCaption(OrcTroops, TEXT("Рубаки Красной глины")));
+    Hud->ChooseInfantryProfile(0, TEXT("orc_swords"));
     TestEqual(TEXT("Recruiting named swordsmen updates the playable roster"), Hud->Draft.Roster[0].InfantryProfile,
         FString(TEXT("orc_swords")));
     TestTrue(TEXT("The army step offers both historical and magical rules"),

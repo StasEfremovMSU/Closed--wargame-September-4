@@ -143,6 +143,8 @@ private:
     void ChooseFieldSize(battle::MarchField Field);
     void ChooseStaffEra(FString Id);
     void ChooseFaction(bool bBlue, FString Id);
+    void ChooseInfantryProfile(int32 Index, FString Id);
+    void ChoosePlatform(int32 Index, battle::BattlePlatform Platform, battle::FieldGunClass GunClass);
     void ClearPresetNotice();
 
     TWeakObjectPtr<UWorld> World;
@@ -194,6 +196,7 @@ private:
     TMap<FString, FMissionPreset> StaffEraDrafts;
     FMissionPreset Draft;
     ESetupStep SetupStep = ESetupStep::Scenario;
+    int32 ArmyRosterTeam = 0;
     EMissionHudStage Stage = EMissionHudStage::Modules;
     uint64 SelectedRegiment = 0;
     bool bBrowsingEras = false;

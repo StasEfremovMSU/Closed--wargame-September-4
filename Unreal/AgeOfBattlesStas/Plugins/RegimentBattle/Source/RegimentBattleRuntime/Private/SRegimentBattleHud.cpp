@@ -894,13 +894,20 @@ FText OfficerDeliveryText(TWeakObjectPtr<ARegimentBattleField> Field)
             Recipient, Order.Action, Phase, Order.OrderDetail);
 }
 
-TSharedRef<SWidget> MakeIncomingOrder(TWeakObjectPtr<ARegimentBattleField> Field)
+bool UsesCentralMissionCard(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    const auto& State = OfficerState(Field);
+    return State.bActive && (State.bMage || State.DragonTorsoLimit);
+}
+
+TSharedRef<SWidget> MakeIncomingOrder(TWeakObjectPtr<ARegimentBattleField> Field, bool bCentral = false)
 {
     return SNew(SBox).MaxDesiredWidth(390.f)
-        .Visibility_Lambda([Field]
+        .Visibility_Lambda([Field, bCentral]
         {
             const auto& State = OfficerState(Field);
-            return State.bActive && !State.IncomingOrderAction.IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+            return State.bActive && !State.IncomingOrderAction.IsEmpty() && UsesCentralMissionCard(Field) == bCentral
+                ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
         })
         [
             SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(14, 9))
@@ -1889,16 +1896,17 @@ private:
     TOptional<uint32> Revision;
 };
 
-TSharedRef<SWidget> MakeMagicCastResult(TWeakObjectPtr<ARegimentBattleField> Field)
+TSharedRef<SWidget> MakeMagicCastResult(TWeakObjectPtr<ARegimentBattleField> Field, bool bCentral = false)
 {
     const auto Read = [Field]
     {
         return Field.IsValid() ? Field->GetMagicCastResult() : FRegimentMagicCastResult{};
     };
     return SNew(SBorder).BorderImage(&MagicPanel).Padding(FMargin(18, 10))
-        .Visibility_Lambda([Read]
+        .Visibility_Lambda([Field, Read, bCentral]
         {
-            return Read().Title.IsEmpty() ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+            return UsesCentralMissionCard(Field) == bCentral && !Read().Title.IsEmpty()
+                ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
         })
         [
             SNew(SVerticalBox)
@@ -3635,13 +3643,14 @@ private:
     TWeakObjectPtr<ARegimentBattleField> Field;
 };
 
-TSharedRef<SWidget> MakeMissionCard(TWeakObjectPtr<ARegimentBattleField> Field)
+TSharedRef<SWidget> MakeMissionCard(TWeakObjectPtr<ARegimentBattleField> Field, bool bCentral = false)
 {
-    return SNew(SBox).MaxDesiredWidth(292.f)
-        .Visibility_Lambda([Field]
+    return SNew(SBox).MaxDesiredWidth(bCentral ? 384.f : 292.f)
+        .Visibility_Lambda([Field, bCentral]
         {
             const auto* Battle = Field.Get();
-            return Battle && (!Battle->GetMissionName().IsEmpty() || !Battle->GetMissionObjectiveText().IsEmpty())
+            return Battle && UsesCentralMissionCard(Field) == bCentral &&
+                (!Battle->GetMissionName().IsEmpty() || !Battle->GetMissionObjectiveText().IsEmpty())
                 ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
         })
         [
@@ -3808,6 +3817,29 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                     + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 7, 0, 0)
                     [
                         MakeMissionCard(Field)
+                    ]
+                ]
+            ]
+            + SHorizontalBox::Slot().FillWidth(.65f).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(6, 0)
+            [
+                SNew(SScaleBox).Stretch(EStretch::ScaleToFitX).StretchDirection(EStretchDirection::DownOnly)
+                .Visibility_Lambda([Field]
+                {
+                    return UsesCentralMissionCard(Field) ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                })
+                [
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
+                    [
+                        MakeMissionCard(Field, true)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 5, 0, 0)
+                    [
+                        MakeIncomingOrder(Field, true)
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 5, 0, 0)
+                    [
+                        MakeMagicCastResult(Field, true)
                     ]
                 ]
             ]
