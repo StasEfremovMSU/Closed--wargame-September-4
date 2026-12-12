@@ -537,6 +537,11 @@ Obstacle BookTerrain(const BookSpellSpec &book, const MagicEffectState &effect) 
             forest ? TerrainFeature::Forest : TerrainFeature::StoneWall};
 }
 
+bool InsideFireWallFootprint(const Obstacle &bounds, Vec3 point) {
+    return point.x >= bounds.min_x && point.x <= bounds.max_x &&
+           point.y >= bounds.min_y && point.y <= bounds.max_y;
+}
+
 bool BurnAtFireWall(World &w, const MagicEffectState &effect, UnitState &unit) {
     MagicCastState check{};
     check.caster = effect.caster;
@@ -552,10 +557,17 @@ bool BurnAtFireWall(World &w, const MagicEffectState &effect, UnitState &unit) {
 
 void CheckFireWallLanding(World &w, UnitState &unit, Vec3 from) {
     const auto &book = *FindBookSpell(SpellKind::BookFireWall);
-    for (const auto &effect : w.magic_effects)
-        if (effect.spell == SpellKind::BookFireWall && BookGroundArea(book, effect.location, unit.pose.position) &&
-            !BookGroundArea(book, effect.location, from) && BurnAtFireWall(w, effect, unit))
+    for (const auto &effect : w.magic_effects) {
+        const auto point = unit.pose.position;
+        const float clearance = effect.location.z + FireWallClearanceM;
+        if (effect.spell != SpellKind::BookFireWall || point.z >= clearance)
+            continue;
+        const auto bounds = BookTerrain(book, effect);
+        if (InsideFireWallFootprint(bounds, point) &&
+            (from.z >= clearance || !InsideFireWallFootprint(bounds, from)) &&
+            BurnAtFireWall(w, effect, unit))
             return;
+    }
 }
 
 bool PhysicalTerrain(const BookSpellSpec &book) {
@@ -1044,8 +1056,8 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
             const auto bounds = BookTerrain(book, wall);
             for (auto &victim : w.units) {
                 const auto point = victim.pose.position;
-                if (!victim.alive || point.x < bounds.min_x || point.x > bounds.max_x ||
-                    point.y < bounds.min_y || point.y > bounds.max_y)
+                if (!victim.alive || point.z >= wall.location.z + FireWallClearanceM ||
+                    !InsideFireWallFootprint(bounds, point))
                     continue;
                 auto check = cast;
                 if (ApplyResistanceRoll(w, check, victim))

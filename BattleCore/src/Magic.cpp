@@ -1245,9 +1245,13 @@ float FireWallMovementLimit(const World &w, Pose from, Pose to, FormationFootpri
             continue;
         const Pose wall{effect.location, 0.f};
         const FormationFootprint size{box.max_y - box.min_y, box.max_x - box.min_x};
-        // A wall may be conjured under a formation. Let it move out.
-        if (!RectanglesOverlap(from, footprint, wall, size))
-            limit = std::min(limit, SweepLimit(from, to, footprint, wall, size));
+        const bool overlapping = RectanglesOverlap(from, footprint, wall, size);
+        // Fire cast on an occupied spot can catch figures inside. Those figures
+        // can leave, while figures just touching the wall cannot move into it.
+        if (overlapping && InsideFireWallFootprint(box, from.position))
+            continue;
+        constexpr FormationFootprint CenterSweep{.00001f, .00001f};
+        limit = std::min(limit, SweepLimit(from, to, overlapping ? CenterSweep : footprint, wall, size));
     }
     return limit;
 }
@@ -1307,12 +1311,13 @@ bool MagicBlocksShot(const World &w, Vec3 from, Vec3 to) {
 void CheckFireWallCrossing(World &w, UnitState &unit, Vec3 previous) {
     if (!unit.alive || previous == unit.pose.position) return;
     for (const auto &effect : w.magic_effects) {
-        if (effect.spell != SpellKind::BookFireWall) continue;
-        const auto &book = *FindBookSpell(effect.spell);
-        const auto box = BookTerrain(book,effect);
-        const bool started_inside = previous.x >= box.min_x && previous.x <= box.max_x &&
-                                    previous.y >= box.min_y && previous.y <= box.max_y;
-        if (started_inside || command::HasLineOfSight(previous,unit.pose.position,std::span(&box,1)))
+        const auto point = unit.pose.position;
+        if (effect.spell != SpellKind::BookFireWall ||
+            std::min(previous.z, point.z) >= effect.location.z + FireWallClearanceM)
+            continue;
+        const auto box = BookTerrain(*FindBookSpell(effect.spell), effect);
+        if (InsideFireWallFootprint(box, previous) ||
+            command::HasLineOfSight({previous.x, previous.y, 0.f}, {point.x, point.y, 0.f}, std::span(&box, 1)))
             continue;
         if (BurnAtFireWall(w, effect, unit))
             break;
@@ -1322,10 +1327,6 @@ void CheckFireWallCrossing(World &w, UnitState &unit, Vec3 previous) {
 void ConstrainFireWallMovement(World &w, UnitState &unit, Vec3 previous) {
     if (!unit.alive || previous == unit.pose.position)
         return;
-    if (unit.control == ControlMode::PlayerControlled) {
-        CheckFireWallCrossing(w, unit, previous);
-        return;
-    }
     const auto *regiment = FindRegiment(w, unit.regiment);
     const float width = regiment ? 2.f * regiment->formation.body_radius_m : .6f;
     const float limit = FireWallMovementLimit(w, {previous, unit.pose.yaw}, unit.pose, {width, width});

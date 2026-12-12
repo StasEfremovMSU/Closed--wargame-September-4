@@ -2791,32 +2791,31 @@ bool SiegeEquipmentOccupiesDoorway(const World &world, uint32_t gate) {
 float FortressRamPassageLimit(const World &world, Pose from, Pose to, FormationFootprint footprint,
                               const SiegeEquipmentState *moving) {
     float limit = 1.f;
-    std::optional<bool> crosses_open_gate;
     for (const auto &ram : world.siege_equipment) {
         if (&ram == moving || ram.kind != SiegeEquipmentKind::Ram)
             continue;
-        const auto stop = SweepLimit(from, to, footprint, RamFootprintPose(ram.pose), RamFootprint);
+        const Pose hull = RamFootprintPose(ram.pose);
+        const auto stop = SweepLimit(from, to, footprint, hull, RamFootprint);
         if (stop >= limit)
             continue;
         if (!moving && (ram.phase == SiegeEquipmentPhase::Parked || ram.phase == SiegeEquipmentPhase::Emplaced)) {
-            if (!crosses_open_gate) {
-                crosses_open_gate = false;
-                for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
-                    const auto &segment = world.scenario.siege_segments[id - 1];
-                    if (segment.kind == SiegeSegmentKind::Wall || SiegeSegmentIntact(world, id))
-                        continue;
-                    const auto &door = segment.bounds;
-                    const Vec3 center{std::midpoint(door.min_x, door.max_x), std::midpoint(door.min_y, door.max_y),
-                                      from.position.z};
-                    const FormationFootprint opening{door.max_y - door.min_y, door.max_x - door.min_x};
-                    if (SweepLimit(from, to, footprint, {center, 0.f}, opening) < 1.f) {
-                        crosses_open_gate = true;
-                        break;
-                    }
+            bool stranded_in_doorway = false;
+            for (uint32_t id = 1; id <= world.siege_segments.size(); ++id) {
+                const auto &segment = world.scenario.siege_segments[id - 1];
+                const auto &door = segment.bounds;
+                if (segment.kind == SiegeSegmentKind::Wall || SiegeSegmentIntact(world, id) ||
+                    !TerrainAreaOverlaps(door, hull, .5f * RamFootprint.depth_m, .5f * RamFootprint.width_m))
+                    continue;
+                const Vec3 center{std::midpoint(door.min_x, door.max_x), std::midpoint(door.min_y, door.max_y),
+                                  from.position.z};
+                const FormationFootprint opening{door.max_y - door.min_y, door.max_x - door.min_x};
+                if (SweepLimit(from, to, footprint, {center, 0.f}, opening) < 1.f) {
+                    stranded_in_doorway = true;
+                    break;
                 }
             }
-            // Infantry can file around a stranded hull in an open gateway.
-            if (*crosses_open_gate)
+            // Infantry can file around the hull stranded in the open gateway they are crossing.
+            if (stranded_in_doorway)
                 continue;
         }
         limit = stop;

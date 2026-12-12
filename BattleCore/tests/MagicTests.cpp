@@ -998,7 +998,7 @@ TEST_CASE("combat.magic_book_ground_cast_keeps_its_point_when_loading") {
     CHECK(world.magic_effects.front().location == cast.pose.position);
 }
 
-TEST_CASE("combat.magic_book_fire_wall_burns_late_arrivals") {
+TEST_CASE("combat.magic_book_fire_wall_blocks_movement_and_burns_late_arrivals") {
     auto scenario = test::Duel(2);
     scenario.officers.push_back({{1}, {1}, 1});
     scenario.officers.back().magic_school = MagicSchool::Fire;
@@ -1034,7 +1034,7 @@ TEST_CASE("combat.magic_book_fire_wall_burns_late_arrivals") {
     REQUIRE(FindUnit(world, {3})->alive);
     REQUIRE(FindUnit(world, {4})->alive);
 
-    SUBCASE("crosses under normal movement") {
+    SUBCASE("controlled soldier stops outside the wall") {
         REQUIRE(AcquireControl(world, {3}) == Status::Ok);
         auto *soldier = FindUnit(world, {3});
         soldier->pose.position = {0.f, 6.05f, 0.f};
@@ -1044,7 +1044,8 @@ TEST_CASE("combat.magic_book_fire_wall_burns_late_arrivals") {
         move.velocity = {0.f, -2.f, 0.f};
         const CommandEnvelope enter{world.tick, 2, move};
         REQUIRE(Step(world, {&enter, 1}, {}, nav));
-        CHECK_FALSE(soldier->alive);
+        CHECK(soldier->alive);
+        CHECK(soldier->pose.position.y > 6.f);
         CHECK(FindUnit(world, {4})->alive);
     }
     SUBCASE("materializes inside instead of walking through") {
@@ -1917,8 +1918,12 @@ TEST_CASE("combat.magic_ring_fire_wall_checks_creation_and_one_roll_per_traversa
     victim->pose.position.y = 5.f;
     CheckFireWallCrossing(world, *victim, {9.f, 3.5f, 0.f});
     REQUIRE(victim->alive);
-    victim->pose.position.y = 3.f;
-    CheckFireWallCrossing(world, *victim, {9.f, 5.f, 0.f});
+    world.magic_effects.front().location.z = 8.f;
+    victim->pose.position = {9.f, 3.f, 13.f};
+    CheckFireWallCrossing(world, *victim, {9.f, 5.f, 13.f});
+    REQUIRE(victim->alive);
+    victim->pose.position = {9.f, 3.f, 8.f};
+    CheckFireWallCrossing(world, *victim, {9.f, 5.f, 8.f});
     CHECK_FALSE(victim->alive);
 }
 

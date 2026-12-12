@@ -230,10 +230,19 @@ TEST_CASE("fortress.Daykan an abandoned ram in the breached gateway yields to th
     CHECK(FortressRamPassageLimit(world, outside, inside, file) < 1.f);
     REQUIRE(DamageSiegeSegment(world, gate, actor, SiegeGateHits));
     CHECK(FortressRamPassageLimit(world, outside, inside, file) == 1.f);
+    const Pose courtyard{{-35.f, -20.f, 0.f}, 0.f};
+    world.siege_equipment.push_back({.kind = SiegeEquipmentKind::Ram,
+                                     .phase = SiegeEquipmentPhase::Parked,
+                                     .pose = {{-40.f, -20.f, 0.f}, 0.f}});
+    const auto limit = FortressRamPassageLimit(world, outside, courtyard, file);
+    CHECK(limit < 1.f);
+    CHECK(outside.position.x + (courtyard.position.x - outside.position.x) * limit > -46.f);
+    world.siege_equipment.pop_back();
     GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
     for (unsigned tick = 0; tick < 200 && FindUnit(world, actor)->pose.position.x < -48.f; ++tick)
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(FindUnit(world, actor)->pose.position.x > -48.f);
+
 }
 
 TEST_CASE("fortress.equipment_tower support companies close in before their soldiers board distinct towers") {

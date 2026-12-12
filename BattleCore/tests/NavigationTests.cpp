@@ -76,6 +76,41 @@ TEST_CASE("navigation.Sinena ground attack stages through the bridge opening wit
     CHECK(Distance(from.position, enemy.pose.position) < 2.f);
 }
 
+TEST_CASE("navigation.Sinena attack falls back around additional blocking terrain") {
+    auto scenario = BridgeDuel({{-100.f, 0.f, 0.f}, 0.f}, {{90.f, 0.f, 0.f}, Pi});
+    scenario.obstacles.push_back({-86.f, -9.f, -80.f, 9.f});
+    const auto world = CreateWorld(scenario, 42);
+    REQUIRE(world);
+    const CountingBridgeGrid navigation(scenario);
+    const auto &moving = world.value.regiments[0];
+    const auto &enemy = world.value.regiments[1];
+
+    const auto route = FindAttackRoute(navigation, world.value, moving, enemy.pose, enemy.id);
+    REQUIRE(route.status == Status::Ok);
+    CHECK(navigation.searches > 0);
+    auto from = moving.pose;
+    for (const auto waypoint : route.waypoints) {
+        CHECK(navigation.CanTraverse(from, waypoint, Footprint(moving)));
+        from = waypoint;
+    }
+}
+
+TEST_CASE("navigation.a field flank cannot enter contact through a fire wall") {
+    auto scenario = test::Duel();
+    scenario.regiments[0].pose = {{0.f, -8.f, 0.f}, Pi * .5f};
+    SUBCASE("straight approach") {}
+    SUBCASE("turns before the final approach") { scenario.regiments[0].pose.yaw = 0.f; }
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    auto world = CreateWorld(scenario, 42);
+    REQUIRE(world);
+    const Pose goal{{0.f, 2.f, 0.f}, Pi * .5f};
+    const FlatNavigationService navigation;
+    const auto &moving = world.value.regiments.front();
+    REQUIRE(FindFlankRoute(navigation, world.value, moving, goal, {}).status == Status::Ok);
+    world.value.magic_effects.push_back({.caster = {2}, .spell = SpellKind::BookFireWall});
+    CHECK(FindFlankRoute(navigation, world.value, moving, goal, {}).status == Status::NoPath);
+}
+
 TEST_CASE("navigation.Patay a retreat with no room at the rounded goal cell avoids an exhaustive search") {
     // Patay's retreat can fit at the exact edge coordinate with the column facing north.
     // The nearest grid node is too close to the edge to hold the same formation at any heading.

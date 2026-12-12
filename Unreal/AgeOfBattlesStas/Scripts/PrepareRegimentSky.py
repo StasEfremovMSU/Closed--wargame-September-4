@@ -55,52 +55,40 @@ def prepare():
     path = f"{DIRECTORY}/{NAME}"
     if ASSETS.does_asset_exist(path):
         material = ASSETS.load_asset(path)
-        node = EDITOR.get_material_property_input_node(material, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-        if not isinstance(node, unreal.MaterialExpressionCustom):
-            raise RuntimeError(f"Expected sky color expression in {path}")
-        node.set_editor_property("code", SKY_COLOR)
-        inputs = list(node.get_editor_property("inputs"))
-        for name, source, output in (
-            ("Seconds", lambda: expression(material, unreal.MaterialExpressionTime, -620, 1090, ignore_pause=True), ""),
-            ("CloudWind", lambda: vector(material, "CloudWind", (.0021, .00073, 0.), 1210), "RGB"),
-        ):
-            if any(str(pin.get_editor_property("input_name")) == name for pin in inputs):
-                continue
-            pin = unreal.CustomInput()
-            pin.set_editor_property("input_name", name)
-            inputs.append(pin)
-            node.set_editor_property("inputs", inputs)
-            if not EDITOR.connect_material_expressions(source(), output, node, name):
-                raise RuntimeError(f"Could not connect sky dome input {name}")
+        EDITOR.delete_all_material_expressions(material)
     else:
         material = TOOLS.create_asset(NAME, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
-        if not material:
-            raise RuntimeError(f"Could not create {path}")
-        material.set_editor_property("two_sided", True)
-        material.set_editor_property("is_sky", True)
-        material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-        clouds = unreal.load_asset(CLOUD_MASK)
-        if not clouds:
-            raise RuntimeError(f"Could not load {CLOUD_MASK}")
-        mask = expression(material, unreal.MaterialExpressionTextureObject, -620, 80, texture=clouds,
-                          sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if clouds.srgb else
-                          unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
-        layout = expression(material, unreal.MaterialExpressionVectorParameter, -620, 960,
-                            parameter_name="CloudLayout", default_value=unreal.LinearColor(.46, .85, .4, .6))
-        value = custom(material, SKY_COLOR, unreal.CustomMaterialOutputType.CMOT_FLOAT3, [
-            ("ViewDirection", expression(material, unreal.MaterialExpressionCameraVectorWS, -620, 0), ""),
-            ("CloudMask", mask, ""),
-            ("Zenith", vector(material, "Zenith", (.09, .27, .57), 165), "RGB"),
-            ("Horizon", vector(material, "Horizon", (.53, .69, .79), 260), "RGB"),
-            ("CloudShade", vector(material, "CloudShade", (.36, .43, .54), 380), "RGB"),
-            ("CloudLight", vector(material, "CloudLight", (.87, .93, 1.00), 500), "RGB"),
-            ("SunDirection", vector(material, "SunDirection", (-.55, .37, .75), 620), "RGB"),
-            ("SunGlow", vector(material, "SunGlow", (.47, .30, .10), 740), "RGB"),
-            ("CloudLayout", layout, "RGBA"),
-            ("Seconds", expression(material, unreal.MaterialExpressionTime, -620, 1090, ignore_pause=True), ""),
-            ("CloudWind", vector(material, "CloudWind", (.0021, .00073, 0.), 1210), "RGB"),
-        ])
-        connect(value, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if not material:
+        raise RuntimeError(f"Could not create or load {path}")
+    material.set_editor_property("two_sided", True)
+    material.set_editor_property("is_sky", True)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    clouds = unreal.load_asset(CLOUD_MASK)
+    if not clouds:
+        raise RuntimeError(f"Could not load {CLOUD_MASK}")
+    mask = expression(material, unreal.MaterialExpressionTextureObject, -620, 80, texture=clouds,
+                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if clouds.srgb else
+                      unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    layout = expression(material, unreal.MaterialExpressionVectorParameter, -620, 960,
+                        parameter_name="CloudLayout", default_value=unreal.LinearColor(.46, .85, .4, .6))
+    inputs = [
+        ("ViewDirection", expression(material, unreal.MaterialExpressionCameraVectorWS, -620, 0), ""),
+        ("CloudMask", mask, ""),
+        ("Zenith", vector(material, "Zenith", (.09, .27, .57), 165), "RGB"),
+        ("Horizon", vector(material, "Horizon", (.53, .69, .79), 260), "RGB"),
+        ("CloudShade", vector(material, "CloudShade", (.36, .43, .54), 380), "RGB"),
+        ("CloudLight", vector(material, "CloudLight", (.87, .93, 1.00), 500), "RGB"),
+        ("SunDirection", vector(material, "SunDirection", (-.55, .37, .75), 620), "RGB"),
+        ("SunGlow", vector(material, "SunGlow", (.47, .30, .10), 740), "RGB"),
+        ("CloudLayout", layout, "RGBA"),
+        ("Seconds", expression(material, unreal.MaterialExpressionTime, -620, 1090, ignore_pause=True), ""),
+        ("CloudWind", vector(material, "CloudWind", (.0021, .00073, 0.), 1210), "RGB"),
+    ]
+    value = custom(material, SKY_COLOR, unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs)
+    connect(value, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    connected = list(EDITOR.get_inputs_for_material_expression(material, value))
+    if connected != [source for _, source, _ in inputs]:
+        raise RuntimeError(f"Unconnected input on the sky dome expression in {path}")
 
     errors = EDITOR.recompile_material(material)
     if errors:

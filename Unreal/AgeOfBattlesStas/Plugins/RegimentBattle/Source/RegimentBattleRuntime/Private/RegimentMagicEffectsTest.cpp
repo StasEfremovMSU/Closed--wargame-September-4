@@ -4,10 +4,25 @@
 #include "RegimentMagicEffects.h"
 #include "Algo/AllOf.h"
 #include "Algo/AnyOf.h"
+#include "Materials/MaterialInterface.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Magic.h"
 THIRD_PARTY_INCLUDES_END
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSpellGlowMaterialTest, "RegimentBattle.Effects.SpellGlowMaterial",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentSpellGlowMaterialTest::RunTest(const FString&)
+{
+    const auto* Material = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Battle/Materials/M_RegimentSpellGlow.M_RegimentSpellGlow"));
+    if (!TestNotNull(TEXT("The project spell glow material loads"), Material))
+        return false;
+    FLinearColor Color = FLinearColor::Black;
+    return TestTrue(TEXT("The spell glow exposes a Color vector parameter"),
+        Material->GetVectorParameterValue(FMaterialParameterInfo(FName(TEXT("Color"))), Color));
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersistentSpellEffectsTest, "RegimentBattle.Effects.PersistentSpellGeometry",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -97,7 +112,10 @@ bool FRegimentWingedDemonTest::RunTest(const FString&)
         RightTip = Right[0].TransformPosition(FVector(0, 135, 0));
         return true;
     };
-    FVector Launch, High, Dive, L1, R1, L2, R2;
+    FVector Launch, L1, R1, L2;
+    FVector High = FVector::ZeroVector;
+    FVector Dive = FVector::ZeroVector;
+    FVector R2 = FVector::ZeroVector;
     if (TestTrue(TEXT("Body and both wings are present during launch, flight and dive"),
         Sample(0., Launch, L1, R1) && Sample(.35, High, L1, R1) && Sample(.79, Dive, L2, R2)))
     {

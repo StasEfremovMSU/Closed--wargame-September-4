@@ -5996,7 +5996,7 @@ bool ARegimentBattleField::StartBattle()
         int32 AuraSlot;
         auto* AuraMesh = MakeRegimentAncientMesh(*this, Aura, BaseMaterial, AuraSlot);
         auto* CrossingMaterial = LoadObject<UMaterialInterface>(nullptr,
-            TEXT("/Engine/ArtTools/RenderToTexture/Materials/Debug/M_Emissive_Color.M_Emissive_Color"));
+            TEXT("/Game/Battle/Materials/M_RegimentSpellGlow.M_RegimentSpellGlow"));
         for (int32 Index = 0; Index < RegimentMagicEffects::BatchCount; ++Index)
         {
             if (Index == RegimentMagicEffects::DemonBodyBatch || Index == RegimentMagicEffects::DemonLeftWingBatch ||

@@ -361,6 +361,17 @@ bool HasSinenaSpan(const Scenario &scenario) {
     return south && north;
 }
 
+bool HasStockSinenaTopology(const Scenario &scenario) {
+    // HasSinenaSpan already matched the two river banks against this field's bounds.
+    const auto count = size_t(std::ranges::count_if(scenario.obstacles, TerrainBlocksMovement));
+    if (count == 2)
+        return true;
+    static const auto stock = MarchObstacles(MarchTerrain::SinenaBridge, {300, 160});
+    return count == stock.size() && std::ranges::all_of(stock, [&](const Obstacle &area) {
+        return area.feature == TerrainFeature::River || std::ranges::find(scenario.obstacles, area) != scenario.obstacles.end();
+    });
+}
+
 float SinenaApron(float radius) {
     // Leave room to change lanes outside the footprint of the end towers.
     return SinenaWatchtowers.front().center.x + SinenaWatchtowers.front().radius_m + radius;
@@ -395,8 +406,7 @@ bool SinenaSweepClear(const World &world, Pose from, Pose to, FormationFootprint
             return dx * dx + dy * dy < radius * radius;
         }))
         return false;
-    return ClearTerrain(from, to, size, world) &&
-           (world.magic_effects.empty() || FireWallMovementLimit(world, from, to, size) >= .99999f);
+    return ClearTerrain(from, to, size, world);
 }
 
 PathResult FindSinenaLane(const PathRequest &request, float radius, const auto &clear) {
@@ -518,12 +528,19 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
     const float radius = std::hypot(size.width_m, size.depth_m) * .5f;
     const bool sinena = !moving.wall_detachment && size.width_m > 0.f && size.depth_m > 0.f &&
         moving.pose.position.z == goal.position.z && HasSinenaSpan(world.scenario) &&
-        UsesSinenaLanes(moving.pose.position, goal.position, radius);
+        UsesSinenaLanes(moving.pose.position, goal.position, radius) && HasStockSinenaTopology(world.scenario);
     const auto occupied = FormationBlocks(world, moving.id);
-    const auto slope = HillConstraint(world, moving);
+    const bool has_fire_wall = std::ranges::any_of(world.magic_effects, [](const MagicEffectState &effect) {
+        return effect.spell == SpellKind::BookFireWall;
+    });
+    auto segment_clear = HillConstraint(world, moving);
+    if (has_fire_wall)
+        segment_clear = [&, slope = std::move(segment_clear)](Pose from, Pose to) {
+            return (!slope || slope(from, to)) && FireWallMovementLimit(world, from, to, size) >= .99999f;
+        };
     const auto terrain = [&](Pose from, Pose to) {
-        return (!slope || slope(from, to)) && (sinena ? SinenaSweepClear(world, from, to, size, radius) :
-                                                             ClearTerrain(from, to, size, world));
+        return (!segment_clear || segment_clear(from, to)) &&
+            (sinena ? SinenaSweepClear(world, from, to, size, radius) : ClearTerrain(from, to, size, world));
     };
     const auto clear = [&](Pose from, Pose to) {
         return ClearFormationBlocks(from, to, size, occupied) && terrain(from, to);
@@ -554,8 +571,10 @@ PathResult FindFlankRoute(const NavigationService &navigation, const World &worl
         if (!clear(turn, staging))
             continue;
         const PathRequest request{moving.pose, turn.position, size, turn.yaw, padded,
-                                  world.scenario.rules.adaptive_battle, false, slope};
+                                  world.scenario.rules.adaptive_battle, false, segment_clear};
         auto route = sinena ? FindSinenaLane(request, radius, padded_clear) : navigation.FindPath(request);
+        if (sinena && has_fire_wall && route.status == Status::NoPath)
+            route = navigation.FindPath(request);
         if (route.status != Status::Ok)
             continue;
         if (shift != 0.f)
