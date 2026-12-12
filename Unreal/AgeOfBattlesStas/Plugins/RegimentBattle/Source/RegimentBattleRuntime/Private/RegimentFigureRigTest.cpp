@@ -106,6 +106,47 @@ bool FRegimentOrcChiefAxeGripTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBerserkerAxePoseTest, "RegimentBattle.Graphics.BerserkerAxePose",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentBerserkerAxePoseTest::RunTest(const FString&)
+{
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Swordsman.Mercenary_Swordsman"));
+    if (!TestNotNull(TEXT("The berserker's rig loads"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    if (!TestTrue(TEXT("The berserker's rig is valid"), Rig.IsValid()))
+        return false;
+    using A = ERegimentFigureAnchor;
+    FRegimentFigureMotion Motion;
+    Motion.bDualAxes = true;
+    FRegimentFigureAnchors Anchors;
+    TArray<FTransform> Bones;
+    const auto Sample = [&](float Phase)
+    {
+        Motion.AttackPhase = Phase;
+        const auto Right = Rig.Evaluate(Motion, Bones, &Anchors);
+        return TPair<FTransform, FTransform>(Right, Rig.LeftAxeGrip(Anchors, Motion));
+    };
+    const auto Rest = Sample(0.f);
+    const auto RestTorso = Anchors.At(A::Torso);
+    TestTrue(TEXT("The cutting edges point in the same forward direction at rest"),
+        Rest.Key.GetRotation().GetAxisY().Equals(Rest.Value.GetRotation().GetAxisY(), .01) &&
+        (Rest.Key.GetRotation().GetAxisY() | Rig.GetMeshForward()) > .7);
+    const auto RightContact = Sample(.50f);
+    const auto RightTorso = Anchors.At(A::Torso);
+    const auto LeftContact = Sample(.70f);
+    const auto Front = [&](const FTransform& Grip) { return Grip.GetLocation() | Rig.GetMeshForward(); };
+    TestTrue(TEXT("Right axe extends first"), Front(RightContact.Key) > Front(RightContact.Value) + 10.);
+    TestTrue(TEXT("Left axe extends on the second contact"), Front(LeftContact.Value) > Front(LeftContact.Key) + 10.);
+    TestFalse(TEXT("Torso rotates through the two strikes"), RightTorso.GetRotation().Equals(Anchors.At(A::Torso).GetRotation(), .04));
+    const auto Recovery = Sample(1.f);
+    TestTrue(TEXT("Both hands recover to the carry pose"), Recovery.Key.Equals(Rest.Key, .05) &&
+        Recovery.Value.Equals(Rest.Value, .05) && Anchors.At(A::Torso).Equals(RestTorso, .05));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandingInstanceTest, "RegimentBattle.Graphics.StandingFigureInstances",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

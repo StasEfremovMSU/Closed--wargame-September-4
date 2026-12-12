@@ -120,7 +120,10 @@ struct FRegimentFigureMotion
     double IdleBreath = 0.;
     bool bElfTimeSorceress = false;
     bool bGreatsword = false;
+    bool bDualAxes = false;
 };
+
+FTransform RegimentDualAxePose(double Phase, bool bOffhand);
 
 class FRegimentFigureRig
 {
@@ -138,6 +141,7 @@ public:
         FRegimentFigureAnchors* Anchors = nullptr) const;
     FTransform LeftShieldDelta(const FRegimentFigureAnchors& Anchors) const;
     FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors) const;
+    FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors, const FRegimentFigureMotion& Motion) const;
 
 private:
     enum EJoint : uint8

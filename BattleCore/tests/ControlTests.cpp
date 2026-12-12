@@ -251,6 +251,128 @@ TEST_CASE("control.dragon_without_officer_owns_its_movement_and_altitude") {
     CHECK_FALSE(world.controlled);
 }
 
+TEST_CASE("control.monster_melee_dragon_sweeps_close_enemies_before_using_breath") {
+    auto scenario = test::Duel(2);
+    auto &dragon = scenario.units[0];
+    dragon.pose.position = {};
+    dragon.dragon_body_wound_limit = 4;
+    dragon.weapon = {.damage = 7.f, .range = 5.f, .cooldown_ticks = 34, .windup_ticks = 6};
+    dragon.ranged_attack = WeaponSpec{.damage = 5.f, .range = 20.f, .cooldown_ticks = 52};
+    dragon.ranged_weapon = RangedWeapon::Arcane;
+    dragon.ammunition = 5;
+    scenario.regiments[0].flight_capable = true;
+    scenario.regiments[0].autonomous_single_figure = true;
+    scenario.units[2].pose.position = {3.f, -1.5f, 0.f};
+    scenario.units[3].pose.position = {3.f, 1.5f, 0.f};
+    auto ranged_enemy = scenario.units[3];
+    ranged_enemy.id = {5};
+    ranged_enemy.pose.position = {10.f, 0.f, 0.f};
+    scenario.units.push_back(ranged_enemy);
+    auto rear_enemy = ranged_enemy;
+    rear_enemy.id = {6};
+    rear_enemy.pose.position = {-2.f, 0.f, 0.f};
+    scenario.units.push_back(rear_enemy);
+    scenario.units.erase(scenario.units.begin() + 1);
+    auto created = CreateWorld(scenario, 2);
+    INFO((created.diagnostics.empty() ? "" : created.diagnostics.front().message));
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    auto &source = *FindUnit(world, {1});
+    CHECK(SelectControlledFigureTarget(world, source, 0.f) == UnitId{3});
+    REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::AttackControlledUnit,
+        .unit = {1}, .target = {5}}) == Status::Ok);
+
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    std::erase_if(launches, [](const auto &event) { return event.source != UnitId{1}; });
+    REQUIRE(launches.size() == 2);
+    CHECK_FALSE(launches[0].projectile);
+    CHECK_FALSE(launches[1].projectile);
+    CHECK(launches[0].target == UnitId{3});
+    CHECK(launches[1].target == UnitId{4});
+    CHECK(launches[1].reason.starts_with(ControlledDragonSweepReason));
+    CommitCombatEvents(world, launches);
+    CHECK(source.ammunition_remaining == 5);
+
+    launches.clear();
+    BuildCombatEvents(world, launches);
+    CHECK(std::ranges::none_of(launches, [](const auto &event) { return event.source == UnitId{1}; }));
+
+    world.tick += 30;
+    launches.clear();
+    BuildCombatEvents(world, launches);
+    CHECK(std::ranges::any_of(launches, [](const auto &event) {
+        return event.source == UnitId{1} && !event.projectile;
+    }));
+
+    FindUnit(world, {3})->pose.position.z = 8.f;
+    FindUnit(world, {4})->pose.position.z = 8.f;
+    CHECK(SelectControlledFigureTarget(world, source, 0.f) == UnitId{5});
+    launches.clear();
+    BuildCombatEvents(world, launches);
+    CHECK(std::ranges::any_of(launches, [](const auto &event) {
+        return event.source == UnitId{1} && event.projectile && event.target == UnitId{5};
+    }));
+
+    world.scenario.obstacles.push_back({1.f, -3.f, 1.3f, 3.f, true});
+    CHECK_FALSE(SelectControlledFigureTarget(world, source, 0.f));
+    launches.clear();
+    BuildCombatEvents(world, launches);
+    CHECK(std::ranges::none_of(launches, [](const auto &event) { return event.source == UnitId{1}; }));
+}
+
+TEST_CASE("control.monster_melee_dual_axes_land_in_two_separate_impacts") {
+    auto scenario = test::Duel();
+    scenario.regiments[0].autonomous_single_figure = true;
+    scenario.regiments[0].pose.position = {};
+    scenario.regiments[1].pose.position = {1.6f, 0.f, 0.f};
+    scenario.units[0].equipment.push_back(PairedAxesEquipmentId);
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.units[0].weapon = {.damage = 6.f, .range = 2.f, .cooldown_ticks = 25, .windup_ticks = 4};
+    scenario.units[1].pose = scenario.regiments[1].pose;
+    scenario.units[1].health = 30.f;
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    const CommandEnvelope input[] = {
+        {0, 1, {.kind = CommandKind::AcquireControl, .unit = {1}}},
+        {0, 2, {.kind = CommandKind::AttackControlledUnit, .unit = {1}, .target = {2}}}
+    };
+    REQUIRE(Step(world, input, {}, nav));
+
+    auto launches = world.events;
+    std::erase_if(launches, [](const auto &event) {
+        return event.kind != EventKind::AttackLaunched || event.source != UnitId{1};
+    });
+    REQUIRE(launches.size() == 2);
+    CHECK_FALSE(launches[0].projectile);
+    CHECK_FALSE(launches[1].projectile);
+    CHECK(launches[0].target == UnitId{2});
+    CHECK(launches[1].target == UnitId{2});
+    CHECK(launches[1].due_tick == launches[0].due_tick + 3);
+    CHECK(launches[1].reason.starts_with(ControlledOffHandStrikeReason));
+    CHECK(FindUnit(world, {1})->ready_tick == 25);
+    while (world.tick < launches[0].due_tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindUnit(world, {2})->health < 30.f);
+    const auto after_first = FindUnit(world, {2})->health;
+    const test::TempDir temporary;
+    const auto file = temporary.path / "dual-axes.json";
+    REQUIRE(io::SaveSnapshot(file, Capture(world)));
+    const auto saved = io::LoadSnapshot(file);
+    REQUIRE(saved);
+    auto resumed = Restore(saved.value);
+    REQUIRE(resumed);
+    while (world.tick < launches[1].due_tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(Step(resumed.value, {}, {}, nav));
+    }
+    CHECK(FindUnit(world, {2})->health < after_first);
+    CHECK(StateHash(world) == StateHash(resumed.value));
+}
+
 TEST_CASE("control.hill_slows_a_possessed_independent_officer_uphill") {
     auto scenario = test::Duel();
     UnitSpec officer;

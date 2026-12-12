@@ -8,6 +8,10 @@ inline constexpr std::string_view FieldGunRejectedReason = "field gun unavailabl
 inline constexpr std::string_view FieldGunImpossibleShotReason = "field gun shot has no chance to hit";
 inline constexpr std::string_view OfficerArrowDodgeReason = "officer moved clear of arrow";
 inline constexpr std::string_view SiegeMantletImpactReason = "arrow struck siege mantlet";
+inline constexpr std::string_view ControlledOffHandStrikeReason = "off-hand strike";
+inline constexpr std::string_view ControlledDragonSweepReason = "dragon sweep";
+// Reserved UnitSpec::equipment ID for the dual-axe loadout. Carried by existing save/replay data.
+inline constexpr uint32_t PairedAxesEquipmentId = 0x80000001u;
 inline constexpr float FieldGunOfficerReachM = 14.f;
 inline constexpr float FieldGunSectorHalfAngle = Pi * .25f;
 inline constexpr float ProjectileRangeScale = 1.5f;
@@ -20,6 +24,7 @@ float BaseProjectileRange(const UnitSpec &);
 float ProjectileDistance(Vec3 from, Vec3 to);
 float ProjectileRange(const World &, const UnitState &, Vec3 target, FireDiscipline = FireDiscipline::AtWill);
 float MaxProjectileRange(const World &, const UnitState &, FireDiscipline = FireDiscipline::AtWill);
+UnitId SelectControlledFigureTarget(const World &, const UnitState &, float aim_yaw);
 enum class ManualFieldGunStatus : uint8_t {
     NoBattery, Distant, Empty, Reloading, Deploying, Unavailable, NoTarget, OutsideSector, OutOfRange, Blocked, Ready,
     ImpossibleShot

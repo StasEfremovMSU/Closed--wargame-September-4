@@ -153,12 +153,23 @@ bool FRegimentDragonAttackPoseTest::RunTest(const FString& Parameters)
             const auto Rest = RegimentCreatureLaunchAt(Dragon, Motion);
             Motion.StrikePhase = .20;
             const auto Anticipation = RegimentCreatureLaunchAt(Dragon, Motion);
+            Motion.StrikePhase = .35;
+            const auto Gap = [&]
+            {
+                const auto Head = RegimentCreaturePartPose(Dragon, Part::Head, Motion);
+                const auto Jaw = RegimentCreaturePartPose(Dragon, Part::Jaw, Motion);
+                return Head.GetRotation().AngularDistance(Jaw.GetRotation());
+            };
+            const double OpenJaw = Gap();
             Motion.StrikePhase = .50;
             const auto Contact = RegimentCreatureLaunchAt(Dragon, Motion);
+            const double ClosedJaw = Gap();
             Motion.StrikePhase = .73;
             const auto FollowThrough = RegimentCreatureLaunchAt(Dragon, Motion);
             TestTrue(TEXT("A bite pulls back before making contact"), Anticipation.X < Rest.X - 12.);
-            TestTrue(TEXT("The bite carries forward into contact"), Contact.X > Rest.X + 20.);
+            TestTrue(TEXT("The bite carries forward into contact"), Contact.X > Rest.X + 70.);
+            TestTrue(TEXT("The jaw snaps shut at contact"), OpenJaw > ClosedJaw + .35);
+            TestTrue(TEXT("The head sweeps sideways after the bite"), FMath::Abs(FollowThrough.Y - Rest.Y) > 24.);
             TestTrue(TEXT("The bite retracts after contact"), FollowThrough.X < Contact.X - 15.);
 
             Motion.StrikePhase = 0.;

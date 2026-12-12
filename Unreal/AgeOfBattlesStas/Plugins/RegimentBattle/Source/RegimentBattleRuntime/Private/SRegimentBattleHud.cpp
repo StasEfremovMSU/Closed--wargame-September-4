@@ -7,6 +7,7 @@
 #include "GameFramework/PlayerController.h"
 #include "RegimentAudioSettings.h"
 #include "RegimentBattleField.h"
+#include "RegimentDirectPossession.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentOfficerSettings.h"
@@ -413,7 +414,7 @@ TSharedRef<SWidget> MakeRegimentPanel(TWeakObjectPtr<ARegimentBattleField> Field
         ];
 }
 
-TSharedRef<SWidget> MakeControl(TAttribute<FText> Label, FText Tooltip, float Width,
+TSharedRef<SWidget> MakeControl(TAttribute<FText> Label, TAttribute<FText> Tooltip, float Width,
     TAttribute<FSlateColor> Tint, FOnClicked OnClick, TAttribute<bool> Enabled = true)
 {
     return SNew(SBox)
@@ -471,6 +472,25 @@ const FRegimentDecisionHudEntry* PendingOfficer(TWeakObjectPtr<ARegimentBattleFi
     return Battle ? Battle->GetPendingOfficerPreview() : nullptr;
 }
 
+FText DirectPossessionLabel(RegimentDirectPossession::EKind Kind)
+{
+    using EKind = RegimentDirectPossession::EKind;
+    return Kind == EKind::Monster ? LOCTEXT("PossessMonster", "Вселиться в монстра")
+        : LOCTEXT("PossessHero", "Вселиться в героя");
+}
+
+const FRegimentFieldCard* SelectedDirectPossessionCard(const ARegimentBattleField* Field)
+{
+    if (!Field)
+        return nullptr;
+    const auto Selected = Field->GetSelectedRegimentCard();
+    return Field->GetRegimentCards().FindByPredicate([Selected](const auto& Card)
+    {
+        return Card.Id == Selected && Card.bCanEnterOfficer &&
+            RegimentDirectPossession::Kind(Card.Command) != RegimentDirectPossession::EKind::None;
+    });
+}
+
 TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     return SNew(SVerticalBox)
@@ -483,17 +503,37 @@ TSharedRef<SWidget> MakePossessionEntry(TWeakObjectPtr<ARegimentBattleField> Fie
             SNew(SBox)
             .Visibility_Lambda([Field]
             {
-                return OfficerState(Field).bCanPossess ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                return SelectedDirectPossessionCard(Field.Get()) || OfficerState(Field).bCanPossess
+                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
             })
             [
-                MakeControl(LOCTEXT("PossessOfficer", "Вселиться в офицера"),
-                    LOCTEXT("PossessOfficerHelp", "G — выбрать офицера на карте. Клавиша 1 по умолчанию выбирает командующего армией."),
-                    220.f, FSlateColor(SelectedTint), FOnClicked::CreateLambda([Field]
+                MakeControl(TAttribute<FText>::CreateLambda([Field]
+                {
+                    if (const auto* Card = SelectedDirectPossessionCard(Field.Get()))
+                        return DirectPossessionLabel(RegimentDirectPossession::Kind(Card->Command));
+                    return LOCTEXT("PossessOfficer", "Вселиться в офицера");
+                }), TAttribute<FText>::CreateLambda([Field]
+                {
+                    if (SelectedDirectPossessionCard(Field.Get()))
+                        return LOCTEXT("PossessDirectHelp", "Shift+G — взять управление выбранным персонажем.");
+                    return LOCTEXT("PossessOfficerHelp",
+                        "G — выбрать офицера на карте. Клавиша 1 по умолчанию выбирает командующего армией.");
+                }), 220.f, FSlateColor(SelectedTint), FOnClicked::CreateLambda([Field]
+                {
+                    if (auto* Battle = Field.Get())
                     {
-                        if (auto* Battle = Field.Get())
+                        if (const auto* Card = SelectedDirectPossessionCard(Battle))
+                            Battle->EnterRegimentCardOfficer(Card->Id);
+                        else
                             Battle->OpenOfficerPicker();
-                        return FReply::Handled();
-                    }))
+                    }
+                    return FReply::Handled();
+                }), TAttribute<bool>::CreateLambda([Field]
+                {
+                    const auto* Battle = Field.Get();
+                    const auto* Card = SelectedDirectPossessionCard(Battle);
+                    return !Card || !Battle->IsCardOfficerQueued(Card->Id);
+                }))
             ]
         ]
         + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
@@ -2829,7 +2869,8 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
             .Visibility_Lambda([Field, Item]
             {
                 const auto& State = OfficerState(Field);
-                return State.DragonTorsoLimit || State.bFieldGunNearby || (Item == Action::Attack && !State.PreparedMagic.IsEmpty())
+                return (State.DragonTorsoLimit && Item != Action::Attack) || State.bFieldGunNearby ||
+                    (Item == Action::Attack && !State.PreparedMagic.IsEmpty())
                     ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
             })
             [
@@ -2847,7 +2888,9 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                     SNew(STextBlock).Text_Lambda([Field, Item]
                     {
                         if (Item == Action::Attack)
-                            return LOCTEXT("PersonalAttackHint", "Личный удар");
+                            return OfficerState(Field).DragonTorsoLimit
+                                ? LOCTEXT("DragonAttackHint", "Когти / дыхание")
+                                : LOCTEXT("PersonalAttackHint", "Личный удар");
                         return OfficerState(Field).bParryActive ? LOCTEXT("PersonalGuardActive", "В защите")
                                                                : LOCTEXT("PersonalGuardHint", "Парирование");
                     })
@@ -3033,9 +3076,12 @@ public:
                             SNew(STextBlock).Text_Lambda([this]
                             {
                                 const auto* Card = FindCard(OverviewSelection());
-                                return Card && Card->bMagic
-                                    ? ManaReserveText(*Card)
-                                    : LOCTEXT("RegimentMapHelp", "Двойной щелчок по маркеру ведёт к полку");
+                                if (Card && Card->bMagic)
+                                    return ManaReserveText(*Card);
+                                if (Card && Card->bCanEnterOfficer &&
+                                    RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
+                                    return LOCTEXT("PossessDirectHelp", "Shift+G — взять управление выбранным персонажем.");
+                                return LOCTEXT("RegimentMapHelp", "Двойной щелчок по маркеру ведёт к полку");
                             }).ColorAndOpacity(MagicInk).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
                             .AutoWrapText(true)
                         ]
@@ -3166,7 +3212,11 @@ private:
         {
             return FText::Format(LOCTEXT("RosterMagicMembers", "В строю {0}/{1}"), Card->Living, Card->Starting);
         }
-        const auto Role = Card->bArtillery ? LOCTEXT("RosterArtillery", "Артиллерия")
+        using EKind = RegimentDirectPossession::EKind;
+        const auto DirectKind = RegimentDirectPossession::Kind(Card->Command);
+        const auto Role = DirectKind == EKind::Monster ? LOCTEXT("RosterMonster", "Монстр")
+            : DirectKind == EKind::Hero ? LOCTEXT("RosterHero", "Герой")
+            : Card->bArtillery ? LOCTEXT("RosterArtillery", "Артиллерия")
             : Card->bMounted ? LOCTEXT("RosterCavalry", "Кавалерия") : LOCTEXT("RosterInfantry", "Пехота");
         const auto Summary = FText::Format(LOCTEXT("RegimentDetails", "{0} · Дух {1}% · Усталость {2}%\nВ строю {3}/{4}"),
             Role, Card->Morale, Card->Fatigue, Card->Living, Card->Starting);
@@ -3182,7 +3232,7 @@ private:
             .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13));
     }
 
-    TSharedRef<SWidget> MakeOfficerTransfer(uint64 Id)
+    TSharedRef<SWidget> MakeOfficerTransfer(uint64 Id, bool bDirectOnly = false)
     {
         const auto ReadTarget = [this, Id] { return Id ? Id : OverviewSelection(); };
         static const FButtonStyle PrimaryStyle = FButtonStyle(ControlStyle())
@@ -3192,7 +3242,14 @@ private:
         return SNew(SButton)
             .ButtonStyle(bOfficerMode ? &ControlStyle() : &PrimaryStyle).IsFocusable(false)
             .ButtonColorAndOpacity(bOfficerMode ? OfficerControlTint : FLinearColor::White)
-            .HAlign(HAlign_Center).ContentPadding(bOfficerMode ? FMargin(7, 5) : FMargin(12, 10))
+            .HAlign(HAlign_Center).ContentPadding(bOfficerMode || bDirectOnly ? FMargin(7, 5) : FMargin(12, 10))
+            .Visibility_Lambda([this, ReadTarget, bDirectOnly]
+            {
+                const auto* Card = FindCard(ReadTarget());
+                return !bDirectOnly || (Card &&
+                    RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
+                    ? EVisibility::Visible : EVisibility::Collapsed;
+            })
             .IsEnabled_Lambda([this, ReadTarget]
             {
                 const auto* Battle = Field.Get();
@@ -3202,6 +3259,9 @@ private:
             .ToolTipText_Lambda([this, ReadTarget]
             {
                 const auto* Card = FindCard(ReadTarget());
+                if (Card && RegimentDirectPossession::Kind(Card->Command) != RegimentDirectPossession::EKind::None)
+                    return bOfficerMode ? LOCTEXT("CardDirectTransferTip", "Взять управление персонажем.")
+                        : LOCTEXT("PossessDirectHelp", "Shift+G — взять управление выбранным персонажем.");
                 return Card && Card->bMagic ? LOCTEXT("CardMageOfficerTip", "Перейти к управлению магом или кольцом.")
                     : LOCTEXT("CardOfficerTip", "Приостановить бой и открыть выбор с выделением командира этого полка.");
             })
@@ -3215,10 +3275,16 @@ private:
                 SNew(STextBlock).Text_Lambda([this, ReadTarget]
                 {
                     const auto* Battle = Field.Get();
-                    return Battle && Battle->IsCardOfficerQueued(ReadTarget())
-                        ? LOCTEXT("CardOfficerQueued", "Выбран")
-                        : LOCTEXT("CardOfficerButton", "К офицеру");
-                }).ColorAndOpacity(bOfficerMode ? Brass : RosterInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", bOfficerMode ? 13 : 18))
+                    const auto* Card = FindCard(ReadTarget());
+                    if (Battle && Battle->IsCardOfficerQueued(ReadTarget()))
+                        return LOCTEXT("CardOfficerQueued", "Выбран");
+                    if (Card)
+                        if (const auto Kind = RegimentDirectPossession::Kind(Card->Command);
+                            Kind != RegimentDirectPossession::EKind::None)
+                            return DirectPossessionLabel(Kind);
+                    return LOCTEXT("CardOfficerButton", "К офицеру");
+                }).ColorAndOpacity(bOfficerMode ? Brass : RosterInk)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", bOfficerMode || bDirectOnly ? 13 : 18))
             ];
     }
 
@@ -3343,7 +3409,15 @@ private:
             {
                 OverviewCards->AddSlot().Padding(0, 0, 0, 3)
                 [
-                    SNew(SBox).MinDesiredHeight(44.f)[MakeCard(Card.Id)]
+                    SNew(SVerticalBox)
+                    + SVerticalBox::Slot().AutoHeight()
+                    [
+                        SNew(SBox).MinDesiredHeight(44.f)[MakeCard(Card.Id)]
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
+                    [
+                        MakeOfficerTransfer(Card.Id, true)
+                    ]
                 ];
             }
         }

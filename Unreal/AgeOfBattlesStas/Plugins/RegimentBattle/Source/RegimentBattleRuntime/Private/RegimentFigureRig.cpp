@@ -180,6 +180,25 @@ FStrikeClip SarissaStrike(const FRegimentSarissaStance& Stance, ERegimentStrikeV
 }
 }
 
+FTransform RegimentDualAxePose(double Phase, bool bOffhand)
+{
+    // The main-hand impact is at .50 and the second impact is at .70.
+    const double Contact = bOffhand ? .70 : .50;
+    const double Start = bOffhand ? .31 : 0.;
+    const double End = bOffhand ? 1. : .90;
+    const double Local = Phase < Contact
+        ? .5 * FMath::Clamp((Phase - Start) / (Contact - Start), 0., 1.)
+        : .5 + .5 * FMath::Clamp((Phase - Contact) / (End - Contact), 0., 1.);
+    const double Side = bOffhand ? -1. : 1.;
+    const FStrikeClip Clip = {
+        {{-8, Side * 20, 33}, {-.36, Side * .18, .92}},
+        {{46, Side * 3, 5}, {.45, Side * .34, -.83}},
+        {{23, -Side * 17, -34}, {.18, -Side * .55, -.82}},
+    };
+    const auto Frame = SampleStrike(Clip, {{20, Side * 7, -39}, {.58, 0, 1}}, Local, 0.);
+    return FTransform(FRotationMatrix::MakeFromZY(Frame.Axis, FVector::ForwardVector).ToQuat(), Frame.Hand);
+}
+
 FRegimentFigureRig::FRegimentFigureRig(const FReferenceSkeleton& Skeleton)
     : BindPose(Skeleton.GetRefBonePose())
 {
@@ -282,6 +301,16 @@ FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors
     const auto RestGrip = FRotationMatrix::MakeFromZY((Up + .45 * Forward - .12 * Right).GetSafeNormal(),
         Forward).ToQuat();
     return FTransform(Hand.GetRotation() * RestGrip, Hand.TransformPosition(RestSpace[LeftHand].GetLocation()));
+}
+
+FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors, const FRegimentFigureMotion& Motion) const
+{
+    if (!Motion.bDualAxes)
+        return LeftAxeGrip(Anchors);
+    const auto& Hand = Anchors.At(ERegimentFigureAnchor::LeftHand);
+    const auto Turn = RegimentDualAxePose(Motion.bParrying ? 0. : Motion.AttackPhase, true).GetRotation();
+    return FTransform(FQuat(FVector::UpVector, GetMeshForwardYaw()) * Turn,
+        Hand.TransformPosition(RestSpace[LeftHand].GetLocation()));
 }
 
 FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TArray<FTransform>& LocalPose,
@@ -411,7 +440,22 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         return Forward * Local.X + Right * Local.Y + Up * Local.Z;
     };
     FVector WeaponAxis = FVector::ZeroVector;
-    if (bSarissa)
+    if (Motion.bDualAxes && !Motion.bParrying)
+    {
+        const auto Stroke = [&](ERegimentFigureAnchor Anchor, EJoint Upper, EJoint Lower, bool bOffhand)
+        {
+            const auto Frame = RegimentDualAxePose(Motion.AttackPhase, bOffhand);
+            const FVector Shoulder = RestSpace[AnchorBones[int32(Anchor)]].GetLocation();
+            const FVector Bend = -Up + (bOffhand ? -.75 : .75) * Right;
+            const auto Arm = SolveRegimentLimb(Shoulder, Shoulder + MeshDirection(Frame.GetLocation()),
+                BoneLength[Upper], BoneLength[Lower], Bend);
+            Directions[Upper] = Arm.Joint - Shoulder;
+            Directions[Lower] = Arm.End - Arm.Joint;
+        };
+        Stroke(ERegimentFigureAnchor::RightShoulder, RightArm, RightForearm, false);
+        Stroke(ERegimentFigureAnchor::LeftShoulder, LeftArm, LeftForearm, true);
+    }
+    else if (bSarissa)
     {
         const auto Stance = RegimentSarissaStance(Motion.SarissaRank);
         const FVector Axis = FRotator(Stance.Pitch, 0.0, 0.0).Vector();
@@ -659,11 +703,15 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     }
 
     const int32 HeadBone = AnchorBones[int32(ERegimentFigureAnchor::Head)];
-    const bool bStandingMotion = bTroll || Motion.IdleSway != 0. || Motion.IdleBreath != 0.;
+    const double AxeRight = Motion.bDualAxes && !Motion.bParrying ?
+        FMath::SmoothStep(.25, .50, double(Motion.AttackPhase)) * (1. - FMath::SmoothStep(.51, .69, double(Motion.AttackPhase))) : 0.;
+    const double AxeLeft = Motion.bDualAxes && !Motion.bParrying ?
+        FMath::SmoothStep(.52, .70, double(Motion.AttackPhase)) * (1. - FMath::SmoothStep(.73, 1., double(Motion.AttackPhase))) : 0.;
+    const bool bStandingMotion = bTroll || AxeRight > 0. || AxeLeft > 0. || Motion.IdleSway != 0. || Motion.IdleBreath != 0.;
     const FQuat BodyLean = bStandingMotion
         ? FQuat(Forward, .039 * Motion.IdleSway + (bTroll ? .10 * Step + .09 * ClubDraw - .10 * ClubFollow : 0.)) *
-            FQuat(Up, -.15 * ClubDraw + .23 * ClubFollow) *
-            FQuat(Right, .027 * Motion.IdleBreath + (bTroll ? .12 - .16 * ClubDraw + .24 * ClubFollow : 0.))
+            FQuat(Up, -.15 * ClubDraw + .23 * ClubFollow + .30 * (AxeLeft - AxeRight)) *
+            FQuat(Right, .027 * Motion.IdleBreath + .17 * (AxeRight + AxeLeft) + (bTroll ? .12 - .16 * ClubDraw + .24 * ClubFollow : 0.))
         : FQuat::Identity;
     const FQuat HeadTurn = bStandingMotion
         ? FQuat(Up, .105 * Motion.IdleSway + .10 * ClubDraw - .13 * ClubFollow) *
@@ -714,6 +762,11 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         // Preserve the sampled pose for the exposed face and headwear before collapsing the stock hood/helmet.
         LocalPose[AnchorBones[int32(ERegimentFigureAnchor::Head)]].SetScale3D(FVector::ZeroVector);
 
+    if (Motion.bDualAxes)
+    {
+        const auto Turn = RegimentDualAxePose(Motion.bParrying ? 0. : Motion.AttackPhase, false).GetRotation();
+        return FTransform(FQuat(Up, GetMeshForwardYaw()) * Turn, MeshPose[RightHand].GetLocation());
+    }
     if (MusketAim > 0.0 || bMountedShot || bCastingWithStaff || bCarryHourglass ||
         (Motion.bGreatsword && !WeaponAxis.IsNearlyZero()))
         return FTransform(FQuat::FindBetweenNormals(Up, WeaponAxis), MeshPose[RightHand].GetLocation());

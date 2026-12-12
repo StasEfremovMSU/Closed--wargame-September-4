@@ -2014,12 +2014,14 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
-    if (!Officer || (!Officer->dragon_body_wound_limit && !OfficerRecord(World, Officer->id)) || !std::isfinite(AimYaw))
+    if (!Officer || !std::isfinite(AimYaw))
         return {};
-    float Range = Officer->weapon.range;
-    if (Officer->dragon_body_wound_limit && Officer->pose.position.z <= battle::FlightHeight(battle::FlightAltitude::Low) &&
-        Officer->ranged_attack && Officer->ammunition_remaining)
-        Range = std::max(Range, Officer->ranged_attack->range);
+    const auto* Regiment = battle::FindRegiment(World, Officer->regiment);
+    if (Regiment && Regiment->autonomous_single_figure)
+        return battle::SelectControlledFigureTarget(World, *Officer, AimYaw);
+    if (!OfficerRecord(World, Officer->id))
+        return {};
+    const float Range = Officer->weapon.range;
     if (Range <= 0.f)
         return {};
     const auto Forward = battle::Forward(AimYaw);

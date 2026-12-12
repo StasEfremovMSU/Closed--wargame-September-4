@@ -431,6 +431,25 @@ double CinderBreathFrame(double Age, double SpellWindup)
     return FMath::Lerp(26., 60., FMath::Clamp((SpellWindup - .62) / .38, 0., 1.));
 }
 
+struct FDragonBite
+{
+    double Brace;
+    double Lunge;
+    double Gape;
+    double Sweep;
+};
+
+FDragonBite SampleDragonBite(double Phase)
+{
+    // At the impact beat (.5) the jaws close and the neck is at full reach.
+    return {
+        FMath::SmoothStep(.02, .20, Phase) * (1. - FMath::SmoothStep(.22, .49, Phase)),
+        FMath::SmoothStep(.25, .50, Phase) * (1. - FMath::SmoothStep(.50, .79, Phase)),
+        FMath::SmoothStep(.12, .34, Phase) * (1. - FMath::SmoothStep(.36, .50, Phase)),
+        FMath::SmoothStep(.47, .71, Phase) * (1. - FMath::SmoothStep(.74, 1., Phase)),
+    };
+}
+
 FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
 {
     const double Air = FMath::Clamp(M.Flight, 0., 1.);
@@ -445,11 +464,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     const auto Flight = SampleCinder(CinderFlight, CinderClipFrame(Phase, 42.));
     const auto Breath = SampleCinder(CinderBreathWindup, CinderBreathFrame(M.ShotAge, M.SpellWindup));
 
-    // The battle clock places bite contact at phase .5 and starts breath at age zero.
-    const double Strike = M.StrikePhase;
-    const double Brace = FMath::SmoothStep(.02, .20, Strike) * (1. - FMath::SmoothStep(.22, .49, Strike));
-    const double Lunge = FMath::SmoothStep(.25, .50, Strike) * (1. - FMath::SmoothStep(.50, .78, Strike));
-    const double Bite = FMath::SmoothStep(.14, .38, Strike) * (1. - FMath::SmoothStep(.42, .61, Strike));
+    const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
     const double Release = FMath::SmoothStep(0., .12, M.ShotAge) * (1. - FMath::SmoothStep(.14, .49, M.ShotAge));
     const double Recoil = FMath::SmoothStep(.12, .31, M.ShotAge) * (1. - FMath::SmoothStep(.31, .92, M.ShotAge));
     const double Walk = M.Walk * (1. - FMath::Max(Release, Lunge));
@@ -462,7 +477,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     auto Body = RotateAround(FVector(0, 0, 210),
         FRotator(3. * Air + 13. * Climb + 4. * Rise * Air - 3. * Lunge + 2. * Recoil + Step,
             0., Bank + Idle.Bank * IdleWeight + 1.3 * Step));
-    Body.AddToTranslation(FVector(20. * Air * Release, 0., Air * Flight.Bob * Stroke +
+    Body.AddToTranslation(FVector(42. * Lunge + 20. * Air * Release, 0., Air * Flight.Bob * Stroke +
         IdleWeight * Idle.Bob + (1. - Air) * 2. * FMath::Square(Step)));
 
     switch (Section)
@@ -482,16 +497,16 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         auto Neck = RotateAround(FVector(92, 0, 242),
             Idle.Neck * IdleWeight + Flight.Neck * Air + Breath.Neck +
                 FRotator(13. * Brace - 16. * Lunge - 1.5 * Step + 3. * Climb + 6. * Recoil,
-                    0., -Bank * .35));
-        Neck.AddToTranslation(FVector(-8. * Brace + 12. * Lunge + 12. * Release - 14. * Recoil, 0., 0.));
+                    -5. * Brace + 13. * Sweep, -Bank * .35));
+        Neck.AddToTranslation(FVector(-11. * Brace + 28. * Lunge + 12. * Release - 14. * Recoil, 0., 0.));
         if (Section == Part::Neck)
             return Neck * Body;
         const auto Head = RotateAround(FVector(244, 0, 428),
             Idle.Head * IdleWeight + Flight.Head * Air + Breath.Head +
-                FRotator(-6. * Brace + 4. * Lunge - 3. * Climb, -2. * Step, -Bank * .20));
+                FRotator(-6. * Brace + 4. * Lunge - 3. * Climb, -2. * Step + 8. * Sweep, -Bank * .20));
         if (Section == Part::Head)
             return Head * Neck * Body;
-        const auto Jaw = RotateAround(FVector(316, 0, 474), FRotator(Air * Flight.Jaw + Breath.Jaw - 27. * Bite, 0., 0.));
+        const auto Jaw = RotateAround(FVector(316, 0, 474), FRotator(Air * Flight.Jaw + Breath.Jaw - 35. * Gape, 0., 0.));
         return Jaw * Head * Neck * Body;
     }
     case Part::Tail: case Part::TailTip:
@@ -534,23 +549,19 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Glide = FMath::Lerp(FMath::SmoothStep(-.35, .9, FMath::Sin(.31 * Phase)) * .56, .94, High);
     const double Stroke = FMath::Lerp(27., 4.5, Glide);
 
-    // The battle clock places bite contact at phase .5 and starts breath at age zero.
-    const double Strike = M.StrikePhase;
-    const double Brace = FMath::SmoothStep(.02, .20, Strike) * (1. - FMath::SmoothStep(.22, .49, Strike));
-    const double Lunge = FMath::SmoothStep(.25, .50, Strike) * (1. - FMath::SmoothStep(.50, .83, Strike));
-    const double Bite = FMath::SmoothStep(.14, .38, Strike) * (1. - FMath::SmoothStep(.42, .61, Strike));
+    const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
     const double Release = FMath::SmoothStep(0., .11, M.ShotAge) *
         (1. - FMath::SmoothStep(.13, .62, M.ShotAge));
     const double Recoil = M.ShotAge >= 0. ? FMath::SmoothStep(.08, .30, M.ShotAge) *
         (1. - FMath::SmoothStep(.30, .92, M.ShotAge)) : 0.;
     const double Charge = FMath::SmoothStep(.03, .55, M.SpellWindup) *
         (1. - FMath::SmoothStep(.78, 1., M.SpellWindup));
-    const double Walk = M.Walk * (1. - FMath::Max(Release, Charge));
+    const double Walk = M.Walk * (1. - FMath::Max3(Release, Charge, Lunge));
     const double Step = Walk * FMath::Sin(Phase);
 
     auto Body = RotateAround(FVector(0, 0, 206),
         FRotator((15. - 6. * High) * Climb + 3. * Flight + 2. * Recoil - 3. * Lunge + 2. * Step, 0., Bank + 2. * Step));
-    Body.AddToTranslation(FVector(0., 0., Flight * FMath::Lerp(10., 2.5, Glide) * FMath::Sin(.82 * Phase - .65) +
+    Body.AddToTranslation(FVector(42. * Lunge, 0., Flight * FMath::Lerp(10., 2.5, Glide) * FMath::Sin(.82 * Phase - .65) +
         (1. - Flight) * (2. * FMath::Sin(.52 * Phase) + 3. * FMath::Square(Step))));
 
     switch (Section)
@@ -569,16 +580,17 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     {
         const double Aim = 13. * Brace - 16. * Lunge - 12. * Release + 7. * Recoil + 13. * Charge;
         auto Neck = RotateAround(FVector(92, 0, 242),
-            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 1.8 * FMath::Sin(.43 * Phase) * (1. - Flight), 3. * FMath::Sin(Phase - .45) * Flight, -Bank * .35));
-        Neck.AddToTranslation(FVector(-13. * Brace + 18. * Lunge + 19. * Release - 13. * Recoil, 0., 0.));
+            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 1.8 * FMath::Sin(.43 * Phase) * (1. - Flight),
+                3. * FMath::Sin(Phase - .45) * Flight - 5. * Brace + 13. * Sweep, -Bank * .35));
+        Neck.AddToTranslation(FVector(-14. * Brace + 32. * Lunge + 19. * Release - 13. * Recoil, 0., 0.));
         if (Section == Part::Neck)
             return Neck * Body;
         const auto Head = RotateAround(FVector(244, 0, 428),
-            FRotator(-6. * Brace + 4. * Lunge + 5. * Release - 3. * Charge, -2. * Step, -Bank * .25));
+            FRotator(-6. * Brace + 4. * Lunge + 5. * Release - 3. * Charge, -2. * Step + 8. * Sweep, -Bank * .25));
         if (Section == Part::Head)
             return Head * Neck * Body;
         const auto Jaw = RotateAround(FVector(316, 0, 474),
-            FRotator(-32. * Release - 15. * Recoil - 29. * Bite - 19. * Charge, 0., 0.));
+            FRotator(-32. * Release - 15. * Recoil - 35. * Gape - 19. * Charge, 0., 0.));
         return Jaw * Head * Neck * Body;
     }
     case Part::Tail: case Part::TailTip:

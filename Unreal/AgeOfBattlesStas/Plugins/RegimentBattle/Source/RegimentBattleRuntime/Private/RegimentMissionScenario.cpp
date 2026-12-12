@@ -6,6 +6,7 @@
 #include "RegimentBattlePlayback.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Combat.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 THIRD_PARTY_INCLUDES_END
@@ -1856,6 +1857,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
             Unit.d20 = Troop.D20;
+            if (Roster[Slot].InfantryProfile == TEXT("berserker_dual_axes"))
+                Unit.equipment.push_back(battle::PairedAxesEquipmentId);
             if (Roster[Slot].IsDragon())
             {
                 Unit.archer = false;

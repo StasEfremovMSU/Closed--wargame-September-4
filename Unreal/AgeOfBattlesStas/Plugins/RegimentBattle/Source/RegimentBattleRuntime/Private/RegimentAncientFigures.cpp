@@ -2479,7 +2479,7 @@ FRegimentAncientFigure MercenaryOrCrewDress(FantasyFigure Style, bool bProxy)
                 Add(bOrc ? P::BeveledBlock : P::Ellipsoid, bOrc ? M::Iron : M::Hemp, Tip,
                     bOrc ? FVector(28, 14, 14) : FVector(13, 13, 21), Lower);
         }
-        if (Side < 0 && bMerc && Style != S::BerserkerGreatsword)
+        if (Side < 0 && bMerc && Style != S::BerserkerGreatsword && (bProxy || Style != S::BerserkerDualAxes))
         {
             const bool bShield = Style == S::BerserkerSwordShield || Style == S::BerserkerAxeShield;
             FRegimentAncientFigure Equipment;
@@ -2490,7 +2490,9 @@ FRegimentAncientFigure MercenaryOrCrewDress(FantasyFigure Style, bool bProxy)
                 Part(Equipment, P::Ellipsoid, M::Bronze, {0, -5, 0}, {16, 9, 16});
             }
             else AddMercenaryWeapon(Equipment, Style == S::BerserkerDualAxes, false);
-            const FTransform Grip(FRotator(bShield ? 0. : -27., 0, bShield ? 0. : -18.), Palm);
+            const FTransform Grip = Style == S::BerserkerDualAxes
+                ? FTransform(RegimentDualAxePose(0., true).GetRotation(), Palm)
+                : FTransform(FRotator(bShield ? 0. : -27., 0, bShield ? 0. : -18.), Palm);
             for (const auto& Piece : Equipment.Parts)
             {
                 const auto T = Piece.Transform * Grip;
