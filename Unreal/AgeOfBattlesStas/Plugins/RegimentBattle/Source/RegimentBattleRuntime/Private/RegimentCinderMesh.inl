@@ -17,7 +17,9 @@ struct FCinderMesh
     TArray<UMaterialInterface*> Paints;
     FCinderMeshPart Parts[int32(ERegimentCreaturePart::Count)];
 
-    bool Read(AActor& Owner, UMaterialInterface* Parent)
+    bool bFrost = false;
+
+    bool Read(AActor& Owner, UMaterialInterface* Parent, bool bIce)
     {
         TArray<uint8> Compressed;
         Compressed.Reserve(CinderMeshDataBytes);
@@ -34,20 +36,43 @@ struct FCinderMesh
             return false;
 
         FMemoryReader Reader(Bytes);
+        // Source slots are grouped by surface (scales, throat, eye, horn, teeth,
+        // claws and membrane). Retaining their three tonal steps keeps the relief.
+        static const FColor IcePalette[] = {
+            {22, 38, 63}, {52, 94, 122}, {107, 165, 184},
+            {35, 57, 91}, {71, 122, 151}, {130, 182, 198},
+            {72, 131, 148}, {150, 210, 216}, {214, 240, 237},
+            {69, 150, 180}, {174, 241, 238}, {244, 255, 249},
+            {41, 63, 99}, {84, 132, 160}, {145, 193, 214},
+            {80, 148, 180}, {143, 206, 221}, {226, 249, 246},
+            {10, 21, 43}, {44, 64, 101}, {53, 89, 128}, {124, 188, 216},
+            {9, 15, 32}, {32, 63, 94}, {52, 91, 128},
+            {38, 66, 104}, {66, 117, 153}, {122, 180, 203},
+            {20, 27, 71}, {33, 54, 110}, {52, 92, 155},
+            {28, 54, 91}, {55, 119, 158}, {98, 182, 209},
+        };
+        bFrost = bIce;
         uint8 PaintCount = 0;
         Reader << PaintCount;
-        Paints.Reserve(PaintCount);
+        if (bFrost && PaintCount != UE_ARRAY_COUNT(IcePalette))
+            return false;
+        Paints.Reserve(PaintCount + (bFrost ? 4 : 0));
+        const auto AddPaint = [&](FColor Color, float Roughness)
+        {
+            auto* Paint = Parent ? UMaterialInstanceDynamic::Create(Parent, &Owner) : nullptr;
+            if (Paint)
+            {
+                Paint->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(Color));
+                Paint->SetScalarParameterValue(TEXT("Roughness"), Roughness);
+            }
+            Paints.Add(Paint);
+        };
         for (int32 Index = 0; Index < PaintCount; ++Index)
         {
             uint8 R = 0, G = 0, B = 0, Roughness = 0;
             Reader << R << G << B << Roughness;
-            auto* Paint = Parent ? UMaterialInstanceDynamic::Create(Parent, &Owner) : nullptr;
-            if (Paint)
-            {
-                Paint->SetVectorParameterValue(TEXT("Color"), FLinearColor::FromSRGBColor(FColor(R, G, B)));
-                Paint->SetScalarParameterValue(TEXT("Roughness"), Roughness / 255.f);
-            }
-            Paints.Add(Paint);
+            const FColor Color = bFrost ? IcePalette[Index] : FColor(R, G, B);
+            AddPaint(Color, bFrost ? Roughness / 255.f * .79f : Roughness / 255.f);
         }
         for (auto& Part : Parts)
         {
@@ -70,7 +95,17 @@ struct FCinderMesh
                     return false;
             }
         }
-        return !Reader.IsError() && Reader.AtEnd();
+        if (Reader.IsError() || !Reader.AtEnd())
+            return false;
+        if (bFrost)
+        {
+            AddPaint(FColor(59, 120, 166), .38f);
+            AddPaint(FColor(113, 197, 217), .32f);
+            AddPaint(FColor(180, 234, 239), .26f);
+            AddPaint(FColor(228, 250, 247), .30f);
+            ShapeFrost();
+        }
+        return true;
     }
 
     UStaticMesh* Build(AActor& Owner, ERegimentCreaturePart Section) const
@@ -107,7 +142,7 @@ struct FCinderMesh
                 if (!Groups.Contains(Paint))
                 {
                     const FPolygonGroupID Group = Description.CreatePolygonGroup();
-                    const FName Slot(*FString::Printf(TEXT("Cinder_%d"), Paint));
+                    const FName Slot(*FString::Printf(TEXT("%s_%d"), bFrost ? TEXT("Frost") : TEXT("Cinder"), Paint));
                     SlotNames[Group] = Slot;
                     Mesh->GetStaticMaterials().Emplace(Paints[Paint], Slot);
                     Groups.Add(Paint, Group);
@@ -140,7 +175,95 @@ struct FCinderMesh
     }
 
 private:
-    static FTransform FallenPose(ERegimentCreaturePart Part)
+    static void Crystal(FCinderMeshPart& Geometry, FVector3f Base, FVector3f Tip, float Width, float Depth)
+    {
+        const auto First = uint16(Geometry.Points.Num());
+        const FVector3f Axis = (Tip - Base).GetSafeNormal();
+        const FVector3f Across = FVector3f::CrossProduct(Axis, FVector3f(0, 1, 0)).GetSafeNormal() * Width;
+        const FVector3f Edge = FVector3f::CrossProduct(Axis, Across.GetSafeNormal()) * Depth;
+        const FVector3f Shoulder = FMath::Lerp(Base, Tip, .28f);
+        const FVector3f Ring[] = {Across, Across * .46f + Edge, -Across * .58f + Edge * .8f,
+            -Across, -Across * .48f - Edge, Across * .58f - Edge * .82f};
+        const FVector3f Root = Base - Axis * FMath::Max(20.f, Width * 1.5f);
+        for (const auto& Offset : Ring)
+            Geometry.Points.Add(Root + Offset * .72f);
+        for (const auto& Offset : Ring)
+            Geometry.Points.Add(Shoulder + Offset);
+        Geometry.Points.Add(Tip);
+        for (uint16 Face = 0; Face < UE_ARRAY_COUNT(Ring); ++Face)
+        {
+            const uint16 A = First + Face;
+            const uint16 B = First + (Face + 1) % UE_ARRAY_COUNT(Ring);
+            const uint16 C = A + UE_ARRAY_COUNT(Ring);
+            const uint16 D = B + UE_ARRAY_COUNT(Ring);
+            const uint16 Point = First + 2 * UE_ARRAY_COUNT(Ring);
+            const uint8 Paint = 34 + (Face + 1) % 4;
+            Geometry.Triangles.Add(FCinderTriangle{{A, B, C}, Paint});
+            Geometry.Triangles.Add(FCinderTriangle{{B, D, C}, Paint});
+            Geometry.Triangles.Add(FCinderTriangle{{C, D, Point}, uint8(34 + Face % 4)});
+        }
+    }
+
+    void ShapeFrost()
+    {
+        using Part = ERegimentCreaturePart;
+        for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+        {
+            const Part Section = Part(Index);
+            const bool bWing = Section == Part::LeftWing || Section == Part::RightWing ||
+                Section == Part::LeftWingTip || Section == Part::RightWingTip;
+            const bool bFace = Section == Part::Head || Section == Part::Jaw;
+            const bool bTail = Section == Part::Tail || Section == Part::TailTip;
+            for (auto& Point : Parts[Index].Points)
+            {
+                if (bWing)
+                {
+                    // Shoulder and tip use the same deformation so both sides of their seam coincide.
+                    const float Span = FMath::SmoothStep(70.f, 550.f, FMath::Abs(Point.Y));
+                    Point.X -= Span * (56.f + .18f * FMath::Max(0.f, -Point.X));
+                    Point.Y *= 1.f + .08f * Span;
+                    Point.Z -= 29.f * Span;
+                }
+                else if (bFace)
+                {
+                    const float Snout = FMath::SmoothStep(260.f, 432.f, Point.X);
+                    const float Blade = FMath::SmoothStep(536.f, 624.f, Point.Z);
+                    Point.X -= Snout * 2.f + Blade * 39.f;
+                    Point.Y *= 1.f + .09f * Snout + .24f * Blade;
+                    Point.Z += Blade * 32.f - Snout * 3.f;
+                }
+                else if (bTail)
+                {
+                    const float Length = FMath::SmoothStep(310.f, 635.f, -Point.X);
+                    Point.X -= 40.f * Length;
+                    Point.Z += 20.f * Length;
+                }
+            }
+        }
+
+        auto& Skull = Parts[int32(Part::Head)];
+        Crystal(Skull, {248, 0, 531}, {178, 0, 675}, 24, 13);
+        Crystal(Skull, {281, 0, 528}, {261, 0, 610}, 18, 8);
+        for (float Side : {-1.f, 1.f})
+        {
+            Crystal(Skull, {236, Side * 28, 527}, {150, Side * 71, 640}, 19, 10);
+            Crystal(Skull, {256, Side * 35, 516}, {198, Side * 83, 579}, 13, 9);
+            Crystal(Skull, {274, Side * 42, 469}, {216, Side * 86, 500}, 12, 8);
+            Crystal(Parts[int32(Part::Body)], {43, Side * 52, 306}, {4, Side * 91, 382}, 15, 12);
+            Crystal(Parts[int32(Part::Body)], {-52, Side * 47, 300}, {-81, Side * 69, 359}, 13, 10);
+            Crystal(Parts[int32(Part::Neck)], {119, Side * 27, 414}, {78, Side * 49, 481}, 14, 8);
+            Crystal(Parts[int32(Part::Neck)], {170, Side * 21, 466}, {136, Side * 43, 529}, 12, 8);
+        }
+        Crystal(Parts[int32(Part::Body)], {25, 0, 326}, {-21, 0, 435}, 20, 13);
+        Crystal(Parts[int32(Part::Body)], {-45, 0, 311}, {-82, 0, 393}, 16, 11);
+        Crystal(Parts[int32(Part::Body)], {-95, 0, 302}, {-126, 0, 370}, 13, 10);
+        Crystal(Parts[int32(Part::Tail)], {-218, 4, 246}, {-257, 3, 312}, 14, 10);
+        Crystal(Parts[int32(Part::Tail)], {-284, 8, 244}, {-319, 10, 293}, 12, 8);
+        Crystal(Parts[int32(Part::TailTip)], {-372, 13, 190}, {-409, 7, 239}, 11, 7);
+        Crystal(Parts[int32(Part::TailTip)], {-447, 23, 149}, {-482, 22, 191}, 9, 6);
+    }
+
+    FTransform FallenPose(ERegimentCreaturePart Part) const
     {
         using P = ERegimentCreaturePart;
         const auto Around = [](const FRotator& Angles, const FVector& Pivot)
@@ -148,11 +271,13 @@ private:
             const FQuat Rotation = Angles.Quaternion();
             return FTransform(Rotation, Pivot - Rotation.RotateVector(Pivot));
         };
-        const FTransform Body = Around(FRotator(0, 0, 48), FVector(0, 0, 210));
+        FTransform Body = Around(FRotator(0, 0, bFrost ? -54. : 48.), FVector(0, 0, 210));
+        if (bFrost)
+            Body.AddToTranslation(FVector(0, 0, -38));
         switch (Part)
         {
             case P::Neck: case P::Head: case P::Jaw:
-                return Around(FRotator(-42, 17, 0), FVector(92, 0, 242)) * Body;
+                return Around(bFrost ? FRotator(-52, -24, 6) : FRotator(-42, 17, 0), FVector(92, 0, 242)) * Body;
             case P::Tail: case P::TailTip:
                 return Around(FRotator(10, -20, 0), FVector(-152, 0, 212)) * Body;
             case P::LeftWing: case P::LeftWingTip: case P::RightWing: case P::RightWingTip:
@@ -160,7 +285,9 @@ private:
                 const double Side = Part == P::LeftWing || Part == P::LeftWingTip ? -1. : 1.;
                 const FVector Shoulder(68, Side * 50, 274);
                 // Both wings fall outward while the trunk rolls onto one side.
-                const FQuat Rotation = FRotator(Side < 0. ? -2. : -10., Side * 8, Side * 56).Quaternion();
+                const FQuat Rotation = bFrost
+                    ? FRotator(-5., Side * 14, Side * (Side < 0. ? 60. : 47.)).Quaternion()
+                    : FRotator(Side < 0. ? -2. : -10., Side * 8, Side * 56).Quaternion();
                 return FTransform(Rotation, Body.TransformPosition(Shoulder) - Rotation.RotateVector(Shoulder));
             }
             case P::LeftForeleg:

@@ -1366,7 +1366,7 @@ struct FCreatureMeshBatch : FAncientMeshBatch
     void CreateCreature(AActor& Owner, ERegimentFantasyCreature Creature, UMaterialInterface* Material)
     {
         bCastShadow = Creature == ERegimentFantasyCreature::FireDragon || Creature == ERegimentFantasyCreature::IceDragon;
-        if (Creature == ERegimentFantasyCreature::FireDragon && CreateCinder(Owner, Material))
+        if (bCastShadow && CreateDragon(Owner, Material, Creature == ERegimentFantasyCreature::IceDragon))
             return;
 
         FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
@@ -1381,11 +1381,11 @@ struct FCreatureMeshBatch : FAncientMeshBatch
         }
     }
 
-    bool CreateCinder(AActor& Owner, UMaterialInterface* Material)
+    bool CreateDragon(AActor& Owner, UMaterialInterface* Material, bool bIce)
     {
         using Part = ERegimentCreaturePart;
         FCinderMesh Cinder;
-        if (!ensure(Cinder.Read(Owner, Material)))
+        if (!ensure(Cinder.Read(Owner, Material, bIce)))
             return false;
         TStrongObjectPtr<UStaticMesh> Fallen(Cinder.Build(Owner, Part::Count));
         if (!Fallen)
@@ -2527,7 +2527,7 @@ struct FRegimentBattleSession
         const bool bDragon = Creature != ERegimentFantasyCreature::OrcSiegeLizard;
         const double Height = Unit.pose.position.z;
         Motion.Flight = FMath::SmoothStep(.05, bDragon ? double(battle::FlightHeight(battle::FlightAltitude::Low)) : 2.8, Height);
-        if (Creature == ERegimentFantasyCreature::FireDragon)
+        if (bDragon)
             Motion.HighFlight = FMath::SmoothStep(double(battle::FlightHeight(battle::FlightAltitude::Low)),
                 double(battle::FlightHeight(battle::FlightAltitude::High)), Height);
         Motion.Walk = View && View->bIdleWalking ? 1. - Motion.Flight : 0.;
@@ -3473,15 +3473,11 @@ struct FRegimentBattleSession
                     auto Breath = EDragonBreath::Count;
                     if (Creature)
                     {
-                        FRegimentCreatureMotion Motion;
-                        if (*Creature != ERegimentFantasyCreature::OrcSiegeLizard)
-                        {
-                            Motion = CreatureMotionAt(*Source, *Creature, View, Attacks.Find(Event.source.value), GetDisplayTick());
-                            Motion.ShotAge = 0.;
-                            // Events are consumed before presentation updates the gait from this step's pose.
-                            if (Motion.SpellWindup == 0.)
-                                Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
-                        }
+                        auto Motion = CreatureMotionAt(*Source, *Creature, View, Attacks.Find(Event.source.value), GetDisplayTick());
+                        Motion.ShotAge = 0.;
+                        // Events are consumed before presentation updates the gait from this step's pose.
+                        if (Motion.SpellWindup == 0.)
+                            Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
                         Start = SourcePos + AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw)
                             .RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
                         ForwardOffset = 0.0;
@@ -4828,8 +4824,8 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
     Frost.Breath = EDragonBreath::Ice;
     TestTrue(TEXT("Flame starts at Cinder's authored muzzle"),
         Flame.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(434, 0, 463)));
-    TestTrue(TEXT("Frost starts at the ice dragon's original muzzle"),
-        Frost.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(430, 0, 474)));
+    TestTrue(TEXT("Frost starts at the ice dragon's authored muzzle"),
+        Frost.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(432, 0, 460)));
     TestTrue(TEXT("Both breaths arrive at the target"), Flame.At(24., 0., 0.).GetLocation().Equals(Target) &&
         Frost.At(24., 0., 0.).GetLocation().Equals(Target));
     TestTrue(TEXT("Fire is warm and frost is cool"), DragonBreathColor(Flame.Breath).R > DragonBreathColor(Flame.Breath).B &&
@@ -4901,6 +4897,34 @@ bool FRegimentCinderMeshTest::RunTest(const FString&)
                 return Color.R > .28f && Color.R > 5.f * Color.G;
             }));
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIceDragonMeshTest, "RegimentBattle.Presentation.IceDragonMesh",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentIceDragonMeshTest::RunTest(const FString&)
+{
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (!TestNotNull(TEXT("Creature palette material"), Material))
+        return false;
+    FCreatureMeshBatch Frost;
+    Frost.CreateCreature(*Owner, Creature::IceDragon, Material);
+    const auto* Skull = Frost.Sections[int32(Part::Head)].Mesh.Get();
+    const auto* Wing = Frost.Sections[int32(Part::RightWingTip)].Mesh.Get();
+    if (TestNotNull(TEXT("Ice dragon has a modeled head"), Skull))
+        TestTrue(TEXT("The ice dragon's crown raises its silhouette"), Skull->GetBounds().GetBox().Max.Z > 600.);
+    if (TestNotNull(TEXT("Ice dragon has an outer wing"), Wing))
+        TestTrue(TEXT("The ice dragon has a detailed wing membrane"), Wing->GetRenderData()->LODResources[0].GetNumTriangles() > 1000);
+    if (TestNotNull(TEXT("Ice dragon has its own corpse mesh"), Frost.Mesh.Get()))
+        TestTrue(TEXT("The corpse retains the ice dragon's surface detail"), Frost.Mesh->GetRenderData()->LODResources[0].GetNumTriangles() > 25000);
     return true;
 }
 
@@ -11073,8 +11097,25 @@ bool ARegimentBattleField::PresentFrame()
         const auto AddProxy = [&]
         {
             TrackRoot(View.PreviousVisualPose.yaw, Unit.pose.yaw);
-            const FTransform ProxyPose = Unit.time_skiff ? Transform : RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
+            FTransform ProxyPose = Unit.time_skiff ? Transform : RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
+            double TrollWindup = 0.;
+            double TrollImpact = 0.;
+            if (bOrcTroll)
+            {
+                if (FigureAttack && FigureAttack->MeleeImpactTick > FigureAttack->StartTick && DisplayTick >= FigureAttack->StartTick)
+                {
+                    const double Age = double(DisplayTick - FigureAttack->StartTick);
+                    const double Hit = double(FigureAttack->MeleeImpactTick - FigureAttack->StartTick);
+                    TrollWindup = FMath::SmoothStep(0., .62 * Hit, Age) * (1. - FMath::SmoothStep(.70 * Hit, Hit, Age));
+                    TrollImpact = FMath::SmoothStep(.70 * Hit, Hit, Age) * (1. - FMath::SmoothStep(Hit + 2., Hit + 12., Age));
+                }
+                const double Time = ProxyIdleSeconds * 3.8 + View.IdlePhase;
+                const double WalkShift = View.bIdleWalking ? 4. * FMath::Sin(Time) : 1.3 * FMath::Sin(Time * .54);
+                ProxyPose.SetRotation(Rotation * FRotator(5. * TrollWindup - 10. * TrollImpact,
+                    -3. * TrollWindup + 6. * TrollImpact, WalkShift).Quaternion());
+            }
             const auto Stretch = ProxyPose.GetScale3D();
+            const FQuat ProxyRotation = bOrcTroll ? ProxyPose.GetRotation() : Rotation;
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
                 ? (bPegasusFlying ? Session->FlyingProxies : Session->HistoricalProxies).Find(Dress)
                 : &Session->SarissaProxies[int32(SarissaRank) - 1];
@@ -11086,7 +11127,7 @@ bool ARegimentBattleField::PresentFrame()
             if (bBakedBody)
             {
                 auto& Batch = HistoricalProxy->Batches[Side];
-                Batch.Transforms.Emplace(Rotation, Location, FVector(EraScale * Stature) * Stretch);
+                Batch.Transforms.Emplace(ProxyRotation, Location, FVector(EraScale * Stature) * Stretch);
                 Batch.TrackLast(VisualFrame, VisualRoot);
                 if (HistoricalProxy->CoatSlot != INDEX_NONE && FigurePartMaterial.IsValid())
                     Batch.AddPartData(bTintSkin ? View.Appearance.Skin : View.Appearance.Coat.Body,
@@ -11163,12 +11204,15 @@ bool ARegimentBattleField::PresentFrame()
             {
                 const FVector Grip = ProxyPose.TransformPosition(
                     bOrcChief ? RegimentOrcProxyAxeGrip * (EraScale * Stature) :
+                    bOrcTroll ? FVector(19, 38, 82) * (EraScale * Stature) :
                     Dress == ERegimentHistoricalFigure::ElfSorceress ? FVector(21, 28, 93) * (EraScale * Stature) :
                     (bBareHands ? FVector(19, 29, 93) : FVector(21, bSengokuYumi ? -28 : 28, 94)) * Stature);
                 const auto Pitch = Dress == ERegimentHistoricalFigure::ElfSorceress
                     ? FQuat::FindBetweenNormals(FVector::UpVector, RegimentHourglassCarryAxis())
+                    : bOrcTroll ? FRotator(-27. + 59. * TrollWindup - 111. * TrollImpact,
+                        0., -9. - 19. * TrollWindup + 30. * TrollImpact).Quaternion()
                     : FRotator(bSengokuGun ? 8.0 : bSengokuYumi ? -12.0 : -35.0, 0, 0).Quaternion();
-                RiggedWeapon->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip, FVector(EraScale * Stature) * Stretch);
+                RiggedWeapon->Batches[Side].Transforms.Emplace(ProxyRotation * Pitch, Grip, FVector(EraScale * Stature) * Stretch);
                 RiggedWeapon->Batches[Side].TrackLast(VisualFrame, VisualRoot);
             }
             if (Unit.time_skiff && Session->TimeSkiff.Mesh)
@@ -11606,7 +11650,7 @@ bool ARegimentBattleField::PresentFrame()
                 Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease || bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0);
             const bool bAnimateIdle = bStanding && !bPoseIsMoving && HitWeight == 0. && !bRecentAttack;
-            const double IdleWeight = RegimentFantasyMageFigure(Dress) ? 1.0 : .46;
+            const double IdleWeight = RegimentFantasyMageFigure(Dress) ? 1.0 : bClub ? .85 : .46;
             const uint64 IdleTick = Simulation.units.size() > 1000 && !Motion
                 ? RegimentIdle::RichTick(DisplayTick, Id) : DisplayTick;
             const bool bIdleChanged = View.bIdlePose != bAnimateIdle ||
@@ -11692,7 +11736,8 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.bOrcGait = Visual == ERegimentEraVisual::Orcish;
                 Pose.bHideStockHead = bCustomFace || (CostumeFace && CostumeFace->Mesh);
                 Pose.SarissaRank = SarissaRank;
-                Pose.StrikeWeapon = StrikeWeapon;
+                Pose.StrikeWeapon = bClub && StrikeWeapon == ERegimentStrikeWeapon::None
+                    ? ERegimentStrikeWeapon::Club : StrikeWeapon;
                 Pose.StrikeVariant = StrikeVariant;
                 Pose.KneelingMusket = KneelingMusket;
                 Pose.KneelingMusketAim = KneelingMusketAim;

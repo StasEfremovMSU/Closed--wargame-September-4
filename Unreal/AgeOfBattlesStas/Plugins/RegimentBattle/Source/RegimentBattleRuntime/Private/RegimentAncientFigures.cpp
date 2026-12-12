@@ -1950,33 +1950,54 @@ FRegimentAncientFigure OrcDress(FantasyFigure Style, FFantasyRole Role, bool bPr
 
     if (bTroll)
     {
-        Add(P::Ellipsoid, M::Green, {1, 0, 100}, {50, 59, 64});
-        Add(P::Ellipsoid, M::Green, {1, 0, 118}, {53, 84, 47}, A::Torso, FRotator(-14, 0, 0));
-        Add(P::Ellipsoid, M::Green, {11, 0, 135}, {43, 46, 34}, A::Torso, FRotator(18, 0, 0));
-        Add(P::Ellipsoid, M::Green, {26, 0, TrollSkullCenterZ}, {36, 34, TrollSkullHeight}, A::Head);
-        Add(P::Ellipsoid, M::Green, {34, 0, 135}, {30, 30, 19}, A::Head);
-        Add(P::Ellipsoid, M::Green, {43, 0, 142}, {15, 15, 13}, A::Head);
-        Add(P::Ellipsoid, M::Dark, {47, 0, 133}, {4, 17, 3}, A::Head);
+        Add(P::Ellipsoid, M::Green, {-4, 0, 100}, {61, 64, 59});
+        Add(P::Ellipsoid, M::Green, {-6, 0, 120}, {65, 92, 54}, A::Torso, FRotator(19, 0, 0));
+        Add(P::Ellipsoid, M::OrcSkin, {13, 0, 110}, {50, 66, 40}, A::Torso, FRotator(-14, 0, 0));
+        Add(P::Ellipsoid, M::Green, {-16, 0, 137}, {54, 57, 48}, A::Torso, FRotator(27, 0, 0));
+        Add(P::Ellipsoid, M::Green, {13, 0, 135}, {54, 50, 34}, A::Torso, FRotator(19, 0, 0));
+        Add(P::Ellipsoid, M::Green, {33, 0, TrollSkullCenterZ}, {38, 40, TrollSkullHeight}, A::Head);
+        Add(P::BeveledBlock, M::OrcSkin, {44, 0, 133}, {34, 41, 20}, A::Head, FRotator(-4, 0, 0));
+        Add(P::BeveledBlock, M::Green, {54, 0, 142}, {18, 19, 14}, A::Head, FRotator(-8, 0, 0));
+        Add(P::Ellipsoid, M::Dark, {56, 0, 136}, {8, 31, 5}, A::Head);
+        Add(P::BeveledBlock, M::Leather, {-5, 0, 75}, {54, 65, 22}, A::Torso, FRotator(-6, 0, 0));
+        Add(P::Disc, M::Chestnut, {-2, 0, 85}, {59, 71, 10});
+        Add(P::Ellipsoid, M::Bronze, {29, -7, 85}, {9, 15, 11});
+        Bar(Model, M::Leather, {19, -35, 136}, {29, 21, 94}, 11., P::BeveledBlock);
+        Bar(Model, M::Dark, {-39, -28, 137}, {-31, 21, 94}, 10., P::BeveledBlock);
         for (double Side : {-1., 1.})
         {
             const A Shoulder = Side < 0 ? A::LeftShoulder : A::RightShoulder;
             const A Thigh = Side < 0 ? A::LeftThigh : A::RightThigh;
-            Add(P::Ellipsoid, M::Green, {2, Side * 38, 119}, {37, 35, 38}, Shoulder);
-            Add(P::Ellipsoid, M::Green, {20, Side * 14, 145}, {14, 12, 9}, A::Head);
-            Add(P::Ellipsoid, M::Dark, {39, Side * 9, 146}, {7, 9, 5}, A::Head);
-            Add(P::Ellipsoid, M::Ochre, {42, Side * 9, 146}, {3, 5, 3}, A::Head);
-            Add(P::Ellipsoid, M::Green, {37, Side * 9, 149}, {15, 17, 7}, A::Head,
-                FRotator(0, 0, Side * 13));
-            Add(P::Frustum, M::Leather, {2, Side * 15, 72}, {39, 27, 24}, Thigh,
-                FRotator(-6, 0, Side * 8));
+            const FVector ShoulderAt = bProxy ? FVector(2, Side * 36, 118) : FVector(-6, Side * 33, 111);
+            Add(P::Ellipsoid, M::Green, ShoulderAt, {47, 42, 43}, Shoulder, FRotator(13, 0, Side * 15));
+            Add(P::Ellipsoid, M::OrcSkin, {44, Side * 17, 138}, {27, 18, 19}, A::Head, FRotator(-21, 0, Side * 11));
+            Add(P::Taper, M::OrcSkin, {27, Side * 19, 142}, {12, 14, 18}, A::Head,
+                FRotator(-31, -8 * Side, -49 * Side), F::Ear);
+            Add(P::Ellipsoid, M::Dark, {48, Side * 12, 147}, {11, 12, 7}, A::Head);
+            Add(P::Ellipsoid, M::Ochre, {53, Side * 12, 146}, {4, 6, 4}, A::Head);
+            Add(P::BeveledBlock, M::Green, {46, Side * 12, 151}, {22, 16, 8}, A::Head,
+                FRotator(-8, 0, Side * 14));
+            Add(P::Taper, M::Ivory, {57, Side * 15, 141}, {10, 8, 23}, A::Head,
+                FRotator(18, 0, Side * 11), F::Tusk);
+            Add(P::Frustum, Side < 0. ? M::Leather : M::Hide, {1, Side * 21, 70}, {46, 34, 34}, Thigh,
+                FRotator(-9, 0, Side * 12));
+            Add(P::BeveledBlock, Side < 0. ? M::Iron : M::Bronze, {25, Side * 22, 72}, {9, 23, 24}, Thigh,
+                FRotator(12, 0, Side * 14));
             if (!bProxy)
-                Add(P::Ellipsoid, M::Ochre, {20, Side * 39, 123}, {3, 13, 5}, Shoulder,
-                    FRotator(0, 0, Side * 25));
+            {
+                Add(P::BeveledBlock, M::Ochre, {57, Side * 12, 142}, {5, 3, 5}, A::Head, FRotator(13, 0, 0));
+                Add(P::Ring, M::Bronze, {29, Side * 25, 137}, {12, 10, 4}, A::Head, FRotator(0, 13, 81));
+            }
         }
-        Add(P::Disc, M::Leather, {3, 0, 83}, {48, 61, 10});
-        Add(P::Ellipsoid, M::Bronze, {26, -6, 84}, {7, 12, 9});
-        if (!bProxy)
-            AddOrcLimbs(Model, false, true);
+        const FVector Armor = bProxy ? FVector(-6, -45, 136) : FVector(-10, -44, 125);
+        Add(P::BeveledBlock, M::Leather, Armor, {42, 36, 17}, A::LeftShoulder, FRotator(-19, 0, -21));
+        Add(P::BeveledBlock, M::Bronze, Armor + FVector(-3, -1, 7), {38, 29, 13}, A::LeftShoulder,
+            FRotator(-24, -16, -24));
+        Add(P::BeveledBlock, M::Iron, Armor + FVector(-11, -9, 1), {26, 22, 12}, A::LeftShoulder,
+            FRotator(-13, 14, -38));
+        for (const FVector Stud : {FVector(8, -8, 12), FVector(4, 5, 13), FVector(-8, -3, 15)})
+            Add(P::Ellipsoid, M::Dark, Armor + Stud, {6, 6, 5}, A::LeftShoulder);
+        AddOrcLimbs(Model, bProxy, true);
         return Model;
     }
 
@@ -2860,7 +2881,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     if (Model.Parts.IsEmpty())
         return Model;
     Model.bSimplified = true;
-    if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || IsMercenaryOrCrew(Style))
+    if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || Style == S::OrcTroll || IsMercenaryOrCrew(Style))
         return Model;
     const bool bMounted = !bDismounted && IsHistoricalRider(Style);
     const auto Tack = RegimentHistoricalRiderTack(Style);
@@ -2891,7 +2912,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         Style >= S::Fusilier ? M::Navy : Style == S::Numidian ? M::Linen : M::Paint;
     const bool bBareLegs = bKilt || Style == S::Numidian;
     const M Hands = bCrownPlate ? M::Iron : bFantasy && FantasyFigureArmy(Style) == S::OrcSword
-        ? (Style == S::OrcTroll ? M::Green : M::OrcSkin) :
+        ? M::OrcSkin :
         RegimentZombieFigure(Style) ? M::ZombieSkin :
         bFantasy && FantasyFigureArmy(Style) == S::GraveSword ? M::Ivory : M::Skin;
     const M Trousers = bCrownPlate ? M::Iron : bFantasy || bSengoku || bRefreshed ? M::Dark : bBareLegs ? M::Skin
@@ -2968,7 +2989,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         }
     }
     if (bFantasy && FantasyFigureArmy(Style) == S::OrcSword)
-        AddOrcLimbs(Model, true, Style == S::OrcTroll, bMounted ? &Tack : nullptr, RideHeight);
+        AddOrcLimbs(Model, true, false, bMounted ? &Tack : nullptr, RideHeight);
     return Model;
 }
 
@@ -3349,6 +3370,11 @@ FRegimentAncientFigure BuildRegimentFantasyWeapon(ERegimentHistoricalFigure Styl
         Bar(Model, M::Wood, {0, 0, 31}, {-4, 1, 75}, 15., P::Disc);
         Part(Model, P::Ellipsoid, M::Wood, {-7, 2, 80}, {26, 23, 58}, FRotator(9, 0, 4));
         Part(Model, P::Ellipsoid, M::Wood, {2, -4, 83}, {16, 14, 25}, FRotator(-31, 0, 8));
+        Bar(Model, M::Chestnut, {-4, 9, 58}, {-17, 8, 99}, 7.5, P::BeveledBlock);
+        Bar(Model, M::Dark, {9, -6, 78}, {5, -10, 104}, 5., P::BeveledBlock);
+        Part(Model, P::Disc, M::Iron, {-7, 2, 66}, {27, 24, 6}, FRotator(9, 0, 4));
+        for (double Side : {-1., 1.})
+            Part(Model, P::BeveledBlock, M::Bronze, {-8, 13 * Side, 66}, {8, 7, 8}, FRotator(8, 0, Side * 17));
     }
     else if (Role == FFantasyRole::Sword || Role == FFantasyRole::VeteranSword ||
         (IsFantasyMountedRole(Role) && !IsFantasyBowRole(Role) && Role != FFantasyRole::CrossbowRider))

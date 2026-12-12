@@ -15,21 +15,14 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
     {
         const auto Fire = BuildRegimentFantasyCreature(C::FireDragon, bProxy);
         const auto Ice = BuildRegimentFantasyCreature(C::IceDragon, bProxy);
-        TestEqual(TEXT("Elemental dragons share the same parts"), Fire.Parts.Num(), Ice.Parts.Num());
-        int32 Wings = 0;
-        int32 PaletteChanges = 0;
-        for (int32 I = 0; I < FMath::Min(Fire.Parts.Num(), Ice.Parts.Num()); ++I)
+        TestTrue(TEXT("The ice dragon carries its own crown and ice growths"), Ice.Parts.Num() > Fire.Parts.Num());
+        for (const auto* Dragon : {&Fire, &Ice})
         {
-            const auto& A = Fire.Parts[I];
-            const auto& B = Ice.Parts[I];
-            TestTrue(TEXT("Dragon fallback pieces share placement around individual muzzle sockets"),
-                A.Primitive == B.Primitive && A.Feature == B.Feature &&
-                    (A.Feature == F::LaunchPoint || A.Transform.Equals(B.Transform)));
-            Wings += A.Primitive == P::BatMembrane;
-            PaletteChanges += A.Material != B.Material;
+            int32 Wings = 0;
+            for (const auto& Piece : Dragon->Parts)
+                Wings += Piece.Primitive == P::BatMembrane;
+            TestEqual(TEXT("Two scalloped membranes span each dragon"), Wings, 2);
         }
-        TestEqual(TEXT("Two scalloped membranes span the dragon"), Wings, 2);
-        TestTrue(TEXT("The elemental palettes cover most visible pieces"), PaletteChanges > Fire.Parts.Num() / 2);
         TestTrue(TEXT("Both wings project beyond the body"), Fire.Bounds.GetSize().Y > 1120.);
         const auto Lizard = BuildRegimentFantasyCreature(C::OrcSiegeLizard, bProxy);
         TestTrue(TEXT("Siege lizard releases from aft tail cradle"), RegimentFantasyCreatureMuzzle(C::OrcSiegeLizard).X < -160.);
@@ -66,6 +59,23 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
     const auto Fore = RegimentCreatureSection(C::OrcSiegeLizard, Part::LeftForeleg);
     const auto Hind = RegimentCreatureSection(C::OrcSiegeLizard, Part::LeftHindleg);
     TestTrue(TEXT("The lizard balances on its hind feet"), Fore.Bounds.Min.Z > 60. && Hind.Bounds.Min.Z < 8.);
+    const auto LizardHead = RegimentCreatureSection(C::OrcSiegeLizard, Part::Head);
+    const auto LizardJaw = RegimentCreatureSection(C::OrcSiegeLizard, Part::Jaw);
+    TestTrue(TEXT("A siege lizard has separate articulated skull and lower jaw sections"),
+        LizardHead.Parts.Num() > 8 && LizardJaw.Parts.Num() >= 5);
+    FRegimentCreatureMotion LizardStrike;
+    LizardStrike.StrikePhase = .36;
+    TestTrue(TEXT("The siege lizard opens its lower jaw independently before a bite"),
+        !RegimentCreaturePartPose(C::OrcSiegeLizard, Part::Head, LizardStrike).GetRotation().Equals(
+            RegimentCreaturePartPose(C::OrcSiegeLizard, Part::Jaw, LizardStrike).GetRotation(), .05));
+    const auto IceWingRoot = RegimentCreaturePartPose(C::IceDragon, Part::RightWing, {.Phase = 2., .Flight = 1.});
+    const auto IceWingTip = RegimentCreaturePartPose(C::IceDragon, Part::RightWingTip, {.Phase = 2., .Flight = 1.});
+    TestTrue(TEXT("The ice dragon's continuous membrane follows its shoulder without splitting"), IceWingRoot.Equals(IceWingTip));
+    auto IceCruise = FRegimentCreatureMotion{.Phase = 1., .Flight = 1., .HighFlight = 1.};
+    const auto Gliding = RegimentCreaturePartPose(C::IceDragon, Part::RightWing, IceCruise);
+    IceCruise.HighFlight = 0.;
+    TestFalse(TEXT("High-altitude flight gives the ice dragon a distinct glide"),
+        Gliding.Equals(RegimentCreaturePartPose(C::IceDragon, Part::RightWing, IceCruise), .01));
     FRegimentCreatureMotion Ground;
     Ground.Phase = .9;
     Ground.Walk = 1.;

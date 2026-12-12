@@ -1155,7 +1155,7 @@ bool FRegimentOrcSilhouetteTest::RunTest(const FString& Parameters)
     for (const auto& Troll : {BuildRegimentHistoricalDress(S::OrcTroll), BuildRegimentHistoricalProxy(S::OrcTroll)})
     {
         TestTrue(TEXT("The troll has its own broad chest and compact head"),
-            Troll.Count(F::Tusk) == 0 && Troll.Parts.ContainsByPredicate([](const auto& Part)
+            Troll.Count(F::Tusk) == 2 && Troll.Parts.ContainsByPredicate([](const auto& Part)
             {
                 return Part.Anchor == A::Torso && Part.Material == M::Green && Part.Transform.GetScale3D().Y >= 80.0;
             }));
