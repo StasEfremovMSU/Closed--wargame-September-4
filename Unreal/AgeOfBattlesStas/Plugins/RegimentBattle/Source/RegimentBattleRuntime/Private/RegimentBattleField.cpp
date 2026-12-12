@@ -4795,14 +4795,18 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
 {
     const FVector Origin(210, 40, 28);
     const FVector Target(1100, 60, 110);
-    FArrowFlight Flame{Origin + RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon), Target, 10, 24};
+    const FVector FireMuzzle = RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon);
+    const FVector IceMuzzle = RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::IceDragon);
+    FArrowFlight Flame{Origin + FireMuzzle, Target, 10, 24};
     Flame.Breath = EDragonBreath::Fire;
-    FArrowFlight Frost = Flame;
+    FArrowFlight Frost{Origin + IceMuzzle, Target, 10, 24};
     Frost.Breath = EDragonBreath::Ice;
-    TestTrue(TEXT("Fire and ice share a muzzle"), RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon)
-        .Equals(RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::IceDragon)));
-    TestTrue(TEXT("The breath starts at the muzzle"), Flame.At(10., 0., 0.).GetLocation().Equals(Flame.Start));
-    TestTrue(TEXT("The breath arrives at the target"), Frost.At(24., 0., 0.).GetLocation().Equals(Target));
+    TestTrue(TEXT("Flame starts at Cinder's authored muzzle"),
+        Flame.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(434, 0, 463)));
+    TestTrue(TEXT("Frost starts at the ice dragon's original muzzle"),
+        Frost.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(430, 0, 474)));
+    TestTrue(TEXT("Both breaths arrive at the target"), Flame.At(24., 0., 0.).GetLocation().Equals(Target) &&
+        Frost.At(24., 0., 0.).GetLocation().Equals(Target));
     TestTrue(TEXT("Fire is warm and frost is cool"), DragonBreathColor(Flame.Breath).R > DragonBreathColor(Flame.Breath).B &&
         DragonBreathColor(Frost.Breath).B > DragonBreathColor(Frost.Breath).R);
     TestTrue(TEXT("The fire plume grows wider than the frost jet"),
