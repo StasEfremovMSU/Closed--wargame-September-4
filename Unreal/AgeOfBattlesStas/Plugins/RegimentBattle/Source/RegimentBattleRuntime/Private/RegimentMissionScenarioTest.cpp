@@ -129,15 +129,23 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
     const auto* Vanguard = battle::FindRegiment(Created.value, {MissionRegimentsPerTeam + 1});
     if (!TestTrue(TEXT("The Legion starts south of the first barricade"), Vanguard && Vanguard->pose.position.x > 60.f))
         return false;
+    const auto VanguardId = Vanguard->id;
     const float StartX = Vanguard->pose.position.x;
-    for (int32 Tick = 0; Tick < 600 && Vanguard->pose.position.x > StartX - 8.f; ++Tick)
+    const float NearBank = StartX - 8.f;
+    float ClosestX = StartX;
+    for (int32 Tick = 0; Tick < 600 && ClosestX > NearBank; ++Tick)
+    {
         if (!battle::Step(Created.value, {}, {}, Navigation))
         {
             AddError(TEXT("Sinena's opening battle failed to step."));
             return false;
         }
-    TestTrue(TEXT("The Legion's vanguard moves toward the bridge under AI command"),
-        Vanguard->pose.position.x <= StartX - 8.f);
+        if (const auto* Lead = battle::FindRegiment(Created.value, VanguardId); Lead && !Lead->units.empty())
+            ClosestX = FMath::Min(ClosestX, Lead->pose.position.x);
+    }
+    AddInfo(FString::Printf(TEXT("Sinena vanguard X: start %.2f m, closest %.2f m after %llu ticks."),
+        StartX, ClosestX, Created.value.tick));
+    TestTrue(TEXT("The Legion's vanguard moves toward the bridge under AI command"), ClosestX <= NearBank);
     return !HasAnyErrors();
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionScenarioTest, "RegimentBattle.MissionRoster",

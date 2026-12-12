@@ -92,12 +92,17 @@ void AddRegimentRingFieldScenery(FRegimentFieldScenery& Layout, ERegimentRingMap
             const FVector Base(100. * Tower.center.x, 100. * Tower.center.y, 0.);
             const bool bSouth = Tower.center.x > 0.f;
             const double Width = Tower.radius_m / 2.5;
-            const double Height = Tower.deck_m / 12.4;
-            const FVector Scale(Width, Width, Height);
-            Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), Base, bSouth ? 0. : 180., Scale);
-            if (!bSouth)
-                Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"),
-                    Base + FVector(0., 0., 100. * Tower.deck_m), 180., Scale);
+            if (bSouth)
+            {
+                // Match the open fighting deck to the native station elevation (the kit's deck is 7.58 m).
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerCorner"), Base,
+                    Tower.center.y < 0.f ? 0. : -90., {Width, Width, Tower.deck_m / 7.58});
+                continue;
+            }
+            const FVector Scale(Width, Width, Tower.deck_m / 12.4);
+            Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), Base, 180., Scale);
+            Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"),
+                Base + FVector(0., 0., 100. * Tower.deck_m), 180., Scale);
         }
         // Fit the textured rubble walls to the navigation shoulders, leaving both openings clear.
         if (const auto* Rubble = LoadObject<UStaticMesh>(nullptr, TEXT("/BattleScenery/Meshes/WallBreach.WallBreach")))

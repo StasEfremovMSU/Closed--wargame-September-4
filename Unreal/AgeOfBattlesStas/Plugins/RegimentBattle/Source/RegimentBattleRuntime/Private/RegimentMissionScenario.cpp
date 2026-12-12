@@ -1604,13 +1604,15 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             if (Recipient == Setup.hierarchy.nodes.end() || Recipient->level != Level::Army)
                 continue;
             const bool bDefending = Recipient->team == Objective.defending_team;
-            Task.action = bDefending ? TaskKind::Defend : TaskKind::MoveToArea;
+            // A movement order cannot clear enemy formations occupying the only crossing.
+            // The Legion attacks observed defenders and resumes its search toward the far bank.
+            Task.action = bDefending ? TaskKind::Defend : bSinenaBridge ? TaskKind::Attack : TaskKind::MoveToArea;
             Task.intent.target_regiment = {};
             Task.intent.objective_position = Objective.center;
             if (!bDefending && Preset.Terrain == battle::MarchTerrain::Waterloo)
                 Task.intent.objective_position.y += .55f * Objective.radius_m;
             Task.intent.objective_radius_m = Objective.radius_m;
-            Task.authority.may_pursue = false;
+            Task.authority.may_pursue = bSinenaBridge && !bDefending;
             Task.authority.pursuit_limit_m.reset();
         }
     }
