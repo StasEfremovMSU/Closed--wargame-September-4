@@ -49,35 +49,34 @@ FAncientPrimitiveMesh ElvenPrimitive(P Shape, bool bProxy)
     case P::ElfHelm:
     {
         const int32 Sides = bProxy ? 8 : 12;
-        // Raise the front edge over the brows, then sweep it down over the temples and nape.
+        // Keep the beveled forehead inside the rim and the corners of the head inside the crown.
         const bool bHair = Shape == P::ElfHair;
         FElfLoftRow Rows[] = {
-            {-.48, -.10, .45, .47}, {-.12, -.015, .475, .50}, {.14, -.025, .445, .475},
-            {.34, -.07, .34, .38}, {.47, -.11, .18, .24}, {.50, -.12, .04, .07}
+            {-.42, -.005, .50, .50}, {.40, -.005, .50, .50}, {.50, -.035, .46, .46},
+            {.65, -.095, .30, .33}, {.73, -.13, .07, .12}
         };
         if (bHair)
         {
-            Rows[0].Depth = .49;
-            Rows[1].Depth = .49;
-            Rows[2].X = .015;
-            Rows[2].Depth = .48;
-            Rows[3].Depth = .41;
-            Rows[4].Depth = .28;
+            Rows[3].Depth = .35;
+            Rows[3].Width = .37;
         }
         auto Shell = ElfLoft(Rows, Sides);
-        for (int32 Index = 0; Index < Sides * 2; ++Index)
+        for (int32 Index = 0; Index < Shell.Points.Num(); ++Index)
         {
             auto& Point = Shell.Points[Index];
-            const double Phi = Index * (2. * UE_PI / Sides);
-            const double Front = FMath::Max(0., FMath::Cos(Phi));
-            const double Back = FMath::Max(0., -FMath::Cos(Phi));
-            const double Lift = .55 * FMath::Sqrt(Front) - .01 * Back;
-            Point.Z += (Index < Sides ? Lift : .38 * Lift);
-            if (bHair)
+            const int32 Row = Index / Sides;
+            const double Phi = Index % Sides * (2. * UE_PI / Sides);
+            const double X = FMath::Cos(Phi);
+            const double Y = FMath::Sin(Phi);
+            // Squaring the rings preserves the classic head's corners without a boxy silhouette.
+            Point.X = Rows[Row].X + Rows[Row].Depth * FMath::Sign(X) * FMath::Pow(FMath::Abs(X), .32);
+            Point.Y = Rows[Row].Width * FMath::Sign(Y) * FMath::Pow(FMath::Abs(Y), .32);
+            if (Row == 0)
             {
-                const double Part = .036 * FMath::Sin(2. * Phi + .4);
-                Point.Z += Part;
-                Point.X -= .015 * FMath::Sin(Phi);
+                // The brow sits above the face, while the brim covers the back and temples.
+                Point.Z += .51 * FMath::SmoothStep(.0, .39, Point.X);
+                if (bHair)
+                    Point.Z += .025 * FMath::Sin(2. * Phi + .4);
             }
         }
         return Shell;
@@ -237,7 +236,7 @@ FRegimentAncientFigure BuildElvenDress(FantasyFigure Style, bool bProxy)
 
     if (bFootArcher)
     {
-        Add(P::ElfHair, M::Leather, {-1.6, 0, 152.8}, {34.5, 27.1, 31.7}, A::Head, FRotator(0, 0, -4));
+        Add(P::ElfHair, M::Leather, {-1.6, 0, 152.8}, {41, 34.8, 31.7}, A::Head, FRotator(0, 0, -4));
         Add(P::Ellipsoid, M::Leather, {-14, 1.1, 134}, {10, 14, 15}, A::Head, FRotator(-20, 0, 0));
         if (!bProxy)
             Add(P::Ellipsoid, M::Hide, {-15.7, 1, 136.5}, {8, 11, 2.8}, A::Head);
@@ -250,37 +249,37 @@ FRegimentAncientFigure BuildElvenDress(FantasyFigure Style, bool bProxy)
     else
     {
         const M Helm = bOchre ? M::ElfGold : M::ElfSteel;
-        Add(P::ElfHelm, Helm, {-1.0, 0, 153.0}, {34, 28.5, bWarden ? 31. : 29.}, A::Head);
+        Add(P::ElfHelm, Helm, {-1.0, 0, 153.0}, {41, 35, bWarden ? 31. : 29.}, A::Head);
         if (bWarden)
         {
-            Add(P::ElfCrest, M::ElfSteel, {-4, 0, 170}, {28, 5.7, 31}, A::Head);
-            Add(P::ElfCrest, M::ElfGold, {4, 0, 165}, {17, 7.1, 23}, A::Head, FRotator(-17, 0, 0));
+            Add(P::ElfCrest, M::ElfSteel, {-4, 0, 173}, {28, 5.7, 31}, A::Head);
+            Add(P::ElfCrest, M::ElfGold, {4, 0, 168}, {17, 7.1, 23}, A::Head, FRotator(-17, 0, 0));
         }
         else if (bVeteran && !bBow)
         {
-            Add(P::ElfCrest, M::ElfGold, {-2, 0, 166}, {16, 5.4, 18}, A::Head);
+            Add(P::ElfCrest, M::ElfGold, {-2, 0, 170}, {16, 5.4, 18}, A::Head);
         }
         for (const double Side : {-1., 1.})
         {
-            Rod(M::ElfGold, {13.3, 0, 157.4}, {9.0, Side * 9.2, 154.4}, 2.0, A::Head);
+            Rod(M::ElfGold, {22.0, 0, 157.4}, {20.1, Side * 11.6, 155.2}, 2.0, A::Head);
             if (bWarden || (bVeteran && !bBow))
             {
-                Add(P::ElfPanel, Helm, {0., Side * 11.9, 142.5}, {21, 6.2, 18.5}, A::Head,
+                Add(P::ElfPanel, Helm, {2.0, Side * 15.6, 142.5}, {21, 6.2, 18.5}, A::Head,
                     FRotator(-33, 0, Side * 12));
                 if (!bProxy)
-                    Add(P::ElfPanel, M::ElfGold, {5.4, Side * 13.5, 139.8}, {12, 3.3, 12.3}, A::Head,
+                    Add(P::ElfPanel, M::ElfGold, {7.4, Side * 17.4, 139.8}, {12, 3.3, 12.3}, A::Head,
                         FRotator(-41, 0, Side * 16));
             }
             else
-                Add(P::ElfPanel, Helm, {-5.6, Side * 12.4, 145.5}, {13.1, 5.7, 14}, A::Head,
+                Add(P::ElfPanel, Helm, {-2.4, Side * 15.8, 145.5}, {13.1, 5.7, 14}, A::Head,
                     FRotator(-24, 0, Side * 8));
             if (Style == FantasyFigure::ElfSword || bOchre)
             {
                 const double Height = bOchre ? 11.5 : 17.8;
-                Add(P::ElfCrest, M::ElfGold, {1, Side * (bOchre ? 10.7 : 12.1), bOchre ? 163.5 : 160.35},
+                Add(P::ElfCrest, M::ElfGold, {1, Side * (bOchre ? 14.8 : 16.4), bOchre ? 168.0 : 164.5},
                     {bOchre ? 7.4 : 14., 3.8, Height}, A::Head, FRotator(-5, Side * 4, Side * -13));
                 if (!bProxy && !bOchre)
-                    Add(P::ElfCrest, M::ElfSteel, {-1.8, Side * 12.4, 160.1}, {8.6, 2.5, 14.8}, A::Head,
+                    Add(P::ElfCrest, M::ElfSteel, {-1.8, Side * 16.7, 164.0}, {8.6, 2.5, 14.8}, A::Head,
                         FRotator(-12, Side * 6, Side * -12));
             }
         }
