@@ -159,22 +159,41 @@ void Dragon(FBuild& Model, bool bIce)
 
 void OrcRider(FBuild& Model)
 {
-    Piece(Model, P::Ellipsoid, M::Leather, {-24,0,158}, {51,56,31});
-    Piece(Model, P::Frustum, M::Iron, {-23,0,184}, {45,55,47}, FRotator::ZeroRotator, F::Driver);
-    Piece(Model, P::Ellipsoid, M::OrcSkin, {-16,0,218}, {33,38,33});
-    Piece(Model, P::BeveledBlock, M::OrcSkin, {-3,0,212}, {20,31,14});
-    Piece(Model, P::Ellipsoid, M::Dark, {-22,0,230}, {32,40,16});
-    for (double S : {-1.,1.})
+    Piece(Model, P::Ellipsoid, M::Leather, {-24, 0, 158}, {51, 56, 31});
+    Piece(Model, P::Ellipsoid, M::Chestnut, {-23, 0, 182}, {50, 56, 53}, FRotator(4, 0, 0), F::Driver);
+    Piece(Model, P::BeveledBlock, M::Iron, {-7, 0, 190}, {16, 41, 34}, FRotator(5, 0, 0));
+    Piece(Model, P::Ellipsoid, M::Scarlet, {-16, 0, 203}, {33, 37, 15}, FRotator(8, 0, 0));
+    Piece(Model, P::Ellipsoid, M::OrcSkin, {-14, 0, 219}, {35, 38, 35});
+    Piece(Model, P::Ellipsoid, M::OrcSkin, {2, 0, 212}, {28, 32, 16}, FRotator(-14, 0, 0));
+    Piece(Model, P::Ellipsoid, M::Dark, {12, 0, 216}, {11, 25, 7}, FRotator(4, 0, 0));
+    Piece(Model, P::Ellipsoid, M::OrcSkin, {11, 0, 222}, {17, 15, 12}, FRotator(-13, 0, 0));
+    Piece(Model, P::Ellipsoid, M::Dark, {-18, 0, 232}, {37, 43, 19}, FRotator(-5, 0, 0));
+    Piece(Model, P::BeveledBlock, M::Bronze, {-3, 0, 230}, {17, 32, 7}, FRotator(-6, 0, 0));
+    Link(Model, P::BeveledBlock, M::Leather, {-7, -21, 195}, {1, 16, 175}, 7, 6);
+    Piece(Model, P::Ring, M::Bronze, {2, 9, 181}, {12, 13, 4}, FRotator(0, 0, 90));
+    for (double Side : {-1., 1.})
     {
-        Link(Model, P::Taper, M::OrcSkin, {-21,15*S,219}, {-34,30*S,226}, 13, 13);
-        Link(Model, P::Taper, M::Ivory, {2,11*S,209}, {6,13*S,219}, 7, 7);
-        Link(Model, P::Ellipsoid, M::Leather, {-23,15*S,155}, {1,35*S,142}, 19, 20);
-        Link(Model, P::Frustum, M::Dark, {-8,48*S,120}, {1,35*S,145}, 15, 17);
-        Piece(Model, P::BeveledBlock, M::Leather, {-4,47*S,119}, {21,17,12});
-        Link(Model, P::Ellipsoid, M::OrcSkin, {-22,22*S,201}, {-3,34*S,180}, 16, 16);
-        Link(Model, P::Ellipsoid, M::OrcSkin, {-4,34*S,180}, {17,24*S,179}, 14, 14);
-        Link(Model, P::BeveledBlock, M::Hemp, {17,24*S,179}, {85,42*S,121}, 3.5, 3.5);
-        Link(Model, P::BeveledBlock, M::Hemp, {85,42*S,121}, {144,37*S,118}, 3.5, 3.5);
+        Link(Model, P::Taper, M::OrcSkin, {-16, 13 * Side, 222}, {-28, 33 * Side, 229}, 15, 12);
+        Piece(Model, P::Ellipsoid, M::Dark, {6, 10 * Side, 223}, {10, 11, 8}, FRotator(0, 0, Side * 11));
+        Piece(Model, P::Ellipsoid, M::SunYellow, {10, 11 * Side, 223}, {5, 7, 4});
+        Piece(Model, P::Ellipsoid, M::Dark, {13, 11 * Side, 223}, {2.2, 2.8, 3.1});
+        Link(Model, P::Taper, M::Ivory, {10, 12 * Side, 210}, {15, 14 * Side, 221}, 8, 7);
+        Piece(Model, P::BeveledBlock, M::Iron, {-19, 24 * Side, 198}, {24, 18, 13}, FRotator(0, -6, Side * 22));
+        Link(Model, P::Ellipsoid, M::Leather, {-23, 15 * Side, 155}, {1, 35 * Side, 142}, 19, 20);
+        Link(Model, P::Frustum, M::Dark, {-8, 48 * Side, 120}, {1, 35 * Side, 145}, 15, 17);
+        Piece(Model, P::BeveledBlock, M::Leather, {-4, 47 * Side, 119}, {21, 17, 12});
+        Link(Model, P::Ellipsoid, M::OrcSkin, {-22, 22 * Side, 201}, {-3, 34 * Side, 180}, 16, 16);
+        Link(Model, P::Ellipsoid, M::OrcSkin, {-4, 34 * Side, 180}, {17, 24 * Side, 179}, 14, 14);
+        Link(Model, P::Frustum, M::Leather, {4, 29 * Side, 179}, {13, 26 * Side, 179}, 15, 15);
+        Piece(Model, P::Ellipsoid, M::OrcSkin, {17, 24 * Side, 179}, {13, 12, 11});
+        Link(Model, P::BeveledBlock, M::Hemp, {17, 24 * Side, 179}, {85, 42 * Side, 121}, 3.5, 3.5);
+        Link(Model, P::BeveledBlock, M::Hemp, {85, 42 * Side, 121}, {144, 37 * Side, 118}, 3.5, 3.5);
+        if (!Model.bSimplified)
+        {
+            Piece(Model, P::Ellipsoid, M::Bronze, {-5, 17 * Side, 231}, {5, 5, 5});
+            Piece(Model, P::Ring, M::Bronze, {-26, 27 * Side, 226}, {10, 9, 3}, FRotator(0, 0, 90));
+            Piece(Model, P::Ellipsoid, M::Dark, {17, 5 * Side, 221}, {5, 4, 4});
+        }
     }
 }
 
@@ -183,7 +202,7 @@ void SiegeLizard(FBuild& Model)
     constexpr M Scale = M::OrcSkin;
     constexpr M Belly = M::Ochre;
     constexpr M Plate = M::Green;
-    constexpr M Crest = M::Hide;
+    constexpr M Crest = M::Green;
     Piece(Model, P::Ellipsoid, Crest, {-39, 0, 87}, {164, 125, 108});
     Piece(Model, P::Ellipsoid, Scale, {31, 0, 91}, {165, 119, 106}, FRotator(-6, 0, 0));
     Piece(Model, P::Ellipsoid, Belly, {43, 0, 69}, {159, 92, 63}, FRotator(11, 0, 0));
@@ -198,14 +217,14 @@ void SiegeLizard(FBuild& Model)
 
     Model.Current = Part::Head;
     Piece(Model, P::Ellipsoid, Scale, {128, 0, 115}, {88, 88, 66}, FRotator(-6, 0, 0));
-    Piece(Model, P::BeveledBlock, Scale, {164, 0, 117}, {66, 64, 32}, FRotator(-9, 0, 0));
-    Piece(Model, P::BeveledBlock, Crest, {186, 0, 110}, {22, 54, 20}, FRotator(-9, 0, 0));
-    Piece(Model, P::Ellipsoid, M::Dark, {154, 0, 100}, {81, 60, 14});
+    Piece(Model, P::Ellipsoid, Scale, {162, 0, 120}, {77, 65, 34}, FRotator(-9, 0, 0));
+    Piece(Model, P::Ellipsoid, Crest, {185, 0, 113}, {29, 54, 20}, FRotator(-9, 0, 0));
+    Piece(Model, P::Ellipsoid, M::Dark, {159, 0, 103}, {86, 66, 16}, FRotator(-6, 0, 0));
 
     Model.Current = Part::Jaw;
-    Piece(Model, P::BeveledBlock, Belly, {154, 0, 93}, {80, 58, 18}, FRotator(-7, 0, 0));
-    Piece(Model, P::Ellipsoid, M::Leather, {151, 0, 98}, {72, 53, 8});
-    Piece(Model, P::BeveledBlock, Scale, {183, 0, 95}, {22, 49, 12}, FRotator(-8, 0, 0));
+    Piece(Model, P::Ellipsoid, Belly, {155, 0, 93}, {86, 58, 19}, FRotator(-7, 0, 0));
+    Piece(Model, P::Ellipsoid, M::Leather, {154, 0, 99}, {79, 57, 8});
+    Piece(Model, P::Ellipsoid, Scale, {183, 0, 95}, {27, 49, 12}, FRotator(-8, 0, 0));
 
     Model.Current = Part::Tail;
     Link(Model, P::Frustum, Scale, {-164, 5, 65}, {-77, 0, 83}, 77, 70);

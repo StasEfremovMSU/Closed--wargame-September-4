@@ -1956,9 +1956,13 @@ FRegimentAncientFigure OrcDress(FantasyFigure Style, FFantasyRole Role, bool bPr
         Add(P::Ellipsoid, M::Green, {-16, 0, 137}, {54, 57, 48}, A::Torso, FRotator(27, 0, 0));
         Add(P::Ellipsoid, M::Green, {13, 0, 135}, {54, 50, 34}, A::Torso, FRotator(19, 0, 0));
         Add(P::Ellipsoid, M::Green, {33, 0, TrollSkullCenterZ}, {38, 40, TrollSkullHeight}, A::Head);
-        Add(P::BeveledBlock, M::OrcSkin, {44, 0, 133}, {34, 41, 20}, A::Head, FRotator(-4, 0, 0));
-        Add(P::BeveledBlock, M::Green, {54, 0, 142}, {18, 19, 14}, A::Head, FRotator(-8, 0, 0));
-        Add(P::Ellipsoid, M::Dark, {56, 0, 136}, {8, 31, 5}, A::Head);
+        Add(P::Ellipsoid, M::OrcSkin, {45, 0, 130}, {34, 42, 19}, A::Head, FRotator(-7, 0, 0));
+        Add(P::Ellipsoid, M::OrcSkin, {55, 0, 131}, {16, 29, 11}, A::Head);
+        Add(P::Ellipsoid, M::Dark, {56, 0, 137}, {18, 39, 10}, A::Head, FRotator(-5, 0, 0));
+        Add(P::Ellipsoid, M::Green, {52, 0, 142}, {21, 33, 8}, A::Head, FRotator(-6, 0, 0));
+        Add(P::Ellipsoid, M::OrcSkin, {56, 0, 147}, {22, 18, 13}, A::Head, FRotator(-15, 0, 0));
+        for (double Tooth : {-1.5, -.5, .5, 1.5})
+            Add(P::Taper, M::Ivory, {63, Tooth * 5, 139.5}, {5, 4, 7}, A::Head, FRotator(176, 0, 0));
         Add(P::BeveledBlock, M::Leather, {-5, 0, 75}, {54, 65, 22}, A::Torso, FRotator(-6, 0, 0));
         Add(P::Disc, M::Chestnut, {-2, 0, 85}, {59, 71, 10});
         Add(P::Ellipsoid, M::Bronze, {29, -7, 85}, {9, 15, 11});
@@ -1973,19 +1977,22 @@ FRegimentAncientFigure OrcDress(FantasyFigure Style, FFantasyRole Role, bool bPr
             Add(P::Ellipsoid, M::OrcSkin, {44, Side * 17, 138}, {27, 18, 19}, A::Head, FRotator(-21, 0, Side * 11));
             Add(P::Taper, M::OrcSkin, {27, Side * 19, 142}, {12, 14, 18}, A::Head,
                 FRotator(-31, -8 * Side, -49 * Side), F::Ear);
-            Add(P::Ellipsoid, M::Dark, {48, Side * 12, 147}, {11, 12, 7}, A::Head);
-            Add(P::Ellipsoid, M::Ochre, {53, Side * 12, 146}, {4, 6, 4}, A::Head);
-            Add(P::BeveledBlock, M::Green, {46, Side * 12, 151}, {22, 16, 8}, A::Head,
-                FRotator(-8, 0, Side * 14));
-            Add(P::Taper, M::Ivory, {57, Side * 15, 141}, {10, 8, 23}, A::Head,
-                FRotator(18, 0, Side * 11), F::Tusk);
+            Add(P::Ellipsoid, M::Dark, {53, Side * 13, 148}, {11, 14, 8}, A::Head);
+            Add(P::Ellipsoid, M::SunYellow, {58, Side * 13, 148}, {6, 10, 6}, A::Head);
+            Add(P::Ellipsoid, M::Dark, {61, Side * 12, 148}, {2.5, 3.5, 5}, A::Head);
+            Add(P::Ellipsoid, M::Green, {50, Side * 13, 153}, {21, 19, 7}, A::Head,
+                FRotator(-7, 0, Side * 17));
+            Add(P::Ellipsoid, M::Dark, {64, Side * 5, 145}, {5, 6, 5}, A::Head,
+                FRotator(0, 0, Side * 18));
+            Add(P::Taper, M::Ivory, {61, Side * 16, 142}, {11, 8, 24}, A::Head,
+                FRotator(19, 0, Side * 14), F::Tusk);
             Add(P::Frustum, Side < 0. ? M::Leather : M::Hide, {1, Side * 21, 70}, {46, 34, 34}, Thigh,
                 FRotator(-9, 0, Side * 12));
             Add(P::BeveledBlock, Side < 0. ? M::Iron : M::Bronze, {25, Side * 22, 72}, {9, 23, 24}, Thigh,
                 FRotator(12, 0, Side * 14));
             if (!bProxy)
             {
-                Add(P::BeveledBlock, M::Ochre, {57, Side * 12, 142}, {5, 3, 5}, A::Head, FRotator(13, 0, 0));
+                Add(P::Ellipsoid, M::OrcSkin, {49, Side * 18, 142}, {10, 7, 5}, A::Head);
                 Add(P::Ring, M::Bronze, {29, Side * 25, 137}, {12, 10, 4}, A::Head, FRotator(0, 13, 81));
             }
         }

@@ -35,14 +35,18 @@ void AddOrcLimbs(FRegimentAncientFigure& Model, bool bProxy, bool bTroll,
         if (bTroll)
         {
             const FVector Hand = bProxy ? FVector(19, Side * 38, 82) : Wrist + FVector(0, Side * 7., 0);
-            Part(Model, P::BeveledBlock, M::Green, Hand, bProxy ? FVector(23, 26, 22) : FVector(22, 24, 23));
+            Part(Model, P::Ellipsoid, M::Green, Hand, bProxy ? FVector(25, 27, 24) : FVector(25, 26, 24));
             Model.Parts.Last().Anchor = ForearmAnchor;
             for (double Finger : {-1.5, -.5, .5, 1.5})
             {
-                const FVector FingerAt = bProxy ? Hand + FVector(8, Finger * 5., 4) : Hand + FVector(Finger * 4.5, Side * 8, 4);
-                Part(Model, P::Ellipsoid, M::OrcSkin, FingerAt, {8, 8, 9});
+                const double Reach = 11. - FMath::Abs(Finger);
+                const FVector FingerAt = bProxy ? Hand + FVector(Reach, Finger * 5.1, 3) : Hand + FVector(Finger * 4.6, Side * Reach, 4);
+                Part(Model, P::Ellipsoid, M::OrcSkin, FingerAt, {9, 8, 10});
                 Model.Parts.Last().Anchor = ForearmAnchor;
             }
+            const FVector Thumb = bProxy ? Hand + FVector(6, -Side * 10, -5) : Hand + FVector(8, Side * 6, -8);
+            Part(Model, P::Ellipsoid, M::Green, Thumb, {12, 13, 11}, FRotator(16, 0, Side * 21));
+            Model.Parts.Last().Anchor = ForearmAnchor;
         }
 
         const FVector Hip = Tack ? Tack->Seat + FVector(0, Side * 13, 0) :
