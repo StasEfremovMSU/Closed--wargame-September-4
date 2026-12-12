@@ -1793,8 +1793,8 @@ struct FRegimentBattleSession
     TMap<uint64, const FRegimentEraFaction*> GroupOfficerFactions;
     const FRegimentEraFaction* FigureFaction(const battle::UnitState& Unit, int32 Side) const
     {
-        if (Unit.regiment && Unit.regiment.value <= MissionRosterCapacity)
-            if (const auto* Faction = RosterFactions[Unit.regiment.value - 1])
+        if (const int32 Slot = MissionAuthoredRegimentSlot(Unit.regiment); Slot != INDEX_NONE)
+            if (const auto* Faction = RosterFactions[Slot])
                 return Faction;
         if (!Unit.regiment)
             if (const auto* Faction = GroupOfficerFactions.FindRef(Unit.id.value))
@@ -5490,17 +5490,14 @@ bool ARegimentBattleField::StartBattle()
                 ? Session->MountedProfiles[Unit.regiment.value - 1] : nullptr;
             const bool bSengoku = Faction->Visual == ERegimentEraVisual::Sengoku;
             const bool bFantasy = EraId == TEXT("magical_medieval");
-            const auto IndividualOffset = Unit.id.value - FirstMissionIndividualId;
-            const bool bIndividualTroll = Mission && bFantasy && IsMissionIndividualId(Unit.id) &&
-                Mission->GetPreset().Individuals[IndividualOffset / MissionIndividualSlots][IndividualOffset % MissionIndividualSlots].Kind ==
-                    EMissionIndividualKind::Troll;
+            const bool bTroll = bFantasy && battle::EffectiveMonsterKind(Unit) == battle::MonsterKind::Troll;
             const auto& Officers = Session->Simulation.officers;
             const auto Mage = bFantasy && Command != ECommandFigure::None
                 ? std::ranges::find(Officers, Unit.id, &battle::OfficerSpec::unit) : Officers.end();
             const bool bZombieNecromancer = Mage != Officers.end() && Mage->role == 2 &&
                 Faction->Id == TEXT("undead") && (Profile == ERegimentHistoricalFigure::GraveZombie ||
                     Profile == ERegimentHistoricalFigure::GravePlagueZombie);
-            if (bIndividualTroll)
+            if (bTroll)
                 Dress = ERegimentHistoricalFigure::OrcTroll;
             else if (bMounted && Mage != Officers.end() && Faction->Id == TEXT("undead") && Mage->magic_school != battle::MagicSchool::None)
                 Dress = ERegimentHistoricalFigure::GraveMountedNecromancer;
@@ -7308,7 +7305,13 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 : RegimentStaffOrders::FMainAttackTarget{};
             const auto Enemy = EnemyPick ? EnemyPick->Regiment : MainAttackPick.Regiment;
             const auto* TargetRegiment = battle::FindRegiment(World, Enemy);
-            const bool bCanAim = !bEnemy || (TargetRegiment && MainAttackPick.Blocker.IsEmpty());
+            const bool bAboveArtillery = !bStaff && Mode == ERegimentPlayerOrder::Attack && TargetRegiment &&
+                RegimentOfficerOrders::FireTargetAboveArtillery(World, *Regiment, *TargetRegiment,
+                    EnemyPick ? EnemyPick->Unit : battle::UnitId{});
+            const FText AirborneTarget = bAboveArtillery
+                ? LOCTEXT("ArtilleryCannotAimAtAirborneTarget", "Артиллерия не может обстреливать пегасов в воздухе.")
+                : FText::GetEmpty();
+            const bool bCanAim = !bAboveArtillery && (!bEnemy || (TargetRegiment && MainAttackPick.Blocker.IsEmpty()));
             if (EnemyPick)
                 Point = EnemyPick->Point;
             if (TargetRegiment && !bScreen && bCanAim)
@@ -7330,7 +7333,7 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                     : RegimentStaffOrders::Describe(World, Mode, {SelectedOfficerRegiment},
                         bEnemy ? std::nullopt : std::optional{Point}, Enemy);
             else
-                OfficerHudState.TargetPreview = TargetRegiment
+                OfficerHudState.TargetPreview = bAboveArtillery ? AirborneTarget : TargetRegiment
                     ? FText::Format(bScreen
                         ? LOCTEXT("FireScreenOrderPreview", "Получатель · {0}\nЦель · застрельщики {1}")
                         : LOCTEXT("EnemyOrderPreview", "Получатель · {0}\nЦель · {1}"),
@@ -7343,7 +7346,8 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
                 Session->DragAnchor.Reset();
                 if (!bCanAim)
                 {
-                    ShowOfficerNotice(!MainAttackPick.Blocker.IsEmpty() ? MainAttackPick.Blocker : bMainAttack
+                    ShowOfficerNotice(bAboveArtillery ? AirborneTarget :
+                        !MainAttackPick.Blocker.IsEmpty() ? MainAttackPick.Blocker : bMainAttack
                         ? LOCTEXT("NoMainAttackTargetUnderCursor", "Укажите видимый командующему вражеский полк.")
                         : LOCTEXT("NoTargetUnderCursor", "Под указателем нет подходящей видимой цели."));
                     return;

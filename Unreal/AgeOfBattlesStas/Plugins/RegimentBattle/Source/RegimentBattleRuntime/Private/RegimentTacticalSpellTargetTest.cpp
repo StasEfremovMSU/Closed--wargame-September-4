@@ -497,4 +497,37 @@ bool FRegimentTacticalSpellZoomTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTacticalMonsterSpellTest, "RegimentBattle.Presentation.TacticalMonsterSpell",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTacticalMonsterSpellTest::RunTest(const FString&)
+{
+    battle::World World;
+    auto& Mage = World.units.emplace_back();
+    Mage.id = {1};
+    Mage.independent_team = 0;
+    World.officers.push_back({{1}, Mage.id});
+    auto& Officer = World.officers.front();
+    Officer.magic_school = battle::MagicSchool::Time;
+    Officer.time_mana_crystals = 30;
+    auto& Monster = World.units.emplace_back();
+    Monster.id = {2};
+    Monster.independent_team = 0;
+    Monster.monster_kind = battle::MonsterKind::Troll;
+    Monster.pose.position = {10.f, 0.f, 0.f};
+    const auto& Caster = World.units.front();
+    const auto Pick = [&](battle::SpellKind Spell)
+    {
+        return RegimentTacticalSpellTarget(World, Caster, Spell, Monster.pose.position, .1f);
+    };
+
+    const auto Winds = Pick(battle::SpellKind::BookTimeWinds);
+    TestTrue(TEXT("Winds targets the living troll as an individual"), Winds && Winds->target == Monster.id);
+    TestFalse(TEXT("Return cannot select a living troll"), Pick(battle::SpellKind::BookTimeReturn).has_value());
+    Monster.alive = false;
+    const auto Return = Pick(battle::SpellKind::BookTimeReturn);
+    TestTrue(TEXT("Return picks the corpse of an officer-free troll"), Return && Return->target == Monster.id);
+    return !HasAnyErrors();
+}
 #endif

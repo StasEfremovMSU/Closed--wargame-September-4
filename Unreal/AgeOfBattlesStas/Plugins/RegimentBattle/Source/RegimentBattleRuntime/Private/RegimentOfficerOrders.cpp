@@ -845,6 +845,29 @@ std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const
     return PointedEnemyOnGround(World, Point, bFleeingOnly, bDetachedScreen);
 }
 
+bool FireTargetAboveArtillery(const battle::World& World, const battle::RegimentState& Source,
+    const battle::RegimentState& Target, battle::UnitId TargetUnit)
+{
+    const auto IsAirborne = [&](battle::UnitId Id)
+    {
+        const auto* Unit = battle::FindUnit(World, Id);
+        return Unit && Unit->alive && battle::IsAirbornePegasus(World, *Unit);
+    };
+    if (TargetUnit ? !IsAirborne(TargetUnit) :
+        (Target.units.empty() || !std::ranges::all_of(Target.units, IsAirborne)))
+        return false;
+    bool bArtillery = false;
+    for (const auto Id : Source.units)
+        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive)
+        {
+            if (battle::IsSiegeEngine(Unit->platform))
+                bArtillery = true;
+            else if (Unit->archer || Unit->ranged_attack.has_value())
+                return false;
+        }
+    return bArtillery;
+}
+
 static battle::RegimentId ConfirmEnemyPick(const battle::World& World, const battle::UnitState& Officer,
     const battle::OfficerSpec& Record, std::optional<battle::Vec3> Cursor, battle::RegimentId Target,
     battle::UnitId TargetUnit, bool bFleeingOnly, bool bDetachedScreen)
@@ -1218,6 +1241,9 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
                 false, bDetachedScreen);
             if (!Pointed)
                 return LOCTEXT("FireNeedsExplicitTarget", "Выберите видимого противника для обстрела.");
+            if (const auto* Enemy = battle::FindRegiment(World, Pointed);
+                Enemy && FireTargetAboveArtillery(World, *Regiment, *Enemy, TargetUnit))
+                return LOCTEXT("ArtilleryCannotAimAtAirborneTarget", "Артиллерия не может обстреливать пегасов в воздухе.");
             Directive.mode = bDetachedScreen ? Mode::TargetScreen : Mode::TargetRegiment;
             Directive.target = Pointed;
             break;

@@ -633,4 +633,70 @@ bool FRegimentZombieCommandTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionMonstersTest, "RegimentBattle.Mission.Monsters",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMissionMonstersTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {144, 104};
+    Preset.bDirectDeployment = true;
+    Preset.FigureTarget = 0;
+    Preset.Era.Id = TEXT("magical_medieval");
+    Preset.Era.Version = 1;
+    Preset.Era.BlueFaction = TEXT("orcs");
+    Preset.Era.OrangeFaction = TEXT("elves");
+    for (auto& Row : Preset.Roster)
+        Row.bEnabled = false;
+    Preset.Roster[0] = {4, 0};
+    Preset.Roster[0].InfantryProfile = TEXT("orc_trolls");
+    Preset.Roster[1] = {5, 0};
+    Preset.Roster[1].bCavalry = true;
+    Preset.Roster[1].Mounted = 5;
+    Preset.Roster[1].MountedProfile = TEXT("orc_cavalry");
+    Preset.Roster[2] = Preset.Roster[1];
+    Preset.Roster[2].MountedProfile = TEXT("orc_veteran_cavalry");
+    Preset.Roster[3] = {1, 0};
+    Preset.Roster[3].Platform = battle::BattlePlatform::Catapult;
+    Preset.Roster[6] = {5, 0};
+    Preset.Roster[6].bCavalry = true;
+    Preset.Roster[6].Mounted = 5;
+    Preset.Roster[6].MountedProfile = TEXT("elf_cavalry");
+    Preset.Individuals[0][0].Kind = EMissionIndividualKind::Troll;
+
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    const auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The mission validates with both legacy and individual trolls"), bool(Created)))
+        return false;
+    const auto& World = Created.value;
+    int32 Trolls = 0;
+    for (const auto& Unit : World.units)
+    {
+        if (Unit.monster_kind != battle::MonsterKind::Troll)
+            continue;
+        ++Trolls;
+        const auto* Regiment = battle::FindRegiment(World, Unit.regiment);
+        TestTrue(TEXT("Each troll has its own autonomous regiment"),
+            Regiment && Regiment->units.size() == 1 && Regiment->autonomous_single_figure &&
+            Regiment->disallow_temporary_command);
+        TestTrue(TEXT("Trolls have no command figure"),
+            std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit) == World.officers.end());
+        TestTrue(TEXT("Trolls have no command node"), Scenario.command_setup &&
+            std::ranges::find(Scenario.command_setup->hierarchy.nodes, Unit.regiment,
+                &battle::command::CommandNode::regiment) == Scenario.command_setup->hierarchy.nodes.end());
+    }
+    TestEqual(TEXT("All four legacy trolls and one individual troll are retained"), Trolls, 5);
+    TestEqual(TEXT("The orc catapult is the siege lizard"), int32(std::ranges::count(
+        World.units, battle::MonsterKind::SiegeLizard, &battle::UnitState::monster_kind)), 1);
+    for (uint64 Id : {2, 3, 7})
+    {
+        const auto* Regiment = battle::FindRegiment(World, {Id});
+        if (TestNotNull(TEXT("The cavalry regiment is present"), Regiment))
+            TestEqual(TEXT("Orc aurochs have 3 m spacing and elves retain 4.1 m"), Regiment->formation.spacing_m,
+                Id == 7 ? 4.1f : 3.f);
+    }
+    return !HasAnyErrors();
+}
 #endif

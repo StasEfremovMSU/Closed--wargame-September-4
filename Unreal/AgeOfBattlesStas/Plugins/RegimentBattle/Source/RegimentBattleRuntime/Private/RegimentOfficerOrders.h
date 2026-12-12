@@ -102,6 +102,8 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService& Na
     battle::RegimentId Regiment, ERegimentPlayerOrder Order, std::optional<battle::Vec3> Cursor,
     std::vector<battle::CommandEnvelope>& Pending, uint64& NextSequence, FFormationContext FormationContext = {},
     battle::RegimentId Target = {}, bool bDetachedScreen = false, battle::UnitId TargetUnit = {}, uint32 SiegeSegment = 0);
+bool FireTargetAboveArtillery(const battle::World&, const battle::RegimentState& Source,
+    const battle::RegimentState& Target, battle::UnitId TargetUnit = {});
 battle::RegimentId PointedEnemy(const battle::World&, battle::Vec3 Cursor, bool bFleeingOnly = false,
     bool bDetachedScreen = false);
 struct FEnemyOrderPick
