@@ -84,7 +84,7 @@ double EarthworkHeightCm(const battle::Obstacle& Area, double Xcm, double Ycm)
     return ProfileHeight(EarthworkProfile(Area.feature), Across) * Taper * Height;
 }
 TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSpacingCm,
-    std::span<const battle::Obstacle> Areas, bool bUseX, bool bRoundBanks, bool bMarcelloEarthworks)
+    std::span<const battle::Obstacle> Areas, bool bUseX, bool bRoundBanks, bool bJoinEarthworks, bool bMarcelloEarthworks)
 {
     const double SampleExtent = FMath::Min(HalfExtent, HillRadius);
     const int32 HalfCells = FMath::Max(1, FMath::CeilToInt(SampleExtent / SampleSpacingCm));
@@ -126,8 +126,16 @@ TArray<double> TerrainAxis(double HalfExtent, double HillRadius, double SampleSp
                 for (const auto& Step : EarthworkProfile(Area.feature))
                     Coordinates.Add(FMath::Lerp(Low, High, Step.Along));
             else
+            {
                 for (const double End : {.08, .92})
                     Coordinates.Add(FMath::Lerp(Low, High, End));
+                if (bJoinEarthworks)
+                {
+                    const int32 Count = FMath::CeilToInt((High - Low) / 275.0);
+                    for (int32 Index = 1; Index < Count; ++Index)
+                        Coordinates.Add(FMath::Lerp(Low, High, double(Index) / Count));
+                }
+            }
         }
     }
     Coordinates.Sort();
@@ -229,8 +237,10 @@ UE::Geometry::FDynamicMesh3 BuildRegimentGroundMesh(const battle::TerrainHill* H
     const double RadiusY = Hill ? Hill->radius_y_m * 100.0 : HalfDepthCm;
     const double MinimumSpacing = Hill && Hill->relief == battle::TerrainRelief::CentralHill ? 90.0 : 380.0;
     const double Spacing = Hill ? FMath::Max(MinimumSpacing, FMath::Max(RadiusX, RadiusY) / 65.0) : 3000.0;
-    const TArray<double> X = TerrainAxis(HalfWidthCm, RadiusX, Spacing, Areas, true, !bCoastalEscarpment, bMarcelloEarthworks);
-    const TArray<double> Y = TerrainAxis(HalfDepthCm, RadiusY, Spacing, Areas, false, !bCoastalEscarpment, bMarcelloEarthworks);
+    const TArray<double> X = TerrainAxis(HalfWidthCm, RadiusX, Spacing, Areas, true, !bCoastalEscarpment,
+        bJoinEarthworks, bMarcelloEarthworks);
+    const TArray<double> Y = TerrainAxis(HalfDepthCm, RadiusY, Spacing, Areas, false, !bCoastalEscarpment,
+        bJoinEarthworks, bMarcelloEarthworks);
     auto* UVs = Mesh.Attributes()->PrimaryUV();
     auto* Normals = Mesh.Attributes()->PrimaryNormals();
     TArray<int32> VertexUvs;
@@ -478,7 +488,10 @@ UE::Geometry::FDynamicMesh3 BuildRegimentRoadMesh(const battle::TerrainHill* Hil
             const int32 First = Mesh.VertexCount();
             for (const auto& Band : Profile)
             {
-                const double Across = FMath::Clamp(Center + Meander + Band.Across * Edge, -CrossLimit, CrossLimit);
+                const double BrokenVerge = FMath::Square(Band.Across) * Width * .14 * Cap *
+                    FMath::PerlinNoise1D(float(Along / 310.0 + 1.7 * Band.Across));
+                const double Across = FMath::Clamp(Center + Meander + Band.Across * Edge + BrokenVerge,
+                    -CrossLimit, CrossLimit);
                 AddVertex(bAlongX ? Along : Across, bAlongX ? Across : Along,
                     Lift + Cap * Band.Lift, float(.5 * (Band.Across + 1.0)), Along);
             }

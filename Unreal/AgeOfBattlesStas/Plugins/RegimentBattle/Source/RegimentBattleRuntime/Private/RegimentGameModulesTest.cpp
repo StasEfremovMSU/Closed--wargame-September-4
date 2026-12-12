@@ -283,24 +283,10 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
         TestNull(EraId + TEXT(" excludes the retired platform exercise"), Range);
         const auto* StressTest = Algo::FindBy(Items, MissionWaterlooStressId, &FMissionPresetListItem::Id);
-        TestEqual(EraId + TEXT(" shows the Waterloo benchmark only in the Napoleonic module"),
-            StressTest && StressTest->bPlayableExercise && !StressTest->bHistorical, EraId == TEXT("napoleonic"));
-        if (StressTest)
-        {
-            FText Error;
-            FMissionPreset Preset;
-            if (TestTrue(TEXT("The Waterloo benchmark opens from the menu"),
-                RegimentGameModules::LoadPlayable(EraId, Directory, *StressTest, Preset, Error)))
-            {
-                const auto Opening = MakeMissionOpening(Preset);
-                const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
-                TestEqual(TEXT("The Waterloo benchmark deploys forty regiments"), int32(Scenario.regiments.size()), 40);
-                TestEqual(TEXT("The Waterloo benchmark deploys 5,050 figures"), int32(Scenario.units.size()), 5050);
-            }
-        }
+        TestNull(EraId + TEXT(" excludes the Waterloo benchmark"), StressTest);
         for (const auto& Item : Items)
         {
-            if (!Item.bBuiltIn || Item.Id == MissionWaterlooStressId)
+            if (!Item.bBuiltIn)
                 continue;
             if (!TestTrue(Item.Name + TEXT(" is a historical battle"), Item.bHistorical))
                 continue;
@@ -507,9 +493,9 @@ bool FRegimentMagicMissionsTest::RunTest(const FString&)
     }
 
     FMissionPreset Bridge;
-    if (!TestTrue(TEXT("The bridge starts through the module menu"), RegimentGameModules::OpenPlayable(EraId, Bridge)))
+    if (!TestTrue(TEXT("The archived Copper Road bridge loads by ID"),
+        RegimentMissionPresets::LoadBuiltIn(MissionLargeCopperRoadBridgeId, Bridge)))
         return false;
-    TestEqual(TEXT("The module opens the large bridge"), Bridge.Id, MissionLargeCopperRoadBridgeId);
     TestTrue(TEXT("The starter uses the crossing objective"), Bridge.Objective.Goal == EMissionGoal::Crossing);
     TestFalse(TEXT("The bridge has no historical identity"), Bridge.HistoricalIdentity.IsValid());
 
@@ -797,11 +783,11 @@ bool FRegimentMagicMissionsTest::RunTest(const FString&)
 
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("MagicalMedievalTest");
     const auto Items = RegimentGameModules::PlayablePresets(EraId, Directory);
-    TestNotNull(TEXT("The Copper Road bridge remains playable"),
+    TestNull(TEXT("The Copper Road bridge is hidden"),
         Algo::FindBy(Items, MissionLargeCopperRoadBridgeId, &FMissionPresetListItem::Id));
-    TestNotNull(TEXT("The random encounter remains playable"),
+    TestNull(TEXT("The random encounter is hidden"),
         Algo::FindBy(Items, MissionRandomEncounterId, &FMissionPresetListItem::Id));
-    for (const auto& Item : Items)
+    for (const auto& Item : RegimentGameModules::Presets(EraId, Directory))
     {
         if (Item.Id != MissionLargeCopperRoadBridgeId && Item.Id != MissionRandomEncounterId)
             continue;
@@ -882,14 +868,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFantasyFiguresMissionTest, "RegimentBa
 
 bool FRegimentFantasyFiguresMissionTest::RunTest(const FString&)
 {
-    auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, FString());
-    const auto* Item = Algo::FindBy(Items, MissionFantasyFiguresId, &FMissionPresetListItem::Id);
-    if (!TestNotNull(TEXT("The figures mission appears in Magical Medieval"), Item))
-        return false;
     FMissionPreset Preset;
     FText Error;
-    if (!TestTrue(TEXT("The mission loads and passes validation"),
-            RegimentGameModules::LoadPlayable(MagicalMedievalEraId, FString(), *Item, Preset, Error) &&
+    if (!TestTrue(TEXT("The archived figures mission loads by ID and passes validation"),
+            RegimentMissionPresets::LoadBuiltIn(MissionFantasyFiguresId, Preset) &&
             RegimentMissionPresets::Validate(Preset, Error)))
     {
         AddError(Error.ToString());
@@ -1018,14 +1000,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentElvenTimeScoutTest, "RegimentBattle.Ga
 
 bool FRegimentElvenTimeScoutTest::RunTest(const FString&)
 {
-    auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, FString());
-    const auto* Item = Algo::FindBy(Items, MissionElvenTimeScoutId, &FMissionPresetListItem::Id);
-    if (!TestNotNull(TEXT("The elven patrol is selectable in Magical Medieval"), Item))
-        return false;
     FMissionPreset Preset;
     FText Error;
-    if (!TestTrue(TEXT("The patrol loads through the module menu"),
-            RegimentGameModules::LoadPlayable(MagicalMedievalEraId, FString(), *Item, Preset, Error)))
+    if (!TestTrue(TEXT("The archived elven patrol loads by ID"),
+            RegimentMissionPresets::LoadBuiltIn(MissionElvenTimeScoutId, Preset)))
         return false;
     TestTrue(TEXT("The patrol passes preset validation"), RegimentMissionPresets::Validate(Preset, Error));
 

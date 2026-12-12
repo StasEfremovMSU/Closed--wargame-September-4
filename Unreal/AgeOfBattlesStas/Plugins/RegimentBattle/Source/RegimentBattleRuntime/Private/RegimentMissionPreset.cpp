@@ -90,6 +90,7 @@ constexpr FPresetTerrain PresetTerrains[] =
     {battle::MarchTerrain::Palaepaphos, TEXT("Palaepaphos")},
     {battle::MarchTerrain::EasternDaykan, TEXT("EasternDaykan")},
     {battle::MarchTerrain::ThirdOutpost, TEXT("ThirdOutpost")},
+    {battle::MarchTerrain::SinenaBridge, TEXT("SinenaBridge")},
 };
 
 struct FPresetGoal
@@ -726,6 +727,11 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
                 return false;
             }
         }
+    if (Preset.Terrain == battle::MarchTerrain::SinenaBridge && Preset.Field.width_m < 160)
+    {
+        OutError = LOCTEXT("SinenaBridgeFieldWidth", "Для моста Синены нужна карта шириной не менее 160 м.");
+        return false;
+    }
     auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
     for (const auto& Area : Preset.PaintedTerrain)
         if (battle::TerrainBlocksMovement(Area))
@@ -1016,7 +1022,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         {
             const int32 Index = MissionRosterIndex(Objective.CrossingTeam, Slot);
             const FMissionRosterEntry& Entry = Preset.Roster[Index];
-            if (Entry.bEnabled && MissionStartingPosition(Index, Entry, Preset.Field).x * Direction <= -(battle::MarchRiverHalfWidth + 2.f))
+            if (Entry.bEnabled && MissionStartingPosition(Index, Entry, Preset.Field).x * Direction <= -(battle::MarchCrossingBankX(Preset.Terrain) + 2.f))
                 ++EligibleRegiments;
         }
         if (Objective.RequiredRegiments > EligibleRegiments)

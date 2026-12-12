@@ -5,6 +5,7 @@
 #include "RegimentMissionProgress.h"
 #include "RegimentMissionScenario.h"
 #if WITH_EDITOR
+#include "Misc/Paths.h"
 #include "RegimentMissionAuthoring.h"
 #endif
 
@@ -416,6 +417,81 @@ bool FRegimentNapoleonicDeploymentsTest::RunTest(const FString&)
         const auto* Spawn = Preview->Spawns.FindByPredicate([&](const auto& S) { return S.Slot == Item.Slot; });
         TestTrue(Item.Sector, Spawn && Spawn->Actual.position.x >= Item.MinX && Spawn->Actual.position.x <= Item.MaxX &&
             Spawn->Actual.position.y >= Item.MinY && Spawn->Actual.position.y <= Item.MaxY);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalAuthoredDeploymentTest,
+    "RegimentBattle.HistoricalBenchmark.AuthoredDeployments",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalAuthoredDeploymentTest::RunTest(const FString&)
+{
+    const FString Directory = FPaths::ProjectContentDir() / TEXT("Battle/HistoricalPresets");
+    const FGuid CannaeExercise(0x39FA5E9A, 0x273F4DCE, 0xB950627B, 0xFA9D8921);
+    const FGuid Poltava(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84);
+    const FGuid WaterlooExercise(0xB04051C2, 0x38784B79, 0xA4845C24, 0x8086264C);
+    int32 HistoricalCount = 0;
+    for (const auto& Item : RegimentMissionPresets::List(Directory))
+    {
+        FMissionPreset Preset;
+        FText Error;
+        if (!TestTrue(Item.Name + TEXT(" loads: ") + Error.ToString(),
+            RegimentMissionPresets::Load(Directory, Item.Id, Preset, Error)))
+            continue;
+        if (Preset.Era.Id == TEXT("fantasy") || Preset.Era.Id == TEXT("magical_medieval") ||
+            Item.Id == CannaeExercise || Item.Id == Poltava || Item.Id == WaterlooExercise)
+            continue;
+        ++HistoricalCount;
+        const auto Preview = BuildMissionAuthoringPreview(Preset, Error);
+        if (!TestTrue(Preset.Name + TEXT(" builds its starting positions: ") + Error.ToString(),
+            Preview.IsSet() && Preview->bTactical))
+            continue;
+        int32 Enabled = 0;
+        for (const auto& Entry : Preset.Roster)
+            Enabled += Entry.bEnabled;
+        TestEqual(Preset.Name + TEXT(" places every enabled regiment"), Preview->Spawns.Num(), Enabled);
+        for (const auto& Issue : Preview->Diagnostics)
+            AddError(Preset.Name + TEXT(" · ") + Issue.Message.ToString());
+    }
+    TestTrue(TEXT("The historical data directory was audited"), HistoricalCount > 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHistoricalArrivalTest,
+    "RegimentBattle.HistoricalBenchmark.ScriptedArrivals",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHistoricalArrivalTest::RunTest(const FString&)
+{
+    const struct { FGuid Id; battle::RegimentId Lead; battle::RegimentId Relief; int32 Seconds; } Cases[] = {
+        {FGuid(0x115D6F1C, 0x63C940E8, 0x8FE9C6BD, 0x3E612001), {1}, {6}, 55},
+        {FGuid(0x99B894D5, 0xBDAE4DEC, 0x91627D84, 0xD24FE7C9), {1}, {4}, 65},
+    };
+    for (const auto& Case : Cases)
+    {
+        FMissionPreset Preset;
+        if (!TestTrue(TEXT("The relief battle loads"), RegimentMissionPresets::LoadBuiltIn(Case.Id, Preset)))
+            continue;
+        auto Created = MakeHistoricalWorld(Preset);
+        if (!TestTrue(Preset.Name + TEXT(" builds its starting armies"), bool(Created)))
+            continue;
+        auto& World = Created.value;
+        FRegimentMissionProgress Progress(Preset, World);
+        const auto* Lead = battle::FindRegiment(World, Case.Lead);
+        TestTrue(Preset.Name + TEXT(" deploys the battalion delaying the enemy"), Lead && !Lead->units.empty());
+        TestTrue(Preset.Name + TEXT(" keeps the relief battalion off the map"),
+            Progress.AwaitsReinforcement(Case.Relief));
+        const auto Arrival = battle::Tick(Case.Seconds) * FRegimentBattlePlayback::StepsPerSecond;
+        World.tick = Arrival - 1;
+        Progress.Update(World);
+        TestTrue(Preset.Name + TEXT(" keeps relief in reserve until its arrival"),
+            Progress.AwaitsReinforcement(Case.Relief));
+        ++World.tick;
+        Progress.Update(World);
+        const auto* Relief = battle::FindRegiment(World, Case.Relief);
+        TestTrue(Preset.Name + TEXT(" brings relief into battle at its assigned time"),
+            Progress.ReinforcementsArrivedAt(World.tick) && Relief && !Relief->units.empty());
     }
     return !HasAnyErrors();
 }

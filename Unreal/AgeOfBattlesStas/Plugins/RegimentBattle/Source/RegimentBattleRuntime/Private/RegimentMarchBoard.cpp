@@ -54,6 +54,7 @@
 #include "StaticMeshResources.h"
 #endif
 #include "UObject/StrongObjectPtr.h"
+#include "Async/ParallelFor.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
@@ -65,6 +66,78 @@ namespace
 constexpr double Cm = 100.0;
 constexpr double DefaultViewDistance = 21100.0;
 constexpr double LandscapeReach = 280000.0;
+constexpr double SinenaWaterZ = -224.0;
+constexpr double SinenaShoreOffsets[] = {-700., -450., -260., 0., 200., 420., 760., 1250., 2200., 4000., 8000.};
+
+double SinenaShoreHeight(FVector2D Point, FVector2D HalfExtent)
+{
+    constexpr double Deck = Cm * battle::SinenaBridgeHalfWidth;
+    const double Bank = FMath::Min(Cm * battle::SinenaBridgeHalfLength, HalfExtent.X);
+    const double Inlet = FMath::SmoothStep(Deck + 180., Deck + 850., FMath::Abs(Point.Y));
+    const double Local = 1. - FMath::SmoothStep(HalfExtent.Y - 1700., HalfExtent.Y, FMath::Abs(Point.Y));
+    const double Bend = (290. * FMath::Sin(Point.Y / 1370. + FMath::Sign(Point.X)) +
+        105. * FMath::Sin(Point.Y / 415. - FMath::Sign(Point.X))) * Local;
+    const double Distance = FMath::Abs(Point.X) - Bank - Bend * Inlet;
+    const double Shelf = -370. * (1. - FMath::SmoothStep(-520., 320., Distance));
+    const double Approach = -370. * (1. - FMath::SmoothStep(-450., 0., Distance));
+    const double Relief = (71. * FMath::PerlinNoise2D(Point / 695.) +
+        124. * FMath::PerlinNoise2D(Point / 2550. + FVector2D(3.1, 2.7))) * Local;
+    return FMath::Lerp(Approach, Shelf + Relief * FMath::SmoothStep(-370., 620., Distance), Inlet);
+}
+
+UTexture2D* MakeDressedFieldAtlas(battle::MarchField Field, std::span<const battle::Obstacle> Areas, bool bSinena)
+{
+    using F = battle::TerrainFeature;
+    constexpr int32 Size = 1024;
+    const FVector2D Extent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+    TArray<FColor> Colors;
+    Colors.SetNumUninitialized(Size * Size);
+    ParallelFor(Size, [&](int32 Y)
+    {
+        const double Row = FMath::Lerp(-Extent.Y, Extent.Y, (Y + .5) / Size);
+        TArray<const battle::Obstacle*, TInlineAllocator<12>> Banks;
+        for (const auto& Area : Areas)
+            if ((Area.feature == F::RedoubtRamp || Area.feature == F::RedoubtBank || Area.feature == F::RedoubtFrontBank) &&
+                Row > Cm * Area.min_y - 430. && Row < Cm * Area.max_y + 430.)
+                Banks.Add(&Area);
+        for (int32 X = 0; X < Size; ++X)
+        {
+            const FVector2D P(FMath::Lerp(-Extent.X, Extent.X, (X + .5) / Size), Row);
+            const double Coarse = FMath::PerlinNoise2D(P / (bSinena ? 1870. : 7100.) + FVector2D(2.6, 8.6));
+            const double Mottling = FMath::PerlinNoise2D(P / (bSinena ? 450. : 1350.) + FVector2D(4.3, 5.));
+            const double Grain = FMath::PerlinNoise2D(P / (bSinena ? 88. : 280.) + FVector2D(1.7, 2.8));
+            const double Mix = FMath::SmoothStep(-.56, .58, Coarse + .49 * Mottling + .17 * Grain);
+            FVector Grass = bSinena ? FMath::Lerp(FVector(87., 109., 69.), FVector(145., 148., 92.), Mix) :
+                FMath::Lerp(FVector(126., 133., 91.), FVector(177., 156., 107.), Mix);
+            Grass *= 1. + .17 * Mottling + .13 * Grain;
+            if (bSinena && FMath::Abs(P.X) < Cm * battle::SinenaBridgeHalfLength + 1250.)
+            {
+                const double Z = SinenaShoreHeight(P, Extent);
+                const double Silt = (1. - FMath::SmoothStep(-180., 25., Z + 47. * Mottling + 29. * Grain)) * .96;
+                const FVector Sediment = FMath::Lerp(FVector(96., 88., 65.), FVector(152., 137., 98.),
+                    FMath::SmoothStep(-.51, .49, Mottling * .7 + Grain * .58));
+                Grass = FMath::Lerp(Grass, Sediment, Silt);
+            }
+            for (const auto* Area : Banks)
+            {
+                const double A = Cm * Area->min_x, B = Cm * Area->max_x;
+                if (P.X < A - 430. || P.X > B + 430.)
+                    continue;
+                const double Edge = FMath::Min(FMath::Min(P.X - A, B - P.X),
+                    FMath::Min(P.Y - Cm * Area->min_y, Cm * Area->max_y - P.Y));
+                const double Relief = RegimentEarthworkHeightCm(*Area, P.X, P.Y);
+                const double Wash = FMath::SmoothStep(-330., 310., Edge + 115. * Mottling + 85. * Grain);
+                const double Dry = FMath::SmoothStep(-70., 119., Relief + 70. * Mottling + 30. * Grain);
+                const FVector Soil = FMath::Lerp(FVector(98., 78., 57.), FVector(152., 123., 85.), Dry);
+                Grass = FMath::Lerp(Grass, Soil * (1. + .22 * Mottling + .23 * Grain), Wash * (.70 + .13 * Grain));
+            }
+            const auto Byte = [](double Value) { return uint8(FMath::Clamp(FMath::RoundToInt(Value), 0, 255)); };
+            Colors[Y * Size + X] = FColor(Byte(Grass.X), Byte(Grass.Y), Byte(Grass.Z));
+        }
+    });
+    return MakeRegimentGroundAtlas(Size, Size, Colors);
+}
+
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
 constexpr double CrossingHalfWidth = 100.0 * battle::MarchCrossings[0].half_width;
 constexpr auto DaykanSceneryPath = TEXT("/BattleScenery/Maps/CastleTown/DaykanScenery.DaykanScenery");
@@ -1199,6 +1272,8 @@ struct FBoardSurfaceMaterials
     UMaterialInterface* River = nullptr;
     UMaterialInterface* Ice = nullptr;
     UMaterialInterface* SaltCrust = nullptr;
+    UMaterialInterface* BridgeAshlar = nullptr;
+    UMaterialInterface* BridgeLimestone = nullptr;
     bool bExterior = false;
     bool bSurveyLake = false;
     bool bSurveyCoast = false;
@@ -1222,6 +1297,10 @@ UMaterialInterface* PaintedShapeMaterial(EBoardColor Color, const FBoardSurfaceM
         return Paint.Ground;
     case B::Ice:
         return Paint.Ice;
+    case B::WallStone:
+        return Paint.BridgeAshlar;
+    case B::WallCap: case B::WallPale:
+        return Paint.BridgeLimestone;
     default:
         return nullptr;
     }
@@ -1845,8 +1924,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 Rim.Add(FVector2D(Vertex.X, Vertex.Y), Vertex.Z);
         }
     }
+    const bool bSinena = Terrain == T::SinenaBridge;
     const bool bChannel = !bSurveyRiver &&
         (Terrain == T::River || Terrain == T::StirlingBridge || Terrain == T::Granicus);
+    const double ChannelHalfWidth = Cm * battle::MarchCrossingBankX(Terrain);
     const bool bValley = Terrain == T::Sekigahara;
     const bool bThermopylae = Terrain == T::Thermopylae;
     const bool bCoast = bThermopylae || Terrain == T::Issus;
@@ -1860,8 +1941,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 if (Cm * Area.max_x >= HalfExtent.X - .01)
                     CoastAtFieldEdge.Y = Cm * Area.max_y;
             }
-    const double ChannelSamples[] = {-RiverHalfWidth, -RiverHalfWidth + 90.0,
-        RiverHalfWidth - 90.0, RiverHalfWidth};
+    const double ChannelSamples[] = {-ChannelHalfWidth, -ChannelHalfWidth + 90.0,
+        ChannelHalfWidth - 90.0, ChannelHalfWidth};
     const double CannaeSamples[] = {-HalfExtent.Y - 1765.0, -HalfExtent.Y - 235.0};
     TConstArrayView<double> WaterXSamples, WaterYSamples;
     double EastRiverMouth[2] = {}, SouthRiverMouth[2] = {};
@@ -1928,7 +2009,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (Terrain == T::Borodino)
             return BorodinoRiverBankDistance(BorodinoRiver, Point) <= 0.;
         if (bChannel)
-            return FMath::Abs(Point.Y) >= HalfExtent.Y && FMath::Abs(Point.X) < RiverHalfWidth;
+            return FMath::Abs(Point.Y) >= HalfExtent.Y && FMath::Abs(Point.X) < ChannelHalfWidth;
         if (bThermopylae)
             return Point.Y < (Point.X < 0 ? CoastAtFieldEdge.X : CoastAtFieldEdge.Y);
         if (bCoast)
@@ -1959,7 +2040,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             return 0.0;
         if (Terrain == T::Cannae && Point.Y <= -HalfExtent.Y - 235.0 && Point.Y >= -HalfExtent.Y - 1765.0)
             return -42.0;
-        if (bChannel && FMath::Abs(Point.X) < RiverHalfWidth && FMath::Abs(Point.Y) >= HalfExtent.Y)
+        if (bChannel && IsWater(Point))
             return -40.0;
         if (bCoast && (Point.Y <= -HalfExtent.Y || (bThermopylae && IsWater(Point))))
             return EdgeHeight * FMath::Exp(-Distance / 4200.0) - 30.0 * FMath::Min(1.0, Distance / 4200.0);
@@ -1968,6 +2049,12 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Relief = Undulation * (bDry ? 5800.0 : 8400.0);
         const double OrdinaryHeight = EdgeHeight * (1.0 - FMath::SmoothStep(0., 4200., Distance)) +
             (Relief - 240.0) * FMath::SmoothStep(1200., 40000., Distance);
+        if (bSinena)
+        {
+            const double Shoulder = FMath::Abs(Point.X) - ChannelHalfWidth;
+            return FMath::Lerp(SinenaShoreHeight(Point, HalfExtent), OrdinaryHeight,
+                FMath::SmoothStep(700., 2200., Shoulder) * FMath::SmoothStep(0., 2500., Distance));
+        }
         if (Terrain == T::Borodino && Point.X < -HalfExtent.X)
         {
             const double BankDistance = BorodinoRiverBankDistance(BorodinoRiver, Point);
@@ -2094,6 +2181,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             const FVector2D Center(.5 * (XAxis[Column] + XAxis[Column + 1]), .5 * (YAxis[Row] + YAxis[Row + 1]));
             if (ExteriorDistance(Center) < 0.0)
                 continue;
+            if (bSinena && FMath::Abs(Center.X) < ChannelHalfWidth - 700.)
+                continue; // One water sheet covers the whole valley, including the playable crossing.
             const int32 Material = Result.Materials.AddUnique(CellColor(Center));
             const int32 Lower = Row * XAxis.Num() + Column;
             const int32 Upper = Lower + XAxis.Num();
@@ -2320,7 +2409,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
             (bSnow && CellColor(Point) == EBoardColor::Ice) ||
             (battle::MarchHasWaterCrossings(Terrain) && FMath::Abs(Point.Y) >= HalfExtent.Y &&
-                FMath::Abs(Point.X) < RiverHalfWidth + 850.) ||
+                FMath::Abs(Point.X) < ChannelHalfWidth + 850.) ||
             (bVillage && FMath::Abs(VillageOffset.X) < 5400. && FMath::Abs(VillageOffset.Y) < 3550.) ||
             EdgeCorridors.ContainsByPredicate([&](const FBox2D& Corridor) { return Corridor.IsInside(Point); }) ||
             LandmarkPivots.ContainsByPredicate([&](FVector2D Pivot) { return (Point - Pivot).SizeSquared() < FMath::Square(2200.); }))
@@ -2862,6 +2951,28 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
         default: break;
         }
     }
+    else if (Terrain == T::Poltava)
+    {
+        switch (Color)
+        {
+        case B::Ditch: return 0x645644;
+        case B::EarthBank: return 0x8E6D48;
+        case B::BankTurf: return 0x838356;
+        case B::Dust: return 0xA58760;
+        default: break;
+        }
+    }
+    else if (Terrain == T::SinenaBridge)
+    {
+        switch (Color)
+        {
+        case B::Meadow: return 0x829267;
+        case B::Bank: return 0x796E51;
+        case B::DeepWater: return 0x2F5553;
+        case B::Dust: return 0x9C8264;
+        default: break;
+        }
+    }
     else if (Terrain == T::Sekigahara)
     {
         switch (Color)
@@ -2963,9 +3074,13 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
     return FMath::Lerp(Base, LinearColor(0x766244), .24f);
 }
 
+#include "RegimentSinenaBridgeBoard.inl"
+
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
     bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false)
 {
+    if (Terrain == battle::MarchTerrain::SinenaBridge)
+        return MakeSinenaBridgeTerrain(Field);
     if (Terrain == battle::MarchTerrain::Cannae || Terrain == battle::MarchTerrain::Peipus)
         return MakeHistoricTerrain(Terrain, Field, bSurveyLake, bSurveyRiver, Scenery);
     if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge)
@@ -3490,7 +3605,7 @@ struct FRegimentMarchBoard::FScene
             using B = EBoardColor;
             const bool bWaterloo = Choice == battle::MarchTerrain::Waterloo;
             Road->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
-            Road->SetScalarParameterValue(TEXT("RoadTrackDetail"), bWaterloo ? 1.f : .78f);
+            Road->SetScalarParameterValue(TEXT("RoadTrackDetail"), 1.f);
             Road->SetVectorParameterValue(TEXT("RoadSoil"),
                 FMath::Lerp(LinearColor(TerrainColor(B::Dust, Choice)),
                     LinearColor(bWaterloo ? 0xAD9473 : 0x86745B), .35f));
@@ -3529,7 +3644,10 @@ struct FRegimentMarchBoard::FScene
                 Material->SetVectorParameterValue(TEXT("EarthTone"), EarthTone(Color, Choice, BaseColor));
                 const bool bNarvaEarthwork = Choice == battle::MarchTerrain::Narva &&
                     (Color == EBoardColor::BankTurf || Color == EBoardColor::EarthBank || Color == EBoardColor::Ditch);
-                const float Pattern = bNarvaEarthwork ? .0017f
+                const bool bPoltavaEarthwork = Choice == battle::MarchTerrain::Poltava &&
+                    (Color == EBoardColor::BankTurf || Color == EBoardColor::EarthBank || Color == EBoardColor::Ditch);
+                const float Pattern = bPoltavaEarthwork ? .0047f : bNarvaEarthwork ? .0017f
+                    : Choice == battle::MarchTerrain::SinenaBridge && Color == EBoardColor::Bank ? .0041f
                     : Color == EBoardColor::Dust || Color == EBoardColor::Rut ? .0080f
                     : Choice == battle::MarchTerrain::Borodino
                         ? (Color == EBoardColor::Meadow || Color == EBoardColor::Lawn ? .00032f : .00066f)
@@ -3545,8 +3663,9 @@ struct FRegimentMarchBoard::FScene
                     Choice == battle::MarchTerrain::Narva ? FLinearColor(.6f, .8f, 0) :
                     bAcross ? FLinearColor(1, 0, 0) : FLinearColor(0, 1, 0));
                 Material->SetVectorParameterValue(TEXT("Sheen"),
-                    LinearColor(RingSite == S::SoLeyl ? 0x7C8270 : 0x709DAD));
-                Material->SetScalarParameterValue(TEXT("Speed"), 66.f);
+                    LinearColor(RingSite == S::SoLeyl ? 0x7C8270 :
+                        RingSite == S::SinenaBridge ? 0x638989 : 0x709DAD));
+                Material->SetScalarParameterValue(TEXT("Speed"), RingSite == S::SinenaBridge ? 29.f : 66.f);
             }
         }
     }
@@ -3711,9 +3830,12 @@ struct FRegimentMarchBoard::FScene
             PalaepaphosAtlas.Reset(BuildRegimentPalaepaphosSurvey(Field, Areas));
             CachedPalaepaphosField = Field;
         }
-        UTexture2D* SurveyAtlas = bSiteGround ? BuildRegimentRingGround(ActiveRingSite, Field) : nullptr;
+        const bool bDressedField = Choice == T::SinenaBridge || Choice == T::Poltava;
+        UTexture2D* SurveyAtlas = bDressedField ? MakeDressedFieldAtlas(Field, Areas, Choice == T::SinenaBridge) :
+            bSiteGround ? BuildRegimentRingGround(ActiveRingSite, Field) : nullptr;
         if (!SurveyAtlas)
-            SurveyAtlas = bPalaepaphos ? PalaepaphosAtlas.Get() : LoadGroundSurvey(Choice);
+            SurveyAtlas = bPalaepaphos ? PalaepaphosAtlas.Get() :
+                LoadGroundSurvey(Choice == T::SinenaBridge ? T::OpenField : Choice);
         const TStrongObjectPtr<UTexture2D> Atlas(SurveyAtlas);
         if (!Atlas.IsValid())
             return {};
@@ -3747,6 +3869,12 @@ struct FRegimentMarchBoard::FScene
                     Material->SetScalarParameterValue(TEXT("DetailStrength"), bWatchHill ? .82f : .94f);
                     Material->SetScalarParameterValue(TEXT("Roughness"), bWatchHill ? .93f : .96f);
                 }
+                if (bDressedField)
+                {
+                    Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 235.f);
+                    Material->SetScalarParameterValue(TEXT("DetailStrength"), .92f);
+                    Material->SetScalarParameterValue(TEXT("Roughness"), .94f);
+                }
             }
             return Material;
         };
@@ -3756,7 +3884,7 @@ struct FRegimentMarchBoard::FScene
         if (!Ground)
             return Result;
         Result.Ground = Ground;
-        Result.bSurveyRiver = ConfigureSurveyRiver(*Ground, Choice, Field, Areas);
+        Result.bSurveyRiver = Choice != T::SinenaBridge && ConfigureSurveyRiver(*Ground, Choice, Field, Areas);
         if (!bBorodino)
         {
             if (Choice == T::Sekigahara)
@@ -3880,6 +4008,14 @@ struct FRegimentMarchBoard::FScene
         {
             if (RingSite != S::SaltPillars)
                 Survey = PrepareGround(Choice, Field, Areas, *Actor);
+            if (RingSite == S::SinenaBridge)
+            {
+                Survey.BridgeAshlar = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar.M_FortAshlar"));
+                Survey.BridgeLimestone = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortLimestone.M_FortLimestone"));
+                DressSinenaBanks(Scenery, FVector2D(Cm * Field.HalfWidth(), Cm * Field.HalfHeight()));
+            }
             if (RingSite == S::SaltPillars)
             {
                 if (auto* Salt = LoadObject<UMaterialInterface>(nullptr,
@@ -3897,7 +4033,7 @@ struct FRegimentMarchBoard::FScene
             Terrain = CreateVisual(Actor->GetRootComponent(),
                 MakeTerrain(Choice, Field, Survey.Ground != nullptr || RingSite == S::SaltPillars, Survey.bSurveyLake,
                     bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
-            AddRegimentRingFieldScenery(Scenery, RingSite, Choice);
+            AddRegimentRingFieldScenery(Scenery, RingSite, Choice, Field);
         }
         ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
@@ -3973,12 +4109,30 @@ struct FRegimentMarchBoard::FScene
                         MeadowAreas, Tracks, Surface), MeadowAreas);
                 }
             };
+            if (Choice == T::SinenaBridge)
+            {
+                auto Banks = MakeSinenaBanks(HalfExtent);
+                PlacePaintedTerrain(&Banks);
+                if (bStockMap)
+                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Banks, Areas,
+                        Survey.Ground != nullptr, false, false, true, RingSite), Survey);
+                constexpr B BankMaterials[] = {B::Meadow};
+                Survey.bExterior = true;
+                AddSurface(*Root, Terrain, MoveTemp(Banks), BankMaterials, false, Survey);
+                constexpr B PavingMaterials[] = {B::WallStone};
+                auto* Paving = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving"));
+                AddSurface(*Root, Terrain, MakeSinenaPaving(HalfExtent), PavingMaterials, false, {}, Paving);
+                constexpr B RoadMaterials[] = {B::Dust};
+                AddSurface(*Root, Terrain, MakeSinenaRoads(HalfExtent), RoadMaterials, true, {}, RoadMaterial.Get());
+                return;
+            }
             const bool bHasGroundMesh = Hill || battle::MarchUsesDetailedTerrain(Choice) || Survey.bSurveyRiver ||
                 Choice == T::OpenField || Choice == T::Cannae;
             if (bHasGroundMesh)
             {
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
-                    Choice == T::Thermopylae, Choice == T::Narva, Choice == T::Palaepaphos);
+                    Choice == T::Thermopylae, Choice == T::Narva || Choice == T::Poltava, Choice == T::Palaepaphos);
                 PlacePaintedTerrain(&Mesh);
                 PlantMeadow(&Mesh);
                 if (bStockMap)
@@ -3993,7 +4147,7 @@ struct FRegimentMarchBoard::FScene
                 if (Survey.Ground)
                 {
                     MarkScenicFieldsForSurvey(Mesh, Areas,
-                        Choice == T::Alesia || Choice == T::Borodino || Choice == T::Palaepaphos,
+                        Choice == T::Alesia || Choice == T::Borodino || Choice == T::Palaepaphos || Choice == T::Poltava,
                         Choice == T::Palaepaphos);
                     TArray<B> SurveyMaterials;
                     SurveyMaterials.Append(GroundMaterials, UE_ARRAY_COUNT(GroundMaterials));
@@ -5492,8 +5646,10 @@ bool FRegimentSceneryKitTest::RunTest(const FString&)
     MakeTerrain(Map::Thermopylae, {560, 380}, true, false, &DryWoods);
     TestTrue(TEXT("Thermopylae uses low thorn scrub and shale"),
              DryWoods.Instances.Contains(TEXT("DryThorn")) && DryWoods.Instances.Contains(TEXT("ShaleChips")));
-    TestTrue(TEXT("Poltava uses textured banks and recessed ditch liners"),
-             Poltava.Instances.Contains(TEXT("RedoubtStraight")) && Poltava.Instances.Contains(TEXT("Ditch")));
+    TestTrue(TEXT("Poltava's redoubts have timber revetments integrated into the soil"),
+             Poltava.Instances.Contains(TEXT("TimberRail")));
+    TestFalse(TEXT("Poltava uses the continuous terrain instead of repeated ditch or bank models"),
+              Poltava.Instances.Contains(TEXT("Ditch")) || Poltava.Instances.Contains(TEXT("RedoubtStraight")));
     FRegimentFieldScenery Borodino;
     MakeTerrain(Map::Borodino, {560, 380}, true, false, &Borodino);
     const auto* Joints = Borodino.Instances.Find(TEXT("RedoubtCorner"));

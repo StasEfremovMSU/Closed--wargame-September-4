@@ -320,6 +320,23 @@ bool FRegimentTacticalDragonReturnTest::RunTest(const FString&)
     IceDragon.pose.position = FireDragon.pose.position + battle::Vec3{0.f, 2.5f, 0.f};
     TestTrue(TEXT("A Return click through overlapping dragon bounds picks the closer body"),
         PointAt(IceDragon) == &IceDragon && PointAt(FireDragon) == &FireDragon);
+    const auto ThroughBoth = [&](bool bSeparateDepths)
+    {
+        const auto Point = FeetAt(IceDragon.pose.position);
+        return RegimentSpellTargetFigureRay(World, Return, Point + FVector(0., 0., 1200.),
+            FVector::DownVector, Point, FeetAt, [&](const battle::UnitState& Unit)
+            {
+                const bool bFire = Unit.id == FireDragon.id;
+                const double Bottom = bFire && bSeparateDepths ? 180. : 0.;
+                const auto Anchor = FeetAt(Unit.pose.position);
+                return FBox(Anchor + FVector(-350., -350., Bottom),
+                    Anchor + FVector(350., 350., bFire ? 330. : 150.));
+            });
+    };
+    TestTrue(TEXT("A tall overlapping wing does not hide the clicked dragon's nearer body"),
+        ThroughBoth(false) == &IceDragon);
+    TestTrue(TEXT("The frontmost dragon still wins when the ray traverses disjoint corpse bounds"),
+        ThroughBoth(true) == &FireDragon);
     return !HasAnyErrors();
 }
 

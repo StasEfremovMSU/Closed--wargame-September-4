@@ -23,6 +23,7 @@ struct FRegimentCreatureMotion
     double StrikePhase = 0.;
     double Climb = 0.; // Signed altitude change intent near takeoff and landing.
     double SpellWindup = 0.;
+    double HighFlight = 0.; // Altitude blend from low to high cruise.
 };
 
 inline constexpr double RegimentLizardTailRecoverySeconds = .45;

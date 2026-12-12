@@ -285,6 +285,12 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     const float Step = Motion.bElfTimeSorceress ? 0.f : FMath::Sin(Motion.StridePhase) * Motion.GaitWeight;
     const bool bOrcGait = Motion.bOrcGait && PelvisBone != INDEX_NONE && !Motion.bMounted && !Motion.bAirborne &&
         Motion.KneelingMusket <= 0.f && Motion.KneelingMusketAim <= 0.f;
+    const bool bTroll = bOrcGait && Motion.StrikeWeapon == ERegimentStrikeWeapon::Club;
+    const double ClubDraw = bTroll ? FMath::SmoothStep(.02, .22, double(Motion.AttackPhase)) *
+        (1. - FMath::SmoothStep(.29, .5, double(Motion.AttackPhase))) : 0.;
+    const double ClubFollow = bTroll ? FMath::SmoothStep(.31, .50, double(Motion.AttackPhase)) *
+        (1. - FMath::SmoothStep(.61, 1., double(Motion.AttackPhase))) : 0.;
+    const FVector ClubCarry(.47, .12, 1.);
     // The ranged event arrives at release. The archer starts with the bow up and lowers it during recovery.
     const float Attack = Motion.bArcher && Motion.AttackPhase > 0.f
         ? 1.f - FMath::SmoothStep(0.24f, 1.f, Motion.AttackPhase)
@@ -323,9 +329,9 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     }
 
     const double ArmStep = bOrcGait ? FMath::Cos(Motion.StridePhase) * Motion.GaitWeight * .80 : Step;
-    const double ArmSplay = bOrcGait ? .32 : .22;
-    const double ForearmDrop = bOrcGait ? .78 : .65;
-    const double ForearmReach = bOrcGait ? .42 : .60;
+    const double ArmSplay = bTroll ? .49 : bOrcGait ? .32 : .22;
+    const double ForearmDrop = bTroll ? .94 : bOrcGait ? .78 : .65;
+    const double ForearmReach = bTroll ? .28 : bOrcGait ? .42 : .60;
     Directions[LeftArm] = -Up - Right * ArmSplay + Forward * (0.10 - 0.40 * ArmStep);
     const FVector RightArmCarry = -Up + Right * ArmSplay + Forward * (0.10 + 0.40 * ArmStep);
     Directions[RightArm] = RightArmCarry;
@@ -423,7 +429,7 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         const FVector RestHand = IdleArm.GetSafeNormal() * BoneLength[RightArm] +
             IdleForearm.GetSafeNormal() * BoneLength[RightForearm];
         const FVector RestAxis = Motion.StrikeWeapon == ERegimentStrikeWeapon::Bayonet ? FVector(1, 0, 0)
-            : FVector(Motion.bPolearm ? .27 : .58, 0, 1);
+            : bTroll ? ClubCarry : FVector(Motion.bPolearm ? .27 : .58, 0, 1);
         const FStrikeFrame Sample = SampleStrike(Clip,
             {{RestHand | Forward, RestHand | Right, RestHand.Z}, RestAxis}, Motion.AttackPhase, Motion.Windup);
         WeaponAxis = MeshDirection(Sample.Axis).GetSafeNormal();
@@ -471,6 +477,7 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     const double MusketAim = bCanKneel ? FMath::Max(Motion.KneelingMusket, Motion.KneelingMusketAim) : 0.0;
     const auto BoneAt = [&](ERegimentFigureAnchor Anchor) { return RestSpace[AnchorBones[int32(Anchor)]].GetLocation(); };
     double PelvisDrop = 0.0;
+    FVector PelvisShift = FVector::ZeroVector;
     double OrcBootPitch[2] = {};
     if (bOrcGait)
     {
@@ -480,6 +487,12 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         const double RightPhase = LeftPhase < .5 ? LeftPhase + .5 : LeftPhase - .5;
         const double LegLength = BoneLength[LeftThigh] + BoneLength[LeftShin];
         PelvisDrop = LegLength * (.13 + .045 * Gait * FMath::Square(FMath::Cos(Motion.StridePhase)));
+        if (bTroll)
+        {
+            PelvisDrop += LegLength * (.015 * Gait + .035 * ClubFollow);
+            PelvisShift = (Right * (.040 * Step + .027 * ClubDraw - .031 * ClubFollow) +
+                Forward * (.029 * ClubFollow - .021 * ClubDraw)) * LegLength;
+        }
 
         const auto Plant = [&](EJoint Thigh, EJoint Shin, ERegimentFigureAnchor Anchor, int32 Foot, double Phase, double Side)
         {
@@ -488,9 +501,10 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
             const double Swing = FMath::Clamp(2.0 * Phase - 1.0, 0.0, 1.0);
             const double Travel = Phase < .5 ? 1.0 - 4.0 * Phase : 2.0 * FMath::SmoothStep(0.0, 1.0, Swing) - 1.0;
             const double Lift = FMath::Sin(UE_DOUBLE_PI * Swing) * Gait;
-            const FVector Hip = BoneAt(Anchor) - Up * PelvisDrop;
-            const FVector Ankle = RestSpace[Foot].GetLocation() + Right * (LegLength * .12 * Side) +
-                Forward * (LegLength * .22 * Gait * Travel) + Up * (LegLength * .14 * Lift * (1.45 - Swing));
+            const FVector Hip = BoneAt(Anchor) + PelvisShift - Up * PelvisDrop;
+            const FVector Ankle = RestSpace[Foot].GetLocation() + Right * (LegLength * (bTroll ? .20 : .12) * Side) +
+                Forward * (LegLength * (bTroll ? .20 : .22) * Gait * Travel) +
+                Up * (LegLength * (bTroll ? .17 : .14) * Lift * (1.45 - Swing));
             const auto Leg = SolveRegimentLimb(Hip, Ankle, BoneLength[Thigh], BoneLength[Shin], Forward + Right * (.15 * Side));
             Directions[Thigh] = Leg.Joint - Hip;
             Directions[Shin] = Leg.End - Leg.Joint;
@@ -635,11 +649,15 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     }
 
     const int32 HeadBone = AnchorBones[int32(ERegimentFigureAnchor::Head)];
-    const bool bStandingMotion = Motion.IdleSway != 0. || Motion.IdleBreath != 0.;
+    const bool bStandingMotion = bTroll || Motion.IdleSway != 0. || Motion.IdleBreath != 0.;
     const FQuat BodyLean = bStandingMotion
-        ? FQuat(Forward, .039 * Motion.IdleSway) * FQuat(Right, .027 * Motion.IdleBreath) : FQuat::Identity;
+        ? FQuat(Forward, .039 * Motion.IdleSway + (bTroll ? .10 * Step + .09 * ClubDraw - .10 * ClubFollow : 0.)) *
+            FQuat(Up, -.15 * ClubDraw + .23 * ClubFollow) *
+            FQuat(Right, .027 * Motion.IdleBreath + (bTroll ? .12 - .16 * ClubDraw + .24 * ClubFollow : 0.))
+        : FQuat::Identity;
     const FQuat HeadTurn = bStandingMotion
-        ? FQuat(Up, .105 * Motion.IdleSway) * FQuat(Right, .055 * Motion.IdleBreath) : FQuat::Identity;
+        ? FQuat(Up, .105 * Motion.IdleSway + .10 * ClubDraw - .13 * ClubFollow) *
+            FQuat(Right, .055 * Motion.IdleBreath - .07 * ClubFollow) : FQuat::Identity;
     TArray<FTransform, TInlineAllocator<48>> MeshPose;
     MeshPose.SetNumUninitialized(BindPose.Num());
     for (int32 Bone = 0; Bone < BindPose.Num(); ++Bone)
@@ -647,7 +665,7 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         const int32 Parent = Parents[Bone];
         const FTransform& ParentPose = Parent == INDEX_NONE ? FTransform::Identity : MeshPose[Parent];
         if (PelvisDrop != 0.0 && Bone == PelvisBone)
-            LocalPose[Bone].AddToTranslation(ParentPose.InverseTransformVector(-Up * PelvisDrop));
+            LocalPose[Bone].AddToTranslation(ParentPose.InverseTransformVector(PelvisShift - Up * PelvisDrop));
         MeshPose[Bone] = LocalPose[Bone] * ParentPose;
         const int32 Joint = JointByBone[Bone];
         const bool bRidingBoot = Motion.bMounted && Motion.MountedBoots && (Bone == LeftFoot || Bone == RightFoot);
@@ -717,6 +735,12 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
     {
         const FVector Shaft = FMath::Lerp(Up + Forward * .27, Forward + Up * .08, Attack).GetSafeNormal();
         return FTransform(FQuat::FindBetweenNormals(Up, Shaft), MeshPose[RightHand].GetLocation());
+    }
+
+    if (bTroll && !Motion.bParrying)
+    {
+        const FVector Axis = Forward * ClubCarry.X + Right * ClubCarry.Y + Up * ClubCarry.Z;
+        return FTransform(FQuat::FindBetweenNormals(Up, Axis.GetSafeNormal()), MeshPose[RightHand].GetLocation());
     }
 
     const FVector SwingBlade = (Motion.bParrying ? Up * .62 - Right * .75 + Forward * .13

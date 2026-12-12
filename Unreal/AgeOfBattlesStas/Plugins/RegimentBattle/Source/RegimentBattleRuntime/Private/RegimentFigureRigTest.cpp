@@ -922,6 +922,16 @@ bool FRegimentTrollClubStrikeTest::RunTest(const FString&)
         Motion.AttackPhase = 1.f;
         TestTrue(Case + TEXT(" returns to its carry pose"), Rig.Evaluate(Motion, Local).Equals(Rest, .001));
     }
+    Motion.bOrcGait = true;
+    Motion.AttackPhase = 0.f;
+    FRegimentFigureAnchors TrollIdle;
+    Rig.Evaluate(Motion, Local, &TrollIdle);
+    Motion.AttackPhase = .50f;
+    FRegimentFigureAnchors TrollImpact;
+    Rig.Evaluate(Motion, Local, &TrollImpact);
+    TestTrue(TEXT("A grounded club impact carries the troll's upper body through the blow"),
+        !TrollImpact.At(ERegimentFigureAnchor::Torso).GetRotation().Equals(
+            TrollIdle.At(ERegimentFigureAnchor::Torso).GetRotation(), .05));
     TestTrue(TEXT("A diagonal club strike travels across the body"), WidestSwing > 48.);
     TestTrue(TEXT("Left and right diagonal impacts point across opposite sides"),
         (Contacts[0].GetRotation().GetAxisZ() | Right) < -.16 &&

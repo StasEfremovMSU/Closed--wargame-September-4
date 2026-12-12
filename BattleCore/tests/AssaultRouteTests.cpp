@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "battle/MarchMission.h"
 #include "doctest.h"
 
 using namespace battle;
@@ -62,4 +63,26 @@ TEST_CASE("combat.nearby_bayonet_column_attacks_without_backing_away_to_stage") 
     CHECK(attacker.formation.columns == 3u);
     CHECK(least_x >= arrival_x - .05f);
     CHECK(engaged);
+}
+
+TEST_CASE("navigation.sinena_bridge_carries_an_infantry_line_but_the_ilder_blocks_detours") {
+    constexpr MarchField field{300, 160};
+    const auto terrain = MarchTerrain::SinenaBridge;
+    const auto areas = MarchTerrainAreas(terrain, field);
+    const auto deck = std::ranges::find(areas, TerrainFeature::Bridge, &Obstacle::feature);
+    REQUIRE(deck != areas.end());
+    const float width = deck->max_y - deck->min_y;
+    CHECK(width >= 24.f);
+    CHECK((deck->max_x - deck->min_x) / width == doctest::Approx(4.f));
+
+    const GridNavigationService navigation(areas, 1.f, 301, 161, {-150.f, -80.f, 0.f});
+    const Pose south{{87.f, 0.f, 0.f}, Pi};
+    const Pose north{{-87.f, 0.f, 0.f}, Pi};
+    const auto route = navigation.FindPath({south, north.position, {8.f, 5.f}, Pi});
+    REQUIRE(route.status == Status::Ok);
+    REQUIRE_FALSE(route.waypoints.empty());
+    CHECK(route.waypoints.back().position == north.position);
+    CHECK_FALSE(navigation.CanTraverse({{75.f, 22.f, 0.f}, Pi}, {{-75.f, 22.f, 0.f}, Pi}, {1.f, 1.f}));
+    CHECK_FALSE(navigation.CanTraverse({{63.f, -11.f, 0.f}, Pi}, {{51.f, -11.f, 0.f}, Pi}, {1.f, 1.f}));
+    CHECK_FALSE(navigation.CanTraverse({{24.f, 11.f, 0.f}, Pi}, {{12.f, 11.f, 0.f}, Pi}, {1.f, 1.f}));
 }

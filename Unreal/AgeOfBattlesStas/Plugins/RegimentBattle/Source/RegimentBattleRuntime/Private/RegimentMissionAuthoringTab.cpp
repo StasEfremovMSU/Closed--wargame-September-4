@@ -2,8 +2,10 @@
 
 #if WITH_EDITOR
 
+#include "RegimentGameModules.h"
 #include "SRegimentMissionDeploymentMap.h"
 #include "Framework/Docking/TabManager.h"
+#include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "ToolMenus.h"
 #include "Widgets/Docking/SDockTab.h"
@@ -125,17 +127,14 @@ private:
         Options.Reset();
         const auto Historical = FPaths::ProjectContentDir() / TEXT("Battle/HistoricalPresets");
         const auto Saved = RegimentMissionPresets::Directory();
-        TSet<FGuid> FilePresets;
-        for (auto Item : RegimentMissionPresets::List(Historical))
+        for (auto Item : RegimentGameModules::Catalog())
         {
-            FilePresets.Add(Item.Id);
-            Options.Add(MakeShared<FPreviewPreset>(FPreviewPreset{MoveTemp(Item), Historical}));
+            const FString Path = Historical / (Item.Id.ToString(EGuidFormats::Digits) + TEXT(".json"));
+            const bool bAuthoredFile = IFileManager::Get().FileExists(*Path);
+            Options.Add(MakeShared<FPreviewPreset>(FPreviewPreset{MoveTemp(Item), bAuthoredFile ? Historical : FString()}));
         }
         for (auto Item : RegimentMissionPresets::List(Saved))
             Options.Add(MakeShared<FPreviewPreset>(FPreviewPreset{MoveTemp(Item), Saved}));
-        for (auto Item : RegimentMissionPresets::BuiltIns())
-            if (!FilePresets.Contains(Item.Id))
-                Options.Add(MakeShared<FPreviewPreset>(FPreviewPreset{MoveTemp(Item), FString()}));
     }
 
     void LoadSelected()

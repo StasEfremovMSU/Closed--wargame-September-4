@@ -29,7 +29,9 @@
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Base64.h"
 #include "Misc/CommandLine.h"
+#include "Misc/Compression.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -38,6 +40,7 @@
 #include "RegimentBattleTrace.h"
 #include "RegimentStepWorker.h"
 #include "RegimentVisualClock.h"
+#include "Serialization/MemoryReader.h"
 #include "HAL/PlatformProcess.h"
 #include "RegimentGroupPolicy.h"
 #include "RegimentBattleGround.h"
@@ -82,6 +85,7 @@
 #include "SceneView.h"
 #include "RegimentTacticalSpellTarget.h"
 #include "SRegimentBattleHud.h"
+#include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "StaticMeshResources.h"
 #endif
@@ -104,6 +108,8 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/command/Services.h"
 #include <sstream>
 THIRD_PARTY_INCLUDES_END
+
+#include "RegimentAreaSpellPresentation.inl"
 
 DEFINE_LOG_CATEGORY_STATIC(LogRegimentBattle, Log, All);
 
@@ -1351,14 +1357,19 @@ struct FAncientMeshBatch
     }
 };
 
+#include "RegimentCinderMesh.inl"
+
 struct FCreatureMeshBatch : FAncientMeshBatch
 {
     FAncientMeshBatch Sections[int32(ERegimentCreaturePart::Count)];
 
     void CreateCreature(AActor& Owner, ERegimentFantasyCreature Creature, UMaterialInterface* Material)
     {
-        FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
         bCastShadow = Creature == ERegimentFantasyCreature::FireDragon || Creature == ERegimentFantasyCreature::IceDragon;
+        if (bCastShadow && CreateDragon(Owner, Material, Creature == ERegimentFantasyCreature::IceDragon))
+            return;
+
+        FAncientMeshBatch::Create(Owner, BuildRegimentFallenCreature(Creature), Material);
         for (int32 I = 0; I < int32(ERegimentCreaturePart::Count); ++I)
         {
             const auto Section = RegimentCreatureSection(Creature, ERegimentCreaturePart(I));
@@ -1368,6 +1379,33 @@ struct FCreatureMeshBatch : FAncientMeshBatch
                 Sections[I].bCastShadow = bCastShadow;
             }
         }
+    }
+
+    bool CreateDragon(AActor& Owner, UMaterialInterface* Material, bool bIce)
+    {
+        using Part = ERegimentCreaturePart;
+        FCinderMesh Cinder;
+        if (!ensure(Cinder.Read(Owner, Material, bIce)))
+            return false;
+        TStrongObjectPtr<UStaticMesh> Fallen(Cinder.Build(Owner, Part::Count));
+        if (!Fallen)
+            return false;
+        TStrongObjectPtr<UStaticMesh> Parts[int32(Part::Count)];
+        for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+        {
+            if (Part(Index) == Part::LoadedStone)
+                continue;
+            Parts[Index].Reset(Cinder.Build(Owner, Part(Index)));
+            if (!Parts[Index])
+                return false;
+        }
+        Mesh = MoveTemp(Fallen);
+        for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+        {
+            Sections[Index].Mesh = MoveTemp(Parts[Index]);
+            Sections[Index].bCastShadow = bCastShadow;
+        }
+        return true;
     }
 
     void AddPose(int32 Side, ERegimentFantasyCreature Creature, const FRegimentCreatureMotion& Motion, const FTransform& World)
@@ -2009,20 +2047,11 @@ struct FRegimentBattleSession
     FInstanceBatch DragonBreathBatches[int32(EDragonBreath::Count)];
     TWeakObjectPtr<UInstancedStaticMeshComponent> DragonBreathVisuals[int32(EDragonBreath::Count)];
     TArray<FRegimentMagicPulse> MagicPulses;
-    struct FSpellGrove
-    {
-        battle::UnitId Caster;
-        battle::Vec3 Site;
-        double FirstSeen;
-        double LastSeen;
-        bool bPowerRing;
-    };
-    TArray<FSpellGrove> SpellGroves;
+    RegimentAreaSpells::FPresentation AreaSpells;
     TArray<FRegimentGraveHarvest> GraveHarvests;
     TMap<uint64, TPair<battle::Tick, FVector>> EmberReleases;
     FInstanceBatch MagicPulseBatches[RegimentMagicEffects::BatchCount];
     TWeakObjectPtr<UInstancedStaticMeshComponent> MagicPulseMeshes[RegimentMagicEffects::BatchCount];
-    bool bPresentedFireWall = false;
     TArray<FRegimentMagicRingCue> MagicRingCues;
     FRegimentMagicRingCue MagicRingFeedbackCue;
     TSharedRef<FRegimentMagicRingFeedback> MagicRingFeedback = MakeShared<FRegimentMagicRingFeedback>();
@@ -2468,6 +2497,9 @@ struct FRegimentBattleSession
         const bool bDragon = Creature != ERegimentFantasyCreature::OrcSiegeLizard;
         const double Height = Unit.pose.position.z;
         Motion.Flight = FMath::SmoothStep(.05, bDragon ? double(battle::FlightHeight(battle::FlightAltitude::Low)) : 2.8, Height);
+        if (bDragon)
+            Motion.HighFlight = FMath::SmoothStep(double(battle::FlightHeight(battle::FlightAltitude::Low)),
+                double(battle::FlightHeight(battle::FlightAltitude::High)), Height);
         Motion.Walk = View && View->bIdleWalking ? 1. - Motion.Flight : 0.;
         if (bDragon)
         {
@@ -2581,18 +2613,16 @@ struct FRegimentBattleSession
         const auto IsGroundFeature = [&](const battle::MagicEffectState& Effect)
         {
             const auto Spell = Effect.spell;
-            if (Spell == battle::SpellKind::BookFireWall)
-                return Simulation.outcome == battle::BattleOutcome::Running &&
-                    (!Effect.expires_tick || Simulation.tick < Effect.expires_tick);
-            return IsTotem(Spell) || Spell == battle::SpellKind::BookNatureForest ||
+            if (RegimentAreaSpells::UsesAreaPresentation(Spell))
+                return false;
+            return IsTotem(Spell) ||
                 Spell == battle::SpellKind::BookAurochsStoneSquall || Spell == battle::SpellKind::BookTimeStasis;
         };
         const bool bGroundFeatures = std::ranges::any_of(Simulation.magic_effects, IsGroundFeature);
         const bool bDemonFlying = Simulation.outcome == battle::BattleOutcome::Running &&
             std::ranges::any_of(Simulation.magic_casts, [this](const auto& Cast)
                 { return battle::WingedDemonInFlight(Cast, Simulation.tick); });
-        bPresentedFireWall = false;
-        if (HasAnimatedWindup() || bDemonFlying || bGroundFeatures || !SpellGroves.IsEmpty() || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
+        if (HasAnimatedWindup() || bDemonFlying || bGroundFeatures || !MagicPulses.IsEmpty() || !GraveHarvests.IsEmpty() ||
             std::ranges::any_of(MagicPulseMeshes, [](const auto& Handle)
             {
                 const auto* Mesh = Handle.Get();
@@ -2624,7 +2654,7 @@ struct FRegimentBattleSession
                 RegimentMagicEffects::AppendGraveHarvest(MagicPulseBatches[RegimentMagicEffects::GraveHarvestBatch].Transforms,
                     Harvest.Body, At, HarvestAge(Harvest) / RegimentMagicEffects::GraveHarvestTicks);
             }
-            const double GroveTick = double(Simulation.tick) + PostBattleTicks;
+            const double EffectTick = double(Simulation.tick) + PostBattleTicks;
             if (bGroundFeatures)
                 for (const auto& Effect : Simulation.magic_effects)
                 {
@@ -2649,24 +2679,13 @@ struct FRegimentBattleSession
                             }
                         continue;
                     }
-                    const bool bRing = Effect.circle == battle::SpellCircle::Power;
-                    if (Effect.spell == battle::SpellKind::BookNatureForest)
-                    {
-                        auto* Grove = SpellGroves.FindByPredicate([&](const FSpellGrove& G)
-                            { return G.Caster == Effect.caster && G.Site == Effect.location; });
-                        if (Grove)
-                            Grove->LastSeen = GroveTick;
-                        else
-                            SpellGroves.Add({Effect.caster, Effect.location, GroveTick, GroveTick, bRing});
-                        continue;
-                    }
                     if (IsTotem(Effect.spell) && Effect.spell != battle::SpellKind::BookAurochsStoneSquall)
                     {
                         const auto* Unit = battle::FindUnit(Simulation, Effect.unit);
                         const auto* Regiment = battle::FindRegiment(Simulation, Effect.target);
                         const auto At = WorldLocation(Unit && Unit->alive ? Unit->pose.position :
                             Regiment ? Regiment->pose.position : Effect.location, Origin);
-                        const double Phase = FMath::Fmod(GroveTick + double(Effect.caster.value % 31), 54.) / 20.;
+                        const double Phase = FMath::Fmod(EffectTick + double(Effect.caster.value % 31), 54.) / 20.;
                         if (Phase < 1.)
                         {
                             RegimentBookMagic::AppendPulse(MagicPulseBatches[RegimentMagicEffects::BatchIndex(Effect.spell)].Transforms,
@@ -2677,51 +2696,21 @@ struct FRegimentBattleSession
                         }
                         continue;
                     }
-                    const bool bFire = Effect.spell == battle::SpellKind::BookFireWall;
-                    const bool bWide = (bRing && bFire) ||
-                        (Effect.spell == battle::SpellKind::BookAurochsStoneSquall && Effect.result > 0);
+                    const bool bWide = Effect.result > 0;
                     const int32 Count = bWide ? 12 : 8;
                     const double HalfWidth = bWide ? 950. : 470.;
-                    const int32 BatchIndex = bFire ? RegimentMagicEffects::FireGlowBatch
-                        : RegimentMagicEffects::BatchIndex(Effect.spell);
-                    bPresentedFireWall |= bFire && MagicPulseMeshes[BatchIndex].IsValid();
+                    const int32 BatchIndex = RegimentMagicEffects::BatchIndex(Effect.spell);
                     auto& Instances = MagicPulseBatches[BatchIndex].Transforms;
                     for (int32 Part = 0; Part < Count; ++Part)
                     {
                         auto Point = Effect.location;
                         Point.x += float(FMath::Lerp(-HalfWidth, HalfWidth, double(Part) / (Count - 1)) / 100.);
-                        const double Wave = FMath::Sin(double(Simulation.tick) * .28 /
-                            RegimentMagicEffects::AnimationTimeScale + Part * 1.7);
-                        const double Height = bFire ? 230. + 77. * Wave : 140.;
+                        constexpr double Height = 140.;
                         const FVector Base = WorldLocation(Point, Origin);
                         Instances.Emplace(FQuat::Identity, Base + FVector(0, 0, Height * .46),
                             FVector(bWide ? 1.85 : 1.25, .92, Height / 100.));
-                        if (bFire)
-                        {
-                            const double CoreHeight = Height * (.83 + .23 * Wave);
-                            Instances.Emplace(FRotator(6. * Wave, 0, -8. * Wave).Quaternion(),
-                                Base + FVector(0, 34. * Wave, CoreHeight * .42), FVector(.60, .46, CoreHeight * .01));
-                        }
                     }
                 }
-            SpellGroves.RemoveAll([&](const FSpellGrove& G) { return GroveTick - G.LastSeen >= 18.; });
-            for (const auto& Grove : SpellGroves)
-            {
-                const double Lift = FMath::SmoothStep(0., 18., Grove.LastSeen - Grove.FirstSeen) *
-                    (1. - FMath::SmoothStep(0., 18., GroveTick - Grove.LastSeen));
-                if (Lift <= 0.) continue;
-                const int32 Count = Grove.bPowerRing ? 17 : 9;
-                for (int32 I = 0; I < Count; ++I)
-                {
-                    auto Site = Grove.Site;
-                    Site.x += (I - Count / 2) * 1.08f;
-                    Site.y += float((I * 5 % 7) - 3) * (Grove.bPowerRing ? 1.32f : .44f);
-                    const double Size = 2.45 + .22 * (I % 4);
-                    const FVector Root = WorldLocation(Site, Origin) - FVector::UpVector * ((1. - Lift) * Size * 100.);
-                    MagicPulseBatches[RegimentMagicEffects::ForestBatch].Transforms.Emplace(
-                        FRotator(0, I * 67., 0).Quaternion(), Root, FVector(Size));
-                }
-            }
             for (const auto& Cast : Simulation.magic_casts)
             {
                 if (bDemonFlying && battle::WingedDemonInFlight(Cast, Simulation.tick))
@@ -2821,6 +2810,8 @@ struct FRegimentBattleSession
                     continue;
                 }
                 const double Progress = Age / RegimentMagicEffects::PulseDuration(Pulse.Spell);
+                if (Pulse.bSucceeded && RegimentAreaSpells::UsesAreaPresentation(Pulse.Spell))
+                    continue;
                 RegimentMagicEffects::AppendDetailPulse(
                     MagicPulseBatches[RegimentMagicEffects::DetailBatchIndex(Pulse.Spell)].Transforms,
                     Pulse.Spell, Pulse.Source, Pulse.Center, Progress, Pulse.bSucceeded);
@@ -2855,6 +2846,12 @@ struct FRegimentBattleSession
                 if (auto* Mesh = MagicPulseMeshes[Index].Get())
                     MagicPulseBatches[Index].Present(*Mesh);
         }
+    }
+
+    void PresentAreaSpells(AActor& Owner, const FVector& Origin)
+    {
+        AreaSpells.Update(Owner, Simulation, double(Simulation.tick) + VisualAlpha(),
+            [&](battle::Vec3 Point) { return WorldLocation(Point, Origin); });
     }
 
     double TerrainZAt(const FVector& WorldPosition, const FVector& Origin) const
@@ -3420,17 +3417,11 @@ struct FRegimentBattleSession
                     auto Breath = EDragonBreath::Count;
                     if (Creature)
                     {
-                        FRegimentCreatureMotion Motion;
-                        if (!bLizard)
-                        {
-                            Motion = CreatureMotionAt(*Source, *Creature, View, Attacks.Find(Event.source.value), GetDisplayTick());
-                            Motion.ShotAge = 0.;
-                            // Events are consumed before presentation updates the gait from this step's pose.
-                            if (Motion.SpellWindup == 0.)
-                                Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
-                        }
-                        else
-                            Motion.ShotAge = 0.;
+                        auto Motion = CreatureMotionAt(*Source, *Creature, View, Attacks.Find(Event.source.value), GetDisplayTick());
+                        Motion.ShotAge = 0.;
+                        // Events are consumed before presentation updates the gait from this step's pose.
+                        if (Motion.SpellWindup == 0.)
+                            Motion.Walk = View && View->LastMassPose.position != Source->pose.position ? 1. - Motion.Flight : 0.;
                         Start = SourcePos + AncientArtilleryFacing(SourcePos, TargetPos, Source->pose.yaw)
                             .RotateVector(RegimentCreatureLaunchAt(*Creature, Motion));
                         ForwardOffset = 0.0;
@@ -4432,6 +4423,12 @@ bool FRegimentCinematicSpellDispatchTest::RunTest(const FString&)
         Session.MagicPulses.Add({Source, Target, Simulation.tick, Spell, true, {}});
         Session.PostBattleTicks = Phase * PulseDuration(Spell);
         Session.PresentMagicEffects(Origin);
+        if (Spell == SpellKind::BookFireWall || Spell == SpellKind::BookNatureForest ||
+            Spell == SpellKind::BookWolfBlizzard)
+        {
+            TestEqual(Name + TEXT(" leaves the cast site to its persistent area presentation"), Detail->GetInstanceCount(), 0);
+            continue;
+        }
         FTransform Particle;
         if (TestTrue(Name + TEXT(" presents detail geometry in its palette"), Detail->GetInstanceCount() > 0) &&
             TestTrue(Name + TEXT(" has a world transform"), Detail->GetInstanceTransform(0, Particle, true)))
@@ -4542,50 +4539,111 @@ bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
     auto& Session = *Field->Session;
     auto& Simulation = Session.Simulation;
     Simulation.tick = 100;
+    const auto Present = [&]() { Session.PresentAreaSpells(*Field, Origin); };
+    const auto Visible = [&](const TCHAR* Tag)
+    {
+        TArray<UPrimitiveComponent*> Components;
+        Field->GetComponents(Components);
+        Components.RemoveAll([&](const auto* Component)
+        {
+            return !Component->IsVisible() || !Component->ComponentHasTag(FName(Tag));
+        });
+        return Components;
+    };
 
-    auto* Flames = NewFigureComponent<UInstancedStaticMeshComponent>(*Field, *Field->GetRootComponent());
-    Flames->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone")));
-    Flames->RegisterComponent();
-    Session.MagicPulseMeshes[RegimentMagicEffects::FireGlowBatch] = Flames;
-
-    Session.PresentMagicEffects(Origin);
-    TestEqual(TEXT("A fresh battlefield has no fire-wall instances"), Flames->GetInstanceCount(), 0);
-
+    Present();
+    TestTrue(TEXT("A fresh battlefield has no fire-wall sprites"), Visible(TEXT("SpellFlame")).IsEmpty());
     const battle::MagicEffectState Wall{.caster = {1}, .spell = battle::SpellKind::BookFireWall,
         .location = {27.f, -11.f, 0.f}};
+    const FVector Site = Origin + FVector(2700., -1100., 0.);
     Simulation.magic_effects = {Wall};
-    Session.PresentMagicEffects(Origin);
-    TestTrue(TEXT("The active spell renders a wall"), Flames->GetInstanceCount() > 0);
-    FTransform FirstFlame;
-    if (TestTrue(TEXT("The wall has a world-space instance"), Flames->GetInstanceTransform(0, FirstFlame, true)))
-        TestTrue(TEXT("The wall is centered at the cast site"),
-            FVector::Dist2D(FirstFlame.GetLocation(), Origin + FVector(2700., -1100., 0.)) <= 471.);
+    Present();
+    const auto Flames = Visible(TEXT("SpellFlame"));
+    TestTrue(TEXT("The active spell renders a textured wall"), Flames.Num() > 0);
+    TestTrue(TEXT("Smoke and embers rise above the burning wall"),
+        !Visible(TEXT("SpellSmoke")).IsEmpty() && !Visible(TEXT("SpellEmbers")).IsEmpty());
+    for (double Sign : {-1., 1.})
+        TestTrue(TEXT("Flames cover both ends of a ten-metre wall"), Flames.ContainsByPredicate([&](const auto* Flame)
+        {
+            const FVector Offset = Flame->GetComponentLocation() - Site;
+            return Sign * Offset.X > 420. && FMath::Abs(Offset.Y) <= 100.;
+        }));
 
     Simulation.magic_effects.clear();
-    Session.PresentMagicEffects(Origin);
-    TestEqual(TEXT("Removing a wall rendered for only one frame clears every instance"), Flames->GetInstanceCount(), 0);
+    Present();
+    TestTrue(TEXT("Removing a one-frame wall clears all its layers"),
+        Visible(TEXT("SpellFlame")).IsEmpty() && Visible(TEXT("SpellSmoke")).IsEmpty() &&
+        Visible(TEXT("SpellEmbers")).IsEmpty());
 
     Simulation.magic_effects = {Wall};
     Simulation.magic_effects.front().expires_tick = 101;
-    Session.PresentMagicEffects(Origin);
-    TestTrue(TEXT("A timed wall renders before its deadline"), Flames->GetInstanceCount() > 0);
+    Present();
+    TestTrue(TEXT("A timed wall renders before its deadline"), !Visible(TEXT("SpellFlame")).IsEmpty());
     Simulation.tick = 101;
-    Session.PresentMagicEffects(Origin);
-    TestEqual(TEXT("A timed wall is no longer visible at its deadline"), Flames->GetInstanceCount(), 0);
+    Present();
+    TestTrue(TEXT("A timed wall disappears at its deadline"), Visible(TEXT("SpellFlame")).IsEmpty());
 
     Simulation.magic_effects = {Wall};
-    Session.PresentMagicEffects(Origin);
+    Present();
     Simulation.outcome = battle::BattleOutcome::Draw;
-    Field->PresentedTick = Simulation.tick;
-    Field->Tick(.05f);
-    TestEqual(TEXT("The battle outcome extinguishes a wall whose upkeep can no longer run"), Flames->GetInstanceCount(), 0);
+    Present();
+    TestTrue(TEXT("Battle outcome extinguishes a wall whose upkeep can no longer run"), Visible(TEXT("SpellFlame")).IsEmpty());
 
     Simulation.outcome = battle::BattleOutcome::Running;
-    Session.PresentMagicEffects(Origin);
-    TestTrue(TEXT("The battlefield has a wall before teardown"), Flames->GetInstanceCount() > 0);
+    auto& Effect = Simulation.magic_effects.front();
+    Effect.spell = battle::SpellKind::BookWolfBlizzard;
+    Present();
+    const auto Storm = Visible(TEXT("SpellStorm"));
+    const auto Snow = Visible(TEXT("SpellSnow"));
+    TestTrue(TEXT("The blizzard covers ground and is filled with snow"), !Storm.IsEmpty() && !Snow.IsEmpty());
+    for (double X : {-610., 0., 610.})
+        for (double Y : {-430., 0., 430.})
+            TestTrue(TEXT("Dense mist reaches every part of the 16 by 12 metre footprint"),
+                Storm.ContainsByPredicate([&](const auto* Fog)
+                { return FVector::Dist2D(Fog->GetComponentLocation(), Site + FVector(X, Y, 0.)) < 240.; }));
+    if (!Snow.IsEmpty())
+    {
+        const auto* Flurry = Snow[0];
+        const FVector Before = Flurry->GetComponentLocation();
+        Session.Playback.SetPaused(true);
+        Session.Playback.AddTime(.032);
+        Present();
+        TestTrue(TEXT("With the presentation clock frozen, snow stays in place"), Before.Equals(Flurry->GetComponentLocation()));
+        Session.Playback.SetPaused(false);
+        ++Simulation.tick;
+        Present();
+        TestFalse(TEXT("Snow travels as the battle clock advances"), Before.Equals(Flurry->GetComponentLocation()));
+    }
+    Effect.spell = battle::SpellKind::BookNatureForest;
+    Present();
+    TestTrue(TEXT("The blizzard clears when the effect is removed"), Visible(TEXT("SpellStorm")).IsEmpty());
+    Simulation.tick += 20;
+    Present();
+    const auto Grove = Visible(TEXT("SpellGrove"));
+    TestTrue(TEXT("The grove grows textured trees and undergrowth"), Grove.Num() >= 4 &&
+        Grove.ContainsByPredicate([](const auto* Component)
+        {
+            const auto* Mesh = Cast<UStaticMeshComponent>(Component);
+            return Mesh && Mesh->GetStaticMesh() && Mesh->GetStaticMesh()->GetFName() == TEXT("HazelShrub");
+        }));
+    TestTrue(TEXT("The grove has airborne pollen"), !Visible(TEXT("SpellPollen")).IsEmpty());
+    Simulation.magic_effects.clear();
+    Simulation.tick += 18;
+    Present();
+    TestTrue(TEXT("The grove and its pollen clear after expiry"),
+        Visible(TEXT("SpellGrove")).IsEmpty() && Visible(TEXT("SpellPollen")).IsEmpty());
+
+    TArray<UActorComponent*> Owned;
+    for (auto* Component : Field->GetInstanceComponents())
+        if (Component->ComponentHasTag(TEXT("SpellFlame")) || Component->ComponentHasTag(TEXT("SpellStorm")) ||
+            Component->ComponentHasTag(TEXT("SpellGrove")))
+            Owned.Add(Component);
     Field->ClearBattle();
-    TestFalse(TEXT("Battle teardown unregisters the flame component"), Flames->IsRegistered());
-    TestFalse(TEXT("The battlefield no longer owns the flame component"), Field->GetInstanceComponents().Contains(Flames));
+    for (auto* Component : Owned)
+    {
+        TestFalse(TEXT("Battle teardown unregisters the effect component"), Component->IsRegistered());
+        TestFalse(TEXT("Battle teardown removes the effect from its owner"), Field->GetInstanceComponents().Contains(Component));
+    }
     return !HasAnyErrors();
 }
 
@@ -4732,14 +4790,18 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
 {
     const FVector Origin(210, 40, 28);
     const FVector Target(1100, 60, 110);
-    FArrowFlight Flame{Origin + RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon), Target, 10, 24};
+    const FVector FireMuzzle = RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon);
+    const FVector IceMuzzle = RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::IceDragon);
+    FArrowFlight Flame{Origin + FireMuzzle, Target, 10, 24};
     Flame.Breath = EDragonBreath::Fire;
-    FArrowFlight Frost = Flame;
+    FArrowFlight Frost{Origin + IceMuzzle, Target, 10, 24};
     Frost.Breath = EDragonBreath::Ice;
-    TestTrue(TEXT("Fire and ice share a muzzle"), RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::FireDragon)
-        .Equals(RegimentFantasyCreatureMuzzle(ERegimentFantasyCreature::IceDragon)));
-    TestTrue(TEXT("The breath starts at the muzzle"), Flame.At(10., 0., 0.).GetLocation().Equals(Flame.Start));
-    TestTrue(TEXT("The breath arrives at the target"), Frost.At(24., 0., 0.).GetLocation().Equals(Target));
+    TestTrue(TEXT("Flame starts at Cinder's authored muzzle"),
+        Flame.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(434, 0, 463)));
+    TestTrue(TEXT("Frost starts at the ice dragon's authored muzzle"),
+        Frost.At(10., 0., 0.).GetLocation().Equals(Origin + FVector(432, 0, 460)));
+    TestTrue(TEXT("Both breaths arrive at the target"), Flame.At(24., 0., 0.).GetLocation().Equals(Target) &&
+        Frost.At(24., 0., 0.).GetLocation().Equals(Target));
     TestTrue(TEXT("Fire is warm and frost is cool"), DragonBreathColor(Flame.Breath).R > DragonBreathColor(Flame.Breath).B &&
         DragonBreathColor(Frost.Breath).B > DragonBreathColor(Frost.Breath).R);
     TestTrue(TEXT("The fire plume grows wider than the frost jet"),
@@ -4749,6 +4811,94 @@ bool FRegimentDragonBreathFlightTest::RunTest(const FString&)
         if (const auto Crew = FantasyArtilleryCrew(Faction))
             Crews.Add(*Crew);
     TestEqual(TEXT("Three factions field separate artillery crews"), Crews.Num(), 3);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCinderMeshTest, "RegimentBattle.Presentation.CinderMesh",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCinderMeshTest::RunTest(const FString&)
+{
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (!TestNotNull(TEXT("Creature palette material"), Material))
+        return false;
+    FCreatureMeshBatch Dragon;
+    Dragon.CreateCreature(*Owner, Creature::FireDragon, Material);
+    int32 LiveTriangles = 0;
+    int32 Sections = 0;
+    FBox Standing(ForceInit);
+    for (int32 Index = 0; Index < int32(Part::Count); ++Index)
+    {
+        const auto* Mesh = Dragon.Sections[Index].Mesh.Get();
+        if (Part(Index) == Part::LoadedStone)
+        {
+            TestNull(TEXT("A fire dragon carries no siege ammunition"), Mesh);
+            continue;
+        }
+        if (!TestNotNull(FString::Printf(TEXT("Authored mesh part %d"), Index), Mesh))
+            continue;
+        const auto& Lod = Mesh->GetRenderData()->LODResources[0];
+        LiveTriangles += Lod.GetNumTriangles();
+        Sections += Lod.Sections.Num();
+        Standing += Mesh->GetBounds().GetBox();
+    }
+    TestEqual(TEXT("All authored faces survived mesh construction"), LiveTriangles, 24994);
+    TestTrue(TEXT("Instanced parts share similar paint shades"), Sections < 140);
+    TestTrue(TEXT("Rest model matches authored length, width and height in centimetres"),
+        Standing.GetSize().Equals(FVector(1072.58, 1123.6, 650.2), .1));
+    TestTrue(TEXT("Rest model stands at ground level"), FMath::IsNearlyZero(Standing.Min.Z, .01));
+
+    const auto* Fallen = Dragon.Mesh.Get();
+    if (TestNotNull(TEXT("A fallen dragon uses Cinder geometry"), Fallen))
+    {
+        TestEqual(TEXT("The corpse retains all authored faces"), int32(Fallen->GetRenderData()->LODResources[0].GetNumTriangles()), 24994);
+        TestTrue(TEXT("The fallen model lies below the standing model"), Fallen->GetBounds().GetBox().GetSize().Z < 460.);
+        TestTrue(TEXT("The fallen model retains its warm palette"), Fallen->GetStaticMaterials().ContainsByPredicate(
+            [](const FStaticMaterial& Slot)
+            {
+                auto* Paint = Cast<UMaterialInstanceDynamic>(Slot.MaterialInterface.Get());
+                if (!Paint)
+                    return false;
+                const auto Color = Paint->K2_GetVectorParameterValue(TEXT("Color"));
+                return Color.R > .28f && Color.R > 5.f * Color.G;
+            }));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIceDragonMeshTest, "RegimentBattle.Presentation.IceDragonMesh",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentIceDragonMeshTest::RunTest(const FString&)
+{
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Owner = World->SpawnActor<AActor>();
+    auto* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (!TestNotNull(TEXT("Creature palette material"), Material))
+        return false;
+    FCreatureMeshBatch Frost;
+    Frost.CreateCreature(*Owner, Creature::IceDragon, Material);
+    const auto* Skull = Frost.Sections[int32(Part::Head)].Mesh.Get();
+    const auto* Wing = Frost.Sections[int32(Part::RightWingTip)].Mesh.Get();
+    if (TestNotNull(TEXT("Ice dragon has a modeled head"), Skull))
+        TestTrue(TEXT("The ice dragon's crown raises its silhouette"), Skull->GetBounds().GetBox().Max.Z > 600.);
+    if (TestNotNull(TEXT("Ice dragon has an outer wing"), Wing))
+        TestTrue(TEXT("The ice dragon has a detailed wing membrane"), Wing->GetRenderData()->LODResources[0].GetNumTriangles() > 1000);
+    if (TestNotNull(TEXT("Ice dragon has its own corpse mesh"), Frost.Mesh.Get()))
+        TestTrue(TEXT("The corpse retains the ice dragon's surface detail"), Frost.Mesh->GetRenderData()->LODResources[0].GetNumTriangles() > 25000);
     return true;
 }
 
@@ -5527,12 +5677,8 @@ bool ARegimentBattleField::StartBattle()
                     Session->MagicPulseMeshes[Index] = AddProjectile(Shape);
                 continue;
             }
-            if (Index == RegimentMagicEffects::ForestBatch && BaseMaterial)
-            {
-                if (auto* Tree = MakeRegimentForestSpellTree(*this, *BaseMaterial))
-                    Session->MagicPulseMeshes[Index] = AddProjectile(Tree, FColor(65,107,48));
+            if (Index == RegimentMagicEffects::ForestBatch)
                 continue;
-            }
             const FLinearColor Color = RegimentMagicEffects::BatchColor(Index);
             const bool bDetail = Index >= RegimentMagicEffects::FirstDetailBatch;
             auto* Mesh = AddProjectile(Index == RegimentMagicEffects::FireGlowBatch && FlameMesh ? FlameMesh :
@@ -10291,9 +10437,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     Session->VisualFrame.Present(Session->VisualAlpha());
     Session->PresentOfficerMotion(Session->VisualAlpha());
     Session->PresentMagicRing();
-    const bool bClearEndedFireWall = Simulation.outcome != battle::BattleOutcome::Running && Session->bPresentedFireWall;
+    Session->PresentAreaSpells(*this, GetBattleOrigin());
     if (Session->HasAnimatedWindup() ||
-        (Simulation.outcome == battle::BattleOutcome::Running && !Session->GraveHarvests.IsEmpty()) || bClearEndedFireWall)
+        (Simulation.outcome == battle::BattleOutcome::Running && !Session->GraveHarvests.IsEmpty()))
         Session->PresentMagicEffects(GetBattleOrigin());
     bOfficerPresentationDirty = false;
     if (Session->Perf && (Session->Perf->IsReady() || Simulation.outcome != battle::BattleOutcome::Running))
@@ -11038,8 +11184,25 @@ bool ARegimentBattleField::PresentFrame()
         const auto AddProxy = [&]
         {
             TrackRoot(View.PreviousVisualPose.yaw, Unit.pose.yaw);
-            const FTransform ProxyPose = Unit.time_skiff ? Transform : RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
+            FTransform ProxyPose = Unit.time_skiff ? Transform : RegimentStandingFigurePose(Transform, ProxyBreath(), bMounted ? .012 : .017);
+            double TrollWindup = 0.;
+            double TrollImpact = 0.;
+            if (bOrcTroll)
+            {
+                if (FigureAttack && FigureAttack->MeleeImpactTick > FigureAttack->StartTick && DisplayTick >= FigureAttack->StartTick)
+                {
+                    const double Age = double(DisplayTick - FigureAttack->StartTick);
+                    const double Hit = double(FigureAttack->MeleeImpactTick - FigureAttack->StartTick);
+                    TrollWindup = FMath::SmoothStep(0., .62 * Hit, Age) * (1. - FMath::SmoothStep(.70 * Hit, Hit, Age));
+                    TrollImpact = FMath::SmoothStep(.70 * Hit, Hit, Age) * (1. - FMath::SmoothStep(Hit + 2., Hit + 12., Age));
+                }
+                const double Time = ProxyIdleSeconds * 3.8 + View.IdlePhase;
+                const double WalkShift = View.bIdleWalking ? 4. * FMath::Sin(Time) : 1.3 * FMath::Sin(Time * .54);
+                ProxyPose.SetRotation(Rotation * FRotator(5. * TrollWindup - 10. * TrollImpact,
+                    -3. * TrollWindup + 6. * TrollImpact, WalkShift).Quaternion());
+            }
             const auto Stretch = ProxyPose.GetScale3D();
+            const FQuat ProxyRotation = bOrcTroll ? ProxyPose.GetRotation() : Rotation;
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
                 ? (bPegasusFlying ? Session->FlyingProxies : Session->HistoricalProxies).Find(Dress)
                 : &Session->SarissaProxies[int32(SarissaRank) - 1];
@@ -11051,7 +11214,7 @@ bool ARegimentBattleField::PresentFrame()
             if (bBakedBody)
             {
                 auto& Batch = HistoricalProxy->Batches[Side];
-                Batch.Transforms.Emplace(Rotation, Location, FVector(EraScale * Stature) * Stretch);
+                Batch.Transforms.Emplace(ProxyRotation, Location, FVector(EraScale * Stature) * Stretch);
                 Batch.TrackLast(VisualFrame, VisualRoot);
                 if (HistoricalProxy->CoatSlot != INDEX_NONE && FigurePartMaterial.IsValid())
                     Batch.AddPartData(bTintSkin ? View.Appearance.Skin : View.Appearance.Coat.Body,
@@ -11128,12 +11291,15 @@ bool ARegimentBattleField::PresentFrame()
             {
                 const FVector Grip = ProxyPose.TransformPosition(
                     bOrcChief ? RegimentOrcProxyAxeGrip * (EraScale * Stature) :
+                    bOrcTroll ? FVector(19, 38, 82) * (EraScale * Stature) :
                     Dress == ERegimentHistoricalFigure::ElfSorceress ? FVector(21, 28, 93) * (EraScale * Stature) :
                     (bBareHands ? FVector(19, 29, 93) : FVector(21, bSengokuYumi ? -28 : 28, 94)) * Stature);
                 const auto Pitch = Dress == ERegimentHistoricalFigure::ElfSorceress
                     ? FQuat::FindBetweenNormals(FVector::UpVector, RegimentHourglassCarryAxis())
+                    : bOrcTroll ? FRotator(-27. + 59. * TrollWindup - 111. * TrollImpact,
+                        0., -9. - 19. * TrollWindup + 30. * TrollImpact).Quaternion()
                     : FRotator(bSengokuGun ? 8.0 : bSengokuYumi ? -12.0 : -35.0, 0, 0).Quaternion();
-                RiggedWeapon->Batches[Side].Transforms.Emplace(Rotation * Pitch, Grip, FVector(EraScale * Stature) * Stretch);
+                RiggedWeapon->Batches[Side].Transforms.Emplace(ProxyRotation * Pitch, Grip, FVector(EraScale * Stature) * Stretch);
                 RiggedWeapon->Batches[Side].TrackLast(VisualFrame, VisualRoot);
             }
             if (Unit.time_skiff && Session->TimeSkiff.Mesh)
@@ -11571,7 +11737,7 @@ bool ARegimentBattleField::PresentFrame()
                 Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease || bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0);
             const bool bAnimateIdle = bStanding && !bPoseIsMoving && HitWeight == 0. && !bRecentAttack;
-            const double IdleWeight = RegimentFantasyMageFigure(Dress) ? 1.0 : .46;
+            const double IdleWeight = RegimentFantasyMageFigure(Dress) ? 1.0 : bClub ? .85 : .46;
             const uint64 IdleTick = Simulation.units.size() > 1000 && !Motion
                 ? RegimentIdle::RichTick(DisplayTick, Id) : DisplayTick;
             const bool bIdleChanged = View.bIdlePose != bAnimateIdle ||
@@ -11657,7 +11823,8 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.bOrcGait = Visual == ERegimentEraVisual::Orcish;
                 Pose.bHideStockHead = bCustomFace || (CostumeFace && CostumeFace->Mesh);
                 Pose.SarissaRank = SarissaRank;
-                Pose.StrikeWeapon = StrikeWeapon;
+                Pose.StrikeWeapon = bClub && StrikeWeapon == ERegimentStrikeWeapon::None
+                    ? ERegimentStrikeWeapon::Club : StrikeWeapon;
                 Pose.StrikeVariant = StrikeVariant;
                 Pose.KneelingMusket = KneelingMusket;
                 Pose.KneelingMusketAim = KneelingMusketAim;
@@ -12119,6 +12286,7 @@ void ARegimentBattleField::ClearBattle()
         if (auto* Camera = Session->PerfCamera.Get())
             Camera->Destroy();
         Session->Smoke.Clear();
+        Session->AreaSpells.Clear();
         Session->ReportPerf();
         if (auto* Subsystem = GetWorld()->GetSubsystem<UMassEntitySubsystem>())
         {

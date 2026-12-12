@@ -13,7 +13,6 @@ namespace
 {
 constexpr int32 ReserveOrderPriority = 120;
 constexpr battle::Tick DeliveryDelay = FRegimentBattlePlayback::StepsPerSecond;
-constexpr float ExitX = battle::MarchRiverHalfWidth + 2.f;
 constexpr battle::Tick HillHoldTicks = MissionHillHoldSeconds * FRegimentBattlePlayback::StepsPerSecond;
 constexpr uint64 RoutSurvivorRatio = 5; // Recoverable panic decides the battle at a fifth of the original force or less.
 
@@ -45,6 +44,8 @@ FText SideName(battle::MarchTerrain Terrain, int32 Side)
 {
     if (Terrain == battle::MarchTerrain::StirlingBridge)
         return Side == 0 ? LOCTEXT("Scotland", "Шотландия (синие)") : LOCTEXT("England", "Англия (оранжевые)");
+    if (Terrain == battle::MarchTerrain::SinenaBridge)
+        return Side == 0 ? LOCTEXT("Elagon", "Элагон") : LOCTEXT("CursedLegion", "Проклятый легион");
     return Side == 0 ? LOCTEXT("Blue", "Синие") : LOCTEXT("Orange", "Оранжевые");
 }
 
@@ -94,6 +95,7 @@ FRegimentMissionProgress::FRegimentMissionProgress(const FMissionPreset& Preset,
     else if (Objective.Goal == EMissionGoal::Crossing)
     {
         const float Direction = Objective.CrossingTeam == 0 ? 1.f : -1.f;
+        const float ExitX = battle::MarchCrossingBankX(Terrain) + 2.f;
         for (const auto& Regiment : World.regiments)
             if (Regiment.team == Objective.CrossingTeam && Regiment.pose.position.x * Direction <= -ExitX)
                 StartsOnAttackingBank.Add(Regiment.id);
@@ -600,6 +602,7 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
     if (Objective.Goal == EMissionGoal::Crossing)
     {
         const float Direction = Objective.CrossingTeam == 0 ? 1.f : -1.f;
+        const float ExitX = battle::MarchCrossingBankX(Terrain) + 2.f;
         const auto Crossings = battle::MarchCrossingsFor(Terrain);
         const int32 CrossingIndex = Terrain == battle::MarchTerrain::StirlingBridge ? 0 : Objective.Crossing;
         if (CrossingIndex < 0 || size_t(CrossingIndex) >= Crossings.size())

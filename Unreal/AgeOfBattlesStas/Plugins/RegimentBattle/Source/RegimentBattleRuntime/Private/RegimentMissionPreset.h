@@ -35,6 +35,7 @@ inline const FGuid MissionElvenTimeScoutId(0x9E08ED99, 0xCE4E4C16, 0xBE2B1D61, 0
 inline const FGuid MissionFantasyFiguresId(0xDB4DFC2F, 0x482C48AB, 0xA924F061, 0x6F62B8AF);
 inline const FGuid MissionRandomEncounterId(0x9AD3BF03, 0xB4374C77, 0xBE409F05, 0x5CAFD273);
 inline const FGuid MissionSoLeylId(0xA92D43EC, 0x60724DAC, 0x83494967, 0x380A7A3A);
+inline const FGuid MissionSinenaBridgeId(0xA96EEDE4, 0x1D1C4E3B, 0x91750DE6, 0x5A102ADE);
 inline const FGuid MissionDaykanId(0x0032A30C, 0xCDEC442B, 0x96220AD8, 0x2D4A5678);
 inline const FGuid MissionThirdOutpostId(0x13DB1586, 0x1ECC4425, 0xA4C48D4B, 0xBF46CE3C);
 inline const FGuid MissionLargeCopperRoadBridgeId(0xE4825577, 0xF3AB44C2, 0xA52A7933, 0xC6C2FDEA);

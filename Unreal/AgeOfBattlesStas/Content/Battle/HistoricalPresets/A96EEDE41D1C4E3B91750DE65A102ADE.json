@@ -1,0 +1,204 @@
+{
+  "schema_version": 7,
+  "name": "Штурм моста Синены",
+  "terrain": "SinenaBridge",
+  "field": {
+    "width_m": 300,
+    "height_m": 160
+  },
+  "era": {
+    "id": "magical_medieval",
+    "version": 1,
+    "blue_faction": "humans",
+    "orange_faction": "undead"
+  },
+  "regiment_tactics": true,
+  "risky_volley": false,
+  "direct_deployment": true,
+  "adaptive_battle": false,
+  "objective": {
+    "goal": "Crossing",
+    "time_limit_seconds": 480,
+    "crossing": 0,
+    "required_regiments": 2,
+    "crossing_team": 1
+  },
+  "briefing": "Проклятый легион наступает на Элагон с юга. Путь через Илдер лежит по мосту Синены. В двух южных башнях засели две сотни арбалетчиков и молодой иллюзионист. Северные башни пока пусты. На мосту нет ворот. За первой каменной баррикадой стоит сотня стрелков, за второй — три сотни и пехота. Катапульты у середины моста прикрывают участок между баррикадами. Численность отрядов уменьшена для игры.\n\nВы командуете защитниками Элагона. Встречайте авангард у первой баррикады. Отведите уцелевших ко второй, где их встретят берсеркеры. Обстреляйте проход, когда свои выйдут из-под удара. Удержите северный выход восемь минут. Легиону нужны два полка, сохранивших не менее половины состава, на другом берегу.",
+  "sources": [
+    "Кольцо Власти. Книга правил, 2-е изд. «Хроники Мергона. Битва при Элагоне», с. 34–37."
+  ],
+  "individuals": [
+    {
+      "team": 0,
+      "slot": 0,
+      "kind": "illusion",
+      "start_x": 68,
+      "start_y": -14
+    },
+    {
+      "team": 1,
+      "slot": 0,
+      "kind": "grave",
+      "start_x": 72,
+      "start_y": 3
+    }
+  ],
+  "regiments": [
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 55,
+      "start_y": 0,
+      "formation_files": 5,
+      "swords": 0,
+      "archers": 10,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 49,
+      "start_y": 1,
+      "formation_files": 6,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 16,
+      "mounted": 0,
+      "infantry_profile": "human_halberds"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 15,
+      "start_y": -1,
+      "formation_files": 9,
+      "swords": 0,
+      "archers": 30,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 7,
+      "start_y": -1,
+      "formation_files": 7,
+      "swords": 18,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "berserker_dual_swords"
+    },
+    {
+      "type": "Platform",
+      "enabled": true,
+      "group": 3,
+      "start_x": -9,
+      "start_y": 0,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "platform": "catapult",
+      "platform_count": 3
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": -45,
+      "start_y": 0,
+      "formation_files": 8,
+      "swords": 24,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "human_veteran_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 79,
+      "start_y": 0,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 38,
+      "mounted": 0,
+      "infantry_profile": "undead_spears"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 2,
+      "start_x": 90,
+      "start_y": -3,
+      "formation_files": 8,
+      "swords": 42,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_veteran_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 91,
+      "start_y": -22,
+      "formation_files": 7,
+      "swords": 37,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 1,
+      "start_x": 109,
+      "start_y": -16,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 30,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_archers"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 88,
+      "start_y": 21,
+      "formation_files": 7,
+      "swords": 38,
+      "archers": 0,
+      "spearmen": 0,
+      "mounted": 0,
+      "infantry_profile": "undead_swords"
+    },
+    {
+      "type": "Infantry",
+      "enabled": true,
+      "group": 3,
+      "start_x": 107,
+      "start_y": 17,
+      "formation_files": 7,
+      "swords": 0,
+      "archers": 0,
+      "spearmen": 38,
+      "mounted": 0,
+      "infantry_profile": "undead_veteran_spears"
+    }
+  ]
+}

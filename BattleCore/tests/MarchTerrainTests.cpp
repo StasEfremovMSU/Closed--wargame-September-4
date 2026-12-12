@@ -685,6 +685,58 @@ TEST_CASE("integration.enemy_staff_assigns_crossing_and_free_deployment_points_o
         CHECK(regiment.pose.position.x < -MarchRiverHalfWidth);
     }
 }
+TEST_CASE("integration.poltava_has_distinct_longitudinal_and_transverse_redoubt_lines") {
+    using namespace battle;
+    const auto areas = MarchTerrainAreas(MarchTerrain::Poltava, {765, 495});
+    std::vector<const Obstacle *> transverse, longitudinal;
+    for (const auto &area : areas)
+        if (area.feature == TerrainFeature::RedoubtInterior)
+            (area.min_y < 0.f && area.max_y > 0.f ? longitudinal : transverse).push_back(&area);
+    REQUIRE(transverse.size() == 6);
+    REQUIRE(longitudinal.size() == 4);
+    for (const auto *work : transverse) {
+        CHECK(work->min_x == doctest::Approx(transverse.front()->min_x));
+        CHECK(work->max_x == doctest::Approx(transverse.front()->max_x));
+    }
+    for (const auto *work : longitudinal)
+        CHECK(work->max_x < transverse.front()->min_x);
+    CHECK(std::ranges::count_if(transverse, [](const auto *work) { return work->min_y > 0.f; }) == 3);
+}
+TEST_CASE("integration.poltava_leaves_passages_through_the_redoubts_and_open_rear_entrances") {
+    using namespace battle;
+    const MarchField field{765, 495};
+    const auto areas = MarchTerrainAreas(MarchTerrain::Poltava, field);
+    const auto obstacles = MarchObstacles(MarchTerrain::Poltava, field);
+    const GridNavigationService grid(obstacles, 3.f, 256, 166, {-382.5f,-247.5f,0});
+    const auto infantry = Footprint({17, 1.1f, .25f}, 300);
+    const auto swedish_line = Footprint({20, 1.1f, .25f}, 300);
+    for (const float gap : {-103.5f, -52.5f, 1.5f, 52.5f, 103.5f})
+        CHECK(grid.CanTraverse({{85.5f,gap,0},0.f}, {{157.5f,gap,0},0.f}, swedish_line));
+    for (const float lane : {-78.f, 78.f}) {
+        const Pose station{{120.f,lane,0},Pi};
+        const auto *work = RedoubtInteriorAt(areas, station.position);
+        REQUIRE(work);
+        const Pose rear{{160.f,lane,0},Pi};
+        CHECK(grid.CanTraverse(rear, station, infantry));
+        CHECK(grid.CanTraverse(station, rear, infantry));
+        CHECK_FALSE(grid.CanTraverse({{86.f,lane,0},Pi}, station, infantry));
+    }
+}
+TEST_CASE("integration.poltava_guns_can_fire_from_inside_two_separate_redoubts") {
+    using namespace battle;
+    const auto areas = MarchTerrainAreas(MarchTerrain::Poltava, {765, 495});
+    const auto *north = RedoubtInteriorAt(areas, {113.f,-26.f,0});
+    const auto *south = RedoubtInteriorAt(areas, {113.f,26.f,0});
+    REQUIRE(north);
+    REQUIRE(south);
+    CHECK(north != south);
+    for (const float lane : {-26.f, 26.f}) {
+        const Vec3 gun{113.f,lane,0}, approach{20.f,lane,0};
+        const auto shot = EvaluateTerrainShot(gun, approach, areas);
+        CHECK_FALSE(shot.blocked);
+        CHECK(EvaluateTerrainShot(approach, gun, areas).shooting_modifier < 0);
+    }
+}
 TEST_CASE("integration.historical_relief_and_navigation_follow_the_map") {
     const MarchField waterloo_field{560, 380};
     const auto waterloo = MarchHill(MarchTerrain::Waterloo, waterloo_field);
@@ -715,10 +767,6 @@ TEST_CASE("integration.historical_relief_and_navigation_follow_the_map") {
     CHECK(pavia.PreviewWaypoint(regiment.id, {12.f, 0.f, 0.f}));
     regiment.pose.position = {34.f, 29.f, 0.f};
     CHECK_FALSE(MarchStartWalkable(regiment, MarchTerrain::Pavia, true, wall_field));
-    const auto poltava = MarchTerrainAreas(MarchTerrain::Poltava, {540, 350});
-    CHECK(std::ranges::count(poltava, TerrainFeature::RedoubtInterior, &Obstacle::feature) == 6);
-    CHECK(std::ranges::count(MarchObstacles(MarchTerrain::Poltava, {540, 350}),
-                             TerrainFeature::RedoubtBank, &Obstacle::feature) == 12);
     const auto agincourt = MarchTerrainAreas(MarchTerrain::Agincourt, {500, 300});
     CHECK(std::ranges::count(agincourt, TerrainFeature::Forest, &Obstacle::feature) == 6);
     CHECK(TerrainSpeedMultiplier({-20.f, 0.f, 0.f}, {20.f, 0.f, 0.f}, agincourt, UnitTroop::Mounted, 7.f) < 1.f);

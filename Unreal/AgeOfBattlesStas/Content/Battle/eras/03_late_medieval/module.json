@@ -636,6 +636,21 @@
       "projectile_speed_mps": 20,
       "base_accuracy": 0.8,
       "cavalry_class": "heavy"
+    },
+    "early_bombard": {
+      "name": "Лагерная бомбарда",
+      "health": 43,
+      "speed": 0.55,
+      "armour": 0.65,
+      "damage": 7.4,
+      "range": 65,
+      "cooldown_ticks": 310,
+      "windup_ticks": 14,
+      "projectile_speed_mps": 61,
+      "base_accuracy": 0.52,
+      "description": "Раннее орудие с медленной перезарядкой и ограниченным боезапасом. При Кастийоне расчёты прикрывают подход к валу.",
+      "platform": "field_gun",
+      "ammunition": 8
     }
   },
   "factions": [
@@ -669,6 +684,9 @@
       },
       "mounted_variants": {
         "light": "french_mounted_sergeants"
+      },
+      "platforms": {
+        "field_gun": "early_bombard"
       }
     },
     {

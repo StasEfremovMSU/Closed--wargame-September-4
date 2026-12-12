@@ -15,19 +15,14 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
     {
         const auto Fire = BuildRegimentFantasyCreature(C::FireDragon, bProxy);
         const auto Ice = BuildRegimentFantasyCreature(C::IceDragon, bProxy);
-        TestEqual(TEXT("Elemental dragons share the same parts"), Fire.Parts.Num(), Ice.Parts.Num());
-        int32 Wings = 0;
-        int32 PaletteChanges = 0;
-        for (int32 I = 0; I < FMath::Min(Fire.Parts.Num(), Ice.Parts.Num()); ++I)
+        TestTrue(TEXT("The ice dragon carries its own crown and ice growths"), Ice.Parts.Num() > Fire.Parts.Num());
+        for (const auto* Dragon : {&Fire, &Ice})
         {
-            const auto& A = Fire.Parts[I];
-            const auto& B = Ice.Parts[I];
-            TestTrue(TEXT("Dragon primitive and placement match"), A.Primitive == B.Primitive && A.Transform.Equals(B.Transform));
-            Wings += A.Primitive == P::BatMembrane;
-            PaletteChanges += A.Material != B.Material;
+            int32 Wings = 0;
+            for (const auto& Piece : Dragon->Parts)
+                Wings += Piece.Primitive == P::BatMembrane;
+            TestEqual(TEXT("Two scalloped membranes span each dragon"), Wings, 2);
         }
-        TestEqual(TEXT("Two scalloped membranes span the dragon"), Wings, 2);
-        TestTrue(TEXT("The elemental palettes cover most visible pieces"), PaletteChanges > Fire.Parts.Num() / 2);
         TestTrue(TEXT("Both wings project beyond the body"), Fire.Bounds.GetSize().Y > 1120.);
         const auto Lizard = BuildRegimentFantasyCreature(C::OrcSiegeLizard, bProxy);
         TestTrue(TEXT("Siege lizard releases from aft tail cradle"), RegimentFantasyCreatureMuzzle(C::OrcSiegeLizard).X < -160.);
@@ -72,6 +67,23 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
     const auto Fore = RegimentCreatureSection(C::OrcSiegeLizard, Part::LeftForeleg);
     const auto Hind = RegimentCreatureSection(C::OrcSiegeLizard, Part::LeftHindleg);
     TestTrue(TEXT("The lizard balances on its hind feet"), Fore.Bounds.Min.Z > 60. && Hind.Bounds.Min.Z < 8.);
+    const auto LizardHead = RegimentCreatureSection(C::OrcSiegeLizard, Part::Head);
+    const auto LizardJaw = RegimentCreatureSection(C::OrcSiegeLizard, Part::Jaw);
+    TestTrue(TEXT("A siege lizard has separate articulated skull and lower jaw sections"),
+        LizardHead.Parts.Num() > 8 && LizardJaw.Parts.Num() >= 5);
+    FRegimentCreatureMotion LizardStrike;
+    LizardStrike.StrikePhase = .36;
+    TestTrue(TEXT("The siege lizard opens its lower jaw independently before a bite"),
+        !RegimentCreaturePartPose(C::OrcSiegeLizard, Part::Head, LizardStrike).GetRotation().Equals(
+            RegimentCreaturePartPose(C::OrcSiegeLizard, Part::Jaw, LizardStrike).GetRotation(), .05));
+    const auto IceWingRoot = RegimentCreaturePartPose(C::IceDragon, Part::RightWing, {.Phase = 2., .Flight = 1.});
+    const auto IceWingTip = RegimentCreaturePartPose(C::IceDragon, Part::RightWingTip, {.Phase = 2., .Flight = 1.});
+    TestTrue(TEXT("The ice dragon's continuous membrane follows its shoulder without splitting"), IceWingRoot.Equals(IceWingTip));
+    auto IceCruise = FRegimentCreatureMotion{.Phase = 1., .Flight = 1., .HighFlight = 1.};
+    const auto Gliding = RegimentCreaturePartPose(C::IceDragon, Part::RightWing, IceCruise);
+    IceCruise.HighFlight = 0.;
+    TestFalse(TEXT("High-altitude flight gives the ice dragon a distinct glide"),
+        Gliding.Equals(RegimentCreaturePartPose(C::IceDragon, Part::RightWing, IceCruise), .01));
     FRegimentCreatureMotion Ground;
     Ground.Phase = .9;
     Ground.Walk = 1.;
@@ -85,6 +97,40 @@ bool FRegimentFantasyCreatureGeometryTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Airborne wings beat"), AirWing.Equals(RegimentCreaturePartPose(C::FireDragon, Part::RightWing, Flying)));
     Flying.StrikePhase = .5;
     TestFalse(TEXT("A melee strike drives the head"), RegimentCreaturePartPose(C::FireDragon, Part::Head, Flying).Equals(FTransform::Identity));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentIceDragonGroundContactTest, "RegimentBattle.Presentation.IceDragonGroundContact",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentIceDragonGroundContactTest::RunTest(const FString&)
+{
+    constexpr auto Frost = ERegimentFantasyCreature::IceDragon;
+    using Part = ERegimentCreaturePart;
+    const auto CheckFoot = [&](Part Section, FVector Heel, FVector Toe)
+    {
+        double GroundClearance = 0.;
+        double SwingClearance = 0.;
+        for (int32 Sample = 0; Sample < 32; ++Sample)
+        {
+            FRegimentCreatureMotion Motion{.Phase = Sample * (2. * UE_DOUBLE_PI / 32.), .Walk = 1.};
+            const auto Ground = RegimentCreaturePartPose(Frost, Section, Motion);
+            const double Height = FMath::Min(Ground.TransformPosition(Heel).Z, Ground.TransformPosition(Toe).Z);
+            GroundClearance = FMath::Min(GroundClearance, Height);
+            SwingClearance = FMath::Max(SwingClearance, Height);
+            Motion.Flight = .001;
+            const auto Transition = RegimentCreaturePartPose(Frost, Section, Motion);
+            TestTrue(TEXT("A claw blends continuously out of the grounded pose when taking off"),
+                FVector::Dist(Ground.TransformPosition(Toe), Transition.TransformPosition(Toe)) < 2.);
+        }
+        TestTrue(FString::Printf(TEXT("Authored claw %d clears the ground throughout a stride (lowest %.1f cm)"),
+            int32(Section), GroundClearance), GroundClearance > -1.);
+        TestTrue(TEXT("The moving claw lifts visibly during its return swing"), SwingClearance > 6.);
+    };
+    CheckFoot(Part::RightForeleg, FVector(132, 92, 0), FVector(240.2, 110, 0));
+    CheckFoot(Part::LeftForeleg, FVector(132, -92, 0), FVector(240.2, -110, 0));
+    CheckFoot(Part::RightHindleg, FVector(-165, 94, 0), FVector(-55, 111, 0));
+    CheckFoot(Part::LeftHindleg, FVector(-165, -94, 0), FVector(-55, -111, 0));
     return true;
 }
 
@@ -188,6 +234,81 @@ bool FRegimentDragonFlightPoseTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The landing pose blends into the grounded pose"),
         FVector::Dist(RegimentCreaturePartPose(C::FireDragon, Part::RightForeleg, Motion).TransformPosition(Claw),
             RegimentCreaturePartPose(C::FireDragon, Part::RightForeleg, Ground).TransformPosition(Claw)) < 3.);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCinderCrownAuthoredPoseTest, "RegimentBattle.Presentation.CinderCrownAuthoredPose",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FCinderCrownAuthoredPoseTest::RunTest(const FString& Parameters)
+{
+    constexpr auto Cinder = ERegimentFantasyCreature::FireDragon;
+    using Part = ERegimentCreaturePart;
+
+    // Points from the sculpt's upper wing fingers, membrane seam and foreclaw.
+    const FVector RightFinger(-240., 469., 532.);
+    const FVector Seam(10., 240., 628.);
+    const FVector Claw(138., 82., 16.);
+    FRegimentCreatureMotion Motion;
+    const auto Ground = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+    const auto Stand = RegimentCreaturePartPose(Cinder, Part::RightForeleg, Motion);
+    const auto Muzzle = RegimentCreatureLaunchAt(Cinder, Motion);
+    TestTrue(TEXT("The launch origin meets the opening between Cinder's jaws"),
+        Muzzle.X > 428. && Muzzle.X < 438. && Muzzle.Z > 456. && Muzzle.Z < 470.);
+
+    Motion.Phase = 5.2;
+    const auto IdleWing = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+    const auto IdleHead = RegimentCreaturePartPose(Cinder, Part::Head, Motion);
+    const auto IdleTail = RegimentCreaturePartPose(Cinder, Part::TailTip, Motion);
+    TestTrue(TEXT("The idle clip shifts the wings, head and tail"),
+        !Ground.Equals(IdleWing) && !IdleHead.Equals(FTransform::Identity) && !IdleTail.Equals(FTransform::Identity));
+    Motion.Walk = 1.;
+    const auto Walk = RegimentCreaturePartPose(Cinder, Part::RightForeleg, Motion);
+    TestTrue(TEXT("The front foot takes a step without digging into the floor"),
+        FMath::Abs(Walk.TransformPosition(Claw).X - Stand.TransformPosition(Claw).X) > 25. &&
+            Walk.TransformPosition(Claw).Z >= Stand.TransformPosition(Claw).Z - 3.);
+
+    Motion.Phase = 0.;
+    Motion.Walk = 0.;
+    Motion.Flight = 1.;
+    const auto Cruise = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+    TestTrue(TEXT("Flight lowers Cinder's raised rest wing and opens its span"),
+        Cruise.TransformPosition(RightFinger).Y > Ground.TransformPosition(RightFinger).Y + 25. &&
+            Cruise.TransformPosition(RightFinger).Z < Ground.TransformPosition(RightFinger).Z - 160.);
+
+    double LowMin = 10000.;
+    double LowMax = -10000.;
+    double HighMin = 10000.;
+    double HighMax = -10000.;
+    for (int32 Sample = 0; Sample <= 24; ++Sample)
+    {
+        Motion.Phase = Sample * (42. / 24. * 5.2 / 24.);
+        Motion.HighFlight = 0.;
+        const auto LowRoot = RegimentCreaturePartPose(Cinder, Part::RightWing, Motion);
+        const auto LowTip = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+        TestTrue(TEXT("Both edges of Cinder's continuous membrane move together"),
+            LowRoot.Equals(LowTip, .001) && LowRoot.TransformPosition(Seam).Equals(LowTip.TransformPosition(Seam), .1));
+        const double LowHeight = LowTip.TransformPosition(RightFinger).Z;
+        LowMin = FMath::Min(LowMin, LowHeight);
+        LowMax = FMath::Max(LowMax, LowHeight);
+
+        Motion.HighFlight = 1.;
+        const auto HighTip = RegimentCreaturePartPose(Cinder, Part::RightWingTip, Motion);
+        const double HighHeight = HighTip.TransformPosition(RightFinger).Z;
+        HighMin = FMath::Min(HighMin, HighHeight);
+        HighMax = FMath::Max(HighMax, HighHeight);
+    }
+    TestTrue(TEXT("High cruise carries a longer glide while low cruise uses a full wingbeat"),
+        HighMax - HighMin + 45. < LowMax - LowMin);
+
+    Motion.Phase = 0.;
+    Motion.Flight = .42;
+    Motion.HighFlight = 0.;
+    Motion.Climb = 1.;
+    const auto Takeoff = RegimentCreaturePartPose(Cinder, Part::Body, Motion).Rotator();
+    Motion.Climb = -1.;
+    const auto Landing = RegimentCreaturePartPose(Cinder, Part::Body, Motion).Rotator();
+    TestTrue(TEXT("A low takeoff lifts the chest and a landing pitches it forward"),
+        Takeoff.Pitch > 5. && Landing.Pitch < -4.);
     return true;
 }
 #endif
