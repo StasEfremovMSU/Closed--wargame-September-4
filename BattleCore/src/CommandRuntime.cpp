@@ -270,8 +270,7 @@ bool StaffSignalReady(const World &world, const CommandNode &sender, const Comma
 }
 
 
-// Protect a player's delegated scope, including direct orders and pending dispatches.
-bool ForkPlayerAuthority(const World &world, const CommandState &state, const CommandNode &node) {
+bool OwnPlayerAuthority(const World &world, const CommandState &state, const CommandNode &node) {
     if (world.controlled) {
         const auto officer = std::lower_bound(world.officers.begin(), world.officers.end(), node.commander,
             [](const auto &record, OfficerId id) { return record.id < id; });
@@ -306,10 +305,25 @@ bool ForkPlayerAuthority(const World &world, const CommandState &state, const Co
                 return order.recipient == regiment->id && order.player_direct && order.status == OrderStatus::Pending;
             });
     }
+    return false;
+}
+
+// A higher command's intervention may reach any of its descendants.
+bool PlayerAuthorityInSubtree(const World &world, const CommandState &state, const CommandNode &node) {
+    if (OwnPlayerAuthority(world, state, node))
+        return true;
     for (const auto id : node.children)
-        if (const auto *child = FindNode(state.hierarchy, id); child && ForkPlayerAuthority(world, state, *child))
+        if (const auto *child = FindNode(state.hierarchy, id); child && PlayerAuthorityInSubtree(world, state, *child))
             return true;
     return false;
+}
+
+bool ForkPlayerAuthority(const World &world, const CommandState &state, const CommandNode &node) {
+    for (auto *parent = FindNode(state.hierarchy, node.parent); parent;
+         parent = FindNode(state.hierarchy, parent->parent))
+        if (OwnPlayerAuthority(world, state, *parent))
+            return true;
+    return PlayerAuthorityInSubtree(world, state, node);
 }
 
 class ForkGroupEvaluator final : public ITacticalEvaluator {

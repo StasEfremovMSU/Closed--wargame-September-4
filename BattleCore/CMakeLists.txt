@@ -131,5 +131,8 @@ if(BUILD_TESTING)
  endforeach()
 endif()
 if(BUILD_TESTING AND TARGET battle_cli)
+ add_test(NAME battle.command_forks_cli COMMAND ${CMAKE_COMMAND}
+          "-DCLI=$<TARGET_FILE:battle_cli>" "-DBINARY=${CMAKE_CURRENT_BINARY_DIR}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CommandForksCli.cmake")
  add_test(NAME battle.cli COMMAND ${CMAKE_COMMAND} "-DCLI=$<TARGET_FILE:battle_cli>" "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures" "-DBINARY=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CliRejected.cmake")
 endif()

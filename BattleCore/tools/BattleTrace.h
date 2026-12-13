@@ -43,5 +43,31 @@ class BattleTraceWriter {
     Tick tick_{}, sample_tick_{};
 };
 
+struct BattleTraceFrame {
+    Tick tick{}; // Post-step tick, or current tick for the end marker.
+    std::vector<CommandEnvelope> commands;
+    std::vector<Order> host_orders;
+    std::optional<BattleTraceOutcome> mission_result;
+    std::optional<uint64_t> hash;
+    size_t stalls{};
+    bool end{};
+};
+
+struct BattleTracePrefix {
+    World world;
+    BattleTraceConfig config;
+    BattleTraceSummary summary;
+    Tick start_tick{}, verified_tick{};
+    std::vector<BattleTraceFrame> continuation;
+};
+
+// A v3 field recording with a recorded navigation grid is required for forks.
+// Continuation input is read through the given tick and left unapplied.
+Result<BattleTracePrefix> LoadBattleTracePrefix(const std::filesystem::path &directory,
+                                                Tick at_tick, Tick through);
+Result<bool> AdvanceBattleTraceFrame(World &, const BattleTraceFrame &,
+                                     const SimulationOptions &, const NavigationService &,
+                                     bool verify_hash);
+
 Result<BattleTraceSummary> ReplayBattleTrace(const std::filesystem::path &directory);
 } // namespace battle::io

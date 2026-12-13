@@ -1,0 +1,10 @@
+if(NOT DEFINED CLI OR NOT DEFINED BINARY)
+ message(FATAL_ERROR "CLI and BINARY are required")
+endif()
+string(RANDOM LENGTH 12 ALPHABET abcdef0123456789 suffix)
+set(out "${BINARY}/command-forks-negative-${suffix}")
+execute_process(COMMAND "${CLI}" command-forks --trace "${out}/missing" --out "${out}" --at-tick 20 --horizon 100
+ RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 10)
+if(NOT result STREQUAL "2" OR NOT error MATCHES "start.json" OR EXISTS "${out}")
+ message(FATAL_ERROR "command-forks should attempt to validate the input trace before writing output (${result}: ${error})")
+endif()

@@ -1,5 +1,6 @@
 #include "BattleTrace.h"
 #include "Benchmark.h"
+#include "CommandForks.h"
 #include "JsonBindings.h"
 #include "LegacyImport.h"
 #include "ReplayIo.h"
@@ -74,8 +75,11 @@ nlohmann::json SurveyLayout(MarchTerrain terrain, MarchField field) {
 int main(int argc, char **argv) {
     try {
         if (argc < 2) {
-            std::cout << "battle_cli import-legacy|run|replay|trace-replay|survey-layout; --scenario FILE --ticks N --seed N "
-                         "--out DIR\n";
+            std::cout << "battle_cli import-legacy|run|replay|trace-replay|command-forks|survey-layout; --scenario FILE --ticks N --seed N "
+                         "--out DIR\n"
+                         "battle_cli command-forks --trace DIR --out DIR --at-tick T --horizon H "
+                         "[--scan-width W] [--max-pairs N] [--level army|part|group|regiment] "
+                         "[--scenario-label NAME]\n";
             return 2;
         }
         std::string mode = argv[1];
@@ -107,6 +111,24 @@ int main(int argc, char **argv) {
         if (args.contains("--resume") && args.contains("--replay-out"))
             throw std::invalid_argument("--resume with --replay-out is unsupported; continue using "
                                         "snapshots or replay the original command log");
+        if (mode == "command-forks") {
+            io::CommandForkOptions options;
+            options.at_tick = Counter(required("--at-tick"));
+            options.horizon = Counter(required("--horizon"), 4096);
+            if (args.contains("--scan-width"))
+                options.scan_width = Counter(args.at("--scan-width"), 2048);
+            if (args.contains("--max-pairs"))
+                options.max_pairs = size_t(Counter(args.at("--max-pairs"), 64));
+            if (args.contains("--scenario-label"))
+                options.scenario_label = args.at("--scenario-label");
+            if (args.contains("--level"))
+                options.level = args.at("--level");
+            const auto result = io::CollectCommandForks(required("--trace"), required("--out"), options);
+            if (!Report(result))
+                return 2;
+            std::cout << "pairs=" << result.value << '\n';
+            return 0;
+        }
         if (mode == "trace-replay") {
             const auto replay = io::ReplayBattleTrace(required("--trace"));
             if (!Report(replay))
