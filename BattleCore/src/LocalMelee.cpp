@@ -9,6 +9,7 @@
 #include "ArmyStaff.h"
 #include "MagicRules.h"
 #include "FieldCombat.h"
+#include "FlightRules.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "battle/Officers.h"
@@ -18,6 +19,13 @@ namespace battle {
 namespace {
 constexpr float PlatformMeleeMargin = .25f;
 constexpr float PlatformContactMargin = .5f;
+
+bool HighFlightPair(const UnitState &a, const RegimentState *a_regiment, float a_height,
+                    const UnitState &b, const RegimentState *b_regiment, float b_height) {
+    return (!a_regiment || a_regiment != b_regiment) &&
+           InHighAirspace(a.time_skiff || (a_regiment && a_regiment->flight_capable), a_height) &&
+           InHighAirspace(b.time_skiff || (b_regiment && b_regiment->flight_capable), b_height);
+}
 
 bool HasLargeMeleeBody(const UnitState &unit) {
     return unit.platform != BattlePlatform::None || unit.dragon_body_wound_limit;
@@ -650,7 +658,8 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
         const bool flying = (our_regiment && our_regiment->flight_capable) ||
                             (their_regiment && their_regiment->flight_capable);
         const float elevation_gap = std::abs(from.z - start_[j].z);
-        if ((world_.scenario.fortress && elevation_gap > 1.8f) || (flying && elevation_gap > 2.5f))
+        if ((world_.scenario.fortress && elevation_gap > 1.8f) || (flying && elevation_gap > 2.5f) ||
+            HighFlightPair(u, our_regiment, from.z, other, their_regiment, start_[j].z))
             continue;
         if (regiment && regiment->panic && Team(other) == regiment->team &&
             other.control != ControlMode::PlayerControlled && other.platform == BattlePlatform::None) {
@@ -902,8 +911,9 @@ bool LocalMelee::ClearStrike(const UnitState &u, const UnitState &target,
         return false;
     const auto *our_regiment = Regiment(u);
     const auto *their_regiment = Regiment(target);
-    if (((our_regiment && our_regiment->flight_capable) || (their_regiment && their_regiment->flight_capable)) &&
-        std::abs(u.pose.position.z - target.pose.position.z) > 2.5f)
+    if (HighFlightPair(u, our_regiment, u.pose.position.z, target, their_regiment, target.pose.position.z) ||
+        (((our_regiment && our_regiment->flight_capable) || (their_regiment && their_regiment->flight_capable)) &&
+         std::abs(u.pose.position.z - target.pose.position.z) > 2.5f))
         return false;
     const bool on_deck = world_.scenario.fortress &&
         FortressDeckMeleePath(world_, u.pose.position, target.pose.position);

@@ -3,6 +3,7 @@
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "HistoricalTerrainProfiles.h"
+#include "FlightRules.h"
 #include "LocalMelee.h"
 #include "TerrainSpeed.h"
 
@@ -392,6 +393,10 @@ bool FlightClearsTerrain(float height, const Obstacle &area, const World &world,
 }
 
 bool FlightSeparates(const RegimentState &a, const RegimentState &b) {
+    // High formations pass in separate air lanes while their logical height remains legal.
+    if (InHighAirspace(a.flight_capable, a.pose.position.z) &&
+        InHighAirspace(b.flight_capable, b.pose.position.z))
+        return true;
     return (a.flight_capable || b.flight_capable) &&
            std::abs(a.pose.position.z - b.pose.position.z) > 2.5f;
 }
