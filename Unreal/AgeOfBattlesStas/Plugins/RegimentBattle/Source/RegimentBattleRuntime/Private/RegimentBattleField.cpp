@@ -568,6 +568,7 @@ double AdvanceVisualFacing(double Current, double Desired, double Seconds, doubl
 struct FUnitView : FFigureComponents
 {
     FMassEntityHandle Entity;
+    int32 PresentationRoot = INDEX_NONE;
     battle::Pose LastMassPose{};
     battle::Pose PreviousVisualPose{};
     double PreviousVisualFacing = 0.;
@@ -643,19 +644,26 @@ struct FOfficerFigureMotion
         bSampled = true;
     }
 
+    FTransform PresentedBody(double Alpha) const
+    {
+        FTransform Pose;
+        Pose.Blend(PreviousBody, Body, Alpha);
+        return Pose;
+    }
+
     void Present(FUnitView& View, double Alpha) const
     {
         if (!bSampled)
             return;
-        FTransform Pose;
         if (auto* Figure = View.Figure.Get())
         {
-            Pose.Blend(PreviousBody, Body, Alpha);
+            const FTransform Pose = PresentedBody(Alpha);
             if (!Pose.Equals(Figure->GetComponentTransform()))
                 Figure->SetWorldTransform(Pose);
         }
         if (auto* Horse = View.Mount.Get())
         {
+            FTransform Pose;
             Pose.Blend(PreviousMount, Mount, Alpha);
             if (!Pose.Equals(Horse->GetComponentTransform()))
                 Horse->SetWorldTransform(Pose);
@@ -1020,6 +1028,8 @@ FPresentationCamera PlayerPresentationCamera(const APlayerController* Controller
     return Camera;
 }
 
+constexpr double MaxVisualBlendTravelCm = 500.;
+
 // All parts of one soldier share the same rigid delta, including separate
 // instance batches for clothing. Indices are rebuilt after each visibility pass.
 struct FVisualRoot
@@ -1027,6 +1037,7 @@ struct FVisualRoot
     FTransform Start;
     FTransform End;
     FTransform Delta;
+    battle::UnitId Unit;
     void Evaluate(double Alpha)
     {
         if (Alpha >= 1.)
@@ -1078,6 +1089,7 @@ struct FVisualFrame
     TArray<FBody> Bodies;
     TArray<TSharedPtr<FVisualInstances>> Batches;
     double Alpha = 1.;
+    uint64 Revision = 0;
 
     void Begin(double Phase, bool bCameraOnly)
     {
@@ -1092,11 +1104,12 @@ struct FVisualFrame
         Bodies.Reset();
         Roots.Reset();
         Alpha = Phase;
+        ++Revision;
     }
 
-    int32 AddRoot(const FTransform& Start, const FTransform& End)
+    int32 AddRoot(const FTransform& Start, const FTransform& End, battle::UnitId Unit = {})
     {
-        const int32 Index = Roots.Add(FVisualRoot{Start, End, FTransform::Identity});
+        const int32 Index = Roots.Add(FVisualRoot{Start, End, FTransform::Identity, Unit});
         Roots[Index].Evaluate(Alpha);
         return Index;
     }
@@ -1113,6 +1126,7 @@ struct FVisualFrame
         if (Phase == Alpha)
             return;
         Alpha = Phase;
+        ++Revision;
         for (auto& Root : Roots)
             Root.Evaluate(Alpha);
         for (const auto& Body : Bodies)
@@ -2288,6 +2302,20 @@ struct FRegimentBattleSession
     FRegimentSmokePresentation Smoke;
     TArray<FRegimentFieldLine> FieldLines;
     TArray<FRegimentFieldCard> FieldCards;
+    struct FFormationAnchor
+    {
+        FVector Ground;
+        FVector Previous;
+        FVector Current;
+    };
+    TMap<uint64, FFormationAnchor> FormationAnchors;
+    struct FCardCaster
+    {
+        battle::UnitId Unit;
+        int32 Living = 0;
+    };
+    TMap<uint64, FCardCaster> FieldCardCasters;
+    TOptional<uint64> FieldCardPresentation;
     TOptional<battle::Tick> SpellStatusTick;
     TArray<RegimentSpellStatuses::FTarget> SpellStatusTargets;
     TArray<FRegimentSpellStatus> SpellStatuses;
@@ -2706,6 +2734,79 @@ struct FRegimentBattleSession
     FVector VisualUnitLocation(const battle::UnitState& Unit, const FVector& Origin) const
     {
         return WorldLocation(Unit.pose.position, Origin) + FVector(0., 0., AirClearanceCm(Unit));
+    }
+
+    FVector PresentedUnitLocation(const battle::UnitState& Unit, const FVector& Origin) const
+    {
+        if (const auto* View = Units.Find(Unit.id.value); View && VisualFrame.Roots.IsValidIndex(View->PresentationRoot))
+        {
+            const auto& Root = VisualFrame.Roots[View->PresentationRoot];
+            if (Root.Unit == Unit.id)
+                return Root.Delta.TransformPosition(Root.End.GetLocation());
+        }
+        const FVector Footing = VisualUnitLocation(Unit, Origin);
+        if (const auto* Motion = OfficerMotion.Find(Unit.id.value); Motion && Motion->bSampled)
+            return Footing + Motion->PresentedBody(VisualAlpha()).GetLocation() - Motion->Body.GetLocation();
+        return Footing;
+    }
+
+    void CaptureFormationAnchors(const FVector& Origin, bool bInterpolate)
+    {
+        for (const auto& Regiment : Simulation.regiments)
+        {
+            if (Regiment.team != 0 || Regiment.wall_detachment)
+                continue;
+            if (Regiment.units.size() <= 1)
+            {
+                FormationAnchors.Remove(Regiment.id.value);
+                continue;
+            }
+            const FVector Ground = WorldLocation(Regiment.pose.position, Origin);
+            const auto* Leader = battle::FindUnit(Simulation, Regiment.units.front());
+            const double Clearance = Leader ? AirClearanceCm(*Leader) : 0.;
+            const FVector Current = Ground + FVector(0., 0., Clearance);
+            const auto* Old = FormationAnchors.Find(Regiment.id.value);
+            const FVector Previous = bInterpolate && Old &&
+                FVector::DistSquared(Old->Ground, Ground) <= FMath::Square(MaxVisualBlendTravelCm) ? Old->Current : Current;
+            FormationAnchors.Add(Regiment.id.value, FFormationAnchor{Ground, Previous, Current});
+        }
+    }
+
+    void PresentFieldCards(const FVector& Origin)
+    {
+        if (FieldCardPresentation == VisualFrame.Revision)
+            return;
+        FieldCardPresentation = VisualFrame.Revision;
+        // Text, orders and resources stay on the decision refresh cadence.
+        // Slate projects this world point for both the drawn card and its hit box.
+        for (auto& Card : FieldCards)
+        {
+            if (Card.bMagic)
+            {
+                const auto Caster = FieldCardCasters.FindRef(Card.Id);
+                const auto* Unit = battle::FindUnit(Simulation, Caster.Unit);
+                Card.Living = Unit && Unit->alive ? Caster.Living : 0;
+                if (Card.Living)
+                    Card.Location = PresentedUnitLocation(*Unit, Origin) + FVector(0., 0., 210.);
+                continue;
+            }
+            const auto* Regiment = battle::FindRegiment(Simulation, {Card.Id});
+            Card.Living = Regiment ? int32(Regiment->units.size()) : 0;
+            if (Card.Living == 1)
+            {
+                const auto* Unit = battle::FindUnit(Simulation, Regiment->units.front());
+                Card.Living = Unit && Unit->alive ? 1 : 0;
+                if (Card.Living)
+                    Card.Location = PresentedUnitLocation(*Unit, Origin) + FVector(0., 0., 330.);
+            }
+            else if (Card.Living > 1)
+            {
+                const auto* Anchor = FormationAnchors.Find(Card.Id);
+                const FVector Center = Anchor ? FMath::Lerp(Anchor->Previous, Anchor->Current, VisualFrame.Alpha)
+                    : WorldLocation(Regiment->pose.position, Origin);
+                Card.Location = Center + FVector(0., 0., 330.);
+            }
+        }
     }
 
     bool IsAnimatedWindup(const battle::MagicCastState& Cast) const
@@ -4984,6 +5085,157 @@ bool FRegimentVisualRootTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldCardPresentationTest, "RegimentBattle.Presentation.FieldCardAnchor",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFieldCardPresentationTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    auto* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    auto* CaptainAsset = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Captain.Mercenary_Captain"));
+    if (!TestNotNull(TEXT("Battlefield"), Field) || !TestNotNull(TEXT("Fixture mesh"), Sphere) ||
+        !TestNotNull(TEXT("Officer mesh"), CaptainAsset))
+        return false;
+    Field->StaffBlock = Sphere;
+    Field->CaptainMesh = CaptainAsset;
+
+    battle::World Simulation;
+    Simulation.tick = 10;
+    const auto Regiment = [&](uint64 Id, battle::Vec3 Position, std::vector<battle::UnitId> Units)
+    {
+        auto& Row = Simulation.regiments.emplace_back();
+        Row.id = {Id};
+        Row.pose.position = Position;
+        Row.units = std::move(Units);
+        Row.initial_count = Row.units.size();
+        Row.flight_capable = Id <= 2;
+    };
+    const auto Unit = [&](uint64 Id, uint64 RegimentId, battle::Vec3 Position)
+    {
+        auto& Row = Simulation.units.emplace_back();
+        Row.id = {Id};
+        Row.regiment = {RegimentId};
+        Row.pose.position = Position;
+        if (RegimentId <= 2)
+        {
+            Row.monster_kind = battle::MonsterKind::Dragon;
+            Row.dragon_body_wound_limit = RegimentId == 1 ? 4 : 3;
+            Row.ranged_weapon = battle::RangedWeapon::Arcane;
+            Row.ranged_attack = battle::WeaponSpec{};
+        }
+    };
+    Regiment(1, {10, 2, 8}, {{1}});
+    Regiment(2, {14, 2, 8}, {{2}});
+    Regiment(3, {3, 20, 0}, {{3}});
+    Regiment(4, {4, 30, 0}, {{4}, {5}});
+    Regiment(5, {4, 40, 0}, {{6}});
+    Unit(1, 1, {10, 2, 8});
+    Unit(2, 2, {14, 2, 8});
+    Unit(3, 3, {3, 20, 0});
+    Unit(4, 4, {4, 29, 0});
+    Unit(5, 4, {4, 31, 0});
+    Unit(6, 5, {4, 40, 0});
+    Simulation.officers.push_back({.id = {1}, .unit = {6}, .magic_school = battle::MagicSchool::Fire});
+
+    Field->Session.Reset(new FRegimentBattleSession(std::move(Simulation), false, {}, battle::MarchTerrain::OpenField));
+    auto& Session = *Field->Session;
+    Session.EraId = TEXT("magical_medieval");
+    Session.TrackOfficerMotion({6});
+    Session.HistoricalFigures.Init(ERegimentHistoricalFigure::None, int32(Session.Simulation.units.size()));
+    Session.DragonProfiles[0] = ERegimentFantasyCreature::FireDragon;
+    Session.DragonProfiles[1] = ERegimentFantasyCreature::IceDragon;
+    for (const auto Profile : {ERegimentFantasyCreature::FireDragon, ERegimentFantasyCreature::IceDragon})
+    {
+        auto& Mesh = Session.FantasyCreatures.Add(Profile);
+        Mesh.Mesh.Reset(Sphere);
+        Mesh.Sections[int32(ERegimentCreaturePart::Body)].Mesh.Reset(Sphere);
+    }
+
+    const auto Location = [&](uint64 Id)
+    {
+        const auto Cards = Field->GetRegimentCards();
+        const auto* Card = Cards.FindByPredicate([Id](const auto& Row) { return Row.Id == Id; });
+        return Card && Card->Living > 0 ? TOptional<FVector>(Card->Location) : TOptional<FVector>{};
+    };
+    const auto Check = [&](const TCHAR* Label, uint64 Id, const FVector& Expected)
+    {
+        const auto Point = Location(Id);
+        TestTrue(Label, Point && Point->Equals(Expected, .01));
+    };
+    const auto NextTick = [&]()
+    {
+        ++Session.Simulation.tick;
+        Session.AirClearance.Rebuild(Session.Simulation);
+        Session.Playback.ResetClock();
+        Session.Playback.AddTime(FRegimentBattlePlayback::StepSeconds * .25);
+        return Field->PresentFrame();
+    };
+    if (!TestTrue(TEXT("Render initial pose"), Field->PresentFrame()))
+        return false;
+    // Verify that presentation preserves a magic row's reported living count.
+    // Starting strength can differ from living strength in roster rows.
+    auto* Magic = Session.FieldCards.FindByPredicate([](const auto& Card) { return Card.bMagic; });
+    if (!TestNotNull(TEXT("Fixture magic card"), Magic))
+        return false;
+    Magic->Starting = 2;
+
+    for (auto& State : Session.Simulation.units)
+        State.pose.position.x += 2.f;
+    for (auto& State : Session.Simulation.regiments)
+        State.pose.position.x += 2.f;
+    // Keep the fire dragon's logical formation center behind the individual, as during direct control.
+    Session.Simulation.regiments[0].pose.position.x = 10;
+    if (!TestTrue(TEXT("Render moving unit roots"), NextTick()))
+        return false;
+    TestTrue(TEXT("The real figure pass generated interpolation roots"), Session.VisualFrame.Roots.Num() >= 5);
+    Check(TEXT("Fire marker tracks the individual flight root"), 1, FVector(1050, 200, 1130));
+    Check(TEXT("Ice marker includes rendered separation in high flight"), 2, FVector(1450, 200, 2010));
+    Check(TEXT("A fast ground unit advances inside the same simulation tick"), 3, FVector(350, 2000, 330));
+    Check(TEXT("The group marker stays over the interpolated formation center"), 4, FVector(450, 3000, 330));
+    Check(TEXT("The magic marker follows its unit"), 5, FVector(450, 4000, 210));
+    TestTrue(TEXT("The magic marker fixture uses rich officer motion"), Session.OfficerMotion.FindChecked(6).bSampled);
+    TestEqual(TEXT("Painting a magic marker preserves its reported strength"), Magic->Living, 1);
+
+    Session.Playback.AddTime(FRegimentBattlePlayback::StepSeconds * .5);
+    Session.VisualFrame.Present(Session.VisualAlpha());
+    Check(TEXT("The icon moves between rendered frames without a metadata refresh"), 1, FVector(1150, 200, 1130));
+    Check(TEXT("Ground marker shares the next render phase"), 3, FVector(450, 2000, 330));
+
+    Session.Playback.SetPaused(true);
+    if (!TestTrue(TEXT("Rebuild presentation without a new simulation tick"), Field->PresentFrame()))
+        return false;
+    Check(TEXT("Camera-only passes preserve a paused marker"), 4, FVector(550, 3000, 330));
+    Session.Playback.SetPaused(false);
+    if (!TestTrue(TEXT("Render a stopped tick"), NextTick()))
+        return false;
+    Check(TEXT("Stopping settles at the final footing immediately"), 3, FVector(500, 2000, 330));
+    Check(TEXT("Stopping settles the formation marker"), 4, FVector(600, 3000, 330));
+
+    Session.Simulation.units[1].alive = false;
+    Session.Simulation.regiments[1].units.clear();
+    if (!TestTrue(TEXT("Render a casualty before the next metadata refresh"), NextTick()))
+        return false;
+    TestFalse(TEXT("A dead dragon has no visible marker"), Location(2).IsSet());
+    Session.Simulation.units[0].pose.position = {18, 2, 1.5};
+    Session.Simulation.regiments[0].pose.position = {18, 2, 1.5};
+    if (!TestTrue(TEXT("Render a discontinuity into low flight"), NextTick()))
+        return false;
+    Check(TEXT("Low-flight marker snaps with its dragon after a teleport"), 1, FVector(1800, 200, 480));
+    Session.Simulation.units[0].pose.position.z = 0;
+    Session.Simulation.regiments[0].pose.position.z = 0;
+    if (!TestTrue(TEXT("Render the dragon landing"), NextTick()))
+        return false;
+    Check(TEXT("The marker follows the dragon through landing"), 1, FVector(1800, 200, 442.5));
+    Field->ClearBattle();
+    TestTrue(TEXT("Clearing the battle removes the marker anchors"), Field->GetRegimentCards().IsEmpty());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCinematicSpellDispatchTest, "RegimentBattle.Presentation.CinematicSpellDispatch",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -6704,7 +6956,7 @@ bool ARegimentBattleField::ProjectCommander(uint64 UnitId, FVector2D& Normalized
     const double LabelHeight = Session->CommandFigure(Unit->id) == ECommandFigure::General ? 320.0
                              : Unit->troop == battle::UnitTroop::Mounted ? 266.0 : 222.0;
     if (!Controller->ProjectWorldLocationToScreen(
-            Session->WorldLocation(Unit->pose.position, GetBattleOrigin()) + FVector(0, 0, LabelHeight), Projected))
+            Session->PresentedUnitLocation(*Unit, GetBattleOrigin()) + FVector(0, 0, LabelHeight), Projected))
         return false;
     Normalized = Projected / FVector2D(Width, Height);
     return Normalized.X > .04 && Normalized.X < .96 && Normalized.Y > .06 && Normalized.Y < .96;
@@ -7639,7 +7891,10 @@ TConstArrayView<FVector> ARegimentBattleField::GetArtillerySector() const
 
 TConstArrayView<FRegimentFieldCard> ARegimentBattleField::GetRegimentCards() const
 {
-    return Session ? TConstArrayView<FRegimentFieldCard>(Session->FieldCards) : TConstArrayView<FRegimentFieldCard>();
+    if (!Session)
+        return {};
+    Session->PresentFieldCards(GetBattleOrigin());
+    return Session->FieldCards;
 }
 
 FRegimentMagicCastResult ARegimentBattleField::GetMagicCastResult() const
@@ -7875,7 +8130,8 @@ void ARegimentBattleField::RefreshRegimentCards()
     auto& World = Session->Simulation;
     auto& Cards = Session->FieldCards;
     Cards.Reset();
-    const FVector Origin = GetBattleOrigin();
+    Session->FieldCardCasters.Reset();
+    Session->FieldCardPresentation.Reset();
     for (const auto& Regiment : World.regiments)
     {
         if (Regiment.team != 0 || Regiment.wall_detachment ||
@@ -7892,7 +8148,6 @@ void ARegimentBattleField::RefreshRegimentCards()
         Card.Starting = int32(Regiment.initial_count);
         Card.Morale = FMath::RoundToInt(100 * Regiment.morale);
         Card.Fatigue = FMath::RoundToInt(100 * Regiment.fatigue);
-        Card.Location = Session->WorldLocation(Regiment.pose.position, Origin) + FVector(0, 0, 330);
         Card.bDisordered = Regiment.disordered || Regiment.panic;
         Card.bContact = Regiment.melee_engaged;
         const auto Presentation = RegimentOfficerOrders::DescribeOrder(World, Regiment, {}, false);
@@ -7997,7 +8252,7 @@ void ARegimentBattleField::RefreshRegimentCards()
                                  : FText::AsCultureInvariant(UTF8_TO_TCHAR(Unit->name.c_str()));
         Card.Activity = bBrokenCircle ? LOCTEXT("BrokenCircle", "Кольцо разомкнуто")
             : bCircle ? LOCTEXT("BattleRosterMagicCircle", "Магический отряд") : MagicSchoolName(Officer.magic_school);
-        Card.Location = Session->WorldLocation(Unit->pose.position, Origin) + FVector(0, 0, 210);
+        Session->FieldCardCasters.Add(Card.Id, {Unit->id, Card.Living});
     }
     if (!Cards.ContainsByPredicate([&](const auto& Card) { return Card.Id == Session->OverviewRegiment; }))
     {
@@ -11737,6 +11992,7 @@ bool ARegimentBattleField::PresentFrame()
         if (Unit.alive)
             ++(bBlue ? BlueAlive : OrangeAlive);
         FUnitView& View = Session->Units.FindOrAdd(Id);
+        View.PresentationRoot = INDEX_NONE;
         View.bLastDaggerDrawn = Unit.dagger_drawn;
         const auto& Position = Unit.pose.position;
         FVector Location = bCacheLocations ? Session->PresentationLocations[Index] : Session->WorldLocation(Position, Origin);
@@ -11839,11 +12095,12 @@ bool ARegimentBattleField::PresentFrame()
                 return;
             const FVector Previous = Session->WorldLocation(View.PreviousVisualPose.position, Origin);
             // Never draw a teleport, reinforcement or time return as a sprint.
-            if (FVector::DistSquared(Previous, Location - FVector(0., 0., Clearance)) > FMath::Square(500.))
+            if (FVector::DistSquared(Previous, Location - FVector(0., 0., Clearance)) > FMath::Square(MaxVisualBlendTravelCm))
                 return;
             VisualRoot = VisualFrame.AddRoot(FTransform(FQuat(FVector::UpVector, OldYaw),
                 Previous + FVector(0., 0., View.PreviousAirClearance)),
-                FTransform(FQuat(FVector::UpVector, NewYaw), Location));
+                FTransform(FQuat(FVector::UpVector, NewYaw), Location), Unit.id);
+            View.PresentationRoot = VisualRoot;
         };
         TOptional<FRegimentCreatureMotion> BreathMotion;
         View.BreathMouth.Reset();
@@ -13097,6 +13354,8 @@ bool ARegimentBattleField::PresentFrame()
             }
         }
     }
+    if (bSimulationFrame || bMassOriginChanged)
+        Session->CaptureFormationAnchors(Origin, bInterpolate);
     if (bSimulationFrame)
         Session->LastMassOrigin = Origin;
     PresentedTick = DisplayTick;
