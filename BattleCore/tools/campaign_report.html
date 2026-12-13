@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Кампания полков · Центр подготовки</title>
+<style>
+:root {
+    color-scheme: dark;
+    --bg: #0c1521;
+    --panel: #132031;
+    --panel-hi: #19293b;
+    --line: #334459;
+    --rule: #505144;
+    --ink: #edf1f6;
+    --muted: #acbbcf;
+    --brass: #e0c18b;
+    --shadow: #060c1490;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scroll-padding-top: 1.1rem; }
+body {
+    margin: 0;
+    background: radial-gradient(ellipse at 74% 0%, #233148, transparent 35rem), var(--bg);
+    color: var(--ink);
+    font: 1rem/1.5 "Segoe UI", system-ui, sans-serif;
+}
+a { color: var(--brass); text-underline-offset: .22em; }
+:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; }
+.skip { position: absolute; inset: .4rem auto auto .4rem; transform: translateY(-200%); }
+.skip:focus { transform: none; padding: .5rem; background: var(--bg); z-index: 1; }
+.shell { width: min(100% - 3rem, 76rem); margin-inline: auto; }
+header { border-bottom: 1px solid var(--rule); background: #0c1521a0; }
+header .shell { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: .9rem; }
+.brand { display: flex; gap: .8rem; align-items: center; font-weight: 650; }
+.brand-mark {
+    display: grid;
+    width: 2.45rem;
+    height: 2.45rem;
+    border: 1px solid #9b8356;
+    place-items: center;
+    color: var(--brass);
+    font: 1rem Georgia, serif;
+}
+header small { display: block; color: var(--muted); font-weight: 400; }
+nav { display: flex; flex-wrap: wrap; gap: .6rem 1.25rem; font-size: .88rem; }
+nav a { color: var(--muted); }
+nav a:hover { color: var(--ink); }
+header h2, main h1, main h2 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-weight: 400; }
+.hero { display: flex; align-items: end; justify-content: space-between; gap: 1.2rem; padding-block: 3.2rem 1.55rem; }
+.hero h1 { font-size: clamp(2.4rem, 7vw, 4.65rem); line-height: 1.04; letter-spacing: -.035em; }
+.hero p { margin: .65rem 0 0; color: var(--muted); max-width: 46rem; }
+.status { color: var(--brass); font-size: .86rem; white-space: nowrap; padding: .4rem .7rem; border: 1px solid #9b8356; }
+.overview { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin: 0 0 1.4rem; }
+.overview div { border: 1px solid var(--line); border-top-color: #9b8356; padding: .9rem 1rem; background: var(--panel); }
+.overview dt { color: var(--muted); font-size: .87rem; }
+.overview dd { color: var(--brass); font: 2.05rem/1.13 Georgia, serif; margin: .3rem 0 0; }
+.panel {
+    padding: clamp(1rem, 3vw, 1.75rem);
+    margin-block: 1rem;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: 0 .45rem 1rem var(--shadow);
+}
+.panel h2 { font-size: clamp(1.7rem, 4vw, 2.25rem); color: var(--brass); }
+.panel h2 + p { max-width: 63rem; margin-block: .45rem 1rem; }
+.note, .panel h2 + p, .empty { color: var(--muted); }
+.note { margin: .7rem 0; font-size: .9rem; }
+.empty { padding-block: .5rem; }
+.table-wrap { overflow-x: auto; margin: 0 0 1rem; }
+.table-wrap:last-child { margin-bottom: 0; }
+table { width: 100%; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }
+caption { color: var(--ink); padding-block: .4rem; text-align: left; font-weight: 640; }
+th, td { padding: .55rem .65rem; border-bottom: 1px solid var(--line); vertical-align: middle; text-align: right; }
+th:first-child { text-align: left; }
+thead { background: var(--panel-hi); color: var(--muted); }
+thead th { font-weight: 600; line-height: 1.25; }
+tbody th { font-weight: 640; }
+tbody td { white-space: nowrap; }
+tbody tr:hover { background: var(--panel-hi); }
+.fold { border-top: 1px solid var(--line); }
+.fold > summary { cursor: pointer; color: var(--brass); padding: .7rem .18rem; font-weight: 600; }
+.fold[open] { padding-bottom: .7rem; }
+.filter { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; margin: .5rem 0 1rem; }
+select { padding: .4rem .7rem; border: 1px solid var(--line); color: var(--ink); background: var(--panel-hi); font: inherit; }
+.figure-scroll { overflow-x: auto; }
+.chart { display: block; width: 100%; min-width: 31rem; }
+.chart line { stroke: var(--line); }
+.chart .zero { stroke: var(--muted); stroke-dasharray: 4 5; }
+.chart text { fill: var(--muted); font-size: .79rem; }
+.legend { display: flex; flex-wrap: wrap; gap: .5rem .85rem; margin: .65rem 0 1rem; }
+.legend label { cursor: pointer; border: 1px solid var(--line); color: var(--series); padding: .3rem .6rem; font-weight: 650; }
+.legend span { color: var(--ink); font-weight: 400; }
+.legend input { accent-color: var(--series); margin-inline: 0 .35rem; }
+.passport { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .85rem; margin-bottom: 0; }
+.passport dt { font-size: .85rem; color: var(--muted); }
+.passport dd { margin: 0; overflow-wrap: anywhere; }
+footer { color: var(--muted); padding-block: 1.3rem 2rem; font-size: .85rem; }
+@media (max-width: 800px) {
+    header .shell, .hero { display: grid; }
+    .status { justify-self: start; }
+    .hero { padding-block: 2.1rem 1.1rem; }
+    .overview, .passport { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 480px) {
+    .shell { width: calc(100% - 1.2rem); }
+    .panel { padding-inline: .8rem; }
+    .overview div { padding: .6rem .65rem; }
+    th, td { padding-inline: .5rem; }
+}
+@media print {
+    :root {
+        color-scheme: light;
+        --bg: white;
+        --panel: white;
+        --panel-hi: #f0f3f5;
+        --line: #aab4bc;
+        --ink: #17212b;
+        --muted: #364553;
+        --brass: #62440d;
+    }
+    body, header { background: white; }
+    .shell { width: 100%; }
+    .panel { box-shadow: none; }
+    nav, .legend, .filter { display: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">К отчёту</a>
+<header>
+    <div class="shell">
+        <div class="brand">
+            <span class="brand-mark" aria-hidden="true">BC</span>
+            <div>Центр подготовки<small>Учебный корпус BattleCore</small></div>
+        </div>
+        <nav aria-label="Разделы отчёта">
+            <a href="#estimate">Отложенная оценка</a>
+            <a href="#bouts">Турнир</a>
+            <a href="#validation">Обучение</a>
+        </nav>
+    </div>
+</header>
+<main id="main" class="shell">
+    <div class="hero">
+        <div>
+            <h1>Кампания полков</h1>
+            <p>Проверка четырёх вариантов награды на отложенных задачах и в очных боях.</p>
+        </div>
+        <span class="status">$status</span>
+    </div>
+    <dl class="overview" aria-label="Размер испытаний">
+        <div><dt>Отложенные эпизоды</dt><dd>$test_count</dd></div>
+        <div><dt>$duel_label</dt><dd>$duels</dd></div>
+        <div><dt>Парные эпизоды в турнире</dt><dd>$paired</dd></div>
+        <div><dt>Время обучения, с</dt><dd>$elapsed</dd></div>
+    </dl>
+    <section class="panel" id="estimate" aria-labelledby="estimate-title">
+        <h2 id="estimate-title">Отложенная оценка</h2>
+        <p>Для каждого эпизода заранее разыграны пять ветвей. Модель выбирает действие,
+            а его ветвь оценивается относительно решения скриптового FSM полка в том же эпизоде.</p>
+        $holdout
+        <p class="note">Задача — средний балл по критериям приказа. Свои и противник — среднее число
+            живых бойцов каждой армии к концу ветви. Δ общая D — изменение по единой командной награде.
+            Δ своя награда — изменение по цели обучения конкретной модели.</p>
+    </section>
+    <section class="panel" id="bouts" aria-labelledby="bouts-title">
+        <h2 id="bouts-title">Очный турнир</h2>
+        <p>Каждый бой симуляции сводит две армии по три полка. На каждой стороне модель управляет
+            одним полком, а на стороне FSM этим полком управляет скрипт.
+            Полномочия вышестоящего штаба ограничены. Бой длится до $horizon игровых секунд.
+            Модели пересматривают решение каждые 15 секунд. Лимит составляет $max_switches смен на сторону.</p>
+        $tournament
+        <p class="note">Парный эпизод включает обе расстановки. При смене сторон сохраняются сценарий и начальные условия.
+            В сводке учитываются все записанные бои. Разность Δ в парных эпизодах рассчитана только
+            по таким парам боёв и выражает результат первой стороны минус результат второй.</p>
+    </section>
+    $comparison
+    $timers
+    $activity$rout_study
+    <section class="panel" id="validation" aria-labelledby="validation-title">
+        <h2 id="validation-title">Проверки во время обучения</h2>
+        <p>График показывает изменение единой командной оценки D относительно FSM
+            на фиксированной проверочной выборке. Для каждой модели выбрана контрольная точка
+            с максимальным приростом по D. Модель A заново обучена на прежней награде.</p>
+        $training_note
+        $chart
+        $checkpoints
+        <dl class="passport">
+            <div><dt>Устройство</dt><dd>$device</dd></div>
+            <div><dt>Начальное число</dt><dd>$seed</dd></div>
+            <div><dt>Эпизоды обучения</dt><dd>$train_count</dd></div>
+            <div><dt>Проверочные эпизоды</dt><dd>$val_count</dd></div>
+            <div><dt>Пар вариантов действий</dt><dd>$pairs</dd></div>
+            <div><dt>Файлы выборки</dt><dd>$shards</dd></div>
+            <div><dt>Бюджет обучения, с</dt><dd>$budget</dd></div>
+            <div><dt>Шагов на модель</dt><dd>$steps</dd></div>
+        </dl>
+    </section>
+</main>
+<footer class="shell">Автономный отчёт · Центр подготовки полков</footer>
+<script>
+for (const toggle of document.querySelectorAll("input[data-series]")) {
+    toggle.addEventListener("change", () => {
+        document.getElementById(toggle.dataset.series).style.display = toggle.checked ? "" : "none";
+    });
+}
+const pairFilter = document.getElementById("pair-filter");
+if (pairFilter) {
+    pairFilter.addEventListener("change", () => {
+        for (const pair of document.querySelectorAll("details[data-pair]")) {
+            pair.hidden = Boolean(pairFilter.value && pairFilter.value !== pair.dataset.pair);
+            if (pairFilter.value && !pair.hidden) {
+                pair.open = true;
+            }
+        }
+    });
+}
+</script>
+</body>
+</html>
