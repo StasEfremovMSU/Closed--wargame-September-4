@@ -167,6 +167,18 @@ class CommandForksTrainingTests(unittest.TestCase):
         relabeled = dict(example, scenario="new-name", split_id="new-family", pair_id="another")
         self.assertEqual(self.report(example, relabeled)["rejected"], {"inconsistent_family": 2})
 
+    def test_related_scenario_starts_share_split_without_counting_as_duplicates(self):
+        example = pair()
+        second = dict(example, battle_id="scenario-variant/1", split_id="scenario-variant", pair_id="another")
+        report = self.report(example, second)
+        self.assertEqual(report["levels"]["group"]["effective_pairs"], 2)
+        self.assertEqual(report["rejected"], {})
+
+    def test_canonical_scenario_cannot_have_a_different_family_on_each_seed(self):
+        example = pair()
+        second = dict(example, scenario="new-name", seed=2, battle_id="scenario/2", pair_id="another")
+        self.assertEqual(self.report(example, second)["rejected"], {"inconsistent_family": 2})
+
     def test_fit_request_on_unready_fixture_produces_no_artifact(self):
         self.report(pair())
         output = self.directory / "offline.json"

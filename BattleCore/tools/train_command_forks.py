@@ -120,7 +120,7 @@ def metadata(row):
         require(integer(row[field]))
     require(type(row["team"]) is int and row["node"] > 0)
     require(row["fork_tick"] <= row["decision_tick"] < row["horizon_tick"])
-    return (row["scenario"], row["seed"], row["team"], row["node"], row["decision_tick"])
+    return (row["split_id"], row["seed"], row["team"], row["node"], row["decision_tick"])
 
 
 def observation_at_decision(row):
