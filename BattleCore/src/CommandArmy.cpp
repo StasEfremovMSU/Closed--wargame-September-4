@@ -5,6 +5,11 @@
 
 namespace battle::command {
 StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
+    return detail::ThinkArmy(c, c.can_stage);
+}
+
+StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
+                                              const DefenseStationCheck &fits_defense_station) {
     using namespace detail;
     auto checked = Prepare(c, Level::Army);
     if (checked.status != StubStatus::Ready)
@@ -494,6 +499,13 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                 sector_offset = std::clamp(sector_offset, -lane_limit, lane_limit);
             }
             goal = option.destination + Right(yaw) * sector_offset;
+            if (child->level == Level::Group && child_action == TaskKind::Defend && p.task &&
+                p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through &&
+                fits_defense_station && !fits_defense_station(child->id, goal)) {
+                // Keep the wing in its own sector when its generated frontage will not fit.
+                child_action = TaskKind::HoldArea;
+                goal = child_status.formation_center.value_or(child_status.pose.position);
+            }
             if (bounded_advance && action == TaskKind::MoveToArea && c.can_stage &&
                 child->level == Level::Group) {
                 // A defender or a farm can close the end of a lane before contact

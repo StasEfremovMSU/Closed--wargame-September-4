@@ -19,7 +19,10 @@ const CommandTask *LiveAssignment(const BrainContext &, TaskId parent, NodeId ch
 std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
                                          const CommandTask *assignment);
 bool KnownEnemy(const BrainContext &, const KnownContact &);
-StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments);
+using DefenseStationCheck = std::function<bool(NodeId, Vec3)>;
+StubResult<DecisionProposal> ThinkArmy(const BrainContext &, const DefenseStationCheck &);
+StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments,
+                                       const DefenseStationCheck &);
 const KnownContact *Contact(const BrainContext &, RegimentId = {}, bool enemy = true);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &,

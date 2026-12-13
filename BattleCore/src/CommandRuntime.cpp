@@ -1136,6 +1136,19 @@ ChildStatus StatusOf(const World &world, const CommandHierarchy &hierarchy,
     return result;
 }
 
+bool DefenseStationFits(const World &world, const NavigationService &navigation, Pose station,
+                        FormationFootprint footprint) {
+    if (const auto &bounds = world.scenario.field_bounds) {
+        const auto limit = TerrainFieldInset(*bounds, station.yaw, footprint.depth_m * .5f,
+                                             footprint.width_m * .5f);
+        return limit.x > 0.f && limit.y > 0.f && std::abs(station.position.x) <= limit.x &&
+            std::abs(station.position.y) <= limit.y;
+    }
+    // A stationary query checks an independently configured grid without re-routing
+    // the formation or rejecting a post because an ally is passing through it.
+    return navigation.FindPath({station, station.position, footprint, station.yaw, {}, true}).status == Status::Ok;
+}
+
 void AddNeedSupportFallback(CommandState &state, NodeRuntime &runtime, const CommandNode &node,
                             Tick tick, const LocalSituation &situation, std::string explanation) {
     if (!node.parent)
@@ -1933,15 +1946,29 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (const auto *parent = FindNode(state.hierarchy, node.parent))
             context.parent_level = parent->level;
 
+        const bool validate_field_defense = world.scenario.rules.local_melee &&
+            !world.scenario.fortress && world.scenario.siege_segments.empty();
         StubResult<DecisionProposal> decision;
         switch (node.level) {
-        case Level::Army:
+        case Level::Army: {
             context.meeting_engagement = world.scenario.rules.meeting_engagement &&
                                          !world.scenario.objective;
+            const auto group_regiment = [&](NodeId group) {
+                const auto *lead = GroupLead(world, state.hierarchy, group);
+                return lead ? FindRegiment(world, lead->regiment) : nullptr;
+            };
+            detail::DefenseStationCheck fits_defense_station;
+            if (validate_field_defense)
+                fits_defense_station = [&](NodeId group, Vec3 goal) {
+                    const auto status = std::ranges::find(child_statuses, group, &ChildStatus::node);
+                    const auto *regiment = group_regiment(group);
+                    const auto depth = regiment ? Footprint(*regiment).depth_m : 0.f;
+                    return status != child_statuses.end() &&
+                        DefenseStationFits(world, navigation, {goal, status->pose.yaw}, {status->width_m, depth});
+                };
             if (world.scenario.rules.local_melee) {
                 context.can_stage = [&](NodeId group, Vec3 goal) {
-                    const auto *lead = GroupLead(world, state.hierarchy, group);
-                    const auto *regiment = lead ? FindRegiment(world, lead->regiment) : nullptr;
+                    const auto *regiment = group_regiment(group);
                     return regiment && (context.meeting_engagement || Dot(goal - regiment->pose.position,
                                             Forward(situation.own.pose.yaw)) > 1.f) &&
                         FindSupportRoute(navigation, world, *regiment, goal).status == Status::Ok;
@@ -1983,10 +2010,11 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return GroupSupportPosition(world, navigation, state.hierarchy, wing, center, target);
                 };
             }
-            decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
-                return ArmyBrain{}.Think(input);
+            decision = ThinkWithFork(world, state, navigation, context, [&](const BrainContext &input) {
+                return detail::ThinkArmy(input, fits_defense_station);
             });
             break;
+        }
         case Level::Part:
             decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
                 return PartBrain{}.Think(input);
@@ -2004,6 +2032,13 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 const auto *child = FindNode(state.hierarchy, id);
                 return child ? FindRegiment(world, child->regiment) : nullptr;
             };
+            detail::DefenseStationCheck fits_defense_station;
+            if (validate_field_defense)
+                fits_defense_station = [&](NodeId mover, Vec3 goal) {
+                    const auto *regiment = regiment_of(mover);
+                    return regiment && DefenseStationFits(world, navigation, {goal, situation.own.pose.yaw},
+                                                          Footprint(*regiment));
+                };
             if (world.scenario.rules.local_melee) {
                 context.choose_flank = [&](NodeId mover, RegimentId lead, const KnownContact &target,
                                            const CommandTask &task) {
@@ -2047,7 +2082,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         player_regiments.push_back(child.id);
                 }
                 decision = ThinkWithFork(world, state, navigation, context, [&](const BrainContext &input) {
-                    return detail::ThinkGroup(input, player_regiments);
+                    return detail::ThinkGroup(input, player_regiments, fits_defense_station);
                 });
             }
             break;

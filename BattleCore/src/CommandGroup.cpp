@@ -184,7 +184,8 @@ WingChoice ScoreWing(const BrainContext &context, const ChildStatus &lead,
 }
 
 StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const NodeId> player_regiments,
-                                       CommandLevelAudit *audit, GroupWingMode mode) {
+                                       CommandLevelAudit *audit, GroupWingMode mode,
+                                       const detail::DefenseStationCheck &fits_defense_station) {
     using namespace detail;
     const bool shadow = mode == GroupWingMode::Shadow;
     auto checked = Prepare(c, Level::Group);
@@ -786,6 +787,13 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
                 if (child_target == child->regiment)
                     child_target = {};
             }
+            if (fits_defense_station && p.task && p.task->priority < PlayerOrderPriority &&
+                !p.task->supersede_player_orders_through && lateral != 0.f &&
+                (kind == TaskKind::Defend || (kind == TaskKind::HoldArea && c.parent_level == Level::Army)) &&
+                !fits_defense_station(child->id, goal)) {
+                kind = TaskKind::HoldArea;
+                goal = s.pose.position;
+            }
         }
         auto task = ChildTask(c, p, *child, kind, goal, child_target);
         // The parent radius describes the battle objective. A regiment must
@@ -826,19 +834,20 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
 } // namespace
 
 StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
-    return detail::ThinkGroup(c, {});
+    return detail::ThinkGroup(c, {}, c.can_stage);
 }
 
-StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span<const NodeId> player_regiments) {
+StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span<const NodeId> player_regiments,
+                                               const DefenseStationCheck &fits_defense_station) {
     auto *audit = CurrentCommandAudit();
     auto *group_audit = audit ? &audit->For(Level::Group) : nullptr;
     const auto mode = CurrentGroupWingMode();
     auto result = PlanGroup(c, player_regiments, group_audit,
-                            mode == GroupWingMode::Apply ? mode : GroupWingMode::Disabled);
+                            mode == GroupWingMode::Apply ? mode : GroupWingMode::Disabled, fits_defense_station);
     // Earlier hypothetical choices constrain later hypothetical candidates.
     if (mode == GroupWingMode::Shadow && c.group_policy && c.subordinates.size() > 2 &&
         result.value && result.value->next_memory && result.value->next_memory->state == FsmState::Attacking)
-        (void)PlanGroup(c, player_regiments, group_audit, mode);
+        (void)PlanGroup(c, player_regiments, group_audit, mode, fits_defense_station);
     return result;
 }
 } // namespace battle::command

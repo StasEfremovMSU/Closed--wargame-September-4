@@ -107,6 +107,51 @@ TEST_CASE("army_fsm.a_meeting_defender_keeps_its_assigned_sector_posts") {
           ordered.value->subordinate_tasks[1].intent.objective_position);
 }
 
+TEST_CASE("army_fsm.an_outside_defense_wing_holds_its_sector") {
+    test::UpperBrainFixture f(c::Level::Army);
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::Defend;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.children[1].sector_role = c::SectorRole::LeftFlank;
+    f.children[2].sector_role = c::SectorRole::RightFlank;
+    for (auto &child : f.children) {
+        child.level = c::Level::Group;
+        child.commander = {child.id.value};
+    }
+    f.statuses[0].width_m = 16.f;
+    f.statuses[1].width_m = 20.f;
+    f.statuses[2].width_m = 20.f;
+    f.statuses[1].pose.position = {0, -26, 0};
+    f.statuses[2].pose.position = {0, 26, 0};
+    auto context = f.Context();
+    bool wide_field = false;
+    SUBCASE("room for both wings") { wide_field = true; }
+    SUBCASE("one wing would leave the field") {}
+    context.can_stage = [&](auto, Vec3 point) { return wide_field || point.y >= -40.f; };
+
+    const auto proposal = c::ArmyBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    REQUIRE(tasks.size() == 3);
+    const auto assignment = [&](auto recipient) -> const c::CommandTask & {
+        const auto it = std::ranges::find(tasks, recipient, &c::CommandTask::recipient);
+        REQUIRE(it != tasks.end());
+        return *it;
+    };
+    const auto &center = assignment(f.children[0].id);
+    const auto &left = assignment(f.children[1].id);
+    const auto &right = assignment(f.children[2].id);
+    CHECK(center.action == c::TaskKind::Defend);
+    CHECK(center.intent.objective_position == Vec3{20, 0, 0});
+    CHECK(right.action == c::TaskKind::Defend);
+    CHECK(right.intent.objective_position == Vec3{20, 44, 0});
+    CHECK(left.action == (wide_field ? c::TaskKind::Defend : c::TaskKind::HoldArea));
+    CHECK(left.intent.objective_position == (wide_field ? Vec3{20, -44, 0} : Vec3{0, -26, 0}));
+}
+
 TEST_CASE("army_fsm.a_wing_request_sends_reserve_to_its_own_sector") {
     test::UpperBrainFixture f(c::Level::Army);
     f.children[0].sector_role = c::SectorRole::Center;

@@ -167,6 +167,37 @@ TEST_CASE("group_fsm.preserves_assigned_frontage_and_flank") {
     CHECK(plan.value->subordinate_tasks[0].action == c::TaskKind::Flank);
 }
 
+TEST_CASE("group_fsm.an_outside_defense_file_holds_its_post") {
+    test::UpperBrainFixture f;
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::Defend;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    f.statuses[0].width_m = 20.f;
+    f.statuses[1].width_m = 20.f;
+    auto context = f.Context();
+    bool preserve_station = false;
+    SUBCASE("room for the assigned frontage") { preserve_station = true; }
+    SUBCASE("generated frontage would leave the field") {}
+    SUBCASE("the same player task keeps its formation assignment") {
+        task.priority = PlayerOrderPriority;
+        preserve_station = true;
+    }
+    context.can_stage = [&](auto, Vec3 point) {
+        return (preserve_station && task.priority < PlayerOrderPriority) || point.y <= 21.f;
+    };
+
+    const auto proposal = c::GroupBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    REQUIRE(tasks.size() == 3);
+    CHECK(tasks[0].action == c::TaskKind::Defend);
+    CHECK(tasks[0].intent.objective_position == Vec3{20, 0, 0});
+    CHECK(tasks[1].action == (preserve_station ? c::TaskKind::Defend : c::TaskKind::HoldArea));
+    CHECK(tasks[1].intent.objective_position == (preserve_station ? Vec3{20, 22, 0} : Vec3{0, 6, 0}));
+}
+
 TEST_CASE("group_fsm.nearby_enemy_does_not_send_the_lead_back_to_assemble") {
     test::UpperBrainFixture f;
     f.statuses[0].pose.position = {24, 0, 0};
