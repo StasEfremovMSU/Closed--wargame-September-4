@@ -1,6 +1,7 @@
 #include "TestSupport.h"
 #include "battle/Combat.h"
 #include "doctest.h"
+#include <array>
 #include <map>
 #include <set>
 
@@ -130,6 +131,26 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
         BuildCombatEvents(world, launches, nullptr, nullptr, {}, nullptr, &profile);
         CHECK(profile.front_rank_aim_requests == 8);
         CHECK(profile.front_rank_aim_searches == 2);
+        std::set<UnitId> targets;
+        for (const auto &event : launches)
+            if (event.projectile)
+                targets.insert(event.target);
+        CHECK(targets.size() >= 6);
+    }
+    SUBCASE("a player-controlled file keeps its explicit target") {
+        first_file.control = ControlMode::PlayerControlled;
+        first_file.attack_target = {20};
+        const auto targets = shots();
+        REQUIRE(targets.contains(first_file.id));
+        CHECK(targets.at(first_file.id) == UnitId{20});
+    }
+    SUBCASE("an active attack order keeps its designated figure") {
+        world.regiments.front().order = Order{.type = OrderType::Attack, .target_unit = {20},
+                                              .status = OrderStatus::Active};
+        const auto targets = shots();
+        REQUIRE(targets.size() == 8);
+        for (const auto &[source, target] : targets)
+            CHECK(target == UnitId{20});
     }
     SUBCASE("a center out of ammunition still aims for teammates with independent reloads") {
         FindUnit(world, {22})->health = 100.f;
@@ -137,7 +158,7 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
         first_file.weapon.cooldown_ticks = 11;
         second_file.ready_tick = 8;
         const std::map<UnitId, UnitId> first_shots{
-            {{1}, {22}}, {{4}, {22}}, {{5}, {22}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}},
+            {{1}, {24}}, {{4}, {21}}, {{5}, {20}}, {{6}, {19}}, {{7}, {18}}, {{8}, {17}},
         };
         CHECK(shots(true) == first_shots);
         CHECK(first_file.ammunition_remaining == 2);
@@ -146,7 +167,7 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
         CHECK(second_file.ready_tick == 8);
         CHECK(first_center.ammunition_remaining == 0);
         world.tick = 8;
-        const std::map<UnitId, UnitId> second_shots{{{2}, {22}}};
+        const std::map<UnitId, UnitId> second_shots{{{2}, {23}}};
         CHECK(shots(true) == second_shots);
         CHECK(second_file.ammunition_remaining == 2);
         CHECK(second_file.ready_tick == 28);
@@ -154,7 +175,7 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
     SUBCASE("a vacant center uses the nearest lower file when both neighbors are present") {
         first_center.alive = false;
         const std::map<UnitId, UnitId> expected{
-            {{1}, {23}}, {{2}, {23}}, {{4}, {23}}, {{5}, {23}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}},
+            {{1}, {24}}, {{2}, {23}}, {{4}, {21}}, {{5}, {21}}, {{6}, {19}}, {{7}, {18}}, {{8}, {17}},
         };
         CHECK(shots() == expected);
     }
@@ -165,13 +186,13 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
     SUBCASE("a reloading center with blocked sight holds its entire section") {
         world.scenario.obstacles.push_back(wall);
         first_center.ready_tick = 8;
-        const std::map<UnitId, UnitId> expected{{{6}, {18}}, {{7}, {18}}, {{8}, {18}}};
+        const std::map<UnitId, UnitId> expected{{{6}, {19}}, {{7}, {18}}, {{8}, {17}}};
         CHECK(shots() == expected);
     }
     SUBCASE("a skirmisher finds its own target beside a blocked section") {
         world.scenario.obstacles.push_back(wall);
         first_file.skirmisher = true;
-        const std::map<UnitId, UnitId> expected{{{1}, {24}}, {{6}, {18}}, {{7}, {18}}, {{8}, {18}}};
+        const std::map<UnitId, UnitId> expected{{{1}, {24}}, {{6}, {19}}, {{7}, {18}}, {{8}, {17}}};
         CHECK(shots() == expected);
     }
     SUBCASE("a clear section cannot fire through cover in front of one file") {
@@ -180,6 +201,77 @@ TEST_CASE("combat.formed_muskets_use_the_center_file_of_each_five_file_section")
         const auto targets = shots();
         CHECK(targets.contains(first_center.id));
         CHECK_FALSE(targets.contains(first_file.id));
+    }
+    SUBCASE("a blocked neighboring aim falls back to the observer's clear target") {
+        const auto target = FindUnit(world, {24})->pose.position;
+        world.scenario.obstacles.push_back({target.x - 1.f, target.y - .25f,
+                                            target.x - .8f, target.y + .25f, true});
+        const auto targets = shots();
+        REQUIRE(targets.contains(first_file.id));
+        CHECK(targets.at(first_file.id) == UnitId{22});
+    }
+}
+
+TEST_CASE("combat.historical_musket_damage_varies_without_raising_mean_damage") {
+    auto scenario = test::Duel();
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.rules.linear_infantry = true;
+    auto &shooter = scenario.units.front();
+    shooter.archer = true;
+    shooter.ranged_weapon = RangedWeapon::Musket;
+    shooter.weapon = {12.5f, 80.f, 20, 4, 400.f};
+    shooter.ammunition = 3;
+    scenario.units.back().health = 20.f;
+
+    SUBCASE("opening hits and pairs of hits respond to a 15 percent change") {
+        auto created = CreateWorld(scenario, 31);
+        REQUIRE(created);
+        auto &world = created.value;
+        constexpr int PairCount = 128;
+        std::array<int, 3> lethal_hits{}, lethal_pairs{};
+        float total_damage = 0.f;
+        constexpr std::array scales{.85f, 1.f, 1.15f};
+        for (size_t variant = 0; variant < scales.size(); ++variant) {
+            FindUnit(world, {1})->weapon.damage = 12.5f * scales[variant];
+            Tick tick = 0;
+            for (int pair = 0; pair < PairCount; ++pair) {
+                float damage = 0.f;
+                int hits = 0;
+                for (; hits < 2 && tick < 1024; ++tick) {
+                    world.tick = tick;
+                    std::vector<BattleEvent> launches;
+                    BuildCombatEvents(world, launches);
+                    REQUIRE(launches.size() == 1);
+                    REQUIRE(launches.front().projectile);
+                    if (launches.front().hit) {
+                        const float amount = launches.front().amount;
+                        lethal_hits[variant] += amount >= 20.f;
+                        damage += amount;
+                        ++hits;
+                    }
+                }
+                REQUIRE(hits == 2);
+                lethal_pairs[variant] += damage >= 20.f;
+                if (variant == 1)
+                    total_damage += damage;
+            }
+        }
+        CHECK(lethal_hits[0] < lethal_hits[1]);
+        CHECK(lethal_hits[1] < lethal_hits[2]);
+        CHECK(lethal_pairs[0] < lethal_pairs[1]);
+        CHECK(lethal_pairs[1] < lethal_pairs[2]);
+        CHECK(total_damage / (2 * PairCount) == doctest::Approx(14.f).epsilon(.05));
+    }
+    SUBCASE("D20 damage remains fixed") {
+        shooter.d20 = D20Profile{4, 10, 10};
+        scenario.units.back().d20 = D20Profile{};
+        auto created = CreateWorld(scenario, 31);
+        REQUIRE(created);
+        std::vector<BattleEvent> launches;
+        BuildCombatEvents(created.value, launches);
+        REQUIRE(launches.size() == 1);
+        REQUIRE(launches.front().projectile);
+        CHECK(launches.front().amount == doctest::Approx(14.f));
     }
 }
 

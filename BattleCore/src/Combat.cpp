@@ -81,6 +81,12 @@ bool IsMusket(const UnitSpec &unit) {
     return unit.ranged_weapon == RangedWeapon::Musket && !IsSiegeEngine(unit.platform);
 }
 
+bool IsHistoricalInfantryMusket(const World &world, const UnitSpec &unit) {
+    return world.scenario.rules.linear_infantry && !unit.d20 &&
+           unit.ranged_weapon == RangedWeapon::Musket && unit.platform == BattlePlatform::None &&
+           unit.troop != UnitTroop::Mounted;
+}
+
 bool CanKneelToFire(const World &world, const UnitState &unit, const RegimentState *regiment) {
     return world.scenario.rules.linear_infantry && unit.alive &&
         unit.control == ControlMode::FormationControlled && unit.archer &&
@@ -707,6 +713,37 @@ class TacticalArchery {
         std::optional<RangedAim> aim;
     };
     std::vector<std::vector<FrontFile>> fronts_;
+    std::vector<std::vector<const UnitState *>> occupied_ranks_;
+
+    const UnitState *OffsetRankTarget(const UnitState &selected, Vec3 offset) {
+        const auto *enemy = FindRegiment(world_, selected.regiment);
+        if (!enemy || enemy->formation.shape != FormationShape::Rectangle || enemy->loose_skirmish ||
+            enemy->panic || !IsAtFormationPost(*enemy, selected) || enemy->formation.columns < 2)
+            return nullptr;
+        const auto forward = Forward(enemy->pose.yaw);
+        const Vec3 right{-forward.y, forward.x, 0.f};
+        const float spacing = enemy->formation.spacing_m;
+        const int displacement = int(std::round(std::clamp(Dot(offset, right) / spacing, -2.f, 2.f)));
+        const auto columns = enemy->formation.columns;
+        const int file = int(selected.slot_index % columns) + displacement;
+        if (!displacement || file < 0 || uint32_t(file) >= columns)
+            return nullptr;
+        const auto slot = selected.slot_index - selected.slot_index % columns + uint32_t(file);
+        if (slot >= enemy->slots.size())
+            return nullptr;
+
+        if (occupied_ranks_.empty())
+            occupied_ranks_.resize(world_.regiments.size());
+        auto &slots = occupied_ranks_[size_t(enemy - world_.regiments.data())];
+        if (slots.empty()) {
+            slots.resize(enemy->slots.size());
+            for (const auto id : enemy->units)
+                if (const auto *member = FindUnit(world_, id); member && IsAtFormationPost(*enemy, *member))
+                    slots[member->slot_index] = member;
+        }
+        const auto *candidate = slots[slot];
+        return candidate && !candidate->d20 ? candidate : nullptr;
+    }
 
     float FireHeight(const UnitState &unit) {
         auto &height = units_[UnitIndex(unit)].fire_height;
@@ -1220,8 +1257,8 @@ class TacticalArchery {
 
     RangedAim PickForFile(const UnitState &shooter, const RegimentState *regiment, int32_t team,
                          uint64_t *checks, StepProfile *profile) {
-        // A formed musket front shares one target search. Bows, horsemen, detached
-        // shooters and rear ranks choose targets from their own positions.
+        // A formed musket front shares one target search per section. Bows, horsemen,
+        // detached shooters and rear ranks choose targets from their own positions.
         if (!regiment || regiment->formation.shape != FormationShape::Rectangle || regiment->loose_skirmish ||
             !IsMusket(shooter) || shooter.platform != BattlePlatform::None || shooter.troop == UnitTroop::Mounted ||
             !IsFormationFrontRank(*regiment, shooter) ||
@@ -1275,6 +1312,18 @@ class TacticalArchery {
         const auto discipline = directed ? regiment->fire_discipline : FireDiscipline::AtWill;
         bool impossible = file.aim->impossible;
         if (selected) {
+            const bool ordered_figure = regiment->order && regiment->order->status == OrderStatus::Active &&
+                IsAttacking(regiment->order->type) && regiment->order->target_unit;
+            if (!directed && !ordered_figure && !selected->d20 && IsHistoricalInfantryMusket(world_, shooter)) {
+                // Follow the observer's bearing into the same occupied enemy rank.
+                // A file may check one neighboring aim before using the shared one.
+                const auto offset = shooter.pose.position - file.shooter->pose.position;
+                if (const auto *candidate = OffsetRankTarget(*selected, offset)) {
+                    const auto aim = AimAt(shooter, *candidate, team);
+                    if (aim.target)
+                        return aim;
+                }
+            }
             const bool screen = ActiveFireDesignation(regiment).mode == RegimentFireMode::TargetScreen;
             const auto aim = AimAt(shooter, *selected, team, discipline, nullptr, directed, screen);
             if (aim.target)
@@ -2449,6 +2498,16 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         e.target = target->id;
         e.regiment = u.regiment;
         e.amount = std::max(0.f, damage - target->armour * ballistics.armour_scale);
+        if (projectile && !target->d20 && IsHistoricalInfantryMusket(w, u)) {
+            // Vary the damage after armour so clipping cannot raise the mean.
+            // The weighted mean multiplier is 1, independent of the hit roll.
+            constexpr uint64_t MusketDamageSalt = 0x4d55534b4554444dull;
+            constexpr float SevereHitStart = .8f;
+            const float impact = Roll(w.seed, w.tick, u.id, MusketDamageSalt);
+            e.amount *= impact < SevereHitStart
+                ? std::lerp(.5f, 1.2f, impact / SevereHitStart)
+                : std::lerp(1.2f, 2.f, (impact - SevereHitStart) / (1.f - SevereHitStart));
+        }
         e.projectile = projectile;
         e.hit = hit;
         e.high_arc = aim.arced;
