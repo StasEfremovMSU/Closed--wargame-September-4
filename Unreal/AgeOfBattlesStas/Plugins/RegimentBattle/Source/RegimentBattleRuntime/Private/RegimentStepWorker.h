@@ -1,12 +1,12 @@
 #pragma once
 
-#include "battle/Simulation.h"
+#include "RegimentCommandCapture.h"
 #include <atomic>
 #include <chrono>
 #include <thread>
 
 // One persistent thread keeps BattleCore's thread-local navigation caches warm.
-// The session owns the immutable navigation and policy until Commit or destruction.
+// The session owns the navigation, policy and capture until Commit or destruction.
 // Only the game thread calls Start, Ready and Commit. It never waits during Tick.
 class FRegimentStepWorker final
 {
@@ -15,6 +15,7 @@ class FRegimentStepWorker final
     battle::World Buffer;
     battle::SimulationOptions Options;
     const battle::NavigationService* Navigation = nullptr;
+    FRegimentCommandCapture* Capture = nullptr;
     bool bSucceeded = false;
     bool bMeasure = false;
 
@@ -33,7 +34,9 @@ class FRegimentStepWorker final
 
             const auto Begin = std::chrono::steady_clock::now();
             Profile = {};
-            bSucceeded = bool(battle::Step(Buffer, Commands, Options, *Navigation, bMeasure ? &Profile : nullptr));
+            auto* StepProfile = bMeasure ? &Profile : nullptr;
+            bSucceeded = Capture ? Capture->Step(Buffer, Commands, Options, *Navigation, StepProfile)
+                : bool(battle::Step(Buffer, Commands, Options, *Navigation, StepProfile));
             Milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Begin).count();
             EPhase Expected = EPhase::Running;
             if (!Phase.compare_exchange_strong(Expected, EPhase::Complete))
@@ -78,13 +81,15 @@ public:
     }
 
     void Start(const battle::World& World, std::vector<battle::CommandEnvelope>& Pending,
-        battle::SimulationOptions Settings, const battle::NavigationService& Paths, bool bMeasureStep)
+        battle::SimulationOptions Settings, const battle::NavigationService& Paths, bool bMeasureStep,
+        FRegimentCommandCapture* CommandCapture = nullptr)
     {
         Buffer = World; // Reuse the previous frame's allocations, no shared simulation storage.
         Commands.clear();
         Commands.swap(Pending);
         Options = Settings;
         Navigation = &Paths;
+        Capture = CommandCapture;
         bMeasure = bMeasureStep;
         Phase.store(EPhase::Running);
         Phase.notify_one();

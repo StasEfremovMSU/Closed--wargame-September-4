@@ -168,36 +168,53 @@ FText StrikeDirection(battle::AttackAspect Aspect)
 
 std::optional<battle::command::GroupPolicy> RequestedGroupPolicy(const FString& EraId, std::string& LoadedWeights)
 {
-    FString Filename;
+    FString Filename, Fallback;
     const TCHAR* CommandLine = FCommandLine::Get();
     const bool bExplicitPolicy = FParse::Value(CommandLine, TEXT("RegimentGroupPolicy="), Filename);
     if (!bExplicitPolicy)
     {
         const bool bExperimentalAI = FParse::Param(CommandLine, TEXT("RegimentExperimentalGroupAI"));
-        const FString Directory = FPaths::ProjectContentDir() / TEXT("Battle/GroupPolicies");
-        const bool bPromoted = EraId == TEXT("napoleonic") && FPaths::FileExists(Directory / TEXT("FirearmsV3.bmlp"));
         const bool bTrainedCandidate = FParse::Param(CommandLine, TEXT("RegimentCandidateGroupAI"));
+        const FString Directory = FPaths::ProjectContentDir() / TEXT("Battle/GroupPolicies");
+        const bool bNapoleonic = EraId == TEXT("napoleonic");
+        const bool bPromoted = bNapoleonic && FPaths::FileExists(Directory / TEXT("FirearmsV3.bmlp"));
         const TCHAR* Weights = RegimentGroupPolicy::WeightsForEra(EraId, bExperimentalAI, bPromoted, bTrainedCandidate);
         if (!Weights)
             return std::nullopt;
         Filename = Directory / Weights;
         if (!bExperimentalAI && !FPaths::FileExists(Filename))
             return std::nullopt;
+        if (bPromoted && !bExperimentalAI && !bTrainedCandidate)
+            Fallback = Directory / TEXT("NapoleonicV3.bmlp");
     }
 
-    FString Contents;
-    if (FFileHelper::LoadFileToString(Contents, *Filename))
+    const auto Load = [&](const FString& Path) -> std::optional<battle::command::GroupPolicy>
     {
+        FString Contents;
+        if (!FFileHelper::LoadFileToString(Contents, *Path))
+            return std::nullopt;
+
         std::string Weights(TCHAR_TO_UTF8(*Contents));
         std::istringstream Stream(Weights);
-        if (auto Policy = battle::command::LoadGroupPolicy(Stream); Policy &&
-            (bExplicitPolicy || Policy->FeatureSchema() == battle::command::GroupPolicyCommitmentFeatureSchema))
-        {
-            LoadedWeights = std::move(Weights);
-            UE_LOG(LogRegimentBattle, Display, TEXT("Experimental group officer policy loaded: schema=%u %s"),
-                Policy->FeatureSchema(), *Filename);
+        auto Policy = battle::command::LoadGroupPolicy(Stream);
+        if (!Policy || (!bExplicitPolicy &&
+            Policy->FeatureSchema() != battle::command::GroupPolicyCommitmentFeatureSchema))
+            return std::nullopt;
+        LoadedWeights = std::move(Weights);
+        UE_LOG(LogRegimentBattle, Display, TEXT("Experimental group officer policy loaded: schema=%u %s"),
+            Policy->FeatureSchema(), *Path);
+        return Policy;
+    };
+
+    if (auto Policy = Load(Filename))
+        return Policy;
+    if (!Fallback.IsEmpty())
+    {
+        UE_LOG(LogRegimentBattle, Warning, TEXT("Group officer policy unavailable: %s. Trying %s."),
+            *Filename, *Fallback);
+        Filename = Fallback;
+        if (auto Policy = Load(Filename))
             return Policy;
-        }
     }
     UE_LOG(LogRegimentBattle, Warning, TEXT("Group officer policy unavailable, using built-in rules: %s"), *Filename);
     return std::nullopt;
@@ -2206,7 +2223,8 @@ struct FRegimentBattleSession
         return Result;
     }
     std::optional<battle::command::GroupPolicy> GroupPolicy;
-    // Declared after Navigation and GroupPolicy so teardown joins before destroying either.
+    TUniquePtr<FRegimentCommandCapture> CommandCapture;
+    // Teardown joins the worker before destroying its navigation, policy or capture.
     TUniquePtr<FRegimentStepWorker> Worker;
     FRegimentVisualClock VisualClock;
     FVisualFrame VisualFrame;
@@ -4875,6 +4893,8 @@ struct FRegimentBattleSession
     {
         if (Perf && Perf->IsMeasuring())
         {
+            if (CommandCapture && (!Worker || !Worker->Busy()))
+                CommandCapture->Flush(Simulation.tick);
             TOptional<uint64> StateHash;
             if (Perf->IsScripted())
                 StateHash = battle::StateHash(Simulation);
@@ -6124,6 +6144,8 @@ bool ARegimentBattleField::StartBattle()
         Session->GroupPolicy = RequestedGroupPolicy(Mission->GetPreset().Era.Id, PolicyWeights);
     const auto Options = RegimentGroupPolicy::SimulationOptions(Session->GroupPolicy ? &*Session->GroupPolicy : nullptr);
     Session->Trace.Configure(Session->TraceGrid, std::move(PolicyWeights), Options.group_order_commitment);
+    if (!Session->Simulation.scenario.fortress && (!Mission || Mission->GetPreset().Era.Id != TEXT("magical_medieval")))
+        Session->CommandCapture = FRegimentCommandCapture::Configure();
     if (bCampaign)
     {
         const auto& Preset = Mission->GetPreset();
@@ -11202,6 +11224,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
          (!bSmokeRun || Simulation.tick < SmokeEndTick) && !Session->Playback.IsPaused(); ++Steps)
     {
         const bool bPublishing = Worker && Worker->Busy();
+        if (!bPublishing && Session->CommandCapture && Session->Perf &&
+            Session->Perf->IsMeasuring() && Session->Perf->IsReady())
+            break;
         if (bPublishing ? !Worker->Ready() : !Session->Playback.TakeStep())
             break;
         if (Session->IsOpening())
@@ -11220,7 +11245,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->Trace.BeforeStep(Simulation);
             if (Worker)
             {
-                Worker->Start(Simulation, Session->PendingCommands, Options, *Session->Navigation, bMeasureStep);
+                Worker->Start(Simulation, Session->PendingCommands, Options, *Session->Navigation,
+                    bMeasureStep, Session->CommandCapture.Get());
                 break;
             }
         }
@@ -11244,8 +11270,14 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         auto& StepCommands = Worker ? Worker->Commands : Session->PendingCommands;
         // Combat launches before the step resolves casts or removes expired enchantments.
         Session->CaptureFlamingBowLaunchers();
-        const bool bStepped = Worker ? Worker->Commit(Simulation)
-            : bool(battle::Step(Simulation, StepCommands, Options, *Session->Navigation, bMeasureStep ? &StepProfile : nullptr));
+        auto* Profile = bMeasureStep ? &StepProfile : nullptr;
+        bool bStepped;
+        if (Worker)
+            bStepped = Worker->Commit(Simulation);
+        else if (Session->CommandCapture)
+            bStepped = Session->CommandCapture->Step(Simulation, StepCommands, Options, *Session->Navigation, Profile);
+        else
+            bStepped = bool(battle::Step(Simulation, StepCommands, Options, *Session->Navigation, Profile));
         if (bMeasureStep && bStepped)
         {
             Session->Perf->RecordStep(Session->IsPerfOfficerView(),
@@ -11424,6 +11456,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             }
         }
         Session->Trace.AfterStep(Simulation, StepCommands, StepOutcome);
+        if (Session->CommandCapture)
+            Session->CommandCapture->Checkpoint(Simulation.tick, Simulation.outcome != battle::BattleOutcome::Running,
+                Session->Perf && Session->Perf->IsMeasuring());
         if (Mission)
         {
             Mission->RecordCampaignOutcome(Simulation.outcome, Simulation.winner_team);
@@ -13474,6 +13509,11 @@ void ARegimentBattleField::ClearBattle()
     if (Session)
     {
         Session->Trace.Finish(Session->Simulation);
+        if (Session->CommandCapture)
+        {
+            Session->Worker.Reset();
+            Session->CommandCapture->Flush(Session->Simulation.tick);
+        }
         if (auto* Kick = Session->ArtilleryKick.Get())
         {
             Kick->ResetKick();

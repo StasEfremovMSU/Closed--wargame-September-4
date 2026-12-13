@@ -8,6 +8,7 @@
 #include "battle/Officers.h"
 #include "battle/World.h"
 #include "battle/command/CommandAudit.h"
+#include "battle/command/RegimentDecisionObserver.h"
 #include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
 #include <array>
@@ -1809,6 +1810,36 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 };
             }
             decision = RegimentBrain{}.Think(context);
+            if (const auto *observer = CurrentRegimentDecisionObserver();
+                observer && observer->observe && decision.status == StubStatus::Ready && decision.value) {
+                const auto *regiment = FindRegiment(world, node.regiment);
+                if (regiment) {
+                    const auto *controlled = FindUnit(world, world.controlled);
+                    const bool player_authority = ExternalOrder(world, *regiment, runtime->last_order_id) ||
+                        (controlled && controlled->alive && controlled->regiment == regiment->id) ||
+                        regiment->following_officer ||
+                        (regiment->order && regiment->order->player_direct &&
+                         (regiment->order->status == OrderStatus::Active ||
+                          regiment->order->status == OrderStatus::Completed));
+                    std::vector<RegimentId> group_children;
+                    if (const auto *parent = FindNode(state.hierarchy, node.parent);
+                        parent && parent->level == Level::Group)
+                        for (const auto id : parent->children)
+                            if (const auto *child = FindNode(state.hierarchy, id); child && child->regiment)
+                                group_children.push_back(child->regiment);
+                    observer->observe(observer->user, {context, *decision.value, group_children, player_authority,
+                        [&](const KnownContact &enemy) {
+                            return FindAttackRoute(navigation, world, *regiment, enemy.estimated_pose,
+                                                   enemy.regiment).status == Status::Ok;
+                        },
+                        [&](Pose waypoint, RegimentId enemy) {
+                            return FindFlankRoute(navigation, world, *regiment, waypoint, enemy).status == Status::Ok;
+                        },
+                        [&](Vec3 goal) {
+                            return FindSupportRoute(navigation, world, *regiment, goal).status == Status::Ok;
+                        }});
+                }
+            }
             break;
         }
         if (decision.status != StubStatus::Ready || !decision.value || !decision.value->next_memory)
