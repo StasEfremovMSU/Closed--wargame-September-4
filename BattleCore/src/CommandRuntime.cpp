@@ -1226,21 +1226,29 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
             return allowed <= 0.f || Distance(point, center) <= std::max(allowed, Distance(nominal, center)) + .01f;
         };
         if (!SameAssignment(*old, task)) {
-            // A recovered station uses a tighter arrival radius. Continue that
-            // march while it still serves the same delegated station.
+            // A recovered station uses a tighter arrival radius. It belongs to
+            // this delegation only while it still covers the assigned area.
             at_previous_point.intent.objective_radius_m = 1.f;
-            if (radius != 1.f && limit > 1.f && SameAssignment(*old, at_previous_point) &&
-                within_station(at_previous_point.intent.objective_position))
-                task = *old;
-            continue;
+            if (radius == 1.f || limit <= 1.f || !SameAssignment(*old, at_previous_point) ||
+                !within_station(at_previous_point.intent.objective_position))
+                continue;
         }
 
+        // Keep the accepted station unless the regiment just reported its failure
+        // and there is a different reachable point near the original station.
+        task = *old;
         const auto failed = std::ranges::find(recipient->orders, old->id, &CommandTask::id);
         if (!failed_now || limit <= 1.f || failed == recipient->orders.end() || failed->status != TaskStatus::Failed)
             continue;
         const auto footprint = Footprint(*regiment);
         const auto reachable = [&](Vec3 point) {
             if (!within_station(point) || Distance(point, regiment->pose.position) <= 1.25f)
+                return false;
+            if (std::ranges::any_of(recipient->orders, [&](const auto &attempt) {
+                    return attempt.status == TaskStatus::Failed && attempt.issuer == task.issuer &&
+                        attempt.parent_task == task.parent_task && attempt.action == task.action &&
+                        Distance(attempt.intent.objective_position, point) <= 1.f;
+                }))
                 return false;
             const auto route = FindGroundMarchRoute(navigation, world, *regiment, point, {});
             if (route.status != Status::Ok || route.waypoints.empty())
@@ -1278,7 +1286,7 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
                 task.intent.objective_radius_m = 1.f;
                 break;
             }
-            if (task.intent.objective_position != nominal || near == limit)
+            if (task.intent.objective_position != old->intent.objective_position || near == limit)
                 break;
         }
     }

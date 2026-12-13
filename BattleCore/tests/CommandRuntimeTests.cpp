@@ -1050,9 +1050,14 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
     }
 
     bool alternate_available = true;
+    bool block_replacement = false;
     float objective_y = 0.f;
     SUBCASE("a reachable station exists next to the obstruction") {
-        scenario.obstacles.push_back({9.f, -3.f, 11.f, 3.f});
+        scenario.obstacles.push_back({9.f, -5.f, 11.f, 5.f});
+        SUBCASE("the replacement remains available") {}
+        SUBCASE("the first replacement becomes obstructed before delivery") {
+            block_replacement = true;
+        }
     }
     SUBCASE("all nearby stations are behind a solid barrier") {
         alternate_available = false;
@@ -1086,6 +1091,7 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
 
     OrderId failed_order;
     c::TaskId failed_task;
+    std::optional<Vec3> obstructed_replacement;
     unsigned failed_move_orders = 0;
     bool recorded_failure = false;
     for (int i = 0; i < 160; ++i) {
@@ -1099,9 +1105,16 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
         }
         const auto failed = std::ranges::find(leaf.orders, failed_task, &c::CommandTask::id);
         recorded_failure |= failed != leaf.orders.end() && failed->status == c::TaskStatus::Failed;
+        if (block_replacement && failed_task && !obstructed_replacement && !group.sent_tasks.empty() &&
+            group.sent_tasks.front().id != failed_task) {
+            const auto point = group.sent_tasks.front().intent.objective_position;
+            obstructed_replacement = point;
+            world.scenario.obstacles.push_back({point.x - .5f, point.y - .5f, point.x + .5f, point.y + .5f});
+            navigation = GridNavigationService(world.scenario.obstacles, 1.f, 81, 41, {-30, -20, 0});
+        }
     }
     REQUIRE(failed_task);
-    CHECK(failed_move_orders == 1);
+    CHECK(failed_move_orders == (block_replacement ? 2 : 1));
     CHECK(recorded_failure);
     REQUIRE(group.sent_tasks.size() == 1);
 
@@ -1110,6 +1123,10 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
         CHECK(group.sent_tasks.front().action == mission.action);
         CHECK(group.sent_tasks.front().id != failed_task);
         CHECK(station != mission.intent.objective_position);
+        if (block_replacement) {
+            REQUIRE(obstructed_replacement);
+            CHECK(station != *obstructed_replacement);
+        }
         CHECK(Distance(station, mission.intent.objective_position) <= mission.intent.objective_radius_m);
         if (scenario.field_bounds) {
             const auto body = Footprint(regiment);
