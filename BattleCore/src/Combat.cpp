@@ -2374,6 +2374,20 @@ static void AppendDragonWound(std::string &reason, const DragonWoundResult &woun
     }
 }
 
+static bool DragonScalesDeflect(const World &world, const UnitState &victim, const UnitState &source,
+                               const PendingAttack &attack) {
+    if (victim.time_returned || victim.pose.position.z != 0.f || source.pose.position.z != 0.f ||
+        source.platform != BattlePlatform::None || source.troop == UnitTroop::Mounted || source.time_skiff ||
+        EffectiveMonsterKind(source) != MonsterKind::None || attack.charge || attack.pursuit ||
+        UnitTeam(world, source) == UnitTeam(world, victim) || MagicWerewolfStrikes(world, source) != 1)
+        return false;
+    if (std::ranges::any_of(world.officers, [&](const auto &officer) { return officer.unit == source.id; }))
+        return false;
+    // Ordinary foot weapons can injure a grounded dragon without penetrating its scales.
+    constexpr uint64_t ScaleSalt = 0x5343414C4553ull;
+    return DeterministicD20(world.seed, world.tick, victim.id, ScaleSalt ^ attack.id.value) > 5;
+}
+
 static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId source,
                                 EventId cause, AttackAspect aspect, bool projectile) {
     const bool tactics = w.scenario.rules.regiment_tactics;
@@ -2678,10 +2692,13 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             } else if (second_roll > 10)
                 return;
         }
+        bool venomous_strike = false;
         if (source && !ranged) {
             const auto attacker = MagicModifiers(w,source->regiment,source->id);
-            if ((attacker.flags & 4096) && DeterministicD20(w.seed,w.tick,target.id,attack.id.value) >
-                std::clamp((target.d20 ? target.d20->magic_resistance : 10) + defender.resistance - 3,0,20))
+            venomous_strike = (attacker.flags & 4096) &&
+                DeterministicD20(w.seed,w.tick,target.id,attack.id.value) >
+                std::clamp((target.d20 ? target.d20->magic_resistance : 10) + defender.resistance - 3,0,20);
+            if (venomous_strike)
                 amount = std::max(amount, target.dragon_body_wound_limit ? .0001f :
                     EffectiveMonsterKind(target) != MonsterKind::None ? MonsterWoundDamage(w, target) : target.health);
             if ((defender.flags & 8192) &&
@@ -2704,11 +2721,15 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         if (!target.d20 && defender.defense)
             amount *= std::clamp(1.f - float(defender.defense) * .05f,.1f,2.f);
         auto &d = damage[target.id.value];
-        if (target.dragon_body_wound_limit && amount > 0.f && d.amount < target.health) {
-            const auto wound = RecordDragonWound(w, *FindUnit(w, target.id), attack.id);
-            AppendDragonWound(reason, wound);
-            if (wound.lethal)
-                amount = std::max(amount, target.health);
+        if (target.dragon_body_wound_limit && amount > 0.f) {
+            if (source && !ranged && !venomous_strike && DragonScalesDeflect(w, target, *source, attack))
+                amount *= .5f;
+            else if (d.amount < target.health) {
+                const auto wound = RecordDragonWound(w, *FindUnit(w, target.id), attack.id);
+                AppendDragonWound(reason, wound);
+                if (wound.lethal)
+                    amount = std::max(amount, target.health);
+            }
         }
         Emit(w, EventKind::Hit, attack.source, target.id, target.regiment, amount,
              std::move(reason), attack.id, aspect, projectile);
