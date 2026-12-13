@@ -2204,7 +2204,7 @@ TSharedRef<SWidget> MakeSkiffAltitudeControls(TWeakObjectPtr<ARegimentBattleFiel
             {
                 return OfficerState(Field).FlightOrder == Order ? SelectedTint : bTimePanel ? TimeControl : MagicControlTint;
             })
-            .ToolTipText(LOCTEXT("SkiffAltitudeControlsHelp", "Tab — открыть курсор. Смена высоты временно снижает подвижность ладьи с 16 до 8."))
+            .ToolTipText(LOCTEXT("SkiffAltitudeControlsHelp", "Пробел — выше, Ctrl — ниже. Tab — курсор. Смена высоты временно снижает подвижность ладьи с 16 до 8."))
             .OnClicked_Lambda([Field, Order]
             {
                 if (auto* Battle = Field.Get())
@@ -2222,10 +2222,10 @@ TSharedRef<SWidget> MakeSkiffAltitudeControls(TWeakObjectPtr<ARegimentBattleFiel
         })
         + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 4.f, 0)
         [SkiffAltitude(ERegimentPlayerOrder::FlightLow, bTimePanel
-            ? LOCTEXT("TimeSkiffLow", "PgDn · 1 м") : LOCTEXT("SkiffLowAltitudeHotkey", "Низко · 1 м\nPage Down"))]
+            ? LOCTEXT("TimeSkiffLow", "Ctrl · 1 м") : LOCTEXT("SkiffLowAltitudeHotkey", "Низко · 1 м\nCtrl"))]
         + SHorizontalBox::Slot().FillWidth(1.f)
         [SkiffAltitude(ERegimentPlayerOrder::FlightHigh, bTimePanel
-            ? LOCTEXT("TimeSkiffHigh", "PgUp · 6 м") : LOCTEXT("SkiffHighAltitudeHotkey", "Высоко · 6 м\nPage Up"))];
+            ? LOCTEXT("TimeSkiffHigh", "Пробел · 6 м") : LOCTEXT("SkiffHighAltitudeHotkey", "Высоко · 6 м\nПробел"))];
 }
 
 TSharedRef<SWidget> MakeTimeMageHud(TWeakObjectPtr<ARegimentBattleField> Field)
@@ -2648,7 +2648,7 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
     const auto Altitude = [Field](O Order, FText Label)
     {
         return SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
-            .Text(Label).ToolTipText(LOCTEXT("DragonAltitudeHelp", "Page Up / Page Down — высота. Tab — курсор."))
+            .Text(Label).ToolTipText(LOCTEXT("DragonAltitudeHelp", "Пробел — выше, Ctrl — ниже. Tab — курсор."))
             .IsEnabled_Lambda([Field, Order]
             {
                 const auto* Battle = Field.Get();
@@ -2710,6 +2710,11 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                     + SHorizontalBox::Slot().FillWidth(1.f)
                     [Altitude(O::FlightHigh, LOCTEXT("DragonHigh", "Высоко"))]
                 ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
+                [
+                    SNew(STextBlock).Text(LOCTEXT("DragonAltitudeKeys", "Пробел — выше · Ctrl — ниже"))
+                    .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)
                 [
                     SNew(STextBlock).Text_Lambda([]
@@ -2727,7 +2732,7 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                     {
                         const auto& State = OfficerState(Field);
                         if (State.DragonHeight > battle::FlightHeight(battle::FlightAltitude::Low) + .05f)
-                            return LOCTEXT("DragonHudTooHigh", "Снизьтесь для атаки · Page Down");
+                            return LOCTEXT("DragonHudTooHigh", "Снизьтесь для атаки · Ctrl");
                         if (!State.bAttackReady)
                             return LOCTEXT("DragonHudRecovery", "Восстановление после атаки");
                         if (State.AimPoint)

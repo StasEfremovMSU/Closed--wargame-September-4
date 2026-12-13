@@ -411,13 +411,14 @@ double CinderBreathFrame(double Age, double SpellWindup)
 {
     // At age zero the projectile and the visible muzzle share the neutral frame.
     // The following pose reaches the authored release before settling into recoil.
-    if (Age >= 0. && Age < .92)
+    if (Age >= 0. && Age < RegimentDragonBreathPoseSeconds)
     {
         if (Age < .12)
             return FMath::Lerp(1., 32., Age / .12);
-        if (Age < .32)
-            return FMath::Lerp(32., 42., (Age - .12) / .20);
-        return FMath::Lerp(42., 60., (Age - .32) / .60);
+        if (Age < RegimentDragonBreathEndSeconds)
+            return FMath::Lerp(32., 42., (Age - .12) / (RegimentDragonBreathEndSeconds - .12));
+        return FMath::Lerp(42., 60., (Age - RegimentDragonBreathEndSeconds) /
+            (RegimentDragonBreathPoseSeconds - RegimentDragonBreathEndSeconds));
     }
 
     // Spell casting gives the full anticipation room to play before the pulse.
@@ -445,8 +446,10 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Brace = FMath::SmoothStep(.02, .20, Strike) * (1. - FMath::SmoothStep(.22, .49, Strike));
     const double Lunge = FMath::SmoothStep(.25, .50, Strike) * (1. - FMath::SmoothStep(.50, .78, Strike));
     const double Bite = FMath::SmoothStep(.14, .38, Strike) * (1. - FMath::SmoothStep(.42, .61, Strike));
-    const double Release = FMath::SmoothStep(0., .12, M.ShotAge) * (1. - FMath::SmoothStep(.14, .49, M.ShotAge));
-    const double Recoil = FMath::SmoothStep(.12, .31, M.ShotAge) * (1. - FMath::SmoothStep(.31, .92, M.ShotAge));
+    const double Release = FMath::SmoothStep(0., .12, M.ShotAge) *
+        (1. - FMath::SmoothStep(RegimentDragonBreathFlowSeconds, RegimentDragonBreathEndSeconds, M.ShotAge));
+    const double Recoil = FMath::SmoothStep(.14, .34, M.ShotAge) *
+        (1. - FMath::SmoothStep(.39, RegimentDragonBreathPoseSeconds, M.ShotAge));
     const double Walk = M.Walk * (1. - FMath::Max(Release, Lunge));
     const double Step = Walk * FMath::Sin(Phase);
     const double IdleWeight = (1. - Air) * (1. - .65 * Walk);
@@ -457,7 +460,9 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     auto Body = RotateAround(FVector(0, 0, 210),
         FRotator(3. * Air + 13. * Climb + 4. * Rise * Air - 3. * Lunge + 2. * Recoil + Step,
             0., Bank + Idle.Bank * IdleWeight + 1.3 * Step));
-    Body.AddToTranslation(FVector(20. * Air * Release, 0., Air * Flight.Bob * Stroke +
+    const double Inhale = IdleWeight * (1. - Release) * (.5 - .5 * FMath::Cos(.48 * Phase));
+    Body.SetScale3D(FVector(1. + .018 * Inhale, 1. + .05 * Inhale, 1. + .049 * Inhale));
+    Body.AddToTranslation(FVector(24. * Release, 0., Air * Flight.Bob * Stroke +
         IdleWeight * Idle.Bob + (1. - Air) * 2. * FMath::Square(Step)));
 
     switch (Section)
@@ -476,7 +481,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     {
         auto Neck = RotateAround(FVector(92, 0, 242),
             Idle.Neck * IdleWeight + Flight.Neck * Air + Breath.Neck +
-                FRotator(13. * Brace - 16. * Lunge - 1.5 * Step + 3. * Climb + 6. * Recoil,
+                FRotator(13. * Brace - 16. * Lunge - 1.5 * Step + 3. * Climb + 6. * Recoil + 2.4 * Inhale,
                     0., -Bank * .35));
         Neck.AddToTranslation(FVector(-8. * Brace + 12. * Lunge + 12. * Release - 14. * Recoil, 0., 0.));
         if (Section == Part::Neck)
@@ -534,9 +539,9 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Lunge = FMath::SmoothStep(.25, .50, Strike) * (1. - FMath::SmoothStep(.50, .83, Strike));
     const double Bite = FMath::SmoothStep(.14, .38, Strike) * (1. - FMath::SmoothStep(.42, .61, Strike));
     const double Release = FMath::SmoothStep(0., .11, M.ShotAge) *
-        (1. - FMath::SmoothStep(.13, .62, M.ShotAge));
-    const double Recoil = M.ShotAge >= 0. ? FMath::SmoothStep(.08, .30, M.ShotAge) *
-        (1. - FMath::SmoothStep(.30, .92, M.ShotAge)) : 0.;
+        (1. - FMath::SmoothStep(RegimentDragonBreathFlowSeconds, RegimentDragonBreathEndSeconds, M.ShotAge));
+    const double Recoil = FMath::SmoothStep(.18, .34, M.ShotAge) *
+        (1. - FMath::SmoothStep(.39, RegimentDragonBreathPoseSeconds, M.ShotAge));
     const double Charge = FMath::SmoothStep(.03, .55, M.SpellWindup) *
         (1. - FMath::SmoothStep(.78, 1., M.SpellWindup));
     const double Walk = M.Walk * (1. - FMath::Max(Release, Charge));
@@ -544,7 +549,9 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
 
     auto Body = RotateAround(FVector(0, 0, 206),
         FRotator((15. - 6. * High) * Climb + 3. * Flight + 2. * Recoil - 3. * Lunge + 2. * Step, 0., Bank + 2. * Step));
-    Body.AddToTranslation(FVector(0., 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(1.24 * Phase - .65) +
+    const double Inhale = (1. - Flight) * (1. - Walk) * (1. - Release) * (.5 - .5 * FMath::Cos(.52 * Phase));
+    Body.SetScale3D(FVector(1. + .013 * Inhale, 1. + .055 * Inhale, 1. + .055 * Inhale));
+    Body.AddToTranslation(FVector(14. * Release, 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(1.24 * Phase - .65) +
         (1. - Flight) * (2. * FMath::Sin(.52 * Phase) + 3. * FMath::Square(Step))));
 
     switch (Section)
@@ -563,7 +570,8 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     {
         const double Aim = 13. * Brace - 16. * Lunge - 12. * Release + 7. * Recoil + 13. * Charge;
         auto Neck = RotateAround(FVector(92, 0, 242),
-            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 1.8 * FMath::Sin(.43 * Phase) * (1. - Flight), 3. * FMath::Sin(Phase - .45) * Flight, -Bank * .35));
+            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 2.6 * Inhale,
+                3. * FMath::Sin(Phase - .45) * Flight, -Bank * .35));
         Neck.AddToTranslation(FVector(-13. * Brace + 18. * Lunge + 19. * Release - 13. * Recoil, 0., 0.));
         if (Section == Part::Neck)
             return Neck * Body;

@@ -138,6 +138,11 @@ bool FRegimentDragonAttackPoseTest::RunTest(const FString& Parameters)
         const auto JawGeometry = RegimentCreatureSection(Dragon, Part::Jaw);
         const auto* Socket = JawGeometry.Parts.FindByPredicate([](const auto& Piece)
             { return Piece.Feature == ERegimentAncientFeature::LaunchPoint; });
+        const auto Exhale = RegimentCreaturePartPose(Dragon, Part::Body, {});
+        const auto Inhale = RegimentCreaturePartPose(Dragon, Part::Body, FRegimentCreatureMotion{.Phase = UE_PI / .5});
+        TestTrue(TEXT("A resting dragon expands its chest with each breath"),
+            Inhale.GetScale3D().Y > Exhale.GetScale3D().Y + .04 &&
+            Inhale.TransformPosition(FVector(0, 0, 250)).Z > Exhale.TransformPosition(FVector(0, 0, 250)).Z + 10.);
         for (const double Flight : {0., 1.})
         {
             FRegimentCreatureMotion Motion;
@@ -164,13 +169,19 @@ bool FRegimentDragonAttackPoseTest::RunTest(const FString& Parameters)
             const auto Release = RegimentCreatureLaunchAt(Dragon, Motion);
             const auto Jaw = RegimentCreaturePartPose(Dragon, Part::Jaw, Motion);
             const auto Head = RegimentCreaturePartPose(Dragon, Part::Head, Motion);
-            TestTrue(TEXT("Breath extends from the rest pose at release"), Release.X > Rest.X + 10.);
+            const TCHAR* Species = Dragon == C::FireDragon ? TEXT("Cinder") : TEXT("Ice dragon");
+            TestTrue(FString::Printf(TEXT("%s reaches forward at breath release (flight %.0f, %.1f cm)"),
+                Species, Flight, Release.X - Rest.X), Release.X > Rest.X + 10.);
             TestTrue(TEXT("The jaw opens independently at breath release"), !Jaw.GetRotation().Equals(Head.GetRotation(), .05));
             if (TestNotNull(TEXT("The mouth contains the visible launch socket"), Socket))
                 TestTrue(TEXT("The moving breath origin is attached to the visible launch socket"),
                     Release.Equals(Jaw.TransformPosition(Socket->Transform.GetTranslation()), .1));
             Motion.ShotAge = .32;
             TestTrue(TEXT("Breath has visible follow-through"), FVector::Dist(Release, RegimentCreatureLaunchAt(Dragon, Motion)) > 8.);
+            Motion.ShotAge = .56;
+            TestTrue(TEXT("The mouth remains distinctly open through the stream"),
+                RegimentCreaturePartPose(Dragon, Part::Jaw, Motion).GetRotation().AngularDistance(
+                    RegimentCreaturePartPose(Dragon, Part::Head, Motion).GetRotation()) > FMath::DegreesToRadians(20.));
             Motion.ShotAge = 1.2;
             TestTrue(TEXT("The mouth settles after breath release"), Rest.Equals(RegimentCreatureLaunchAt(Dragon, Motion), .1));
             Motion.SpellWindup = .57;

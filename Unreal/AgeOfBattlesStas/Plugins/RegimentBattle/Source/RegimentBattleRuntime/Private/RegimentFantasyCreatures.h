@@ -14,6 +14,10 @@ enum class ERegimentCreaturePart : uint8
     Neck, TailTip, LeftWingTip, RightWingTip, Count
 };
 
+constexpr double RegimentDragonBreathFlowSeconds = .50;
+constexpr double RegimentDragonBreathEndSeconds = .74;
+constexpr double RegimentDragonBreathPoseSeconds = .98;
+
 struct FRegimentCreatureMotion
 {
     double Phase = 0.;
