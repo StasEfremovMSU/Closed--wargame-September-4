@@ -787,12 +787,17 @@ class TacticalArchery {
             index_.IndexedPointInSegment(from, Ground(point), lane_padding, Ground((*last_frontage)->pose.position)))
             return friendly_blocked();
         index_.QuerySegmentPayloadsInto(from, Ground(point), lane_padding, lane_);
-        const auto *regiment = shooter.archer && shooter.platform == BattlePlatform::None &&
+        const bool formed_foot_bow = shooter.archer && shooter.platform == BattlePlatform::None &&
             shooter.troop != UnitTroop::Mounted && shooter.control == ControlMode::FormationControlled &&
-            (shooter.ranged_weapon == RangedWeapon::Bow || shooter.ranged_weapon == RangedWeapon::None)
-            ? FindRegiment(world_, shooter.regiment) : nullptr;
-        const bool rear_bow = regiment && regiment->formation.shape == FormationShape::Rectangle &&
+            (shooter.ranged_weapon == RangedWeapon::Bow || shooter.ranged_weapon == RangedWeapon::None);
+        const auto *regiment = formed_foot_bow || ghost ? FindRegiment(world_, shooter.regiment) : nullptr;
+        const bool avalanche_bow = formed_foot_bow && regiment &&
+            regiment->formation.shape == FormationShape::Avalanche &&
+            !shooter.skirmisher && !shooter.skirmisher_returning;
+        const bool rear_bow = formed_foot_bow && regiment && regiment->formation.shape == FormationShape::Rectangle &&
             !IsFormationFrontRank(*regiment, shooter) && IsAtFormationPost(*regiment, shooter);
+        const bool ghost_rank = ghost && regiment && regiment->formation.columns &&
+            shooter.slot_index / regiment->formation.columns < 3;
         const bool protected_ranks = rear_bow && world_.scenario.rules.mixed_rank_tactics &&
                                      regiment->rank_layout == RankPriority::MeleeFront;
         const float rank_depth = rear_bow
@@ -841,12 +846,12 @@ class TacticalArchery {
                     intercept = &friendly;
                     first = t;
                 }
-            } else if (ghost && shooter.regiment && friendly.regiment == shooter.regiment &&
-                       shooter.slot_index / regiment->formation.columns < 3) {
+            } else if (ghost_rank && friendly.regiment == shooter.regiment) {
                 continue;
             } else if (shooter.regiment && friendly.regiment == shooter.regiment &&
-                       (can_arc || (bow_can_loft && (friendly.archer || world_.scenario.rules.mixed_rank_tactics)))) {
-                // A lofted shot can clear ranks from the shooter's own formation at range.
+                       (can_arc || avalanche_bow ||
+                        (bow_can_loft && (friendly.archer || world_.scenario.rules.mixed_rank_tactics)))) {
+                // Avalanche bows can clear their own ranks even at short range.
                 arced = true;
                 bow_loft |= bow_can_loft && (!friendly.archer || protected_ranks);
             } else {

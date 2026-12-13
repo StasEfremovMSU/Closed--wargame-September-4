@@ -29,6 +29,36 @@ Scenario FireOrderScenario() {
     return scenario;
 }
 
+Scenario DeepAvalancheScenario() {
+    auto scenario = test::Duel(15);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.regiments[0].pose.position = {};
+    scenario.regiments[0].formation = {3, 1.1f, .325f, FormationShape::Avalanche};
+    scenario.regiments[1].pose.position = {7.f, -.45f, 0.f};
+    scenario.regiments[1].formation.columns = 1;
+    scenario.units.resize(16);
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        if (unit.regiment == RegimentId{1}) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Bow;
+            unit.weapon = {4.f, 30.f, 24, 4, 28.f};
+            unit.ammunition = 10;
+        }
+    }
+    auto reserve = scenario.regiments[0];
+    reserve.id = {3};
+    reserve.pose.position = {5.f, 20.f, 0.f};
+    reserve.formation = {1, 1.1f, .325f};
+    scenario.regiments.push_back(reserve);
+    UnitSpec ally;
+    ally.id = {17};
+    ally.regiment = reserve.id;
+    ally.pose = reserve.pose;
+    scenario.units.push_back(ally);
+    return scenario;
+}
+
 bool FiredFrom(const std::vector<BattleEvent> &events, UnitId source, UnitId target = {}) {
     return std::ranges::any_of(events, [&](const auto &event) {
         return event.kind == EventKind::AttackLaunched && event.projectile &&
@@ -45,6 +75,130 @@ void GiveFireOrder(World &world, RegimentFireDirective directive, uint64_t seque
     const CommandEnvelope input{world.tick, sequence, packet};
     REQUIRE(Step(world, std::span{&input, 1}, {}, FlatNavigationService{}));
 }
+}
+
+TEST_CASE("combat.avalanche_foot_bows_loft_over_their_own_ranks_at_close_range") {
+    auto scenario = DeepAvalancheScenario();
+    auto &front = scenario.units[1];
+    auto &rear = scenario.units[13];
+    SUBCASE("bows throughout the checkerboard shoot automatically") {}
+    SUBCASE("a rear bow can clear its own non-archer on a designated shot") {
+        front.archer = false;
+        front.ranged_weapon = RangedWeapon::None;
+        front.weapon = {};
+        front.ammunition = 0;
+    }
+    SUBCASE("legacy foot archers use the same lane") {
+        rear.ranged_weapon = RangedWeapon::None;
+    }
+    SUBCASE("a longer shot retains its existing loft behavior") {
+        scenario.regiments[1].pose.position.x = 16.f;
+        scenario.units[15].pose = scenario.regiments[1].pose;
+    }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = *FindRegiment(world, {1});
+    const auto &shooter = *FindUnit(world, rear.id);
+    REQUIRE(shooter.slot_index / regiment.formation.columns == 4);
+    REQUIRE(shooter.pose.position == shooter.slot.position);
+
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    for (auto id : regiment.units) {
+        const auto &unit = *FindUnit(world, id);
+        CAPTURE(unit.slot_index);
+        if (unit.archer)
+            CHECK(FiredFrom(launches, id, {16}));
+    }
+
+    for (auto id : regiment.units)
+        if (id != rear.id)
+            FindUnit(world, id)->ready_tick = world.tick + 1;
+    regiment.manual_fire_control = true;
+    regiment.fire_directive = {RegimentFireMode::TargetRegiment, {2}};
+    CHECK(AssessRegimentFireDirective(world, {1}) == RegimentFireStatus::Ready);
+    launches.clear();
+    BuildCombatEvents(world, launches);
+    const auto shot = std::ranges::find_if(launches, [&](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && event.projectile && event.source == rear.id;
+    });
+    REQUIRE(shot != launches.end());
+    CHECK(shot->target == UnitId{16});
+    CHECK(shot->high_arc);
+    CHECK(shot->amount == doctest::Approx(4.f));
+    CommitCombatEvents(world, launches);
+    CHECK(shooter.ammunition_remaining == 9);
+    CHECK(std::ranges::any_of(world.attacks, [&](const auto &attack) {
+        return attack.source == rear.id && attack.target == UnitId{16} && attack.projectile;
+    }));
+}
+
+TEST_CASE("combat.avalanche_bow_loft_preserves_shot_obstructions") {
+    auto scenario = DeepAvalancheScenario();
+    auto expected = RegimentFireStatus::FriendlyObstruction;
+    SUBCASE("friendly troops of another regiment block the lane") {
+        scenario.regiments[2].pose.position = {2.5f, -.45f, 0.f};
+        scenario.units.back().pose = scenario.regiments[2].pose;
+    }
+    SUBCASE("an enemy in contact with an allied regiment is unsafe") {
+        scenario.regiments[2].pose.position = {6.f, -.45f, 0.f};
+        scenario.units.back().pose = scenario.regiments[2].pose;
+        expected = RegimentFireStatus::MeleeObstruction;
+    }
+    SUBCASE("bows cannot fire out of the regiment's melee") {
+        scenario.regiments[1].pose.position.x = 4.f;
+        scenario.units[15].pose = scenario.regiments[1].pose;
+        expected = RegimentFireStatus::MeleeObstruction;
+    }
+    SUBCASE("solid terrain blocks the lane") {
+        scenario.obstacles.push_back({4.8f, -2.f, 5.2f, 2.f, true});
+        expected = RegimentFireStatus::TerrainObstruction;
+    }
+    SUBCASE("a rectangle has no close-range exception") {
+        scenario.regiments[0].formation.shape = FormationShape::Rectangle;
+        scenario.regiments[1].pose.position = {5.2f, 0.f, 0.f};
+        scenario.units[15].pose = scenario.regiments[1].pose;
+    }
+    SUBCASE("a crossbow has no close-range exception") {
+        scenario.units[13].ranged_weapon = RangedWeapon::Crossbow;
+    }
+    SUBCASE("the exception does not extend range") {
+        scenario.regiments[1].pose.position.x = 55.f;
+        scenario.units[15].pose = scenario.regiments[1].pose;
+        expected = RegimentFireStatus::OutOfRange;
+    }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = *FindRegiment(world, {1});
+    const auto &shooter = *FindUnit(world, {14});
+    for (auto id : regiment.units)
+        if (id != shooter.id)
+            FindUnit(world, id)->ready_tick = world.tick + 1;
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    CHECK_FALSE(FiredFrom(launches, shooter.id));
+    regiment.manual_fire_control = true;
+    regiment.fire_directive = {RegimentFireMode::TargetRegiment, {2}};
+    CHECK(AssessRegimentFireDirective(world, {1}) == expected);
+    launches.clear();
+    BuildCombatEvents(world, launches);
+    CHECK_FALSE(FiredFrom(launches, shooter.id));
+}
+
+TEST_CASE("combat.avalanche_crossbows_keep_their_ghost_arrow_rank_limit") {
+    auto scenario = DeepAvalancheScenario();
+    scenario.units[7].ranged_weapon = RangedWeapon::Crossbow;
+    scenario.units[13].ranged_weapon = RangedWeapon::Crossbow;
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    world.magic_effects.push_back({.target = {1}, .spell = SpellKind::BookTimeGhostArrows, .expires_tick = 20});
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    CHECK(FiredFrom(launches, {8}, {16}));
+    CHECK_FALSE(FiredFrom(launches, {14}));
 }
 
 TEST_CASE("combat.fire_designation_holds_position_and_waits_for_a_clear_line_to_the_selected_regiment") {
