@@ -91,6 +91,10 @@ bool HasEffect(const World &w, RegimentId target, SpellKind spell) {
     });
 }
 
+bool RequiresRangedAmmunition(SpellKind spell) {
+    return spell == SpellKind::BookWaterAccuracy || spell == SpellKind::BookTigerFlamingArrows;
+}
+
 bool EffectiveRangedAttack(const World &w, const UnitState &unit) {
     return unit.alive && (unit.archer || unit.ranged_attack) && HasProjectileAmmunition(w, unit);
 }
@@ -99,7 +103,8 @@ bool HasRangedAttack(const World &w, const RegimentState *regiment, const UnitSt
     if (hero)
         return EffectiveRangedAttack(w, *hero);
     return regiment && std::ranges::any_of(regiment->units, [&](UnitId id) {
-        return EffectiveRangedAttack(w, *FindUnit(w, id));
+        const auto *member = FindUnit(w, id);
+        return member && EffectiveRangedAttack(w, *member);
     });
 }
 
@@ -1421,6 +1426,11 @@ std::optional<BookModifiers> BookModifiersForEffect(const World &w, const MagicE
     }
     if (effect.spell == SpellKind::BookWolfWerewolf && !IsTransformedWolf(w,effect,regiment,unit))
         return std::nullopt;
+    if (unit && RequiresRangedAmmunition(effect.spell)) {
+        const auto *figure = FindUnit(w, unit);
+        if (!figure || !EffectiveRangedAttack(w, *figure))
+            return std::nullopt;
+    }
     auto m = OutcomeModifiers(book, effect.result, effect.circle);
     if (effect.spell == SpellKind::BookAirStrongWind) {
         const auto *enchanted = FindRegiment(w,regiment);

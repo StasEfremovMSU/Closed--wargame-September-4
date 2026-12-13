@@ -372,6 +372,15 @@ TEST_CASE("fortress.ram opens the gate for a foot officer and two-file infantry"
     for (int i = 0; i < 340; ++i)
         AdvanceControlled(world, .05f);
     CHECK(attacker->pose.position.x > gate.max_x);
+    // Keep the passage clear to isolate the ram and two-file transit.
+    Order hold;
+    hold.recipient = {2};
+    hold.type = OrderType::HoldLine;
+    hold.point = FindRegiment(world, {2})->pose.position;
+    hold.priority = PlayerOrderPriority;
+    hold.player_direct = true;
+    hold.created_tick = hold.delivery_tick = world.tick;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
     Order march;
     march.recipient = {1};
     march.type = OrderType::MoveTo;

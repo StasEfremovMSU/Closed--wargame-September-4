@@ -1074,16 +1074,74 @@ Vec3 LadderClimbStep(Vec3 from, Vec3 toward, float step) {
     return gap <= step ? toward : from + offset * (step / gap);
 }
 
+std::optional<Vec3> LadderFootWaypoint(const World &w, const SiegeEquipmentState &ladder,
+                                     Vec3 from, Vec3 foot, float radius) {
+    const auto clear = [&](Vec3 a, Vec3 b) { return UnitTerrainLimit(w, a, b, radius) >= .999f; };
+    if (clear(from, foot))
+        return foot;
+
+    // At Daykan, leave files screened from the exterior ladder available
+    // for the formation's open-gate route.
+    if (ladder.outer_landing && w.scenario.fortress->castle_town && FortressOuterLineBreached(w))
+        return {};
+    const auto forward = Forward(ladder.pose.yaw);
+    if (Dot(from - foot, forward) > 0.f)
+        return {};
+    const auto right = Right(ladder.pose.yaw);
+    const float across = Dot(from - foot, right);
+    std::optional<Vec3> waypoint;
+    float shortest = std::numeric_limits<float>::max();
+    // Both paths stay on the exterior, with a bounded dogleg around the
+    // obstruction. Rechecking the straight leg lets the file merge early.
+    for (float lateral : {1.25f, -1.25f, 2.5f, -2.5f, 4.f, -4.f}) {
+        const auto first = from + right * (lateral - across);
+        const auto last = foot + right * lateral;
+        const float distance = Distance(from, first) + Distance(first, last) + Distance(last, foot);
+        if (distance < shortest && clear(from, first) && clear(first, last) && clear(last, foot)) {
+            shortest = distance;
+            waypoint = Distance(from, first) <= .002f ? last : first;
+        }
+    }
+    return waypoint;
+}
+
+constexpr float LadderMouthReach = 1.35f;
+
+struct LadderMouth {
+    Vec3 point;
+    std::vector<const UnitState *> defenders;
+    bool attacker_present{};
+};
+
+LadderMouth InspectLadderMouth(const World &w, const FortressBodies &bodies, const SiegeEquipmentState &ladder) {
+    const auto point = LadderTop(w, ladder);
+    LadderMouth mouth{point, bodies.Nearby(point, LadderMouthReach)};
+    std::erase_if(mouth.defenders, [&](const UnitState *unit) {
+        const auto position = unit->pose.position;
+        if (Distance(point, position) > LadderMouthReach || !FortressDeckMeleePath(w, point, position))
+            return true;
+        if (!IsSiegeAttacker(w, UnitTeam(w, *unit)))
+            return false;
+        // A figure descending from the crest can already be within the deck
+        // visibility tolerance, but only a dismounted figure holds the mouth.
+        mouth.attacker_present |= position.z == point.z;
+        return true;
+    });
+    return mouth;
+}
+
 std::optional<Vec3> ClearLadderLanding(const World &w, const FortressBodies &bodies,
                                       const SiegeEquipmentState &ladder, size_t slot,
-                                      const UnitState &soldier, Vec3 top, std::optional<float> step,
+                                      const UnitState &soldier, const LadderMouth &mouth, std::optional<float> step,
                                       std::span<const EquipmentLandingClaim> claims = {}) {
     const auto &fort = *w.scenario.fortress;
     const auto position = soldier.pose.position;
+    const auto top = mouth.point + LadderLane(ladder, slot);
     const auto forward = Forward(ladder.pose.yaw);
     const auto outward = Right(ladder.pose.yaw) * (slot == 0 ? -1.f : 1.f);
     const float shoulder = std::max(.15f, fort.wall_half_thickness - .28f) - .025f;
-    // Land on the deck beside a defender holding the rail instead of passing through them.
+    // Land beside a defender holding the rail. A distant shoulder past that
+    // defender would let the climber cross the fight above the defender's head.
     const bool extended_dismount = TwoGateCourt(w).has_value();
     for (float lateral : {0.f, .25f, .5f, .75f, 1.f, -.25f, -.5f, 1.25f, 1.5f,
                           -.75f, -1.f, -1.25f, -1.5f, 1.8f, -1.8f, 2.15f, -2.15f}) {
@@ -1091,6 +1149,11 @@ std::optional<Vec3> ClearLadderLanding(const World &w, const FortressBodies &bod
             continue;
         for (float depth : {0.f, shoulder, -shoulder}) {
             const auto destination = top + outward * lateral + forward * depth;
+            if (!mouth.defenders.empty() && (Distance(destination, mouth.point) > LadderMouthReach ||
+                std::ranges::any_of(mouth.defenders, [&](const UnitState *other) {
+                    return Dot(destination - other->pose.position, other->pose.position - mouth.point) > .001f;
+                })))
+                continue;
             if (!EquipmentLandingClear(w, bodies, soldier, top, destination, claims))
                 continue;
             if (!step)
@@ -1116,6 +1179,7 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment, FortressBodi
     }
     const auto &fort = *w.scenario.fortress;
     const auto forward = Forward(equipment.pose.yaw);
+    std::optional<LadderMouth> mouth;
     for (size_t i = 0; i < CrewSize(equipment.kind); ++i) {
         auto &slot = equipment.crew[i];
         auto *soldier = FindUnit(w, slot);
@@ -1135,16 +1199,20 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment, FortressBodi
         const auto *regiment = FindRegiment(w, soldier->regiment);
         if (position.z <= foot.z) {
             if (!regiment || !LadderInfantry(*soldier) || FortressAssaultOrdersOverride(w, *regiment) ||
-                regiment->fortress_transit ||
-                UnitTerrainLimit(w, position, foot, regiment->formation.body_radius_m) < .999f) {
+                regiment->fortress_transit) {
                 slot = {};
                 continue;
             }
-            const auto delta = foot - position;
+            const auto waypoint = LadderFootWaypoint(w, equipment, position, foot, regiment->formation.body_radius_m);
+            if (!waypoint) {
+                slot = {};
+                continue;
+            }
+            const auto delta = *waypoint - position;
             const auto gap = Length(delta);
             const auto step = .05f * soldier->speed;
             if (gap > .0001f) {
-                const auto next = gap <= step ? foot : position + delta * (step / gap);
+                const auto next = LadderClimbStep(position, *waypoint, step);
                 if (bodies.MoveLimit(*soldier, next, DismountClearanceM) >= .999f)
                     bodies.Move(*soldier, next);
                 soldier->pose.yaw = std::atan2(delta.y, delta.x);
@@ -1164,10 +1232,18 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment, FortressBodi
             const auto next = LadderClimbStep(position, along < crest_xy - .001f ? crest : over_wall, step);
             if (bodies.MoveLimit(*soldier, next, DismountClearanceM) >= .999f)
                 bodies.Move(*soldier, next);
-        } else if (const auto next = ClearLadderLanding(w, bodies, equipment, i, *soldier, top, step)) {
-            bodies.Move(*soldier, *next);
-            if (next->z == top.z)
-                slot = {};
+        } else {
+            if (!mouth)
+                mouth.emplace(InspectLadderMouth(w, bodies, equipment));
+            if (!mouth->defenders.empty() && mouth->attacker_present)
+                continue;
+            if (const auto next = ClearLadderLanding(w, bodies, equipment, i, *soldier, *mouth, step)) {
+                bodies.Move(*soldier, *next);
+                if (next->z == top.z) {
+                    slot = {};
+                    mouth->attacker_present = true;
+                }
+            }
         }
     }
 }
@@ -1631,18 +1707,28 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
     const FortressBodies bodies(w, nullptr, EquipmentTrafficBounds(w, false));
     const auto bays = FortressWallBays(w);
     std::vector<EquipmentLandingClaim> claims;
+    std::vector<LadderMouth> mouths(w.siege_equipment.size());
+    std::vector<bool> occupied_fight(w.siege_equipment.size());
     for (size_t index = 0; index < w.siege_equipment.size(); ++index) {
         const auto &ladder = w.siege_equipment[index];
         if (!EmplacedLadder(w, ladder))
             continue;
+        auto &mouth = mouths[index];
+        mouth = InspectLadderMouth(w, bodies, ladder);
+        occupied_fight[index] = mouth.attacker_present ||
+            std::ranges::any_of(ladder.crew, [&](UnitId id) {
+                const auto *unit = FindUnit(w, id);
+                return unit && unit->alive;
+            });
         for (size_t lane = 0; lane < CrewSize(ladder.kind); ++lane) {
             if (const auto *climber = FindUnit(w, ladder.crew[lane]); climber && climber->alive) {
                 if (const auto point = ClearLadderLanding(w, bodies, ladder, lane, *climber,
-                                                          LadderTop(w, ladder) + LadderLane(ladder, lane),
-                                                          std::nullopt, claims))
+                                                          mouth, std::nullopt, claims))
                     claims.push_back({*point, bodies.Radius(*climber)});
                 continue;
             }
+            if (!mouth.defenders.empty() && occupied_fight[index])
+                continue;
             const auto offset = LadderLane(ladder, lane);
             const auto foot = ladder.pose.position + offset;
             if (!CanStandOnFortressDeck(w, LadderTop(w, ladder) + offset))
@@ -1663,10 +1749,13 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
                         PickupOfficer(w, id) || IsSiegeEquipmentCrew(w, id))
                         continue;
                     const auto distance = Distance(soldier->pose.position, foot);
-                    if (distance < LadderAssaultRange &&
-                        UnitTerrainLimit(w, soldier->pose.position, foot, regiment.formation.body_radius_m) >= .999f &&
-                        bodies.MoveLimit(*soldier, LadderClimbStep(soldier->pose.position, foot,
-                                                                .05f * soldier->speed), DismountClearanceM) >= .999f)
+                    if (distance >= LadderAssaultRange)
+                        continue;
+                    const auto waypoint = LadderFootWaypoint(w, ladder, soldier->pose.position, foot,
+                                                             regiment.formation.body_radius_m);
+                    if (waypoint && bodies.MoveLimit(*soldier, LadderClimbStep(soldier->pose.position, *waypoint,
+                                                                             .05f * soldier->speed),
+                                                    DismountClearanceM) >= .999f)
                         candidates.push_back({distance, id, index, lane});
                 }
             }
@@ -1679,7 +1768,9 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
     for (const auto &candidate : candidates) {
         auto &ladder = w.siege_equipment[candidate.ladder];
         auto &slot = ladder.crew[candidate.lane];
-        if (slot || IsSiegeEquipmentCrew(w, candidate.soldier))
+        const auto &mouth = mouths[candidate.ladder];
+        if (slot || IsSiegeEquipmentCrew(w, candidate.soldier) ||
+            (!mouth.defenders.empty() && occupied_fight[candidate.ladder]))
             continue;
         const auto landing = LadderTop(w, ladder) + LadderLane(ladder, candidate.lane);
         auto &unit = *FindUnit(w, candidate.soldier);
@@ -1687,12 +1778,13 @@ void AdmitLadderAssault(World &w, const std::set<RegimentId> &players) {
         const auto admission = std::tuple{candidate.ladder, candidate.lane, radius};
         if (full.contains(admission))
             continue;
-        const auto place = ClearLadderLanding(w, bodies, ladder, candidate.lane, unit, landing, std::nullopt, claims);
+        const auto place = ClearLadderLanding(w, bodies, ladder, candidate.lane, unit, mouth, std::nullopt, claims);
         if (!place || !WallLandingHasRoom(w, bodies, bays, landing, radius)) {
             full.insert(admission);
             continue;
         }
         slot = candidate.soldier;
+        occupied_fight[candidate.ladder] = true;
         claims.push_back({*place, bodies.Radius(unit)});
         unit.fortress_descending = false;
     }

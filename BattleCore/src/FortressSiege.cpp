@@ -8,6 +8,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/Terrain.h"
 #include "battle/command/Services.h"
+#include <map>
 #include <numeric>
 #include <set>
 
@@ -863,12 +864,11 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
     }
     Pose goal{side.Position(fort, side.half_depth, std::clamp(
         Dot(lane_point - fort.center, side.lateral), -lane_room, lane_room)), side.yaw};
-    if (gate_point) {
-        if (const auto court = ActivePalaepaphosCourt(fort, world.scenario.obstacles)) {
-            const auto outlet = court->Passage().back();
-            goal.position.x = std::max(goal.position.x, outlet.x + .5f * size.depth_m + 2.f);
-            goal.position.y = outlet.y;
-        }
+    const auto court = gate_point ? ActivePalaepaphosCourt(fort, world.scenario.obstacles) : std::nullopt;
+    if (court) {
+        const auto outlet = court->Passage().back();
+        goal.position.x = std::max(goal.position.x, outlet.x + .5f * size.depth_m + 2.f);
+        goal.position.y = outlet.y;
     }
     const auto segment = gate_point && probes ? FortressGateSegment(world) : wall;
     const auto find = [&] {
@@ -898,6 +898,23 @@ bool BeginIngress(World &world, const RegimentState &regiment, std::set<uint32_t
     // distant wall assault cannot reserve the main gate ahead of that queue.
     if ((transit->segment == FortressGateSegment(world)) != gate_point.has_value())
         return false;
+    constexpr Tick GateApproachTimeout = 400;
+    if (court && FortressOuterGateSegment(world) && LiveOrder(regiment, SiegeStagePriority) &&
+        regiment.order->type == OrderType::MoveTo && world.tick - regiment.order->created_tick < GateApproachTimeout) {
+        // The formation route can round an exterior return that the transit's
+        // straight file approach cannot. Give the staging march time to clear it.
+        const auto radius = regiment.formation.body_radius_m;
+        const auto holding = transit->entry - side.inward * std::max(2.f, radius * 4.f + .5f);
+        if (std::ranges::any_of(regiment.units, [&](UnitId id) {
+                const auto &unit = *FindUnit(world, id);
+                return unit.alive && unit.speed > 0.f && unit.control == ControlMode::FormationControlled &&
+                    Dot(unit.pose.position - transit->entry, side.inward) < 0.f &&
+                    UnitTerrainLimit(world, unit.pose.position, holding, radius) < 1.f &&
+                    !IsFortressAssaultTrooper(world, unit) && !IsSiegeEquipmentCrew(world, id) &&
+                    std::ranges::find(world.officers, id, &OfficerSpec::unit) == world.officers.end();
+            }))
+            return false;
+    }
     Order order;
     order.recipient = regiment.id;
     order.type = OrderType::MoveTo;
@@ -965,23 +982,32 @@ std::array<Pose, 4> GateApproachPosts(const MarchFortress &fort, Vec3 gate, cons
              {gate - side.inward * (depth + 6.f), side.yaw}}};
 }
 
-void PlanGateDefense(World &world, const std::set<RegimentId> &players) {
-    const auto post = FortressGateDefensePost(world);
-    if (!post || world.tick % 10 != 0 ||
-        std::ranges::any_of(world.regiments, [&](const RegimentState &regiment) {
-            return !players.contains(regiment.id) && UsesFortressGateDefense(world, regiment);
-        }))
-        return;
-    const auto &fort = *world.scenario.fortress;
-    const auto outward = Forward(post->yaw);
-    const bool threatened = std::ranges::any_of(world.units, [&](const UnitState &unit) {
-        const auto offset = unit.pose.position - post->position;
+bool GateDefenseThreatened(const World &world, Pose post) {
+    const auto outward = Forward(post.yaw);
+    return std::ranges::any_of(world.units, [&](const UnitState &unit) {
+        const auto offset = unit.pose.position - post.position;
         return unit.alive && IsSiegeAttacker(world, UnitTeam(world, unit)) &&
             std::abs(offset.z) < .25f && Dot(offset, outward) >= -1.f && Length(offset) <= 42.f;
     });
-    if (!threatened)
-        return;
+}
 
+bool CourtyardInterception(const Order &order) {
+    return order.priority == SiegeAssaultPriority && order.type == OrderType::MoveTo && order.target_unit;
+}
+
+bool InterceptingCourtyard(const RegimentState &regiment) {
+    return regiment.order && CourtyardInterception(*regiment.order) && LiveOrder(regiment, SiegeAssaultPriority);
+}
+
+RegimentId PlanGateDefense(World &world, const std::set<RegimentId> &players,
+                           const std::optional<Pose> &post, bool threatened) {
+    if (!post || !threatened ||
+        std::ranges::any_of(world.regiments, [&](const RegimentState &regiment) {
+            return !players.contains(regiment.id) && UsesFortressGateDefense(world, regiment);
+        }))
+        return {};
+    const auto &fort = *world.scenario.fortress;
+    const auto outward = Forward(post->yaw);
     const RegimentState *reserve = nullptr;
     float nearest = 32.f;
     const auto &gate = world.scenario.siege_segments[FortressGateSegment(world) - 1].bounds;
@@ -989,7 +1015,8 @@ void PlanGateDefense(World &world, const std::set<RegimentId> &players) {
         const auto point = regiment.pose.position;
         if (regiment.team != fort.defending_team || players.contains(regiment.id) ||
             ImmuneToSiegeAI(world, regiment) || FortressAssaultOrdersOverride(world, regiment) ||
-            regiment.melee_engaged || regiment.speed <= 0.f || !FootRegiment(world, regiment) ||
+            InterceptingCourtyard(regiment) || regiment.melee_engaged ||
+            regiment.speed <= 0.f || !FootRegiment(world, regiment) ||
             std::abs(point.z - fort.center.z) > .18f || !InFortressCourtyard(fort, point) ||
             !std::ranges::any_of(regiment.units, [&](UnitId id) { return CanGuardFortressGate(*FindUnit(world, id)); }))
             continue;
@@ -1007,7 +1034,7 @@ void PlanGateDefense(World &world, const std::set<RegimentId> &players) {
         nearest = distance;
     }
     if (!reserve)
-        return;
+        return {};
 
     Order order;
     order.recipient = reserve->id;
@@ -1016,7 +1043,136 @@ void PlanGateDefense(World &world, const std::set<RegimentId> &players) {
     order.point = post->position;
     order.facing = post->yaw;
     order.created_tick = order.delivery_tick = world.tick;
-    SubmitOrder(world, order);
+    return SubmitOrder(world, order) == Status::Ok ? reserve->id : RegimentId{};
+}
+
+enum class DefenseCourt { Inner, Outer };
+
+std::optional<DefenseCourt> GroundDefenseCourt(const MarchFortress &fort, Vec3 point) {
+    if (std::abs(point.z - fort.center.z) > .18f)
+        return {};
+    if (InFortressCourtyard(fort, point))
+        return DefenseCourt::Inner;
+    if (InDaykanOuterCurtain(fort, point, fort.wall_half_thickness))
+        return DefenseCourt::Outer;
+    return {};
+}
+
+bool GroundCourtIntruder(const World &world, const UnitState &unit) {
+    if (!unit.alive || unit.time_skiff || !IsSiegeAttacker(world, UnitTeam(world, unit)))
+        return false;
+    const auto *company = FindRegiment(world, unit.regiment);
+    return (!company || company->flight_altitude == FlightAltitude::Ground) &&
+        !IsSiegeEquipmentCrew(world, unit.id);
+}
+
+void PlanCourtyardDefense(World &world, const std::set<RegimentId> &players, std::set<RegimentId> &responding) {
+    const auto &fort = *world.scenario.fortress;
+    // Sample occupied ground across the whole enclosure. A company still
+    // forming outside can already have men inside. More figures in a file do
+    // not multiply the number of approach checks against that occupied area.
+    constexpr float SampleSpacingM = 4.f;
+    std::array<std::map<std::pair<int, int>, const UnitState *>, 2> intruders;
+    for (const auto &unit : world.units) {
+        const auto point = unit.pose.position;
+        const auto court = GroundDefenseCourt(fort, point);
+        if (!court)
+            continue;
+        auto &samples = intruders[size_t(*court)];
+        const auto cell = std::pair{int(std::floor(point.x / SampleSpacingM)),
+                                    int(std::floor(point.y / SampleSpacingM))};
+        if (!samples.contains(cell) && GroundCourtIntruder(world, unit))
+            samples.emplace(cell, &unit);
+    }
+    const auto post = FortressGateDefensePost(world);
+    const bool gate_threatened = post && GateDefenseThreatened(world, *post);
+    const auto new_gate_guard = PlanGateDefense(world, players, post, gate_threatened);
+    for (size_t i = 0; i < intruders.size(); ++i) {
+        if (intruders[i].empty())
+            continue;
+        const auto court = DefenseCourt(i);
+        const RegimentState *reserve = nullptr;
+        const UnitState *intruder = nullptr;
+        Pose intercept;
+        std::pair<bool, float> best{};
+        bool already_responding = false;
+        for (const auto &regiment : world.regiments) {
+            if (regiment.team != fort.defending_team || regiment.id == new_gate_guard ||
+                players.contains(regiment.id) || ImmuneToSiegeAI(world, regiment) ||
+                FortressAssaultOrdersOverride(world, regiment) ||
+                regiment.fortress_transit || regiment.speed <= 0.f ||
+                regiment.flight_altitude != FlightAltitude::Ground ||
+                GroundDefenseCourt(fort, regiment.pose.position) != court)
+                continue;
+            const auto &order = regiment.order;
+            const auto size = Footprint(regiment);
+            const auto stand_off = .5f * size.depth_m + .35f;
+            if (order && CourtyardInterception(*order) && order->status <= OrderStatus::Completed) {
+                const auto *target = FindUnit(world, order->target_unit);
+                if (target && GroundCourtIntruder(world, *target) &&
+                    GroundDefenseCourt(fort, target->pose.position) == court) {
+                    const auto forward = Forward(order->facing.value_or(regiment.pose.yaw));
+                    const auto offset = target->pose.position - order->point;
+                    const auto along = std::clamp(Dot(forward, offset), 0.f, stand_off);
+                    const bool holds_contact = Distance(regiment.pose.position, order->point) < .75f &&
+                        Length(offset - forward * along) < 2.f;
+                    if (InterceptingCourtyard(regiment) || holds_contact) {
+                        responding.insert(regiment.id);
+                        already_responding = true;
+                        break;
+                    }
+                }
+            }
+            const bool gate_guard = UsesFortressGateDefense(world, regiment);
+            if ((gate_guard && gate_threatened) || regiment.melee_engaged ||
+                !FootRegiment(world, regiment) ||
+                !std::ranges::any_of(regiment.units, [&](UnitId id) {
+                    const auto &unit = *FindUnit(world, id);
+                    return CanGuardFortressGate(unit) && !unit.time_skiff &&
+                        GroundDefenseCourt(fort, unit.pose.position) == court;
+                }))
+                continue;
+
+            const auto start = regiment.pose.position;
+            for (const auto &[cell, target] : intruders[i]) {
+                // A failed approach can yield to another reserve while local
+                // traffic clears. Successful orders stay with their recipient.
+                if (order && CourtyardInterception(*order) && order->target_unit == target->id &&
+                    order->status >= OrderStatus::Completed && world.tick - order->delivery_tick < 40)
+                    continue;
+                const auto delta = target->pose.position - start;
+                const auto distance = Length(delta);
+                const std::pair priority{gate_guard, distance};
+                if (reserve && priority >= best)
+                    continue;
+                const auto direction = distance > .01f ? delta * (1.f / distance) : Forward(regiment.pose.yaw);
+                auto point = start + direction * std::max(0.f, distance - stand_off);
+                point.z = fort.center.z;
+                const Pose goal{point, std::atan2(direction.y, direction.x)};
+                if (GroundDefenseCourt(fort, point) != court ||
+                    UnitTerrainLimit(world, start, point, regiment.formation.body_radius_m) < 1.f ||
+                    !FormationTerrainFits(world, goal, size))
+                    continue;
+                reserve = &regiment;
+                intruder = target;
+                intercept = goal;
+                best = priority;
+            }
+        }
+        if (!reserve || already_responding)
+            continue;
+        Order order;
+        order.recipient = reserve->id;
+        order.type = OrderType::MoveTo;
+        order.priority = SiegeAssaultPriority;
+        order.point = intercept.position;
+        order.target_unit = intruder->id;
+        order.facing = intercept.yaw;
+        order.pace = MovementPace::Run;
+        order.created_tick = order.delivery_tick = world.tick;
+        if (SubmitOrder(world, order) == Status::Ok)
+            responding.insert(reserve->id);
+    }
 }
 
 struct AssaultEntrance {
@@ -1815,8 +1971,13 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
     PlanFortressRam(world, nav, player_regiments);
     PlanFortressTowerSupport(world, nav, player_regiments);
     PlanFortressLadder(world, nav, player_regiments);
-    PlanGateDefense(world, player_regiments);
-    ReplenishFortressDefenders(world, player_regiments);
+    std::set<RegimentId> protected_regiments = player_regiments;
+    if (world.tick % 10 == 0)
+        PlanCourtyardDefense(world, player_regiments, protected_regiments);
+    for (const auto &regiment : world.regiments)
+        if (regiment.team == fort.defending_team && InterceptingCourtyard(regiment))
+            protected_regiments.insert(regiment.id);
+    ReplenishFortressDefenders(world, protected_regiments);
     const auto breaches = std::ranges::count_if(world.siege_segments, [](const auto &part) {
         return part.remaining_hits == 0;
     });
@@ -1875,7 +2036,7 @@ void PlanFortressAssault(World &world, const NavigationService &nav) {
             candidates.push_back(&regiment);
         } else if (regiment.team == fort.defending_team &&
                    std::abs(regiment.pose.position.z - fort.center.z) < .25f &&
-                   !UsesFortressGateDefense(world, regiment)) {
+                   !UsesFortressGateDefense(world, regiment) && !protected_regiments.contains(regiment.id)) {
             if (InFortressCourtyard(fort, regiment.pose.position) && FootRegiment(world, regiment)) {
                 if (const auto range = SiegeBowRange(world, regiment); range > 0.f) {
                     StageDefendingBows(world, nav, regiment, range);

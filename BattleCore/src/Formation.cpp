@@ -494,6 +494,47 @@ void PreferShorterReformPaths(const RegimentState &r, std::vector<UnitState *> &
                 rank_order[post] = file_order[first++];
     }
 }
+
+void SortPhysicalRanks(Pose pose, size_t columns, std::vector<UnitState *> &rank_order) {
+    const auto forward = Forward(pose.yaw);
+    const auto right = Right(pose.yaw);
+    std::stable_sort(rank_order.begin(), rank_order.end(), [&](const auto *a, const auto *b) {
+        return Dot(RankPosition(*a), forward) > Dot(RankPosition(*b), forward);
+    });
+    for (size_t i = 0; i < rank_order.size(); i += columns) {
+        const auto last = std::min(rank_order.size(), i + columns);
+        std::stable_sort(rank_order.begin() + i, rank_order.begin() + last, [&](const auto *a, const auto *b) {
+            return Dot(RankPosition(*a), right) < Dot(RankPosition(*b), right);
+        });
+    }
+}
+
+void ReformMountedMarchRanks(World &world, RegimentState &regiment) {
+    if (regiment.formation.shape != FormationShape::Rectangle ||
+        regiment.rank_layout != RankPriority::Automatic || regiment.center_command_ranks ||
+        regiment.units.size() != regiment.slots.size() || !UsesAlliedGroundPassage(world, regiment))
+        return;
+    auto riders = RankMembers(world, regiment);
+    bool displaced = false;
+    for (const auto *rider : riders) {
+        if (!rider || !rider->alive || !IsHorseCavalry(*rider) || rider->dragon_body_wound_limit ||
+            rider->time_skiff || rider->control != ControlMode::FormationControlled ||
+            rider->skirmisher || rider->skirmisher_returning || rider->slot_index >= regiment.slots.size() ||
+            IsTimeSuspended(world, regiment.id, rider->id))
+            return;
+        const auto offset = rider->pose.position - regiment.slots[rider->slot_index].position;
+        const float regroup = 2.f * regiment.formation.spacing_m;
+        displaced |= Dot(offset, offset) > regroup * regroup;
+    }
+    if (!displaced)
+        return;
+    // Files that passed opposite ends of an allied line can arrive out of order.
+    // Fill posts in physical order so the rear ranks do not trap riders assigned to the front.
+    SortPhysicalRanks(regiment.pose, regiment.formation.columns, riders);
+    PreferShorterReformPaths(regiment, riders);
+    for (size_t i = 0; i < riders.size(); ++i)
+        riders[i]->slot_index = uint32_t(i);
+}
 } // namespace
 bool SupportsRankPriority(const World &w, const RegimentState &r) {
     if (!w.scenario.rules.regiment_tactics || !w.scenario.rules.mixed_rank_tactics ||
@@ -982,20 +1023,9 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
         std::ranges::stable_sort(rank_order, {}, &UnitState::slot_index);
     } else if ((changed_layout || contact_just_ended) && w.scenario.rules.regiment_tactics &&
         w.scenario.rules.local_melee) {
-        const auto forward = Forward(r->pose.yaw);
-        const auto right = Right(r->pose.yaw);
         // Rear-rank replacements may already be on the front when contact breaks.
         // Keep the physical order of each new rank so neighbors can refill without crossing.
-        std::stable_sort(rank_order.begin(), rank_order.end(), [&](const auto *a, const auto *b) {
-            return Dot(RankPosition(*a), forward) > Dot(RankPosition(*b), forward);
-        });
-        for (size_t i = 0; i < rank_order.size(); i += s.columns) {
-            const auto last = std::min(rank_order.size(), i + s.columns);
-            std::stable_sort(rank_order.begin() + i, rank_order.begin() + last,
-                             [&](const auto *a, const auto *b) {
-                return Dot(RankPosition(*a), right) < Dot(RankPosition(*b), right);
-            });
-        }
+        SortPhysicalRanks(r->pose, s.columns, rank_order);
         if (changed_frontage && r->rank_layout == RankPriority::Automatic &&
             !r->center_command_ranks && !UsesLinearInfantry(w, *r))
             PreferShorterReformPaths(*r, rank_order);
@@ -2383,6 +2413,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool deploying = IsDeploying(w, r);
         const bool disordered = regiment_tactics && r.disordered;
         const auto &lead = *FindUnit(w, r.units.front());
+        const auto previous_waypoint = r.waypoint;
         const auto troop = lead.troop;
         const float fatigue_factor = regiment_tactics ? 1.f - .35f * r.fatigue : 1.f;
         const Pose previous = shared_step[index].value_or(r.pose);
@@ -2702,6 +2733,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         if (regiment_tactics && !locked && r.pose == previous)
             r.fatigue = std::max(0.f, r.fatigue - .025f * dt);
         SetFormationSlots(r.slots, r.formation, r.pose, uint32_t(r.slots.size()), regiment_tactics && r.panic);
+        if (previous_waypoint < r.route.size() && r.waypoint == r.route.size() &&
+            !locked && !deploying && !withdrawing && IsHorseCavalry(lead))
+            ReformMountedMarchRanks(w, r);
         const bool magic_ring = FaceMagicRingSlots(w, r);
         if (regiment_tactics && r.formation.shape == FormationShape::Rectangle &&
             !locked && !r.panic && !deploying && !withdrawing &&

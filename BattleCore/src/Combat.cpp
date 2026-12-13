@@ -2954,23 +2954,59 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             d.projectile = projectile;
         }
     };
-    const auto record_hit = [&](const PendingAttack &attack, const UnitState &target, float amount,
-                                std::string reason, AttackAspect aspect, bool projectile) {
-        const auto defender = MagicModifiers(w,target.regiment,target.id);
-        const auto *source = FindUnit(w,attack.source);
+    const auto skeleton_guard = [&](const UnitState &officer, UnitId source) -> const UnitState * {
+        const auto *regiment = FindRegiment(w, officer.regiment);
+        if (!regiment || !regiment->requires_undead_leadership || regiment->panic ||
+            std::ranges::find(w.officers, officer.id, &OfficerSpec::unit) == w.officers.end())
+            return nullptr;
+        constexpr float GuardReach = 2.f;
+        constexpr float GuardHeight = .65f;
+        const UnitState *nearest = nullptr;
+        auto best = std::pair{GuardReach * GuardReach, UnitId{UINT64_MAX}};
+        for (const auto id : regiment->units) {
+            const auto *unit = FindUnit(w, id);
+            if (!unit || unit->id == officer.id || unit->id == source || !unit->alive ||
+                !unit->raiseable_skeleton || unit->regiment != regiment->id ||
+                unit->control != ControlMode::FormationControlled || unit->jump_started_tick)
+                continue;
+            const auto offset = unit->pose.position - officer.pose.position;
+            const auto rank = std::pair{Dot(Ground(offset), Ground(offset)), id};
+            const auto pending_damage = damage.find(id.value);
+            if (rank >= best || std::abs(offset.z) > GuardHeight ||
+                (pending_damage != damage.end() && pending_damage->second.amount >= unit->health) ||
+                std::ranges::find(w.officers, id, &OfficerSpec::unit) != w.officers.end() ||
+                IsTimeSuspended(w, regiment->id, id) ||
+                !FortressMeleePath(w, unit->pose.position, officer.pose.position) ||
+                MagicBlocksShot(w, unit->pose.position, officer.pose.position))
+                continue;
+            nearest = unit;
+            best = rank;
+        }
+        return nearest;
+    };
+    const auto record_hit = [&](const PendingAttack &attack, const UnitState &aimed_at, float amount,
+                                std::string reason, AttackAspect aspect, bool projectile, bool direct = false) {
+        auto defender = MagicModifiers(w, aimed_at.regiment, aimed_at.id);
+        const auto *source = FindUnit(w, attack.source);
         const bool ranged = projectile || attack.projectile;
         if ((defender.flags & 8) || (ranged && (defender.flags & 128)))
             return;
         if (defender.flags & 64) {
-            const int second_roll = DeterministicD20(w.seed, w.tick, target.id, attack.id.value);
-            if (source && source->d20 && target.d20) {
+            const int second_roll = DeterministicD20(w.seed, w.tick, aimed_at.id, attack.id.value);
+            if (source && source->d20 && aimed_at.d20) {
                 const auto attacker = MagicModifiers(w, source->regiment, source->id);
                 if (second_roll + source->d20->attack_bonus + attacker.attack <
-                    target.d20->defense + MagicDefense(w, target.regiment, target.id) +
-                    (ranged ? defender.ranged_defense + (IsAirbornePegasus(w, target) ? 2 : 0) : 0))
+                    aimed_at.d20->defense + MagicDefense(w, aimed_at.regiment, aimed_at.id) +
+                    (ranged ? defender.ranged_defense + (IsAirbornePegasus(w, aimed_at) ? 2 : 0) : 0))
                     return;
             } else if (second_roll > 10)
                 return;
+        }
+        const auto *guard = direct && amount > 0.f ? skeleton_guard(aimed_at, attack.source) : nullptr;
+        const auto &target = guard ? *guard : aimed_at;
+        if (guard) {
+            defender = MagicModifiers(w, guard->regiment, guard->id);
+            reason = "skeleton shielded officer";
         }
         if (source && !ranged) {
             const auto attacker = MagicModifiers(w,source->regiment,source->id);
@@ -3228,7 +3264,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                         record_hit(a, *impact.unit, impact.damage, std::string(FieldGunCanisterReason),
                                    AttackAspect::Front, true);
             } else {
-                record_hit(a, *t, amount, std::move(reason), aspect, tactics && a.projectile);
+                record_hit(a, *t, amount, std::move(reason), aspect, tactics && a.projectile, true);
             }
         } else
             Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "miss or unavailable target",

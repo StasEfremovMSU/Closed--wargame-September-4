@@ -374,7 +374,7 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
         return false;
     if (IllusionImmune(w, book, unit, regiment))
         return false;
-    if (book.spell == SpellKind::BookTigerFlamingArrows && !HasRangedAttack(w, regiment, unit))
+    if (RequiresRangedAmmunition(book.spell) && !HasRangedAttack(w, regiment, unit))
         return false;
     const bool friendly = (unit ? UnitTeam(w, *unit) : regiment->team) == UnitTeam(w, caster);
     if ((kind == SpellTarget::Ally || kind == SpellTarget::ArmyAlly ||

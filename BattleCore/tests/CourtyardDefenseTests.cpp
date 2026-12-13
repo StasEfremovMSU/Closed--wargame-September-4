@@ -1,0 +1,120 @@
+#include "TestSupport.h"
+#include "battle/Control.h"
+#include "battle/FortressSiege.h"
+#include "battle/MarchMission.h"
+#include "doctest.h"
+
+using namespace battle;
+
+namespace {
+Scenario CourtPenetration(MarchTerrain terrain, Vec3 reserve, Vec3 attacker_anchor) {
+    auto scenario = test::Duel();
+    constexpr MarchField field{360, 260};
+    scenario.fortress = MarchFortressLayout(field, terrain);
+    scenario.fortress->defending_team = 0;
+    scenario.obstacles = MarchObstacles(terrain, field);
+    scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.regiments[0].pose = {reserve, 0.f};
+    scenario.regiments[1].pose = {attacker_anchor, Pi};
+    for (size_t i = 0; i < scenario.units.size(); ++i) {
+        scenario.regiments[i].formation = {1, .7f, .23f};
+        scenario.units[i].pose = scenario.regiments[i].pose;
+        scenario.units[i].speed = i ? 0.f : 3.f;
+        scenario.units[i].weapon.range = 1.05f;
+    }
+    return scenario;
+}
+
+const Order *ReserveOrder(const World &world) {
+    const auto order = std::ranges::find(world.pending_orders, RegimentId{1}, &Order::recipient);
+    return order == world.pending_orders.end() ? nullptr : &*order;
+}
+}
+
+TEST_CASE("fortress.courtyard a rear penetration draws the nearest free Palaepaphos reserve") {
+    const auto fort = MarchFortressLayout({360, 260}, MarchTerrain::Palaepaphos);
+    const auto reserve = fort.center + Vec3{0.f, -8.f, 0.f};
+    const auto invader = reserve + Vec3{8.f, 0.f, 0.f};
+    auto scenario = CourtPenetration(MarchTerrain::Palaepaphos, reserve,
+                                    reserve + Vec3{fort.half_width + 5.f, 0.f, 0.f});
+    auto further = scenario.regiments[0];
+    further.id = {3};
+    further.pose.position.x -= 8.f;
+    scenario.regiments.push_back(further);
+    auto further_man = scenario.units[0];
+    further_man.id = {3};
+    further_man.regiment = further.id;
+    further_man.pose = further.pose;
+    scenario.units.push_back(further_man);
+
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    FindUnit(world, {2})->pose.position = invader;
+    SUBCASE("a formation soldier reaches the court") {}
+    SUBCASE("a player-controlled soldier reaches the court alone") {
+        REQUIRE(AcquireControl(world, {2}) == Status::Ok);
+    }
+    const GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
+    PlanFortressAssault(world, nav);
+    REQUIRE(ReserveOrder(world));
+    CHECK(ReserveOrder(world)->target_unit == UnitId{2});
+    CHECK(Distance(ReserveOrder(world)->point, invader) < 2.f);
+    CHECK(std::ranges::find(world.pending_orders, further.id, &Order::recipient) == world.pending_orders.end());
+}
+
+TEST_CASE("fortress.courtyard reserve infantry moves to intercept a Daykan lower town penetration") {
+    const Vec3 reserve{-36.f, -20.f, 0.f}, invader{-27.f, -20.f, 0.f};
+    auto scenario = CourtPenetration(MarchTerrain::EasternDaykan, reserve, {-60.f, -20.f, 0.f});
+    scenario.regiments[0].formation.columns = 4;
+    const auto leading_defender = scenario.units.front();
+    for (uint64_t id = 3; id <= 28; ++id) {
+        auto defender = leading_defender;
+        defender.id = {id};
+        scenario.units.push_back(defender);
+    }
+    auto built = CreateWorld(scenario, 85);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &intruder = *FindUnit(world, {2});
+    intruder.pose.position = invader;
+    intruder.slot.position = invader;
+    // Keep the attacker in the court while its company anchor stays outside.
+    FindRegiment(world, {2})->order = Order{.recipient = {2}, .type = OrderType::Hold,
+        .priority = PlayerOrderPriority, .point = {-60.f, -20.f, 0.f}, .status = OrderStatus::Active};
+    const GridNavigationService nav(world.scenario.obstacles, .5f, 721, 521, {-180.f, -130.f, 0.f});
+    const auto &company = *FindRegiment(world, {1});
+    bool reached = false;
+    for (unsigned tick = 0; tick < 200 && !reached; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        reached = std::ranges::any_of(company.units, [&](UnitId id) {
+            const auto &defender = *FindUnit(world, id);
+            return Distance(defender.pose.position, invader) <= defender.weapon.range;
+        });
+    }
+    CHECK(company.pose.position.x > reserve.x + 2.f);
+    CHECK(reached);
+}
+
+TEST_CASE("fortress.courtyard reserve stays put for ineligible intrusions or when the player directs it") {
+    const Vec3 reserve{-36.f, -20.f, 0.f};
+    auto scenario = CourtPenetration(MarchTerrain::EasternDaykan, reserve, {62.f, -20.f, 0.f});
+    auto built = CreateWorld(scenario, 42);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &intruder = *FindUnit(world, {2});
+    SUBCASE("exterior intruder") { intruder.pose.position = {-54.f, -20.f, 0.f}; }
+    SUBCASE("intruder on a wall deck") { intruder.pose.position = {-50.f, -20.f, 4.8f}; }
+    SUBCASE("intruder in the separated citadel") { intruder.pose.position = {3.f, -20.f, 0.f}; }
+    SUBCASE("queued player hold") {
+        intruder.pose.position = {-27.f, -20.f, 0.f};
+        world.pending_orders.push_back(Order{.recipient = {1}, .type = OrderType::Hold,
+                                             .priority = PlayerOrderPriority, .point = reserve});
+    }
+    FlatNavigationService nav;
+    PlanFortressAssault(world, nav);
+    CHECK(std::ranges::none_of(world.pending_orders, [](const Order &order) {
+        return order.recipient == RegimentId{1} && order.type == OrderType::MoveTo;
+    }));
+}

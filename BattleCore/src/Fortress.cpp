@@ -1959,6 +1959,13 @@ std::vector<bool> AdvanceCourtyardAssault(World &world, float dt, const LocalMel
                         if (!overridden && !targeted && goal.distance != NoRoute)
                             unit.fortress_descending = true;
                     }
+                    // The nearby curtain has priority. With no available way
+                    // into the ward, keep moving toward a reachable wall enemy.
+                    if (goal.distance == NoRoute && daykan && !overridden && !targeted) {
+                        goal = routes->Choose(from, radius, false);
+                        if (goal.distance != NoRoute)
+                            unit.fortress_descending = false;
+                    }
                     if (goal.distance == NoRoute && !overridden) {
                         if (const auto clear = FortressLadderDeckClearance(world, unit, unit.speed * dt))
                             goal = {*clear, Distance(from, *clear), false};

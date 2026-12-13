@@ -947,9 +947,11 @@ TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
         scenario.officers.back().magic_school = MagicSchool::Fire;
         scenario.units[5].raiseable_skeleton = true;
         scenario.units[6].raiseable_skeleton = true;
-        if (card.spell == SpellKind::BookTigerFlamingArrows) {
+        if (card.spell == SpellKind::BookTigerFlamingArrows ||
+            card.spell == SpellKind::BookWaterAccuracy) {
             scenario.units[7].archer = true;
             scenario.units[7].ranged_weapon = RangedWeapon::Bow;
+            scenario.units[7].ammunition = 4;
         }
         if (card.spec.target == SpellTarget::Structure) {
             scenario.fortress = MarchFortress{{10.f, 0.f, 0.f}, 10.f, 12.f, .8f, 4.8f};
