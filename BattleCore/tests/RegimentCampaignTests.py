@@ -222,6 +222,69 @@ class RegimentCampaignTests(unittest.TestCase):
                 self.assertEqual(sum(int(row["direct_enemy_count"]) > 0 for row in rows),
                                  int(total[f"{side}_regiments_with_direct_enemy"]))
 
+    def test_field_forks_use_live_asymmetric_command_chains(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            outputs = []
+            options = ["--field", "--episodes", "3", "--seed", "45", "--horizon-seconds", "2"]
+            for name in ("first", "repeat"):
+                output = scratch / name
+                result = subprocess.run([EXECUTABLE, "--out", output, *options],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outputs.append([(output / name).read_bytes() for name in ("trials.csv", "manifest.jsonl")])
+            self.assertEqual(*outputs)
+        rows = list(csv.DictReader(outputs[0][0].decode().splitlines()))
+        forks = [json.loads(line) for line in outputs[0][1].splitlines()]
+        self.assertTrue(forks)
+        self.assertEqual({row["split"] for row in rows}, {"train", "val", "test"})
+        self.assertEqual({int(row["episode"]) for row in rows}, {fork["episode"] for fork in forks})
+        self.assertEqual(len(forks), len({fork["episode"] for fork in forks}))
+        self.assertTrue(any(fork["decision_tick"] >= 1200 for fork in forks))
+        self.assertTrue(any(fork["decision_tick"] < 900 for fork in forks))
+        self.assertTrue(any(fork["opponent_mission"] != fork["army_mission"] for fork in forks))
+        self.assertTrue(any(fork["decision_tick"] >= 1200 and fork["parent_reports_received"] > 0
+                            for fork in forks))
+        self.assertTrue(any(row["action"] in {"attack", "flank"} for row in rows))
+        by_start = {}
+        for fork in forks:
+            self.assertEqual(by_start.setdefault(fork["start_id"], fork["split"]), fork["split"])
+            self.assertEqual(fork["role"], "regiment")
+            self.assertEqual(fork["continuation"], "frozen")
+            self.assertEqual(fork["intervention"], "regiment_execution_order")
+            self.assertEqual(fork["source"], "generated_field")
+            self.assertIs(fork["eligible"], True)
+            self.assertIs(fork["panic"], False)
+            self.assertIs(fork["player_controlled"], False)
+            self.assertGreater(fork["army_task"], 0)
+            self.assertGreater(fork["group_task"], 0)
+            self.assertGreater(fork["regiment_task"], 0)
+            branches = [row for row in rows if int(row["episode"]) == fork["episode"]]
+            self.assertGreaterEqual(len(branches), 2)
+            self.assertEqual([row["action"] for row in branches if row["baseline"] == "1"], ["fsm"])
+            self.assertEqual(set(row["action"] for row in branches), set(fork["branches"]))
+            self.assertTrue(all(branch["applied"] for branch in fork["branches"].values()))
+            self.assertTrue(all(type(branch["task_success"]) is bool for branch in fork["branches"].values()))
+            self.assertEqual({row["split"] for row in branches}, {fork["split"]})
+            state = [field for field in branches[0] if field.startswith("f_state_")]
+            self.assertEqual(len({tuple(row[field] for field in state) for row in branches}), 1)
+            for row in branches:
+                self.assertEqual(float(row["f_state_elapsed_s"]) * 20, fork["decision_tick"])
+                self.assertGreaterEqual(float(row["f_state_own_initial"]), 20)
+                self.assertGreater(float(row["f_state_own_living"]), 0)
+                self.assertEqual(row["f_state_panic"], "0")
+                if row["action"] in {"attack", "flank"}:
+                    self.assertGreater(float(row["f_state_enemy_count_known"]), 0)
+
+    def test_field_rejects_legacy_duel_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            result = subprocess.run([EXECUTABLE, "--out", scratch, "--field", "--episodes", "1", "--seed", "45",
+                                     "--duel", "fsm", "fsm"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--field", result.stderr)
+            self.assertEqual(list(scratch.iterdir()), [])
+
     def test_paired_trials_share_live_decision_state(self):
         with tempfile.TemporaryDirectory() as temporary:
             scratch = Path(temporary)

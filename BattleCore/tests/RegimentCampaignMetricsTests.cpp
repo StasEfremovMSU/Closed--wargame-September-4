@@ -1,3 +1,4 @@
+#include "RegimentCampaignField.h"
 #include "RegimentCampaignMetrics.h"
 #include "RegimentCampaignRecovery.h"
 #include "RegimentCampaignRout.h"
@@ -206,6 +207,57 @@ TEST_CASE("regiment_campaign.attack_values_objective_and_enemy_deterioration") {
     CHECK(success.speed > idle.speed);
     CHECK(success.combat > idle.combat);
     CHECK(success.rout > idle.rout);
+}
+
+TEST_CASE("regiment_campaign.field_combat_does_not_count_enemy_panic_as_attrition") {
+    const auto start = Start();
+    auto routed = start;
+    FindRegiment(routed, Enemy)->panic = true;
+    auto casualties = routed;
+    const auto member = FindRegiment(casualties, Enemy)->units.back();
+    FindUnit(casualties, member)->alive = false;
+    FindRegiment(casualties, Enemy)->units.pop_back();
+    const Tracker tracker(start, Own, Partner, Enemy, Mission::Attack, Objective, LegacyHorizon,
+                          {}, FieldMetrics{6.f});
+    CHECK(tracker.Finish(routed).combat == doctest::Approx(0.));
+    CHECK(tracker.Finish(routed).rout == doctest::Approx(1.));
+    CHECK(tracker.Finish(casualties).combat > tracker.Finish(routed).combat);
+}
+
+TEST_CASE("regiment_campaign.field_stationary_reserve_counts_as_ready_inside_the_assigned_area") {
+    auto start = Start();
+    FindRegiment(start, Own)->pose.position = {14.f, 0.f, 0.f};
+    FindRegiment(start, Enemy)->pose.position = {40.f, 0.f, 0.f};
+    Tracker on_post(start, Own, Partner, Enemy, Mission::Reserve, Objective, LegacyHorizon, {}, FieldMetrics{6.f});
+    auto abandoned = start;
+    FindRegiment(abandoned, Own)->pose.position = {-20.f, 0.f, 0.f};
+    Tracker off_post(abandoned, Own, Partner, Enemy, Mission::Reserve, Objective, LegacyHorizon, {}, FieldMetrics{6.f});
+    for (Tick tick = 20; tick <= LegacyHorizon; tick += 20) {
+        start.tick = abandoned.tick = tick;
+        on_post.Observe(start);
+        off_post.Observe(abandoned);
+    }
+    CHECK(on_post.Finish(start).penalty == doctest::Approx(0.));
+    CHECK(off_post.Finish(abandoned).penalty > .4);
+    CHECK(on_post.Finish(start).mission_score > off_post.Finish(abandoned).mission_score + .3);
+}
+
+TEST_CASE("regiment_campaign.field_does_not_replace_a_pending_or_completed_direct_order") {
+    auto world = Start();
+    auto &own = *FindRegiment(world, Own);
+    auto &partner = *FindRegiment(world, Partner);
+    CHECK_FALSE(field::ExternalOrder(world, own, {}));
+    const Order order{.id = OrderId{17}, .recipient = Own, .type = OrderType::Hold,
+                      .priority = PlayerOrderPriority, .point = own.pose.position, .player_direct = true};
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    CHECK(field::ExternalOrder(world, own, order.id));
+    CHECK_FALSE(field::ExternalOrder(world, partner, {}));
+    world.pending_orders.clear();
+    own.order = order;
+    own.order->status = OrderStatus::Completed;
+    CHECK(field::ExternalOrder(world, own, order.id));
+    own.order->status = OrderStatus::Cancelled;
+    CHECK_FALSE(field::ExternalOrder(world, own, order.id));
 }
 
 TEST_CASE("regiment_campaign.defence_loses_credit_for_abandoning_the_position") {

@@ -17,14 +17,22 @@ struct Metrics {
     double mission_score{}, combat{}, preserve{}, rout{}, support{}, speed{}, penalty{}, brigade{}, army{};
 };
 
+struct FieldMetrics {
+    float objective_radius_m{};
+};
+
 class Tracker {
 public:
     Tracker(const battle::World &start, battle::RegimentId own, battle::RegimentId partner,
             battle::RegimentId enemy, Mission mission, battle::Vec3 objective, battle::Tick horizon,
-            std::optional<battle::Tick> last_order_change = std::nullopt)
+            std::optional<battle::Tick> last_order_change = std::nullopt,
+            std::optional<FieldMetrics> field = std::nullopt)
         : own_(own), partner_(partner), enemy_(enemy), mission_(mission), objective_(objective),
-          horizon_(horizon), start_tick_(start.tick), last_observed_tick_(start.tick), last_order_change_(last_order_change) {
-        if (start.scenario.objective && Distance(start.scenario.objective->center, objective) < .1f)
+          horizon_(horizon), start_tick_(start.tick), last_observed_tick_(start.tick),
+          last_order_change_(last_order_change), field_metrics_(field.has_value()) {
+        if (field)
+            objective_radius_ = std::max(1.f, field->objective_radius_m);
+        else if (start.scenario.objective && Distance(start.scenario.objective->center, objective) < .1f)
             objective_radius_ = std::max(1.f, start.scenario.objective->radius_m);
         initial_regiments_.reserve(start.regiments.size());
         for (const auto &regiment : start.regiments) {
@@ -34,7 +42,8 @@ public:
             initial.ranged = double(std::ranges::count_if(start.scenario.units, [&](const battle::UnitSpec &unit) {
                 return unit.regiment == regiment.id && IsRanged(unit);
             }));
-            initial.capability = Strength(start, regiment, initial).capability;
+            const auto strength = Strength(start, regiment, initial);
+            initial.capability = field_metrics_ ? strength.fighting_capability : strength.capability;
             initial_regiments_.push_back(initial);
         }
         if (const auto *own_regiment = battle::FindRegiment(start, own_)) {
@@ -123,7 +132,7 @@ private:
     };
 
     struct Readiness {
-        double living{}, capability{};
+        double living{}, capability{}, fighting_capability{};
     };
 
     static double Clamp(double value) { return std::clamp(value, 0., 1.); }
@@ -154,9 +163,8 @@ private:
         double capability = .4 * Clamp(living / initial.nominal_count) + .2 * Clamp(regiment.morale) +
             .15 * Clamp(regiment.cohesion) + .1 * (1. - Clamp(regiment.fatigue)) + .05 * command;
         capability = initial.ranged > 0. ? capability + .1 * Clamp(ranged_stock / initial.ranged) : capability / .9;
-        if (regiment.panic)
-            capability *= .25;
-        return {double(living), Clamp(capability)};
+        const double readiness = regiment.panic ? capability * .25 : capability;
+        return {double(living), Clamp(readiness), Clamp(capability)};
     }
 
     Metrics Sample(const battle::World &world) const {
@@ -192,7 +200,8 @@ private:
 
         Metrics result;
         result.preserve = own_strength.capability;
-        result.combat = initial_enemy > 0. ? Clamp(1. - enemy_strength.capability / initial_enemy) : 0.;
+        const double enemy_capability = field_metrics_ ? enemy_strength.fighting_capability : enemy_strength.capability;
+        result.combat = initial_enemy > 0. ? Clamp(1. - enemy_capability / initial_enemy) : 0.;
         result.rout = enemy && enemy_strength.living > 0. && enemy->panic ? 1. : 0.;
         const double brigade_nominal = own_nominal + partner_nominal;
         if (brigade_nominal > 0.)
@@ -216,10 +225,14 @@ private:
             Clamp(1. - (Distance(enemy->pose.position, objective_) - objective_radius_) / objective_radius_) *
                 enemy_strength.capability : 0.;
         const double organization = own->panic ? .2 : 1.;
+        const double mission_preserve = field_metrics_ ? own_strength.fighting_capability : result.preserve;
+        double mission_support{};
         if (partner && partner->team == team_ && partner_ != own_) {
             const double distance = Distance(own->pose.position, partner->pose.position);
             const double proximity = Clamp(1. - (distance - 8.) / 20.);
             result.support = proximity * std::sqrt(result.preserve * partner_strength.capability);
+            mission_support = field_metrics_ ? proximity * std::sqrt(mission_preserve * partner_strength.capability)
+                                             : result.support;
         }
         switch (mission_) {
         case Mission::Attack:
@@ -230,17 +243,17 @@ private:
             result.mission_score = position * (.7 + .3 * (1. - enemy_on_objective));
             break;
         case Mission::Support:
-            result.mission_score = .8 * result.support + .2 * position * result.support;
+            result.mission_score = .8 * mission_support + .2 * position * mission_support;
             break;
         case Mission::Withdraw: {
             const double separation = enemy_strength.living > 0. && enemy && !enemy->panic ?
                 Clamp((enemy_distance - initial_separation_) / std::max(objective_radius_, 5.)) : 1.;
             result.mission_score = (.55 * std::max(advance, position) + .45 * position * separation) *
-                std::sqrt(result.preserve);
+                std::sqrt(mission_preserve);
             break;
         }
         case Mission::Reserve:
-            result.mission_score = .65 * result.preserve * position + .35 * result.preserve;
+            result.mission_score = .65 * mission_preserve * position + .35 * mission_preserve;
             break;
         }
         result.mission_score = Clamp(organization * result.mission_score);
@@ -277,6 +290,7 @@ private:
     double objective_radius_{AssignedObjectiveRadiusM}, initial_distance_{}, initial_separation_{}, best_progress_{}, progress_at_order_change_{};
     battle::Tick horizon_, start_tick_, last_observed_tick_, last_progress_tick_{};
     std::optional<battle::Tick> last_order_change_;
+    bool field_metrics_{};
     unsigned observed_seconds_{}, stalled_seconds_{}, idle_seconds_{}, rapid_changes_{};
     std::vector<InitialRegiment> initial_regiments_;
     std::optional<Metrics> at_15_, at_60_;

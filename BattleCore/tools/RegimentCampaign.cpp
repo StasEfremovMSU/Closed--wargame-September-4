@@ -1,7 +1,9 @@
+#include "RegimentCampaignField.h"
 #include "RegimentCampaignMetrics.h"
 #include "RegimentCampaignRecovery.h"
 #include "RegimentCampaignRout.h"
 #include "battle/Combat.h"
+#include "battle/RegimentShadow.h"
 #include "battle/Simulation.h"
 #include "battle/command/Services.h"
 #include "json.hpp"
@@ -496,6 +498,8 @@ constexpr auto FeatureNames = std::to_array<std::string_view>({
 
 using FeatureVector = std::array<double, FeatureNames.size()>;
 
+static_assert(FeatureNames == battle::regiment_shadow::FeatureNames);
+
 FeatureVector Features(const World &world, size_t team, const Battlefield &field,
                        const command::LocalSituation &situation, Action previous, const Candidate &candidate) {
     const auto &own = situation.own;
@@ -564,7 +568,12 @@ public:
         std::ifstream input(std::filesystem::path{name}, std::ios::binary);
         if (!input)
             throw std::invalid_argument("Cannot open campaign policy: " + name);
-        const auto model = nlohmann::json::parse(input);
+        const std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        const auto model = nlohmann::json::parse(contents);
+        uint64_t hash = 14695981039346656037ULL;
+        for (const unsigned char byte : contents)
+            hash = (hash ^ byte) * 1099511628211ULL;
+        identity_ = "policy/" + std::to_string(hash);
         if (model.at("schema_version") != 1 || model.at("feature_names") != nlohmann::json(FeatureNames))
             throw std::invalid_argument("Campaign policy feature names or schema do not match trials.csv: " + name);
         const auto &norm = model.at("normalization");
@@ -610,6 +619,24 @@ public:
         return best;
     }
 
+    bool IsFsm() const { return hidden_weights_.empty(); }
+    std::string_view Identity() const { return identity_; }
+
+    double Score(FeatureVector features) const {
+        for (size_t feature = 0; feature < features.size(); ++feature)
+            features[feature] = (features[feature] - means_[feature]) / scales_[feature];
+        double score = output_bias_;
+        for (size_t unit = 0; unit < hidden_weights_.size(); ++unit) {
+            double activation = hidden_bias_[unit];
+            for (size_t feature = 0; feature < features.size(); ++feature)
+                activation += features[feature] * hidden_weights_[unit][feature];
+            score += std::max(0., activation) * output_weights_[unit];
+        }
+        if (!std::isfinite(score))
+            throw std::runtime_error("Campaign policy produced a non-finite score.");
+        return score;
+    }
+
 private:
     static std::vector<double> ReadVector(const nlohmann::json &value, size_t size) {
         if (!value.is_array() || value.size() != size)
@@ -631,22 +658,8 @@ private:
         return result;
     }
 
-    double Score(FeatureVector features) const {
-        for (size_t feature = 0; feature < features.size(); ++feature)
-            features[feature] = (features[feature] - means_[feature]) / scales_[feature];
-        double score = output_bias_;
-        for (size_t unit = 0; unit < hidden_weights_.size(); ++unit) {
-            double activation = hidden_bias_[unit];
-            for (size_t feature = 0; feature < features.size(); ++feature)
-                activation += features[feature] * hidden_weights_[unit][feature];
-            score += std::max(0., activation) * output_weights_[unit];
-        }
-        if (!std::isfinite(score))
-            throw std::runtime_error("Campaign policy produced a non-finite score.");
-        return score;
-    }
-
     FeatureVector means_{}, scales_{};
+    std::string identity_ = "fsm";
     std::vector<FeatureVector> hidden_weights_;
     std::vector<double> hidden_bias_, output_weights_;
     double output_bias_{};
@@ -752,6 +765,8 @@ void RunTrials(std::ostream &out, const DecisionStart &start, const Battlefield 
         out << '\n';
     }
 }
+
+#include "RegimentCampaignFieldTrials.h"
 
 void WriteDuelsHeader(std::ostream &out) {
     out << "episode,mission,winner,left_mission,right_mission,left_utility,right_utility"
@@ -972,11 +987,14 @@ int main(int argc, char **argv) {
         ExperimentalRules rules;
         bool write_checkpoints = false;
         bool write_activity = false;
+        bool field_trials = false;
         for (int i = 1; i < argc;) {
             const std::string_view name = argv[i];
             bool *flag = nullptr;
             if (name == "--checkpoints")
                 flag = &write_checkpoints;
+            else if (name == "--field")
+                flag = &field_trials;
             else if (name == "--activity")
                 flag = &write_activity;
             else if (name == "--bounded-field")
@@ -1025,6 +1043,8 @@ int main(int argc, char **argv) {
                 throw std::invalid_argument("Unknown option: " + std::string(name));
             i += 2;
         }
+        if (field_trials && (duel || audit || write_checkpoints || write_activity || rules.Enabled()))
+            throw std::invalid_argument("--field has its own hierarchy and resolution and cannot be combined with legacy modes.");
         if (write_activity && (!duel || !write_checkpoints))
             throw std::invalid_argument("--activity requires --duel and --checkpoints.");
         if (write_checkpoints && !duel)
@@ -1033,7 +1053,7 @@ int main(int argc, char **argv) {
             (audit && (duel || continuation))) {
             std::cerr << "Usage: battle_regiment_campaign --out DIR --episodes N --seed S"
                          " [--duel LEFT RIGHT [--checkpoints [--activity]] | --continue-with POLICY | --audit MODEL_DIR]"
-                         " [--bounded-field] [--recover-attack] [--rout-victory]"
+                         " [--field] [--bounded-field] [--recover-attack] [--rout-victory]"
                          " [--horizon-seconds N (default 600)] [--max-switches N (default 30)]\n";
             return 2;
         }
@@ -1050,6 +1070,16 @@ int main(int argc, char **argv) {
             WriteDuelsHeader(out);
         else
             WriteTrialsHeader(out);
+        const FlatNavigationService navigation;
+        if (field_trials) {
+            std::ofstream manifest(output / "manifest.jsonl", std::ios::binary);
+            manifest.exceptions(std::ios::failbit | std::ios::badbit);
+            RunField(out, manifest, *episodes, *seed, navigation, limits, continuation ? &*continuation : nullptr,
+                     continuation ? continuation->Identity() : "frozen");
+            manifest.close();
+            out.close();
+            return 0;
+        }
         std::ofstream checkpoints;
         std::ofstream resolution;
         if (write_checkpoints) {
@@ -1082,7 +1112,6 @@ int main(int argc, char **argv) {
                          ",ranged_alive,ranged_with_ammo\n";
         }
         const DuelActivityOutput activity_output{activity, regiments};
-        const FlatNavigationService navigation;
         for (uint64_t episode = 0; episode < *episodes; ++episode) {
             const auto split = EpisodeSplit(episode);
             if (audit && split != Split::Test)
