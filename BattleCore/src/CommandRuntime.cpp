@@ -7,6 +7,7 @@
 #include "battle/Navigation.h"
 #include "battle/Officers.h"
 #include "battle/World.h"
+#include "battle/command/CommandAudit.h"
 #include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
 #include <array>
@@ -278,8 +279,12 @@ void QueueMessage(CommandState &state, NodeId sender, NodeId recipient, Tick tic
     message.delivery_tick = tick == UINT64_MAX ? tick : tick + 1;
     message.status = DeliveryStatus::InTransit;
     message.payload = std::move(payload);
-    if (const auto *task = std::get_if<CommandTask>(&message.payload))
+    if (const auto *task = std::get_if<CommandTask>(&message.payload)) {
         message.expiry_tick = task->expiry_tick;
+        if (auto *audit = CurrentCommandAudit())
+            if (const auto *node = FindNode(state.hierarchy, sender))
+                ++audit->For(node->level).issued;
+    }
     if (channel == DeliveryChannel::Courier) {
         message.status = DeliveryStatus::Queued;
         const Tick expiry = detail::Later(tick, 1800);
@@ -293,8 +298,14 @@ void QueueStaffSignal(const World &world, CommandState &state, const CommandNode
     QueueMessage(state, sender.id, recipient.id, world.tick, task, DeliveryChannel::Signal);
     auto &message = state.communications.messages.back();
     message.delivery_tick = detail::Later(world.tick, 20);
-    if (sender.id != recipient.id && !StaffSignalReady(world, sender, recipient))
+    if (sender.id != recipient.id && !StaffSignalReady(world, sender, recipient)) {
         message.status = DeliveryStatus::RecipientUnavailable;
+        if (auto *audit = CurrentCommandAudit()) {
+            auto &level = audit->For(recipient.level);
+            ++level.blocked;
+            ++level.blocked_delivery;
+        }
+    }
 }
 
 bool ReserveEarlierCourierHolds(World &world, CommandState &state, const CommandTask &attack) {
@@ -1297,6 +1308,12 @@ StubResult<TaskId> SubmitTask(World &world, CommandTask task) {
     if (runtime->orders.size() >= HistoryLimit)
         return {StubStatus::InvalidInput, std::nullopt, "Recipient task history is full."};
     runtime->orders.push_back(task);
+    if (auto *audit = CurrentCommandAudit()) {
+        const auto *issuer = task.issuer ? FindNode(state.hierarchy, task.issuer) : recipient;
+        if (issuer)
+            ++audit->For(issuer->level).issued;
+        ++audit->For(recipient->level).received;
+    }
     runtime->schedule.next_think_tick = world.tick;
     return {StubStatus::Ready, task.id, "Command task accepted."};
 }
@@ -1377,6 +1394,16 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                                    "Assigned route or target became unavailable.");
     }
 
+    auto *audit = CurrentCommandAudit();
+    std::vector<size_t> pending_delivery;
+    if (audit) {
+        const auto &messages = state.communications.messages;
+        for (size_t i = 0; i < messages.size(); ++i)
+            if ((messages[i].status == DeliveryStatus::Queued ||
+                 messages[i].status == DeliveryStatus::InTransit) &&
+                std::holds_alternative<CommandTask>(messages[i].payload))
+                pending_delivery.push_back(i);
+    }
     AdvanceArmyStaff(world, navigation);
     for (auto &message : state.communications.messages) {
         if (message.channel != DeliveryChannel::Courier ||
@@ -1489,6 +1516,8 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     else if (task->action == TaskKind::Attack && task->author)
                         PrepareGroupForPlayerAttack(world, state.hierarchy, *task);
                 }
+                if (audit)
+                    ++audit->For(recipient->level).received;
                 runtime->orders.push_back(std::move(delivered));
             }
             runtime->schedule.next_think_tick = world.tick;
@@ -1504,6 +1533,20 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             }
             AddReport(runtime->reports, *report);
             runtime->schedule.next_think_tick = world.tick;
+        }
+    }
+
+    // Communications advancement preserves the order of its message vector.
+    // Count only transitions from queued/in transit to a failed terminal status.
+    for (const auto index : pending_delivery) {
+        const auto &message = state.communications.messages[index];
+        if (message.status != DeliveryStatus::Expired && message.status != DeliveryStatus::Lost &&
+            message.status != DeliveryStatus::RecipientUnavailable)
+            continue;
+        if (const auto *recipient = FindNode(state.hierarchy, message.recipient)) {
+            auto &level = audit->For(recipient->level);
+            ++level.blocked;
+            ++level.blocked_delivery;
         }
     }
 
@@ -1771,6 +1814,9 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (decision.status != StubStatus::Ready || !decision.value || !decision.value->next_memory)
             return {StubStatus::InvalidInput, std::nullopt,
                     "Commander rejected its runtime input."};
+        auto *level_audit = audit ? &audit->For(node.level) : nullptr;
+        if (level_audit)
+            ++level_audit->brain_decisions;
         auto proposal = std::move(*decision.value);
         runtime->memory = *proposal.next_memory;
         for (auto &task : runtime->orders)
@@ -1882,13 +1928,24 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         !SameOrder(*pending, order, world.scenario.rules.regiment_tactics)) {
                         order.id = {world.next_order_id};
                         auto status = SubmitOrder(world, order);
-                        if (status == Status::Ok)
+                        if (status == Status::Ok) {
                             runtime->last_order_id = order.id;
-                        else if (node.parent)
-                            AddNeedSupportFallback(state, *runtime, node, world.tick, situation,
-                                                   "The proposed order was rejected by the world.");
+                            if (level_audit)
+                                ++level_audit->issued;
+                        } else {
+                            if (level_audit) {
+                                ++level_audit->blocked;
+                                ++level_audit->blocked_submit;
+                            }
+                            if (node.parent)
+                                AddNeedSupportFallback(state, *runtime, node, world.tick, situation,
+                                                       "The proposed order was rejected by the world.");
+                        }
                     }
                 }
+            } else if (level_audit) {
+                ++level_audit->blocked;
+                ++level_audit->blocked_external;
             }
         }
         runtime->schedule.next_think_tick = adaptive

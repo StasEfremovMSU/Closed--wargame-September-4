@@ -1,3 +1,5 @@
+#include "battle/command/CommandAudit.h"
+#include "battle/command/GroupPolicy.h"
 #include "CommandSupport.h"
 #include "ReplayIo.h"
 #include "battle/Snapshot.h"
@@ -1241,4 +1243,127 @@ TEST_CASE("runtime.retreat_steps_out_of_column_when_the_reserve_is_behind_it") {
     CHECK_FALSE(world.regiments[0].melee_engaged);
     CHECK(world.regiments[2].pose.position.x > reserve.pose.position.x + .25f);
     CHECK(reserve_attacked);
+}
+
+TEST_CASE("runtime.command_audit_counts_dispatch_delivery_and_external_order_blocks_without_changing_world") {
+    auto control = CreateWorld(CommandDuel(), 42);
+    auto observed = CreateWorld(CommandDuel(), 42);
+    REQUIRE(control);
+    REQUIRE(observed);
+    FlatNavigationService nav;
+    c::CommandAudit audit;
+    for (int i = 0; i < 80; ++i) {
+        REQUIRE(Step(control.value, {}, {}, nav));
+        c::ScopedCommandAudit scoped(audit, c::GroupWingMode::Shadow);
+        REQUIRE(Step(observed.value, {}, {}, nav));
+        CHECK(StateHash(observed.value) == StateHash(control.value));
+    }
+    CHECK(audit.For(c::Level::Army).issued > 0);
+    CHECK(audit.For(c::Level::Part).received > 0);
+    CHECK(audit.For(c::Level::Group).received > 0);
+    CHECK(audit.For(c::Level::Regiment).issued > 0);
+    CHECK(audit.For(c::Level::Regiment).received > 0);
+
+    Order player;
+    player.recipient = {1};
+    player.type = OrderType::Hold;
+    player.player_direct = true;
+    REQUIRE(SubmitOrder(observed.value, player) == Status::Ok);
+    for (int i = 0; i < 80; ++i) {
+        c::ScopedCommandAudit scoped(audit);
+        REQUIRE(Step(observed.value, {}, {}, nav));
+    }
+    CHECK(audit.For(c::Level::Regiment).blocked > 0);
+}
+
+
+TEST_CASE("runtime.expanded_group_shadow_scores_around_player_orders_without_changing_the_world") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.local_melee = true;
+    scenario.regiments[0].pose.position = {0, 0, 0};
+    scenario.regiments[1].pose.position = {8, 0, 0};
+    scenario.regiments[2].pose.position = {0, 6, 0};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.weapon.damage = 0.f;
+    }
+    const auto add_regiment = [&](size_t from, Vec3 point) {
+        auto regiment = scenario.regiments[from];
+        regiment.id = {scenario.regiments.size() + 1};
+        regiment.formation.columns = 1;
+        regiment.pose.position = point;
+        scenario.regiments.push_back(regiment);
+        auto unit = scenario.units[from == 0 ? 0 : 4];
+        unit.id = {scenario.units.size() + 1};
+        unit.regiment = regiment.id;
+        unit.pose = regiment.pose;
+        scenario.units.push_back(unit);
+        return unit;
+    };
+    const auto guarded = add_regiment(0, {-5, -12, 0});
+    add_regiment(1, {12, 9, 0});
+    auto &setup = *scenario.command_setup;
+    auto &hierarchy = setup.hierarchy;
+    auto leaf = hierarchy.nodes.back();
+    leaf.id = {6};
+    leaf.regiment = guarded.regiment;
+    leaf.commander = {guarded.id.value};
+    scenario.officers.push_back({leaf.commander, guarded.id, 2});
+    hierarchy.nodes.front().children.push_back(leaf.id);
+    hierarchy.nodes.push_back(leaf);
+    auto profile = hierarchy.officers.back();
+    profile.officer = leaf.commander;
+    hierarchy.officers.push_back(profile);
+
+    c::CommandTask mission;
+    mission.id = {1};
+    mission.recipient = {3};
+    mission.action = c::TaskKind::Attack;
+    mission.intent.target_regiment = {2};
+    mission.intent.objective_position = {8, 0, 0};
+    mission.authority = {c::InitiativePolicy::WithinIntent, true, false, true, 30.f, {}};
+    setup.missions.push_back(mission);
+
+    struct PreferSupport final : c::ITacticalEvaluator {
+        c::StubResult<std::vector<c::ActionScore>> Evaluate(const c::EvaluationRequest &request) const override {
+            CHECK(request.feature_schema == c::GroupPolicyCommitmentFeatureSchema);
+            std::vector<c::ActionScore> scores;
+            for (uint32_t i = 0; i < request.options.size(); ++i) {
+                CHECK(request.options[i].recipient == c::NodeId{5});
+                scores.push_back({i, request.options[i].action == c::TaskKind::Support ? 1.f : 0.f, {}});
+            }
+            return {c::StubStatus::Ready, std::move(scores), {}};
+        }
+    } evaluator;
+    auto control = CreateWorld(scenario, 23);
+    auto shadow = CreateWorld(scenario, 23);
+    REQUIRE(control);
+    REQUIRE(shadow);
+    Order hold;
+    hold.recipient = guarded.regiment;
+    hold.point = guarded.pose.position;
+    hold.type = OrderType::HoldLine;
+    hold.player_direct = true;
+    hold.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(control.value, hold) == Status::Ok);
+    REQUIRE(SubmitOrder(shadow.value, hold) == Status::Ok);
+
+    const FlatNavigationService nav;
+    const SimulationOptions options{50, 1, &evaluator, true};
+    c::CommandAudit audit;
+    for (int tick = 0; tick < 40; ++tick) {
+        REQUIRE(Step(control.value, {}, options, nav));
+        c::ScopedCommandAudit scope(audit, c::GroupWingMode::Shadow);
+        REQUIRE(Step(shadow.value, {}, options, nav));
+        CHECK(StateHash(shadow.value) == StateHash(control.value));
+    }
+    const auto &summary = audit.For(c::Level::Group);
+    CHECK(summary.shadow_evaluations > 0);
+    CHECK(summary.shadow_overrides > 0);
+    CHECK(summary.overrides == 0);
+    CHECK(summary.wings_player_protected > 0);
+    const auto *player = FindRegiment(shadow.value, guarded.regiment);
+    REQUIRE(player->order);
+    CHECK(player->order->player_direct);
+    CHECK(player->order->type == OrderType::HoldLine);
 }

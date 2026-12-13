@@ -1,3 +1,4 @@
+#include "battle/command/CommandAudit.h"
 #include "battle/command/GroupPolicy.h"
 #include "CommandSupport.h"
 #include "doctest.h"
@@ -576,4 +577,105 @@ TEST_CASE("group_fsm.commitment_preserves_the_exact_live_assignment_until_execut
     REQUIRE(result.value);
     CHECK(result.value->subordinate_tasks[1] == expected);
     CHECK(evaluator.calls == calls);
+}
+
+TEST_CASE("group_fsm.variable_wings_score_v3_without_double_booking_or_changing_shadow_decisions") {
+    test::UpperBrainFixture f;
+    for (size_t i = 0; i < f.children.size(); ++i)
+        f.children[i].commander = {10 + i};
+    f.children[2].sector_role = c::SectorRole::Center;
+    f.tasks[0].authority = {c::InitiativePolicy::WithinIntent, true, false, true, 30.f, {}};
+    f.statuses[0].melee_engaged = true;
+    f.statuses[0].attack_target = {2};
+    auto alternate = f.situation.contacts.front();
+    alternate.regiment = {3};
+    alternate.estimated_pose.position.y = 8.f;
+    f.situation.contacts.push_back(alternate);
+    auto context = f.Context(100);
+    context.group_order_commitment = true;
+    context.can_approach = [](auto, const auto &) { return true; };
+    context.can_stage = [](auto, auto) { return true; };
+    context.choose_flank = [](auto, auto, const auto &, const auto &) -> std::optional<Pose> {
+        return Pose{{20, 9, 0}, 0};
+    };
+    struct PreferFlank final : c::ITacticalEvaluator {
+        c::StubResult<std::vector<c::ActionScore>> Evaluate(const c::EvaluationRequest &request) const override {
+            CHECK(request.feature_schema == c::GroupPolicyCommitmentFeatureSchema);
+            std::vector<c::ActionScore> scores;
+            for (uint32_t i = 0; i < request.options.size(); ++i)
+                scores.push_back({i, request.options[i].action == c::TaskKind::Flank ? 1.f : 0.f, {}});
+            return {c::StubStatus::Ready, std::move(scores), {}};
+        }
+    } model;
+    context.group_policy = &model;
+    const auto control = c::GroupBrain{}.Think(context);
+    REQUIRE(control.value);
+    const auto &baseline = control.value->subordinate_tasks;
+    REQUIRE(baseline.size() == 3);
+    REQUIRE(baseline[1].action == c::TaskKind::Attack);
+    REQUIRE(baseline[2].action == c::TaskKind::Flank);
+
+    c::CommandAudit shadow;
+    {
+        c::ScopedCommandAudit scope(shadow, c::GroupWingMode::Shadow);
+        const auto result = c::GroupBrain{}.Think(context);
+        REQUIRE(result.value);
+        CHECK(result.value->subordinate_tasks == baseline);
+        CHECK(result.value->explanation == control.value->explanation);
+        CHECK(result.value->next_memory == control.value->next_memory);
+    }
+    const auto &shadow_group = shadow.For(c::Level::Group);
+    CHECK(shadow_group.shadow_evaluations == 2);
+    CHECK(shadow_group.shadow_alternatives == 3);
+    CHECK(shadow_group.shadow_overrides == 1);
+    CHECK(shadow_group.overrides == 0);
+
+    c::CommandAudit applied;
+    c::ScopedCommandAudit scope(applied, c::GroupWingMode::Apply);
+    const auto result = c::GroupBrain{}.Think(context);
+    REQUIRE(result.value);
+    const auto &tasks = result.value->subordinate_tasks;
+    REQUIRE(tasks.size() == 3);
+    CHECK(tasks[0] == baseline[0]);
+    CHECK(tasks[1].action == c::TaskKind::Flank);
+    CHECK(tasks[2].action == c::TaskKind::Attack);
+    CHECK(tasks[2].intent.target_regiment == RegimentId{3});
+    CHECK(applied.For(c::Level::Group).overrides == 1);
+}
+
+TEST_CASE("group_fsm.pending_flank_for_a_later_wing_is_reserved_before_scoring") {
+    test::UpperBrainFixture f;
+    for (size_t i = 0; i < f.children.size(); ++i)
+        f.children[i].commander = {10 + i};
+    f.children[2].sector_role = c::SectorRole::Center;
+    f.tasks[0].authority = {c::InitiativePolicy::WithinIntent, true, false, false, 30.f, {}};
+    f.statuses[0].melee_engaged = true;
+    f.statuses[0].attack_target = {2};
+    auto context = f.Context(100);
+    context.group_order_commitment = true;
+    context.can_stage = [](auto, auto) { return true; };
+    context.choose_flank = [](auto, auto, const auto &, const auto &) -> std::optional<Pose> {
+        return Pose{{20, 9, 0}, 0};
+    };
+    auto initial = c::GroupBrain{}.Think(context);
+    REQUIRE(initial.value);
+    auto previous = initial.value->subordinate_tasks[1];
+    REQUIRE(previous.action == c::TaskKind::Flank);
+    previous.recipient = f.children[2].id;
+    previous.id = {9};
+    previous.created_tick = 92;
+    previous.status = c::TaskStatus::Active;
+    context.previous_subordinate_tasks = std::span{&previous, 1};
+    context.observe_order = [](const auto &) {
+        return std::optional{c::ChildOrderObservation{true, false, std::nullopt, 0.f}};
+    };
+    c::RulesEvaluatorStub evaluator;
+    context.group_policy = &evaluator;
+    c::CommandAudit audit;
+    c::ScopedCommandAudit scope(audit, c::GroupWingMode::Apply);
+    const auto result = c::GroupBrain{}.Think(context);
+    REQUIRE(result.value);
+    REQUIRE(result.value->subordinate_tasks.size() == 3);
+    CHECK(result.value->subordinate_tasks[1].action == c::TaskKind::Support);
+    CHECK(result.value->subordinate_tasks[2] == previous);
 }

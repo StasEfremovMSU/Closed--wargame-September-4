@@ -1,6 +1,8 @@
 #include "CommandBrainCommon.h"
+#include "battle/command/CommandAudit.h"
 #include "battle/command/GroupPolicy.h"
 #include <array>
+#include <chrono>
 namespace battle::command {
 namespace {
 constexpr float AssemblyDistance = 15.f;
@@ -48,12 +50,12 @@ struct WingChoice {
     bool policy_override{};
 };
 
-WingChoice ScoreSecondRegiment(const BrainContext &context, const ChildStatus &lead,
+WingChoice ScoreWing(const BrainContext &context, const ChildStatus &lead,
                               const ChildStatus &wing, const KnownContact &primary,
                               const KnownContact *alternate, const std::optional<Pose> &flank,
                               Vec3 support_goal, const CommandTask *previous, TaskKind baseline,
                               const std::optional<ChildOrderObservation> &observation,
-                              Tick minimum_execution) {
+                              Tick minimum_execution, CommandLevelAudit *audit, bool shadow) {
     const bool ranged_pressure = context.situation->own.under_ranged_fire ||
         std::any_of(context.situation->threats.begin(),
         context.situation->threats.end(), [](const auto &threat) { return threat.under_ranged_fire; });
@@ -135,24 +137,40 @@ WingChoice ScoreSecondRegiment(const BrainContext &context, const ChildStatus &l
     const auto choice = [&](uint32_t index) {
         return WingChoice{options[index].action, options[index].keep_current_order, index != baseline_index};
     };
-    if (count < 2 || !context.group_policy)
+    if (count < 2 || !context.group_policy) {
+        if (audit && context.group_policy)
+            ++(shadow ? audit->shadow_wings_no_alternative : audit->wings_no_alternative);
         return choice(baseline_index);
+    }
 
+    using Clock = std::chrono::steady_clock;
+    const auto start = audit ? Clock::now() : Clock::time_point{};
     const auto result = context.group_policy->Evaluate({
         Level::Group, context.node->id, context.tick,
         commitment ? GroupPolicyCommitmentFeatureSchema : GroupPolicyFeatureSchema,
         std::span{features}.first(count * row_size),
         std::span{options}.first(count), baseline_index,
     });
-    if (result.status != StubStatus::Ready || !result.value || result.value->size() != count)
+    if (audit) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+        ++(shadow ? audit->shadow_evaluations : audit->evaluations);
+        (shadow ? audit->shadow_alternatives : audit->alternatives) += count - 1;
+        (shadow ? audit->shadow_evaluation_ns : audit->evaluation_ns) += uint64_t(elapsed.count());
+    }
+    const auto rejected = [&] {
+        if (audit)
+            ++(shadow ? audit->shadow_rejected_evaluations : audit->rejected_evaluations);
         return choice(baseline_index);
+    };
+    if (result.status != StubStatus::Ready || !result.value || result.value->size() != count)
+        return rejected();
 
     std::array<float, 4> utilities{};
     std::array<bool, 4> seen{};
     for (const auto &score : *result.value) {
         const auto index = score.option_index;
         if (index >= count || seen[index] || !std::isfinite(score.utility))
-            return choice(baseline_index);
+            return rejected();
         seen[index] = true;
         utilities[index] = score.utility;
     }
@@ -160,15 +178,15 @@ WingChoice ScoreSecondRegiment(const BrainContext &context, const ChildStatus &l
     for (uint32_t index = 0; index < count; ++index)
         if (utilities[index] > utilities[chosen])
             chosen = index;
+    if (audit && chosen != baseline_index)
+        ++(shadow ? audit->shadow_overrides : audit->overrides);
     return choice(chosen);
 }
-} // namespace
-StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
-    return detail::ThinkGroup(c, {});
-}
 
-StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span<const NodeId> player_regiments) {
+StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const NodeId> player_regiments,
+                                       CommandLevelAudit *audit, GroupWingMode mode) {
     using namespace detail;
+    const bool shadow = mode == GroupWingMode::Shadow;
     auto checked = Prepare(c, Level::Group);
     if (checked.status != StubStatus::Ready)
         return {checked.status, std::nullopt, checked.reason};
@@ -418,7 +436,55 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
          p.task->authority.initiative == InitiativePolicy::Free);
     const bool lead_pins = can_plan_support && lead && status_of(lead->id).melee_engaged &&
                            status_of(lead->id).attack_target == target->regiment;
-    const bool group_commitment = c.group_order_commitment && children.size() == 2;
+    const bool multiple_wings = mode != GroupWingMode::Disabled && c.group_policy && children.size() > 2 &&
+        lead && state == FsmState::Attacking && can_plan_support && !planned_flank &&
+        p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through;
+    if (shadow && !multiple_wings)
+        return {StubStatus::Ready, std::move(out), "Group has no expanded wing decisions."};
+
+    const bool group_commitment = c.group_order_commitment && (children.size() == 2 || multiple_wings);
+    const auto observable_assignment = [&](const CommandTask *previous) {
+        return previous && previous->id && c.observe_order &&
+            previous->author == c.node->commander && previous->created_tick <= c.tick &&
+            previous->status == TaskStatus::Active &&
+            (!previous->expiry_tick || *previous->expiry_tick > c.tick);
+    };
+    const auto within_pursuit = [&](Vec3 point) {
+        return !p.task->authority.pursuit_limit_m ||
+            Distance(point, p.task->intent.objective_position) <= *p.task->authority.pursuit_limit_m;
+    };
+    const auto execution_window = std::max<Tick>(60, c.profile ? c.profile->minimum_commitment_ticks : 0);
+
+    // A later wing may already be carrying out the only legal flank.
+    std::vector<const CommandTask *> reservations;
+    if (multiple_wings)
+        for (const auto *child : children) {
+            const auto &s = status_of(child->id);
+            if (child == lead || !child->commander || s.panic || fire_support(child) ||
+                player_assigned(child) || (child->sector_role == SectorRole::Reserve && !release))
+                continue;
+            const auto *old = previous_assignment(child->id);
+            if (!observable_assignment(old))
+                continue;
+            const auto &intent = old->intent;
+            const auto *secondary = old->action == TaskKind::Attack &&
+                p.task->authority.may_change_target && intent.target_regiment != target->regiment
+                ? Contact(c, intent.target_regiment) : nullptr;
+            const bool attack_reserved = secondary && secondary->source == ObservationSource::Direct &&
+                within_pursuit(secondary->estimated_pose.position);
+            const bool flank_reserved = old->action == TaskKind::Flank &&
+                intent.target_regiment == target->regiment && intent.flank_waypoint &&
+                within_pursuit(intent.flank_waypoint->position);
+            if ((attack_reserved || flank_reserved) && c.observe_order(*old))
+                reservations.push_back(old);
+        }
+
+    auto reserved_by_other = [&](TaskKind action, RegimentId enemy, NodeId self) {
+        const auto owner = std::ranges::find_if(reservations, [&](const auto *task) {
+            return task->action == action && task->intent.target_regiment == enemy;
+        });
+        return owner != reservations.end() && (*owner)->recipient != self;
+    };
     std::vector<RegimentId> assigned_targets{option.target_regiment};
     const auto secondary_contact = [&](const ChildStatus &s, RegimentId preferred)
         -> const KnownContact * {
@@ -432,6 +498,7 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                 (contact.estimated_strength && *contact.estimated_strength <= 0) ||
                 std::find(assigned_targets.begin(), assigned_targets.end(), contact.regiment) !=
                     assigned_targets.end() ||
+                reserved_by_other(TaskKind::Attack, contact.regiment, s.node) ||
                 (p.task->authority.pursuit_limit_m &&
                  Distance(contact.estimated_pose.position, p.task->intent.objective_position) >
                      *p.task->authority.pursuit_limit_m))
@@ -531,32 +598,47 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                 };
                 std::optional<Vec3> staged_support;
                 bool reuse_support_goal = !commitment;
-                if (can_plan_support && child->commander && !player_assigned(child)) {
-                    const bool use_policy = c.group_policy && children.size() == 2 && !reserve &&
-                        !s.melee_engaged && !planned_flank;
-                    const auto execution_window = std::max<Tick>(
-                        60, c.profile ? c.profile->minimum_commitment_ticks : 0);
+                const bool player_wing = player_assigned(child);
+                if (audit && player_wing)
+                    ++(shadow ? audit->shadow_wings_player_protected : audit->wings_player_protected);
+                if (can_plan_support && child->commander && !player_wing) {
+                    const bool use_policy = c.group_policy && (children.size() == 2 || multiple_wings) &&
+                        !reserve && !s.melee_engaged && !planned_flank;
+                    if (audit && use_policy)
+                        ++(shadow ? audit->shadow_wings_eligible : audit->wings_eligible);
+                    const bool flank_taken = ordered_flank ||
+                        reserved_by_other(TaskKind::Flank, target->regiment, child->id);
                     const auto retain = [&] {
                         retained_order = true;
+                        if (audit)
+                            ++(shadow ? audit->shadow_wings_committed : audit->wings_committed);
+                        if (multiple_wings) {
+                            if (previous->action == TaskKind::Flank)
+                                ordered_flank = true;
+                            else if (previous->action == TaskKind::Attack)
+                                assigned_targets.push_back(previous->intent.target_regiment);
+                            else if (previous->action == TaskKind::Support)
+                                support_goals.push_back(previous->intent.objective_position);
+                        }
                         out.subordinate_tasks.push_back(*previous);
                     };
-                    const bool observable_assignment = previous && previous->id && c.observe_order &&
-                        previous->author == c.node->commander && previous->created_tick <= c.tick &&
-                        previous->status == TaskStatus::Active &&
-                        (!previous->expiry_tick || *previous->expiry_tick > c.tick);
-                    if (!commitment && observable_assignment) {
+                    if (!commitment && observable_assignment(previous)) {
                         const auto &intent = previous->intent;
                         const auto *alternate = previous->action == TaskKind::Attack
                             ? Contact(c, intent.target_regiment) : nullptr;
                         const bool can_continue =
                             (previous->action == TaskKind::Support && intent.target_command == lead->id) ||
                             (previous->action == TaskKind::Flank && intent.flank_waypoint &&
-                             intent.target_regiment == target->regiment) ||
+                             intent.target_regiment == target->regiment &&
+                             (!multiple_wings || (!flank_taken &&
+                                 within_pursuit(intent.flank_waypoint->position)))) ||
                             (alternate && alternate->source != ObservationSource::Memory &&
                              p.task->authority.may_change_target &&
                              (!p.task->authority.pursuit_limit_m ||
                               Distance(alternate->estimated_pose.position, p.task->intent.objective_position) <=
-                                  *p.task->authority.pursuit_limit_m));
+                                  *p.task->authority.pursuit_limit_m) &&
+                             (!multiple_wings || (!reserved_by_other(TaskKind::Attack, alternate->regiment, s.node) &&
+                                 std::ranges::find(assigned_targets, alternate->regiment) == assigned_targets.end())));
                         if (can_continue) {
                             const auto observation = c.observe_order(*previous);
                             if (observation && (StillExecutingAssignment(*observation, c.tick, execution_window) ||
@@ -574,7 +656,7 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                             secondary = secondary_contact(s, {});
                     }
                     std::optional<ChildOrderObservation> observation;
-                    if (commitment && observable_assignment) {
+                    if (commitment && observable_assignment(previous)) {
                         const auto &intent = previous->intent;
                         const bool reachable_support = previous->action == TaskKind::Support &&
                             intent.target_command == lead->id && c.can_stage &&
@@ -583,6 +665,7 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                             secondary && secondary->regiment == intent.target_regiment;
                         const bool reachable_flank = previous->action == TaskKind::Flank &&
                             intent.target_regiment == target->regiment && intent.flank_waypoint &&
+                            (!multiple_wings || (!flank_taken && within_pursuit(intent.flank_waypoint->position))) &&
                             c.can_stage && c.can_stage(s.node, intent.flank_waypoint->position);
                         if (reachable_support || reachable_attack || reachable_flank)
                             observation = c.observe_order(*previous);
@@ -604,11 +687,15 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                     const bool enough_to_flank = target->estimated_strength &&
                         float(s.living) >= flank_share * *target->estimated_strength;
                     if (enough_to_flank && (!secondary || use_policy || commitment) &&
-                        !ordered_flank && !planned_flank && c.choose_flank) {
+                        !flank_taken && !planned_flank && c.choose_flank) {
                         attempted_flank |= !secondary;
                         flank = c.choose_flank(child->id, lead_pins ? lead->regiment : RegimentId{},
                                                *target, *p.task);
+                        if (multiple_wings && flank && (!Finite(*flank) || !within_pursuit(flank->position)))
+                            flank.reset();
                     }
+                    if (multiple_wings)
+                        std::erase_if(reservations, [&](const auto *task) { return task->recipient == child->id; });
                     if (secondary)
                         kind = TaskKind::Attack;
                     else if (flank)
@@ -618,15 +705,17 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                         auto score_context = c;
                         if (!use_policy)
                             score_context.group_policy = nullptr;
-                        const auto selected = ScoreSecondRegiment(score_context, status_of(lead->id),
+                        const auto selected = ScoreWing(score_context, status_of(lead->id),
                             s, *target, secondary, flank, *staged_support, previous, kind,
-                            observation, execution_window);
+                            observation, execution_window, audit, shadow);
                         policy_changed |= selected.policy_override;
                         if (selected.keep) {
                             retain();
                             continue;
                         }
                         kind = selected.action;
+                    } else if (audit && use_policy) {
+                        ++(shadow ? audit->shadow_wings_no_alternative : audit->wings_no_alternative);
                     }
                     if (kind == TaskKind::Attack) {
                         supported = {};
@@ -712,10 +801,12 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
     if (lead && state == FsmState::Attacking && option.target_regiment) {
         const auto lead_name = lead->name.empty() ? "Regiment " + std::to_string(lead->regiment.value) : lead->name;
         out.explanation = lead_name + " leads the attack. ";
-        out.explanation += retained_order ? "The second regiment continues its current assignment."
-            : ordered_secondary
-            ? "The second regiment attacks another observed enemy."
-            : ordered_flank ? "The second regiment takes the open flank."
+        out.explanation += retained_order ? (multiple_wings ? "A wing continues its current assignment."
+                                                           : "The second regiment continues its current assignment.")
+            : ordered_secondary ? (multiple_wings ? "A wing attacks another observed enemy."
+                                                   : "The second regiment attacks another observed enemy.")
+            : ordered_flank ? (multiple_wings ? "A wing takes the open flank."
+                                               : "The second regiment takes the open flank.")
             : policy_kept_support ? "Keep the supporting position beside the lead regiment."
             : attempted_flank ? "Keep the supporting position while the flank is closed."
                               : "The other regiments hold their supporting assignments.";
@@ -731,5 +822,23 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
         }
     }
     return {StubStatus::Ready, std::move(out), "Group FSM evaluated."};
+}
+} // namespace
+
+StubResult<DecisionProposal> GroupBrain::Think(const BrainContext &c) const {
+    return detail::ThinkGroup(c, {});
+}
+
+StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span<const NodeId> player_regiments) {
+    auto *audit = CurrentCommandAudit();
+    auto *group_audit = audit ? &audit->For(Level::Group) : nullptr;
+    const auto mode = CurrentGroupWingMode();
+    auto result = PlanGroup(c, player_regiments, group_audit,
+                            mode == GroupWingMode::Apply ? mode : GroupWingMode::Disabled);
+    // Earlier hypothetical choices constrain later hypothetical candidates.
+    if (mode == GroupWingMode::Shadow && c.group_policy && c.subordinates.size() > 2 &&
+        result.value && result.value->next_memory->state == FsmState::Attacking)
+        (void)PlanGroup(c, player_regiments, group_audit, mode);
+    return result;
 }
 } // namespace battle::command
