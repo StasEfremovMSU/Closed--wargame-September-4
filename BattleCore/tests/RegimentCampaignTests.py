@@ -83,6 +83,37 @@ class RegimentCampaignTests(unittest.TestCase):
         self.assertTrue(any(first["end_hash"] != second["end_hash"]
                             for first, second in zip(rows[::2], rows[1::2])))
 
+    def test_field_duel_reports_withdraw_destination_rewrite_separately_from_activation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            trials = scratch / "feature-schema"
+            subprocess.run([EXECUTABLE, "--out", trials, "--episodes", "1", "--seed", "4",
+                            "--horizon-seconds", "1"], check=True)
+            policy = scratch / "withdraw.json"
+            with (trials / "trials.csv").open(newline="") as rows:
+                write_policy(policy, next(csv.reader(rows)), action="withdraw")
+            output = scratch / "duels"
+            subprocess.run([EXECUTABLE, "--out", output, "--episodes", "1", "--seed", "4",
+                            "--field-duel", policy, "fsm", "--horizon-seconds", "45",
+                            "--max-switches", "3"], check=True)
+            rows = [json.loads(line) for line in (output / "field-duels.jsonl").read_text().splitlines()]
+
+        self.assertEqual(rows[0]["scenario"], "cover-withdrawal")
+        side = rows[0]["sides"][0]
+        activated = [decision for decision in side["decisions"] if decision["applied_next_tick"]]
+        self.assertTrue(activated)
+        self.assertIn("destination_mismatches", side)
+        self.assertEqual(side["applied"], len(activated))
+        for decision in activated:
+            self.assertEqual(decision["action"], "withdraw")
+            self.assertEqual(decision["observed_order_type"], "withdraw")
+            self.assertNotEqual(decision["destination"], decision["observed_point"][:2])
+            self.assertTrue(decision["destination_mismatch"])
+        for row in rows:
+            for side in row["sides"]:
+                self.assertEqual(side["destination_mismatches"],
+                                 sum(decision["destination_mismatch"] is True for decision in side["decisions"]))
+
     def test_field_duel_observes_objective_and_losses_without_resolving_timeout(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)

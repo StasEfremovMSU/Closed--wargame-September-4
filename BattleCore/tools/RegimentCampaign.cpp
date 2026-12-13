@@ -48,6 +48,9 @@ enum class Action : unsigned { Fsm, Hold, Attack, Flank, Withdraw };
 constexpr std::array<std::string_view, 3> SplitNames{"train", "val", "test"};
 constexpr std::array<std::string_view, 5> MissionNames{"attack", "defend", "support", "withdraw", "reserve"};
 constexpr std::array<std::string_view, 5> ActionNames{"fsm", "hold", "attack", "flank", "withdraw"};
+constexpr std::array OrderNames{"hold", "move_to", "attack", "withdraw", "rally", "hold_line", "fall_back",
+                                "brace", "pursue", "melee_assault", "attach_to_infantry"};
+static_assert(OrderNames.size() == unsigned(OrderType::AttachToInfantry) + 1);
 
 uint64_t MixSeed(uint64_t seed) {
     seed = (seed ^ (seed >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -815,12 +818,9 @@ void WriteRegimentActivity(std::ostream &out, uint64_t episode, std::string_view
                                   "regrouping", "withdrawing", "rallying", "reserve", "failed", "complete"};
     constexpr std::array TaskNames{"hold_area", "move_to_area", "attack", "defend", "screen", "support",
                                    "flank", "exploit", "reserve", "withdraw", "rally", "reform"};
-    constexpr std::array OrderNames{"hold", "move_to", "attack", "withdraw", "rally", "hold_line", "fall_back",
-                                    "brace", "pursue", "melee_assault", "attach_to_infantry"};
     constexpr std::array OrderStatusNames{"pending", "active", "completed", "failed", "cancelled"};
     static_assert(FsmNames.size() == unsigned(command::FsmState::Complete) + 1);
     static_assert(TaskNames.size() == unsigned(command::TaskKind::Reform) + 1);
-    static_assert(OrderNames.size() == unsigned(OrderType::AttachToInfantry) + 1);
     static_assert(OrderStatusNames.size() == unsigned(OrderStatus::Cancelled) + 1);
 
     const auto &runtime = Runtime(state, sight.observer);

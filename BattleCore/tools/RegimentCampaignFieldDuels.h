@@ -6,11 +6,17 @@ struct FieldDuelAssignment {
 };
 
 struct FieldDuelDecision {
+    struct ObservedOrder {
+        OrderType type;
+        Vec3 point;
+    };
+
     Tick tick;
     RegimentId regiment;
     shadow::Candidate candidate;
     OrderId order;
     bool applied{};
+    std::optional<ObservedOrder> observed;
 };
 
 struct FieldDuelSide {
@@ -115,8 +121,11 @@ void ObserveFieldDuelOrders(const World &world, FieldDuelSide &side) {
         if (!decision->order)
             continue;
         const auto *formation = FindRegiment(world, decision->regiment);
-        decision->applied = formation && formation->order && formation->order->id == decision->order &&
-            (formation->order->status == OrderStatus::Active || formation->order->status == OrderStatus::Completed);
+        if (!formation || !formation->order || formation->order->id != decision->order)
+            continue;
+        const auto &order = *formation->order;
+        decision->observed = FieldDuelDecision::ObservedOrder{order.type, order.point};
+        decision->applied = order.status == OrderStatus::Active || order.status == OrderStatus::Completed;
         side.applied += decision->applied;
     }
 }
@@ -137,20 +146,37 @@ nlohmann::json FieldDuelSideResult(const World &world, size_t team, const Policy
         return FieldTaskSucceeded(world, assignment.regiment, assignment.supported, assignment.task);
     });
     auto decisions = nlohmann::json::array();
-    for (const auto &decision : side.decisions)
+    unsigned destination_mismatches{};
+    for (const auto &decision : side.decisions) {
+        nlohmann::json destination = nullptr, observed_point = nullptr, observed_type = nullptr, mismatch = nullptr;
+        if (const auto &point = decision.candidate.destination)
+            destination = {point->x, point->y};
+        if (const auto &observed = decision.observed) {
+            observed_point = {observed->point.x, observed->point.y, observed->point.z};
+            observed_type = OrderNames[unsigned(observed->type)];
+            if (const auto &point = decision.candidate.destination) {
+                const bool changed = *point != observed->point;
+                mismatch = changed;
+                destination_mismatches += changed;
+            }
+        }
         decisions.push_back({
             {"tick", decision.tick}, {"regiment", decision.regiment.value},
             {"action", ActionNames[unsigned(decision.candidate.action)]},
             {"target", decision.candidate.target.value},
-            {"destination", {decision.candidate.destination->x, decision.candidate.destination->y}},
+            {"destination", std::move(destination)},
             {"order", decision.order.value}, {"applied_next_tick", decision.applied},
+            {"observed_point", std::move(observed_point)}, {"observed_order_type", std::move(observed_type)},
+            {"destination_mismatch", std::move(mismatch)},
         });
+    }
     return {
         {"policy", policy.Identity()}, {"alive", alive}, {"losses", initial - alive},
         {"opening_tasks", assignments.size()}, {"opening_tasks_succeeded", tasks_succeeded},
         {"live_parent_commanders", live_parents}, {"parent_reports", parent_reports},
         {"opportunities", side.opportunities}, {"selected_alternatives", side.decisions.size()},
-        {"submitted", side.submitted}, {"applied", side.applied}, {"decisions", std::move(decisions)},
+        {"submitted", side.submitted}, {"applied", side.applied}, {"destination_mismatches", destination_mismatches},
+        {"decisions", std::move(decisions)},
     };
 }
 
@@ -162,7 +188,9 @@ void RunFieldDuels(std::ostream &out, uint64_t episodes, uint64_t seed, const Na
         const auto start_tick = opening.tick;
         const auto start_hash = std::to_string(StateHash(opening));
         const auto start_alive = Living(opening);
-        const auto &objective = opening.scenario.objective.value();
+        if (!opening.scenario.objective)
+            throw std::runtime_error("Generated field duel scenario has no objective.");
+        const auto &objective = *opening.scenario.objective;
         FieldDuelObservation prefix{.alive = start_alive};
         std::array<std::string_view, Teams> missions;
         for (size_t team = 0; team < Teams; ++team)
