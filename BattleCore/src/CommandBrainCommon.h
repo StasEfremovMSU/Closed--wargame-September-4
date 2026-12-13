@@ -1,4 +1,5 @@
 #pragma once
+#include "battle/Navigation.h"
 #include "battle/command/Brains.h"
 namespace battle {
 struct World;
@@ -20,11 +21,13 @@ std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
                                          const CommandTask *assignment);
 bool KnownEnemy(const BrainContext &, const KnownContact &);
 using DefenseStationCheck = std::function<bool(NodeId, Vec3)>;
-void FitAdvanceStations(std::span<CommandTask>, Vec3 center, std::span<const ChildStatus>,
-                        const DefenseStationCheck &);
-StubResult<DecisionProposal> ThinkArmy(const BrainContext &, const DefenseStationCheck &);
+using StationFootprint = std::function<FormationFootprint(NodeId)>;
+void FitAdvanceStations(std::span<CommandTask>, Pose center, std::span<const ChildStatus>,
+                        const DefenseStationCheck &, const StationFootprint &);
+StubResult<DecisionProposal> ThinkArmy(const BrainContext &, const DefenseStationCheck &,
+                                      const StationFootprint & = {});
 StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments,
-                                       const DefenseStationCheck &);
+                                       const DefenseStationCheck &, const StationFootprint & = {});
 const KnownContact *Contact(const BrainContext &, RegimentId = {}, bool enemy = true);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &);
 const KnownContact *AttackContact(const BrainContext &, const Prepared &,

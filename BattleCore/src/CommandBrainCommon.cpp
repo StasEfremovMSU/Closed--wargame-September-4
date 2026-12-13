@@ -1,4 +1,5 @@
 #include "CommandBrainCommon.h"
+#include "battle/Formation.h"
 #include "battle/World.h"
 #include <array>
 #include <map>
@@ -358,53 +359,88 @@ DecisionProposal Finish(const BrainContext &c, Prepared p, FsmState state, TaskS
     out.next_memory = std::move(p.memory);
     return out;
 }
-void FitAdvanceStations(std::span<CommandTask> tasks, Vec3 center, std::span<const ChildStatus> statuses,
-                        const DefenseStationCheck &fits) {
-    if (!fits)
+void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<const ChildStatus> statuses,
+                        const DefenseStationCheck &fits, const StationFootprint &footprint_of) {
+    if (!fits || std::ranges::all_of(tasks, [&](const auto &task) {
+            return task.action != TaskKind::MoveToArea || fits(task.recipient, task.intent.objective_position);
+        }))
         return;
-    const auto station = [](Vec3 from, Vec3 to, float scale) {
-        return from + (to - from) * scale;
+    struct AdvanceStation {
+        CommandTask *task;
+        Pose ordered;
+        Vec3 current;
+        FormationFootprint footprint;
+        std::optional<Vec3> fitted;
     };
-    const auto frontage_fits = [&](float scale) {
-        return std::ranges::all_of(tasks, [&](const auto &task) {
-            return task.action != TaskKind::MoveToArea ||
-                fits(task.recipient, station(center, task.intent.objective_position, scale));
-        });
+    std::vector<AdvanceStation> stations;
+    for (auto &task : tasks) {
+        if (task.action != TaskKind::MoveToArea)
+            continue;
+        const auto status = std::ranges::find(statuses, task.recipient, &ChildStatus::node);
+        const auto footprint = footprint_of ? footprint_of(task.recipient)
+                                            : FormationFootprint{status->width_m, status->width_m};
+        stations.push_back({&task, {task.intent.objective_position, status->pose.yaw},
+                            status->formation_center.value_or(status->pose.position), footprint, {}});
+    }
+    const auto overlaps = [](const AdvanceStation &a, Vec3 point, const AdvanceStation &b, Vec3 other) {
+        return RectanglesOverlap({point, a.ordered.yaw}, a.footprint, {other, b.ordered.yaw}, b.footprint) &&
+            !RectanglesOverlap(a.ordered, a.footprint, b.ordered, b.footprint);
     };
-    if (frontage_fits(1.f))
-        return;
+    const auto scaled = [](Vec3 from, Vec3 to, float scale) { return from + (to - from) * scale; };
 
-    // Scale the whole frontage so two adjacent files cannot be clipped to the same edge point.
+    // Narrow the frontage uniformly and set overlapping files back in depth.
     constexpr float Step = 1.f / 16.f;
     constexpr float MinimumFrontage = .25f;
     for (float scale = 1.f - Step; scale >= MinimumFrontage; scale -= Step) {
-        if (!frontage_fits(scale))
+        for (auto &station : stations)
+            station.fitted.reset();
+        for (auto &station : stations) {
+            const auto nominal = scaled(center.position, station.ordered.position, scale);
+            const float allowed = std::max(Distance(station.ordered.position, center.position),
+                                           station.task->authority.pursuit_limit_m.value_or(0.f));
+            for (float setback : {0.f, 4.f, 8.f, 12.f, 16.f, 20.f, 24.f}) {
+                const auto point = nominal - Forward(center.yaw) * setback;
+                if (Distance(point, center.position) > allowed + .01f || !fits(station.task->recipient, point))
+                    continue;
+                if (std::ranges::any_of(stations, [&](const auto &other) {
+                        return other.fitted && overlaps(station, point, other, *other.fitted);
+                    }))
+                    continue;
+                station.fitted = point;
+                break;
+            }
+            if (!station.fitted)
+                break;
+        }
+        if (std::ranges::any_of(stations, [](const auto &station) { return !station.fitted; }))
             continue;
-        for (auto &task : tasks)
-            if (task.action == TaskKind::MoveToArea)
-                task.intent.objective_position = station(center, task.intent.objective_position, scale);
+        for (const auto &station : stations)
+            station.task->intent.objective_position = *station.fitted;
         return;
     }
 
-    // Even the center may be too close to an edge. In that case keep a valid
-    // station or shorten the individual's approach from its own formation.
-    for (auto &task : tasks) {
-        auto &goal = task.intent.objective_position;
-        if (task.action != TaskKind::MoveToArea || fits(task.recipient, goal))
+    // Keep valid orders where the full frontage cannot fit. A revised order
+    // still has to clear their endpoints and any neighboring fallback posts.
+    for (auto &station : stations)
+        station.fitted = fits(station.task->recipient, station.ordered.position)
+            ? std::optional{station.ordered.position} : std::nullopt;
+    for (auto &station : stations) {
+        if (station.fitted)
             continue;
-        const auto status = std::ranges::find(statuses, task.recipient, &ChildStatus::node);
-        const auto current = status->formation_center.value_or(status->pose.position);
-        const auto desired = goal;
-        goal = current;
         for (float scale = 1.f - Step; scale >= Step; scale -= Step) {
-            const auto candidate = station(current, desired, scale);
-            if (fits(task.recipient, candidate)) {
-                goal = candidate;
-                break;
-            }
+            const auto point = scaled(station.current, station.ordered.position, scale);
+            if (!fits(station.task->recipient, point) || std::ranges::any_of(stations, [&](const auto &other) {
+                    return &station != &other && overlaps(station, point, other, other.fitted.value_or(other.current));
+                }))
+                continue;
+            station.fitted = point;
+            break;
         }
-        if (goal == current)
-            task.action = TaskKind::HoldArea;
+    }
+    for (const auto &station : stations) {
+        station.task->intent.objective_position = station.fitted.value_or(station.current);
+        if (!station.fitted)
+            station.task->action = TaskKind::HoldArea;
     }
 }
 

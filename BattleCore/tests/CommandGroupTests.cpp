@@ -226,6 +226,34 @@ TEST_CASE("group_fsm.a_narrow_field_preserves_movement_and_file_order") {
     CHECK(outside <= 10.f);
 }
 
+TEST_CASE("group_fsm.a_narrow_field_staggers_wide_regiments_in_depth") {
+    test::UpperBrainFixture f;
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::MoveToArea;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    f.statuses[0].width_m = 20.f;
+    f.statuses[1].width_m = 20.f;
+    f.statuses[1].pose.position = {-30, 6, 0};
+    auto context = f.Context();
+    context.can_stage = [](auto, Vec3 point) { return point.y <= 8.f; };
+
+    const auto proposal = c::GroupBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    REQUIRE(tasks.size() == 3);
+    CHECK(tasks[0].action == c::TaskKind::MoveToArea);
+    CHECK(tasks[1].action == c::TaskKind::MoveToArea);
+    const auto lead = tasks[0].intent.objective_position;
+    const auto wing = tasks[1].intent.objective_position;
+    CHECK(lead == Vec3{20, 0, 0});
+    CHECK(wing.y > 0.f);
+    CHECK(wing.y <= 8.f);
+    CHECK(wing.x > -30.f);
+    CHECK(lead.x - wing.x >= 20.f);
+}
+
 TEST_CASE("group_fsm.nearby_enemy_does_not_send_the_lead_back_to_assemble") {
     test::UpperBrainFixture f;
     f.statuses[0].pose.position = {24, 0, 0};
