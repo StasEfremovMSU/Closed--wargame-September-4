@@ -171,8 +171,14 @@ def verify(data, run, continuation_start):
     field = "provenance" in report
     dataset = FieldDataset(data, report["provenance"]["role"]) if field else Dataset(data)
     dataset.refresh()
-    if field and report["provenance"] != dataset.provenance:
-        raise ValueError("field data provenance differs from the completed report")
+    if field:
+        if report["provenance"] != dataset.provenance:
+            raise ValueError("field data provenance differs from the completed report")
+        for key in ("horizon_seconds", "max_switches"):
+            if key not in report or report[key] != dataset.simulation[key]:
+                raise ValueError(f"field manifest {key} differs from the completed report")
+        if "horizon_ticks" in report and report["horizon_ticks"] != dataset.simulation["horizon_ticks"]:
+            raise ValueError("field manifest horizon_ticks differs from the completed report")
     if len(dataset.shards) != report["shards"]:
         raise ValueError(f"data has {len(dataset.shards)} shards, report consumed {report['shards']}")
     for split in (("train", "val", "test") if field else ("train", "test")):
@@ -225,6 +231,7 @@ def verify(data, run, continuation_start):
         "missions": {name: summarize_indices(indices) for name, indices in mission_indices.items()},
     }
     if field:
+        assessment.update(dataset.simulation)
         assessment["provenance"] = dataset.provenance
         assessment["shards"] = sorted(dataset.shards)
         sources = defaultdict(list)

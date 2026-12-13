@@ -36,7 +36,7 @@ def write_shard(path, rows=None, feature=2):
         writer.writerows(rows)
 
 
-def write_field(path, starts, continuation="fsm"):
+def write_field(path, starts, continuation="fsm", horizon=200, max_switches=None):
     path.mkdir()
     rows, entries = [], []
     for episode, (start, split, panic) in enumerate(starts):
@@ -46,10 +46,12 @@ def write_field(path, starts, continuation="fsm"):
             "schema_version": 1, "episode": episode, "split": split, "source": "generated_field",
             "scenario": "assault-defended-post", "scenario_seed": start, "start_id": f"field-v1/{start}",
             "role": "regiment", "assignment": "defend", "intervention": "regiment_execution_order",
-            "actor_node": 1, "decision_tick": 40, "horizon_ticks": 200,
+            "actor_node": 1, "decision_tick": 40, "horizon_ticks": horizon,
             "continuation": continuation, "eligible": True, "panic": panic, "player_controlled": False,
             "branches": {"fsm": {"task_success": False}, "hold": {"task_success": True}},
         })
+        if max_switches is not None:
+            entries[-1]["max_switches"] = max_switches
     write_shard(path / "trials.csv", rows)
     (path / "manifest.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
 
@@ -138,13 +140,15 @@ class CampaignTrainingTests(unittest.TestCase):
         data, run = self.directory / "field", self.directory / "run"
         data.mkdir()
         write_field(data / "initial", [(0, "train", False), (1, "val", False),
-                                      (2, "test", False), (3, "train", True)])
-        write_field(data / "later", [(n, "val", False) for n in range(10, 211)], "policy/a")
+                                      (2, "test", False), (3, "train", True)], horizon=800, max_switches=4)
+        write_field(data / "later", [(n, "val", False) for n in range(10, 211)], "policy/a",
+                    horizon=800, max_switches=4)
         self.assertEqual(train_campaign.main(["--data", str(data), "--run", str(run),
                                              "--field", "--dry-run"]), 0)
         report = json.loads((run / "report.json").read_text())
         self.assertEqual(report["status"], "dry_run")
         self.assertEqual(report["episodes"], {"train": 1, "val": 202, "test": 1})
+        self.assertEqual((report["horizon_seconds"], report["max_switches"]), (40, 4))
         self.assertEqual(set(report["provenance"]["shards"]), {"initial", "later"})
         self.assertEqual(list(run.iterdir()), [run / "report.json"])
 
@@ -172,6 +176,23 @@ class CampaignTrainingTests(unittest.TestCase):
         self.assertEqual(metrics["baseline_task_success_rate"], 0.)
         self.assertEqual(metrics["continuations"]["fsm"]["missions"]["defend"]["task_success_rate"], 1.)
         self.assertNotIn("fully_scored_rate", metrics)
+
+    def test_field_batches_with_different_horizons_are_rejected(self):
+        data = self.directory / "field"
+        data.mkdir()
+        write_field(data / "one", [(1, "train", False)])
+        write_field(data / "two", [(2, "test", False)], horizon=800)
+        dataset_type = getattr(train_campaign, "FieldDataset")
+        with self.assertRaisesRegex(ValueError, "horizon"):
+            dataset_type(data, "regiment").refresh()
+
+    def test_field_fit_needs_explicit_fit_flag(self):
+        args = ["--data", str(self.directory), "--run", str(self.directory / "run"), "--field"]
+        with redirect_stderr(StringIO()) as errors:
+            with self.assertRaises(SystemExit) as result:
+                train_campaign.main(args)
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--fit", errors.getvalue())
 
 
 if __name__ == "__main__":

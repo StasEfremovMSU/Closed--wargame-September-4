@@ -179,6 +179,8 @@ class VerifyCampaignTests(unittest.TestCase):
         dataset = FieldDataset(self.data, "regiment")
         dataset.refresh()
         self.report["provenance"] = dataset.provenance
+        self.report["horizon_seconds"] = 10
+        self.report["max_switches"] = None
         self.report["shards"] = 2
         self.report["episodes"] = {"train": 1, "val": 1, "test": 2}
         checkpoint = {
@@ -197,6 +199,14 @@ class VerifyCampaignTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(self.result()["continuations"]["policy/a"]["count"], 1)
         self.assertEqual(self.result()["overall"]["models"]["D"]["task_success_rate"], 0)
+        self.assertEqual((self.result()["horizon_seconds"], self.result()["max_switches"]), (10, None))
+        self.report["horizon_seconds"] = 600
+        self.write_report()
+        run = self.verify()
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("horizon", run.stderr.lower())
+        self.report["horizon_seconds"] = 10
+        self.write_report()
         manifest = self.data / "later" / "manifest.jsonl"
         manifest.write_text(manifest.read_text().replace('"source":', '"source" :'))
         run = self.verify()

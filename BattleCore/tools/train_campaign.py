@@ -29,6 +29,7 @@ VALIDATION_SECONDS = 3.0
 BATCH_PAIRS = 1024
 MISSIONS = ("attack", "defend", "support", "withdraw", "reserve")
 FIELD_SELECTION_FRACTIONS = (.25, .50, .75, 1.0)
+FIELD_TICKS_PER_SECOND = 20  # RegimentCampaign.cpp
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,8 @@ def read_field_manifest(path):
                         raise ValueError(f"{key} must be a nonnegative integer")
                 if not all(row[key] for key in ("actor_node", "decision_tick", "horizon_ticks")):
                     raise ValueError("field decisions require a live actor, decision tick and horizon")
+                if "max_switches" in row and (type(row["max_switches"]) is not int or row["max_switches"] < 0):
+                    raise ValueError("max_switches must be a nonnegative integer")
                 for key in ("start_id", "source", "scenario", "continuation", "intervention"):
                     if not isinstance(row[key], str) or not row[key].strip():
                         raise ValueError(f"{key} must be a nonempty string")
@@ -203,6 +206,7 @@ class FieldDataset(Dataset):
     def __init__(self, directory, role):
         super().__init__(directory)
         self.role = role
+        self.simulation = {"horizon_ticks": None, "horizon_seconds": None, "max_switches": None}
         self.provenance = {"schema_version": 1, "role": role, "features": [], "shards": {},
                            "exclusions": {}, "cohorts": {}}
 
@@ -211,6 +215,7 @@ class FieldDataset(Dataset):
             return False
         directories = [self.directory, *sorted(path for path in self.directory.iterdir() if path.is_dir())]
         start_splits, seed_splits, decisions = {}, {}, set()
+        horizons, switch_limits = set(), set()
         excluded, cohorts = Counter(), defaultdict(Counter)
         for path in directories:
             csv_path, manifest_path = path / "trials.csv", path / "manifest.jsonl"
@@ -218,6 +223,10 @@ class FieldDataset(Dataset):
                 continue
             batch = path.relative_to(self.directory).as_posix()
             manifest = read_field_manifest(manifest_path)
+            horizons.update(info["horizon_ticks"] for info in manifest.values())
+            switch_limits.update(info.get("max_switches") for info in manifest.values())
+            if len(horizons) > 1:
+                raise ValueError("field batches must use one simulation horizon")
             features, splits = read_shard(csv_path, manifest)
             self.provenance["shards"][batch] = {
                 file.name: sha256(file.read_bytes()).hexdigest() for file in (csv_path, manifest_path)
@@ -249,6 +258,12 @@ class FieldDataset(Dataset):
                                                       start_id=start, source=source, continuation=continuation))
                     cohorts[split][(source, continuation)] += 1
         self.provenance["features"] = list(self.features)
+        if horizons:
+            ticks = next(iter(horizons))
+            self.simulation = {
+                "horizon_ticks": ticks, "horizon_seconds": ticks / FIELD_TICKS_PER_SECOND,
+                "max_switches": next(iter(switch_limits)) if len(switch_limits) == 1 else None,
+            }
         self.provenance["exclusions"] = dict(sorted(excluded.items()))
         self.provenance["cohorts"] = {
             split: [{"source": source, "continuation": continuation, "episodes": count}
@@ -390,6 +405,7 @@ def inspect_dataset(dataset, report):
     report["episodes"] = {split: len(episodes) for split, episodes in dataset.splits.items()}
     report["shards"] = len(dataset.shards)
     if isinstance(dataset, FieldDataset):
+        report.update(dataset.simulation)
         report["provenance"] = dataset.provenance
         report["selection_fractions"] = list(FIELD_SELECTION_FRACTIONS)
 
@@ -539,7 +555,12 @@ def main(argv=None):
     parser.add_argument("--field", action="store_true", help="use trials.csv and manifest.jsonl field batches")
     parser.add_argument("--role", choices=tuple(HIERARCHY), default="regiment", help="officer role for --field")
     parser.add_argument("--dry-run", action="store_true", help="validate and count data without fitting any weights")
+    parser.add_argument("--fit", action="store_true", help="explicitly enable fitting with --field")
     args = parser.parse_args(argv)
+    if args.field and args.fit == args.dry_run:
+        parser.error("--field requires exactly one of --dry-run or --fit")
+    if args.fit and not args.field:
+        parser.error("--fit requires --field")
     if not isfinite(args.seconds) or args.seconds <= 0.0:
         parser.error("--seconds must be positive and finite")
     if args.horizon_seconds <= 0:
@@ -554,7 +575,8 @@ def main(argv=None):
     report_path = args.run / "report.json"
     report = {
         "status": "running", "device": None, "seed": args.seed, "budget_seconds": args.seconds,
-        "horizon_seconds": args.horizon_seconds, "max_switches": args.max_switches,
+        "horizon_seconds": None if args.field else args.horizon_seconds,
+        "max_switches": None if args.field else args.max_switches,
         "elapsed_seconds": 0.0, "steps_per_model": 0, "episodes": dict.fromkeys(SPLITS, 0),
         "shards": 0, "training_pairs": 0, "history": [],
         "models": {objective: {"best_step": None, "best_validation": None, "test": None}
