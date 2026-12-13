@@ -152,6 +152,47 @@ TEST_CASE("army_fsm.an_outside_defense_wing_holds_its_sector") {
     CHECK(left.intent.objective_position == (wide_field ? Vec3{20, -44, 0} : Vec3{0, -26, 0}));
 }
 
+TEST_CASE("army_fsm.a_narrow_field_preserves_the_moving_flank_lanes") {
+    test::UpperBrainFixture f(c::Level::Army);
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::MoveToArea;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    for (auto &child : f.children) {
+        child.level = c::Level::Group;
+        child.commander = {child.id.value};
+    }
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.children[1].sector_role = c::SectorRole::LeftFlank;
+    f.children[2].sector_role = c::SectorRole::RightFlank;
+    auto context = f.Context();
+    float lateral_limit = 20.f;
+    SUBCASE("field has room for the original lanes") { lateral_limit = 30.f; }
+    SUBCASE("field requires a narrower frontage") {}
+    SUBCASE("a player-directed move keeps the original lanes") { task.priority = PlayerOrderPriority; }
+    context.can_stage = [&](auto, Vec3 point) { return std::abs(point.y) <= lateral_limit; };
+
+    const auto proposal = c::ArmyBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    REQUIRE(tasks.size() == 3);
+    for (const auto &t : tasks) {
+        CHECK(t.action == c::TaskKind::MoveToArea);
+        CHECK(t.intent.objective_position.x == 20.f);
+    }
+    const float left = tasks[1].intent.objective_position.y;
+    const float right = tasks[2].intent.objective_position.y;
+    CHECK(tasks[0].intent.objective_position.y == 0.f);
+    CHECK(left == -right);
+    if (lateral_limit == 20.f && task.priority < PlayerOrderPriority) {
+        CHECK(right > 12.f);
+        CHECK(right <= 20.f);
+    } else {
+        CHECK(right == 22.f);
+    }
+}
+
 TEST_CASE("army_fsm.a_wing_request_sends_reserve_to_its_own_sector") {
     test::UpperBrainFixture f(c::Level::Army);
     f.children[0].sector_role = c::SectorRole::Center;

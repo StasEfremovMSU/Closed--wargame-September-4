@@ -806,6 +806,9 @@ StubResult<DecisionProposal> PlanGroup(const BrainContext &c, std::span<const No
             task.authority.may_change_target = false;
         out.subordinate_tasks.push_back(std::move(task));
     }
+    if (p.task && p.task->action == TaskKind::MoveToArea && action == TaskKind::MoveToArea &&
+        p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through)
+        FitAdvanceStations(out.subordinate_tasks, option.destination, c.children_status, fits_defense_station);
     if (lead && state == FsmState::Attacking && option.target_regiment) {
         const auto lead_name = lead->name.empty() ? "Regiment " + std::to_string(lead->regiment.value) : lead->name;
         out.explanation = lead_name + " leads the attack. ";

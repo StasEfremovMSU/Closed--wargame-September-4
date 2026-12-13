@@ -163,6 +163,48 @@ TEST_CASE("runtime.army_contact_probe_leaves_field_guns_at_their_firing_post") {
     CHECK(Distance(battery.pose.position, move.point) < .05f);
 }
 
+TEST_CASE("runtime.defense_station_uses_the_recipient_formation_facing") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{50.f, 50.f};
+    auto &wing = scenario.regiments.back();
+    wing.pose.yaw = Pi / 2.f;
+    wing.formation.columns = 5;
+    wing.formation.spacing_m = 5.f;
+    const auto member = scenario.units.back();
+    for (uint64_t id = 10; id < 14; ++id) {
+        auto added = member;
+        added.id = {id};
+        scenario.units.push_back(added);
+    }
+    auto &setup = *scenario.command_setup;
+    c::CommandTask mission;
+    mission.id = {1};
+    mission.recipient = {3};
+    mission.action = c::TaskKind::Defend;
+    mission.status = c::TaskStatus::Active;
+    mission.intent.objective_position = {45.f, -10.f, 0.f};
+    mission.intent.objective_radius_m = 2.f;
+    setup.missions.push_back(mission);
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.command_state);
+    const auto *recipient = FindRegiment(world, {3});
+    REQUIRE(recipient);
+    REQUIRE(Footprint(*recipient).width_m > 10.f);
+    const auto post = recipient->pose.position;
+    const GridNavigationService nav({}, 2.f, 51, 51, {-50.f, -50.f, 0.f});
+    REQUIRE(c::UpdateCommand(world, nav).status == c::StubStatus::Ready);
+    const auto group = std::ranges::find(world.command_state->nodes, c::NodeId{3}, &c::NodeRuntime::node);
+    REQUIRE(group != world.command_state->nodes.end());
+    const auto wing_order = std::ranges::find(group->sent_tasks, c::NodeId{5}, &c::CommandTask::recipient);
+    REQUIRE(wing_order != group->sent_tasks.end());
+    CHECK(wing_order->action == c::TaskKind::HoldArea);
+    CHECK(wing_order->intent.objective_position == post);
+}
+
 TEST_CASE("runtime.hill_crest_occludes_officer_observation") {
     auto scenario = CommandDuel(false);
     const c::NodeId regiment_node{4};

@@ -20,6 +20,8 @@ std::optional<Tick> RecentSupportRequest(const BrainContext &, NodeId child,
                                          const CommandTask *assignment);
 bool KnownEnemy(const BrainContext &, const KnownContact &);
 using DefenseStationCheck = std::function<bool(NodeId, Vec3)>;
+void FitAdvanceStations(std::span<CommandTask>, Vec3 center, std::span<const ChildStatus>,
+                        const DefenseStationCheck &);
 StubResult<DecisionProposal> ThinkArmy(const BrainContext &, const DefenseStationCheck &);
 StubResult<DecisionProposal> ThinkGroup(const BrainContext &, std::span<const NodeId> player_regiments,
                                        const DefenseStationCheck &);

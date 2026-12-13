@@ -2036,7 +2036,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             if (validate_field_defense)
                 fits_defense_station = [&](NodeId mover, Vec3 goal) {
                     const auto *regiment = regiment_of(mover);
-                    return regiment && DefenseStationFits(world, navigation, {goal, situation.own.pose.yaw},
+                    return regiment && DefenseStationFits(world, navigation, {goal, regiment->pose.yaw},
                                                           Footprint(*regiment));
                 };
             if (world.scenario.rules.local_melee) {

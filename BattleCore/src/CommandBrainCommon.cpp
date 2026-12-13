@@ -358,6 +358,56 @@ DecisionProposal Finish(const BrainContext &c, Prepared p, FsmState state, TaskS
     out.next_memory = std::move(p.memory);
     return out;
 }
+void FitAdvanceStations(std::span<CommandTask> tasks, Vec3 center, std::span<const ChildStatus> statuses,
+                        const DefenseStationCheck &fits) {
+    if (!fits)
+        return;
+    const auto station = [](Vec3 from, Vec3 to, float scale) {
+        return from + (to - from) * scale;
+    };
+    const auto frontage_fits = [&](float scale) {
+        return std::ranges::all_of(tasks, [&](const auto &task) {
+            return task.action != TaskKind::MoveToArea ||
+                fits(task.recipient, station(center, task.intent.objective_position, scale));
+        });
+    };
+    if (frontage_fits(1.f))
+        return;
+
+    // Scale the whole frontage so two adjacent files cannot be clipped to the same edge point.
+    constexpr float Step = 1.f / 16.f;
+    constexpr float MinimumFrontage = .25f;
+    for (float scale = 1.f - Step; scale >= MinimumFrontage; scale -= Step) {
+        if (!frontage_fits(scale))
+            continue;
+        for (auto &task : tasks)
+            if (task.action == TaskKind::MoveToArea)
+                task.intent.objective_position = station(center, task.intent.objective_position, scale);
+        return;
+    }
+
+    // Even the center may be too close to an edge. In that case keep a valid
+    // station or shorten the individual's approach from its own formation.
+    for (auto &task : tasks) {
+        auto &goal = task.intent.objective_position;
+        if (task.action != TaskKind::MoveToArea || fits(task.recipient, goal))
+            continue;
+        const auto status = std::ranges::find(statuses, task.recipient, &ChildStatus::node);
+        const auto current = status->formation_center.value_or(status->pose.position);
+        const auto desired = goal;
+        goal = current;
+        for (float scale = 1.f - Step; scale >= Step; scale -= Step) {
+            const auto candidate = station(current, desired, scale);
+            if (fits(task.recipient, candidate)) {
+                goal = candidate;
+                break;
+            }
+        }
+        if (goal == current)
+            task.action = TaskKind::HoldArea;
+    }
+}
+
 CommandTask ChildTask(const BrainContext &c, const Prepared &p, const CommandNode &child,
                       TaskKind action, Vec3 point, RegimentId target) {
     CommandTask t;

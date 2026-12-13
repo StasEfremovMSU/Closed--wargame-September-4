@@ -544,6 +544,9 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
         }
         out.subordinate_tasks.push_back(std::move(task));
     }
+    if (p.task && p.task->action == TaskKind::MoveToArea && action == TaskKind::MoveToArea &&
+        p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through)
+        FitAdvanceStations(out.subordinate_tasks, option.destination, c.children_status, fits_defense_station);
     if (center || (searching && !probe_issued)) {
         out.explanation = !center ? "Hold position because no clear route reaches the search area."
                           : sector_attacks ? "Attack the observed opposition in the assigned sectors."

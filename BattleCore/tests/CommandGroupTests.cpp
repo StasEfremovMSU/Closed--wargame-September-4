@@ -198,6 +198,34 @@ TEST_CASE("group_fsm.an_outside_defense_file_holds_its_post") {
     CHECK(tasks[1].intent.objective_position == (preserve_station ? Vec3{20, 22, 0} : Vec3{0, 6, 0}));
 }
 
+TEST_CASE("group_fsm.a_narrow_field_preserves_movement_and_file_order") {
+    test::UpperBrainFixture f;
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::MoveToArea;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    f.children[2].sector_role = c::SectorRole::MainBody;
+    auto context = f.Context();
+    context.can_stage = [](auto, Vec3 point) { return point.y <= 10.f; };
+
+    const auto proposal = c::GroupBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    REQUIRE(tasks.size() == 3);
+    for (const auto &t : tasks) {
+        CHECK(t.action == c::TaskKind::MoveToArea);
+        CHECK(t.intent.objective_position.x == 20.f);
+    }
+    const float lead = tasks[0].intent.objective_position.y;
+    const float middle = tasks[1].intent.objective_position.y;
+    const float outside = tasks[2].intent.objective_position.y;
+    CHECK(lead == 0.f);
+    CHECK(middle - lead >= 4.f);
+    CHECK(outside - middle >= 4.f);
+    CHECK(outside <= 10.f);
+}
+
 TEST_CASE("group_fsm.nearby_enemy_does_not_send_the_lead_back_to_assemble") {
     test::UpperBrainFixture f;
     f.statuses[0].pose.position = {24, 0, 0};
