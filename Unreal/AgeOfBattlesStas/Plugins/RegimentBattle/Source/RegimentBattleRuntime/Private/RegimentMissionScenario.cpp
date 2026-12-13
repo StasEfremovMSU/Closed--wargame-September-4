@@ -229,9 +229,9 @@ FMissionStrength CountMissionStrength(const FMissionRoster& Roster, bool bArmySt
         if (!Entry.bEnabled)
             continue;
         const auto Resolved = Entry.Clamped();
-        if (Resolved.IsSoloFigure())
+        if (Resolved.IsSoloFigure() || Resolved.IsTrollCompany())
         {
-            ++Count.Platforms; // A fixed deployment slot is excluded from scaling.
+            Count.Platforms += TroopCount(Resolved); // A fixed deployment slot is excluded from scaling.
             continue;
         }
         Count.Platforms += Resolved.PlatformCount;
@@ -271,7 +271,7 @@ FMissionRoster ResolveMissionRoster(const FMissionRoster& Roster, int32 FigureTa
     for (int32 Slot = 0; Slot < MissionRosterCapacity; ++Slot)
     {
         auto& Entry = Resolved[Slot];
-        if (!Entry.bEnabled || Entry.IsSoloFigure())
+        if (!Entry.bEnabled || Entry.IsSoloFigure() || Entry.IsTrollCompany())
             continue;
         for (auto Role : TroopCounts)
         {
@@ -294,8 +294,8 @@ FMissionRoster ResolveMissionRoster(const FMissionRoster& Roster, int32 FigureTa
     return Resolved;
 }
 
-battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bLinearInfantry = false,
-    FRegimentMissionInfantry Infantry = {})
+battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, battle::MarchTerrain Terrain,
+    battle::MarchField Field, bool bLinearInfantry, FRegimentMissionInfantry Infantry)
 {
     if (Entry.IsSoloFigure())
     {
@@ -321,7 +321,8 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
     const int32 SquareColumns = FMath::RoundToInt(FMath::Sqrt(float(Count)));
     const int32 DefaultColumns = Count <= MissionMaxRegiment ? FMath::Clamp(SquareColumns, 3, 7) : SquareColumns;
     const int32 Columns = Entry.FormationFiles > 0 ? FMath::Min(Entry.FormationFiles, Count) : DefaultColumns;
-    battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? 1.2f : Spacing,
+    constexpr float OrdinaryHorseSpacing = 1.8f;
+    battle::FormationSpec Formation{uint32(Columns), Entry.bCavalry ? OrdinaryHorseSpacing : Spacing,
         Entry.bCavalry ? .32f : FigureRadius};
     if (Infantry.Mounted)
     {
@@ -331,7 +332,7 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
         static const FName ElfBowRider(TEXT("elf_mounted_archers"));
         const auto Archetype = Infantry.Mounted->ArchetypeId;
         if (Archetype == OrcRider || Archetype == OrcVeteranRider)
-            Formation.spacing_m = 2.0f;
+            Formation.spacing_m = 3.0f;
         else if (Archetype == ElfRider || Archetype == ElfBowRider)
         {
             Formation.spacing_m = 4.1f;
@@ -364,6 +365,29 @@ battle::FormationSpec MissionFormation(const FMissionRosterEntry& Entry, bool bL
         const bool bRangedMajority = Infantry.Profile ? Infantry.Profile->Role == ERegimentEraRole::Archers
                                                        : Entry.Archers > Count / 2;
         return battle::LinearInfantryFormation(Formation, uint32(Count), bRangedMajority);
+    }
+    const auto Crossings = battle::MarchCrossingsFor(Terrain);
+    if (Entry.bCavalry && Formation.spacing_m == OrdinaryHorseSpacing && Entry.FormationFiles == 0 && !Crossings.empty())
+    {
+        const float HalfWidth = std::ranges::min(Crossings, {}, &battle::MarchCrossing::half_width).half_width;
+        float OuterLaneEdge = 0.f;
+        for (const auto& Crossing : Crossings)
+            OuterLaneEdge = FMath::Max(OuterLaneEdge, FMath::Abs(Crossing.y) + Crossing.half_width);
+        const float BankClearance = 2.f * (Field.HalfHeight() - FMath::FloorToFloat(OuterLaneEdge) - 1.f);
+        const float Available = 2.f * (HalfWidth - Formation.body_radius_m);
+        // Wider spacing can add too many ranks to stage beside the crossing. Try tighter spacing
+        // before falling back to the original formation for a large company on a narrow field.
+        for (const float Pitch : {OrdinaryHorseSpacing, 1.6f, 1.45f})
+        {
+            auto Candidate = Formation;
+            Candidate.spacing_m = Pitch;
+            const int32 MaxFiles = FMath::Max(1, FMath::CeilToInt(Available / Pitch));
+            Candidate.columns = FMath::Min(Candidate.columns, uint32(MaxFiles));
+            const auto Size = battle::Footprint(Candidate, uint32(Count));
+            if (Size.width_m < 2.f * HalfWidth && FMath::Max(Size.width_m, Size.depth_m) <= BankClearance)
+                return Candidate;
+        }
+        Formation.spacing_m = 1.2f;
     }
     return Formation;
 }
@@ -526,7 +550,7 @@ TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
             continue;
         const auto Infantry = MissionInfantry(RegimentEraCatalog::RosterFaction(Era,
             MissionTeam(Index) == 0 ? Blue : Orange, Entry), Entry);
-        const auto Size = FormationSize(MissionFormation(Entry, bLinearInfantry, Infantry),
+        const auto Size = FormationSize(MissionFormation(Entry, Preset.Terrain, Preset.Field, bLinearInfantry, Infantry),
             TroopCount(Entry) + Entry.CommandStaffCount());
         if (Size.depth_m > Preset.Field.width_m || Size.width_m > Preset.Field.height_m)
             return Index;
@@ -571,7 +595,7 @@ std::vector<battle::MarchRegiment> MakeOpening(const FMissionRoster& Roster, bat
             {uint64(Index + 1)}, Team, {Start, Team == 0 ? 0.f : battle::Pi},
             battle::Vec3{WaypointX, Lane->y, 0.f}});
         const auto Infantry = Index < int32(InfantrySetup.size()) ? InfantrySetup[Index] : FRegimentMissionInfantry{};
-        Regiments.back().formation = MissionFormation(ResolvedRoster[Index], false, Infantry);
+        Regiments.back().formation = MissionFormation(ResolvedRoster[Index], Terrain, Field, false, Infantry);
         Regiments.back().figure_count = TroopCount(ResolvedRoster[Index]) + ResolvedRoster[Index].CommandStaffCount();
         Regiments.back().troop = Entry.bCavalry ? battle::UnitTroop::Mounted : battle::UnitTroop::Infantry;
         Regiments.back().fixed_frontage = battle::IsSiegeEngine(Entry.Platform);
@@ -677,7 +701,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
             if (Company.id.value >= 1 && Company.id.value <= uint64(RegimentSlots))
             {
                 const int32 Index = int32(Company.id.value - 1);
-                if (Roster[Index].bEnabled && !Roster[Index].IsSoloFigure() && Company.team == MissionTeam(Index))
+                if (Roster[Index].bEnabled && !Roster[Index].IsSoloFigure() && !Roster[Index].IsTrollCompany() &&
+                    Company.team == MissionTeam(Index))
                     ActiveGroups[Company.team * MissionGroupsPerTeam + MissionGroup(Index, Roster[Index]) - 1] = true;
             }
     const int32 DeputyCount = int32(std::ranges::count(ActiveGroups, true));
@@ -769,7 +794,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         Regiment.disallow_temporary_command = Entry.HasZombieNecromancer() || Regiment.autonomous_single_figure;
         if (Entry.InfantryProfile == TEXT("fire_dragon"))
             Regiment.initial_morale = .9f;
-        Regiment.formation = MissionFormation(Entry, bLinearInfantry, Infantry);
+        Regiment.formation = MissionFormation(Entry, Terrain, Field, bLinearInfantry, Infantry);
         const auto Size = FormationSize(Regiment.formation, Count);
         auto DeploymentSize = Size;
         if (bRegimentTactics && DeploymentMode == EMissionDeployment::MarchContact &&
@@ -1186,8 +1211,10 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
                 Unit.name = TCHAR_TO_UTF8(*Profile->Name.ToString());
                 if (Profile->School == battle::MagicSchool::None)
                 {
-                    const auto& Troop = Entry.Kind == EMissionIndividualKind::Troll
-                        ? Faction.InfantryProfiles.FindChecked(TEXT("orc_trolls")).Troop
+                    const bool bTroll = Entry.Kind == EMissionIndividualKind::Troll;
+                    if (bTroll)
+                        Unit.monster_kind = battle::MonsterKind::Troll;
+                    const auto& Troop = bTroll ? Faction.InfantryProfiles.FindChecked(TEXT("orc_trolls")).Troop
                         : Faction.Troops[int32(ERegimentEraRole::Swords)];
                     Unit.health = Entry.Kind == EMissionIndividualKind::Hero ? FMath::Max(26.f, Troop.Health) : Troop.Health;
                     Unit.speed = Troop.Speed;
@@ -1203,13 +1230,16 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
                     Unit.weapon.damage = 3.f;
                     Unit.weapon.range = 1.65f;
                 }
-                battle::OfficerSpec Officer;
-                Officer.id = {Unit.id.value};
-                Officer.unit = Unit.id;
-                Officer.magic_school = Profile->School;
-                Officer.simplification_medallion = Entry.bMedallion;
+                if (Unit.monster_kind != battle::MonsterKind::Troll)
+                {
+                    battle::OfficerSpec Officer;
+                    Officer.id = {Unit.id.value};
+                    Officer.unit = Unit.id;
+                    Officer.magic_school = Profile->School;
+                    Officer.simplification_medallion = Entry.bMedallion;
+                    Scenario.officers.push_back(Officer);
+                }
                 Scenario.units.push_back(std::move(Unit));
-                Scenario.officers.push_back(Officer);
                 Deployed.push_back({*Pose, Size});
             }
     return Scenario;
@@ -1266,7 +1296,9 @@ void PrepareFortress(battle::Scenario& Scenario, const FMissionPreset& Preset,
         for (std::size_t Index = Scenario.units.size(); Index-- > 0;)
         {
             const auto& Unit = Scenario.units[Index];
-            if (!Unit.regiment || Unit.troop == battle::UnitTroop::Mounted || Unit.platform != battle::BattlePlatform::None ||
+            if (!Unit.regiment || Unit.regiment.value > MissionRosterCapacity ||
+                Unit.monster_kind != battle::MonsterKind::None || Unit.troop == battle::UnitTroop::Mounted ||
+                Unit.platform != battle::BattlePlatform::None ||
                 Staff.Contains(Unit.id.value))
                 continue;
             const int32 Slot = int32(Unit.regiment.value - 1);
@@ -1566,6 +1598,66 @@ void PrepareNarvaGuards(battle::Scenario& Scenario)
 }
 }
 
+namespace
+{
+void DeployAutonomousTrolls(battle::Scenario& Scenario)
+{
+    std::array<std::vector<battle::UnitSpec*>, MissionRosterCapacity> TrollsBySlot;
+    std::vector<battle::RegimentSpec> Independent;
+    const auto SetSingleTroll = [](battle::RegimentSpec& Regiment, battle::UnitSpec& Unit, battle::Pose Pose)
+    {
+        Regiment.pose = Pose;
+        Regiment.formation.columns = 1;
+        Regiment.autonomous_single_figure = true;
+        Regiment.disallow_temporary_command = true;
+        Regiment.disallow_testudo = true;
+        Regiment.center_command_ranks = false;
+        Unit.regiment = Regiment.id;
+        Unit.independent_team = -1;
+        Unit.pose = Pose;
+    };
+    for (auto& Unit : Scenario.units)
+    {
+        if (Unit.monster_kind != battle::MonsterKind::Troll)
+            continue;
+        if (Unit.regiment)
+        {
+            if (Unit.regiment.value <= MissionRosterCapacity)
+                TrollsBySlot[Unit.regiment.value - 1].push_back(&Unit);
+            continue;
+        }
+        auto& Regiment = Independent.emplace_back();
+        Regiment.id = {Unit.id.value};
+        Regiment.team = Unit.independent_team;
+        Regiment.name = Unit.name;
+        Regiment.rally_point = Unit.pose.position;
+        Regiment.formation = {1, 2.9f, .75f};
+        Regiment.speed = Unit.speed;
+        SetSingleTroll(Regiment, Unit, Unit.pose);
+    }
+    for (auto& Regiment : Scenario.regiments)
+    {
+        if (!Regiment.id || Regiment.id.value > MissionRosterCapacity)
+            continue;
+        const auto Slot = Regiment.id.value - 1;
+        const auto& Trolls = TrollsBySlot[Slot];
+        if (Trolls.empty())
+            continue;
+        const auto Original = Regiment;
+        const auto Poses = battle::BuildFormationSlots(Original.formation, Original.pose, uint32(Trolls.size()));
+        for (size_t Index = 0; Index < Trolls.size(); ++Index)
+        {
+            auto& Single = Index == 0 ? Regiment : Independent.emplace_back(Original);
+            if (Index != 0)
+                Single.id = {FirstSplitTrollRegimentId + (Index - 1) * MissionRosterCapacity + Slot};
+            Single.rally_point = Original.rally_point + (Poses[Index].position - Original.pose.position);
+            SetSingleTroll(Single, *Trolls[Index], Poses[Index]);
+        }
+    }
+    Scenario.regiments.insert(Scenario.regiments.end(), Independent.begin(), Independent.end());
+}
+}
+
 battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const battle::MarchRegiment> Opening,
     EMissionDeployment Deployment, std::span<const battle::SceneryCover> ScreenCover)
 {
@@ -1787,7 +1879,7 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
                 !Entry.bCavalry && Regiment.loose_skirmish && Troop.RangedWeapon == battle::RangedWeapon::Bow;
             const FString TroopName = bLightFieldGun
                 ? NSLOCTEXT("RegimentMission", "HorseArtillery", "Конная батарея").ToString() : Troop.Name;
-            Regiment.name = Entry.IsSoloFigure() ? TCHAR_TO_UTF8(*TroopName)
+            Regiment.name = (Entry.IsSoloFigure() || Entry.IsTrollCompany()) ? TCHAR_TO_UTF8(*TroopName)
                 : TCHAR_TO_UTF8(*FString::Printf(TEXT("%s · %s %d"),
                     *Faction.Name, *TroopName, MissionTeamSlot(Slot) + 1));
             for (auto& Node : Scenario.command_setup->hierarchy.nodes)
@@ -1860,8 +1952,13 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             Unit.d20 = Troop.D20;
             if (Roster[Slot].InfantryProfile == TEXT("berserker_dual_axes"))
                 Unit.equipment.push_back(battle::PairedAxesEquipmentId);
+            if (bMagicalMedieval && Roster[Slot].IsTrollCompany())
+                Unit.monster_kind = battle::MonsterKind::Troll;
+            else if (bMagicalMedieval && Unit.platform == battle::BattlePlatform::Catapult && Troops.Faction->Id == TEXT("orcs"))
+                Unit.monster_kind = battle::MonsterKind::SiegeLizard;
             if (Roster[Slot].IsDragon())
             {
+                Unit.monster_kind = battle::MonsterKind::Dragon;
                 Unit.archer = false;
                 Unit.ranged_attack = Troop.Weapon;
                 Unit.weapon = {.damage = 7.f, .range = 5.f, .cooldown_ticks = 34, .windup_ticks = 6};
@@ -1953,6 +2050,8 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             if (Unit.regiment)
                 AuthoredCompanies->Add(Unit.id.value, Unit.regiment);
     }
+    if (Preset.Era.Id == MagicalMedievalEraId)
+        DeployAutonomousTrolls(Scenario);
     if (Defender && Era)
     {
         Scenario.rules.meeting_engagement = false;

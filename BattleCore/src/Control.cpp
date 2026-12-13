@@ -770,7 +770,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
             return Status::Ok;
         }
         auto *t = FindUnit(w, c.target);
-        if (!t || !t->alive ||
+        if (!t || !t->alive || !ArtilleryCanTarget(w, *u, *t) ||
             UnitTeam(w, *t) == UnitTeam(w, *u))
             return Status::NotFound;
         TakeOverInfantryFollower(w, *u);
@@ -1020,9 +1020,8 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         velocity = velocity * (u->pose.position.z > 0.f ? DragonFlightSpeedScale(*u) : DragonGroundSpeedScale(*u));
     next.position = next.position + velocity * dt;
     const float speed = Length(velocity);
-    const bool aiming_figure = u->attack_target &&
-        (u->dragon_body_wound_limit || IsIndependentMeleeFigure(w, *u));
-    if (!aiming_figure &&
+    const bool aiming_hero = u->attack_target && IsIndependentMeleeFigure(w, *u);
+    if (!u->dragon_body_wound_limit && !aiming_hero &&
         (!circle && rear_rank ? IsRearRankMarching(w, *rear_rank) : speed > 0.00001f))
         next.yaw = std::atan2(u->desired_velocity.y, u->desired_velocity.x);
     if (u->parry_until && w.tick + 1 >= u->parry_until)

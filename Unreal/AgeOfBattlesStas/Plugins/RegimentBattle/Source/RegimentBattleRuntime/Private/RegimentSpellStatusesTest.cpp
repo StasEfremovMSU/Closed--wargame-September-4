@@ -208,21 +208,36 @@ bool FRegimentSpellStatusAuraTest::RunTest(const FString&)
     World.magic_effects = {{{1}, {}, SpellKind::BookWolfBlizzard, 200, 0, {7.f, 3.f, 0.f}}};
 
     TArray<FTarget> Targets;
+    World.units[2].pose.position.x = 31.f;
+    World.magic_effects.push_back(World.magic_effects.front());
     Collect(World, Targets);
-    if (TestEqual(TEXT("Blizzard labels a regiment inside the effect"), Targets.Num(), 1))
+    if (TestEqual(TEXT("Blizzard labels a regiment straddling the footprint once"), Targets.Num(), 1))
+    {
         TestTrue(TEXT("The affected label is on the regiment"), !Targets[0].Unit && Targets[0].Regiment == battle::RegimentId{4});
+        TestEqual(TEXT("One blizzard name is shown at the formation center"), Targets[0].Names.Num(), 1);
+        TestEqual(TEXT("The label uses the formation center"), Targets[0].Position.x, 7.f);
+    }
 
     World.regiments[0].pose.position.x = 30.f;
-    World.units[2].pose.position.x = 31.f;
     Collect(World, Targets);
-    if (TestEqual(TEXT("Blizzard labels just the member still in the area"), Targets.Num(), 1))
-        TestTrue(TEXT("The label identifies the affected individual"), Targets[0].Unit == battle::UnitId{2});
+    TestTrue(TEXT("Blizzard has no label when only a fringe member is in the area"), Targets.IsEmpty());
 
+    World.magic_effects.pop_back();
     World.magic_effects[0].spell = SpellKind::BookWolfSatiety;
     Collect(World, Targets);
     TestTrue(TEXT("Satiety does not affect a regiment with only a fringe member in the area"), Targets.IsEmpty());
 
+    World.units[0].pose.position = {7.f, 3.f, 0.f};
     World.magic_effects[0].spell = SpellKind::BookWolfBlizzard;
+    Collect(World, Targets);
+    if (TestEqual(TEXT("Blizzard labels a solo unit inside the area"), Targets.Num(), 1))
+        TestTrue(TEXT("The label identifies the solo unit"), Targets[0].Unit == battle::UnitId{1});
+    World.tick = 200;
+    Collect(World, Targets);
+    TestTrue(TEXT("Expired weather clears its label"), Targets.IsEmpty());
+    World.tick = 100;
+    World.units[0].pose.position.x = -12.f;
+
     World.regiments[0].pose.position.x = 100.f;
     World.units[1].pose.position.x = 99.f;
     World.units[2].pose.position.x = 101.f;
@@ -233,7 +248,11 @@ bool FRegimentSpellStatusAuraTest::RunTest(const FString&)
     World.magic_effects[0].result = -1;
     Collect(World, Targets);
     if (TestEqual(TEXT("A failed blizzard retains one backfire effect"), Targets.Num(), 1))
+    {
         TestTrue(TEXT("Backfire labels its caster"), Targets[0].Unit == battle::UnitId{1});
+        TestTrue(TEXT("The caster label identifies blocked magic"), Targets[0].Names.Num() == 1 &&
+            Targets[0].Names[0].ToString().Contains(TEXT("магия заблокирована")));
+    }
     return !HasAnyErrors();
 }
 

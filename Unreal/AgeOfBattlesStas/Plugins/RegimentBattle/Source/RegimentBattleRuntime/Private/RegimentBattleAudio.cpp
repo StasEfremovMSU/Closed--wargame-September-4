@@ -1,10 +1,12 @@
 #include "RegimentBattleAudio.h"
 
+#include "AudioDefines.h"
 #include "AudioDevice.h"
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/Base64.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -30,7 +32,7 @@ using RegimentAudioSettings::GetVolume;
 constexpr int32 MaximumCombatVoices = 7;
 constexpr int32 MaximumVoices = 11;
 
-enum ERange : int32 { Close, Field, Distant, Water, MagicRing, Phalanx };
+enum ERange : int32 { Close, Field, Distant, Water, MagicRing, Phalanx, NearRiver };
 
 struct FRange
 {
@@ -40,7 +42,7 @@ struct FRange
 
 constexpr FRange Ranges[] = {{240.f, 2200.f}, {650.f, 9400.f}, {1450.f, 32000.f}, {320.f, 3200.f},
     {FRegimentMagicRingFeedback::FullStrengthCm,
-        FRegimentMagicRingFeedback::FarLimitCm - FRegimentMagicRingFeedback::FullStrengthCm}, {6000.f, 50000.f}};
+        FRegimentMagicRingFeedback::FarLimitCm - FRegimentMagicRingFeedback::FullStrengthCm}, {6000.f, 50000.f}, {500.f, 2000.f}};
 
 enum class ESignalTone : uint8 { None, Kettle, Cornu, Aulos, Fife, Conch, Carnyx, Zurna };
 
@@ -55,6 +57,7 @@ struct FCue
     ERange Range;
     const TCHAR* Assets[3];
     ESignalTone Tone = ESignalTone::None;
+    const TCHAR* RecordingCategory = nullptr;
 };
 
 // Cooldowns use the simulation clock at 20 Hz. The voice budget also applies at accelerated playback.
@@ -66,7 +69,7 @@ constexpr FCue Cues[] = {
     {TEXT("arrow_impact"), EBus::Combat, .27f, 10, 2, 480., Close,
         {TEXT("Combat/Arrow_Target_01"), TEXT("Combat/Arrow_Target_02")}},
     {TEXT("musket"), EBus::Combat, .46f, 18, 3, 1050., Distant,
-        {TEXT("Combat/Musket_Shot_01")}},
+        {TEXT("Combat/Musket_Shot_01")}, ESignalTone::None, TEXT("Musket")},
     {TEXT("cannon"), EBus::Combat, .72f, 21, 3, 1050., Distant,
         {TEXT("Combat/Field_Cannon_01"), TEXT("Combat/Field_Cannon_02")}},
     {TEXT("catapult"), EBus::Combat, .55f, 18, 2, 800., Field,
@@ -82,9 +85,9 @@ constexpr FCue Cues[] = {
     {TEXT("officer_parry"), EBus::Combat, .57f, 2, 2, 0., Close,
         {TEXT("Combat/Officer_Parry_01")}},
     {TEXT("attack_signal"), EBus::Commands, .57f, 34, 2, 1400., Field,
-        {TEXT("Signals/Horn_Call_01")}},
+        {TEXT("Signals/Horn_Call_01")}, ESignalTone::None, TEXT("Horn")},
     {TEXT("rally"), EBus::Commands, .59f, 45, 2, 1400., Field,
-        {TEXT("Signals/Bugle_Phrase_01")}},
+        {TEXT("Signals/Bugle_Phrase_01")}, ESignalTone::None, TEXT("Horn")},
     {TEXT("retreat"), EBus::Commands, .49f, 36, 2, 1400., Field,
         {TEXT("Signals/Drum_Roll_01")}},
     {TEXT("regiment_signal"), EBus::Commands, .33f, 40, 1, 1200., Field,
@@ -119,7 +122,7 @@ constexpr FCue Cues[] = {
     {TEXT("carnyx_signal"), EBus::Commands, .48f, 40, 2, 1400., Field, {}, ESignalTone::Carnyx},
     {TEXT("zurna_signal"), EBus::Commands, .42f, 40, 2, 1400., Field, {}, ESignalTone::Zurna},
     {TEXT("flintlock"), EBus::Combat, .46f, 18, 3, 1050., Distant,
-        {TEXT("Combat/Flintlock_Musket_01"), TEXT("Combat/Flintlock_Musket_02")}},
+        {TEXT("Combat/Flintlock_Musket_01"), TEXT("Combat/Flintlock_Musket_02")}, ESignalTone::None, TEXT("Musket")},
     {TEXT("baker_rifle"), EBus::Combat, .46f, 18, 3, 1050., Distant,
         {TEXT("Combat/Baker_Rifle_01"), TEXT("Combat/Baker_Rifle_02")}},
     {TEXT("six_pounder"), EBus::Combat, .62f, 21, 3, 1050., Distant,
@@ -131,7 +134,7 @@ constexpr FCue Cues[] = {
     {TEXT("casualty_voice"), EBus::Combat, .32f, 14, 2, 650., Close,
         {TEXT("Combat/Casualty_Voice_01"), TEXT("Combat/Casualty_Voice_02"), TEXT("Combat/Casualty_Voice_03")}},
     {TEXT("magic_ring_wind"), EBus::Combat, .43f, 0, 1, 0., MagicRing, {}},
-    {TEXT("spell_invocation"), EBus::Combat, .145f, 12, 2, 360., Field, {}},
+    {TEXT("spell_invocation"), EBus::Combat, .10f, 12, 2, 360., Field, {}},
     {TEXT("spell_release"), EBus::Combat, .46f, 7, 2, 260., Field, {}},
     {TEXT("spell_resisted"), EBus::Combat, .42f, 7, 2, 260., Field, {}},
     {TEXT("spell_fire"), EBus::Combat, .76f, 9, 2, 330., Field, {}},
@@ -140,6 +143,12 @@ constexpr FCue Cues[] = {
     {TEXT("siege_wood_impact"), EBus::Combat, .47f, 9, 2, 450., Field,
         {TEXT("Siege/Wood_Resonance_01"), TEXT("Siege/Wood_Resonance_02")}},
     {TEXT("phalanx_roll"), EBus::Combat, .90f, 0, 3, 300., Phalanx, {}},
+    {TEXT("orc_death"), EBus::Combat, .31f, 18, 2, 650., Close, {}, ESignalTone::None, TEXT("OrcDeath")},
+    {TEXT("monster_growl"), EBus::Combat, .46f, 72, 2, 1150., Field, {}, ESignalTone::None, TEXT("Growl")},
+    {TEXT("orc_shout"), EBus::Combat, .29f, 90, 1, 1100., Field, {}, ESignalTone::None, TEXT("Shout")},
+    {TEXT("human_shout"), EBus::Combat, .27f, 90, 1, 1100., Field, {}, ESignalTone::None, TEXT("HumanShout")},
+    {TEXT("magic_swirl"), EBus::Combat, .35f, 85, 2, 1250., Field, {}, ESignalTone::None, TEXT("Swirl")},
+    {TEXT("march_drum"), EBus::Commands, .47f, 90, 2, 1700., Field, {}, ESignalTone::None, TEXT("Drum")},
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -402,17 +411,78 @@ TArray<int16> GeneratePhalanxRoll(uint32 Seed)
     return Data;
 }
 
-USoundWaveProcedural* CreateProceduralWave(UWorld& World, const TArray<int16>& Data)
+USoundWaveProcedural* CreateProceduralWave(UWorld& World, const TArray<int16>& Data, const TCHAR* Name = nullptr)
 {
     if (Data.IsEmpty())
         return nullptr;
-    auto* Wave = NewObject<USoundWaveProcedural>(&World);
+    const FName WaveName = Name
+        ? MakeUniqueObjectName(&World, USoundWaveProcedural::StaticClass(), FName(Name)) : NAME_None;
+    auto* Wave = NewObject<USoundWaveProcedural>(&World, WaveName);
     Wave->SetSampleRate(SignalSampleRate);
     Wave->NumChannels = 1;
     Wave->Duration = float(Data.Num()) / SignalSampleRate;
     Wave->bLooping = false;
     Wave->QueueAudio(reinterpret_cast<const uint8*>(Data.GetData()), Data.Num() * int32(sizeof(int16)));
     return Wave;
+}
+
+#include "RegimentFieldRecordings.inl"
+
+struct FDecodedFieldRecording
+{
+    const TCHAR* Name;
+    TArray<int16> Samples;
+};
+
+TConstArrayView<FDecodedFieldRecording> GetFieldRecordings(const TCHAR* Category)
+{
+    if (!Category)
+        return {};
+    static const auto Bank = []()
+    {
+        TMap<FString, TArray<FDecodedFieldRecording>> Categories;
+        TArray<uint8> PCM;
+        PCM.Reserve(UE_ARRAY_COUNT(FieldRecordingChunks) * 3072);
+        TArray<uint8> ChunkPCM;
+        for (const ANSICHAR* Chunk : FieldRecordingChunks)
+        {
+            if (!FBase64::Decode(FString(ANSI_TO_TCHAR(Chunk)), ChunkPCM))
+                return Categories;
+            PCM.Append(ChunkPCM);
+        }
+        for (const auto& Entry : FieldRecordings)
+        {
+            int32 Separator;
+            const FStringView Name(Entry.Name);
+            if (!Name.FindChar(TEXT('_'), Separator) || Entry.OffsetBytes < 0 ||
+                Entry.SizeBytes <= 0 || Entry.SizeBytes % sizeof(int16) ||
+                Entry.OffsetBytes > PCM.Num() - Entry.SizeBytes)
+                continue;
+            auto& Recording = Categories.FindOrAdd(FString(Name.Left(Separator))).AddDefaulted_GetRef();
+            Recording.Name = Entry.Name;
+            Recording.Samples.SetNumUninitialized(Entry.SizeBytes / sizeof(int16));
+            FMemory::Memcpy(Recording.Samples.GetData(), PCM.GetData() + Entry.OffsetBytes, Entry.SizeBytes);
+        }
+        return Categories;
+    }();
+    if (const auto* Recordings = Bank.Find(Category))
+        return *Recordings;
+    return {};
+}
+
+float CloseRiverGain(double Distance)
+{
+    return 1.f - float(FMath::SmoothStep(double(Ranges[NearRiver].Inner),
+        double(Ranges[NearRiver].Inner + Ranges[NearRiver].Falloff), Distance));
+}
+
+int32 SelectCueVariant(uint32 Choice, int32 Count, int32 PreviousSource, int32 PreviousRecording)
+{
+    const int32 First = PreviousSource == INDEX_NONE ? int32(Choice % Count) : (PreviousSource + 1) % Count;
+    if (Count < 2 || First != PreviousRecording)
+        return First;
+    const int32 Next = (First + 1) % Count;
+    return Next == PreviousSource ? First : Next;
 }
 
 bool ShouldProbe()
@@ -530,7 +600,7 @@ FRegimentBattleAudio::~FRegimentBattleAudio()
     for (const FVoice& Voice : Voices)
         if (auto* Component = Voice.Component.Get())
             Component->Stop();
-    for (const FLoop* Loop : {&Wind, &River, &DistantMelee, &DistantGunpowder})
+    for (const FLoop* Loop : {&Wind, &River, &CloseRiver, &DistantMelee, &DistantGunpowder})
         if (auto* Component = Loop->Component.Get())
             Component->Stop();
 }
@@ -547,6 +617,7 @@ void FRegimentBattleAudio::Preload(UWorld& World)
 
     bLoaded = true;
     Voices.Reserve(MaximumVoices);
+    GetFieldRecordings(TEXT("River"));
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Cues); ++Index)
         for (const TCHAR* Path : Cues[Index].Assets)
             if (Path)
@@ -571,7 +642,8 @@ USoundAttenuation* FRegimentBattleAudio::GetAttenuation(UWorld& World, int32 Ran
     {
         Profile.Reset(NewObject<USoundAttenuation>(&World));
         auto& Settings = Profile->Attenuation;
-        Settings.bAttenuate = true;
+        // Near river gain follows the camera-to-bank distance, with this profile providing panning.
+        Settings.bAttenuate = Range != NearRiver;
         Settings.bSpatialize = true;
         Settings.AttenuationShapeExtents = FVector(Ranges[Range].Inner);
         Settings.FalloffDistance = Ranges[Range].Falloff;
@@ -590,6 +662,14 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
     uint64 Tick, bool bPersonal, bool bUseCooldown)
 {
     PlayCue(World, Sound, Position, Source, Tick, bPersonal, bUseCooldown, 0.f);
+}
+
+void FRegimentBattleAudio::PlayMarchInstrument(UWorld& World, ERegimentSound Instrument, const FVector& Position,
+    uint64 Source, uint64 Tick)
+{
+    if (Instrument == ERegimentSound::RegimentSignal || Instrument == ERegimentSound::KettleSignal)
+        Instrument = ERegimentSound::MarchDrum;
+    PlayCue(World, Instrument, Position, Source, Tick, false, true, 0.f, true);
 }
 
 void FRegimentBattleAudio::PlayMagicRingWind(UWorld& World, const FVector& Position, uint64 Caster,
@@ -612,7 +692,7 @@ void FRegimentBattleAudio::StopMagicRingWind()
 }
 
 void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source,
-    uint64 Tick, bool bPersonal, bool bUseCooldown, float Phase)
+    uint64 Tick, bool bPersonal, bool bUseCooldown, float Phase, bool bCadence)
 {
     if (bPaused || !CanPlay(World))
         return;
@@ -622,7 +702,7 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     const float BusGain = GetVolume(Cue.Bus);
     if (BusGain <= 0.f)
         return;
-    auto& History = LastPlayed[Index];
+    auto& History = LastPlayed[bCadence][Index];
     const auto* Previous = History.Find(Source);
     if (bUseCooldown && Previous && Tick >= Previous->Tick && Tick - Previous->Tick < Cue.Cooldown)
         return;
@@ -641,16 +721,20 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     const bool bStoneImpact = Sound == ERegimentSound::SiegeStoneImpact;
     const bool bPhalanxRoll = Sound == ERegimentSound::PhalanxRoll;
     const bool bGenerated = bRingWind || bSpellCue || bStoneImpact || bPhalanxRoll || Cue.Tone != ESignalTone::None;
-    if (Variants.IsEmpty() && !bGenerated)
+    const auto Recordings = GetFieldRecordings(Cue.RecordingCategory);
+    const int32 BaseCount = Variants.Num() + int32(bGenerated);
+    const int32 VariantCount = BaseCount + Recordings.Num();
+    if (VariantCount == 0)
         return;
 
     Voices.RemoveAll([](const FVoice& Voice) { return !Voice.Component.IsValid() || !Voice.Component->IsPlaying(); });
-    const bool bPriority = Cue.Bus == EBus::Commands || bPersonal ||
+    const bool bPriority = (Cue.Bus == EBus::Commands && !bCadence) || bPersonal ||
         Sound == ERegimentSound::OfficerHit || Sound == ERegimentSound::OfficerParry ||
         Sound == ERegimentSound::PhalanxImpact || bPhalanxRoll || bRingWind;
     int32 CombatVoices = 0;
     int32 SameCueVoices = 0;
     int32 FurthestSame = INDEX_NONE;
+    int32 CadenceConflict = INDEX_NONE;
     int32 FurthestCombat = INDEX_NONE;
     double SameDistance = Distance;
     double CombatDistance = Distance;
@@ -667,23 +751,33 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
                 CombatDistance = OtherDistance;
             }
         }
-        if (Voice.Sound != Sound)
+        const bool bBothCadence = bCadence && Voice.bCadence;
+        const auto* OtherCategory = Cues[int32(Voice.Sound)].RecordingCategory;
+        if (!bBothCadence && Voice.Sound != Sound && (!Cue.RecordingCategory || !OtherCategory ||
+            FCString::Strcmp(Cue.RecordingCategory, OtherCategory) != 0))
             continue;
 
         ++SameCueVoices;
-        if (FVector::DistSquared2D(Voice.Position, Position) < FMath::Square(Cue.Separation) &&
-            (!bPersonal || Voice.bPriority))
-            return;
+        const double Separation = bBothCadence ? 1700. : Cue.Separation;
+        if (FVector::DistSquared2D(Voice.Position, Position) < FMath::Square(Separation))
+        {
+            if (bPriority && Cue.Bus == EBus::Commands && Voice.bCadence)
+                CadenceConflict = VoiceIndex;
+            else if (!bPersonal || Voice.bPriority)
+                return;
+        }
+        const bool bCanReplacePriority = Cue.Bus == EBus::Commands && !bCadence;
         const bool bReplaceLowerPriority = bPersonal && !Voice.bPriority && FurthestSame == INDEX_NONE;
-        if (bReplaceLowerPriority ||
-            ((!Voice.bPriority || Cue.Bus == EBus::Commands || Cue.Range == Phalanx) && OtherDistance > SameDistance))
+        if (bReplaceLowerPriority || ((!Voice.bPriority || bCanReplacePriority || Cue.Range == Phalanx) && OtherDistance > SameDistance))
         {
             FurthestSame = VoiceIndex;
             SameDistance = OtherDistance;
         }
     }
     int32 Replace = INDEX_NONE;
-    if (SameCueVoices >= Cue.VoiceLimit)
+    if (CadenceConflict != INDEX_NONE)
+        Replace = CadenceConflict;
+    else if (SameCueVoices >= Cue.VoiceLimit)
     {
         if (FurthestSame == INDEX_NONE)
             return;
@@ -702,10 +796,18 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     }
 
     const uint32 Choice = HashCombineFast(GetTypeHash(Source), GetTypeHash(Tick));
-    const int32 VariantCount = bGenerated ? 1 : Variants.Num();
-    const int32 Variant = Previous ? (Previous->Variant + 1) % VariantCount : int32(Choice % VariantCount);
+    const TCHAR* LastRecording = Cue.RecordingCategory ? LastFieldRecording.FindRef(Cue.RecordingCategory) : nullptr;
+    const int32 LastRecordingIndex = Recordings.IndexOfByPredicate([LastRecording](const FDecodedFieldRecording& Recording)
+    {
+        return Recording.Name == LastRecording;
+    });
+    const int32 Variant = SelectCueVariant(Choice, VariantCount, Previous ? Previous->Variant : INDEX_NONE,
+        LastRecordingIndex == INDEX_NONE ? INDEX_NONE : BaseCount + LastRecordingIndex);
+    const auto* Recording = Variant >= BaseCount ? &Recordings[Variant - BaseCount] : nullptr;
     USoundWave* Wave;
-    if (bRingWind)
+    if (Recording)
+        Wave = CreateProceduralWave(World, Recording->Samples, Recording->Name);
+    else if (bRingWind)
         Wave = CreateProceduralWave(World, GenerateRingWind(Phase));
     else if (bSpellCue)
         Wave = CreateProceduralWave(World, GenerateSpellCue(Sound, Choice));
@@ -720,20 +822,22 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     if (!Wave)
         return;
     const float Pitch = Cue.Bus == EBus::Commands || bRingWind ? 1.f : .97f + float((Choice >> 8) % 7) * .01f;
-    const float Gain = Cue.Gain * (bPersonal ? 1.08f : 1.f);
+    const float Gain = Cue.Gain * (bCadence ? .48f : bPersonal ? 1.08f : 1.f);
     auto* Audio = UGameplayStatics::SpawnSoundAtLocation(&World, Wave, Position, FRotator::ZeroRotator,
         Gain * BusGain, Pitch, 0.f, GetAttenuation(World, Cue.Range));
     if (!Audio)
         return;
 
-    if (bGenerated)
-        Audio->StopDelayed(Wave->Duration + .10f);
+    if (bGenerated || Recording)
+        Audio->StopDelayed(Wave->Duration / Pitch + .10f);
     History.Add(Source, {Tick, Variant});
-    Voices.Add({Audio, Sound, Position, Gain, Gain * BusGain, bPriority});
+    if (Recording)
+        LastFieldRecording.Add(Cue.RecordingCategory, Recording->Name);
+    Voices.Add({Audio, Sound, Position, Gain, Gain * BusGain, bPriority, bCadence});
     if (ShouldProbe())
-        UE_LOG(LogTemp, Display, TEXT("RegimentAudio cue=%s sample=%s tick=%llu source=%llu xy=(%.0f,%.0f) spatial=1 playing=%d"),
+        UE_LOG(LogTemp, Display, TEXT("RegimentAudio cue=%s sample=%s tick=%llu source=%llu xy=(%.0f,%.0f) spatial=1 playing=%d cadence=%d recording=%s"),
             Cue.Name, *Wave->GetName(), static_cast<unsigned long long>(Tick), static_cast<unsigned long long>(Source),
-            Position.X, Position.Y, int32(Audio->IsPlaying()));
+            Position.X, Position.Y, int32(Audio->IsPlaying()), int32(bCadence), Recording ? Recording->Name : TEXT("none"));
 }
 
 void FRegimentBattleAudio::SetPaused(bool bInPaused)
@@ -746,14 +850,15 @@ void FRegimentBattleAudio::SetPaused(bool bInPaused)
     for (const FVoice& Voice : Voices)
         if (auto* Component = Voice.Component.Get())
             Component->SetPaused(bPaused);
-    for (const FLoop* Loop : {&Wind, &River, &DistantMelee, &DistantGunpowder})
+    for (const FLoop* Loop : {&Wind, &River, &CloseRiver, &DistantMelee, &DistantGunpowder})
         if (auto* Component = Loop->Component.Get())
             Component->SetPaused(bPaused);
 }
 
-void FRegimentBattleAudio::UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position, int32 Range)
+void FRegimentBattleAudio::UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position, int32 Range,
+    const TArray<int16>* Stream)
 {
-    if (!Loop.Sample.IsValid() || bPaused)
+    if ((!Loop.Sample.IsValid() && !Stream) || bPaused)
         return;
     Loop.Gain = FMath::Lerp(Loop.Gain, TargetGain, .25f);
     auto* Component = Loop.Component.Get();
@@ -762,24 +867,41 @@ void FRegimentBattleAudio::UpdateLoop(UWorld& World, FLoop& Loop, float TargetGa
         if (Component)
             Component->Stop();
         Loop.Component.Reset();
+        if (Stream)
+            Loop.Sample.Reset();
         Loop.Gain = 0.f;
         return;
     }
     if (!Component || !Component->IsPlaying())
     {
+        if (Stream)
+        {
+            auto* Wave = CreateProceduralWave(World, *Stream, TEXT("River_01"));
+            if (Wave)
+                Wave->Duration = INDEFINITELY_LOOPING_DURATION;
+            Loop.Sample.Reset(Wave);
+        }
+        if (!Loop.Sample.IsValid())
+            return;
         Component = Position ? UGameplayStatics::SpawnSoundAtLocation(&World, Loop.Sample.Get(), *Position,
             FRotator::ZeroRotator, Loop.Gain, 1.f, 0.f, GetAttenuation(World, Range))
             : UGameplayStatics::SpawnSound2D(&World, Loop.Sample.Get(), Loop.Gain);
         Loop.Component = Component;
         if (Component && ShouldProbe())
             UE_LOG(LogTemp, Display, TEXT("RegimentAudio ambience=%s spatial=%d playing=%d"),
-                *Loop.Sample->GetName(), int32(Position != nullptr), int32(Component->IsPlaying()));
+                Stream ? TEXT("River_01") : *Loop.Sample->GetName(), int32(Position != nullptr), int32(Component->IsPlaying()));
     }
     else
     {
         Component->SetVolumeMultiplier(Loop.Gain);
         if (Position)
             Component->SetWorldLocation(*Position);
+        if (Stream)
+        {
+            auto* Wave = CastChecked<USoundWaveProcedural>(Loop.Sample.Get());
+            if (Wave->GetAvailableAudioByteCount() < SignalSampleRate * int32(sizeof(int16)) * 2)
+                Wave->QueueAudio(reinterpret_cast<const uint8*>(Stream->GetData()), Stream->Num() * int32(sizeof(int16)));
+        }
     }
 }
 
@@ -803,18 +925,67 @@ void FRegimentBattleAudio::UpdateAmbience(UWorld& World, const TOptional<FVector
                 Component->SetVolumeMultiplier(Gain);
                 Voice.AppliedGain = Gain;
             }
-            bCommand |= Cue.Bus == EBus::Commands && Volume > 0.f && !bPaused;
+            bCommand |= Cue.Bus == EBus::Commands && !Voice.bCadence && Volume > 0.f && !bPaused;
         }
     }
     const float Gain = GetVolume(EBus::Ambience) * (bCommand ? .48f : 1.f);
     UpdateLoop(World, Wind, .15f * Gain);
     UpdateLoop(World, River, WaterPosition ? .24f * Gain : 0.f, WaterPosition ? &WaterPosition.GetValue() : nullptr, Water);
+    const auto RiverRecordings = GetFieldRecordings(TEXT("River"));
+    if (!RiverRecordings.IsEmpty())
+    {
+        FVector Listener;
+        FRotator Rotation;
+        World.GetFirstPlayerController()->GetPlayerViewPoint(Listener, Rotation);
+        const float NearGain = WaterPosition ? CloseRiverGain(FVector::Dist(Listener, WaterPosition.GetValue())) : 0.f;
+        UpdateLoop(World, CloseRiver, .35f * Gain * NearGain, WaterPosition ? &WaterPosition.GetValue() : nullptr,
+            NearRiver, &RiverRecordings[0].Samples);
+    }
     UpdateLoop(World, DistantMelee, MeleePosition ? .29f * Gain : 0.f,
         MeleePosition ? &MeleePosition.GetValue() : nullptr, Distant);
     UpdateLoop(World, DistantGunpowder, bGunpowder ? .18f * Gain : 0.f);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldBankTest, "RegimentAudio.FieldBank",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFieldBankTest::RunTest(const FString&)
+{
+    constexpr struct { const TCHAR* Category; int32 Count; } Categories[] = {
+        {TEXT("OrcDeath"), 4}, {TEXT("Growl"), 4}, {TEXT("Horn"), 3}, {TEXT("Shout"), 5},
+        {TEXT("HumanShout"), 2}, {TEXT("Swirl"), 4}, {TEXT("Musket"), 6}, {TEXT("Drum"), 3}, {TEXT("River"), 1}
+    };
+    for (const auto& Expected : Categories)
+    {
+        const auto Recordings = GetFieldRecordings(Expected.Category);
+        TestEqual(Expected.Category, Recordings.Num(), Expected.Count);
+        for (const auto& Recording : Recordings)
+            TestTrue(Recording.Name, Recording.Samples.Num() >= SignalSampleRate / 4 &&
+                Recording.Samples.ContainsByPredicate([](int16 Value) { return FMath::Abs(int32(Value)) > 1000; }));
+    }
+    const auto Rivers = GetFieldRecordings(TEXT("River"));
+    if (!Rivers.IsEmpty())
+        TestEqual(TEXT("Eight-second river loop"), Rivers[0].Samples.Num(), 192000);
+    TestEqual(TEXT("Single-choice cue still plays"), SelectCueVariant(8, 1, 0, 0), 0);
+    TestEqual(TEXT("Repeat from one source varies"), SelectCueVariant(8, 4, 0, INDEX_NONE), 1);
+    TestEqual(TEXT("Next source skips its last recording and the last recording heard"), SelectCueVariant(8, 4, 0, 1), 2);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFieldAttenuationTest, "RegimentAudio.FieldAttenuation",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFieldAttenuationTest::RunTest(const FString&)
+{
+    TestTrue(TEXT("A camera at the bank hears a full-strength near river"), CloseRiverGain(450.) > .95f);
+    TestTrue(TEXT("At medium distance the recording is audible but faded"),
+        CloseRiverGain(1350.) > 0.f && CloseRiverGain(1350.) < .75f);
+    TestEqual(TEXT("At 25 metres the close river is silent"), CloseRiverGain(2500.), 0.f);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNapoleonicShotsTest, "RegimentAudio.NapoleonicShots",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

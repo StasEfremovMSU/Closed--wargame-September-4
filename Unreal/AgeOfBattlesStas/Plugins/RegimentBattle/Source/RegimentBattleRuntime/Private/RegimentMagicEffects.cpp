@@ -95,6 +95,7 @@ FLinearColor BatchColor(int32 Index)
     switch (Index)
     {
     case TimeBatch: return FLinearColor(.29f, .90f, .76f);
+    case StoneChipBatch: return FLinearColor(.37f, .31f, .25f);
     case GraveHarvestBatch: return FLinearColor(.012f, .010f, .016f);
     case FireGlowBatch: return FLinearColor(1.f, .30f, .025f);
     case TornadoDustBatch: return FLinearColor(.53f, .41f, .28f);

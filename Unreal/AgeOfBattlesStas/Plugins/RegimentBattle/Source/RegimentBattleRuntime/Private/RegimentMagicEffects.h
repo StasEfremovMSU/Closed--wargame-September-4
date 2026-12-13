@@ -29,7 +29,8 @@ inline constexpr int32 GraniteAuraBatch = PoisonBladeBatch + 1;
 inline constexpr int32 NetBatch = GraniteAuraBatch + 1;
 inline constexpr int32 WindBatch = NetBatch + 1;
 inline constexpr int32 StoneWallBatch = WindBatch + 1;
-inline constexpr int32 BatchCount = StoneWallBatch + 1;
+inline constexpr int32 StoneChipBatch = StoneWallBatch + 1;
+inline constexpr int32 BatchCount = StoneChipBatch + 1;
 inline constexpr int32 MaxPersistentInstancesPerBatch = 144;
 // Across all simultaneous casts: at most 192 detail instances per palette, 1920 per frame.
 inline constexpr int32 MaxDetailInstancesPerPalette = 192;

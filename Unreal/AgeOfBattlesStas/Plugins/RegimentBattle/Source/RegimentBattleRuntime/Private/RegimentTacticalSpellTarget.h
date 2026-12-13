@@ -24,6 +24,11 @@ template <typename Visitor>
 void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::SpellTarget Kind, Visitor Visit)
 {
     using Target = battle::SpellTarget;
+    const bool bCanTargetMonster = battle::SpellCanTargetMonster(Spell);
+    const auto IsMonster = [](const battle::UnitState& Unit)
+    {
+        return battle::EffectiveMonsterKind(Unit) != battle::MonsterKind::None;
+    };
     if (Spell == battle::SpellKind::BookTimeRift)
     {
         for (const auto& Pending : World.magic_casts)
@@ -40,16 +45,16 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
     else if (IsHeroTarget(Kind))
     {
         for (const auto& Officer : World.officers)
-            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive)
+            if (const auto* Unit = battle::FindUnit(World, Officer.unit); Unit && Unit->alive && !IsMonster(*Unit))
                 Visit(*Unit, true);
         for (const auto& Unit : World.units)
-            if (Unit.alive && battle::IsElephant(Unit.platform))
+            if (Unit.alive && (IsMonster(Unit) ? bCanTargetMonster : battle::IsElephant(Unit.platform)))
                 Visit(Unit, true);
     }
     else if (Kind == Target::FallenAlly)
     {
         for (const auto& Unit : World.units)
-            if (Unit.regiment && !Unit.alive && Unit.fallen_magic_tick)
+            if (Unit.regiment && !Unit.alive && Unit.fallen_magic_tick && !IsMonster(Unit))
                 Visit(Unit, true);
     }
     else
@@ -58,8 +63,14 @@ void ForEachFigure(const battle::World& World, battle::SpellKind Spell, battle::
         const bool bHero = battle::SpellCanTargetHero(Spell);
         for (const auto& Unit : World.units)
         {
-            if (!Unit.alive || (!Unit.regiment && !bHero && !bIndividual))
+            if (!Unit.alive)
                 continue;
+            if (IsMonster(Unit))
+            {
+                if (Unit.regiment || bCanTargetMonster)
+                    Visit(Unit, true);
+                continue;
+            }
             const bool bHeroFigure = bHero && (battle::IsElephant(Unit.platform) ||
                 std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit) != World.officers.end());
             if (Unit.regiment || bIndividual || bHeroFigure)
@@ -102,8 +113,10 @@ const battle::UnitState* RegimentSpellTargetFigureRay(const battle::World& World
             const auto Feet = Locate(Unit.pose.position);
             const bool bMounted = Unit.troop == battle::UnitTroop::Mounted;
             const bool bEngine = battle::IsSiegeEngine(Unit.platform);
-            const double Width = !Unit.alive ? 70. : bEngine || battle::IsElephant(Unit.platform) ? 105. : bMounted ? 68. : 42.;
-            const double Height = !Unit.alive ? 45. : bEngine ? 145. : battle::IsElephant(Unit.platform) ? 310. : bMounted ? 255. : 185.;
+            const bool bLargeBody = battle::EffectiveMonsterKind(Unit) == battle::MonsterKind::Troll ||
+                battle::IsElephant(Unit.platform);
+            const double Width = !Unit.alive ? 70. : bEngine || bLargeBody ? 105. : bMounted ? 68. : 42.;
+            const double Height = !Unit.alive ? 45. : bEngine ? 145. : bLargeBody ? 310. : bMounted ? 255. : 185.;
             Body = FBox(Feet - FVector(Width, Width, 8.), Feet + FVector(Width, Width, Height));
         }
         if (Body.IsInsideOrOn(Origin))
@@ -223,6 +236,7 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
     {
         const auto Kind = Profile->target;
         float Closest = std::numeric_limits<float>::max();
+        const battle::UnitState* Picked = nullptr;
         const auto ConsiderUnit = [&](const battle::UnitState& Unit, bool bIndividual)
         {
             if (PointedFigure && Unit.id != PointedFigure)
@@ -235,11 +249,15 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
             if (Distance > PickRadius || Distance >= Closest)
                 return;
             Closest = Distance;
+            Picked = &Unit;
             Cast.target = bIndividual ? Unit.id : battle::UnitId{};
             Cast.regiment = Unit.regiment;
             Cast.pose = Unit.pose;
         };
         RegimentSpellTargets::ForEachFigure(World, Spell, Kind, ConsiderUnit);
+        if (Picked && battle::EffectiveMonsterKind(*Picked) != battle::MonsterKind::None &&
+            !battle::SpellCanTargetMonster(Spell))
+            return {};
         if ((Spell == battle::SpellKind::BookThunderLightning || Spell == battle::SpellKind::BookGraveWingedDemon ||
             Spell == battle::SpellKind::BookTimeRift || Spell == battle::SpellKind::BookTimeReturn) && !Cast.target)
             return {};
@@ -249,6 +267,9 @@ inline std::optional<battle::Command> RegimentTacticalSpellTarget(const battle::
             for (const auto& Regiment : World.regiments)
             {
                 if (Regiment.units.empty())
+                    continue;
+                const auto* Sole = Regiment.units.size() == 1 ? battle::FindUnit(World, Regiment.units.front()) : nullptr;
+                if (Sole && battle::EffectiveMonsterKind(*Sole) != battle::MonsterKind::None)
                     continue;
                 const auto Footprint = battle::Footprint(Regiment);
                 const auto Offset = Point - Regiment.pose.position;

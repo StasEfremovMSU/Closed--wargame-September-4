@@ -521,3 +521,104 @@ TEST_CASE("formation.time skiff keeps altitude and climb speed through a replay 
     CHECK(flyer.pose.position.x > 2.f);
     CHECK(flyer.pose.position.z == 1.f);
 }
+
+TEST_CASE("formation.pegasus artillery cannot aim or hit while the rider is airborne") {
+    auto scenario = PegasusDuel();
+    auto &gun = scenario.units[1];
+    gun.platform = BattlePlatform::FieldGun;
+    gun.archer = true;
+    gun.weapon.range = 90.f;
+    for (const auto altitude : {FlightAltitude::Ground, FlightAltitude::Low, FlightAltitude::High}) {
+        CAPTURE(altitude);
+        auto built = CreateWorld(scenario, 2);
+        REQUIRE(built);
+        auto &world = built.value;
+        auto &rider = *FindUnit(world, {1});
+        rider.pose.position.z = FindRegiment(world, {1})->pose.position.z = FlightHeight(altitude);
+        std::vector<BattleEvent> shots;
+        BuildCombatEvents(world, shots);
+        const bool aimed = std::ranges::any_of(shots, [](const BattleEvent &shot) {
+            return shot.source == UnitId{2} && shot.target == UnitId{1};
+        });
+        CHECK(aimed == (altitude == FlightAltitude::Ground));
+        world.attacks.push_back({.id = {world.next_event_id++}, .source = {2}, .target = {1},
+            .due_tick = world.tick, .damage = 20.f, .hit = true, .projectile = true});
+        CommitCombatEvents(world, {});
+        CHECK(rider.alive == (altitude != FlightAltitude::Ground));
+    }
+}
+
+TEST_CASE("formation.pegasus airborne protection subtracts two from ranged D20 attacks") {
+    auto scenario = PegasusDuel();
+    scenario.units[0].d20 = D20Profile{};
+    scenario.units[1].d20 = D20Profile{};
+    auto built = CreateWorld(scenario, 2);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &rider = *FindUnit(world, {1});
+    auto &archer = *FindUnit(world, {2});
+    constexpr uint64_t attack_salt = 0x443230415454414bull;
+    while (DeterministicD20(world.seed, world.tick, archer.id, attack_salt) != 11)
+        ++world.tick;
+    CHECK(PassesD20Attack(world, archer, rider, true));
+    for (const auto altitude : {FlightAltitude::Low, FlightAltitude::High}) {
+        rider.pose.position.z = FlightHeight(altitude);
+        CHECK_FALSE(PassesD20Attack(world, archer, rider, true));
+        ++archer.d20->attack_bonus;
+        CHECK(PassesD20Attack(world, archer, rider, true));
+        --archer.d20->attack_bonus;
+        CHECK(PassesD20Attack(world, archer, rider, false));
+    }
+}
+
+TEST_CASE("formation.manually controlled dragon can take off, fly, breathe, and land to strike") {
+    auto scenario = DragonWoundDuel();
+    scenario.rules.local_melee = true;
+    scenario.regiments[0].pose.position.x = scenario.units[0].pose.position.x = 0.f;
+    scenario.units[0].speed = 4.f;
+    scenario.units[0].weapon.range = 4.f;
+    scenario.units[0].ranged_weapon = RangedWeapon::Arcane;
+    scenario.units[0].ranged_attack = WeaponSpec{.range = 16.f};
+    scenario.units[0].ammunition = 6;
+    scenario.units[1].health = 100.f;
+    scenario.units[1].speed = scenario.regiments[1].speed = 0.f;
+    auto built = CreateWorld(scenario, 2);
+    REQUIRE(built);
+    auto &world = built.value;
+    FlatNavigationService nav;
+    const auto command = [&](Command order) {
+        order.unit = {1};
+        const CommandEnvelope input{world.tick, world.tick + 1, order};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+    const auto await_attack = [&](bool projectile) {
+        for (int tick = 0; tick != 45; ++tick) {
+            if (std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+                    return event.kind == EventKind::AttackLaunched && event.source == UnitId{1} &&
+                           event.target == UnitId{2} && event.projectile == projectile;
+                }))
+                return true;
+            REQUIRE(Step(world, {}, {}, nav));
+        }
+        return false;
+    };
+    command({.kind = CommandKind::AcquireControl});
+    REQUIRE(world.controlled == UnitId{1});
+    command({.kind = CommandKind::SetFlightAltitude, .regiment = {1}, .flight_altitude = FlightAltitude::Low});
+    auto &dragon = *FindUnit(world, {1});
+    for (int tick = 0; tick != 10; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(dragon.pose.position.z == FlightHeight(FlightAltitude::Low));
+    command({.kind = CommandKind::AttackControlledUnit, .target = {2}});
+    CHECK(await_attack(true));
+    command({.kind = CommandKind::MoveControlledUnit, .velocity = {4.f, 0.f, 0.f}});
+    for (int tick = 0; tick != 34; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(dragon.pose.position.x > 6.f);
+    command({.kind = CommandKind::MoveControlledUnit});
+    command({.kind = CommandKind::SetFlightAltitude, .regiment = {1}, .flight_altitude = FlightAltitude::Ground});
+    for (int tick = 0; tick != 10; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(dragon.pose.position.z == 0.f);
+    CHECK(await_attack(false));
+}

@@ -89,6 +89,53 @@ TEST_CASE("navigation.an_ordered_ground_march_passes_through_allied_ranks") {
     }
 }
 
+TEST_CASE("navigation.a_wide_marching_line_rejoins_after_passing_deep_allied_ranks") {
+    auto scenario = test::Duel(249);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.sustained_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{140.f, 90.f};
+    scenario.regiments[0].pose.position.x = -73.f;
+    scenario.regiments[0].formation = {64, 1.1f, .25f};
+    scenario.regiments[0].speed = 3.7f;
+    scenario.regiments[1].pose = {{0.f, 14.f, 0.f}, 0.f};
+    scenario.regiments[1].team = 0;
+    scenario.regiments[1].formation = {24, 1.1f, .25f};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.ranged_weapon = RangedWeapon::Musket;
+        unit.archer = true;
+        unit.speed = 4.f;
+    }
+    auto created = CreateWorld(scenario, 18);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &mover = world.regiments.front();
+    const auto &holder = world.regiments.back();
+    Order hold;
+    hold.recipient = holder.id;
+    hold.type = OrderType::Hold;
+    hold.player_direct = true;
+    REQUIRE(SubmitOrder(world, hold) == Status::Ok);
+    Order march;
+    march.recipient = mover.id;
+    march.type = OrderType::MoveTo;
+    march.point = {43.f, 0.f, 0.f};
+    march.facing = 0.f;
+    march.player_direct = true;
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+
+    const GridNavigationService nav(scenario.obstacles, 1.f, 281, 181, {-140.f, -90.f, 0.f});
+    for (int tick = 0; tick < 1600; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(mover.order);
+    CHECK(mover.order->status == OrderStatus::Completed);
+    CHECK(Distance(mover.pose.position, march.point) < .01f);
+    CHECK(holder.pose.position == scenario.regiments[1].pose.position);
+    for (const auto id : mover.units) {
+        const auto &unit = *FindUnit(world, id);
+        CHECK(Distance(unit.pose.position, unit.slot.position) < .06f);
+    }
+}
+
 TEST_CASE("navigation.opposing_allied_marches_leave_a_single_occupied_bridge") {
     auto scenario = test::Duel(4);
     scenario.rules.regiment_tactics = true;

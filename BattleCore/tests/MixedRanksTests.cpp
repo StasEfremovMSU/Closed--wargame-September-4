@@ -249,6 +249,49 @@ TEST_CASE("combat.explicit_rank_order_moves_soldiers_to_posts_and_overrides_auto
     CHECK(regiment.rank_layout == RankPriority::RangedFront);
 }
 
+TEST_CASE("combat.a_deep_mixed_regiment_reforms_across_occupied_own_ranks") {
+    unsigned soldiers = 35, files = 7, crossbows = 7, spearmen = 1;
+    SUBCASE("historical proportions") {}
+    SUBCASE("scaled historical regiment") {
+        soldiers = 507;
+        files = 23;
+        crossbows = 101;
+        spearmen = 14;
+    }
+    auto scenario = test::Duel(soldiers);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.mixed_rank_tactics = true;
+    scenario.rules.sustained_melee = true;
+    scenario.regiments[0].pose.position = {};
+    scenario.regiments[0].formation = {files, 1.1f, .25f};
+    scenario.regiments[0].formation.slot_stagger = .37f;
+    scenario.regiments.resize(1);
+    scenario.units.resize(soldiers);
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[0].pose;
+        if (unit.id.value > soldiers - spearmen - crossbows && unit.id.value <= soldiers - spearmen) {
+            unit.archer = true;
+            unit.ranged_weapon = RangedWeapon::Crossbow;
+        } else if (unit.id.value > soldiers - spearmen) {
+            unit.troop = UnitTroop::Spearman;
+        }
+    }
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    const auto ranged = RankCommand(world, 1, RankPriority::RangedFront);
+    REQUIRE(Step(world, std::span(&ranged, 1), {}, nav));
+    for (int tick = 0; tick < 420; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(world.regiments[0].rank_layout == RankPriority::RangedFront);
+    for (const auto &unit : world.units) {
+        CAPTURE(unit.id.value);
+        CHECK(Distance(unit.pose.position, unit.slot.position) < .06f);
+        if (unit.archer)
+            CHECK(unit.pose.position.x > 2.f);
+    }
+}
+
 TEST_CASE("combat.protected_bows_keep_loft_penalty_across_open_lanes_and_respect_safety") {
     auto scenario = MixedRanks();
     SUBCASE("gap between the melee files") {
@@ -448,4 +491,85 @@ TEST_CASE("replay.mixed_rank_settings_and_queued_orders_round_trip") {
         CHECK(StateHash(restored.value) == StateHash(world));
     }
     CHECK(restored.value.regiments[0].rank_layout == RankPriority::RangedFront);
+}
+
+TEST_CASE("combat.a_single_file_can_reverse_rank_priority_without_passing_through_bodies") {
+    auto scenario = MixedRanks();
+    scenario.regiments.resize(1);
+    scenario.units.resize(2);
+    scenario.rules.sustained_melee = true;
+    scenario.regiments[0].formation = {1, 1.8f, .25f};
+    scenario.units[1].archer = true;
+    scenario.units[1].ranged_weapon = RangedWeapon::Bow;
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &regiment = world.regiments.front();
+    const FlatNavigationService nav;
+    for (const auto priority : {RankPriority::RangedFront, RankPriority::MeleeFront}) {
+        REQUIRE(SetRegimentRankPriority(world, regiment.id, priority) == Status::Ok);
+        float nearest = 1.8f;
+        for (int tick = 0; tick < 200; ++tick) {
+            REQUIRE(Step(world, {}, {}, nav));
+            nearest = std::min(nearest, Distance(world.units[0].pose.position, world.units[1].pose.position));
+        }
+        CAPTURE(priority);
+        CHECK(nearest >= .639f);
+        CHECK(regiment.rank_layout == priority);
+        for (const auto &unit : world.units) {
+            CHECK(Distance(unit.pose.position, unit.slot.position) < .06f);
+            CHECK(IsFormationFrontRank(regiment, unit) == (unit.archer == (priority == RankPriority::RangedFront)));
+        }
+    }
+}
+
+TEST_CASE("formation.own_ranks_respect_solid_terrain_and_external_bodies") {
+    auto scenario = test::Duel(4);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.sustained_melee = true;
+    scenario.regiments.resize(1);
+    scenario.units.resize(4);
+    scenario.regiments.front().formation = {2, 1.1f, .25f};
+    const auto center = scenario.regiments.front().pose.position;
+    bool wall = false;
+    SUBCASE("a wall between the two ranks") {
+        wall = true;
+        scenario.obstacles.push_back({center.x - .10f, -10.f, center.x + .10f, 10.f, true});
+    }
+    SUBCASE("another allied regiment between the assignments") {
+        RegimentSpec ally;
+        ally.id = {2};
+        ally.pose.position = center + Vec3{0.f, -1.1f, 0.f};
+        ally.formation = {1, 3.f, .25f};
+        scenario.regiments.push_back(ally);
+        UnitSpec sentinel;
+        sentinel.id = {5};
+        sentinel.regiment = ally.id;
+        sentinel.pose = ally.pose;
+        scenario.units.push_back(sentinel);
+    }
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    // Resume two members facing a reciprocal blockage on their way to new posts.
+    std::swap(world.units[0].pose.position, world.units[2].pose.position);
+    const FlatNavigationService nav;
+    float nearest = 1.1f;
+    float wall_side = .55f;
+    for (int tick = 0; tick < 260; ++tick) {
+        REQUIRE(Step(world, {}, {}, nav));
+        if (wall) {
+            wall_side = std::min({wall_side, center.x - world.units[0].pose.position.x,
+                                 world.units[2].pose.position.x - center.x});
+        } else {
+            const auto sentry = world.units.back().pose.position;
+            for (size_t figure = 0; figure < 4; ++figure)
+                nearest = std::min(nearest, Distance(world.units[figure].pose.position, sentry));
+        }
+    }
+    if (wall) {
+        CHECK(wall_side >= .419f);
+    } else {
+        CHECK(nearest >= .639f);
+        CHECK(world.units.back().pose.position == center + Vec3{0.f, -1.1f, 0.f});
+    }
 }

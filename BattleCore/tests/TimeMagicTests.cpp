@@ -489,3 +489,30 @@ TEST_CASE("combat.magic_time_return_expires_when_a_mission_ends") {
     ExpireTimeReturns(world);
     CHECK(world.events.size() == events);
 }
+
+TEST_CASE("combat.magic time return recognizes a dead troll, not a dead regular soldier") {
+    auto scenario = TimeDuel();
+    auto &troll = scenario.units.emplace_back();
+    auto &monsters = scenario.regiments.emplace_back();
+    monsters.id = {3};
+    monsters.team = 0;
+    monsters.pose.position = {-25.f, 3.f, 0.f};
+    monsters.autonomous_single_figure = true;
+    troll.id = {6};
+    troll.regiment = monsters.id;
+    troll.pose = monsters.pose;
+    troll.monster_kind = MonsterKind::Troll;
+    troll.health = 20.f;
+    auto built = CreateWorld(scenario, 10);
+    REQUIRE(built);
+    auto &world = built.value;
+    REQUIRE(AcquireControl(world, {5}) == Status::Ok);
+    ApplyMagicLethalHit(world, {3}, *FindUnit(world, {2}));
+    ApplyMagicLethalHit(world, {3}, *FindUnit(world, {6}));
+    CHECK_FALSE(CanTargetSpell(world, TimeCast(SpellKind::BookTimeReturn, {}, {2})));
+    const auto returning = TimeCast(SpellKind::BookTimeReturn, {}, {6});
+    REQUIRE(CanTargetSpell(world, returning));
+    Cast(world, returning);
+    CHECK(FindUnit(world, {6})->alive);
+    CHECK(FindUnit(world, {6})->monster_kind == MonsterKind::Troll);
+}

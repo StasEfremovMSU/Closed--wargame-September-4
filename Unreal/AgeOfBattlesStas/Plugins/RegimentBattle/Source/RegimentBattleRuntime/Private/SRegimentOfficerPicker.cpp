@@ -43,6 +43,7 @@ FText PickerTierName(int32 Tier)
 {
     switch (Tier)
     {
+        case 4: return LOCTEXT("PickerDragons", "Драконы");
         case 3: return LOCTEXT("PickerArmy", "Командование армией");
         case 2: return LOCTEXT("PickerGroups", "Командование группами");
         default: return LOCTEXT("PickerRegiments", "Полки и отдельные отряды");
@@ -148,7 +149,13 @@ void SRegimentOfficerPicker::Construct(const FArguments& Args)
                             return FReply::Handled();
                         })
                         [
-                            SNew(STextBlock).Text(LOCTEXT("Possess", "Взять управление"))
+                            SNew(STextBlock).Text_Lambda([this]
+                            {
+                                const auto* Entry = SelectedEntry();
+                                return Entry && Entry->CommandTier == 4
+                                    ? LOCTEXT("PossessDragon", "Управлять драконом")
+                                    : LOCTEXT("Possess", "Взять управление");
+                            })
                             .ColorAndOpacity(PickerDarkInk).Font(FCoreStyle::GetDefaultFontStyle("Bold", 15))
                         ]
                     ]
@@ -229,7 +236,7 @@ void SRegimentOfficerPicker::Rebuild(ARegimentBattleField& Battle)
     Roster->ClearChildren();
     const uint64 Preferred = Battle.GetPreferredOfficerNode();
     SelectedNode = 0;
-    for (int32 Tier = 3; Tier >= 1; --Tier)
+    for (int32 Tier = 4; Tier >= 1; --Tier)
     {
         bool bHasHeading = false;
         for (const auto& Entry : Battle.GetDecisionEntries())

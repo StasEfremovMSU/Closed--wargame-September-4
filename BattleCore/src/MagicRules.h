@@ -1,4 +1,5 @@
 #pragma once
+#include "battle/Combat.h"
 #include "battle/Magic.h"
 namespace battle {
 MagicSchool MagicCircleRegimentSchool(const World &, const RegimentState &);
@@ -17,6 +18,8 @@ void ResolveMagicCasts(World &);
 void UpdateMagicEffects(World &);
 void RecordMagicCasualty(World &, UnitId source, UnitState &victim);
 void ApplyMagicLethalHit(World &, UnitId source, UnitState &victim);
+void ApplyMagicWound(World &, UnitId source, UnitState &victim);
+float MonsterWoundDamage(const World &, const UnitState &);
 void UpdateBattleOutcome(World &);
 bool IsMaintainedSpell(SpellKind);
 struct FormationBlock;
@@ -47,6 +50,7 @@ inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitS
     return !source.d20 || !target.d20 || DeterministicD20(w.seed, w.tick, source.id, AttackSalt) +
         source.d20->attack_bonus + MagicModifiers(w, source.regiment, source.id).attack >=
         (forfeited_defense ? 0 : target.d20->defense + MagicDefense(w, target.regiment, target.id) +
-            (projectile ? MagicModifiers(w, target.regiment, target.id).ranged_defense : 0));
+            (projectile ? MagicModifiers(w, target.regiment, target.id).ranged_defense +
+                (IsAirbornePegasus(w, target) ? 2 : 0) : 0));
 }
 } // namespace battle

@@ -193,9 +193,10 @@ void FRegimentMissionProgress::ScheduleReinforcements(const FMissionRoster& Rost
 
     for (auto& Regiment : World.regiments)
     {
-        if (!Regiment.id || Regiment.id.value > MissionRosterCapacity || Regiment.wall_detachment)
+        const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
+        if (Slot == INDEX_NONE || Regiment.wall_detachment)
             continue;
-        const auto& Entry = Roster[int32(Regiment.id.value - 1)];
+        const auto& Entry = Roster[Slot];
         if (Entry.ArrivalSeconds <= 0)
             continue;
 

@@ -1066,6 +1066,30 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
         return route;
     if (ground_march && (route.waypoints.empty() || !FormationMarchArrivalClear(world, moving, route.waypoints.back())))
         return FindFormationPath(navigation, world, moving, point, facing, preserve_facing, ram_escort, false);
+    if (ground_march && world.scenario.rules.sustained_melee) {
+        const auto crosses_deep_ranks = [&](const RegimentState &ally) {
+            if (ally.id == moving.id || !IsHolding(ally.ai_action) || ally.following_officer ||
+                ally.formation.shape != FormationShape::Rectangle || ally.units.size() <= 4ull * ally.formation.columns ||
+                !CanPassAlliedFormation(world, moving, ally))
+                return false;
+            const auto body = Footprint(ally);
+            auto start = moving.pose;
+            for (const auto end : route.waypoints) {
+                if (SweepLimit(start, end, footprint, ally.pose, body) < .99999f)
+                    return true;
+                start = end;
+            }
+            return false;
+        };
+        if (std::ranges::any_of(world.regiments, crosses_deep_ranks)) {
+            // A wide march can leave files queued behind deep ranks long after
+            // its anchor passes. Take an available route around the stationary line.
+            const bool keep_facing = preserve_facing || facing.value_or(moving.pose.yaw) == moving.pose.yaw;
+            auto outside = FindFormationPath(navigation, world, moving, point, facing, keep_facing, ram_escort, false);
+            if (outside.status == Status::Ok)
+                return outside;
+        }
+    }
     auto from = moving.pose;
     for (const auto waypoint : route.waypoints) {
         if (!Finite(waypoint) || (slope && !slope(from, waypoint)) || !ClearTerrain(from, waypoint, footprint, world) ||

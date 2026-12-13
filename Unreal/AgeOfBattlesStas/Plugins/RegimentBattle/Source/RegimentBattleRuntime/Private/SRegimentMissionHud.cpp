@@ -46,6 +46,10 @@
 
 #include <algorithm>
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
+
 #define LOCTEXT_NAMESPACE "RegimentMissionHud"
 
 namespace MissionHudSlate
@@ -71,26 +75,92 @@ const FSlateColorBrush SetupBackdrop(FLinearColor(0.f, 0.f, 0.f, .26f));
 const FSlateColorBrush ModuleBackdrop(FLinearColor(FColor::FromHex(TEXT("080F17C4"))));
 const FSlateColorBrush MenuFallback(FLinearColor(FColor::FromHex(TEXT("101923"))));
 
-const FSlateBrush* BackgroundArt(const TCHAR* Filename)
+enum class EWaterlooFrame { FullImage, Library, Tutorial };
+constexpr TCHAR WaterlooAtlasFilename[] = TEXT("AtlasWaterloo.png");
+
+const FSlateBrush* BackgroundArt(const TCHAR* Filename, EWaterlooFrame Frame = EWaterlooFrame::FullImage)
 {
     const FString Path = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / TEXT("Battle/UI") / Filename);
     if (!FPaths::FileExists(Path))
         return &MenuFallback;
-    static TMap<FString, TSharedPtr<FSlateDynamicImageBrush>> Art;
-    auto& Brush = Art.FindOrAdd(Path);
+
+    struct FCachedArtwork
+    {
+        TSharedPtr<FSlateDynamicImageBrush> Texture;
+        TMap<EWaterlooFrame, TUniquePtr<FSlateBrush>> Frames;
+    };
+    static TMap<FString, FCachedArtwork> Art;
+    auto& Artwork = Art.FindOrAdd(Path);
+    const FVector2f AtlasSize(1086.f, 1448.f);
+    if (!Artwork.Texture)
+    {
+        const FVector2f ImageSize = FCString::Strcmp(Filename, WaterlooAtlasFilename) == 0
+            ? AtlasSize : FVector2f(1672.f, 941.f);
+        Artwork.Texture = MakeShared<FSlateDynamicImageBrush>(FName(*Path), ImageSize);
+    }
+    if (Frame == EWaterlooFrame::FullImage)
+        return Artwork.Texture.Get();
+
+    auto& Brush = Artwork.Frames.FindOrAdd(Frame);
     if (!Brush)
-        Brush = MakeShared<FSlateDynamicImageBrush>(FName(*Path), FVector2D(1672, 941));
+    {
+        // Keep one dynamic resource owner and give each frame its own size and UVs.
+        Brush = MakeUnique<FSlateBrush>(*Artwork.Texture);
+        const FBox2f Pixels = Frame == EWaterlooFrame::Tutorial
+            ? FBox2f(FVector2f(0.f, 280.f), FVector2f(1086.f, 718.f))
+            : FBox2f(FVector2f(0.f, 724.f), AtlasSize);
+        Brush->SetImageSize(Pixels.GetSize());
+        Brush->SetUVRegion(FBox2f(Pixels.Min / AtlasSize, Pixels.Max / AtlasSize));
+    }
     return Brush.Get();
 }
 
-TSharedRef<SWidget> MakeBackground(const TCHAR* Filename, TAttribute<EVisibility> Visibility)
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMenuArtworkTest, "RegimentBattle.Menu.Artwork",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMenuArtworkTest::RunTest(const FString& Parameters)
+{
+    const FSlateBrush* Tutorial = BackgroundArt(TEXT("AtlasWaterloo.png"), EWaterlooFrame::Tutorial);
+    const FSlateBrush* Library = BackgroundArt(TEXT("AtlasWaterloo.png"), EWaterlooFrame::Library);
+    const FBox2f TutorialUV = Tutorial->GetUVRegion();
+    const FBox2f LibraryUV = Library->GetUVRegion();
+    TestTrue(TEXT("The tutorial uses only the top scene, centered on the troops"),
+        TutorialUV.bIsValid && TutorialUV.Min.Equals(FVector2f(0.f, 280.f / 1448.f))
+        && TutorialUV.Max.Equals(FVector2f(1.f, 718.f / 1448.f)));
+    TestTrue(TEXT("The historical library uses only the bottom scene"),
+        LibraryUV.bIsValid && LibraryUV.Min.Equals(FVector2f(0.f, .5f))
+        && LibraryUV.Max.Equals(FVector2f(1.f, 1.f)));
+    TestTrue(TEXT("The tutorial preserves the cropped image proportions"),
+        FVector2f(Tutorial->GetImageSize()) == FVector2f(1086.f, 438.f));
+    TestTrue(TEXT("The library preserves the full scene proportions"),
+        FVector2f(Library->GetImageSize()) == FVector2f(1086.f, 724.f));
+    TestTrue(TEXT("Atlas frames have separate cached brushes sharing the source texture"),
+        Tutorial != Library && Tutorial->GetResourceName() == Library->GetResourceName()
+        && Tutorial == BackgroundArt(TEXT("AtlasWaterloo.png"), EWaterlooFrame::Tutorial)
+        && Library == BackgroundArt(TEXT("AtlasWaterloo.png"), EWaterlooFrame::Library));
+
+    for (const TCHAR* Filename : {TEXT("Battlefront.png"), TEXT("CampaignTable.png")})
+    {
+        const FSlateBrush* Background = BackgroundArt(Filename);
+        const FBox2f UV = Background->GetUVRegion();
+        TestTrue(Filename, FVector2f(Background->GetImageSize()) == FVector2f(1672.f, 941.f) && !UV.bIsValid);
+    }
+    TestTrue(TEXT("Missing images use the existing fallback"),
+        BackgroundArt(TEXT("MissingArtworkTest.png"), EWaterlooFrame::Tutorial) == &MenuFallback);
+    return true;
+}
+#endif
+
+TSharedRef<SWidget> MakeBackground(const TCHAR* Filename, TAttribute<EVisibility> Visibility,
+    EWaterlooFrame Frame = EWaterlooFrame::FullImage)
 {
     return SNew(SScaleBox)
         .Clipping(EWidgetClipping::ClipToBounds)
         .Visibility(Visibility)
         .Stretch(EStretch::ScaleToFill)
         [
-            SNew(SImage).Image(BackgroundArt(Filename))
+            SNew(SImage).Image(BackgroundArt(Filename, Frame))
         ];
 }
 
@@ -786,10 +856,10 @@ TSharedRef<STextBlock> Body(TAttribute<FText> Text, int32 Size = 18, FSlateColor
         .Font(FCoreStyle::GetDefaultFontStyle("Regular", Size));
 }
 
-TSharedRef<SWidget> FramedArt(const TCHAR* Filename)
+TSharedRef<SWidget> FramedArt(const TCHAR* Filename, EWaterlooFrame Frame = EWaterlooFrame::FullImage)
 {
     return SNew(SBorder).BorderImage(&ArtFrame).Padding(3.f)
-    [MakeBackground(Filename, EVisibility::HitTestInvisible)];
+    [MakeBackground(Filename, EVisibility::HitTestInvisible, Frame)];
 }
 
 TSharedRef<SWidget> Rule(const FSlateBrush& Brush = Divider)
@@ -2810,7 +2880,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeBattleLibrary()
         ]
         + SHorizontalBox::Slot().FillWidth(.85f)
         [
-            FramedArt(TEXT("AtlasWaterloo.png"))
+            FramedArt(WaterlooAtlasFilename, EWaterlooFrame::Library)
         ];
     return Page(LOCTEXT("BattleLibraryTitle", "Исторические битвы"),
         LOCTEXT("BattleLibrarySubtitle", "Выберите эпоху, чтобы открыть её сражения и сохранённые сценарии."),
@@ -2856,7 +2926,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeTutorialPanel()
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 15)
                 [
                     SNew(SBox).HeightOverride(118.f)
-                    [FramedArt(TEXT("AtlasWaterloo.png"))]
+                    [FramedArt(WaterlooAtlasFilename, EWaterlooFrame::Tutorial)]
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
                 [

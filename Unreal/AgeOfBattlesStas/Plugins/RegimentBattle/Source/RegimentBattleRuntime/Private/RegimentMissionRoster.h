@@ -57,6 +57,11 @@ struct FMissionRosterEntry
     FMissionRosterEntry(int32 InSwords, int32 InArchers, int32 InSpearmen = 0)
         : Swords(InSwords), Archers(InArchers), Spearmen(InSpearmen) {}
 
+    bool IsTrollCompany() const
+    {
+        return Platform == battle::BattlePlatform::None && !bCavalry && InfantryProfile == TEXT("orc_trolls");
+    }
+
     bool IsDragon() const
     {
         return Platform == battle::BattlePlatform::None && !bCavalry &&
@@ -123,7 +128,7 @@ struct FMissionRosterEntry
 
     int32 CommandStaffCount() const
     {
-        if (IsSoloFigure())
+        if (IsSoloFigure() || IsTrollCompany())
             return 0;
         if (HasZombieNecromancer())
             return 1;
@@ -136,6 +141,16 @@ struct FMissionRosterEntry
         return Entry.CommandStaffCount() + Entry.Swords + Entry.Archers + Entry.Spearmen + Entry.Mounted + Entry.PlatformCount;
     }
 };
+
+inline constexpr uint64 FirstSplitTrollRegimentId = uint64{1} << 12;
+
+constexpr int32 MissionAuthoredRegimentSlot(battle::RegimentId Id)
+{
+    if (Id.value >= FirstSplitTrollRegimentId &&
+        Id.value < FirstSplitTrollRegimentId + MissionRosterCapacity * MissionMaxRegiment)
+        return int32((Id.value - FirstSplitTrollRegimentId) % MissionRosterCapacity);
+    return Id.value > 0 && Id.value <= MissionRosterCapacity ? int32(Id.value - 1) : INDEX_NONE;
+}
 
 // Each block adds slots without renumbering either side in earlier blocks.
 constexpr int32 MissionTeam(int32 Index) { return Index % MissionRegimentCount / MissionRegimentsPerTeam; }

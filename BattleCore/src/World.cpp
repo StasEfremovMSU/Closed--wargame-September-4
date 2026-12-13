@@ -122,7 +122,10 @@ Result<Scenario> ValidateScenario(Scenario s) {
             shaped_regiments.emplace(r.id, r.formation.shape);
         }
     }
+    std::map<RegimentId, unsigned> solitary_members;
     for (auto &u : s.units) {
+        if (solitary_regiments.contains(u.regiment))
+            ++solitary_members[u.regiment];
         if (u.raiseable_skeleton && (!u.regiment || u.troop == UnitTroop::Mounted ||
                                      u.platform != BattlePlatform::None || wall_elevations.contains(u.regiment) ||
                                      std::ranges::any_of(s.officers, [&](const auto &officer) {
@@ -141,6 +144,14 @@ Result<Scenario> ValidateScenario(Scenario s) {
         if (u.time_skiff && (u.regiment || u.platform != BattlePlatform::None ||
                              u.pose.position.z != FlightHeight(FlightAltitude::Low)))
             return bad("invalid flying skiff placement");
+        if (u.monster_kind > MonsterKind::Dragon ||
+            (u.monster_kind != MonsterKind::None &&
+             (!solitary_regiments.contains(u.regiment) || u.troop != UnitTroop::Infantry ||
+              u.raiseable_skeleton || u.time_skiff ||
+              (u.monster_kind == MonsterKind::SiegeLizard ? u.platform != BattlePlatform::Catapult :
+                                                          u.platform != BattlePlatform::None) ||
+              (u.monster_kind == MonsterKind::Dragon ? !u.dragon_body_wound_limit : u.dragon_body_wound_limit != 0))))
+            return bad("invalid monster profile");
         if (u.dragon_body_wound_limit && (u.dragon_body_wound_limit > 4 ||
             !solitary_flyers.contains(u.regiment) || u.platform != BattlePlatform::None ||
             u.raiseable_skeleton || u.troop != UnitTroop::Infantry))
@@ -220,6 +231,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
             return bad("independent army staff require a support assignment");
     }
     for (const auto &u : s.units) {
+        if (u.monster_kind != MonsterKind::None && (solitary_members[u.regiment] != 1 || off_units.contains(u.id.value)))
+            return bad("monsters require a single figure regiment without an officer");
         if (wall_elevations.contains(u.regiment) && off_units.contains(u.id.value))
             return bad("wall detachments cannot contain officers");
         if (!u.regiment && std::none_of(s.officers.begin(), s.officers.end(), [&](auto &officer) {

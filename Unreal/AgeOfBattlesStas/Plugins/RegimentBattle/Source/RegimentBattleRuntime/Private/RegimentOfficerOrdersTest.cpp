@@ -941,6 +941,33 @@ bool FRegimentDragonPossessionTest::RunTest(const FString&)
         ResolvePickerUnit(World, DragonPickerNode({1})).value, uint64(1));
     TestFalse(TEXT("The picker refuses enemy dragons"), bool(ResolvePickerUnit(World, DragonPickerNode({2}))));
     TestFalse(TEXT("The picker refuses generic soldiers"), bool(ResolvePickerUnit(World, DragonPickerNode({3}))));
+    World.controlled = {1};
+    auto& Controlled = World.units.front();
+    Controlled.pose.position = {0.f, 0.f, 1.f};
+    Controlled.weapon.range = 5.f;
+    Controlled.ranged_attack = battle::WeaponSpec{};
+    Controlled.ranged_attack->range = 10.f;
+    Controlled.ammunition_remaining = 4;
+    World.units[1].pose.position = {12.f, 0.f, 0.f};
+    TestEqual(TEXT("Breath reaches past its raw weapon range"), PersonalTarget(World, 0.f, true).value, uint64(2));
+    Controlled.ranged_ready_tick = 10;
+    TestFalse(TEXT("A cooling breath cannot show a ready target"), bool(PersonalTarget(World, 0.f, true, true)));
+    World.units[1].pose.position = {4.f, 0.f, 0.f};
+    TestEqual(TEXT("Claws retain their own cooldown"), PersonalTarget(World, 0.f, false, true).value, uint64(2));
+    TestFalse(TEXT("Distant breath does not select a claw target"), bool(PersonalTarget(World, 0.f, true)));
+
+    Controlled.pose.position.z = 0.f;
+    Controlled.ranged_ready_tick = 0;
+    World.units[2].independent_team = 1;
+    World.units[2].pose.position = {8.f, 0.f, 0.f};
+    TestEqual(TEXT("Primary attack prefers ready claws over an aligned breath target"),
+        PersonalTarget(World, 0.f, false, true).value, uint64(2));
+    TestEqual(TEXT("Secondary breath targets the farther enemy"),
+        PersonalTarget(World, 0.f, true, true).value, uint64(3));
+    Controlled.ready_tick = 10;
+    TestEqual(TEXT("Primary attack uses breath while claws recover"),
+        PersonalTarget(World, 0.f, false, true).value, uint64(3));
+
     World.units.front().alive = false;
     TestFalse(TEXT("The picker refuses a fallen dragon"), bool(ResolvePickerUnit(World, DragonPickerNode({1}))));
     return true;
@@ -1167,4 +1194,42 @@ bool FRegimentRankOrdersTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAirborneArtilleryTargetTest, "RegimentBattle.Presentation.AirborneArtilleryTarget",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAirborneArtilleryTargetTest::RunTest(const FString&)
+{
+    battle::World World;
+    auto& Battery = World.regiments.emplace_back();
+    Battery.id = {1};
+    Battery.units = {{1}};
+    auto& Riders = World.regiments.emplace_back();
+    Riders.id = {2};
+    Riders.team = 1;
+    Riders.flight_capable = true;
+    Riders.units = {{2}};
+    auto& Gun = World.units.emplace_back();
+    Gun.id = {1};
+    Gun.regiment = {1};
+    Gun.platform = battle::BattlePlatform::Catapult;
+    auto& Pegasus = World.units.emplace_back();
+    Pegasus.id = {2};
+    Pegasus.regiment = {2};
+    Pegasus.troop = battle::UnitTroop::Mounted;
+    Pegasus.pose.position.z = 8.f;
+    const auto& Source = World.regiments[0];
+    const auto& Target = World.regiments[1];
+
+    TestTrue(TEXT("A catapult cannot aim at an airborne Pegasus"),
+        RegimentOfficerOrders::FireTargetAboveArtillery(World, Source, Target, Pegasus.id));
+    Pegasus.pose.position.z = 0.f;
+    TestFalse(TEXT("The same target becomes available after landing"),
+        RegimentOfficerOrders::FireTargetAboveArtillery(World, Source, Target, Pegasus.id));
+    Pegasus.pose.position.z = 8.f;
+    World.units[0].platform = battle::BattlePlatform::None;
+    World.units[0].archer = true;
+    TestFalse(TEXT("Archers can aim at an airborne Pegasus"),
+        RegimentOfficerOrders::FireTargetAboveArtillery(World, Source, Target, Pegasus.id));
+    return !HasAnyErrors();
+}
 #endif

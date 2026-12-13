@@ -144,6 +144,8 @@ inline void to_json(nlohmann::json &j, const UnitSpec &u) {
         j["time_skiff"] = true;
     if (u.dragon_body_wound_limit)
         j["dragon_body_wound_limit"] = u.dragon_body_wound_limit;
+    if (u.monster_kind != MonsterKind::None)
+        j["monster_kind"] = u.monster_kind;
 }
 inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     const UnitSpec defaults;
@@ -174,6 +176,9 @@ inline void from_json(const nlohmann::json &j, UnitSpec &u) {
     u.dragon_body_wound_limit = 0;
     if (const auto limit = j.find("dragon_body_wound_limit"); limit != j.end())
         u.dragon_body_wound_limit = uint8_t(ReadJsonUnsigned(*limit, 4, "invalid dragon wound limit"));
+    u.monster_kind = MonsterKind::None;
+    if (const auto kind = j.find("monster_kind"); kind != j.end())
+        u.monster_kind = MonsterKind(ReadJsonUnsigned(*kind, uint8_t(MonsterKind::Dragon), "invalid monster kind"));
     u.d20.reset();
     if (const auto d20 = j.find("d20"); d20 != j.end())
         u.d20 = d20->get<D20Profile>();

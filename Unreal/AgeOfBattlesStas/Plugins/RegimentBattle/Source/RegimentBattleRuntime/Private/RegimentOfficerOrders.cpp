@@ -846,6 +846,29 @@ std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World& World, const
     return PointedEnemyOnGround(World, Point, bFleeingOnly, bDetachedScreen);
 }
 
+bool FireTargetAboveArtillery(const battle::World& World, const battle::RegimentState& Source,
+    const battle::RegimentState& Target, battle::UnitId TargetUnit)
+{
+    const auto IsAirborne = [&](battle::UnitId Id)
+    {
+        const auto* Unit = battle::FindUnit(World, Id);
+        return Unit && Unit->alive && battle::IsAirbornePegasus(World, *Unit);
+    };
+    if (TargetUnit ? !IsAirborne(TargetUnit) :
+        (Target.units.empty() || !std::ranges::all_of(Target.units, IsAirborne)))
+        return false;
+    bool bArtillery = false;
+    for (const auto Id : Source.units)
+        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive)
+        {
+            if (battle::IsSiegeEngine(Unit->platform))
+                bArtillery = true;
+            else if (Unit->archer || Unit->ranged_attack.has_value())
+                return false;
+        }
+    return bArtillery;
+}
+
 static battle::RegimentId ConfirmEnemyPick(const battle::World& World, const battle::UnitState& Officer,
     const battle::OfficerSpec& Record, std::optional<battle::Vec3> Cursor, battle::RegimentId Target,
     battle::UnitId TargetUnit, bool bFleeingOnly, bool bDetachedScreen)
@@ -913,9 +936,14 @@ uint64 IndependentMeleePickerNode(battle::UnitId Unit)
     return IndependentMeleePickerFlag | Unit.value;
 }
 
+bool IsDragonPickerNode(uint64 NodeId)
+{
+    return (NodeId & (MagicPickerFlag | DragonPickerFlag | IndependentMeleePickerFlag)) == DragonPickerFlag;
+}
+
 battle::UnitId ResolvePickerUnit(const battle::World& World, uint64 NodeId)
 {
-    if ((NodeId & (MagicPickerFlag | DragonPickerFlag)) == DragonPickerFlag)
+    if (IsDragonPickerNode(NodeId))
     {
         const auto* Dragon = LivingBlueUnit(World, {NodeId & ~DragonPickerFlag});
         return Dragon && Dragon->dragon_body_wound_limit ? Dragon->id : battle::UnitId{};
@@ -1230,6 +1258,9 @@ FText QueueOrder(const battle::World& World, const battle::NavigationService&,
                 false, bDetachedScreen);
             if (!Pointed)
                 return LOCTEXT("FireNeedsExplicitTarget", "Выберите видимого противника для обстрела.");
+            if (const auto* Enemy = battle::FindRegiment(World, Pointed);
+                Enemy && FireTargetAboveArtillery(World, *Regiment, *Enemy, TargetUnit))
+                return LOCTEXT("ArtilleryCannotAimAtAirborneTarget", "Артиллерия не может обстреливать пегасов в воздухе.");
             Directive.mode = bDetachedScreen ? Mode::TargetScreen : Mode::TargetRegiment;
             Directive.target = Pointed;
             break;
@@ -2011,40 +2042,58 @@ FText QueueManeuver(const battle::World& World, std::span<const FManeuverRoute> 
     return FText::Format(LOCTEXT("ManeuverQueued", "Манёвр передаётся. Полков {0}."), Routes.size());
 }
 
-battle::UnitId PersonalTarget(const battle::World& World, float AimYaw)
+battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly, bool bReadyOnly)
 {
     const auto* Officer = LivingBlueUnit(World, World.controlled);
     if (!Officer || !std::isfinite(AimYaw))
         return {};
-    const auto* Regiment = battle::FindRegiment(World, Officer->regiment);
-    if (Regiment && Regiment->autonomous_single_figure)
-        return battle::SelectControlledFigureTarget(World, *Officer, AimYaw);
-    if (!OfficerRecord(World, Officer->id))
+    const bool bDragon = Officer->dragon_body_wound_limit > 0;
+    if (!bDragon)
+    {
+        if (bDragonBreathOnly)
+            return {};
+        const auto* Regiment = battle::FindRegiment(World, Officer->regiment);
+        if (Regiment && Regiment->autonomous_single_figure)
+            return battle::SelectControlledFigureTarget(World, *Officer, AimYaw);
+        if (!OfficerRecord(World, Officer->id))
+            return {};
+    }
+    const bool bLow = Officer->pose.position.z <= battle::FlightHeight(battle::FlightAltitude::Low) + .05f;
+    const bool bCanBreathe = bDragon && bLow && Officer->ranged_attack && Officer->ammunition_remaining;
+    if ((bDragon && !bLow) || (bDragonBreathOnly && !bCanBreathe))
         return {};
-    const float Range = Officer->weapon.range;
-    if (Range <= 0.f)
+    const float ClawRange = Officer->weapon.range;
+    if (ClawRange <= 0.f && !bCanBreathe)
         return {};
     const auto Forward = battle::Forward(AimYaw);
     battle::UnitId Target;
-    float BestScore = 1.f;
+    std::pair<bool, float> BestRank{true, 1.f};
     for (const auto& Candidate : World.units)
     {
         if (!Candidate.alive)
             continue;
         const auto Offset = Candidate.pose.position - Officer->pose.position;
         const float Distance = battle::Length(Offset);
-        if (Distance > Range)
+        const bool bClawReach = ClawRange > 0.f && Distance <= ClawRange;
+        if ((bDragonBreathOnly && bClawReach) || (!bClawReach && !bCanBreathe))
             continue;
-        const float Horizontal = std::hypot(Offset.x, Offset.y);
+        if (bReadyOnly && World.tick < (bClawReach ? Officer->ready_tick : Officer->ranged_ready_tick))
+            continue;
+        const float Horizontal = battle::ProjectileDistance(Officer->pose.position, Candidate.pose.position);
         const float Alignment = Horizontal > .001f ? battle::Dot(Offset, Forward) / Horizontal : 1.f;
-        if (Alignment < .5f)
+        if (Alignment < .5f || battle::UnitTeam(World, Candidate) == 0)
             continue;
-        const float Score = 1.f - Alignment + .35f * Distance / Range;
-        if (Score >= BestScore || battle::UnitTeam(World, Candidate) == 0 ||
+        const float Range = bClawReach ? ClawRange : battle::ProjectileRange(World, *Officer, Candidate.pose.position);
+        const float Reach = bClawReach ? Distance : Horizontal;
+        if (Range <= 0.f || Reach > Range)
+            continue;
+        // Ready claws take priority for a dragon's primary attack. Breath-only targeting already excludes them.
+        const std::pair Rank{!bClawReach, 1.f - Alignment + .35f * Reach / Range};
+        if (Rank >= BestRank ||
             !battle::command::HasLineOfSight(Officer->pose.position, Candidate.pose.position, World.scenario.obstacles))
             continue;
         Target = Candidate.id;
-        BestScore = Score;
+        BestRank = Rank;
     }
     return Target;
 }

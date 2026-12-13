@@ -454,6 +454,12 @@ bool FRegimentMissionScenarioTest::RunTest(const FString& Parameters)
     const auto* MountedOnly = battle::FindRegiment(MountedOnlyWorld.value, {1});
     TestEqual(TEXT("Command staff ride in a wholly mounted regiment"), int32(MountedOnly->units.size()), 18);
     TestTrue(TEXT("A wholly mounted regiment marches faster"), MountedOnly->speed > 5.f);
+    TestTrue(TEXT("Ordinary horses get at least 1.8 m between riders in battle"),
+        MountedOnly->formation.spacing_m >= 1.8f);
+    const auto MountedOpening = MakeMissionOpening(MountedOnlyRoster, battle::MarchTerrain::River);
+    const auto MarchHorse = std::ranges::find(MountedOpening, battle::RegimentId{1}, &battle::MarchRegiment::id);
+    TestTrue(TEXT("The same spacing applies on the march"), MarchHorse != MountedOpening.end() &&
+        MarchHorse->formation.spacing_m >= 1.8f);
     const auto HasMountedUnit = [&](battle::UnitId Id)
     {
         const auto* Unit = battle::FindUnit(MountedOnlyWorld.value, Id);
@@ -462,6 +468,10 @@ bool FRegimentMissionScenarioTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("No dismounted member slows the mounted regiment"),
         std::all_of(MountedOnly->units.begin(), MountedOnly->units.end(), HasMountedUnit));
     CheckRallyStations(MountedOnlyWorld.value);
+    const auto OpenFieldOpening = MakeMissionOpening(MountedOnlyRoster, battle::MarchTerrain::OpenField);
+    const auto OpenFieldHorse = std::ranges::find(OpenFieldOpening, battle::RegimentId{2}, &battle::MarchRegiment::id);
+    TestTrue(TEXT("A large open-field cavalry regiment keeps more than five files"),
+        OpenFieldHorse != OpenFieldOpening.end() && OpenFieldHorse->formation.columns > 5);
     const auto* MaximumMounted = battle::FindRegiment(MountedOnlyWorld.value, {2});
     TestTrue(TEXT("Maximum mounted strength fits the river crossings"),
         battle::Footprint(*MaximumMounted).width_m < 2.f * battle::MarchCrossings.front().half_width);
@@ -643,6 +653,10 @@ bool FRegimentHistoricalCavalryTest::RunTest(const FString&)
     for (const battle::RegimentId Id : {battle::RegimentId{4}, battle::RegimentId{10}})
         TestTrue(TEXT("The opposing flanks field light cavalry"),
             Count(Peipus, Id, [](const auto& Unit) { return Unit.cavalry == battle::CavalryClass::Light; }) > 3);
+    const auto Waterloo = Build(FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33));
+    TestTrue(TEXT("Waterloo ordinary cavalry deploys with more room"), std::ranges::any_of(Waterloo.regiments,
+        [&](const auto& Regiment) { return Regiment.formation.spacing_m >= 1.8f &&
+            Count(Waterloo, Regiment.id, [](const auto& Unit) { return Unit.troop == battle::UnitTroop::Mounted; }) > 3; }));
     const auto Dorylaeum = Build(FGuid(0x115D6F1C, 0x63C940E8, 0x8FE9C6BD, 0x3E612001));
     TestTrue(TEXT("A separate camel detachment uses the mounted combat simulation"),
         Count(Dorylaeum, {11}, [](const auto& Unit) {
@@ -737,6 +751,72 @@ bool FRegimentZombieCommandTest::RunTest(const FString&)
         battle::FindRegiment(AfterCasualty, Id)->disallow_temporary_command = false;
         TestTrue(Label(TEXT("the allied officer is eligible when temporary command is permitted")),
             battle::CanTemporarilyCommandRegiment(AfterCasualty, Ally->unit, Id));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMissionMonstersTest, "RegimentBattle.Mission.Monsters",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMissionMonstersTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    Preset.Terrain = battle::MarchTerrain::OpenField;
+    Preset.Field = {144, 104};
+    Preset.bDirectDeployment = true;
+    Preset.FigureTarget = 0;
+    Preset.Era.Id = TEXT("magical_medieval");
+    Preset.Era.Version = 1;
+    Preset.Era.BlueFaction = TEXT("orcs");
+    Preset.Era.OrangeFaction = TEXT("elves");
+    for (auto& Row : Preset.Roster)
+        Row.bEnabled = false;
+    Preset.Roster[0] = {4, 0};
+    Preset.Roster[0].InfantryProfile = TEXT("orc_trolls");
+    Preset.Roster[1] = {5, 0};
+    Preset.Roster[1].bCavalry = true;
+    Preset.Roster[1].Mounted = 5;
+    Preset.Roster[1].MountedProfile = TEXT("orc_cavalry");
+    Preset.Roster[2] = Preset.Roster[1];
+    Preset.Roster[2].MountedProfile = TEXT("orc_veteran_cavalry");
+    Preset.Roster[3] = {1, 0};
+    Preset.Roster[3].Platform = battle::BattlePlatform::Catapult;
+    Preset.Roster[6] = {5, 0};
+    Preset.Roster[6].bCavalry = true;
+    Preset.Roster[6].Mounted = 5;
+    Preset.Roster[6].MountedProfile = TEXT("elf_cavalry");
+    Preset.Individuals[0][0].Kind = EMissionIndividualKind::Troll;
+
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    const auto Created = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The mission validates with both legacy and individual trolls"), bool(Created)))
+        return false;
+    const auto& World = Created.value;
+    int32 Trolls = 0;
+    for (const auto& Unit : World.units)
+    {
+        if (Unit.monster_kind != battle::MonsterKind::Troll)
+            continue;
+        ++Trolls;
+        const auto* Regiment = battle::FindRegiment(World, Unit.regiment);
+        TestTrue(TEXT("Each troll has its own autonomous regiment"),
+            Regiment && Regiment->units.size() == 1 && Regiment->autonomous_single_figure &&
+            Regiment->disallow_temporary_command);
+        TestTrue(TEXT("Trolls have no command figure"),
+            std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit) == World.officers.end());
+        TestTrue(TEXT("Trolls have no command node"), Scenario.command_setup &&
+            std::ranges::find(Scenario.command_setup->hierarchy.nodes, Unit.regiment,
+                &battle::command::CommandNode::regiment) == Scenario.command_setup->hierarchy.nodes.end());
+    }
+    TestEqual(TEXT("All four legacy trolls and one individual troll are retained"), Trolls, 5);
+    TestEqual(TEXT("The orc catapult is the siege lizard"), int32(std::ranges::count(
+        World.units, battle::MonsterKind::SiegeLizard, &battle::UnitState::monster_kind)), 1);
+    for (uint64 Id : {2, 3, 7})
+    {
+        const auto* Regiment = battle::FindRegiment(World, {Id});
+        if (TestNotNull(TEXT("The cavalry regiment is present"), Regiment))
+            TestEqual(TEXT("Orc aurochs have 3 m spacing and elves retain 4.1 m"), Regiment->formation.spacing_m,
+                Id == 7 ? 4.1f : 3.f);
     }
     return !HasAnyErrors();
 }

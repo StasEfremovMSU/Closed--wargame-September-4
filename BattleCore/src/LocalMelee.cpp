@@ -22,6 +22,10 @@ constexpr float PlatformContactMargin = .5f;
 bool HasLargeMeleeBody(const UnitState &unit) {
     return unit.platform != BattlePlatform::None || unit.dragon_body_wound_limit;
 }
+bool IsReformingMember(const UnitState &unit) {
+    return unit.alive && unit.control == ControlMode::FormationControlled && !unit.skirmisher &&
+        !unit.skirmisher_returning && !HasLargeMeleeBody(unit) && !unit.time_skiff;
+}
 constexpr float ContactSpacingMargin = .55f;
 constexpr float AssaultGapReach = 4.5f;
 constexpr Tick SustainedContactTicks = 30;
@@ -652,7 +656,8 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination) const {
 
 bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
                            std::span<const size_t> neighbors, const UnitState **blocker, bool yield_rout,
-                           RegimentId translated_regiment) const {
+                           RegimentId translated_regiment, float reform_clearance,
+                           std::span<const RegimentEscort> escorts) const {
     const size_t i = UnitIndex(u);
     const Vec3 from = start_[i];
     const Vec3 travel = Ground(destination - from);
@@ -689,7 +694,18 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
                             ? std::clamp(-Dot(gap, relative) / relative_squared, 0.f, 1.f)
                             : 0.f;
         const Vec3 nearest = gap + relative * t;
-        const float radius = radii_[i] + radii_[j];
+        float radius = radii_[i] + radii_[j];
+        if (reform_clearance < 1.f && other.regiment == u.regiment && IsReformingMember(other) &&
+            Length(Ground(other.slot.position - u.slot.position)) >= radius &&
+            !IsTimeSuspended(world_, other.regiment, other.id)) {
+            const bool clear_post = Length(Ground(other.pose.position - u.slot.position)) >= radius;
+            // Staff on their escort station, or holding the post we are trying
+            // to occupy, keep full clearance. Moving staff can pass on the way.
+            const bool crossing_escort = clear_post && Length(other.contact_travel) > .01f;
+            if ((clear_post || Length(Ground(destination - u.slot.position)) > .06f) &&
+                (crossing_escort || !FindRegimentEscort(escorts, other.id)))
+                radius *= reform_clearance;
+        }
         // Imported layouts can already overlap. A move may increase their clearance.
         if (Dot(nearest, nearest) + 1e-6f < std::min(radius * radius, Dot(gap, gap))) {
             if (!blocker)
@@ -705,18 +721,23 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
 }
 
 std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitState &blocker, Vec3 from,
-                                              Vec3 travel, float speed, float dt) const {
+                                              Vec3 travel, float speed, float dt, bool refiling) const {
     const auto *regiment = Regiment(u);
     if (!regiment || Team(blocker) != regiment->team)
         return std::nullopt;
     const bool same_formation = blocker.regiment == u.regiment;
-    const bool closing_own_ranks = same_formation && UsesAlliedGroundPassage(world_, *regiment, true) &&
+    const bool own_detour = refiling && same_formation && IsReformingMember(blocker);
+    const bool changing_ranks = regiment->rank_layout != RankPriority::Automatic &&
+        regiment->formation.shape == FormationShape::Rectangle && u.control == ControlMode::FormationControlled &&
+        !u.skirmisher && !u.skirmisher_returning;
+    const bool closing_own_ranks = same_formation &&
+        (changing_ranks || UsesAlliedGroundPassage(world_, *regiment, true)) &&
         Distance(u.slot.position, u.pose.position) > regiment->formation.spacing_m * .55f;
+    const auto blocker_travel = Ground(blocker.slot.position - blocker.pose.position);
+    const auto march = Ground(travel);
+    const bool crossing_posts = Dot(blocker_travel, march) <
+        -.2f * Length(blocker_travel) * Length(march);
     if (const auto *other = Regiment(blocker)) {
-        const auto blocker_travel = Ground(blocker.slot.position - blocker.pose.position);
-        const auto march = Ground(travel);
-        const bool crossing_posts = Dot(blocker_travel, march) <
-            -.2f * Length(blocker_travel) * Length(march);
         const bool passing_ranks = !same_formation && UsesAlliedGroundPassage(world_, *regiment) &&
             RectanglesOverlap(regiment->pose, Footprint(*regiment), other->pose, Footprint(*other));
         if (!world_.scenario.rules.regiment_tactics ||
@@ -725,7 +746,7 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
             regiment->melee_engaged || other->melee_engaged ||
             (!same_formation && !SeparatedFromLine(u, *regiment) && !SeparatedFromLine(blocker, *other) &&
              !passing_ranks) ||
-            (same_formation && !closing_own_ranks && (!crossing_posts || Length(blocker_travel) < .10f ||
+            (same_formation && !own_detour && !closing_own_ranks && (!crossing_posts || Length(blocker_travel) < .10f ||
                                 (passing_officer_ && passing_officer_->regiment == u.regiment))))
             return std::nullopt;
     }
@@ -733,7 +754,10 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     const float length = Length(separation);
     const float clearance = BodyRadius(u) + BodyRadius(blocker) + .04f;
     // An occupied slot cannot be reached by circling. Keep it assigned and wait for clearance.
-    if (length < .001f || ((!same_formation || closing_own_ranks) &&
+    // When the occupant has a different post, it can also leave by the opposite shoulder.
+    const bool reciprocal = own_detour && crossing_posts && Length(blocker_travel) > .10f &&
+        Length(Ground(u.slot.position - blocker.slot.position)) >= clearance;
+    if (length < .001f || ((!same_formation || closing_own_ranks) && !reciprocal &&
                           Length(Ground(u.slot.position - blocker.pose.position)) < clearance))
         return std::nullopt;
     const float distance = Length(Ground(travel));
@@ -769,7 +793,7 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
         if (Length(step) < .002f || !terrain_clear(next) || !ClearMove(u, next, nearby_))
             continue;
         const float progress = Dot(step, direction);
-        const float outside = Dot(step, outward);
+        const float outside = Dot(step, reciprocal ? lateral : outward);
         if (!best || progress > best_progress + .001f ||
             (std::abs(progress - best_progress) <= .001f && outside > best_outside)) {
             best = next;
@@ -789,8 +813,14 @@ Vec3 LocalMelee::ConstrainSharedTranslation(const UnitState &u, Vec3 destination
     return Constrain(u, destination, 0.f, 0.f, false, u.regiment);
 }
 
+Vec3 LocalMelee::ConstrainToPost(const UnitState &u, Vec3 destination, float speed, float dt,
+                               std::span<const RegimentEscort> escorts) const {
+    return Constrain(u, destination, speed, dt, false, {}, true, escorts);
+}
+
 Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_speed, float dt,
-                          bool yield_rout, RegimentId translated_regiment) const {
+                          bool yield_rout, RegimentId translated_regiment, bool refiling,
+                          std::span<const RegimentEscort> escorts) const {
     const Vec3 from = start_[UnitIndex(u)];
     if (!coarse_groups_.empty() && coarse_groups_[unit_groups_[UnitIndex(u)]].clear_march)
         return destination;
@@ -803,9 +833,65 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
     const UnitState *blocker = nullptr;
     if (ClearMove(u, destination, nearby_, can_bypass ? &blocker : nullptr, yield_rout, translated_regiment))
         return destination;
-    if (blocker)
-        if (const auto way_around = BypassAlliedBody(u, *blocker, from, travel, march_speed, dt))
-            return *way_around;
+    const auto *formation = Regiment(u);
+    refiling = refiling && blocker && formation && blocker->regiment == u.regiment &&
+        formation->formation.shape == FormationShape::Rectangle && IsReformingMember(u) &&
+        !formation->flight_capable && !formation->wall_detachment && !formation->fortress_transit &&
+        !formation->loose_skirmish;
+    // Independent enemies do not lock the regiment's anchor. A halted
+    // formation may still have a file in personal contact with one.
+    refiling = refiling && std::ranges::none_of(nearby_, [&](size_t i) {
+        return Team(world_.units[i]) != formation->team;
+    });
+    const bool open_pair = refiling && formation->units.size() == 2;
+    if (blocker && formation && !open_pair && blocker->regiment == u.regiment && !translated_regiment &&
+        world_.scenario.rules.regiment_tactics && HoldsContact(*formation) && !formation->melee_engaged &&
+        !formation->wall_detachment && !formation->fortress_transit && !formation->flight_capable &&
+        u.control == ControlMode::FormationControlled && !u.skirmisher && !u.skirmisher_returning &&
+        u.troop != UnitTroop::Mounted && !HasLargeMeleeBody(u) && !u.time_skiff) {
+        const auto to_post = Ground(u.slot.position - from);
+        const float gap = Length(to_post);
+        const bool changing_rank_priority = formation->rank_layout != RankPriority::Automatic &&
+            formation->formation.shape == FormationShape::Rectangle;
+        const bool rejoining = world_.scenario.rules.sustained_melee && formation->order &&
+            formation->order->status == OrderStatus::Completed && UsesAlliedGroundPassage(world_, *formation, true);
+        if ((changing_rank_priority || rejoining) && gap > .18f && Dot(to_post, Ground(travel)) > .95f * gap * distance &&
+            UnitTerrainLimit(world_, from, destination, BodyRadius(u)) >= 1.f &&
+            UnitTerrainLimit(world_, u.slot.position, u.slot.position, BodyRadius(u)) >= 1.f) {
+            std::vector<size_t> solid_bodies;
+            solid_bodies.reserve(nearby_.size());
+            for (const auto i : nearby_) {
+                const auto &other = world_.units[i];
+                const float clearance = BodyRadius(u) + radii_[i];
+                // Narrowly yield while passing through our own rank towards a distinct
+                // vacant post. Every figure outside our own formation stays solid.
+                if (other.regiment != u.regiment || other.control != ControlMode::FormationControlled ||
+                    other.skirmisher || other.skirmisher_returning || other.troop == UnitTroop::Mounted ||
+                    HasLargeMeleeBody(other) || other.time_skiff || FindRegimentEscort(escorts, other.id) ||
+                    IsTimeSuspended(world_, other.regiment, other.id) ||
+                    Length(Ground(other.pose.position - u.slot.position)) <= clearance ||
+                    Length(Ground(other.slot.position - u.slot.position)) <= clearance)
+                    solid_bodies.push_back(i);
+            }
+            if (ClearMove(u, destination, solid_bodies))
+                return destination;
+        }
+    }
+    const auto way_around = blocker
+        ? BypassAlliedBody(u, *blocker, from, travel, march_speed, dt, refiling) : std::nullopt;
+    if (way_around && (!refiling || open_pair || formation->formation.columns == 1 ||
+                       Dot(Ground(*way_around - from), Ground(travel)) > .5f * distance * distance))
+        return *way_around;
+    // At rest, tightly packed ranks may leave less than a body width through
+    // a file. Squeeze only along the return to a distinct post and keep every
+    // other formation and ineligible figure at full clearance.
+    if (refiling && !open_pair && HoldsContact(*formation) && !formation->melee_engaged &&
+        UnitTerrainLimit(world_, from, destination, BodyRadius(u)) >= 1.f &&
+        UnitTerrainLimit(world_, u.slot.position, u.slot.position, BodyRadius(u)) >= 1.f &&
+        ClearMove(u, destination, nearby_, nullptr, false, {}, .30f, escorts))
+        return destination;
+    if (way_around)
+        return *way_around;
     if (blocker && u.regiment && blocker->regiment == u.regiment &&
         u.control == ControlMode::FormationControlled && !u.skirmisher && !u.skirmisher_returning) {
         const auto &regiment = *Regiment(u);

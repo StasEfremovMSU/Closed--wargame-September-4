@@ -39,6 +39,7 @@ enum class ERegimentSound : uint8
     PhalanxImpact, CasualtyVoice, MagicRingWind,
     SpellInvocation, SpellRelease, SpellResisted, SpellFire, SpellTornado,
     SiegeStoneImpact, SiegeWoodImpact, PhalanxRoll,
+    OrcDeath, MonsterGrowl, OrcShout, HumanShout, MagicSwirl, MarchDrum,
     Count
 };
 
@@ -58,6 +59,8 @@ public:
     void Preload(UWorld& World);
     void Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
         bool bPersonal = false, bool bUseCooldown = true);
+    void PlayMarchInstrument(UWorld& World, ERegimentSound Instrument, const FVector& Position,
+        uint64 Source, uint64 Tick);
     void PlayMagicRingWind(UWorld& World, const FVector& Position, uint64 Caster, uint64 DueTick, float Phase);
     void StopMagicRingWind();
     void SetPaused(bool bPaused);
@@ -78,6 +81,7 @@ private:
         float Gain;
         float AppliedGain;
         bool bPriority;
+        bool bCadence;
     };
 
     struct FLoop
@@ -88,16 +92,18 @@ private:
     };
 
     void PlayCue(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
-        bool bPersonal, bool bUseCooldown, float Phase);
+        bool bPersonal, bool bUseCooldown, float Phase, bool bCadence = false);
     USoundAttenuation* GetAttenuation(UWorld& World, int32 Range);
-    void UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position = nullptr, int32 Range = 0);
+    void UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position = nullptr,
+        int32 Range = 0, const TArray<int16>* Stream = nullptr);
 
-    static constexpr int32 AttenuationCount = 6;
+    static constexpr int32 AttenuationCount = 7;
     TArray<TStrongObjectPtr<USoundWave>> Samples[int32(ERegimentSound::Count)];
-    TMap<uint64, FSourcePlayback> LastPlayed[int32(ERegimentSound::Count)];
+    TMap<uint64, FSourcePlayback> LastPlayed[2][int32(ERegimentSound::Count)];
     TArray<FVoice> Voices;
+    TMap<FString, const TCHAR*> LastFieldRecording;
     TStrongObjectPtr<USoundAttenuation> Attenuation[AttenuationCount];
-    FLoop Wind, River, DistantMelee, DistantGunpowder;
+    FLoop Wind, River, CloseRiver, DistantMelee, DistantGunpowder;
     bool bLoaded = false;
     bool bPaused = false;
 };

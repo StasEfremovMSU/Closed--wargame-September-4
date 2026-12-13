@@ -33,6 +33,7 @@ constexpr bool UsesGunpowder(RangedWeapon weapon) {
     return weapon == RangedWeapon::Gunpowder || weapon == RangedWeapon::Musket;
 }
 enum class BattlePlatform : uint8_t { None, IndianElephant, AfricanElephant, ScythedChariot, Catapult, Ballista, FieldGun };
+enum class MonsterKind : uint8_t { None, Troll, SiegeLizard, Dragon };
 enum class FieldGunClass : uint8_t { Heavy, Light };
 constexpr bool IsSiegeEngine(BattlePlatform platform) {
     return platform == BattlePlatform::Catapult || platform == BattlePlatform::Ballista ||
@@ -77,7 +78,13 @@ struct UnitSpec {
     bool raiseable_skeleton{};
     bool time_skiff{};
     uint8_t dragon_body_wound_limit{}; // Zero means ordinary health without a dragon wound table.
+    MonsterKind monster_kind{};
 };
+constexpr MonsterKind EffectiveMonsterKind(const UnitSpec &unit) {
+    // Scenarios saved before monster kinds identified dragons through their wound table.
+    return unit.monster_kind == MonsterKind::None && unit.dragon_body_wound_limit
+        ? MonsterKind::Dragon : unit.monster_kind;
+}
 constexpr bool IsMountedBow(const UnitSpec &unit) {
     return unit.troop == UnitTroop::Mounted && unit.cavalry == CavalryClass::Light &&
            unit.platform == BattlePlatform::None && unit.ranged_weapon == RangedWeapon::Bow && unit.ranged_attack;

@@ -173,7 +173,7 @@ float MagicAiTargetValue(const World &w, const UnitState &caster, const SpellSpe
         if (friendly)
             return 0.f;
         if (command.spell == SpellKind::BookGraveWingedDemon) {
-            if (hero && (IsHero(w, *hero) || EffectiveRangedAttack(w, *hero)))
+            if (hero && (IsHero(w, *hero) || EffectiveMonsterKind(*hero) != MonsterKind::None || EffectiveRangedAttack(w, *hero)))
                 return 120.f;
             return 100.f;
         }
@@ -225,7 +225,17 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
                          const MagicAiThreat &threat, Vec3 &point) {
     const int team = UnitTeam(w, caster);
     point = threat.point;
-    if (book.action == BookAction::Forest) {
+    const bool weather = IsWolfGroundWeather(book.spell);
+    const UnitState *solo = threat.hero;
+    if (weather) {
+        if (solo) {
+            const auto *regiment = FindRegiment(w, solo->regiment);
+            if (regiment && !FindSolitaryMonster(w, *regiment))
+                return 0.f; // Formed troops already have a threat at the regiment marker.
+        } else if ((solo = FindSolitaryMonster(w, *threat.regiment))) {
+            point = solo->pose.position;
+        }
+    } else if (book.action == BookAction::Forest) {
         if (!HasRangedAttack(w, threat.regiment, threat.hero))
             return 0.f;
         point = caster.pose.position + (point - caster.pose.position) * .35f;
@@ -235,10 +245,11 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
     if (std::ranges::any_of(w.units, [&](const UnitState &unit) {
             if (!unit.alive || UnitTeam(w, unit) != team)
                 return false;
-            // Blizzard and walls can also catch moving friendly troops.
+            // Moving friendly figures can bring their regiment into the weather during windup.
             const float margin = book.spell == SpellKind::BookAurochsStoneSquall ? 10.f : 5.f;
-            return BookGroundArea(book, point, unit.pose.position) ||
-                   Distance(point, unit.pose.position) < margin;
+            const auto *r = weather ? FindRegiment(w, unit.regiment) : nullptr;
+            const auto position = r && !FindSolitaryMonster(w, *r) ? r->pose.position : unit.pose.position;
+            return BookGroundArea(book, point, position) || Distance(point, unit.pose.position) < margin;
         }))
         return 0.f;
     if (book.action == BookAction::Forest)
@@ -246,12 +257,11 @@ float MagicAiGroundValue(const World &w, const UnitState &caster, const BookSpel
     if (book.action == BookAction::Barrier && book.spell != SpellKind::BookFireWall)
         return 17.f;
 
-    // The target marker can outlive a compact formation. Count figures that
-    // are actually in the spell's footprint, using the same area as resolution.
+    // Weather catches the entire formed regiment. Other ground spells catch each figure separately.
     const auto caught = [&](const UnitState &unit) {
-        return unit.alive && BookGroundArea(book, point, unit.pose.position);
+        return unit.alive && (weather || BookGroundArea(book, point, unit.pose.position));
     };
-    const auto affected = threat.hero ? std::ptrdiff_t(caught(*threat.hero)) :
+    const auto affected = solo ? std::ptrdiff_t(solo->alive && BookGroundArea(book, point, solo->pose.position)) :
         std::ranges::count_if(threat.regiment->units, [&](UnitId id) { return caught(*FindUnit(w, id)); });
     return affected ? 17.f + 2.5f * float(std::min<std::ptrdiff_t>(affected - 1, 5)) : 0.f;
 }
@@ -334,7 +344,7 @@ std::optional<Command> PickAutomaticSpell(const World &w, const UnitState &caste
         if (const auto *unit = FindUnit(w, officer.unit))
             add_hero(*unit);
     for (const auto &unit : w.units)
-        if (IsElephant(unit.platform))
+        if (IsElephant(unit.platform) || EffectiveMonsterKind(unit) != MonsterKind::None)
             add_hero(unit);
     std::ranges::sort(heroes, {}, &UnitState::id);
     heroes.erase(std::unique(heroes.begin(), heroes.end()), heroes.end());

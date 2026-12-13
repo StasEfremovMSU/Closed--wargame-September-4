@@ -247,6 +247,22 @@ TEST_CASE("control.dragon_without_officer_owns_its_movement_and_altitude") {
     CHECK(unit->pose.position.x > start + 1.f);
     CHECK(unit->pose.position.z == FlightHeight(FlightAltitude::High));
     CHECK(regiment->pose == unit->pose);
+
+    Command face{CommandKind::FaceControlledUnit};
+    face.pose.yaw = .25f;
+    submit(face);
+    const auto before_strafe = unit->pose.position;
+    move.velocity = {0.f, 1.f, 0.f};
+    submit(move);
+    CHECK(unit->pose.position.y > before_strafe.y);
+    CHECK(unit->pose.yaw == doctest::Approx(.25f));
+
+    const auto before_reverse = unit->pose.position;
+    move.velocity = {-1.f, 0.f, 0.f};
+    submit(move);
+    CHECK(unit->pose.position.x < before_reverse.x);
+    CHECK(unit->pose.yaw == doctest::Approx(.25f));
+    CHECK(regiment->pose == unit->pose);
     submit({CommandKind::ReleaseControl});
     CHECK_FALSE(world.controlled);
 }
@@ -388,6 +404,7 @@ TEST_CASE("control.monster_targeting_replaces_an_unusable_ranged_target") {
     friendly.regiment = {3};
     scenario.regiments.push_back({.id = friendly.regiment, .pose = friendly.pose});
     scenario.rules.regiment_tactics = true;
+    bool pegasus_takes_off = false;
     SUBCASE("a friendly figure obstructs the dragon's preferred breath target") {
         source.dragon_body_wound_limit = 4;
         source.weapon.range = 5.f;
@@ -413,6 +430,16 @@ TEST_CASE("control.monster_targeting_replaces_an_unusable_ranged_target") {
         alternative.pose.position = {22.f, -12.f, 0.f};
         scenario.obstacles.push_back({9.f, -1.f, 10.f, 1.f, true});
     }
+    SUBCASE("the lizard's preferred target takes off on a Pegasus") {
+        source.archer = true;
+        source.platform = BattlePlatform::Catapult;
+        source.weapon.range = 55.f;
+        preferred.troop = UnitTroop::Mounted;
+        preferred.pose.position = {22.f, 0.f, 0.f};
+        alternative.pose.position = {22.f, -12.f, 0.f};
+        scenario.regiments[1].flight_capable = true;
+        pegasus_takes_off = true;
+    }
     auto created = CreateWorld(scenario, 2);
     REQUIRE(created);
     auto &world = created.value;
@@ -421,6 +448,8 @@ TEST_CASE("control.monster_targeting_replaces_an_unusable_ranged_target") {
     REQUIRE(AcquireControl(world, source.id) == Status::Ok);
     REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::AttackControlledUnit,
         .unit = source.id, .target = preferred.id}) == Status::Ok);
+    if (pegasus_takes_off)
+        FindUnit(world, preferred.id)->pose.position.z = FlightHeight(FlightAltitude::Low);
     std::vector<BattleEvent> launches;
     BuildCombatEvents(world, launches);
     CHECK(std::ranges::any_of(launches, [&](const auto &event) {

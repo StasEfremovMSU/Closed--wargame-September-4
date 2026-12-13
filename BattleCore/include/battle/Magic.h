@@ -46,6 +46,7 @@ struct BookSpellSpec {
 std::span<const BookSpellSpec> AllBookSpells();
 const BookSpellSpec *FindBookSpell(SpellKind);
 bool MagicEffectHasModifiers(const World &, const MagicEffectState &, RegimentId, UnitId = {});
+const UnitState *FindSolitaryMonster(const World &, const RegimentState &);
 bool IsTransformedWolf(const World &, const MagicEffectState &, RegimentId, UnitId);
 
 inline constexpr Tick MagicWindupTicks = 20;
@@ -70,6 +71,7 @@ struct SpellCastPreview {
 SpellCastPreview PreviewSpellCast(const World &, UnitId, SpellKind, SpellBoost = {}, int extra_mana = 0,
                                  int additional_range_mana = 0);
 bool SpellCanTargetHero(SpellKind);
+bool SpellCanTargetMonster(SpellKind);
 bool SpellTargetsIndividual(SpellKind);
 bool IsTimeReturnTarget(const World &, const UnitState &);
 bool IsInTimeCorridor(const World &, RegimentId);

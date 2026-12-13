@@ -461,7 +461,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         Section == Part::LeftForeleg || Section == Part::LeftHindleg ? -1. : 1.;
     const double Phase = M.Phase;
     const auto Idle = SampleCinder(CinderIdle, CinderClipFrame(Phase, 96.));
-    const auto Flight = SampleCinder(CinderFlight, CinderClipFrame(Phase, 42.));
+    const auto Flight = SampleCinder(CinderFlight, CinderClipFrame(1.75 * Phase, 42.));
     const auto Breath = SampleCinder(CinderBreathWindup, CinderBreathFrame(M.ShotAge, M.SpellWindup));
 
     const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
@@ -471,7 +471,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Step = Walk * FMath::Sin(Phase);
     const double IdleWeight = (1. - Air) * (1. - .65 * Walk);
     const double Bank = Air * (Flight.Bank + 10. * FMath::Sin(.39 * Phase));
-    const double Glide = FMath::Lerp(.16 * FMath::SmoothStep(-.2, .75, FMath::Sin(.27 * Phase)), .78, HighAir);
+    const double Glide = FMath::Lerp(.08, .20, HighAir);
     const double Stroke = 1. - Glide;
 
     auto Body = RotateAround(FVector(0, 0, 210),
@@ -487,7 +487,7 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         // Cinder's bind wings are raised. Lower them through the shoulder;
         // the outer mesh shares the transform so the continuous membrane cannot split.
         const double Open = FMath::SmoothStep(0., .84, Air);
-        const double Swing = 52. + (Flight.Wing - 52.) * Stroke + 7. * Climb;
+        const double Swing = 52. + 1.58 * (Flight.Wing - 52.) * Stroke + 7. * Climb;
         return RotateAround(FVector(68, Side * 50, 274),
             FRotator(3. * Open + 4. * Climb, 3. * Side * Open,
                 Side * (Open * Swing + Idle.Wing * IdleWeight + Breath.Wing - 3. * Lunge))) * Body;
@@ -546,8 +546,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Climb = M.Climb * 4. * Flight * (1. - Flight);
     const double Bank = 15. * FMath::Sin(.31 * Phase) * Flight;
     const double High = FMath::Clamp(M.HighFlight, 0., 1.) * Flight;
-    const double Glide = FMath::Lerp(FMath::SmoothStep(-.35, .9, FMath::Sin(.31 * Phase)) * .56, .94, High);
-    const double Stroke = FMath::Lerp(27., 4.5, Glide);
+    const double Stroke = FMath::Lerp(27., 25., High);
 
     const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
     const double Release = FMath::SmoothStep(0., .11, M.ShotAge) *
@@ -561,7 +560,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
 
     auto Body = RotateAround(FVector(0, 0, 206),
         FRotator((15. - 6. * High) * Climb + 3. * Flight + 2. * Recoil - 3. * Lunge + 2. * Step, 0., Bank + 2. * Step));
-    Body.AddToTranslation(FVector(42. * Lunge, 0., Flight * FMath::Lerp(10., 2.5, Glide) * FMath::Sin(.82 * Phase - .65) +
+    Body.AddToTranslation(FVector(42. * Lunge, 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(1.24 * Phase - .65) +
         (1. - Flight) * (2. * FMath::Sin(.52 * Phase) + 3. * FMath::Square(Step))));
 
     switch (Section)
@@ -569,7 +568,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
     case Part::LeftWing: case Part::RightWing: case Part::LeftWingTip: case Part::RightWingTip:
     {
         // The modeled outer membrane shares the shoulder transform at the seam.
-        const double WingPhase = .82 * Phase + Side * .18;
+        const double WingPhase = 1.24 * Phase + Side * .18;
         const double Open = FMath::SmoothStep(0., .86, Flight);
         const double Spread = Open * (50. + Stroke * FMath::Sin(WingPhase)) + 11. * Climb;
         return RotateAround(FVector(68, Side * 50, 274),

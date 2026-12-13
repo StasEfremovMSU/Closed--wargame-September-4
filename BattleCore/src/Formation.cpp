@@ -459,6 +459,41 @@ void MatchNearestSlots(std::span<const Pose> slots, std::vector<UnitState *> &me
         std::iter_swap(members.begin() + i, best);
     }
 }
+
+void PreferShorterReformPaths(const RegimentState &r, std::vector<UnitState *> &rank_order) {
+    const auto columns = std::min<size_t>(r.formation.columns, rank_order.size());
+    const auto forward = Forward(r.pose.yaw);
+    const auto right = Right(r.pose.yaw);
+    auto file_order = rank_order;
+    std::ranges::stable_sort(file_order, {}, [&](const auto *unit) {
+        return Dot(RankPosition(*unit), right);
+    });
+    // Narrowing can divide an old rank among many new ranks. Assigning by file
+    // first keeps the two wings on their own sides when that shortens the paths.
+    float rank_travel = 0.f, file_travel = 0.f;
+    size_t first = 0;
+    for (size_t file = 0; file < columns; ++file) {
+        const auto count = (rank_order.size() - file - 1) / columns + 1;
+        std::stable_sort(file_order.begin() + first, file_order.begin() + first + count,
+            [&](const auto *a, const auto *b) {
+                return Dot(RankPosition(*a), forward) > Dot(RankPosition(*b), forward);
+            });
+        for (size_t rank = 0; rank < count; ++rank) {
+            const auto post = r.slots[rank * columns + file].position;
+            const auto by_rank = RankPosition(*rank_order[rank * columns + file]) - post;
+            const auto by_file = RankPosition(*file_order[first + rank]) - post;
+            rank_travel += Dot(by_rank, by_rank);
+            file_travel += Dot(by_file, by_file);
+        }
+        first += count;
+    }
+    if (file_travel < rank_travel) {
+        first = 0;
+        for (size_t file = 0; file < columns; ++file)
+            for (size_t post = file; post < rank_order.size(); post += columns)
+                rank_order[post] = file_order[first++];
+    }
+}
 } // namespace
 bool SupportsRankPriority(const World &w, const RegimentState &r) {
     if (!w.scenario.rules.regiment_tactics || !w.scenario.rules.mixed_rank_tactics ||
@@ -919,6 +954,7 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
     const bool special_layout = r->formation.shape != FormationShape::Rectangle ||
                                 s.shape != FormationShape::Rectangle;
     const bool changed_shape = r->formation.shape != s.shape;
+    const bool changed_frontage = r->formation.columns != s.columns;
     const bool changed_layout = r->formation != s || r->slots.size() != r->units.size();
     if (changed_layout)
         r->march_lane.reset();
@@ -960,10 +996,24 @@ Status ReformRegiment(World &w, RegimentId id, FormationSpec s) {
                 return Dot(RankPosition(*a), right) < Dot(RankPosition(*b), right);
             });
         }
+        if (changed_frontage && r->rank_layout == RankPriority::Automatic &&
+            !r->center_command_ranks && !UsesLinearInfantry(w, *r))
+            PreferShorterReformPaths(*r, rank_order);
     } else if (r->rank_layout != RankPriority::Automatic) {
         std::ranges::stable_sort(rank_order, {}, &UnitState::slot_index);
     }
     PrioritizeRanks(w, *r, rank_order);
+    if (r->rank_layout != RankPriority::Automatic && s.shape == FormationShape::Rectangle) {
+        const auto right = Right(r->pose.yaw);
+        for (size_t first = 0; first < rank_order.size(); first += s.columns) {
+            const auto last = std::min(rank_order.size(), first + s.columns);
+            // A partial old rank may supply soldiers from both edges. Keep their
+            // lateral order in the new rank to avoid paths crossing the entire line.
+            std::stable_sort(rank_order.begin() + first, rank_order.begin() + last, [&](const auto *a, const auto *b) {
+                return Dot(RankPosition(*a), right) < Dot(RankPosition(*b), right);
+            });
+        }
+    }
     for (size_t i = 0; i < rank_order.size(); ++i) {
         auto *u = rank_order[i];
         u->slot_index = uint32_t(i);
@@ -2685,6 +2735,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             contact->CanYieldForOfficer(r);
         const bool can_rejoin_across_allies = contact && !locked && !deploying && !withdrawing &&
             UsesAlliedGroundPassage(w, r, true);
+        const bool refiling = contact && regiment_tactics && r.pose == previous && !locked &&
+            !r.panic && !deploying && !withdrawing && !yield_for_officer &&
+            !r.following_officer && !r.melee_engaged;
         std::optional<std::vector<FormationBlock>> rejoin_allies;
         std::vector<Obstacle> rejoin_terrain;
         const auto *prepared = !movement_preparation.empty() && movement_preparation[index].available
@@ -2877,7 +2930,12 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 destination = u->pose.position + (destination - u->pose.position) * fraction;
             const float bypass_speed = !r.panic && !withdrawing && !deploying &&
                 !IsSiegeEngine(u->platform) ? refill_speed : 0.f;
-            u->pose.position = contact ? contact->Constrain(*u, destination, bypass_speed, move_time) : destination;
+            if (!contact)
+                u->pose.position = destination;
+            else if (refiling && !escort && goal == u->slot.position)
+                u->pose.position = contact->ConstrainToPost(*u, destination, bypass_speed, move_time, escorts);
+            else
+                u->pose.position = contact->Constrain(*u, destination, bypass_speed, move_time);
             const bool face_motion = regiment_tactics && (r.panic || (!back_step && !close_guard_step &&
                 (advance < -.001f || u->troop == UnitTroop::Mounted || goal_gap_squared > 1.f)));
             const auto moved = u->pose.position - from;

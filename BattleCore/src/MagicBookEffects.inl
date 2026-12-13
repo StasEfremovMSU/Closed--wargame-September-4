@@ -13,6 +13,18 @@ bool IsHero(const World &w, const UnitState &unit) {
            std::ranges::find(w.officers, unit.id, &OfficerSpec::unit) != w.officers.end();
 }
 
+bool SpellExcludesMonsters(SpellKind spell) {
+    switch (spell) {
+    case SpellKind::BookAirStrongWind: case SpellKind::BookAirTornado: case SpellKind::BookAirHurricane:
+    case SpellKind::BookAirWindHowl: case SpellKind::BookIllusionHeroism: case SpellKind::BookIllusionHomesickness:
+    case SpellKind::BookWaterAccuracy: case SpellKind::BookWolfWerewolf: case SpellKind::BookTigerClaw:
+    case SpellKind::BookTigerRage:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool UsesBookTargeting(SpellKind spell, UnitId selected, SpellCircle circle = {}) {
     return NewBookSpell(spell) || IsFireAttack(spell) || spell == SpellKind::FireEdge ||
            spell == SpellKind::NatureSnare || spell == SpellKind::NatureBark || spell == SpellKind::NatureBear ||
@@ -310,6 +322,8 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
     if (cast.selected_unit &&
         (!unit || !unit->alive || (regiment && unit->regiment != regiment->id)))
         return false;
+    if (!unit && regiment)
+        unit = FindSolitaryMonster(w, *regiment);
     if (SpellTargetsIndividual(cast.spell) && !unit && regiment) {
         float nearest = range;
         for (auto id : regiment->units) {
@@ -334,13 +348,13 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
             }
         }
     }
-    if (HeroTarget(kind) && (!unit || !IsHero(w, *unit)))
+    const bool monster = unit && EffectiveMonsterKind(*unit) != MonsterKind::None;
+    if (monster && (!unit->alive || !SpellCanTargetMonster(cast.spell)))
         return false;
-    if (unit && kind != SpellTarget::Self && !HeroTarget(kind) &&
-        !SpellCanTargetHero(cast.spell) && book.action != BookAction::SingleHit)
+    if (!monster && HeroTarget(kind) && (!unit || !IsHero(w, *unit)))
         return false;
-    if (unit && kind != SpellTarget::Self && !HeroTarget(kind) && book.action != BookAction::SingleHit &&
-        !SpellTargetsIndividual(cast.spell) && !IsHero(w, *unit))
+    if (!monster && unit && kind != SpellTarget::Self && !HeroTarget(kind) && book.action != BookAction::SingleHit &&
+        (!SpellCanTargetHero(cast.spell) || (!SpellTargetsIndividual(cast.spell) && !IsHero(w, *unit))))
         return false;
     if (unit) {
         cast.target = unit->regiment;
@@ -349,10 +363,14 @@ bool SelectBookTarget(const World &w, const UnitState &caster, const BookSpellSp
     }
     if (!unit && (!regiment || regiment->units.empty()))
         return false;
-    if (IsTimeSuspended(w, cast.target, cast.selected_unit) ||
-        (!unit && (cast.spell == SpellKind::FireEdge || cast.spell == SpellKind::NatureSnare ||
-                   cast.spell == SpellKind::NatureBark || cast.spell == SpellKind::NatureBear) &&
-         HasEffect(w, cast.target, cast.spell)))
+    if (IsTimeSuspended(w, cast.target, cast.selected_unit))
+        return false;
+    if ((!unit || monster) &&
+        (cast.spell == SpellKind::FireEdge || cast.spell == SpellKind::NatureSnare ||
+         cast.spell == SpellKind::NatureBark || cast.spell == SpellKind::NatureBear) &&
+        std::ranges::any_of(w.magic_effects, [&](const MagicEffectState &effect) {
+            return effect.spell == cast.spell && EffectOn(effect, cast.target, cast.selected_unit);
+        }))
         return false;
     if (IllusionImmune(w, book, unit, regiment))
         return false;
@@ -513,6 +531,10 @@ BookModifiers OutcomeModifiers(const BookSpellSpec &book, int result, SpellCircl
     return m;
 }
 
+bool IsWolfGroundWeather(SpellKind spell) {
+    return spell == SpellKind::BookWolfBlizzard || spell == SpellKind::BookWolfSatiety;
+}
+
 bool BookGroundArea(const BookSpellSpec &book, Vec3 center, Vec3 point) {
     const float x = std::abs(center.x - point.x), y = std::abs(center.y - point.y);
     if (book.id == "wolf_blizzard")
@@ -551,7 +573,7 @@ bool BurnAtFireWall(World &w, const MagicEffectState &effect, UnitState &unit) {
     check.due_tick = w.tick + 1;
     if (!ApplyResistanceRoll(w, check, unit))
         return false;
-    ApplyMagicLethalHit(w, effect.caster, unit);
+    ApplyMagicWound(w, effect.caster, unit);
     return !unit.alive;
 }
 
@@ -736,6 +758,7 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
         UnitState *victim = first;
         cast.last_succeeded = false;
         UnitId last{};
+        std::vector<UnitId> struck;
         int jumps = 0;
         while (victim && victim->alive) {
             if (!ApplyResistanceRoll(w, cast, *victim, 0, jumps++))
@@ -743,12 +766,15 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
             const auto center = victim->pose.position;
             const auto team = UnitTeam(w, *victim);
             last = victim->id;
-            ApplyMagicLethalHit(w, caster.id, *victim);
+            struck.push_back(last);
+            ApplyMagicWound(w, caster.id, *victim);
             cast.last_succeeded = true;
             victim = nullptr;
             float best = 8.f;
             for (auto &candidate : w.units) {
-                if (!candidate.alive || UnitTeam(w, candidate) != team)
+                if (!candidate.alive || UnitTeam(w, candidate) != team ||
+                    IsTimeSuspended(w, candidate.regiment, candidate.id) ||
+                    std::ranges::find(struck, candidate.id) != struck.end())
                     continue;
                 const float distance = Distance(candidate.pose.position, center);
                 if (distance <= best && (!victim || distance < best)) {
@@ -800,7 +826,11 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
                 cast.last_threshold = check.last_threshold;
                 cast.last_roll_is_resistance = true;
             }
-            ApplyMagicLethalHit(w, caster.id, victim);
+            if (book.spec.school == MagicSchool::Fire || cast.spell == SpellKind::BookGraveWingedDemon ||
+                cast.spell == SpellKind::BookThunderLightning)
+                ApplyMagicWound(w, caster.id, victim);
+            else
+                ApplyMagicLethalHit(w, caster.id, victim);
             affected = victim_id;
             cast.last_succeeded = true;
             if (id == "grave_death_hand")
@@ -835,14 +865,30 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
     case BookAction::Heal:
         if (first) {
             const auto *original = OriginalUnit(w, first->id);
-            if (result < 0) {
+            const auto monster = EffectiveMonsterKind(*first);
+            if (result < 0 && monster != MonsterKind::None) {
+                ApplyMagicWound(w, caster.id, *first);
+            } else if (result < 0) {
                 if (first->health <= 1.f)
                     ApplyMagicLethalHit(w, caster.id, *first);
                 else
                     first->health -= 1.f;
             } else if (original) {
-                first->health =
-                    std::min(original->health, first->health + (result > 0 ? 2.f : 1.f));
+                const int wounds_healed = result > 0 ? 2 : 1;
+                const float health_healed = monster == MonsterKind::Troll || monster == MonsterKind::SiegeLizard
+                    ? MonsterWoundDamage(w, *first) : 1.f;
+                first->health = std::min(original->health, first->health + health_healed * wounds_healed);
+                auto &wounds = first->dragon_wounds;
+                for (int healed = 0; healed < wounds_healed; ++healed) {
+                    if (wounds.torso)
+                        --wounds.torso;
+                    else if (wounds.forelegs)
+                        --wounds.forelegs;
+                    else if (wounds.wings)
+                        --wounds.wings;
+                    else if (wounds.tail)
+                        --wounds.tail;
+                }
             }
         }
         break;
@@ -1061,7 +1107,7 @@ UnitId ResolveBookCast(World &w, MagicCastState &cast, UnitState &caster,
                     continue;
                 auto check = cast;
                 if (ApplyResistanceRoll(w, check, victim))
-                    ApplyMagicLethalHit(w, caster.id, victim);
+                    ApplyMagicWound(w, caster.id, victim);
             }
         }
         if (result < 0 && id == "wolf_satiety") {

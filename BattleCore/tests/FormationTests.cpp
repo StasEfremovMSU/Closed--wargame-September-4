@@ -360,3 +360,182 @@ TEST_CASE("formation.march_start_reaches_the_back_ranks_after_the_front") {
         CHECK(Distance(unit.pose.position, unit.slot.position) < .02f);
     }
 }
+
+TEST_CASE("formation.own_ranks_settle_after_an_isolated_frontage_change") {
+    unsigned figures = 5, from = 5, to = 2;
+    bool mounted = false, adaptive = false, sustained = true;
+    SUBCASE("infantry narrows around a stationary rank member") {}
+    SUBCASE("ordinary close-quarters rules without sustained melee") {
+        figures = 18;
+        from = 5;
+        to = 2;
+        sustained = false;
+    }
+    SUBCASE("infantry widens past a stationary rank member") {
+        figures = 6;
+        from = 2;
+        to = 6;
+    }
+    SUBCASE("riders file in behind one another") {
+        figures = 6;
+        from = 2;
+        to = 1;
+        mounted = true;
+    }
+    SUBCASE("a full infantry battalion narrows") {
+        figures = 507;
+        from = 23;
+        to = 11;
+        adaptive = true;
+    }
+    auto scenario = test::Duel(figures);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.rules.sustained_melee = sustained;
+    scenario.rules.adaptive_battle = adaptive;
+    scenario.units.resize(figures);
+    scenario.regiments.resize(1);
+    auto &spec = scenario.regiments.front();
+    spec.pose = {};
+    spec.formation = mounted ? FormationSpec{from, 1.8f, .32f} : FormationSpec{from, 1.1f, .25f};
+    spec.formation.slot_stagger = mounted ? 0.f : .37f;
+    const float speed = mounted ? 7.f : 3.8f;
+    for (auto &unit : scenario.units) {
+        unit.pose = spec.pose;
+        unit.troop = mounted ? UnitTroop::Mounted : UnitTroop::Infantry;
+        unit.speed = speed;
+    }
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &regiment = world.regiments.front();
+    auto formation = regiment.formation;
+    formation.columns = to;
+    REQUIRE(ReformRegiment(world, regiment.id, formation) == Status::Ok);
+    const FlatNavigationService nav;
+    std::vector<Vec3> previous(figures);
+    float longest_step = 0.f;
+    float worst_gap = 0.f;
+    int settled_tick = 0;
+    for (int tick = 0; tick < 600; ++tick) {
+        std::ranges::transform(world.units, previous.begin(), [](const auto &unit) { return unit.pose.position; });
+        REQUIRE(Step(world, {}, {}, nav));
+        worst_gap = 0.f;
+        for (size_t i = 0; i < world.units.size(); ++i) {
+            const auto &unit = world.units[i];
+            longest_step = std::max(longest_step, Distance(previous[i], unit.pose.position));
+            worst_gap = std::max(worst_gap, Distance(unit.pose.position, unit.slot.position));
+        }
+        if (worst_gap < .001f) {
+            settled_tick = tick + 1;
+            break;
+        }
+    }
+    CAPTURE(settled_tick);
+    CHECK(worst_gap < .06f);
+    CHECK(longest_step <= speed * .05f + .0001f);
+    std::set<uint32_t> occupied;
+    float nearest = formation.spacing_m;
+    for (size_t index = 0; index < world.units.size(); ++index) {
+        const auto &unit = world.units[index];
+        REQUIRE(unit.slot_index < regiment.slots.size());
+        CHECK(unit.slot == regiment.slots[unit.slot_index]);
+        occupied.insert(unit.slot_index);
+        for (size_t other = index + 1; other < world.units.size(); ++other)
+            nearest = std::min(nearest, Distance(unit.pose.position, world.units[other].pose.position));
+    }
+    CHECK(occupied.size() == figures);
+    CHECK(nearest >= (mounted ? .8f : sustained ? .64f : .5f) - .001f);
+}
+
+TEST_CASE("formation.own_ranks_settle_after_a_new_facing_interrupts_reformation") {
+    constexpr unsigned Figures = 18;
+    auto scenario = test::Duel(Figures);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.sustained_melee = true;
+    scenario.rules.adaptive_battle = true;
+    scenario.regiments.resize(1);
+    scenario.units.resize(Figures);
+    auto &spec = scenario.regiments.front();
+    spec.formation = {5, 1.1f, .25f};
+    spec.formation.slot_stagger = .37f;
+    for (auto &unit : scenario.units)
+        unit.speed = 3.8f;
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &regiment = world.regiments.front();
+    const auto center = regiment.pose.position;
+    auto formation = regiment.formation;
+    formation.columns = 2;
+    REQUIRE(ReformRegiment(world, regiment.id, formation) == Status::Ok);
+    const FlatNavigationService nav;
+    for (int tick = 0; tick < 12; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+
+    Order order;
+    order.type = OrderType::MoveTo;
+    order.recipient = regiment.id;
+    order.point = center;
+    order.facing = Pi * .5f;
+    order.player_direct = true;
+    order.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    for (int tick = 0; tick < 32; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+
+    order.facing = -Pi * .5f;
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    for (int tick = 0; tick < 600; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+
+    REQUIRE(regiment.order);
+    CHECK(regiment.order->status == OrderStatus::Completed);
+    CHECK(Distance(regiment.pose.position, center) < .02f);
+    CHECK(regiment.pose.yaw == doctest::Approx(*order.facing).epsilon(.01));
+    for (const auto &unit : world.units) {
+        CAPTURE(unit.id.value);
+        CHECK(Distance(unit.pose.position, unit.slot.position) < .06f);
+    }
+}
+
+
+TEST_CASE("formation.own_ranks_separate_when_neighboring_returns_cross_at_close_range") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = scenario.rules.local_melee = scenario.rules.sustained_melee = true;
+    scenario.regiments.resize(1);
+    scenario.units.resize(12);
+    auto &spec = scenario.regiments.front();
+    spec.pose = {};
+    spec.formation = {4, 1.1f, .25f};
+    spec.formation.slot_stagger = .37f;
+    for (auto &unit : scenario.units) {
+        unit.pose = spec.pose;
+        unit.speed = 3.8f;
+    }
+    auto created = CreateWorld(scenario, 2);
+    REQUIRE(created);
+    auto &world = created.value;
+    const FlatNavigationService nav;
+    Order order;
+    order.type = OrderType::MoveTo;
+    order.recipient = world.regiments.front().id;
+    order.point = world.regiments.front().pose.position;
+    order.facing = 0.f;
+    order.player_direct = true;
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    for (int tick = 0; tick < 8; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(world.regiments.front().order);
+    REQUIRE(world.regiments.front().order->status == OrderStatus::Completed);
+    auto &first = world.units[5];
+    auto &second = world.units[6];
+    const auto midpoint = (first.slot.position + second.slot.position) * .5f;
+    // The pair is inside ordinary body spacing, approaching opposite vacant
+    // posts in the same row, with the rows ahead and behind already filled.
+    first.pose.position = midpoint + Vec3{.01f, .13f, 0.f};
+    second.pose.position = midpoint + Vec3{-.01f, -.13f, 0.f};
+    for (int tick = 0; tick < 240; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(Distance(first.pose.position, first.slot.position) < .06f);
+    CHECK(Distance(second.pose.position, second.slot.position) < .06f);
+    CHECK(Distance(first.pose.position, second.pose.position) >= .639f);
+}
