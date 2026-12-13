@@ -275,6 +275,7 @@ TEST_CASE("regiment_campaign.field_combat_does_not_count_enemy_panic_as_attritio
 
 TEST_CASE("regiment_campaign.field_stationary_reserve_counts_as_ready_inside_the_assigned_area") {
     auto start = Start();
+    start.officers.push_back({{1}, {1}, 2});
     FindRegiment(start, Own)->pose.position = {14.f, 0.f, 0.f};
     FindRegiment(start, Enemy)->pose.position = {40.f, 0.f, 0.f};
     Tracker on_post(start, Own, Partner, Enemy, Mission::Reserve, Objective, LegacyHorizon, {}, FieldMetrics{6.f});
@@ -289,6 +290,17 @@ TEST_CASE("regiment_campaign.field_stationary_reserve_counts_as_ready_inside_the
     CHECK(on_post.Finish(start).penalty == doctest::Approx(0.));
     CHECK(off_post.Finish(abandoned).penalty > .4);
     CHECK(on_post.Finish(start).mission_score > off_post.Finish(abandoned).mission_score + .3);
+}
+
+TEST_CASE("regiment_campaign.field_reserve_requires_a_live_commander") {
+    auto world = Start();
+    FindRegiment(world, Own)->pose.position = Objective;
+    Tracker tracker(world, Own, Partner, Enemy, Mission::Reserve, Objective, LegacyHorizon, {}, FieldMetrics{2.f});
+    CHECK_FALSE(tracker.TaskSucceeded(world));
+    world.officers.push_back({{1}, {1}, 2});
+    CHECK(tracker.TaskSucceeded(world));
+    FindUnit(world, {1})->alive = false;
+    CHECK_FALSE(tracker.TaskSucceeded(world));
 }
 
 TEST_CASE("regiment_campaign.field_does_not_replace_a_pending_or_completed_direct_order") {
@@ -392,6 +404,18 @@ TEST_CASE("regiment_campaign.field_execution_follows_the_live_retask") {
     CHECK(tracker.Finish(end).mission_score > .5);
     runtime.orders.front().expiry_tick = 20;
     CHECK(tracker.Finish(end).mission_score == 0.);
+}
+
+TEST_CASE("regiment_campaign.fallback_command_support_still_requires_the_assigned_area") {
+    auto world = Start();
+    REQUIRE(Distance(FindRegiment(world, Own)->pose.position, FindRegiment(world, Partner)->pose.position) < 18.f);
+    REQUIRE(Distance(FindRegiment(world, Own)->pose.position, Objective) > 2.f);
+    Tracker tracker(world, Own, Partner, Enemy, Mission::Support, Objective, LegacyHorizon, {},
+                    FieldMetrics{2.f, Partner, true});
+    CHECK_FALSE(tracker.TaskSucceeded(world));
+    FindRegiment(world, Own)->pose.position = Objective;
+    FindRegiment(world, Partner)->pose.position = Objective;
+    CHECK(tracker.TaskSucceeded(world));
 }
 
 TEST_CASE("regiment_campaign.penalizes_ignored_attack_and_rapid_order_reversal") {

@@ -1,6 +1,7 @@
 #include "CommandForks.h"
 
 #include "BattleTrace.h"
+#include "CommandForkObjective.h"
 #include "JsonBindings.h"
 #include "RegimentCampaignMetrics.h"
 #include "battle/Spatial.h"
@@ -159,38 +160,12 @@ const NodeRuntime *Runtime(const CommandState &state, NodeId node) {
     return it == state.nodes.end() ? nullptr : &*it;
 }
 
-void ObserveObjective(Json &record, Tick tick, const RegimentState &regiment, const Order &order,
-                      const CommandTask *assignment, const auto &contested) {
-    const bool withdrawing = assignment ? assignment->action == TaskKind::Withdraw ||
-        assignment->action == TaskKind::Rally : IsWithdrawing(order.type);
-    const bool holding = assignment ? assignment->action == TaskKind::HoldArea ||
-        assignment->action == TaskKind::Defend || assignment->action == TaskKind::Screen ||
-        assignment->action == TaskKind::Reserve || assignment->action == TaskKind::Reform : IsHolding(order.type);
-    if ((!holding && !withdrawing) || !record.contains("activated_tick"))
-        return;
-    const auto point = assignment ? assignment->intent.objective_position : order.point;
-    const auto radius = assignment ? std::max(1.f, assignment->intent.objective_radius_m) : 5.f;
-    const bool running = order.status == OrderStatus::Active || order.status == OrderStatus::Completed;
-    const bool present = running && !regiment.units.empty() && !regiment.panic &&
-        Distance(regiment.pose.position, point) <= radius;
-    if (withdrawing) {
-        record["objective_execution"] = double(present && !regiment.melee_engaged);
-    } else {
-        const auto elapsed = tick > record.at("activated_tick").get<Tick>();
-        const auto observations = record.value("objective_observed_ticks", 0u) + elapsed;
-        const auto held = record.value("objective_held_ticks", 0u) +
-            (elapsed && present && !contested(point, radius, regiment.team));
-        record["objective_observed_ticks"] = observations;
-        record["objective_held_ticks"] = held;
-        record["objective_execution"] = observations ? double(held) / observations : 0.;
-    }
-}
-
 struct Realized {
     std::map<TaskId, Json> tasks;
     std::map<OrderId, Json> orders;
     std::set<TaskId> roots;
     OrderId direct_order;
+    TaskId direct_task;
     Json committed = Json::array();
 
     void Observe(const World &world, const ForkChoice &choice) {
@@ -235,10 +210,7 @@ struct Realized {
             record["scheduled_delivery_tick"] = message.delivery_tick;
         }
         for (const auto &runtime : state.nodes) {
-            const CommandTask *assignment = nullptr;
             for (const auto &task : runtime.orders) {
-                if (task.id == runtime.memory.active_task)
-                    assignment = &task;
                 if (const auto it = tasks.find(task.id); it != tasks.end()) {
                     it->second["recipient_status"] = task.status;
                     if (task.received_tick)
@@ -259,22 +231,28 @@ struct Realized {
             }
             if (!order || order->player_direct)
                 continue;
-            const auto tracked = tasks.find(runtime.memory.active_task);
+            const auto *assignment = command_fork::ActiveAssignment(runtime, world.tick);
+            const auto tracked = assignment ? tasks.find(assignment->id) : tasks.end();
             const bool linked = tracked != tasks.end() && tracked->second.contains("received_tick") &&
                 order->created_tick >= tracked->second.at("received_tick").get<Tick>();
-            if (!linked && order->id != direct_order && !orders.contains(order->id))
+            const bool direct = order->id == direct_order;
+            if (!linked && !direct && !orders.contains(order->id))
                 continue;
             auto &result = orders[order->id];
             if (result.is_null())
-                result = {{"parent_task", runtime.memory.active_task.value}, {"node", node->id.value},
-                          {"first_observed_tick", world.tick}, {"initial_pose", regiment->pose}};
+                result = {{"parent_task", direct ? direct_task.value : assignment->id.value}, {"node", node->id.value},
+                          {"first_observed_tick", world.tick}, {"initial_pose", regiment->pose},
+                          {"last_observed_tick", world.tick}, {"last_observed_pose", regiment->pose},
+                          {"displacement_m", 0.}};
             result["order"] = *order;
-            result["direct"] = order->id == direct_order;
-            if (order->id == direct_order && world.tick == choice.tick + 1)
+            result["direct"] = direct;
+            if (direct && world.tick == choice.tick + 1)
                 committed.push_back(ActionShape(Json{{"order", *order}}));
             if (!result.contains("activated_tick") &&
                 (order->status == OrderStatus::Active || order->status == OrderStatus::Completed))
                 result["activated_tick"] = order->delivery_tick;
+            if (!command_fork::ObserveObjective(result, world.tick, *regiment, *order, runtime, contested))
+                continue;
             result["last_observed_tick"] = world.tick;
             result["last_observed_pose"] = regiment->pose;
             const auto initial = result.at("initial_pose").get<Pose>();
@@ -283,8 +261,6 @@ struct Realized {
             result["active_without_route"] = order->status == OrderStatus::Active &&
                 (order->type == OrderType::MoveTo || IsWithdrawing(order->type)) &&
                 !result["has_route"].get<bool>() && !regiment->retreat_waypoint;
-            if ((linked && result.at("parent_task") == runtime.memory.active_task.value) || order->id == direct_order)
-                ObserveObjective(result, world.tick, *regiment, *order, assignment, contested);
         }
     }
 };
@@ -368,7 +344,8 @@ Result<Json> Rollout(const World &start, const BattleTracePrefix &trace, const S
     World world = start;
     ApplyChoice apply{choice};
     const CommandForkObserver observer{&apply, ApplyChoice::Interested, ApplyChoice::Select};
-    Realized realized;
+    const auto &candidate = alternative ? choice.alternate : choice.recorded;
+    Realized realized{.direct_task = {candidate.at("source_task").get<uint64_t>()}};
     while (world.tick < choice.tick + horizon && world.outcome == BattleOutcome::Running) {
         Result<bool> advanced;
         if (alternative && world.tick == choice.tick) {

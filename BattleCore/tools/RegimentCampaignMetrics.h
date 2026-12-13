@@ -58,7 +58,8 @@ inline bool FieldTaskSucceeded(const battle::World &world, const battle::Regimen
     case Mission::Withdraw:
         return present && !own.melee_engaged;
     case Mission::Reserve:
-        return present && own.units.size() >= (own.initial_count + 1) / 2 && !own.melee_engaged;
+        return present && own.units.size() >= (own.initial_count + 1) / 2 &&
+            bool(battle::Commander(world, own.id)) && !own.melee_engaged;
     }
     return false;
 }
@@ -71,6 +72,7 @@ struct Metrics {
 struct FieldMetrics {
     float objective_radius_m{};
     std::optional<battle::RegimentId> supported_regiment;
+    bool require_support_presence{};
 };
 
 struct Readiness {
@@ -125,7 +127,8 @@ public:
           supported_regiment_(field ? field->supported_regiment.value_or(partner) : partner),
           mission_(mission), objective_(objective),
           horizon_(horizon), start_tick_(start.tick), last_observed_tick_(start.tick),
-          last_order_change_(last_order_change), field_metrics_(field.has_value()) {
+          last_order_change_(last_order_change), field_metrics_(field.has_value()),
+          require_support_presence_(field && field->require_support_presence) {
         if (field) {
             objective_radius_ = std::max(1.f, field->objective_radius_m);
             if (start.command_state) {
@@ -257,7 +260,7 @@ private:
             }
             return AssignedObjective(*task, supported);
         }
-        return {mission_, objective_, objective_radius_, supported_regiment_};
+        return {mission_, objective_, objective_radius_, supported_regiment_, require_support_presence_};
     }
 
     Metrics Sample(const battle::World &world) const {
@@ -390,7 +393,7 @@ private:
     double objective_radius_{AssignedObjectiveRadiusM}, initial_distance_{}, initial_separation_{}, best_progress_{}, progress_at_order_change_{};
     battle::Tick horizon_, start_tick_, last_observed_tick_, last_progress_tick_{};
     std::optional<battle::Tick> last_order_change_;
-    bool field_metrics_{};
+    bool field_metrics_{}, require_support_presence_{};
     unsigned observed_seconds_{}, stalled_seconds_{}, idle_seconds_{}, rapid_changes_{};
     std::vector<InitialRegiment> initial_regiments_;
     std::optional<Metrics> at_15_, at_60_;

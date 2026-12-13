@@ -122,7 +122,8 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
     const auto mission = TaskMission(chain.assignment->action);
     campaign::Tracker tracker(start, regiment, partner, enemy, mission, chain.assignment->intent.objective_position,
                               limits.horizon, {},
-                              campaign::FieldMetrics{chain.assignment->intent.objective_radius_m, supported});
+                              campaign::FieldMetrics{chain.assignment->intent.objective_radius_m, supported,
+                                  bool(chain.assignment->intent.target_command)});
     World world = start;
     OrderId alternative;
     if (candidate.action != shadow::Action::Fsm)
