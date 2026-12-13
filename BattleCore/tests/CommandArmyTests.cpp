@@ -1,4 +1,5 @@
 #include "CommandSupport.h"
+#include "../src/CommandBrainCommon.h"
 #include "battle/Snapshot.h"
 #include "doctest.h"
 #include <array>
@@ -191,6 +192,65 @@ TEST_CASE("army_fsm.a_narrow_field_preserves_the_moving_flank_lanes") {
     } else {
         CHECK(right == 22.f);
     }
+}
+
+TEST_CASE("army_fsm.an_advance_without_a_group_footprint_keeps_its_assignment") {
+    test::UpperBrainFixture f(c::Level::Army);
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::MoveToArea;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    for (auto &child : f.children)
+        child.commander = {child.id.value};
+    f.children[0].level = f.children[2].level = c::Level::Group;
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.children[1].sector_role = c::SectorRole::LeftFlank;
+    f.children[2].sector_role = c::SectorRole::RightFlank;
+    const auto wing = f.children[1].id;
+    SUBCASE("army delegates to a part") {}
+    SUBCASE("group has no representative formation") { f.children[1].level = c::Level::Group; }
+    const GridNavigationService grid({}, 2.f, 51, 51, {-50.f, -50.f, 0.f});
+    const auto footprint_of = [&](c::NodeId id) {
+        return FormationFootprint{4.f, id == wing ? 0.f : 4.f};
+    };
+    const auto fits = [&](c::NodeId id, Vec3 point) {
+        return grid.FindPath({{point, 0.f}, point, footprint_of(id), 0.f, {}, true}).status == Status::Ok;
+    };
+    const auto proposal = c::detail::ThinkArmy(f.Context(), fits, footprint_of);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    const auto assignment = std::ranges::find(tasks, wing, &c::CommandTask::recipient);
+    REQUIRE(assignment != tasks.end());
+    CHECK(assignment->action == c::TaskKind::MoveToArea);
+    CHECK(assignment->intent.objective_position == Vec3{20, -22, 0});
+}
+
+TEST_CASE("army_fsm.a_shortened_approach_stays_inside_the_original_envelope") {
+    test::UpperBrainFixture f(c::Level::Army);
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::MoveToArea;
+    task.intent = {};
+    task.intent.objective_position = {20, 0, 0};
+    task.intent.objective_radius_m = 2.f;
+    for (auto &child : f.children) {
+        child.commander = {child.id.value};
+        child.level = c::Level::Group;
+    }
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.children[1].sector_role = c::SectorRole::LeftFlank;
+    f.children[2].sector_role = c::SectorRole::RightFlank;
+    f.statuses[1].pose.position = {20, -80, 0};
+    const auto wing = f.children[1].id;
+    auto context = f.Context();
+    context.can_stage = [&](auto id, Vec3 point) { return id != wing || point.y <= -24.f; };
+    const auto proposal = c::ArmyBrain{}.Think(context);
+    REQUIRE(proposal.value);
+    const auto &tasks = proposal.value->subordinate_tasks;
+    const auto assignment = std::ranges::find(tasks, wing, &c::CommandTask::recipient);
+    REQUIRE(assignment != tasks.end());
+    CHECK(assignment->action == c::TaskKind::HoldArea);
+    CHECK(assignment->intent.objective_position == f.statuses[1].pose.position);
 }
 
 TEST_CASE("army_fsm.a_wing_request_sends_reserve_to_its_own_sector") {

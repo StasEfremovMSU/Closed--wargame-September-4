@@ -361,15 +361,14 @@ DecisionProposal Finish(const BrainContext &c, Prepared p, FsmState state, TaskS
 }
 void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<const ChildStatus> statuses,
                         const DefenseStationCheck &fits, const StationFootprint &footprint_of) {
-    if (!fits || std::ranges::all_of(tasks, [&](const auto &task) {
-            return task.action != TaskKind::MoveToArea || fits(task.recipient, task.intent.objective_position);
-        }))
+    if (!fits)
         return;
     struct AdvanceStation {
         CommandTask *task;
         Pose ordered;
         Vec3 current;
         FormationFootprint footprint;
+        float allowed;
         std::optional<Vec3> fitted;
     };
     std::vector<AdvanceStation> stations;
@@ -377,11 +376,24 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
         if (task.action != TaskKind::MoveToArea)
             continue;
         const auto status = std::ranges::find(statuses, task.recipient, &ChildStatus::node);
+        if (status == statuses.end())
+            continue;
         const auto footprint = footprint_of ? footprint_of(task.recipient)
                                             : FormationFootprint{status->width_m, status->width_m};
+        if (footprint.width_m <= 0.f || footprint.depth_m <= 0.f)
+            continue;
+        const float allowed = std::max(Distance(task.intent.objective_position, center.position),
+                                       task.authority.pursuit_limit_m.value_or(0.f));
         stations.push_back({&task, {task.intent.objective_position, status->pose.yaw},
-                            status->formation_center.value_or(status->pose.position), footprint, {}});
+                            status->formation_center.value_or(status->pose.position), footprint, allowed, {}});
     }
+    if (std::ranges::all_of(stations, [&](const auto &station) {
+            return fits(station.task->recipient, station.ordered.position);
+        }))
+        return;
+    const auto in_envelope = [&](const AdvanceStation &station, Vec3 point) {
+        return Distance(point, center.position) <= station.allowed + .01f;
+    };
     const auto overlaps = [](const AdvanceStation &a, Vec3 point, const AdvanceStation &b, Vec3 other) {
         return RectanglesOverlap({point, a.ordered.yaw}, a.footprint, {other, b.ordered.yaw}, b.footprint) &&
             !RectanglesOverlap(a.ordered, a.footprint, b.ordered, b.footprint);
@@ -396,11 +408,9 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
             station.fitted.reset();
         for (auto &station : stations) {
             const auto nominal = scaled(center.position, station.ordered.position, scale);
-            const float allowed = std::max(Distance(station.ordered.position, center.position),
-                                           station.task->authority.pursuit_limit_m.value_or(0.f));
             for (float setback : {0.f, 4.f, 8.f, 12.f, 16.f, 20.f, 24.f}) {
                 const auto point = nominal - Forward(center.yaw) * setback;
-                if (Distance(point, center.position) > allowed + .01f || !fits(station.task->recipient, point))
+                if (!in_envelope(station, point) || !fits(station.task->recipient, point))
                     continue;
                 if (std::ranges::any_of(stations, [&](const auto &other) {
                         return other.fitted && overlaps(station, point, other, *other.fitted);
@@ -429,7 +439,8 @@ void FitAdvanceStations(std::span<CommandTask> tasks, Pose center, std::span<con
             continue;
         for (float scale = 1.f - Step; scale >= Step; scale -= Step) {
             const auto point = scaled(station.current, station.ordered.position, scale);
-            if (!fits(station.task->recipient, point) || std::ranges::any_of(stations, [&](const auto &other) {
+            if (!in_envelope(station, point) || !fits(station.task->recipient, point) ||
+                std::ranges::any_of(stations, [&](const auto &other) {
                     return &station != &other && overlaps(station, point, other, other.fitted.value_or(other.current));
                 }))
                 continue;

@@ -22,6 +22,15 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
         return *std::find_if(c.children_status.begin(), c.children_status.end(),
                              [&](const auto &s) { return s.node == id; });
     };
+    const auto group_footprint = [&](NodeId id) {
+        const auto child = std::ranges::find(c.subordinates, id, &CommandNode::id);
+        if (child == c.subordinates.end() || child->level != Level::Group)
+            return FormationFootprint{};
+        if (footprint_of)
+            return footprint_of(id);
+        const auto width = status_of(id).width_m;
+        return FormationFootprint{width, width};
+    };
     std::vector<const CommandNode *> children;
     for (const auto &child : c.subordinates)
         if (status_of(child.id).living)
@@ -502,10 +511,13 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
             goal = option.destination + Right(yaw) * sector_offset;
             if (child->level == Level::Group && child_action == TaskKind::Defend && p.task &&
                 p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through &&
-                fits_defense_station && !fits_defense_station(child->id, goal)) {
-                // Keep the wing in its own sector when its generated frontage will not fit.
-                child_action = TaskKind::HoldArea;
-                goal = child_status.formation_center.value_or(child_status.pose.position);
+                fits_defense_station) {
+                const auto footprint = group_footprint(child->id);
+                if (footprint.width_m > 0.f && footprint.depth_m > 0.f && !fits_defense_station(child->id, goal)) {
+                    // Keep the wing in its own sector when its generated frontage will not fit.
+                    child_action = TaskKind::HoldArea;
+                    goal = child_status.formation_center.value_or(child_status.pose.position);
+                }
             }
             if (bounded_advance && action == TaskKind::MoveToArea && c.can_stage &&
                 child->level == Level::Group) {
@@ -548,7 +560,7 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
     if (p.task && p.task->action == TaskKind::MoveToArea && action == TaskKind::MoveToArea &&
         p.task->priority < PlayerOrderPriority && !p.task->supersede_player_orders_through)
         FitAdvanceStations(out.subordinate_tasks, {option.destination, yaw}, c.children_status,
-                           fits_defense_station, footprint_of);
+                           fits_defense_station, group_footprint);
     if (center || (searching && !probe_issued)) {
         out.explanation = !center ? "Hold position because no clear route reaches the search area."
                           : sector_attacks ? "Attack the observed opposition in the assigned sectors."
