@@ -45,6 +45,16 @@ int DragonBreathDefence(const World &world, const UnitState &victim) {
         MagicModifiers(world, victim.regiment, victim.id).ranged_defense + (IsAirbornePegasus(world, victim) ? 2 : 0);
 }
 
+bool PassesAirborneSkiffDefence(const World &world, const UnitState &source, const UnitState &skiff, int roll) {
+    constexpr int HullDefence = 18, Evasion = 4;
+    const auto *regiment = FindRegiment(world, source.regiment);
+    const bool airborne_source = source.time_skiff ||
+        (regiment && regiment->flight_capable && source.pose.position.z > 0.f);
+    const int attack_bonus = (source.d20 ? source.d20->attack_bonus : 0) + MagicModifiers(world, source.regiment, source.id).attack;
+    const int defence = airborne_source && skiff.d20 ? skiff.d20->defense : HullDefence;
+    return roll + attack_bonus - Evasion >= defence + MagicDefense(world, skiff.regiment, skiff.id);
+}
+
 struct MantletFace {
     Vec3 origin, forward, right;
 };
@@ -2230,16 +2240,14 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 damage *= .75f;
         }
         const bool skiff_shot = projectile && target->time_skiff && target->pose.position.z > 0.f;
-        const bool airborne_source = u.time_skiff || (shooter.regiment && shooter.regiment->flight_capable && u.pose.position.z > 0.f);
         const float accuracy_roll = projectile ? Roll(w.seed, w.tick, u.id) : 0.f;
         // Aim and defence describe the same placement of the jet, so a breath
         // uses the accuracy roll for both checks. Other weapons keep separate rolls.
         const int breath_roll = 20 - int(20.f * accuracy_roll);
         // Skiff evasion reduces the attack roll by four. A ground shot tests the hull's defense.
         const bool d20_pass = skiff_shot
-            ? (dragon_breath ? breath_roll : DeterministicD20(w.seed, w.tick, u.id, 0x443230415454414bull)) +
-                  (u.d20 ? u.d20->attack_bonus : 0) + MagicModifiers(w, u.regiment, u.id).attack - 4 >=
-                  (airborne_source && target->d20 ? target->d20->defense : 18) + MagicDefense(w, target->regiment, target->id)
+            ? PassesAirborneSkiffDefence(w, u, *target,
+                dragon_breath ? breath_roll : DeterministicD20(w.seed, w.tick, u.id, 0x443230415454414bull))
             : dragon_breath ? !u.d20 || !target->d20 || breath_roll + u.d20->attack_bonus +
                   MagicModifiers(w, u.regiment, u.id).attack >= DragonBreathDefence(w, *target)
             : PassesD20Attack(w, u, *target, projectile);
@@ -2263,7 +2271,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         e.hit = hit;
         e.high_arc = aim.arced;
         const bool field_gun = e.projectile && u.platform == BattlePlatform::FieldGun;
-        if (field_gun) {
+        if (field_gun || dragon_breath) {
             const auto discipline = directed ? regiment->fire_discipline : FireDiscipline::AtWill;
             e.projectile_range_m = ProjectileRange(w, u, target->pose.position, discipline);
         }
@@ -2755,9 +2763,11 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         for (const auto &[distance, victim] : std::span{nearby}.first(std::min(nearby.size(), MaxAdditionalVictims))) {
             // The primary attack roll determines whether any breath connects. Troops
             // caught at the side still get their own ranged defence check.
-            if (source.d20 && victim->d20 &&
-                DeterministicD20(w.seed, w.tick, victim->id, attack.id.value ^ 0x425245415448ull) + attack_bonus <
-                DragonBreathDefence(w, *victim))
+            const int roll = DeterministicD20(w.seed, w.tick, victim->id, attack.id.value ^ 0x425245415448ull);
+            const bool guarded = victim->time_skiff && victim->pose.position.z > 0.f
+                ? !PassesAirborneSkiffDefence(w, source, *victim, roll)
+                : source.d20 && victim->d20 && roll + attack_bonus < DragonBreathDefence(w, *victim);
+            if (guarded)
                 continue;
             const float fraction = std::max(0.f, distance - FullDamageRadius) / (BreathRadius - FullDamageRadius);
             const float amount = std::max(0.f, attack.damage * std::lerp(1.f, .55f, fraction) - victim->armour);

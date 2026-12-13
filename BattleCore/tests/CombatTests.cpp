@@ -1039,9 +1039,9 @@ namespace {
 constexpr WeaponSpec FireBreath{13.f, 20.f, 54, 10, 26.f, .76f};
 constexpr WeaponSpec IceBreath{8.f, 26.666667f, 36, 7, 32.f, .81f};
 constexpr UnitId Dragon{1}, Primary{9}, FootLeft{10}, FootBehind{11}, FootDiagonal{12},
-    FootCovered{13}, FootAcrossGap{14}, VeteranHeavy{15}, OrcSwords{16}, BreathAlly{2};
+    FootCovered{13}, FootAcrossGap{14}, VeteranHeavy{15}, OrcSwords{16}, BreathAlly{2}, BreathSkiff{17};
 
-World DragonBreathField(uint64_t seed, bool ice, bool dragon = true) {
+World DragonBreathField(uint64_t seed, bool ice, bool dragon = true, bool skiff = false) {
     auto scenario = test::Duel(8);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
     scenario.regiments[0].pose = {{0.f, 0.f, 0.f}, 0.f};
@@ -1078,6 +1078,11 @@ World DragonBreathField(uint64_t seed, bool ice, bool dragon = true) {
     scenario.units[15].armour = .36f;
     scenario.units[15].d20.emplace(5, 12, 10);
     scenario.obstacles.push_back({9.2f, -1.3f, 10.4f, -1.1f, true, TerrainFeature::StoneWall});
+    if (skiff) {
+        scenario.units.push_back({.id = BreathSkiff, .pose = {{11.f, 0.f, 1.f}, 0.f}, .health = 22.f,
+            .independent_team = 1, .time_skiff = true});
+        scenario.officers.push_back({.id = {1}, .unit = BreathSkiff, .magic_school = MagicSchool::Time});
+    }
 
     auto created = CreateWorld(scenario, seed);
     INFO((created ? "" : created.diagnostics.front().message));
@@ -1102,6 +1107,8 @@ World DragonBreathField(uint64_t seed, bool ice, bool dragon = true) {
     place(VeteranHeavy, {11.8f, -1.8f, 0.f});
     place(OrcSwords, {10.8f, 1.3f, 0.f});
     place(BreathAlly, {10.f, 3.1f, 0.f});
+    if (skiff)
+        place(BreathSkiff, {11.f, 0.f, FlightHeight(FlightAltitude::Low)});
     return std::move(world);
 }
 
@@ -1220,6 +1227,51 @@ TEST_CASE("combat.dragon_breath_spares_an_ally_at_the_center_of_the_impact") {
     CHECK(std::ranges::none_of(world.events, [&](const BattleEvent &event) {
         return event.kind == EventKind::Hit && event.target == ally.id && event.cause == launch.id;
     }));
+}
+
+TEST_CASE("combat.dragon_breath_keeps_airborne_skiff_hull_defence_and_evasion") {
+    bool ground_shot = false;
+    SUBCASE("ground shot against skiff without a d20 profile") { ground_shot = true; }
+    SUBCASE("air-to-air shot against a skiff with a d20 profile") {}
+    for (uint64_t seed = 0; seed != 24; ++seed) {
+        CAPTURE(seed);
+        auto world = DragonBreathField(seed, false, true, true);
+        auto &source = *FindUnit(world, Dragon);
+        auto &skiff = *FindUnit(world, BreathSkiff);
+        if (ground_shot) {
+            source.pose.position.z = 0.f;
+            source.d20->attack_bonus = 0;
+        } else {
+            // Evasion caps this dragon's roll at 22 against an airborne skiff.
+            skiff.d20.emplace(0, 23, 10);
+        }
+        const auto launch = DragonAttack(world, true);
+        CHECK(skiff.health == 22.f);
+        if (launch.hit)
+            CHECK_FALSE(FindUnit(world, Primary)->alive);
+    }
+}
+
+TEST_CASE("combat.dragon_breath_spread_uses_the_range_at_launch") {
+    auto world = DragonBreathField(5, false);
+    auto &source_regiment = *FindRegiment(world, {1});
+    source_regiment.fire_discipline = FireDiscipline::Conserve;
+    for (auto &unit : std::span{world.units}.subspan(8))
+        unit.pose.position.y += 15.f;
+    FindUnit(world, Primary)->pose.position = {13.f, 0.f, 0.f};
+    auto &inside = *FindUnit(world, FootLeft);
+    inside.pose.position = {14.f, 0.f, 0.f};
+    inside.d20.reset();
+    auto &outside = *FindUnit(world, FootBehind);
+    outside.pose.position = {15.25f, 0.f, 0.f};
+    outside.d20.reset();
+    const auto launch = LaunchDragonAttack(world, false, true);
+    REQUIRE(launch.hit);
+    // Changing discipline while the breath is in flight does not change its reach.
+    source_regiment.fire_discipline = FireDiscipline::AtWill;
+    ResolveDragonAttack(world, launch);
+    CHECK_FALSE(inside.alive);
+    CHECK(outside.health == 22.f);
 }
 
 TEST_CASE("combat.dragon_melee_and_non_dragon_secondary_attacks_do_not_spread") {
