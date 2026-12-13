@@ -23,6 +23,7 @@ struct FRegimentMissionRuntime
     void TickMarch(float DeltaSeconds);
     void BeginTactical();
     bool TickCamera(float DeltaSeconds);
+    void PresentFollowCamera(float DeltaSeconds);
     void FollowRegiment(uint64 Regiment, int32 StartingStrength);
     uint64 CameraRegiment() const { return FollowedRegiment; }
     void StopFollowingRegiment() { FollowedRegiment = 0; }
@@ -49,6 +50,9 @@ struct FRegimentMissionRuntime
     bool bSmoke = false;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FRegimentFieldCardPresentationTest;
+#endif
     void SelectModule(const FString& Id);
     void ReturnToModules(const FMissionPreset& Draft);
     void StartMission(FMissionPreset Setup);

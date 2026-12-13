@@ -87,7 +87,10 @@
 #include "SRegimentBattleHud.h"
 #include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Rendering/DrawElements.h"
+#include "SRegimentFieldOverlay.h"
 #include "StaticMeshResources.h"
+#include "Widgets/SWindow.h"
 #endif
 #include "UObject/ConstructorHelpers.h"
 #include "UObject/StrongObjectPtr.h"
@@ -5201,15 +5204,100 @@ bool FRegimentFieldCardPresentationTest::RunTest(const FString&)
     TestTrue(TEXT("The magic marker fixture uses rich officer motion"), Session.OfficerMotion.FindChecked(6).bSampled);
     TestEqual(TEXT("Painting a magic marker preserves its reported strength"), Magic->Living, 1);
 
+    auto* Controller = World->SpawnActor<APlayerController>();
+    auto* Camera = World->SpawnActor<ACameraActor>(FVector(-2800, 200, 3200), FRotator(-25, 0, 0));
+    if (!TestNotNull(TEXT("Overview controller"), Controller) || !TestNotNull(TEXT("Overview camera"), Camera))
+        return false;
+    World->AddController(Controller);
+    if (!TestTrue(TEXT("The test world exposes its overview controller"), World->GetFirstPlayerController() == Controller))
+        return false;
+    Field->Mission.Reset(new FRegimentMissionRuntime(*Field, false));
+    auto& Mission = *Field->Mission;
+    Mission.Origin = FVector::ZeroVector;
+    Mission.TacticalCamera = Camera;
+    Controller->SetViewTarget(Camera);
+    Mission.FollowRegiment(2, 1);
+    TestEqual(TEXT("Overview follows the ice dragon"), Mission.CameraRegiment(), uint64(2));
+    const FVector CameraBefore = Camera->GetActorLocation();
+    const FRotator RotationBefore = Camera->GetActorRotation();
+    constexpr float CameraStep = 1.f / 60.f;
+    Mission.TickCamera(CameraStep);
+    TestTrue(TEXT("Overview input leaves the follow camera ready for the current rendered pose"),
+        Camera->GetActorLocation().Equals(CameraBefore, .01));
+
     Session.Playback.AddTime(FRegimentBattlePlayback::StepSeconds * .5);
     Session.VisualFrame.Present(Session.VisualAlpha());
+    FRegimentFollowCamera ExpectedFollow;
+    ExpectedFollow.Frame(RotationBefore.Yaw, 1);
+    const auto& Preset = Mission.GetPreset();
+    const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field);
+    const auto ExpectedView = ExpectedFollow.Advance({CameraBefore, RotationBefore}, FVector(1550, 200, 1780),
+        CameraStep, Mission.Origin, Preset.Field, Hill);
+    Mission.PresentFollowCamera(CameraStep);
+    TestTrue(TEXT("One smooth follow step aims at the current rendered dragon, including flight clearance"),
+        Camera->GetActorLocation().Equals(ExpectedView.Location, .01) &&
+        Camera->GetActorRotation().Equals(ExpectedView.Rotation, .01));
     Check(TEXT("The icon moves between rendered frames without a metadata refresh"), 1, FVector(1150, 200, 1130));
     Check(TEXT("Ground marker shares the next render phase"), 3, FVector(450, 2000, 330));
 
     Session.Playback.SetPaused(true);
+    Session.Opening.Reset();
+    const auto Overlay = SNew(SRegimentFieldOverlay).Owner(Field);
+    const auto Window = SNew(SWindow);
+    const FIntRect Rect(0, 0, 1280, 720);
+    const auto Geometry = FGeometry::MakeRoot(FVector2D(1280, 720), FSlateLayoutTransform());
+    struct FMarkerAt
+    {
+        FVector2D Projection;
+        FVector2D Click;
+    };
+    const auto PaintIceMarker = [&]() -> TOptional<FMarkerAt>
+    {
+        const auto* Ice = Field->GetRegimentCards().FindByPredicate([](const auto& Card) { return Card.Id == 2; });
+        if (!Ice)
+            return {};
+        FMinimalViewInfo View;
+        Camera->GetCameraComponent()->GetCameraView(0.f, View);
+        FSceneViewProjectionData Projection;
+        Projection.ViewOrigin = View.Location;
+        Projection.ViewRotationMatrix = FInverseRotationMatrix(View.Rotation) * FMatrix(
+            FPlane(0, 0, 1, 0), FPlane(1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
+        Projection.SetViewRectangle(Rect);
+        FMinimalViewInfo::CalculateProjectionMatrixGivenViewRectangle(View, AspectRatio_MaintainXFOV, Rect, Projection);
+        const FMatrix ViewProjection = Projection.ComputeViewProjectionMatrix();
+        FVector2D Screen = FVector2D::ZeroVector;
+        FSlateWindowElementList Elements(Window);
+        Overlay->PaintRegimentMarkers(Geometry, Elements, 0, MakeArrayView(Ice, 1), 0,
+            Field->CanSelectBattleMarker(), [&](FVector Location, FVector2D& Point)
+        {
+            if (!FSceneView::ProjectWorldToScreen(Location, Rect, ViewProjection, Point))
+                return false;
+            Screen = Point;
+            return true;
+        });
+        if (Overlay->MarkerHits.Num() != 1)
+            return {};
+        return FMarkerAt{Screen, Overlay->MarkerHits[0].Bounds.GetCenter()};
+    };
+    const auto BeforePan = PaintIceMarker();
+    Camera->SetActorLocationAndRotation(FVector(-2800, 1750, 3200), FRotator(-25, -5, 0));
     if (!TestTrue(TEXT("Rebuild presentation without a new simulation tick"), Field->PresentFrame()))
         return false;
     Check(TEXT("Camera-only passes preserve a paused marker"), 4, FVector(550, 3000, 330));
+    const auto AfterPan = PaintIceMarker();
+    if (!TestTrue(TEXT("The dragon marker is drawn in both camera positions"), BeforePan && AfterPan))
+        return false;
+    const FVector2D ProjectionShift = AfterPan->Projection - BeforePan->Projection;
+    TestTrue(TEXT("The painted marker and its click bounds move with camera projection"),
+        ProjectionShift.Size() > 100. && (AfterPan->Click - BeforePan->Click).Equals(ProjectionShift, .01));
+    const auto ClickAt = [&](FVector2D Point)
+    {
+        return Overlay->OnMouseButtonDown(Geometry,
+            FPointerEvent(0, Point, Point, {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.f, {})).IsEventHandled();
+    };
+    TestFalse(TEXT("The old marker location no longer accepts a click"), ClickAt(BeforePan->Click));
+    TestTrue(TEXT("Clicking the moved marker selects it"), ClickAt(AfterPan->Click));
+    TestEqual(TEXT("The projected marker selected the ice dragon regiment"), Field->GetSelectedRegimentCard(), uint64(2));
     Session.Playback.SetPaused(false);
     if (!TestTrue(TEXT("Render a stopped tick"), NextTick()))
         return false;
@@ -11075,8 +11163,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
         return;
     }
-    if (Mission && (bSetupRequested || (!Mission->IsBattleReportOpen() && !IsChoosingOfficer() && !OfficerHudState.bActive &&
-        (!Session || !Session->IsScriptedPerf()) && Mission->TickCamera(DeltaSeconds))))
+    const bool bTickOverviewCamera = Mission && !Mission->IsBattleReportOpen() && !IsChoosingOfficer() &&
+        !OfficerHudState.bActive && (!Session || !Session->IsScriptedPerf());
+    if (Mission && (bSetupRequested || (bTickOverviewCamera && Mission->TickCamera(DeltaSeconds))))
     {
         if (auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
             Mass && Mass->GetEntityManager().IsProcessing())
@@ -11565,6 +11654,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         return;
     Session->VisualFrame.Present(Session->VisualAlpha());
     Session->PresentOfficerMotion(Session->VisualAlpha());
+    if (bTickOverviewCamera && !IsChoosingOfficer() && !OfficerHudState.bActive && !Mission->IsBattleReportOpen())
+        Mission->PresentFollowCamera(DeltaSeconds);
     if (Simulation.outcome == battle::BattleOutcome::Running && !Session->DragonBreaths.IsEmpty())
         Session->PresentDragonBreaths(*this, &Session->LastPresentationCamera);
     Session->PresentMagicRing();

@@ -15,7 +15,7 @@
 
 namespace
 {
-const FSlateRoundedBoxBrush Flag(FLinearColor(.018f, .024f, .022f, .92f), 4.f,
+const FSlateRoundedBoxBrush MarkerFlag(FLinearColor(.018f, .024f, .022f, .92f), 4.f,
     FLinearColor(.35f, .38f, .34f), 1.f);
 const FSlateRoundedBoxBrush SelectedFlag(FLinearColor(.019f, .031f, .051f, .97f), 5.f,
     FLinearColor(FColor::FromHex(TEXT("EAC483"))), 1.5f);
@@ -327,63 +327,19 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
             Stroke({Root + Normal * 4.0, Tip, Root - Normal * 4.0}, Tint, 1.8f);
         }
     }
-    const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
-    const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 12);
-    const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-    TArray<FBox2D, TInlineAllocator<12>> Used;
-    const uint64 Focus = Field ? Field->GetSelectedRegimentCard() : 0;
-    const bool bCanSelect = Field && Field->CanSelectBattleMarker();
-    const auto* Followed = Units.FindByPredicate([Focus](const auto& Card) { return Card.Id == Focus; });
-    for (int32 Index = Followed ? -1 : 0; Index < Units.Num(); ++Index)
+    auto Used = PaintRegimentMarkers(Geometry, Elements, Layer, Units, Field ? Field->GetSelectedRegimentCard() : 0,
+        Field && Field->CanSelectBattleMarker(), [Controller, Scale](FVector Location, FVector2D& Point)
     {
-        const auto& Card = Index < 0 ? *Followed : Units[Index];
-        if (Card.Living <= 0 || (Index >= 0 && Card.Id == Focus))
-            continue;
-        FVector2D Point;
-        if (!Controller->ProjectWorldLocationToScreen(Card.Location, Point, true))
-            continue;
+        if (!Controller->ProjectWorldLocationToScreen(Location, Point, true))
+            return false;
         Point *= Scale;
-        if (Point.X < 60 || Point.X > Size.X - 60 || Point.Y < 106 || Point.Y > Size.Y - 190)
-            continue;
-        const auto State = !Card.FlagState.IsEmpty() ? Card.FlagState
-            : Card.bDisordered ? LOCTEXT("FlagBroken", "Строй нарушен")
-            : Card.bContact ? LOCTEXT("FlagContact", "Контакт") : LOCTEXT("FlagReady", "В строю");
-        const bool bFocused = Card.Id == Focus;
-        const auto Symbol = bFocused || Card.bMagic ? Card.Name
-            : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
-        const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
-        const FVector2D TextSize = Measure->Measure(Symbol, Font);
-        const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;
-        const FVector2D FlagSize(FMath::Max(TextSize.X, DetailSize.X) + 16, TextSize.Y + DetailSize.Y + (bFocused ? 11 : 8));
-        const FVector2D At(FMath::Clamp(Point.X - FlagSize.X * .5, 3.0, FMath::Max(3.0, Size.X - FlagSize.X - 3.0)),
-            Point.Y - FlagSize.Y - 12);
-        const FBox2D Bounds(At - FVector2D(3, 3), At + FlagSize + FVector2D(3, 3));
-        if (Used.ContainsByPredicate([&Bounds](const auto& Other) { return Other.Intersect(Bounds); }))
-            continue;
-        Used.Add(Bounds);
-        if (bCanSelect)
-            MarkerHits.Add({Card.Id, Bounds});
-        const FLinearColor Tint = bFocused ? FLinearColor(FColor::FromHex(TEXT("EEF4FF"))) :
-            Card.bDisordered ? FLinearColor(FColor::FromHex(TEXT("FFAF92"))) :
-            Card.bContact ? FLinearColor(FColor::FromHex(TEXT("F4D49A"))) :
-            FLinearColor(FColor::FromHex(TEXT("84CDFA")));
-        FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
-            TArray<FVector2D>{At + FVector2D(4, FlagSize.Y), At + FVector2D(4, FlagSize.Y + 12)},
-            ESlateDrawEffect::None, Tint, true, 1.f);
-        const auto& Brush = bFocused ? SelectedFlag : Flag;
-        FSlateDrawElement::MakeBox(Elements, Layer + 2, Geometry.ToPaintGeometry(FlagSize, FSlateLayoutTransform(At)),
-            &Brush, ESlateDrawEffect::None, Brush.GetTint(FWidgetStyle()));
-        FSlateDrawElement::MakeText(Elements, Layer + 3,
-            Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(At + FVector2D(8, 4))),
-            Symbol, Font, ESlateDrawEffect::None, Tint);
-        if (bFocused)
-            FSlateDrawElement::MakeText(Elements, Layer + 3,
-                Geometry.ToPaintGeometry(DetailSize, FSlateLayoutTransform(At + FVector2D(8, 6 + TextSize.Y))),
-                Detail, StatusFont, ESlateDrawEffect::None, FLinearColor(FColor::FromHex(TEXT("BCD1E8"))));
-    }
+        return true;
+    });
     if (SpellStatuses.IsEmpty())
         return Layer + 3;
 
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
+    const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
     constexpr double Top = 78.0;
     const double Bottom = Size.Y - (Field->OfficerCommandsOpen() ? 230.0 :
         Field->GetOfficerControlState().bActive ? 98.0 : 66.0);
@@ -428,6 +384,67 @@ int32 SRegimentFieldOverlay::OnPaint(const FPaintArgs&, const FGeometry& Geometr
         }
     }
     return Layer + 5;
+}
+
+TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers(
+    const FGeometry& Geometry, FSlateWindowElementList& Elements,
+    int32 Layer, TConstArrayView<FRegimentFieldCard> Units, uint64 Focus, bool bCanSelect,
+    TFunctionRef<bool(FVector, FVector2D&)> Project) const
+{
+    MarkerHits.Reset();
+    const FVector2D Size = Geometry.GetLocalSize();
+    const auto Font = FCoreStyle::GetDefaultFontStyle("Bold", 13);
+    const auto StatusFont = FCoreStyle::GetDefaultFontStyle("Regular", 12);
+    const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+    TArray<FBox2D, TInlineAllocator<12>> Used;
+    const auto* Followed = Units.FindByPredicate([Focus](const auto& Card) { return Card.Id == Focus; });
+    for (int32 Index = Followed ? -1 : 0; Index < Units.Num(); ++Index)
+    {
+        const auto& Card = Index < 0 ? *Followed : Units[Index];
+        if (Card.Living <= 0 || (Index >= 0 && Card.Id == Focus))
+            continue;
+        FVector2D Point;
+        if (!Project(Card.Location, Point))
+            continue;
+        if (Point.X < 60 || Point.X > Size.X - 60 || Point.Y < 106 || Point.Y > Size.Y - 190)
+            continue;
+        const auto State = !Card.FlagState.IsEmpty() ? Card.FlagState
+            : Card.bDisordered ? LOCTEXT("FlagBroken", "Строй нарушен")
+            : Card.bContact ? LOCTEXT("FlagContact", "Контакт") : LOCTEXT("FlagReady", "В строю");
+        const bool bFocused = Card.Id == Focus;
+        const auto Symbol = bFocused || Card.bMagic ? Card.Name
+            : FText::Format(LOCTEXT("FlagRegiment", "{0} · {1}"), Card.Id, State);
+        const FText Detail = !Card.Activity.IsEmpty() ? Card.Activity : State;
+        const FVector2D TextSize = Measure->Measure(Symbol, Font);
+        const FVector2D DetailSize = bFocused ? Measure->Measure(Detail, StatusFont) : FVector2D::ZeroVector;
+        const FVector2D FlagSize(FMath::Max(TextSize.X, DetailSize.X) + 16, TextSize.Y + DetailSize.Y + (bFocused ? 11 : 8));
+        const FVector2D At(FMath::Clamp(Point.X - FlagSize.X * .5, 3.0, FMath::Max(3.0, Size.X - FlagSize.X - 3.0)),
+            Point.Y - FlagSize.Y - 12);
+        const FBox2D Bounds(At - FVector2D(3, 3), At + FlagSize + FVector2D(3, 3));
+        if (Used.ContainsByPredicate([&Bounds](const auto& Other) { return Other.Intersect(Bounds); }))
+            continue;
+        Used.Add(Bounds);
+        if (bCanSelect)
+            MarkerHits.Add({Card.Id, Bounds});
+        const FLinearColor Tint = bFocused ? FLinearColor(FColor::FromHex(TEXT("EEF4FF"))) :
+            Card.bDisordered ? FLinearColor(FColor::FromHex(TEXT("FFAF92"))) :
+            Card.bContact ? FLinearColor(FColor::FromHex(TEXT("F4D49A"))) :
+            FLinearColor(FColor::FromHex(TEXT("84CDFA")));
+        FSlateDrawElement::MakeLines(Elements, Layer + 2, Geometry.ToPaintGeometry(),
+            TArray<FVector2D>{At + FVector2D(4, FlagSize.Y), At + FVector2D(4, FlagSize.Y + 12)},
+            ESlateDrawEffect::None, Tint, true, 1.f);
+        const auto& Brush = bFocused ? SelectedFlag : MarkerFlag;
+        FSlateDrawElement::MakeBox(Elements, Layer + 2, Geometry.ToPaintGeometry(FlagSize, FSlateLayoutTransform(At)),
+            &Brush, ESlateDrawEffect::None, Brush.GetTint(FWidgetStyle()));
+        FSlateDrawElement::MakeText(Elements, Layer + 3,
+            Geometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(At + FVector2D(8, 4))),
+            Symbol, Font, ESlateDrawEffect::None, Tint);
+        if (bFocused)
+            FSlateDrawElement::MakeText(Elements, Layer + 3,
+                Geometry.ToPaintGeometry(DetailSize, FSlateLayoutTransform(At + FVector2D(8, 6 + TextSize.Y))),
+                Detail, StatusFont, ESlateDrawEffect::None, FLinearColor(FColor::FromHex(TEXT("BCD1E8"))));
+    }
+    return Used;
 }
 
 #undef LOCTEXT_NAMESPACE
