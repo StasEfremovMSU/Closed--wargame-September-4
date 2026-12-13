@@ -490,6 +490,24 @@ struct FHitVisual
     FVector LeanAxis;
 };
 
+struct FDragonHitVisual
+{
+    static constexpr double ImpactTicks = 2.;
+    static constexpr double RecoveryTicks = 13.;
+
+    uint64 Tick;
+    FVector Start;
+    FVector Impulse;
+
+    FVector At(uint64 SampleTick, double ExtraTicks = 0.) const
+    {
+        const double Age = double(SampleTick) - double(Tick) + ExtraTicks;
+        const double Impact = FMath::SmoothStep(0., ImpactTicks, Age);
+        const double Recovery = 1. - FMath::SmoothStep(ImpactTicks, RecoveryTicks, Age);
+        return FMath::Lerp(Start, Impulse, Impact) * Recovery;
+    }
+};
+
 struct FDeathVisual
 {
     uint64 Tick;
@@ -603,6 +621,7 @@ struct FUnitView : FFigureComponents
     TOptional<FVector> BreathMouth;
     int32 BreathRoot = INDEX_NONE;
     TOptional<FHitVisual> Hit;
+    TOptional<FDragonHitVisual> DragonHit;
     TOptional<FDeathVisual> Death;
 
     void ReleaseRichFigure()
@@ -2524,6 +2543,7 @@ struct FRegimentBattleSession
     FVector ReleasedSlingGrip = FVector::ZeroVector;
     FVector LastMassOrigin = FVector::ZeroVector;
     double PostBattleTicks = 0.0;
+    uint64 LastDragonHitTick = 0;
 
     void QueueCommand(const battle::Command& Command)
     {
@@ -2985,6 +3005,11 @@ struct FRegimentBattleSession
         Motion.Walk = View && View->bIdleWalking ? 1. - Motion.Flight : 0.;
         if (bDragon)
         {
+            if (Unit.alive && View && View->DragonHit)
+            {
+                const FQuat Facing(FVector::UpVector, FMath::DegreesToRadians(View->Facing));
+                Motion.HitRecoil = Facing.UnrotateVector(View->DragonHit->At(Simulation.tick, FMath::FloorToDouble(PostBattleTicks)));
+            }
             if (const auto* Regiment = battle::FindRegiment(Simulation, Unit.regiment); Regiment && Regiment->flight_capable)
                 Motion.Climb = FMath::Clamp((battle::FlightHeight(Regiment->flight_altitude) - Height) * 4., -1., 1.);
             if (const auto* Cast = AnimatedWindup(Unit.id))
@@ -3896,6 +3921,8 @@ struct FRegimentBattleSession
                 const FVector Axis = FVector::CrossProduct(FVector::UpVector, Away);
                 if (Event.kind == battle::EventKind::Died)
                 {
+                    if (View)
+                        View->DragonHit.Reset();
                     const FDeathVisual Death{Event.tick, Axis, GroundLocation, GroundNormal, bElevated};
                     const auto Cast = std::ranges::find(Simulation.magic_casts, Event.source, &battle::MagicCastState::caster);
                     // The lethal spell records the casualty before SpellResolved adds its visual pulse.
@@ -3920,7 +3947,20 @@ struct FRegimentBattleSession
                     }
                 }
                 else if (View)
+                {
                     View->Hit = FHitVisual{ Event.tick, Axis };
+                    if (!bParried && Target->alive)
+                        if (const auto Creature = FantasyCreature(*Target);
+                            Creature && *Creature != ERegimentFantasyCreature::OrcSiegeLizard)
+                        {
+                            // Start each impact from the current recoil. A volley can redirect the pose,
+                            // while its strength stays bounded by one hit.
+                            const FVector Start = View->DragonHit ? View->DragonHit->At(Event.tick) : FVector::ZeroVector;
+                            const double Strength = FMath::Lerp(.6, 1., FMath::Clamp(double(Event.amount) / 10., 0., 1.));
+                            View->DragonHit = FDragonHitVisual{Event.tick, Start, Away.GetSafeNormal2D() * Strength};
+                            LastDragonHitTick = Event.tick;
+                        }
+                }
                 if (!View)
                     continue;
                 if (!bParried && MeleeSmoke && Source && !Source->archer)
@@ -5802,6 +5842,131 @@ bool FRegimentFlamingArrowsTest::RunTest(const FString&)
     Session.PresentArrows(*Arrows, nullptr);
     TestTrue(TEXT("Battle end clears flights and both fire layers"),
         Session.Arrows.IsEmpty() && Core->GetInstanceCount() == 0 && Edges->GetInstanceCount() == 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonHitReactionTest, "RegimentBattle.Presentation.DragonHitReaction",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonHitReactionTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Presentation world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+    using Altitude = battle::FlightAltitude;
+    using Event = battle::EventKind;
+    constexpr Part Parts[]{Part::Body, Part::Neck, Part::Head, Part::LeftWing, Part::RightWing};
+
+    for (const auto Species : {Creature::FireDragon, Creature::IceDragon})
+    for (const auto Height : {Altitude::Ground, Altitude::Low, Altitude::High})
+    {
+        FRegimentBattleSession Session({}, false, {}, battle::MarchTerrain::OpenField);
+        Session.EraId = TEXT("magical_medieval");
+        Session.DragonProfiles[0] = Species;
+        auto& Sim = Session.Simulation;
+        Sim.tick = 100;
+        auto& Group = Sim.regiments.emplace_back();
+        Group.id = {1};
+        Group.flight_capable = true;
+        Group.flight_altitude = Height;
+        Group.units = {{1}, {2}};
+        Sim.units.resize(3);
+        for (int32 Index = 0; Index < 3; ++Index)
+            Sim.units[Index].id = {uint64(Index + 1)};
+        auto& Dragon = Sim.units[0];
+        auto& Control = Sim.units[1];
+        auto& Attacker = Sim.units[2];
+        for (auto* Unit : {&Dragon, &Control})
+        {
+            Unit->regiment = {1};
+            Unit->monster_kind = battle::MonsterKind::Dragon;
+            Unit->ranged_weapon = battle::RangedWeapon::Arcane;
+            Unit->ranged_attack = battle::WeaponSpec{};
+            Unit->pose.position.z = battle::FlightHeight(Height);
+            Session.Units.FindOrAdd(Unit->id.value).IdlePhase = 0.;
+        }
+        Attacker.pose.position.y = -4.f;
+        uint64 NextEvent = 1;
+        const auto Dispatch = [&](Event Kind, float Damage)
+        {
+            Sim.events = {{.id = {NextEvent++}, .tick = Sim.tick, .kind = Kind, .source = {3}, .target = {1},
+                .amount = Damage, .hit = Kind == Event::Hit, .projectile = Height != Altitude::Ground}};
+            Session.RecordCombatEvents(*World, FVector::ZeroVector, FVector::ZeroVector, false);
+        };
+        const auto Motion = [&](const battle::UnitState& Unit)
+        {
+            return Session.CreatureMotionAt(Unit, Species, Session.Units.Find(Unit.id.value), nullptr, Session.GetDisplayTick());
+        };
+        const auto Pose = [&](const battle::UnitState& Unit, Part Section)
+        {
+            return RegimentCreaturePartPose(Species, Section, Motion(Unit));
+        };
+        const auto AtRest = [&]()
+        {
+            for (const auto Section : Parts)
+                if (!Pose(Dragon, Section).Equals(Pose(Control, Section), .001))
+                    return false;
+            return true;
+        };
+        for (const auto Kind : {Event::Miss, Event::Parried, Event::Hit})
+        {
+            Dispatch(Kind, 0.f);
+            Sim.tick += 3;
+            TestTrue(TEXT("A miss, parry or zero damage leaves the matched pose"), AtRest());
+        }
+        Dispatch(Event::Hit, 7.f);
+        TestTrue(TEXT("The impact starts without a pose jump"), AtRest());
+        Sim.tick += 3;
+        for (const auto Section : Parts)
+        {
+            const auto Active = Pose(Dragon, Section);
+            const auto Rest = Pose(Control, Section);
+            const double Angle = FMath::RadiansToDegrees(Active.GetRotation().AngularDistance(Rest.GetRotation()));
+            const double Shift = FVector::Dist(Active.GetLocation(), Rest.GetLocation());
+            TestTrue(TEXT("Body, neck, head and both wings visibly react within 150 ms"), Angle > 1. || Shift > 2.);
+            TestTrue(TEXT("The reaction stays within a local pose"), Angle < 35. && Shift < 150.);
+        }
+        const auto HeadShift = [&](const battle::UnitState& Unit)
+        {
+            return Pose(Unit, Part::Head).TransformPosition(FVector(300, 0, 460));
+        };
+        TestTrue(TEXT("Head recoils away from a flank hit"), HeadShift(Dragon).Y > HeadShift(Control).Y + 4.);
+        TestTrue(TEXT("Left and right outer wing membranes follow their roots"),
+            Pose(Dragon, Part::LeftWingTip).Equals(Pose(Dragon, Part::LeftWing)) &&
+            Pose(Dragon, Part::RightWingTip).Equals(Pose(Dragon, Part::RightWing)));
+
+        const auto BeforeRepeat = Pose(Dragon, Part::Head);
+        Attacker.pose.position.y = 4.f;
+        Dispatch(Event::Hit, 7.f);
+        TestTrue(TEXT("A repeat impact starts from the current reaction"), Pose(Dragon, Part::Head).Equals(BeforeRepeat, .001));
+        Sim.tick += 3;
+        TestTrue(TEXT("A hit from the other flank reverses the response"), HeadShift(Dragon).Y < HeadShift(Control).Y - 4.);
+        Sim.tick += 18;
+        TestTrue(TEXT("Recovery fully restores the matched flight or idle pose"), AtRest());
+
+        Dispatch(Event::Hit, 7.f);
+        Sim.outcome = battle::BattleOutcome::Victory;
+        Session.PostBattleTicks = 3.;
+        TestFalse(TEXT("The reaction can reach its peak after the final battle step"), AtRest());
+        Session.PostBattleTicks = 18.;
+        TestTrue(TEXT("The reaction returns to rest after the final battle step"), AtRest());
+        Session.PostBattleTicks = 0.;
+        Sim.outcome = battle::BattleOutcome::Running;
+
+        Dispatch(Event::Hit, 7.f);
+        Sim.tick += 3;
+        Dragon.alive = false;
+        TestTrue(TEXT("Death suppresses the nonlethal reaction"), AtRest());
+        Dragon.alive = true;
+        Sim.events.clear();
+        Session.Units.Reset();
+        Session.Units.FindOrAdd(1).IdlePhase = 0.;
+        Session.Units.FindOrAdd(2).IdlePhase = 0.;
+        TestTrue(TEXT("Reset clears the prior life’s hit reaction"), AtRest());
+    }
     return !HasAnyErrors();
 }
 
@@ -11752,11 +11917,14 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         return;
     }
     const bool bBattleEnded = Simulation.outcome != battle::BattleOutcome::Running;
+    const bool bRecoveringDragon = bBattleEnded && Session->LastDragonHitTick &&
+        double(Simulation.tick) - double(Session->LastDragonHitTick) + FMath::FloorToDouble(Session->PostBattleTicks) <
+            FDragonHitVisual::RecoveryTicks;
     const bool bLingeringEffects = bBattleEnded &&
         (Session->Smoke.HasActivePuffs(Simulation.tick, Session->PostBattleTicks) || Session->Smoke.HasVisiblePuffs() ||
             !Session->MagicPulses.IsEmpty() || !Session->GraveHarvests.IsEmpty() || !Session->MagicRingCues.IsEmpty());
     if (bBattleEnded && (Session->HasFallen() || !GetBattleNotices().IsEmpty() || bLingeringEffects ||
-        !Session->DragonBreaths.IsEmpty()) && !IsBattlePaused())
+        !Session->DragonBreaths.IsEmpty() || bRecoveringDragon) && !IsBattlePaused())
     {
         const auto Speed = GetBattleSpeed();
         const double Rate = Speed == ERegimentBattleSpeed::Half ? 0.5 : Speed == ERegimentBattleSpeed::Double ? 2.0 : 1.0;
@@ -11775,7 +11943,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         // Finish figure animations tied to impacts even after the battle ends.
         const bool bBreathPoseFrame = !Session->DragonBreaths.IsEmpty() &&
             uint64(PreviousTicks) != uint64(Session->PostBattleTicks);
-        const bool bResampleFigures = bSpellPoseFrame || bBreathPoseFrame || Session->HasDemonDeathsReady();
+        const bool bHitPoseFrame = bRecoveringDragon && uint64(PreviousTicks) != uint64(Session->PostBattleTicks);
+        const bool bResampleFigures = bSpellPoseFrame || bBreathPoseFrame || bHitPoseFrame || Session->HasDemonDeathsReady();
         if (bResampleFigures)
         {
             if (!PresentFrame())

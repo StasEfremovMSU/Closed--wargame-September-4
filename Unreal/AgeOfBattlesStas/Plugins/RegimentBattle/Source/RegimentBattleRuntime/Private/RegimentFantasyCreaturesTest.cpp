@@ -257,6 +257,58 @@ bool FRegimentDragonFlightPoseTest::RunTest(const FString& Parameters)
             RegimentCreaturePartPose(C::FireDragon, Part::RightForeleg, Ground).TransformPosition(Claw)) < 3.);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonHitRigTest, "RegimentBattle.Presentation.DragonHitRig",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonHitRigTest::RunTest(const FString&)
+{
+    using Creature = ERegimentFantasyCreature;
+    using Part = ERegimentCreaturePart;
+    for (const auto Species : {Creature::FireDragon, Creature::IceDragon})
+    {
+        FRegimentCreatureMotion Ground{.Phase = 1.5, .Walk = .5};
+        const auto PartPose = [&](Part Section, const FRegimentCreatureMotion& Motion)
+        {
+            return RegimentCreaturePartPose(Species, Section, Motion);
+        };
+        auto Hit = Ground;
+        Hit.HitRecoil = FVector(-.65, .65, 0.);
+        const bool bFire = Species == Creature::FireDragon;
+        for (const double Side : {-1., 1.})
+        {
+            const auto Foreleg = Side < 0. ? Part::LeftForeleg : Part::RightForeleg;
+            const FVector Claw = bFire ? FVector(138, Side * 92, 16) : FVector(186, Side * 94, 0);
+            const FVector Hip(108, Side * 52, 236);
+            const FVector HipInBody = PartPose(Part::Body, Ground).InverseTransformPosition(
+                PartPose(Foreleg, Ground).TransformPosition(Hip));
+            TestTrue(TEXT("A reacting dragon keeps its grounded claw on the authored stride path"),
+                PartPose(Foreleg, Hit).TransformPosition(Claw).Equals(PartPose(Foreleg, Ground).TransformPosition(Claw), .1));
+            TestTrue(TEXT("The reacting shoulder stays attached to the leg at the hip"),
+                PartPose(Foreleg, Hit).TransformPosition(Hip).Equals(PartPose(Part::Body, Hit).TransformPosition(HipInBody), .1));
+            Hit.Climb = -1.;
+            Hit.Flight = .3399;
+            const auto Braced = PartPose(Foreleg, Hit);
+            Hit.Flight = .3401;
+            const auto Airborne = PartPose(Foreleg, Hit);
+            TestTrue(TEXT("The landing claw rotates continuously under recoil"),
+                FMath::RadiansToDegrees(Braced.GetRotation().AngularDistance(Airborne.GetRotation())) < .15);
+            Hit.Climb = Hit.Flight = 0.;
+        }
+        Hit.ShotAge = .32;
+        const auto Jaw = PartPose(Part::Jaw, Hit);
+        TestTrue(TEXT("A damage reaction leaves an outgoing breath attached to the posed jaw"),
+            RegimentCreatureLaunchAt(Species, Hit).Equals(Jaw.TransformPosition(RegimentFantasyCreatureMuzzle(Species)), .01));
+        TestTrue(TEXT("A dragon can still open its mouth while releasing breath during a hit"),
+            FMath::RadiansToDegrees(Jaw.GetRotation().AngularDistance(PartPose(Part::Head, Hit).GetRotation())) > 20.);
+        Hit.ShotAge = -1.;
+        const FVector BeforeStrike = RegimentCreatureLaunchAt(Species, Hit);
+        Hit.StrikePhase = .5;
+        TestTrue(TEXT("A dragon can still lunge while reacting to damage"),
+            RegimentCreatureLaunchAt(Species, Hit).X > BeforeStrike.X + 10.);
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCinderCrownAuthoredPoseTest, "RegimentBattle.Presentation.CinderCrownAuthoredPose",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

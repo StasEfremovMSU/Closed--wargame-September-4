@@ -28,6 +28,7 @@ struct FRegimentCreatureMotion
     double Climb = 0.; // Signed altitude change intent near takeoff and landing.
     double SpellWindup = 0.;
     double HighFlight = 0.; // Altitude blend from low to high cruise.
+    FVector HitRecoil = FVector::ZeroVector; // Local direction away from damage, weighted by the reaction envelope.
 };
 
 FRegimentAncientFigure RegimentCreatureSection(ERegimentFantasyCreature Creature, ERegimentCreaturePart Part);
