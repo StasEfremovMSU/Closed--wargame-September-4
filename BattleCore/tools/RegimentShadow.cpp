@@ -395,7 +395,11 @@ json Serialize(const CommandLevelAudit &level) {
         {"shadow_overrides", level.shadow_overrides}, {"shadow_rejected_evaluations", level.shadow_rejected_evaluations},
         {"shadow_evaluation_ns", level.shadow_evaluation_ns}, {"wings_eligible", level.wings_eligible},
         {"wings_no_alternative", level.wings_no_alternative}, {"wings_committed", level.wings_committed},
-        {"wings_player_protected", level.wings_player_protected}
+        {"wings_player_protected", level.wings_player_protected},
+        {"shadow_wings_eligible", level.shadow_wings_eligible},
+        {"shadow_wings_no_alternative", level.shadow_wings_no_alternative},
+        {"shadow_wings_committed", level.shadow_wings_committed},
+        {"shadow_wings_player_protected", level.shadow_wings_player_protected}
     };
 }
 
