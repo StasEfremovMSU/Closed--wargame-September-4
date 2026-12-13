@@ -1,6 +1,7 @@
 """Independently verify and summarize a completed BattleCore campaign holdout."""
 
 import argparse
+from collections import defaultdict
 import json
 from math import isclose, isfinite
 from pathlib import Path
@@ -8,11 +9,10 @@ import sys
 
 import numpy as np
 
-from train_campaign import Dataset, OBJECTIVES, evaluate, summarize
+from train_campaign import Dataset, FieldDataset, MISSIONS, OBJECTIVES, evaluate, summarize
 from train_regiment import write_json
 
 
-MISSIONS = ("attack", "defend", "support", "withdraw", "reserve")
 FLOAT_TOLERANCE = 1e-12
 NORMAL_95 = 1.959963984540054
 
@@ -119,7 +119,7 @@ def compare_metrics(reported, recomputed):
     }
 
 
-def paired_measurements(reference, selected):
+def paired_measurements(reference, selected, battle_starts=None):
     keys = ("d_gain", "task_score_delta", "combat_effect_delta",
             "enemy_alive_reduction", "own_survival_gain")
     deltas = np.asarray([
@@ -130,6 +130,11 @@ def paired_measurements(reference, selected):
          candidate.own_alive - baseline.own_alive)
         for baseline, candidate in zip(reference, selected, strict=True)
     ], dtype=np.float64)
+    if battle_starts is not None:
+        by_battle = defaultdict(list)
+        for start, delta in zip(battle_starts, deltas, strict=True):
+            by_battle[start].append(delta)
+        deltas = np.asarray([np.mean(group, axis=0) for group in by_battle.values()])
     means = deltas.mean(axis=0)
     count = len(deltas)
     intervals = [None] * len(keys)
@@ -140,20 +145,21 @@ def paired_measurements(reference, selected):
             for key, value, interval in zip(keys, means, intervals)}
 
 
-def summarize_group(indices, choices):
+def summarize_group(indices, choices, episodes=None):
     if not indices:
         return {"count": 0, "models": {}, "paired_vs_fsm": {}, "paired_vs_a": {}}
     grouped = {name: [trials[index] for index in indices] for name, trials in choices.items()}
     fsm = grouped["FSM"]
     model_a = grouped["A"]
+    starts = [episodes[index].start_id for index in indices] if episodes is not None else None
     return {
         "count": len(indices),
         "models": {
             name: summarize(list(zip(fsm, trials)), OBJECTIVES.index(name) if name != "FSM" else 3)
             for name, trials in grouped.items()
         },
-        "paired_vs_fsm": {name: paired_measurements(fsm, grouped[name]) for name in OBJECTIVES},
-        "paired_vs_a": {name: paired_measurements(model_a, grouped[name]) for name in "BCD"},
+        "paired_vs_fsm": {name: paired_measurements(fsm, grouped[name], starts) for name in OBJECTIVES},
+        "paired_vs_a": {name: paired_measurements(model_a, grouped[name], starts) for name in "BCD"},
     }
 
 
@@ -162,11 +168,14 @@ def verify(data, run, continuation_start):
     if report["status"] != "complete":
         raise ValueError("report.json must describe a complete campaign run")
 
-    dataset = Dataset(data)
+    field = "provenance" in report
+    dataset = FieldDataset(data, report["provenance"]["role"]) if field else Dataset(data)
     dataset.refresh()
+    if field and report["provenance"] != dataset.provenance:
+        raise ValueError("field data provenance differs from the completed report")
     if len(dataset.shards) != report["shards"]:
         raise ValueError(f"data has {len(dataset.shards)} shards, report consumed {report['shards']}")
-    for split in ("train", "test"):
+    for split in (("train", "val", "test") if field else ("train", "test")):
         if len(dataset.splits[split]) != report["episodes"][split]:
             raise ValueError(f"data's {split} episode count differs from the completed report")
     # For holdout replay all consumed shards supply test rows. The trainer freezes validation
@@ -197,36 +206,52 @@ def verify(data, run, continuation_start):
         except (ValueError, KeyError, TypeError) as error:
             raise ValueError(f"{objective}.json / model {objective} in report.json: {error}") from error
 
-    initial, continuation = [], []
-    individual_batches = {}
-    for shard, indices in shard_indices.items():
-        if int(shard) < continuation_start:
-            initial.extend(indices)
-        else:
-            continuation.extend(indices)
-            individual_batches[shard] = summarize_group(indices, choices)
+    def summarize_indices(indices):
+        return summarize_group(indices, choices, episodes if field else None)
 
-    return {
-        "schema_version": 1,
+    assessment = {
+        "schema_version": 2 if field else 1,
         "verified": all(check["matches_within_tolerance"] for check in comparisons.values()),
         "comparison_float_tolerance": {"absolute": FLOAT_TOLERANCE, "relative": FLOAT_TOLERANCE},
         "report_comparison": comparisons,
         "reported_action_scope": "overall and per-mission action counts",
         "confidence_interval": {
-            "level": .95, "method": "paired normal approximation over test episodes",
+            "level": .95, "method": ("paired normal approximation over battle means" if field
+                                      else "paired normal approximation over test episodes"),
             "undefined_for_fewer_than": 2,
         },
         "scored_split": "test",
-        "shards": sorted(dataset.shards, key=lambda name: (int(Path(name).stem), name)),
-        "overall": summarize_group(range(len(episodes)), choices),
-        "missions": {name: summarize_group(indices, choices) for name, indices in mission_indices.items()},
-        "label_batches": {
-            "continuation_start": continuation_start,
-            "initial": summarize_group(initial, choices),
-            "continuation": summarize_group(continuation, choices),
-            "continuation_shards": individual_batches,
-        },
+        "overall": summarize_indices(range(len(episodes))),
+        "missions": {name: summarize_indices(indices) for name, indices in mission_indices.items()},
     }
+    if field:
+        assessment["provenance"] = dataset.provenance
+        assessment["shards"] = sorted(dataset.shards)
+        sources = defaultdict(list)
+        continuations = defaultdict(list)
+        for index, episode in enumerate(episodes):
+            sources[episode.source].append(index)
+            continuations[episode.continuation].append(index)
+        assessment["sources"] = {name: summarize_indices(indices) for name, indices in sorted(sources.items())}
+        assessment["continuations"] = {name: summarize_indices(indices)
+                                       for name, indices in sorted(continuations.items())}
+    else:
+        initial, continuation = [], []
+        individual_batches = {}
+        for shard, indices in shard_indices.items():
+            if int(shard) < continuation_start:
+                initial.extend(indices)
+            else:
+                continuation.extend(indices)
+                individual_batches[shard] = summarize_indices(indices)
+        assessment["shards"] = sorted(dataset.shards, key=lambda name: (int(Path(name).stem), name))
+        assessment["label_batches"] = {
+            "continuation_start": continuation_start,
+            "initial": summarize_indices(initial),
+            "continuation": summarize_indices(continuation),
+            "continuation_shards": individual_batches,
+        }
+    return assessment
 
 
 def main():
@@ -243,8 +268,9 @@ def main():
         protected = [args.run / name for name in ("report.json", *(f"{name}.json" for name in OBJECTIVES))]
         if args.out.resolve() in {file.resolve() for file in protected}:
             raise ValueError("--out must be distinct from the report and exported models")
-        if args.out.resolve().parent == args.data.resolve() and args.out.suffix.lower() == ".csv":
-            raise ValueError("--out must not overwrite CSV data")
+        if args.out.resolve().is_relative_to(args.data.resolve()) and (
+                args.out.suffix.lower() == ".csv" or args.out.name == "manifest.jsonl"):
+            raise ValueError("--out must not overwrite campaign data")
         assessment = verify(args.data, args.run, args.continuation_start)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         write_json(args.out, assessment)

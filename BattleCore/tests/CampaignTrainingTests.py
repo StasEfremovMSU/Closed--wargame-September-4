@@ -36,6 +36,24 @@ def write_shard(path, rows=None, feature=2):
         writer.writerows(rows)
 
 
+def write_field(path, starts, continuation="fsm"):
+    path.mkdir()
+    rows, entries = [], []
+    for episode, (start, split, panic) in enumerate(starts):
+        trial = (0, 7, 7, 0, "defend", .8, .2, .4, .3, .5, .6, .1, .4, .7, 2)
+        rows.extend(((split, episode, "fsm", 1, *trial), (split, episode, "hold", 0, *trial)))
+        entries.append({
+            "schema_version": 1, "episode": episode, "split": split, "source": "generated_field",
+            "scenario": "assault-defended-post", "scenario_seed": start, "start_id": f"field-v1/{start}",
+            "role": "regiment", "assignment": "defend", "intervention": "regiment_execution_order",
+            "actor_node": 1, "decision_tick": 40, "horizon_ticks": 200,
+            "continuation": continuation, "eligible": True, "panic": panic, "player_controlled": False,
+            "branches": {"fsm": {"task_success": False}, "hold": {"task_success": True}},
+        })
+    write_shard(path / "trials.csv", rows)
+    (path / "manifest.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+
 class CampaignTrainingTests(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(train_campaign, "campaign trainer is missing")
@@ -115,6 +133,45 @@ class CampaignTrainingTests(unittest.TestCase):
         report = json.loads((run / "report.json").read_text(encoding="utf-8"))
         self.assertEqual((report["budget_seconds"], report["horizon_seconds"], report["max_switches"]),
                          (3600, 600, 30))
+
+    def test_field_dry_run_counts_all_validation_and_excludes_panicked_forks(self):
+        data, run = self.directory / "field", self.directory / "run"
+        data.mkdir()
+        write_field(data / "initial", [(0, "train", False), (1, "val", False),
+                                      (2, "test", False), (3, "train", True)])
+        write_field(data / "later", [(n, "val", False) for n in range(10, 211)], "policy/a")
+        self.assertEqual(train_campaign.main(["--data", str(data), "--run", str(run),
+                                             "--field", "--dry-run"]), 0)
+        report = json.loads((run / "report.json").read_text())
+        self.assertEqual(report["status"], "dry_run")
+        self.assertEqual(report["episodes"], {"train": 1, "val": 202, "test": 1})
+        self.assertEqual(set(report["provenance"]["shards"]), {"initial", "later"})
+        self.assertEqual(list(run.iterdir()), [run / "report.json"])
+
+    def test_cannot_reuse_a_battle_in_test_with_a_different_continuation(self):
+        data = self.directory / "field"
+        data.mkdir()
+        write_field(data / "input1", [(7, "train", False)])
+        write_field(data / "input2", [(7, "test", False)], "policy/a")
+        errors = StringIO()
+        with redirect_stderr(errors):
+            status = train_campaign.main(["--data", str(data), "--run", str(self.directory / "run"),
+                                          "--field", "--dry-run"])
+        self.assertEqual(status, 1)
+        self.assertIn("multiple splits", errors.getvalue())
+
+    def test_field_scores_task_success_from_branch_and_keeps_continuations_separate(self):
+        data = self.directory / "field"
+        write_field(data, [(0, "test", False)])
+        dataset = getattr(train_campaign, "FieldDataset", None)
+        self.assertIsNotNone(dataset, "field ingestion is missing")
+        dataset = dataset(data, "regiment")
+        dataset.refresh()
+        metrics = train_campaign.evaluate(dataset.splits["test"], [0., 1.], "C")
+        self.assertEqual(metrics["task_success_rate"], 1.)
+        self.assertEqual(metrics["baseline_task_success_rate"], 0.)
+        self.assertEqual(metrics["continuations"]["fsm"]["missions"]["defend"]["task_success_rate"], 1.)
+        self.assertNotIn("fully_scored_rate", metrics)
 
 
 if __name__ == "__main__":

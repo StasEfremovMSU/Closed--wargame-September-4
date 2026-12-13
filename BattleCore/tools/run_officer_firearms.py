@@ -18,6 +18,7 @@ BUILD = OUT / "build/ue-msvc"
 CONTENT = CORE.parent / "Unreal/AgeOfBattlesStas/Content/Battle"
 ERAS = {"great_northern_war", "napoleonic"}
 MODEL = "FirearmsV3.bmlp"
+NAPOLEONIC_MODEL = "NapoleonicV3.bmlp"
 FIT = CORE / "tools/train_officer.py"
 
 
@@ -97,29 +98,106 @@ def evaluate(binary, python, weights, folder, mode, split, rows):
                     CONTENT / "HistoricalPresets"], check=True)
     subprocess.run([python, FIT, "summarize", folder, "--schema", "3"], check=True)
     report = json.loads((folder / "evaluation-summary.json").read_bytes())
-    expected = {r["family"] for r in rows if r["split"] == split}
-    if (report["split"] != split or set(report["families"]) != expected
-            or any(f["pairs"] != 128 for f in report["families"].values())
+    expected = {r["family"]: 128 * int(r["multiplier"]) for r in rows if r["split"] == split}
+    if (report["split"] != split or report["families"].keys() != expected.keys()
+            or any(f["pairs"] != expected[name] for name, f in report["families"].items())
             or report["model_sha256"] != digest(weights)):
         raise ValueError(f"Incomplete {split} evaluation")
+    with (folder / "evaluation.csv").open(newline="", encoding="utf-8") as file:
+        report["starts"] = sorted({(row["family"], row["seed"]) for row in csv.DictReader(file)})
     return report
 
 
 def promotion_checks(candidate, control, policy):
-    current = candidate["trained"]["totals"]
-    baseline = control[policy]["totals"]
+    maps = [(family["trained"]["totals"], control["families"][name][policy]["totals"])
+            for name, family in candidate["families"].items()]
+    if not maps:
+        raise ValueError("Promotion comparison requires paired maps")
     return {
-        "more_completed_tasks": current["mission_success"] > baseline["mission_success"],
-        "no_map_regression": all(
-            family["trained"]["totals"]["mission_success"] >=
-            control["families"][name][policy]["totals"]["mission_success"]
-            for name, family in candidate["families"].items()),
-        "no_more_friendly_losses": current["blue_lost"] <= baseline["blue_lost"],
-        "no_more_early_changes": current["early_order_changes"] <= baseline["early_order_changes"],
+        "more_completed_tasks": sum(current["mission_success"] - baseline["mission_success"]
+                                    for current, baseline in maps) > 0,
+        "no_map_regression": all(current["mission_success"] >= baseline["mission_success"]
+                                 for current, baseline in maps),
+        "no_more_friendly_losses": all(current["blue_lost"] <= baseline["blue_lost"]
+                                       for current, baseline in maps),
+        "no_more_early_changes": all(current["early_order_changes"] <= baseline["early_order_changes"]
+                                     for current, baseline in maps),
     }
 
 
-def train(binary, python, device, rows):
+def policy_files():
+    policies = CONTENT / "GroupPolicies"
+    return {name: policies / name for name in (MODEL, NAPOLEONIC_MODEL)}
+
+
+def assess_candidate(binary, python, candidate, root, rows):
+    installed = policy_files()
+    snapshots = {}
+    installed_hashes = {}
+    for name, path in installed.items():
+        present = path.is_file()
+        installed_hashes[name] = digest(path) if present else None
+        if present:
+            snapshot = root / ("deployed-" + name)
+            shutil.copyfile(path, snapshot)
+            if digest(snapshot) != installed_hashes[name]:
+                raise ValueError(f"Deployed weights changed while being copied: {path}")
+            snapshots[name] = snapshot
+    active = {era: MODEL if MODEL in snapshots else
+              NAPOLEONIC_MODEL if era == "napoleonic" and NAPOLEONIC_MODEL in snapshots else None
+              for era in ERAS}
+    checks = {"candidate_sha256": digest(candidate), "installed_sha256": installed_hashes,
+              "deployed_by_era": active, "splits": {}}
+    for split, mode in (("validation", "validate"), ("holdout", "evaluate")):
+        report = evaluate(binary, python, candidate, root / split, mode, split, rows)
+        controls = {}
+        for name in sorted(set(active.values()) - {None}):
+            control = evaluate(binary, python, snapshots[name], root / f"{split}-{name}", mode, split, rows)
+            if control["starts"] != report["starts"]:
+                raise ValueError(f"Candidate and {name} evaluated different {split} starts")
+            controls[name] = control
+        by_era = checks["splits"][split] = {}
+        for era in sorted(ERAS):
+            family_names = {row["family"] for row in rows if (row["era"], row["split"]) == (era, split)}
+
+            def era_report(full_report):
+                return {"families": {name: full_report["families"][name] for name in sorted(family_names)}}
+
+            trial = era_report(report)
+            name = active[era]
+            deployed = era_report(controls[name]) if name else trial
+            by_era[era] = {
+                "deployed": promotion_checks(trial, deployed, "trained" if name else "fsm"),
+                "held": promotion_checks(trial, trial, "held"),
+                "fsm": promotion_checks(trial, trial, "fsm"),
+            }
+    checks["passed"] = all(all(control.values()) for split in checks["splits"].values()
+                           for era in split.values() for control in era.values())
+    write_json(root / "promotion.json", checks)
+    return checks
+
+
+def install_candidate(candidate, checks):
+    if not checks["passed"]:
+        raise ValueError("FirearmsV3 candidate failed its promotion assessment")
+    installed = policy_files()
+    current_hashes = {name: digest(path) if path.is_file() else None for name, path in installed.items()}
+    if current_hashes != checks["installed_sha256"] or digest(candidate) != checks["candidate_sha256"]:
+        raise ValueError("Candidate or deployed weights changed after the assessment")
+    destination = installed[MODEL]
+    with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".tmp", delete=False) as file:
+        staged = Path(file.name)
+    try:
+        shutil.copyfile(candidate, staged)
+        if digest(staged) != checks["candidate_sha256"]:
+            raise ValueError("Candidate changed during installation")
+        os.replace(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
+    return destination
+
+
+def train(binary, python, device, rows, install=False):
     root = Path(tempfile.mkdtemp(prefix="FirearmsV3-", dir=OUT))
     print(f"Run directory: {root}", flush=True)
     write_json(root / "profile.json", rows)
@@ -131,40 +209,29 @@ def train(binary, python, device, rows):
     weights = root / "group-policy-v3.txt"
     candidate = root / MODEL
     shutil.copyfile(weights, candidate)
-    destination = CONTENT / "GroupPolicies" / MODEL
-    previous = None
-    if destination.is_file():
-        previous = root / "previous.bmlp"
-        shutil.copyfile(destination, previous)
-    checks = {}
-    for split, mode in (("validation", "validate"), ("holdout", "evaluate")):
-        report = evaluate(binary, python, candidate, root / split, mode, split, rows)
-        controls = evaluate(binary, python, previous, root / ("previous-" + split), mode, split, rows) if previous else report
-        checks[split] = promotion_checks(report, controls, "trained" if previous else "fsm")
-    write_json(root / "promotion.json", checks)
-    if not all(passed for split in checks.values() for passed in split.values()):
-        print(f"Training completed. Candidate retained for evaluation: {candidate}\nReports: {root}")
-        return
-    with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".tmp", delete=False) as file:
-        staged = Path(file.name)
-    try:
-        shutil.copyfile(candidate, staged)
-        os.replace(staged, destination)
-    finally:
-        staged.unlink(missing_ok=True)
-    print(f"Completed: {destination}\nReports: {root}")
+    checks = assess_candidate(binary, python, candidate, root, rows)
+    if install and checks["passed"]:
+        print(f"Installed: {install_candidate(candidate, checks)}\nReports: {root}")
+    else:
+        print(f"Promotion checks {'passed' if checks['passed'] else 'failed'}. Candidate: {candidate}\nReports: {root}")
+    return checks["passed"]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="build and check dependencies and maps")
-    mode.add_argument("--run", action="store_true", help="collect, fit, evaluate and install FirearmsV3")
+    mode.add_argument("--run", action="store_true", help="collect, fit and evaluate a FirearmsV3 candidate")
+    parser.add_argument("--install", action="store_true", help="install the candidate if all promotion checks pass")
     args = parser.parse_args(argv)
+    if args.install and not args.run:
+        parser.error("--install requires --run")
     prepared = prepare()
     if args.run:
-        train(*prepared)
+        passed = train(*prepared, install=args.install)
+        return int(args.install and not passed)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -10,6 +10,7 @@ import unittest
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from train_campaign import Dataset, evaluate
+from CampaignTrainingTests import write_field
 
 MISSIONS = ("attack", "defend", "support", "withdraw", "reserve")
 COLUMNS = """split episode action baseline utility own_alive enemy_alive win mission
@@ -168,6 +169,39 @@ class VerifyCampaignTests(unittest.TestCase):
         run = self.verify()
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("complete", run.stderr.lower())
+
+    def test_field_replay_checks_manifest_bytes_and_reports_continuations(self):
+        from train_campaign import FieldDataset
+
+        write_field(self.data / "initial", [(0, "train", False), (1, "val", False),
+                                            (2, "test", False)])
+        write_field(self.data / "later", [(3, "test", False)], "policy/a")
+        dataset = FieldDataset(self.data, "regiment")
+        dataset.refresh()
+        self.report["provenance"] = dataset.provenance
+        self.report["shards"] = 2
+        self.report["episodes"] = {"train": 1, "val": 1, "test": 2}
+        checkpoint = {
+            "schema_version": 1, "seed": 771, "epoch": 7, "feature_names": ["f_x"],
+            "normalization": {"mean": [0], "scale": [1]},
+            "layers": [
+                {"weight": [[1]], "bias": [0], "activation": "relu"},
+                {"weight": [[1]], "bias": [0], "activation": "linear"},
+            ],
+        }
+        for name in "ABCD":
+            (self.run / f"{name}.json").write_text(json.dumps(checkpoint))
+            self.report["models"][name]["test"] = evaluate(dataset.splits["test"], [2] * 4, name)
+        self.write_report()
+        run = self.verify()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.result()["continuations"]["policy/a"]["count"], 1)
+        self.assertEqual(self.result()["overall"]["models"]["D"]["task_success_rate"], 0)
+        manifest = self.data / "later" / "manifest.jsonl"
+        manifest.write_text(manifest.read_text().replace('"source":', '"source" :'))
+        run = self.verify()
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("provenance", run.stderr.lower())
 
 
 if __name__ == "__main__":

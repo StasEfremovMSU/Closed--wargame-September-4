@@ -93,56 +93,59 @@ class FirearmsTest(unittest.TestCase):
         self.assertTrue(checks["more_completed_tasks"])
         self.assertFalse(checks["no_map_regression"])
 
-    def test_pipeline_writes_only_the_new_model_after_evaluation(self):
-        rows = [
-            {"family": "Poltava", "split": "train"},
-            {"family": "Marengo", "split": "validation"},
-            {"family": "Narva", "split": "holdout"},
-        ]
-        for case in ("abort", "inferior", "first", "upgrade"):
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                policies = root / "GroupPolicies"
-                policies.mkdir()
-                legacy = policies / "ExperimentalV3.bmlp"
-                legacy.write_text("original")
-                active = policies / runner.MODEL
-                if case != "first":
-                    active.write_text("previous firearms model")
+    def test_rejects_first_firearms_candidate_inferior_to_deployed_napoleonic(self):
+        def total(success):
+            return {"totals": {"mission_success": success, "blue_lost": 1, "early_order_changes": 1}}
 
-                def fake_run(args, check):
-                    self.assertTrue(check)
-                    if args[1] == "collect-firearms-v3":
-                        (args[2] / "rollouts.csv").write_text(
-                            "family,split\nPoltava,train\nMarengo,validation\n")
-                    elif args[2] == "fit":
-                        self.assertNotIn("--initial-weights", args)
-                        (args[3] / "group-policy-v3.txt").write_text("new firearms model")
-                    elif args[2] == "summarize":
-                        folder = args[3]
-                        split = folder.name.removeprefix("previous-")
-                        family = "Marengo" if split == "validation" else "Narva"
-                        total = dict(mission_success=int(folder.name == split and case != "inferior"),
-                                     blue_lost=3, early_order_changes=1)
-                        score = {"totals": total}
-                        fsm = {"totals": dict(total, mission_success=0)}
-                        report = {"families": {family: {"pairs": 128, "trained": score, "fsm": fsm}},
-                                  "trained": score, "fsm": fsm, "split": split,
-                                  "model_sha256": runner.digest(folder / "group-policy-v3.txt")}
-                        (folder / "evaluation-summary.json").write_text(json.dumps(report))
-                    elif args[1] == "evaluate-firearms-v3" and case == "abort":
-                        raise subprocess.CalledProcessError(1, args)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policies = root / "GroupPolicies"
+            policies.mkdir()
+            (policies / "NapoleonicV3.bmlp").write_text("original")
+            candidate = root / runner.MODEL
+            candidate.write_text("candidate")
+            rows = [
+                {"family": name, "era": era, "split": split}
+                for split in ("validation", "holdout")
+                for name, era in (("France", "napoleonic"), ("Russia", "great_northern_war"))
+            ]
 
-                with patch.object(runner, "OUT", root), patch.object(runner, "CONTENT", root), \
-                     patch.object(runner.subprocess, "run", side_effect=fake_run):
-                    if case == "abort":
-                        with self.assertRaises(subprocess.CalledProcessError):
-                            runner.train("binary", "python", "cpu", rows)
-                    else:
-                        runner.train("binary", "python", "cpu", rows)
-                self.assertEqual(active.read_text(), "previous firearms model" if case in {"abort", "inferior"}
-                                 else "new firearms model")
-                self.assertEqual(legacy.read_text(), "original")
+            def evaluate(binary, python, weights, folder, mode, split, profile):
+                learned = total(3 if weights.name == candidate.name else 4)
+                families = {r["family"]: {"trained": learned, "held": total(2), "fsm": total(1)}
+                            for r in profile if r["split"] == split}
+                return {"families": families, "starts": sorted((name, "1") for name in families),
+                        "model_sha256": runner.digest(weights)}
+
+            assess = getattr(runner, "assess_candidate", None)
+            self.assertIsNotNone(assess, "deployed-policy evaluation is missing")
+            with patch.object(runner, "CONTENT", root), patch.object(runner, "evaluate", side_effect=evaluate):
+                checks = assess("binary", "python", candidate, root, rows)
+            self.assertFalse(checks["passed"])
+            for split in ("validation", "holdout"):
+                self.assertFalse(checks["splits"][split]["napoleonic"]["deployed"]["no_map_regression"])
+                self.assertTrue(checks["splits"][split]["great_northern_war"]["deployed"]["more_completed_tasks"])
+            self.assertFalse((policies / runner.MODEL).exists())
+
+    def test_successful_training_is_evaluation_only_by_default(self):
+        rows = [{"family": "Poltava", "split": "train"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policies = root / "GroupPolicies"
+            policies.mkdir()
+
+            def run(args, check):
+                if args[1] == "collect-firearms-v3":
+                    (args[2] / "rollouts.csv").write_text("family,split\nPoltava,train\n")
+                elif args[2] == "fit":
+                    (args[3] / "group-policy-v3.txt").write_text("candidate")
+
+            with patch.object(runner, "OUT", root), patch.object(runner, "CONTENT", root), \
+                 patch.object(runner.subprocess, "run", side_effect=run), \
+                 patch.object(runner, "assess_candidate", return_value={"passed": True}, create=True):
+                runner.train("binary", "python", "cpu", rows)
+            self.assertFalse((policies / runner.MODEL).exists())
+            self.assertEqual((next(root.glob("FirearmsV3-*")) / runner.MODEL).read_text(), "candidate")
 
 
 if __name__ == "__main__":
