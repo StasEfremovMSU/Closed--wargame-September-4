@@ -1036,6 +1036,85 @@ TEST_CASE("runtime.lower_priority_assignment_keeps_the_current_order") {
     CHECK(runtime.memory.task_status == c::TaskStatus::Active);
 }
 
+TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_objective") {
+    auto scenario = CommandDuel(false);
+    auto &setup = *scenario.command_setup;
+    setup.hierarchy.nodes.erase(setup.hierarchy.nodes.begin(), setup.hierarchy.nodes.begin() + 2);
+    setup.hierarchy.officers.erase(setup.hierarchy.officers.begin(), setup.hierarchy.officers.begin() + 2);
+    setup.hierarchy.nodes.front().parent = {};
+    scenario.rules.adaptive_battle = scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.regiments.back().pose.position.x = 45;
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.weapon.damage = 0.f;
+    }
+
+    bool alternate_available = true;
+    SUBCASE("a reachable station exists next to the obstruction") {
+        scenario.obstacles.push_back({9.f, -3.f, 11.f, 3.f});
+    }
+    SUBCASE("all nearby stations are behind a solid barrier") {
+        alternate_available = false;
+        scenario.obstacles.push_back({0.f, -30.f, 20.f, 30.f});
+    }
+
+    c::CommandTask mission;
+    mission.recipient = {3};
+    mission.action = c::TaskKind::HoldArea;
+    mission.intent.objective_position = {10, 0, 0};
+    mission.intent.objective_radius_m = 8.f;
+    mission.authority.initiative = c::InitiativePolicy::WithinIntent;
+    setup.missions.push_back(mission);
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &group = world.command_state->nodes.front();
+    const auto &leaf = world.command_state->nodes.back();
+    const auto &regiment = *FindRegiment(world, {1});
+    const auto start = regiment.pose.position;
+    GridNavigationService navigation(scenario.obstacles, 1.f, 81, 41, {-30, -20, 0});
+
+    OrderId failed_order;
+    c::TaskId failed_task;
+    unsigned failed_move_orders = 0;
+    bool recorded_failure = false;
+    for (int i = 0; i < 160; ++i) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        if (regiment.order && regiment.order->type == OrderType::MoveTo &&
+            regiment.order->status == OrderStatus::Failed && regiment.order->id != failed_order) {
+            if (!failed_task)
+                failed_task = leaf.memory.active_task;
+            failed_order = regiment.order->id;
+            ++failed_move_orders;
+        }
+        const auto failed = std::ranges::find(leaf.orders, failed_task, &c::CommandTask::id);
+        recorded_failure |= failed != leaf.orders.end() && failed->status == c::TaskStatus::Failed;
+    }
+    REQUIRE(failed_task);
+    CHECK(failed_move_orders == 1);
+    CHECK(recorded_failure);
+    REQUIRE(group.sent_tasks.size() == 1);
+
+    if (alternate_available) {
+        const auto &station = group.sent_tasks.front().intent.objective_position;
+        CHECK(group.sent_tasks.front().action == mission.action);
+        CHECK(group.sent_tasks.front().id != failed_task);
+        CHECK(station != mission.intent.objective_position);
+        CHECK(Distance(station, mission.intent.objective_position) <= mission.intent.objective_radius_m);
+        CHECK(Distance(regiment.pose.position, start) > 3.f);
+        CHECK(Distance(regiment.pose.position, station) < 3.f);
+    } else {
+        CHECK(group.sent_tasks.front().id == failed_task);
+        const auto previous = leaf.memory.active_task;
+        mission.intent.objective_position = {-22, 0, 0};
+        REQUIRE(c::SubmitTask(world, mission).value);
+        for (int i = 0; i < 60; ++i)
+            REQUIRE(Step(world, {}, {}, navigation));
+        CHECK(leaf.memory.active_task != previous);
+        CHECK(regiment.pose.position.x < start.x - 3.f);
+    }
+}
+
 TEST_CASE("runtime.withdrawal_breaks_contact_when_formation_cannot_turn_in_place") {
     auto scenario = test::Duel(12);
     bool shoreline = false;

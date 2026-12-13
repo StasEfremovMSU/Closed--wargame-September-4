@@ -1149,6 +1149,120 @@ bool DefenseStationFits(const World &world, const NavigationService &navigation,
     return navigation.FindPath({station, station.position, footprint, station.yaw, {}, true}).status == Status::Ok;
 }
 
+bool UsesGeneratedFieldStations(const World &world) {
+    return world.scenario.rules.local_melee && world.scenario.rules.regiment_tactics &&
+        !world.scenario.fortress && world.scenario.siege_segments.empty() && world.magic_effects.empty();
+}
+
+bool GeneratedStation(const CommandTask &task) {
+    return (task.action == TaskKind::HoldArea || task.action == TaskKind::Defend ||
+            task.action == TaskKind::Screen || task.action == TaskKind::MoveToArea) &&
+        task.priority < PlayerOrderPriority && task.staff_directive == StaffDirective::None &&
+        !task.supersede_player_orders_through && !task.intent.target_regiment && !task.intent.target_command;
+}
+
+bool CanRecoverStation(const World &world, const CommandState &state, const CommandNode &child,
+                       const RegimentState &regiment) {
+    if (regiment.units.empty() || regiment.panic || regiment.melee_engaged || regiment.wall_detachment ||
+        regiment.fortress_transit || regiment.siege_assault_release || regiment.flight_capable ||
+        regiment.pose.position.z != 0.f || ForkPlayerAuthority(world, state, child))
+        return false;
+    const auto *lead = FindUnit(world, regiment.units.front());
+    const auto officer = std::ranges::find(world.officers, child.commander, &OfficerSpec::id);
+    return lead && lead->platform == BattlePlatform::None && !lead->dragon_body_wound_limit && !lead->time_skiff &&
+        (officer == world.officers.end() || officer->magic_school == MagicSchool::None);
+}
+
+void RecoverGroupStations(const World &world, const CommandState &state, const NavigationService &navigation,
+                          const NodeRuntime &group, DecisionProposal &proposal) {
+    const auto parent = std::ranges::find(group.orders, proposal.source_task, &CommandTask::id);
+    for (auto &task : proposal.subordinate_tasks) {
+        if (!GeneratedStation(task) || task.intent.objective_position.z != 0.f ||
+            task.formation_columns || task.formation_spacing_m)
+            continue;
+        const auto old = std::ranges::find(group.sent_tasks, task.recipient, &CommandTask::recipient);
+        if (old == group.sent_tasks.end() || (old->expiry_tick && *old->expiry_tick <= world.tick))
+            continue;
+        const auto failed_now = std::ranges::any_of(group.reports, [&](const auto &report) {
+            return report.kind == ReportKind::NeedSupport && report.about_task == old->id &&
+                report.created_tick >= group.memory.last_think_tick;
+        });
+        const bool station_changed = old->intent.objective_position != task.intent.objective_position;
+        const bool might_retain = station_changed &&
+            (task.action == TaskKind::Screen || old->intent.objective_radius_m == 1.f);
+        if (!failed_now && !might_retain)
+            continue;
+
+        const float radius = task.intent.objective_radius_m;
+        const bool initiative = task.authority.initiative == InitiativePolicy::WithinIntent ||
+                                task.authority.initiative == InitiativePolicy::Free;
+        const float limit = std::min({8.f, radius > 0.f ? radius : initiative ? 8.f : 0.f,
+                                      task.authority.pursuit_limit_m.value_or(8.f)});
+        const auto *child = FindNode(state.hierarchy, task.recipient);
+        const auto *regiment = child ? FindRegiment(world, child->regiment) : nullptr;
+        const auto *recipient = FindRuntime(state, task.recipient);
+        if (!regiment || !recipient || !CanRecoverStation(world, state, *child, *regiment) ||
+            ExternalOrder(world, *regiment, recipient->last_order_id))
+            continue;
+
+        auto at_previous_point = task;
+        at_previous_point.intent.objective_position = old->intent.objective_position;
+        // A screen's frontage turns with the group. Keep small changes from
+        // restarting the same march before the formation can make progress.
+        if (task.action == TaskKind::Screen && station_changed &&
+            Distance(task.intent.objective_position, old->intent.objective_position) <= 2.f &&
+            SameAssignment(*old, at_previous_point))
+            task = at_previous_point;
+
+        const auto nominal = task.intent.objective_position;
+        const auto within_station = [&](Vec3 point) {
+            if (Distance(point, nominal) > limit + .01f)
+                return false;
+            if (parent == group.orders.end())
+                return true;
+            const auto center = parent->intent.objective_position;
+            const float allowed = parent->authority.pursuit_limit_m.value_or(parent->intent.objective_radius_m);
+            // Frontage may extend beyond the center's radius. A correction cannot extend it further.
+            return allowed <= 0.f || Distance(point, center) <= std::max(allowed, Distance(nominal, center)) + .01f;
+        };
+        if (!SameAssignment(*old, task)) {
+            // A recovered station uses a tighter arrival radius. Continue that
+            // march while it still serves the same delegated station.
+            at_previous_point.intent.objective_radius_m = 1.f;
+            if (radius != 1.f && limit > 1.f && SameAssignment(*old, at_previous_point) &&
+                within_station(at_previous_point.intent.objective_position))
+                task = *old;
+            continue;
+        }
+
+        const auto failed = std::ranges::find(recipient->orders, old->id, &CommandTask::id);
+        if (!failed_now || limit <= 1.f || failed == recipient->orders.end() || failed->status != TaskStatus::Failed)
+            continue;
+        const auto reachable = [&](Vec3 point) {
+            if (!within_station(point) || Distance(point, regiment->pose.position) <= 1.25f)
+                return false;
+            const auto route = FindGroundMarchRoute(navigation, world, *regiment, point, {});
+            return route.status == Status::Ok && !route.waypoints.empty() &&
+                FormationMarchArrivalClear(world, *regiment, route.waypoints.back());
+        };
+        const auto toward = nominal - regiment->pose.position;
+        const float yaw = Length(toward) > .01f ? std::atan2(toward.y, toward.x) : regiment->pose.yaw;
+        const auto near = std::min(4.f, limit);
+        for (const float distance : {near, limit}) {
+            for (const auto direction : {Forward(yaw) * -1.f, Right(yaw), Right(yaw) * -1.f}) {
+                const auto point = nominal + direction * distance;
+                if (!reachable(point))
+                    continue;
+                task.intent.objective_position = point;
+                task.intent.objective_radius_m = 1.f;
+                break;
+            }
+            if (task.intent.objective_position != nominal || near == limit)
+                break;
+        }
+    }
+}
+
 void AddNeedSupportFallback(CommandState &state, NodeRuntime &runtime, const CommandNode &node,
                             Tick tick, const LocalSituation &situation, std::string explanation) {
     if (!node.parent)
@@ -1582,6 +1696,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         return {StubStatus::Ready, false, "Command runtime is disabled."};
     auto &state = *world.command_state;
     const bool adaptive = world.scenario.rules.adaptive_battle;
+    const bool recover_field_stations = UsesGeneratedFieldStations(world);
     Prune(state, world.tick);
 
     for (auto &node : state.hierarchy.nodes) {
@@ -1650,6 +1765,18 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
         if (situation.status == StubStatus::Ready && situation.value)
             AddNeedSupportFallback(state, runtime, *node, world.tick, *situation.value,
                                    "Assigned route or target became unavailable.");
+        if (regiment->order->type == OrderType::MoveTo && !regiment->order->player_direct &&
+            regiment->order->status == OrderStatus::Failed && active != runtime.orders.end() &&
+            recover_field_stations && GeneratedStation(*active) &&
+            CanRecoverStation(world, state, *node, *regiment)) {
+            const auto *issuer = FindNode(state.hierarchy, active->issuer);
+            const auto *group = issuer && issuer->level == Level::Group && node->parent == issuer->id
+                ? FindRuntime(state, issuer->id) : nullptr;
+            if (group && std::ranges::find(group->sent_tasks, active->id, &CommandTask::id) != group->sent_tasks.end()) {
+                // Local fallback can issue a new decision. Its status must not reopen this failed task.
+                runtime.memory.active_task = {};
+            }
+        }
     }
 
     auto *audit = CurrentCommandAudit();
@@ -2082,7 +2209,10 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         player_regiments.push_back(child.id);
                 }
                 decision = ThinkWithFork(world, state, navigation, context, [&](const BrainContext &input) {
-                    return detail::ThinkGroup(input, player_regiments, fits_defense_station);
+                    auto plan = detail::ThinkGroup(input, player_regiments, fits_defense_station);
+                    if (recover_field_stations && plan.value)
+                        RecoverGroupStations(world, state, navigation, *runtime, *plan.value);
+                    return plan;
                 });
             }
             break;
