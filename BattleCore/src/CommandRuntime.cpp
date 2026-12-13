@@ -22,6 +22,7 @@ namespace {
 constexpr Tick ContactTtl = 100;
 constexpr Tick DeploymentBriefingTicks = 10; // The opening half-second lets the first reports reach army HQ.
 constexpr size_t HistoryLimit = 64;
+constexpr char GeneratedStationFailure[] = "Assigned field station route became unavailable.";
 
 Tick DefaultInterval(Level level, bool adaptive = false) {
     switch (level) {
@@ -1176,6 +1177,11 @@ bool CanRecoverStation(const World &world, const CommandState &state, const Comm
 void RecoverGroupStations(const World &world, const CommandState &state, const NavigationService &navigation,
                           const NodeRuntime &group, DecisionProposal &proposal) {
     const auto parent = std::ranges::find(group.orders, proposal.source_task, &CommandTask::id);
+    const bool bounded_advance = parent != group.orders.end() && parent->action == TaskKind::MoveToArea &&
+        parent->intent.objective_radius_m > 0.f && parent->authority.may_change_target &&
+        parent->authority.may_pursue && parent->authority.pursuit_limit_m;
+    const auto interval = std::max<Tick>(1, group.schedule.interval_ticks);
+    const bool scheduled_recheck = world.tick / interval != group.memory.last_think_tick / interval;
     for (auto &task : proposal.subordinate_tasks) {
         if (!GeneratedStation(task) || task.intent.objective_position.z != 0.f ||
             task.formation_columns || task.formation_spacing_m)
@@ -1183,14 +1189,18 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
         const auto old = std::ranges::find(group.sent_tasks, task.recipient, &CommandTask::recipient);
         if (old == group.sent_tasks.end() || (old->expiry_tick && *old->expiry_tick <= world.tick))
             continue;
+        const bool advance_station = bounded_advance && task.action == TaskKind::MoveToArea;
+        // A route failure report can arrive after the failed task has left the leaf's history.
         const auto failed_now = std::ranges::any_of(group.reports, [&](const auto &report) {
-            return report.kind == ReportKind::NeedSupport && report.about_task == old->id &&
-                report.created_tick >= group.memory.last_think_tick;
+            return report.kind == ReportKind::NeedSupport && report.sender == task.recipient &&
+                report.about_task == old->id && report.created_tick >= group.memory.last_think_tick &&
+                (!advance_station || report.explanation == GeneratedStationFailure);
         });
         const bool station_changed = old->intent.objective_position != task.intent.objective_position;
         const bool might_retain = station_changed &&
             (task.action == TaskKind::Screen || old->intent.objective_radius_m == 1.f);
-        if (!failed_now && !might_retain)
+        const bool might_replan_advance = advance_station && (station_changed || old->status == TaskStatus::Failed);
+        if (!failed_now && !might_retain && !might_replan_advance)
             continue;
 
         const float radius = task.intent.objective_radius_m;
@@ -1225,22 +1235,60 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
             // Frontage may extend beyond the center's radius. A correction cannot extend it further.
             return allowed <= 0.f || Distance(point, center) <= std::max(allowed, Distance(nominal, center)) + .01f;
         };
-        if (!SameAssignment(*old, task)) {
+        if (!SameAssignment(*old, task) && !(advance_station && SameAssignment(*old, at_previous_point))) {
             // A recovered station uses a tighter arrival radius. It belongs to
             // this delegation only while it still covers the assigned area.
             at_previous_point.intent.objective_radius_m = 1.f;
             if (radius == 1.f || limit <= 1.f || !SameAssignment(*old, at_previous_point) ||
-                !within_station(at_previous_point.intent.objective_position))
+                (!advance_station && !within_station(at_previous_point.intent.objective_position)))
                 continue;
         }
 
-        // Keep the accepted station unless the regiment just reported its failure
-        // and there is a different reachable point near the original station.
-        task = *old;
-        const auto failed = std::ranges::find(recipient->orders, old->id, &CommandTask::id);
-        if (!failed_now || limit <= 1.f || failed == recipient->orders.end() || failed->status != TaskStatus::Failed)
-            continue;
         const auto footprint = Footprint(*regiment);
+        const auto route_arrival = [&](Vec3 point) -> std::optional<Pose> {
+            const auto route = FindGroundMarchRoute(navigation, world, *regiment, point, {});
+            if (route.status != Status::Ok || route.waypoints.empty())
+                return {};
+            const auto arrival = route.waypoints.back();
+            if (!DefenseStationFits(world, navigation, arrival, footprint) ||
+                !FormationMarchArrivalClear(world, *regiment, arrival))
+                return {};
+            if (world.scenario.field_bounds && std::ranges::any_of(route.waypoints, [&](Pose waypoint) {
+                    return !DefenseStationFits(world, navigation, waypoint, footprint);
+                }))
+                return {};
+            return arrival;
+        };
+        if (advance_station) {
+            // Leaf reports can wake the group every tick. Changes in the lead's
+            // heading should not discard a march or cause a new path search that often.
+            const bool waiting_for_route = failed_now || old->status == TaskStatus::Failed;
+            const bool recheck = failed_now || (scheduled_recheck &&
+                (waiting_for_route || Distance(nominal, old->intent.objective_position) > radius));
+            if (recheck && might_replan_advance) {
+                const auto observation = waiting_for_route ? std::nullopt
+                    : ObserveChildOrder(world, state, *old, *regiment, group.reports);
+                const bool keep_march = observation && (observation->pending ||
+                    (observation->executing && regiment->order->type == OrderType::MoveTo &&
+                     regiment->waypoint < regiment->route.size() &&
+                     CanContinueFormationMarch(world, *regiment, regiment->route[regiment->waypoint])));
+                if (!keep_march && (Distance(nominal, regiment->pose.position) <= std::max(1.f, radius) ||
+                    route_arrival(nominal)))
+                    continue;
+            }
+            task = *old;
+            if (waiting_for_route)
+                task.status = TaskStatus::Failed;
+            if (!recheck || !waiting_for_route || limit <= 1.f)
+                continue;
+        } else {
+            // Keep the accepted station unless the regiment just reported its failure
+            // and there is a different reachable point near the original station.
+            task = *old;
+            const auto failed = std::ranges::find(recipient->orders, old->id, &CommandTask::id);
+            if (!failed_now || limit <= 1.f || failed == recipient->orders.end() || failed->status != TaskStatus::Failed)
+                continue;
+        }
         const auto reachable = [&](Vec3 point) {
             if (!within_station(point) || Distance(point, regiment->pose.position) <= 1.25f)
                 return false;
@@ -1250,16 +1298,8 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
                         Distance(attempt.intent.objective_position, point) <= 1.f;
                 }))
                 return false;
-            const auto route = FindGroundMarchRoute(navigation, world, *regiment, point, {});
-            if (route.status != Status::Ok || route.waypoints.empty())
-                return false;
-            const auto arrival = route.waypoints.back();
-            if (!DefenseStationFits(world, navigation, arrival, footprint) ||
-                !FormationMarchArrivalClear(world, *regiment, arrival))
-                return false;
-            if (world.scenario.field_bounds && std::ranges::any_of(route.waypoints, [&](Pose waypoint) {
-                    return !DefenseStationFits(world, navigation, waypoint, footprint);
-                }))
+            const auto arrival = route_arrival(point);
+            if (!arrival)
                 return false;
             return std::ranges::none_of(proposal.subordinate_tasks, [&](const auto &other) {
                 if (other.recipient == task.recipient || !GeneratedStation(other))
@@ -1271,7 +1311,7 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
                 const auto goal = other.intent.objective_position;
                 const auto reserved = !formation->route.empty() && formation->route.back().position == goal
                     ? formation->route.back() : Pose{goal, formation->pose.yaw};
-                return RectanglesOverlap(arrival, footprint, reserved, Footprint(*formation));
+                return RectanglesOverlap(*arrival, footprint, reserved, Footprint(*formation));
             });
         };
         const auto toward = nominal - regiment->pose.position;
@@ -1284,6 +1324,7 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
                     continue;
                 task.intent.objective_position = point;
                 task.intent.objective_radius_m = 1.f;
+                task.status = TaskStatus::Draft;
                 break;
             }
             if (task.intent.objective_position != old->intent.objective_position || near == limit)
@@ -1788,15 +1829,17 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             runtime.memory.task_status = TaskStatus::Failed;
             runtime.memory.state = FsmState::Failed;
         }
+        const bool failed_station = regiment->order->type == OrderType::MoveTo && !regiment->order->player_direct &&
+            regiment->order->status == OrderStatus::Failed && active != runtime.orders.end() &&
+            recover_field_stations && GeneratedStation(*active);
         runtime.last_order_id = {};
         runtime.schedule.next_think_tick = world.tick;
         auto situation = BuildSituation(world, state.hierarchy, node->id, world.tick);
         if (situation.status == StubStatus::Ready && situation.value)
             AddNeedSupportFallback(state, runtime, *node, world.tick, *situation.value,
-                                   "Assigned route or target became unavailable.");
-        if (regiment->order->type == OrderType::MoveTo && !regiment->order->player_direct &&
-            regiment->order->status == OrderStatus::Failed && active != runtime.orders.end() &&
-            recover_field_stations && GeneratedStation(*active)) {
+                                   failed_station && active->received_tick ? GeneratedStationFailure
+                                                                          : "Assigned route or target became unavailable.");
+        if (failed_station) {
             const auto *issuer = FindNode(state.hierarchy, active->issuer);
             const auto *group = issuer && issuer->level == Level::Group && node->parent == issuer->id
                 ? FindRuntime(state, issuer->id) : nullptr;
@@ -2349,11 +2392,17 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
             auto old = std::find_if(
                 runtime->sent_tasks.begin(), runtime->sent_tasks.end(),
                 [&](const auto &candidate) { return candidate.recipient == task.recipient; });
-            if (old != runtime->sent_tasks.end() && SameAssignment(*old, task) &&
-                (detail::StaffLeafDirective(task.staff_directive) ||
-                 !RetryLostAssignment(world, state, *old, world.tick))) {
-                sent.push_back(*old);
-                continue;
+            if (old != runtime->sent_tasks.end() && SameAssignment(*old, task)) {
+                if (task.id == old->id && task.status == TaskStatus::Failed) {
+                    sent.push_back(std::move(task));
+                    continue;
+                }
+                if (old->status != TaskStatus::Failed &&
+                    (detail::StaffLeafDirective(task.staff_directive) ||
+                     !RetryLostAssignment(world, state, *old, world.tick))) {
+                    sent.push_back(*old);
+                    continue;
+                }
             }
             if (!state.next_task_id || state.next_task_id.value == UINT64_MAX ||
                 !state.next_message_id || state.next_message_id.value == UINT64_MAX)

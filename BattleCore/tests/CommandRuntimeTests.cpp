@@ -1148,6 +1148,128 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
     }
 }
 
+TEST_CASE("runtime.field_group_rechecks_bounded_advance_stations_before_reassigning") {
+    auto scenario = TwoRegimentGroup();
+    scenario.rules.adaptive_battle = scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{60.f, 30.f};
+    scenario.regiments[0].pose.position = {20.f, 0.f, 0.f};
+    scenario.regiments[1].pose.position = {52.f, 0.f, 0.f};
+    for (auto &unit : scenario.units) {
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+        unit.weapon.damage = 0.f;
+    }
+    c::CommandTask mission;
+    mission.recipient = {3};
+    mission.action = c::TaskKind::MoveToArea;
+    mission.intent.objective_position = scenario.regiments.front().pose.position;
+    mission.intent.objective_radius_m = 20.f;
+    mission.authority.initiative = c::InitiativePolicy::WithinIntent;
+    mission.authority.may_change_target = mission.authority.may_pursue = true;
+    mission.authority.pursuit_limit_m = 20.f;
+    scenario.command_setup->missions.push_back(mission);
+
+    bool blocked_from_start = false;
+    bool replace_mission = false;
+    SUBCASE("a reachable shift does not restart the live march") {}
+    SUBCASE("a new station is obstructed while the old march is progressing") {
+        scenario.obstacles.push_back({4.f, 1.5f, 8.f, 10.f});
+    }
+    SUBCASE("a failed station stays blocked through replanning and later opens") {
+        blocked_from_start = true;
+        scenario.obstacles.push_back({0.f, -25.f, 12.f, 25.f});
+    }
+    SUBCASE("a new objective supersedes a failed station while the obstacle remains") {
+        blocked_from_start = replace_mission = true;
+        scenario.obstacles.push_back({0.f, -25.f, 12.f, 25.f});
+    }
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &group = world.command_state->nodes.front();
+    auto &lead = *FindRegiment(world, {1});
+    const auto &follower = *FindRegiment(world, {3});
+    GridNavigationService navigation(scenario.obstacles, 1.f, 121, 61, {-60.f, -30.f, 0.f});
+    const auto step = [&] {
+        // A busy group is woken between its scheduled decisions by leaf reports.
+        group.schedule.next_think_tick = world.tick;
+        REQUIRE(Step(world, {}, {}, navigation));
+    };
+    for (int i = 0; i < 10; ++i)
+        step();
+    const auto opening = std::ranges::find(group.sent_tasks, c::NodeId{5}, &c::CommandTask::recipient);
+    REQUIRE(opening != group.sent_tasks.end());
+    REQUIRE(opening->intent.objective_position == Vec3{6.f, 0.f, 0.f});
+    const auto first_task = opening->id;
+    const auto start = follower.pose.position;
+    OrderId first_order;
+    if (!blocked_from_start) {
+        REQUIRE(follower.order);
+        REQUIRE(follower.order->type == OrderType::MoveTo);
+        REQUIRE(follower.order->status == OrderStatus::Active);
+        first_order = follower.order->id;
+
+        const auto observed = c::BuildSituation(world, world.command_state->hierarchy, {5}, world.tick);
+        REQUIRE(observed.value);
+        c::SituationReport request;
+        request.kind = c::ReportKind::NeedSupport;
+        request.sender = {5};
+        request.recipient = {3};
+        request.about_task = first_task;
+        request.created_tick = request.observed_tick = world.tick;
+        request.situation = *observed.value;
+        request.explanation = "Request support during the march.";
+        group.reports.push_back(request);
+        lead.pose.yaw = .2f;
+        step();
+        const auto still_active = std::ranges::find(group.sent_tasks, c::NodeId{5}, &c::CommandTask::recipient);
+        REQUIRE(still_active != group.sent_tasks.end());
+        CHECK(still_active->id == first_task);
+        CHECK(still_active->status == c::TaskStatus::Active);
+    }
+
+    // The lead wheels while the army's objective stays fixed. Each angle
+    // changes the nominal station, regardless of the follower's progress.
+    for (int i = 0; i < 145; ++i) {
+        lead.pose.yaw = .2f + .001f * float(i % 20);
+        step();
+    }
+    const auto station = std::ranges::find(group.sent_tasks, c::NodeId{5}, &c::CommandTask::recipient);
+    REQUIRE(station != group.sent_tasks.end());
+    CHECK(station->id == first_task);
+    if (blocked_from_start) {
+        CHECK(station->status == c::TaskStatus::Failed);
+        CHECK(follower.pose.position == start);
+        if (replace_mission) {
+            mission.intent.objective_position = {-38.f, 0.f, 0.f};
+            const auto replacement = c::SubmitTask(world, mission);
+            REQUIRE(replacement.value);
+            step();
+            const auto new_station = std::ranges::find(group.sent_tasks, c::NodeId{5}, &c::CommandTask::recipient);
+            REQUIRE(new_station != group.sent_tasks.end());
+            CHECK(new_station->parent_task == *replacement.value);
+        } else {
+            world.scenario.obstacles.clear();
+            navigation = GridNavigationService({}, 1.f, 121, 61, {-60.f, -30.f, 0.f});
+        }
+        for (int i = 0; i < 125; ++i) {
+            lead.pose.yaw = 0.f;
+            step();
+        }
+        const auto reopened = std::ranges::find(group.sent_tasks, c::NodeId{5}, &c::CommandTask::recipient);
+        REQUIRE(reopened != group.sent_tasks.end());
+        CHECK(reopened->id != first_task);
+        if (!replace_mission)
+            CHECK(reopened->intent.objective_position == Vec3{6.f, 0.f, 0.f});
+        CHECK(Distance(follower.pose.position, start) > 3.f);
+    } else {
+        REQUIRE(follower.order);
+        CHECK(follower.order->id == first_order);
+        CHECK(follower.order->status == OrderStatus::Active);
+        CHECK(Distance(follower.pose.position, start) > 3.f);
+    }
+}
+
 TEST_CASE("runtime.withdrawal_breaks_contact_when_formation_cannot_turn_in_place") {
     auto scenario = test::Duel(12);
     bool shoreline = false;
