@@ -30,7 +30,25 @@ TEST_CASE("combat.bayonet_infantry_can_fire_its_musket_or_strike_with_its_melee_
     const auto attack = std::ranges::find(attacks, source.id, &BattleEvent::source);
     REQUIRE(attack != attacks.end());
     CHECK(attack->projectile == !at_contact);
-    CHECK(attack->amount == doctest::Approx(at_contact ? 3.f : 12.f));
+    if (at_contact) {
+        CHECK(attack->amount == doctest::Approx(3.f));
+    } else {
+        // The same seed, shooter and tick give both shots the same damage roll.
+        // Change only secondary damage against the unarmoured target.
+        auto half_damage = scenario;
+        half_damage.units[0].ranged_attack->damage *= .5f;
+        const auto comparison = CreateWorld(half_damage, 31);
+        REQUIRE(comparison);
+        std::vector<BattleEvent> comparison_attacks;
+        BuildCombatEvents(comparison.value, comparison_attacks);
+        const auto comparison_attack = std::ranges::find(comparison_attacks, source.id, &BattleEvent::source);
+        REQUIRE(comparison_attack != comparison_attacks.end());
+        CHECK(comparison_attack->projectile);
+        CHECK(comparison_attack->target == attack->target);
+        CHECK(comparison_attack->due_tick == attack->due_tick);
+        CHECK(comparison_attack->amount > 0.f);
+        CHECK(attack->amount == doctest::Approx(2.f * comparison_attack->amount));
+    }
     CommitCombatEvents(world.value, attacks);
     const auto &unit = *FindUnit(world.value, source.id);
     CHECK(unit.ammunition_remaining == (at_contact ? 5u : 4u));
