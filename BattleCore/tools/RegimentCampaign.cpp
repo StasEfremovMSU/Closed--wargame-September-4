@@ -5,6 +5,7 @@
 #include "battle/Combat.h"
 #include "battle/RegimentShadow.h"
 #include "battle/Simulation.h"
+#include "battle/Snapshot.h"
 #include "battle/command/Services.h"
 #include "json.hpp"
 
@@ -767,6 +768,7 @@ void RunTrials(std::ostream &out, const DecisionStart &start, const Battlefield 
 }
 
 #include "RegimentCampaignFieldTrials.h"
+#include "RegimentCampaignFieldDuels.h"
 
 void WriteDuelsHeader(std::ostream &out) {
     out << "episode,mission,winner,left_mission,right_mission,left_utility,right_utility"
@@ -988,6 +990,7 @@ int main(int argc, char **argv) {
         bool write_checkpoints = false;
         bool write_activity = false;
         bool field_trials = false;
+        bool field_duel = false;
         for (int i = 1; i < argc;) {
             const std::string_view name = argv[i];
             bool *flag = nullptr;
@@ -1010,10 +1013,11 @@ int main(int argc, char **argv) {
             }
             if (i + 1 >= argc)
                 throw std::invalid_argument("Missing value for " + std::string(name));
-            if (name == "--duel") {
+            if (name == "--duel" || name == "--field-duel") {
                 if (i + 2 >= argc || duel)
-                    throw std::invalid_argument("--duel needs the left and right policies once.");
+                    throw std::invalid_argument(std::string(name) + " needs the left and right policies once.");
                 duel.emplace(std::array{Policy(argv[i + 1]), Policy(argv[i + 2])});
+                field_duel = name == "--field-duel";
                 i += 3;
                 continue;
             }
@@ -1045,6 +1049,8 @@ int main(int argc, char **argv) {
         }
         if (field_trials && (duel || audit || write_checkpoints || write_activity || rules.Enabled()))
             throw std::invalid_argument("--field has its own hierarchy and resolution and cannot be combined with legacy modes.");
+        if (field_duel && (write_checkpoints || write_activity || rules.Enabled()))
+            throw std::invalid_argument("--field-duel cannot be combined with legacy duel options.");
         if (write_activity && (!duel || !write_checkpoints))
             throw std::invalid_argument("--activity requires --duel and --checkpoints.");
         if (write_checkpoints && !duel)
@@ -1052,13 +1058,22 @@ int main(int argc, char **argv) {
         if (output.empty() || !episodes || *episodes == 0 || !seed || (duel && continuation) ||
             (audit && (duel || continuation))) {
             std::cerr << "Usage: battle_regiment_campaign --out DIR --episodes N --seed S"
-                         " [--duel LEFT RIGHT [--checkpoints [--activity]] | --continue-with POLICY | --audit MODEL_DIR]"
+                         " [--duel LEFT RIGHT [--checkpoints [--activity]] | --field-duel LEFT RIGHT"
+                         " | --continue-with POLICY | --audit MODEL_DIR]"
                          " [--field] [--bounded-field] [--recover-attack] [--rout-victory]"
                          " [--horizon-seconds N (default 600)] [--max-switches N (default 30)]\n";
             return 2;
         }
 
         std::filesystem::create_directories(output);
+        const FlatNavigationService navigation;
+        if (field_duel) {
+            std::ofstream duels(output / "field-duels.jsonl", std::ios::binary);
+            duels.exceptions(std::ios::failbit | std::ios::badbit);
+            RunFieldDuels(duels, *episodes, *seed, navigation, limits, *duel);
+            duels.close();
+            return 0;
+        }
         const auto filename = audit ? "audit.csv" : duel ? "duels.csv" : "trials.csv";
         std::ofstream out(output / filename, std::ios::binary);
         out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -1070,7 +1085,6 @@ int main(int argc, char **argv) {
             WriteDuelsHeader(out);
         else
             WriteTrialsHeader(out);
-        const FlatNavigationService navigation;
         if (field_trials) {
             std::ofstream manifest(output / "manifest.jsonl", std::ios::binary);
             manifest.exceptions(std::ios::failbit | std::ios::badbit);

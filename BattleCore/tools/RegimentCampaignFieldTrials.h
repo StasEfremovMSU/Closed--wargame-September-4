@@ -287,30 +287,43 @@ bool WriteFieldDecision(std::ostream &out, std::ostream &manifest, const World &
     return true;
 }
 
+struct GeneratedField {
+    uint64_t seed;
+    size_t defender;
+    command::TaskKind defense;
+    std::string_view name;
+    World world;
+};
+
+GeneratedField MakeGeneratedField(uint64_t seed, uint64_t episode) {
+    const auto scenario_seed = MixSeed(MixSeed(seed) + episode + 0x9e3779b97f4a7c15ULL);
+    const auto sample = [&](uint64_t salt) {
+        return float(MixSeed(scenario_seed + salt) >> 40) / 16777216.f;
+    };
+    using enum command::TaskKind;
+    constexpr std::array defending_missions{Defend, Defend, Withdraw, Defend, Reserve};
+    const auto defense = defending_missions[scenario_seed % defending_missions.size()];
+    const auto defender = size_t(scenario_seed >> 63);
+    const auto scenario = field::MakeScenario((2.f * sample(1) - 1.f) * Pi, 46.f + 14.f * sample(2),
+                                               16.f + 6.f * sample(3), defender, defense);
+    const auto name = defense == Withdraw ? "cover-withdrawal" :
+                      defense == Reserve ? "uncommitted-reserve" : "assault-defended-post";
+    auto created = CreateWorld(scenario, scenario_seed);
+    if (!created) {
+        const auto details = created.diagnostics.empty() ? "" : " " + created.diagnostics.front().message;
+        throw std::runtime_error("BattleCore rejected a field scenario." + details);
+    }
+    return {scenario_seed, defender, defense, name, std::move(created.value)};
+}
+
 FieldCollectionSummary RunField(std::ostream &out, std::ostream &manifest, uint64_t episodes, uint64_t seed,
                                 const NavigationService &navigation, const CampaignLimits &limits,
                                 const Policy *continuation, std::string_view continuation_id) {
     FieldCollectionSummary summary;
     for (uint64_t episode = 0; episode < episodes; ++episode) {
-        const auto scenario_seed = MixSeed(MixSeed(seed) + episode + 0x9e3779b97f4a7c15ULL);
         const auto split = EpisodeSplit(episode);
-        const auto sample = [&](uint64_t salt) {
-            return float(MixSeed(scenario_seed + salt) >> 40) / 16777216.f;
-        };
-        using enum command::TaskKind;
-        constexpr std::array defending_missions{Defend, Defend, Withdraw, Defend, Reserve};
-        const auto defense = defending_missions[scenario_seed % defending_missions.size()];
-        const auto defender = size_t(scenario_seed >> 63);
-        const auto scenario = field::MakeScenario((2.f * sample(1) - 1.f) * Pi, 46.f + 14.f * sample(2),
-                                                   16.f + 6.f * sample(3), defender, defense);
-        const auto scenario_name = defense == Withdraw ? "cover-withdrawal" :
-                                   defense == Reserve ? "uncommitted-reserve" : "assault-defended-post";
-        auto created = CreateWorld(scenario, scenario_seed);
-        if (!created) {
-            const auto details = created.diagnostics.empty() ? "" : " " + created.diagnostics.front().message;
-            throw std::runtime_error("BattleCore rejected a field scenario." + details);
-        }
-        auto &world = created.value;
+        auto generated = MakeGeneratedField(seed, episode);
+        auto &world = generated.world;
         for (const auto seconds : field::DecisionSeconds) {
             const auto tick = seconds * TicksPerSecond;
             while (world.tick < tick && world.outcome == BattleOutcome::Running)
@@ -325,8 +338,9 @@ FieldCollectionSummary RunField(std::ostream &out, std::ostream &manifest, uint6
                         ++summary.inactive_chains;
                         continue;
                     }
-                    if (WriteFieldDecision(out, manifest, world, *chain, summary.complete_forks, scenario_seed, split,
-                            side == defender ? Attack : defense, scenario_name, navigation, limits,
+                    if (WriteFieldDecision(out, manifest, world, *chain, summary.complete_forks, generated.seed, split,
+                            side == generated.defender ? command::TaskKind::Attack : generated.defense,
+                            generated.name, navigation, limits,
                             continuation, continuation_id, summary)) {
                         ++summary.complete_forks;
                         break;

@@ -31,6 +31,88 @@ def write_policy(policy, header, action="hold"):
 
 
 class RegimentCampaignTests(unittest.TestCase):
+    def test_field_duel_reverses_execution_policy_on_each_fixed_start(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            trials = scratch / "feature-schema"
+            subprocess.run([EXECUTABLE, "--out", trials, "--episodes", "1", "--seed", "45",
+                            "--horizon-seconds", "1"], check=True)
+            policy = scratch / "hold.json"
+            with (trials / "trials.csv").open(newline="") as rows:
+                write_policy(policy, next(csv.reader(rows)))
+            weights = policy.read_bytes()
+            output = scratch / "duels"
+            result = subprocess.run([EXECUTABLE, "--out", output, "--episodes", "7", "--seed", "45",
+                                     "--field-duel", policy, "fsm", "--horizon-seconds", "45",
+                                     "--max-switches", "3"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(policy.read_bytes(), weights)
+            rows = [json.loads(line) for line in (output / "field-duels.jsonl").read_text().splitlines()]
+
+        self.assertEqual([(row["episode"], row["orientation"]) for row in rows],
+                         [(episode, orientation) for episode in range(7) for orientation in (0, 1)])
+        self.assertEqual(len({row["scenario_seed"] for row in rows}), 7)
+        policy_ids = set()
+        for first, second in zip(rows[::2], rows[1::2]):
+            for key in ("scenario_seed", "start_hash", "defender", "start_tick", "start_alive", "missions",
+                        "decision_start_tick", "decision_start_hash"):
+                self.assertEqual(first[key], second[key])
+            for orientation, row in enumerate((first, second)):
+                sides = row["sides"]
+                policy_side, fsm_side = sides[orientation], sides[1 - orientation]
+                policy_ids.add(policy_side["policy"])
+                self.assertEqual(fsm_side["policy"], "fsm")
+                self.assertEqual(fsm_side["selected_alternatives"], 0)
+                self.assertEqual(fsm_side["applied"], 0)
+                self.assertLessEqual(policy_side["applied"], policy_side["submitted"])
+                self.assertLessEqual(policy_side["submitted"], 3)
+                self.assertLessEqual(policy_side["submitted"], policy_side["selected_alternatives"])
+                self.assertTrue(all(1 + 4 * orientation <= decision["regiment"] <= 4 + 4 * orientation
+                                    for decision in policy_side["decisions"]))
+                self.assertLessEqual(row["elapsed_ticks"], 900)
+                if row["outcome"] == "timeout":
+                    self.assertEqual(row["elapsed_ticks"], 900)
+                for side, initial in zip(sides, row["start_alive"]):
+                    self.assertEqual(side["losses"], initial - side["alive"])
+                    self.assertGreater(side["live_parent_commanders"], 0)
+        self.assertEqual(len(policy_ids), 1)
+        self.assertNotIn("fsm", policy_ids)
+        for orientation in (0, 1):
+            self.assertTrue(any(row["sides"][orientation]["applied"] > 0
+                                for row in rows if row["orientation"] == orientation))
+        self.assertTrue(any(first["end_hash"] != second["end_hash"]
+                            for first, second in zip(rows[::2], rows[1::2])))
+
+    def test_field_duel_observes_objective_and_losses_without_resolving_timeout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            subprocess.run([EXECUTABLE, "--out", output, "--episodes", "2", "--seed", "45",
+                            "--field-duel", "fsm", "fsm", "--horizon-seconds", "600"], check=True)
+            rows = [json.loads(line) for line in (output / "field-duels.jsonl").read_text().splitlines()]
+
+        self.assertTrue(any(row["outcome"] == "timeout" for row in rows))
+        self.assertTrue(any(sum(side["losses"] for side in row["sides"]) for row in rows))
+        for row in rows:
+            self.assertIn("objective_control", row)
+        self.assertTrue(any(sum(row["objective_control"]["exclusive_seconds"]) for row in rows))
+        for first, second in zip(rows[::2], rows[1::2]):
+            self.assertEqual(first["end_hash"], second["end_hash"])
+            self.assertEqual(first["objective_control"], second["objective_control"])
+            self.assertEqual(first["last_loss_observed_tick"], second["last_loss_observed_tick"])
+        for row in rows:
+            control = row["objective_control"]
+            expected_samples = (row["elapsed_ticks"] - row["decision_start_tick"]) // 20
+            self.assertEqual(control["samples"], expected_samples)
+            self.assertEqual(sum(control["exclusive_seconds"]) + control["contested_seconds"]
+                             + control["unoccupied_seconds"], expected_samples)
+            last_loss = row["last_loss_observed_tick"]
+            if sum(side["losses"] for side in row["sides"]):
+                self.assertIn(last_loss, range(1, row["elapsed_ticks"] + 1))
+            else:
+                self.assertIsNone(last_loss)
+            if row["outcome"] == "timeout":
+                self.assertEqual(row["winner"], -1)
+
     def test_experimental_flags_independently_enable_duel_resolution(self):
         flags = ("--bounded-field", "--recover-attack", "--rout-victory")
         with tempfile.TemporaryDirectory() as temporary:
