@@ -60,7 +60,6 @@ TEST_CASE("combat.magic_ai_casts_from_human_grave_shaman_and_legacy_schools") {
     auto built = CreateWorld(scenario, 42);
     REQUIRE(built);
     auto &world = built.value;
-    FindUnit(world, {9})->magic_mana_adjustment = 2;
     FindRegiment(world, {1})->cohesion = .5f;
     Advance(world, 20);
     for (uint64_t id : {7, 8, 9, 10}) {
@@ -508,6 +507,7 @@ TEST_CASE("combat.magic_ai_blizzard_values_the_formation_it_can_disrupt") {
     scenario.units.push_back(figure);
     AddMage(scenario, 10, MagicSchool::Wolf, -10.f);
 
+    bool affordable = true;
     Vec3 expected = scenario.regiments[1].pose.position;
     SUBCASE("the exposed main force is worth more than a closer scout") {}
     SUBCASE("friendly infantry near the main force rule out that cast") {
@@ -517,12 +517,19 @@ TEST_CASE("combat.magic_ai_blizzard_values_the_formation_it_can_disrupt") {
                 unit.pose = scenario.regiments[0].pose;
         expected = scout.pose.position;
     }
-    auto built = CreateWorld(scenario, 42);
+    SUBCASE("one mana cannot pay for blizzard") { affordable = false; }
+    auto built = CreateWorld(scenario, affordable ? 41 : 42);
     REQUIRE(built);
     auto &world = built.value;
     const int mana_before = AvailableMana(world, {10});
     Advance(world, 20);
     const auto *cast = CastBy(world, {10});
+    if (!affordable) {
+        REQUIRE(mana_before == 1);
+        CHECK_FALSE(cast);
+        CHECK(AvailableMana(world, {10}) == mana_before);
+        return;
+    }
     REQUIRE(cast);
     CHECK(cast->automatic);
     CHECK(cast->spell == SpellKind::BookWolfBlizzard);

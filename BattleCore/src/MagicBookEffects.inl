@@ -102,6 +102,18 @@ Tick ManaCycle(const World &w, Tick at) {
     return at / MagicCycleTicks(w) + 1;
 }
 
+int64_t ShamanManaRoll(const World &w, UnitId id, Tick cycle) {
+    constexpr uint64_t ShamanManaSalt = 0x5348414d414e4d50ull;
+    constexpr uint64_t faces = ShamanManaPerCycle;
+    // Keep an equal number of samples for each face.
+    constexpr uint64_t limit = UINT64_MAX - UINT64_MAX % faces;
+    auto salt = ShamanManaSalt;
+    auto sample = DeterministicRollBits(w.seed, cycle, id, salt);
+    while (sample >= limit)
+        sample = DeterministicRollBits(w.seed, cycle, id, ++salt);
+    return 1 + int64_t(sample % faces);
+}
+
 int64_t PersonalStableMana(const World &w, const UnitState &unit, Tick at) {
     const auto school = CasterSchool(w, unit.id);
     if (!unit.alive || school == MagicSchool::None || school == MagicSchool::Crown)
@@ -114,8 +126,10 @@ int64_t PersonalStableMana(const World &w, const UnitState &unit, Tick at) {
         // A resolution on the boundary can spend the new pool before the world tick advances.
         if (unit.shaman_mana_spent_cycle > cycle)
             return 0;
+        const auto rolled = ShamanManaRoll(w, unit.id, cycle);
+        // Earlier snapshots may record spending up to six from the old fixed pool.
         return unit.shaman_mana_spent_cycle == cycle
-            ? ShamanManaPerCycle + unit.magic_mana_adjustment : ShamanManaPerCycle;
+            ? std::max<int64_t>(0, rolled + unit.magic_mana_adjustment) : rolled;
     }
     const auto accrued = school == MagicSchool::Grave ? int64_t{3} : 2 + int64_t(at / MagicCycleTicks(w));
     return std::max<int64_t>(0, accrued + unit.magic_mana_adjustment);
@@ -190,8 +204,11 @@ void ChangeMana(World &w, UnitState &caster, int delta, Tick at) {
         const auto available = PersonalStableMana(w, caster, at);
         if (delta < 0 && available > 0) {
             const auto spent = std::min(-int64_t(delta), available);
-            caster.shaman_mana_spent_cycle = ManaCycle(w, at);
-            caster.magic_mana_adjustment = available - spent - ShamanManaPerCycle;
+            const auto cycle = ManaCycle(w, at);
+            if (caster.shaman_mana_spent_cycle != cycle)
+                caster.magic_mana_adjustment = 0;
+            caster.shaman_mana_spent_cycle = cycle;
+            caster.magic_mana_adjustment -= spent;
         }
         return;
     }

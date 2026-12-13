@@ -33,11 +33,15 @@ int MagicDefense(const World &, RegimentId, UnitId = {});
 float MagicMovementMultiplier(const World &, RegimentId, UnitId = {});
 float MagicMoralePenalty(const World &, RegimentId);
 
-inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t salt) {
+inline uint64_t DeterministicRollBits(uint64_t seed, Tick tick, UnitId unit, uint64_t salt) {
     uint64_t x = seed ^ (tick * 0x9e3779b97f4a7c15ull) ^ (unit.value * 0xbf58476d1ce4e5b9ull) ^ salt;
     x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    return int32_t((x ^ (x >> 31)) % 20) + 1;
+    return x ^ (x >> 31);
+}
+
+inline int32_t DeterministicD20(uint64_t seed, Tick tick, UnitId unit, uint64_t salt) {
+    return int32_t(DeterministicRollBits(seed, tick, unit, salt) % 20) + 1;
 }
 
 inline bool PassesD20Attack(const World &w, const UnitState &source, const UnitState &target, bool projectile = false) {
