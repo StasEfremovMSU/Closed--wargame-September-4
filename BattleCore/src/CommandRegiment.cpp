@@ -173,22 +173,32 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
                 const auto own = c.situation->own.pose.position;
                 const auto reported = task.intent.objective_position;
                 const auto distance = Distance(own, reported);
-                const bool fresh = p.new_task && task.created_tick <= c.tick &&
+                const float approach_radius = std::min(tolerance, task.authority.pursuit_limit_m.value_or(tolerance));
+                const bool fresh = task.created_tick <= c.tick &&
                     c.tick - task.created_tick <= ReportedPositionLifetime;
                 const bool approaching = !p.new_task && p.memory.state == FsmState::Advancing &&
-                    !p.memory.target && Distance(p.memory.goal, reported) <= tolerance;
+                    !p.memory.target && Distance(p.memory.goal, reported) <= approach_radius;
                 if (task.action == TaskKind::Attack && task.parent_task && task.intent.target_regiment &&
                     task.issuer == c.node->parent && c.parent_level == Level::Group && c.can_stage &&
                     task.priority < PlayerOrderPriority && task.staff_directive == StaffDirective::None &&
                     !task.supersede_player_orders_through &&
                     (task.authority.initiative == InitiativePolicy::WithinIntent ||
                      task.authority.initiative == InitiativePolicy::Free) &&
-                    distance > tolerance && !Contact(c, task.intent.target_regiment)) {
+                    distance > approach_radius && !Contact(c, task.intent.target_regiment)) {
                     // A superior's report authorizes movement to the objective's edge.
                     // Acquisition of the target still depends on the regiment's contacts.
                     const auto approach = approaching ? p.memory.goal :
-                        reported + (own - reported) * (.75f * tolerance / distance);
-                    if (approaching || (fresh && c.can_stage(c.node->id, approach))) {
+                        reported + (own - reported) * (.75f * approach_radius / distance);
+                    const auto interval = std::max<Tick>(5, c.profile->reevaluation_ticks);
+                    const bool due = p.new_task || c.tick / interval != p.memory.last_think_tick / interval;
+                    // Retry a blocked preflight while the report is fresh. Once a march was
+                    // issued, arrival or physical failure ends this blind approach.
+                    const bool start = !approaching && fresh && due &&
+                        std::ranges::none_of(p.memory.recent_decisions, [&](const auto &decision) {
+                            return decision.cause == task.id && decision.selected.action == TaskKind::MoveToArea &&
+                                !decision.selected.target_regiment;
+                        }) && c.can_stage(c.node->id, approach);
+                    if (approaching || start) {
                         state = FsmState::Advancing;
                         option.action = TaskKind::MoveToArea;
                         option.destination = approach;
@@ -266,19 +276,19 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
         }
         state = FsmState::Regrouping;
         reason = "Apply assigned formation.";
-        auto out = finish();
+        auto out = Finish(c, p, state, status, option, reason);
         FormationSpec formation = *c.current_formation;
         formation.columns = *task.formation_columns;
         formation.shape = FormationShape::Rectangle;
         if (task.formation_spacing_m)
             formation.spacing_m = *task.formation_spacing_m;
-        out.value->regiment_directives = RegimentDirectives{formation, std::nullopt, std::nullopt};
+        out.regiment_directives = RegimentDirectives{formation, std::nullopt, std::nullopt};
         if (!p.new_task && formation == *c.current_formation && c.formation_ready)
             return {StubStatus::Ready,
                     Finish(c, p, FsmState::Complete, TaskStatus::Completed, option,
                            "Formation restored."),
                     "Regiment FSM evaluated."};
-        return out;
+        return {StubStatus::Ready, std::move(out), "Regiment FSM evaluated."};
     }
     }
     if (task.authority.initiative != InitiativePolicy::AwaitOrders &&

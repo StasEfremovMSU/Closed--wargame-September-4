@@ -1,4 +1,5 @@
 #include "CommandSupport.h"
+#include "battle/command/Runtime.h"
 #include "doctest.h"
 using namespace battle;
 namespace c = battle::command;
@@ -358,6 +359,20 @@ TEST_CASE("regiment_fsm.approaches_a_new_group_attack_assignment_until_contact")
         route_available = false;
         CHECK(think(22).type == OrderType::Hold);
     }
+    SUBCASE("a temporary blockage can clear while the report is still fresh") {
+        f.hierarchy.officers.back().reevaluation_ticks = 40;
+        route_available = false;
+        REQUIRE(think(22).type == OrderType::Hold);
+        route_available = true;
+        CHECK(think(23).type == OrderType::Hold);
+        CHECK(think(40).type == OrderType::MoveTo);
+    }
+    SUBCASE("a narrow pursuit grant bounds the approach point") {
+        task.authority.pursuit_limit_m = 2.f;
+        const auto approach = think(22);
+        REQUIRE(approach.type == OrderType::MoveTo);
+        CHECK(Distance(approach.point, Vec3{60, 0, 0}) <= 2.f);
+    }
     SUBCASE("pursuit limits still exclude an enemy seen outside the assignment") {
         enemy.estimated_pose.position = {100, 0, 0};
         f.situation.contacts.push_back(enemy);
@@ -374,5 +389,77 @@ TEST_CASE("regiment_fsm.approaches_a_new_group_attack_assignment_until_contact")
     SUBCASE("a player assignment keeps its existing behavior") {
         task.priority = PlayerOrderPriority;
         CHECK(think(22).type == OrderType::Hold);
+    }
+}
+
+TEST_CASE("runtime.a_reported_attack_uses_march_passage_and_does_not_repeat_a_failed_approach") {
+    test::CommandFixture fixture;
+    auto scenario = fixture.world.scenario;
+    scenario.rules.adaptive_battle = scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.regiments.back().pose.position.x = 40.f;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto hierarchy = fixture.hierarchy;
+    hierarchy.nodes.erase(hierarchy.nodes.begin(), hierarchy.nodes.begin() + 2);
+    hierarchy.nodes.front().parent = {};
+    hierarchy.officers.erase(hierarchy.officers.begin(), hierarchy.officers.begin() + 2);
+    hierarchy.officers.back().command_radius_m = 6.f;
+    hierarchy.officers.back().minimum_commitment_ticks = 0;
+    hierarchy.officers.back().reevaluation_ticks = 5;
+    c::CommandTask mission;
+    mission.id = {10};
+    mission.recipient = {3};
+    mission.action = c::TaskKind::HoldArea;
+    mission.intent.objective_position = scenario.regiments.front().pose.position;
+    scenario.command_setup = c::CommandSetup{std::move(hierarchy), {mission}};
+
+    bool ally_on_route = false;
+    SUBCASE("the assigned march can pass a friendly formation") { ally_on_route = true; }
+    SUBCASE("a physically rejected march is not automatically repeated") {}
+    if (ally_on_route) {
+        auto ally = scenario.regiments.front();
+        ally.id = {3};
+        ally.pose.position = {0, 0, 0};
+        scenario.regiments.push_back(ally);
+        auto soldier = scenario.units.front();
+        soldier.id = {9};
+        soldier.regiment = ally.id;
+        soldier.pose = ally.pose;
+        scenario.units.push_back(soldier);
+    }
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = *FindRegiment(world, {1});
+    FlatNavigationService navigation;
+    c::CommandTask attack;
+    attack.recipient = {4};
+    attack.issuer = {3};
+    attack.parent_task = mission.id;
+    attack.action = c::TaskKind::Attack;
+    attack.priority = 10;
+    attack.intent.target_regiment = {2};
+    attack.intent.objective_position = {40, 0, 0};
+    attack.intent.objective_radius_m = 4;
+    attack.authority.initiative = c::InitiativePolicy::WithinIntent;
+    attack.authority.may_pursue = true;
+    REQUIRE(c::SubmitTask(world, attack).value);
+    REQUIRE(Step(world, {}, {}, navigation));
+    REQUIRE(regiment.order);
+    REQUIRE(regiment.order->type == OrderType::MoveTo);
+    REQUIRE(regiment.order->status == OrderStatus::Active);
+    REQUIRE_FALSE(regiment.route.empty());
+    if (ally_on_route)
+        return;
+
+    // Present the result of a movement rejection to the next command tick.
+    regiment.order->status = OrderStatus::Failed;
+    regiment.route.clear();
+    regiment.waypoint = 0;
+    for (int i = 0; i < 10; ++i) {
+        REQUIRE(Step(world, {}, {}, navigation));
+        REQUIRE(regiment.order);
+        CHECK(regiment.order->type == OrderType::Hold);
     }
 }

@@ -99,6 +99,12 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
         }
     }
     const bool search_for_contact = area_attack && !target;
+    const auto bound_replacement_pursuit = [&](CommandTask &order) {
+        if (order.authority.pursuit_limit_m) {
+            const auto offset = Distance(order.intent.objective_position, p.task->intent.objective_position);
+            order.authority.pursuit_limit_m = std::max(0.f, *order.authority.pursuit_limit_m - offset);
+        }
+    };
 
     const bool losses = c.situation->own.initial &&
         double(c.situation->own.living) <= double(c.situation->own.initial) * .75;
@@ -453,6 +459,8 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
             const auto *old = previous_assignment(child->id);
             if (old && old->intent.target_regiment == task.intent.target_regiment)
                 task.intent.objective_position = old->intent.objective_position;
+            if (child == replacement)
+                bound_replacement_pursuit(task);
             if (child != center) {
                 if (const auto *enemy = wing_target(*child, old)) {
                     const auto position = enemy->estimated_pose.position;
@@ -569,6 +577,8 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
             if (const auto *old = previous_assignment(child->id); old && old->action == child_action)
                 goal = old->intent.objective_position;
         auto task = ChildTask(c, p, *child, child_action, goal, target_id);
+        if (child == replacement && child_action == TaskKind::Screen)
+            bound_replacement_pursuit(task);
         if (child_action == TaskKind::Support) {
             task.intent.target_command = support_command;
             if (!support_command && p.task && p.task->action == TaskKind::Support) {

@@ -106,6 +106,9 @@ TEST_CASE("army_fsm.an_autonomous_attacker_replaces_its_destroyed_line_with_a_re
     bool route_available = true;
 
     SUBCASE("a commanded reserve can continue the attack") {}
+    SUBCASE("the new center cannot extend the army's pursuit area") {
+        f.situation.contacts.front().estimated_pose.position.y = 25.f;
+    }
     SUBCASE("the reserve can screen toward the objective without enemy contact") {
         f.situation.contacts.clear();
         expected = c::TaskKind::Screen;
@@ -169,7 +172,9 @@ TEST_CASE("army_fsm.an_autonomous_attacker_replaces_its_destroyed_line_with_a_re
     CHECK(assigned->intent.target_regiment == target);
     if (expected == c::TaskKind::Screen || expected == c::TaskKind::Attack) {
         CHECK(assigned->intent.objective_position.x == 30.f);
-        CHECK(assigned->authority.pursuit_limit_m == 35.f);
+        REQUIRE(assigned->authority.pursuit_limit_m);
+        const float offset = Distance(assigned->intent.objective_position, task.intent.objective_position);
+        CHECK(offset + *assigned->authority.pursuit_limit_m <= 35.f);
     }
 }
 

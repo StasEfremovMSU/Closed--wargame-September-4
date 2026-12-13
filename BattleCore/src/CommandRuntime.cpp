@@ -1828,6 +1828,10 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 active->status = TaskStatus::Failed;
             runtime.memory.task_status = TaskStatus::Failed;
             runtime.memory.state = FsmState::Failed;
+        } else if (active->action == TaskKind::Attack && runtime.memory.state == FsmState::Advancing &&
+                   !runtime.memory.target && regiment->order->type == OrderType::MoveTo &&
+                   !regiment->order->target_regiment) {
+            runtime.memory.state = FsmState::Regrouping;
         }
         const bool failed_station = regiment->order->type == OrderType::MoveTo && !regiment->order->player_direct &&
             regiment->order->status == OrderStatus::Failed && active != runtime.orders.end() &&
@@ -2310,7 +2314,12 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 };
                 if (validate_field_defense)
                     context.can_stage = [&, regiment](NodeId, Vec3 position) {
-                        return FindSupportRoute(navigation, world, *regiment, position).status == Status::Ok;
+                        auto march = *regiment;
+                        march.order = Order{.type = OrderType::MoveTo, .point = position, .status = OrderStatus::Active};
+                        const auto route = UsesAlliedGroundPassage(world, march)
+                            ? FindGroundMarchRoute(navigation, world, march, position, {})
+                            : FindSupportRoute(navigation, world, *regiment, position);
+                        return route.status == Status::Ok;
                     };
             }
             decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
