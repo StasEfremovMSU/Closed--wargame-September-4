@@ -67,6 +67,8 @@ if(BUILD_TESTING)
   add_test(NAME battle.regiment_campaign COMMAND "${Python3_EXECUTABLE}" -B
            "${CMAKE_CURRENT_SOURCE_DIR}/tests/RegimentCampaignTests.py" "$<TARGET_FILE:battle_regiment_campaign>")
   if(Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+   add_test(NAME battle.command_forks_training COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/TrainCommandForksTests.py")
    foreach(pair regiment_center:RegimentCenter regiment_training:RegimentTraining regiment_launcher:RegimentLauncher campaign_training:CampaignTraining campaign_report:CampaignReport campaign_verification:VerifyCampaign)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 test_name)
