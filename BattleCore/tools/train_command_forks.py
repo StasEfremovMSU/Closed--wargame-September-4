@@ -19,6 +19,15 @@ REJECTIONS = frozenset(("duplicate", "inconsistent_family", "ineligible", "ineff
                         "no_follow_through", "unsupported_level", "indistinguishable_features"))
 
 
+def selected_levels(requested):
+    if requested is None:
+        return LEVELS
+    requested = tuple(requested)
+    if not requested or any(level not in LEVELS for level in requested) or len(set(requested)) != len(requested):
+        raise ValueError("levels must be unique members of: " + ", ".join(LEVELS))
+    return requested
+
+
 def finite(value):
     return type(value) in (float, int, bool) and math.isfinite(value)
 
@@ -356,12 +365,12 @@ def readiness(examples, rejected, rejected_by_level):
     return groups, report
 
 
-def fit_rankers(groups):
+def fit_rankers(groups, levels=LEVELS):
     # This dependency is loaded only for explicitly authorized fitting.
     import numpy as np
 
     models = {}
-    for level in LEVELS:
+    for level in levels:
         train = groups[level, "train"]
         names = sorted({name for example in train for name in example.difference})
 
@@ -404,17 +413,24 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="print readiness JSON (default)")
     modes.add_argument("--fit", action="store_true", help="fit offline rankers after readiness checks")
+    parser.add_argument("--level", action="append", choices=LEVELS,
+                        help="rank to include in a future staged fit; repeat for multiple ranks (default: all)")
     parser.add_argument("--output", type=Path, help="new offline .json artifact, required with --fit")
     args = parser.parse_args(argv)
+    try:
+        levels = selected_levels(args.level)
+    except ValueError as error:
+        parser.error(str(error))
     if args.fit != (args.output is not None):
         parser.error("--fit and --output must be supplied together")
     if args.output is not None and (args.output.suffix.lower() != ".json" or args.output.exists()):
         parser.error("--output must be a new .json file")
     try:
         groups, report = readiness(*load(args.inputs))
+        report["requested_levels"] = list(levels)
         if args.fit and report["ready"]:
             artifact = {"schema_version": 1, "kind": "offline_command_fork_rankers", "promotion": "manual",
-                        "models": fit_rankers(groups)}
+                        "models": fit_rankers(groups, levels)}
             payload = json.dumps(artifact, sort_keys=True, indent=2, allow_nan=False) + "\n"
             with args.output.open("x", encoding="utf-8") as destination:
                 destination.write(payload)

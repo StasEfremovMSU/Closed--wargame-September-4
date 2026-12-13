@@ -73,6 +73,25 @@ class CommandForksTrainingTests(unittest.TestCase):
         self.assertFalse(report["fit_performed"])
         self.assertEqual([path.name for path in self.directory.iterdir()], ["command-forks.jsonl"])
 
+    def test_level_selection_is_reported_without_skipping_global_readiness(self):
+        sample = self.directory / "command-forks.jsonl"
+        sample.write_text(json.dumps(pair()), encoding="utf-8")
+        result = subprocess.run([sys.executable, "-B", str(TOOLS / "train_command_forks.py"),
+                                 "--dry-run", "--level", "regiment", str(sample)],
+                                capture_output=True, text=True, check=True)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["requested_levels"], ["regiment"])
+        self.assertEqual(set(report["levels"]), {"army", "group", "regiment"})
+
+    def test_level_selection_helper_defaults_to_every_rank(self):
+        self.assertEqual(trainer.selected_levels(None), trainer.LEVELS)
+        self.assertEqual(trainer.selected_levels(["regiment", "group"]), ("regiment", "group"))
+
+    def test_level_selection_helper_rejects_malformed_and_duplicate_levels(self):
+        for requested in (["magic"], ["regiment", "regiment"], []):
+            with self.subTest(requested=requested), self.assertRaises(ValueError):
+                trainer.selected_levels(requested)
+
     def test_same_scenario_across_seeds_and_sides_stays_in_one_split(self):
         example = pair()
         second = dict(example, battle_id="scenario/2", seed=2, team=2, pair_id="two",
