@@ -1050,6 +1050,7 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
     }
 
     bool alternate_available = true;
+    float objective_y = 0.f;
     SUBCASE("a reachable station exists next to the obstruction") {
         scenario.obstacles.push_back({9.f, -3.f, 11.f, 3.f});
     }
@@ -1057,11 +1058,20 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
         alternate_available = false;
         scenario.obstacles.push_back({0.f, -30.f, 20.f, 30.f});
     }
+    SUBCASE("the navigation grid extends beyond the field edge") {
+        objective_y = 7.f;
+        scenario.regiments.front().pose.position.y = objective_y;
+        for (auto &unit : scenario.units)
+            if (unit.regiment == RegimentId{1})
+                unit.pose.position.y = objective_y;
+        scenario.field_bounds = TerrainFieldBounds{50.f, 11.f};
+        scenario.obstacles.push_back({5.f, 2.5f, 11.f, 7.5f});
+    }
 
     c::CommandTask mission;
     mission.recipient = {3};
     mission.action = c::TaskKind::HoldArea;
-    mission.intent.objective_position = {10, 0, 0};
+    mission.intent.objective_position = {10.f, objective_y, 0.f};
     mission.intent.objective_radius_m = 8.f;
     mission.authority.initiative = c::InitiativePolicy::WithinIntent;
     setup.missions.push_back(mission);
@@ -1101,6 +1111,12 @@ TEST_CASE("runtime.field_group_adapts_a_failed_generated_station_within_its_obje
         CHECK(group.sent_tasks.front().id != failed_task);
         CHECK(station != mission.intent.objective_position);
         CHECK(Distance(station, mission.intent.objective_position) <= mission.intent.objective_radius_m);
+        if (scenario.field_bounds) {
+            const auto body = Footprint(regiment);
+            const auto inset = TerrainFieldInset(*scenario.field_bounds, regiment.pose.yaw,
+                                                .5f * body.depth_m, .5f * body.width_m);
+            CHECK(std::abs(station.y) <= inset.y);
+        }
         CHECK(Distance(regiment.pose.position, start) > 3.f);
         CHECK(Distance(regiment.pose.position, station) < 3.f);
     } else {

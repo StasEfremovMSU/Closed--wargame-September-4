@@ -1238,12 +1238,33 @@ void RecoverGroupStations(const World &world, const CommandState &state, const N
         const auto failed = std::ranges::find(recipient->orders, old->id, &CommandTask::id);
         if (!failed_now || limit <= 1.f || failed == recipient->orders.end() || failed->status != TaskStatus::Failed)
             continue;
+        const auto footprint = Footprint(*regiment);
         const auto reachable = [&](Vec3 point) {
             if (!within_station(point) || Distance(point, regiment->pose.position) <= 1.25f)
                 return false;
             const auto route = FindGroundMarchRoute(navigation, world, *regiment, point, {});
-            return route.status == Status::Ok && !route.waypoints.empty() &&
-                FormationMarchArrivalClear(world, *regiment, route.waypoints.back());
+            if (route.status != Status::Ok || route.waypoints.empty())
+                return false;
+            const auto arrival = route.waypoints.back();
+            if (!DefenseStationFits(world, navigation, arrival, footprint) ||
+                !FormationMarchArrivalClear(world, *regiment, arrival))
+                return false;
+            if (world.scenario.field_bounds && std::ranges::any_of(route.waypoints, [&](Pose waypoint) {
+                    return !DefenseStationFits(world, navigation, waypoint, footprint);
+                }))
+                return false;
+            return std::ranges::none_of(proposal.subordinate_tasks, [&](const auto &other) {
+                if (other.recipient == task.recipient || !GeneratedStation(other))
+                    return false;
+                const auto *sibling = FindNode(state.hierarchy, other.recipient);
+                const auto *formation = sibling ? FindRegiment(world, sibling->regiment) : nullptr;
+                if (!formation || formation->units.empty())
+                    return false;
+                const auto goal = other.intent.objective_position;
+                const auto reserved = !formation->route.empty() && formation->route.back().position == goal
+                    ? formation->route.back() : Pose{goal, formation->pose.yaw};
+                return RectanglesOverlap(arrival, footprint, reserved, Footprint(*formation));
+            });
         };
         const auto toward = nominal - regiment->pose.position;
         const float yaw = Length(toward) > .01f ? std::atan2(toward.y, toward.x) : regiment->pose.yaw;
@@ -1767,8 +1788,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                                    "Assigned route or target became unavailable.");
         if (regiment->order->type == OrderType::MoveTo && !regiment->order->player_direct &&
             regiment->order->status == OrderStatus::Failed && active != runtime.orders.end() &&
-            recover_field_stations && GeneratedStation(*active) &&
-            CanRecoverStation(world, state, *node, *regiment)) {
+            recover_field_stations && GeneratedStation(*active)) {
             const auto *issuer = FindNode(state.hierarchy, active->issuer);
             const auto *group = issuer && issuer->level == Level::Group && node->parent == issuer->id
                 ? FindRuntime(state, issuer->id) : nullptr;
