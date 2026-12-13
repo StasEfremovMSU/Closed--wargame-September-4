@@ -163,6 +163,36 @@ class CommandForksTrainingTests(unittest.TestCase):
         example["alternative"]["follow_through"][0].update(last_observed_pose={"position": [-8, 0, 0]})
         self.assertEqual(self.report(example)["rejected"], {"ineffective": 1})
 
+    def test_matched_readiness_supersedes_headcounts_without_counting_panic_twice(self):
+        example = pair()
+        for branch in (example["baseline"], example["alternative"]):
+            for outcome in branch["outcomes"]:
+                outcome.update(start_readiness=.9, end_readiness=.8, routing_living=0)
+        own = example["alternative"]["outcomes"][0]
+        own.update(end_readiness=.4, routing_living=10, routing_regiments=1)
+        self.assertAlmostEqual(trainer.matched_example(example).utility, -.16)
+        own["routing_living"] = 0
+        self.assertAlmostEqual(trainer.matched_example(example).utility, -.16)
+        del own["end_readiness"]
+        del own["start_readiness"]
+        self.assertAlmostEqual(trainer.matched_example(example).utility, .02)
+
+    def test_observed_objective_execution_supersedes_endpoint_progress(self):
+        example = pair()
+        example["alternative"]["outcomes"][0]["end_living"] = 18
+        for branch, score in ((example["baseline"], 0.), (example["alternative"], .75)):
+            branch["follow_through"][0]["objective_execution"] = score
+        self.assertAlmostEqual(trainer.matched_example(example).utility, .1875)
+
+    def test_legacy_movement_for_a_defense_assignment_does_not_count_as_holding(self):
+        example = pair()
+        for branch, action in ((example["baseline"], 0), (example["alternative"], 3)):
+            branch["candidate"]["tasks"][0]["action"] = action
+            branch["deliveries"][0]["task"]["action"] = action
+            branch["outcomes"][0]["end_living"] = 18
+        example["alternative"]["follow_through"][0].update(last_observed_pose={"position": [20, 0, 0]})
+        self.assertEqual(self.report(example)["rejected"], {"ineffective": 1})
+
     def test_receipt_without_any_subordinate_follow_through_is_unusable(self):
         example = pair()
         for branch in (example["baseline"], example["alternative"]):

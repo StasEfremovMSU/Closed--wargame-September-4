@@ -12,6 +12,7 @@ import statistics
 
 LEVELS = ("army", "group", "regiment")
 SPLITS = ("train", "validation", "test")
+HOLD_AREA_TASKS = (0, 3, 4, 8, 11)  # HoldArea, Defend, Screen, Reserve, Reform in TaskKind.
 PROFILE = ("tactical_skill", "initiative", "discipline", "aggression", "caution", "charisma",
            "leadership", "reaction_delay_ticks", "reevaluation_ticks", "minimum_commitment_ticks",
            "command_capacity", "command_radius_m")
@@ -167,7 +168,11 @@ def active_order_event(event, last):
     return integer(activated) and activated <= last and integer(order.get("created_tick")) and order["created_tick"] <= activated
 
 
-def execution_effect(event, goal, radius):
+def execution_effect(event, goal, radius, assignment_action=None):
+    if "objective_execution" in event:
+        measured = event["objective_execution"]
+        require(finite(measured) and 0 <= measured <= 1)
+        return measured
     order = event["order"]
     point = position(goal)
     start = position(event.get("initial_pose", {}).get("position"))
@@ -175,7 +180,7 @@ def execution_effect(event, goal, radius):
     if point is None or start is None or end is None:
         return 0.0
     final_distance = math.dist(end, point)
-    if order["type"] in (0, 5, 7):
+    if assignment_action in HOLD_AREA_TASKS or order["type"] in (0, 5, 7):
         return float(final_distance <= radius and event["last_observed_tick"] > event["first_observed_tick"])
     if event.get("active_without_route", False):
         return 0.0
@@ -241,7 +246,7 @@ def branch_signals(branch, row):
             goal = intent.get("objective_position", observed_order.get("point"))
             radius = intent.get("objective_radius_m", 5.0)
             require(finite(radius) and radius >= 0)
-            effects.append(execution_effect(event, goal, radius))
+            effects.append(execution_effect(event, goal, radius, parent["action"] if parent else None))
     if order is not None:
         require(direct_order_seen, "undelivered")
     task_effect = statistics.mean(effects) if effects else 0.0
@@ -254,13 +259,22 @@ def branch_signals(branch, row):
             require(integer(item[field]))
         require(finite(item["regiment_displacement_m"]) and item["regiment_displacement_m"] >= 0)
         require(item["objective_approach_m"] is None or finite(item["objective_approach_m"]))
+        if "start_readiness" in item or "end_readiness" in item:
+            for field in ("start_readiness", "end_readiness"):
+                require(finite(item.get(field)) and 0 <= item[field] <= 1)
+        if "routing_living" in item:
+            require(integer(item["routing_living"]) and item["routing_living"] <= end)
         outcomes[team] = item
     require(len(outcomes) == 2 and row["team"] in outcomes)
-    own = outcomes[row["team"]]
-    opposing = next(item for team, item in outcomes.items() if team != row["team"])
-    preserve = own["end_living"] / own["start_living"]
-    combat = 1.0 - opposing["end_living"] / opposing["start_living"]
-    return outcomes, (task_effect, combat, preserve), bool(effects)
+    return outcomes, task_effect, bool(effects)
+
+
+def outcome_signals(outcomes, team, use_readiness):
+    own = outcomes[team]
+    opposing = next(item for other, item in outcomes.items() if other != team)
+    if use_readiness:
+        return 1.0 - opposing["end_readiness"], own["end_readiness"]
+    return 1.0 - opposing["end_living"] / opposing["start_living"], own["end_living"] / own["start_living"]
 
 
 @dataclass
@@ -290,8 +304,15 @@ def matched_example(row):
     difference = {name: value for name, value in difference.items() if value}
     require(all(finite(value) and abs(value) <= 1e12 for value in difference.values()))
     require(difference, "indistinguishable_features")
-    # Pair-local utility: task execution, opposing losses and friendly preservation.
-    utility = sum(weight * (right - left) for weight, left, right in zip((.25, .35, .40), base, alt))
+    use_readiness = all("end_readiness" in item for outcomes in (base_outcomes, alt_outcomes)
+                        for item in outcomes.values())
+    if use_readiness:
+        require(all(item["start_readiness"] == alt_outcomes[team]["start_readiness"]
+                    for team, item in base_outcomes.items()))
+    base_combat, base_preserve = outcome_signals(base_outcomes, row["team"], use_readiness)
+    alt_combat, alt_preserve = outcome_signals(alt_outcomes, row["team"], use_readiness)
+    # Readiness already discounts panic. Routing counts are diagnostic.
+    utility = .25 * (alt - base) + .35 * (alt_combat - base_combat) + .40 * (alt_preserve - base_preserve)
     require(abs(utility) > 1e-9, "ineffective")
     return Example(row["level"], row["scenario"], row["team"], difference, utility)
 

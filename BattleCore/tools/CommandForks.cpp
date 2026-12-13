@@ -2,6 +2,8 @@
 
 #include "BattleTrace.h"
 #include "JsonBindings.h"
+#include "RegimentCampaignMetrics.h"
+#include "battle/Spatial.h"
 #include "battle/command/CommandForkObserver.h"
 #include "battle/command/GroupPolicy.h"
 #include "battle/command/Services.h"
@@ -156,6 +158,34 @@ const NodeRuntime *Runtime(const CommandState &state, NodeId node) {
     const auto it = std::ranges::find(state.nodes, node, &NodeRuntime::node);
     return it == state.nodes.end() ? nullptr : &*it;
 }
+
+void ObserveObjective(Json &record, Tick tick, const RegimentState &regiment, const Order &order,
+                      const CommandTask *assignment, const auto &contested) {
+    const bool withdrawing = assignment ? assignment->action == TaskKind::Withdraw ||
+        assignment->action == TaskKind::Rally : IsWithdrawing(order.type);
+    const bool holding = assignment ? assignment->action == TaskKind::HoldArea ||
+        assignment->action == TaskKind::Defend || assignment->action == TaskKind::Screen ||
+        assignment->action == TaskKind::Reserve || assignment->action == TaskKind::Reform : IsHolding(order.type);
+    if ((!holding && !withdrawing) || !record.contains("activated_tick"))
+        return;
+    const auto point = assignment ? assignment->intent.objective_position : order.point;
+    const auto radius = assignment ? std::max(1.f, assignment->intent.objective_radius_m) : 5.f;
+    const bool running = order.status == OrderStatus::Active || order.status == OrderStatus::Completed;
+    const bool present = running && !regiment.units.empty() && !regiment.panic &&
+        Distance(regiment.pose.position, point) <= radius;
+    if (withdrawing) {
+        record["objective_execution"] = double(present && !regiment.melee_engaged);
+    } else {
+        const auto elapsed = tick > record.at("activated_tick").get<Tick>();
+        const auto observations = record.value("objective_observed_ticks", 0u) + elapsed;
+        const auto held = record.value("objective_held_ticks", 0u) +
+            (elapsed && present && !contested(point, radius, regiment.team));
+        record["objective_observed_ticks"] = observations;
+        record["objective_held_ticks"] = held;
+        record["objective_execution"] = observations ? double(held) / observations : 0.;
+    }
+}
+
 struct Realized {
     std::map<TaskId, Json> tasks;
     std::map<OrderId, Json> orders;
@@ -165,6 +195,19 @@ struct Realized {
 
     void Observe(const World &world, const ForkChoice &choice) {
         const auto &state = *world.command_state;
+        std::optional<SpatialIndex> objective_index;
+        const auto contested = [&](Vec3 point, float radius, int32_t team) {
+            if (!objective_index) {
+                std::vector<UnitPosition> formations;
+                formations.reserve(world.regiments.size());
+                for (const auto &regiment : world.regiments)
+                    if (!regiment.panic && !regiment.units.empty())
+                        formations.push_back({{regiment.id.value}, regiment.pose.position, regiment.team});
+                objective_index.emplace(16.f);
+                objective_index->Rebuild(formations);
+            }
+            return objective_index->FindNearestEnemy(point, radius, team).has_value();
+        };
         if (world.tick == choice.tick + 1) {
             if (const auto *actor = Runtime(state, choice.node)) {
                 if (choice.level == Level::Regiment)
@@ -192,7 +235,10 @@ struct Realized {
             record["scheduled_delivery_tick"] = message.delivery_tick;
         }
         for (const auto &runtime : state.nodes) {
+            const CommandTask *assignment = nullptr;
             for (const auto &task : runtime.orders) {
+                if (task.id == runtime.memory.active_task)
+                    assignment = &task;
                 if (const auto it = tasks.find(task.id); it != tasks.end()) {
                     it->second["recipient_status"] = task.status;
                     if (task.received_tick)
@@ -237,20 +283,34 @@ struct Realized {
             result["active_without_route"] = order->status == OrderStatus::Active &&
                 (order->type == OrderType::MoveTo || IsWithdrawing(order->type)) &&
                 !result["has_route"].get<bool>() && !regiment->retreat_waypoint;
+            if ((linked && result.at("parent_task") == runtime.memory.active_task.value) || order->id == direct_order)
+                ObserveObjective(result, world.tick, *regiment, *order, assignment, contested);
         }
     }
 };
 
 Json Outcomes(const World &start, const World &end) {
     struct Totals {
-        size_t initial{}, living{}, routing_regiments{}, engaged_regiments{};
-        double movement_m{}, approach_m{};
+        size_t initial{}, living{}, routing_regiments{}, routing_living{}, engaged_regiments{};
+        double movement_m{}, approach_m{}, nominal{}, start_ready{}, end_ready{};
     };
     std::map<int32_t, Totals> counts;
     for (const auto &unit : start.units)
         counts[UnitTeam(start, unit)].initial += unit.alive;
     for (const auto &unit : end.units)
         counts[UnitTeam(end, unit)].living += unit.alive;
+    auto ranged = campaign::RangedRoster(start);
+    for (const auto &regiment : start.regiments) {
+        auto &row = counts[regiment.team];
+        const double nominal = double(std::max<uint64_t>(regiment.initial_count, regiment.units.size()));
+        row.nominal += nominal;
+        row.start_ready += nominal * campaign::Strength(start, regiment, nominal, ranged[regiment.id]).capability;
+        if (const auto *after = FindRegiment(end, regiment.id)) {
+            const auto strength = campaign::Strength(end, *after, nominal, ranged[regiment.id]);
+            row.end_ready += nominal * strength.capability;
+            row.routing_living += after->panic ? size_t(strength.living) : 0;
+        }
+    }
     for (const auto &regiment : end.regiments) {
         auto &row = counts[regiment.team];
         row.routing_regiments += regiment.panic && !regiment.units.empty();
@@ -264,11 +324,18 @@ Json Outcomes(const World &start, const World &end) {
         }
     }
     auto teams = Json::array();
-    for (const auto &[team, row] : counts)
-        teams.push_back({{"team", team}, {"start_living", row.initial}, {"end_living", row.living},
+    for (const auto &[team, row] : counts) {
+        Json outcome{{"team", team}, {"start_living", row.initial}, {"end_living", row.living},
             {"routing_regiments", row.routing_regiments}, {"engaged_regiments", row.engaged_regiments},
             {"regiment_displacement_m", row.movement_m},
-            {"objective_approach_m", end.scenario.objective ? Json(row.approach_m) : Json(nullptr)}});
+            {"routing_living", row.routing_living},
+            {"objective_approach_m", end.scenario.objective ? Json(row.approach_m) : Json(nullptr)}};
+        if (row.nominal > 0) {
+            outcome["start_readiness"] = std::clamp(row.start_ready / row.nominal, 0., 1.);
+            outcome["end_readiness"] = std::clamp(row.end_ready / row.nominal, 0., 1.);
+        }
+        teams.push_back(std::move(outcome));
+    }
     return teams;
 }
 

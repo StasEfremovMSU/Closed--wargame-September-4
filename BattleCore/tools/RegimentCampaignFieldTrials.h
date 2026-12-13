@@ -1,21 +1,7 @@
 // Included by RegimentCampaign.cpp after the legacy CSV schema is declared.
 namespace field = campaign::field;
 
-Mission TaskMission(command::TaskKind kind) {
-    using enum command::TaskKind;
-    switch (kind) {
-    case Attack: case Flank: case Exploit: case MoveToArea:
-        return Mission::Attack;
-    case Support:
-        return Mission::Support;
-    case Withdraw: case Rally:
-        return Mission::Withdraw;
-    case Reserve:
-        return Mission::Reserve;
-    default:
-        return Mission::Defend;
-    }
-}
+using campaign::TaskMission;
 
 namespace shadow = battle::regiment_shadow;
 static_assert(ActionNames == shadow::ActionNames);
@@ -120,31 +106,7 @@ struct FieldTrial {
 bool FieldTaskSucceeded(const World &world, RegimentId regiment, RegimentId supported,
                         const command::CommandTask &assignment) {
     const auto *own = FindRegiment(world, regiment);
-    if (!own || own->units.empty() || own->panic)
-        return false;
-    const auto goal = assignment.intent.objective_position;
-    const auto radius = std::max(1.f, assignment.intent.objective_radius_m);
-    const bool present = Distance(own->pose.position, goal) <= radius;
-    switch (TaskMission(assignment.action)) {
-    case Mission::Attack:
-    case Mission::Defend:
-        return present && std::ranges::none_of(world.regiments, [&](const auto &other) {
-            return own->team != other.team && !other.units.empty() && !other.panic &&
-                Distance(other.pose.position, goal) <= radius;
-        });
-    case Mission::Support: {
-        const auto *ally = FindRegiment(world, supported);
-        return ally && ally->team == own->team && !ally->units.empty() && !ally->panic &&
-            (present || !assignment.intent.target_command) &&
-            Distance(own->pose.position, ally->pose.position) <= 18.f;
-    }
-    case Mission::Withdraw:
-        return present && !own->melee_engaged;
-    case Mission::Reserve:
-        return present && own->units.size() >= (own->initial_count + 1) / 2 &&
-            bool(Commander(world, own->id)) && !own->melee_engaged;
-    }
-    return false;
+    return own && campaign::FieldTaskSucceeded(world, *own, campaign::AssignedObjective(assignment, supported));
 }
 
 FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
@@ -206,10 +168,12 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
         }
     }
     const bool win = world.outcome == BattleOutcome::Victory && world.winner_team == int32_t(team);
+    const auto *active_assignment = tracker.ActiveAssignment(world);
     return {Action(candidate.action), FieldFeatures(start, chain, situation, candidate), tracker.Finish(world),
             Living(world), win, applied,
             {{"target", candidate.target.value},
-             {"task_success", FieldTaskSucceeded(world, regiment, supported.value_or(RegimentId{}), *chain.assignment)},
+             {"task_success", tracker.TaskSucceeded(world)},
+             {"evaluated_task", active_assignment ? active_assignment->id.value : chain.assignment->id.value},
              {"applied", applied}, {"end_tick", world.tick}, {"max_displacement_m", distance_moved},
              {"army_task_changes", army_changes}, {"group_task_changes", group_changes}, {"switches", switches},
              {"group_reports_received", Runtime(CampaignCommandState(world), chain.group->id).reports.size()},

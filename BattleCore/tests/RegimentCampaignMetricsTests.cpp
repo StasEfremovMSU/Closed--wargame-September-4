@@ -346,6 +346,54 @@ TEST_CASE("regiment_campaign.withdrawal_requires_orderly_disengagement") {
     CHECK(success.mission_score > tracker.Finish(withdrawn).mission_score);
 }
 
+TEST_CASE("regiment_campaign.field_defense_and_withdrawal_require_execution") {
+    auto start = Start();
+    FindRegiment(start, Own)->pose.position = {7.f, 0.f, 0.f};
+    const FieldMetrics field{2.f, {}};
+    Tracker defend(start, Own, Partner, Enemy, Mission::Defend, Objective, LegacyHorizon, {}, field);
+    Tracker withdraw(start, Own, Partner, Enemy, Mission::Withdraw, Objective, LegacyHorizon, {}, field);
+    CHECK(defend.Finish(start).mission_score == 0.);
+    auto arrived = start;
+    auto &own = *FindRegiment(arrived, Own);
+    own.pose.position = Objective;
+    FindRegiment(arrived, Enemy)->pose.position = {18.f, 0.f, 0.f};
+    CHECK(defend.Finish(arrived).mission_score > 0.);
+    FindRegiment(arrived, Enemy)->pose.position = Objective;
+    CHECK(defend.Finish(arrived).mission_score == 0.);
+    FindRegiment(arrived, Enemy)->pose.position = {18.f, 0.f, 0.f};
+    own.melee_engaged = true;
+    CHECK(withdraw.Finish(arrived).mission_score == 0.);
+    own.melee_engaged = false;
+    CHECK(withdraw.Finish(arrived).mission_score > 0.);
+    CHECK(withdraw.Finish(arrived).preserve == defend.Finish(arrived).preserve);
+}
+
+TEST_CASE("regiment_campaign.field_execution_follows_the_live_retask") {
+    auto start = Start();
+    const command::NodeId actor{41};
+    auto &state = start.command_state.emplace();
+    state.hierarchy.nodes.push_back({.id = actor, .level = command::Level::Regiment, .regiment = Own});
+    state.nodes.push_back({.node = actor});
+    FindRegiment(start, Own)->pose.position = {30.f, 0.f, 0.f};
+    Tracker tracker(start, Own, Partner, Enemy, Mission::Defend, Objective, LegacyHorizon, {}, FieldMetrics{2.f});
+    auto end = start;
+    end.tick = 20;
+    auto &runtime = end.command_state->nodes.front();
+    runtime.memory.active_task = {44};
+    command::CommandTask assignment;
+    assignment.id = {44};
+    assignment.recipient = actor;
+    assignment.action = command::TaskKind::Withdraw;
+    assignment.status = command::TaskStatus::Active;
+    assignment.received_tick = 19;
+    assignment.intent.objective_position = {30.f, 0.f, 0.f};
+    assignment.intent.objective_radius_m = 2.f;
+    runtime.orders.push_back(assignment);
+    CHECK(tracker.Finish(end).mission_score > .5);
+    runtime.orders.front().expiry_tick = 20;
+    CHECK(tracker.Finish(end).mission_score == 0.);
+}
+
 TEST_CASE("regiment_campaign.penalizes_ignored_attack_and_rapid_order_reversal") {
     auto start = Start();
     Tracker quiet(start, Own, Partner, Enemy, Mission::Attack, Objective, LegacyHorizon);

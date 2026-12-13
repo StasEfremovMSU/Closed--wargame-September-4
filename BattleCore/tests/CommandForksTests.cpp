@@ -107,6 +107,11 @@ TEST_CASE("replay.command_forks_replays_an_unmodified_army_control_and_delivers_
         const auto &branch = pair.at(name);
         REQUIRE(!branch.at("follow_through").empty());
         REQUIRE(branch.at("outcomes").size() == 2);
+        for (const auto &outcome : branch.at("outcomes")) {
+            CHECK(outcome.at("start_readiness").template get<double>() > 0.);
+            CHECK(outcome.at("end_readiness").template get<double>() <= 1.);
+            CHECK(outcome.at("routing_living") == 0);
+        }
         CHECK(std::ranges::any_of(branch.at("deliveries"), [&](const auto &delivery) {
             if (!delivery.at("root").template get<bool>() || !delivery.contains("received_tick"))
                 return false;
@@ -171,9 +176,13 @@ TEST_CASE("replay.command_forks_repositions_a_defender_inside_its_assigned_area"
         const auto proposed = row.at("alternative").at("candidate").at("order").get<Order>();
         CHECK(proposed.type == OrderType::MoveTo);
         CHECK(Distance(proposed.point, {65, 0, 0}) <= 18.f);
-        for (const auto &execution : row.at("alternative").at("follow_through"))
-            reaches_defensive_station |= execution.at("direct").get<bool>() &&
-                execution.contains("activated_tick") && execution.at("displacement_m").get<float>() > .1f;
+        for (const auto &execution : row.at("alternative").at("follow_through")) {
+            if (!execution.at("direct").get<bool>() || !execution.contains("activated_tick"))
+                continue;
+            reaches_defensive_station |= execution.at("displacement_m").get<float>() > .1f;
+            CHECK(execution.at("objective_observed_ticks").get<unsigned>() > 0);
+            CHECK(execution.at("objective_execution").get<double>() == doctest::Approx(1.));
+        }
     }
     CHECK(reaches_defensive_station);
 }
