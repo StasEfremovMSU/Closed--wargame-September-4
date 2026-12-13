@@ -1074,8 +1074,18 @@ int main(int argc, char **argv) {
         if (field_trials) {
             std::ofstream manifest(output / "manifest.jsonl", std::ios::binary);
             manifest.exceptions(std::ios::failbit | std::ios::badbit);
-            RunField(out, manifest, *episodes, *seed, navigation, limits, continuation ? &*continuation : nullptr,
-                     continuation ? continuation->Identity() : "frozen");
+            const auto counts = RunField(out, manifest, *episodes, *seed, navigation, limits,
+                                         continuation ? &*continuation : nullptr,
+                                         continuation ? continuation->Identity() : "frozen");
+            std::ofstream summary(output / "summary.json", std::ios::binary);
+            summary.exceptions(std::ios::failbit | std::ios::badbit);
+            summary << nlohmann::json{
+                {"schema_version", 1}, {"complete_forks", counts.complete_forks},
+                {"incomplete_forks", counts.incomplete_forks},
+                {"unsupported_support_forks", counts.unsupported_support_forks},
+                {"no_alternative_forks", counts.no_alternative_forks}, {"inactive_chains", counts.inactive_chains}
+            }.dump(2) << '\n';
+            summary.close();
             manifest.close();
             out.close();
             return 0;

@@ -361,6 +361,8 @@ Result<size_t> CollectCommandForks(const std::filesystem::path &trace_dir,
             return {loaded.status, 0, loaded.diagnostics};
         const auto &trace = loaded.value;
         auto world = trace.world;
+        if (!world.command_state)
+            return ForkError("command forks require a recorded command state");
         if (!trace.config.grid)
             return ForkError("command forks require a recorded navigation grid");
         const auto grid = *trace.config.grid;

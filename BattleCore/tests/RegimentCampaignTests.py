@@ -232,10 +232,15 @@ class RegimentCampaignTests(unittest.TestCase):
                 result = subprocess.run([EXECUTABLE, "--out", output, *options],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                outputs.append([(output / name).read_bytes() for name in ("trials.csv", "manifest.jsonl")])
+                outputs.append([(output / name).read_bytes() for name in
+                                ("trials.csv", "manifest.jsonl", "summary.json")])
             self.assertEqual(*outputs)
         rows = list(csv.DictReader(outputs[0][0].decode().splitlines()))
         forks = [json.loads(line) for line in outputs[0][1].splitlines()]
+        summary = json.loads(outputs[0][2])
+        self.assertEqual(summary["complete_forks"], len(forks))
+        self.assertGreaterEqual(summary["incomplete_forks"], 0)
+        self.assertGreaterEqual(summary["unsupported_support_forks"], 0)
         self.assertTrue(forks)
         self.assertEqual({row["split"] for row in rows}, {"train", "val", "test"})
         self.assertEqual({int(row["episode"]) for row in rows}, {fork["episode"] for fork in forks})

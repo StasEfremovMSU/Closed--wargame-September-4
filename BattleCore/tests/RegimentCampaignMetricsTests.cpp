@@ -66,6 +66,55 @@ World StalledAttack() {
 }
 } // namespace
 
+TEST_CASE("regiment_campaign.an_unapplied_alternative_rejects_all_three_branches") {
+    struct Trial { bool applied; };
+    const std::array choices{Trial{true}, Trial{false}, Trial{true}};
+    CHECK_FALSE(field::EvaluateCompleteFork<Trial>(choices, [](Trial outcome) { return outcome; }));
+    const std::array complete{Trial{true}, Trial{true}, Trial{true}};
+    const auto accepted = field::EvaluateCompleteFork<Trial>(complete, [](Trial outcome) { return outcome; });
+    REQUIRE(accepted);
+    CHECK(accepted->size() == 3);
+}
+
+TEST_CASE("regiment_campaign.support_requires_an_unambiguous_friendly_regiment_in_the_group") {
+    auto created = CreateWorld(field::MakeScenario(0, 50, 20, 0, command::TaskKind::Defend), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(world.command_state);
+    const auto &hierarchy = world.command_state->hierarchy;
+    const auto *actor = command::FindNode(hierarchy, {field::Regiment(0, 0).value});
+    REQUIRE(actor);
+    const auto *group = command::FindNode(hierarchy, actor->parent);
+    REQUIRE(group);
+    command::CommandTask assignment;
+    assignment.action = command::TaskKind::Support;
+    assignment.intent.target_command = {field::Regiment(0, 1).value};
+    const field::Chain chain{.leaf = actor, .group = group, .assignment = &assignment};
+    CHECK(field::SupportTarget(world, chain) == field::Regiment(0, 1));
+    assignment.intent.target_command = {};
+    assignment.intent.target_regiment = field::Regiment(0, 1);
+    CHECK(field::SupportTarget(world, chain) == field::Regiment(0, 1));
+    assignment.intent.target_command = {field::Regiment(0, 1).value};
+    assignment.intent.target_regiment = field::Regiment(0, 2);
+    CHECK_FALSE(field::SupportTarget(world, chain));
+    assignment.intent.target_command = {field::Regiment(0, 2).value};
+    CHECK_FALSE(field::SupportTarget(world, chain));
+    assignment.intent.target_regiment = {};
+    assignment.intent.target_command = group->id;
+    CHECK_FALSE(field::SupportTarget(world, chain));
+}
+
+TEST_CASE("regiment_campaign.support_geometry_uses_the_designated_regiment_without_changing_brigade_readiness") {
+    const auto world = Start();
+    const Tracker near(world, Own, Partner, Enemy, Mission::Support, Objective, LegacyHorizon, {},
+                       FieldMetrics{10.f, Partner});
+    const Tracker far(world, Own, Partner, Enemy, Mission::Support, Objective, LegacyHorizon, {},
+                      FieldMetrics{10.f, Other});
+    CHECK(near.Finish(world).support > far.Finish(world).support);
+    CHECK(near.Finish(world).mission_score > far.Finish(world).mission_score);
+    CHECK(near.Finish(world).brigade == far.Finish(world).brigade);
+}
+
 TEST_CASE("regiment_campaign.attack_recovery_prefers_visible_nearby_live_enemy") {
     auto world = StalledAttack();
     auto &own = *FindRegiment(world, Own);

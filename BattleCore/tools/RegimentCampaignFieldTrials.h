@@ -117,7 +117,7 @@ struct FieldTrial {
     nlohmann::json diagnostics;
 };
 
-bool FieldTaskSucceeded(const World &world, RegimentId regiment, RegimentId partner,
+bool FieldTaskSucceeded(const World &world, RegimentId regiment, RegimentId supported,
                         const command::CommandTask &assignment) {
     const auto *own = FindRegiment(world, regiment);
     if (!own || own->units.empty() || own->panic)
@@ -133,7 +133,6 @@ bool FieldTaskSucceeded(const World &world, RegimentId regiment, RegimentId part
                 Distance(other.pose.position, goal) <= radius;
         });
     case Mission::Support: {
-        const auto supported = assignment.intent.target_regiment ? assignment.intent.target_regiment : partner;
         const auto *ally = FindRegiment(world, supported);
         return ally && ally->team == own->team && !ally->units.empty() && !ally->panic &&
             (present || !assignment.intent.target_command) &&
@@ -151,7 +150,7 @@ bool FieldTaskSucceeded(const World &world, RegimentId regiment, RegimentId part
 FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
                                const command::LocalSituation &situation, const shadow::Candidate &candidate,
                                const NavigationService &navigation, const CampaignLimits &limits,
-                               const Policy *continuation) {
+                               const Policy *continuation, std::optional<RegimentId> supported) {
     const unsigned team = unsigned(chain.leaf->team);
     const auto actor = chain.leaf->id;
     const auto regiment = chain.leaf->regiment;
@@ -160,7 +159,8 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
     const auto enemy = known_enemy ? known_enemy->regiment : RegimentId{};
     const auto mission = TaskMission(chain.assignment->action);
     campaign::Tracker tracker(start, regiment, partner, enemy, mission, chain.assignment->intent.objective_position,
-                              limits.horizon, {}, campaign::FieldMetrics{chain.assignment->intent.objective_radius_m});
+                              limits.horizon, {},
+                              campaign::FieldMetrics{chain.assignment->intent.objective_radius_m, supported});
     World world = start;
     OrderId alternative;
     if (candidate.action != shadow::Action::Fsm)
@@ -175,7 +175,8 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
         const auto elapsed = world.tick - start.tick;
         if (continuation && !continuation->IsFsm() && elapsed && elapsed % DecisionInterval == 0 &&
             switches < limits.max_switches) {
-            if (const auto current = field::ReadChain(world, actor)) {
+            if (const auto current = field::ReadChain(world, actor); current &&
+                (current->assignment->action != command::TaskKind::Support || field::SupportTarget(world, *current))) {
                 const auto local = FieldObserve(world, actor);
                 const auto options = FieldCandidates(world, *current, local, navigation);
                 const auto best = std::ranges::max_element(options, {}, [&](const auto &option) {
@@ -208,37 +209,53 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
     return {Action(candidate.action), FieldFeatures(start, chain, situation, candidate), tracker.Finish(world),
             Living(world), win, applied,
             {{"target", candidate.target.value},
-             {"task_success", FieldTaskSucceeded(world, regiment, partner, *chain.assignment)},
+             {"task_success", FieldTaskSucceeded(world, regiment, supported.value_or(RegimentId{}), *chain.assignment)},
              {"applied", applied}, {"end_tick", world.tick}, {"max_displacement_m", distance_moved},
              {"army_task_changes", army_changes}, {"group_task_changes", group_changes}, {"switches", switches},
              {"group_reports_received", Runtime(CampaignCommandState(world), chain.group->id).reports.size()},
              {"army_reports_received", Runtime(CampaignCommandState(world), chain.army->id).reports.size()}}};
 }
 
+struct FieldCollectionSummary {
+    uint64_t complete_forks{}, incomplete_forks{}, unsupported_support_forks{},
+        no_alternative_forks{}, inactive_chains{};
+};
+
 bool WriteFieldDecision(std::ostream &out, std::ostream &manifest, const World &start,
                         const field::Chain &chain, uint64_t fork, uint64_t scenario_seed, Split split,
                         command::TaskKind opposing_mission, std::string_view scenario,
                         const NavigationService &navigation, const CampaignLimits &limits,
-                        const Policy *continuation, std::string_view continuation_id) {
+                        const Policy *continuation, std::string_view continuation_id,
+                        FieldCollectionSummary &summary) {
+    std::optional<RegimentId> supported;
+    if (chain.assignment->action == command::TaskKind::Support) {
+        const auto target = field::SupportTarget(start, chain);
+        if (!target) {
+            ++summary.unsupported_support_forks;
+            return false;
+        }
+        supported = target;
+    }
     const auto situation = FieldObserve(start, chain.leaf->id);
     const auto options = FieldCandidates(start, chain, situation, navigation);
-    if (options.size() < 2)
+    if (options.size() < 2) {
+        ++summary.no_alternative_forks;
         return false;
-    std::vector<FieldTrial> trials;
-    for (const auto &choice : options) {
-        auto trial = EvaluateFieldChoice(start, chain, situation, choice, navigation, limits, continuation);
-        if (trial.applied)
-            trials.push_back(std::move(trial));
     }
-    if (trials.size() < 2)
+    const auto trials = field::EvaluateCompleteFork<FieldTrial>(options, [&](const auto &choice) {
+        return EvaluateFieldChoice(start, chain, situation, choice, navigation, limits, continuation, supported);
+    });
+    if (!trials) {
+        ++summary.incomplete_forks;
         return false;
+    }
     const auto split_name = SplitNames[unsigned(split)];
     const auto mission = TaskMission(chain.assignment->action);
     const auto mission_name = MissionNames[unsigned(mission)];
     const auto initial = Living(start);
     const unsigned team = unsigned(chain.leaf->team);
     auto branches = nlohmann::json::object();
-    for (const auto &trial : trials) {
+    for (const auto &trial : *trials) {
         const auto action = ActionNames[unsigned(trial.action)];
         branches[action] = trial.diagnostics;
         const auto &m = trial.metrics;
@@ -264,15 +281,16 @@ bool WriteFieldDecision(std::ostream &out, std::ostream &manifest, const World &
         {"army_node", chain.army->id.value}, {"group_node", chain.group->id.value},
         {"army_task", chain.army_task->id.value}, {"group_task", chain.group_task->id.value},
         {"regiment_task", chain.assignment->id.value}, {"parent_reports_received", chain.group_runtime->reports.size()},
-        {"army_reports_received", chain.army_runtime->reports.size()}, {"branches", branches}
+        {"army_reports_received", chain.army_runtime->reports.size()},
+        {"support_target", supported.value_or(RegimentId{}).value}, {"branches", branches}
     }.dump() << '\n';
     return true;
 }
 
-void RunField(std::ostream &out, std::ostream &manifest, uint64_t episodes, uint64_t seed,
-              const NavigationService &navigation, const CampaignLimits &limits,
-              const Policy *continuation, std::string_view continuation_id) {
-    uint64_t fork{};
+FieldCollectionSummary RunField(std::ostream &out, std::ostream &manifest, uint64_t episodes, uint64_t seed,
+                                const NavigationService &navigation, const CampaignLimits &limits,
+                                const Policy *continuation, std::string_view continuation_id) {
+    FieldCollectionSummary summary;
     for (uint64_t episode = 0; episode < episodes; ++episode) {
         const auto scenario_seed = MixSeed(MixSeed(seed) + episode + 0x9e3779b97f4a7c15ULL);
         const auto split = EpisodeSplit(episode);
@@ -303,13 +321,18 @@ void RunField(std::ostream &out, std::ostream &manifest, uint64_t episodes, uint
                 for (size_t i = 0; i < field::RegimentsPerArmy; ++i) {
                     const auto regiment = field::Regiment(side, (i + seconds / 15) % field::RegimentsPerArmy);
                     const auto chain = field::ReadChain(world, {regiment.value});
-                    if (chain && WriteFieldDecision(out, manifest, world, *chain, fork, scenario_seed, split,
+                    if (!chain) {
+                        ++summary.inactive_chains;
+                        continue;
+                    }
+                    if (WriteFieldDecision(out, manifest, world, *chain, summary.complete_forks, scenario_seed, split,
                             side == defender ? Attack : defense, scenario_name, navigation, limits,
-                            continuation, continuation_id)) {
-                        ++fork;
+                            continuation, continuation_id, summary)) {
+                        ++summary.complete_forks;
                         break;
                     }
                 }
         }
     }
+    return summary;
 }

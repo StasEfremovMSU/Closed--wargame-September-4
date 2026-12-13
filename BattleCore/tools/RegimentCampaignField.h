@@ -229,6 +229,43 @@ struct Chain {
     const RegimentState *regiment{};
 };
 
+inline RegimentId SupportTarget(const World &world, const Chain &chain) {
+    if (!world.command_state)
+        return {};
+    const auto &hierarchy = world.command_state->hierarchy;
+    const auto &intent = chain.assignment->intent;
+    const command::CommandNode *target = nullptr;
+    if (intent.target_command) {
+        target = command::FindNode(hierarchy, intent.target_command);
+        if (!target || (intent.target_regiment && target->regiment != intent.target_regiment))
+            return {};
+    } else if (intent.target_regiment) {
+        for (const auto child : chain.group->children)
+            if (const auto *node = command::FindNode(hierarchy, child);
+                node && node->regiment == intent.target_regiment)
+                target = node;
+    }
+    if (!target || target->level != command::Level::Regiment || target->id == chain.leaf->id ||
+        target->team != chain.leaf->team || target->parent != chain.group->id ||
+        std::ranges::find(chain.group->children, target->id) == chain.group->children.end())
+        return {};
+    const auto *ally = FindRegiment(world, target->regiment);
+    return ally && ally->team == chain.leaf->team && !ally->units.empty() && !ally->panic ? ally->id : RegimentId{};
+}
+
+template <typename Trial, typename Choices, typename Evaluate>
+std::optional<std::vector<Trial>> EvaluateCompleteFork(const Choices &choices, Evaluate evaluate) {
+    std::vector<Trial> trials;
+    trials.reserve(choices.size());
+    for (const auto &choice : choices) {
+        auto trial = evaluate(choice);
+        if (!trial.applied)
+            return std::nullopt;
+        trials.push_back(std::move(trial));
+    }
+    return trials;
+}
+
 inline std::optional<Chain> ReadChain(const World &world, command::NodeId actor) {
     if (!world.command_state || world.outcome != BattleOutcome::Running)
         return {};

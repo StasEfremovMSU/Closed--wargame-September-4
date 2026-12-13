@@ -19,6 +19,7 @@ struct Metrics {
 
 struct FieldMetrics {
     float objective_radius_m{};
+    std::optional<battle::RegimentId> supported_regiment;
 };
 
 class Tracker {
@@ -27,7 +28,9 @@ public:
             battle::RegimentId enemy, Mission mission, battle::Vec3 objective, battle::Tick horizon,
             std::optional<battle::Tick> last_order_change = std::nullopt,
             std::optional<FieldMetrics> field = std::nullopt)
-        : own_(own), partner_(partner), enemy_(enemy), mission_(mission), objective_(objective),
+        : own_(own), partner_(partner), enemy_(enemy),
+          supported_regiment_(field ? field->supported_regiment.value_or(partner) : partner),
+          mission_(mission), objective_(objective),
           horizon_(horizon), start_tick_(start.tick), last_observed_tick_(start.tick),
           last_order_change_(last_order_change), field_metrics_(field.has_value()) {
         if (field)
@@ -169,9 +172,9 @@ private:
 
     Metrics Sample(const battle::World &world) const {
         const auto *own = battle::FindRegiment(world, own_);
-        const auto *partner = battle::FindRegiment(world, partner_);
+        const auto *supported = battle::FindRegiment(world, supported_regiment_);
         const auto *enemy = battle::FindRegiment(world, enemy_);
-        Readiness own_strength, partner_strength, enemy_strength;
+        Readiness own_strength, partner_strength, enemy_strength, supported_strength;
         double initial_enemy = 0., own_nominal = 0., partner_nominal = 0.;
         double friendly_total = 0., friendly_nominal = 0., opposing_total = 0., opposing_nominal = 0.;
         for (const auto &initial : initial_regiments_) {
@@ -185,6 +188,8 @@ private:
                 partner_strength = strength;
                 partner_nominal = initial.nominal_count;
             }
+            if (initial.id == supported_regiment_ && initial.id != own_ && initial.team == team_)
+                supported_strength = strength;
             if (initial.id == enemy_) {
                 enemy_strength = strength;
                 initial_enemy = initial.capability;
@@ -227,11 +232,11 @@ private:
         const double organization = own->panic ? .2 : 1.;
         const double mission_preserve = field_metrics_ ? own_strength.fighting_capability : result.preserve;
         double mission_support{};
-        if (partner && partner->team == team_ && partner_ != own_) {
-            const double distance = Distance(own->pose.position, partner->pose.position);
+        if (supported && supported->team == team_ && supported_regiment_ != own_) {
+            const double distance = Distance(own->pose.position, supported->pose.position);
             const double proximity = Clamp(1. - (distance - 8.) / 20.);
-            result.support = proximity * std::sqrt(result.preserve * partner_strength.capability);
-            mission_support = field_metrics_ ? proximity * std::sqrt(mission_preserve * partner_strength.capability)
+            result.support = proximity * std::sqrt(result.preserve * supported_strength.capability);
+            mission_support = field_metrics_ ? proximity * std::sqrt(mission_preserve * supported_strength.capability)
                                              : result.support;
         }
         switch (mission_) {
@@ -283,7 +288,7 @@ private:
 
     battle::Tick Elapsed(const battle::World &world) const { return world.tick - start_tick_; }
 
-    battle::RegimentId own_, partner_, enemy_;
+    battle::RegimentId own_, partner_, enemy_, supported_regiment_;
     Mission mission_;
     battle::Vec3 objective_, last_position_{};
     int team_{};
