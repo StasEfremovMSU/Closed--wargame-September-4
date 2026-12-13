@@ -662,3 +662,76 @@ TEST_CASE("combat.detached_fighters_preserve_the_melee_shock_latch_while_in_cont
     UpdateRegimentDiscipline(world, &melee);
     CHECK(hit(1210) == 0);
 }
+
+TEST_CASE("combat.a_lone_edge_hit_in_a_head_on_engagement_does_not_shock_the_regiment") {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].formation.columns = scenario.regiments[1].formation.columns = 4;
+    scenario.regiments[0].pose.position.x = 0.f;
+    scenario.regiments[1].pose.position.x = 4.f;
+    for (auto &unit : scenario.units)
+        unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &defending = world.regiments.front();
+    auto &attacking = world.regiments.back();
+    bool formed_flank = false;
+    bool collective_contact = false;
+    SUBCASE("lone edge hit") {}
+    SUBCASE("a regiment attacking from the side can shock on its first resolved hit") { formed_flank = true; }
+    SUBCASE("several fighters make contact across the side") { collective_contact = true; }
+    if (formed_flank)
+        attacking.pose = {{0.f, 4.f, 0.f}, -Pi * .5f};
+    const auto source = attacking.units.front();
+    const auto target = defending.units.front();
+    FindUnit(world, source)->pose.position = {0.f, 2.4f, 0.f};
+    world.events = {{EventId{world.next_event_id++}, world.tick + 1, EventKind::Hit,
+                     source, target, defending.id, 1.f, "melee", 0, true, false, {}, AttackAspect::Flank}};
+    const auto hit = world.events.front().id;
+    if (collective_contact) {
+        for (const size_t rank : {4u, 8u}) {
+            auto &wing = *FindUnit(world, attacking.units[rank]);
+            wing.pose.position = {-float(rank) / 4.f, 2.4f, 0.f};
+            world.events.push_back({EventId{world.next_event_id++}, world.tick + 1, EventKind::Hit,
+                                    wing.id, defending.units[rank], defending.id, 1.f,
+                                    "melee", 0, true, false, {}, AttackAspect::Flank});
+        }
+    }
+    UpdateRegimentDiscipline(world);
+    const auto shock = std::ranges::find(world.events, EventKind::DirectionalMeleeShock, &BattleEvent::kind);
+    if (formed_flank || collective_contact) {
+        REQUIRE(shock != world.events.end());
+        CHECK(shock->cause == hit);
+    } else {
+        CHECK(shock == world.events.end());
+        CHECK(defending.melee_shock_contact_tick == 0);
+        CHECK_FALSE(defending.panic);
+    }
+}
+
+TEST_CASE("combat.one_melee_casualty_does_not_rout_a_full_size_formation_with_moderate_resolve") {
+    auto scenario = test::Duel(120);
+    scenario.rules.regiment_tactics = true;
+    for (unsigned seed = 1; seed <= 16; ++seed) {
+        CAPTURE(seed);
+        auto created = CreateWorld(scenario, seed);
+        REQUIRE(created);
+        auto &world = created.value;
+        auto &defending = world.regiments.front();
+        const auto target = defending.units.front();
+        auto &fallen = *FindUnit(world, target);
+        fallen.alive = false;
+        fallen.control = ControlMode::Dead;
+        fallen.health = 0.f;
+        std::erase(defending.units, target);
+        defending.cohesion = .26f;
+        defending.morale = .70f;
+        defending.discipline_window_count = 120;
+        defending.discipline_window_until = world.tick + 1;
+        world.events = {{EventId{world.next_event_id++}, world.tick + 1, EventKind::Died,
+                         world.regiments.back().units.front(), target, defending.id, 0.f, "melee"}};
+        UpdateRegimentDiscipline(world);
+        CHECK_FALSE(defending.panic);
+    }
+}

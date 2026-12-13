@@ -412,3 +412,77 @@ TEST_CASE("combat.a_formed_heavy_wedge_disrupts_unbraced_spear_files_on_impact")
     CHECK(peak_damage >= 16.f);
     CHECK(world.regiments.back().disordered);
 }
+
+TEST_CASE("combat.halted_horsemen_do_less_damage_against_grounded_melee_infantry") {
+    auto scenario = MountedDuel(CavalryClass::Heavy);
+    scenario.units[1].weapon.damage = 4.f;
+    const auto damage = [&](bool mounted, bool charge) {
+        auto created = CreateWorld(scenario, 7);
+        REQUIRE(created);
+        auto &world = created.value;
+        auto &rider = world.units[0];
+        auto &target = world.units[1];
+        rider.troop = mounted ? UnitTroop::Mounted : UnitTroop::Infantry;
+        rider.pose.position = target.pose.position + Vec3{-1.f, 0.f, 0.f};
+        world.attacks.push_back({{world.next_event_id++}, rider.id, target.id, world.tick + 1,
+                                 10.f, true, 1.5f, false, charge});
+        CommitCombatEvents(world, {});
+        return 100.f - target.health;
+    };
+    const float foot = damage(false, false);
+    const float sustained = damage(true, false);
+    CHECK(sustained > 0.f);
+    CHECK(sustained < foot);
+    CHECK(damage(true, true) > foot * 1.5f);
+}
+
+TEST_CASE("combat.a_direct_mounted_attack_catches_its_routing_target") {
+    auto scenario = MountedDuel(CavalryClass::Heavy);
+    scenario.units[1].health = 13.f;
+    scenario.regiments[0].pose.position.x = 7.f;
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.regiments[1].rally_point = {25.f, 0.f, 0.f};
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments[0];
+    auto &foot = world.regiments[1];
+    Order order;
+    order.type = OrderType::Attack;
+    order.recipient = riders.id;
+    order.target_regiment = foot.id;
+    order.point = foot.pose.position;
+    order.player_direct = true;
+    REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    const auto nav = CavalryNavigation();
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(riders.ai_target == foot.id);
+    riders.melee_opponent = foot.id;
+    riders.contact_end_tick = world.tick;
+    foot.panic = true;
+    bool holding = false;
+    SUBCASE("the attack order remains active") {}
+    SUBCASE("a new hold order arrests the attack") {
+        holding = true;
+        order.type = OrderType::HoldLine;
+        order.point = riders.pose.position;
+        order.target_regiment = {};
+        REQUIRE(SubmitOrder(world, order) == Status::Ok);
+    }
+    bool hit = false;
+    for (unsigned i = 0; i < 50 && world.units[1].alive; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        CHECK_FALSE(riders.pursuit_target);
+        hit |= std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && event.source == world.units[0].id &&
+                   event.target == world.units[1].id;
+        });
+    }
+    if (holding) {
+        CHECK(riders.pose.position == order.point);
+        CHECK(world.units[1].alive);
+    } else {
+        CHECK(hit);
+        CHECK_FALSE(world.units[1].alive);
+    }
+}

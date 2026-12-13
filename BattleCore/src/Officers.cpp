@@ -5,6 +5,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
+#include "CavalryTuning.h"
 #include "Fortress.h"
 #include "battle/Control.h"
 #include "battle/command/Services.h"
@@ -1131,11 +1132,24 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 d.reason = "pursue the fleeing regiment";
             }
         }
-        if (w.scenario.rules.regiment_tactics &&
-            (d.action == OrderType::Attack || d.action == OrderType::MeleeAssault) && d.target &&
-            !r.pursuit_target && FindRegiment(w, d.target)->panic) {
-            d.action = OrderType::HoldLine;
-            d.reason = "hold the line as the enemy breaks";
+        const auto *ordered_enemy = w.scenario.rules.regiment_tactics && d.target && !r.pursuit_target &&
+            (d.action == OrderType::Attack || d.action == OrderType::MeleeAssault) ? FindRegiment(w, d.target) : nullptr;
+        if (ordered_enemy && ordered_enemy->panic) {
+            constexpr Tick MountedFollowThroughTicks = 120; // Six seconds after the lines separate.
+            const bool recent_contact = r.melee_engaged || (r.contact_end_tick &&
+                w.tick - std::min(w.tick, r.contact_end_tick) <= MountedFollowThroughTicks);
+            // The delivered attack can follow its observed target as it retreats. Preserve
+            // regular melee damage and let the retreating regiment rally under the normal rules.
+            const bool follow_through = player_order && resolved.type == d.action &&
+                resolved.target_regiment == d.target && r.melee_opponent == d.target && recent_contact &&
+                !r.disordered && std::ranges::find(p.enemies, d.target, &Contact::id) != p.enemies.end() &&
+                IsHorseCavalry(*FindUnit(w, r.units.front())) && !ordered_enemy->units.empty() &&
+                !IsElephant(FindUnit(w, ordered_enemy->units.front())->platform) &&
+                (d.action == OrderType::MeleeAssault || !UsesMountedBowSkirmish(w, r));
+            if (!follow_through) {
+                d.action = OrderType::HoldLine;
+                d.reason = "hold the line as the enemy breaks";
+            }
         }
         const bool approach_report = active && IsAttacking(resolved.type) &&
                                      resolved.player_direct && !r.panic &&

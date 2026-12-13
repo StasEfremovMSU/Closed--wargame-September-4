@@ -497,6 +497,11 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
     float attack = weapon.damage * AttackStrength(FindRegiment(world, attacker.regiment)) * magic_power;
     float guard = defender.armour;
     const auto *regiment = FindRegiment(world, defender.regiment);
+    // Once the charge is spent, grounded melee infantry can contest the rider's reach.
+    if (!charge && IsHorseCavalry(attacker) && defender.troop != UnitTroop::Mounted &&
+        defender.platform == BattlePlatform::None && !defender.archer && defender.weapon.damage > 0.f &&
+        (!regiment || !regiment->panic) && CavalryImpactGrounded(world, attacker, defender))
+        attack *= .60f;
     const auto reach_advantage = [&](const UnitState &rider, const UnitState &grounded) {
         if (rider.pose.position.z != FlightHeight(FlightAltitude::Low) || grounded.pose.position.z != 0.f)
             return false;

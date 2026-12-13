@@ -8,6 +8,7 @@
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "battle/Officers.h"
+#include <array>
 #include <limits>
 #include <set>
 
@@ -23,16 +24,63 @@ constexpr Tick DisciplineWindowTicks = 40;
 constexpr Tick DirectionalMeleeShockInterval = 1200;
 constexpr uint8_t FrontAttack = 1, RearAttack = 2;
 
+struct DirectionalContact {
+    UnitId source{}, target{};
+    size_t event_index{};
+};
+
 struct Pressure {
     float morale{}, cohesion{}, cavalry_disruption{};
     unsigned casualties{}, ranged_losses{}, melee_losses{}, melee_kills{}, artillery_shots{};
     bool melee_hit{}, commander_lost{}, army_commander_lost{};
     AttackAspect melee_shock{AttackAspect::Front};
     std::optional<size_t> directional_hit;
+    std::array<std::array<DirectionalContact, 3>, 3> directional_contacts{}; // Left, right, rear.
     uint8_t melee_aspects{};
     size_t retreat_size{};
     Vec3 escape{};
 };
+
+void CollectDirectionalContact(const RegimentState &defending, const RegimentState *attacking,
+                               const UnitState &attacker, const UnitState &target, const BattleEvent &hit,
+                               size_t event_index, Pressure &pressure) {
+    if (defending.initial_count <= 3 || IsElephant(attacker.platform) || IsElephant(target.platform)) {
+        pressure.directional_hit = event_index;
+        return;
+    }
+    const auto forward = Forward(defending.pose.yaw);
+    const auto right = Right(defending.pose.yaw);
+    const auto individual = attacker.pose.position - defending.pose.position;
+    const bool rear = hit.aspect == AttackAspect::Rear;
+    if (attacking && attacking->units.size() >= 3) {
+        // A formation already beyond a face can deliver shock as its first blow lands.
+        const auto shape = Footprint(defending);
+        const auto approach = attacking->pose.position - defending.pose.position;
+        const float depth = Dot(approach, forward);
+        const float side = Dot(approach, right);
+        if (rear ? depth < -.5f * shape.depth_m && std::abs(side) <= .5f * shape.width_m
+                 : std::abs(side) > .5f * shape.width_m &&
+                   side * Dot(individual, right) > 0.f &&
+                   std::abs(depth) <= .5f * shape.depth_m + defending.formation.spacing_m * .5f) {
+            pressure.directional_hit = event_index;
+            return;
+        }
+    }
+    // A wing can turn the line without its regiment's center ever leaving the front.
+    // Require separate attackers and targets on one face in the same resolution tick.
+    const size_t flank = Dot(individual, right) > 0.f ? 1 : 0;
+    auto &contacts = pressure.directional_contacts[rear ? 2 : flank];
+    for (auto &contact : contacts) {
+        if (contact.source == hit.source || contact.target == hit.target)
+            return;
+        if (!contact.source) {
+            contact = {hit.source, hit.target, event_index};
+            if (&contact == &contacts.back())
+                pressure.directional_hit = contacts.front().event_index;
+            return;
+        }
+    }
+}
 
 void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
     std::set<std::pair<RegimentId, EventId>> artillery_impacts;
@@ -143,7 +191,8 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                 Dot(Forward(attacking->pose.yaw), target->pose.position - attacker->pose.position) < 0.f;
             if (!pressure.directional_hit && event.aspect != AttackAspect::Front &&
                 !passing_strike && !event.reason.starts_with("cavalry impact"))
-                pressure.directional_hit = size_t(&event - world.events.data());
+                CollectDirectionalContact(*regiment, attacking, *attacker, *target, event,
+                                          size_t(&event - world.events.data()), pressure);
         }
     }
     for (const auto &event : world.events) {
@@ -520,7 +569,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         const float resolve_margin = std::min(morale, regiment.cohesion) - PanicThreshold;
         // The window decides a *lost exchange*, not each individual death. The
         // surviving formation may already have less resolve after a severe shock.
-        if (share > 0.f && share * 5.f > resolve_margin)
+        constexpr float MeaningfulExchangeLoss = .05f;
+        if (share >= MeaningfulExchangeLoss && share * 5.f > resolve_margin)
             check(true, std::min(.60f, share * 1.5f), 0x4d454c45ull,
                   regiment.melee_kills ? "panic: lost the melee exchange" :
                                          "panic: could not break the enemy defense");

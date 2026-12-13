@@ -375,7 +375,10 @@ TEST_CASE("formation.closed_formations_defend_their_outward_facing_from_any_side
     attacker.troop = UnitTroop::Mounted;
     auto shape = FormationShape::Square;
     SUBCASE("infantry square braces against charges") {}
-    SUBCASE("circle resists infantry attacks") { shape = FormationShape::Circle; }
+    SUBCASE("circle resists infantry attacks") {
+        shape = FormationShape::Circle;
+        attacker.troop = UnitTroop::Infantry;
+    }
     scenario.regiments[0].formation = {4, 1.5f, .3f, shape};
     auto created = CreateWorld(scenario, 42);
     REQUIRE(created);
