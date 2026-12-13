@@ -359,11 +359,66 @@ class ForkGroupEvaluator final : public ITacticalEvaluator {
     mutable bool selected_{};
 };
 
+// Only choose a new station for an existing, spatially bounded defensive task.
+bool DefensiveAssignment(const CommandTask &task) {
+    return (task.action == TaskKind::Defend || task.action == TaskKind::HoldArea) &&
+        task.status == TaskStatus::Active && task.priority < PlayerOrderPriority &&
+        task.staff_directive == StaffDirective::None && !task.supersede_player_orders_through &&
+        (task.authority.initiative == InitiativePolicy::WithinIntent ||
+         task.authority.initiative == InitiativePolicy::Free);
+}
+
+std::optional<Vec3> AlternateDefensiveStation(const CommandTask &task, Pose current, Vec3 previous,
+                                              const auto &reachable) {
+    const auto center = task.intent.objective_position;
+    const float limit = std::min(task.intent.objective_radius_m,
+        task.authority.pursuit_limit_m.value_or(task.intent.objective_radius_m));
+    const float distance = std::min(8.f, limit - 1.f);
+    if (distance <= 1.f)
+        return {};
+    for (const auto direction : {Forward(current.yaw) * -1.f, Right(current.yaw), Right(current.yaw) * -1.f}) {
+        const auto station = center + direction * distance;
+        if (Distance(station, current.position) > 1.25f && Distance(station, previous) > 1.25f && reachable(station))
+            return station;
+    }
+    return {};
+}
+
+void RepositionDefensiveGroupMember(const BrainContext &context, DecisionProposal &proposal,
+                                    const CommandTask &assignment) {
+    if (!context.can_stage)
+        return;
+    for (auto &task : proposal.subordinate_tasks) {
+        if (task.action != TaskKind::HoldArea && task.action != TaskKind::Defend)
+            continue;
+        const auto child = std::ranges::find(context.children_status, task.recipient, &ChildStatus::node);
+        if (child == context.children_status.end() || child->panic || child->melee_engaged || child->field_battery)
+            continue;
+        const auto station = AlternateDefensiveStation(assignment, child->pose, task.intent.objective_position,
+            [&](Vec3 point) {
+                for (const auto &other : proposal.subordinate_tasks) {
+                    if (other.recipient == child->node)
+                        continue;
+                    const auto neighbor = std::ranges::find(context.children_status, other.recipient, &ChildStatus::node);
+                    if (neighbor != context.children_status.end() &&
+                        Distance(other.intent.objective_position, point) < .5f * (child->width_m + neighbor->width_m) + 2.f)
+                        return false;
+                }
+                return context.can_stage(child->node, point);
+            });
+        if (station) {
+            task.intent.objective_position = *station;
+            task.intent.objective_radius_m = 1.f;
+            return;
+        }
+    }
+}
+
 // Run the ordinary planner with an alternate preference for this decision only.
 // The observer cannot inject tasks or bypass the subsequent commit.
 template <class Think>
 StubResult<DecisionProposal> ThinkWithFork(const World &world, const CommandState &state,
-                                           const BrainContext &context, const Think &think) {
+                                           const NavigationService &navigation, const BrainContext &context, const Think &think) {
     auto baseline = think(context);
     const auto *observer = detail::command_fork_observer;
     if (!observer || !observer->interested || !observer->select || !baseline.value ||
@@ -403,6 +458,38 @@ StubResult<DecisionProposal> ThinkWithFork(const World &world, const CommandStat
             break;
         }
         auto proposed = think(attempt);
+        if (variant == V::Flexible && proposed.value && proposed.value->next_memory &&
+            proposed.value->next_memory->task_status == TaskStatus::Active) {
+            const auto assignment = std::ranges::find(context.orders, proposed.value->source_task, &CommandTask::id);
+            if (assignment != context.orders.end() && DefensiveAssignment(*assignment)) {
+                if (context.node->level == Level::Group &&
+                    proposed.value->subordinate_tasks == baseline.value->subordinate_tasks) {
+                    RepositionDefensiveGroupMember(context, *proposed.value, *assignment);
+                } else if (context.node->level == Level::Regiment && proposed.value->execution_order &&
+                           baseline.value->execution_order &&
+                           proposed.value->execution_order->type == OrderType::Hold &&
+                           baseline.value->execution_order->type == OrderType::Hold) {
+                    const auto *regiment = FindRegiment(world, context.node->regiment);
+                    if (regiment && !regiment->melee_engaged) {
+                        const auto station = AlternateDefensiveStation(*assignment, regiment->pose,
+                            proposed.value->execution_order->point, [&](Vec3 point) {
+                                return FindSupportRoute(navigation, world, *regiment, point).status == Status::Ok;
+                            });
+                        if (station) {
+                            std::vector<CommandTask> local_orders(context.orders.begin(), context.orders.end());
+                            auto &local = local_orders[size_t(assignment - context.orders.begin())];
+                            local.intent.objective_position = *station;
+                            local.intent.objective_radius_m = 1.f;
+                            attempt.orders = local_orders;
+                            auto movement = think(attempt);
+                            if (movement.value && movement.value->execution_order &&
+                                movement.value->execution_order->type == OrderType::MoveTo)
+                                proposed = std::move(movement);
+                        }
+                    }
+                }
+            }
+        }
         if (proposed.value) {
             for (const auto &task : proposed.value->subordinate_tasks) {
                 const auto *recipient = FindNode(state.hierarchy, task.recipient);
@@ -1896,12 +1983,12 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return GroupSupportPosition(world, navigation, state.hierarchy, wing, center, target);
                 };
             }
-            decision = ThinkWithFork(world, state, context, [](const BrainContext &input) {
+            decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
                 return ArmyBrain{}.Think(input);
             });
             break;
         case Level::Part:
-            decision = ThinkWithFork(world, state, context, [](const BrainContext &input) {
+            decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
                 return PartBrain{}.Think(input);
             });
             break;
@@ -1959,7 +2046,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         (controlled && controlled->alive && controlled->regiment == regiment->id))
                         player_regiments.push_back(child.id);
                 }
-                decision = ThinkWithFork(world, state, context, [&](const BrainContext &input) {
+                decision = ThinkWithFork(world, state, navigation, context, [&](const BrainContext &input) {
                     return detail::ThinkGroup(input, player_regiments);
                 });
             }
@@ -1972,7 +2059,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return InMeleeWith(world, *regiment, enemy);
                 };
             }
-            decision = ThinkWithFork(world, state, context, [](const BrainContext &input) {
+            decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
                 return RegimentBrain{}.Think(input);
             });
             if (const auto *observer = CurrentRegimentDecisionObserver();

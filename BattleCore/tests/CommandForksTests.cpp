@@ -16,7 +16,7 @@ struct ForkRecording {
     std::filesystem::path trace_dir = temp.path / "trace";
     std::vector<uint64_t> hashes;
 
-    void Record(bool controlled, bool use_grid = true) {
+    void Record(bool controlled, bool use_grid = true, float defense_radius = 0.f, bool block_stations = false) {
         auto scenario = test::Duel(3);
         scenario.rules.regiment_tactics = scenario.rules.local_melee = true;
         scenario.rules.meeting_engagement = true;
@@ -58,13 +58,20 @@ struct ForkRecording {
         defend.recipient = {4};
         defend.action = c::TaskKind::Defend;
         defend.intent.objective_position = {65, 0, 0};
+        defend.intent.objective_radius_m = defense_radius;
+        defend.authority.initiative = c::InitiativePolicy::WithinIntent;
         setup.missions = {attack, defend};
+        if (block_stations) {
+            scenario.obstacles.push_back({70.f, -3.f, 76.f, 3.f, true});
+            scenario.obstacles.push_back({62.f, -11.f, 68.f, -5.f, true});
+            scenario.obstacles.push_back({62.f, 5.f, 68.f, 11.f, true});
+        }
         auto created = CreateWorld(scenario, 42);
         REQUIRE(created);
         auto &world = created.value;
         if (controlled)
             REQUIRE(AcquireControl(world, {3}) == Status::Ok);
-        const GridNavigationService grid({}, 2.f, 96, 48, {-64, -48, 0});
+        const GridNavigationService grid(world.scenario.obstacles, 2.f, 96, 48, {-64, -48, 0});
         io::BattleTraceWriter trace;
         const io::BattleTraceConfig config{use_grid ? std::optional(grid.Geometry()) : std::nullopt, {}, true};
         REQUIRE(trace.Begin(trace_dir, world, config));
@@ -146,4 +153,69 @@ TEST_CASE("replay.command_forks_requires_the_recorded_grid_without_output") {
     CHECK_FALSE(std::filesystem::exists(out));
     REQUIRE(result.diagnostics.size() == 1);
     CHECK(result.diagnostics.front().message.find("recorded navigation grid") != std::string::npos);
+}
+TEST_CASE("replay.command_forks_repositions_a_defender_inside_its_assigned_area") {
+    ForkRecording fixture;
+    fixture.Record(false, true, 18.f);
+    const auto out = fixture.temp.path / "out";
+    const auto result = io::CollectCommandForks(fixture.trace_dir, out, {20, 50, 25, 2, "fixture", "regiment"});
+    REQUIRE(result);
+    REQUIRE(result.value > 0);
+    std::ifstream input(out / "command-forks.jsonl");
+    std::string line;
+    bool reaches_defensive_station = false;
+    while (std::getline(input, line)) {
+        const auto row = Json::parse(line);
+        if (row.at("team") != 1)
+            continue;
+        const auto proposed = row.at("alternative").at("candidate").at("order").get<Order>();
+        CHECK(proposed.type == OrderType::MoveTo);
+        CHECK(Distance(proposed.point, {65, 0, 0}) <= 18.f);
+        for (const auto &execution : row.at("alternative").at("follow_through"))
+            reaches_defensive_station |= execution.at("direct").get<bool>() &&
+                execution.contains("activated_tick") && execution.at("displacement_m").get<float>() > .1f;
+    }
+    CHECK(reaches_defensive_station);
+}
+TEST_CASE("replay.command_forks_delivers_a_reachable_defensive_station_through_group_command") {
+    ForkRecording fixture;
+    fixture.Record(false, true, 18.f);
+    const auto out = fixture.temp.path / "out";
+    const auto result = io::CollectCommandForks(fixture.trace_dir, out, {20, 50, 20, 2, "fixture", "group"});
+    REQUIRE(result);
+    std::ifstream input(out / "command-forks.jsonl");
+    std::string line;
+    bool defender_received = false;
+    while (std::getline(input, line)) {
+        const auto row = Json::parse(line);
+        if (row.at("team") != 1)
+            continue;
+        CHECK(row.at("baseline").at("state_hash") == fixture.hashes.at(row.at("horizon_tick").get<Tick>()));
+        const auto &alternate = row.at("alternative");
+        for (const auto &delivery : alternate.at("deliveries")) {
+            if (!delivery.at("root").get<bool>() || !delivery.contains("received_tick"))
+                continue;
+            const auto task = delivery.at("task").get<c::CommandTask>();
+            CHECK(task.action == c::TaskKind::Defend);
+            CHECK(Distance(task.intent.objective_position, {65, 0, 0}) <= 18.f);
+            CHECK(Distance(task.intent.objective_position, {65, 0, 0}) > 1.f);
+            CHECK(delivery.at("received_tick").get<Tick>() > row.at("decision_tick").get<Tick>());
+            defender_received = true;
+        }
+    }
+    CHECK(defender_received);
+}
+
+TEST_CASE("replay.command_forks_does_not_propose_a_blocked_defensive_station") {
+    ForkRecording fixture;
+    fixture.Record(false, true, 18.f, true);
+    for (const std::string level : {"regiment", "group"}) {
+        const auto out = fixture.temp.path / ("out-" + level);
+        const auto result = io::CollectCommandForks(fixture.trace_dir, out, {20, 50, 20, 2, "fixture", level});
+        REQUIRE(result);
+        std::ifstream input(out / "command-forks.jsonl");
+        std::string line;
+        while (std::getline(input, line))
+            CHECK(Json::parse(line).at("team") != 1);
+    }
 }
