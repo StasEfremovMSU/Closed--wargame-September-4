@@ -78,6 +78,26 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
     const bool area_attack = commands_groups && p.task && action == TaskKind::Attack &&
         !p.task->intent.target_regiment && p.task->authority.may_change_target &&
         p.task->authority.may_pursue;
+    const CommandNode *replacement = nullptr;
+    if (area_attack && fits_defense_station && IsAutomaticAreaAttack(*p.task) &&
+        !p.task->supersede_player_orders_through && p.task->staff_directive == StaffDirective::None &&
+        (p.task->authority.initiative == InitiativePolicy::WithinIntent ||
+         p.task->authority.initiative == InitiativePolicy::Free) &&
+        std::ranges::none_of(children, [](const auto *child) { return child->sector_role != SectorRole::Reserve; }) &&
+        std::ranges::any_of(c.subordinates, [&](const auto &child) {
+            return child.level == Level::Group && child.sector_role != SectorRole::Reserve &&
+                status_of(child.id).initial != 0;
+        })) {
+        // With no line left to support, one reserve carries the original offensive mission.
+        const auto ready = std::ranges::find_if(children, [&](const auto *child) {
+            return child->level == Level::Group && child->commander && !status_of(child->id).panic;
+        });
+        if (ready != children.end()) {
+            replacement = *ready;
+            if (target && target->source == ObservationSource::Memory)
+                target = nullptr;
+        }
+    }
     const bool search_for_contact = area_attack && !target;
 
     const bool losses = c.situation->own.initial &&
@@ -220,6 +240,7 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
         option.target_regiment == target->regiment &&
         (state == FsmState::Advancing || state == FsmState::Supporting);
     if (coordinate_groups) {
+        center = replacement;
         const auto center_rank = [&](const CommandNode &child) {
             const auto *old = previous_assignment(child.id);
             const bool committed = old && old->action == TaskKind::Attack &&
@@ -329,7 +350,7 @@ StubResult<DecisionProposal> detail::ThinkArmy(const BrainContext &c,
             child_action = TaskKind::Rally;
             goal = c.situation->rally_point;
             target_id = {};
-        } else if (child->sector_role == SectorRole::Reserve) {
+        } else if (child->sector_role == SectorRole::Reserve && child != replacement) {
             const auto *old = previous_assignment(child->id);
             child_action = TaskKind::Reserve;
             goal = old && old->action == child_action ? old->intent.objective_position

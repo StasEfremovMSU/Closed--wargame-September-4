@@ -82,6 +82,97 @@ TEST_CASE("army_fsm.defend_reserve_release_and_safe_empty") {
     CHECK(c::ArmyBrain{}.Think({}).status == c::StubStatus::InvalidInput);
 }
 
+TEST_CASE("army_fsm.an_autonomous_attacker_replaces_its_destroyed_line_with_a_reserve") {
+    test::UpperBrainFixture f(c::Level::Army);
+    for (auto &child : f.children) {
+        child.level = c::Level::Group;
+        child.commander = {child.id.value};
+    }
+    f.children[0].sector_role = c::SectorRole::Center;
+    f.statuses[0].living = 0;
+    f.statuses[1].living = 0;
+    f.situation.own.living = 10;
+    f.situation.own.initial = 30;
+    const auto reserve = f.children[2].id;
+    auto &task = f.tasks.front();
+    task.intent.target_regiment = {};
+    task.intent.objective_radius_m = 8;
+    task.authority.initiative = c::InitiativePolicy::WithinIntent;
+    task.authority.may_change_target = true;
+    task.authority.may_pursue = true;
+    task.authority.pursuit_limit_m = 35;
+    c::TaskKind expected = c::TaskKind::Attack;
+    RegimentId target{2};
+    bool route_available = true;
+
+    SUBCASE("a commanded reserve can continue the attack") {}
+    SUBCASE("the reserve can screen toward the objective without enemy contact") {
+        f.situation.contacts.clear();
+        expected = c::TaskKind::Screen;
+        target = {};
+    }
+    SUBCASE("a memory of the enemy is not an attack contact for the replacement") {
+        f.situation.contacts.front().source = c::ObservationSource::Memory;
+        expected = c::TaskKind::Screen;
+        target = {};
+    }
+    SUBCASE("a blocked advance leaves the replacement in place") {
+        f.situation.contacts.clear();
+        route_available = false;
+        expected = c::TaskKind::HoldArea;
+        target = {};
+    }
+    SUBCASE("defense leaves the reserve on station") {
+        task.action = c::TaskKind::Defend;
+        expected = c::TaskKind::Reserve;
+        target = {};
+    }
+    SUBCASE("a withdrawal retains authority over the reserve") {
+        task.action = c::TaskKind::Withdraw;
+        expected = c::TaskKind::Withdraw;
+        target = {};
+    }
+    SUBCASE("an explicit reserve mission keeps the survivor uncommitted") {
+        task.action = c::TaskKind::Reserve;
+        expected = c::TaskKind::Reserve;
+        target = {};
+    }
+    SUBCASE("an explicit player attack does not change the reserve role") {
+        task.priority = PlayerOrderPriority;
+        expected = c::TaskKind::Reserve;
+        target = {};
+    }
+    SUBCASE("a surviving center keeps the reserve available for support") {
+        f.statuses[0].living = 1;
+        expected = c::TaskKind::Support;
+        target = {};
+    }
+    SUBCASE("a reserve without a commander cannot take the mission") {
+        f.children.back().commander = {};
+        expected = c::TaskKind::Reserve;
+        target = {};
+    }
+    SUBCASE("the army cannot promote a reserve past its delegated authority") {
+        task.authority.initiative = c::InitiativePolicy::AwaitOrders;
+        expected = c::TaskKind::Reserve;
+        target = {};
+    }
+
+    auto context = f.Context();
+    context.can_stage = [&](c::NodeId, Vec3) { return route_available; };
+    const auto decision = c::ArmyBrain{}.Think(context);
+    REQUIRE(decision.value);
+    const auto assigned = std::ranges::find(decision.value->subordinate_tasks, reserve,
+                                            &c::CommandTask::recipient);
+    REQUIRE(assigned != decision.value->subordinate_tasks.end());
+    CHECK(assigned->action == expected);
+    CHECK(assigned->intent.target_regiment == target);
+    if (expected == c::TaskKind::Screen || expected == c::TaskKind::Attack) {
+        CHECK(assigned->intent.objective_position.x == 30.f);
+        CHECK(assigned->authority.pursuit_limit_m == 35.f);
+    }
+}
+
 TEST_CASE("army_fsm.a_meeting_defender_keeps_its_assigned_sector_posts") {
     test::UpperBrainFixture f(c::Level::Army);
     for (auto &child : f.children)
