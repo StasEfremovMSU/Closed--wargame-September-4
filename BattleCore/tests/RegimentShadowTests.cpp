@@ -153,3 +153,31 @@ TEST_CASE("integration.regiment_shadow scope owns its observer through nested re
     }
     CHECK(CurrentRegimentDecisionObserver() == nullptr);
 }
+
+TEST_CASE("integration.regiment_shadow considers a reachable station inside a defense assignment") {
+    DecisionFixture f;
+    f.assignment.action = TaskKind::Defend;
+    f.assignment.intent.objective_radius_m = 8.f;
+    const auto choices = Candidates({f.context, f.baseline, f.group, false, {}, {},
+        [](Vec3 destination) { return destination.x > 26.f; }});
+    REQUIRE(choices.size() == 2);
+    CHECK(choices[1].action == Action::Hold);
+    REQUIRE(choices[1].destination);
+    CHECK(choices[1].destination->x == doctest::Approx(28.4f));
+    CHECK(choices[1].destination->y == doctest::Approx(32.f));
+    const auto execution = ExecutionOrder(f.assignment, choices[1], f.node, {}, f.context.tick);
+    REQUIRE(execution);
+    CHECK(execution->type == OrderType::MoveTo);
+    CHECK(execution->point == *choices[1].destination);
+    CHECK(execution->issuer == f.node.commander);
+
+    auto parent = f.assignment;
+    parent.authority.pursuit_limit_m = 2.f;
+    const std::array<const CommandTask *, 1> ancestors{&parent};
+    CHECK(Candidates({f.context, f.baseline, f.group, false, {}, {}, {}, ancestors}).size() == 1);
+    CHECK(Candidates({f.context, f.baseline, f.group, false, {}, {},
+        [](Vec3) { return false; }}).size() == 1);
+
+    f.assignment.authority.initiative = InitiativePolicy::AwaitOrders;
+    CHECK(Candidates({f.context, f.baseline, f.group}).size() == 1);
+}

@@ -35,6 +35,7 @@ struct Candidate {
     Action action{};
     std::optional<Vec3> destination;
     RegimentId target{};
+    std::optional<float> facing;
 };
 
 class Policy {
@@ -58,6 +59,8 @@ FeatureVector Features(const command::BrainContext &context, const command::Comm
                        std::span<const RegimentId> group_children, Action previous,
                        const Candidate &candidate);
 std::vector<Candidate> Candidates(const command::RegimentDecisionView &view);
+std::optional<Order> ExecutionOrder(const command::CommandTask &assignment, const Candidate &candidate,
+                                    const command::CommandNode &node, FormationSpec formation, Tick tick);
 
 struct ScoredCandidate {
     Candidate candidate;

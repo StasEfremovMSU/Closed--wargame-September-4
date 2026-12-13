@@ -1,4 +1,5 @@
 #include "battle/RegimentShadow.h"
+#include "battle/command/Services.h"
 #include "RegimentCampaignMetrics.h"
 #include "json.hpp"
 
@@ -90,19 +91,18 @@ bool WithinPursuit(const CommandTask &task, Vec3 position) {
            Distance(task.intent.objective_position, position) <= *task.authority.pursuit_limit_m;
 }
 
-const KnownContact *AllowedEnemy(const BrainContext &context, const CommandTask &task) {
-    const KnownContact *nearest = nullptr;
-    for (const auto &contact : context.situation->contacts) {
-        if (!EligibleContact(context, contact, Allegiance::Enemy) ||
-            contact.source == ObservationSource::Memory || !WithinPursuit(task, contact.estimated_pose.position))
-            continue;
-        if (task.intent.target_regiment && contact.regiment == task.intent.target_regiment)
-            return &contact;
-        if (task.authority.may_change_target && contact.source == ObservationSource::Direct &&
-            Nearer(context.situation->own.pose.position, contact, nearest))
-            nearest = &contact;
-    }
-    return nearest;
+bool AllowsInitiative(const CommandTask &task, const OwnForceSummary &own, Tick tick) {
+    const auto &authority = task.authority;
+    const auto origin = task.duration_origin == DurationOrigin::Created ? task.created_tick :
+        task.received_tick.value_or(task.created_tick);
+    return task.status == TaskStatus::Active && task.priority < PlayerOrderPriority &&
+        task.staff_directive == StaffDirective::None && !task.supersede_player_orders_through &&
+        task.created_tick <= tick && (!task.not_before_tick || *task.not_before_tick <= tick) &&
+        (!task.expiry_tick || *task.expiry_tick > tick) &&
+        (!task.duration_ticks || (tick >= origin && tick - origin < *task.duration_ticks)) &&
+        (authority.initiative == InitiativePolicy::WithinIntent || authority.initiative == InitiativePolicy::Free) &&
+        (!authority.acceptable_loss_fraction || (own.initial &&
+         1.f - float(own.living) / float(own.initial) <= *authority.acceptable_loss_fraction));
 }
 
 } // namespace
@@ -252,42 +252,99 @@ std::vector<Candidate> Candidates(const RegimentDecisionView &view) {
     const auto &own = context.situation->own;
     const auto mission = MissionOf(*task);
     const auto &intent = task->intent;
-    const auto &authority = task->authority;
-    const bool initiative = authority.initiative == InitiativePolicy::WithinIntent ||
-                            authority.initiative == InitiativePolicy::Free;
-    std::vector<Candidate> candidates{{Action::Fsm, {}, {}}};
-    if ((mission == Mission::Defend || mission == Mission::Reserve ||
-         (mission == Mission::Support && initiative)) &&
-        Distance(own.pose.position, intent.objective_position) <= intent.objective_radius_m)
-        candidates.push_back({Action::Hold, own.pose.position, {}});
+    std::vector<Candidate> candidates{{Action::Fsm}};
+    const auto allowed_by_chain = [&](const auto &allowed) {
+        return allowed(*task) && std::ranges::all_of(view.ancestors, [&](const auto *ancestor) {
+            return ancestor && allowed(*ancestor);
+        });
+    };
+    if (view.melee_engaged || !allowed_by_chain([&](const auto &order) {
+        return AllowsInitiative(order, own, context.tick);
+    }))
+        return candidates;
 
-    if (mission == Mission::Attack &&
-        (task->action != TaskKind::MoveToArea || initiative) &&
-        (!authority.acceptable_loss_fraction ||
-         (own.initial && 1.f - float(own.living) / float(own.initial) <= *authority.acceptable_loss_fraction))) {
-        if (const auto *enemy = AllowedEnemy(context, *task)) {
-            if ((task->action != TaskKind::Flank || (initiative && authority.may_break_formation)) &&
-                (!view.can_attack || view.can_attack(*enemy)))
-                candidates.push_back({Action::Attack, enemy->estimated_pose.position, enemy->regiment});
-
-            const auto pose = enemy->estimated_pose;
-            const auto flank = pose.position - Right(pose.yaw) * 12.f - Forward(pose.yaw) * 3.f;
-            const auto approach = pose.position - flank;
-            const bool may_maneuver = initiative && authority.may_break_formation && authority.may_pursue &&
-                                      enemy->source == ObservationSource::Direct;
-            const auto waypoint = task->action == TaskKind::Flank && intent.target_regiment == enemy->regiment
-                ? intent.flank_waypoint : (may_maneuver ?
-                      std::optional{Pose{flank, std::atan2(approach.y, approach.x)}} : std::nullopt);
-            if (waypoint && WithinPursuit(*task, waypoint->position) &&
-                (!view.can_flank || view.can_flank(*waypoint, enemy->regiment)))
-                candidates.push_back({Action::Flank, waypoint->position, enemy->regiment});
-        }
+    const auto in_bounds = [&](Vec3 point) {
+        return allowed_by_chain([&](const auto &order) { return WithinPursuit(order, point); });
+    };
+    if (mission != Mission::Attack) {
+        const bool withdrawing = mission == Mission::Withdraw;
+        const float offset = withdrawing ? -.55f : .55f;
+        const auto station = intent.objective_position + Forward(own.pose.yaw) * (intent.objective_radius_m * offset);
+        const auto supports_ally = [&] {
+            return std::ranges::any_of(context.situation->contacts, [&](const auto &contact) {
+                return (intent.target_regiment ? contact.regiment == intent.target_regiment :
+                    intent.target_command && contact.command == intent.target_command) &&
+                    EligibleContact(context, contact, Allegiance::Friendly) &&
+                    Distance(station, contact.estimated_pose.position) <= 18.f;
+            });
+        };
+        if (intent.objective_radius_m >= 5.f && Distance(station, own.pose.position) > 2.f &&
+            (mission != Mission::Support || supports_ally()) && in_bounds(station) &&
+            (!view.can_move || view.can_move(station)))
+            candidates.push_back({withdrawing ? Action::Withdraw : Action::Hold, station});
+        return candidates;
     }
 
-    if (mission == Mission::Withdraw &&
-        (!view.can_move || view.can_move(context.situation->rally_point)))
-        candidates.push_back({Action::Withdraw, context.situation->rally_point, {}});
+    const KnownContact *assigned = nullptr, *alternate = nullptr;
+    for (const auto &contact : context.situation->contacts) {
+        if (contact.source != ObservationSource::Direct || !EligibleContact(context, contact, Allegiance::Enemy) ||
+            !in_bounds(contact.estimated_pose.position) || !allowed_by_chain([&](const auto &order) {
+                return order.intent.target_regiment == contact.regiment || order.authority.may_change_target;
+            }))
+            continue;
+        if (contact.regiment == intent.target_regiment)
+            assigned = &contact;
+        else if (Nearer(own.pose.position, contact, alternate))
+            alternate = &contact;
+    }
+    const auto *baseline = view.baseline.execution_order ? &*view.baseline.execution_order : nullptr;
+    const auto *attack = alternate ? alternate : assigned;
+    if (attack && task->action != TaskKind::Flank && allowed_by_chain([](const auto &order) {
+        return order.authority.may_pursue && !order.intent.flank_waypoint;
+    }) && (!baseline || !IsAttacking(baseline->type) || baseline->target_regiment != attack->regiment) &&
+        (!view.can_attack || view.can_attack(*attack)))
+        candidates.push_back({Action::Attack, attack->estimated_pose.position, attack->regiment});
+
+    const auto *enemy = assigned ? assigned : alternate;
+    if (enemy && task->action != TaskKind::Flank && allowed_by_chain([](const auto &order) {
+        return order.authority.may_pursue && order.authority.may_break_formation && !order.intent.flank_waypoint;
+    })) {
+        const auto observed = enemy->estimated_pose;
+        const auto displacement = Right(observed.yaw) * (12.f + .5f * view.formation_width_m);
+        for (const float side : {-1.f, 1.f}) {
+            const auto position = observed.position + displacement * side - Forward(observed.yaw) * 5.f;
+            const auto toward = observed.position - position;
+            const Pose waypoint{position, std::atan2(toward.y, toward.x)};
+            if (in_bounds(position) && (!view.can_flank || view.can_flank(waypoint, enemy->regiment))) {
+                candidates.push_back({Action::Flank, position, enemy->regiment, waypoint.yaw});
+                break;
+            }
+        }
+    }
     return candidates;
+}
+
+std::optional<Order> ExecutionOrder(const CommandTask &assignment, const Candidate &candidate,
+                                    const CommandNode &node, FormationSpec formation, Tick tick) {
+    if (candidate.action == Action::Fsm || !candidate.destination)
+        return std::nullopt;
+    auto alternative = assignment;
+    alternative.intent.objective_position = *candidate.destination;
+    alternative.intent.target_regiment = candidate.target;
+    switch (candidate.action) {
+    case Action::Fsm: return std::nullopt;
+    case Action::Hold: alternative.action = TaskKind::MoveToArea; break;
+    case Action::Attack: alternative.action = TaskKind::Attack; break;
+    case Action::Flank: alternative.action = TaskKind::Flank; break;
+    case Action::Withdraw: alternative.action = TaskKind::Withdraw; break;
+    }
+    const auto translated = TranslateRegimentTask(alternative, node.regiment, formation, tick);
+    if (!translated.value)
+        return std::nullopt;
+    auto order = translated.value->order;
+    order.issuer = node.commander;
+    order.facing = candidate.facing;
+    return order;
 }
 
 command::RegimentDecisionObserver Capture::Observer() noexcept {

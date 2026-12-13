@@ -17,114 +17,52 @@ Mission TaskMission(command::TaskKind kind) {
     }
 }
 
-bool WithinPursuit(const command::CommandTask &task, Vec3 point) {
-    return !task.authority.pursuit_limit_m ||
-        Distance(task.intent.objective_position, point) <= *task.authority.pursuit_limit_m;
+namespace shadow = battle::regiment_shadow;
+static_assert(ActionNames == shadow::ActionNames);
+
+command::BrainContext FieldContext(const World &world, const field::Chain &chain,
+                                   const command::LocalSituation &situation) {
+    command::BrainContext context;
+    context.tick = world.tick;
+    context.node = chain.leaf;
+    context.profile = command::FindProfile(CampaignCommandState(world).hierarchy, chain.leaf->commander);
+    context.situation = &situation;
+    context.memory = &chain.leaf_runtime->memory;
+    context.orders = chain.leaf_runtime->orders;
+    return context;
 }
 
-std::vector<Candidate> FieldCandidates(const World &world, const field::Chain &chain,
-                                      const command::LocalSituation &situation,
-                                      const NavigationService &navigation) {
-    using enum command::TaskKind;
-    std::vector<Candidate> choices{{Action::Fsm, {}}};
-    const auto &order = *chain.assignment;
-    const auto &own = situation.own;
-    const std::array tasks{chain.assignment, chain.group_task, chain.army_task};
-    if (std::ranges::any_of(tasks, [&](const auto *task) {
-        const auto &authority = task->authority;
-        return (authority.initiative != command::InitiativePolicy::WithinIntent &&
-                authority.initiative != command::InitiativePolicy::Free) ||
-               (authority.acceptable_loss_fraction &&
-                (!own.initial || 1.f - float(own.living) / float(own.initial) > *authority.acceptable_loss_fraction));
-    }))
-        return choices;
-    auto alternative = order;
-    alternative.received_tick.reset();
-    alternative.not_before_tick.reset();
-    alternative.created_tick = world.tick;
-    if (alternative.duration_ticks) {
-        const auto origin = order.duration_origin == command::DurationOrigin::Created
-            ? order.created_tick : *order.received_tick;
-        const auto remaining = *order.duration_ticks - (world.tick - origin);
-        const auto duration_end = world.tick + std::min(remaining, std::numeric_limits<Tick>::max() - world.tick);
-        alternative.expiry_tick = std::min(alternative.expiry_tick.value_or(duration_end), duration_end);
-        alternative.duration_ticks.reset();
-    }
-    if (order.action == Defend || order.action == Reserve || order.action == HoldArea ||
-        order.action == Withdraw || (order.action == Support && order.intent.target_command)) {
-        // A new station retains the mission and fits inside the assigned area.
-        const float direction = order.action == Withdraw ? -.55f : .55f;
-        const auto station = order.intent.objective_position + Forward(own.pose.yaw) *
-            (order.intent.objective_radius_m * direction);
-        const auto support = std::ranges::find(situation.contacts, order.intent.target_regiment,
-                                               &command::KnownContact::regiment);
-        const bool supports_ally = order.action != Support || (support != situation.contacts.end() &&
-            support->allegiance == command::Allegiance::Friendly &&
-            Distance(station, support->estimated_pose.position) <= 18.f);
-        if (order.intent.objective_radius_m >= 5.f && Distance(station, own.pose.position) > 2.f &&
-            supports_ally && std::ranges::all_of(tasks, [&](const auto *task) { return WithinPursuit(*task, station); }) &&
-            FindSupportRoute(navigation, world, *chain.regiment, station).status == Status::Ok) {
-            alternative.intent.objective_position = station;
-            alternative.intent.objective_radius_m = 2.f;
-            choices.push_back({order.action == Withdraw ? Action::Withdraw : Action::Hold, alternative});
-        }
-        return choices;
-    }
-    if (order.action != Attack && order.action != Flank && order.action != Exploit)
-        return choices;
+std::vector<RegimentId> FieldGroupChildren(const World &world, const field::Chain &chain) {
+    std::vector<RegimentId> children;
+    for (const auto id : chain.group->children)
+        if (const auto *child = command::FindNode(CampaignCommandState(world).hierarchy, id);
+            child && child->regiment)
+            children.push_back(child->regiment);
+    return children;
+}
 
-    const auto pursuit_bounds = [&](Vec3 point) {
-        return std::ranges::all_of(tasks, [&](const auto *task) { return WithinPursuit(*task, point); });
+std::vector<shadow::Candidate> FieldCandidates(const World &world, const field::Chain &chain,
+                                              const command::LocalSituation &situation,
+                                              const NavigationService &navigation) {
+    const auto context = FieldContext(world, chain, situation);
+    const auto children = FieldGroupChildren(world, chain);
+    const command::DecisionProposal baseline{
+        .source_task = chain.assignment->id,
+        .execution_order = chain.regiment->order,
+        .next_memory = chain.leaf_runtime->memory,
     };
-    const auto allowed_target = [&](RegimentId enemy) {
-        return std::ranges::all_of(tasks, [&](const auto *task) {
-            return task->intent.target_regiment == enemy || task->authority.may_change_target;
-        });
-    };
-    const command::KnownContact *target = nullptr;
-    const command::KnownContact *other = nullptr;
-    for (const auto &contact : situation.contacts) {
-        if (contact.allegiance != command::Allegiance::Enemy ||
-            contact.source != command::ObservationSource::Direct || contact.confidence <= 0.f ||
-            contact.estimated_strength.value_or(0) <= 0 || !pursuit_bounds(contact.estimated_pose.position) ||
-            !allowed_target(contact.regiment))
-            continue;
-        if (contact.regiment == order.intent.target_regiment)
-            target = &contact;
-        else if (!other)
-            other = &contact;
-    }
-    if (!target)
-        target = other;
-    if (!target)
-        return choices;
-    if (order.action == Attack && other &&
-        FindAttackRoute(navigation, world, *chain.regiment, other->estimated_pose, other->regiment).status == Status::Ok) {
-        auto attack = alternative;
-        attack.intent.target_regiment = other->regiment;
-        choices.push_back({Action::Attack, attack});
-    }
-    if (order.action != Flank && std::ranges::all_of(tasks, [](const auto *task) {
-        return task->authority.may_pursue && task->authority.may_break_formation && !task->intent.flank_waypoint;
-    })) {
-        const auto observed = target->estimated_pose;
-        const auto displacement = Right(observed.yaw) * (12.f + .5f * Footprint(*chain.regiment).width_m);
-        for (const float side : {-1.f, 1.f}) {
-            const auto position = observed.position + displacement * side - Forward(observed.yaw) * 5.f;
-            const auto toward = observed.position - position;
-            const Pose waypoint{position, std::atan2(toward.y, toward.x)};
-            if (!pursuit_bounds(position) ||
-                FindFlankRoute(navigation, world, *chain.regiment, waypoint, target->regiment).status != Status::Ok)
-                continue;
-            auto flank = alternative;
-            flank.action = Flank;
-            flank.intent.target_regiment = target->regiment;
-            flank.intent.flank_waypoint = waypoint;
-            choices.push_back({Action::Flank, flank});
-            break;
-        }
-    }
-    return choices;
+    const std::array ancestors{chain.group_task, chain.army_task};
+    return shadow::Candidates({context, baseline, children, false,
+        [&](const command::KnownContact &enemy) {
+            return FindAttackRoute(navigation, world, *chain.regiment, enemy.estimated_pose,
+                                   enemy.regiment).status == Status::Ok;
+        },
+        [&](Pose waypoint, RegimentId enemy) {
+            return FindFlankRoute(navigation, world, *chain.regiment, waypoint, enemy).status == Status::Ok;
+        },
+        [&](Vec3 goal) {
+            return FindSupportRoute(navigation, world, *chain.regiment, goal).status == Status::Ok;
+        }, ancestors, Footprint(*chain.regiment).width_m, chain.regiment->melee_engaged});
 }
 
 void StepField(World &world, const NavigationService &navigation) {
@@ -143,30 +81,12 @@ RegimentId FieldPartner(const World &world, const field::Chain &chain) {
 }
 
 FeatureVector FieldFeatures(const World &world, const field::Chain &chain,
-                            const command::LocalSituation &situation, const Candidate &choice) {
-    namespace shadow = battle::regiment_shadow;
-    static_assert(ActionNames == shadow::ActionNames);
-    shadow::Candidate candidate{shadow::Action(choice.action), {}, {}};
-    if (choice.task) {
-        const auto &intent = choice.task->intent;
-        candidate.target = intent.target_regiment;
-        candidate.destination = intent.flank_waypoint ? intent.flank_waypoint->position : intent.objective_position;
-        if (choice.action == Action::Attack) {
-            const auto target = std::ranges::find(situation.contacts, candidate.target, &command::KnownContact::regiment);
-            if (target != situation.contacts.end())
-                candidate.destination = target->estimated_pose.position;
-        }
-    }
-    command::BrainContext context;
-    context.tick = world.tick;
-    context.node = chain.leaf;
-    context.profile = command::FindProfile(CampaignCommandState(world).hierarchy, chain.leaf->commander);
+                            const command::LocalSituation &situation, const shadow::Candidate &choice) {
+    const auto context = FieldContext(world, chain, situation);
     if (!context.profile)
         throw std::runtime_error("BattleCore omitted a field officer profile.");
-    context.situation = &situation;
-    context.memory = &chain.leaf_runtime->memory;
-    const std::array brigade{FieldPartner(world, chain)};
-    return shadow::Features(context, *chain.assignment, brigade, shadow::Action::Fsm, candidate);
+    const auto children = FieldGroupChildren(world, chain);
+    return shadow::Features(context, *chain.assignment, children, shadow::Action::Fsm, choice);
 }
 
 command::LocalSituation FieldObserve(const World &world, command::NodeId actor) {
@@ -176,33 +96,16 @@ command::LocalSituation FieldObserve(const World &world, command::NodeId actor) 
     return std::move(*observation.value);
 }
 
-OrderId DispatchFieldChoice(World &world, const field::Chain &chain, const command::LocalSituation &situation,
-                            const Candidate &candidate) {
-    auto alternative = *candidate.task;
-    if (candidate.action == Action::Hold)
-        alternative.action = command::TaskKind::MoveToArea;
-    else if (candidate.action == Action::Attack) {
-        const auto target = std::ranges::find(situation.contacts, alternative.intent.target_regiment,
-                                             &command::KnownContact::regiment);
-        if (target == situation.contacts.end())
-            return {};
-        alternative.intent.objective_position = target->estimated_pose.position;
-    }
-    if (alternative.intent.flank_waypoint)
-        alternative.intent.objective_position = alternative.intent.flank_waypoint->position;
-    const auto translated = command::TranslateRegimentTask(alternative, chain.regiment->id,
-                                                           chain.regiment->formation, world.tick);
-    if (!translated.value)
+OrderId DispatchFieldChoice(World &world, const field::Chain &chain, const shadow::Candidate &candidate) {
+    auto order = shadow::ExecutionOrder(*chain.assignment, candidate, *chain.leaf,
+                                        chain.regiment->formation, world.tick);
+    if (!order)
         return {};
-    auto order = translated.value->order;
-    order.issuer = chain.leaf->commander;
-    if (alternative.intent.flank_waypoint)
-        order.facing = alternative.intent.flank_waypoint->yaw;
-    order.id = {world.next_order_id};
-    if (SubmitOrder(world, order) != Status::Ok)
+    order->id = {world.next_order_id};
+    if (SubmitOrder(world, *order) != Status::Ok)
         return {};
-    Runtime(CampaignCommandState(world), chain.leaf->id).last_order_id = order.id;
-    return order.id;
+    Runtime(CampaignCommandState(world), chain.leaf->id).last_order_id = order->id;
+    return order->id;
 }
 
 struct FieldTrial {
@@ -246,7 +149,7 @@ bool FieldTaskSucceeded(const World &world, RegimentId regiment, RegimentId part
 }
 
 FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
-                               const command::LocalSituation &situation, const Candidate &candidate,
+                               const command::LocalSituation &situation, const shadow::Candidate &candidate,
                                const NavigationService &navigation, const CampaignLimits &limits,
                                const Policy *continuation) {
     const unsigned team = unsigned(chain.leaf->team);
@@ -260,9 +163,9 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
                               limits.horizon, {}, campaign::FieldMetrics{chain.assignment->intent.objective_radius_m});
     World world = start;
     OrderId alternative;
-    if (candidate.task)
-        alternative = DispatchFieldChoice(world, chain, situation, candidate);
-    bool applied = !candidate.task;
+    if (candidate.action != shadow::Action::Fsm)
+        alternative = DispatchFieldChoice(world, chain, candidate);
+    bool applied = candidate.action == shadow::Action::Fsm;
     auto group_task = chain.group_task->id;
     auto army_task = chain.army_task->id;
     unsigned switches{}, group_changes{}, army_changes{};
@@ -278,7 +181,7 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
                 const auto best = std::ranges::max_element(options, {}, [&](const auto &option) {
                     return continuation->Score(FieldFeatures(world, *current, local, option));
                 });
-                if (best->task && DispatchFieldChoice(world, *current, local, *best)) {
+                if (best != options.end() && DispatchFieldChoice(world, *current, *best)) {
                     tracker.Observe(world, true);
                     ++switches;
                 }
@@ -302,9 +205,9 @@ FieldTrial EvaluateFieldChoice(const World &start, const field::Chain &chain,
         }
     }
     const bool win = world.outcome == BattleOutcome::Victory && world.winner_team == int32_t(team);
-    return {candidate.action, FieldFeatures(start, chain, situation, candidate), tracker.Finish(world),
+    return {Action(candidate.action), FieldFeatures(start, chain, situation, candidate), tracker.Finish(world),
             Living(world), win, applied,
-            {{"target", candidate.task ? candidate.task->intent.target_regiment.value : 0},
+            {{"target", candidate.target.value},
              {"task_success", FieldTaskSucceeded(world, regiment, partner, *chain.assignment)},
              {"applied", applied}, {"end_tick", world.tick}, {"max_displacement_m", distance_moved},
              {"army_task_changes", army_changes}, {"group_task_changes", group_changes}, {"switches", switches},
@@ -354,7 +257,8 @@ bool WriteFieldDecision(std::ostream &out, std::ostream &manifest, const World &
         {"start_id", "field-v1/" + std::to_string(scenario_seed)}, {"scenario_seed", scenario_seed},
         {"role", "regiment"}, {"intervention", "regiment_execution_order"},
         {"decision_tick", start.tick}, {"continuation", continuation_id},
-        {"horizon_ticks", limits.horizon}, {"actor_node", chain.leaf->id.value}, {"side", team},
+        {"horizon_ticks", limits.horizon}, {"max_switches", limits.max_switches},
+        {"actor_node", chain.leaf->id.value}, {"side", team},
         {"army_mission", MissionNames[unsigned(TaskMission(chain.army_task->action))]},
         {"opponent_mission", MissionNames[unsigned(TaskMission(opposing_mission))]}, {"assignment", mission_name},
         {"army_node", chain.army->id.value}, {"group_node", chain.group->id.value},

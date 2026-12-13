@@ -20,7 +20,8 @@ inline command::NodeId Army(size_t team) { return {13 + team}; }
 inline command::NodeId Group(size_t team, size_t index) { return {9 + team * GroupsPerArmy + index}; }
 inline RegimentId Regiment(size_t team, size_t index) { return {1 + team * RegimentsPerArmy + index}; }
 
-inline void AddOfficer(Scenario &scenario, command::CommandNode &node, UnitId unit, bool staff) {
+inline void AddOfficer(Scenario &scenario, command::CommandHierarchy &hierarchy,
+                       command::CommandNode &node, UnitId unit, bool staff) {
     node.commander = {node.id.value};
     OfficerSpec officer;
     officer.id = node.commander;
@@ -39,19 +40,19 @@ inline void AddOfficer(Scenario &scenario, command::CommandNode &node, UnitId un
     profile.command_radius_m = staff ? 155.f : 95.f;
     profile.reevaluation_ticks = staff ? 60 : 40;
     profile.minimum_commitment_ticks = 40;
-    auto &hierarchy = scenario.command_setup->hierarchy;
     hierarchy.officers.push_back(profile);
     hierarchy.nodes.push_back(node);
 }
 
-inline void AddStaff(Scenario &scenario, command::CommandNode &node, Pose pose) {
+inline void AddStaff(Scenario &scenario, command::CommandHierarchy &hierarchy,
+                     command::CommandNode &node, Pose pose) {
     UnitSpec staff;
     staff.id = {node.id.value * 100 + 1};
     staff.independent_team = node.team;
     staff.pose = pose;
     staff.health = 60.f;
     scenario.units.push_back(staff);
-    AddOfficer(scenario, node, staff.id, true);
+    AddOfficer(scenario, hierarchy, node, staff.id, true);
 }
 
 inline Scenario MakeScenario(float bearing, float depth, float frontage, size_t defender,
@@ -81,7 +82,7 @@ inline Scenario MakeScenario(float bearing, float depth, float frontage, size_t 
         army.level = command::Level::Army;
         for (size_t group = 0; group < GroupsPerArmy; ++group)
             army.children.push_back(Group(team, group));
-        AddStaff(scenario, army, {forward * -(depth + 12.f), yaw});
+        AddStaff(scenario, setup.hierarchy, army, {forward * -(depth + 12.f), yaw});
 
         command::CommandTask mission;
         mission.recipient = army.id;
@@ -108,7 +109,7 @@ inline Scenario MakeScenario(float bearing, float depth, float frontage, size_t 
                 forward * (depth + (group == 0 ? 0.f : 24.f));
             for (size_t rank = 0; rank < RegimentsPerGroup; ++rank)
                 wing.children.push_back({Regiment(team, group * RegimentsPerGroup + rank).value});
-            AddStaff(scenario, wing, {group_center - forward * 5.f, yaw});
+            AddStaff(scenario, setup.hierarchy, wing, {group_center - forward * 5.f, yaw});
             for (size_t rank = 0; rank < RegimentsPerGroup; ++rank) {
                 const auto id = Regiment(team, group * RegimentsPerGroup + rank);
                 const unsigned strength = (attacking ? 28u : 22u) + 2u * unsigned(rank);
@@ -144,7 +145,7 @@ inline Scenario MakeScenario(float bearing, float depth, float frontage, size_t 
                 leaf.regiment = id;
                 leaf.level = command::Level::Regiment;
                 leaf.sector_role = rank == 0 ? command::SectorRole::Center : command::SectorRole::RightFlank;
-                AddOfficer(scenario, leaf, {id.value * 100 + 1}, false);
+                AddOfficer(scenario, setup.hierarchy, leaf, {id.value * 100 + 1}, false);
             }
         }
     }

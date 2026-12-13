@@ -14,6 +14,10 @@ struct RegimentDecisionView {
     std::function<bool(const KnownContact &)> can_attack;
     std::function<bool(Pose, RegimentId)> can_flank;
     std::function<bool(Vec3)> can_move;
+    // Nearest first. A null entry means a linked task is no longer active.
+    std::span<const CommandTask *const> ancestors;
+    float formation_width_m{};
+    bool melee_engaged{};
 };
 
 struct RegimentDecisionObserver {

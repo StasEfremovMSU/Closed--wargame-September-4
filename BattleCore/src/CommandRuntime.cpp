@@ -247,6 +247,8 @@ void CancelObsoleteAssignments(NodeRuntime &runtime, Tick tick) {
 bool StaffSignalReady(const World &world, const CommandNode &sender, const CommandNode &recipient) {
     if (!world.scenario.rules.local_player_signals)
         return true;
+    if (!world.command_state)
+        return false;
     const auto officer = std::ranges::find(world.officers, sender.commander, &OfficerSpec::id);
     if (officer == world.officers.end())
         return false;
@@ -1976,6 +1978,25 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         for (const auto child_id : parent->children)
                             if (const auto *child = FindNode(state.hierarchy, child_id); child && child->regiment)
                                 group_children.push_back(child->regiment);
+                    std::vector<const CommandTask *> ancestors;
+                    const auto assignment = std::ranges::find(context.orders, decision.value->source_task, &CommandTask::id);
+                    if (assignment != context.orders.end()) {
+                        for (const CommandTask *task = &*assignment; task->parent_task;) {
+                            const auto *superior = FindRuntime(state, task->issuer);
+                            const CommandTask *parent_task = nullptr;
+                            if (superior && superior->memory.active_task == task->parent_task) {
+                                const auto parent = std::ranges::find(superior->orders, task->parent_task, &CommandTask::id);
+                                const auto sent = std::ranges::find(superior->sent_tasks, task->recipient, &CommandTask::recipient);
+                                if (parent != superior->orders.end() && sent != superior->sent_tasks.end() &&
+                                    sent->id == task->id && ancestors.size() < state.hierarchy.nodes.size())
+                                    parent_task = &*parent;
+                            }
+                            ancestors.push_back(parent_task);
+                            if (!parent_task)
+                                break;
+                            task = parent_task;
+                        }
+                    }
                     observer->observe(observer->user, {context, *decision.value, group_children, player_authority,
                         [&](const KnownContact &enemy) {
                             return FindAttackRoute(navigation, world, *regiment, enemy.estimated_pose,
@@ -1986,7 +2007,7 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         },
                         [&](Vec3 goal) {
                             return FindSupportRoute(navigation, world, *regiment, goal).status == Status::Ok;
-                        }});
+                        }, ancestors, Footprint(*regiment).width_m, regiment->melee_engaged});
                 }
             }
             break;
