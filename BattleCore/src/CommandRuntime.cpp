@@ -8,6 +8,7 @@
 #include "battle/Officers.h"
 #include "battle/World.h"
 #include "battle/command/CommandAudit.h"
+#include "battle/command/CommandForkObserver.h"
 #include "battle/command/RegimentDecisionObserver.h"
 #include "battle/command/Runtime.h"
 #include "battle/command/Services.h"
@@ -264,6 +265,146 @@ bool StaffSignalReady(const World &world, const CommandNode &sender, const Comma
         }
     }
     return false;
+}
+
+
+// Protect a player's delegated scope, including direct orders and pending dispatches.
+bool ForkPlayerAuthority(const World &world, const CommandState &state, const CommandNode &node) {
+    if (world.controlled) {
+        const auto officer = std::lower_bound(world.officers.begin(), world.officers.end(), node.commander,
+            [](const auto &record, OfficerId id) { return record.id < id; });
+        if (officer != world.officers.end() && officer->id == node.commander &&
+            officer->unit == world.controlled)
+            return true;
+    }
+    const auto *runtime = FindRuntime(state, node.id);
+    const auto player_task = [](const CommandTask &task) {
+        return (task.priority >= PlayerOrderPriority || task.staff_directive != StaffDirective::None) &&
+               task.status == TaskStatus::Active;
+    };
+    if (runtime && std::ranges::any_of(runtime->orders, player_task))
+        return true;
+    if (std::ranges::any_of(state.communications.messages, [&](const auto &message) {
+            if (message.recipient != node.id || (message.status != DeliveryStatus::Queued &&
+                                                message.status != DeliveryStatus::InTransit))
+                return false;
+            const auto *task = std::get_if<CommandTask>(&message.payload);
+            return task && player_task(*task);
+        }))
+        return true;
+    if (node.level == Level::Regiment) {
+        const auto *controlled = FindUnit(world, world.controlled);
+        const auto *regiment = FindRegiment(world, node.regiment);
+        if (!regiment)
+            return false;
+        return regiment->following_officer || (controlled && controlled->regiment == regiment->id) ||
+            (regiment->order && regiment->order->player_direct &&
+             (regiment->order->status == OrderStatus::Active || regiment->order->status == OrderStatus::Completed)) ||
+            std::ranges::any_of(world.pending_orders, [&](const auto &order) {
+                return order.recipient == regiment->id && order.player_direct && order.status == OrderStatus::Pending;
+            });
+    }
+    for (const auto id : node.children)
+        if (const auto *child = FindNode(state.hierarchy, id); child && ForkPlayerAuthority(world, state, *child))
+            return true;
+    return false;
+}
+
+class ForkGroupEvaluator final : public ITacticalEvaluator {
+  public:
+    explicit ForkGroupEvaluator(const ITacticalEvaluator *recorded) : recorded_(recorded) {}
+
+    StubResult<std::vector<ActionScore>> Evaluate(const EvaluationRequest &request) const override {
+        auto scored = recorded_ ? recorded_->Evaluate(request) : StubResult<std::vector<ActionScore>>{};
+        if (selected_ || request.options.size() < 2)
+            return scored;
+        uint32_t incumbent = request.baseline_option;
+        if (scored.value) {
+            float incumbent_score = -std::numeric_limits<float>::infinity();
+            for (const auto &score : *scored.value)
+                if (score.option_index == incumbent)
+                    incumbent_score = score.utility;
+            for (const auto &score : *scored.value)
+                if (score.utility > incumbent_score) {
+                    incumbent = score.option_index;
+                    incumbent_score = score.utility;
+                }
+        }
+        const auto alternate = (incumbent + 1) % uint32_t(request.options.size());
+        std::vector<ActionScore> scores;
+        for (uint32_t i = 0; i < request.options.size(); ++i)
+            scores.push_back({i, i == alternate ? 1.f : 0.f, {}});
+        selected_ = true;
+        return {StubStatus::Ready, std::move(scores), {}};
+    }
+
+  private:
+    const ITacticalEvaluator *recorded_;
+    mutable bool selected_{};
+};
+
+// Run the ordinary planner with an alternate preference for this decision only.
+// The observer cannot inject tasks or bypass the subsequent commit.
+template <class Think>
+StubResult<DecisionProposal> ThinkWithFork(const World &world, const CommandState &state,
+                                           const BrainContext &context, const Think &think) {
+    auto baseline = think(context);
+    const auto *observer = detail::command_fork_observer;
+    if (!observer || !observer->interested || !observer->select || !baseline.value ||
+        !observer->interested(observer->user, context.tick, context.node->id, context.node->level) ||
+        !context.profile || context.situation->own.panic || !context.situation->own.living ||
+        ForkPlayerAuthority(world, state, *context.node))
+        return baseline;
+
+    using V = CommandForkVariant;
+    auto plan = [&](V variant) {
+        auto attempt = context;
+        auto profile = *context.profile;
+        attempt.profile = &profile;
+        ForkGroupEvaluator evaluator(context.group_policy);
+        const detail::ScopedCommandForkVariant scoped(variant);
+        switch (variant) {
+        case V::Default:
+            return think(context);
+        case V::Conservative:
+            profile.initiative = profile.aggression = 0.f;
+            profile.caution = 1.f;
+            profile.minimum_commitment_ticks = std::max<Tick>(profile.minimum_commitment_ticks, 120);
+            break;
+        case V::Flexible:
+            profile.initiative = profile.aggression = 1.f;
+            profile.caution = 0.f;
+            profile.minimum_commitment_ticks = 0;
+            break;
+        case V::GroupCandidate:
+            attempt.group_policy = &evaluator;
+            break;
+        case V::ShortApproach:
+            break;
+        case V::SupportInsteadOfFlank:
+            attempt.choose_group_flank = {};
+            attempt.choose_flank = {};
+            break;
+        }
+        auto proposed = think(attempt);
+        if (proposed.value) {
+            for (const auto &task : proposed.value->subordinate_tasks) {
+                const auto *recipient = FindNode(state.hierarchy, task.recipient);
+                if (!recipient || recipient->parent != context.node->id ||
+                    !CanCommandLevel(context.node->level, recipient->level) ||
+                    !ValidTaskRequest(task) || !detail::ValidTaskTarget(world, *recipient, task))
+                    return StubResult<DecisionProposal>{StubStatus::InvalidInput, {}, "Invalid fork proposal."};
+            }
+        }
+        return proposed;
+    };
+    const auto variant = observer->select(observer->user, {context, *baseline.value, plan});
+    if (variant != V::Default) {
+        auto selected = plan(variant);
+        if (selected.status == StubStatus::Ready && selected.value && selected.value->next_memory)
+            return selected;
+    }
+    return baseline;
 }
 
 void QueueMessage(CommandState &state, NodeId sender, NodeId recipient, Tick tick,
@@ -1739,10 +1880,14 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return GroupSupportPosition(world, navigation, state.hierarchy, wing, center, target);
                 };
             }
-            decision = ArmyBrain{}.Think(context);
+            decision = ThinkWithFork(world, state, context, [](const BrainContext &input) {
+                return ArmyBrain{}.Think(input);
+            });
             break;
         case Level::Part:
-            decision = PartBrain{}.Think(context);
+            decision = ThinkWithFork(world, state, context, [](const BrainContext &input) {
+                return PartBrain{}.Think(input);
+            });
             break;
         case Level::Group: {
             // The generated defense in a meeting engagement holds the deployment.
@@ -1798,7 +1943,9 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                         (controlled && controlled->alive && controlled->regiment == regiment->id))
                         player_regiments.push_back(child.id);
                 }
-                decision = detail::ThinkGroup(context, player_regiments);
+                decision = ThinkWithFork(world, state, context, [&](const BrainContext &input) {
+                    return detail::ThinkGroup(input, player_regiments);
+                });
             }
             break;
         }
@@ -1809,7 +1956,9 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     return InMeleeWith(world, *regiment, enemy);
                 };
             }
-            decision = RegimentBrain{}.Think(context);
+            decision = ThinkWithFork(world, state, context, [](const BrainContext &input) {
+                return RegimentBrain{}.Think(input);
+            });
             if (const auto *observer = CurrentRegimentDecisionObserver();
                 observer && observer->observe && decision.status == StubStatus::Ready && decision.value) {
                 const auto *regiment = FindRegiment(world, node.regiment);
@@ -1824,8 +1973,8 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                     std::vector<RegimentId> group_children;
                     if (const auto *parent = FindNode(state.hierarchy, node.parent);
                         parent && parent->level == Level::Group)
-                        for (const auto id : parent->children)
-                            if (const auto *child = FindNode(state.hierarchy, id); child && child->regiment)
+                        for (const auto child_id : parent->children)
+                            if (const auto *child = FindNode(state.hierarchy, child_id); child && child->regiment)
                                 group_children.push_back(child->regiment);
                     observer->observe(observer->user, {context, *decision.value, group_children, player_authority,
                         [&](const KnownContact &enemy) {

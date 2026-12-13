@@ -129,7 +129,7 @@ WingChoice ScoreWing(const BrainContext &context, const ChildStatus &lead,
     if (flank && !same_flank)
         add(TaskKind::Flank, primary, flank->position, primary.regiment);
     if (keep) {
-        const auto &contact = same_attack ? *alternate : primary;
+        const auto &contact = same_attack && alternate ? *alternate : primary;
         const auto destination = keep->intent.flank_waypoint
             ? keep->intent.flank_waypoint->position : keep->intent.objective_position;
         add(keep->action, contact, destination, keep->intent.target_regiment, true);
@@ -837,7 +837,7 @@ StubResult<DecisionProposal> detail::ThinkGroup(const BrainContext &c, std::span
                             mode == GroupWingMode::Apply ? mode : GroupWingMode::Disabled);
     // Earlier hypothetical choices constrain later hypothetical candidates.
     if (mode == GroupWingMode::Shadow && c.group_policy && c.subordinates.size() > 2 &&
-        result.value && result.value->next_memory->state == FsmState::Attacking)
+        result.value && result.value->next_memory && result.value->next_memory->state == FsmState::Attacking)
         (void)PlanGroup(c, player_regiments, group_audit, mode);
     return result;
 }

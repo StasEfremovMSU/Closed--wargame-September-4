@@ -1,4 +1,5 @@
 #include "CommandBrainCommon.h"
+#include "battle/command/CommandForkObserver.h"
 #include <limits>
 #include <tuple>
 
@@ -10,6 +11,7 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
         return {checked.status, std::nullopt, checked.reason};
 
     auto p = std::move(*checked.value);
+    const bool prefer_short_approach = command_fork_variant == CommandForkVariant::ShortApproach;
     auto status_of = [&](NodeId id) -> const ChildStatus & {
         return *std::find_if(c.children_status.begin(), c.children_status.end(),
                              [&](const auto &s) { return s.node == id; });
@@ -389,7 +391,12 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                 };
                 bool staged = false;
                 const float furthest_setback = meeting_probe ? 60.f : 24.f;
-                if (!replace_stalled_probe)
+                if (!replace_stalled_probe && prefer_short_approach && c.can_stage &&
+                    try_probe(checkpoint)) {
+                    try_probe(checkpoint - search_forward * 12.f);
+                    staged = true;
+                }
+                if (!replace_stalled_probe && !staged)
                     for (float setback = 0.f; setback <= furthest_setback; setback += 12.f)
                         if ((staged = try_probe(checkpoint - search_forward * setback)))
                             break;
@@ -500,6 +507,12 @@ StubResult<DecisionProposal> ArmyBrain::Think(const BrainContext &c) const {
                         const auto station = goal - forward * setback;
                         if (c.can_stage(child->id, station)) {
                             goal = station;
+                            const auto shorter = station - forward * 12.f;
+                            if (prefer_short_approach &&
+                                Distance(shorter, p.task->intent.objective_position) <=
+                                    *p.task->authority.pursuit_limit_m &&
+                                c.can_stage(child->id, shorter))
+                                goal = shorter;
                             break;
                         }
                     }
