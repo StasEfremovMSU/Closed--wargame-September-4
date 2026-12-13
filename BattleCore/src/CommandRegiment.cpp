@@ -169,9 +169,36 @@ StubResult<DecisionProposal> RegimentBrain::Think(const BrainContext &c) const {
             if (!task.authority.may_pursue)
                 fail("Target unavailable in known contacts.");
             else {
+                constexpr Tick ReportedPositionLifetime = 100;
+                const auto own = c.situation->own.pose.position;
+                const auto reported = task.intent.objective_position;
+                const auto distance = Distance(own, reported);
+                const bool fresh = p.new_task && task.created_tick <= c.tick &&
+                    c.tick - task.created_tick <= ReportedPositionLifetime;
+                const bool approaching = !p.new_task && p.memory.state == FsmState::Advancing &&
+                    !p.memory.target && Distance(p.memory.goal, reported) <= tolerance;
+                if (task.action == TaskKind::Attack && task.parent_task && task.intent.target_regiment &&
+                    task.issuer == c.node->parent && c.parent_level == Level::Group && c.can_stage &&
+                    task.priority < PlayerOrderPriority && task.staff_directive == StaffDirective::None &&
+                    !task.supersede_player_orders_through &&
+                    (task.authority.initiative == InitiativePolicy::WithinIntent ||
+                     task.authority.initiative == InitiativePolicy::Free) &&
+                    distance > tolerance && !Contact(c, task.intent.target_regiment)) {
+                    // A superior's report authorizes movement to the objective's edge.
+                    // Acquisition of the target still depends on the regiment's contacts.
+                    const auto approach = approaching ? p.memory.goal :
+                        reported + (own - reported) * (.75f * tolerance / distance);
+                    if (approaching || (fresh && c.can_stage(c.node->id, approach))) {
+                        state = FsmState::Advancing;
+                        option.action = TaskKind::MoveToArea;
+                        option.destination = approach;
+                        reason = "Advance to the assigned approach and establish contact.";
+                        break;
+                    }
+                }
                 state = FsmState::Regrouping;
                 option.action = TaskKind::HoldArea;
-                option.destination = c.situation->own.pose.position;
+                option.destination = own;
                 reason = "Regroup and watch for the assigned enemy.";
             }
             break;

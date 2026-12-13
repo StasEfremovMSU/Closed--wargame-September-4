@@ -297,3 +297,82 @@ TEST_CASE("regiment_fsm.commitment_cannot_keep_an_attack_after_contact_is_lost")
     CHECK_FALSE(lost.execution_order->target_regiment);
     CHECK(f.memory.state == c::FsmState::Regrouping);
 }
+
+TEST_CASE("regiment_fsm.approaches_a_new_group_attack_assignment_until_contact") {
+    BrainFixture f;
+    auto enemy = f.situation.contacts.front();
+    enemy.estimated_pose.position = {60, 0, 0};
+    f.situation.contacts.clear();
+    auto &task = f.tasks.front();
+    task.action = c::TaskKind::Attack;
+    task.parent_task = {10};
+    task.created_tick = 20;
+    task.intent.target_regiment = enemy.regiment;
+    task.intent.objective_position = {60, 0, 0};
+    task.intent.objective_radius_m = 4;
+    task.authority.initiative = c::InitiativePolicy::WithinIntent;
+    task.authority.may_pursue = true;
+    task.authority.pursuit_limit_m = 30;
+
+    bool route_available = true;
+    const auto think = [&](Tick tick) {
+        auto context = f.Context(tick);
+        context.parent_level = c::Level::Group;
+        context.can_stage = [&](c::NodeId, Vec3) { return route_available; };
+        const auto result = c::RegimentBrain{}.Think(context);
+        REQUIRE(result.value);
+        REQUIRE(result.value->next_memory);
+        REQUIRE(result.value->execution_order);
+        f.memory = *result.value->next_memory;
+        return *result.value->execution_order;
+    };
+
+    SUBCASE("a fresh assignment authorizes movement before local sight") {
+        const auto approach = think(22);
+        CHECK(approach.type == OrderType::MoveTo);
+        CHECK(Distance(approach.point, Vec3{60, 0, 0}) <= 4.f);
+        CHECK_FALSE(approach.target_regiment);
+
+        f.situation.own.pose.position = {24, 0, 0};
+        const auto en_route = think(220);
+        CHECK(en_route.type == OrderType::MoveTo);
+        CHECK(en_route.point == approach.point);
+
+        f.situation.contacts.push_back(enemy);
+        const auto attack = think(260);
+        CHECK(attack.type == OrderType::Attack);
+        CHECK(attack.target_regiment == enemy.regiment);
+    }
+    SUBCASE("arrival without contact does not start a search") {
+        REQUIRE(think(22).type == OrderType::MoveTo);
+        f.situation.own.pose.position = {57, 0, 0};
+        const auto arrived = think(300);
+        CHECK(arrived.type == OrderType::Hold);
+        CHECK_FALSE(arrived.target_regiment);
+        CHECK(f.memory.task_status == c::TaskStatus::Active);
+    }
+    SUBCASE("an old assignment does not initiate a new approach") {
+        CHECK(think(220).type == OrderType::Hold);
+    }
+    SUBCASE("an unreachable approach leaves the regiment in place") {
+        route_available = false;
+        CHECK(think(22).type == OrderType::Hold);
+    }
+    SUBCASE("pursuit limits still exclude an enemy seen outside the assignment") {
+        enemy.estimated_pose.position = {100, 0, 0};
+        f.situation.contacts.push_back(enemy);
+        CHECK(think(22).type == OrderType::Hold);
+    }
+    SUBCASE("pursuit authority remains required") {
+        task.authority.may_pursue = false;
+        CHECK(think(22).type == OrderType::Hold);
+    }
+    SUBCASE("awaiting orders does not extend an attack beyond sight") {
+        task.authority.initiative = c::InitiativePolicy::AwaitOrders;
+        CHECK(think(22).type == OrderType::Hold);
+    }
+    SUBCASE("a player assignment keeps its existing behavior") {
+        task.priority = PlayerOrderPriority;
+        CHECK(think(22).type == OrderType::Hold);
+    }
+}

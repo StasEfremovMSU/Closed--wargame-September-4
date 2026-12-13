@@ -2265,6 +2265,10 @@ StubResult<bool> UpdateCommand(World &world, const NavigationService &navigation
                 context.in_melee_with = [&, regiment](RegimentId enemy) {
                     return InMeleeWith(world, *regiment, enemy);
                 };
+                if (validate_field_defense)
+                    context.can_stage = [&, regiment](NodeId, Vec3 position) {
+                        return FindSupportRoute(navigation, world, *regiment, position).status == Status::Ok;
+                    };
             }
             decision = ThinkWithFork(world, state, navigation, context, [](const BrainContext &input) {
                 return RegimentBrain{}.Think(input);
