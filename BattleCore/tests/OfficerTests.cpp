@@ -369,6 +369,97 @@ TEST_CASE("officers.melee_regiment_advances_around_an_allied_formation") {
     CHECK(world.regiments.front().order->status == OrderStatus::Active);
 }
 
+TEST_CASE("officers.ai_marches_to_a_station_its_ally_is_vacating") {
+    auto scenario = test::Duel(4);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{100, 100};
+    scenario.regiments[1].pose.position.x = 40.f;
+    for (auto &unit : scenario.units)
+        if (unit.regiment == RegimentId{2})
+            unit.pose = scenario.regiments[1].pose;
+    auto blocker = scenario.regiments.front();
+    blocker.id = {3};
+    blocker.pose.position = {-4.f, 0.f, 0.f};
+    scenario.regiments.push_back(blocker);
+    for (uint64_t id = 9; id <= 12; ++id) {
+        auto unit = scenario.units.front();
+        unit.id = {id};
+        unit.regiment = blocker.id;
+        unit.pose = blocker.pose;
+        scenario.units.push_back(unit);
+    }
+
+    Order march;
+    march.recipient = {1};
+    march.type = OrderType::MoveTo;
+    march.point = blocker.pose.position;
+    Order leave = march;
+    leave.recipient = blocker.id;
+    leave.point.y = 7.f;
+    bool can_advance = true;
+    bool interrupted = false;
+    SUBCASE("allied march ends outside the assigned station") {}
+    SUBCASE("ally receives a halt before it clears the station") {
+        interrupted = true;
+    }
+    SUBCASE("station held by a stationary ally") {
+        leave.type = OrderType::Hold;
+        can_advance = false;
+    }
+    SUBCASE("allied march ends inside the assigned station") {
+        leave.point.y = .3f;
+        can_advance = false;
+    }
+    SUBCASE("player march retains its existing occupied-destination behavior") {
+        march.player_direct = true;
+        can_advance = false;
+    }
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    GridNavigationService nav(scenario.obstacles, 1, 101, 101, {-50.f, -50.f, 0.f});
+    REQUIRE(SubmitOrder(world, leave) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, nav));
+    const auto &moving = world.regiments.front();
+    const Pose station{march.point, moving.pose.yaw};
+    REQUIRE_FALSE(FormationMarchArrivalClear(world, moving, station));
+    const auto start = moving.pose.position;
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(moving.order);
+    CHECK(moving.order->point == march.point);
+    if (!can_advance) {
+        CHECK(moving.order->status == OrderStatus::Failed);
+        CHECK(moving.pose.position == start);
+        return;
+    }
+
+    REQUIRE(moving.order->status == OrderStatus::Active);
+    REQUIRE_FALSE(moving.route.empty());
+    CHECK(moving.route.back().position == march.point);
+    CHECK(moving.pose.position.x > start.x);
+    if (interrupted) {
+        leave.type = OrderType::Hold;
+        leave.point = blocker.pose.position;
+        REQUIRE(SubmitOrder(world, leave) == Status::Ok);
+    }
+    for (unsigned tick = 0; tick < 600 && moving.order->status == OrderStatus::Active; ++tick) {
+        if (!FormationMarchArrivalClear(world, moving, station))
+            CHECK(moving.pose.position != march.point);
+        REQUIRE(Step(world, {}, {}, nav));
+    }
+    if (interrupted) {
+        CHECK(moving.order->status == OrderStatus::Failed);
+        CHECK_FALSE(FormationMarchArrivalClear(world, moving, station));
+        return;
+    }
+    CHECK(moving.order->status == OrderStatus::Completed);
+    CHECK(Distance(moving.pose.position, march.point) < .01f);
+    CHECK(FormationMarchArrivalClear(world, moving, station));
+}
+
 TEST_CASE("officers.player_attack_approaches_reported_point_until_recipient_sees_target") {
     auto scenario = test::Duel(2);
     scenario.rules.local_melee = true;

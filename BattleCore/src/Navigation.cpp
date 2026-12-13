@@ -1040,6 +1040,28 @@ bool FormationMarchArrivalClear(const World &world, const RegimentState &moving,
 }
 
 namespace {
+bool AlliedMarchesClearArrival(const World &world, const RegimentState &moving, Pose arrival) {
+    if (!world.scenario.field_bounds || world.scenario.fortress || !world.scenario.siege_segments.empty() ||
+        !moving.order || moving.order->player_direct || moving.order->priority >= PlayerOrderPriority ||
+        moving.order->facing || moving.order->move_columns)
+        return false;
+    const auto size = Footprint(moving);
+    return std::ranges::all_of(world.regiments, [&](const RegimentState &other) {
+        if (other.id == moving.id || other.units.empty() || FlightSeparates(moving, other))
+            return true;
+        const auto other_size = Footprint(other);
+        if (!RectanglesOverlap(arrival, size, other.pose, other_size))
+            return true;
+        if (!other.order || other.order->status != OrderStatus::Active || other.order->type != OrderType::MoveTo ||
+            other.panic || other.following_officer || other.waypoint >= other.route.size() ||
+            !CanPassAlliedFormation(world, moving, other))
+            return false;
+        const auto exit = other.route.back();
+        return exit.position == other.order->point && !RectanglesOverlap(arrival, size, exit, other_size) &&
+            !RectanglesOverlap(moving.pose, size, exit, other_size);
+    });
+}
+
 PathResult FindFormationPath(const NavigationService &navigation, const World &world,
                              const RegimentState &moving, Vec3 point, std::optional<float> facing,
                              bool preserve_facing, bool ram_escort, bool ground_march) {
@@ -1064,8 +1086,14 @@ PathResult FindFormationPath(const NavigationService &navigation, const World &w
         route = FindTurnPocket(navigation, world, moving, request);
     if (route.status != Status::Ok)
         return route;
-    if (ground_march && (route.waypoints.empty() || !FormationMarchArrivalClear(world, moving, route.waypoints.back())))
-        return FindFormationPath(navigation, world, moving, point, facing, preserve_facing, ram_escort, false);
+    if (ground_march && (route.waypoints.empty() || !FormationMarchArrivalClear(world, moving, route.waypoints.back()))) {
+        auto clear_now = FindFormationPath(navigation, world, moving, point, facing, preserve_facing, ram_escort, false);
+        if (clear_now.status != Status::NoPath || route.waypoints.empty() ||
+            !AlliedMarchesClearArrival(world, moving, route.waypoints.back()))
+            return clear_now;
+        // Keep the exact destination when an allied march already leads away from it.
+        // The movement sweep still treats the occupied destination as blocked until the ally clears it.
+    }
     if (ground_march && world.scenario.rules.sustained_melee) {
         const auto crosses_deep_ranks = [&](const RegimentState &ally) {
             if (ally.id == moving.id || !IsHolding(ally.ai_action) || ally.following_officer ||
