@@ -1144,8 +1144,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 resolved.target_regiment == d.target && r.melee_opponent == d.target && recent_contact &&
                 !r.disordered && std::ranges::find(p.enemies, d.target, &Contact::id) != p.enemies.end() &&
                 IsHorseCavalry(*FindUnit(w, r.units.front())) && !ordered_enemy->units.empty() &&
-                !IsElephant(FindUnit(w, ordered_enemy->units.front())->platform) &&
-                (d.action == OrderType::MeleeAssault || !UsesMountedBowSkirmish(w, r));
+                (d.action == OrderType::MeleeAssault || !UsesMountedBowSkirmish(w, r)) &&
+                std::ranges::none_of(ordered_enemy->units, [&](UnitId id) {
+                    return IsElephant(FindUnit(w, id)->platform);
+                });
             if (!follow_through) {
                 d.action = OrderType::HoldLine;
                 d.reason = "hold the line as the enemy breaks";

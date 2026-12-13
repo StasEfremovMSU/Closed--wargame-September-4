@@ -250,3 +250,31 @@ TEST_CASE("combat.field_ai_ranged_prefers_a_clear_shot_to_a_nearer_smoke_screen"
     CHECK(shot->projectile);
     CHECK(shot->target == expected);
 }
+
+TEST_CASE("officers.field_ai_halts_a_mounted_attack_on_a_routing_mixed_elephant_regiment") {
+    auto scenario = test::Duel(2);
+    scenario.rules.regiment_tactics = true;
+    scenario.units[0].troop = scenario.units[1].troop = UnitTroop::Mounted;
+    scenario.units.back().troop = UnitTroop::Mounted;
+    scenario.units.back().platform = BattlePlatform::IndianElephant;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    auto &enemy = world.regiments.back();
+    REQUIRE(FindUnit(world, enemy.units.front())->platform == BattlePlatform::None);
+    enemy.panic = true;
+    Order attack;
+    attack.recipient = riders.id;
+    attack.target_regiment = enemy.id;
+    attack.type = OrderType::Attack;
+    attack.player_direct = true;
+    attack.point = enemy.pose.position;
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    riders.melee_engaged = true;
+    riders.melee_opponent = enemy.id;
+
+    UpdateOfficers(world, FlatNavigationService{});
+    CHECK(riders.ai_action == OrderType::HoldLine);
+    CHECK_FALSE(riders.pursuit_target);
+}
