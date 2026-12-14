@@ -1134,9 +1134,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         }
         const auto *ordered_enemy = w.scenario.rules.regiment_tactics && d.target && !r.pursuit_target &&
             (d.action == OrderType::Attack || d.action == OrderType::MeleeAssault) ? FindRegiment(w, d.target) : nullptr;
-        const bool bounded_attack = w.scenario.rules.regiment_tactics && !r.panic && resolved.target_regiment &&
-                                    IsOrderedHorseAttack(w, r) &&
-                                    (resolved.type == OrderType::MeleeAssault || !UsesMountedBowSkirmish(w, r));
+        const bool bounded_attack = w.scenario.rules.regiment_tactics && !r.panic &&
+                                    UsesOrderedHorseFollowThrough(w, r);
         if (ordered_enemy && ordered_enemy->panic) {
             constexpr Tick MountedFollowThroughTicks = 80; // Four seconds of observed flight.
             const bool observed_target = bounded_attack && resolved.target_regiment == d.target &&

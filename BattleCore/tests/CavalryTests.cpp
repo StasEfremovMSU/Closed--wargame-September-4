@@ -2,6 +2,8 @@
 #include "doctest.h"
 #include "battle/Combat.h"
 #include "battle/Formation.h"
+#include "battle/Officers.h"
+#include "../src/FieldCombat.h"
 #include "../src/RegimentDiscipline.h"
 
 using namespace battle;
@@ -609,4 +611,36 @@ TEST_CASE("combat.a_mounted_attack_limits_follow_through_from_observed_flight") 
     CHECK(recontact);
     CHECK_FALSE(resumed_attack);
     CHECK(riders.pose.position.x == doctest::Approx(halted_x));
+}
+
+TEST_CASE("combat.priority_only_cavalry_attacks_without_follow_through_keep_pursuit_checks") {
+    auto scenario = MountedDuel(CavalryClass::Light);
+    auto &rider = scenario.units.front();
+    Order attack;
+    attack.recipient = {1};
+    attack.type = OrderType::Attack;
+    attack.priority = PlayerOrderPriority;
+    attack.point = scenario.regiments.back().pose.position;
+    SUBCASE("a mounted bow skirmisher attacking a named enemy") {
+        attack.target_regiment = {2};
+        rider.ranged_weapon = RangedWeapon::Bow;
+        rider.ranged_attack = WeaponSpec{2.f, 24.f, 14, 0, 40.f, 1.f};
+        rider.ammunition = 20;
+    }
+    SUBCASE("a melee rider attacking without a named enemy") {}
+
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    auto &foot = world.regiments.back();
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    UpdateOfficers(world, FlatNavigationService{});
+    REQUIRE(riders.ai_action == OrderType::Attack);
+    riders.melee_engaged = true;
+    riders.melee_opponent = foot.id;
+    foot.panic = true;
+
+    UpdateFieldPosture(world);
+    CHECK(riders.pursuit_target == foot.id);
 }

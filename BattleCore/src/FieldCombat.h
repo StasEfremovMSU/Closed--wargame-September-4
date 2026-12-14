@@ -6,7 +6,7 @@ namespace battle {
 inline constexpr float RegimentSightRange = 60.f;
 inline constexpr std::string_view CavalryImpactAbsorbedBySquare = "cavalry impact absorbed by square";
 void UpdateFieldPosture(World &);
-bool IsOrderedHorseAttack(const World &, const RegimentState &);
+bool UsesOrderedHorseFollowThrough(const World &, const RegimentState &);
 void DropFallenSiegeTowerOccupant(World &, UnitState &, UnitId source = {}, EventId cause = {});
 bool CavalryImpactGrounded(const World &, const UnitState &, const UnitState &);
 bool ChargeReady(const World &, const RegimentState &, const UnitState &, const UnitState &);
