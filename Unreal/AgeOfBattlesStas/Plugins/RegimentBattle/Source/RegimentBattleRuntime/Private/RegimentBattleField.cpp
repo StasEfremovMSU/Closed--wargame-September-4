@@ -2467,12 +2467,13 @@ struct FRegimentBattleSession
         FVector Current;
     };
     TMap<uint64, FFormationAnchor> FormationAnchors;
-    struct FCardCaster
+    struct FUnitCardAnchor
     {
         battle::UnitId Unit;
-        int32 Living = 0;
+        int32 Living;
+        double Height;
     };
-    TMap<uint64, FCardCaster> FieldCardCasters;
+    TMap<uint64, FUnitCardAnchor> UnitCardAnchors;
     TOptional<uint64> FieldCardPresentation;
     TOptional<battle::Tick> SpellStatusTick;
     TArray<RegimentSpellStatuses::FTarget> SpellStatusTargets;
@@ -3008,13 +3009,12 @@ struct FRegimentBattleSession
         // Slate projects this world point for both the drawn card and its hit box.
         for (auto& Card : FieldCards)
         {
-            if (Card.bMagic)
+            if (const auto* Anchor = UnitCardAnchors.Find(Card.Id))
             {
-                const auto Caster = FieldCardCasters.FindRef(Card.Id);
-                const auto* Unit = battle::FindUnit(Simulation, Caster.Unit);
-                Card.Living = Unit && Unit->alive ? Caster.Living : 0;
+                const auto* Unit = battle::FindUnit(Simulation, Anchor->Unit);
+                Card.Living = Unit && Unit->alive ? Anchor->Living : 0;
                 if (Card.Living)
-                    Card.Location = PresentedUnitLocation(*Unit, Origin) + FVector(0., 0., 210.);
+                    Card.Location = PresentedUnitLocation(*Unit, Origin) + FVector(0., 0., Anchor->Height);
                 continue;
             }
             const auto* Regiment = battle::FindRegiment(Simulation, {Card.Id});
@@ -9016,7 +9016,7 @@ void ARegimentBattleField::RefreshRegimentCards()
     auto& World = Session->Simulation;
     auto& Cards = Session->FieldCards;
     Cards.Reset();
-    Session->FieldCardCasters.Reset();
+    Session->UnitCardAnchors.Reset();
     Session->FieldCardPresentation.Reset();
     for (const auto& Regiment : World.regiments)
     {
@@ -9090,7 +9090,7 @@ void ARegimentBattleField::RefreshRegimentCards()
             ? LOCTEXT("StandaloneMonster", "Монстр") : LOCTEXT("StandaloneHero", "Герой"))
             : FText::AsCultureInvariant(UTF8_TO_TCHAR(Unit.name.c_str()));
         Card.Living = Card.Starting = 1;
-        Card.Location = Session->WorldLocation(Unit.pose.position, Origin) + FVector(0, 0, 300);
+        Session->UnitCardAnchors.Add(Card.Id, {Unit.id, Card.Living, 300.});
     }
     for (const auto& Officer : World.officers)
     {
@@ -9148,7 +9148,7 @@ void ARegimentBattleField::RefreshRegimentCards()
                                  : FText::AsCultureInvariant(UTF8_TO_TCHAR(Unit->name.c_str()));
         Card.Activity = bBrokenCircle ? LOCTEXT("BrokenCircle", "Кольцо разомкнуто")
             : bCircle ? LOCTEXT("BattleRosterMagicCircle", "Магический отряд") : MagicSchoolName(Officer.magic_school);
-        Session->FieldCardCasters.Add(Card.Id, {Unit->id, Card.Living});
+        Session->UnitCardAnchors.Add(Card.Id, {Unit->id, Card.Living, 210.});
     }
     const uint64 Overview = Session->OverviewRegiment.Get(0);
     if (!Session->OverviewRegiment ||
