@@ -9,7 +9,7 @@
 using namespace battle;
 
 namespace {
-World CloseLines() {
+World CloseLines(uint64_t seed = 7) {
     auto scenario = test::Duel(5);
     scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
     scenario.rules.sustained_melee = true;
@@ -21,7 +21,7 @@ World CloseLines() {
         unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
         unit.weapon.damage = 0.f;
     }
-    auto created = CreateWorld(scenario, 7);
+    auto created = CreateWorld(scenario, seed);
     REQUIRE(created);
     return std::move(created.value);
 }
@@ -79,6 +79,31 @@ World ContactRows(float stagger, bool mounted, bool muskets = false) {
     REQUIRE(SubmitOrder(world, hold) == Status::Ok);
     return std::move(world);
 }
+}
+
+TEST_CASE("combat.sustained_infantry_opening_varies_with_seed_and_replays") {
+    const auto opening = [](World world) {
+        std::vector<std::pair<Tick, UnitId>> launches;
+        const FlatNavigationService nav;
+        for (unsigned tick = 0; tick < 12; ++tick) {
+            REQUIRE(Step(world, {}, {}, nav));
+            for (const auto &event : world.events)
+                if (event.kind == EventKind::AttackLaunched && !event.projectile)
+                    launches.emplace_back(event.tick, event.source);
+        }
+        REQUIRE(world.regiments.front().melee_engaged);
+        REQUIRE_FALSE(launches.empty());
+        return std::pair{std::move(launches), StateHash(world)};
+    };
+
+    const auto initial = CloseLines();
+    const auto restored = Restore(Capture(initial));
+    REQUIRE(restored);
+    const auto first = opening(initial);
+    const auto replay = opening(restored.value);
+    CHECK(first.first == replay.first);
+    CHECK(first.second == replay.second);
+    CHECK(first.first != opening(CloseLines(8)).first);
 }
 
 TEST_CASE("combat.sustained_head_on_melee_opens_the_outer_files") {

@@ -86,7 +86,7 @@ UnitSpec Profile(const Json& p) {
     return unit;
 }
 
-Scenario Setup(const Case& duel, const Json& module, unsigned mirror) {
+Scenario Setup(const Case& duel, const Json& module, unsigned placement) {
     Scenario scenario;
     auto& rules = scenario.rules;
     const auto& era = module.at("rules");
@@ -99,19 +99,21 @@ Scenario Setup(const Case& duel, const Json& module, unsigned mirror) {
     rules.mixed_rank_tactics = rules.sustained_melee = rules.controlled_arrow_aim = true;
     rules.formed_fire_on_skirmishers = rules.close_ranged_casualty_gaps = rules.individual_rout = true;
     for (unsigned side = 0; side < sides; ++side) {
-        const unsigned identity = side ^ mirror;
+        // Rotate both pike regiments with their IDs and teams intact.
+        const unsigned identity = duel.phalanx ? side : side ^ placement;
+        const bool east = (duel.phalanx ? side ^ placement : side) != 0;
         auto unit = Profile(module.at("archetypes").at(duel.profiles[identity]));
         if (unit.archer)
             unit.weapon.damage *= duel.rangedDamageScale;
         const bool cavalry = unit.cavalry == CavalryClass::Heavy;
         if (duel.phalanx)
             unit.troop = UnitTroop::Spearman;
-        const float sign = side ? 1.f : -1.f;
+        const float sign = east ? 1.f : -1.f;
         RegimentSpec regiment;
         regiment.id = {side + 1};
         regiment.team = static_cast<int32_t>(side);
         regiment.name = duel.profiles[identity];
-        regiment.pose = {{sign * duel.distance / 2.f, 0, 0}, side ? Pi : 0.f};
+        regiment.pose = {{sign * duel.distance / 2.f, 0, 0}, east ? Pi : 0.f};
         regiment.formation = {duel.columns, cavalry ? 1.8f : 1.1f, cavalry ? .32f : .25f,
                               FormationShape::Rectangle, cavalry ? .88f : duel.muskets || duel.phalanx ? 0.f : .37f};
         regiment.speed = unit.speed * (cavalry ? 5.2f / 6.4f : 1.f);
@@ -160,6 +162,8 @@ constexpr std::array meleeOffsets{0 * second, 10 * second, 30 * second, minute};
 
 struct Series {
     unsigned runs{}, earlyPanic{};
+    BySide<unsigned> firstPanicById{};
+    unsigned simultaneousPanic{}, noPanic{};
     BySide<Tick> reload{};
     BySide<uint64_t> minuteLosses{};
     std::array<BySide<Salvo>, salvoLabels.size()> salvos{};
@@ -226,8 +230,9 @@ void RecordSalvos(const std::unordered_map<uint64_t, Shot>& shots, const BySide<
     }
 }
 
-void Run(const Case& duel, const Json& module, uint64_t seed, unsigned mirror, Series& series) {
-    const auto scenario = Setup(duel, module, mirror);
+void Run(const Case& duel, const Json& module, uint64_t seed, unsigned placement, Series& series) {
+    const auto scenario = Setup(duel, module, placement);
+    const unsigned mirror = duel.phalanx ? 0u : placement;
     auto made = CreateWorld(scenario, seed);
     if (!made)
         throw std::runtime_error("CreateWorld rejected scenario: " +
@@ -260,6 +265,7 @@ void Run(const Case& duel, const Json& module, uint64_t seed, unsigned mirror, S
     unsigned impacts = 0;
     Tick firstContact = 0;
     Tick firstPanic = 0;
+    BySide<bool> firstPanicking{};
     size_t checkpoint = 0;
     const FlatNavigationService nav;
     for (Tick tick = 1; tick <= 90 * second; ++tick) {
@@ -310,8 +316,12 @@ void Run(const Case& duel, const Json& module, uint64_t seed, unsigned mirror, S
             continue;
         }
 
-        if (!firstPanic && std::ranges::any_of(world.regiments, [](const auto& r) { return r.panic; }))
+        if (!firstPanic && std::ranges::any_of(world.regiments, [](const auto& r) { return r.panic; })) {
             firstPanic = tick;
+            if (duel.phalanx)
+                for (const auto& regiment : world.regiments)
+                    firstPanicking.at(Identity(regiment.id, 0)) = regiment.panic;
+        }
         if (duel.undead) {
             const auto* officer = FindUnit(world, {officerId});
             const auto& regiment = world.regiments.at(1 ^ mirror);
@@ -330,6 +340,13 @@ void Run(const Case& duel, const Json& module, uint64_t seed, unsigned mirror, S
         if (++checkpoint == meleeOffsets.size()) {
             if (!duel.phalanx && !impacts)
                 throw std::runtime_error("no charge impacts");
+            if (duel.phalanx) {
+                const auto [id1Panicked, id2Panicked] = firstPanicking;
+                series.firstPanicById[0] += id1Panicked && !id2Panicked;
+                series.firstPanicById[1] += id2Panicked && !id1Panicked;
+                series.simultaneousPanic += id1Panicked && id2Panicked;
+                series.noPanic += !id1Panicked && !id2Panicked;
+            }
             series.earlyPanic += firstPanic && firstPanic <= firstContact + 10 * second;
             ++series.runs;
             return;
@@ -338,9 +355,12 @@ void Run(const Case& duel, const Json& module, uint64_t seed, unsigned mirror, S
     throw std::runtime_error("missing contact or incomplete contact minute");
 }
 
-void Print(const Case& duel, const Series& series) {
+void Print(const Case& duel, const Series& series, bool rotated = false) {
     const auto mean = [&](uint64_t total) { return static_cast<double>(total) / series.runs; };
-    std::cout << duel.name << " (" << series.runs << " runs, " << duel.distance << " m)\n";
+    std::cout << duel.name << " (" << series.runs << " runs, " << duel.distance << " m";
+    if (duel.phalanx)
+        std::cout << (rotated ? ", rotated 180 degrees, ID 1 east / ID 2 west" : ", ID 1 west / ID 2 east");
+    std::cout << ")\n";
     if (duel.muskets) {
         std::cout << "  reload ticks " << series.reload[0] << " / " << series.reload[1] << '\n';
         for (size_t scope = 0; scope < salvoLabels.size(); ++scope) {
@@ -359,10 +379,14 @@ void Print(const Case& duel, const Series& series) {
                       << ", regimental panic counts " << series.meleePanic[i][0] << " / "
                       << series.meleePanic[i][1] << '\n';
         std::cout << "  runs with panic through contact +10 s " << series.earlyPanic << '\n';
+        if (duel.phalanx)
+            std::cout << "  first regimental panic through contact +60 s: ID 1 " << series.firstPanicById[0]
+                      << ", ID 2 " << series.firstPanicById[1] << ", simultaneous " << series.simultaneousPanic
+                      << ", none " << series.noPanic << '\n';
     }
 }
 
-void Check(const std::array<Series, cases.size()>& results) {
+void Check(const std::array<Series, cases.size()>& results, const Series& rotatedPhalanx) {
     const auto& [baseline, lower, higher, near, far, phalanx, undead, living] = results;
     const auto increasing = [](uint64_t low, uint64_t base, uint64_t high, std::string_view metric) {
         if (!(low < base && base < high))
@@ -376,9 +400,13 @@ void Check(const std::array<Series, cases.size()>& results) {
         increasing(lower.minuteLosses[side], baseline.minuteLosses[side], higher.minuteLosses[side],
                    "losses at 60 s");
     }
-    if (phalanx.earlyPanic * uint64_t{10} > phalanx.runs ||
-        phalanx.meleeLosses[1][0] + phalanx.meleeLosses[1][1] < phalanx.runs)
-        throw std::runtime_error("phalanx first 10 s lack sustained contact or exceed 10% early panic");
+    for (const auto* pikes : {&phalanx, &rotatedPhalanx}) {
+        if (pikes->earlyPanic * uint64_t{10} > pikes->runs ||
+            pikes->meleeLosses[1][0] + pikes->meleeLosses[1][1] < pikes->runs)
+            throw std::runtime_error("phalanx first 10 s lack sustained contact or exceed 10% early panic");
+        if (!pikes->firstPanicById[0] || !pikes->firstPanicById[1])
+            throw std::runtime_error("phalanx must show each regiment panicking first in both orientations");
+    }
     const auto& [knightsLost, undeadLost] = undead.meleeLosses.back();
     if (!knightsLost || undeadLost < 8 * knightsLost || undeadLost > 12 * knightsLost)
         throw std::runtime_error("undead losses per knight lost must be in [8, 12] at contact +60 s");
@@ -397,33 +425,39 @@ int main(int argc, char** argv) try {
         const auto parsed = std::from_chars(token.data(), end, seedCount);
         if (parsed.ec != std::errc{} || parsed.ptr != end || !seedCount ||
             seedCount > std::numeric_limits<unsigned>::max() / sides)
-            throw std::runtime_error("seed count must be a positive integer with room for both mirrors");
+            throw std::runtime_error("seed count must be a positive integer with room for both placements");
     }
     std::array<Series, cases.size()> results{};
+    Series rotatedPhalanx;
     for (size_t i = 0; i < cases.size(); ++i) {
         const auto& duel = cases[i];
         const auto module = Module(argv[1], duel);
         for (uint64_t offset = 0; offset < seedCount; ++offset)
-            for (unsigned mirror = 0; mirror < sides; ++mirror) {
+            for (unsigned placement = 0; placement < sides; ++placement) {
                 try {
-                    Run(duel, module, firstSeed + offset, mirror, results[i]);
+                    auto& series = duel.phalanx && placement ? rotatedPhalanx : results[i];
+                    Run(duel, module, firstSeed + offset, placement, series);
                 } catch (const std::exception& error) {
                     throw std::runtime_error(std::string(duel.name) + ", seed " +
-                        std::to_string(firstSeed + offset) + ", mirror " + std::to_string(mirror) + ": " + error.what());
+                        std::to_string(firstSeed + offset) + ", placement " + std::to_string(placement) + ": " + error.what());
                 }
             }
-        if (results[i].runs != seedCount * sides)
+        if (results[i].runs != seedCount * (duel.phalanx ? 1 : sides) ||
+            (duel.phalanx && rotatedPhalanx.runs != seedCount))
             throw std::runtime_error(std::string("incomplete series: ") + duel.name);
     }
     std::cout << std::fixed << std::setprecision(2) << "Seeds " << firstSeed << " to "
-              << firstSeed + seedCount - 1 << ", both mirrors\n";
-    for (size_t i = 0; i < cases.size(); ++i)
+              << firstSeed + seedCount - 1 << ", both placements\n";
+    for (size_t i = 0; i < cases.size(); ++i) {
         Print(cases[i], results[i]);
+        if (cases[i].phalanx)
+            Print(cases[i], rotatedPhalanx, true);
+    }
     std::cout.flush();
     if (!std::cout)
         throw std::runtime_error("could not write complete benchmark report");
     if (seedCount >= defaultSeedCount)
-        Check(results);
+        Check(results, rotatedPhalanx);
     std::cout << (seedCount >= defaultSeedCount ? "Series checks passed." : "Smoke run: series thresholds skipped.") << std::endl;
     return std::cout ? 0 : 1;
 } catch (const std::exception& error) {

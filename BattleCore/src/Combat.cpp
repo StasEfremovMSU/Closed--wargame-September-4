@@ -123,6 +123,18 @@ bool HoldsFormationPosition(const UnitState &unit) {
            !unit.skirmisher && !unit.skirmisher_returning;
 }
 
+constexpr uint64_t PhaseKeyMultiplier = 0x9e3779b97f4a7c15ull;
+
+uint32_t CohortPhase(uint64_t figure_key, RegimentId regiment, uint32_t cohorts) {
+    if (!cohorts)
+        return 0;
+    uint64_t x = figure_key ^ (regiment.value * PhaseKeyMultiplier);
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return uint32_t(x % cohorts);
+}
+
 bool RangedReadyThisTick(const World &world, const UnitState &unit, Tick ready) {
     if (unit.control == ControlMode::PlayerControlled)
         return true;
@@ -1820,13 +1832,7 @@ std::vector<FireSectorSegment> SampleFireSector(const World &world, const Regime
     return segments;
 }
 uint32_t RangedPhase(UnitId unit, RegimentId regiment, uint32_t cohorts) {
-    if (!cohorts)
-        return 0;
-    uint64_t x = unit.value ^ (regiment.value * 0x9e3779b97f4a7c15ull);
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    x ^= x >> 31;
-    return uint32_t(x % cohorts);
+    return CohortPhase(unit.value, regiment, cohorts);
 }
 float HitProbability(float base, float skill, float distance, float range) {
     return range > 0 ? std::clamp(base * skill * (1 - distance / range), 0.f, 1.f) : 0;
@@ -2457,9 +2463,12 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             // Only stagger acquisition. Once in rhythm, use the weapon's normal recovery time.
             constexpr uint32_t InfantryReactionWindow = 6;
             const auto ready = u.archer ? u.dagger_ready_tick : u.ready_tick;
-            if ((ready == 0 || ready != w.tick) &&
-                w.tick % InfantryReactionWindow != RangedPhase(u.id, u.regiment, InfantryReactionWindow))
-                continue;
+            if (ready == 0 || ready != w.tick) {
+                // Vary the opening cohorts between seeds while keeping later retries stable.
+                const auto phase_key = ready == 0 ? u.id.value ^ (w.seed * PhaseKeyMultiplier) : u.id.value;
+                if (w.tick % InfantryReactionWindow != CohortPhase(phase_key, u.regiment, InfantryReactionWindow))
+                    continue;
+            }
         }
         float distance = Distance(u.pose.position, target->pose.position);
         const auto ballistics = projectile ? MarksmanProfile(u) : MarksmanBallistics{};
