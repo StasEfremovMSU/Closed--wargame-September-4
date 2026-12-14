@@ -184,11 +184,23 @@ bool CanFireFromRank(const World &world, const UnitState &unit, const RegimentSt
         return true;
     if (unit.skirmisher && !unit.skirmisher_returning)
         return true;
-    return !unit.skirmisher_returning && IsLinearFiringLine(*regiment) &&
-           regiment->waypoint >= regiment->route.size() &&
-           unit.slot_index < regiment->formation.columns &&
-           Distance(Ground(unit.pose.position), Ground(unit.slot.position)) <=
+    if (unit.skirmisher_returning || regiment->waypoint < regiment->route.size() ||
+        unit.slot_index >= regiment->formation.columns)
+        return false;
+    if (IsLinearFiringLine(*regiment))
+        return Distance(Ground(unit.pose.position), Ground(unit.slot.position)) <=
                .45f * regiment->formation.spacing_m;
+
+    // A compact rectangle can defend its post when held there. Advancing
+    // columns still need a full line before the officer can halt to fire.
+    if (regiment->formation.shape != FormationShape::Rectangle ||
+        !IsHistoricalInfantryMusket(world, unit) || regiment->following_officer ||
+        (regiment->ai_action != OrderType::Hold && regiment->ai_action != OrderType::HoldLine))
+        return false;
+    const auto &order = regiment->order;
+    return (!order || order->status != OrderStatus::Active ||
+            order->type == OrderType::Hold || order->type == OrderType::HoldLine) &&
+           IsAtFormationPost(*regiment, unit);
 }
 
 bool IsSiegeLizard(const World &world, const UnitState &unit) {

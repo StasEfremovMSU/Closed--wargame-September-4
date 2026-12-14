@@ -3,6 +3,7 @@
 #include "TestSupport.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
+#include "battle/Formation.h"
 #include "doctest.h"
 
 using namespace battle;
@@ -36,6 +37,12 @@ bool FiredFrom(const std::vector<BattleEvent> &events, UnitId source, UnitId tar
     });
 }
 
+bool FiredByRegiment(const std::vector<BattleEvent> &events, RegimentId regiment) {
+    return std::ranges::any_of(events, [&](const auto &event) {
+        return event.kind == EventKind::AttackLaunched && event.projectile && event.regiment == regiment;
+    });
+}
+
 void GiveFireOrder(World &world, RegimentFireDirective directive, uint64_t sequence) {
     Command packet;
     packet.kind = CommandKind::SetRegimentFireDirective;
@@ -45,6 +52,176 @@ void GiveFireOrder(World &world, RegimentFireDirective directive, uint64_t seque
     const CommandEnvelope input{world.tick, sequence, packet};
     REQUIRE(Step(world, std::span{&input, 1}, {}, FlatNavigationService{}));
 }
+
+Scenario CompactMusketScenario(unsigned frontage) {
+    auto scenario = test::Duel(12);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.linear_infantry = true;
+    scenario.rules.adaptive_battle = true;
+    scenario.regiments[0].formation = {frontage, 1.f, .25f};
+    scenario.regiments[1].formation = {3, 1.f, .25f};
+    scenario.officers.push_back({{1}, {2}, 1});
+    for (auto &unit : scenario.units) {
+        unit.health = 1000.f;
+        if (unit.regiment != RegimentId{1} || unit.id == UnitId{2})
+            continue;
+        unit.archer = true;
+        unit.ranged_weapon = RangedWeapon::Musket;
+        unit.weapon = {1.f, 60.f, 20, 1, 200.f};
+        unit.ammunition = 20;
+    }
+    return scenario;
+}
+}
+
+TEST_CASE("combat.a_manually_narrowed_musket_regiment_fires_on_its_officers_target") {
+    auto scenario = CompactMusketScenario(6);
+    SUBCASE("primary muskets") {}
+    SUBCASE("secondary muskets") {
+        for (auto &unit : scenario.units) {
+            if (unit.ranged_weapon != RangedWeapon::Musket)
+                continue;
+            unit.archer = false;
+            unit.ranged_attack = unit.weapon;
+            unit.weapon = {3.f, 1.8f, 20, 4};
+        }
+    }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {2}) == Status::Ok);
+    auto &regiment = *FindRegiment(world, {1});
+    REQUIRE(IsLinearFiringLine(regiment));
+    const auto position = regiment.pose.position;
+    FindUnit(world, {2})->pose.position = position - Vec3{8.f, 0.f, 0.f};
+
+    Command reform;
+    reform.kind = CommandKind::ReformRegiment;
+    reform.unit = {2};
+    reform.regiment = regiment.id;
+    reform.formation = regiment.formation;
+    reform.formation.columns = 3;
+    Command target;
+    target.kind = CommandKind::SetRegimentFireDirective;
+    target.unit = {2};
+    target.regiment = regiment.id;
+    target.fire_directive = {RegimentFireMode::TargetRegiment, {2}};
+    const CommandEnvelope orders[]{{world.tick, 1, reform}, {world.tick, 2, target}};
+    REQUIRE(Step(world, orders, {}, FlatNavigationService{}));
+    REQUIRE(regiment.manual_frontage);
+    REQUIRE(regiment.manual_fire_control);
+    REQUIRE(regiment.ai_action == OrderType::HoldLine);
+    REQUIRE_FALSE(IsLinearFiringLine(regiment));
+    REQUIRE(regiment.formation.columns == 3);
+
+    unsigned shots = 0;
+    bool ready = false;
+    for (int tick = 0; tick < 160; ++tick) {
+        if (tick != 0)
+            REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+        ready = ready || AssessRegimentFireDirective(world, regiment.id) == RegimentFireStatus::Ready;
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::AttackLaunched || !event.projectile || event.regiment != regiment.id)
+                continue;
+            const auto *shooter = FindUnit(world, event.source);
+            const auto *enemy = FindUnit(world, event.target);
+            REQUIRE(shooter);
+            REQUIRE(enemy);
+            CHECK(shooter->slot_index < 3);
+            CHECK(enemy->regiment == RegimentId{2});
+            ++shots;
+        }
+    }
+    CHECK(ready);
+    CHECK(regiment.pose.position == position);
+    CHECK(regiment.formation.columns == 3);
+    CHECK(shots > 3); // More launches than front-rank files require a reload.
+    unsigned spent = 0;
+    for (const auto id : regiment.units) {
+        const auto &unit = *FindUnit(world, id);
+        if (unit.ranged_weapon != RangedWeapon::Musket)
+            continue;
+        spent += 20 - unit.ammunition_remaining;
+        if (unit.slot_index >= 3)
+            CHECK(unit.ammunition_remaining == 20);
+    }
+    CHECK(spent == shots);
+
+    GiveFireOrder(world, {RegimentFireMode::Cease}, 3);
+    CHECK(AssessRegimentFireDirective(world, regiment.id) == RegimentFireStatus::Ceased);
+    for (int tick = 0; tick < 40; ++tick) {
+        CHECK_FALSE(FiredByRegiment(world.events, regiment.id));
+        REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    }
+}
+
+TEST_CASE("combat.muskets_at_a_constrained_post_fire_in_a_compact_rectangle") {
+    auto scenario = CompactMusketScenario(3);
+    scenario.officers.clear();
+    scenario.obstacles.push_back({-15.f, 2.f, -5.f, 5.f, false});
+    scenario.obstacles.push_back({-15.f, -5.f, -5.f, -2.f, false});
+    bool hold_line = false;
+    SUBCASE("ordinary Hold without an assigned order") {}
+    SUBCASE("explicit HoldLine") { hold_line = true; }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = *FindRegiment(world, {1});
+    const auto position = regiment.pose.position;
+    REQUIRE_FALSE(CanReformRegimentHere(world, regiment, LinearInfantryFormation(regiment, true)));
+    if (hold_line)
+        REQUIRE(SubmitOrder(world, {.recipient = regiment.id, .type = OrderType::HoldLine,
+                                   .point = position}) == Status::Ok);
+    bool fired = false;
+    for (int tick = 0; tick < 40; ++tick) {
+        REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+        for (const auto &event : world.events) {
+            if (event.kind != EventKind::AttackLaunched || !event.projectile || event.regiment != regiment.id)
+                continue;
+            CHECK(FindUnit(world, event.source)->slot_index < 3);
+            fired = true;
+        }
+    }
+    CHECK(regiment.pose.position == position);
+    CHECK(regiment.formation.columns == 3);
+    CHECK_FALSE(regiment.manual_frontage);
+    CHECK(regiment.ai_action == (hold_line ? OrderType::HoldLine : OrderType::Hold));
+    CHECK(fired);
+}
+
+TEST_CASE("combat.a_compact_rectangle_cannot_fire_while_moving_or_executing_an_assault") {
+    auto created = CreateWorld(CompactMusketScenario(3), 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &regiment = *FindRegiment(world, {1});
+    REQUIRE_FALSE(IsLinearFiringLine(regiment));
+    SUBCASE("a pending route before the decision changes") {
+        regiment.route.push_back({{0.f, 0.f, 0.f}, 0.f});
+    }
+    SUBCASE("a direct march superseding the last hold decision") {
+        regiment.order = Order{.recipient = regiment.id, .type = OrderType::MoveTo,
+                               .point = {0.f, 0.f, 0.f}, .status = OrderStatus::Active,
+                               .player_direct = true};
+    }
+    SUBCASE("an autonomous march superseding the last hold decision") {
+        regiment.order = Order{.recipient = regiment.id, .type = OrderType::MoveTo,
+                               .point = {0.f, 0.f, 0.f}, .status = OrderStatus::Active};
+    }
+    SUBCASE("a withdrawal superseding the last hold decision") {
+        regiment.order = Order{.recipient = regiment.id, .type = OrderType::Withdraw,
+                               .point = {-20.f, 0.f, 0.f}, .status = OrderStatus::Active};
+    }
+    SUBCASE("an attack superseding the last hold decision") {
+        regiment.order = Order{.recipient = regiment.id, .type = OrderType::Attack,
+                               .target_regiment = {2}, .status = OrderStatus::Active};
+    }
+    SUBCASE("a bayonet assault superseding the last hold decision") {
+        regiment.order = Order{.recipient = regiment.id, .type = OrderType::MeleeAssault,
+                               .target_regiment = {2}, .status = OrderStatus::Active};
+    }
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    CHECK_FALSE(FiredByRegiment(launches, regiment.id));
 }
 
 TEST_CASE("combat.fire_designation_holds_position_and_waits_for_a_clear_line_to_the_selected_regiment") {
