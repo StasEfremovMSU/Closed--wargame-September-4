@@ -2788,7 +2788,7 @@ TSharedRef<SWidget> MakeDragonHud(TWeakObjectPtr<ARegimentBattleField> Field)
                     SNew(STextBlock).Text_Lambda([]
                     {
                         return FText::Format(LOCTEXT("DragonAttackControls",
-                            "Удерживайте {0} для когтей или дыхания. {1} — дыхание вдаль. Page Up / Page Down — высота."),
+                            "Удерживайте {0} для когтей или дыхания. {1} — дыхание вдаль."),
                             OfficerKeyHint(ERegimentOfficerInputAction::Attack),
                             OfficerKeyHint(ERegimentOfficerInputAction::Parry));
                     }).AutoWrapText(true).ColorAndOpacity(Ink)
