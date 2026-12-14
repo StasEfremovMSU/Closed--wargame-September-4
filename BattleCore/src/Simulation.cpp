@@ -61,12 +61,11 @@ bool CanDescendPegasi(const World &world, const RegimentState &regiment, float l
                                                     landing.position, UnitTroop::Mounted));
 }
 
-void SetPegasusAltitude(RegimentState &regiment, FlightAltitude level) {
+void SetPegasusAltitude(const World &world, RegimentState &regiment, FlightAltitude level) {
     if (level != regiment.flight_altitude) {
         regiment.flight_altitude = level;
         regiment.march_lane.reset();
-        regiment.decision_tick = 0;
-        regiment.decision_until = 0;
+        ResetRegimentDecision(world, regiment);
     }
 }
 
@@ -77,7 +76,7 @@ void AdvancePegasusFlight(World &world) {
         const auto &lead = *FindUnit(world, regiment.units.front());
         const bool controlled_dragon = lead.dragon_body_wound_limit && lead.id == world.controlled;
         if (lead.dragon_wounds.wings == 2) {
-            SetPegasusAltitude(regiment, FlightAltitude::Ground);
+            SetPegasusAltitude(world, regiment, FlightAltitude::Ground);
         } else if (!controlled_dragon && !regiment.manual_flight_control && !IsDeploying(world, regiment)) {
             const bool breath_flyer = regiment.autonomous_single_figure &&
                 lead.ranged_weapon == RangedWeapon::Arcane && lead.ranged_attack;
@@ -116,7 +115,7 @@ void AdvancePegasusFlight(World &world) {
                     altitude = reached || landed || landing_in_progress ? FlightAltitude::Ground : FlightAltitude::High;
                 }
             }
-            SetPegasusAltitude(regiment, altitude);
+            SetPegasusAltitude(world, regiment, altitude);
         }
         float &height = regiment.pose.position.z;
         const float target = FlightHeight(regiment.flight_altitude);
@@ -194,7 +193,7 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
             regiment->waypoint = 0;
             regiment->march_lane.reset();
         }
-        regiment->decision_tick = regiment->decision_until = 0;
+        ResetRegimentDecision(w, *regiment);
         return Status::Ok;
     }
 
@@ -459,8 +458,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 for (auto &regiment : w.regiments)
                     if ((stationary_team == regiment.team || packet.stationary_death_ring_team == regiment.team) &&
                         MagicCircleRegimentSchool(w, regiment) == MagicSchool::Grave) {
-                        regiment.decision_tick = 0;
-                        regiment.decision_until = 0;
+                        ResetRegimentDecision(w, regiment);
                     }
                 stationary_team = packet.stationary_death_ring_team;
             }
@@ -512,7 +510,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 (dragon || !regiment->panic)) {
                 if (!dragon)
                     regiment->manual_flight_control = true;
-                SetPegasusAltitude(*regiment, packet.flight_altitude);
+                SetPegasusAltitude(w, *regiment, packet.flight_altitude);
                 status = Status::Ok;
             } else {
                 status = Status::InvalidInput;

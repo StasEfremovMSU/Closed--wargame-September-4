@@ -1,6 +1,7 @@
 #include "TestSupport.h"
 #include "doctest.h"
 #include "battle/Combat.h"
+#include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Officers.h"
 #include "../src/FieldCombat.h"
@@ -702,5 +703,69 @@ TEST_CASE("combat.a_fresh_mounted_bow_attack_without_arrows_can_follow_through_i
     UpdateFieldPosture(world);
     UpdateOfficers(world, nav);
     CHECK_FALSE(riders.pursuit_target);
+    CHECK(riders.ai_action == OrderType::HoldLine);
+}
+
+TEST_CASE("combat.resetting_decisions_does_not_renew_a_priority_attack_on_a_routing_target") {
+    auto scenario = MountedDuel(CavalryClass::Heavy);
+    scenario.officers.push_back({{1}, {1}, 1});
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    auto &foot = world.regiments.back();
+    world.tick = 100;
+    Order attack;
+    attack.recipient = riders.id;
+    attack.target_regiment = foot.id;
+    attack.type = OrderType::Attack;
+    attack.point = foot.pose.position;
+    attack.priority = PlayerOrderPriority;
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    const FlatNavigationService nav;
+    UpdateOfficers(world, nav);
+    riders.melee_engaged = true;
+    riders.melee_opponent = foot.id;
+    foot.panic = foot.cannot_rally = true;
+    world.tick += 10;
+    UpdateFieldPosture(world);
+    UpdateOfficers(world, nav);
+    REQUIRE(riders.ai_action == OrderType::Attack);
+    world.tick += 80;
+    UpdateFieldPosture(world);
+    UpdateOfficers(world, nav);
+    REQUIRE(riders.ai_action == OrderType::HoldLine);
+    const auto deadline = riders.decision_until;
+    REQUIRE(deadline > 0);
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    SUBCASE("resume initiative") {
+        riders.manual_fire_control = true;
+        Command resume;
+        resume.kind = CommandKind::ResumeRegimentInitiative;
+        resume.unit = world.controlled;
+        resume.regiment = riders.id;
+        const CommandEnvelope input{world.tick, 1, resume};
+        REQUIRE(Step(world, std::span{&input, 1}, {}, nav));
+        REQUIRE_FALSE(riders.manual_fire_control);
+    }
+    SUBCASE("change mounted flight altitude") {
+        riders.flight_capable = true;
+        Command climb;
+        climb.kind = CommandKind::SetFlightAltitude;
+        climb.unit = world.controlled;
+        climb.regiment = riders.id;
+        climb.flight_altitude = FlightAltitude::Low;
+        const CommandEnvelope input{world.tick, 1, climb};
+        REQUIRE(Step(world, std::span{&input, 1}, {}, nav));
+        REQUIRE(riders.flight_altitude == FlightAltitude::Low);
+    }
+    SUBCASE("stop following the officer") {
+        riders.following_officer = world.controlled;
+        ClearRegimentFollowing(world, world.controlled);
+        REQUIRE_FALSE(riders.following_officer);
+        UpdateOfficers(world, nav);
+    }
+    REQUIRE((riders.order && riders.order->status == OrderStatus::Active));
+    CHECK(riders.decision_until == deadline);
     CHECK(riders.ai_action == OrderType::HoldLine);
 }

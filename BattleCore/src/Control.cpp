@@ -1,4 +1,5 @@
 #include "battle/Control.h"
+#include "FieldCombat.h"
 #include "MagicRules.h"
 #include "LocalMelee.h"
 #include "battle/FortressEquipment.h"
@@ -134,8 +135,7 @@ void StopFollowing(World &w, RegimentState &r) {
     r.following_officer = {};
     r.follow_position = RegimentFollowPosition::BehindOfficer;
     r.follow_replan_tick = 0;
-    r.decision_tick = 0;
-    r.decision_until = 0;
+    ResetRegimentDecision(w, r);
 }
 } // namespace
 
@@ -455,8 +455,7 @@ bool UpdateRegimentFollowing(World &w, RegimentState &r, const NavigationService
         if (r.follow_replan_tick) {
             ClearFollowRoute(r);
             r.follow_replan_tick = 0;
-            r.decision_tick = 0;
-            r.decision_until = 0;
+            ResetRegimentDecision(w, r);
         }
         return false;
     }
@@ -907,8 +906,7 @@ void AdvanceControlledMagicCircle(World &w, RegimentState &r, Vec3 velocity, flo
     r.route.clear();
     r.waypoint = 0;
     r.march_lane.reset();
-    r.decision_tick = 0;
-    r.decision_until = 0;
+    ResetRegimentDecision(w, r);
 }
 
 void AdvanceMagicCircle(World &w, const UnitState &leader, float dt, const NavigationService *navigation) {
