@@ -348,6 +348,51 @@ FTransform RotateAround(FVector Pivot, FRotator Rotation)
     return FTransform(Q, Pivot - Q.RotateVector(Pivot));
 }
 
+struct FDragonFlinch
+{
+    FVector Away;
+    double Weight;
+
+    explicit FDragonFlinch(const FVector& Direction) : Away(Direction), Weight(Direction.Size2D()) {}
+
+    FTransform Body(double Height, double Air) const
+    {
+        auto Pose = RotateAround(FVector(0, 0, Height),
+            FRotator(2. * Weight - 5. * Away.X, 0., 5. * Away.Y));
+        Pose.AddToTranslation(Away * FMath::Lerp(6., 14., Air) - FVector(0., 0., Weight * FMath::Lerp(6., 10., Air)));
+        return Pose;
+    }
+
+    FRotator Wing(double Side) const { return FRotator(2. * Weight, 0., Side * 8. * Weight + 5. * Away.Y); }
+    FRotator Neck() const { return FRotator(4. * Weight - 8. * Away.X, 12. * Away.Y, -3. * Away.Y); }
+    FRotator Head() const { return FRotator(2. * Weight - 3. * Away.X, 5. * Away.Y, 0.); }
+};
+
+FTransform BraceDragonLeg(FTransform Leg, const FTransform& BodyRecoil, FVector Hip, FVector Claw, double Air)
+{
+    if (BodyRecoil.Equals(FTransform::Identity))
+        return Leg;
+    const auto RecoiledLeg = Leg * BodyRecoil;
+    if (Air >= .34)
+        return RecoiledLeg;
+
+    // Keep the claw on the underlying gait path while the joint follows the recoiling torso.
+    // The leg yields at the hip and stretches along its local Z axis, then releases into flight.
+    const double Release = FMath::SmoothStep(0., .34, Air);
+    const FVector Contact = FMath::Lerp(Leg.TransformPosition(Claw), RecoiledLeg.TransformPosition(Claw), Release);
+    const FVector Reach = RecoiledLeg.TransformPosition(Hip) - Contact;
+    FVector Scale = Leg.GetScale3D();
+    const FVector BindReach = Hip - Claw;
+    const double LateralReach = (BindReach * Scale).SizeSquared2D();
+    Scale.Z = FMath::Sqrt(FMath::Max(0., Reach.SizeSquared() - LateralReach)) / BindReach.Z;
+    const FQuat Rotation = FQuat::Slerp(Leg.GetRotation(), RecoiledLeg.GetRotation(), Release);
+    const FVector CurrentReach = Rotation.RotateVector(BindReach * Scale);
+    Leg.SetScale3D(Scale);
+    Leg.SetRotation(FQuat::FindBetweenVectors(CurrentReach, Reach) * Rotation);
+    Leg.SetLocation(Contact - Leg.TransformVector(Claw));
+    return Leg;
+}
+
 struct FCinderKey
 {
     double Frame;
@@ -416,13 +461,14 @@ double CinderBreathFrame(double Age, double SpellWindup)
 {
     // At age zero the projectile and the visible muzzle share the neutral frame.
     // The following pose reaches the authored release before settling into recoil.
-    if (Age >= 0. && Age < .92)
+    if (Age >= 0. && Age < RegimentDragonBreathPoseSeconds)
     {
         if (Age < .12)
             return FMath::Lerp(1., 32., Age / .12);
-        if (Age < .32)
-            return FMath::Lerp(32., 42., (Age - .12) / .20);
-        return FMath::Lerp(42., 60., (Age - .32) / .60);
+        if (Age < RegimentDragonBreathEndSeconds)
+            return FMath::Lerp(32., 42., (Age - .12) / (RegimentDragonBreathEndSeconds - .12));
+        return FMath::Lerp(42., 60., (Age - RegimentDragonBreathEndSeconds) /
+            (RegimentDragonBreathPoseSeconds - RegimentDragonBreathEndSeconds));
     }
 
     // Spell casting gives the full anticipation room to play before the pulse.
@@ -465,8 +511,10 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     const auto Breath = SampleCinder(CinderBreathWindup, CinderBreathFrame(M.ShotAge, M.SpellWindup));
 
     const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
-    const double Release = FMath::SmoothStep(0., .12, M.ShotAge) * (1. - FMath::SmoothStep(.14, .49, M.ShotAge));
-    const double Recoil = FMath::SmoothStep(.12, .31, M.ShotAge) * (1. - FMath::SmoothStep(.31, .92, M.ShotAge));
+    const double Release = FMath::SmoothStep(0., .12, M.ShotAge) *
+        (1. - FMath::SmoothStep(RegimentDragonBreathFlowSeconds, RegimentDragonBreathEndSeconds, M.ShotAge));
+    const double Recoil = FMath::SmoothStep(.14, .34, M.ShotAge) *
+        (1. - FMath::SmoothStep(.39, RegimentDragonBreathPoseSeconds, M.ShotAge));
     const double Walk = M.Walk * (1. - FMath::Max(Release, Lunge));
     const double Step = Walk * FMath::Sin(Phase);
     const double IdleWeight = (1. - Air) * (1. - .65 * Walk);
@@ -474,11 +522,16 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
     const double Glide = FMath::Lerp(.08, .20, HighAir);
     const double Stroke = 1. - Glide;
 
-    auto Body = RotateAround(FVector(0, 0, 210),
+    auto BaseBody = RotateAround(FVector(0, 0, 210),
         FRotator(3. * Air + 13. * Climb + 4. * Rise * Air - 3. * Lunge + 2. * Recoil + Step,
             0., Bank + Idle.Bank * IdleWeight + 1.3 * Step));
-    Body.AddToTranslation(FVector(42. * Lunge + 20. * Air * Release, 0., Air * Flight.Bob * Stroke +
+    const double Inhale = IdleWeight * (1. - Release) * (.5 - .5 * FMath::Cos(.48 * Phase));
+    BaseBody.SetScale3D(FVector(1. + .018 * Inhale, 1. + .05 * Inhale, 1. + .049 * Inhale));
+    BaseBody.AddToTranslation(FVector(42. * Lunge + FMath::Lerp(24., 20., Air) * Release, 0., Air * Flight.Bob * Stroke +
         IdleWeight * Idle.Bob + (1. - Air) * 2. * FMath::Square(Step)));
+    const FDragonFlinch Hit(M.HitRecoil * (1. - .55 * FMath::Max(Release, Lunge)));
+    const auto BodyRecoil = Hit.Body(210., Air);
+    const auto Body = BaseBody * BodyRecoil;
 
     switch (Section)
     {
@@ -490,20 +543,20 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         const double Swing = 52. + 1.58 * (Flight.Wing - 52.) * Stroke + 7. * Climb;
         return RotateAround(FVector(68, Side * 50, 274),
             FRotator(3. * Open + 4. * Climb, 3. * Side * Open,
-                Side * (Open * Swing + Idle.Wing * IdleWeight + Breath.Wing - 3. * Lunge))) * Body;
+                Side * (Open * Swing + Idle.Wing * IdleWeight + Breath.Wing - 3. * Lunge)) + Hit.Wing(Side)) * Body;
     }
     case Part::Neck: case Part::Head: case Part::Jaw:
     {
         auto Neck = RotateAround(FVector(92, 0, 242),
             Idle.Neck * IdleWeight + Flight.Neck * Air + Breath.Neck +
-                FRotator(13. * Brace - 16. * Lunge - 1.5 * Step + 3. * Climb + 6. * Recoil,
-                    -5. * Brace + 13. * Sweep, -Bank * .35));
+                FRotator(13. * Brace - 16. * Lunge - 1.5 * Step + 3. * Climb + 6. * Recoil + 2.4 * Inhale,
+                    -5. * Brace + 13. * Sweep, -Bank * .35) + Hit.Neck());
         Neck.AddToTranslation(FVector(-11. * Brace + 28. * Lunge + 12. * Release - 14. * Recoil, 0., 0.));
         if (Section == Part::Neck)
             return Neck * Body;
         const auto Head = RotateAround(FVector(244, 0, 428),
             Idle.Head * IdleWeight + Flight.Head * Air + Breath.Head +
-                FRotator(-6. * Brace + 4. * Lunge - 3. * Climb, -2. * Step + 8. * Sweep, -Bank * .20));
+                FRotator(-6. * Brace + 4. * Lunge - 3. * Climb, -2. * Step + 8. * Sweep, -Bank * .20) + Hit.Head());
         if (Section == Part::Head)
             return Head * Neck * Body;
         const auto Jaw = RotateAround(FVector(316, 0, 474), FRotator(Air * Flight.Jaw + Breath.Jaw - 35. * Gape, 0., 0.));
@@ -529,7 +582,8 @@ FTransform CinderPartPose(Part Section, const FRegimentCreatureMotion& M)
         const double Tuck = Air * (bFore ? -33. : -23.);
         const auto Turn = FRotator(12. * Stride + Tuck - (bFore ? 38. : 19.) * Climb +
             (bFore ? 18. * Lunge : -5. * Brace), -Side * Air * (bFore ? 2. : 3.), Side * (4. * Air - 6. * Climb));
-        return RotateAround(Pivot, Turn) * Body;
+        const FVector Claw = bFore ? FVector(138, Side * 92, 16) : FVector(-136, Side * 96, 16);
+        return BraceDragonLeg(RotateAround(Pivot, Turn) * BaseBody, BodyRecoil, Pivot, Claw, Air);
     }
     default:
         return Body;
@@ -550,18 +604,23 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
 
     const auto [Brace, Lunge, Gape, Sweep] = SampleDragonBite(M.StrikePhase);
     const double Release = FMath::SmoothStep(0., .11, M.ShotAge) *
-        (1. - FMath::SmoothStep(.13, .62, M.ShotAge));
-    const double Recoil = M.ShotAge >= 0. ? FMath::SmoothStep(.08, .30, M.ShotAge) *
-        (1. - FMath::SmoothStep(.30, .92, M.ShotAge)) : 0.;
+        (1. - FMath::SmoothStep(RegimentDragonBreathFlowSeconds, RegimentDragonBreathEndSeconds, M.ShotAge));
+    const double Recoil = FMath::SmoothStep(.18, .34, M.ShotAge) *
+        (1. - FMath::SmoothStep(.39, RegimentDragonBreathPoseSeconds, M.ShotAge));
     const double Charge = FMath::SmoothStep(.03, .55, M.SpellWindup) *
         (1. - FMath::SmoothStep(.78, 1., M.SpellWindup));
     const double Walk = M.Walk * (1. - FMath::Max3(Release, Charge, Lunge));
     const double Step = Walk * FMath::Sin(Phase);
 
-    auto Body = RotateAround(FVector(0, 0, 206),
+    auto BaseBody = RotateAround(FVector(0, 0, 206),
         FRotator((15. - 6. * High) * Climb + 3. * Flight + 2. * Recoil - 3. * Lunge + 2. * Step, 0., Bank + 2. * Step));
-    Body.AddToTranslation(FVector(42. * Lunge, 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(1.24 * Phase - .65) +
+    const double Inhale = (1. - Flight) * (1. - Walk) * (1. - Release) * (.5 - .5 * FMath::Cos(.52 * Phase));
+    BaseBody.SetScale3D(FVector(1. + .013 * Inhale, 1. + .055 * Inhale, 1. + .055 * Inhale));
+    BaseBody.AddToTranslation(FVector(42. * Lunge + 14. * Release, 0., Flight * FMath::Lerp(10., 7., High) * FMath::Sin(1.24 * Phase - .65) +
         (1. - Flight) * (2. * FMath::Sin(.52 * Phase) + 3. * FMath::Square(Step))));
+    const FDragonFlinch Hit(M.HitRecoil * (1. - .55 * FMath::Max(Release, Lunge)));
+    const auto BodyRecoil = Hit.Body(206., Flight);
+    const auto Body = BaseBody * BodyRecoil;
 
     switch (Section)
     {
@@ -573,19 +632,19 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
         const double Spread = Open * (50. + Stroke * FMath::Sin(WingPhase)) + 11. * Climb;
         return RotateAround(FVector(68, Side * 50, 274),
             FRotator(2. * Open + 7. * Climb, Side * (6. * Open - 8. * Climb),
-                Side * (Spread + 2. * FMath::Sin(.47 * Phase) * (1. - Flight) - 5. * Charge))) * Body;
+                Side * (Spread + 2. * FMath::Sin(.47 * Phase) * (1. - Flight) - 5. * Charge)) + Hit.Wing(Side)) * Body;
     }
     case Part::Neck: case Part::Head: case Part::Jaw:
     {
         const double Aim = 13. * Brace - 16. * Lunge - 12. * Release + 7. * Recoil + 13. * Charge;
         auto Neck = RotateAround(FVector(92, 0, 242),
-            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 1.8 * FMath::Sin(.43 * Phase) * (1. - Flight),
-                3. * FMath::Sin(Phase - .45) * Flight - 5. * Brace + 13. * Sweep, -Bank * .35));
+            FRotator(Aim - 2. * Step + 3. * Climb - 6. * Flight + 2.6 * Inhale,
+                3. * FMath::Sin(Phase - .45) * Flight - 5. * Brace + 13. * Sweep, -Bank * .35) + Hit.Neck());
         Neck.AddToTranslation(FVector(-14. * Brace + 32. * Lunge + 19. * Release - 13. * Recoil, 0., 0.));
         if (Section == Part::Neck)
             return Neck * Body;
         const auto Head = RotateAround(FVector(244, 0, 428),
-            FRotator(-6. * Brace + 4. * Lunge + 5. * Release - 3. * Charge, -2. * Step + 8. * Sweep, -Bank * .25));
+            FRotator(-6. * Brace + 4. * Lunge + 5. * Release - 3. * Charge, -2. * Step + 8. * Sweep, -Bank * .25) + Hit.Head());
         if (Section == Part::Head)
             return Head * Neck * Body;
         const auto Jaw = RotateAround(FVector(316, 0, 474),
@@ -613,7 +672,7 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
         const double Stride = Direction * Walk * FMath::Sin(StepPhase);
         const double Tuck = Flight * ((bFore ? -39. : -48.) + 5. * FMath::Sin(Phase - 1.2));
         auto Leg = RotateAround(Pivot, FRotator(18. * Stride + Tuck - (bFore ? 34. : 14.) * Climb +
-            (bFore ? 26. * Lunge : -7. * Brace), 0., Side * (6. * Flight - 7. * Climb))) * Body;
+            (bFore ? 26. * Lunge : -7. * Brace), 0., Side * (6. * Flight - 7. * Climb))) * BaseBody;
 
         const double Ground = 1. - FMath::SmoothStep(0., .34, Flight);
         if (Ground > 0.)
@@ -634,7 +693,8 @@ FTransform FrostPartPose(Part Section, const FRegimentCreatureMotion& M)
             Leg.SetScale3D(FVector(1., 1., 1. + Flex));
             Leg.AddToTranslation(Joint - Leg.TransformPosition(Pivot));
         }
-        return Leg;
+        const FVector Claw = bFore ? FVector(186, Side * 94, 0) : FVector(-110, Side * 97, 0);
+        return BraceDragonLeg(Leg, BodyRecoil, Pivot, Claw, Flight);
     }
     default:
         return Body;

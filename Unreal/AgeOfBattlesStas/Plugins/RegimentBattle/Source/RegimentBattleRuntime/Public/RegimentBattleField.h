@@ -536,6 +536,7 @@ private:
     void ClearBattle();
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FRegimentFireWallLifecycleTest;
+    friend class FRegimentFieldCardPresentationTest;
 #endif
     void AttachHud();
     void RemoveHud();

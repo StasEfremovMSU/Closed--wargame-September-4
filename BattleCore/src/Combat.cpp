@@ -35,6 +35,26 @@ const WeaponSpec &FiringWeapon(const UnitSpec &unit) {
     return unit.ranged_attack ? *unit.ranged_attack : unit.weapon;
 }
 
+bool IsDragonBreath(const UnitSpec &unit) {
+    return EffectiveMonsterKind(unit) == MonsterKind::Dragon && unit.ranged_weapon == RangedWeapon::Arcane &&
+           unit.ranged_attack.has_value();
+}
+
+int DragonBreathDefence(const World &world, const UnitState &victim) {
+    return victim.d20->defense + MagicDefense(world, victim.regiment, victim.id) +
+        MagicModifiers(world, victim.regiment, victim.id).ranged_defense + (IsAirbornePegasus(world, victim) ? 2 : 0);
+}
+
+bool PassesAirborneSkiffDefence(const World &world, const UnitState &source, const UnitState &skiff, int roll) {
+    constexpr int HullDefence = 18, Evasion = 4;
+    const auto *regiment = FindRegiment(world, source.regiment);
+    const bool airborne_source = source.time_skiff ||
+        (regiment && regiment->flight_capable && source.pose.position.z > 0.f);
+    const int attack_bonus = (source.d20 ? source.d20->attack_bonus : 0) + MagicModifiers(world, source.regiment, source.id).attack;
+    const int defence = airborne_source && skiff.d20 ? skiff.d20->defense : HullDefence;
+    return roll + attack_bonus - Evasion >= defence + MagicDefense(world, skiff.regiment, skiff.id);
+}
+
 struct MantletFace {
     Vec3 origin, forward, right;
 };
@@ -696,6 +716,10 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
         return accuracy * skill;
     if (range <= 0.f || distance >= range)
         return 0.f;
+    // A wide breath holds its accuracy in the near half of its range, then falls
+    // away to zero at the same range limit as other projectiles.
+    if (IsDragonBreath(shooter))
+        return HitProbability(accuracy, skill, std::max(0.f, 2.f * distance - range), range);
     // Keep the hard range limit. Each weapon recovers a fraction of the linear
     // accuracy loss in between, and mundane weapons retain a small miss chance.
     const float fraction = distance / range;
@@ -965,12 +989,17 @@ class TacticalArchery {
             index_.IndexedPointInSegment(from, Ground(point), lane_padding, Ground((*last_frontage)->pose.position)))
             return friendly_blocked();
         index_.QuerySegmentPayloadsInto(from, Ground(point), lane_padding, lane_);
-        const auto *regiment = shooter.archer && shooter.platform == BattlePlatform::None &&
+        const bool formed_foot_bow = shooter.archer && shooter.platform == BattlePlatform::None &&
             shooter.troop != UnitTroop::Mounted && shooter.control == ControlMode::FormationControlled &&
-            (shooter.ranged_weapon == RangedWeapon::Bow || shooter.ranged_weapon == RangedWeapon::None)
-            ? FindRegiment(world_, shooter.regiment) : nullptr;
-        const bool rear_bow = regiment && regiment->formation.shape == FormationShape::Rectangle &&
+            (shooter.ranged_weapon == RangedWeapon::Bow || shooter.ranged_weapon == RangedWeapon::None);
+        const auto *regiment = formed_foot_bow || ghost ? FindRegiment(world_, shooter.regiment) : nullptr;
+        const bool avalanche_bow = formed_foot_bow && regiment &&
+            regiment->formation.shape == FormationShape::Avalanche &&
+            !shooter.skirmisher && !shooter.skirmisher_returning;
+        const bool rear_bow = formed_foot_bow && regiment && regiment->formation.shape == FormationShape::Rectangle &&
             !IsFormationFrontRank(*regiment, shooter) && IsAtFormationPost(*regiment, shooter);
+        const bool ghost_rank = ghost && regiment && regiment->formation.columns &&
+            shooter.slot_index / regiment->formation.columns < 3;
         const bool protected_ranks = rear_bow && world_.scenario.rules.mixed_rank_tactics &&
                                      regiment->rank_layout == RankPriority::MeleeFront;
         const float rank_depth = rear_bow
@@ -1019,12 +1048,12 @@ class TacticalArchery {
                     intercept = &friendly;
                     first = t;
                 }
-            } else if (ghost && shooter.regiment && friendly.regiment == shooter.regiment &&
-                       shooter.slot_index / regiment->formation.columns < 3) {
+            } else if (ghost_rank && friendly.regiment == shooter.regiment) {
                 continue;
             } else if (shooter.regiment && friendly.regiment == shooter.regiment &&
-                       (can_arc || (bow_can_loft && (friendly.archer || world_.scenario.rules.mixed_rank_tactics)))) {
-                // A lofted shot can clear ranks from the shooter's own formation at range.
+                       (can_arc || avalanche_bow ||
+                        (bow_can_loft && (friendly.archer || world_.scenario.rules.mixed_rank_tactics)))) {
+                // Avalanche bows can clear their own ranks even at short range.
                 arced = true;
                 bow_loft |= bow_can_loft && (!friendly.archer || protected_ranks);
             } else {
@@ -2485,7 +2514,12 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         float distance = Distance(u.pose.position, target->pose.position);
         const auto ballistics = projectile ? MarksmanProfile(u) : MarksmanBallistics{};
         float damage = weapon.damage * ballistics.damage_scale;
+        const bool dragon_breath = projectile && IsDragonBreath(u);
         if (projectile) {
+            // The profile still distinguishes the force of fire and ice. Both need
+            // enough heat or frost to bring down a typical unprotected foot soldier.
+            if (dragon_breath)
+                damage += 20.f;
             const auto spell_mods = MagicModifiers(w, u.regiment, u.id);
             if (spell_mods.flags & 32768)
                 damage *= spell_mods.ranged_accuracy == -1 ? 1.3f : 1.2f;
@@ -2497,14 +2531,18 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                 damage *= .82f;
         }
         const bool skiff_shot = projectile && target->time_skiff && target->pose.position.z > 0.f;
-        const bool airborne_source = u.time_skiff || (shooter.regiment && shooter.regiment->flight_capable && u.pose.position.z > 0.f);
+        const float accuracy_roll = projectile ? Roll(w.seed, w.tick, u.id) : 0.f;
+        // Aim and defence describe the same placement of the jet, so a breath
+        // uses the accuracy roll for both checks. Other weapons keep separate rolls.
+        const int breath_roll = 20 - int(20.f * accuracy_roll);
         // Skiff evasion reduces the attack roll by four. A ground shot tests the hull's defense.
         const bool d20_pass = skiff_shot
-            ? DeterministicD20(w.seed, w.tick, u.id, 0x443230415454414bull) +
-                  (u.d20 ? u.d20->attack_bonus : 0) + MagicModifiers(w, u.regiment, u.id).attack - 4 >=
-                  (airborne_source && target->d20 ? target->d20->defense : 18) + MagicDefense(w, target->regiment, target->id)
+            ? PassesAirborneSkiffDefence(w, u, *target,
+                dragon_breath ? breath_roll : DeterministicD20(w.seed, w.tick, u.id, 0x443230415454414bull))
+            : dragon_breath ? !u.d20 || !target->d20 || breath_roll + u.d20->attack_bonus +
+                  MagicModifiers(w, u.regiment, u.id).attack >= DragonBreathDefence(w, *target)
             : PassesD20Attack(w, u, *target, projectile, !projectile && RoutForfeitsMeleeDefense(w, *target));
-        const bool hit = (!projectile || Roll(w.seed, w.tick, u.id) < aim.hit_chance) && d20_pass;
+        const bool hit = (!projectile || accuracy_roll < aim.hit_chance) && d20_pass;
         constexpr uint64_t friendly_fire_roll = 0x564f4c4c4559ull;
         if (hit && aim.friendly &&
             (aim.intercepted || Roll(w.seed, w.tick, u.id, friendly_fire_roll) < .35f)) {
@@ -2518,7 +2556,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         e.source = u.id;
         e.target = target->id;
         e.regiment = u.regiment;
-        e.amount = std::max(0.f, damage - target->armour * ballistics.armour_scale);
+        // A breath's pending damage is unarmoured so each victim uses its own armour.
+        e.amount = dragon_breath ? damage : std::max(0.f, damage - target->armour * ballistics.armour_scale);
         if (projectile && !target->d20 && IsHistoricalInfantryMusket(w, u)) {
             // Vary the damage after armour so clipping cannot raise the mean.
             // The weighted mean multiplier is 1, independent of the hit roll.
@@ -2533,7 +2572,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         e.hit = hit;
         e.high_arc = aim.arced;
         const bool field_gun = e.projectile && u.platform == BattlePlatform::FieldGun;
-        if (field_gun) {
+        if (field_gun || dragon_breath) {
             const auto discipline = directed ? regiment->fire_discipline : FireDiscipline::AtWill;
             e.projectile_range_m = ProjectileRange(w, u, target->pose.position, discipline);
         }
@@ -2697,6 +2736,20 @@ static void DropSiegeTowerCorpse(World &w, UnitState &unit, UnitId source, Event
 void DropFallenSiegeTowerOccupant(World &w, UnitState &unit, UnitId source, EventId cause) {
     if (ReleaseSiegeTowerOccupant(w, unit.id))
         DropSiegeTowerCorpse(w, unit, source, cause, "corpse fell from siege tower");
+}
+
+static bool DragonScalesDeflect(const World &world, const UnitState &victim, const UnitState &source,
+                               const PendingAttack &attack) {
+    if (victim.time_returned || victim.pose.position.z != 0.f || source.pose.position.z != 0.f ||
+        source.platform != BattlePlatform::None || source.troop == UnitTroop::Mounted || source.time_skiff ||
+        EffectiveMonsterKind(source) != MonsterKind::None || attack.charge || attack.pursuit ||
+        UnitTeam(world, source) == UnitTeam(world, victim) || MagicWerewolfStrikes(world, source) != 1)
+        return false;
+    if (std::ranges::any_of(world.officers, [&](const auto &officer) { return officer.unit == source.id; }))
+        return false;
+    // Ordinary foot weapons can injure a grounded dragon without penetrating its scales.
+    constexpr uint64_t ScaleSalt = 0x5343414C4553ull;
+    return DeterministicD20(world.seed, world.tick, victim.id, ScaleSalt ^ attack.id.value) > 5;
 }
 
 static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId source,
@@ -2966,6 +3019,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         }
         auto &published = w.events.emplace_back(e);
         published.projectile_range_m = 0.f;
+        if (e.projectile && t && IsDragonBreath(*u))
+            published.amount = std::max(0.f, e.amount - t->armour);
         if (!mantlets.empty() && e.projectile && e.hit && t && u->platform == BattlePlatform::None &&
             (u->ranged_weapon == RangedWeapon::Bow || u->ranged_weapon == RangedWeapon::Crossbow ||
              (u->ranged_weapon == RangedWeapon::None && u->archer)) && UnitTeam(w, *u) != UnitTeam(w, *t)) {
@@ -3070,12 +3125,12 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         return nearest;
     };
     const auto record_hit = [&](const PendingAttack &attack, const UnitState &aimed_at, float amount,
-                                std::string reason, AttackAspect aspect, bool projectile, bool direct = false) {
+                                std::string reason, AttackAspect aspect, bool projectile, bool direct = false) -> UnitId {
         auto defender = MagicModifiers(w, aimed_at.regiment, aimed_at.id);
         const auto *source = FindUnit(w, attack.source);
         const bool ranged = projectile || attack.projectile;
         if ((defender.flags & 8) || (ranged && (defender.flags & 128)))
-            return;
+            return {};
         if (defender.flags & 64) {
             const int second_roll = DeterministicD20(w.seed, w.tick, aimed_at.id, attack.id.value);
             if (source && source->d20 && aimed_at.d20) {
@@ -3083,20 +3138,25 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 if (second_roll + source->d20->attack_bonus + attacker.attack <
                     aimed_at.d20->defense + MagicDefense(w, aimed_at.regiment, aimed_at.id) +
                     (ranged ? defender.ranged_defense + (IsAirbornePegasus(w, aimed_at) ? 2 : 0) : 0))
-                    return;
+                    return {};
             } else if (second_roll > 10)
-                return;
+                return {};
         }
         const auto *guard = direct && amount > 0.f ? skeleton_guard(aimed_at, attack.source) : nullptr;
         const auto &target = guard ? *guard : aimed_at;
         if (guard) {
             defender = MagicModifiers(w, guard->regiment, guard->id);
+            if (ranged && source && IsDragonBreath(*source))
+                amount = std::max(0.f, attack.damage - guard->armour);
             reason = "skeleton shielded officer";
         }
+        bool venomous_strike = false;
         if (source && !ranged) {
             const auto attacker = MagicModifiers(w,source->regiment,source->id);
-            if ((attacker.flags & 4096) && DeterministicD20(w.seed,w.tick,target.id,attack.id.value) >
-                std::clamp((target.d20 ? target.d20->magic_resistance : 10) + defender.resistance - 3,0,20))
+            venomous_strike = (attacker.flags & 4096) &&
+                DeterministicD20(w.seed,w.tick,target.id,attack.id.value) >
+                std::clamp((target.d20 ? target.d20->magic_resistance : 10) + defender.resistance - 3,0,20);
+            if (venomous_strike)
                 amount = std::max(amount, target.dragon_body_wound_limit ? .0001f :
                     EffectiveMonsterKind(target) != MonsterKind::None ? MonsterWoundDamage(w, target) : target.health);
             if ((defender.flags & 8192) &&
@@ -3119,15 +3179,21 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         if (!target.d20 && defender.defense)
             amount *= std::clamp(1.f - float(defender.defense) * .05f,.1f,2.f);
         auto &d = damage[target.id.value];
-        if (target.dragon_body_wound_limit && amount > 0.f && d.amount < target.health) {
-            const auto wound = RecordDragonWound(w, *FindUnit(w, target.id), attack.id);
-            AppendDragonWound(reason, wound);
-            if (wound.lethal)
-                amount = std::max(amount, target.health);
+        if (target.dragon_body_wound_limit && amount > 0.f) {
+            if (source && !ranged && !venomous_strike && DragonScalesDeflect(w, target, *source, attack))
+                amount *= .5f;
+            else if (d.amount < target.health) {
+                const auto wound = RecordDragonWound(w, *FindUnit(w, target.id), attack.id);
+                AppendDragonWound(reason, wound);
+                if (wound.lethal)
+                    amount = std::max(amount, target.health);
+            }
         }
         record_damage(attack, target, amount, std::move(reason), aspect, projectile);
+        return target.id;
     };
     std::vector<Obstacle> artillery_cover;
+    std::optional<std::vector<Obstacle>> breath_cover;
     std::optional<LocalMelee> artillery_contact;
     std::optional<TacticalArchery> artillery_aim;
     const auto artillery = [&]() -> TacticalArchery & {
@@ -3138,6 +3204,49 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             artillery_aim.emplace(w, contact ? *contact : *artillery_contact, artillery_cover);
         }
         return *artillery_aim;
+    };
+    const auto spread_breath = [&](const PendingAttack &attack, const UnitState &source, const UnitState &primary,
+                                   UnitId direct_victim) {
+        constexpr float BreathRadius = 3.4f, FullDamageRadius = 2.25f;
+        constexpr size_t MaxAdditionalVictims = 4;
+        const auto origin = source.pose.position;
+        const auto impact = primary.pose.position;
+        const auto team = UnitTeam(w, source);
+        if (!breath_cover)
+            breath_cover = ProjectileCover(w);
+        const auto clear = [&](Vec3 from, Vec3 to) {
+            return !EvaluateTerrainShot(from, to, *breath_cover, true).blocked && FortressAllowsShot(w, from, to) &&
+                !MagicBlocksShot(w, from, to) &&
+                (!w.scenario.hill || HillHasLineOfSight(*w.scenario.hill, from, to));
+        };
+        std::vector<std::pair<float, const UnitState *>> nearby;
+        for (const auto &victim : w.units) {
+            const float distance = Distance(impact, victim.pose.position);
+            if (distance > BreathRadius || !victim.alive || victim.id == primary.id || victim.id == direct_victim ||
+                UnitTeam(w, victim) == team ||
+                IsTimeSuspended(w, victim.regiment, victim.id) ||
+                ProjectileDistance(origin, victim.pose.position) > attack.range_m ||
+                !clear(impact, victim.pose.position) || !clear(origin, victim.pose.position))
+                continue;
+            nearby.emplace_back(distance, &victim);
+        }
+        std::ranges::sort(nearby, [](const auto &a, const auto &b) {
+            return std::pair{a.first, a.second->id} < std::pair{b.first, b.second->id};
+        });
+        const int attack_bonus = source.d20 ? source.d20->attack_bonus + MagicModifiers(w, source.regiment, source.id).attack : 0;
+        for (const auto &[distance, victim] : std::span{nearby}.first(std::min(nearby.size(), MaxAdditionalVictims))) {
+            // The primary attack roll determines whether any breath connects. Troops
+            // caught at the side still get their own ranged defence check.
+            const int roll = DeterministicD20(w.seed, w.tick, victim->id, attack.id.value ^ 0x425245415448ull);
+            const bool guarded = victim->time_skiff && victim->pose.position.z > 0.f
+                ? !PassesAirborneSkiffDefence(w, source, *victim, roll)
+                : source.d20 && victim->d20 && roll + attack_bonus < DragonBreathDefence(w, *victim);
+            if (guarded)
+                continue;
+            const float fraction = std::max(0.f, distance - FullDamageRadius) / (BreathRadius - FullDamageRadius);
+            const float amount = std::max(0.f, attack.damage * std::lerp(1.f, .55f, fraction) - victim->armour);
+            record_hit(attack, *victim, amount, "dragon breath", aspects.Classify(source, *victim), true);
+        }
     };
     std::vector<PendingAttack> pending;
     for (const auto &a : w.attacks) {
@@ -3297,7 +3406,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             }
         }
         if (hit) {
-            float amount = a.damage;
+            const bool dragon_breath = a.projectile && IsDragonBreath(*s);
+            float amount = dragon_breath ? std::max(0.f, a.damage - t->armour) : a.damage;
             AttackAspect aspect = AttackAspect::Front;
             std::string reason = "attack resolved";
             if (tactics || (contact && !a.projectile))
@@ -3349,7 +3459,10 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                         record_hit(a, *impact.unit, impact.damage, std::string(FieldGunCanisterReason),
                                    AttackAspect::Front, true);
             } else {
-                record_hit(a, *t, amount, std::move(reason), aspect, tactics && a.projectile, true);
+                const auto direct_victim = record_hit(a, *t, amount, std::move(reason), aspect,
+                                                      dragon_breath || (tactics && a.projectile), true);
+                if (dragon_breath && UnitTeam(w, *s) != UnitTeam(w, *t))
+                    spread_breath(a, *s, *t, direct_victim);
             }
         } else
             Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "miss or unavailable target",

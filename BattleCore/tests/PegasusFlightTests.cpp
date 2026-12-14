@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "JsonBindings.h"
+#include "battle/AirClearance.h"
 #include "battle/Combat.h"
 #include "doctest.h"
 #include "../src/LocalMelee.h"
@@ -15,10 +16,10 @@ Scenario PegasusDuel() {
     return scenario;
 }
 
-void SetAltitude(World &world, FlightAltitude altitude, const NavigationService &nav) {
+void SetAltitude(World &world, FlightAltitude altitude, const NavigationService &nav, RegimentId regiment = {1}) {
     Command order;
     order.kind = CommandKind::SetFlightAltitude;
-    order.regiment = {1};
+    order.regiment = regiment;
     order.flight_altitude = altitude;
     const CommandEnvelope input{world.tick, world.tick + 1, order};
     REQUIRE(Step(world, {&input, 1}, {}, nav));
@@ -621,4 +622,160 @@ TEST_CASE("formation.manually controlled dragon can take off, fly, breathe, and 
         REQUIRE(Step(world, {}, {}, nav));
     REQUIRE(dragon.pose.position.z == 0.f);
     CHECK(await_attack(false));
+}
+
+TEST_CASE("formation.high flight clears allied and opposing flyers on an out-and-back course") {
+    auto scenario = DragonWoundDuel();
+    scenario.rules.local_melee = true;
+    scenario.field_bounds = TerrainFieldBounds{25.f, 3.f};
+    scenario.regiments[0].formation = scenario.regiments[1].formation = {1, 2.f, 1.f};
+    scenario.regiments[1].flight_capable = true;
+    scenario.regiments[1].autonomous_single_figure = true;
+    scenario.units[1].dragon_body_wound_limit = 4;
+    scenario.regiments.push_back({.id = {3}, .pose = {{0.f, 0.f, 0.f}, 0.f}, .flight_capable = true});
+    scenario.units.push_back({.id = {3}, .regiment = {3}, .troop = UnitTroop::Mounted});
+    for (auto &unit : scenario.units) {
+        unit.health = 100.f;
+        unit.weapon = {.damage = .01f, .range = .1f};
+    }
+    auto built = CreateWorld(scenario, 2);
+    REQUIRE(built);
+    auto &world = built.value;
+    const FlatNavigationService nav;
+    const auto order = [&](RegimentId regiment, OrderType type, float x, float yaw) {
+        REQUIRE(SubmitOrder(world, {.recipient = regiment, .type = type, .point = {x, 0.f, 0.f},
+            .created_tick = world.tick, .delivery_tick = world.tick,
+            .expiry_tick = world.tick + 500, .player_direct = true, .facing = yaw}) == Status::Ok);
+    };
+    for (const auto id : {RegimentId{1}, RegimentId{2}, RegimentId{3}}) {
+        const auto &r = *FindRegiment(world, id);
+        order(id, OrderType::HoldLine, r.pose.position.x, r.pose.yaw);
+        SetAltitude(world, FlightAltitude::High, nav, id);
+    }
+    const auto &west = *FindUnit(world, {1});
+    const auto &east = *FindUnit(world, {2});
+    for (const float direction : {1.f, -1.f}) {
+        CAPTURE(direction);
+        order({1}, OrderType::MoveTo, direction * 10.f, direction > 0.f ? 0.f : Pi);
+        order({2}, OrderType::MoveTo, -direction * 10.f, direction > 0.f ? Pi : 0.f);
+        bool passed_middle = false;
+        for (int tick = 0; tick != 360; ++tick) {
+            REQUIRE(Step(world, {}, {}, nav));
+            if (!passed_middle && std::abs(west.pose.position.x) < .5f) {
+                passed_middle = true;
+                const auto restored = Restore(Capture(world));
+                REQUIRE(restored);
+                CHECK(StateHash(restored.value) == StateHash(world));
+            }
+        }
+        CHECK(passed_middle);
+        CHECK(west.pose.position.x == doctest::Approx(direction * 10.f));
+        CHECK(east.pose.position.x == doctest::Approx(-direction * 10.f));
+        CHECK(west.pose.position.z == FlightHeight(FlightAltitude::High));
+        CHECK(east.pose.position.z == FlightHeight(FlightAltitude::High));
+        CHECK(FindUnit(world, {3})->pose.position.x == doctest::Approx(0.f));
+    }
+}
+
+TEST_CASE("formation.low flight still respects bodies at its own level") {
+    auto scenario = PegasusDuel();
+    scenario.regiments[1].flight_capable = true;
+    const auto built = CreateWorld(scenario, 2);
+    REQUIRE(built);
+    auto world = built.value;
+    auto &west = *FindUnit(world, {1});
+    auto &east = *FindUnit(world, {2});
+    west.pose.position = {-1.f, 0.f, 1.f};
+    east.pose.position = {0.f, 0.f, 1.f};
+    const LocalMelee contact(world, .05f);
+    CHECK(contact.Constrain(west, {1.f, 0.f, 1.f}).x < 0.f);
+
+    east.pose.position.z = 0.f;
+    const LocalMelee near_ground(world, .05f);
+    CHECK(near_ground.Constrain(west, {1.f, 0.f, 1.f}).x < 0.f);
+}
+
+TEST_CASE("formation.a manually piloted high skiff crosses a high opposing dragon") {
+    auto scenario = DragonWoundDuel();
+    scenario.rules.local_melee = true;
+    scenario.regiments[0].pose.position.x = scenario.units[0].pose.position.x = 0.f;
+    scenario.regiments[0].speed = scenario.units[0].speed = 0.f;
+    scenario.units[0].weapon.damage = .01f;
+    const UnitId pilot{3};
+    scenario.units.push_back({.id = pilot, .pose = {{-4.f, 0.f, 1.f}, 0.f}, .health = 100.f, .speed = 12.f,
+        .independent_team = 1, .time_skiff = true});
+    scenario.officers.push_back({.id = {1}, .unit = pilot, .magic_school = MagicSchool::Time});
+    auto built = CreateWorld(scenario, 2);
+    REQUIRE(built);
+    auto &world = built.value;
+    const FlatNavigationService nav;
+    SetAltitude(world, FlightAltitude::High, nav);
+    const auto queue = [&](Command command) {
+        command.unit = pilot;
+        const CommandEnvelope input{world.tick, world.tick + 1, command};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+    queue({.kind = CommandKind::AcquireControl});
+    REQUIRE(world.controlled == pilot);
+    queue({.kind = CommandKind::SetFlightAltitude, .flight_altitude = FlightAltitude::High});
+    queue({.kind = CommandKind::MoveControlledUnit, .velocity = {12.f, 0.f, 0.f}});
+    for (int tick = 0; tick != 24; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK(FindUnit(world, pilot)->pose.position.x > 4.f);
+    CHECK(FindUnit(world, pilot)->pose.position.z == FlightHeight(FlightAltitude::High));
+}
+
+TEST_CASE("formation.air clearance separates three high flyers and fades as they draw away") {
+    auto scenario = DragonWoundDuel();
+    scenario.regiments[1].flight_capable = true;
+    scenario.units[1].troop = UnitTroop::Mounted;
+    const UnitId pilot{3};
+    scenario.units.push_back({.id = pilot, .pose = {{0.f, 0.f, 1.f}, 0.f}, .time_skiff = true});
+    scenario.officers.push_back({.id = {1}, .unit = pilot, .magic_school = MagicSchool::Time});
+    auto built = CreateWorld(scenario, 2);
+    REQUIRE(built);
+    auto &world = built.value;
+    auto &dragon = *FindUnit(world, {1});
+    auto &pegasus = *FindUnit(world, {2});
+    auto &skiff = *FindUnit(world, pilot);
+    const auto place = [&](UnitState &unit, float x, FlightAltitude altitude) {
+        unit.pose.position = {x, 0.f, FlightHeight(altitude)};
+        if (auto *regiment = FindRegiment(world, unit.regiment))
+            regiment->pose.position = unit.pose.position;
+    };
+    place(skiff, 0.f, FlightAltitude::High);
+    place(dragon, -60.f, FlightAltitude::High);
+    place(pegasus, 60.f, FlightAltitude::High);
+    AirClearance picture;
+    picture.Rebuild(world);
+    CHECK(picture.OffsetM(dragon) == 0.);
+    CHECK(picture.OffsetM(pegasus) == 0.);
+
+    place(dragon, -17.f, FlightAltitude::High);
+    picture.Rebuild(world);
+    const double approach = picture.OffsetM(dragon);
+    CHECK(approach > 0.);
+
+    place(dragon, 0.f, FlightAltitude::High);
+    place(pegasus, 0.f, FlightAltitude::High);
+    const auto before = StateHash(world);
+    picture.Rebuild(world);
+    const double near = picture.OffsetM(dragon);
+    CHECK(picture.OffsetM(skiff) == 0.);
+    CHECK(near > approach);
+    CHECK(near > 2.5);
+    CHECK(picture.OffsetM(pegasus) - near > 2.5);
+    CHECK(StateHash(world) == before);
+
+    place(dragon, 17.f, FlightAltitude::High);
+    place(pegasus, 60.f, FlightAltitude::High);
+    picture.Rebuild(world);
+    CHECK(picture.OffsetM(dragon) == doctest::Approx(approach));
+    place(dragon, 60.f, FlightAltitude::High);
+    picture.Rebuild(world);
+    CHECK(picture.OffsetM(dragon) == 0.);
+
+    place(pegasus, 0.f, FlightAltitude::Low);
+    picture.Rebuild(world);
+    CHECK(picture.OffsetM(pegasus) == 0.);
 }

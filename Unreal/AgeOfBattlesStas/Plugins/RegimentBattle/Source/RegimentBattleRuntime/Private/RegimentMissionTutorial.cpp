@@ -909,7 +909,7 @@ FText FRegimentTutorialProgress::Instruction() const
     case EStep::DragonPossess:
         return LOCTEXT("ChooseDragon", "Выберите карточку «Огненный дракон» и нажмите H или «Вселиться в монстра».");
     case EStep::DragonClimb:
-        return LOCTEXT("ClimbDragon", "Нажмите Page Up, чтобы поднять дракона над землёй. Page Down уменьшает высоту.");
+        return LOCTEXT("ClimbDragon", "Нажмите пробел, чтобы поднять дракона над землёй. Нажмите Ctrl, чтобы снизиться.");
     case EStep::DragonFly:
         return FText::Format(LOCTEXT("FlyDragon", "Поверните к золотой отметке мышью и летите к ней клавишей {0}. Держитесь над землёй."),
             TutorialKey(Keys.Key(Action::Forward)));

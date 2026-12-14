@@ -959,7 +959,9 @@ TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
             scenario.siege_segments = {{{-.8f, -1.f, .8f, 1.f, false}, SiegeSegmentKind::Wall}};
         }
 
-        auto built = CreateWorld(scenario, 42);
+        const bool shaman = IsShamanSchool(card.spec.school);
+        // The first mana roll is three at seed 42 and six at seed 8.
+        auto built = CreateWorld(scenario, shaman && card.spec.mana_cost > 3 ? 8 : 42);
         REQUIRE(built);
         auto &world = built.value;
         REQUIRE(AcquireControl(world, {1}) == Status::Ok);
@@ -970,7 +972,8 @@ TEST_CASE("combat.magic_book_resolves_every_card_through_a_player_command") {
             REQUIRE(Step(world, {}, {}, nav));
             REQUIRE_FALSE(FindUnit(world, casualty)->alive);
         }
-        FindUnit(world, {1})->magic_mana_adjustment = 30;
+        if (!shaman)
+            FindUnit(world, {1})->magic_mana_adjustment = 30;
         const auto kind = card.spec.target;
         const bool enemy = kind == SpellTarget::Enemy || kind == SpellTarget::HeroEnemy ||
                            kind == SpellTarget::ArmyEnemy;
@@ -1120,7 +1123,6 @@ TEST_CASE("combat.magic_book_totem_uses_six_sided_roll") {
     REQUIRE(built);
     auto &world = built.value;
     REQUIRE(AcquireControl(world, {1}) == Status::Ok);
-    FindUnit(world, {1})->magic_mana_adjustment = 2;
     Command cast;
     cast.kind = CommandKind::CastSpell;
     cast.unit = {1};
@@ -1140,13 +1142,75 @@ TEST_CASE("combat.magic_book_totem_uses_six_sided_roll") {
     CHECK(world.magic_effects.front().expires_tick > world.tick);
 }
 
+TEST_CASE("combat.magic_shaman_mana_rolls_all_faces_and_is_stable_within_a_cycle") {
+    auto scenario = test::Duel(2);
+    scenario.rules.magic_cycle_seconds = 2;
+    scenario.officers = {{{1}, {1}, 1}, {{2}, {2}, 1}, {{3}, {3}, 1}};
+    scenario.officers[0].magic_school = MagicSchool::Tiger;
+    scenario.officers[1].magic_school = MagicSchool::Wolf;
+    scenario.officers[2].magic_school = MagicSchool::Aurochs;
+    constexpr std::array spells{SpellKind::BookTigerCatEyes, SpellKind::BookWolfBlizzard,
+                                SpellKind::BookAurochsMight};
+    auto built = CreateWorld(scenario, 42);
+    auto different_seed = CreateWorld(scenario, 43);
+    REQUIRE(built);
+    REQUIRE(different_seed);
+    auto &world = built.value;
+    test::TempDir temp;
+    const auto path = temp.path / "shaman-mana-roll.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    auto restored = io::LoadSnapshot(path);
+    REQUIRE(restored);
+
+    std::array<std::array<bool, 6>, spells.size()> seen{};
+    bool distinct_shamans = false;
+    bool distinct_seed = false;
+    FlatNavigationService nav;
+    for (Tick cycle = 0; cycle < 32; ++cycle) {
+        std::array<int, spells.size()> rolls{};
+        CAPTURE(cycle);
+        for (size_t i = 0; i < spells.size(); ++i) {
+            const UnitId id{i + 1};
+            const int mana = AvailableMana(world, id);
+            CAPTURE(id.value);
+            REQUIRE(mana >= 1);
+            REQUIRE(mana <= 6);
+            seen[i][mana - 1] = true;
+            rolls[i] = mana;
+            const auto preview = PreviewSpellCast(world, id, spells[i]);
+            CHECK(preview.mana == mana);
+            CHECK(preview.mana_cap == 6);
+            CHECK(SpellAvailableMana(world, id, spells[i]) == mana);
+            CHECK(AvailableMana(restored.value.state, id) == mana);
+            distinct_seed |= AvailableMana(different_seed.value, id) != mana;
+        }
+        distinct_shamans |= rolls[0] != rolls[1] || rolls[1] != rolls[2];
+        const auto boundary = (cycle + 1) * MagicCycleTicks(world);
+        while (world.tick < boundary) {
+            for (size_t i = 0; i < spells.size(); ++i)
+                CHECK(AvailableMana(world, {i + 1}) == rolls[i]);
+            REQUIRE(Step(world, {}, {}, nav));
+            REQUIRE(Step(restored.value.state, {}, {}, nav));
+            REQUIRE(Step(different_seed.value, {}, {}, nav));
+        }
+    }
+    for (const auto &faces : seen)
+        CHECK(std::ranges::all_of(faces, [](bool rolled) { return rolled; }));
+    CHECK(distinct_shamans);
+    CHECK(distinct_seed);
+    CHECK(StateHash(restored.value.state) == StateHash(world));
+}
+
 TEST_CASE("combat.magic_shaman_success_spends_only_personal_cast_cost_until_next_cycle") {
     auto scenario = test::Duel(2);
     scenario.officers = {{{1}, {1}, 1}, {{2}, {2}, 1}, {{3}, {3}, 1}};
     scenario.officers[0].magic_school = MagicSchool::Tiger;
     scenario.officers[1].magic_school = MagicSchool::Wolf;
     scenario.officers[2].magic_school = MagicSchool::Aurochs;
-    auto built = CreateWorld(scenario, 41);
+    bool can_cast_twice = false;
+    SUBCASE("the remainder cannot pay for a second cast") {}
+    SUBCASE("six mana can pay for two casts") { can_cast_twice = true; }
+    auto built = CreateWorld(scenario, can_cast_twice ? 8 : 41);
     REQUIRE(built);
     auto &world = built.value;
     REQUIRE(AcquireControl(world, {1}) == Status::Ok);
@@ -1161,28 +1225,53 @@ TEST_CASE("combat.magic_shaman_success_spends_only_personal_cast_cost_until_next
         REQUIRE(Step(world, {&input, 1}, {}, nav));
     };
 
-    CHECK(PreviewSpellCast(world, {1}, cast.spell).mana_cap == 6);
-    CHECK(AvailableMana(world, {1}) == 6);
-    CHECK(AvailableMana(world, {2}) == 6);
-    CHECK(AvailableMana(world, {3}) == 6);
+    const auto initial = PreviewSpellCast(world, {1}, cast.spell);
+    CHECK(initial.mana_cap == 6);
+    REQUIRE(initial.mana > initial.mana_cost);
+    REQUIRE((initial.mana >= 2 * initial.mana_cost) == can_cast_twice);
+    const int wolf_mana = AvailableMana(world, {2});
+    const int aurochs_mana = AvailableMana(world, {3});
     queue(1);
     REQUIRE(world.magic_casts.size() == 1);
+    const auto pending = PreviewSpellCast(world, {1}, cast.spell);
+    CHECK(pending.mana == initial.mana - initial.mana_cost);
+    CHECK(pending.mana_cap == 6);
     while (world.tick < 20)
         REQUIRE(Step(world, {}, {}, nav));
     REQUIRE(world.magic_casts.front().last_succeeded);
-    CHECK(AvailableMana(world, {1}) == 3);
-    CHECK(AvailableMana(world, {2}) == 6);
-    CHECK(AvailableMana(world, {3}) == 6);
+    CHECK(AvailableMana(world, {1}) == pending.mana);
+    CHECK(AvailableMana(world, {2}) == wolf_mana);
+    CHECK(AvailableMana(world, {3}) == aurochs_mana);
+
+    test::TempDir temp;
+    const auto path = temp.path / "shaman-partial-mana.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    const auto restored = io::LoadSnapshot(path);
+    REQUIRE(restored);
+    CHECK(AvailableMana(restored.value.state, {1}) == pending.mana);
+    CHECK(StateHash(restored.value.state) == StateHash(world));
+
     while (world.tick < 140)
         REQUIRE(Step(world, {}, {}, nav));
     queue(2);
-    while (world.tick < 160)
+    const int remainder = can_cast_twice ? 0 : pending.mana;
+    if (can_cast_twice) {
+        REQUIRE(world.magic_casts.front().due_tick == 160);
+        while (world.tick < 160)
+            REQUIRE(Step(world, {}, {}, nav));
+        REQUIRE(world.magic_casts.front().last_succeeded);
+    }
+    CHECK(world.magic_casts.front().due_tick == 0);
+    CHECK(AvailableMana(world, {1}) == remainder);
+    while (world.tick + 1 < MagicCycleTicks(world))
         REQUIRE(Step(world, {}, {}, nav));
-    REQUIRE(world.magic_casts.front().last_succeeded);
-    CHECK(AvailableMana(world, {1}) == 0);
-    while (world.tick < 200)
-        REQUIRE(Step(world, {}, {}, nav));
-    CHECK(AvailableMana(world, {1}) == 6);
+    CHECK(AvailableMana(world, {1}) == remainder);
+    REQUIRE(Step(world, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 4);
+    if (!can_cast_twice) {
+        queue(3);
+        CHECK(world.magic_casts.front().due_tick == MagicCycleTicks(world) + MagicWindupTicks);
+    }
 }
 
 TEST_CASE("combat.magic_shaman_interruption_keeps_movement_and_unlocks_casting_on_refresh") {
@@ -1206,7 +1295,7 @@ TEST_CASE("combat.magic_shaman_interruption_keeps_movement_and_unlocks_casting_o
     };
     queue(1, cast);
     CHECK(world.magic_casts.empty());
-    CHECK(AvailableMana(world, {1}) == 6);
+    CHECK(AvailableMana(world, {1}) == 3);
     cast.regiment = {1};
     queue(2, cast);
     REQUIRE(world.magic_casts.size() == 1);
@@ -1240,7 +1329,7 @@ TEST_CASE("combat.magic_shaman_interruption_keeps_movement_and_unlocks_casting_o
         REQUIRE(Step(world, {}, {}, nav));
     CHECK(AvailableMana(world, {1}) == 0);
     REQUIRE(Step(world, {}, {}, nav));
-    CHECK(AvailableMana(world, {1}) == 6);
+    CHECK(AvailableMana(world, {1}) == 5);
     queue(5, cast);
     CHECK(world.magic_casts.front().due_tick == 60);
 }
@@ -1271,9 +1360,25 @@ TEST_CASE("combat.magic_shaman_failed_cast_on_boundary_exhausts_the_new_cycle") 
     CHECK_FALSE(world.magic_casts.front().last_succeeded);
     CHECK(AvailableMana(world, {1}) == 0);
     CHECK(PreviewSpellCast(world, {1}, cast.spell).ready_tick == 80);
+
+    // A snapshot from the fixed-pool rules could have spent five with one left.
+    // The four-mana roll in this cycle must not become negative after loading it.
+    auto legacy = world;
+    FindUnit(legacy, {1})->magic_mana_adjustment = -5;
+    test::TempDir temp;
+    const auto path = temp.path / "shaman-legacy-mana.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(legacy)));
+    auto restored = io::LoadSnapshot(path);
+    REQUIRE(restored);
+    CHECK(AvailableMana(restored.value.state, {1}) == 0);
+    CHECK(PreviewSpellCast(restored.value.state, {1}, cast.spell).mana == 0);
+
     while (world.tick < 80)
         REQUIRE(Step(world, {}, {}, nav));
-    CHECK(AvailableMana(world, {1}) == 6);
+    while (restored.value.state.tick < 80)
+        REQUIRE(Step(restored.value.state, {}, {}, nav));
+    CHECK(AvailableMana(world, {1}) == 3);
+    CHECK(AvailableMana(restored.value.state, {1}) == 3);
 }
 
 TEST_CASE("combat.magic_book_death_circle_shares_mana_and_needs_five_casters") {

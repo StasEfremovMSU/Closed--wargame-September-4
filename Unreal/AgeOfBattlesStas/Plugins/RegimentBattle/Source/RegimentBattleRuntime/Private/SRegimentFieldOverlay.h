@@ -20,8 +20,15 @@ private:
     FReply SelectMarker(const FGeometry&, const FPointerEvent&, bool bFollowCamera);
     int32 OnPaint(const FPaintArgs&, const FGeometry&, const FSlateRect&, FSlateWindowElementList&, int32,
         const FWidgetStyle&, bool) const override;
+    TArray<FBox2D, TInlineAllocator<12>> PaintRegimentMarkers(
+        const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer,
+        TConstArrayView<FRegimentFieldCard> Units, uint64 Focus, bool bCanSelect,
+        TFunctionRef<bool(FVector, FVector2D&)> Project) const;
     FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
 
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FRegimentFieldCardPresentationTest;
+#endif
     TWeakObjectPtr<AActor> Owner;
     TFunction<TConstArrayView<FRegimentFieldLine>()> Lines;
     TFunction<TConstArrayView<FRegimentFieldCard>()> Cards;

@@ -869,6 +869,28 @@ void FRegimentMissionRuntime::FollowRegiment(uint64 Regiment, int32 StartingStre
     FollowCamera.Frame(Camera->GetActorRotation().Yaw, StartingStrength);
 }
 
+void FRegimentMissionRuntime::PresentFollowCamera(float DeltaSeconds)
+{
+    auto* Camera = TacticalCamera.Get();
+    if (!FollowedRegiment || !Camera || !Owner.GetWorld()->GetFirstPlayerController())
+        return;
+    const auto* Battle = Cast<ARegimentBattleField>(&Owner);
+    const auto Cards = Battle ? Battle->GetRegimentCards() : TConstArrayView<FRegimentFieldCard>();
+    const auto* Card = Cards.FindByPredicate([this](const auto& Row)
+    {
+        return Row.Id == FollowedRegiment && Row.Living > 0;
+    });
+    if (!Card)
+    {
+        StopFollowingRegiment();
+        return;
+    }
+    const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field);
+    const auto Pose = FollowCamera.Advance({Camera->GetActorLocation(), Camera->GetActorRotation()},
+        Card->Location - FVector(0, 0, 230), DeltaSeconds, Origin, Preset.Field, Hill);
+    Camera->SetActorLocationAndRotation(Pose.Location, Pose.Rotation);
+}
+
 bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
 {
     auto* Controller = Owner.GetWorld()->GetFirstPlayerController();
@@ -921,22 +943,9 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
     }
     if (FollowedRegiment)
     {
-        const auto* Battle = Cast<ARegimentBattleField>(&Owner);
-        const auto Cards = Battle ? Battle->GetRegimentCards() : TConstArrayView<FRegimentFieldCard>();
-        const auto* Card = Cards.FindByPredicate([this](const auto& Row)
-        {
-            return Row.Id == FollowedRegiment && Row.Living > 0;
-        });
-        if (Card)
-        {
-            if (!FMath::IsNearlyZero(WheelSteps))
-                FollowCamera.Zoom(WheelSteps);
-            const auto Pose = FollowCamera.Advance({Current, Rotation}, Card->Location - FVector(0, 0, 230),
-                DeltaSeconds, Origin, Preset.Field, Hill);
-            Camera->SetActorLocationAndRotation(Pose.Location, Pose.Rotation);
-            return false;
-        }
-        StopFollowingRegiment();
+        if (!FMath::IsNearlyZero(WheelSteps))
+            FollowCamera.Zoom(WheelSteps);
+        return false;
     }
     if (!bManual && !FMath::IsNearlyZero(WheelSteps))
     {

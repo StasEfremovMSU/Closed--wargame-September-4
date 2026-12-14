@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "battle/Combat.h"
+#include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "battle/Officers.h"
@@ -1073,4 +1074,285 @@ TEST_CASE("combat.a routing regiment cannot use its defense against melee attack
         REQUIRE(attack != launches.end());
     if (attack != launches.end())
         CHECK(attack->hit == expected_hit);
+}
+
+namespace {
+// Secondary attacks and infantry profiles from the Magical Medieval module.
+constexpr WeaponSpec FireBreath{13.f, 20.f, 54, 10, 26.f, .76f};
+constexpr WeaponSpec IceBreath{8.f, 26.666667f, 36, 7, 32.f, .81f};
+constexpr UnitId Dragon{1}, Primary{9}, FootLeft{10}, FootBehind{11}, FootDiagonal{12},
+    FootCovered{13}, FootAcrossGap{14}, VeteranHeavy{15}, OrcSwords{16}, BreathAlly{2}, BreathSkiff{17};
+
+World DragonBreathField(uint64_t seed, bool ice, bool dragon = true, bool skiff = false) {
+    auto scenario = test::Duel(8);
+    scenario.rules.local_melee = scenario.rules.regiment_tactics = true;
+    scenario.regiments[0].pose = {{0.f, 0.f, 0.f}, 0.f};
+    scenario.regiments[1].pose = {{10.f, 0.f, 0.f}, Pi};
+    scenario.regiments[0].flight_capable = true;
+    scenario.regiments[0].autonomous_single_figure = true;
+    auto allies = scenario.regiments[0];
+    allies.id = {3};
+    allies.flight_capable = allies.autonomous_single_figure = false;
+    scenario.regiments.push_back(allies);
+    for (auto &ally : std::span{scenario.units}.subspan(1, 7))
+        ally.regiment = allies.id;
+    auto &source = scenario.units.front();
+    source.ranged_weapon = RangedWeapon::Arcane;
+    source.ranged_attack = ice ? IceBreath : FireBreath;
+    source.ammunition = 6;
+    source.weapon = {7.f, 5.f, 34, 6};
+    source.health = ice ? 48.f : 64.f;
+    source.armour = ice ? .95f : 1.42f;
+    source.d20.emplace(6, ice ? 14 : 16, 15);
+    if (dragon) {
+        source.monster_kind = MonsterKind::Dragon;
+        source.dragon_body_wound_limit = ice ? 3 : 4;
+    }
+    for (auto &foot : std::span{scenario.units}.subspan(8)) {
+        foot.health = 22.f;
+        foot.armour = .62f;
+        foot.d20.emplace(3, 14, 10);
+    }
+    scenario.units[14].health = 33.f;
+    scenario.units[14].armour = 1.15f;
+    scenario.units[14].d20.emplace(6, 17, 10);
+    scenario.units[15].health = 25.f;
+    scenario.units[15].armour = .36f;
+    scenario.units[15].d20.emplace(5, 12, 10);
+    scenario.obstacles.push_back({9.2f, -1.3f, 10.4f, -1.1f, true, TerrainFeature::StoneWall});
+    if (skiff) {
+        scenario.units.push_back({.id = BreathSkiff, .pose = {{11.f, 0.f, 1.f}, 0.f}, .health = 22.f,
+            .independent_team = 1, .time_skiff = true});
+        scenario.officers.push_back({.id = {1}, .unit = BreathSkiff, .magic_school = MagicSchool::Time});
+    }
+
+    auto created = CreateWorld(scenario, seed);
+    INFO((created ? "" : created.diagnostics.front().message));
+    REQUIRE(created);
+    auto &world = created.value;
+    for (auto &unit : std::span{world.units}.subspan(1)) {
+        unit.alive = false;
+        unit.ready_tick = 100;
+    }
+    const auto place = [&](UnitId id, Vec3 point) {
+        auto &unit = *FindUnit(world, id);
+        unit.alive = true;
+        unit.pose.position = point;
+    };
+    place(Dragon, {0.f, 0.f, dragon ? FlightHeight(FlightAltitude::Low) : 0.f});
+    place(Primary, {10.f, 0.f, 0.f});
+    place(FootLeft, {10.f, 2.f, 0.f});
+    place(FootBehind, {12.f, 0.f, 0.f});
+    place(FootDiagonal, {12.f, 1.f, 0.f});
+    place(FootCovered, {10.f, -2.f, 0.f});
+    place(FootAcrossGap, {10.f, 6.f, 0.f});
+    place(VeteranHeavy, {11.8f, -1.8f, 0.f});
+    place(OrcSwords, {10.8f, 1.3f, 0.f});
+    place(BreathAlly, {10.f, 3.1f, 0.f});
+    if (skiff)
+        place(BreathSkiff, {11.f, 0.f, FlightHeight(FlightAltitude::Low)});
+    return std::move(world);
+}
+
+BattleEvent LaunchDragonAttack(World &world, bool manual, bool projectile) {
+    if (manual) {
+        REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::AcquireControl, .unit = Dragon}) == Status::Ok);
+        REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::AttackControlledUnit,
+                                           .unit = Dragon, .target = Primary}) == Status::Ok);
+    }
+    std::vector<BattleEvent> launches;
+    BuildCombatEvents(world, launches);
+    REQUIRE(launches.size() == 1);
+    const auto &launch = launches.front();
+    CAPTURE(launch.target.value);
+    REQUIRE(launch.source == Dragon);
+    REQUIRE(launch.target == Primary);
+    REQUIRE(launch.projectile == projectile);
+    CommitCombatEvents(world, launches);
+    return launch;
+}
+
+void ResolveDragonAttack(World &world, const BattleEvent &launch) {
+    while (world.tick < launch.due_tick) {
+        ++world.tick;
+        CommitCombatEvents(world, {});
+    }
+}
+
+BattleEvent DragonAttack(World &world, bool manual, bool projectile = true) {
+    const auto launch = LaunchDragonAttack(world, manual, projectile);
+    ResolveDragonAttack(world, launch);
+    return launch;
+}
+} // namespace
+
+TEST_CASE("combat.dragon_breath_drops_clustered_infantry_on_one_launch") {
+    constexpr int SampleCount = 48;
+    for (const bool ice : {false, true}) {
+        CAPTURE(ice);
+        for (const bool manual : {false, true}) {
+            CAPTURE(manual);
+            int hit_count = 0;
+            int casualty_count = 0;
+            for (uint64_t seed = 0; seed != SampleCount; ++seed) {
+                CAPTURE(seed);
+                auto world = DragonBreathField(seed, ice);
+                const auto launch = DragonAttack(world, manual);
+                const auto &dragon = *FindUnit(world, Dragon);
+                CHECK(dragon.ammunition_remaining == 5);
+                CHECK(dragon.ranged_ready_tick == (ice ? IceBreath : FireBreath).cooldown_ticks);
+                CHECK(std::ranges::count_if(world.events, [](const BattleEvent &event) {
+                    return event.kind == EventKind::AttackLaunched;
+                }) == 1);
+                CHECK(FindUnit(world, FootCovered)->health == 22.f);
+                CHECK(FindUnit(world, FootAcrossGap)->health == 22.f);
+                CHECK(FindUnit(world, BreathAlly)->health == 1.f);
+                CHECK(FindUnit(world, VeteranHeavy)->alive);
+                int casualties = 0;
+                for (const auto id : {Primary, FootLeft, FootBehind, FootDiagonal, OrcSwords})
+                    casualties += !FindUnit(world, id)->alive;
+                if (!launch.hit) {
+                    CHECK(casualties == 0);
+                    continue;
+                }
+                ++hit_count;
+                casualty_count += casualties;
+                CHECK(std::ranges::count_if(world.events, [&](const BattleEvent &event) {
+                    return event.kind == EventKind::Hit && event.target == Primary && event.cause == launch.id;
+                }) == 1);
+                CHECK(std::ranges::count_if(world.events, [&](const BattleEvent &event) {
+                    return event.kind == EventKind::Died && event.source == Dragon && event.cause == launch.id;
+                }) == casualties);
+            }
+            CAPTURE(hit_count);
+            CAPTURE(casualty_count);
+            CHECK(hit_count >= 10);
+            CHECK(casualty_count >= 3 * hit_count);
+            CHECK(casualty_count <= 5 * hit_count);
+            CHECK(casualty_count >= 2 * SampleCount);
+        }
+    }
+}
+
+TEST_CASE("combat.dragon_breath_leaves_an_isolated_primary_as_the_only_target") {
+    bool resilient = false;
+    SUBCASE("ordinary foot falls") {}
+    SUBCASE("resilient target survives") { resilient = true; }
+    auto world = DragonBreathField(5, false);
+    for (auto &unit : std::span{world.units}.subspan(9))
+        unit.pose.position.y += 15.f;
+    FindUnit(world, BreathAlly)->pose.position.y += 15.f;
+    if (resilient) {
+        auto &target = *FindUnit(world, Primary);
+        const auto &veteran = *FindUnit(world, VeteranHeavy);
+        target.health = veteran.health;
+        target.armour = veteran.armour;
+        target.d20 = veteran.d20;
+    }
+    const auto launch = DragonAttack(world, true);
+    REQUIRE(launch.hit);
+    CHECK(FindUnit(world, Primary)->alive == resilient);
+    CHECK(std::ranges::count_if(world.events, [&](const BattleEvent &event) {
+        return event.kind == EventKind::Hit && event.cause == launch.id;
+    }) == 1);
+}
+
+TEST_CASE("combat.dragon_breath_spares_an_ally_at_the_center_of_the_impact") {
+    auto world = DragonBreathField(5, false);
+    const auto launch = LaunchDragonAttack(world, true, true);
+    REQUIRE(launch.hit);
+    auto &ally = *FindUnit(world, BreathAlly);
+    ally.pose.position = FindUnit(world, Primary)->pose.position;
+    ResolveDragonAttack(world, launch);
+    CHECK_FALSE(FindUnit(world, Primary)->alive);
+    CHECK(ally.health == 1.f);
+    CHECK(std::ranges::none_of(world.events, [&](const BattleEvent &event) {
+        return event.kind == EventKind::Hit && event.target == ally.id && event.cause == launch.id;
+    }));
+}
+
+TEST_CASE("combat.dragon_breath_hits_a_guarding_skeleton_once") {
+    auto world = DragonBreathField(5, false);
+    auto &officer = *FindUnit(world, Primary);
+    auto &guard = *FindUnit(world, FootLeft);
+    auto &other = *FindUnit(world, FootBehind);
+    FindRegiment(world, officer.regiment)->requires_undead_leadership = true;
+    world.officers.push_back({.id = {1}, .unit = Primary});
+    guard.raiseable_skeleton = true;
+    guard.pose.position.y = 1.5f;
+    guard.d20.reset();
+    guard.armour = 3.f;
+    guard.health = 60.f;
+    other.d20.reset();
+
+    const auto launch = DragonAttack(world, true);
+    REQUIRE(launch.hit);
+    CHECK(officer.health == 22.f);
+    CHECK(guard.health == 30.f);
+    CHECK_FALSE(other.alive);
+    CHECK(std::ranges::count_if(world.events, [&](const BattleEvent &event) {
+        return event.kind == EventKind::Hit && event.target == guard.id && event.cause == launch.id;
+    }) == 1);
+}
+
+TEST_CASE("combat.dragon_breath_keeps_airborne_skiff_hull_defence_and_evasion") {
+    bool ground_shot = false;
+    SUBCASE("ground shot against skiff without a d20 profile") { ground_shot = true; }
+    SUBCASE("air-to-air shot against a skiff with a d20 profile") {}
+    for (uint64_t seed = 0; seed != 24; ++seed) {
+        CAPTURE(seed);
+        auto world = DragonBreathField(seed, false, true, true);
+        auto &source = *FindUnit(world, Dragon);
+        auto &skiff = *FindUnit(world, BreathSkiff);
+        if (ground_shot) {
+            source.pose.position.z = 0.f;
+            source.d20->attack_bonus = 0;
+        } else {
+            // Evasion caps this dragon's roll at 22 against an airborne skiff.
+            skiff.d20.emplace(0, 23, 10);
+        }
+        const auto launch = DragonAttack(world, true);
+        CHECK(skiff.health == 22.f);
+        if (launch.hit)
+            CHECK_FALSE(FindUnit(world, Primary)->alive);
+    }
+}
+
+TEST_CASE("combat.dragon_breath_spread_uses_the_range_at_launch") {
+    auto world = DragonBreathField(5, false);
+    auto &source_regiment = *FindRegiment(world, {1});
+    source_regiment.fire_discipline = FireDiscipline::Conserve;
+    for (auto &unit : std::span{world.units}.subspan(8))
+        unit.pose.position.y += 15.f;
+    FindUnit(world, Primary)->pose.position = {13.f, 0.f, 0.f};
+    auto &inside = *FindUnit(world, FootLeft);
+    inside.pose.position = {14.f, 0.f, 0.f};
+    inside.d20.reset();
+    auto &outside = *FindUnit(world, FootBehind);
+    outside.pose.position = {15.25f, 0.f, 0.f};
+    outside.d20.reset();
+    const auto launch = LaunchDragonAttack(world, false, true);
+    REQUIRE(launch.hit);
+    // Changing discipline while the breath is in flight does not change its reach.
+    source_regiment.fire_discipline = FireDiscipline::AtWill;
+    ResolveDragonAttack(world, launch);
+    CHECK_FALSE(inside.alive);
+    CHECK(outside.health == 22.f);
+}
+
+TEST_CASE("combat.dragon_melee_and_non_dragon_secondary_attacks_do_not_spread") {
+    bool melee = false;
+    SUBCASE("dragon melee") { melee = true; }
+    SUBCASE("non-dragon secondary") {}
+    auto world = DragonBreathField(5, false, melee);
+    if (melee) {
+        FindUnit(world, Dragon)->pose.position = {5.2f, 0.f, 0.f};
+        FindUnit(world, Dragon)->ammunition_remaining = 0;
+    }
+    const auto launch = DragonAttack(world, melee, !melee);
+    REQUIRE(launch.hit);
+    CHECK(FindUnit(world, Primary)->health < 22.f);
+    CHECK(FindUnit(world, FootLeft)->health == 22.f);
+    CHECK(FindUnit(world, FootBehind)->health == 22.f);
+    CHECK(FindUnit(world, FootDiagonal)->health == 22.f);
 }
