@@ -41,5 +41,9 @@ await Promise.all([
   copyFile("public/battlefront.webp", "dist/battlefront.webp"),
   copyFile("public/waterloo-hougoumont-1280.webp", "dist/waterloo-hougoumont-1280.webp"),
   copyFile("public/waterloo-hougoumont.webp", "dist/waterloo-hougoumont.webp"),
+  copyFile("public/sekigahara-1280.webp", "dist/sekigahara-1280.webp"),
+  copyFile("public/sekigahara.webp", "dist/sekigahara.webp"),
+  copyFile("public/eastern-daykan-1280.webp", "dist/eastern-daykan-1280.webp"),
+  copyFile("public/eastern-daykan.webp", "dist/eastern-daykan.webp"),
   writeFile("dist/channels/alpha/latest.json", JSON.stringify(release, null, 2) + "\n")
 ]);
