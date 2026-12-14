@@ -303,7 +303,8 @@ TEST_CASE("combat.avalanche_foot_bows_loft_over_their_own_ranks_at_close_range")
     REQUIRE(shot != launches.end());
     CHECK(shot->target == UnitId{16});
     CHECK(shot->high_arc);
-    CHECK(shot->amount == doctest::Approx(4.f));
+    const float expected_damage = rear.weapon.damage * (rear.ranged_weapon == RangedWeapon::Bow ? 1.50f : 1.f);
+    CHECK(shot->amount == doctest::Approx(expected_damage));
     CommitCombatEvents(world, launches);
     CHECK(shooter.ammunition_remaining == 9);
     CHECK(std::ranges::any_of(world.attacks, [&](const auto &attack) {

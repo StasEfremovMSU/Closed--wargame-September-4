@@ -123,7 +123,11 @@ TEST_CASE("combat.dragon_grounded_scales_leave_other_attacks_and_targets_unchang
     float expected_health = 61.62f;
     SUBCASE("returned dragon") { dragon.time_returned = true; }
     SUBCASE("low flight dragon") { dragon.pose.position.z = FlightHeight(FlightAltitude::Low); }
-    SUBCASE("mounted enemy") { foot.troop = UnitTroop::Mounted; }
+    SUBCASE("mounted enemy") {
+        foot.troop = UnitTroop::Mounted;
+        // A rider in sustained melee hits at 60% strength before the dragon's armour.
+        expected_health = dragon.health - (.60f * foot.weapon.damage - dragon.armour);
+    }
     SUBCASE("monster enemy") { foot.monster_kind = MonsterKind::Troll; }
     SUBCASE("officer enemy") { world.officers.push_back({.id = {1}, .unit = FirstFoot}); }
     SUBCASE("poisoned blade") {

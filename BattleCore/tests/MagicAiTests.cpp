@@ -689,16 +689,24 @@ TEST_CASE("combat.magic_ai_shaman_charges_a_boundary_cast_to_the_visible_cycle")
         unit.pose = scenario.regiments[unit.regiment.value - 1].pose;
     AddMage(scenario, 19, MagicSchool::Wolf, 0.f);
 
-    auto built = CreateWorld(scenario, 42);
+    // This shaman rolls one mana in the first cycle and five in the second.
+    auto built = CreateWorld(scenario, 10);
     REQUIRE(built);
     auto &world = built.value;
-    Advance(world, 20);
+    Advance(world, 19);
+    REQUIRE(AvailableMana(world, {19}) == 1);
+    CHECK(CastBy(world, {19}) == nullptr);
+
+    Advance(world, 1);
     const auto *cast = CastBy(world, {19});
     REQUIRE(cast);
     REQUIRE(cast->spell == SpellKind::BookWolfBlizzard);
-    CHECK(AvailableMana(world, {19}) == 4);
+    CHECK(cast->automatic);
+    CHECK(cast->due_tick > world.tick);
+    constexpr int expected_mana = 5 - 2; // The new pool pays for the blizzard.
+    CHECK(AvailableMana(world, {19}) == expected_mana);
     Advance(world, 1);
-    CHECK(AvailableMana(world, {19}) == 4);
+    CHECK(AvailableMana(world, {19}) == expected_mana);
 }
 
 TEST_CASE("combat.magic_ai_blizzard_targets_live_defenders_away_from_the_gate_formation_anchor") {
