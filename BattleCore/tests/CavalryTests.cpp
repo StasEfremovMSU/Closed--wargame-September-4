@@ -621,11 +621,16 @@ TEST_CASE("combat.priority_only_cavalry_attacks_without_follow_through_keep_purs
     attack.type = OrderType::Attack;
     attack.priority = PlayerOrderPriority;
     attack.point = scenario.regiments.back().pose.position;
+    bool runs_out = false;
     SUBCASE("a mounted bow skirmisher attacking a named enemy") {
         attack.target_regiment = {2};
         rider.ranged_weapon = RangedWeapon::Bow;
         rider.ranged_attack = WeaponSpec{2.f, 24.f, 14, 0, 40.f, 1.f};
         rider.ammunition = 20;
+        SUBCASE("with arrows remaining") {}
+        SUBCASE("after spending the last arrow during the pursuit cooldown") {
+            runs_out = true;
+        }
     }
     SUBCASE("a melee rider attacking without a named enemy") {}
 
@@ -642,5 +647,12 @@ TEST_CASE("combat.priority_only_cavalry_attacks_without_follow_through_keep_purs
     foot.panic = true;
 
     UpdateFieldPosture(world);
-    CHECK(riders.pursuit_target == foot.id);
+    REQUIRE(riders.pursuit_target == foot.id);
+    if (runs_out) {
+        REQUIRE(world.tick + 1 < riders.pursuit_check_tick);
+        ++world.tick;
+        world.units.front().ammunition_remaining = 0;
+        UpdateFieldPosture(world);
+        CHECK(riders.pursuit_target == foot.id);
+    }
 }

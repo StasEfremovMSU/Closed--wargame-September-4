@@ -142,12 +142,20 @@ void UpdatePursuit(World &world, RegimentState &regiment) {
 
 bool UsesOrderedHorseFollowThrough(const World &world, const RegimentState &regiment) {
     const auto &order = regiment.order;
-    return order && order->status == OrderStatus::Active &&
-           (order->player_direct || order->priority >= PlayerOrderPriority) &&
-           (order->target_regiment || order->target_unit) &&
-           (order->type == OrderType::Attack || order->type == OrderType::MeleeAssault) &&
-           !regiment.units.empty() && IsHorseCavalry(*FindUnit(world, regiment.units.front())) &&
-           (order->type == OrderType::MeleeAssault || !UsesMountedBowSkirmish(world, regiment));
+    if (!order || order->status != OrderStatus::Active ||
+        (!order->player_direct && order->priority < PlayerOrderPriority) ||
+        (!order->target_regiment && !order->target_unit) ||
+        (order->type != OrderType::Attack && order->type != OrderType::MeleeAssault) ||
+        regiment.units.empty())
+        return false;
+    const auto &lead = *FindUnit(world, regiment.units.front());
+    // Spending ammunition can change movement tactics, but it does not
+    // transfer the skirmishers' discipline cooldown to the order.
+    return IsHorseCavalry(lead) &&
+           (order->type == OrderType::MeleeAssault || lead.cavalry != CavalryClass::Light ||
+            std::ranges::count_if(regiment.units, [&](UnitId id) {
+                return IsMountedArchery(*FindUnit(world, id));
+            }) <= std::ssize(regiment.units) / 2);
 }
 
 bool DisciplineTest(const World &world, const RegimentState &regiment, float probability,
