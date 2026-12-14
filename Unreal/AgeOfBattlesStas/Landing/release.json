@@ -3,17 +3,17 @@
   "product": "Age of Battles",
   "channel": "alpha",
   "available": true,
-  "version": "2026.12.10.1",
-  "publishedAt": "2026-12-10",
+  "version": "2026.12.14.1",
+  "publishedAt": "2026-12-14",
   "source": {
-    "commit_sha": "d68411947618ac2c66749a5114adcd0682551a37"
+    "commit_sha": "8d1888b3d7f493b6a47fd1bcf9908823b09d513e"
   },
   "platforms": {
     "windows-x64": {
-      "fileName": "AgeOfBattles-Windows-x64-Setup-2026.12.10.1.exe",
-      "size": 617809254,
-      "sha256": "e9a7117ddfc2a95102c9c0be22c3567b412320b999229bdd7c47a087c15cffda",
-      "url": "https://wargamesrealms.ru/ageofbattles/AgeOfBattles-Windows-x64-Setup-2026.12.10.1.exe"
+      "fileName": "AgeOfBattles-Windows-x64-Setup-2026.12.14.1.exe",
+      "size": 582900009,
+      "sha256": "d8fb9a2eb2a1000c75e46b9b2fc9379949f2a54744a215c9335e5dcda41d74b1",
+      "url": "https://wargamesrealms.ru/ageofbattles/AgeOfBattles-Windows-x64-Setup-2026.12.14.1.exe"
     }
   }
 }
