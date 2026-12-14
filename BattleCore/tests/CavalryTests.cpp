@@ -769,3 +769,66 @@ TEST_CASE("combat.resetting_decisions_does_not_renew_a_priority_attack_on_a_rout
     CHECK(riders.decision_until == deadline);
     CHECK(riders.ai_action == OrderType::HoldLine);
 }
+
+TEST_CASE("combat.casualties_changing_the_mounted_bow_majority_do_not_renew_follow_through") {
+    auto scenario = test::Duel(4);
+    scenario.rules.regiment_tactics = true;
+    for (auto &unit : scenario.units) {
+        if (unit.regiment != scenario.regiments.front().id)
+            continue;
+        unit.troop = UnitTroop::Mounted;
+        unit.cavalry = CavalryClass::Light;
+        if (unit.id == UnitId{1} || unit.id == UnitId{2}) {
+            unit.ranged_weapon = RangedWeapon::Bow;
+            unit.ranged_attack = WeaponSpec{2.f, 24.f, 14, 0, 40.f, 1.f};
+            unit.ammunition = 20;
+        }
+    }
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    auto &foot = world.regiments.back();
+    const FlatNavigationService nav;
+    world.tick = 100;
+    Order attack;
+    attack.recipient = riders.id;
+    attack.target_regiment = foot.id;
+    attack.type = OrderType::Attack;
+    attack.point = foot.pose.position;
+    attack.player_direct = true;
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    UpdateOfficers(world, nav);
+    REQUIRE_FALSE(UsesMountedBowSkirmish(world, riders));
+    riders.melee_engaged = true;
+    riders.melee_opponent = foot.id;
+    foot.panic = true;
+    world.tick += 10;
+    UpdateFieldPosture(world);
+    UpdateOfficers(world, nav);
+    REQUIRE(riders.ai_action == OrderType::Attack);
+    const auto deadline = riders.decision_until;
+    REQUIRE(deadline == world.tick + 80);
+
+    const auto lose_rider = [&](UnitId id) {
+        auto &victim = *FindUnit(world, id);
+        auto &source = *FindUnit(world, foot.units.front());
+        source.pose.position = victim.pose.position + Vec3{1.f, 0.f, 0.f};
+        world.attacks.push_back({{world.next_event_id++}, source.id, id, world.tick + 1,
+                                 victim.health, true, 1.5f, false, false});
+        CommitCombatEvents(world, {});
+        REQUIRE_FALSE(victim.alive);
+        UpdateFieldPosture(world);
+        UpdateOfficers(world, nav);
+    };
+    world.tick += 20;
+    lose_rider({4}); // Two archers among three survivors.
+    REQUIRE(UsesMountedBowSkirmish(world, riders));
+    CHECK(riders.decision_until == deadline);
+    world.tick = deadline + 1;
+    lose_rider({2}); // One archer among two survivors.
+    REQUIRE_FALSE(UsesMountedBowSkirmish(world, riders));
+    REQUIRE((riders.order && riders.order->status == OrderStatus::Active));
+    CHECK(riders.decision_until == deadline);
+    CHECK(riders.ai_action == OrderType::HoldLine);
+}
