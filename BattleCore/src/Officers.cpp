@@ -1134,24 +1134,36 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         }
         const auto *ordered_enemy = w.scenario.rules.regiment_tactics && d.target && !r.pursuit_target &&
             (d.action == OrderType::Attack || d.action == OrderType::MeleeAssault) ? FindRegiment(w, d.target) : nullptr;
+        const bool bounded_attack = w.scenario.rules.regiment_tactics && !r.panic && resolved.target_regiment &&
+                                    IsOrderedHorseAttack(w, r) &&
+                                    (resolved.type == OrderType::MeleeAssault || !UsesMountedBowSkirmish(w, r));
         if (ordered_enemy && ordered_enemy->panic) {
-            constexpr Tick MountedFollowThroughTicks = 120; // Six seconds after the lines separate.
+            constexpr Tick MountedFollowThroughTicks = 80; // Four seconds of observed flight.
+            const bool observed_target = bounded_attack && resolved.target_regiment == d.target &&
+                std::ranges::find(p.enemies, d.target, &Contact::id) != p.enemies.end();
+            // This order owns the timer until replacement. Contact can open or
+            // close without renewing it. Autonomous pursuit has its own cooldown.
+            if (observed_target && !r.pursuit_check_tick)
+                r.pursuit_check_tick = std::min(w.tick, UINT64_MAX - MountedFollowThroughTicks) +
+                                       MountedFollowThroughTicks;
             const bool recent_contact = r.melee_engaged || (r.contact_end_tick &&
                 w.tick - std::min(w.tick, r.contact_end_tick) <= MountedFollowThroughTicks);
-            // The delivered attack can follow its observed target as it retreats. Preserve
-            // regular melee damage and let the retreating regiment rally under the normal rules.
-            const bool follow_through = player_order && resolved.type == d.action &&
-                resolved.target_regiment == d.target && r.melee_opponent == d.target && recent_contact &&
-                !r.disordered && std::ranges::find(p.enemies, d.target, &Contact::id) != p.enemies.end() &&
-                IsHorseCavalry(*FindUnit(w, r.units.front())) && !ordered_enemy->units.empty() &&
-                (d.action == OrderType::MeleeAssault || !UsesMountedBowSkirmish(w, r)) &&
+            const bool follow_through = observed_target && w.tick < r.pursuit_check_tick &&
+                r.melee_opponent == d.target && recent_contact && !r.disordered &&
                 std::ranges::none_of(ordered_enemy->units, [&](UnitId id) {
                     return IsElephant(FindUnit(w, id)->platform);
                 });
             if (!follow_through) {
                 d.action = OrderType::HoldLine;
+                if (observed_target)
+                    d.target = {};
                 d.reason = "hold the line as the enemy breaks";
             }
+        }
+        if (bounded_attack && r.pursuit_check_tick && d.action == OrderType::Hold) {
+            d.action = OrderType::HoldLine;
+            d.target = {};
+            d.reason = "hold the line after losing sight of the fleeing enemy";
         }
         const bool approach_report = active && IsAttacking(resolved.type) &&
                                      resolved.player_direct && !r.panic &&
@@ -1518,6 +1530,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             } else {
                 r.decision_tick = w.tick + 10;
             }
+            if (bounded_attack && w.tick < r.pursuit_check_tick)
+                r.decision_tick = std::min(r.decision_tick, r.pursuit_check_tick);
         }
     }
 }

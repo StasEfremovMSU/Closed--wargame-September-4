@@ -486,3 +486,127 @@ TEST_CASE("combat.a_direct_mounted_attack_catches_its_routing_target") {
         CHECK_FALSE(world.units[1].alive);
     }
 }
+
+TEST_CASE("combat.a_mounted_attack_limits_follow_through_from_observed_flight") {
+    auto scenario = MountedDuel(CavalryClass::Heavy);
+    scenario.rules.adaptive_battle = scenario.rules.sustained_melee = true;
+    scenario.regiments[0].pose.position.x = 7.f;
+    scenario.units[0].pose = scenario.regiments[0].pose;
+    scenario.regiments[1].speed = 2.f;
+    scenario.regiments[1].rally_point = {40.f, 0.f, 0.f};
+    scenario.units[1].health = 10000.f;
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    auto &foot = world.regiments.back();
+    const FlatNavigationService nav;
+    Order attack;
+    attack.recipient = riders.id;
+    attack.type = OrderType::Attack;
+    attack.target_regiment = foot.id;
+    attack.point = foot.pose.position;
+    attack.player_direct = true;
+    bool routing = true;
+    bool deliberate_pursuit = false;
+    bool replacement_hold = false;
+    SUBCASE("a direct attack expires during pursuit") {}
+    SUBCASE("a priority-only attack also expires during pursuit") {
+        attack.player_direct = false;
+        attack.priority = PlayerOrderPriority;
+    }
+    SUBCASE("a dispatched melee assault has the same short follow-through") {
+        attack.type = OrderType::MeleeAssault;
+    }
+    SUBCASE("a new pursue order authorizes continued pursuit") { deliberate_pursuit = true; }
+    SUBCASE("a new hold order immediately arrests pursuit") { replacement_hold = true; }
+    SUBCASE("an active enemy can still be attacked after the same time") { routing = false; }
+
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    Order stand;
+    stand.recipient = foot.id;
+    stand.type = OrderType::HoldLine;
+    REQUIRE(SubmitOrder(world, stand) == Status::Ok);
+    for (int i = 0; i < 80 && !riders.melee_engaged; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(riders.melee_engaged);
+    REQUIRE_FALSE(foot.panic);
+    foot.panic = routing;
+    foot.cannot_rally = routing;
+    if (routing) {
+        foot.pose.yaw = 0.f;
+        world.units.back().pose.yaw = 0.f;
+    }
+
+    const float contact_x = riders.pose.position.x;
+    bool early_hit = false;
+    for (int i = 0; i < 45; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        early_hit |= std::ranges::any_of(world.events, [](const BattleEvent &event) {
+            return event.kind == EventKind::Hit && event.source == UnitId{1} && event.target == UnitId{2};
+        });
+    }
+    CHECK(early_hit);
+    if (routing)
+        CHECK(riders.pose.position.x > contact_x);
+
+    if (deliberate_pursuit) {
+        attack.type = OrderType::Pursue;
+        REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    }
+    if (replacement_hold) {
+        stand.recipient = riders.id;
+        stand.point = riders.pose.position;
+        stand.player_direct = true;
+        REQUIRE(SubmitOrder(world, stand) == Status::Ok);
+    }
+    const float replacement_x = riders.pose.position.x;
+    bool pursuit_hit = false;
+    for (int i = 0; i < 65; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        if (deliberate_pursuit)
+            pursuit_hit |= std::ranges::any_of(world.events, [](const BattleEvent &event) {
+                return event.kind == EventKind::Hit && event.source == UnitId{1} &&
+                       event.target == UnitId{2} && event.reason.starts_with("pursuit");
+            });
+    }
+    if (replacement_hold) {
+        CHECK(riders.ai_action == OrderType::HoldLine);
+        CHECK(riders.pose.position.x == doctest::Approx(replacement_x));
+        return;
+    }
+    if (deliberate_pursuit) {
+        CHECK(pursuit_hit);
+        CHECK(riders.pose.position.x > replacement_x + 1.f);
+        return;
+    }
+    if (!routing) {
+        CHECK(riders.ai_action == OrderType::Attack);
+        CHECK(riders.melee_engaged);
+        return;
+    }
+    REQUIRE(foot.panic);
+    CHECK(riders.ai_action == OrderType::HoldLine);
+    const float halted_x = riders.pose.position.x;
+    for (int i = 0; i < 25; ++i)
+        REQUIRE(Step(world, {}, {}, nav));
+    CHECK_FALSE(riders.melee_engaged);
+    CHECK(riders.pose.position.x == doctest::Approx(halted_x));
+
+    // Put the fleeing file within melee reach again without issuing a new attack.
+    foot.pose.position = world.units.front().pose.position + Vec3{.9f, 0.f, 0.f};
+    world.units.back().pose.position = foot.pose.position;
+    world.units.back().slot.position = foot.pose.position;
+    foot.route.clear();
+    foot.waypoint = 0;
+    bool recontact = false;
+    bool resumed_attack = false;
+    for (int i = 0; i < 25; ++i) {
+        REQUIRE(Step(world, {}, {}, nav));
+        recontact |= riders.melee_engaged;
+        resumed_attack |= IsAttacking(riders.ai_action);
+    }
+    CHECK(recontact);
+    CHECK_FALSE(resumed_attack);
+    CHECK(riders.pose.position.x == doctest::Approx(halted_x));
+}

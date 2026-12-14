@@ -101,7 +101,7 @@ void UpdatePursuit(World &world, RegimentState &regiment) {
         (order->status == OrderStatus::Active || (order->status == OrderStatus::Completed &&
             (order->type == OrderType::MoveTo || order->type == OrderType::FallBack)));
     if (regiment.units.empty() || regiment.panic || regiment.disordered ||
-        (player_assignment && !authorized) ||
+        (player_assignment && !authorized) || IsOrderedHorseAttack(world, regiment) ||
         (!authorized && (IsFireDesignation(regiment.fire_directive.mode) ||
                          (!IsAttacking(regiment.ai_action) && !regiment.pursuit_target)))) {
         regiment.pursuit_target = {};
@@ -139,6 +139,14 @@ void UpdatePursuit(World &world, RegimentState &regiment) {
     regiment.pursuit_check_tick = world.tick + PursuitCheckTicks;
 }
 } // namespace
+
+bool IsOrderedHorseAttack(const World &world, const RegimentState &regiment) {
+    const auto &order = regiment.order;
+    return order && order->status == OrderStatus::Active &&
+           (order->player_direct || order->priority >= PlayerOrderPriority) &&
+           (order->type == OrderType::Attack || order->type == OrderType::MeleeAssault) &&
+           !regiment.units.empty() && IsHorseCavalry(*FindUnit(world, regiment.units.front()));
+}
 
 bool DisciplineTest(const World &world, const RegimentState &regiment, float probability,
                     uint64_t salt) {
