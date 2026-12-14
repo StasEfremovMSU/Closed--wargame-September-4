@@ -654,5 +654,53 @@ TEST_CASE("combat.priority_only_cavalry_attacks_without_follow_through_keep_purs
         world.units.front().ammunition_remaining = 0;
         UpdateFieldPosture(world);
         CHECK(riders.pursuit_target == foot.id);
+        foot.panic = false;
+        UpdateFieldPosture(world);
+        REQUIRE_FALSE(riders.pursuit_target);
+        foot.panic = true;
+        UpdateFieldPosture(world);
+        REQUIRE_FALSE(riders.pursuit_target);
+        UpdateOfficers(world, FlatNavigationService{});
+        CHECK(riders.ai_action == OrderType::HoldLine);
     }
+}
+
+TEST_CASE("combat.a_fresh_mounted_bow_attack_without_arrows_can_follow_through_in_melee") {
+    auto scenario = MountedDuel(CavalryClass::Light);
+    auto &rider = scenario.units.front();
+    rider.ranged_weapon = RangedWeapon::Bow;
+    rider.ranged_attack = WeaponSpec{2.f, 24.f, 14, 0, 40.f, 1.f};
+    rider.ammunition = 20;
+    auto created = CreateWorld(scenario, 7);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &riders = world.regiments.front();
+    auto &foot = world.regiments.back();
+    world.units.front().ammunition_remaining = 0;
+    world.tick = 100;
+    Order attack;
+    attack.recipient = riders.id;
+    attack.target_regiment = foot.id;
+    attack.type = OrderType::Attack;
+    attack.point = foot.pose.position;
+    SUBCASE("priority-only order") { attack.priority = PlayerOrderPriority; }
+    SUBCASE("direct order") { attack.player_direct = true; }
+    REQUIRE(SubmitOrder(world, attack) == Status::Ok);
+    const FlatNavigationService nav;
+    UpdateOfficers(world, nav);
+    REQUIRE(riders.ai_action == OrderType::Attack);
+    riders.melee_engaged = true;
+    riders.melee_opponent = foot.id;
+    foot.panic = true;
+    world.tick += 10;
+
+    UpdateFieldPosture(world);
+    UpdateOfficers(world, nav);
+    CHECK_FALSE(riders.pursuit_target);
+    CHECK(riders.ai_action == OrderType::Attack);
+    world.tick += 80; // The same contact does not renew the four-second window.
+    UpdateFieldPosture(world);
+    UpdateOfficers(world, nav);
+    CHECK_FALSE(riders.pursuit_target);
+    CHECK(riders.ai_action == OrderType::HoldLine);
 }

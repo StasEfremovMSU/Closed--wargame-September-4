@@ -140,22 +140,23 @@ void UpdatePursuit(World &world, RegimentState &regiment) {
 }
 } // namespace
 
-bool UsesOrderedHorseFollowThrough(const World &world, const RegimentState &regiment) {
+bool IsTargetedPlayerHorseAttack(const World &world, const RegimentState &regiment) {
     const auto &order = regiment.order;
-    if (!order || order->status != OrderStatus::Active ||
-        (!order->player_direct && order->priority < PlayerOrderPriority) ||
-        (!order->target_regiment && !order->target_unit) ||
-        (order->type != OrderType::Attack && order->type != OrderType::MeleeAssault) ||
-        regiment.units.empty())
+    return order && order->status == OrderStatus::Active &&
+           (order->player_direct || order->priority >= PlayerOrderPriority) &&
+           (order->target_regiment || order->target_unit) &&
+           (order->type == OrderType::Attack || order->type == OrderType::MeleeAssault) &&
+           !regiment.units.empty() && IsHorseCavalry(*FindUnit(world, regiment.units.front()));
+}
+
+bool UsesOrderedHorseFollowThrough(const World &world, const RegimentState &regiment) {
+    if (!IsTargetedPlayerHorseAttack(world, regiment))
         return false;
-    const auto &lead = *FindUnit(world, regiment.units.front());
-    // Spending ammunition can change movement tactics, but it does not
-    // transfer the skirmishers' discipline cooldown to the order.
-    return IsHorseCavalry(lead) &&
-           (order->type == OrderType::MeleeAssault || lead.cavalry != CavalryClass::Light ||
-            std::ranges::count_if(regiment.units, [&](UnitId id) {
-                return IsMountedArchery(*FindUnit(world, id));
-            }) <= std::ssize(regiment.units) / 2);
+    // A priority-only skirmisher that has already made a discipline check
+    // stays under that rule until it receives another order.
+    const auto &order = *regiment.order;
+    return order.type == OrderType::MeleeAssault ||
+           ((order.player_direct || !regiment.pursuit_check_tick) && !UsesMountedBowSkirmish(world, regiment));
 }
 
 bool DisciplineTest(const World &world, const RegimentState &regiment, float probability,

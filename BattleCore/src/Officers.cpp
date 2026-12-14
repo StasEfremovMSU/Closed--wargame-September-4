@@ -694,7 +694,10 @@ void ApplyDecision(World &w, OfficerId officer, const Decision &d) {
         (!d.keep_route && r->route != d.path.waypoints);
     r->ai_action = d.action;
     r->ai_target = d.target;
-    r->decision_until = w.tick + 20;
+    // Active ordered horse attacks use this otherwise autonomous decision lock
+    // for their follow-through deadline.
+    if (!w.scenario.rules.regiment_tactics || !IsTargetedPlayerHorseAttack(w, *r))
+        r->decision_until = w.tick + 20;
     if (IsHolding(d.action)) {
         if (d.keep_route)
             return;
@@ -895,6 +898,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             }
         }
         if (r.order && r.order->expiry_tick && r.order->expiry_tick <= w.tick) {
+            if (w.scenario.rules.regiment_tactics && IsTargetedPlayerHorseAttack(w, r))
+                r.decision_until = 0;
             r.order->status = OrderStatus::Cancelled;
             r.route.clear();
             r.waypoint = 0;
@@ -1140,14 +1145,14 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             constexpr Tick MountedFollowThroughTicks = 80; // Four seconds of observed flight.
             const bool observed_target = bounded_attack && resolved.target_regiment == d.target &&
                 std::ranges::find(p.enemies, d.target, &Contact::id) != p.enemies.end();
-            // This order owns the timer until replacement. Contact can open or
-            // close without renewing it. Autonomous pursuit has its own cooldown.
-            if (observed_target && !r.pursuit_check_tick)
-                r.pursuit_check_tick = std::min(w.tick, UINT64_MAX - MountedFollowThroughTicks) +
-                                       MountedFollowThroughTicks;
+            // Contact can open or close without renewing the deadline. The
+            // separate discipline cooldown remains with FieldCombat.
+            if (observed_target && !r.decision_until)
+                r.decision_until = std::min(w.tick, UINT64_MAX - MountedFollowThroughTicks) +
+                                   MountedFollowThroughTicks;
             const bool recent_contact = r.melee_engaged || (r.contact_end_tick &&
                 w.tick - std::min(w.tick, r.contact_end_tick) <= MountedFollowThroughTicks);
-            const bool follow_through = observed_target && w.tick < r.pursuit_check_tick &&
+            const bool follow_through = observed_target && w.tick < r.decision_until &&
                 r.melee_opponent == d.target && recent_contact && !r.disordered &&
                 std::ranges::none_of(ordered_enemy->units, [&](UnitId id) {
                     return IsElephant(FindUnit(w, id)->platform);
@@ -1159,7 +1164,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 d.reason = "hold the line as the enemy breaks";
             }
         }
-        if (bounded_attack && r.pursuit_check_tick && d.action == OrderType::Hold) {
+        if (bounded_attack && r.decision_until && d.action == OrderType::Hold) {
             d.action = OrderType::HoldLine;
             d.target = {};
             d.reason = "hold the line after losing sight of the fleeing enemy";
@@ -1529,8 +1534,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             } else {
                 r.decision_tick = w.tick + 10;
             }
-            if (bounded_attack && w.tick < r.pursuit_check_tick)
-                r.decision_tick = std::min(r.decision_tick, r.pursuit_check_tick);
+            if (bounded_attack && w.tick < r.decision_until)
+                r.decision_tick = std::min(r.decision_tick, r.decision_until);
         }
     }
 }
