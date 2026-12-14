@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#141b1d">
-  <meta name="description" content="Эпоха битв — тактическая игра об исторических сражениях. Тестовая сборка для Windows.">
+  <meta name="description" content="Эпоха битв — тактическая игра об исторических и фэнтезийных сражениях. Тестовая сборка для Windows.">
   <title>Эпоха битв — сборка для Windows</title>
-  <link rel="stylesheet" href="site.css?v=waterloo">
+  <link rel="stylesheet" href="site.css?v=announcements-1">
 </head>
 <body>
   <main>
@@ -14,7 +14,7 @@
       <img class="hero-art" src="battlefront.webp" alt="" fetchpriority="high">
       <div class="wrap hero-content">
         <h1 id="title">Эпоха битв</h1>
-        <p class="intro">Исторические сражения в реальном времени. Управляйте полками с обзорной камеры или возглавьте один из них, играя за офицера.</p>
+        <p class="intro">Исторические и фэнтезийные сражения в реальном времени. Управляйте полками с обзорной камеры или возглавьте один из них, играя за офицера.</p>
         <a class="download" href="{{DOWNLOAD_PATH}}" download>
           <span>Скачать установщик для Windows</span>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -24,6 +24,66 @@
         <p class="release">Версия {{RELEASE_VERSION}} · Windows x64 · {{SIZE_MB}} МБ</p>
       </div>
     </section>
+    <div class="wrap announcements" id="announcements">
+      <section class="notice notice-magic" aria-labelledby="magic-mode">
+        <header class="notice-header">
+          <p class="notice-kicker">Новый режим</p>
+          <h2 id="magic-mode">Магическое Средневековье</h2>
+          <svg class="notice-emblem" viewBox="0 0 124 124" width="124" height="124" aria-hidden="true" focusable="false">
+            <path d="M62 4 113 20v38c0 28-17 49-51 62C28 107 11 86 11 58V20Z"
+                  fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-opacity=".62"/>
+            <path d="M62 10 107 25v33c0 25-15 44-45 56-30-12-45-31-45-56V25Z"
+                  fill="none" stroke="currentColor" stroke-opacity=".28"/>
+            <path d="M45 73C31 66 27 51 24 40c9 4 15 9 20 18 2-4 3-9 2-14 8 7 11 16 15 25Z"
+                  fill="currentColor" opacity=".48"/>
+            <path d="M49 73C34 74 31 63 33 53c1-10 0-19-4-29
+                     9 4 18 10 23 22 3-6 4-13 3-20 12 11 17 25 14 36
+                     7-5 12-10 14-17l-5-7 7 2 2-8 6 8 9 3-2 5-10-1
+                     10 5-5 3-6-4c-1 6-4 11-11 16l7 4 7-4 6 3-6 1-3 5
+                     -6-2-9-3c-1 4-1 8 1 11l9 5-1 6-7 1 3-4-9-2-7-10
+                     c-6 5-12 6-20 5-8-1-12 3-9 8 4 6 15 5 23 2l-5 6
+                     10-1-8 7-4-5c-10 4-21 2-24-5-5-10 3-19 18-21Z"
+                  fill="currentColor"/>
+            <path d="M40 43c4 10 7 21 15 25m5-26c4 10 4 17 0 24m29-23 4 1"
+                  fill="none" stroke="var(--notice-ground)" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </header>
+        <p class="notice-copy">Режим вдохновлён настольной игрой «Кольцо власти» компании «Звезда». Возглавьте одну из четырёх армий, поднимите в небо дракона и обрушьте на врага метель или стену огня.</p>
+        <div class="notice-links">
+          <a class="notice-action" href="#eastern-daykan">Смотреть штурм Восточного Дайкана</a>
+        </div>
+      </section>
+      <section class="notice notice-account" aria-labelledby="shared-account">
+        <header class="notice-header">
+          <p class="notice-kicker">Wargames Realms</p>
+          <h2 id="shared-account">Единый аккаунт</h2>
+          <svg class="notice-emblem" viewBox="0 0 124 124" width="124" height="124" aria-hidden="true" focusable="false">
+            <path d="M62 4 103 21 120 62 103 103 62 120 21 103 4 62 21 21Z"
+                  fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-opacity=".62"/>
+            <path d="M62 10 99 25 114 62 99 99 62 114 25 99 10 62 25 25Z"
+                  fill="none" stroke="currentColor" stroke-opacity=".28"/>
+            <g transform="rotate(42 62 62)">
+              <path d="M57 55h10v22h9v7h-5v5h5v7h-9v5l-5 5-5-5Z"
+                    fill="currentColor"/>
+              <path d="M62 64v35" fill="none" stroke="var(--notice-ground)" stroke-opacity=".65"
+                    stroke-width="1.4" stroke-linecap="round"/>
+              <path d="M56 19 62 13 68 19a20 20 0 0 1 13 13l6 6-6 6a20 20 0 0 1-13 13l-6 6-6-6a20 20 0 0 1-13-13l-6-6 6-6a20 20 0 0 1 13-13Z
+                       M62 25a13 13 0 1 0 0 26 13 13 0 0 0 0-26Z"
+                    fill="currentColor" fill-rule="evenodd"/>
+              <path d="M62 28q2 8 10 10-8 2-10 10-2-8-10-10 8-2 10-10Z" fill="currentColor"/>
+              <path d="M54 62h16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+            </g>
+            <path d="M38 31v10m-5-5h10m48 48v10m-5-5h10" fill="none" stroke="currentColor"
+                  stroke-opacity=".62" stroke-linecap="round"/>
+          </svg>
+        </header>
+        <p class="notice-copy">Теперь в «Эпоху битв» можно войти с тем же аккаунтом, что и на сайте Wargames Realms. Подпишитесь, чтобы получать доступ к новым интерфейсам и приложениям по мере их выхода.</p>
+        <div class="notice-links">
+          <a class="notice-action" href="https://wargamesrealms.ru/app/#/account/access">Подписки и коды доступа</a>
+          <a class="notice-secondary" href="https://wargamesrealms.ru/">На главную Wargames Realms</a>
+        </div>
+      </section>
+    </div>
     <div class="wrap field-notes">
       <section aria-labelledby="battles">
         <h2 id="battles">От Античности до Ватерлоо</h2>
@@ -38,7 +98,7 @@
         <ol>
           <li>Запустите скачанный установщик.</li>
           <li>Выберите папку и завершите установку. При необходимости установщик добавит Microsoft Visual C++.</li>
-          <li>Запустите игру и войдите в аккаунт WargamesRealms.</li>
+          <li>Запустите игру и войдите в аккаунт Wargames Realms.</li>
         </ol>
         <p>Установщик доступен без аккаунта. Для входа в игру можно <a href="https://wargamesrealms.ru/app/#/register" style="color: var(--gold)">создать аккаунт</a> или <a href="https://wargamesrealms.ru/reset-password" style="color: var(--gold)">сбросить пароль</a>.</p>
       </section>

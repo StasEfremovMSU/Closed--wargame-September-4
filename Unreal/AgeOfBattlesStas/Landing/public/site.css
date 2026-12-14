@@ -77,6 +77,149 @@ h1 {
 .download:active { background-color: #d6ab6f; }
 .download svg { flex: none; }
 .release { margin-top: .65rem; font-size: .89rem; color: var(--muted); }
+
+.announcements {
+  display: grid;
+  column-gap: clamp(1rem, 2vw, 1.5rem);
+  row-gap: 1rem;
+  padding-block-start: clamp(1.5rem, 4vw, 3rem);
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(1.1rem, 3vw, 2rem);
+  border: 1px solid var(--notice-rule);
+  border-block-start-color: var(--notice-edge);
+  border-radius: .25rem;
+  background:
+    radial-gradient(ellipse at 92% 0, var(--notice-light), transparent 68%),
+    var(--notice-ground);
+  box-shadow: inset 0 0 0 .25rem var(--notice-inset);
+  overflow-wrap: anywhere;
+}
+
+.notice-magic {
+  --notice-ground: #341620;
+  --notice-light: #72312d;
+  --notice-rule: #865443;
+  --notice-edge: #be8656;
+  --notice-inset: #ffe8ad0c;
+  --notice-accent: #ffd18b;
+  --notice-copy: #f1dfd5;
+}
+
+.notice-account {
+  --notice-ground: #102a36;
+  --notice-light: #17515a;
+  --notice-rule: #438087;
+  --notice-edge: #66b9ba;
+  --notice-inset: #bcfffb0c;
+  --notice-accent: #9af4ed;
+  --notice-copy: #dceeee;
+}
+
+.notice-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-areas: "kicker emblem" "title title";
+  align-items: center;
+  gap: .35rem 1rem;
+  margin-bottom: .85rem;
+}
+
+.notice-kicker {
+  grid-area: kicker;
+  color: var(--notice-accent);
+  font-size: .78rem;
+  font-weight: 700;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+
+.notice h2 {
+  grid-area: title;
+  margin: 0;
+  font-size: clamp(1.8rem, 3.1vw, 2.65rem);
+  line-height: 1.06;
+}
+
+.notice-emblem {
+  grid-area: emblem;
+  display: block;
+  width: clamp(3.75rem, 8.5vw, 7.25rem);
+  height: auto;
+  color: var(--notice-accent);
+}
+
+.notice-copy { max-width: 53ch; color: var(--notice-copy); }
+
+.notice-links {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  margin-top: auto;
+  padding-block-start: 1.2rem;
+}
+
+.notice-links a {
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding-block: .6rem;
+  font-size: .93rem;
+  font-weight: 650;
+  text-underline-offset: .22em;
+}
+
+.notice-links a:focus-visible { outline-color: var(--notice-accent); }
+
+.notice-action {
+  padding-inline: .85rem;
+  border: 1px solid var(--notice-accent);
+  border-radius: .2rem;
+  color: var(--notice-accent);
+  text-decoration: none;
+}
+
+.notice-account .notice-action {
+  background: var(--notice-accent);
+  color: var(--notice-ground);
+}
+
+.notice-action:hover, .notice-account .notice-action:hover {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--notice-ground);
+}
+
+.notice-secondary { color: var(--notice-accent); }
+.notice-secondary:hover { color: var(--ink); }
+
+@media (min-width: 50rem) {
+  .announcements {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 0;
+  }
+
+  .notice {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+
+  .notice-links { margin-top: 0; align-self: start; }
+}
+
+@media (min-width: 62rem) {
+  .notice-header {
+    grid-template-areas: "kicker emblem" "title emblem";
+    grid-template-rows: max-content 1fr;
+    align-items: start;
+  }
+}
+
 .field-notes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
