@@ -15,6 +15,7 @@
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
+#include "battle/OfficerOrders.h"
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -69,6 +70,12 @@ bool LoadWorld(FAutomationTestBase& Test, FGuid Id, FMissionPreset& Preset, batt
     World = std::move(Created.value);
     return true;
 }
+
+bool IsOrdinaryRegiment(const FMissionRosterEntry& Entry)
+{
+    return Entry.bEnabled && Entry.Platform == battle::BattlePlatform::None &&
+        !Entry.IsSoloFigure() && !Entry.IsTrollCompany();
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonCatalogTest, "RegimentBattle.Mergon.Catalog", Flags)
@@ -101,6 +108,31 @@ bool FRegimentMergonCatalogTest::RunTest(const FString&)
         for (const auto Id : {MissionDaykanId, MissionLargeThirdOutpostId})
             TestEqual(TEXT("Later chronicles still have one entry"),
                 int32(Algo::CountIf(*Menu, [&](const auto& Item) { return Item.Id == Id; })), 1);
+    }
+
+    const auto Common = RegimentMissionPresets::BuiltIns();
+    for (const auto* Menu : {&Common, &Game, &Editor})
+    {
+        const auto LastChapter = Menu->IndexOfByPredicate([](const auto& Item) { return Item.Id == BloodScorpion; });
+        TestEqual(TEXT("Eastern Daykan has one common, playable, and editor entry"),
+            int32(Algo::CountIf(*Menu, [](const auto& Item) { return Item.Id == MissionDaykanId; })), 1);
+        if (TestTrue(TEXT("The test siege is listed immediately after Mergon"),
+                LastChapter != INDEX_NONE && Menu->IsValidIndex(LastChapter + 1)))
+        {
+            const auto& Item = (*Menu)[LastChapter + 1];
+            TestTrue(TEXT("The next entry is visibly labelled as the Eastern Daykan test siege"),
+                Item.Id == MissionDaykanId && Item.Name.Contains(TEXT("Тестовая осада")) &&
+                Item.Name.Contains(TEXT("Восточного Дайкана")));
+        }
+    }
+    if (const auto* Item = Game.FindByPredicate([](const auto& Entry) { return Entry.Id == MissionDaykanId; }))
+    {
+        FMissionPreset Daykan;
+        FText Error;
+        TestTrue(TEXT("The visible siege opens the original Eastern Daykan scenario"),
+            RegimentGameModules::LoadPlayable(MagicalMedievalEraId, Directory, *Item, Daykan, Error) &&
+            Daykan.Id == MissionDaykanId && Daykan.HistoricalIdentity == MissionDaykanId && Daykan.IsReadOnly() &&
+            Daykan.Terrain == battle::MarchTerrain::EasternDaykan);
     }
 
     FMissionPreset Starter;
@@ -243,6 +275,108 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonArmyScaleTest, "RegimentBattle.Mergon.ArmyScale", Flags)
+
+bool FRegimentMergonArmyScaleTest::RunTest(const FString&)
+{
+    using battle::command::CommandNode;
+    using battle::command::Level;
+    constexpr int32 MinFighters = 16;
+    for (const auto Mission : {MissionFirstEncounterId, TimeCup, MissionLargeSoLeylId, MageCouncil, BloodScorpion})
+    {
+        FMissionPreset Preset;
+        battle::World World;
+        if (!LoadWorld(*this, Mission, Preset, World))
+            continue;
+        TestTrue(Preset.Name + TEXT(" begins directly on the authored battlefield"), Preset.bDirectDeployment);
+        TestEqual(Preset.Name + TEXT(" uses two complete roster blocks"), MissionRosterExtent(Preset.Roster), 24);
+        if (!TestTrue(Preset.Name + TEXT(" has an army hierarchy"), World.command_state.has_value()))
+            continue;
+        const auto& Nodes = World.command_state->hierarchy.nodes;
+        battle::RegimentId PlayerRecipient;
+        battle::UnitId Issuer;
+        for (int32 Team = 0; Team < 2; ++Team)
+        {
+            const FString Label = FString::Printf(TEXT("%s side %d"), *Preset.Name, Team);
+            TSet<int32> Roles;
+            TSet<uint64> Groups;
+            int32 Companies = 0;
+            int32 ExtendedCompanies = 0;
+            for (const auto& Regiment : World.regiments)
+            {
+                const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
+                if (Regiment.team != Team || Slot == INDEX_NONE || !IsOrdinaryRegiment(Preset.Roster[Slot]))
+                    continue;
+                const auto& Entry = Preset.Roster[Slot];
+                const FString Company = FString::Printf(TEXT("%s company %llu"), *Label, Regiment.id.value);
+                TestEqual(Company + TEXT(" has a distinct authored ID"), Regiment.id.value, uint64(Slot + 1));
+                const auto Fighters = std::ranges::count_if(Regiment.units, [&](const auto Member)
+                {
+                    const auto* Unit = battle::FindUnit(World, Member);
+                    return Unit && Unit->alive && Unit->regiment == Regiment.id &&
+                        battle::EffectiveMonsterKind(*Unit) == battle::MonsterKind::None;
+                });
+                TestTrue(Company + TEXT(" has substantial troops apart from its staff"),
+                    Fighters >= MinFighters + Entry.CommandStaffCount());
+                Companies += Fighters >= MinFighters + Entry.CommandStaffCount();
+                ExtendedCompanies += Slot >= 12;
+                Roles.Add(Entry.bCavalry ? 3 : Entry.Archers > Entry.Swords + Entry.Spearmen ? 2 :
+                    Entry.Spearmen > Entry.Swords ? 1 : 0);
+                const auto Leaf = std::ranges::find(Nodes, Regiment.id, &CommandNode::regiment);
+                if (!TestTrue(Company + TEXT(" receives its own command leaf"), Leaf != Nodes.end() &&
+                        Leaf->level == Level::Regiment && Leaf->team == Team && bool(Leaf->parent)))
+                    continue;
+                Groups.Add(Leaf->parent.value);
+                if (Team == 0 && Slot >= 12 && !Issuer)
+                {
+                    const auto Officer = std::ranges::find(World.officers, Leaf->commander, &battle::OfficerSpec::id);
+                    if (Officer != World.officers.end())
+                    {
+                        PlayerRecipient = Regiment.id;
+                        Issuer = Officer->unit;
+                    }
+                }
+            }
+            TestTrue(Label + TEXT(" fields 10–12 full regiments plus specials"), Companies >= 10 && Companies <= 12);
+            TestTrue(Label + TEXT(" fields at least four second-block regiments"), ExtendedCompanies >= 4);
+            TestTrue(Label + TEXT(" fields complementary troop roles in three command groups"),
+                Roles.Num() >= 3 && Groups.Num() == 3);
+            bool bHasIndividual = false;
+            for (int32 Slot = 0; Slot < MissionIndividualSlots; ++Slot)
+            {
+                const auto& Special = Preset.Individuals[Team][Slot];
+                if (Special.Kind == EMissionIndividualKind::None)
+                    continue;
+                const auto* Unit = battle::FindUnit(World, MissionIndividualId(Team, Slot));
+                const bool bDeployed = Unit && Unit->alive && !Unit->regiment && Unit->independent_team == Team;
+                TestTrue(Label + TEXT(" deploys its individual alongside the line troops"), bDeployed);
+                bHasIndividual |= bDeployed;
+            }
+            TestTrue(Label + TEXT(" has an additional independent character"), bHasIndividual);
+        }
+
+        if (!TestTrue(Preset.Name + TEXT(" has a controllable officer in the second block"), bool(Issuer)))
+            continue;
+        FRegimentMissionProgress Progress(Preset, World);
+        const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        if (!TestTrue(Preset.Name + TEXT(" can select that regiment's officer"),
+                battle::AcquireControl(World, Issuer) == battle::Status::Ok))
+            continue;
+        constexpr auto Hold = battle::OfficerOrderAction::HoldFormation;
+        const battle::CommandEnvelope Signal{World.tick, 1, {.kind = battle::CommandKind::OfficerOrder,
+            .regiment = PlayerRecipient, .unit = Issuer, .officer_order = Hold}};
+        if (TestTrue(Preset.Name + TEXT(" accepts a tactical tick for the expanded roster"),
+                bool(battle::Step(World, {&Signal, 1}, {}, Navigation))))
+        {
+            TestTrue(Preset.Name + TEXT(" routes a voice order to the selected high-ID regiment"),
+                battle::FindRegiment(World, PlayerRecipient)->officer_order.action == Hold);
+            Progress.Update(World);
+            TestTrue(Preset.Name + TEXT(" stays playable after the opening tick"), World.outcome == battle::BattleOutcome::Running);
+        }
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonAmbushTest, "RegimentBattle.Mergon.Ambush", Flags)
 
 bool FRegimentMergonAmbushTest::RunTest(const FString&)
@@ -265,6 +399,16 @@ bool FRegimentMergonAmbushTest::RunTest(const FString&)
             TestTrue(TEXT("A hidden regiment has no targetable soldiers"), Regiment.units.empty());
         }
     TestTrue(TEXT("At least two separate flanking companies are hidden"), Hidden.Num() >= 2);
+    TSet<int32> ConcealedGroups;
+    int32 ExtendedArrivals = 0;
+    for (const auto Id : Hidden)
+    {
+        const int32 Slot = MissionAuthoredRegimentSlot(Id);
+        ConcealedGroups.Add(MissionGroup(Slot, Preset.Roster[Slot]));
+        ExtendedArrivals += Slot >= 12;
+    }
+    TestEqual(TEXT("The concealed ambush attacks from three directions"), ConcealedGroups.Num(), 3);
+    TestTrue(TEXT("The ambush releases second-block regiments"), ExtendedArrivals >= 3);
     if (Hidden.IsEmpty())
         return false;
     FText AuthoringError;
@@ -389,12 +533,21 @@ bool FRegimentMergonFordWavesTest::RunTest(const FString&)
     if (!LoadWorld(*this, MissionLargeSoLeylId, Preset, World))
         return false;
     TMap<int32, TArray<battle::RegimentId>> Waves;
+    TMap<int32, int32> OrdinaryCompanies;
     for (const auto& Regiment : World.regiments)
     {
         const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
         if (Regiment.team == 1 && Slot != INDEX_NONE)
+        {
             Waves.FindOrAdd(Preset.Roster[Slot].ArrivalSeconds).Add(Regiment.id);
+            if (IsOrdinaryRegiment(Preset.Roster[Slot]))
+                ++OrdinaryCompanies.FindOrAdd(Preset.Roster[Slot].ArrivalSeconds);
+        }
     }
+    TestEqual(TEXT("Exactly three Legion waves participate"), Waves.Num(), 3);
+    for (const int32 Delay : {0, 55, 110})
+        TestEqual(FString::Printf(TEXT("The %d-second wave fields four full regiments"), Delay),
+            OrdinaryCompanies.FindRef(Delay), 4);
     TestTrue(TEXT("The undead attack with an opening line and at least two separate later waves"),
         Waves.Contains(0) && Waves.Num() >= 3);
     if (!Waves.Contains(0) || Waves.Num() < 3)
