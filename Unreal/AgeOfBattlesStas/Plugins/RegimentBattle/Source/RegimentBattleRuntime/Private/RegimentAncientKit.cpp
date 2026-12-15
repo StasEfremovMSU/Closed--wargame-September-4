@@ -169,23 +169,27 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
             }
             if (Area.feature != F::River)
                 continue;
-            for (double X = Cm * Area.min_x + 570.; X < Cm * Area.max_x - 570.; X += R.FRandRange(825.f, 1760.f))
+            const bool bBeach = Terrain == T::Thermopylae;
+            const double Start = bBeach ? R.FRandRange(680.f, 2450.f) : 570.;
+            for (double X = Cm * Area.min_x + Start; X < Cm * Area.max_x - 570.;
+                 X += bBeach ? R.FRandRange(1900.f, 5880.f) : R.FRandRange(825.f, 1760.f))
             {
-                if (Terrain == T::Thermopylae)
+                if (!bBeach)
                 {
-                    const double Scale = R.FRandRange(1.2f, 3.8f);
-                    const double Y = FMath::Max(DryBeach(X, Half, Scale), Cm * Area.max_y + 110. * Scale);
-                    Scatter(TEXT("FieldBoulder"), {X, Y}, Scale, 26.);
-                    for (int32 I = 0; I < 3; ++I)
-                    {
-                        const double Flank = X + R.FRandRange(-450.f, 450.f);
-                        const double Size = R.FRandRange(.48f, 1.35f);
-                        Scatter(TEXT("FieldBoulder"), {Flank, FMath::Max(DryBeach(Flank, Half, Size), Y - 94.)},
-                            Size, 22., .76);
-                    }
-                }
-                else
                     WetGroup({X, NearBank(Area, Areas, X, Half.X, Side, bSurveyRiver)}, {0., Side});
+                    continue;
+                }
+                const int32 Count = R.RandRange(2, 9);
+                const double Setback = R.FRandRange(50.f, 980.f);
+                const double Peak = R.FRandRange(1.3f, 4.f);
+                for (int32 I = 0; I < Count; ++I)
+                {
+                    const double Flank = I ? X + R.FRandRange(-890.f, 890.f) : X;
+                    const double Size = I ? Peak * R.FRandRange(.21f, .81f) : Peak;
+                    const double Y = FMath::Max(DryBeach(Flank, Half, Size), Cm * Area.max_y + 110. * Size);
+                    const double Inward = FMath::Max(0., Setback + R.FRandRange(-375.f, 375.f));
+                    Scatter(TEXT("FieldBoulder"), {Flank, Y + Inward}, Size, 26., R.FRandRange(.63f, 1.07f));
+                }
             }
         }
         return;

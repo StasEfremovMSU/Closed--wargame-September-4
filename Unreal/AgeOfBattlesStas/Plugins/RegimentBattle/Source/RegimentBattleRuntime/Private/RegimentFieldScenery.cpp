@@ -610,7 +610,19 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
         At(TEXT("Watchtower"), {-Half.X - 2520., .36 * Half.Y}, 24., FVector(1.33));
     if (MapId == Map::Breitenfeld || MapId == Map::Lutzen)
         At(TEXT("Windmill"), {.38 * Half.X, Half.Y + 2650.}, -37., FVector(1.25));
-    if (MapId == Map::OpenField || MapId == Map::Thermopylae || MapId == Map::Issus || MapId == Map::Chaeronea)
+    if (MapId == Map::Chaeronea)
+    {
+        const FVector2D Ledge(.31 * Half.X, -Half.Y - 2450.);
+        FRandomStream Rocks(8127);
+        for (int32 I = 0; I < 9; ++I)
+        {
+            const double Scale = (9 - I) * .52;
+            const FVector2D Point = Ledge + FVector2D(I * 112., 0.).GetRotated(I * 137.5);
+            PlaceDecoration(TEXT("FieldBoulder"), FVector(Point, Height(Point) - 33. * Scale),
+                Rocks.FRandRange(-180.f, 180.f), {Scale * 1.45, Scale, Scale * .81});
+        }
+    }
+    if (MapId == Map::OpenField || MapId == Map::Thermopylae || MapId == Map::Issus)
     {
         const double Side = MapId == Map::Thermopylae || MapId == Map::Issus ? 1. : -1.;
         const FVector2D Base(.31 * Half.X, Side * (Half.Y + 2450.));

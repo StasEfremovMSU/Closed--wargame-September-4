@@ -2251,6 +2251,29 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         WaterXSamples = RiverX;
         WaterYSamples = RiverY;
     }
+    // Survey water is painted on this mesh. Include an extra sample beyond
+    // the last wet cell so the coarse outer triangles cannot tilt the river.
+    const bool bFloodplain = bSurveyRiver && Terrain == T::Hydaspes;
+    const bool bKephissos = bSurveyRiver && Terrain == T::Chaeronea;
+    const bool bGranicus = bSurveyRiver && Terrain == T::Granicus;
+    constexpr double SurveyReach = 29000.; // ConfigureSurveyRiver
+    const double OutletX[] = {-HalfExtent.X - SurveyReach - 2100., HalfExtent.X + SurveyReach + 2100.};
+    const double FarBank[] = {HalfExtent.Y + SurveyReach + 2100.};
+    if (bFloodplain || bKephissos)
+        WaterXSamples = OutletX;
+    if (bFloodplain)
+        WaterYSamples = FarBank;
+    const auto SurveyBankDistance = [=](FVector2D Point)
+    {
+        if (bGranicus)
+            return FMath::Max(FMath::Abs(Point.X) - ChannelHalfWidth, FMath::Abs(Point.Y) - HalfExtent.Y * 1.86);
+        // Only the two mouths and (at Hydaspes) the far shore enter the exterior.
+        // Include both adjoining reaches at each mouth to allow for their bends.
+        const double Across = bFloodplain ? FMath::Max(.76 * HalfExtent.Y - Point.Y,
+            Point.Y - HalfExtent.Y - SurveyReach) : FMath::Abs(Point.Y + .875 * HalfExtent.Y) - .075 * HalfExtent.Y;
+        return FMath::Max(Across, FMath::Abs(Point.X) - HalfExtent.X - SurveyReach);
+    };
+    const bool bSurveyOutlets = bFloodplain || bKephissos || bGranicus;
     const bool bTownSkirt = Terrain == T::EasternDaykan && !Core && bFieldScenery;
     const auto TownHill = bTownSkirt ? battle::MarchHill(Terrain, {360, 260}) : std::nullopt;
     if (bTownSkirt)
@@ -2307,6 +2330,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         }
         return false;
     };
+    const auto AvoidWater = [&](FVector2D Point)
+    {
+        return IsWater(Point) || (bSurveyOutlets && SurveyBankDistance(Point) <= 1500.);
+    };
     const bool bSnow = HasWinterSurroundings(Terrain);
     const bool bDry = HasDrySurroundings(Terrain);
     const bool bPalaepaphos = Terrain == T::Palaepaphos;
@@ -2324,13 +2351,25 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             return -42.0;
         if (bChannel && IsWater(Point))
             return -40.0;
-        if (bCoast && (Point.Y <= -HalfExtent.Y || (bThermopylae && IsWater(Point))))
+        if (bCoast && !bThermopylae && Point.Y <= -HalfExtent.Y)
             return EdgeHeight * FMath::Exp(-Distance / 4200.0) - 30.0 * FMath::Min(1.0, Distance / 4200.0);
         const double Undulation = FMath::PerlinNoise2D(Point / 38200.0 + FVector2D(3.7, 5.8)) +
             .36 * FMath::PerlinNoise2D(Point / 12500.0 + FVector2D(19.1, -4.5));
         const double Relief = Undulation * (bDry ? 5800.0 : 8400.0);
         const double OrdinaryHeight = EdgeHeight * (1.0 - FMath::SmoothStep(0., 4200., Distance)) +
             (Relief - 240.0) * FMath::SmoothStep(1200., 40000., Distance);
+        if (bSurveyOutlets)
+        {
+            // Keep the exact inner rim even where authored terrain is not at zero.
+            const double Shoulder = FMath::SmoothStep(2100., 14600., SurveyBankDistance(Point));
+            return EdgeHeight * (1. - FMath::SmoothStep(0., 4200., Distance)) +
+                Shoulder * (Relief - 240.) * FMath::SmoothStep(1200., 40000., Distance);
+        }
+        if (bThermopylae && Point.Y < 0.)
+        {
+            const double Sea = FMath::Lerp(EdgeHeight, -30., FMath::SmoothStep(0., 4200., Distance));
+            return FMath::Lerp(Sea, OrdinaryHeight, FMath::SmoothStep(-.45 * HalfExtent.Y, 0., Point.Y));
+        }
         if (bSinena)
         {
             const double Shoulder = FMath::Abs(Point.X) - ChannelHalfWidth;
@@ -2578,7 +2617,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
             {
-                if (IsWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
+                if (AvoidWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
                     (bSnow && CellColor(Point) == EBoardColor::Ice))
                     return {};
                 return SampleExteriorHeight(Point);
@@ -2693,7 +2732,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             const auto VillageOffset = Point - VillageCenter;
             if (bVillage && FMath::Abs(VillageOffset.X) < 4550.0 && FMath::Abs(VillageOffset.Y) < 2450.0)
                 continue;
-            if (Distance < 2200.0 || IsWater(Point) || (bSnow && CellColor(Point) == EBoardColor::Ice) ||
+            if (Distance < 2200.0 || AvoidWater(Point) || (bSnow && CellColor(Point) == EBoardColor::Ice) ||
                 (bSurveyLake && Point.Y > HalfExtent.Y * .18))
                 continue;
             const double Height = Random.FRandRange(410.f, 830.f);
@@ -2748,7 +2787,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     const auto CopseGround = [&](FVector2D Point) -> TOptional<double>
     {
         const auto VillageOffset = Point - VillageCenter;
-        if (ExteriorDistance(Point) < 2200. || IsWater(Point) ||
+        if (ExteriorDistance(Point) < 2200. || AvoidWater(Point) ||
             (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
             (bSnow && CellColor(Point) == EBoardColor::Ice) ||
             (battle::MarchHasWaterCrossings(Terrain) && FMath::Abs(Point.Y) >= HalfExtent.Y &&
@@ -5934,6 +5973,71 @@ bool FRegimentThermopylaeEscarpmentTest::RunTest(const FString&)
         }
     }
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAncientRiverExteriorTest, "RegimentBattle.Presentation.AncientKit.RiverExterior",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentAncientRiverExteriorTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    for (const T Terrain : {T::Hydaspes, T::Chaeronea, T::Granicus, T::Thermopylae})
+    {
+        const bool bSea = Terrain == T::Thermopylae;
+        const battle::MarchField Field = bSea ? battle::MarchField{735, 455} : battle::MarchField{765, 510};
+        const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+        const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
+        const auto Hill = battle::MarchHill(Terrain, Field);
+        const auto Core = BuildRegimentGroundMesh(&*Hill, Half.X, Half.Y, Areas, bSea);
+        const auto Layout = MakeSurroundingLandscape(Terrain, Half, &Core, Areas, true, false, !bSea, true);
+        const auto InChannel = [&](FVector P)
+        {
+            if (Terrain == T::Granicus)
+                return FMath::Abs(P.X) < 500. && FMath::Abs(P.Y) < Half.Y + 21000.;
+            if (bSea)
+                return P.Y < -.51 * Half.Y;
+            if (FMath::Abs(P.X) > Half.X + 29000.)
+                return false;
+            if (Terrain == T::Hydaspes)
+                return P.Y >= .85 * Half.Y && P.Y <= Half.Y + 29000.;
+            return P.X < 0. ? P.Y >= -.86 * Half.Y && P.Y <= -.82 * Half.Y :
+                              P.Y >= -.94 * Half.Y && P.Y <= -.90 * Half.Y;
+        };
+        TMap<FVector2D, double> Rim;
+        for (const int32 Id : Core.VertexIndicesItr())
+        {
+            const FVector P = Core.GetVertex(Id);
+            if (FMath::Abs(P.X) == Half.X || FMath::Abs(P.Y) == Half.Y)
+                Rim.Add(FVector2D(P), P.Z);
+        }
+        int32 Samples = 0;
+        double Error = 0.;
+        for (const int32 Id : Layout.Ground.VertexIndicesItr())
+        {
+            const FVector P = Layout.Ground.GetVertex(Id);
+            double AtSeam;
+            if (Rim.RemoveAndCopyValue(FVector2D(P), AtSeam))
+                Error = FMath::Max(Error, FMath::Abs(P.Z - AtSeam));
+            const double Beyond = FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y);
+            if (Beyond >= 4200. && InChannel(P))
+            {
+                ++Samples;
+                Error = FMath::Max(Error, FMath::Abs(P.Z - (bSea ? -30. : 0.)));
+            }
+        }
+        TestTrue(FString::Printf(TEXT("Continuous rim and level exterior water on %s (%.2f cm)"),
+            RegimentMissionPresets::TerrainKey(Terrain), Error), Rim.IsEmpty() && Samples > 0 && Error < .1);
+        if (Terrain == T::Hydaspes)
+        {
+            for (const auto& Batch : Layout.Groves)
+                for (const auto& Tree : Batch.Instances)
+                    TestFalse(TEXT("No distant trees in the floodplain channel"), InChannel(Tree.GetLocation()));
+            for (const auto& Entry : Layout.Scenery.Instances)
+                for (const auto& Instance : Entry.Value)
+                    TestFalse(TEXT("No exterior decorations on the river"), InChannel(Instance.GetLocation()));
+        }
+    }
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattlefieldSurroundingsTest, "RegimentBattle.Presentation.BattlefieldSurroundings",
