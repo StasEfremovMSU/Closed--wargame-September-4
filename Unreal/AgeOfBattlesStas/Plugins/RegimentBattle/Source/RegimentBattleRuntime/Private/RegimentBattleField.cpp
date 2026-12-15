@@ -12248,7 +12248,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         }
         View->bOverrideAspectRatioAxisConstraint = false;
         const double Now = FPlatformTime::Seconds();
-        const double Focus = Session->ParryFocus.Weight(Now);
+        const double FocusWeight = Session->ParryFocus.Weight(Now);
         const double Impact = Session->OfficerImpactStrength *
             (1. - FMath::SmoothStep(0., .16, Now - Session->OfficerImpactAt));
         const double GuardContact = 1. - FMath::SmoothStep(0., .14, Now - Session->OfficerGuardContactAt);
@@ -12261,7 +12261,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             ? FMath::Lerp(Session->WorldLocation(Session->PreviousOfficerPosition, Origin) +
                 FVector(0., 0., Session->PreviousOfficerAirClearance), CurrentFooting, Alpha)
             : CurrentFooting;
-        View->SetFieldOfView(RegimentOfficerView::FieldOfView(bFirstPerson) - float(3. * Focus));
+        View->SetFieldOfView(RegimentOfficerView::FieldOfView(bFirstPerson) - float(3. * FocusWeight));
 
         OfficerAimSeconds -= DeltaSeconds;
         if (!CanDirectControlOfficer())
@@ -12306,7 +12306,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 Reach = -.12 - .24 * OfficerHudState.PersonalCombat.Charge;
             if (!IsBattlePaused())
                 OfficerGuardAlpha = FMath::Lerp(OfficerGuardAlpha,
-                    OfficerHudState.bParryActive ? 1.0 : FMath::Max(GuardContact, Focus),
+                    OfficerHudState.bParryActive ? 1.0 : FMath::Max(GuardContact, FocusWeight),
                     1.0 - FMath::Exp(-34.0 * DeltaSeconds));
             if (!bDragon && Unit->platform == battle::BattlePlatform::None && !OfficerHudState.bFieldGunNearby)
                 UpdateOfficerViewBlade(*Camera, Reach);
