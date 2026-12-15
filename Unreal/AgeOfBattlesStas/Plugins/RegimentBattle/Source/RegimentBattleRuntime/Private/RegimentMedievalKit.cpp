@@ -152,7 +152,12 @@ void CastillonBanks(FRegionalPlanting& Planting, const FBox2D& Bank, bool bChann
     {
         const double Inset = Planting.Random.FRandRange(510.f, 990.f);
         // Use the landward bank of the old channel and the toe of the camp embankment.
-        const FVector2D P = bAlongX ? FVector2D(Along, Bank.Max.Y + Inset) : FVector2D(Bank.Max.X + Inset, Along);
+        // The surveyed inland reach starts east of its tactical rectangle at the shared bend.
+        // Leave room for the bank profile before bringing the clumps back towards the shore.
+        const double BendSetback = bChannel && !bAlongX && Bank.Min.Y > 0.
+            ? .055 * Planting.Half.X * (1. - FMath::SmoothStep(.54, .74, Along / Planting.Half.Y)) : 0.;
+        const FVector2D P = bAlongX ? FVector2D(Along, Bank.Max.Y + Inset)
+                                   : FVector2D(Bank.Max.X + Inset + BendSetback, Along);
         const FVector2D Span = bAlongX ? FVector2D(770., 410.) : FVector2D(410., 770.);
         Planting.Patch(TEXT("Sedge"), P, Span, bChannel ? 6 : 5, bChannel ? 2.45f : 1.86f, .83);
         Planting.Patch(TEXT("RiverPebbles"), P, .64 * Span, 3, 2.1f, .59);

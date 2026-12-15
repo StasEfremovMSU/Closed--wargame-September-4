@@ -1479,8 +1479,9 @@ double BorodinoRiverBankDistance(const FBorodinoRiver& Stations, FVector2D Point
 }
 
 bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain Terrain,
-    battle::MarchField Field, std::span<const battle::Obstacle> Areas)
+    battle::MarchField Field, std::span<const battle::Obstacle> Areas, bool bStockSurvey)
 {
+    const bool bJoinCastillon = Terrain == battle::MarchTerrain::Castillon && bStockSurvey;
     using F = battle::TerrainFeature;
     using T = battle::MarchTerrain;
     const FName Width(TEXT("StreamHalfWidthCm"));
@@ -1533,7 +1534,7 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         if (Terrain != T::Borodino && Low.X <= -HalfX + .1) Low.X -= BeyondField;
         if (High.X >= HalfX - .1 && (Terrain != T::Narva || bNarvaEastReach))
             High.X += BeyondField;
-        if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord && Terrain != T::Castillon)
+        if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord && !bJoinCastillon)
             Low.Y -= BeyondField;
         if (bExtendAcrossField && High.Y >= HalfY - .1)
         {
@@ -1647,7 +1648,7 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         {
             const float End = bDownstream ? (bAlongX ? Water.B : Water.A) : (bAlongX ? Water.R : Water.G);
             // The Castillon channel has two surveyed reaches offset at their shared end.
-            double LargestOverlap = Terrain == T::Castillon && !bAlongX ? -.011 * HalfX : 0.;
+            double LargestOverlap = bJoinCastillon && !bAlongX ? -.011 * HalfX : 0.;
             FVector2D Joined = Banks;
             for (int32 Next = 0; Next < PlayableCount; ++Next)
             {
@@ -1685,7 +1686,7 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         }
         else if (Terrain == T::Austerlitz && bFord && Water.A > HalfY)
             Exit = FVector2D(.5 * (Exit.X + Exit.Y));
-        if (Terrain == T::Castillon && !bAlongX)
+        if (bJoinCastillon && !bAlongX)
         {
             // Narrow the inland end and widen only the shader's across-channel bounds at bends.
             if (Water.A > .75 * HalfY && Water.A < HalfY && Exit.Equals(Banks, .1))
@@ -4424,7 +4425,8 @@ struct FRegimentMarchBoard::FScene
         if (!Ground)
             return Result;
         Result.Ground = Ground;
-        Result.bSurveyRiver = Choice != T::SinenaBridge && ConfigureSurveyRiver(*Ground, Choice, Field, Areas);
+        const bool bStockSurvey = bStockMap && ActivePaintedTerrain.IsEmpty() && ActiveRingSite == S::None;
+        Result.bSurveyRiver = Choice != T::SinenaBridge && ConfigureSurveyRiver(*Ground, Choice, Field, Areas, bStockSurvey);
         if (!bBorodino)
         {
             if (Choice == T::Sekigahara)
@@ -5511,7 +5513,7 @@ bool FRegimentCastillonChannelTest::RunTest(const FString&)
         return false;
     auto* Surface = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
     const auto Areas = RegimentVisualTerrainAreas(T::Castillon, Field);
-    if (!TestTrue(TEXT("The surveyed channel is configured"), ConfigureSurveyRiver(*Surface, T::Castillon, Field, Areas)))
+    if (!TestTrue(TEXT("The surveyed channel is configured"), ConfigureSurveyRiver(*Surface, T::Castillon, Field, Areas, true)))
         return false;
 
     FLinearColor Upstream = FLinearColor::Black, Downstream = FLinearColor::Black, SouthReach = FLinearColor::Black;
@@ -5528,6 +5530,16 @@ bool FRegimentCastillonChannelTest::RunTest(const FString&)
     TestTrue(TEXT("The southern cross reach stops at its authored bank"),
         Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRegion6")), SouthReach) &&
         FMath::IsNearlyEqual(double(SouthReach.G), -Cm * Field.HalfHeight(), 1.));
+
+    TestTrue(TEXT("Custom or painted Castillon keeps its survey material"),
+        ConfigureSurveyRiver(*Surface, T::Castillon, Field, Areas, false));
+    FLinearColor Banks = FLinearColor::Black, South = FLinearColor::Black;
+    TestTrue(TEXT("Custom or painted Castillon uses the legacy channel bounds"),
+        Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamBanks2")), Banks) &&
+        FMath::IsNearlyEqual(double(Banks.B), -.74 * HalfX, 1.) &&
+        FMath::IsNearlyEqual(double(Banks.A), -.68 * HalfX, 1.) &&
+        Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRegion6")), South) &&
+        FMath::IsNearlyEqual(double(South.G), -Cm * Field.HalfHeight() - 29000., 1.));
     return !HasAnyErrors();
 }
 

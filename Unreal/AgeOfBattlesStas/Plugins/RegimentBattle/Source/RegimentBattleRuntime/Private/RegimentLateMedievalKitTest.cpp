@@ -67,7 +67,8 @@ bool FRegimentLateMedievalKitTest::RunTest(const FString&)
                 Total += Entry.Value.Num();
                 const auto* Copy = Repeat.Instances.Find(Entry.Key);
                 const bool bHasEqualCount = Copy && Copy->Num() == Entry.Value.Num();
-                if (!TestTrue(Scope + TEXT(" repeats mesh population"), bHasEqualCount))
+                TestTrue(Scope + TEXT(" repeats mesh population"), bHasEqualCount);
+                if (!bHasEqualCount)
                     continue;
                 bool bRepeatable = true;
                 bool bGrounded = true;
@@ -86,6 +87,11 @@ bool FRegimentLateMedievalKitTest::RunTest(const FString&)
                     if ((Site.Terrain == T::Agincourt || Site.Terrain == T::Grunwald) &&
                         Entry.Key == TEXT("WoodEdgeSparse"))
                         bClearRoutes &= FMath::Abs(P.Y) > .45 * Half.Y;
+                    if (Site.Terrain == T::Castillon && P.Y >= .32 * Half.Y && P.Y <= .53 * Half.Y)
+                    {
+                        // The surveyed join reaches east of the authored rectangle and curves back inland.
+                        bClearRoutes &= P.X > -.708 * Half.X || P.X < -.82 * Half.X;
+                    }
                     for (const auto& Area : Areas)
                     {
                         if (Area.feature != Feature::Road && Area.feature != Feature::River &&
