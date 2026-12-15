@@ -81,20 +81,59 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             MeshFootprints(*Owner, TEXT("WoodEdgeDense")).Num(), Woods.Num());
 
         Show(GoldenLion);
-        const auto Walls = MeshFootprints(*Owner, TEXT("FortWallHigh"));
-        auto Perimeter = Walls;
-        Perimeter.Append(MeshFootprints(*Owner, TEXT("FortTowerHigh")));
-        Perimeter.Append(MeshFootprints(*Owner, TEXT("FortTowerHighEnd")));
-        Perimeter.Append(MeshFootprints(*Owner, TEXT("FortTowerHighCorner")));
-        TestTrue(TEXT("Stone modules render a large continuous western, eastern and side perimeter"),
-            Covers(Perimeter, 27., -100.) && Covers(Perimeter, 27., 100.) &&
-            Covers(Perimeter, 201., 0.) && Covers(Perimeter, 114., -147.) && Covers(Perimeter, 114., 147.));
-        TestTrue(TEXT("Both lips of the gateway are defined by towers"),
-            Covers(Perimeter, 32., -24.) && Covers(Perimeter, 32., 24.) &&
-            !Covers(Walls, 32., -24.) && !Covers(Walls, 32., 24.));
-        const auto OpenLane = [&](double Y) { return !Covers(Perimeter, 27., Y) && !Covers(Perimeter, 32., Y); };
-        TestTrue(TEXT("The full gate approach and central courtyard stay open"),
-            OpenLane(-14.) && OpenLane(0.) && OpenLane(14.) && !Covers(Perimeter, 120., 0.));
+        auto Squares = MeshFootprints(*Owner, TEXT("FortTower"));
+        for (const FName Mesh : {FName(TEXT("FortTowerEnd")), FName(TEXT("FortTowerCorner")),
+                FName(TEXT("FortTowerStraight")), FName(TEXT("FortTowerTee")), FName(TEXT("FortTowerCross")),
+                FName(TEXT("FortTowerHigh")), FName(TEXT("FortTowerHighEnd")), FName(TEXT("FortTowerHighCorner")),
+                FName(TEXT("FortTowerHighStraight")), FName(TEXT("FortTowerHighTee")), FName(TEXT("FortTowerHighCross"))})
+            Squares.Append(MeshFootprints(*Owner, Mesh));
+        TestEqual(TEXT("The plan has six assembled small square towers"), Squares.Num(), 6);
+        for (const FVector2D At : {FVector2D(24., -5.), FVector2D(24., 5.), FVector2D(40., 13.5),
+                FVector2D(51., 13.5), FVector2D(37.5, 25.5), FVector2D(39., 35.5)})
+            TestTrue(FString::Printf(TEXT("A five-metre square tower stands at (%.1f, %.1f)"), At.X, At.Y),
+                Squares.ContainsByPredicate([&](const FBox& Bounds)
+                {
+                    const auto Center = Bounds.GetCenter();
+                    return FVector2D(Center.X - 100. * At.X, Center.Y - 100. * At.Y).Size() < 65. &&
+                        FMath::IsNearlyEqual(Bounds.GetSize().X, 586., 16.) &&
+                        FMath::IsNearlyEqual(Bounds.GetSize().Y, 586., 16.);
+                }));
+        const auto Sections = MeshFootprints(*Owner, TEXT("FortTowerLift"));
+        TestEqual(TEXT("Eight separate five-metre sections make two ten-metre platforms"), Sections.Num(), 8);
+        for (const FVector2D Center : {FVector2D(28.75, 12.5), FVector2D(50., 33.)})
+            for (double X : {-2.5, 2.5})
+                for (double Y : {-2.5, 2.5})
+                    TestTrue(TEXT("A five-metre section occupies each platform quadrant"),
+                        Sections.ContainsByPredicate([&](const FBox& Bounds)
+                        {
+                            const auto At = Bounds.GetCenter();
+                            return FVector2D(At.X - 100. * (Center.X + X), At.Y - 100. * (Center.Y + Y)).Size() < 50. &&
+                                FMath::IsNearlyEqual(Bounds.GetSize().X, 500., 12.) &&
+                                FMath::IsNearlyEqual(Bounds.GetSize().Y, 500., 12.);
+                        }));
+        auto Rounds = MeshFootprints(*Owner, TEXT("TowerRound"));
+        Rounds.Append(MeshFootprints(*Owner, TEXT("TowerRoundHigh")));
+        TestTrue(TEXT("Two round towers are on the northern skyline"),
+            Rounds.Num() == 2 && Covers(Rounds, 40., -3.6) && Covers(Rounds, 51., -3.6));
+        TestTrue(TEXT("The stock round silhouettes have no extra turrets"),
+            MeshFootprints(*Owner, TEXT("RoofTurret")).IsEmpty());
+        const auto WoodenBridge = MeshFootprints(*Owner, TEXT("BridgeSpan"));
+        TestTrue(TEXT("The wooden bridge projects west from the entry along Y=0"),
+            Covers(WoodenBridge, 13., 0.) && Covers(WoodenBridge, 20., 0.) && !Covers(WoodenBridge, 16., 5.));
+        const auto Arches = MeshFootprints(*Owner, TEXT("FortWalkBridge"));
+        TestTrue(TEXT("Stone arches span the west entrance, two internal walls and lower exit"),
+            Arches.Num() == 4 && Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
+            Covers(Arches, 45.5, 13.5) && Covers(Arches, 39., 30.5));
+        auto Walls = MeshFootprints(*Owner, TEXT("FortWallHigh"));
+        Walls.Append(MeshFootprints(*Owner, TEXT("FortWall")));
+        TestTrue(TEXT("Fitted masonry follows the angled north wall and separated perimeter runs"),
+            Covers(Walls, 32., -4.3) && Covers(Walls, 45.5, -3.6) && Covers(Walls, 51., 5.) &&
+            Covers(Walls, 35., 13.5) && Covers(Walls, 51., 22.) && Covers(Walls, 38.5, 19.5) &&
+            Covers(Walls, 43., 35.5));
+        TestFalse(TEXT("The obsolete rectangular perimeter is gone"),
+            Covers(Walls, 27., -100.) || Covers(Walls, 27., 100.) || Covers(Walls, 201., 0.));
+        TestFalse(TEXT("Masonry leaves the three courtyards open"),
+            Covers(Walls, 33., 2.) || Covers(Walls, 45.5, 3.) || Covers(Walls, 44., 22.));
 
         Show(TimeCup);
         const auto Plinths = MeshFootprints(*Owner, TEXT("FarmPlinth"));
@@ -204,11 +243,18 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
                     Y >= Area.min_y && Y <= Area.max_y;
             });
         };
-        TestTrue(TEXT("The plan shows the road through the gate and from it into the courtyard"),
-            ShowsAt(battle::TerrainFeature::Road, 27.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 120.f, 0.f));
-        TestTrue(TEXT("The plan shows the fortified lips and the far wall around an open gateway"),
-            ShowsAt(battle::TerrainFeature::Barrier, 27.f, -24.f) && ShowsAt(battle::TerrainFeature::Barrier, 27.f, 24.f) &&
-            ShowsAt(battle::TerrainFeature::Barrier, 201.f, 0.f) && !ShowsAt(battle::TerrainFeature::Barrier, 27.f, 0.f));
+        for (const FVector2f At : {FVector2f(13.f, 0.f), FVector2f(22.f, 0.f), FVector2f(40.f, 5.25f),
+                FVector2f(45.5f, 13.5f), FVector2f(39.f, 30.5f)})
+        {
+            TestTrue(TEXT("The plan marks the bridge and all four through lanes"),
+                ShowsAt(battle::TerrainFeature::Road, At.X, At.Y));
+            TestFalse(TEXT("The plan leaves each of those through lanes open"),
+                ShowsAt(battle::TerrainFeature::Barrier, At.X, At.Y));
+        }
+        TestTrue(TEXT("The plan marks tower masses and the perimeter of the three courts"),
+            ShowsAt(battle::TerrainFeature::Barrier, 24.f, -5.f) && ShowsAt(battle::TerrainFeature::Barrier, 28.75f, 12.5f) &&
+            ShowsAt(battle::TerrainFeature::Barrier, 50.f, 33.f) && ShowsAt(battle::TerrainFeature::Barrier, 51.f, -3.6f) &&
+            ShowsAt(battle::TerrainFeature::Barrier, 45.5f, -3.6f) && ShowsAt(battle::TerrainFeature::Barrier, 51.f, 22.f));
     }
 
     FMissionPreset Ford;
