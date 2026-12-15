@@ -1,5 +1,6 @@
 #include "RegimentMedievalKit.h"
 #include "RegimentSceneryKit.h"
+#include "Math/RandomStream.h"
 
 namespace RegimentMedievalKit
 {

@@ -163,6 +163,14 @@ UTexture2D* LoadGroundSurvey(battle::MarchTerrain Terrain)
 
 constexpr int32 SurveyFieldMaterialSlot = int32(ERegimentGroundMaterial::Limestone) + 1;
 
+bool HasBakedFordApproaches(battle::MarchTerrain Terrain, bool bStockSurvey, bool bSurveyRiver)
+{
+    // These maps have only the short approach zones from MarchTerrainAreas.
+    // The survey already paints a gravel wash on either side of all three fords.
+    using T = battle::MarchTerrain;
+    return bStockSurvey && bSurveyRiver && (Terrain == T::Kalka || Terrain == T::Dorylaeum);
+}
+
 bool UsesSurveyGroundSlot(int32 Slot)
 {
     using G = ERegimentGroundMaterial;
@@ -2359,6 +2367,14 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Relief = Undulation * (bDry ? 5800.0 : 8400.0);
         const double OrdinaryHeight = EdgeHeight * (1.0 - FMath::SmoothStep(0., 4200., Distance)) +
             (Relief - 240.0) * FMath::SmoothStep(1200., 40000., Distance);
+        if (Terrain == T::Peipus && bSurveyLake)
+        {
+            // The mapped lake extends beyond +Y. Leave the first 480 m level,
+            // then merge into low distant shoulders without changing the dry bank.
+            const double Ice = FMath::SmoothStep(-.16 * HalfExtent.Y, .12 * HalfExtent.Y, Point.Y);
+            const double Shore = FMath::SmoothStep(48000., 105000., Distance);
+            return FMath::Lerp(OrdinaryHeight, Shore * (710. + .34 * Relief), Ice);
+        }
         if (bSurveyOutlets)
         {
             // Keep the exact inner rim even where authored terrain is not at zero.
@@ -4728,7 +4744,9 @@ struct FRegimentMarchBoard::FScene
             constexpr B RoadMaterials[] = {B::Dust};
             // Surveyed river routes and the worn gate path are painted into the ground.
             FLinearColor StreamRoads;
+            const bool bStockSurvey = bStockMap && RingSite == S::None && PaintedTerrain.IsEmpty();
             const bool bPaintedRoad = Survey.Ground && (Choice == T::Palaepaphos ||
+                HasBakedFordApproaches(Choice, bStockSurvey, Survey.bSurveyRiver) ||
                 ((Choice == T::River || Choice == T::Granicus || Choice == T::Lesnaya) &&
                     Survey.Ground->GetVectorParameterValue(
                         FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), StreamRoads) && StreamRoads.A > 0.f));
@@ -5549,6 +5567,41 @@ bool FRegimentHistoricalGroundTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMedievalSurveysTest, "RegimentBattle.Presentation.MedievalKit.Surveys",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMedievalSurveysTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    for (const T Terrain : {T::Kalka, T::Dorylaeum})
+    {
+        TestTrue(TEXT("Survey gravel replaces short raised roads"), HasBakedFordApproaches(Terrain, true, true));
+        TestFalse(TEXT("Keep roads without survey water"), HasBakedFordApproaches(Terrain, true, false));
+        TestFalse(TEXT("Keep roads on custom maps"), HasBakedFordApproaches(Terrain, false, true));
+    }
+    for (const T Terrain : {T::Waterloo, T::Bouvines, T::Nagashino, T::StirlingBridge})
+        TestFalse(TEXT("Other roads remain visible"), HasBakedFordApproaches(Terrain, true, true));
+
+    const FVector2D Half(36750., 24000.);
+    const auto Lake = MakeSurroundingLandscape(T::Peipus, Half, nullptr, {}, true, true, false, true);
+    int32 Samples = 0;
+    double Rise = 0., FarRelief = 0.;
+    for (const int32 Id : Lake.Ground.VertexIndicesItr())
+    {
+        const FVector P = Lake.Ground.GetVertex(Id);
+        if (P.Y >= Half.Y && P.Y <= Half.Y + 32000. && FMath::Abs(P.X) <= Half.X + 6000.)
+        {
+            ++Samples;
+            Rise = FMath::Max(Rise, FMath::Abs(P.Z));
+        }
+        if (P.Y > Half.Y + 60000.)
+            FarRelief = FMath::Max(FarRelief, FMath::Abs(P.Z));
+    }
+    TestTrue(TEXT("Ice stays level beyond the field"), Samples > 0 && Rise < .1);
+    TestTrue(TEXT("Distant winter relief remains"), FarRelief > 100.);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPeipusLakeGroundTest, "RegimentBattle.Presentation.PeipusLakeGround",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -6004,7 +6057,9 @@ bool FRegimentAncientRiverExteriorTest::RunTest(const FString&)
     for (const T Terrain : {T::Hydaspes, T::Chaeronea, T::Granicus, T::Thermopylae, T::Kalka, T::Dorylaeum})
     {
         const bool bSea = Terrain == T::Thermopylae;
-        const battle::MarchField Field = bSea ? battle::MarchField{735, 455} : battle::MarchField{765, 510};
+        const battle::MarchField Field = bSea ? battle::MarchField{735, 455} :
+            Terrain == T::Kalka ? battle::MarchField{765, 480} :
+            Terrain == T::Dorylaeum ? battle::MarchField{735, 480} : battle::MarchField{765, 510};
         const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
         const auto Hill = battle::MarchHill(Terrain, Field);
@@ -6013,7 +6068,7 @@ bool FRegimentAncientRiverExteriorTest::RunTest(const FString&)
         const auto InChannel = [&](FVector P)
         {
             if (Terrain == T::Granicus || Terrain == T::Kalka || Terrain == T::Dorylaeum)
-                return FMath::Abs(P.X) < 500. && FMath::Abs(P.Y) < Half.Y + 21000.;
+                return FMath::Abs(P.X) < 500. && FMath::Abs(P.Y) < Half.Y * 1.86;
             if (bSea)
                 return P.Y < -.51 * Half.Y;
             if (FMath::Abs(P.X) > Half.X + 29000.)

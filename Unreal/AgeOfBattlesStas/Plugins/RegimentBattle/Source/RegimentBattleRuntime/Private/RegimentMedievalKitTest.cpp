@@ -28,6 +28,19 @@ bool FRegimentMedievalKitTest::RunTest(const FString&)
                 RegimentMedievalKit::DressField(Scene, Terrain, Half, Areas, Ground, true, true);
             return Scene;
         };
+        if (bLake || bRiver)
+        {
+            FRegimentFieldScenery Fallback;
+            RegimentMedievalKit::DressField(Fallback, Terrain, Half, Areas, Ground, false, false);
+            TestTrue(TEXT("Fallback keeps bank vegetation"), Fallback.Instances.Contains(TEXT("Sedge")));
+            for (const auto& Entry : Fallback.Instances)
+                for (const auto& Instance : Entry.Value)
+                {
+                    const FVector P = Instance.GetLocation();
+                    TestTrue(TEXT("Clear fallback water and ice"),
+                        bLake ? P.Y < -220. : FMath::Abs(P.X) > 500.);
+                }
+        }
         for (const bool bExterior : {false, true})
         {
             const auto Layout = Make(bExterior);
