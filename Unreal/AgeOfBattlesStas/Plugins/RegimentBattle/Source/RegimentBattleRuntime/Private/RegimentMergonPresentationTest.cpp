@@ -10,7 +10,9 @@
 #include "DynamicMesh/DynamicMeshAABBTree3.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
 #include "RegimentCommanderProfiles.h"
 #include "RegimentMarchBoard.h"
 #include "RegimentMissionAuthoring.h"
@@ -175,6 +177,17 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         const auto Bank = RenderedGroundHeight(*Owner, {6., 0.});
         TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),
             Floor && Bank && *Bank - *Floor >= 400.);
+        const auto GateFoot = RenderedGroundHeight(*Owner, {17.40, 2.67});
+        TestTrue(TEXT("The southeast gatehouse pier is seated at the top of the rock"),
+            GateFoot && *GateFoot > -20.);
+        TestTrue(TEXT("The rendered gorge has a generated survey texture"),
+            TInlineComponentArray<UDynamicMeshComponent*>(Owner).ContainsByPredicate([](const auto* Surface)
+            {
+                UTexture* Atlas = nullptr;
+                const auto* Material = Surface->GetMaterial(0);
+                return Material && Material->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SurveyAtlas")), Atlas) &&
+                    Atlas && Atlas->HasAnyFlags(RF_Transient);
+            }));
         TestTrue(TEXT("Timber supports descend from the deck to the gorge floor"),
             Floor && MeshFootprints(*Owner, TEXT("BridgeSupport")).ContainsByPredicate([&](const FBox& Bounds)
             {
