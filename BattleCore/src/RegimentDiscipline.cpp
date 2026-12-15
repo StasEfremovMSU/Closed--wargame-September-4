@@ -7,6 +7,7 @@
 #include "Routing.h"
 #include "battle/Control.h"
 #include "PersonalCombatRules.h"
+#include "OfficerOrderRules.h"
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "battle/Officers.h"
@@ -185,6 +186,12 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
                 event.reason.starts_with("melee hit") &&
                 Dot(Forward(attacking->pose.yaw), target->pose.position - attacking->pose.position) > 0.f)
                 assault_scale += presence.MeleePressure();
+            if (attacking && HasOfficerOrder(world, *attacking, OfficerOrderAction::Advance) &&
+                attacking->team != regiment->team && !attacking->panic &&
+                attacker->control == ControlMode::FormationControlled && !attacker->skirmisher &&
+                !attacker->skirmisher_returning && regiment->flight_altitude == FlightAltitude::Ground &&
+                Dot(Forward(attacking->pose.yaw), target->pose.position - attacking->pose.position) > 0.f)
+                assault_scale += .20f;
             pressure.morale += force * .42f * assault_scale;
             pressure.cohesion += force * .38f * assault_scale;
             if (!attacker || UnitTeam(world, *attacker) == regiment->team)
@@ -276,7 +283,7 @@ void CollectRetreats(const World &world, std::vector<Pressure> &pressures) {
         if (retreating.units.empty() ||
             !retreating.panic ||
             retreating.individual_routing ||
-            Distance(retreating.pose.position, retreating.rally_point) <=
+            Distance(retreating.pose.position, RegimentRallyPoint(world, retreating)) <=
                 world.scenario.rules.rally_tolerance_m)
             continue;
         auto footprint = Footprint(retreating);
@@ -465,7 +472,7 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
         // even after every survivor reaches their assigned slot.
         center = regiment.route.back().position;
     }
-    if (Distance(center, regiment.rally_point) > rules.rally_tolerance_m)
+    if (Distance(center, RegimentRallyPoint(world, regiment)) > rules.rally_tolerance_m)
         return false;
     if (std::any_of(world.regiments.begin(), world.regiments.end(), [&](const auto &enemy) {
             return enemy.pursuit_target == regiment.id && !enemy.units.empty() && !enemy.panic;
@@ -473,7 +480,7 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
         return false;
     const bool fortress_rally = world.scenario.fortress && regiment.team == world.scenario.fortress->defending_team &&
         std::ranges::any_of(MarchFortressRallyFlags(*world.scenario.fortress),
-            [&](Vec3 point) { return point == regiment.rally_point; });
+            [&](Vec3 point) { return point == RegimentRallyPoint(world, regiment); });
     if (fortress_rally && !GetStaffEffects(world, regiment).has_leadership)
         return false;
     return std::none_of(world.units.begin(), world.units.end(), [&](const auto &unit) {
@@ -498,6 +505,10 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     }
     const auto count = regiment.units.size();
     const auto presence = GetOfficerPresence(world, regiment.id);
+    const bool voice_hold = HasOfficerOrder(world, regiment, OfficerOrderAction::HoldFormation);
+    const bool stand_fast = HasOfficerOrder(world, regiment, OfficerOrderAction::StandFast);
+    if (stand_fast)
+        regiment.fatigue = std::min(1.f, regiment.fatigue + .045f * TickSeconds);
     const bool open = regiment.formation.shape == FormationShape::OpenOrder;
     const bool inside_line = ColumnInsideLine(world, regiment);
     const bool new_breach = inside_line && world.tick >= regiment.breach_rearm_tick;
@@ -510,12 +521,12 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const bool retreat_through = pressure.retreat_size >= count;
     const float disruption = retreat_through ? .35f * TickSeconds : 0.f;
     const float cavalry_disruption = std::min(.55f, pressure.cavalry_disruption);
-    const float front_steadiness = 1.f - presence.MoraleSteadiness();
+    const float front_steadiness = (1.f - presence.MoraleSteadiness()) * (voice_hold ? .8f : 1.f);
     regiment.morale = regiment.requires_undead_leadership ? 1.f : std::max(0.f, regiment.morale -
         (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness * front_steadiness -
         (new_breach ? .30f : 0.f));
     const float shell_shock = std::min(4u, pressure.artillery_shots) * .06f;
-    regiment.cohesion = std::max(0.f, regiment.cohesion - pressure.cohesion -
+    regiment.cohesion = std::max(0.f, regiment.cohesion - pressure.cohesion * (voice_hold ? .7f : 1.f) -
                                      disruption - shell_shock - cavalry_disruption - (new_breach ? .48f : 0.f));
     regiment.artillery_pressure = std::min(1.f, std::max(0.f, regiment.artillery_pressure - .25f * TickSeconds) +
                                                std::min(4u, pressure.artillery_shots) * .24f);
@@ -538,7 +549,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const float resolve = std::clamp(.65f + .15f * (morale - 1.f) + leadership_resolve, 0.f, .95f);
     bool fails = false;
     std::string_view cause;
-    const float panic_resistance = presence.PanicResistance();
+    const float panic_resistance = presence.PanicResistance() + (voice_hold ? .15f : 0.f) +
+                                   (stand_fast ? .40f : 0.f);
     const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason,
                            bool can_resist = true) {
         if (!regiment.requires_undead_leadership && incident &&
@@ -599,7 +611,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         regiment.melee_attack_aspects = 0;
         regiment.discipline_window_until = world.tick + 1 + DisciplineWindowTicks;
     }
-    if (!regiment.requires_undead_leadership && !regiment.panic && (fails || morale <= PanicThreshold || fresh_attrition)) {
+    const float morale_floor = stand_fast && MagicMoralePenalty(world, regiment.id) == 0.f ? .14f : PanicThreshold;
+    if (!regiment.requires_undead_leadership && !regiment.panic && (fails || morale <= morale_floor || fresh_attrition)) {
         regiment.panic = true;
         if (encircled) {
             RemoveRoutedRegiment(world, regiment, "rout: surrounded under front and rear attack");
@@ -639,6 +652,9 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         const bool rally_clear = RallyAreaClear(world, regiment);
         if (undisturbed && rally_clear) {
             if (regiment.calm_counter < std::numeric_limits<Tick>::max())
+                ++regiment.calm_counter;
+            if (HasOfficerOrder(world, regiment, OfficerOrderAction::RallyToStandard) &&
+                regiment.calm_counter < std::numeric_limits<Tick>::max())
                 ++regiment.calm_counter;
         } else {
             regiment.calm_counter = 0;

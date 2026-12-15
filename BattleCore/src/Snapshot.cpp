@@ -1,5 +1,6 @@
 #include "battle/Snapshot.h"
 #include "PersonalCombatRules.h"
+#include "OfficerOrderRules.h"
 #include "battle/Control.h"
 #include "battle/MagicCircle.h"
 #include "ArmyStaff.h"
@@ -448,6 +449,8 @@ Result<World> Restore(const Snapshot &s) {
             (r.order->recipient != r.id || !ValidOrderShape(*r.order) ||
              uint8_t(r.order->status) > uint8_t(OrderStatus::Cancelled)))
             return bad("invalid current order");
+        if (!ValidateOfficerOrderState(w, r))
+            return bad("invalid officer order state");
         if (const auto id = AttachedInfantry(r)) {
             const auto *infantry = FindRegiment(w, id);
             if (!infantry || !r.autonomous_single_figure || r.flight_capable || r.units.size() != 1 ||
@@ -525,8 +528,8 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::PersonalCombat) ||
-            !ValidPersonalCombatCommand(e.command) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::OfficerOrder) ||
+            !ValidPersonalCombatCommand(e.command) || !ValidOfficerOrderCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -713,6 +716,8 @@ struct Hash {
             n(uint8_t(c.personal_action));
             n(uint8_t(c.personal_side));
         }
+        if (c.kind == CommandKind::OfficerOrder)
+            n(uint8_t(c.officer_order));
         if (c.kind == CommandKind::CastSpell) {
             n(uint8_t(c.spell));
             if (c.spell_boost != SpellBoost::None || c.spell_extra_mana || c.spell_additional_range_mana) {
@@ -1009,6 +1014,18 @@ uint64_t StateHash(const World &w) {
         h.n(r.order.has_value());
         if (r.order)
             h.order(*r.order);
+        if (const auto &state = r.officer_order; state != OfficerOrderState{}) {
+            h.text("officer order");
+            h.n(uint8_t(state.action));
+            h.n(state.issuer.value);
+            h.n(state.standard.value);
+            h.n(state.movement_order.value);
+            h.n(state.started_tick);
+            h.n(state.active_until);
+            h.n(state.started_follow);
+            for (const auto ready : state.ready_ticks)
+                h.n(ready);
+        }
         h.n(r.initial_count);
         h.n(r.panic);
         h.n(r.calm_counter);

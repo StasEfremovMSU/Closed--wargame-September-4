@@ -14,6 +14,7 @@
 #include "CombatGeometry.h"
 #include "LocalMelee.h"
 #include "PersonalCombatRules.h"
+#include "OfficerOrderRules.h"
 #include "OfficerPresence.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -1681,6 +1682,55 @@ bool HasPresenceShooter(const World &world, const RegimentState &regiment) {
     });
 }
 
+namespace {
+bool IsVolleyShooter(const UnitState &unit) {
+    return unit.control == ControlMode::FormationControlled && unit.platform == BattlePlatform::None &&
+        !unit.skirmisher && !unit.skirmisher_returning && unit.ranged_weapon != RangedWeapon::Arcane &&
+        (unit.archer || unit.ranged_attack) && unit.archer_skill > 0.f && FiringWeapon(unit).range > 0.f;
+}
+
+bool VolleyRelease(const World &w, const RegimentState *r, const UnitState &unit) {
+    return r && IsVolleyShooter(unit) && HasOfficerOrder(w, *r, OfficerOrderAction::Volley) &&
+        w.tick - r->officer_order.started_tick == OfficerVolleyPreparationTicks;
+}
+} // namespace
+
+OfficerOrderStatus AssessOfficerVolley(const World &w, const RegimentState &r, Tick release_tick) {
+    using Status = OfficerOrderStatus;
+    if (r.fire_discipline == FireDiscipline::Cease)
+        return Status::FireCeased;
+    if (r.order && r.order->status == OrderStatus::Active && r.order->type == OrderType::MeleeAssault)
+        return Status::Busy;
+    if (ActiveFireDesignation(&r).mode == RegimentFireMode::TargetArea)
+        return Status::NoTarget;
+    std::vector<Obstacle> cover;
+    std::optional<LocalMelee> contact;
+    std::optional<TacticalArchery> archery;
+    bool has_shooter = false;
+    for (const auto id : r.units) {
+        const auto *u = FindUnit(w, id);
+        if (!u || !IsVolleyShooter(*u) || !ParticipatesInCombat(w, *u, false) ||
+            u->personal_combat.stagger_until > release_tick || u->dagger_drawn ||
+            !HasProjectileAmmunition(w, *u) || !CanFireFromRank(w, *u, &r) ||
+            (u->kneeling_fire_tick && u->kneeling_fire_tick != release_tick) ||
+            (u->ranged_attack ? u->ranged_ready_tick : u->ready_tick) > release_tick)
+            continue;
+        if (!archery) {
+            cover = ProjectileCover(w);
+            contact.emplace(w, 0.f);
+            archery.emplace(w, *contact, cover);
+        }
+        if (w.scenario.rules.local_melee &&
+            (!contact->CanAcquire(*u) || contact->DaggerDrawn(*u) ||
+             (u->ranged_attack && !contact->RangedTargetAllowed(*u, false))))
+            continue;
+        has_shooter = true;
+        if (archery->Pick(*u, &r, r.team, nullptr).target)
+            return Status::Ready;
+    }
+    return has_shooter ? Status::NoTarget : Status::NoShooters;
+}
+
 RegimentFireStatus AssessRegimentSiegeTarget(const World &world, RegimentId id, uint32_t segment) {
     using Status = RegimentFireStatus;
     const auto *regiment = FindRegiment(world, id);
@@ -2175,18 +2225,26 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             continue;
         // A closed rank can prevent use of the secondary weapon while still allowing a melee strike.
         const auto *secondary_regiment = u.ranged_attack ? FindRegiment(w, u.regiment) : nullptr;
+        const bool may_volley = w.scenario.rules.local_player_signals && (u.archer || u.ranged_attack) && IsVolleyShooter(u);
+        const auto *volley_regiment = may_volley ? (u.ranged_attack ? secondary_regiment : FindRegiment(w, u.regiment))
+                                                : nullptr;
+        const bool volley_shooter = volley_regiment && HasOfficerOrder(w, *volley_regiment, OfficerOrderAction::Volley);
+        const bool releasing_volley = volley_shooter &&
+            w.tick - volley_regiment->officer_order.started_tick == OfficerVolleyPreparationTicks;
+        // A scheduled kneeling shot already under way keeps its original timing.
+        const bool holding_volley = volley_shooter && !releasing_volley && u.kneeling_fire_tick != w.tick;
         const bool passing_overhead = secondary_regiment && secondary_regiment->autonomous_single_figure &&
             secondary_regiment->flight_capable && u.pose.position.z > FlightHeight(FlightAltitude::Low);
         const bool alternate_available = u.ranged_attack && u.ammunition_remaining &&
-            !passing_overhead &&
-            u.ranged_ready_tick <= w.tick && RangedReadyThisTick(w, u, u.ranged_ready_tick) &&
+            !passing_overhead && !holding_volley &&
+            u.ranged_ready_tick <= w.tick && (releasing_volley || RangedReadyThisTick(w, u, u.ranged_ready_tick)) &&
             CanFireFromRank(w, u, secondary_regiment) &&
             (!contact || !u.regiment || contact->RangedTargetAllowed(u, false));
         if ((!alternate_available && u.ready_tick > w.tick && (!u.archer || u.dagger_ready_tick > w.tick)) ||
             (contact && !tower_archer && !contact->CanAcquire(u) &&
              !(u.platform == BattlePlatform::Catapult && IsSiegeAttacker(w, UnitTeam(w, u)))))
             continue;
-        const auto *r = u.ranged_attack ? secondary_regiment : FindRegiment(w, u.regiment);
+        const auto *r = u.ranged_attack ? secondary_regiment : may_volley ? volley_regiment : FindRegiment(w, u.regiment);
         if (r && (r->panic || IsDeploying(w, *r)))
             continue;
         const bool siege = IsSiegeEngine(u.platform);
@@ -2201,6 +2259,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             continue;
         const bool alternate_ready = alternate_available && !assault;
         const bool projectile = (u.archer && !dagger) || alternate_ready;
+        if (projectile && holding_volley)
+            continue;
         if (projectile && u.kneeling_fire_tick && u.kneeling_fire_tick != w.tick)
             continue;
         const Tick ready = alternate_ready ? u.ranged_ready_tick : dagger ? u.dagger_ready_tick : u.ready_tick;
@@ -2220,7 +2280,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             if (!r->manual_fire_control && !r->staff_fire_target)
                 continue;
         }
-        if (projectile && !alternate_ready && !RangedReadyThisTick(w, u, ready))
+        if (projectile && !alternate_ready && !releasing_volley && !RangedReadyThisTick(w, u, ready))
             continue;
         shooters.push_back({i, r, r ? r->team : u.independent_team, projectile});
     }
@@ -2238,7 +2298,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const auto &u = w.units[s.index];
         return s.projectile && u.control != ControlMode::PlayerControlled && !tactics && !w.scenario.fortress &&
             !ElevatedWallBow(u, s.regiment) && !IsSiegeEngine(u.platform) && !IsMusket(u) &&
-            !UsesDirectedFire(u, s.regiment);
+            !UsesDirectedFire(u, s.regiment) && !VolleyRelease(w, s.regiment, u);
     });
     const bool need_screen_index = !tactics && contact && !w.scenario.rules.formed_fire_on_skirmishers &&
         std::any_of(shooters.begin(), shooters.end(), [&](auto s) { return s.projectile && w.units[s.index].skirmisher; });
@@ -2250,7 +2310,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                                     IsSiegeEngine(u.platform) || IsMusket(u) ||
                                     (u.dragon_body_wound_limit && u.control == ControlMode::PlayerControlled &&
                                      u.attack_target) ||
-                                    UsesDirectedFire(u, s.regiment));
+                                    UsesDirectedFire(u, s.regiment) || VolleyRelease(w, s.regiment, u));
         })) {
         if (!contact)
             ranged_contact.emplace(w, 0.f);
@@ -2439,9 +2499,10 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             continue;
         const bool directed = !shooter.manual && UsesDirectedFire(u, shooter.regiment);
         const bool wall_bow = ElevatedWallBow(u, shooter.regiment);
-        const bool aimed_fire = tactics || w.scenario.fortress || wall_bow || siege || IsMusket(u) || directed ||
+        const bool releasing_volley = VolleyRelease(w, shooter.regiment, u);
+        const bool aimed_fire = tactics || w.scenario.fortress || wall_bow || siege || IsMusket(u) || directed || releasing_volley ||
             (u.dragon_body_wound_limit && u.control == ControlMode::PlayerControlled && u.attack_target);
-        const auto *regiment = tactics || siege || directed || wall_bow ? shooter.regiment : nullptr;
+        const auto *regiment = tactics || siege || directed || wall_bow || releasing_volley ? shooter.regiment : nullptr;
         const bool direct_melee = ControlledMeleeFigure(w, u);
         const auto designation = directed ? ActiveFireDesignation(regiment) : RegimentFireDirective{};
         if (contact && regiment && u.platform == BattlePlatform::ScythedChariot &&
@@ -2772,8 +2833,14 @@ void PrepareKneelingFire(World &world, std::vector<BattleEvent> &launches) {
         auto &unit = *FindUnit(world, launch.source);
         if (unit.kneeling_fire_tick && unit.kneeling_fire_tick == world.tick)
             return false;
-        if (!CanKneelToFire(world, unit, FindRegiment(world, unit.regiment)))
+        const auto *regiment = FindRegiment(world, unit.regiment);
+        if (!CanKneelToFire(world, unit, regiment))
             return false;
+        if (VolleyRelease(world, regiment, unit)) {
+            static_assert(OfficerVolleyPreparationTicks >= KneelingFireWindupTicks);
+            unit.kneeling_fire_tick = world.tick;
+            return false;
+        }
         unit.kneeling_fire_tick = world.tick + KneelingFireWindupTicks;
         return true;
     });
@@ -3762,7 +3829,7 @@ void UpdateMorale(World &w) {
         bool calm =
             r.order && r.order->type == OrderType::Rally &&
             r.order->status == OrderStatus::Active && Commander(w, r.id) &&
-            Distance(r.pose.position, r.rally_point) <= w.scenario.rules.rally_tolerance_m &&
+            Distance(r.pose.position, RegimentRallyPoint(w, r)) <= w.scenario.rules.rally_tolerance_m &&
             !enemy && (r.last_damage_tick == 0 || r.last_damage_tick < w.tick);
         if (calm)
             ++r.calm_counter;

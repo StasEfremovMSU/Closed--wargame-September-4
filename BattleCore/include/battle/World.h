@@ -99,6 +99,15 @@ struct FortressTransit {
     float best_remaining_m{};
     Tick progress_tick{};
 };
+struct OfficerOrderState {
+    OfficerOrderAction action{};
+    UnitId issuer{}, standard{};
+    OrderId movement_order{};
+    Tick started_tick{}, active_until{};
+    bool started_follow{};
+    std::array<Tick, OfficerOrderCount> ready_ticks{};
+    bool operator==(const OfficerOrderState &) const = default;
+};
 struct RegimentState : RegimentSpec {
     std::vector<UnitId> units;
     std::vector<Pose> slots;
@@ -155,6 +164,7 @@ struct RegimentState : RegimentSpec {
     std::optional<Pose> siege_firing_post;
     FlightAltitude flight_altitude{};
     bool manual_flight_control{};
+    OfficerOrderState officer_order{};
 };
 struct SmokeCloud {
     Vec3 center{};

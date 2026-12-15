@@ -9,6 +9,7 @@
 #include "Fortress.h"
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
+#include "OfficerOrderRules.h"
 #include "Routing.h"
 #include "TerrainSpeed.h"
 #include "battle/Officers.h"
@@ -47,6 +48,8 @@ float PaceMultiplier(const World &world, const RegimentState &regiment) {
         return 1.f;
     if (regiment.ai_action == OrderType::FallBack)
         return .5f; // An organized retreat preserves the front at half movement.
+    const float follow_scale = HasOfficerOrder(world, regiment, OfficerOrderAction::FollowMe) &&
+        regiment.following_officer == regiment.officer_order.issuer ? 1.25f : 1.f;
     constexpr float ChargePace = 1.45f;
     if (regiment.pursuit_target)
         return ChargePace;
@@ -56,8 +59,8 @@ float PaceMultiplier(const World &world, const RegimentState &regiment) {
         return std::lerp(tuning.charge_start_pace, ChargePace, runup);
     }
     if (!regiment.order || regiment.order->status != OrderStatus::Active)
-        return 1.f;
-    return OrderedPaceMultiplier(regiment.order->pace);
+        return follow_scale;
+    return follow_scale * OrderedPaceMultiplier(regiment.order->pace);
 }
 float RankRefillSpeed(const UnitState &unit, float pace, float fatigue_factor, bool disordered,
                       float pressure_factor) {
@@ -2429,7 +2432,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const Pose previous = shared_step[index].value_or(r.pose);
         const auto presence = AllowsPresenceMarch(r, r.ai_action) ? GetOfficerPresence(w, r.id) : OfficerPresence{};
         const float march_scale = SynchronizedMarch(r) ? 1.f : 1.f + presence.MarchSpeed();
-        const float reform_scale = 1.f + presence.RankRefill();
+        const bool voice_close = HasOfficerOrder(w, r, OfficerOrderAction::CloseRanks);
+        const float reform_scale = 1.f + presence.RankRefill() + (voice_close ? .35f : 0.f);
         const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r, troop, dt * mobility) : Vec3{};
         if (regiment_tactics && r.panic && r.individual_routing) {
             r.march_launch_age = 0.f;
@@ -2475,14 +2479,16 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const bool close_legacy_ranks = !regiment_tactics && r.slots.size() != r.units.size();
         if (contact && !locked && (close_legacy_ranks || contact_just_ended))
             CloseCasualtyGaps(w, r);
-        if (r.ranged_gap_since && w.scenario.rules.close_ranged_casualty_gaps &&
+        if (((r.ranged_gap_since && w.scenario.rules.close_ranged_casualty_gaps) ||
+             (voice_close && r.slots.size() != r.units.size())) &&
             !r.panic && !deploying && !withdrawing && !r.melee_engaged &&
             (!contact || !contact->Engaged(r)) && !IsRecoveringFromMelee(w, r)) {
             // Give survivors a moment to react and group closely spaced casualties into one reflow.
             constexpr Tick CloseAfterTicks = 32;
             constexpr Tick RetryAfterTicks = 10;
             const auto elapsed = w.tick - std::min(w.tick, r.ranged_gap_since);
-            if (elapsed >= CloseAfterTicks && (elapsed - CloseAfterTicks) % RetryAfterTicks == 0)
+            if ((voice_close && (w.tick - r.officer_order.started_tick) % RetryAfterTicks == 0) ||
+                (r.ranged_gap_since && elapsed >= CloseAfterTicks && (elapsed - CloseAfterTicks) % RetryAfterTicks == 0))
                 CloseCasualtyGaps(w, r, true);
         }
         if (!contact || !ordered_retreat)
@@ -2678,7 +2684,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 const auto right = Right(r.pose.yaw);
                 const auto &deployed = w.scenario.regiments[index].pose.position;
                 const auto retreat_goal = r.ai_action == OrderType::FallBack && r.order ?
-                                              r.order->point : r.rally_point;
+                                              r.order->point : RegimentRallyPoint(w, r);
                 const auto shoulder = right * (Dot(retreat_goal - deployed, right) < 0.f ? -1.f : 1.f);
                 const auto back = Forward(r.pose.yaw) * -1.f;
                 std::array escape_directions{r.panic ? r.rout_direction : Vec3{},
@@ -2851,7 +2857,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             const auto station = escort ? EscortStation(w, r, *u, *escort) : u->slot;
             const bool returning = u->control == ControlMode::Returning || r.pose == previous;
             const float slot_scale = !escort && !yield_for_officer && !locked && !deploying && !back_step
-                ? (returning ? reform_scale : march_scale) : 1.f;
+                ? (returning || voice_close ? reform_scale : march_scale) : 1.f;
             float refill_speed = mobility * RankRefillSpeed(*u, pace * slot_scale, fatigue_factor, disordered,
                                                            1.f - .35f * r.artillery_pressure);
             if (escort && station != u->slot && contact) {

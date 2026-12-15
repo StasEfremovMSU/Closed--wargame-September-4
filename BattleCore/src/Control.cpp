@@ -3,6 +3,7 @@
 #include "MagicRules.h"
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
+#include "OfficerOrderRules.h"
 #include "PersonalCombatRules.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
@@ -624,6 +625,7 @@ Status ReleaseControl(World &w, UnitId id) {
     u->attack_target = {};
     ClearRegimentFollowing(w, id);
     w.controlled = {};
+    UpdateOfficerOrders(w);
     Changed(w, id, u->regiment ? "returning to formation" : "returned to group command");
     return Status::Ok;
 }

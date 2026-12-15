@@ -77,7 +77,8 @@ enum class CommandKind : uint8_t {
     CastSpell,
     SetFlightAltitude,
     SetMagicCircleAutomation,
-    PersonalCombat
+    PersonalCombat,
+    OfficerOrder
 };
 enum class PersonalCombatAction : uint8_t { BeginStrike, ReleaseStrike, CancelStrike, Parry, Dodge, Shove, BattleCry };
 // A tagged wire record; only fields belonging to kind are consumed.
@@ -112,6 +113,7 @@ struct Command {
     SpellOption spell_option{};
     PersonalCombatAction personal_action{};
     PersonalCombatSide personal_side{};
+    OfficerOrderAction officer_order{};
 };
 struct CommandEnvelope {
     Tick tick{};

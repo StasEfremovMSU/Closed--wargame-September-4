@@ -8,6 +8,7 @@
 #include "ArtillerySupply.h"
 #include "LocalMelee.h"
 #include "PersonalCombatRules.h"
+#include "OfficerOrderRules.h"
 #include "MagicRules.h"
 #include "RegimentDiscipline.h"
 #include "OfficerPresence.h"
@@ -324,8 +325,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::PersonalCombat) ||
-            !ValidPersonalCombatCommand(e.command) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::OfficerOrder) ||
+            !ValidPersonalCombatCommand(e.command) || !ValidOfficerOrderCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -380,6 +381,10 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         }
         Status status = Status::NotFound;
         const auto &packet = e.command;
+        if (packet.kind == CommandKind::OfficerOrder) {
+            ApplyOfficerOrder(w, packet, nav);
+            continue;
+        }
         const bool regiment_instruction = packet.kind == CommandKind::ReformRegiment ||
             packet.kind == CommandKind::SetSkirmishers || packet.kind == CommandKind::SetRankPriority;
         if (local_signals && packet.unit && regiment_instruction &&
@@ -417,7 +422,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                 status = SubmitOrder(w, order);
             }
             if (personal && status == Status::Ok) {
-                const auto *recipient = FindRegiment(w, order.recipient);
+                auto *recipient = FindRegiment(w, order.recipient);
+                CancelOfficerOrder(w, *recipient);
                 if (recipient->following_officer == source) {
                     Command stop;
                     stop.kind = CommandKind::SetRegimentFollowing;
@@ -589,6 +595,18 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                               packet.unit, packet.regiment))
                 continue;
         }
+        if (status == Status::Ok &&
+            (regiment_instruction || packet.kind == CommandKind::SetRegimentFollowing ||
+             packet.kind == CommandKind::SetRegimentFireDirective ||
+             packet.kind == CommandKind::ResumeRegimentInitiative ||
+             packet.kind == CommandKind::SetRegimentBatteryDeployed)) {
+            if (auto *r = FindRegiment(w, packet.regiment)) {
+                if (packet.kind == CommandKind::SetRegimentFollowing && packet.follow_enabled &&
+                    r->following_officer == packet.unit)
+                    r->officer_order.started_follow = false;
+                CancelOfficerOrder(w, *r);
+            }
+        }
         if (status != Status::Ok)
             w.events.push_back({EventId{w.next_event_id++},
                                 w.tick,
@@ -602,6 +620,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                                     : "unavailable or invalid command target"});
     }
     w.commands = std::move(future);
+    UpdateOfficerOrders(w);
     AdvancePegasusFlight(w);
     if (!w.scenario.rules.regiment_tactics)
         UpdateMorale(w);
@@ -611,6 +630,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     PlanFortressAssault(w, nav);
     UpdateFieldPosture(w);
     UpdateOfficers(w, nav);
+    UpdateOfficerOrders(w);
     if (auto *unit = FindUnit(w, w.controlled); unit && unit->personal_combat != PersonalCombatState{} &&
         !EligibleForPersonalCombat(w, *unit))
         InterruptPersonalCombat(w, *unit);
@@ -717,6 +737,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         PrepareKneelingFire(w, attacks);
     mark(&StepProfile::targeting_ms);
     CommitCombatEvents(w, attacks, contact ? &*contact : nullptr);
+    UpdateOfficerOrders(w);
     for (auto &regiment : w.regiments) {
         if (!regiment.fire_directive.target)
             continue;
@@ -752,6 +773,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     UpdateAutomaticMagic(w, requested_casts);
     AdvanceFortressGateCapture(w);
     ++w.tick;
+    UpdateOfficerOrders(w);
     if (auto *unit = FindUnit(w, w.controlled); unit && unit->personal_combat != PersonalCombatState{} &&
         !EligibleForPersonalCombat(w, *unit))
         InterruptPersonalCombat(w, *unit);

@@ -13,7 +13,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::PersonalCombat))
+    if (raw > uint8_t(CommandKind::OfficerOrder))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -23,6 +23,11 @@ inline uint64_t ReadJsonUnsigned(const nlohmann::json &j, uint64_t maximum, cons
         j.get<uint64_t>() > maximum)
         throw std::invalid_argument(error);
     return j.get<uint64_t>();
+}
+inline void to_json(nlohmann::json &j, OfficerOrderAction action) { j = uint8_t(action); }
+inline void from_json(const nlohmann::json &j, OfficerOrderAction &action) {
+    action = OfficerOrderAction(ReadJsonUnsigned(j, uint8_t(OfficerOrderAction::Count) - 1,
+                                                  "invalid officer order action"));
 }
 inline void to_json(nlohmann::json &j, MagicSchool value) { j = uint8_t(value); }
 inline void from_json(const nlohmann::json &j, MagicSchool &value) {
@@ -496,6 +501,8 @@ inline void to_json(nlohmann::json &j, const Command &c) {
         j["personal_action"] = uint8_t(c.personal_action);
         j["personal_side"] = uint8_t(c.personal_side);
     }
+    if (c.kind == CommandKind::OfficerOrder)
+        j["officer_order"] = c.officer_order;
     if (c.kind == CommandKind::SetRegimentFollowing)
         j["follow_enabled"] = c.follow_enabled;
     if (c.kind == CommandKind::SetRegimentFollowing && c.follow_position == RegimentFollowPosition::RearRank)
@@ -554,6 +561,14 @@ inline void from_json(const nlohmann::json &j, Command &c) {
     } else if (j.contains("personal_action") || j.contains("personal_side")) {
         throw std::invalid_argument("personal combat fields require a personal combat command");
     }
+    c.officer_order = OfficerOrderAction::None;
+    if (c.kind == CommandKind::OfficerOrder) {
+        c.officer_order = j.at("officer_order").get<OfficerOrderAction>();
+        if (!IsOfficerOrderAction(c.officer_order) || !c.unit || !c.regiment)
+            throw std::invalid_argument("invalid officer order command");
+    } else if (j.contains("officer_order")) {
+        throw std::invalid_argument("officer order action requires an officer order command");
+    }
     c.sample_tick = j.value("sample_tick", defaults.sample_tick);
     c.command_task = j.value("command_task", defaults.command_task);
     c.skirmishers_enabled = j.value("skirmishers_enabled", defaults.skirmishers_enabled);
@@ -605,6 +620,8 @@ inline void to_json(nlohmann::json &j, const BattleEvent &e) {
         j["personal_result"] = uint8_t(e.personal_result);
         j["personal_side"] = uint8_t(e.personal_side);
     }
+    if (e.officer_order != OfficerOrderAction::None)
+        j["officer_order"] = e.officer_order;
 }
 inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.id = j.value("id", EventId{});
@@ -631,6 +648,12 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
         ? PersonalCombatSide(ReadJsonUnsigned(j.at("personal_side"), uint8_t(PersonalCombatSide::Right),
                                              "invalid personal combat event side"))
         : PersonalCombatSide::Center;
+    e.officer_order = j.value("officer_order", OfficerOrderAction::None);
+    if ((e.kind == EventKind::OfficerOrder && (!IsOfficerOrderAction(e.officer_order) || !e.source ||
+                                             !e.regiment || e.source == e.target)) ||
+        (j.contains("officer_order") && (!IsOfficerOrderAction(e.officer_order) ||
+            (e.kind != EventKind::OfficerOrder && e.kind != EventKind::CommandRejected))))
+        throw std::invalid_argument("invalid officer order event");
     e.aim_point.reset();
     if (const auto point = j.find("aim_point"); point != j.end()) {
         e.aim_point = point->get<Vec3>();
@@ -807,12 +830,16 @@ inline void from_json(const nlohmann::json &j, MarchLane &lane) {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ArtillerySupply, pose, status, route, waypoint, replan_tick, destination)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(FortressTransit, segment, order, entry, exit, destination,
                                    best_remaining_m, progress_tick)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(OfficerOrderState, action, issuer, standard, movement_order,
+                                   started_tick, active_until, started_follow, ready_ticks)
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);
     if (r.flight_altitude != FlightAltitude::Ground)
         j["flight_altitude"] = r.flight_altitude;
     if (r.manual_flight_control)
         j["manual_flight_control"] = true;
+    if (r.officer_order != OfficerOrderState{})
+        j["officer_order"] = r.officer_order;
     j["units"] = r.units;
     j["slots"] = r.slots;
     j["route"] = r.route;
@@ -942,6 +969,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
         r.flight_altitude = FlightAltitude(ReadJsonUnsigned(*altitude, uint8_t(FlightAltitude::High),
                                                             "invalid Pegasus flight altitude"));
     r.manual_flight_control = j.value("manual_flight_control", false);
+    r.officer_order = j.value("officer_order", OfficerOrderState{});
     r.artillery_supply.reset();
     if (const auto cart = j.find("artillery_supply"); cart != j.end())
         r.artillery_supply = cart->get<ArtillerySupply>();

@@ -14,6 +14,7 @@
 #include "LocalMelee.h"
 #include "MagicRules.h"
 #include "OfficerPresence.h"
+#include "OfficerOrderRules.h"
 #include "Routing.h"
 #include <array>
 #include <limits>
@@ -201,7 +202,7 @@ void PlanIndividualRout(World &world, const NavigationService &navigation, Regim
         }
     }
     const auto *hill = world.scenario.hill ? &*world.scenario.hill : nullptr;
-    PathRequest request{.start = {start, 0.f}, .goal = regiment.rally_point,
+    PathRequest request{.start = {start, 0.f}, .goal = RegimentRallyPoint(world, regiment),
                         .footprint = {2.f * radius, 2.f * radius}, .preserve_facing = true};
     request.segment_clear = [&world, hill, radius, troop = lead->troop, rallying, &threats](Pose from, Pose to) {
         return UnitTerrainLimit(world, from.position, to.position, radius) >= 1.f &&
@@ -823,6 +824,10 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             r->ai_action = OrderType::Hold;
             r->ai_target = {};
         }
+        if (r->officer_order.action != OfficerOrderAction::None &&
+            r->officer_order.movement_order != o.id &&
+            (o.player_direct || o.priority >= PlayerOrderPriority || r->officer_order.movement_order))
+            CancelOfficerOrder(w, *r);
         DetachFromInfantry(*r);
         o.status = OrderStatus::Active;
         if (w.scenario.rules.regiment_tactics && o.type == OrderType::Withdraw)
@@ -908,6 +913,14 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         }
         if (r.units.empty() || (IsDeploying(w, r) && !r.panic))
             continue;
+        if (HasOfficerOrder(w, r, OfficerOrderAction::Volley) && !r.panic && !r.melee_engaged &&
+            r.waypoint >= r.route.size() && !shared_maneuver[&r - w.regiments.data()]) {
+            // Hold a stationary firing post through the preparation window. A
+            // new player order cancels the volley before this decision stage.
+            r.ai_action = OrderType::Hold;
+            r.ai_target = {};
+            continue;
+        }
         if (shared_maneuver[&r - w.regiments.data()]) {
             r.ai_action = OrderType::MoveTo;
             r.ai_target = {};
@@ -1220,7 +1233,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             d.regiment = r.id;
             d.action = OrderType::Withdraw;
             d.target = {};
-            d.point = r.rally_point;
+            d.point = RegimentRallyPoint(w, r);
             d.reason = "panic: withdraw";
             emergency = true;
             if (w.scenario.rules.individual_rout && r.individual_routing) {
@@ -1264,7 +1277,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 continue;
             if (d.action != OrderType::FallBack &&
                 !(w.scenario.rules.regiment_tactics && active && !r.panic && d.action == OrderType::Withdraw))
-                d.point = r.rally_point;
+                d.point = RegimentRallyPoint(w, r);
         }
         if (!emergency && !active && w.tick < r.decision_until && d.action != r.ai_action) {
             r.decision_tick = w.tick + 10;
@@ -1437,7 +1450,7 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
                 }
             } else if (rallying && !threats.Empty()) {
                 if (!existing_route) {
-                    d.path = nav.FindPath({.start = r.pose, .goal = r.rally_point, .footprint = Footprint(r),
+                    d.path = nav.FindPath({.start = r.pose, .goal = RegimentRallyPoint(w, r), .footprint = Footprint(r),
                         .segment_clear = [&threats](Pose from, Pose to) {
                             return threats.Clears(from.position, to.position);
                         }, .face_travel = r.panic});

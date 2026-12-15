@@ -134,8 +134,16 @@ enum class EventKind : uint8_t {
     GraveManaHarvested,
     SiegeGateOpened,
     DirectionalMeleeShock,
-    PersonalCombat
+    PersonalCombat,
+    OfficerOrder
 };
+enum class OfficerOrderAction : uint8_t {
+    None, FollowMe, HoldFormation, Advance, CloseRanks, RallyToStandard, Volley, StandFast, Count
+};
+inline constexpr size_t OfficerOrderCount = size_t(OfficerOrderAction::Count) - 1;
+constexpr bool IsOfficerOrderAction(OfficerOrderAction action) {
+    return action > OfficerOrderAction::None && action < OfficerOrderAction::Count;
+}
 enum class AttackAspect : uint8_t { Front, Flank, Rear };
 enum class PersonalCombatSide : uint8_t { Center, Left, Right };
 enum class PersonalCombatResult : uint8_t {
@@ -163,6 +171,7 @@ struct BattleEvent {
     float projectile_range_m{}; // Launch geometry consumed when creating the pending attack.
     PersonalCombatResult personal_result{};
     PersonalCombatSide personal_side{};
+    OfficerOrderAction officer_order{};
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {
