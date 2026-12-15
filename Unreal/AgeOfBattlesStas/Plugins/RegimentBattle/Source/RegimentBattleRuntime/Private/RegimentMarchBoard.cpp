@@ -4361,7 +4361,8 @@ struct FRegimentMarchBoard::FScene
             }
             const bool bFortress = battle::MarchHasFortress(Choice);
             const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
-            auto Batches = MakeTerrain(Choice, Field, Survey.Ground != nullptr || RingSite == S::SaltPillars,
+            const bool bContinuousGround = Survey.Ground || bMergonWoodland || RingSite == S::SaltPillars;
+            auto Batches = MakeTerrain(Choice, Field, bContinuousGround,
                 Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver);
             if (Scenery.RelicPlinthTop)
                 AddRelicChalice(Batches, *Scenery.RelicPlinthTop);
@@ -4481,7 +4482,7 @@ struct FRegimentMarchBoard::FScene
                         Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
-                    B::Stubble, B::Dust, B::Harvest, MergonLayout ? B::PineShade : BaseGround,
+                    B::Stubble, B::Dust, B::Harvest, MergonLayout && !bMergonWoodland ? B::PineShade : BaseGround,
                     B::DeepWater, B::Ford, MergonLayout ? B::MarshSurface : B::Bank,
                     B::Ditch, B::EarthBank, B::BankTurf, B::Scree, B::Limestone};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == SurveyFieldMaterialSlot);

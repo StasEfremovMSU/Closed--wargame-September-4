@@ -109,7 +109,9 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         TestTrue(TEXT("The relic's chalice bowl rises above the plinth at that objective"),
             MeshFootprints(*Owner, TEXT("Cone")).ContainsByPredicate([](const FBox& B)
             {
-                return B.IsInsideOrOnXY(FVector(6800., -4920., 0.)) && B.Min.Z >= 100. && B.GetSize().X > 100.;
+                const FVector Center = B.GetCenter();
+                return FVector2D(Center.X - 6800., Center.Y + 4920.).SizeSquared() < FMath::Square(20.) &&
+                    B.Min.Z >= 100. && B.Max.Z < 280. && B.GetSize().X > 100. && B.GetSize().Z < 120.;
             }));
         Show(MageCouncil);
         TestTrue(TEXT("The cut-off outpost has a visible line-side refuge"),
