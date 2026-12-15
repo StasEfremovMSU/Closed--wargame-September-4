@@ -78,7 +78,9 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
     using Module = EMergonFortModule;
     using Edge = EMergonFortEdge;
     using Kit = FMergonFortress;
-    constexpr double Deck = 720.;
+    constexpr double CourseHeight = 240.;
+    constexpr int32 CoursesPerSection = 3;
+    constexpr double Deck = CoursesPerSection * CourseHeight;
     constexpr double WallDeck = 480.;
     constexpr double CellCm = 100. * Kit::Cell;
     const auto Floor = [&](FVector2D At) { return FVector(At, Height(At)); };
@@ -102,7 +104,9 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
             break;
         case Module::PlatformSection:
         {
-            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerLift"), Position, 0., {1., 1., Deck / 240.});
+            for (int32 Course = 0; Course < CoursesPerSection; ++Course)
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerLift"),
+                    Position + FVector(0., 0., Course * CourseHeight));
             // Bury the wall stem in the section. Only the matching outer parapet rises above the deck.
             const auto Crown = [&](Edge Side, FVector2D Out, double Yaw, double Trim)
             {
@@ -153,8 +157,8 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
         {
             // The stock deck top is at 102.5 cm. Fit its ramps and spans to the level approach.
             constexpr double Ramp = 120.;
-            constexpr double HeightScale = .55;
-            constexpr double Base = -39.;
+            constexpr double HeightScale = .40;
+            constexpr double Base = -8.;
             const double Start = Center.X - 50. * Piece.Length;
             const double Span = (100. * Piece.Length - 2. * Ramp) / 2.;
             const double Width = Kit::BridgeWidth / 3.85;

@@ -106,7 +106,7 @@ FMergonLayout Umbrelstadt()
     {
         Layout.Pieces.Add(Patch(Feature::Road, Min.X, Min.Y, Max.X, Max.Y));
     };
-    const auto AddArch = [&](FVector2f Center, float Span, bool bAlongX, float Approach)
+    const auto AddArch = [&](FVector2f Center, float Span, bool bAlongX)
     {
         Fort.Modules.Add({Module::Arch, Center, Span, bAlongX ? 0.f : 90.f});
         const float Clear = .5f * Kit::ArchClearWidth * Span / Kit::Cell;
@@ -116,7 +116,7 @@ FMergonLayout Umbrelstadt()
         const auto Pier = PierHalf * Along + .5f * Kit::ArchDepth * Across;
         Block(Center - (Clear + PierHalf) * Along, Pier);
         Block(Center + (Clear + PierHalf) * Along, Pier);
-        const auto RoadHalf = Clear * Along + Approach * Across;
+        const auto RoadHalf = Clear * Along + .5f * Kit::ArchDepth * Across;
         Road(Center - RoadHalf, Center + RoadHalf);
     };
 
@@ -163,11 +163,11 @@ FMergonLayout Umbrelstadt()
     AddWall({LowerSouth.X + HalfCell - Seam, LowerSouth.Y},
         {PlatformEast.X - Kit::Cell + Seam, LowerSouth.Y});
 
-    AddArch(Fort.WestGate, WestSouth.Y - WestNorth.Y - Kit::Cell + 2.f * Seam, false, 5.f);
-    AddArch(InnerWest, InnerWestSpan, false, 6.f);
-    AddArch(InnerEast, InnerEastSpan, true, 6.f);
+    AddArch(Fort.WestGate, WestSouth.Y - WestNorth.Y - Kit::Cell + 2.f * Seam, false);
+    AddArch(InnerWest, InnerWestSpan, false);
+    AddArch(InnerEast, InnerEastSpan, true);
     AddArch({LowerSouth.X, .5f * (LowerSouth.Y + LowerNorth.Y)},
-        LowerSouth.Y - LowerNorth.Y - Kit::Cell + 2.f * Seam, false, 5.f);
+        LowerSouth.Y - LowerNorth.Y - Kit::Cell + 2.f * Seam, false);
 
     const float BridgeEnd = Fort.WestGate.X - .5f * Kit::ArchDepth;
     constexpr float BridgeLength = 10.f;
@@ -175,7 +175,7 @@ FMergonLayout Umbrelstadt()
     Fort.Modules.Add({Module::WoodenBridge, {BridgeEnd - .5f * BridgeLength, Fort.WestGate.Y}, BridgeLength});
     Fort.Bounds += FVector2f(BridgeStart, Fort.WestGate.Y);
     Road({BridgeStart - 66.f, Fort.WestGate.Y - .5f * Kit::BridgeWidth},
-        {Fort.WestGate.X - 4.5f, Fort.WestGate.Y + .5f * Kit::BridgeWidth});
+        {BridgeStart, Fort.WestGate.Y + .5f * Kit::BridgeWidth});
     Layout.Pieces.Add(Patch(Feature::Bridge, BridgeStart, Fort.WestGate.Y - .5f * Kit::BridgeWidth,
         BridgeEnd, Fort.WestGate.Y + .5f * Kit::BridgeWidth));
     return Layout;

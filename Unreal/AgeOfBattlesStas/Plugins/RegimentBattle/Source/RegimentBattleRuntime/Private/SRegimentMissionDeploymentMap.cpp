@@ -69,9 +69,10 @@ public:
         if (Meter <= 0)
             return Layer;
 
-        const auto Project = [&Area, Meter](double X, double Y)
+        const double YSign = Plan.bPositiveYDown ? 1. : -1.;
+        const auto Project = [&Area, Meter, YSign](double X, double Y)
         {
-            return Area * .5 + FVector2D(X, -Y) * Meter;
+            return Area * .5 + FVector2D(X, YSign * Y) * Meter;
         };
         const auto Box = [&](FVector2D Point, FVector2D Size, FLinearColor Color, int32 Offset = 0)
         {
@@ -96,7 +97,7 @@ public:
         };
         const double HalfX = FieldSize.X * .5, HalfY = FieldSize.Y * .5;
         const FLinearColor Meadow(.20f, .26f, .19f);
-        Box(Project(-HalfX, HalfY), FieldSize * Meter, Meadow);
+        Box(Project(-HalfX, -YSign * HalfY), FieldSize * Meter, Meadow);
         if (Plan.Hill)
         {
             // Sample the same surface elevation used by uphill movement and crest control.
@@ -106,9 +107,9 @@ public:
                 for (int32 Column = 0; Column < Columns; ++Column)
                 {
                     const double X = -HalfX + Step.X * Column;
-                    const double Y = HalfY - Step.Y * Row;
+                    const double Y = YSign * (Step.Y * Row - HalfY);
                     const float Height = battle::HillHeight(*Plan.Hill,
-                        {float(X + Step.X * .5), float(Y - Step.Y * .5), 0.f});
+                        {float(X + Step.X * .5), float(Y + YSign * Step.Y * .5), 0.f});
                     const float Ratio = FMath::Min(FMath::Abs(Height) / Plan.Hill->height_m, 1.f);
                     const FLinearColor Shade = Height < 0.f ? FLinearColor(.09f, .13f, .12f) :
                         FLinearColor(.55f, .52f, .34f);
@@ -116,7 +117,7 @@ public:
                 }
         }
         for (const auto& Feature : Plan.Terrain)
-            Box(Project(Feature.min_x, Feature.max_y),
+            Box(Project(Feature.min_x, Plan.bPositiveYDown ? Feature.min_y : Feature.max_y),
                 FVector2D(Feature.max_x - Feature.min_x, Feature.max_y - Feature.min_y) * Meter,
                 TerrainColor(Feature.feature), 2);
         if (Plan.Crest)
@@ -390,18 +391,21 @@ struct FProjection
     FVector2D Center;
     FVector2D Half;
     double PixelsPerMeter = 0;
+    double YSign = -1.;
 
-    static FProjection Make(const FGeometry& Geometry, const FMissionPreset& Draft)
+    static FProjection Make(const FGeometry& Geometry, const FMissionPreset& Draft, const FMissionAuthoringPreview* Plan)
     {
         const auto Area = Geometry.GetLocalSize();
         const auto Half = HalfSize(Draft);
+        const double YSign = Plan && Plan->bPositiveYDown ? 1. : -1.;
         if (!IsFinite(Half) || Half.X <= 0 || Half.Y <= 0)
-            return {Area * .5, Half, 0};
+            return {Area * .5, Half, 0, YSign};
         return {Area * .5, Half, FMath::Max(0.0, FMath::Min((Area.X - 74.0) / (2 * Half.X),
-            (Area.Y - 49.0) / (2 * Half.Y)))};
+            (Area.Y - 49.0) / (2 * Half.Y))), YSign};
     }
 
-    FVector2D At(double X, double Y) const { return Center + FVector2D(X, -Y) * PixelsPerMeter; }
+    double TopY() const { return -YSign * Half.Y; }
+    FVector2D At(double X, double Y) const { return Center + FVector2D(X, YSign * Y) * PixelsPerMeter; }
     FVector2D At(FVector2D Position) const { return At(Position.X, Position.Y); }
 
     TOptional<FVector2D> Read(const FGeometry& Geometry, FVector2D Absolute) const
@@ -409,7 +413,7 @@ struct FProjection
         if (PixelsPerMeter <= 0)
             return {};
         const FVector2D Relative = (Geometry.AbsoluteToLocal(Absolute) - Center) / PixelsPerMeter;
-        return IsFinite(Relative) ? TOptional<FVector2D>(FVector2D(Relative.X, -Relative.Y)) : TOptional<FVector2D>();
+        return IsFinite(Relative) ? TOptional<FVector2D>(FVector2D(Relative.X, YSign * Relative.Y)) : TOptional<FVector2D>();
     }
 
     bool Contains(FVector2D Position) const { return FMath::Abs(Position.X) <= Half.X && FMath::Abs(Position.Y) <= Half.Y; }
@@ -589,7 +593,7 @@ public:
             return Cancel();
         if (Event.GetEffectingButton() != EKeys::LeftMouseButton || Draft->IsReadOnly())
             return FReply::Unhandled();
-        const auto Projection = FProjection::Make(Geometry, *Draft);
+        const auto Projection = FProjection::Make(Geometry, *Draft, GetPlan());
         const auto Point = Projection.Read(Geometry, Event.GetScreenSpacePosition());
         if (!Point || !Projection.Contains(*Point))
             return FReply::Unhandled();
@@ -637,7 +641,7 @@ public:
         SyncDraft();
         if (Drag && !DragIsCurrent())
             return Cancel();
-        const auto Projection = FProjection::Make(Geometry, *Draft);
+        const auto Projection = FProjection::Make(Geometry, *Draft, GetPlan());
         Pointer = Projection.Read(Geometry, Event.GetScreenSpacePosition());
         if (Pointer && !Drag && !Projection.Contains(*Pointer))
             Pointer.Reset();
@@ -651,7 +655,7 @@ public:
         SyncDraft();
         if (Event.GetEffectingButton() != EKeys::LeftMouseButton || !HasMouseCapture())
             return FReply::Unhandled();
-        const auto Projection = FProjection::Make(Geometry, *Draft);
+        const auto Projection = FProjection::Make(Geometry, *Draft, GetPlan());
         const auto Point = Projection.Read(Geometry, Event.GetScreenSpacePosition());
         if (Point && IsDragging())
         {
@@ -876,8 +880,9 @@ void DrawTerrainPatch(const FMapDraw& Draw, const FProjection& Projection, const
 {
     const FVector2D Min = ClampPosition({Area.min_x, Area.min_y}, Projection.Half);
     const FVector2D Max = ClampPosition({Area.max_x, Area.max_y}, Projection.Half);
-    const auto A = Projection.At(Min.X, Max.Y);
-    const auto B = Projection.At(Max.X, Min.Y);
+    const bool bPositiveYDown = Projection.YSign > 0.;
+    const auto A = Projection.At(Min.X, bPositiveYDown ? Min.Y : Max.Y);
+    const auto B = Projection.At(Max.X, bPositiveYDown ? Max.Y : Min.Y);
     const FVector2D Size = B - A;
     if (!IsFinite(Size) || Size.X <= 0 || Size.Y <= 0)
         return;
@@ -922,8 +927,9 @@ void DrawTerrainPatch(const FMapDraw& Draw, const FProjection& Projection, const
 void SStaffMapCanvas::PaintSurface(const FMapDraw& Draw, const FProjection& Projection) const
 {
     const FVector2D Half = Projection.Half;
-    const FVector2D TopLeft = Projection.At(-Half.X, Half.Y);
-    const FVector2D BottomRight = Projection.At(Half.X, -Half.Y);
+    const double TopY = Projection.TopY();
+    const FVector2D TopLeft = Projection.At(-Half.X, TopY);
+    const FVector2D BottomRight = Projection.At(Half.X, -TopY);
     Draw.Frame(TopLeft - FVector2D(4, 4), BottomRight + FVector2D(4, 4), Brass.CopyWithNewOpacity(.28f), 0);
     Draw.Box(TopLeft, BottomRight - TopLeft, Meadow, 0);
     const auto* Plan = GetPlan();
@@ -937,8 +943,8 @@ void SStaffMapCanvas::PaintSurface(const FMapDraw& Draw, const FProjection& Proj
             for (int32 Column = 0; Column < Columns; ++Column)
             {
                 const double X = -Half.X + Step.X * Column;
-                const double Y = Half.Y - Step.Y * Row;
-                const float Height = battle::HillHeight(*Hill, {float(X + Step.X * .5), float(Y - Step.Y * .5), 0});
+                const double Y = TopY + Projection.YSign * Step.Y * Row;
+                const float Height = battle::HillHeight(*Hill, {float(X + Step.X * .5), float(Y + Projection.YSign * Step.Y * .5), 0});
                 const float Ratio = FMath::Min(FMath::Abs(Height) / Hill->height_m, 1.f);
                 const FLinearColor Shade = Height < 0 ? FLinearColor(.075f, .11f, .13f) : FLinearColor(.37f, .37f, .23f);
                 Draw.Box(Projection.At(X, Y), Step * Projection.PixelsPerMeter, FMath::Lerp(Meadow, Shade, Ratio), 1);
@@ -973,8 +979,8 @@ void SStaffMapCanvas::PaintSurface(const FMapDraw& Draw, const FProjection& Proj
     for (double X = FMath::CeilToDouble(-Half.X / Step) * Step; X <= Half.X; X += Step)
     {
         const bool bOrigin = FMath::IsNearlyZero(X);
-        const auto Top = Projection.At(X, Half.Y);
-        Draw.Line({Top, Projection.At(X, -Half.Y)}, bOrigin ? Grid.CopyWithNewOpacity(.46f) : Grid, 4);
+        const auto Top = Projection.At(X, TopY);
+        Draw.Line({Top, Projection.At(X, -TopY)}, bOrigin ? Grid.CopyWithNewOpacity(.46f) : Grid, 4);
         Draw.Text(Top - FVector2D(9, 17), FString::Printf(TEXT("%.0f"), bOrigin ? 0.0 : X), 9, MutedInk, 5);
     }
     for (double Y = FMath::CeilToDouble(-Half.Y / Step) * Step; Y <= Half.Y; Y += Step)
@@ -1008,7 +1014,7 @@ void SStaffMapCanvas::PaintUnits(const FMapDraw& Draw, const FProjection& Projec
         const FLinearColor& Color, int32 Order, bool bEmphasis)
     {
         const auto Center = Projection.At(Pose.position.x, Pose.position.y);
-        const FVector2D Direction(FMath::Cos(Pose.yaw), -FMath::Sin(Pose.yaw));
+        const FVector2D Direction(FMath::Cos(Pose.yaw), Projection.YSign * FMath::Sin(Pose.yaw));
         const FVector2D Front = Direction * FMath::Max(7.0, Size.depth_m * .5 * Projection.PixelsPerMeter);
         const FVector2D Side = FVector2D(-Direction.Y, Direction.X) *
             FMath::Max(9.0, Size.width_m * .5 * Projection.PixelsPerMeter);
@@ -1065,7 +1071,7 @@ int32 SStaffMapCanvas::OnPaint(const FPaintArgs&, const FGeometry& Geometry, con
 {
     const FMapDraw Draw{Geometry, Elements, Layer};
     Draw.Box(FVector2D::ZeroVector, Geometry.GetLocalSize(), Well, 0);
-    const auto Projection = FProjection::Make(Geometry, *Draft);
+    const auto Projection = FProjection::Make(Geometry, *Draft, GetPlan());
     if (Projection.PixelsPerMeter <= 0)
         return Layer;
 

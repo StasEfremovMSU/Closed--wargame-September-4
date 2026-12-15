@@ -812,9 +812,9 @@ void FRegimentMissionRuntime::BeginTactical()
         const FVector2f Size = Bounds.GetSize();
         const FVector2f Center = Bounds.GetCenter();
         // Keep the battlefield approach and the entire three-court outline in the opening view.
-        Focus = PointOnBoard({Center.X - .64f * Size.X, Center.Y - .1f * Size.Y, 0.f});
+        Focus = PointOnBoard({Center.X - .24f * Size.X, Center.Y - .1f * Size.Y, 0.f});
         const double Span = 100. * FMath::Max(Size.X, Size.Y);
-        CameraOffset = FVector(-.16, .65, 2.52) * Span;
+        CameraOffset = FVector(-.16, .65, 3.60) * Span;
         CameraScale = 1.0;
         Rotation = (-CameraOffset).Rotation();
     }

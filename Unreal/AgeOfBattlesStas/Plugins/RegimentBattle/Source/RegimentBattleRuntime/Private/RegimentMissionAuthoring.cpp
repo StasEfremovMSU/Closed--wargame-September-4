@@ -83,6 +83,8 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
     FMissionAuthoringPreview Preview;
     Preview.Field = Preset.Field;
     Preview.bTactical = Preset.StartsInBattle();
+    if (const auto* Layout = RegimentMergon::FindLayout(Preset.Id))
+        Preview.bPositiveYDown = Layout->Fortress.IsSet();
     const bool bStoryOpening = Preset.IsReadOnly() && RegimentMergon::FindEpisode(Preset.Id);
     const auto Opening = MakeMissionOpening(Preset);
     const auto AddIndividuals = [&](const battle::World* World)

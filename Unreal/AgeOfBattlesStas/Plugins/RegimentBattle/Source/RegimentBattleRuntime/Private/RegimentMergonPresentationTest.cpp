@@ -242,6 +242,7 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
     FMissionPreset Fortress;
     if (const auto Preview = LoadPlan(GoldenLion, Fortress))
     {
+        TestTrue(TEXT("Umbrelstadt keeps its northern towers at the top of the deployment map"), Preview->bPositiveYDown);
         const auto ShowsAt = [&](battle::TerrainFeature Feature, float X, float Y)
         {
             return Preview->Terrain.ContainsByPredicate([&](const battle::Obstacle& Area)
@@ -271,6 +272,7 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
     FMissionPreset Ford;
     if (const auto Preview = LoadPlan(MissionLargeSoLeylId, Ford))
     {
+        TestFalse(TEXT("The So-Leyl plan retains its map orientation"), Preview->bPositiveYDown);
         for (const int32 Slot : {0, 1, 6, 7})
             TestTrue(FString::Printf(TEXT("The ford briefing plan shows opening slot %d"), Slot), HasSlot(*Preview, 1, Slot));
         constexpr int32 LaterSlots[] = {2, 3, 4, 5, 8, 9, 10, 11};
