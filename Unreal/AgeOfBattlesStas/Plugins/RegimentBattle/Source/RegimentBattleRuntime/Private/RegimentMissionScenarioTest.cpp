@@ -192,6 +192,9 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The Sinena chronicle loads through the built-in catalog"),
         RegimentMissionPresets::LoadBuiltIn(MissionSinenaBridgeId, Preset)))
         return false;
+    TestTrue(TEXT("The mission briefing describes the open paired gates and their garrison"),
+        Preset.Briefing.Contains(TEXT("двое открытых ворот")) &&
+        Preset.Briefing.Contains(TEXT("иллюзионист")) && Preset.Briefing.Contains(TEXT("южную пару башен")));
     const auto Opening = MakeMissionOpening(Preset);
     const auto Scenario = BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart);
     auto Created = battle::CreateWorld(Scenario, 42);
