@@ -16,12 +16,14 @@ inline bool HasOfficerOrder(const World &w, const RegimentState &r, OfficerOrder
 
 inline Vec3 RegimentRallyPoint(const World &w, const RegimentState &r) {
     if (HasOfficerOrder(w, r, OfficerOrderAction::RallyToStandard) &&
-        r.order && r.order->id == r.officer_order.movement_order)
+        r.order && r.order->id == r.officer_order.movement_order && r.order->status == OrderStatus::Active)
         return r.order->point;
     return r.rally_point;
 }
 
-void ApplyOfficerOrder(World &, const Command &);
+struct PathResult;
+PathResult FindOfficerRallyRoute(const NavigationService &, const World &, const RegimentState &, Vec3 destination);
+void ApplyOfficerOrder(World &, const Command &, const NavigationService &);
 void CancelOfficerOrder(World &, RegimentState &);
 void UpdateOfficerOrders(World &);
 bool ValidateOfficerOrderState(const World &, const RegimentState &);

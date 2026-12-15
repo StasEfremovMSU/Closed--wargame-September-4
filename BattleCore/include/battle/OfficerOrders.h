@@ -21,5 +21,7 @@ struct OfficerOrdersStatus {
 
 // Entries are indexed by size_t(action) - 1 for the seven valid actions.
 OfficerOrdersStatus InspectOfficerOrders(const World &, UnitId officer, RegimentId recipient);
+OfficerOrdersStatus InspectOfficerOrders(const World &, UnitId officer, RegimentId recipient,
+                                         const NavigationService &);
 std::string_view OfficerOrderRejectionReason(OfficerOrderStatus);
 }

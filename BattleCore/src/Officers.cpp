@@ -184,31 +184,9 @@ void PlanIndividualRout(World &world, const NavigationService &navigation, Regim
     if (!changed_goal && world.tick < regiment.decision_tick)
         return;
 
-    const auto *lead = FindUnit(world, regiment.units.front());
     const float radius = regiment.formation.body_radius_m;
-    Vec3 start = regiment.pose.position;
-    if (UnitTerrainLimit(world, start, start, radius) < 1.f) {
-        float nearest = std::numeric_limits<float>::infinity();
-        for (const auto id : regiment.units) {
-            const auto &unit = *FindUnit(world, id);
-            if (unit.control == ControlMode::PlayerControlled)
-                continue;
-            const auto at = unit.pose.position;
-            const float distance = Distance(at, regiment.pose.position);
-            if (distance < nearest && UnitTerrainLimit(world, at, at, radius) >= 1.f) {
-                start = at;
-                nearest = distance;
-            }
-        }
-    }
-    const auto *hill = world.scenario.hill ? &*world.scenario.hill : nullptr;
-    PathRequest request{.start = {start, 0.f}, .goal = RegimentRallyPoint(world, regiment),
-                        .footprint = {2.f * radius, 2.f * radius}, .preserve_facing = true};
-    request.segment_clear = [&world, hill, radius, troop = lead->troop, rallying, &threats](Pose from, Pose to) {
-        return UnitTerrainLimit(world, from.position, to.position, radius) >= 1.f &&
-            (!hill || HillSegmentPassable(*hill, from.position, to.position, troop)) &&
-            (!rallying || threats.Clears(from.position, to.position));
-    };
+    auto request = IndividualRoutRequest(world, regiment, RegimentRallyPoint(world, regiment), rallying, threats);
+    const auto start = request.start.position;
     // The static graph is shared by all fugitives. Include live enemy formations only after
     // a previously valid escape stalled, so a regiment can still break from an existing contact.
     std::vector<FormationBlock> enemies;
@@ -1364,7 +1342,15 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             const auto *enemy = d.target ? FindRegiment(w, d.target) : nullptr;
             const auto rear = enemy && IsAttacking(d.action) && r.pose.position.z > 0.f
                 ? PegasusRearLanding(w, r, *enemy) : std::nullopt;
-            if (rear && r.flight_altitude == FlightAltitude::Ground) {
+            if (HasOfficerOrder(w, r, OfficerOrderAction::RallyToStandard)) {
+                if (!existing_route) {
+                    d.path = FindOfficerRallyRoute(nav, w, r, RegimentRallyPoint(w, r));
+                    if (d.path.status != Status::Ok) {
+                        d.path = {Status::Ok, {}};
+                        d.reason = "wait for a clear route to the standard";
+                    }
+                }
+            } else if (rear && r.flight_altitude == FlightAltitude::Ground) {
                 d.point = r.pose.position;
                 existing_route = false;
                 d.reason = "pegasus: land facing the enemy rear";

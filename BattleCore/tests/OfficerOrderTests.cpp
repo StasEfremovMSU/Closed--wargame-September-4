@@ -217,6 +217,42 @@ TEST_CASE("officer_orders.rally_inspection_and_issuance_agree_when_the_standard_
     CHECK(battle.Availability().actions[index].ready_tick == 0);
 }
 
+TEST_CASE("officer_orders.rally_can_navigate_around_short_cover_with_grid_routing") {
+    auto scenario = OrderScenario();
+    scenario.rules.individual_rout = true;
+    scenario.obstacles.push_back({-7.5f, -1.2f, -7.f, 1.2f, true});
+    bool broken = false;
+    SUBCASE("a formed regiment uses the formation's grid route") {}
+    SUBCASE("broken ranks use the grid route of individual runners") { broken = true; }
+    OrderBattle battle(scenario);
+    battle.Unit(Standard).pose.position.x += 6.f;
+    battle.Regiment().panic = battle.Regiment().individual_routing = broken;
+    const GridNavigationService grid(scenario.obstacles, .5f, 80, 80, {-20.f, -20.f, 0.f});
+    const auto status = InspectOfficerOrders(battle.world, Officer, Recipient, grid);
+    CHECK(status.actions[size_t(RallyToStandard) - 1].status == OfficerOrderStatus::Ready);
+    const CommandEnvelope packet{battle.world.tick, 1, Voice(RallyToStandard)};
+    REQUIRE(Step(battle.world, {&packet, 1}, {}, grid));
+    REQUIRE(battle.Event(OfficerOrderEvent));
+    CHECK(std::ranges::any_of(battle.Regiment().route, [](Pose knot) {
+        return std::abs(knot.position.y) > 1.2f;
+    }));
+    CHECK(battle.Regiment().individual_routing == broken);
+}
+
+TEST_CASE("officer_orders.new_panic_cancels_a_healthy_regiments_rally_maneuver") {
+    OrderBattle battle;
+    battle.Unit(Standard).pose.position.y += 4.f;
+    battle.Send({Voice(RallyToStandard)});
+    REQUIRE(battle.Event(OfficerOrderEvent));
+    REQUIRE(battle.Regiment().order);
+    REQUIRE(battle.Regiment().order->type == OrderType::MoveTo);
+    battle.Regiment().morale = .1f;
+    battle.Send();
+    CHECK(battle.Regiment().panic);
+    CHECK(battle.Availability().active == None);
+    CHECK(battle.Availability().actions[size_t(RallyToStandard) - 1].ready_tick > 0);
+}
+
 TEST_CASE("officer_orders.volley_waits_then_launches_one_group_of_ready_shooters") {
     auto scenario = OrderScenario(false, true);
     scenario.rules.ranged_cohorts = 8;

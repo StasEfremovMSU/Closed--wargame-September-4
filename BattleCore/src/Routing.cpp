@@ -3,8 +3,10 @@
 #include "LocalMelee.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
+#include "battle/Navigation.h"
 #include "battle/command/Services.h"
 #include <array>
+#include <limits>
 
 namespace battle {
 namespace {
@@ -129,6 +131,36 @@ std::array<Vec3, 8> RetreatDirections(Vec3 preferred) {
     constexpr float Diagonal = .70710678f;
     return {front, (front + side) * Diagonal, (front - side) * Diagonal, side, side * -1.f,
             (side - front) * Diagonal, (side + front) * -Diagonal, front * -1.f};
+}
+
+PathRequest IndividualRoutRequest(const World &world, const RegimentState &regiment, Vec3 destination,
+                                  bool rallying, const RetreatThreats &threats) {
+    const auto *lead = FindUnit(world, regiment.units.front());
+    const float radius = regiment.formation.body_radius_m;
+    Vec3 start = regiment.pose.position;
+    if (UnitTerrainLimit(world, start, start, radius) < 1.f) {
+        float nearest = std::numeric_limits<float>::infinity();
+        for (const auto id : regiment.units) {
+            const auto &unit = *FindUnit(world, id);
+            if (unit.control == ControlMode::PlayerControlled)
+                continue;
+            const auto at = unit.pose.position;
+            const float distance = Distance(at, regiment.pose.position);
+            if (distance < nearest && UnitTerrainLimit(world, at, at, radius) >= 1.f) {
+                start = at;
+                nearest = distance;
+            }
+        }
+    }
+    const auto *hill = world.scenario.hill ? &*world.scenario.hill : nullptr;
+    PathRequest request{.start = {start, 0.f}, .goal = destination,
+                        .footprint = {2.f * radius, 2.f * radius}, .preserve_facing = true};
+    request.segment_clear = [&world, hill, radius, troop = lead->troop, rallying, &threats](Pose from, Pose to) {
+        return UnitTerrainLimit(world, from.position, to.position, radius) >= 1.f &&
+            (!hill || HillSegmentPassable(*hill, from.position, to.position, troop)) &&
+            (!rallying || threats.Clears(from.position, to.position));
+    };
+    return request;
 }
 
 namespace {

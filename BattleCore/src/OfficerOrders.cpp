@@ -1,14 +1,13 @@
 #include "OfficerOrderRules.h"
+#include "BookTerrainNavigation.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
-#include "LocalMelee.h"
 #include "MagicRules.h"
 #include "Routing.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/MagicCircle.h"
 #include "battle/Navigation.h"
-#include "battle/Terrain.h"
 #include "battle/command/Services.h"
 #include <limits>
 
@@ -88,17 +87,23 @@ UnitId StandardFor(const World &w, const RegimentState &r) {
     return standard;
 }
 
-bool CanReachStandard(const World &w, const RegimentState &r, UnitId standard) {
-    const Pose post{FindUnit(w, standard)->pose.position, r.pose.yaw};
-    if (r.panic && !RetreatThreats(w, r, false).Clears(r.pose.position, post.position))
-        return false;
-    if (!r.panic || !r.individual_routing)
-        return FindFormationRoute(FlatNavigationService{}, w, r, post, true).status == Status::Ok;
-    // Individual fugitives navigate with one figure's footprint.
-    const auto &lead = *FindUnit(w, r.units.front());
-    return UnitTerrainLimit(w, r.pose.position, post.position, r.formation.body_radius_m) >= 1.f &&
-        (!w.scenario.hill || HillSegmentPassable(*w.scenario.hill, r.pose.position, post.position, lead.troop));
-}
+class RetreatNavigation final : public NavigationService {
+    const NavigationService &navigation;
+    const RetreatThreats &threats;
+
+public:
+    RetreatNavigation(const NavigationService &base, const RetreatThreats &danger)
+        : navigation(base), threats(danger) {}
+
+    PathResult FindPath(const PathRequest &request) const override {
+        auto constrained = request;
+        constrained.segment_clear = [&](Pose from, Pose to) {
+            return threats.Clears(from.position, to.position) &&
+                (!request.segment_clear || request.segment_clear(from, to));
+        };
+        return navigation.FindPath(constrained);
+    }
+};
 
 UnitId JuniorFor(const World &w, const RegimentState &r, const UnitState &sender, float range) {
     const auto eligible = [&](const OfficerSpec *spec, bool detached_allowed = false) -> UnitId {
@@ -206,7 +211,8 @@ std::optional<Pose> AdvanceGoal(const World &w, const RegimentState &r) {
     return {};
 }
 
-Availability CheckAction(const World &w, const RegimentState &r, UnitId issuer, Action action) {
+Availability CheckAction(const World &w, const RegimentState &r, UnitId issuer, Action action,
+                         const NavigationService &navigation) {
     const auto &state = r.officer_order;
     if (state.ready_ticks[Index(action)] > w.tick)
         return Availability::Cooldown;
@@ -240,7 +246,7 @@ Availability CheckAction(const World &w, const RegimentState &r, UnitId issuer, 
         const auto standard = StandardFor(w, r);
         if (!standard)
             return Availability::NoStandard;
-        if (!CanReachStandard(w, r, standard))
+        if (FindOfficerRallyRoute(navigation, w, r, FindUnit(w, standard)->pose.position).status != Status::Ok)
             return Availability::NoPath;
     }
     if (action == Action::Volley)
@@ -262,7 +268,22 @@ void ClearActiveState(OfficerOrderState &state) {
 }
 } // namespace
 
+PathResult FindOfficerRallyRoute(const NavigationService &navigation, const World &w, const RegimentState &r,
+                                Vec3 destination) {
+    const auto threats = r.panic && w.scenario.rules.regiment_tactics ? RetreatThreats(w, r, false) : RetreatThreats{};
+    if (r.panic && r.individual_routing)
+        return navigation.FindPath(IndividualRoutRequest(w, r, destination, true, threats));
+    const RetreatNavigation safe_route(navigation, threats);
+    const NavigationService &route = threats.Empty() ? navigation : safe_route;
+    return FindFormationRoute(route, w, r, {destination, r.pose.yaw});
+}
+
 OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, RegimentId recipient) {
+    return InspectOfficerOrders(w, issuer, recipient, FlatNavigationService{});
+}
+
+OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, RegimentId recipient,
+                                         const NavigationService &base_navigation) {
     OfficerOrdersStatus result;
     result.signal = AssessLocalSignal(w, issuer, recipient);
     const auto *r = FindRegiment(w, recipient);
@@ -280,11 +301,13 @@ OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, Regiment
         if (state.action == Action::Volley)
             result.volley_tick = state.started_tick + OfficerVolleyPreparationTicks;
     }
+    const BookTerrainNavigation book_navigation(w, base_navigation);
+    const NavigationService &navigation = book_navigation.Active() ? book_navigation : base_navigation;
     for (size_t i = 0; i < result.actions.size(); ++i) {
         if (state.ready_ticks[i] > w.tick)
             result.actions[i].ready_tick = state.ready_ticks[i];
         if (shared == Availability::Ready)
-            result.actions[i].status = CheckAction(w, *r, issuer, Action(i + 1));
+            result.actions[i].status = CheckAction(w, *r, issuer, Action(i + 1), navigation);
     }
     return result;
 }
@@ -311,13 +334,13 @@ std::string_view OfficerOrderRejectionReason(OfficerOrderStatus status) {
     return {};
 }
 
-void ApplyOfficerOrder(World &w, const Command &packet) {
+void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService &navigation) {
     const auto signal = AssessLocalSignal(w, packet.unit, packet.regiment);
     auto *r = FindRegiment(w, packet.regiment);
     const auto action = packet.officer_order;
     auto status = SharedAvailability(w, r, packet.unit, signal.status);
     if (status == Availability::Ready)
-        status = CheckAction(w, *r, packet.unit, action);
+        status = CheckAction(w, *r, packet.unit, action, navigation);
     if (status != Availability::Ready) {
         EmitOrder(w, packet, status);
         return;
@@ -388,7 +411,7 @@ void CancelOfficerOrder(World &w, RegimentState &r) {
     }
     if (state.movement_order) {
         std::erase_if(w.pending_orders, [&](const Order &order) { return order.id == state.movement_order; });
-        if (r.order && r.order->id == state.movement_order && r.order->status == OrderStatus::Active) {
+        if (r.order && r.order->id == state.movement_order && r.order->status != OrderStatus::Completed) {
             r.order.reset();
             r.route.clear();
             r.waypoint = 0;
@@ -418,11 +441,14 @@ void UpdateOfficerOrders(World &w) {
         if (state.action == Action::None)
             continue;
         const bool rallied = state.action == Action::RallyToStandard;
+        const auto *owned = state.movement_order && r.order && r.order->id == state.movement_order ? &*r.order : nullptr;
         const bool movement_replaced = state.movement_order && (!r.order || r.order->id != state.movement_order) &&
             std::ranges::none_of(w.pending_orders, [&](const Order &order) { return order.id == state.movement_order; });
+        const bool movement_failed = owned && (owned->status == OrderStatus::Failed ||
+            owned->status == OrderStatus::Cancelled || (rallied && r.panic && owned->type != OrderType::Rally));
         if (state.active_until <= w.tick || (r.panic && (!rallied || r.cannot_rally)) ||
             !IssuerAvailable(w, state.issuer, r) || !SuitableRegiment(w, r, state.issuer) ||
-            (rallied && !StandardAvailable(w, r, state.standard)) || movement_replaced ||
+            (rallied && !StandardAvailable(w, r, state.standard)) || movement_replaced || movement_failed ||
             (state.action == Action::FollowMe && r.following_officer != state.issuer))
             CancelOfficerOrder(w, r);
     }
