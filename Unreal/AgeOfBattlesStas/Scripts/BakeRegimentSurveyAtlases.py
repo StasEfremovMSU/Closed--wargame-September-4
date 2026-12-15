@@ -401,6 +401,82 @@ def bake_borodino(art):
     return Image.fromarray(np.clip(np.rint(color + details[..., None]), 0, 255).astype(np.uint8))
 
 
+LATE_MEDIEVAL = {"Crecy", "Grunwald", "Agincourt", "Patay", "Castillon", "Bosworth"}
+
+
+def medieval_ground(name, grid, zones, contour, broad, medium, grain, powder, forest, rng):
+    """Paint the relief and land use directly, leaving track surfaces to the road meshes."""
+    x, y = grid.x, grid.y
+    broken = .52 * medium + .38 * grain + .22 * powder
+    wash = .52 * broad + broken
+    dx = .045 * medium + .019 * grain + .009 * powder
+    dy = .054 * broad + .032 * grain + .011 * powder
+
+    def stain(base, pigment, weight):
+        return lerp(base, np.asarray(pigment, np.float32), weight)
+
+    def meadow(low, high):
+        return stain(np.asarray(low, np.float32), high, smoothstep(-.89, .93, wash + .26 * contour))
+
+    fields = woodland_mask(grid, zones["cultivated"], dx, dy, grain)
+    if name == "Crecy":
+        color = meadow((72, 104, 51), (174, 159, 81))
+        color = stain(color, (164, 119, 68), fields * .74)
+        # Exposed chalk along the oblique ridge, broken by islands of turf.
+        chalk = smoothstep(.16, .86, contour + .36 * broken)
+        color = stain(color, (215, 195, 146), chalk * (.74 + .26 * smoothstep(-.6, .2, wash)))
+    elif name == "Grunwald":
+        color = meadow((68, 109, 50), (155, 159, 73))
+        sun = smoothstep(-.34, .68, contour - .44 * np.abs(y) + .64 * wash)
+        color = stain(color, (202, 167, 66), sun * (.71 + .29 * smoothstep(-.65, .5, broken)))
+        color = stain(color, (153, 114, 54), fields * .48)
+    elif name == "Agincourt":
+        color = meadow((56, 83, 47), (144, 142, 71))
+        passage = np.abs(y + dy) + .23 * np.abs(x) - .11 * wash
+        mud = np.maximum(fields, 1. - smoothstep(.32, .67, passage))
+        # Streaks of turned earth and cool, wet hollows between the two woods.
+        clods = grid.noise(rng, 260, 453)
+        soil = stain(np.array((66, 54, 43), np.float32), (154, 107, 65),
+                     smoothstep(-.81, .94, wash + .42 * clods))
+        color = lerp(color, soil, mud)
+    elif name == "Patay":
+        color = meadow((121, 127, 56), (206, 166, 82))
+        color = stain(color, (152, 100, 54), fields * .81)
+        swale = smoothstep(.08, .74, -contour + .29 * broken)
+        color = stain(color, (219, 188, 126), swale)
+        # Thorn margins at the cross-track, on either side of the opening.
+        hedge = woodland_mask(grid, [(-.12, -.4, .08, -.08), (-.06, .08, .13, .23),
+                                    (-.19, .32, -.10, .59)], dx * .5, dy * .5, grain)
+        color = stain(color, (73, 99, 46), hedge * .89)
+    elif name == "Castillon":
+        color = meadow((62, 107, 60), (156, 156, 79))
+        color = stain(color, (161, 122, 70), fields * .76)
+        camp = np.hypot((x + .30 + dx) / .36, (y + dy) / .54)
+        color = stain(color, (185, 136, 83), 1. - smoothstep(.53, 1.14, camp + .23 * broken))
+        floodplain = smoothstep(.03, .60, -contour + .28 * broken)
+        ditches = region_mask(grid, zones["marsh"], dx * .32, dy * .35, .038)
+        color = stain(color, (47, 81, 64), np.maximum(floodplain, ditches))
+    else:  # Redemore lies below the dry eastern rise at Bosworth.
+        color = meadow((67, 107, 55), (153, 155, 75))
+        color = stain(color, (152, 110, 63), fields * .68)
+        color = stain(color, (194, 166, 93), smoothstep(.10, .94, contour + .34 * broken))
+        rushes = smoothstep(.01, .23, -contour + .11 * broken)
+        color = stain(color, (70, 89, 46), rushes)
+        marsh = region_mask(grid, zones["marsh"], dx, dy, .072)
+        peat = stain(np.array((32, 58, 55), np.float32), (87, 74, 44),
+                     smoothstep(-.47, .77, broken))
+        color = lerp(color, peat, np.maximum(marsh, smoothstep(.13, .30, -contour + .09 * broken)))
+
+    if "road" in zones:
+        verge = region_mask(grid, zones["road"], dx * .35, dy * .35, .064)
+        color = stain(color, (204, 165, 104), verge * (.30 + .18 * smoothstep(-.4, .7, broken)))
+    color = stain(color, (43, 69, 37), forest * .81)
+    flecks = grid.noise(rng, 932, 634)
+    grit = grid.noise(rng, 2200, 1300)
+    color += (13. * broken + 7. * powder + (10. + 4. * grain) * flecks + 7. * grit)[..., None]
+    return color
+
+
 def bake(name, recipe, layout, art=None, brush=None):
     grid = SurveyGrid(ATLAS_SIZE)
     palette, count, heading, offset = recipe
@@ -412,11 +488,18 @@ def bake(name, recipe, layout, art=None, brush=None):
     powder = grid.noise(rng, 480, 280)
     zones = layout["zones"]
     elevation = np.array(layout["elevation_m"], dtype=np.float32)
+    contour = np.asarray(Image.fromarray(elevation).resize(grid.size, Image.Resampling.BICUBIC))
+    contour = contour / max(float(np.max(np.abs(elevation))), 1.)
+    warp_x = .022 * medium + .013 * grain
+    warp_y = .025 * broad + .010 * powder
+    forest = woodland_mask(grid, zones.get("forest", []), warp_x, warp_y, grain)
+    if name in LATE_MEDIEVAL:
+        color = medieval_ground(name, grid, zones, contour, broad, medium, grain, powder, forest, rng)
+        return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
+
     width, height = layout["field_m"]
     dy, dx = np.gradient(elevation, height / (elevation.shape[0] - 1), width / (elevation.shape[1] - 1))
     slope = np.asarray(Image.fromarray(np.hypot(dx, dy)).resize(grid.size, Image.Resampling.BILINEAR))
-    contour = np.asarray(Image.fromarray(elevation).resize(grid.size, Image.Resampling.BICUBIC))
-    contour = contour / max(float(np.max(np.abs(elevation))), 1.)
     rock = smoothstep(.08, .41, slope + .047 * medium + .024 * grain)
     land = smoothstep(-.92, .94, .63 * broad + .30 * medium + .24 * grain + .30 * contour)
     color = lerp(np.array(palette.low, dtype=np.float32), np.array(palette.high, dtype=np.float32), land)
@@ -425,9 +508,6 @@ def bake(name, recipe, layout, art=None, brush=None):
             painted = np.asarray(image.convert("RGB").resize(grid.size, Image.Resampling.LANCZOS))
             color = lerp(color, painted, .60 * np.ones_like(grid.x))
 
-    warp_x = .022 * medium + .013 * grain
-    warp_y = .025 * broad + .010 * powder
-    forest = woodland_mask(grid, zones.get("forest", []), warp_x, warp_y, grain)
     marsh = region_mask(grid, zones.get("marsh", []), warp_x, warp_y, .046)
     # Crossings and their connecting road use fixed world metres even if the atlas is stretched.
     # Let their geometry carry the visible banks and verge on maps with a crossing strip.
@@ -436,8 +516,7 @@ def bake(name, recipe, layout, art=None, brush=None):
     water = region_mask(grid, water_areas, warp_x * .27, warp_y * .27, .037)
     road = region_mask(grid, road_areas, warp_x * .19, warp_y * .19, .016)
     sheltered = np.maximum.reduce([forest, marsh, water, road, rock])
-    # Agincourt's cropped ground reads through parcel color and wet soil, without repeated rows.
-    row_contrast = 5.6 if art else (0.0 if name in {"Agincourt", "Alesia"} else 2.2)
+    row_contrast = 5.6 if art else (0.0 if name == "Alesia" else 2.2)
     color = lay_fields(grid, color, rng, palette, count, heading, medium, grain, zones, sheltered,
                        art is not None, row_contrast)
 
