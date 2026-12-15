@@ -477,6 +477,79 @@ def medieval_ground(name, grid, zones, contour, broad, medium, grain, powder, fo
     return color
 
 
+EARLY_MODERN_GROUND = {"Breitenfeld", "Nordlingen", "Okehazama", "Nagashino"}
+
+
+def early_modern_ground(name, grid, layout, contour, broad, medium, grain, powder, rng):
+    """Paint the land around the surveyed features, which are drawn separately in Unreal."""
+    x, y = grid.x, grid.y
+    zones = layout["zones"]
+    mottling = .58 * medium + .39 * grain + .22 * powder
+    wash = .59 * broad + .63 * medium + .16 * grain
+    warp_x = .075 * medium + .025 * grain
+    warp_y = .065 * broad + .035 * grain
+    forest = woodland_mask(grid, zones.get("forest", []), warp_x, warp_y, grain)
+
+    def stain(base, pigment, weight):
+        return lerp(base, np.asarray(pigment, np.float32), weight)
+
+    def ground(low, high):
+        return stain(np.asarray(low, np.float32), high, smoothstep(-.83, .91, wash))
+
+    if name == "Breitenfeld":
+        color = ground((78, 111, 58), (140, 150, 84))
+        # Wide, interrupted harvest areas feather into meadow at the northern and southern margins.
+        open_land = np.abs(y + .12 * x + .21 * broad) + .23 * medium + .036 * grain
+        harvested = (1. - smoothstep(.40, .93, open_land)) * smoothstep(-.83, .06, wash)
+        fields = woodland_mask(grid, zones["cultivated"], .095 * medium, .085 * broad, grain)
+        harvested = np.maximum(harvested, .86 * fields)
+        sections = smoothstep(-.48, .57, .48 * broad + .65 * medium + .11 * grain)
+        crop = stain(np.array((153, 126, 67), np.float32), (209, 178, 107), sections)
+        rows = np.sin(292. * (y - .17 * x + .055 * broad) + 2. * medium)
+        crop += (1.8 * rows * smoothstep(-.2, .54, mottling))[..., None]
+        color = lerp(color, crop, harvested * .94)
+    elif name == "Nordlingen":
+        color = ground((83, 106, 56), (144, 148, 83))
+        fields = woodland_mask(grid, zones["cultivated"], .059 * medium, .051 * broad, grain)
+        color = stain(color, (165, 133, 74), .64 * fields)
+        # The Albuch's actual relief determines the extent of the stony upper slope.
+        exposed = smoothstep(.17, .87, contour + .28 * mottling)
+        chips = smoothstep(.03, .76, .58 * grain + .43 * powder)
+        scree = stain(np.array((173, 125, 68), np.float32), (213, 182, 128), chips)
+        color = lerp(color, scree, exposed * (.76 + .22 * smoothstep(-.4, .45, wash)))
+    elif name == "Okehazama":
+        color = ground((75, 110, 63), (139, 151, 94))
+        hollow = 1. - smoothstep(-.14, .28, contour + .20 * mottling)
+        color = stain(color, (66, 104, 67), .66 * hollow)
+        shoulder = smoothstep(.22, .89, contour + .23 * mottling)
+        color = stain(color, (102, 127, 72), .57 * shoulder)
+        fringe = smoothstep(.48, .95, np.abs(y) + .26 * wash)
+        forest = np.maximum(.94 * forest, .53 * fringe)
+    else:  # Nagashino
+        color = ground((94, 123, 66), (158, 150, 85))
+        # The fixed stream defines the floodplain axis. Broad uneven fades are in metres,
+        # and continue past all ford openings. Unreal owns the shore and approach geometry.
+        width, _ = layout["field_m"]
+        left, _, right, _ = zones["water"][0]
+        distance = np.abs(x - .5 * (left + right) + .048 * broad) * (.5 * width)
+        terrace = smoothstep(90., 228., distance + 36. * broad + 17. * mottling)
+        fields = woodland_mask(grid, zones["cultivated"], .076 * medium, .069 * broad, grain)
+        crop = ground((126, 121, 67), (183, 151, 89))
+        color = lerp(color, crop, np.maximum(.61 * terrace, .73 * fields))
+        basin = 1. - smoothstep(32., 132., distance + 26. * broad + 19. * mottling)
+        sedge = ground((57, 98, 56), (102, 128, 69))
+        color = lerp(color, sedge, .90 * basin)
+        deposits = (1. - smoothstep(23., 66., distance + 20. * medium)) * smoothstep(.18, .83, wash)
+        color = stain(color, (153, 143, 107), .38 * deposits)
+
+    litter = ground((33, 54, 30), (77, 95, 52))
+    color = lerp(color, litter, forest * (.95 if name == "Okehazama" else .76))
+    flecks = grid.noise(rng, 902, 595)
+    grit = grid.noise(rng, 2150, 1150)
+    color += (9. * mottling + 5. * powder + (5. + 2.8 * grain) * flecks + 3. * grit)[..., None]
+    return color
+
+
 def bake(name, recipe, layout, art=None, brush=None):
     grid = SurveyGrid(ATLAS_SIZE)
     palette, count, heading, offset = recipe
@@ -490,6 +563,9 @@ def bake(name, recipe, layout, art=None, brush=None):
     elevation = np.array(layout["elevation_m"], dtype=np.float32)
     contour = np.asarray(Image.fromarray(elevation).resize(grid.size, Image.Resampling.BICUBIC))
     contour = contour / max(float(np.max(np.abs(elevation))), 1.)
+    if name in EARLY_MODERN_GROUND:
+        color = early_modern_ground(name, grid, layout, contour, broad, medium, grain, powder, rng)
+        return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
     warp_x = .022 * medium + .013 * grain
     warp_y = .025 * broad + .010 * powder
     forest = woodland_mask(grid, zones.get("forest", []), warp_x, warp_y, grain)
@@ -516,7 +592,10 @@ def bake(name, recipe, layout, art=None, brush=None):
     water = region_mask(grid, water_areas, warp_x * .27, warp_y * .27, .037)
     road = region_mask(grid, road_areas, warp_x * .19, warp_y * .19, .016)
     sheltered = np.maximum.reduce([forest, marsh, water, road, rock])
-    row_contrast = 5.6 if art else (0.0 if name == "Alesia" else 2.2)
+    if art:
+        row_contrast = 2.3 if name == "Sekigahara" else 5.6
+    else:
+        row_contrast = 0.0 if name == "Alesia" else 2.2
     color = lay_fields(grid, color, rng, palette, count, heading, medium, grain, zones, sheltered,
                        art is not None, row_contrast)
 
@@ -572,6 +651,13 @@ def bake(name, recipe, layout, art=None, brush=None):
         color += (weight * ground_brush(brush, seed, grid.size))[..., None]
     if name == "Peipus":
         color = frozen_lake(grid, color, width, rng, broad, medium, grain)
+    elif name == "Sekigahara":
+        # Keep the original painted field composition and softly grade relief into its colours.
+        wash = .44 * medium + .36 * grain + .20 * broad
+        floor = 1. - smoothstep(.04, .39, contour + .16 * wash)
+        shoulders = smoothstep(.21, .64, contour + .14 * wash)
+        color += floor[..., None] * np.array((6., 3., -2.), np.float32)
+        color += shoulders[..., None] * np.array((-9., -5., -4.), np.float32)
     return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
 
 
