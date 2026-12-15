@@ -830,8 +830,29 @@ inline void from_json(const nlohmann::json &j, MarchLane &lane) {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ArtillerySupply, pose, status, route, waypoint, replan_tick, destination)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(FortressTransit, segment, order, entry, exit, destination,
                                    best_remaining_m, progress_tick)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(OfficerOrderState, action, issuer, standard, movement_order,
-                                   started_tick, active_until, started_follow, ready_ticks)
+inline void to_json(nlohmann::json &j, const OfficerOrderState &state) {
+    j = {{"action", state.action}, {"issuer", state.issuer}, {"standard", state.standard},
+         {"movement_order", state.movement_order}, {"started_tick", state.started_tick},
+         {"active_until", state.active_until}, {"started_follow", state.started_follow},
+         {"ready_ticks", state.ready_ticks}};
+}
+inline void from_json(const nlohmann::json &j, OfficerOrderState &state) {
+    const auto tick = [](const nlohmann::json &value) {
+        return ReadJsonUnsigned(value, std::numeric_limits<Tick>::max(), "invalid officer order tick");
+    };
+    state.action = j.at("action").get<OfficerOrderAction>();
+    state.issuer = j.at("issuer").get<UnitId>();
+    state.standard = j.at("standard").get<UnitId>();
+    state.movement_order = j.at("movement_order").get<OrderId>();
+    state.started_tick = tick(j.at("started_tick"));
+    state.active_until = tick(j.at("active_until"));
+    state.started_follow = j.at("started_follow").get<bool>();
+    const auto &ready = j.at("ready_ticks");
+    if (!ready.is_array() || ready.size() != OfficerOrderCount)
+        throw std::invalid_argument("invalid officer order cooldown count");
+    for (size_t i = 0; i < state.ready_ticks.size(); ++i)
+        state.ready_ticks[i] = tick(ready[i]);
+}
 inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j = static_cast<const RegimentSpec &>(r);
     if (r.flight_altitude != FlightAltitude::Ground)

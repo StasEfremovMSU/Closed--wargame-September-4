@@ -1,11 +1,14 @@
 #include "OfficerOrderRules.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
+#include "LocalMelee.h"
 #include "MagicRules.h"
+#include "Routing.h"
 #include "battle/Formation.h"
 #include "battle/FortressEquipment.h"
 #include "battle/MagicCircle.h"
 #include "battle/Navigation.h"
+#include "battle/Terrain.h"
 #include "battle/command/Services.h"
 #include <limits>
 
@@ -83,6 +86,18 @@ UnitId StandardFor(const World &w, const RegimentState &r) {
         }
     }
     return standard;
+}
+
+bool CanReachStandard(const World &w, const RegimentState &r, UnitId standard) {
+    const Pose post{FindUnit(w, standard)->pose.position, r.pose.yaw};
+    if (r.panic && !RetreatThreats(w, r, false).Clears(r.pose.position, post.position))
+        return false;
+    if (!r.panic || !r.individual_routing)
+        return FindFormationRoute(FlatNavigationService{}, w, r, post, true).status == Status::Ok;
+    // Individual fugitives navigate with one figure's footprint.
+    const auto &lead = *FindUnit(w, r.units.front());
+    return UnitTerrainLimit(w, r.pose.position, post.position, r.formation.body_radius_m) >= 1.f &&
+        (!w.scenario.hill || HillSegmentPassable(*w.scenario.hill, r.pose.position, post.position, lead.troop));
 }
 
 UnitId JuniorFor(const World &w, const RegimentState &r, const UnitState &sender, float range) {
@@ -221,8 +236,13 @@ Availability CheckAction(const World &w, const RegimentState &r, UnitId issuer, 
         return Availability::Busy;
     if (action == Action::Advance && !AdvanceGoal(w, r))
         return Availability::NoPath;
-    if (action == Action::RallyToStandard && !StandardFor(w, r))
-        return Availability::NoStandard;
+    if (action == Action::RallyToStandard) {
+        const auto standard = StandardFor(w, r);
+        if (!standard)
+            return Availability::NoStandard;
+        if (!CanReachStandard(w, r, standard))
+            return Availability::NoPath;
+    }
     if (action == Action::Volley)
         return AssessOfficerVolley(w, r, w.tick + OfficerVolleyPreparationTicks);
     return Availability::Ready;
@@ -291,7 +311,7 @@ std::string_view OfficerOrderRejectionReason(OfficerOrderStatus status) {
     return {};
 }
 
-void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService &nav) {
+void ApplyOfficerOrder(World &w, const Command &packet) {
     const auto signal = AssessLocalSignal(w, packet.unit, packet.regiment);
     auto *r = FindRegiment(w, packet.regiment);
     const auto action = packet.officer_order;
@@ -337,11 +357,6 @@ void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService 
             order.point = FindUnit(w, state.standard)->pose.position;
             if (r->panic)
                 order.type = OrderType::Rally;
-            // Routing fugitives use a small individual footprint and their normal safe-route checks.
-            if (!r->panic && FindFormationRoute(nav, w, *r, {order.point, *order.facing}, true).status != Status::Ok) {
-                EmitOrder(w, packet, Availability::NoPath);
-                return;
-            }
         }
         if (SubmitOrder(w, order) != Status::Ok) {
             EmitOrder(w, packet, Availability::Busy);
@@ -356,6 +371,8 @@ void ApplyOfficerOrder(World &w, const Command &packet, const NavigationService 
     }
     state.ready_ticks[Index(action)] = w.tick + timing.cooldown;
     r->officer_order = state;
+    if (action == Action::Volley)
+        PrepareOfficerVolley(w, *r);
     EmitOrder(w, packet, Availability::Ready, JuniorFor(w, *r, *FindUnit(w, packet.unit), signal.range_m));
 }
 
@@ -365,8 +382,10 @@ void CancelOfficerOrder(World &w, RegimentState &r) {
         return;
     if (state.started_follow && r.following_officer == state.issuer)
         ClearRegimentFollowing(w, state.issuer);
-    if (state.action == Action::Volley)
+    if (state.action == Action::Volley) {
+        CancelOfficerVolleyWindup(w, r);
         ResetRegimentDecision(w, r);
+    }
     if (state.movement_order) {
         std::erase_if(w.pending_orders, [&](const Order &order) { return order.id == state.movement_order; });
         if (r.order && r.order->id == state.movement_order && r.order->status == OrderStatus::Active) {

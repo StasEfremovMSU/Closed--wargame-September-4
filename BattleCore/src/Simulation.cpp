@@ -382,7 +382,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         Status status = Status::NotFound;
         const auto &packet = e.command;
         if (packet.kind == CommandKind::OfficerOrder) {
-            ApplyOfficerOrder(w, packet, nav);
+            ApplyOfficerOrder(w, packet);
             continue;
         }
         const bool regiment_instruction = packet.kind == CommandKind::ReformRegiment ||

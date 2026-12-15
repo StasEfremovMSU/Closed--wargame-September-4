@@ -1693,6 +1693,19 @@ bool VolleyRelease(const World &w, const RegimentState *r, const UnitState &unit
     return r && IsVolleyShooter(unit) && HasOfficerOrder(w, *r, OfficerOrderAction::Volley) &&
         w.tick - r->officer_order.started_tick == OfficerVolleyPreparationTicks;
 }
+Tick VolleyWeaponReady(const UnitState &unit) {
+    return unit.ranged_attack ? unit.ranged_ready_tick : unit.ready_tick;
+}
+
+bool CanPrepareVolley(const World &w, const RegimentState &r, const UnitState &unit, Tick release_tick) {
+    const bool kneeling = CanKneelToFire(w, unit, &r);
+    const Tick ready_by = kneeling ? w.tick : release_tick;
+    return IsVolleyShooter(unit) && ParticipatesInCombat(w, unit, false) &&
+        unit.personal_combat.stagger_until <= (kneeling ? w.tick : release_tick) &&
+        !unit.dagger_drawn && HasProjectileAmmunition(w, unit) && CanFireFromRank(w, unit, &r) &&
+        (!unit.kneeling_fire_tick || unit.kneeling_fire_tick == release_tick) &&
+        VolleyWeaponReady(unit) <= ready_by;
+}
 } // namespace
 
 OfficerOrderStatus AssessOfficerVolley(const World &w, const RegimentState &r, Tick release_tick) {
@@ -1709,11 +1722,7 @@ OfficerOrderStatus AssessOfficerVolley(const World &w, const RegimentState &r, T
     bool has_shooter = false;
     for (const auto id : r.units) {
         const auto *u = FindUnit(w, id);
-        if (!u || !IsVolleyShooter(*u) || !ParticipatesInCombat(w, *u, false) ||
-            u->personal_combat.stagger_until > release_tick || u->dagger_drawn ||
-            !HasProjectileAmmunition(w, *u) || !CanFireFromRank(w, *u, &r) ||
-            (u->kneeling_fire_tick && u->kneeling_fire_tick != release_tick) ||
-            (u->ranged_attack ? u->ranged_ready_tick : u->ready_tick) > release_tick)
+        if (!u || !CanPrepareVolley(w, r, *u, release_tick))
             continue;
         if (!archery) {
             cover = ProjectileCover(w);
@@ -1729,6 +1738,27 @@ OfficerOrderStatus AssessOfficerVolley(const World &w, const RegimentState &r, T
             return Status::Ready;
     }
     return has_shooter ? Status::NoTarget : Status::NoShooters;
+}
+
+void PrepareOfficerVolley(World &w, RegimentState &r) {
+    static_assert(OfficerVolleyPreparationTicks >= KneelingFireWindupTicks);
+    const Tick release = r.officer_order.started_tick + OfficerVolleyPreparationTicks;
+    for (const auto id : r.units) {
+        auto *unit = FindUnit(w, id);
+        if (!unit->kneeling_fire_tick && CanKneelToFire(w, *unit, &r) && CanPrepareVolley(w, r, *unit, release))
+            unit->kneeling_fire_tick = release;
+    }
+}
+
+void CancelOfficerVolleyWindup(World &w, RegimentState &r) {
+    const Tick release = r.officer_order.started_tick + OfficerVolleyPreparationTicks;
+    for (const auto id : r.units) {
+        auto *unit = FindUnit(w, id);
+        // An ordinary shot scheduled before this order is due earlier. A
+        // completed volley shot keeps the recovery of the regular firing pose.
+        if (unit->kneeling_fire_tick == release && VolleyWeaponReady(*unit) <= release)
+            unit->kneeling_fire_tick = 0;
+    }
 }
 
 RegimentFireStatus AssessRegimentSiegeTarget(const World &world, RegimentId id, uint32_t segment) {
@@ -2261,6 +2291,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const bool projectile = (u.archer && !dagger) || alternate_ready;
         if (projectile && holding_volley)
             continue;
+        if (projectile && releasing_volley && CanKneelToFire(w, u, r) && u.kneeling_fire_tick != w.tick)
+            continue; // This figure did not complete its kneeling windup with the volley.
         if (projectile && u.kneeling_fire_tick && u.kneeling_fire_tick != w.tick)
             continue;
         const Tick ready = alternate_ready ? u.ranged_ready_tick : dagger ? u.dagger_ready_tick : u.ready_tick;
@@ -2833,14 +2865,8 @@ void PrepareKneelingFire(World &world, std::vector<BattleEvent> &launches) {
         auto &unit = *FindUnit(world, launch.source);
         if (unit.kneeling_fire_tick && unit.kneeling_fire_tick == world.tick)
             return false;
-        const auto *regiment = FindRegiment(world, unit.regiment);
-        if (!CanKneelToFire(world, unit, regiment))
+        if (!CanKneelToFire(world, unit, FindRegiment(world, unit.regiment)))
             return false;
-        if (VolleyRelease(world, regiment, unit)) {
-            static_assert(OfficerVolleyPreparationTicks >= KneelingFireWindupTicks);
-            unit.kneeling_fire_tick = world.tick;
-            return false;
-        }
         unit.kneeling_fire_tick = world.tick + KneelingFireWindupTicks;
         return true;
     });

@@ -780,8 +780,12 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
         }
         const bool standing_fire_order = r->order && r->order->player_direct &&
             r->order->status == OrderStatus::Completed && IsFireDesignation(r->fire_directive.mode);
-        if (r->order && !AttachedInfantry(*r) && (r->order->status == OrderStatus::Active || standing_fire_order) &&
-            r->order->priority > o.priority) {
+        const auto &voice = r->officer_order;
+        const bool voice_movement_has_priority = voice.movement_order && voice.movement_order != o.id &&
+            w.tick < voice.active_until && o.priority < PlayerOrderPriority && !o.player_direct;
+        if (voice_movement_has_priority ||
+            (r->order && !AttachedInfantry(*r) && (r->order->status == OrderStatus::Active || standing_fire_order) &&
+             r->order->priority > o.priority)) {
             Emit(w, EventKind::CommandRejected, r->id, "lower priority order rejected");
             continue;
         }

@@ -21,9 +21,11 @@ inline Vec3 RegimentRallyPoint(const World &w, const RegimentState &r) {
     return r.rally_point;
 }
 
-void ApplyOfficerOrder(World &, const Command &, const NavigationService &);
+void ApplyOfficerOrder(World &, const Command &);
 void CancelOfficerOrder(World &, RegimentState &);
 void UpdateOfficerOrders(World &);
 bool ValidateOfficerOrderState(const World &, const RegimentState &);
 OfficerOrderStatus AssessOfficerVolley(const World &, const RegimentState &, Tick release_tick);
+void PrepareOfficerVolley(World &, RegimentState &);
+void CancelOfficerVolleyWindup(World &, RegimentState &);
 }

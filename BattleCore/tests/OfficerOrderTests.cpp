@@ -152,6 +152,23 @@ TEST_CASE("officer_orders.advance_moves_forward_and_yields_to_a_regular_player_o
     CHECK(battle.Regiment().pose.position.x == hold.order.point.x);
 }
 
+TEST_CASE("officer_orders.due_routine_orders_do_not_orphan_an_accepted_voice_maneuver") {
+    OrderBattle battle;
+    Order routine;
+    routine.recipient = Recipient;
+    routine.type = OrderType::Hold;
+    routine.priority = 1;
+    REQUIRE(SubmitOrder(battle.world, routine) == Status::Ok);
+    battle.Send({Voice(Advance)});
+    REQUIRE(battle.Event(OfficerOrderEvent));
+    CHECK(battle.Availability().active == Advance);
+    REQUIRE(battle.Regiment().order);
+    CHECK(battle.Regiment().order->expiry_tick == battle.Availability().active_until);
+    REQUIRE(ReleaseControl(battle.world, Officer) == Status::Ok);
+    CHECK_FALSE(battle.Regiment().order);
+    CHECK(battle.Regiment().route.empty());
+}
+
 TEST_CASE("officer_orders.close_ranks_moves_survivors_into_their_slots_faster") {
     OrderBattle baseline, led;
     for (auto *battle : {&baseline, &led}) {
@@ -183,6 +200,21 @@ TEST_CASE("officer_orders.rally_routes_recoverable_survivors_toward_the_live_sta
     battle.To(25);
     CHECK(battle.Regiment().pose.position.y > from + .5f);
     CHECK(battle.Regiment().rally_point.x == -100.f);
+}
+
+TEST_CASE("officer_orders.rally_inspection_and_issuance_agree_when_the_standard_is_blocked") {
+    auto scenario = OrderScenario();
+    scenario.obstacles.push_back({-7.5f, -12.f, -7.f, 12.f, true});
+    OrderBattle battle(scenario);
+    battle.Unit(Standard).pose.position.x += 5.f;
+    const auto index = size_t(RallyToStandard) - 1;
+    CHECK(battle.Availability().actions[index].status == OfficerOrderStatus::NoPath);
+    battle.Send({Voice(RallyToStandard)});
+    CHECK_FALSE(battle.Event(OfficerOrderEvent));
+    const auto *event = battle.Event(EventKind::CommandRejected);
+    REQUIRE(event);
+    CHECK(event->reason == OfficerOrderRejectionReason(OfficerOrderStatus::NoPath));
+    CHECK(battle.Availability().actions[index].ready_tick == 0);
 }
 
 TEST_CASE("officer_orders.volley_waits_then_launches_one_group_of_ready_shooters") {
@@ -432,12 +464,28 @@ TEST_CASE("officer_orders.historical_muskets_release_after_the_kneeling_windup")
     REQUIRE(SetExternalPose(battle.world, Officer, post, battle.world.tick) == Status::Ok);
     battle.Send({Voice(Volley)});
     REQUIRE(battle.Event(OfficerOrderEvent));
-    battle.To(12);
-    CHECK(battle.Unit({4}).ammunition_remaining == 5);
-    CHECK(battle.Unit({5}).ammunition_remaining == 5);
-    battle.Send();
-    CHECK(battle.Unit({4}).ammunition_remaining == 4);
-    CHECK(battle.Unit({5}).ammunition_remaining == 4);
+    CHECK(battle.Unit({4}).kneeling_fire_tick == 12);
+    CHECK(battle.Unit({5}).kneeling_fire_tick == 12);
+    SUBCASE("keep the normal firing posture throughout a live volley") {
+        battle.To(12);
+        CHECK(battle.Unit({4}).ammunition_remaining == 5);
+        CHECK(battle.Unit({5}).ammunition_remaining == 5);
+        CHECK(battle.Unit({4}).kneeling_fire_tick == 12);
+        battle.Send();
+        CHECK(battle.Unit({4}).ammunition_remaining == 4);
+        CHECK(battle.Unit({5}).ammunition_remaining == 4);
+        CHECK(battle.Unit({4}).kneeling_fire_tick == 12);
+    }
+    SUBCASE("cease fire supersedes the voice and releases the kneeling lock") {
+        battle.To(5);
+        battle.Send({{.kind = CommandKind::SetRegimentFireDirective, .regiment = Recipient,
+                      .unit = Officer, .fire_directive = {RegimentFireMode::Cease}}});
+        CHECK(battle.Unit({4}).kneeling_fire_tick == 0);
+        CHECK(battle.Unit({5}).kneeling_fire_tick == 0);
+        battle.To(13);
+        CHECK(battle.Unit({4}).ammunition_remaining == 5);
+        CHECK(battle.Unit({5}).ammunition_remaining == 5);
+    }
 }
 
 TEST_CASE("officer_orders.replay_round_trips_the_command_without_changing_the_simulation") {
@@ -485,6 +533,20 @@ TEST_CASE("officer_orders.rejects_malformed_command_and_inconsistent_snapshot") 
     battle.Send({command});
     REQUIRE(battle.Event(OfficerOrderEvent));
     auto snapshot = Capture(battle.world);
+    const nlohmann::json valid = snapshot;
+    const test::TempDir temporary;
+    const auto file = temporary.path / "invalid-order-state.json";
+    for (const auto key : {"started_tick", "active_until", "ready_ticks"}) {
+        auto wire_snapshot = valid;
+        auto &order = wire_snapshot["state"]["regiments"][0]["officer_order"];
+        if (std::string_view(key) == "ready_ticks")
+            order[key][1] = 240.5;
+        else
+            order[key] = order[key].get<double>() + .5;
+        CHECK_THROWS(wire_snapshot.get<Snapshot>());
+        test::Write(file, wire_snapshot.dump());
+        CHECK_FALSE(io::LoadSnapshot(file));
+    }
     snapshot.state.regiments.front().officer_order.active_until += 50;
     CHECK_FALSE(Restore(snapshot));
 }
