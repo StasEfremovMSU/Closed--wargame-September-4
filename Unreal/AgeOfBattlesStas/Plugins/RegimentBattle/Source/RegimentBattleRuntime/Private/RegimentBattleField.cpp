@@ -6608,6 +6608,38 @@ bool FRegimentDirectRosterPossessionTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentUmbrelstadtSurfaceTest, "RegimentBattle.Mergon.TacticalSurface",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
+{
+    const FGuid GoldenLion(0x18627BCD, 0x68974E3C, 0xA25685F0, 0x263244F1);
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The fortress preset loads"), RegimentMissionPresets::LoadBuiltIn(GoldenLion, Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset),
+        EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The fortress battle starts"), bool(Created)))
+        return false;
+    const FRegimentBattleSession Session(std::move(Created.value), true, Preset.Field, Preset.Terrain);
+    const FVector Origin(40., 23000., 60.);
+    const FVector Incline = FVector(0., .4, -1.).GetSafeNormal();
+    const auto CheckSurface = [&](battle::Vec3 Position, double Height, const TCHAR* Label)
+    {
+        const FVector Expected = Origin + FVector(100. * Position.x, 100. * Position.y, Height);
+        const auto Feet = Session.WorldLocation(Position, Origin);
+        const auto Hit = RegimentGroundPoint(Expected - 670. * Incline, Incline, Origin, Session.Simulation.scenario.hill);
+        TestTrue(FString(Label) + TEXT(" figure feet"), Feet.Equals(Expected, 1.));
+        TestTrue(FString(Label) + TEXT(" oblique tactical pick"), Hit && Hit->Equals(Expected, 1.));
+    };
+    CheckSurface({6.f, 0.f, 0.f}, 0., TEXT("Unchanged field approach"));
+    CheckSurface({15.7f, 0.f, 0.f}, 8., TEXT("Western bridge deck"));
+    CheckSurface({28.f, 2.5f, 0.f}, 750., TEXT("Intermediate landing"));
+    CheckSurface({45.5f, 5.f, 0.f}, 1900., TEXT("Upper court"));
+    CheckSurface({45.5f, 22.f, 0.f}, 856.25, TEXT("Ascending bridge"));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOrcArrowFlightTest, "RegimentBattle.Presentation.OrcArrowFlight",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
