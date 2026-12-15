@@ -1714,8 +1714,10 @@ struct FSurroundingLandscape
     TArray<FShapeBatch> Groves;
     TArray<FShapeBatch> Landmarks;
     FRegimentFieldScenery Scenery;
+    TArray<FTransform> VistaBoulders;
     TArray<FShapeBatch> Village;
     UE::Geometry::FDynamicMesh3 VillageRoads;
+    UE::Geometry::FDynamicMesh3 InteriorRoads;
     UE::Geometry::FDynamicMesh3 ExteriorRoads;
 };
 
@@ -1826,7 +1828,7 @@ void AddHorizonForest(TArray<FShapeBatch>& Groves, battle::MarchTerrain Terrain,
     }
 }
 
-bool HasStockHorizonWoods(battle::MarchTerrain Terrain)
+bool HasStockVistaTerrain(battle::MarchTerrain Terrain)
 {
     using T = battle::MarchTerrain;
     switch (Terrain)
@@ -1835,8 +1837,46 @@ bool HasStockHorizonWoods(battle::MarchTerrain Terrain)
     case T::Hydaspes: case T::Thermopylae: case T::Palaepaphos: case T::Dorylaeum: case T::Hastings:
     case T::Kalka: case T::Peipus: case T::Agincourt: case T::Bosworth: case T::Castillon: case T::Crecy:
     case T::Grunwald: case T::Patay: case T::Breitenfeld: case T::Nordlingen: case T::Nagashino:
-    case T::Okehazama: case T::Sekigahara: case T::Lesnaya: case T::Narva: case T::Poltava:
+    case T::Okehazama: case T::Sekigahara:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool HasStockHorizonWoods(battle::MarchTerrain Terrain)
+{
+    using T = battle::MarchTerrain;
+    switch (Terrain)
+    {
+    case T::Lesnaya: case T::Narva: case T::Poltava:
     case T::Austerlitz: case T::Borodino: case T::Marengo: case T::Wachau: case T::Waterloo:
+        return true;
+    default:
+        return HasStockVistaTerrain(Terrain);
+    }
+}
+
+bool UsesStockVistas(battle::MarchTerrain Terrain, bool bStock, ERegimentRingMapScenery RingSite, bool bUnpainted)
+{
+    return bStock && RingSite == ERegimentRingMapScenery::None && bUnpainted && HasStockVistaTerrain(Terrain);
+}
+
+bool IsStockVistaMission(const FGuid& MissionId)
+{
+    if (!MissionId.IsValid())
+        return true; // Stock preview without a selected mission.
+    FMissionPreset BuiltIn;
+    return RegimentMissionPresets::LoadBuiltIn(MissionId, BuiltIn) && BuiltIn.Era.Id != MagicalMedievalEraId;
+}
+
+bool HasStockVistaRoads(battle::MarchTerrain Terrain)
+{
+    using T = battle::MarchTerrain;
+    switch (Terrain)
+    {
+    case T::Breitenfeld: case T::Sekigahara: case T::Bosworth: case T::Crecy:
+    case T::Thermopylae: case T::Okehazama: case T::Chaeronea:
         return true;
     default:
         return false;
@@ -2289,10 +2329,293 @@ void DressDaykanHighlands(FSurroundingLandscape& Landscape, FVector2D Half, FReg
     }
 }
 
+std::vector<battle::Obstacle> VistaRoadAreas(battle::MarchTerrain Terrain, battle::MarchField Field,
+    std::span<const battle::Obstacle> Areas)
+{
+    using T = battle::MarchTerrain;
+    using F = battle::TerrainFeature;
+    std::vector<battle::Obstacle> RoadAreas(Areas.begin(), Areas.end());
+    for (auto& Area : RoadAreas)
+    {
+        if (Area.feature != F::Road)
+            continue;
+        // The small gaps at these two main lanes are present only in the visual copy.
+        if ((Terrain == T::Okehazama && Area.min_x <= -.95 * Field.HalfWidth()) ||
+            (Terrain == T::Chaeronea && Area.min_x <= -.89 * Field.HalfWidth()))
+            Area.min_x = -Field.HalfWidth();
+        if (Terrain == T::Chaeronea && Area.max_x >= .93 * Field.HalfWidth())
+            Area.max_x = Field.HalfWidth();
+    }
+    return RoadAreas;
+}
+
+// Take the exact last row from the interior strip. This carries its ruts, width and texture
+// through the seam without having to duplicate the profile or its along-road phase.
+void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain Terrain, FVector2D Half,
+    std::span<const battle::Obstacle> Areas, TConstArrayView<double> XAxis,
+    TFunctionRef<TOptional<double>(FVector2D)> GroundAt, TArray<FBox2D, TInlineAllocator<2>>& Clearings)
+{
+    using namespace UE::Geometry;
+    using T = battle::MarchTerrain;
+    const battle::MarchField Field{FMath::RoundToInt32(2. * Half.X / Cm), FMath::RoundToInt32(2. * Half.Y / Cm)};
+    const auto Hill = battle::MarchHill(Terrain, Field);
+    auto& Interior = Landscape.InteriorRoads;
+    Interior = BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, Half.X, Half.Y, VistaRoadAreas(Terrain, Field, Areas));
+    auto* InnerUVs = Interior.Attributes()->PrimaryUV();
+    auto* InnerNormals = Interior.Attributes()->PrimaryNormals();
+    auto& Exterior = Landscape.ExteriorRoads;
+    Exterior.EnableAttributes();
+    Exterior.Attributes()->EnableMaterialID();
+    auto* UVs = Exterior.Attributes()->PrimaryUV();
+    auto* Normals = Exterior.Attributes()->PrimaryNormals();
+    const auto HillAt = [&](FVector2D P)
+    {
+        return Hill ? Cm * battle::HillHeight(*Hill, {float(P.X / Cm), float(P.Y / Cm), 0.f}) : 0.;
+    };
+    const auto NormalAt = [&](FVector2D P, double Z)
+    {
+        constexpr double Step = 25.;
+        const auto Sample = [&](FVector2D Offset) { return GroundAt(P + Offset).Get(Z); };
+        const double Dx = (Sample({Step, 0.}) - Sample({-Step, 0.})) / (P.X == Half.X || P.X == -Half.X ? Step : 2. * Step);
+        const double Dy = (Sample({0., Step}) - Sample({0., -Step})) / (2. * Step);
+        return FVector3f(FVector(-Dx, -Dy, 1.).GetSafeNormal());
+    };
+    for (const double Side : {-1., 1.})
+    {
+        const double Edge = Side * Half.X;
+        TArray<int32, TInlineAllocator<9>> Seam;
+        for (const int32 Id : Interior.VertexIndicesItr())
+            if (FMath::IsNearlyEqual(Interior.GetVertex(Id).X, Edge, .01))
+                Seam.Add(Id);
+        if (Seam.IsEmpty())
+            continue;
+        Seam.Sort([&](int32 A, int32 B) { return Interior.GetVertex(A).Y < Interior.GetVertex(B).Y; });
+        const double Center = Interior.GetVertex(Seam[Seam.Num() / 2]).Y;
+        TArray<double, TInlineAllocator<9>> Lifts;
+        for (const int32 Id : Seam)
+        {
+            const FVector V = Interior.GetVertex(Id);
+            Lifts.Add(V.Z - HillAt(FVector2D(V)));
+        }
+
+        // Fade the last interior tangent into a gentle bend, then narrow the road into the landscape.
+        double Tangent = 0., Closest = 1200.;
+        for (const int32 Id : Interior.VertexIndicesItr())
+        {
+            const FVector V = Interior.GetVertex(Id);
+            const double Gap = Side * (Edge - V.X);
+            if (Gap > .01 && Gap < Closest && InnerUVs->GetElement(Id).X == .5f &&
+                FMath::Abs(V.Y - Center) < 400.)
+            {
+                Closest = Gap;
+                Tangent = (Center - V.Y) / Gap;
+            }
+        }
+        const double Reach = Terrain == T::Thermopylae ? 22000. : Terrain == T::Sekigahara ? 32500. : 27500.;
+        const double Bend = 1230. * FMath::Sin(int32(Terrain) * 1.47 + Side * 2.56);
+        TArray<double> Stations{0., Reach};
+        for (double D = 155.; D < Reach; D += 155.)
+            Stations.Add(D);
+        // Keep the strip segmented at the exterior grid's changes of longitudinal grade.
+        for (const double X : XAxis)
+        {
+            const double D = Side * (X - Edge);
+            if (D > 0. && D < Reach)
+                Stations.Add(D);
+        }
+        Stations.Sort();
+
+        FBox2D Clearing(ForceInit);
+        int32 Previous = INDEX_NONE;
+        for (const double D : Stations)
+        {
+            if (D > 0. && Previous != INDEX_NONE && FMath::Abs(Exterior.GetVertex(Previous).X - (Edge + Side * D)) < .01)
+                continue;
+            const double Width = 1. - .82 * FMath::SmoothStep(3500., Reach, D);
+            const double Shift = FMath::Clamp(Tangent, -.13, .13) * 3500. * (1. - FMath::Exp(-D / 3500.)) +
+                Bend * FMath::SmoothStep(0., Reach, D);
+            struct FRoadVertex
+            {
+                FVector2D Point;
+                double Ground;
+            };
+            TArray<FRoadVertex, TInlineAllocator<9>> Row;
+            for (const int32 Id : Seam)
+            {
+                const FVector V = Interior.GetVertex(Id);
+                const FVector2D P(Edge + Side * D, Center + (V.Y - Center) * Width + Shift);
+                const auto Ground = GroundAt(P);
+                if (!Ground)
+                    break;
+                Row.Add({P, *Ground});
+            }
+            if (Row.Num() != Seam.Num())
+                break;
+
+            const int32 First = Exterior.VertexCount();
+            for (int32 I = 0; I < Row.Num(); ++I)
+            {
+                const auto& V = Row[I];
+                const auto UV = InnerUVs->GetElement(Seam[I]);
+                Normals->AppendElement(NormalAt(V.Point, V.Ground));
+                UVs->AppendElement({UV.X, float(V.Point.X / 1000.)});
+                Exterior.AppendVertex(FVector(V.Point, V.Ground + Lifts[I]));
+                Clearing += V.Point;
+            }
+            if (Previous != INDEX_NONE)
+            {
+                const auto Face = [&](int32 A, int32 B, int32 C)
+                {
+                    if (Side > 0.)
+                        Swap(B, C);
+                    const int32 Id = Exterior.AppendTriangle(A, B, C);
+                    Exterior.Attributes()->GetMaterialID()->SetValue(Id, 0);
+                    UVs->SetTriangle(Id, {A, B, C});
+                    Normals->SetTriangle(Id, {A, B, C});
+                };
+                for (int32 I = 0; I + 1 < Row.Num(); ++I)
+                {
+                    Face(Previous + I, First + I, First + I + 1);
+                    Face(Previous + I, First + I + 1, Previous + I + 1);
+                }
+            }
+            Previous = First;
+        }
+        if (!Clearing.bIsValid)
+            continue;
+        Clearings.Add(Clearing.ExpandBy(1150.));
+
+        // At the seam the original analytic height can differ slightly from the rendered triangles.
+        // Match the exact exterior samples and blend that correction into the last few interior metres.
+        for (const int32 Id : Interior.VertexIndicesItr())
+        {
+            FVector V = Interior.GetVertex(Id);
+            const double Depth = Side * (Edge - V.X);
+            if (Depth < -.01 || Depth > 950. || FMath::Abs(V.Y - Center) > 800.)
+                continue;
+            const FVector2D AtEdge(Edge, V.Y);
+            if (const auto Ground = GroundAt(AtEdge))
+            {
+                const double Blend = 1. - FMath::SmoothStep(0., 950., Depth);
+                V.Z += Blend * (*Ground - HillAt(AtEdge));
+                Interior.SetVertex(Id, V);
+                const FVector3f Normal = FMath::Lerp(InnerNormals->GetElement(Id), NormalAt(AtEdge, *Ground), float(Blend));
+                InnerNormals->SetElement(Id, Normal.GetSafeNormal());
+            }
+        }
+    }
+}
+
+void AddStockVistaOutcrops(FSurroundingLandscape& Landscape, battle::MarchTerrain Terrain, FVector2D Half,
+    TFunctionRef<TOptional<double>(FVector2D)> GroundAt)
+{
+    using T = battle::MarchTerrain;
+    const bool bRugged = Terrain == T::Thermopylae || Terrain == T::Chaeronea || Terrain == T::Dorylaeum ||
+        Terrain == T::Nagashino || Terrain == T::Okehazama || Terrain == T::Sekigahara || Terrain == T::Hastings ||
+        Terrain == T::Palaepaphos;
+    const double Scale = (bRugged ? 1.24 : .88) * (HasWinterSurroundings(Terrain) ? .78 : 1.0);
+    const int32 GroupLimit = bRugged ? 7 : 4;
+    struct FClearance
+    {
+        FVector2D Position;
+        double Radius;
+    };
+    TArray<FClearance> Occupied;
+    for (const auto& Batch : Landscape.Groves)
+        for (const auto& Tree : Batch.Instances)
+            Occupied.Add({FVector2D(Tree.GetLocation()),
+                FMath::Clamp(57. * Tree.GetScale3D().GetMax(), 150., 1160.)});
+    for (const auto& Entry : Landscape.Scenery.Instances)
+        for (const auto& Marker : Entry.Value)
+            Occupied.Add({FVector2D(Marker.GetLocation()), 1380.});
+    for (const auto& Batch : Landscape.Village)
+        for (const auto& Marker : Batch.Instances)
+            Occupied.Add({FVector2D(Marker.GetLocation()), 1350.});
+    const auto IsClear = [&](FVector2D P, double Margin)
+    {
+        return !Occupied.ContainsByPredicate([&](const FClearance& Obstacle)
+        {
+            return FVector2D::DistSquared(P, Obstacle.Position) < FMath::Square(Margin + Obstacle.Radius);
+        });
+    };
+
+    struct FShoulder
+    {
+        FVector2D Position;
+        FVector2D Contour;
+        double Score;
+    };
+    TArray<FShoulder> Shoulders;
+    FRandomStream Random(83047 + 759 * int32(Terrain));
+    for (int32 I = 0; I < 184; ++I)
+    {
+        const double Angle = Random.FRandRange(-UE_PI, UE_PI);
+        const double Depth = Random.FRandRange(6200.f, 43200.f);
+        const FVector2D Direction(FMath::Cos(Angle), FMath::Sin(Angle));
+        const double ToBoundary = 1. / FMath::Max(FMath::Abs(Direction.X) / Half.X, FMath::Abs(Direction.Y) / Half.Y);
+        const FVector2D P = Direction * (ToBoundary + Depth);
+        const auto Z = GroundAt(P);
+        if (!Z)
+            continue;
+        constexpr double Step = 420.;
+        const auto W = GroundAt(P - FVector2D(Step, 0.)), E = GroundAt(P + FVector2D(Step, 0.));
+        const auto S = GroundAt(P - FVector2D(0., Step)), N = GroundAt(P + FVector2D(0., Step));
+        if (!W || !E || !S || !N)
+            continue;
+        const FVector2D Gradient((*E - *W) / (2. * Step), (*N - *S) / (2. * Step));
+        const double Grade = Gradient.Size();
+        if (Grade < .035 || Grade > (bRugged ? .34 : .24) || !IsClear(P, 970.))
+            continue;
+
+        // Prefer a broad shoulder over a level valley floor or a steep face.
+        const double GradeScore = 1. - FMath::Abs(Grade - (bRugged ? .19 : .115)) * 3.9;
+        const double DepthScore = 1. - .32 * FMath::SmoothStep(6500., 36000., Depth);
+        Shoulders.Add({P, FVector2D(-Gradient.Y, Gradient.X) / Grade, GradeScore * DepthScore * Random.FRandRange(.76f, 1.16f)});
+    }
+
+    Shoulders.Sort([](const FShoulder& A, const FShoulder& B) { return A.Score > B.Score; });
+    TArray<FVector2D, TInlineAllocator<7>> Groups;
+    for (const auto& Shoulder : Shoulders)
+    {
+        const FVector2D P = Shoulder.Position;
+        if (Groups.ContainsByPredicate([&](FVector2D Other) { return FVector2D::DistSquared(P, Other) < FMath::Square(7100.); }))
+            continue;
+        Groups.Add(P);
+        const FVector2D Along = Shoulder.Contour.GetRotated(Random.FRandRange(-26.f, 26.f));
+        const FVector2D Down(-Along.Y, Along.X);
+        const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Along.Y, Along.X));
+        const double GroupScale = Scale * Random.FRandRange(.87f, 1.22f);
+        const double Lean = Random.FRandRange(10.f, 23.f);
+        const auto PlaceStone = [&](FVector2D Point, FVector Size, double Pitch, double LocalYaw, double Roll)
+        {
+            if (const auto Z = GroundAt(Point))
+                if (IsClear(Point, Size.GetMax() * 100.))
+                    Landscape.VistaBoulders.Emplace(
+                        FRotator(Pitch, LocalYaw, Roll), FVector(Point, *Z - 46. * Size.Z), Size);
+        };
+
+        // Offset large tilted masses from one another, then spill smaller fragments downhill.
+        PlaceStone(P, GroupScale * FVector(6.10, 3.55, 3.12), -Lean, Yaw, .67 * Lean);
+        PlaceStone(P - Along * (680. * GroupScale) + Down * (166. * GroupScale),
+            GroupScale * FVector(3.92, 2.64, 2.38), -.73 * Lean, Yaw - 17., -.48 * Lean);
+        for (int32 Fragment = 0; Fragment < (bRugged ? 6 : 4); ++Fragment)
+        {
+            const FVector2D Point = P + GroupScale *
+                (Along * Random.FRandRange(-1280.f, 1080.f) + Down * Random.FRandRange(330.f, 1130.f));
+            const double Size = GroupScale * Random.FRandRange(.55f, 1.7f);
+            PlaceStone(Point, FVector(1.39, .87, .66) * Size, Random.FRandRange(-9.f, 11.f),
+                Yaw + Random.FRandRange(-55.f, 65.f), Random.FRandRange(-9.f, 9.f));
+        }
+        if (Groups.Num() == GroupLimit)
+            break;
+    }
+}
+
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
     bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
-    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None, bool bUnpaintedBattlefield = true)
+    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None, bool bUnpaintedBattlefield = true,
+    bool bStockVistaMission = true)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -2711,6 +3034,25 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         DressDaykanHighlands(Result, HalfExtent, RenderedHeight);
         return Result;
     }
+    const bool bStockVistas = bStockVistaMission && UsesStockVistas(Terrain, bFieldScenery, RingSite, bUnpaintedBattlefield);
+    TArray<FBox2D, TInlineAllocator<2>> VistaRoadClearings;
+    if (bStockVistas && HasStockVistaRoads(Terrain))
+        AddStockVistaRoads(Result, Terrain, HalfExtent, Areas, XAxis, [&](FVector2D Point) -> TOptional<double>
+        {
+            return AvoidWater(Point) ? TOptional<double>{} : SampleExteriorHeight(Point);
+        }, VistaRoadClearings);
+
+    const auto MoveToVerge = [&](FVector2D Point)
+    {
+        for (const auto& Road : VistaRoadClearings)
+        {
+            if (!Road.IsInside(Point))
+                continue;
+            const double Gap = 590. + 270. * FMath::Sin(Point.X / 1400.);
+            Point.Y = Point.Y < Road.GetCenter().Y ? Road.Min.Y - Gap : Road.Max.Y + Gap;
+        }
+        return Point;
+    };
     std::vector<battle::Obstacle> PatayRoadAreas;
     if (Terrain == T::Patay)
     {
@@ -2751,6 +3093,43 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             RoadNormals->SetElement(Id, FVector3f(FVector(-SlopeX, -SlopeY, 1.).GetSafeNormal()));
         }
     }
+    const auto ClearWater = [&](auto& Clearings)
+    {
+        for (const auto& Area : Areas)
+        {
+            if (Area.feature != battle::TerrainFeature::River && Area.feature != battle::TerrainFeature::Ford)
+                continue;
+            FBox2D Water({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y});
+            // Project the surveyed mouths into the exterior, including room for banks and reeds.
+            if (Water.Min.X <= -HalfExtent.X + .1) Water.Min.X -= SurveyReach;
+            if (Water.Max.X >= HalfExtent.X - .1) Water.Max.X += SurveyReach;
+            if (Water.Min.Y <= -HalfExtent.Y + .1) Water.Min.Y -= SurveyReach;
+            if (Water.Max.Y >= HalfExtent.Y - .1) Water.Max.Y += SurveyReach;
+            Clearings.Add(Water.ExpandBy(1500.));
+        }
+    };
+    const auto DressOutcrops = [&]
+    {
+        auto Clearings = HorizonRoadCorridors(Areas, HalfExtent);
+        Clearings.Append(VistaRoadClearings);
+        for (const auto& Road : PatayRoadAreas)
+            Clearings.Add(FBox2D({Cm * Road.min_x, Cm * Road.min_y}, {Cm * Road.max_x, Cm * Road.max_y}).ExpandBy(1150.));
+        ClearWater(Clearings);
+        AddStockVistaOutcrops(Result, Terrain, HalfExtent, [&](FVector2D Point) -> TOptional<double>
+        {
+            const double Distance = ExteriorDistance(Point);
+            if (Distance < 3000. || AvoidWater(Point) ||
+                (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
+                (bSnow && CellColor(Point) == EBoardColor::Ice) ||
+                (bThermopylae && (Point.Y < -.12 * HalfExtent.Y || CellColor(Point) == EBoardColor::RockSeam ||
+                    CellColor(Point) == EBoardColor::Limestone)) ||
+                (bPalaepaphos && Point.X > HalfExtent.X - 6700. && Point.X < HalfExtent.X + 11500. &&
+                    Point.Y < HalfExtent.Y + 8200. && Point.Y > -8700.) ||
+                Clearings.ContainsByPredicate([&](const FBox2D& Clearing) { return Clearing.IsInside(Point); }))
+                return {};
+            return SampleExteriorHeight(Point);
+        });
+    };
     const bool bVillage = Terrain == T::Borodino || Terrain == T::Wachau;
     const FVector2D VillageCenter = ScenicVillageCenter(Terrain, HalfExtent);
     if (bFieldScenery)
@@ -2771,7 +3150,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
                 return {};
             return SampleExteriorHeight(Point);
         };
-        const auto Roads = HorizonRoadCorridors(Areas, HalfExtent);
+        auto Roads = HorizonRoadCorridors(Areas, HalfExtent);
+        Roads.Append(VistaRoadClearings);
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Roads, ForestHeight);
         if (RingSite == ERegimentRingMapScenery::None && bUnpaintedBattlefield && HasStockHorizonWoods(Terrain))
@@ -2779,18 +3159,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             auto Clearings = Roads;
             for (const auto& Area : PatayRoadAreas)
                 Clearings.Add(FBox2D({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y}).ExpandBy(850.));
-            for (const auto& Area : Areas)
-            {
-                if (Area.feature != battle::TerrainFeature::River && Area.feature != battle::TerrainFeature::Ford)
-                    continue;
-                FBox2D Water({Cm * Area.min_x, Cm * Area.min_y}, {Cm * Area.max_x, Cm * Area.max_y});
-                // Project the surveyed mouths into the exterior, including room for banks and reeds.
-                if (Water.Min.X <= -HalfExtent.X + .1) Water.Min.X -= SurveyReach;
-                if (Water.Max.X >= HalfExtent.X - .1) Water.Max.X += SurveyReach;
-                if (Water.Min.Y <= -HalfExtent.Y + .1) Water.Min.Y -= SurveyReach;
-                if (Water.Max.Y >= HalfExtent.Y - .1) Water.Max.Y += SurveyReach;
-                Clearings.Add(Water.ExpandBy(1500.));
-            }
+            ClearWater(Clearings);
             TArray<FVector2D, TInlineAllocator<48>> Landmarks;
             for (const auto& Entry : Result.Scenery.Instances)
                 for (const auto& Instance : Entry.Value)
@@ -2897,6 +3266,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         };
         for (const FVector2D Center : FoothillGroves)
             PlantGrove(Center, 1160.f, 660.f, 6, 8, 245.f, 407.f);
+        if (bStockVistas)
+            DressOutcrops();
         return Result;
     }
 
@@ -2926,15 +3297,16 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         {
             const float SpreadX = bValley ? 4300.f : 1700.f;
             const float SpreadY = bValley ? 2840.f : 1350.f;
-            const FVector2D Point = Center + FVector2D(Random.FRandRange(-SpreadX, SpreadX),
+            const FVector2D Candidate = Center + FVector2D(Random.FRandRange(-SpreadX, SpreadX),
                 Random.FRandRange(-SpreadY, SpreadY));
-            const double Distance = ExteriorDistance(Point);
-            const auto VillageOffset = Point - VillageCenter;
+            const double Distance = ExteriorDistance(Candidate);
+            const auto VillageOffset = Candidate - VillageCenter;
             if (bVillage && FMath::Abs(VillageOffset.X) < 4550.0 && FMath::Abs(VillageOffset.Y) < 2450.0)
                 continue;
-            if (Distance < 2200.0 || AvoidWater(Point) || (bSnow && CellColor(Point) == EBoardColor::Ice) ||
-                (bSurveyLake && Point.Y > HalfExtent.Y * .18))
+            if (Distance < 2200.0 || AvoidWater(Candidate) || (bSnow && CellColor(Candidate) == EBoardColor::Ice) ||
+                (bSurveyLake && Candidate.Y > HalfExtent.Y * .18))
                 continue;
+            const FVector2D Point = MoveToVerge(Candidate);
             const double Height = Random.FRandRange(410.f, 830.f);
             const double Crown = Height * Random.FRandRange(.53f, .72f);
             const double Root = RenderedHeight(Point);
@@ -3010,30 +3382,34 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const int32 Trees = bCopseConifers ? 3 : bDry ? 2 : 1;
         for (int32 Index = 0; Index < Trees; ++Index)
         {
-            const FVector2D Point = Center + FVector2D((Index - (Trees - 1) * .5) * 570. + Copses.FRandRange(-155.f, 155.f),
+            const FVector2D Candidate = Center + FVector2D((Index - (Trees - 1) * .5) * 570. + Copses.FRandRange(-155.f, 155.f),
                 Copses.FRandRange(-460.f, 460.f));
-            const auto Ground = CopseGround(Point);
-            if (!Ground)
+            if (!CopseGround(Candidate))
                 continue;
+            const FVector2D Point = MoveToVerge(Candidate);
+            const double Ground = RenderedHeight(Point);
             const double Height = Copses.FRandRange(420.f, 705.f);
             const double Yaw = Copses.FRandRange(-180.f, 180.f);
             if (bCopseConifers)
                 AddShape(Result.Groves, EShape::Cone, bSnow ? EBoardColor::WinterTrees : EBoardColor::Pine,
-                    FVector(Point, *Ground + .38 * Height), {Height * .55, Height * .49, Height}, FRotator(2., Yaw, -3.));
+                    FVector(Point, Ground + .38 * Height), {Height * .55, Height * .49, Height}, FRotator(2., Yaw, -3.));
             else if (bDry)
-                AddTree(Result.Groves, Copses, FVector(Point, *Ground - 10.), .75 * Height, false, false, true);
+                AddTree(Result.Groves, Copses, FVector(Point, Ground - 10.), .75 * Height, false, false, true);
             else
-                Result.Scenery.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(Point, *Ground - 14.), Yaw,
+                Result.Scenery.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(Point, Ground - 14.), Yaw,
                     FVector(Height / 500.));
         }
 
         const FVector2D Inward = -Center.GetSafeNormal();
         const FVector2D Along(-Inward.Y, Inward.X);
-        const auto Understory = [&](FName Model, FVector2D Point, double Scale)
+        const auto Understory = [&](FName Model, FVector2D Candidate, double Scale)
         {
-            if (const auto Ground = CopseGround(Point))
-                Result.Scenery.PlaceDecoration(Model, FVector(Point, *Ground - 8.), Copses.FRandRange(-180.f, 180.f),
-                    FVector(Scale));
+            if (CopseGround(Candidate))
+            {
+                const FVector2D Point = MoveToVerge(Candidate);
+                Result.Scenery.PlaceDecoration(Model, FVector(Point, RenderedHeight(Point) - 8.),
+                    Copses.FRandRange(-180.f, 180.f), FVector(Scale));
+            }
         };
         if (!bSnow)
         {
@@ -3044,6 +3420,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         Understory(Stone, Center + Inward * 925. - Along * 205.,
             bDry ? Copses.FRandRange(1.5f, 2.45f) : Copses.FRandRange(.75f, 1.28f));
     }
+    if (bStockVistas)
+        DressOutcrops();
     return Result;
 }
 
@@ -3351,7 +3729,7 @@ struct FRegimentDaylight
         Light.SetLightFunctionMaterial(CloudProjection.Get());
     }
 
-    void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field)
+    void UseProfile(battle::MarchTerrain Terrain, battle::MarchField Field, bool bStockVistas = false)
     {
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
@@ -3431,16 +3809,31 @@ struct FRegimentDaylight
         {
             auto* Component = Fog->GetComponent();
             Component->SetVolumetricFog(false);
-            Component->SetFogHeightFalloff(bValleyMist ? .22f : .15f);
-            Component->SetFogInscatteringColor(bPalaepaphos ? FLinearColor(.41f, .45f, .49f) :
-                bValleyMist ? FLinearColor(.38f, .47f, .49f) :
-                bCold ? FLinearColor(.34f, .40f, .49f) :
-                bDry ? FLinearColor(.42f, .34f, .22f) : FLinearColor(.29f, .36f, .40f));
             Component->SetDirectionalInscatteringColor(FLinearColor::Black);
-            Component->SetStartDistance(float(FMath::Max(22000.0,
-                Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight()) * (bValleyMist ? .86 : 1.65))));
-            Component->SetFogMaxOpacity(bValleyMist ? .34f : bCold ? .30f : bDry ? .20f : .24f);
-            Component->SetFogDensity(bPalaepaphos ? .010f : bValleyMist ? .012f : bCold ? .008f : bDry ? .005f : .006f);
+            const double HalfSize = Cm * FMath::Max(Field.HalfWidth(), Field.HalfHeight());
+            if (bStockVistas)
+            {
+                // A gentler height falloff keeps the far ridges in the haze at tactical camera elevations.
+                Component->SetFogHeightFalloff(bValleyMist ? .125f : .095f);
+                Component->SetFogInscatteringColor(bPalaepaphos ? FLinearColor(.39f, .44f, .48f) :
+                    bValleyMist ? FLinearColor(.33f, .42f, .46f) :
+                    bCold ? FLinearColor(.37f, .43f, .50f) :
+                    bDry ? FLinearColor(.42f, .37f, .31f) : FLinearColor(.36f, .42f, .46f));
+                Component->SetStartDistance(float(FMath::Clamp(HalfSize * (bValleyMist ? .79 : .90), 23000., 44000.)));
+                Component->SetFogMaxOpacity(bValleyMist ? .54f : bDry ? .43f : .49f);
+                Component->SetFogDensity(bValleyMist ? .030f : bCold ? .024f : bDry ? .020f : .025f);
+            }
+            else
+            {
+                Component->SetFogHeightFalloff(bValleyMist ? .22f : .15f);
+                Component->SetFogInscatteringColor(bPalaepaphos ? FLinearColor(.41f, .45f, .49f) :
+                    bValleyMist ? FLinearColor(.38f, .47f, .49f) :
+                    bCold ? FLinearColor(.34f, .40f, .49f) :
+                    bDry ? FLinearColor(.42f, .34f, .22f) : FLinearColor(.29f, .36f, .40f));
+                Component->SetStartDistance(float(FMath::Max(22000., HalfSize * (bValleyMist ? .86 : 1.65))));
+                Component->SetFogMaxOpacity(bValleyMist ? .34f : bCold ? .30f : bDry ? .20f : .24f);
+                Component->SetFogDensity(bPalaepaphos ? .010f : bValleyMist ? .012f : bCold ? .008f : bDry ? .005f : .006f);
+            }
         }
     }
 
@@ -4278,8 +4671,15 @@ struct FRegimentMarchBoard::FScene
         Survey.bExterior = true;
         if (USceneComponent* Root = Exterior.Root.Get())
         {
+            if (!Landscape.VistaBoulders.IsEmpty())
+                Landscape.Scenery.Instances.FindOrAdd(TEXT("FieldBoulder")).Append(MoveTemp(Landscape.VistaBoulders));
             AddFieldScenery(*Root, Exterior, Landscape.Scenery, true);
             AddSurface(*Root, Exterior, MoveTemp(Landscape.Ground), Landscape.Materials, true, Survey);
+            if (Landscape.InteriorRoads.TriangleCount() > 0)
+            {
+                constexpr EBoardColor LaneMaterials[] = {EBoardColor::Dust};
+                AddSurface(Parent, Terrain, MoveTemp(Landscape.InteriorRoads), LaneMaterials, true, {}, RoadMaterial.Get());
+            }
             if (Landscape.ExteriorRoads.TriangleCount() > 0)
             {
                 constexpr EBoardColor LaneMaterials[] = {EBoardColor::Dust};
@@ -4663,7 +5063,10 @@ struct FRegimentMarchBoard::FScene
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
-        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite && Terrain.Root.IsValid() &&
+        const bool bStockVistas = UsesStockVistas(Choice, bStockMap, RingSite, PaintedTerrain.IsEmpty()) &&
+            IsStockVistaMission(MissionId);
+        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite &&
+            bStockVistas == bActiveStockVistas && Terrain.Root.IsValid() &&
             ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
             (PaintedTerrain.IsEmpty() || std::equal(ActivePaintedTerrain.GetData(),
                 ActivePaintedTerrain.GetData() + ActivePaintedTerrain.Num(), PaintedTerrain.GetData()))))
@@ -4679,6 +5082,7 @@ struct FRegimentMarchBoard::FScene
         ActiveTerrain = Choice;
         ActiveField = Field;
         ActiveRingSite = RingSite;
+        bActiveStockVistas = bStockVistas;
         ActivePaintedTerrain.Reset();
         if (!PaintedTerrain.IsEmpty())
             ActivePaintedTerrain.Append(PaintedTerrain.GetData(), PaintedTerrain.Num());
@@ -4758,7 +5162,7 @@ struct FRegimentMarchBoard::FScene
         else if (!bAuthoredDaykan && !bStockMap)
             Daylight.Reset();
         if (Daylight)
-            Daylight->UseProfile(Choice, Field);
+            Daylight->UseProfile(Choice, Field, bStockVistas);
         if (auto* Camera = OverviewCamera.Get())
         {
             const double Distance = DefaultViewDistance * MissionCameraScale(Field);
@@ -4830,10 +5234,12 @@ struct FRegimentMarchBoard::FScene
             {
                 if (bStockMap && GrassMesh.Get() && RingSite != S::SaltPillars)
                 {
-                    auto PaintedMeadow = PaintedTerrain.IsEmpty() ? std::vector<battle::Obstacle>{} : Areas;
+                    const bool bExtendedApproach = bStockVistas && (Choice == T::Okehazama || Choice == T::Chaeronea);
+                    auto MeadowOverrides = bExtendedApproach ? VistaRoadAreas(Choice, Field, Areas) :
+                        PaintedTerrain.IsEmpty() ? std::vector<battle::Obstacle>{} : Areas;
                     for (const auto& Area : PaintedTerrain)
-                        PaintedMeadow.push_back(Area);
-                    const auto& MeadowAreas = PaintedTerrain.IsEmpty() ? Areas : PaintedMeadow;
+                        MeadowOverrides.push_back(Area);
+                    const auto& MeadowAreas = bExtendedApproach || !PaintedTerrain.IsEmpty() ? MeadowOverrides : Areas;
                     AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
                         MeadowAreas, Tracks, Surface), MeadowAreas);
                 }
@@ -4868,7 +5274,7 @@ struct FRegimentMarchBoard::FScene
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
                         Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite,
-                        PaintedTerrain.IsEmpty()), Survey);
+                        PaintedTerrain.IsEmpty(), bStockVistas), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
@@ -4912,7 +5318,7 @@ struct FRegimentMarchBoard::FScene
             {
                 SetExterior(*Root,
                     MakeSurroundingLandscape(Choice, HalfExtent, nullptr, Areas, Survey.Ground != nullptr,
-                        Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite, PaintedTerrain.IsEmpty()), Survey);
+                        Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite, PaintedTerrain.IsEmpty(), bStockVistas), Survey);
             }
 
             if (Choice == T::StoneWalls)
@@ -4932,7 +5338,7 @@ struct FRegimentMarchBoard::FScene
                 ((Choice == T::River || Choice == T::Granicus || Choice == T::Lesnaya) &&
                     Survey.Ground->GetVectorParameterValue(
                         FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), StreamRoads) && StreamRoads.A > 0.f));
-            if (!bPaintedRoad && !(bStockMap && Choice == T::Patay))
+            if (!bPaintedRoad && !(bStockMap && Choice == T::Patay) && !(bStockVistas && HasStockVistaRoads(Choice)))
                 AddSurface(*Root, Terrain,
                     BuildRegimentRoadMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas),
                     RoadMaterials, true, {}, RoadMaterial.Get());
@@ -5105,6 +5511,7 @@ struct FRegimentMarchBoard::FScene
     battle::MarchField ActiveField;
     TArray<battle::Obstacle> ActivePaintedTerrain;
     ERegimentRingMapScenery ActiveRingSite = ERegimentRingMapScenery::None;
+    bool bActiveStockVistas = false;
     TMap<uint64, FRegimentVisual> Regiments;
 };
 
@@ -7078,4 +7485,294 @@ bool FRegimentPatayExteriorRoadsTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockVistaRoadsTest, "RegimentBattle.Presentation.StockVistas.Roads",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
+{
+    using namespace UE::Geometry;
+    using T = battle::MarchTerrain;
+    using S = ERegimentRingMapScenery;
+    using F = battle::TerrainFeature;
+    struct FSite
+    {
+        T Terrain;
+        battle::MarchField Field;
+        double West, East; // Authored centre of each through-road exit. Zero denotes no exit here.
+    };
+    constexpr FSite Sites[] = {
+        {T::Breitenfeld, {790, 510}, .50, .50},
+        {T::Sekigahara, {735, 510}, -.026, -.026},
+        {T::Bosworth, {765, 480}, -.047, .021},
+        {T::Crecy, {735, 480}, -.59, 0.},
+        {T::Thermopylae, {735, 455}, -.001, -.001},
+        {T::Okehazama, {735, 480}, .148, 0.},
+        {T::Chaeronea, {560, 380}, .46, .46},
+    };
+    for (const auto& Site : Sites)
+    {
+        const FString Name(RegimentMissionPresets::TerrainKey(Site.Terrain));
+        const FVector2D Half(Cm * Site.Field.HalfWidth(), Cm * Site.Field.HalfHeight());
+        const auto Areas = RegimentVisualTerrainAreas(Site.Terrain, Site.Field);
+        const auto Hill = battle::MarchHill(Site.Terrain, Site.Field);
+        const auto Core = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, Half.X, Half.Y, Areas);
+        const auto MakeLayout = [&](bool bStock, S RingSite = S::None, bool bUnpainted = true)
+        {
+            return MakeSurroundingLandscape(Site.Terrain, Half, &Core, Areas,
+                true, false, Site.Terrain == T::Chaeronea, bStock, RingSite, bUnpainted);
+        };
+        const auto Layout = MakeLayout(true);
+        const auto& Road = Layout.ExteriorRoads;
+        if (!TestTrue(Name + TEXT(" has an exterior lane"), Road.TriangleCount() > 0))
+            continue;
+
+        int32 Exits[2] = {};
+        double Reach[2] = {};
+        bool bOnlyExits = true;
+        bool bSeamUV = true;
+        bool bGrounded = true;
+        int32 MatchedInnerVertices = 0;
+        const auto& Interior = Layout.InteriorRoads;
+        const auto* InnerUVs = Interior.Attributes()->PrimaryUV();
+        const FDynamicMeshAABBTree3 Ground(&Layout.Ground, true);
+        const auto* UVs = Road.Attributes()->PrimaryUV();
+        const auto* Normals = Road.Attributes()->PrimaryNormals();
+        const double RayZ = Layout.Ground.GetBounds().Max.Z + 100.;
+        for (const int32 Id : Road.VertexIndicesItr())
+        {
+            const FVector V = Road.GetVertex(Id);
+            const int32 Side = V.X < 0. ? 0 : 1;
+            const double Centre = Side == 0 ? Site.West : Site.East;
+            const double Depth = FMath::Abs(V.X) - Half.X;
+            bOnlyExits &= Centre != 0. && Depth >= -.01 && FMath::Abs(V.Y) < Half.Y;
+            Reach[Side] = FMath::Max(Reach[Side], Depth);
+            if (Depth < .01)
+            {
+                ++Exits[Side];
+                bSeamUV &= FMath::Abs(V.Y - Centre * Half.Y) < 730.;
+                for (const int32 InnerId : Interior.VertexIndicesItr())
+                    if (V.Equals(Interior.GetVertex(InnerId), .05) &&
+                        UVs->GetElement(Id).Equals(InnerUVs->GetElement(InnerId), .001f))
+                    {
+                        ++MatchedInnerVertices;
+                        break;
+                    }
+            }
+            double Time = 0.;
+            int32 Triangle = INDEX_NONE;
+            const bool bHit = Ground.FindNearestHitTriangle(FRay3d({V.X, V.Y, RayZ}, -FVector::UpVector), Time, Triangle);
+            const double Lift = V.Z - (RayZ - Time);
+            bGrounded &= bHit && Lift >= 4. && Lift <= 28.;
+        }
+        double MinFaceLift = 28., MaxFaceLift = 0.;
+        for (const int32 Triangle : Road.TriangleIndicesItr())
+        {
+            const auto IDs = Road.GetTriangle(Triangle);
+            const FVector P = (Road.GetVertex(IDs.A) + Road.GetVertex(IDs.B) + Road.GetVertex(IDs.C)) / 3.;
+            double Time = 0.;
+            int32 GroundTriangle = INDEX_NONE;
+            bGrounded &= Ground.FindNearestHitTriangle(FRay3d({P.X, P.Y, RayZ}, -FVector::UpVector), Time, GroundTriangle);
+            const double Lift = P.Z - (RayZ - Time);
+            MinFaceLift = FMath::Min(MinFaceLift, Lift);
+            MaxFaceLift = FMath::Max(MaxFaceLift, Lift);
+
+            const auto UVIds = UVs->GetTriangle(Triangle);
+            const auto NormalIds = Normals->GetTriangle(Triangle);
+            for (int32 Corner = 0; Corner < 3; ++Corner)
+            {
+                const FVector V = Road.GetVertex(IDs[Corner]);
+                if (FMath::Abs(FMath::Abs(V.X) - Half.X) < .01)
+                    bSeamUV &= FMath::IsNearlyEqual(double(UVs->GetElement(UVIds[Corner]).Y), V.X / 1000., .001);
+                const FVector3f Normal = Normals->GetElement(NormalIds[Corner]);
+                bGrounded &= Normal.Z > .40f && FMath::IsNearlyEqual(Normal.SizeSquared(), 1.f, .01f);
+            }
+        }
+        TestTrue(Name + TEXT(" continues only authored exits at the board edge"), bOnlyExits && bSeamUV);
+        TestEqual(Name + TEXT(" joins the true interior surface with matching position and UV"),
+            MatchedInnerVertices, Exits[0] + Exits[1]);
+        TestTrue(Name + FString::Printf(TEXT(" triangles remain above the grade (%.2f to %.2f cm)"), MinFaceLift, MaxFaceLift),
+            MinFaceLift > 1. && MaxFaceLift < 36.);
+        TestTrue(Name + TEXT(" reaches 180 to 350 metres with a matching row at each exit"),
+            (Site.West == 0. ? Exits[0] == 0 : Exits[0] >= 9 && Reach[0] >= 18000. && Reach[0] <= 35000.) &&
+            (Site.East == 0. ? Exits[1] == 0 : Exits[1] >= 9 && Reach[1] >= 18000. && Reach[1] <= 35000.));
+        TestTrue(Name + TEXT(" has a low road profile and upward normals on the triangulated ground"), bGrounded);
+
+        if (Site.Terrain == T::Chaeronea)
+        {
+            TestTrue(TEXT("Chaeronea gameplay still stops short of both exits"), std::ranges::any_of(Areas, [&](const auto& Area)
+            {
+                return Area.feature == F::Road && Cm * Area.min_x > -.93 * Half.X && Cm * Area.max_x < .97 * Half.X;
+            }));
+            TestEqual(TEXT("Painted terrain keeps its exterior road layout"), MakeLayout(true, S::None, false).ExteriorRoads.TriangleCount(), 0);
+            TestEqual(TEXT("Ring terrain keeps its exterior road layout"), MakeLayout(true, S::WatchHill).ExteriorRoads.TriangleCount(), 0);
+            TestEqual(TEXT("Custom maps keep their exterior road layout"), MakeLayout(false).ExteriorRoads.TriangleCount(), 0);
+        }
+    }
+
+    constexpr battle::MarchField Field{560, 380};
+    const FVector2D Half(28000., 19000.);
+    for (const T Terrain : {T::Alesia, T::Granicus, T::Palaepaphos, T::Nordlingen, T::Lesnaya, T::Waterloo, T::Lutzen})
+    {
+        const auto Areas = RegimentVisualTerrainAreas(Terrain, Field);
+        const auto Layout = MakeSurroundingLandscape(Terrain, Half, nullptr, Areas, true, false, true, true);
+        TestEqual(FString(RegimentMissionPresets::TerrainKey(Terrain)) + TEXT(" adds no exterior road"),
+            Layout.ExteriorRoads.TriangleCount(), 0);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockVistaOutcropsTest, "RegimentBattle.Presentation.StockVistas.Outcrops",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStockVistaOutcropsTest::RunTest(const FString&)
+{
+    using namespace UE::Geometry;
+    using T = battle::MarchTerrain;
+    using S = ERegimentRingMapScenery;
+    struct FSite
+    {
+        T Terrain;
+        battle::MarchField Field;
+        bool bSurveyRiver = false;
+        bool bStockVistas = true;
+    };
+    constexpr FSite Sites[] = {
+        {T::Alesia, {560, 380}}, {T::Cannae, {560, 380}}, {T::Chaeronea, {560, 380}, true},
+        {T::Gaugamela, {560, 380}}, {T::Granicus, {560, 380}, true}, {T::Hydaspes, {560, 380}, true},
+        {T::Thermopylae, {735, 455}}, {T::Palaepaphos, {560, 380}}, {T::Dorylaeum, {735, 480}, true},
+        {T::Hastings, {560, 380}}, {T::Kalka, {765, 480}, true}, {T::Peipus, {560, 380}},
+        {T::Agincourt, {765, 480}}, {T::Bosworth, {765, 480}}, {T::Castillon, {765, 480}, true},
+        {T::Crecy, {735, 480}}, {T::Grunwald, {765, 480}}, {T::Patay, {765, 480}},
+        {T::Breitenfeld, {790, 510}}, {T::Nordlingen, {790, 510}}, {T::Nagashino, {735, 480}, true},
+        {T::Okehazama, {735, 480}}, {T::Sekigahara, {735, 510}},
+        {T::Waterloo, {790, 535}, false, false}, {T::Lutzen, {790, 510}, false, false},
+        {T::Narva, {700, 480}, true, false}, {T::Mikatagahara, {735, 480}, false, false},
+    };
+    int32 Plains = 0, Valley = 0;
+    for (const auto& Site : Sites)
+    {
+        const auto Terrain = Site.Terrain;
+        const auto Field = Site.Field;
+        const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+        const FString Name(RegimentMissionPresets::TerrainKey(Terrain));
+        const auto Areas = RegimentVisualTerrainAreas(Terrain, Field);
+        const auto Hill = battle::MarchHill(Terrain, Field);
+        const auto Core = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, Half.X, Half.Y, Areas);
+        const auto MakeLayout = [&](bool bUnpainted, S RingSite = S::None)
+        {
+            return MakeSurroundingLandscape(Terrain, Half, &Core, Areas, true,
+                Terrain == T::Peipus, Site.bSurveyRiver, true, RingSite, bUnpainted);
+        };
+        const auto Layout = MakeLayout(true);
+        const auto Painted = MakeLayout(false);
+        TestTrue(Name + TEXT(" has no vista outcrops on painted terrain"), Painted.VistaBoulders.IsEmpty());
+        const FDynamicMeshAABBTree3 Ground(&Layout.Ground, true);
+        const FDynamicMeshAABBTree3 Roads(&Layout.ExteriorRoads, Layout.ExteriorRoads.TriangleCount() > 0);
+        const double RayZ = Layout.Ground.GetBounds().Max.Z + 2000.;
+        const int32 Added = Layout.VistaBoulders.Num();
+        int32 TiltedMasses = 0;
+        bool bGrounded = true;
+        bool bClear = true;
+        for (const FTransform& Rock : Layout.VistaBoulders)
+        {
+            const auto Rotation = Rock.Rotator();
+            TiltedMasses += (FMath::Abs(Rotation.Pitch) > 5. || FMath::Abs(Rotation.Roll) > 5.) && Rock.GetScale3D().X > 2.;
+            const FVector P = Rock.GetLocation();
+            const double Beyond = FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y);
+            const FRay3d Ray({P.X, P.Y, RayZ}, -FVector::UpVector);
+            double Time = 0.;
+            int32 Triangle = INDEX_NONE;
+            const bool bHit = Ground.FindNearestHitTriangle(Ray, Time, Triangle);
+            const double Burial = RayZ - Time - P.Z;
+            bGrounded &= bHit && Burial >= 5. && Burial <= 550. && Beyond >= 2700. && Beyond <= 58000.;
+            bClear &= (Layout.ExteriorRoads.TriangleCount() == 0 || !Roads.FindNearestHitTriangle(Ray, Time, Triangle)) &&
+                (Terrain != T::Peipus || P.Y < .18 * Half.Y) &&
+                (Terrain != T::Chaeronea || P.Y > -.74 * Half.Y || P.Y < -1.02 * Half.Y) &&
+                (Terrain != T::Castillon || FMath::Abs(P.X) > Half.X + 29000. ||
+                    P.Y > -.83 * Half.Y || P.Y < -1.02 * Half.Y);
+        }
+        if (!Site.bStockVistas)
+            TestEqual(Name + TEXT(" keeps its older exterior rock layout"), Added, 0);
+        else
+        {
+            TestTrue(Name + FString::Printf(TEXT(" gets a few groups of slanted boulders and fragments (%d, %d tilted)"), Added, TiltedMasses),
+                TiltedMasses >= 2 && Added > TiltedMasses && Added <= 75);
+            TestTrue(Name + TEXT(" anchors the new groups below the exterior surface, clear of routes and water"),
+                bGrounded && bClear);
+            TestEqual(Name + TEXT(" changes no cover"), Layout.Scenery.ScreenCover.size(), Painted.Scenery.ScreenCover.size());
+        }
+        if (Terrain == T::Breitenfeld)
+        {
+            Plains = Added;
+            const auto Ring = MakeLayout(true, S::WatchHill);
+            TestTrue(TEXT("Ring battlefields exclude the new rock groups"), Ring.VistaBoulders.IsEmpty());
+        }
+        if (Terrain == T::Sekigahara)
+            Valley = Added;
+    }
+    TestTrue(TEXT("The rugged valley has more outcrops than the plain"), Valley > Plains);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockVistaHazeTest, "RegimentBattle.Presentation.StockVistas.Haze",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStockVistaHazeTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    UPackage* Package = CreatePackage(TEXT("/Game/Battle/Maps/UEDPIE_77_RegimentField"));
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("VistaHazeWorld"), Package);
+    World->StreamingLevelsPrefix = TEXT("UEDPIE_77_");
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    AActor* Owner = World->SpawnActor<AActor>();
+    {
+        FRegimentMarchBoard Board(*Owner, FVector::ZeroVector);
+        TActorIterator<AExponentialHeightFog> FogActor(World);
+        if (TestTrue(TEXT("The stock board creates a height fog"), IsStockBattleMap(*World) && bool(FogActor)))
+        {
+            const auto* Fog = FogActor->GetComponent();
+            constexpr battle::MarchField Field{790, 510};
+            const battle::Obstacle Paint[] = {{14.f, 19.f, 32.f, 22.f, false, battle::TerrainFeature::Road}};
+            Board.SetTerrain(T::Breitenfeld, Field);
+            const float Start = Fog->StartDistance;
+            const float Density = Fog->FogDensity;
+            const float Opacity = Fog->FogMaxOpacity;
+            TestTrue(TEXT("Stock haze reaches distant terrain while the tactical foreground stays clear"),
+                Start >= 22000.f && Start < 48000.f && Density >= .018f &&
+                Opacity >= .38f && Opacity <= .65f && !Fog->bEnableVolumetricFog);
+            Board.SetTerrain(T::Thermopylae, Field);
+            TestTrue(TEXT("The dry coast uses a different fog profile"), Fog->FogDensity != Density &&
+                Fog->FogInscatteringLuminance.R > Fog->FogInscatteringLuminance.B);
+            Board.SetTerrain(T::Breitenfeld, Field, {}, Paint);
+            TestTrue(TEXT("Painting the same battlefield restores its original haze"),
+                FMath::IsNearlyEqual(Fog->StartDistance, 65175.f, .1f) &&
+                FMath::IsNearlyEqual(Fog->FogDensity, .006f) && FMath::IsNearlyEqual(Fog->FogMaxOpacity, .24f));
+            Board.SetTerrain(T::Breitenfeld, Field);
+            TestTrue(TEXT("Reloading the stock battlefield restores its distance haze"),
+                Fog->StartDistance == Start && Fog->FogDensity == Density && Fog->FogMaxOpacity == Opacity);
+            Board.SetTerrain(T::Breitenfeld, Field, FGuid(0x788422DD, 0x9AB54474, 0xA6FB874D, 0x54BD6622));
+            TestTrue(TEXT("An unpainted custom mission on historical terrain retains the original haze"),
+                FMath::IsNearlyEqual(Fog->StartDistance, 65175.f, .1f) &&
+                FMath::IsNearlyEqual(Fog->FogDensity, .006f) && FMath::IsNearlyEqual(Fog->FogMaxOpacity, .24f));
+            FGuid CrecyCampaign;
+            FGuid::Parse(TEXT("B60CD12CBABE4FF6894C48ECB4F96421"), CrecyCampaign);
+            Board.SetTerrain(T::Crecy, {735, 480}, CrecyCampaign);
+            TestTrue(TEXT("The stock campaign stage uses distance haze"), Fog->FogDensity >= .018f);
+            Board.SetTerrain(T::Hill, Field, MissionLargeHillEncounterId);
+            TestTrue(TEXT("Switching to a Ring site restores its original haze"),
+                FMath::IsNearlyEqual(Fog->StartDistance, 65175.f, .1f) &&
+                FMath::IsNearlyEqual(Fog->FogDensity, .006f) && FMath::IsNearlyEqual(Fog->FogMaxOpacity, .24f));
+            Board.SetTerrain(T::Thermopylae, Field);
+            Board.SetTerrain(T::Narva, Field);
+            TestTrue(TEXT("Switching to a later winter map restores its original haze"),
+                FMath::IsNearlyEqual(Fog->StartDistance, 65175.f, .1f) &&
+                FMath::IsNearlyEqual(Fog->FogDensity, .008f) && FMath::IsNearlyEqual(Fog->FogMaxOpacity, .30f));
+        }
+    }
+    World->DestroyWorld(false);
+    GEngine->DestroyWorldContext(World);
+    return !HasAnyErrors();
+}
+
 #endif
