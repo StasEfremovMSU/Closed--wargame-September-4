@@ -47,7 +47,10 @@ def check_assets():
         for label, material in actual_slots.items():
             path = ('RoyalCastle/Materials/M_Slate' if label == 'Slate'
                     else 'AntiqueFortress/Materials/M_Fort' + label)
-            assert material == ue.load_asset(ROOT + '/Meshes/' + path), (name, label, material)
+            path = ROOT + '/Meshes/' + path
+            expected_material = ue.load_asset(path)
+            assert expected_material is not None, f'Missing expected material {path}'
+            assert material == expected_material, (name, label, material)
         meshes[name] = mesh
 
     round_tower = meshes['FortRoundBlind']
