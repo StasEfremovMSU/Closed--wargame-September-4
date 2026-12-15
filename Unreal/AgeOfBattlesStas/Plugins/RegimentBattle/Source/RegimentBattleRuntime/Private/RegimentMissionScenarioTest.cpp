@@ -102,6 +102,8 @@ void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, c
     AActor* Owner = World->SpawnActor<AActor>();
     {
         FRegimentMarchBoard Board(*Owner, FVector::ZeroVector, false);
+        if (!bPaired)
+            Board.SetTerrain(Preset.Terrain, Preset.Field, MissionSinenaBridgeId);
         Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id);
         const TInlineComponentArray<UInstancedStaticMeshComponent*> Instances(Owner);
         TArray<FBox> Stonework;
@@ -159,8 +161,10 @@ void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, c
             Test.TestEqual(TEXT("Custom Sinena keeps its two old fighting towers"), TowerCount(TEXT("FortTowerCorner")), 2);
             Test.TestEqual(TEXT("Custom Sinena keeps its two old northern towers"), TowerCount(TEXT("TowerRoundHigh")), 2);
         }
-        else for (const double X : {-2400., 2400.})
+        for (const double X : {-2400., 2400.})
         {
+            if (!bPaired)
+                break;
             Test.TestTrue(TEXT("Each gate carries masonry above its central opening"), GalleryAt(X, 200., 1025.));
             for (const double Y : {-1400., 200., 1400.})
                 Test.TestFalse(TEXT("The roadway remains open under each gate gallery"), GalleryAt(X, Y, 320.));

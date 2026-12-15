@@ -1,4 +1,4 @@
-enum class ESinenaSurface : int32 { Ashlar, Limestone, Recess, Pennant, PennantTrim };
+enum class ESinenaSurface : int32 { Ashlar, Limestone, Recess, Pennant, PennantTrim, Slate, SlateOverlap };
 
 struct FSinenaSurfaces
 {
@@ -91,7 +91,8 @@ void AddSinenaTower(FSinenaSurfaces& Stone, TArray<FShapeBatch>& Batches, FVecto
     };
     Round(EShape::Cylinder, B::WallStone, 774., -398., 25.);
     Round(EShape::Cylinder, B::WallCap, 786., 18., 66.);
-    Round(EShape::Cylinder, B::WallStone, 765., Deck - 141., Deck - 35.);
+    Round(EShape::Cylinder, B::Stone, 742., Deck - 141., Deck - 98.);
+    Round(EShape::Cylinder, B::Stone, 768., Deck - 98., Deck - 35.);
     Round(EShape::Cylinder, B::WallCap, 789., Deck - 36., Deck);
 
     const auto Polar = [&](double Angle, double Radius, double Z)
@@ -139,13 +140,40 @@ void AddSinenaTower(FSinenaSurfaces& Stone, TArray<FShapeBatch>& Batches, FVecto
         AddBox(Batches, B::WallCap, Polar(Angle, 350., Deck + 153.), {87., 84., 19.}, Yaw);
         if (Index % 4 == 2)
         {
-            AddBox(Batches, B::WallStone, Polar(Angle, 310., Deck + 337.), {103., 102., 431.}, Yaw);
-            AddBox(Batches, B::WallCap, Polar(Angle, 310., Deck + 540.), {135., 135., 34.}, Yaw);
+            AddBox(Batches, B::WallStone, Polar(Angle, 310., Deck + 305.), {103., 102., 365.}, Yaw);
+            AddBox(Batches, B::WallCap, Polar(Angle, 310., Deck + 482.), {135., 135., 31.}, Yaw);
         }
     }
-    Round(EShape::Cylinder, B::WallCap, 789., 1638., 1670.);
-    Round(EShape::Cylinder, B::PaphosShadow, 781., 1670., 1726.);
-    Round(EShape::Cone, B::WallMortar, 789., 1721., 2310.);
+    constexpr double Eaves = 1620.;
+    constexpr double Peak = 2310.;
+    constexpr double RoofRadius = 382.;
+    Round(EShape::Cylinder, B::WallCap, 784., 1592., Eaves);
+    Round(EShape::Cone, B::WallMortar, 2. * RoofRadius, Eaves, Peak);
+
+    // Each slate course overlaps the one below it. A recessed backing cone closes the underside.
+    constexpr int32 Courses = 12;
+    constexpr int32 Tiles = 48;
+    for (int32 Course = 0; Course < Courses; ++Course)
+    {
+        const double BottomFraction = double(Course) / Courses;
+        const double TopFraction = double(Course + 1) / Courses;
+        const double Bottom = FMath::Lerp(Eaves, Peak, BottomFraction);
+        const double Top = FMath::Lerp(Eaves, Peak, TopFraction);
+        const double BottomRadius = RoofRadius * (1. - BottomFraction);
+        const double TopRadius = RoofRadius * (1. - TopFraction);
+        for (int32 Tile = 0; Tile < Tiles; ++Tile)
+        {
+            const double A = (Tile + .5 * (Course % 2)) * 2. * UE_DOUBLE_PI / Tiles;
+            const double N = A + 2. * UE_DOUBLE_PI / Tiles;
+            const FVector LowerA = Polar(A, BottomRadius + 10., Bottom);
+            const FVector LowerN = Polar(N, BottomRadius + 10., Bottom);
+            const FVector UpperA = Polar(A, TopRadius + 3., Top);
+            const FVector UpperN = Polar(N, TopRadius + 3., Top);
+            Stone.Quad(S::Slate, LowerA, LowerN, UpperN, UpperA);
+            Stone.Quad(S::SlateOverlap, LowerN, LowerA,
+                Polar(A, BottomRadius + 2., Bottom), Polar(N, BottomRadius + 2., Bottom));
+        }
+    }
     Round(EShape::Cylinder, B::Brass, 29., 2283., 2628.);
     Round(EShape::Sphere, B::Brass, 52., 2608., 2660.);
 

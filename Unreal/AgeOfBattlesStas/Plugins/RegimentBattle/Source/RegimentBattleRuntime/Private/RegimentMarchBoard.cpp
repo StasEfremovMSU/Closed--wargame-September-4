@@ -89,6 +89,12 @@ double SinenaShoreHeight(FVector2D Point, FVector2D HalfExtent)
     return FMath::Lerp(Approach, Shelf + Relief * FMath::SmoothStep(-370., 620., Distance), Inlet);
 }
 
+double SinenaRoadBend(double Side, double Run)
+{
+    return Side * FMath::SmoothStep(0., 2200., Run) * (410. * FMath::Sin(Run / 2200.) +
+        110. * FMath::Sin(Run / 925. + Side));
+}
+
 UTexture2D* MakeDressedFieldAtlas(battle::MarchField Field, std::span<const battle::Obstacle> Areas, bool bSinena)
 {
     using F = battle::TerrainFeature;
@@ -2118,6 +2124,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         }
     }
     const bool bSinena = Terrain == T::SinenaBridge;
+    const bool bPairedSinena = RingSite == ERegimentRingMapScenery::PairedSinenaBridge;
     const bool bChannel = !bSurveyRiver &&
         (Terrain == T::River || Terrain == T::StirlingBridge || Terrain == T::Granicus);
     const double ChannelHalfWidth = Cm * battle::MarchCrossingBankX(Terrain);
@@ -2246,9 +2253,9 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         {
             const double Shoulder = FMath::Abs(Point.X) - ChannelHalfWidth;
             const double Setback = -Point.X - HalfExtent.X;
-            const double CityRise = 2420. * FMath::SmoothStep(1640., 8300., Setback) *
+            const double CityRise = bPairedSinena ? 2420. * FMath::SmoothStep(1640., 8300., Setback) *
                 (1. - FMath::SmoothStep(10800., 22200., Setback)) *
-                (1. - FMath::SmoothStep(3800., 7600., FMath::Abs(Point.Y - RegimentSinena::ElagonCenterYCm)));
+                (1. - FMath::SmoothStep(3800., 7600., FMath::Abs(Point.Y - RegimentSinena::ElagonCenterYCm))) : 0.;
             return FMath::Lerp(SinenaShoreHeight(Point, HalfExtent), OrdinaryHeight,
                 FMath::SmoothStep(700., 2200., Shoulder) * FMath::SmoothStep(0., 2500., Distance)) + CityRise;
         }
@@ -2474,16 +2481,51 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             RoadNormals->SetElement(Id, FVector3f(FVector(-SlopeX, -SlopeY, 1.).GetSafeNormal()));
         }
     }
+    if (bPairedSinena)
+    {
+        FRegimentScenicTrack Approach{{}, 610.};
+        const double RoadRun = HalfExtent.X - Cm * battle::SinenaBridgeHalfLength - 240.;
+        const double StartY = SinenaRoadBend(-1., RoadRun);
+        constexpr int32 Stations = 44;
+        for (int32 Index = 0; Index < Stations; ++Index)
+        {
+            const double Distance = FMath::Lerp(-78., RegimentSinena::ElagonGateSetbackCm - 170.,
+                double(Index) / (Stations - 1));
+            Approach.Stations.Add({-HalfExtent.X - Distance, FMath::Lerp(StartY, RegimentSinena::ElagonGateYCm,
+                FMath::SmoothStep(0., RegimentSinena::ElagonGateSetbackCm - 680., Distance))});
+        }
+        auto& Road = Result.ExteriorRoads;
+        Road = BuildRegimentScenicTrackMesh(nullptr, MakeArrayView(&Approach, 1));
+        const auto GroundAt = [&](FVector2D P)
+        {
+            return P.X > -HalfExtent.X ? SinenaShoreHeight(P, HalfExtent) : RenderedHeight(P);
+        };
+        auto* RoadNormals = Road.Attributes()->PrimaryNormals();
+        for (const int32 Id : Road.VertexIndicesItr())
+        {
+            FVector Vertex = Road.GetVertex(Id);
+            const FVector2D P(Vertex.X, Vertex.Y);
+            Vertex.Z = GroundAt(P) + 4.;
+            Road.SetVertex(Id, Vertex);
+            const double Dx = (GroundAt(P + FVector2D(20., 0.)) - GroundAt(P - FVector2D(20., 0.))) / 40.;
+            const double Dy = (GroundAt(P + FVector2D(0., 20.)) - GroundAt(P - FVector2D(0., 20.))) / 40.;
+            RoadNormals->SetElement(Id, FVector3f(FVector(-Dx, -Dy, 1.).GetSafeNormal()));
+        }
+    }
     if (bFieldScenery)
     {
         const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
+        const auto IsSceneryWater = [&](const FVector2D& Point)
+        {
+            return IsWater(Point) || (bPairedSinena && SinenaShoreHeight(Point, HalfExtent) <= SinenaWaterZ + 36.);
+        };
         if (!bSaltFlat)
-            Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
+            Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsSceneryWater);
         AddRegimentRingExteriorScenery(Result.Scenery, RingSite, HalfExtent, RenderedHeight);
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
             {
-                if (IsWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
+                if (IsSceneryWater(Point) || (bSurveyLake && Point.Y > HalfExtent.Y * .18 - 850.) ||
                     (bSnow && CellColor(Point) == EBoardColor::Ice))
                     return {};
                 return SampleExteriorHeight(Point);
@@ -3332,10 +3374,10 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
 
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
     bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false,
-    const TOptional<FVector>& RelicPlinthTop = {})
+    const TOptional<FVector>& RelicPlinthTop = {}, bool bPairedSinena = false)
 {
     if (Terrain == battle::MarchTerrain::SinenaBridge)
-        return MakeSinenaBridgeTerrain(Field);
+        return MakeSinenaBridgeTerrain(Field, bPairedSinena);
     if (Terrain == battle::MarchTerrain::Cannae || Terrain == battle::MarchTerrain::Peipus)
         return MakeHistoricTerrain(Terrain, Field, bSurveyLake, bSurveyRiver, Scenery);
     if (Terrain == battle::MarchTerrain::River || Terrain == battle::MarchTerrain::StirlingBridge)
@@ -3991,11 +4033,12 @@ struct FRegimentMarchBoard::FScene
                 Material->SetVectorParameterValue(TEXT("FlowDirection"),
                     Choice == battle::MarchTerrain::Narva ? FLinearColor(.6f, .8f, 0) :
                     bAcross ? FLinearColor(1, 0, 0) : FLinearColor(0, 1, 0));
+                const bool bSinena = Choice == battle::MarchTerrain::SinenaBridge;
                 Material->SetVectorParameterValue(TEXT("Sheen"),
                     LinearColor(RingSite == S::SoLeyl ? 0x7C8270 :
-                        RingSite == S::SinenaBridge ? 0x638989 : 0x709DAD));
-                Material->SetScalarParameterValue(TEXT("Speed"), RingSite == S::SinenaBridge ? 29.f : 66.f);
-                Material->SetScalarParameterValue(TEXT("SurfaceBreakup"), RingSite == S::SinenaBridge ? 1.f : 0.f);
+                        bSinena ? 0x638989 : 0x709DAD));
+                Material->SetScalarParameterValue(TEXT("Speed"), bSinena ? 29.f : 66.f);
+                Material->SetScalarParameterValue(TEXT("SurfaceBreakup"), bSinena ? 1.f : 0.f);
             }
         }
     }
@@ -4294,6 +4337,7 @@ struct FRegimentMarchBoard::FScene
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
+        const bool bPairedSinena = RingSite == S::PairedSinenaBridge && Field.HalfWidth() > 66.f && Field.HalfHeight() > 23.f;
         const auto* MergonLayout = RegimentMergon::FindLayout(MissionId);
         if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite &&
             MergonLayout == ActiveMergonLayout && Terrain.Root.IsValid() && ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
@@ -4356,7 +4400,7 @@ struct FRegimentMarchBoard::FScene
         {
             if (RingSite != S::SaltPillars && !bMergonWoodland)
                 Survey = PrepareGround(Choice, Field, Areas, *Actor);
-            if (RingSite == S::SinenaBridge)
+            if (Choice == battle::MarchTerrain::SinenaBridge)
             {
                 Survey.BridgeAshlar = LoadObject<UMaterialInterface>(nullptr,
                     TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar.M_FortAshlar"));
@@ -4380,8 +4424,9 @@ struct FRegimentMarchBoard::FScene
             const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
             const bool bContinuousGround = Survey.Ground || bMergonWoodland || RingSite == S::SaltPillars;
             auto Batches = MakeTerrain(Choice, Field, bContinuousGround,
-                Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver, Scenery.RelicPlinthTop);
-            if (RingSite == S::SinenaBridge && Field.HalfWidth() > 66.f && Field.HalfHeight() > 23.f)
+                Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver, Scenery.RelicPlinthTop,
+                bPairedSinena);
+            if (bPairedSinena)
                 SinenaArchitecture = MakeSinenaArchitecture(Batches);
             if (Scenery.RelicPlinthTop)
                 AddRelicChalice(Batches, *Scenery.RelicPlinthTop);
@@ -4478,7 +4523,8 @@ struct FRegimentMarchBoard::FScene
                 constexpr B BankMaterials[] = {B::Meadow};
                 Survey.bExterior = true;
                 AddSurface(*Root, Terrain, MoveTemp(Banks), BankMaterials, false, Survey);
-                constexpr B ArchitectureMaterials[] = {B::WallStone, B::WallPale, B::PaphosShadow, B::Orange, B::Brass};
+                constexpr B ArchitectureMaterials[] = {B::WallStone, B::WallPale, B::PaphosShadow, B::Orange, B::Brass,
+                    B::WallMortar, B::PaphosShadow};
                 AddSurface(*Root, Terrain, MoveTemp(SinenaArchitecture), ArchitectureMaterials, false, Survey);
                 constexpr B PavingMaterials[] = {B::WallStone};
                 auto* Paving = LoadObject<UMaterialInterface>(nullptr,

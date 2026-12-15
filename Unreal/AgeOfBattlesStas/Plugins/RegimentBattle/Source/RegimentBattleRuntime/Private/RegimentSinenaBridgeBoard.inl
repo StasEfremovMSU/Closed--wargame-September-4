@@ -87,10 +87,7 @@ UE::Geometry::FDynamicMesh3 MakeSinenaRoads(FVector2D HalfExtent)
         for (int32 Id = 0; Id <= Count; ++Id)
         {
             const double X = FMath::Lerp(Start, HalfExtent.X, double(Id) / Count);
-            const double Run = X - Start;
-            const double Bend = FMath::SmoothStep(0., 2200., Run) * (410. * FMath::Sin(Run / 2200.) +
-                110. * FMath::Sin(Run / 925. + Side));
-            Path.Stations.Add({Side * (Id == Count ? X - 35. : X), Side * Bend});
+            Path.Stations.Add({Side * (Id == Count ? X - 35. : X), SinenaRoadBend(Side, X - Start)});
         }
     }
     auto Mesh = BuildRegimentScenicTrackMesh(nullptr, Tracks);
@@ -140,7 +137,7 @@ void DressSinenaBanks(FRegimentFieldScenery& Layout, FVector2D HalfExtent)
             }
 }
 
-TArray<FShapeBatch> MakeSinenaBridgeTerrain(battle::MarchField Field)
+TArray<FShapeBatch> MakeSinenaBridgeTerrain(battle::MarchField Field, bool bPairedGate)
 {
     using B = EBoardColor;
     const double HalfX = Cm * Field.HalfWidth(), HalfY = Cm * Field.HalfHeight();
@@ -160,6 +157,15 @@ TArray<FShapeBatch> MakeSinenaBridgeTerrain(battle::MarchField Field)
     for (int32 Course = 0; Course < Courses; ++Course)
     {
         const double X = -Bank + (Course + .5) * Pitch;
+        if (!bPairedGate && Course % 6 == 3)
+        {
+            AddBox(Batches, B::WallStone, {X, 0., -151.}, {242., 2. * Deck, 180.});
+            for (const double Side : {-1., 1.})
+            {
+                AddBox(Batches, B::WallStone, {X, Side * Deck, -141.}, {185., 185., 208.}, 45.);
+                AddBox(Batches, B::WallCap, {X, Side * Deck, -37.}, {170., 170., 26.}, 45.);
+            }
+        }
         for (const double Side : {-1., 1.})
         {
             const double Edge = Side * (Deck - 24.);

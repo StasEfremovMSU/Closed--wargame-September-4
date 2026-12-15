@@ -76,19 +76,33 @@ void PlaceElagon(FRegimentFieldScenery& Layout, FVector2D HalfExtent, FRegimentF
     };
 
     // The first tier is the city wall. A second curtain rises behind the roof line.
-    for (const FVector2D Tier : {FVector2D(3180., 3700.), FVector2D(6370., 2670.)})
+    for (const FVector2D Tier : {FVector2D(RegimentSinena::ElagonGateSetbackCm, 3700.), FVector2D(6370., 2670.)})
     {
         const FVector2D Center = Origin - FVector2D(Tier.X, 0.);
-        const int32 Bays = FMath::CeilToInt(2. * Tier.Y / 640.);
-        const double Bay = 2. * Tier.Y / Bays;
         const double Crest = Footing(Center, FVector2D(95., Tier.Y)).Y + 520.;
-        for (int32 Index = 0; Index < Bays; ++Index)
+        const auto Curtain = [&](double From, double To)
         {
-            const FVector2D P = Center + FVector2D(0., -Tier.Y + (Index + .5) * Bay);
-            const double Base = Footing(P, FVector2D(115., Bay * .5)).X - 115.;
-            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"), FVector(P, Base), 90.,
-                {(Bay + 12.) / 500., 1.44, (Crest - Base) / 480.});
+            const int32 Bays = FMath::CeilToInt((To - From) / 640.);
+            const double Bay = (To - From) / Bays;
+            for (int32 Index = 0; Index < Bays; ++Index)
+            {
+                const FVector2D P(Center.X, From + (Index + .5) * Bay);
+                const double Base = Footing(P, FVector2D(115., Bay * .5)).X - 115.;
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"), FVector(P, Base), 90.,
+                    {(Bay + 12.) / 500., 1.44, (Crest - Base) / 480.});
+            }
+        };
+        if (Tier.X == RegimentSinena::ElagonGateSetbackCm)
+        {
+            const FVector2D Gate(Center.X, RegimentSinena::ElagonGateYCm);
+            constexpr double GateHalfWidth = 580.;
+            Curtain(Center.Y - Tier.Y, Gate.Y - GateHalfWidth);
+            Curtain(Gate.Y + GateHalfWidth, Center.Y + Tier.Y);
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortGateBent"),
+                FVector(Gate, Height(Gate + FVector2D(590., 0.)) - 12.), -90., {.80, .80, 1.03});
         }
+        else
+            Curtain(Center.Y - Tier.Y, Center.Y + Tier.Y);
         for (const double Side : {-1., 1.})
         {
             const FVector2D P = Center + FVector2D(-90., Side * Tier.Y);
@@ -104,14 +118,17 @@ void PlaceElagon(FRegimentFieldScenery& Layout, FVector2D HalfExtent, FRegimentF
         {
             const FVector2D P = Origin + FVector2D(-Row.Setback - 155. * (Index % 2),
                 (Index - (Row.Count - 1) * .5) * 855. + 55. * FMath::Sin(Index * 2.));
+            if (Row.Setback < 5500. && FMath::Abs(P.Y - RegimentSinena::ElagonGateYCm) < 510.)
+                continue;
             const double Scale = Row.Scale * (1. + .11 * (Index % 3));
             const FVector2D Level = Footing(P, FVector2D(340., 265.) * Scale);
             const double LevelTop = Level.Y + 13.;
-            const double Yaw = 90. + (Index % 3 - 1) * 13.;
+            const double Yaw = Index == Row.Count - 1 ? 12. : 90. + (Index % 3 - 1) * 13.;
             Layout.PlaceDecoration(TEXT("FarmPlinth"), FVector(P, LevelTop), Yaw,
                 {Scale * 1.10, Scale * 1.22, (LevelTop - Level.X + 22.) / 100.});
             Layout.PlaceDecoration(TEXT("Farmhouse"), FVector(P, LevelTop), Yaw, FVector(Scale));
-            Layout.PlaceDecoration(Index % 3 == 1 ? TEXT("RoofSlate") : TEXT("RoofTile"),
+            const FName Roof = Index == 0 ? TEXT("RoofHipped") : Index % 3 == 1 ? TEXT("RoofSlate") : TEXT("RoofTile");
+            Layout.PlaceDecoration(Roof,
                 FVector(P, LevelTop + 365. * Scale), Yaw, {Scale * 620. / 800., Scale * 445. / 470., Scale});
         }
 
@@ -146,7 +163,7 @@ ERegimentRingMapScenery RegimentRingMapSceneryFor(const FGuid& MissionId, battle
     if (Terrain == T::StoneWalls && MissionId == MissionLargeStoneWallsEncounterId)
         return S::RuinedEstate;
     if (Terrain == T::SinenaBridge)
-        return S::SinenaBridge;
+        return MissionId == MissionSinenaBridgeId ? S::PairedSinenaBridge : S::SinenaBridge;
     return S::None;
 }
 
@@ -155,8 +172,25 @@ void AddRegimentRingFieldScenery(FRegimentFieldScenery& Layout, ERegimentRingMap
 {
     using S = ERegimentRingMapScenery;
     constexpr double Bank = 100. * battle::MarchRiverHalfWidth;
-    if (Site == S::SinenaBridge)
+    if (Site == S::SinenaBridge || Site == S::PairedSinenaBridge)
     {
+        if (Site == S::SinenaBridge)
+            for (const auto& Tower : battle::SinenaWatchtowers)
+            {
+                const FVector Base(100. * Tower.center.x, 100. * Tower.center.y, 0.);
+                const double Width = Tower.radius_m / 2.5;
+                if (Tower.center.x > 0.f)
+                {
+                    // The original fighting platform is 7.58 m above the kit pivot.
+                    Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerCorner"), Base,
+                        Tower.center.y < 0.f ? 0. : -90., {Width, Width, Tower.deck_m / 7.58});
+                    continue;
+                }
+                const FVector Scale(Width, Width, Tower.deck_m / 12.4);
+                Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRoundHigh"), Base, 180., Scale);
+                Layout.PlaceDecoration(TEXT("RoyalCastle/RoofTurret"),
+                    Base + FVector(0., 0., 100. * Tower.deck_m), 180., Scale);
+            }
         // Fit the textured rubble walls to the navigation shoulders, leaving both openings clear.
         if (const auto* Rubble = LoadObject<UStaticMesh>(nullptr, TEXT("/BattleScenery/Meshes/WallBreach.WallBreach")))
         {
@@ -222,7 +256,7 @@ void AddRegimentRingExteriorScenery(FRegimentFieldScenery& Layout, ERegimentRing
     };
     switch (Site)
     {
-    case S::SinenaBridge:
+    case S::PairedSinenaBridge:
         PlaceElagon(Layout, HalfExtent, Height);
         break;
     case S::CopperRoad:
@@ -324,6 +358,7 @@ void AddRegimentRingExteriorScenery(FRegimentFieldScenery& Layout, ERegimentRing
         Place(TEXT("WoodEdgeOpening"), {X + 2030., Y - 722.}, -33., {1.40, 1.38, 1.29}, 51.);
         break;
     }
+    case S::SinenaBridge:
     case S::None:
         break;
     }

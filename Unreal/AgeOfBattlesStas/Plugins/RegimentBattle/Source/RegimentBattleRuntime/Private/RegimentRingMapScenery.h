@@ -4,7 +4,7 @@
 
 enum class ERegimentRingMapScenery : uint8
 {
-    None, CopperRoad, SoLeyl, ThirdOutpost, SaltPillars, WatchHill, RuinedEstate, SinenaBridge
+    None, CopperRoad, SoLeyl, ThirdOutpost, SaltPillars, WatchHill, RuinedEstate, SinenaBridge, PairedSinenaBridge
 };
 
 ERegimentRingMapScenery RegimentRingMapSceneryFor(const FGuid& MissionId, battle::MarchTerrain Terrain);
