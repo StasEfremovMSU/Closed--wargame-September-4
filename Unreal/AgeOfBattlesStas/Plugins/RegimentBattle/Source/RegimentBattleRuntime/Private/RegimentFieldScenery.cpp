@@ -207,16 +207,34 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
             const FVector2D Flow = Fort.RiverDirection(Index);
             const FVector2D Out = Side * FVector2D(-Flow.Y, Flow.X);
             const double Width = bRightBank ? Section.RightBank : Section.LeftBank;
-            const FVector2D Stone = 100. * (Section.Center + Random.FRandRange(.82f, .97f) * Width * Out);
-            if (!ClearOfPortals(Stone))
+            const FVector2D Bank = 100. * (Section.Center + Random.FRandRange(.82f, .97f) * Width * Out);
+            if (!ClearOfPortals(Bank))
                 continue;
-            // Set the foot below the downhill edge so the rock rises out of
-            // the bank rather than hanging from the slope.
-            const double Base = Height(Stone - 48. * Out) - Random.FRandRange(24.f, 48.f);
+            const bool bCrest = Random.FRand() < .72f;
+            const double Toe = FMath::Lerp(Section.BedWidth, Width, .17);
+            const FVector2D Stone = bCrest ? Bank + 155. * Out : 100. * (Section.Center + Toe * Out);
             const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Flow.Y, Flow.X));
             const FName Rock = Random.FRand() < .72f ? TEXT("CliffLedge") : TEXT("CliffCorner");
-            Layout.PlaceDecoration(Rock, FVector(Stone, Base), Yaw + Random.FRandRange(-28.f, 28.f),
-                {Random.FRandRange(.34f, .55f), Random.FRandRange(.27f, .40f), Random.FRandRange(.31f, .47f)});
+            const double RockYaw = Yaw + Random.FRandRange(-14.f, 14.f);
+            const FVector Scale{Random.FRandRange(.34f, .55f), Random.FRandRange(.27f, .40f),
+                Random.FRandRange(.31f, .47f)};
+            double Low = Height(Stone), High = Low;
+            for (const FVector2D& Edge : {75. * Out, -75. * Out, 125. * Flow, -125. * Flow})
+            {
+                const double Z = Height(Stone + Edge);
+                Low = FMath::Min(Low, Z);
+                High = FMath::Max(High, Z);
+            }
+            if (ClearOfPortals(Stone) && High - Low < (bCrest ? 52. : 120.))
+            {
+                // Support the footprint on a shelf or the bed at the toe.
+                // The steep face between them stays clear of individual blocks.
+                const FVector At(Stone, Low - 24.);
+                if (bCrest)
+                    Layout.PlaceDecoration(Rock, At, RockYaw, Scale);
+                else
+                    Layout.PlaceDecoration(TEXT("FieldBoulder"), At, RockYaw, Scale * FVector(2.4, 2.1, 3.8));
+            }
             if (Random.FRand() < .65f)
             {
                 const FVector2D Crown = 100. * (Section.Center + Random.FRandRange(1.02f, 1.18f) * Width * Out) +
@@ -247,10 +265,12 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
             {
                 const FVector2D P = At(Fraction);
                 const bool bCorner = Random.FRand() > .52f;
-                Layout.PlaceDecoration(bCorner ? TEXT("CliffCorner") : TEXT("CliffLedge"),
-                    FVector(P, -100. * Section.Depth - 24.), AxisYaw + Random.FRandRange(-17.f, 18.f),
-                    {Random.FRandRange(.59f, .92f), Random.FRandRange(.61f, .89f),
-                        Section.Depth * (bCorner ? .183f : .224f)});
+                const double Yaw = AxisYaw + Random.FRandRange(-17.f, 18.f);
+                const FVector Scale{Random.FRandRange(.59f, .92f), Random.FRandRange(.61f, .89f),
+                    Section.Depth * (bCorner ? .183f : .224f)};
+                if (ClearOfPortals(P) && Fort.RiverHeightCm(P) > -70.)
+                    Layout.PlaceDecoration(bCorner ? TEXT("CliffCorner") : TEXT("CliffLedge"),
+                        FVector(P, -100. * Section.Depth - 24.), Yaw, Scale);
             }
             Layout.PlaceDecoration(TEXT("FieldBoulder"), FVector(Talus, Height(Talus) - 16.),
                 Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(1.0f, 2.4f)));
@@ -261,7 +281,7 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
     }
 
     // Broadleaf stands sit on the toes outside the approach and below the outer rampart.
-    for (const FVector2D P : {FVector2D(1110., -1840.), FVector2D(2320., -1510.),
+    for (const FVector2D P : {FVector2D(550., -1900.), FVector2D(2690., -2230.),
             FVector2D(1350., 1810.), FVector2D(1900., 2500.),
             FVector2D(2830., -1090.), FVector2D(3500., -1160.), FVector2D(4150., -1350.),
             FVector2D(4660., -1080.), FVector2D(5210., -1310.), FVector2D(6610., 3140.)})
