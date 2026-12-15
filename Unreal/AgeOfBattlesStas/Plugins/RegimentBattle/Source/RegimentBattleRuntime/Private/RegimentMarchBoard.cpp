@@ -68,6 +68,7 @@ namespace
 constexpr double Cm = 100.0;
 constexpr double DefaultViewDistance = 21100.0;
 constexpr double LandscapeReach = 280000.0;
+constexpr uint32 MergonMeadowColor = 0x77865F;
 constexpr double SinenaWaterZ = -224.0;
 constexpr double SinenaShoreOffsets[] = {-700., -450., -260., 0., 200., 420., 760., 1250., 2200., 4000., 8000.};
 
@@ -437,6 +438,17 @@ void AddBox(TArray<FShapeBatch>& Batches, EBoardColor Color, const FVector& Posi
     double Yaw = 0.0)
 {
     AddShape(Batches, EShape::Box, Color, Position, Size, FRotator(0.0, Yaw, 0.0));
+}
+
+void AddRelicChalice(TArray<FShapeBatch>& Batches, const FVector& PlinthTop)
+{
+    using B = EBoardColor;
+    AddShape(Batches, EShape::Cylinder, B::Brass, PlinthTop + FVector(0., 0., 8.), {95., 95., 16.});
+    AddShape(Batches, EShape::Cylinder, B::Brass, PlinthTop + FVector(0., 0., 43.), {24., 24., 58.});
+    AddShape(Batches, EShape::Cone, B::Brass, PlinthTop + FVector(0., 0., 106.), {176., 176., 76.},
+        FRotator(180., 0., 0.));
+    AddShape(Batches, EShape::Cylinder, B::Brass, PlinthTop + FVector(0., 0., 143.), {184., 184., 10.});
+    AddShape(Batches, EShape::Cylinder, B::PaphosShadow, PlinthTop + FVector(0., 0., 149.), {158., 158., 2.});
 }
 
 void AddPalaepaphosArchitecture(TArray<FShapeBatch>& Batches, TConstArrayView<FPalaepaphosBox> Boxes)
@@ -3895,9 +3907,10 @@ struct FRegimentMarchBoard::FScene
     }
 
     void UpdateTerrainPalette(battle::MarchTerrain Choice, const battle::MarchField& Field,
-        ERegimentRingMapScenery RingSite) const
+        ERegimentRingMapScenery RingSite, bool bMergonWoodland) const
     {
         const FLinearColor Origin(float(BoardOrigin.X), float(BoardOrigin.Y), float(BoardOrigin.Z), 1.f);
+        const FLinearColor Meadow = LinearColor(bMergonWoodland ? MergonMeadowColor : TerrainColor(EBoardColor::Meadow, Choice));
         if (auto* Road = RoadMaterial.Get())
         {
             using B = EBoardColor;
@@ -3907,7 +3920,7 @@ struct FRegimentMarchBoard::FScene
             Road->SetVectorParameterValue(TEXT("RoadSoil"),
                 FMath::Lerp(LinearColor(TerrainColor(B::Dust, Choice)),
                     LinearColor(bWaterloo ? 0xAD9473 : 0x86745B), .35f));
-            Road->SetVectorParameterValue(TEXT("RoadVerge"), LinearColor(TerrainColor(B::Meadow, Choice)));
+            Road->SetVectorParameterValue(TEXT("RoadVerge"), Meadow);
         }
         const bool bLongBattlefield = Field.HalfWidth() > 140.f;
         for (int32 Index = 0; Index < UE_ARRAY_COUNT(BoardColors); ++Index)
@@ -3919,7 +3932,7 @@ struct FRegimentMarchBoard::FScene
             const auto Color = EBoardColor(Index);
             // A ford changes movement, but its surface belongs to the same body of water.
             const auto Shade = IsRiverColor(Color) ? EBoardColor::DeepWater : Color;
-            FLinearColor BaseColor = LinearColor(TerrainColor(Shade, Choice));
+            FLinearColor BaseColor = Shade == EBoardColor::Meadow ? Meadow : LinearColor(TerrainColor(Shade, Choice));
             using S = ERegimentRingMapScenery;
             if (IsGroundColor(Color))
             {
@@ -3939,7 +3952,9 @@ struct FRegimentMarchBoard::FScene
             if (IsGroundColor(Color))
             {
                 Material->SetVectorParameterValue(TEXT("BoardOrigin"), Origin);
-                Material->SetVectorParameterValue(TEXT("EarthTone"), EarthTone(Color, Choice, BaseColor));
+                const FLinearColor Soil = bMergonWoodland && Color == EBoardColor::Meadow ?
+                    LinearColor(0x646A4F) : EarthTone(Color, Choice, BaseColor);
+                Material->SetVectorParameterValue(TEXT("EarthTone"), Soil);
                 const bool bNarvaEarthwork = Choice == battle::MarchTerrain::Narva &&
                     (Color == EBoardColor::BankTurf || Color == EBoardColor::EarthBank || Color == EBoardColor::Ditch);
                 const bool bPoltavaEarthwork = Choice == battle::MarchTerrain::Poltava &&
@@ -4012,7 +4027,7 @@ struct FRegimentMarchBoard::FScene
     }
 
     void AddGrass(USceneComponent& Parent, battle::MarchTerrain Choice, const TArray<FTransform>& Instances,
-        std::span<const battle::Obstacle> Areas)
+        std::span<const battle::Obstacle> Areas, bool bMergonWoodland)
     {
         AActor* Actor = Owner.Get();
         UStaticMesh* Mesh = GrassMesh.Get();
@@ -4054,7 +4069,7 @@ struct FRegimentMarchBoard::FScene
         };
 
         const EBoardColor Floor = Choice == battle::MarchTerrain::Cannae ? EBoardColor::Plain : EBoardColor::Meadow;
-        const FLinearColor Ground = LinearColor(TerrainColor(Floor, Choice));
+        const FLinearColor Ground = LinearColor(bMergonWoodland ? MergonMeadowColor : TerrainColor(Floor, Choice));
         const bool bBorodino = Choice == battle::MarchTerrain::Borodino;
         const bool bDried = bBorodino || HasDrySurroundings(Choice);
         if (bBorodino)
@@ -4299,7 +4314,9 @@ struct FRegimentMarchBoard::FScene
             if (bAuthoredDaykan)
                 Scenery.Fortress(Fortress);
         }
-        UpdateTerrainPalette(Choice, Field, RingSite);
+        const bool bMergonWoodland = MissionId == MissionFirstEncounterId ||
+            (MergonLayout && MergonLayout->LandmarkKind == EMergonLandmark::Relic);
+        UpdateTerrainPalette(Choice, Field, RingSite, bMergonWoodland);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Hill = battle::MarchHill(Choice, Field);
         if (MergonLayout)
@@ -4320,7 +4337,7 @@ struct FRegimentMarchBoard::FScene
             Terrain = CreateVisual(Actor->GetRootComponent(), {});
         else
         {
-            if (RingSite != S::SaltPillars)
+            if (RingSite != S::SaltPillars && !bMergonWoodland)
                 Survey = PrepareGround(Choice, Field, Areas, *Actor);
             if (RingSite == S::SinenaBridge)
             {
@@ -4344,9 +4361,11 @@ struct FRegimentMarchBoard::FScene
             }
             const bool bFortress = battle::MarchHasFortress(Choice);
             const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
-            Terrain = CreateVisual(Actor->GetRootComponent(),
-                MakeTerrain(Choice, Field, Survey.Ground != nullptr || RingSite == S::SaltPillars, Survey.bSurveyLake,
-                    bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
+            auto Batches = MakeTerrain(Choice, Field, Survey.Ground != nullptr || RingSite == S::SaltPillars,
+                Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver);
+            if (Scenery.RelicPlinthTop)
+                AddRelicChalice(Batches, *Scenery.RelicPlinthTop);
+            Terrain = CreateVisual(Actor->GetRootComponent(), Batches, false, Survey);
             AddRegimentRingFieldScenery(Scenery, RingSite, Choice, Field);
         }
         ScreenCover = std::move(Scenery.ScreenCover);
@@ -4426,7 +4445,7 @@ struct FRegimentMarchBoard::FScene
                         PaintedMeadow.push_back(Area);
                     const auto& MeadowAreas = PaintedTerrain.IsEmpty() ? Areas : PaintedMeadow;
                     AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
-                        MeadowAreas, Tracks, Surface), MeadowAreas);
+                        MeadowAreas, Tracks, Surface), MeadowAreas, bMergonWoodland);
                 }
             };
             if (Choice == T::SinenaBridge)
@@ -4458,7 +4477,8 @@ struct FRegimentMarchBoard::FScene
                 PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
-                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
+                        Survey.Ground != nullptr || bMergonWoodland,
+                        Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, MergonLayout ? B::PineShade : BaseGround,

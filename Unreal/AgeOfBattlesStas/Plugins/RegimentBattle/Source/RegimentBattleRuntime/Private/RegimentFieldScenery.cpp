@@ -219,11 +219,15 @@ void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
     switch (Layout.LandmarkKind)
     {
     case EMergonLandmark::Relic:
-        PlaceDecoration(TEXT("FarmPlinth"), Floor(At) + FVector(0., 0., 55.), 0., {.38, .48, .55});
-        PlaceDecoration(TEXT("FieldBoulder"), Floor(At) + FVector(0., 0., 51.), 15., {.52, .52, .7});
-        for (const FVector2D& Edge : {FVector2D(-250., -370.), FVector2D(210., -410.), FVector2D(360., -260.)})
-            PlaceDecoration(TEXT("FieldBoulder"), Floor(At + Edge), Edge.X * .2, {.72, .72, 1.2});
+    {
+        // Move south of the road while keeping the relic in reach of the objective circle.
+        const FVector2D Site = At + FVector2D(0., -920.);
+        RelicPlinthTop = Floor(Site) + FVector(0., 0., 55.);
+        PlaceDecoration(TEXT("FarmPlinth"), *RelicPlinthTop, 0., {.38, .48, .55});
+        for (const FVector2D& Edge : {FVector2D(-285., 20.), FVector2D(200., -115.), FVector2D(325., 10.)})
+            PlaceDecoration(TEXT("FieldBoulder"), Floor(Site + Edge), Edge.X * .2, {.72, .72, 1.2});
         break;
+    }
     case EMergonLandmark::Relief:
         // The refuge is behind the rally point, clear of the relief column and the cut-off crossbows.
         Farm(*this, At + FVector2D(400., 2150.), {620., 445.}, Height, false, TEXT("RoofHipped"));

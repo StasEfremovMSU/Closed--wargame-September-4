@@ -33,6 +33,7 @@ struct FRegimentFieldScenery
     int32 FortressGateSegment = INDEX_NONE;
     TOptional<FTransform> FortressOuterGatehouse;
     int32 FortressOuterGateSegment = INDEX_NONE;
+    TOptional<FVector> RelicPlinthTop;
     std::vector<battle::SceneryCover> ScreenCover;
     void AddCover(const FVector& Position, double RadiusCm);
 
