@@ -228,9 +228,13 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
     // Broadleaf stands sit on the toes outside the approach and below the outer rampart.
     for (const FVector2D P : {FVector2D(1670., -1710.), FVector2D(1560., -1130.),
             FVector2D(1540., 710.), FVector2D(1670., 1360.), FVector2D(1980., 1830.),
-            FVector2D(2830., -1090.), FVector2D(3500., -1160.), FVector2D(4660., -1080.)})
+            FVector2D(2390., -1340.), FVector2D(2830., -1090.), FVector2D(3500., -1160.),
+            FVector2D(4150., -1350.), FVector2D(4660., -1080.), FVector2D(5210., -1310.)})
+    {
+        const double Scale = Random.FRandRange(.76f, 1.0f);
         Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Height(P) - 27.),
-            Random.FRandRange(-14.f, 14.f), FVector(Random.FRandRange(.72f, .99f)));
+            Random.FRandRange(-14.f, 14.f), FVector(Scale, Scale, Scale * 1.42));
+    }
 
     for (int32 Index = 0; Index < 86; ++Index)
     {

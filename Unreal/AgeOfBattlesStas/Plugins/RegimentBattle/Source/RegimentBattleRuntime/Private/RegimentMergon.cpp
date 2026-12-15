@@ -347,7 +347,7 @@ FMergonLayout Umbrelstadt()
     Fort.Bounds += FVector2f(Kit::BridgeStart, Gate.Y);
     Road({Kit::BridgeStart - 66.f, Gate.Y - HalfBridge}, {Kit::BridgeStart, Gate.Y + HalfBridge});
     Road({BridgeEnd, Gate.Y - HalfClear}, {Fort.WestGate.X + 1.f, Gate.Y + HalfClear});
-    Road({28.5f, 29.3f}, {LowerSouth.X, 31.7f});
+    Road({-8.5f, 29.3f}, {LowerSouth.X, 31.7f});
     Layout.Pieces.Add(Patch(Feature::Bridge, Kit::BridgeStart, Gate.Y - HalfBridge, BridgeEnd, Gate.Y + HalfBridge));
 
     // The dry channel bends into the northern escarpment. Its southern end
@@ -355,9 +355,10 @@ FMergonLayout Umbrelstadt()
     Fort.Ravines = {
         {false, {{-23.f, 16.3f, 17.4f, 0.f}, {-19.f, 13.2f, 19.65f, 2.4f},
             {-15.f, 11.80f, 19.80f, 5.10f}, {-11.f, 11.05f, 19.45f, 5.45f},
-            {-7.f, 10.64f, 18.90f, 5.5f}, {-4.f, 8.52f, 18.65f, 5.45f},
-            {-1.85f, Kit::BridgeStart, BridgeEnd - .14f, 5.48f},
-            {1.85f, Kit::BridgeStart, BridgeEnd - .14f, 5.48f}, {4.3f, 8.72f, 18.8f, 5.20f},
+            {-7.f, 10.64f, 18.90f, 5.5f}, {-4.6f, 9.02f, 18.65f, 5.45f},
+            {-3.35f, 8.34f, BridgeEnd - .36f, 5.48f}, {-1.85f, Kit::BridgeStart, BridgeEnd - .36f, 5.48f},
+            {1.85f, Kit::BridgeStart, BridgeEnd - .36f, 5.48f}, {3.35f, 8.38f, BridgeEnd - .36f, 5.48f},
+            {5.4f, 9.52f, 19.10f, 5.20f},
             {8.5f, 10.55f, 19.60f, 5.15f}, {12.7f, 12.0f, 21.80f, 4.85f},
             {16.9f, 14.4f, 22.70f, 4.0f}, {22.f, 19.5f, 23.3f, 1.0f}, {26.f, 23.f, 24.f, 0.f}}},
         {true, {{15.f, -14.5f, -11.5f, 0.f}, {19.f, -16.2f, -9.4f, 3.8f},

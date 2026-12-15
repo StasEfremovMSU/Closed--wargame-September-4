@@ -148,6 +148,84 @@ UTexture2D* MakeDressedFieldAtlas(battle::MarchField Field, std::span<const batt
     return MakeRegimentGroundAtlas(Size, Size, Colors);
 }
 
+UTexture2D* MakeUmbrelstadtAtlas(const FMergonFortress& Fort, FVector2D SurveySize,
+    std::span<const battle::Obstacle> Areas)
+{
+    constexpr int32 Width = 2048, Height = 1024;
+    TArray<FColor> Colors;
+    Colors.SetNumUninitialized(Width * Height);
+    TArray<FBox2D, TInlineAllocator<8>> Roads;
+    for (const auto& Area : Areas)
+        if (Area.feature == battle::TerrainFeature::Road)
+            Roads.Emplace(FVector2D(Cm * Area.min_x, Cm * Area.min_y), FVector2D(Cm * Area.max_x, Cm * Area.max_y));
+    const auto* Gate = Fort.Modules.FindByPredicate([](const FMergonFortModule& Module)
+    {
+        return Module.Kind == EMergonFortModule::GateTower;
+    });
+    check(Gate);
+    const FVector2D GateAt = Cm * FVector2D(Gate->Center);
+    const FBox2D Sill(GateAt + FVector2D(-194., -136.), GateAt + FVector2D(210., 136.));
+    const auto EdgeDistance = [](const FBox2D& Box, FVector2D P)
+    {
+        const auto Gap = FVector2D::Max(Box.Min - P, P - Box.Max);
+        return FMath::Max(Gap.X, Gap.Y);
+    };
+    const auto Byte = [](double Value) { return uint8(FMath::Clamp(FMath::RoundToInt(Value), 0, 255)); };
+    ParallelFor(Height, [&](int32 Row)
+    {
+        for (int32 Column = 0; Column < Width; ++Column)
+        {
+            const FVector2D At = FVector2D((Column + .5) / Width - .5, (Row + .5) / Height - .5) * SurveySize;
+            const double Broad = FMath::PerlinNoise2D(At / 2850. + FVector2D(5.1, 7.6));
+            const double Fold = FMath::PerlinNoise2D(At / 880. + FVector2D(12.1, -3.2));
+            const double Patch = FMath::PerlinNoise2D(At / 510. + FVector2D(7.7, 2.4) + FVector2D(Broad, Fold));
+            const double Grain = FMath::PerlinNoise2D(At / 47. + FVector2D(1.7, 5.2));
+            const double Grass = FMath::SmoothStep(-.56, .64, .70 * Broad + .78 * Patch + .28 * Fold);
+            FVector Color = FMath::Lerp(FVector(77., 97., 60.), FVector(138., 151., 93.), Grass);
+            Color *= 1. + .13 * Fold + .12 * Grain;
+
+            const double Depth = -Fort.GroundHeightCm(At);
+            if (Depth > 0.)
+            {
+                const double BrokenBed = FMath::PerlinNoise2D(At / FVector2D(90., 260.) + FVector2D(21., -6.));
+                const double Strata = FMath::Sin((Depth + .038 * At.X - .024 * At.Y + 47. * Fold) / 32.);
+                const double Crevice = FMath::SmoothStep(.38, .90, .77 * Strata + .35 * BrokenBed);
+                const double Talus = FMath::SmoothStep(270., 515., Depth + 35. * Patch);
+                const double StoneTone = FMath::Clamp(.66 - .46 * Crevice + .31 * BrokenBed + .16 * Grain, 0., 1.);
+                FVector Stone = FMath::Lerp(FVector(76., 83., 83.), FVector(153., 157., 152.), StoneTone);
+                Stone = FMath::Lerp(Stone, FVector(85., 85., 76.) * (1. + .22 * Grain + .35 * BrokenBed), .59 * Talus);
+                const double Moss = FMath::SmoothStep(.07, .53, .59 * Patch + .46 * Fold + .32 * Grain) *
+                    (1. - FMath::SmoothStep(90., 260., Depth));
+                Stone = FMath::Lerp(Stone, FVector(89., 108., 64.), .72 * Moss);
+                Color = FMath::Lerp(Color, Stone, FMath::SmoothStep(12., 121., Depth + 25. * BrokenBed));
+            }
+
+            if (Depth < 42.)
+            {
+                double Road = 0.;
+                for (const auto& Bounds : Roads)
+                    Road = FMath::Max(Road, 1. - FMath::SmoothStep(-29., 80., EdgeDistance(Bounds, At) + 32. * Patch));
+                const FVector Gravel = FVector(134., 124., 99.) * (1. + .17 * Patch + .17 * Grain);
+                Color = FMath::Lerp(Color, Gravel, Road * .92);
+                const double Paving = 1. - FMath::SmoothStep(-10., 4., EdgeDistance(Sill, At));
+                if (Paving > 0.)
+                {
+                    const double RowOfStone = (At.Y - Sill.Min.Y) / 55.;
+                    const double Stagger = FMath::FloorToInt(RowOfStone) % 2 == 0 ? 0. : .5;
+                    const double ColumnOfStone = (At.X - Sill.Min.X) / 73. + Stagger;
+                    const double Joint = FMath::Min(FMath::Abs(RowOfStone - FMath::RoundToDouble(RowOfStone)),
+                        FMath::Abs(ColumnOfStone - FMath::RoundToDouble(ColumnOfStone)));
+                    const FVector Pavers = FVector(140., 138., 127.) *
+                        (.78 + .22 * FMath::SmoothStep(.025, .09, Joint) + .12 * Grain);
+                    Color = FMath::Lerp(Color, Pavers, Paving);
+                }
+            }
+            Colors[Row * Width + Column] = FColor(Byte(Color.X), Byte(Color.Y), Byte(Color.Z));
+        }
+    });
+    return MakeRegimentGroundAtlas(Width, Height, Colors);
+}
+
 constexpr double RiverHalfWidth = 100.0 * battle::MarchRiverHalfWidth;
 constexpr double CrossingHalfWidth = 100.0 * battle::MarchCrossings[0].half_width;
 constexpr auto DaykanSceneryPath = TEXT("/BattleScenery/Maps/CastleTown/DaykanScenery.DaykanScenery");
@@ -4529,15 +4607,34 @@ struct FRegimentMarchBoard::FScene
                 auto Ground = MergonFortress->BuildGround(HalfExtent);
                 PlacePaintedTerrain(&Ground);
                 PlantMeadow(&Ground);
+                FBoardSurfaceMaterials Paint;
+                if (auto* Base = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/Game/Battle/Materials/Terrain/M_RegimentMappedGround.M_RegimentMappedGround")))
+                {
+                    // The atlas extends beyond the field so the playable ground and
+                    // exterior share the same continuous meadow and microtexture.
+                    const FVector2D SurveySize = 2.64 * HalfExtent;
+                    const TStrongObjectPtr<UTexture2D> Atlas(MakeUmbrelstadtAtlas(*MergonFortress, SurveySize, Areas));
+                    if (Atlas.IsValid())
+                    {
+                        auto* Material = UMaterialInstanceDynamic::Create(Base, Actor);
+                        Material->SetTextureParameterValue(TEXT("SurveyAtlas"), Atlas.Get());
+                        Material->SetVectorParameterValue(TEXT("BoardOrigin"),
+                            FLinearColor(BoardOrigin.X, BoardOrigin.Y, BoardOrigin.Z, 1.));
+                        Material->SetVectorParameterValue(TEXT("SurveySizeCm"),
+                            FLinearColor(SurveySize.X, SurveySize.Y, 0., 0.));
+                        Material->SetScalarParameterValue(TEXT("DetailSizeCm"), 180.f);
+                        Material->SetScalarParameterValue(TEXT("DetailStrength"), .93f);
+                        Material->SetScalarParameterValue(TEXT("Roughness"), .95f);
+                        Paint.Ground = Material;
+                    }
+                }
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
-                        false, false, false, true, RingSite));
+                        true, false, false, true, RingSite), Paint);
                 constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
-                AddSurface(*Root, Terrain, MoveTemp(Ground), GroundMaterials);
-                constexpr B RoadMaterials[] = {B::Dust};
-                AddSurface(*Root, Terrain, BuildRegimentRoadMesh(nullptr, HalfExtent.X, HalfExtent.Y, Areas),
-                    RoadMaterials, true, {}, RoadMaterial.Get());
+                AddSurface(*Root, Terrain, MoveTemp(Ground), GroundMaterials, false, {}, Paint.Ground);
                 return;
             }
             if (Choice == T::SinenaBridge)
