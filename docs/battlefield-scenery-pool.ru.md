@@ -105,6 +105,10 @@
 
 Тесты Unreal `RegimentBattle.Presentation.EarlyModernKit.Layout` и `RegimentBattle.Presentation.EarlyModernKit.BoardGuard` в [RegimentEarlyModernKitTest.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentEarlyModernKitTest.cpp) проверяют размещение и границы применения. Запекание атласов проверено отдельно на соответствие обследованным данным и повторяемость результата.
 
+## Пятый цикл — Северная война
+
+Лесная получила медно-охристый лесной опад и тёмную влажную пойму вокруг трёх штатных бродов. На Нарве снег перемежается тёмным грунтом у укреплений и вдоль изгиба берега. На Полтаве тёплые пятна сухой травы переходят в потёртую землю у редутов и затемняются у лесных опушек. Бродам, двору у Лесной и западной дороге Полтавы контуры придаёт геометрия сцены. Штатное окружение трёх полей использует группы скал и дальнюю дымку. На Нарве внешний берег стыкуется с краем игрового поля в отметках рельефа и воды. Тесты `StockVistas`, `NorthernFieldDressing` и `BattlefieldSurroundings` проверяют размещение и стыки, а два запекания атласов дали одинаковые PNG размером 4096 × 2048. После повторной загрузки текстур Unreal исходные пиксели совпали с PNG. [Генератор атласов](../Unreal/AgeOfBattlesStas/Scripts/BakeRegimentSurveyAtlases.py), [оформление поля](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentFieldScenery.cpp).
+
 ## Приёмка повторно используемого набора
 
 - Сравнить кадры до и после с одинаковыми камерой, временем боя и настройками. Нужны общий план, полковой ракурс, уровень офицера и взгляд за край поля.

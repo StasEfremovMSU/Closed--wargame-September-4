@@ -550,6 +550,99 @@ def early_modern_ground(name, grid, layout, contour, broad, medium, grain, powde
     return color
 
 
+def northern_ground(name, grid, layout, relief, broad, medium, grain, powder, rng):
+    """Grade the surveyed ground; Unreal supplies the water, roads and earthworks."""
+    x, y = grid.x, grid.y
+    width, height = layout["field_m"]
+    zones = layout["zones"]
+    wash = .66 * broad + .55 * medium + .16 * grain
+    mottling = .53 * medium + .37 * grain + .23 * powder
+    warp_x = .054 * medium + .021 * grain
+    warp_y = .065 * broad + .019 * grain
+    forest = woodland_mask(grid, zones.get("forest", ()), warp_x, warp_y, grain)
+
+    def pigment(low, high):
+        return lerp(np.asarray(low, np.float32), np.asarray(high, np.float32),
+                    smoothstep(-.73, .78, wash))
+
+    if name == "Lesnaya":
+        color = pigment((105, 121, 71), (170, 143, 79))
+        fallen_leaves = smoothstep(-.21, .58, wash + .24 * mottling)
+        copper = pigment((134, 97, 60), (192, 139, 77))
+        color = lerp(color, copper, .76 * fallen_leaves)
+        litter = pigment((63, 65, 38), (119, 90, 48))
+        color = lerp(color, litter, forest * (.68 + .22 * fallen_leaves))
+
+        # A continuous damp valley follows the fixed stream. Ford gravel,
+        # roads and the village yard are supplied by the mapped geometry.
+        left, _, right, _ = zones["water"][0]
+        bank = np.abs(x - .5 * (left + right)) * (.5 * width)
+        damp = 1. - smoothstep(13., 75., bank + 13. * broad + 10. * mottling)
+        marsh = woodland_mask(grid, zones["marsh"], warp_x, warp_y, grain)
+        color = lerp(color, pigment((74, 91, 61), (112, 121, 71)),
+                     np.maximum(.83 * damp, .76 * marsh))
+    elif name == "Narva":
+        snow = pigment((171, 183, 189), (221, 225, 228))
+        frozen_soil = pigment((104, 100, 91), (145, 137, 122))
+        scour = smoothstep(.16, .86, .68 * medium + .46 * broad + .32 * grain)
+        color = lerp(snow, frozen_soil, .53 * scour)
+
+        # Broad scoured patches around the curtains and the two projections.
+        # The intervening wing approaches keep separate areas of snow.
+        curtains = ((-.184, -1.29, .137, -.46), (-.164, .45, .126, 1.31))
+        projections = ((-.166, -.361, .158, -.067), (-.170, .067, .163, .359))
+        churn = woodland_mask(grid, curtains + projections, warp_x * .56, warp_y * .4, grain)
+        exposed = smoothstep(-.43, .52, mottling + .22 * broad)
+        color = lerp(color, frozen_soil, churn * (.49 + .43 * exposed))
+
+        # Interpolate the surveyed reaches into continuous banks and stretch
+        # the last reach to its east outlet. Dirt extends landward in irregular
+        # patches. Water and shoreline heights come from the landscape mesh.
+        reaches = sorted(zones["water"], key=lambda reach: reach[1])
+        stations = [.5 * (low + high) for _, low, _, high in reaches]
+        at_y = y[:, :1]
+        west = np.interp(at_y, stations + [-.349],
+                         [left for left, _, _, _ in reaches] + [1.035]).astype(np.float32)
+        east = np.interp(at_y, stations, [right for _, _, right, _ in reaches]).astype(np.float32)
+        west_distance = (west - x) * (.5 * width)
+        east_distance = (x - east) * (.5 * width)
+        distance = np.maximum(west_distance, east_distance)
+        fringe = 1. - smoothstep(2., 58., distance + 11. * medium + 7. * grain)
+        fringe *= 1. - smoothstep(-.387, -.31, y + .021 * medium)
+        color = lerp(color, frozen_soil, fringe * (.62 + .28 * exposed))
+    else:  # Poltava
+        color = pigment((133, 137, 78), (192, 166, 97))
+        # Scattered dry swards, with a quiet margin around the rendered road.
+        dry = smoothstep(-.27, .61, .58 * broad + .71 * medium + .21 * grain)
+        _, low, road_end, high = zones["road"][0]
+        clearance = np.abs(y - (low + high) * .5) * (.5 * height)
+        verge = np.maximum(smoothstep(12., 37., clearance),
+                           smoothstep(road_end, road_end + .09, x))
+        color = lerp(color, pigment((167, 130, 73), (208, 170, 97)), .72 * dry * verge)
+        color = lerp(color, pigment((67, 87, 47), (110, 117, 61)), .76 * forest)
+
+        # Diffuse wear around separate works, tapering into their firing gaps.
+        # These are stain envelopes around the front line and transverse line,
+        # not the footprints of the individual banks.
+        forward = tuple((cx - .083, -.140, cx + .083, .137)
+                        for cx in (-.335, -.175, -.015, .145))
+        transverse = tuple((.214, cy - .096, .433, cy + .096)
+                           for cy in (-.525, -.315, -.105, .105, .315, .525))
+        apron = woodland_mask(grid, forward + transverse, warp_x * .43, warp_y * .39, grain)
+        wear = smoothstep(-.60, .46, .74 * medium + .58 * grain)
+        ash = pigment((133, 112, 88), (176, 147, 118))
+        color = lerp(color, ash, apron * (.63 + .31 * wear))
+
+    # Reuse the surveyed hill gradients for slope detail at every zoom.
+    dy, dx = np.gradient(relief, height / (relief.shape[0] - 1), width / (relief.shape[1] - 1))
+    light = np.asarray(Image.fromarray(-.74 * dx - .46 * dy).resize(grid.size, Image.Resampling.BILINEAR))
+    color += np.clip(27. * light, -11., 11.)[..., None]
+    fine = grid.noise(rng, 1210, 675)
+    grit = grid.noise(rng, 2250, 1130)
+    color += (7.5 * mottling + 3.2 * powder + (3.4 + 1.9 * grain) * fine + 1.8 * grit)[..., None]
+    return color
+
+
 def bake(name, recipe, layout, art=None, brush=None):
     grid = SurveyGrid(ATLAS_SIZE)
     palette, count, heading, offset = recipe
@@ -561,6 +654,9 @@ def bake(name, recipe, layout, art=None, brush=None):
     powder = grid.noise(rng, 480, 280)
     zones = layout["zones"]
     elevation = np.array(layout["elevation_m"], dtype=np.float32)
+    if name in {"Lesnaya", "Narva", "Poltava"}:
+        color = northern_ground(name, grid, layout, elevation, broad, medium, grain, powder, rng)
+        return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
     contour = np.asarray(Image.fromarray(elevation).resize(grid.size, Image.Resampling.BICUBIC))
     contour = contour / max(float(np.max(np.abs(elevation))), 1.)
     if name in EARLY_MODERN_GROUND:
