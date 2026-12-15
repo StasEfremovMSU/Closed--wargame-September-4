@@ -1,4 +1,5 @@
 #include "RegimentMarchBoard.h"
+#include "RegimentAncientKit.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentDaykanTown.h"
 #include "RegimentFieldScenery.h"
@@ -2572,6 +2573,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (!bSaltFlat)
             Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
         AddRegimentRingExteriorScenery(Result.Scenery, RingSite, HalfExtent, RenderedHeight);
+        if (RingSite == ERegimentRingMapScenery::None)
+            RegimentAncientKit::DressHorizon(Result.Scenery, Terrain, HalfExtent, RenderedHeight);
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
             {
@@ -2875,9 +2878,26 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
     static constexpr FRegimentSkyProfile Cyprus{
         {.057f, .26f, .57f}, {.54f, .66f, .76f}, {.49f, .53f, .57f}, {1.02f, .98f, .91f},
         {.40f, .30f, .17f}, {.42f, .78f, .085f, .32f}, -36.f, 5900.f, 22.f, 6.05f, 1.62f, 1.4f, .08f };
+    static constexpr FRegimentSkyProfile Monsoon{
+        {.14f, .29f, .39f}, {.50f, .64f, .65f}, {.31f, .41f, .47f}, {.86f, .92f, .91f},
+        {.29f, .26f, .17f}, {.28f, .91f, .53f, .77f}, -47.f, 6650.f, 19.f, 6.35f, 1.91f, 3.1f, .24f };
+    static constexpr FRegimentSkyProfile Hellespont{
+        {.061f, .23f, .51f}, {.57f, .69f, .74f}, {.37f, .45f, .56f}, {1.f, .96f, .86f},
+        {.51f, .31f, .16f}, {.37f, .82f, .30f, .58f}, -33.f, 5650.f, -34.f, 7.9f, 1.56f, 1.6f, .24f };
+    static constexpr FRegimentSkyProfile Stubble{
+        {.086f, .26f, .58f}, {.68f, .70f, .68f}, {.48f, .47f, .53f}, {1.f, .95f, .83f},
+        {.51f, .31f, .11f}, {.46f, .79f, .21f, .42f}, -39.f, 5400.f, 27.f, 8.f, 1.49f, 1.65f, .20f };
     static constexpr FRegimentSkyProfile Daykan{
         {.073f, .24f, .53f}, {.46f, .63f, .78f}, {.38f, .47f, .61f}, {.96f, .99f, 1.06f},
         {.31f, .22f, .11f}, {.37f, .89f, .44f, .53f}, -49.f, 6150.f, 0.f, 8.f, 1.38f, 1.4f, .34f };
+    if (Terrain == T::Hydaspes)
+        return Monsoon;
+    if (Terrain == T::Granicus)
+        return Hellespont;
+    if (Terrain == T::Cannae)
+        return Stubble;
+    if (Terrain == T::Chaeronea)
+        return Temperate;
     if (Terrain == T::EasternDaykan)
         return Daykan;
     if (Terrain == T::Borodino)
@@ -3084,7 +3104,8 @@ struct FRegimentDaylight
     {
         const bool bCold = HasWinterSurroundings(Terrain);
         const bool bDry = HasDrySurroundings(Terrain);
-        const bool bValleyMist = Terrain == battle::MarchTerrain::Sekigahara ||
+        const bool bValleyMist = Terrain == battle::MarchTerrain::Hydaspes ||
+            Terrain == battle::MarchTerrain::Sekigahara ||
             Terrain == battle::MarchTerrain::Nagashino || Terrain == battle::MarchTerrain::Mikatagahara;
         const auto& SkyProfile = SkyProfileFor(Terrain);
         const FRotator LightingAngle(SkyProfile.SunPitch, OriginalSunRotation.Yaw + SkyProfile.SunYawOffset, 0.f);
@@ -4263,10 +4284,8 @@ struct FRegimentMarchBoard::FScene
             bSiteGround ? BuildRegimentRingGround(ActiveRingSite, Field) : nullptr;
         if (!SurveyAtlas)
         {
-            // The Hydaspes atlas contains painted crop strips across the open floodplain.
-            const T SurveyTerrain = Choice == T::Hydaspes ? T::Hastings : Choice;
             SurveyAtlas = bPalaepaphos ? PalaepaphosAtlas.Get() :
-                LoadGroundSurvey(Choice == T::SinenaBridge ? T::OpenField : SurveyTerrain);
+                LoadGroundSurvey(Choice == T::SinenaBridge ? T::OpenField : Choice);
         }
         const TStrongObjectPtr<UTexture2D> Atlas(SurveyAtlas);
         if (!Atlas.IsValid())
@@ -4467,9 +4486,14 @@ struct FRegimentMarchBoard::FScene
                     bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver), false, Survey);
             AddRegimentRingFieldScenery(Scenery, RingSite, Choice, Field);
         }
-        ScreenCover = std::move(Scenery.ScreenCover);
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
+        if (bStockMap && RingSite == S::None && PaintedTerrain.IsEmpty())
+            RegimentAncientKit::DressField(Scenery, Choice, HalfExtent, Areas, [&](const FVector2D& P)
+            {
+                return Hill ? Cm * battle::HillHeight(*Hill, {float(P.X / Cm), float(P.Y / Cm), 0.f}) : 0.;
+            }, Survey.bSurveyRiver);
+        ScreenCover = std::move(Scenery.ScreenCover);
         if (bAuthoredDaykan && !Daylight)
         {
             Daylight = MakeUnique<FRegimentDaylight>();
@@ -5175,7 +5199,6 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
             Board.SetTerrain(Terrain, {380, 250});
             TInlineComponentArray<UMeshComponent*> Meshes(Owner);
             const bool bGeneratedAtlas = Terrain == T::Poltava;
-            const auto* ExpectedAtlas = Terrain == T::Hydaspes ? LoadGroundSurvey(T::Hastings) : Atlas;
             const bool bHasAtlas = Meshes.ContainsByPredicate([&](const UMeshComponent* Mesh)
             {
                 for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
@@ -5183,7 +5206,7 @@ bool FRegimentSurveyCatalogTest::RunTest(const FString&)
                     UTexture* Applied = nullptr;
                     if (const auto* Material = Mesh->GetMaterial(Slot);
                         Material && Material->GetTextureParameterValue(AtlasParameter, Applied) && Applied &&
-                        (bGeneratedAtlas ? Applied->HasAnyFlags(RF_Transient) : Applied == ExpectedAtlas))
+                        (bGeneratedAtlas ? Applied->HasAnyFlags(RF_Transient) : Applied == Atlas))
                         return true;
                 }
                 return false;
@@ -5412,7 +5435,7 @@ bool FRegimentHistoricalGroundTest::RunTest(const FString&)
             UTexture* Atlas = nullptr;
             TestTrue(FString::Printf(TEXT("%s keeps the high-resolution authored atlas"), Key),
                 Surface->GetTextureParameterValue(FMaterialParameterInfo(TEXT("SurveyAtlas")), Atlas) &&
-                Atlas && Atlas == LoadGroundSurvey(Terrain == T::Hydaspes ? T::Hastings : Terrain));
+                Atlas && Atlas == LoadGroundSurvey(Terrain));
             if (Terrain == T::Hydaspes)
             {
                 FLinearColor River;
