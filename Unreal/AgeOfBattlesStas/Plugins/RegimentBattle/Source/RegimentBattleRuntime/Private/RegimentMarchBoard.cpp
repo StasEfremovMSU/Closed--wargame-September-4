@@ -163,12 +163,15 @@ UTexture2D* LoadGroundSurvey(battle::MarchTerrain Terrain)
 
 constexpr int32 SurveyFieldMaterialSlot = int32(ERegimentGroundMaterial::Limestone) + 1;
 
-bool HasBakedFordApproaches(battle::MarchTerrain Terrain, bool bStockSurvey, bool bSurveyRiver)
+bool HasBakedFordApproaches(battle::MarchTerrain Terrain, battle::MarchField Field, bool bStockSurvey, bool bSurveyRiver)
 {
     // These maps have only the short approach zones from MarchTerrainAreas.
     // The survey already paints a gravel wash on either side of all three fords.
     using T = battle::MarchTerrain;
-    return bStockSurvey && bSurveyRiver && (Terrain == T::Kalka || Terrain == T::Dorylaeum);
+    // Resizing stretches the atlas, but the simulated fords stay at fixed world coordinates.
+    return bStockSurvey && bSurveyRiver &&
+        ((Terrain == T::Kalka && Field == battle::MarchField{765, 480}) ||
+         (Terrain == T::Dorylaeum && Field == battle::MarchField{735, 480}));
 }
 
 bool UsesSurveyGroundSlot(int32 Slot)
@@ -4746,7 +4749,7 @@ struct FRegimentMarchBoard::FScene
             FLinearColor StreamRoads;
             const bool bStockSurvey = bStockMap && RingSite == S::None && PaintedTerrain.IsEmpty();
             const bool bPaintedRoad = Survey.Ground && (Choice == T::Palaepaphos ||
-                HasBakedFordApproaches(Choice, bStockSurvey, Survey.bSurveyRiver) ||
+                HasBakedFordApproaches(Choice, Field, bStockSurvey, Survey.bSurveyRiver) ||
                 ((Choice == T::River || Choice == T::Granicus || Choice == T::Lesnaya) &&
                     Survey.Ground->GetVectorParameterValue(
                         FMaterialParameterInfo(TEXT("StreamRoadCentersCm")), StreamRoads) && StreamRoads.A > 0.f));
@@ -5575,12 +5578,17 @@ bool FRegimentMedievalSurveysTest::RunTest(const FString&)
     using T = battle::MarchTerrain;
     for (const T Terrain : {T::Kalka, T::Dorylaeum})
     {
-        TestTrue(TEXT("Survey gravel replaces short raised roads"), HasBakedFordApproaches(Terrain, true, true));
-        TestFalse(TEXT("Keep roads without survey water"), HasBakedFordApproaches(Terrain, true, false));
-        TestFalse(TEXT("Keep roads on custom maps"), HasBakedFordApproaches(Terrain, false, true));
+        const battle::MarchField Field = Terrain == T::Kalka ? battle::MarchField{765, 480} : battle::MarchField{735, 480};
+        TestFalse(TEXT("Keep raised roads on half-height surveys"),
+            HasBakedFordApproaches(Terrain, {Field.width_m, 240}, true, true));
+        TestFalse(TEXT("Keep raised roads on resized widths"),
+            HasBakedFordApproaches(Terrain, {620, Field.height_m}, true, true));
+        TestTrue(TEXT("Survey gravel replaces short raised roads"), HasBakedFordApproaches(Terrain, Field, true, true));
+        TestFalse(TEXT("Keep roads without survey water"), HasBakedFordApproaches(Terrain, Field, true, false));
+        TestFalse(TEXT("Keep roads on custom maps"), HasBakedFordApproaches(Terrain, Field, false, true));
     }
     for (const T Terrain : {T::Waterloo, T::Bouvines, T::Nagashino, T::StirlingBridge})
-        TestFalse(TEXT("Other roads remain visible"), HasBakedFordApproaches(Terrain, true, true));
+        TestFalse(TEXT("Other roads remain visible"), HasBakedFordApproaches(Terrain, {735, 480}, true, true));
 
     const FVector2D Half(36750., 24000.);
     const auto Lake = MakeSurroundingLandscape(T::Peipus, Half, nullptr, {}, true, true, false, true);
