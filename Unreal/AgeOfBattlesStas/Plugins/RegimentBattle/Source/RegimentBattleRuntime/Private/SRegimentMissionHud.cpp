@@ -1195,7 +1195,7 @@ FReply SRegimentMissionHud::OpenStaffEditor()
         StaffEraDrafts.Reset();
         SetPreset(Starter);
         if (OnTerrainChanged)
-            OnTerrainChanged(Draft.Terrain, Draft.Field);
+            OnTerrainChanged(Draft.Terrain, Draft.Field, Draft.Id);
     }
 
     SetSetupStep(ESetupStep::Deployment);
@@ -1260,7 +1260,7 @@ void SRegimentMissionHud::ChooseTerrain(battle::MarchTerrain InTerrain)
     if (!Draft.PaintedTerrain.IsEmpty())
         PresetStatus = LOCTEXT("PaintedTerrainPreserved", "Добавленные области перенесены на новую карту с прежними координатами.");
     if (OnTerrainChanged)
-        OnTerrainChanged(Draft.Terrain, Draft.Field);
+        OnTerrainChanged(Draft.Terrain, Draft.Field, Draft.Id);
 }
 
 void SRegimentMissionHud::ChooseFieldSize(battle::MarchField Field)
@@ -1620,7 +1620,7 @@ FReply SRegimentMissionHud::SavePresetCopy(bool bFromBriefing)
         {
             SetSetupStep(ESetupStep::Battlefield);
             if (OnTerrainChanged)
-                OnTerrainChanged(Draft.Terrain, Draft.Field);
+                OnTerrainChanged(Draft.Terrain, Draft.Field, Draft.Id);
         }
         PresetStatus = LOCTEXT("PresetSaved", "Копия сохранена. Можно изменить карту, армии и расстановку.");
     }
@@ -1777,7 +1777,7 @@ TSharedRef<SWidget> SRegimentMissionHud::MakeFieldSizeControls()
                 {
                     UpdateDimension(Value);
                     if (OnTerrainChanged)
-                        OnTerrainChanged(Draft.Terrain, Draft.Field);
+                        OnTerrainChanged(Draft.Terrain, Draft.Field, Draft.Id);
                 }))
         ];
     };
@@ -1841,7 +1841,7 @@ FReply SRegimentMissionHud::AdvanceSetup()
         SetPreset(Preset);
         ClearPresetNotice();
         if (OnTerrainChanged)
-            OnTerrainChanged(Draft.Terrain, Draft.Field);
+            OnTerrainChanged(Draft.Terrain, Draft.Field, Draft.Id);
     }
     if (SetupStep == ESetupStep::Scenario && Draft.IsReadOnly())
         return StartMission();

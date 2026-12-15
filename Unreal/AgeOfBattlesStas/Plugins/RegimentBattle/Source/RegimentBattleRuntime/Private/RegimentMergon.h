@@ -21,6 +21,7 @@ struct FMergonEpisode
 };
 
 enum class EMergonStructure { None, FortressWall, FortressTower, CampPalisade };
+enum class EMergonLandmark { None, Relic, Relief, Camp };
 
 struct FMergonTerrainPiece
 {
@@ -47,6 +48,7 @@ struct FMergonLayout
     TArray<FMergonTerrainPiece> Pieces;
     TOptional<FMergonFortress> Fortress;
     TOptional<battle::Vec3> Landmark;
+    EMergonLandmark LandmarkKind = EMergonLandmark::None;
 };
 
 namespace RegimentMergon

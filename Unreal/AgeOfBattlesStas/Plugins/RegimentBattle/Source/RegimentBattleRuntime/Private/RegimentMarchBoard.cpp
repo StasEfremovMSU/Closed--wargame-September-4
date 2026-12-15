@@ -1,4 +1,5 @@
 #include "RegimentMarchBoard.h"
+#include "RegimentMergon.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentFieldScenery.h"
 #include "RegimentSiegePresentation.h"
@@ -4262,8 +4263,9 @@ struct FRegimentMarchBoard::FScene
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
-        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite && Terrain.Root.IsValid() &&
-            ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
+        const auto* MergonLayout = RegimentMergon::FindLayout(MissionId);
+        if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite &&
+            MergonLayout == ActiveMergonLayout && Terrain.Root.IsValid() && ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
             (PaintedTerrain.IsEmpty() || std::equal(ActivePaintedTerrain.GetData(),
                 ActivePaintedTerrain.GetData() + ActivePaintedTerrain.Num(), PaintedTerrain.GetData()))))
             return;
@@ -4278,6 +4280,7 @@ struct FRegimentMarchBoard::FScene
         ActiveTerrain = Choice;
         ActiveField = Field;
         ActiveRingSite = RingSite;
+        ActiveMergonLayout = MergonLayout;
         ActivePaintedTerrain.Reset();
         if (!PaintedTerrain.IsEmpty())
             ActivePaintedTerrain.Append(PaintedTerrain.GetData(), PaintedTerrain.Num());
@@ -4298,6 +4301,15 @@ struct FRegimentMarchBoard::FScene
         }
         UpdateTerrainPalette(Choice, Field, RingSite);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
+        const auto Hill = battle::MarchHill(Choice, Field);
+        if (MergonLayout)
+        {
+            RegimentMergon::AppendTerrain(MissionId, Areas);
+            Scenery.Mergon(*MergonLayout, Choice, Areas, [&](const FVector2D& At)
+            {
+                return Hill ? Cm * battle::HillHeight(*Hill, {float(At.X / Cm), float(At.Y / Cm), 0.f}) : 0.;
+            });
+        }
         PalaepaphosEarthworks.Reset();
         if (Choice == battle::MarchTerrain::Palaepaphos)
             for (const auto& Area : Areas)
@@ -4338,7 +4350,6 @@ struct FRegimentMarchBoard::FScene
             AddRegimentRingFieldScenery(Scenery, RingSite, Choice, Field);
         }
         ScreenCover = std::move(Scenery.ScreenCover);
-        const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         if (bAuthoredDaykan && !Daylight)
         {
@@ -4450,7 +4461,8 @@ struct FRegimentMarchBoard::FScene
                         Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
-                    B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
+                    B::Stubble, B::Dust, B::Harvest, MergonLayout ? B::PineShade : BaseGround,
+                    B::DeepWater, B::Ford, MergonLayout ? B::MarshSurface : B::Bank,
                     B::Ditch, B::EarthBank, B::BankTurf, B::Scree, B::Limestone};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == SurveyFieldMaterialSlot);
                 static_assert(SurveyFieldMaterialSlot == RegimentBorodinoFirstGroundTone);
@@ -4679,6 +4691,7 @@ struct FRegimentMarchBoard::FScene
     FBoardVisual RoutePreview;
     TArray<FMarchBoardRouteSegment> RouteSegments;
     battle::MarchTerrain ActiveTerrain = battle::MarchTerrain::River;
+    const FMergonLayout* ActiveMergonLayout = nullptr;
     battle::MarchField ActiveField;
     TArray<battle::Obstacle> ActivePaintedTerrain;
     ERegimentRingMapScenery ActiveRingSite = ERegimentRingMapScenery::None;

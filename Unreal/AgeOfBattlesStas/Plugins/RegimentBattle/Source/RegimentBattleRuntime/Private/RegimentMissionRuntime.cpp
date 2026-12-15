@@ -17,6 +17,7 @@
 #include "RegimentBattleGround.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentGameModules.h"
+#include "RegimentMergon.h"
 #include "RegimentMissionTutorial.h"
 #include "RegimentOnlineSession.h"
 #include "SRegimentBattleResults.h"
@@ -166,13 +167,13 @@ void FRegimentMissionRuntime::AttachHud(APlayerController* Controller)
         UKismetSystemLibrary::QuitGame(&Owner, nullptr, EQuitPreference::Quit, false);
     };
     Hud->OnReturnToModules = [this](const FMissionPreset& Draft) { ReturnToModules(Draft); };
-    Hud->OnTerrainChanged = [this](battle::MarchTerrain Choice, battle::MarchField Field)
+    Hud->OnTerrainChanged = [this](battle::MarchTerrain Choice, battle::MarchField Field, const FGuid& MissionId)
     {
         if (March || DirectOpening || TacticalScenario)
             return;
         Preset.Terrain = Choice;
         Preset.Field = Field;
-        Board.SetTerrain(Choice, Field);
+        Board.SetTerrain(Choice, Field, MissionId);
     };
     Hud->OnCampaignSavePending = [this] { return bCampaignSavePending; };
     Hud->OnCampaignUnlocked = [this](int32 Campaign, int32 Stage)
@@ -804,7 +805,23 @@ void FRegimentMissionRuntime::BeginTactical()
         Pitch = -29.5;
     }
     FRotator Rotation(Pitch, 90, 0);
-    if (TacticalScenario && TacticalScenario->fortress)
+    const auto* MergonLayout = RegimentMergon::FindLayout(Preset.Id);
+    if (MergonLayout && MergonLayout->Fortress)
+    {
+        const auto& Fort = *MergonLayout->Fortress;
+        Focus = PointOnBoard({Fort.FrontX + .17f * Fort.Depth, Fort.CenterY, 0.f});
+        CameraOffset = FVector(-.74, -.72, .76) * (100. * Fort.Frontage);
+        CameraScale = 1.0;
+        Rotation = (-CameraOffset).Rotation();
+    }
+    else if (Preset.Id == MissionFirstEncounterId)
+    {
+        Focus = PointOnBoard({-9.f, 0.f, 0.f});
+        CameraOffset = FVector(-4600., -5200., 4400.);
+        CameraScale = 1.0;
+        Rotation = (-CameraOffset).Rotation();
+    }
+    else if (TacticalScenario && TacticalScenario->fortress)
     {
         const auto& Fortress = *TacticalScenario->fortress;
         auto SceneCenter = Fortress.center;

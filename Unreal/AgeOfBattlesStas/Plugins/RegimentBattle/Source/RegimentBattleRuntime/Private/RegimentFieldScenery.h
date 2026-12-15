@@ -7,6 +7,8 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/MarchMission.h"
 THIRD_PARTY_INCLUDES_END
 
+struct FMergonLayout;
+
 // Locations and mesh pivots are in board-local centimetres; the simulation owns all collision.
 struct FRegimentFieldScenery
 {
@@ -37,6 +39,8 @@ struct FRegimentFieldScenery
     void Place(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void PlaceDecoration(FName Mesh, const FVector& Position, double Yaw = 0., FVector Scale = FVector::OneVector);
     void Fortress(const battle::MarchFortress& Fort);
+    void Mergon(const FMergonLayout& Layout, battle::MarchTerrain Map, std::span<const battle::Obstacle> Areas,
+        FHeight Height);
     void FortressSettlement(battle::MarchTerrain Map, battle::MarchField Field);
     void Crossing(const battle::MarchCrossing& Opening);
     bool TerrainArea(battle::MarchTerrain Map, const battle::Obstacle& Area, std::span<const battle::Obstacle> Areas,

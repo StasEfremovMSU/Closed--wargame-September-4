@@ -1,4 +1,5 @@
 #include "RegimentFieldScenery.h"
+#include "RegimentMergon.h"
 #include "RegimentHillPresentation.h"
 #include "battle/FortressSiege.h"
 #include <algorithm>
@@ -129,6 +130,112 @@ void FRegimentFieldScenery::Place(FName Mesh, const FVector& Position, double Ya
 void FRegimentFieldScenery::AddCover(const FVector& Position, double RadiusCm)
 {
     ScreenCover.push_back({{float(Position.X / 100.), float(Position.Y / 100.), 0.f}, float(RadiusCm / 100.)});
+}
+
+void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
+    std::span<const battle::Obstacle> Areas, FHeight Height)
+{
+    const auto Floor = [&](const FVector2D& At) { return FVector(At, Height(At)); };
+    for (const auto& Piece : Layout.Pieces)
+    {
+        const auto& Area = Piece.Area;
+        const FVector2D Min(100. * Area.min_x, 100. * Area.min_y);
+        const FVector2D Max(100. * Area.max_x, 100. * Area.max_y);
+        const FVector2D Center = (Min + Max) * .5;
+        const FVector2D Size = Max - Min;
+        const bool bAlongX = Size.X >= Size.Y;
+        switch (Piece.Structure)
+        {
+        case EMergonStructure::FortressWall:
+        case EMergonStructure::CampPalisade:
+        {
+            const bool bPalisade = Piece.Structure == EMergonStructure::CampPalisade;
+            const FName Mesh = bPalisade ? TEXT("TimberRail") : TEXT("AntiqueFortress/FortWallHigh");
+            // These kits have 4 m timber and 5 m masonry modules along local X.
+            const double ModuleLength = bPalisade ? 400. : 500.;
+            const double CountAlong = bAlongX ? Size.X : Size.Y;
+            const double Width = bAlongX ? Size.Y : Size.X;
+            const int32 Count = FMath::Max(1, FMath::RoundToInt(CountAlong / ModuleLength));
+            const double Step = CountAlong / Count;
+            double Yaw = bAlongX ? 0. : 90.;
+            if (!bPalisade && Layout.Fortress)
+            {
+                const auto& Fort = *Layout.Fortress;
+                // Place the masonry parapet on the outward face.
+                if (bAlongX && Center.Y > 100. * Fort.CenterY)
+                    Yaw = 180.;
+                if (!bAlongX && Center.X < 100. * (Fort.FrontX + .5 * Fort.Depth))
+                    Yaw = -90.;
+            }
+            const FVector Scale(Step / ModuleLength, Width / (bPalisade ? 100. : 160.), bPalisade ? 1.65 : 1.25);
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                FVector2D At = Center;
+                (bAlongX ? At.X : At.Y) = (bAlongX ? Min.X : Min.Y) + (Index + .5) * Step;
+                PlaceDecoration(Mesh, Floor(At), Yaw, Scale);
+            }
+            break;
+        }
+        case EMergonStructure::FortressTower:
+        {
+            const auto& Fort = *Layout.Fortress;
+            const bool bGateTower = FMath::IsNearlyEqual(Area.min_x, Fort.FrontX) &&
+                FMath::IsNearlyEqual(FMath::Abs(Center.Y / 100. - Fort.CenterY),
+                    .5 * (Fort.GateWidth + Fort.TowerWidth));
+            const FName Mesh = bGateTower ? TEXT("AntiqueFortress/FortTowerHighEnd") :
+                TEXT("AntiqueFortress/FortTowerHigh");
+            const double Yaw = bGateTower && Center.Y > 100. * Fort.CenterY ? 180. : 0.;
+            // Fit the masonry footing to the simulation footprint. The crenellations overhang above head height.
+            PlaceDecoration(Mesh, Floor(Center), Yaw, {Size.X / 500., Size.Y / 500., bGateTower ? 1.65 : 1.3});
+            break;
+        }
+        case EMergonStructure::None:
+            if (Area.feature == Feature::Forest)
+            {
+                const int32 Columns = FMath::Max(1, FMath::RoundToInt(Size.X / 780.));
+                const int32 Rows = FMath::Max(1, FMath::RoundToInt(Size.Y / 780.));
+                const FVector2D Cell(Size.X / Columns, Size.Y / Rows);
+                FRandomStream Random(GetTypeHash(Center));
+                for (int32 Row = 0; Row < Rows; ++Row)
+                    for (int32 Column = 0; Column < Columns; ++Column)
+                    {
+                        const FVector2D At = Min + Cell * FVector2D(Column + Random.FRandRange(.34f, .66f),
+                            Row + Random.FRandRange(.34f, .66f));
+                        const FName Mesh = (Column + 2 * Row) % 5 == 4 ? TEXT("WoodEdgeSparse") : TEXT("WoodEdgeDense");
+                        const double Yaw = Random.FRandRange(-165.f, 165.f);
+                        const double Scale = Random.FRandRange(.68f, .96f);
+                        PlaceDecoration(Mesh, Floor(At), Yaw, FVector(Scale));
+                    }
+            }
+            else if (const auto Shared = std::ranges::find(Areas, Area); Shared != Areas.end())
+                TerrainArea(Terrain, *Shared, Areas, Height);
+            break;
+        }
+    }
+
+    if (!Layout.Landmark)
+        return;
+    const FVector2D At(100. * Layout.Landmark->x, 100. * Layout.Landmark->y);
+    switch (Layout.LandmarkKind)
+    {
+    case EMergonLandmark::Relic:
+        PlaceDecoration(TEXT("FarmPlinth"), Floor(At) + FVector(0., 0., 55.), 0., {.38, .48, .55});
+        PlaceDecoration(TEXT("FieldBoulder"), Floor(At) + FVector(0., 0., 51.), 15., {.52, .52, .7});
+        for (const FVector2D& Edge : {FVector2D(-250., -370.), FVector2D(210., -410.), FVector2D(360., -260.)})
+            PlaceDecoration(TEXT("FieldBoulder"), Floor(At + Edge), Edge.X * .2, {.72, .72, 1.2});
+        break;
+    case EMergonLandmark::Relief:
+        // The refuge is behind the rally point, clear of the relief column and the cut-off crossbows.
+        Farm(*this, At + FVector2D(400., 2150.), {620., 445.}, Height, false, TEXT("RoofHipped"));
+        break;
+    case EMergonLandmark::Camp:
+        PlaceDecoration(TEXT("Watchtower"), Floor(At + FVector2D(1300., 1100.)), 14., FVector(.92));
+        Farm(*this, At + FVector2D(1500., -1780.), {800., 470.}, Height, true, TEXT("RoofSlate"));
+        Farm(*this, At + FVector2D(2570., -1230.), {800., 470.}, Height, true, TEXT("RoofSlate"));
+        break;
+    case EMergonLandmark::None:
+        break;
+    }
 }
 
 void FRegimentFieldScenery::Fortress(const battle::MarchFortress& Fort)

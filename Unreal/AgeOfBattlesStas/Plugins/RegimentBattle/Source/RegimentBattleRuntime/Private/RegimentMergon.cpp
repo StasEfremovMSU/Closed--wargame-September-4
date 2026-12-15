@@ -217,21 +217,21 @@ const FMergonLayout* RegimentMergon::FindLayout(FGuid Id)
             Patch(Feature::Road, 31.f, -45.f, 79.f, -35.f),
             Patch(Feature::Forest, -15.f, -63.f, 25.f, -12.f),
             Patch(Feature::Forest, -6.f, 25.f, 64.f, 62.f),
-            Patch(Feature::Forest, 50.f, -27.f, 69.f, -11.f)}, {}, CupClearing}},
+            Patch(Feature::Forest, 50.f, -27.f, 69.f, -11.f)}, {}, CupClearing, EMergonLandmark::Relic}},
         {GoldenLion, UmbralFortress()},
         {MageCouncil, {{
             Patch(Feature::Road, -102.f, 25.f, 90.f, 34.f),
             Patch(Feature::PloughedField, -43.f, -61.f, -15.f, 14.f),
             Patch(Feature::PloughedField, 38.f, -47.f, 87.f, 5.f),
             Patch(Feature::Marsh, -1.f, -62.f, 13.f, 12.f),
-            Patch(Feature::Hedge, 17.f, 44.f, 40.f, 48.f)}, {}, ReliefPoint}},
+            Patch(Feature::Hedge, 17.f, 44.f, 40.f, 48.f)}, {}, ReliefPoint, EMergonLandmark::Relief}},
         {BloodScorpion, {{
             Patch(Feature::Road, -92.f, -3.f, 82.f, 7.f),
             Patch(Feature::Forest, -25.f, 29.f, 8.f, 64.f),
             Barrier(Structure::CampPalisade, 23.f, -55.f, 26.f, -9.f),
             Barrier(Structure::CampPalisade, 23.f, 13.f, 26.f, 52.f),
             Barrier(Structure::CampPalisade, 26.f, -55.f, 72.f, -52.f),
-            Barrier(Structure::CampPalisade, 26.f, 49.f, 72.f, 52.f)}, {}, LegionCamp}},
+            Barrier(Structure::CampPalisade, 26.f, 49.f, 72.f, 52.f)}, {}, LegionCamp, EMergonLandmark::Camp}},
     };
     return Layouts.Find(Id);
 }
