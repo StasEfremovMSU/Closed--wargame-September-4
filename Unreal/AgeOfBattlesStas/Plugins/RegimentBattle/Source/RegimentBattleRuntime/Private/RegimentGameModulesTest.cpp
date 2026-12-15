@@ -236,24 +236,31 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPlayableHistoryTest, "RegimentBattle.G
 bool FRegimentPlayableHistoryTest::RunTest(const FString&)
 {
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("PlayableHistoryTest");
+    const FGuid Issus(0x458A83AA, 0x2AFE423F, 0x8A6DE3E1, 0x7F556DBC);
+    const FGuid FrenchAgincourt(0x56A27E2B, 0xAD0C4AAF, 0x9FCA2F98, 0x69C34DF2);
     const struct
     {
         const TCHAR* EraId;
         int32 MenuCount;
         FGuid Delisted;
         FGuid Opening;
+        FGuid InEditor;
     } Cases[] = {
-        {TEXT("ancient"), 9, Zama, Cannae},
-        {TEXT("high_medieval"), 5, FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45), Peipus},
-        {TEXT("late_medieval"), 6, FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859),
-            FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9)},
-        {TEXT("renaissance"), 3, FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B),
-            FGuid(0x704AA980, 0xC0865695, 0x80FC7766, 0xDE9388EC)},
-        {TEXT("sengoku"), 4, FGuid(0x6D7EE258, 0x07D4514B, 0x8F6C6E69, 0xA2C87431),
-            FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD)},
-        {TEXT("great_northern_war"), 4, FGuid(0x2DB8DD75, 0x30105076, 0x9300FF90, 0x6C1C84DE),
-            FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84)},
-        {TEXT("napoleonic"), 5, Jena, FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33)},
+        {TEXT("ancient"), 8, Zama, Cannae, Issus},
+        {TEXT("high_medieval"), 4, FGuid(0xE9487555, 0x480B53DD, 0xB55F05CE, 0xE1885F45), Peipus,
+            FGuid(0x8DCBBD50, 0x057A5ECA, 0xBAE1A0A5, 0x8D94849D)}, // Bouvines
+        {TEXT("late_medieval"), 5, FGuid(0x22E674A1, 0x6632562B, 0x9E4F1718, 0xE52E2859),
+            FGuid(0x594814A7, 0x04264AB5, 0x91F9D5E8, 0xCF0E04E9), FrenchAgincourt},
+        {TEXT("renaissance"), 2, FGuid(0xB1E062E2, 0x1CF65B29, 0xAF0A6401, 0x0823367B),
+            FGuid(0x704AA980, 0xC0865695, 0x80FC7766, 0xDE9388EC),
+            FGuid(0xF63E551F, 0x8B3152D3, 0x99681B39, 0x4B5F531A)}, // Rocroi
+        {TEXT("sengoku"), 3, FGuid(0x6D7EE258, 0x07D4514B, 0x8F6C6E69, 0xA2C87431),
+            FGuid(0x7A49D258, 0x5A5F42CE, 0xB72F85D7, 0x0E1600AD),
+            FGuid(0xF65ECD8A, 0xB8845E6C, 0xACAEDA0D, 0xD1708EE2)}, // Kawanakajima
+        {TEXT("great_northern_war"), 3, FGuid(0x2DB8DD75, 0x30105076, 0x9300FF90, 0x6C1C84DE),
+            FGuid(0x655310A0, 0x48854A4A, 0xBDE3DE48, 0x9EE8DA84),
+            FGuid(0x831D2E85, 0x792C5DFC, 0xAFBF95C9, 0x977A4114)}, // Fraustadt
+        {TEXT("napoleonic"), 5, Jena, FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33), {}},
     };
     const FGuid Pavia(0x27C8FD9B, 0xAA5B4EA2, 0x8C65042B, 0xBAE21B60);
     FMissionPreset Retired;
@@ -261,6 +268,10 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
     const auto Catalog = RegimentGameModules::Catalog();
     TestNull(TEXT("The retired Pavia mission does not appear in the historical catalogue"),
         Algo::FindBy(Catalog, Pavia, &FMissionPresetListItem::Id));
+    const auto Custom = RegimentGameModules::PlayablePresets(FStringView{}, Directory);
+    TestEqual(TEXT("The editor lists a custom battle, Stirling and six historical templates"), Custom.Num(), 8);
+    const auto* Bridge = Algo::FindBy(Custom, Stirling, &FMissionPresetListItem::Id);
+    TestTrue(TEXT("Stirling is still playable"), Bridge && Bridge->bHistorical);
 
     TSet<FGuid> HistoricalIds;
     TSet<FString> HistoricalNames;
@@ -285,6 +296,58 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         TestTrue(EraId + TEXT(" can load the delisted battle by ID"),
             RegimentMissionPresets::LoadBuiltIn(Case.Delisted, Legacy));
         TestEqual(EraId + TEXT(" keeps the delisted battle's historical identity"), Legacy.HistoricalIdentity, Case.Delisted);
+        TestNull(EraId + TEXT(" keeps the previously delisted battle out of the editor"),
+            Algo::FindBy(Custom, Case.Delisted, &FMissionPresetListItem::Id));
+        if (LegacyItem)
+        {
+            FText Error;
+            FMissionPreset Out;
+            TestFalse(EraId + TEXT(" cannot open a previously delisted battle through the editor"),
+                RegimentGameModules::LoadPlayable({}, Directory, *LegacyItem, Out, Error));
+        }
+
+        if (Case.InEditor.IsValid())
+        {
+            TestNull(EraId + TEXT(" moves its selected battle out of the individual menu"),
+                Algo::FindBy(Items, Case.InEditor, &FMissionPresetListItem::Id));
+            const auto* CatalogItem = Algo::FindBy(Catalog, Case.InEditor, &FMissionPresetListItem::Id);
+            TestTrue(EraId + TEXT(" retains the original catalogue entry"),
+                CatalogItem && CatalogItem->bBuiltIn && CatalogItem->bHistorical && CatalogItem->EraId == EraId);
+            TestEqual(EraId + TEXT(" appears exactly once in the editor"),
+                int32(Algo::CountIf(Custom, [&](const auto& Item) { return Item.Id == Case.InEditor; })), 1);
+            if (const auto* Item = Algo::FindBy(Custom, Case.InEditor, &FMissionPresetListItem::Id))
+            {
+                FText Error;
+                FMissionPreset Template;
+                TestFalse(Item->Name + TEXT(" rejects a different playable era"),
+                    RegimentGameModules::LoadPlayable(TEXT("magical_medieval"), Directory, *Item, Template, Error));
+                TestFalse(Item->Name + TEXT(" retains the generic low-level module check"),
+                    RegimentGameModules::Load({}, Directory, *Item, Template, Error));
+                if (TestTrue(Item->Name + TEXT(" loads from the editor"),
+                        RegimentGameModules::LoadPlayable({}, Directory, *Item, Template, Error)))
+                {
+                    TestTrue(Item->Name + TEXT(" retains its era, identity and read-only state"),
+                        Template.Era.Id == EraId && Template.HistoricalIdentity == Case.InEditor && Template.IsReadOnly());
+                    const FString CopyDirectory = Directory / FGuid::NewGuid().ToString();
+                    Template.Name = TEXT("Test copy · ") + Template.Name;
+                    FGuid CopyId;
+                    if (TestTrue(Item->Name + TEXT(" can be saved as an editable copy"),
+                            RegimentMissionPresets::SaveCopy(CopyDirectory, Template, CopyId, Error)))
+                    {
+                        const auto EraOptions = RegimentGameModules::PlayablePresets(EraId, CopyDirectory);
+                        TestNotNull(Item->Name + TEXT(" keeps its saved copies in the matching era"),
+                            Algo::FindBy(EraOptions, CopyId, &FMissionPresetListItem::Id));
+                        FMissionPreset Copy;
+                        TestTrue(Item->Name + TEXT(" reloads as an editable copy using its original era and terrain"),
+                            RegimentMissionPresets::Load(CopyDirectory, CopyId, Copy, Error) &&
+                            Copy.EditableCopyId == CopyId && !Copy.IsReadOnly() &&
+                            Copy.Era.Id == EraId && Copy.Terrain == Template.Terrain);
+                        IFileManager::Get().Delete(*(CopyDirectory / (CopyId.ToString(EGuidFormats::Digits) + TEXT(".json"))));
+                    }
+                    IFileManager::Get().DeleteDirectory(*CopyDirectory);
+                }
+            }
+        }
 
         int32 ModuleHistoricalCount = 0;
         const auto* Range = Algo::FindBy(Items, AncientPlatforms, &FMissionPresetListItem::Id);
@@ -336,22 +399,19 @@ bool FRegimentPlayableHistoryTest::RunTest(const FString&)
         TestEqual(EraId + TEXT(" lists the expected number of historical battles"), ModuleHistoricalCount, Case.MenuCount);
     }
 
-    bool bJenaInCampaign = false;
+    TSet<FGuid> RetainedCampaignStages;
     for (const auto& Campaign : RegimentHistoricalCampaign::Catalog())
         for (const auto& Stage : Campaign.Stages)
         {
-            if (Stage.MissionId == Jena)
-                bJenaInCampaign = true;
+            if (Stage.MissionId == Jena || Stage.MissionId == Issus || Stage.MissionId == FrenchAgincourt)
+                RetainedCampaignStages.Add(Stage.MissionId);
             else
                 TestTrue(Stage.Label.ToString() + TEXT(" remains listed for individual play"),
                     HistoricalIds.Contains(Stage.MissionId));
         }
-    TestTrue(TEXT("Jena is still available through the campaign"), bJenaInCampaign);
-
-    const auto Custom = RegimentGameModules::PlayablePresets(FStringView{}, Directory);
-    TestEqual(TEXT("The generic module keeps a custom battle and Stirling"), Custom.Num(), 2);
-    const auto* Bridge = Algo::FindBy(Custom, Stirling, &FMissionPresetListItem::Id);
-    TestTrue(TEXT("Stirling is still playable"), Bridge && Bridge->bHistorical);
+    TestTrue(TEXT("Jena, Issus and French Agincourt are still available through their campaigns"),
+        RetainedCampaignStages.Contains(Jena) && RetainedCampaignStages.Contains(Issus) &&
+        RetainedCampaignStages.Contains(FrenchAgincourt));
     return !HasAnyErrors();
 }
 
