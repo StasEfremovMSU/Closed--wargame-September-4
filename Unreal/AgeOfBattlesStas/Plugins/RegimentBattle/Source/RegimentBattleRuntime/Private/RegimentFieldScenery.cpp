@@ -79,34 +79,42 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
     using Edge = EMergonFortEdge;
     using Kit = FMergonFortress;
     constexpr double CourseHeight = 240.;
-    constexpr int32 CoursesPerSection = 3;
-    constexpr double Deck = CoursesPerSection * CourseHeight;
     constexpr double WallDeck = 480.;
     constexpr double CellCm = 100. * Kit::Cell;
-    const auto Floor = [&](FVector2D At) { return FVector(At, Height(At)); };
+    const auto Courses = [&](FName Mesh, const FVector& Top, double Yaw, FVector Size)
+    {
+        double Foot = 0.;
+        const double HalfDepth = Mesh == TEXT("AntiqueFortress/FortTowerLift") ? 250. : 80.;
+        for (double X : {-1., 0., 1.})
+            for (double Y : {-1., 0., 1.})
+            {
+                const FVector2D Offset = FVector2D(X * Size.X * 250., Y * Size.Y * HalfDepth).GetRotated(Yaw);
+                Foot = FMath::Min(Foot, Height(FVector2D(Top.X, Top.Y) + Offset));
+            }
+        for (double Z = Top.Z - CourseHeight; Z + CourseHeight > Foot - 35.; Z -= CourseHeight)
+            Layout.PlaceDecoration(Mesh, FVector(Top.X, Top.Y, Z + 1.), Yaw, Size);
+    };
     for (const auto& Piece : Fort.Modules)
     {
         const FVector2D Center = 100. * FVector2D(Piece.Center);
-        const FVector Position = Floor(Center);
+        const FVector Position(Center, Piece.BaseCm);
         switch (Piece.Kind)
         {
         case Module::Tower:
-            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTower"), Position, Piece.Yaw);
-            break;
         case Module::TowerEnd:
-            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerEnd"), Position, Piece.Yaw);
-            break;
         case Module::TowerStraight:
-            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerStraight"), Position, Piece.Yaw);
-            break;
         case Module::TowerTee:
-            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerTee"), Position, Piece.Yaw);
+        {
+            const FName Mesh = Piece.Kind == Module::TowerEnd ? TEXT("AntiqueFortress/FortTowerHighEnd") :
+                Piece.Kind == Module::TowerStraight ? TEXT("AntiqueFortress/FortTowerHighStraight") :
+                Piece.Kind == Module::TowerTee ? TEXT("AntiqueFortress/FortTowerHighTee") : TEXT("AntiqueFortress/FortTowerHigh");
+            Courses(TEXT("AntiqueFortress/FortTowerLift"), Position, Piece.Yaw, FVector::OneVector);
+            Layout.PlaceDecoration(Mesh, Position, Piece.Yaw);
             break;
+        }
         case Module::PlatformSection:
         {
-            for (int32 Course = 0; Course < CoursesPerSection; ++Course)
-                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerLift"),
-                    Position + FVector(0., 0., Course * CourseHeight));
+            Courses(TEXT("AntiqueFortress/FortTowerLift"), Position, 0., FVector::OneVector);
             // Bury the wall stem in the section. Only the matching outer parapet rises above the deck.
             const auto Crown = [&](Edge Side, FVector2D Out, double Yaw, double Trim)
             {
@@ -117,7 +125,7 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
                 const bool bNorth = EnumHasAnyFlags(Piece.RoofEdges, Edge::North);
                 const FVector2D At = EdgeAt + FVector2D(0., bVertical ? (bNorth ? .5 : -.5) * Trim : 0.);
                 Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"),
-                    FVector(At, Position.Z + Deck - WallDeck - 1.), Yaw, {(CellCm - Trim) / CellCm, .30, 1.});
+                    FVector(At, Position.Z - WallDeck - 1.), Yaw, {(CellCm - Trim) / CellCm, .30, 1.});
             };
             Crown(Edge::North, {0., -1.}, 180., 0.);
             Crown(Edge::East, {1., 0.}, -90., 49.);
@@ -128,11 +136,13 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
         case Module::RoundTower:
         {
             const double Scale = Kit::RoundRadius / 2.5;
-            Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRound"), Position, 0., {Scale, Scale, 1.});
+            const bool bHigh = Position.Z > Kit::UpperCourtCm;
+            Layout.PlaceDecoration(bHigh ? TEXT("RoyalCastle/TowerRoundHigh") : TEXT("RoyalCastle/TowerRound"),
+                Position, 0., {Scale, Scale, 1.});
             // The kit's two sockets face -X and -Y. Close the arch cuts with ashlar at their springing level.
             for (const FVector2D Out : {FVector2D(-1., 0.), FVector2D(0., -1.)})
                 Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWallPlain"),
-                    Position + FVector(238. * Scale * Out, 473.), Out.X != 0. ? 90. : 0.,
+                    Position + FVector(238. * Scale * Out, bHigh ? 713. : 473.), Out.X != 0. ? 90. : 0.,
                     {.386 * Scale, .18, .51});
             break;
         }
@@ -145,7 +155,21 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
             for (int32 Index = 0; Index < Count; ++Index)
             {
                 const auto At = Center + ((Index + .5) * Step - .5 * SpanCm) * Along;
-                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"), Floor(At), Piece.Yaw, {Step / CellCm, 1., 1.});
+                const FVector Size(Step / CellCm, 1., 1.);
+                double Base = Piece.BaseCm;
+                if (Base < 0.)
+                {
+                    FVector2D Inside = At;
+                    if (At.Y < -310.)
+                        Inside.Y += 90.;
+                    else if (At.Y > 1435. && At.Y < 2810.)
+                        Inside.X = FMath::Clamp(At.X, 100. * Kit::RampWest + 10., 100. * Kit::RampEast - 10.);
+                    Base = FMath::Max(0., Fort.WalkingHeightCm(Inside));
+                }
+                const FVector Crown(At, Base);
+                Courses(TEXT("AntiqueFortress/FortWallLift"), Crown, Piece.Yaw, Size);
+                Layout.PlaceDecoration(Piece.BaseCm == 0. ? TEXT("AntiqueFortress/FortWall") :
+                    TEXT("AntiqueFortress/FortWallHigh"), Crown, Piece.Yaw, Size);
             }
             break;
         }
@@ -157,11 +181,20 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
             Layout.OpenFortressGatehouse.Emplace(FRotator(0., Piece.Yaw, 0.),
                 FVector(Center, 100. * Kit::GateFloor), FVector(Kit::GateWidthScale, Kit::GateDepthScale, 1.));
             break;
+        case Module::LowerGateTower:
+        {
+            const FVector Pivot(Center, 100. * Kit::GateFloor);
+            Layout.OpenLowerGatehouse.Emplace(FRotator(0., Piece.Yaw, 0.), Pivot,
+                FVector(Kit::GateWidthScale, Kit::GateDepthScale, 1.));
+            Courses(TEXT("AntiqueFortress/FortWallLift"), Pivot, Piece.Yaw,
+                {Kit::GateWidthScale, 2. * Kit::GateFace / Kit::WallWidth, 1.});
+            break;
+        }
         case Module::WoodenBridge:
         {
             // The fixed spans meet the stock gatehouse drawbridge at its open deck height.
             constexpr double Ramp = 120.;
-            constexpr double DeckTop = 100. * Kit::GateFloor + 27.;
+            constexpr double DeckTop = Kit::DeckCm;
             constexpr double Base = -24.;
             constexpr double HeightScale = (DeckTop - Base) / 102.5;
             const double Start = Center.X - 50. * Piece.Length;
@@ -197,11 +230,13 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
     for (const auto& Ravine : Fort.Ravines)
     {
         const float AxisYaw = Ravine.bAlongX ? 0.f : 90.f;
+        const bool bLowerMoat = &Ravine == &Fort.Ravines[2];
         for (float Along = Ravine.Sections[0].Along + 2.7f; Along < Ravine.Sections.Last().Along - 1.6f;
              Along += Random.FRandRange(3.9f, 5.2f))
         {
             const auto Section = Ravine.Profile(Along);
-            if (Section.Depth < 1.7f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 4.7f))
+            if (Section.Depth < 1.7f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 4.7f) ||
+                (bLowerMoat && FMath::Abs(Along - Fort.LowerGate.Y) < 4.0f))
                 continue;
             const auto At = [&](float Fraction)
             {
@@ -241,7 +276,8 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
         const auto& Ravine = Fort.Ravines[Index % Fort.Ravines.Num()];
         const float Along = Random.FRandRange(Ravine.Sections[0].Along, Ravine.Sections.Last().Along);
         const auto Section = Ravine.Profile(Along);
-        if (Section.Depth < .5f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 2.75f))
+        if (Section.Depth < .5f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 2.75f) ||
+            (&Ravine == &Fort.Ravines[2] && FMath::Abs(Along - Fort.LowerGate.Y) < 2.75f))
             continue;
         const float Across = Index % 3 == 0 ? Section.FarCrest + Random.FRandRange(.17f, .67f) :
             Section.NearCrest - Random.FRandRange(.12f, .75f);

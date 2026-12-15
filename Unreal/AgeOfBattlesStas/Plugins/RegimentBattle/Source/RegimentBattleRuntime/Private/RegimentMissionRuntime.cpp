@@ -49,6 +49,11 @@ FVector2D MarkerScale(const battle::MarchRegiment& Regiment, bool bRegimentTacti
 
 FVector FRegimentMissionRuntime::PointOnBoard(battle::Vec3 Position) const
 {
+    if (const auto* Fortress = RegimentMergon::FindFortress(Preset.Id))
+    {
+        const FVector Local = FVector(Position.x, Position.y, Position.z) * Cm;
+        return Origin + Local + FVector(0., 0., Fortress->WalkingHeightCm({Local.X, Local.Y}));
+    }
     if (const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field))
         Position.z += battle::HillHeight(*Hill, Position);
     FVector Point = Origin + FVector(Position.x, Position.y, Position.z) * Cm;
@@ -557,7 +562,7 @@ void FRegimentMissionRuntime::HandleMapInput(APlayerController& Controller)
         return;
     }
     const auto Surface = RegimentGroundPoint(RayOrigin, RayDirection, Origin, battle::MarchHill(Preset.Terrain, Preset.Field),
-        Board.GetPalaepaphosEarthworks());
+        Board.GetPalaepaphosEarthworks(), RegimentMergon::FindFortress(Preset.Id));
     if (!Surface)
     {
         LastMarchHoverPoint.Reset();
@@ -812,9 +817,10 @@ void FRegimentMissionRuntime::BeginTactical()
         const FVector2f Size = Bounds.GetSize();
         const FVector2f Center = Bounds.GetCenter();
         // Keep the battlefield approach and the entire three-court outline in the opening view.
-        Focus = PointOnBoard({Center.X - .24f * Size.X, Center.Y - .1f * Size.Y, 0.f});
+        Focus = Origin + FVector(100. * (Center.X - .24f * Size.X), 100. * (Center.Y - .1f * Size.Y),
+            .45 * FMergonFortress::UpperCourtCm);
         const double Span = 100. * FMath::Max(Size.X, Size.Y);
-        CameraOffset = FVector(-.16, .65, 3.60) * Span;
+        CameraOffset = FVector(-.67, 1.04, 2.45) * Span;
         CameraScale = 1.0;
         Rotation = (-CameraOffset).Rotation();
     }
@@ -908,7 +914,8 @@ void FRegimentMissionRuntime::PresentFollowCamera(float DeltaSeconds)
     }
     const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field);
     const auto Pose = FollowCamera.Advance({Camera->GetActorLocation(), Camera->GetActorRotation()},
-        Card->Location - FVector(0, 0, 230), DeltaSeconds, Origin, Preset.Field, Hill);
+        Card->Location - FVector(0, 0, 230), DeltaSeconds, Origin, Preset.Field, Hill,
+        RegimentMergon::FindFortress(Preset.Id));
     Camera->SetActorLocationAndRotation(Pose.Location, Pose.Rotation);
 }
 
@@ -939,6 +946,7 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
         + FRotationMatrix(Yaw).GetScaledAxis(EAxis::Y) * Axis(EKeys::D, EKeys::A)
         + FVector::UpVector * Axis(EKeys::E, EKeys::Q);
     const auto Hill = battle::MarchHill(Preset.Terrain, Preset.Field);
+    const auto* Fortress = RegimentMergon::FindFortress(Preset.Id);
     const FVector Current = Camera->GetActorLocation();
     const bool bManual = bLooking || !Move.IsNearlyZero() || Controller->WasInputKeyJustPressed(EKeys::G);
     float WheelSteps = Controller->GetInputAnalogKeyState(EKeys::MouseWheelAxis);
@@ -974,7 +982,7 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
         CameraVelocity = FVector::ZeroVector;
         const auto PickFieldPoint = [&](const FVector& Start, const FVector& Direction) -> TOptional<FVector>
         {
-            const auto Point = RegimentGroundPoint(Start, Direction, Origin, Hill, Board.GetPalaepaphosEarthworks());
+            const auto Point = RegimentGroundPoint(Start, Direction, Origin, Hill, Board.GetPalaepaphosEarthworks(), Fortress);
             if (Point && FMath::Abs(Point->X - Origin.X) <= Preset.Field.HalfWidth() * Cm &&
                 FMath::Abs(Point->Y - Origin.Y) <= Preset.Field.HalfHeight() * Cm)
                 return Point;
@@ -987,15 +995,15 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
         if (!Anchor)
             Anchor = PickFieldPoint(Current, Rotation.Vector());
         if (!Anchor)
-            Anchor = RegimentGroundPoint(Current, -FVector::UpVector, Origin, Hill, Board.GetPalaepaphosEarthworks());
+            Anchor = RegimentGroundPoint(Current, -FVector::UpVector, Origin, Hill, Board.GetPalaepaphosEarthworks(), Fortress);
         if (Anchor)
             CameraZoomTarget = RegimentCameraZoomTarget(CameraZoomTarget.Get(Current), *Anchor, WheelSteps,
-                Origin, Preset.Field, Hill);
+                Origin, Preset.Field, Hill, Fortress);
     }
     if (MapFlight.IsActive())
     {
         const auto View = MapFlight.Advance(DeltaSeconds);
-        Camera->SetActorLocationAndRotation(RegimentFlightCameraLocation(View.Location, Origin, Preset.Field, Hill),
+        Camera->SetActorLocationAndRotation(RegimentFlightCameraLocation(View.Location, Origin, Preset.Field, Hill, Fortress),
             View.Rotation);
         return false;
     }
@@ -1004,7 +1012,7 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
     if (CameraZoomTarget)
     {
         const auto Location = RegimentFlightCameraLocation(
-            FMath::VInterpTo(Current, *CameraZoomTarget, MotionSeconds, 15.f), Origin, Preset.Field, Hill);
+            FMath::VInterpTo(Current, *CameraZoomTarget, MotionSeconds, 15.f), Origin, Preset.Field, Hill, Fortress);
         if (Location.Equals(*CameraZoomTarget, .5))
         {
             Camera->SetActorLocation(*CameraZoomTarget);
@@ -1018,7 +1026,8 @@ bool FRegimentMissionRuntime::TickCamera(float DeltaSeconds)
     const double Speed = FMath::Clamp(750.0 + .22 * (Current.Z - Origin.Z), 1000.0, 8000.0);
     const FVector DesiredVelocity = Move.GetClampedToMaxSize(1.0) * Speed * (bBoost ? 3.0 : 1.0);
     CameraVelocity = FMath::VInterpTo(CameraVelocity, DesiredVelocity, MotionSeconds, 6.0);
-    const auto Location = RegimentFlightCameraLocation(Current + CameraVelocity * MotionSeconds, Origin, Preset.Field, Hill);
+    const auto Location = RegimentFlightCameraLocation(Current + CameraVelocity * MotionSeconds, Origin, Preset.Field, Hill,
+        Fortress);
     if (!Location.Equals(Current, .01) || !Rotation.Equals(Camera->GetActorRotation(), .01))
         Camera->SetActorLocationAndRotation(Location, Rotation);
     return false;

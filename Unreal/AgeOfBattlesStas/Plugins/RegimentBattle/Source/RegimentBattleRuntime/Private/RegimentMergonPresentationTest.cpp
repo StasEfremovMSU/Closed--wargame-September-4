@@ -198,6 +198,12 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             TestTrue(TEXT("The paved court is nineteen metres above the field"), Surface &&
                 FMath::IsNearlyEqual(*Surface, 1900., 4.));
         }
+        TestTrue(TEXT("The upper court uses the cooked stone paving material"),
+            TInlineComponentArray<UDynamicMeshComponent*>(Owner).ContainsByPredicate([](const auto* Surface)
+            {
+                const auto* Material = Surface->GetMaterial(0);
+                return Material && Material->GetFName() == TEXT("M_FortPaving");
+            }));
         const auto WesternTerrace = RenderedGroundHeight(*Owner, {28., 2.5});
         TestTrue(TEXT("The western court has a separate intermediate landing"), WesternTerrace &&
             FMath::IsNearlyEqual(*WesternTerrace, 750., 20.));
@@ -219,6 +225,8 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         const auto River = RenderedGroundHeight(*Owner, {15.7, 0.});
         TestTrue(TEXT("The west river lies inside the gorge below exposed banks"),
             Floor && Bank && River && *River > *Floor + 35. && *Bank - *River > 300.);
+        TestTrue(TEXT("The river runs five and a half metres below the field"), River &&
+            FMath::IsNearlyEqual(*River, -550., 4.));
         const auto Moat = RenderedGroundHeight(*Owner, {34.85, 26.5});
         TestTrue(TEXT("A separate deep moat surrounds the lower gatework"), Moat && *Moat < -400.);
         const auto GateFoot = RenderedGroundHeight(*Owner, {17.40, 2.67});

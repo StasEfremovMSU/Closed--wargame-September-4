@@ -51,6 +51,219 @@ double FMergonFortress::GroundHeightCm(FVector2D At) const
     return Height;
 }
 
+double FMergonFortress::WalkingHeightCm(FVector2D At) const
+{
+    const FVector2D Site = At / 100.;
+    const double GateX = WestGatehouse.X;
+    if (Site.X >= BridgeStart && Site.X <= GateX + GateFace && FMath::Abs(Site.Y - WestGate.Y) <= .5 * BridgeWidth)
+    {
+        return DeckCm * FMath::Clamp((Site.X - BridgeStart) / 1.2, 0., 1.);
+    }
+    if (Site.X >= LowerGate.X - DrawbridgeTip - .06 && Site.X <= LowerGate.X + GateFace &&
+        FMath::Abs(Site.Y - LowerGate.Y) <= .5 * GateClearWidth)
+        return DeckCm;
+
+    for (const auto& Band : Paving)
+    {
+        const double Along = Band.bAlongX ? Site.X : Site.Y;
+        const double Across = Band.bAlongX ? Site.Y : Site.X;
+        if (Along < Band.Start || Along > Band.End)
+            continue;
+        const double T = (Along - Band.Start) / (Band.End - Band.Start);
+        const auto Edges = FMath::Lerp(Band.EdgesAtStart, Band.EdgesAtEnd, T);
+        if (Across >= Edges.X && Across <= Edges.Y)
+            return FMath::Lerp(Band.StartCm, Band.EndCm, T);
+    }
+    return GroundHeightCm(At);
+}
+
+namespace
+{
+// The cooked stone textures use a 3.2-metre repeat like the original masonry kit.
+class FMergonSurfaceMesh
+{
+public:
+    FMergonSurfaceMesh() { Mesh.EnableAttributes(); }
+
+    void Face(TConstArrayView<FVector> Vertices, bool bVertical = false)
+    {
+        if (Vertices.Num() < 3)
+            return;
+        const FVector Normal = FVector::CrossProduct(Vertices[2] - Vertices[0], Vertices[1] - Vertices[0]).GetSafeNormal();
+        if (Normal.IsNearlyZero())
+            return;
+        auto* Normals = Mesh.Attributes()->PrimaryNormals();
+        auto* UVs = Mesh.Attributes()->PrimaryUV();
+        TArray<int32, TInlineAllocator<4>> Points, NormalIds, UVIds;
+        const FVector Axis = FVector::CrossProduct(FVector::UpVector, Normal).GetSafeNormal();
+        for (const FVector& P : Vertices)
+        {
+            Points.Add(Mesh.AppendVertex(P));
+            NormalIds.Add(Normals->AppendElement(FVector3f(Normal)));
+            UVIds.Add(UVs->AppendElement(FVector2f(bVertical ? FVector::DotProduct(Axis, P) / 320. : P.X / 320.,
+                bVertical ? -P.Z / 320. : -P.Y / 320.)));
+        }
+        for (int32 I = 1; I + 1 < Points.Num(); ++I)
+        {
+            const int32 T = Mesh.AppendTriangle(Points[0], Points[I], Points[I + 1]);
+            Normals->SetTriangle(T, {NormalIds[0], NormalIds[I], NormalIds[I + 1]});
+            UVs->SetTriangle(T, {UVIds[0], UVIds[I], UVIds[I + 1]});
+        }
+    }
+
+    void Wall(FVector A, FVector B, double LowA, double LowB)
+    {
+        const FVector Points[] = {A, B, FVector(B.X, B.Y, LowB), FVector(A.X, A.Y, LowA)};
+        Face(Points, true);
+    }
+
+    UE::Geometry::FDynamicMesh3 Mesh;
+};
+
+FVector TerraceCorner(const FMergonTerraceBand& Band, bool bFarEnd, bool bFarEdge)
+{
+    const auto Edges = bFarEnd ? Band.EdgesAtEnd : Band.EdgesAtStart;
+    const double Along = 100. * (bFarEnd ? Band.End : Band.Start);
+    const double Across = 100. * (bFarEdge ? Edges.Y : Edges.X);
+    return {Band.bAlongX ? Along : Across, Band.bAlongX ? Across : Along, bFarEnd ? Band.EndCm : Band.StartCm};
+}
+}
+
+UE::Geometry::FDynamicMesh3 FMergonFortress::BuildPaving() const
+{
+    FMergonSurfaceMesh Surface;
+    for (const auto& Band : Paving)
+    {
+        const FVector A = TerraceCorner(Band, false, false), B = TerraceCorner(Band, true, false);
+        const FVector C = TerraceCorner(Band, true, true), D = TerraceCorner(Band, false, true);
+        const FVector Points[] = {A, Band.bAlongX ? D : B, C, Band.bAlongX ? B : D};
+        Surface.Face(Points);
+    }
+    return MoveTemp(Surface.Mesh);
+}
+
+UE::Geometry::FDynamicMesh3 FMergonFortress::BuildMasonry() const
+{
+    FMergonSurfaceMesh Stone;
+    const auto Soil = [&](const FVector& At)
+    {
+        return FMath::Min(-16., GroundHeightCm(FVector2D(At.X, At.Y)) - 40.);
+    };
+    for (const auto& Band : Paving)
+    {
+        if (!Band.bAlongX || Band.Start >= 39.3)
+            continue;
+        const auto A = TerraceCorner(Band, false, false), B = TerraceCorner(Band, true, false);
+        const auto C = TerraceCorner(Band, true, true), D = TerraceCorner(Band, false, true);
+        Stone.Wall(A, B, Soil(A), Soil(B));
+        Stone.Wall(C, D, Soil(C), Soil(D));
+    }
+    for (const auto& Module : Modules)
+    {
+        if (Module.Kind != EMergonFortModule::RoundTower)
+            continue;
+        constexpr int32 Faces = 32;
+        const FVector2D Center = 100. * FVector2D(Module.Center);
+        const auto Point = [&](int32 I)
+        {
+            const double Angle = 2. * UE_PI * I / Faces;
+            return FVector(Center + 100. * RoundRadius * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)),
+                Module.BaseCm + 2.);
+        };
+        for (int32 I = 0; I < Faces; ++I)
+        {
+            const auto A = Point(I), B = Point(I + 1);
+            Stone.Wall(A, B, Soil(A), Soil(B));
+        }
+    }
+    // Two masonry arcades carry the rising deck. The progressively taller spans expose
+    // the ground below the bridge; end abutments disappear into the two landings.
+    const double Stations[] = {RampTop, 17.45, 21.05, 24.65, 27.3, RampFoot};
+    for (double Edge : {RampWest, RampEast})
+    {
+        const double Side = Edge == RampWest ? -1. : 1.;
+        const auto Point = [&](double Y)
+        {
+            return FVector(100. * Edge, 100. * Y, WalkingHeightCm({100. * Edge, 100. * Y}));
+        };
+        for (int32 Span = 1; Span < UE_ARRAY_COUNT(Stations); ++Span)
+        {
+            const double First = Stations[Span - 1], Last = Stations[Span];
+            const double Opening = (Last - First) * .68;
+            const double Axis = (First + Last) * .5;
+            const double Spring = FMath::Max(0., Point(Last).Z - 335.);
+            const double Rise = FMath::Min(134., Opening * 42.);
+            struct FSection { double Y; double Bottom; };
+            const auto WallSection = [&](FSection From, FSection To)
+            {
+                const FVector A = Point(From.Y), B = Point(To.Y);
+                if (Side < 0.)
+                    Stone.Wall(B, A, To.Bottom, From.Bottom);
+                else
+                    Stone.Wall(A, B, From.Bottom, To.Bottom);
+            };
+            if (Spring < 25.)
+            {
+                WallSection({First, -78.}, {Last, -78.});
+                continue;
+            }
+            const double Left = Axis - .5 * Opening, Right = Axis + .5 * Opening;
+            WallSection({First, -78.}, {Left, -78.});
+            WallSection({Right, -78.}, {Last, -78.});
+            constexpr int32 ArchFaces = 12;
+            for (int32 I = 0; I < ArchFaces; ++I)
+            {
+                const auto Profile = [&](int32 J)
+                {
+                    const double Angle = UE_PI * J / ArchFaces;
+                    return FSection{Axis - .5 * Opening * FMath::Cos(Angle), Spring + Rise * FMath::Sin(Angle)};
+                };
+                const auto A = Profile(I), B = Profile(I + 1);
+                WallSection(A, B);
+                const FVector OuterA(100. * Edge, 100. * A.Y, A.Bottom);
+                const FVector OuterB(100. * Edge, 100. * B.Y, B.Bottom);
+                const FVector Recess(-Side * 38., 0., 0.);
+                const FVector Points[] = {OuterA, OuterB, OuterB + Recess, OuterA + Recess};
+                Stone.Face(Points, true);
+            }
+        }
+    }
+    return MoveTemp(Stone.Mesh);
+}
+
+UE::Geometry::FDynamicMesh3 FMergonFortress::BuildRiver(const UE::Geometry::FDynamicMesh3& Ground) const
+{
+    FMergonSurfaceMesh Water;
+    const auto& River = Ravines[0];
+    for (int32 Face : Ground.TriangleIndicesItr())
+    {
+        FVector A, B, C;
+        Ground.GetTriVertices(Face, A, B, C);
+        const FVector Center = (A + B + C) / 300.;
+        const auto Bank = River.Profile(float(Center.Y));
+        if (Center.X < Bank.NearCrest || Center.X > Bank.FarCrest || Bank.Depth < 3.6)
+            continue;
+        const FVector Triangle[] = {A, B, C};
+        TArray<FVector, TInlineAllocator<4>> Points;
+        for (int32 I = 0; I < 3; ++I)
+        {
+            A = Triangle[I];
+            B = Triangle[(I + 1) % 3];
+            const bool bWetA = A.Z < RiverCm;
+            const bool bWetB = B.Z < RiverCm;
+            if (bWetA)
+                Points.Emplace(A.X, A.Y, RiverCm);
+            if (bWetA != bWetB)
+            {
+                const auto Shore = FMath::Lerp(A, B, (RiverCm - A.Z) / (B.Z - A.Z));
+                Points.Emplace(Shore.X, Shore.Y, RiverCm);
+            }
+        }
+        Water.Face(Points);
+    }
+    return MoveTemp(Water.Mesh);
+}
+
 UE::Geometry::FDynamicMesh3 FMergonFortress::BuildGround(FVector2D HalfExtent) const
 {
     using namespace UE::Geometry;
@@ -160,7 +373,7 @@ FMergonTerrainPiece Barrier(Structure Type, float X0, float Y0, float X1, float 
 
 void BlockRavines(FMergonLayout& Layout, const FMergonFortress& Fort)
 {
-    const auto BlockRun = [&](const FMergonRavine& Ravine, float Start, float End)
+    const auto BlockRun = [&](const FMergonRavine& Ravine, float Start, float End, bool bRiver)
     {
         const int32 Count = FMath::CeilToInt((End - Start) / 1.15f);
         for (int32 Index = 0; Index < Count; ++Index)
@@ -173,20 +386,34 @@ void BlockRavines(FMergonLayout& Layout, const FMergonFortress& Fort)
             const auto Min = Ravine.Point(A.Along, FMath::Min(A.NearCrest, B.NearCrest) + .13f);
             const auto Max = Ravine.Point(B.Along, FMath::Max(A.FarCrest, B.FarCrest) - .13f);
             Layout.Pieces.Add(Patch(Feature::Barrier, Min.X, Min.Y, Max.X, Max.Y));
+            if (bRiver && FMath::Min(A.Depth, B.Depth) > 4.f)
+            {
+                constexpr float Inner = .28f, Outer = .79f;
+                const auto Shore = [](const FMergonRavineSection& S, float T)
+                {
+                    return FMath::Lerp(S.NearCrest, S.FarCrest, T);
+                };
+                const auto Near = Ravine.Point(A.Along, FMath::Min(Shore(A, Inner), Shore(B, Inner)));
+                const auto Far = Ravine.Point(B.Along, FMath::Max(Shore(A, Outer), Shore(B, Outer)));
+                Layout.Pieces.Add(Patch(Feature::River, Near.X, Near.Y, Far.X, Far.Y));
+            }
         }
     };
-    for (const auto& Ravine : Fort.Ravines)
+    for (int32 Index = 0; Index < Fort.Ravines.Num(); ++Index)
     {
+        const auto& Ravine = Fort.Ravines[Index];
         const float Start = Ravine.Sections[0].Along;
         const float End = Ravine.Sections.Last().Along;
-        if (Ravine.bAlongX)
-            BlockRun(Ravine, Start, End);
-        else
+        if (Index == 0 || Index == 2)
         {
-            const float HalfDeck = .5f * Fort.BridgeWidth;
-            BlockRun(Ravine, Start, Fort.WestGate.Y - HalfDeck);
-            BlockRun(Ravine, Fort.WestGate.Y + HalfDeck, End);
+            const bool bWest = Index == 0;
+            const float GateY = bWest ? Fort.WestGate.Y : Fort.LowerGate.Y;
+            const float HalfDeck = .5f * (bWest ? Fort.BridgeWidth : Fort.GateClearWidth);
+            BlockRun(Ravine, Start, GateY - HalfDeck, bWest);
+            BlockRun(Ravine, GateY + HalfDeck, End, bWest);
         }
+        else
+            BlockRun(Ravine, Start, End, false);
     }
 }
 
@@ -207,6 +434,8 @@ FMergonLayout Umbrelstadt()
     // Keep the opening deployment tied to the original axis. The larger gatehouse
     // sits forward of the square towers so their masonry and crowns remain distinct.
     const FVector2f Gate(18.95f, Fort.WestGate.Y);
+    Fort.WestGatehouse = Gate;
+    Fort.LowerGate = {LowerSouth.X, .5f * (LowerSouth.Y + LowerNorth.Y)};
     Layout.Landmark = battle::Vec3{Gate.X, Gate.Y, 0.f};
 
     const auto Block = [&](FVector2f Center, FVector2f Half)
@@ -217,25 +446,25 @@ FMergonLayout Umbrelstadt()
         Fort.Bounds += Min;
         Fort.Bounds += Max;
     };
-    const auto AddSquare = [&](Module Kind, FVector2f Center, float Yaw = 0.f, Edge Outside = Edge::None)
+    const auto AddSquare = [&](Module Kind, FVector2f Center, double Base, float Yaw = 0.f, Edge Outside = Edge::None)
     {
-        Fort.Modules.Add({Kind, Center, Kit::Cell, Yaw, Outside});
+        Fort.Modules.Add({Kind, Center, Kit::Cell, Yaw, Outside, Base});
         Block(Center, FVector2f(.5f * Kit::Cell));
     };
-    const auto AddPlatform = [&](FVector2f Center)
+    const auto AddPlatform = [&](FVector2f Center, double Deck)
     {
         const auto AddSection = [&](float X, float Y, Edge Outside)
         {
-            AddSquare(Module::PlatformSection, Center + .5f * Kit::Cell * FVector2f(X, Y), 0.f, Outside);
+            AddSquare(Module::PlatformSection, Center + .5f * Kit::Cell * FVector2f(X, Y), Deck, 0.f, Outside);
         };
         AddSection(-1.f, -1.f, Edge::North | Edge::West);
         AddSection(1.f, -1.f, Edge::North | Edge::East);
         AddSection(-1.f, 1.f, Edge::South | Edge::West);
         AddSection(1.f, 1.f, Edge::South | Edge::East);
     };
-    const auto AddRound = [&](FVector2f Center)
+    const auto AddRound = [&](FVector2f Center, double Base)
     {
-        Fort.Modules.Add({Module::RoundTower, Center});
+        Fort.Modules.Add({Module::RoundTower, Center, Kit::Cell, 0.f, Edge::None, Base});
         // BattleCore takes rectangles. Short strips inscribe the round drum instead of blocking its corners.
         constexpr int32 Strips = 9;
         constexpr float HalfStrip = Kit::RoundRadius / Strips;
@@ -247,12 +476,12 @@ FMergonLayout Umbrelstadt()
             Block(Center + FVector2f(0.f, Y), FVector2f(X, HalfStrip));
         }
     };
-    const auto AddWall = [&](FVector2f From, FVector2f To)
+    const auto AddWall = [&](FVector2f From, FVector2f To, double Base = -1.)
     {
         const auto Run = To - From;
         const float Length = Run.Size();
         Fort.Modules.Add({Module::Wall, .5f * (From + To), Length,
-            FMath::RadiansToDegrees(FMath::Atan2(Run.Y, Run.X))});
+            FMath::RadiansToDegrees(FMath::Atan2(Run.Y, Run.X)), Edge::None, Base});
         // Only the northwestern run is diagonal. Subdivide it to keep its blocking boundary fitted.
         const int32 Count = (Run.X == 0.f || Run.Y == 0.f) ? 1 : FMath::CeilToInt(Length / 1.5f);
         const auto Step = Run / float(Count);
@@ -268,7 +497,7 @@ FMergonLayout Umbrelstadt()
     };
     const auto AddArch = [&](FVector2f Center, float Span, bool bAlongX)
     {
-        Fort.Modules.Add({Module::Arch, Center, Span, bAlongX ? 0.f : 90.f});
+        Fort.Modules.Add({Module::Arch, Center, Span, bAlongX ? 0.f : 90.f, Edge::None, Kit::UpperCourtCm});
         const float Clear = .5f * Kit::ArchClearWidth * Span / Kit::Cell;
         const float PierHalf = .5f * (.5f * Span - Clear);
         const auto Along = bAlongX ? FVector2f(1.f, 0.f) : FVector2f(0.f, 1.f);
@@ -280,16 +509,16 @@ FMergonLayout Umbrelstadt()
         Road(Center - RoadHalf, Center + RoadHalf);
     };
 
-    AddSquare(Module::TowerEnd, WestNorth);
-    AddSquare(Module::Tower, WestSouth);
-    AddSquare(Module::TowerTee, MiddleWest, 0.f);
-    AddSquare(Module::TowerStraight, MiddleEast, 90.f);
-    AddSquare(Module::Tower, LowerNorth);
-    AddSquare(Module::TowerEnd, LowerSouth);
-    AddPlatform(PlatformWest);
-    AddPlatform(PlatformEast);
-    AddRound(RoundWest);
-    AddRound(RoundEast);
+    AddSquare(Module::TowerEnd, WestNorth, 550.);
+    AddSquare(Module::Tower, WestSouth, 550.);
+    AddSquare(Module::TowerTee, MiddleWest, Kit::UpperCourtCm);
+    AddSquare(Module::TowerStraight, MiddleEast, Kit::UpperCourtCm, 90.f);
+    AddSquare(Module::Tower, LowerNorth, 370.);
+    AddSquare(Module::TowerEnd, LowerSouth, 240.);
+    AddPlatform(PlatformWest, 1363.);
+    AddPlatform(PlatformEast, 1130.);
+    AddRound(RoundWest, Kit::UpperCourtCm);
+    AddRound(RoundEast, Kit::UpperCourtCm + 75.);
 
     // From/To also orient the outward crenels (+Y in the imported wall mesh).
     constexpr float Seam = .08f;
@@ -325,18 +554,18 @@ FMergonLayout Umbrelstadt()
 
     AddArch(InnerWest, InnerWestSpan, false);
     AddArch(InnerEast, InnerEastSpan, true);
-    AddArch({LowerSouth.X, .5f * (LowerSouth.Y + LowerNorth.Y)},
-        LowerSouth.Y - LowerNorth.Y - Kit::Cell + 2.f * Seam, false);
-
     Fort.Modules.Add({Module::GateTower, Gate, Kit::Cell, 90.f});
+    Fort.Modules.Add({Module::LowerGateTower, Fort.LowerGate, Kit::Cell, 90.f});
     const float HalfClear = .5f * Kit::GateClearWidth;
     const float HalfGate = HalfCell * Kit::GateWidthScale;
     for (float Side : {-1.f, 1.f})
     {
         Block(Gate + FVector2f(0.f, Side * .5f * (HalfClear + HalfGate)),
             {Kit::GateFace, .5f * (HalfGate - HalfClear)});
+        Block(Fort.LowerGate + FVector2f(0.f, Side * .5f * (HalfClear + HalfGate)),
+            {Kit::GateFace, .5f * (HalfGate - HalfClear)});
         AddWall({Gate.X + 1.05f, Gate.Y + Side * (HalfGate - .22f)},
-            {WestNorth.X - HalfCell + Seam, Gate.Y + Side * 3.45f});
+            {WestNorth.X - HalfCell + Seam, Gate.Y + Side * 3.45f}, 0.);
     }
 
     const float BridgeEnd = Gate.X - Kit::GateFace;
@@ -347,24 +576,62 @@ FMergonLayout Umbrelstadt()
     Fort.Bounds += FVector2f(Kit::BridgeStart, Gate.Y);
     Road({Kit::BridgeStart - 66.f, Gate.Y - HalfBridge}, {Kit::BridgeStart, Gate.Y + HalfBridge});
     Road({BridgeEnd, Gate.Y - HalfClear}, {Fort.WestGate.X + 1.f, Gate.Y + HalfClear});
-    Road({-8.5f, 29.3f}, {LowerSouth.X, 31.7f});
     Layout.Pieces.Add(Patch(Feature::Bridge, Kit::BridgeStart, Gate.Y - HalfBridge, BridgeEnd, Gate.Y + HalfBridge));
+    const float LowerBridgeStart = Fort.LowerGate.X - Kit::DrawbridgeTip;
+    const float LowerBridgeEnd = Fort.LowerGate.X - Kit::GateFace;
+    const auto Lower = Fort.LowerGate;
+    Road({-8.5f, Lower.Y - 1.2f}, {LowerBridgeStart, Lower.Y + 1.2f});
+    Road({LowerBridgeEnd, Lower.Y - HalfClear}, {Lower.X + Kit::GateFace, Lower.Y + HalfClear});
+    Layout.Pieces.Add(Patch(Feature::Bridge, LowerBridgeStart, Lower.Y - HalfClear, LowerBridgeEnd, Lower.Y + HalfClear));
 
-    // The dry channel bends into the northern escarpment. Its southern end
-    // levels out before the separate road to the lower gate.
+    // Keep the 2.4-metre route through both arches. The sides of the raised southern
+    // bridge are retaining edges while its 9.2-metre deck is open to manoeuvre.
+    Block({39.55f, 21.75f}, {1.15f, 7.4f});
+    Block({50.35f, 21.75f}, {.45f, 7.4f});
+    const double WestInside = Gate.X + Kit::GateFace;
+    const double LowInside = Lower.X - Kit::GateFace;
+    Fort.Paving = {
+        {true, WestInside, 27.2, {-1.35, 1.35}, {-5.6, 7.5}, Kit::DeckCm, Kit::IntermediateCourtCm},
+        {true, 27.2, 29.8, {-5.6, 7.5}, {-5.4, 7.5}, Kit::IntermediateCourtCm, Kit::IntermediateCourtCm},
+        {true, 29.8, 33.75, {-5.4, 7.5}, {-5.1, 7.5}, Kit::IntermediateCourtCm, 1220.},
+        {true, 33.75, 39.05, {-5.1, 13.65}, {-4.6, 13.65}, 1220., Kit::UpperCourtCm},
+        {true, 39.05, 39.3, {-4.6, 13.65}, {-4.4, 13.65}, Kit::UpperCourtCm, Kit::UpperCourtCm},
+        {true, 39.3, 51.8, {-4.4, Kit::RampTop}, {-4.4, Kit::RampTop}, Kit::UpperCourtCm, Kit::UpperCourtCm},
+        {false, Kit::RampTop, 19.35, {Kit::RampWest, Kit::RampEast}, {Kit::RampWest, Kit::RampEast}, Kit::UpperCourtCm, 1150.},
+        {false, 19.35, 20., {Kit::RampWest, Kit::RampEast}, {Kit::RampWest, Kit::RampEast}, 1150., 1150.},
+        {false, 20., 24.8, {Kit::RampWest, Kit::RampEast}, {Kit::RampWest, Kit::RampEast}, 1150., 445.},
+        {false, 24.8, 25.5, {Kit::RampWest, Kit::RampEast}, {Kit::RampWest, Kit::RampEast}, 445., 445.},
+        {false, 25.5, Kit::RampFoot, {Kit::RampWest, Kit::RampEast}, {Kit::RampWest, Kit::RampEast}, 445., Kit::DeckCm},
+        {false, Kit::RampFoot, 35.6, {LowInside, 50.0}, {38.85, 50.0}, Kit::DeckCm, Kit::DeckCm}
+    };
+
+    // The western river meets the escarpment. The lower gate instead crosses a
+    // separate ditch that bends around the southern and eastern outer walls.
     Fort.Ravines = {
         {false, {{-23.f, 16.3f, 17.4f, 0.f}, {-19.f, 13.2f, 19.65f, 2.4f},
-            {-15.f, 11.80f, 19.80f, 5.10f}, {-11.f, 11.05f, 19.45f, 5.45f},
-            {-7.f, 10.64f, 18.90f, 5.5f}, {-4.6f, 9.02f, 18.65f, 5.45f},
-            {-3.35f, 8.34f, BridgeEnd - .36f, 5.48f}, {-1.85f, Kit::BridgeStart, BridgeEnd - .36f, 5.48f},
-            {1.85f, Kit::BridgeStart, BridgeEnd - .36f, 5.48f}, {3.35f, 8.38f, BridgeEnd - .36f, 5.48f},
-            {5.4f, 9.52f, 19.10f, 5.20f},
-            {8.5f, 10.55f, 19.60f, 5.15f}, {12.7f, 12.0f, 21.80f, 4.85f},
-            {16.9f, 14.4f, 22.70f, 4.0f}, {22.f, 19.5f, 23.3f, 1.0f}, {26.f, 23.f, 24.f, 0.f}}},
+            {-15.f, 11.80f, 19.80f, 5.6f}, {-11.f, 11.05f, 19.45f, 6.5f},
+            {-7.f, 10.64f, 24.9f, 6.6f}, {-4.6f, 9.02f, 23.45f, 6.65f},
+            {-3.35f, 8.34f, BridgeEnd - .36f, 6.65f}, {-1.85f, Kit::BridgeStart, BridgeEnd - .36f, 6.65f},
+            {1.85f, Kit::BridgeStart, BridgeEnd - .36f, 6.65f}, {3.35f, 8.38f, BridgeEnd - .36f, 6.65f},
+            {5.4f, 9.52f, 25.4f, 6.65f},
+            {8.5f, 10.55f, 26.0f, 6.6f}, {12.7f, 12.0f, 26.5f, 6.25f},
+            {16.9f, 14.4f, 25.7f, 5.45f}, {22.f, 19.5f, 24.3f, 1.0f}, {26.f, 23.f, 24.f, 0.f}}},
         {true, {{15.f, -14.5f, -11.5f, 0.f}, {19.f, -16.2f, -9.4f, 3.8f},
             {24.f, -15.8f, -7.95f, 5.f}, {29.f, -14.3f, -7.5f, 4.6f},
             {34.f, -15.6f, -7.35f, 4.8f}, {40.f, -14.9f, -6.8f, 4.7f}, {46.f, -14.8f, -6.95f, 4.9f},
-            {51.f, -15.2f, -6.9f, 4.1f}, {56.f, -13.75f, -7.6f, 2.1f}, {60.f, -11.4f, -9.f, 0.f}}}
+            {51.f, -15.2f, -6.9f, 4.1f}, {56.f, -13.75f, -7.6f, 2.1f}, {60.f, -11.4f, -9.f, 0.f}}},
+        {false, {{18.5f, 33.2f, 37.5f, 0.f}, {22.0f, 32.3f, 36.3f, 3.5f},
+            {26.5f, 32.2f, 36.7f, 5.4f}, {28.9f, LowerBridgeStart + .02f, LowerBridgeEnd - .08f, 5.15f},
+            {32.1f, LowerBridgeStart + .02f, LowerBridgeEnd - .08f, 5.15f},
+            {34.4f, 32.6f, 36.65f, 5.4f}, {37.3f, 33.55f, 37.85f, 5.15f},
+            {41.0f, 35.1f, 40.1f, 4.0f}, {44.3f, 38.f, 41.f, 0.f}}},
+        {true, {{34.1f, 37.f, 41.5f, 0.f}, {38.f, 37.2f, 43.1f, 5.0f},
+            {43.f, 37.75f, 42.8f, 5.45f}, {50.f, 38.3f, 43.8f, 5.8f},
+            {55.f, 37.0f, 43.6f, 5.2f}, {60.f, 39.f, 42.0f, 0.f}}},
+        {false, {{12.f, 54.2f, 58.2f, 0.f}, {17.f, 54.7f, 59.4f, 4.1f},
+            {22.f, 54.6f, 59.6f, 5.25f}, {28.f, 55.0f, 60.1f, 5.0f},
+            {34.f, 55.1f, 60.5f, 5.7f}, {39.f, 54.5f, 59.6f, 5.15f},
+            {43.7f, 55.f, 58.f, 0.f}}}
     };
     BlockRavines(Layout, Fort);
     return Layout;
@@ -663,6 +930,12 @@ const FMergonLayout* RegimentMergon::FindLayout(FGuid Id)
             Barrier(Structure::CampPalisade, 26.f, 49.f, 72.f, 52.f)}, {}, LegionCamp, EMergonLandmark::Camp}},
     };
     return Layouts.Find(Id);
+}
+
+const FMergonFortress* RegimentMergon::FindFortress(FGuid Id)
+{
+    const auto* Layout = FindLayout(Id);
+    return Layout && Layout->Fortress ? &*Layout->Fortress : nullptr;
 }
 
 void RegimentMergon::AppendTerrain(FGuid Id, std::vector<battle::Obstacle>& Areas, bool bBlockingOnly)

@@ -16,6 +16,7 @@ THIRD_PARTY_INCLUDES_END
 
 enum class ERegimentPlayerOrder : uint8;
 struct FRegimentOrderPresentation;
+struct FMergonFortress;
 
 namespace RegimentOfficerOrders
 {
@@ -116,7 +117,7 @@ struct FEnemyOrderPick
 };
 std::optional<FEnemyOrderPick> PointedEnemyRay(const battle::World&, const FVector& OriginMetres,
     const FVector& Direction, const TOptional<FVector>& GroundMetres, bool bFleeingOnly = false,
-    bool bDetachedScreen = false);
+    bool bDetachedScreen = false, const FMergonFortress* Fortress = nullptr);
 battle::UnitId PersonalTarget(const battle::World& World, float AimYaw, bool bDragonBreathOnly = false, bool bReadyOnly = false);
 bool SeesEnemyAhead(const battle::World& World, const battle::UnitState& Officer, battle::Vec3 Forward);
 }

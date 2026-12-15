@@ -440,6 +440,7 @@ struct FBoardVisual
     FFortressGateVisual Gatehouse;
     FFortressGateVisual OuterGatehouse;
     FFortressGateVisual OpenGatehouse;
+    FFortressGateVisual OpenLowerGatehouse;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> FortressWalls;
     TArray<int32> FortressWallInstances;
     TArray<FTransform> FortressIntactWalls;
@@ -466,7 +467,7 @@ struct FBoardVisual
             Tower->DestroyComponent();
         OpenFortressTower.Reset();
         HiddenCanopy.Reset();
-        for (auto* Visual : {&Gatehouse, &OuterGatehouse, &OpenGatehouse})
+        for (auto* Visual : {&Gatehouse, &OuterGatehouse, &OpenGatehouse, &OpenLowerGatehouse})
         {
             if (auto* Gate = Visual->Component.Get())
                 Gate->DestroyComponent();
@@ -3902,6 +3903,7 @@ struct FRegimentMarchBoard::FScene
         AddGate(Layout.FortressGatehouse, Layout.FortressGateSegment, Visual.Gatehouse);
         AddGate(Layout.FortressOuterGatehouse, Layout.FortressOuterGateSegment, Visual.OuterGatehouse);
         AddGate(Layout.OpenFortressGatehouse, INDEX_NONE, Visual.OpenGatehouse, true);
+        AddGate(Layout.OpenLowerGatehouse, INDEX_NONE, Visual.OpenLowerGatehouse, true);
     }
 
     void SetFortressTowerCanopy(const battle::World* World, battle::UnitId OverviewMage)
@@ -4605,6 +4607,7 @@ struct FRegimentMarchBoard::FScene
             if (MergonFortress)
             {
                 auto Ground = MergonFortress->BuildGround(HalfExtent);
+                auto River = MergonFortress->BuildRiver(Ground);
                 PlacePaintedTerrain(&Ground);
                 PlantMeadow(&Ground);
                 FBoardSurfaceMaterials Paint;
@@ -4635,6 +4638,15 @@ struct FRegimentMarchBoard::FScene
                 constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
                 AddSurface(*Root, Terrain, MoveTemp(Ground), GroundMaterials, false, {}, Paint.Ground);
+                constexpr B WetMaterials[] = {B::DeepWater};
+                AddSurface(*Root, Terrain, MoveTemp(River), WetMaterials);
+                constexpr B StoneMaterials[] = {B::WallStone};
+                auto* Paving = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving"));
+                auto* Ashlar = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortAshlar.M_FortAshlar"));
+                AddSurface(*Root, Terrain, MergonFortress->BuildPaving(), StoneMaterials, false, {}, Paving);
+                AddSurface(*Root, Terrain, MergonFortress->BuildMasonry(), StoneMaterials, false, {}, Ashlar);
                 return;
             }
             if (Choice == T::SinenaBridge)
@@ -4825,11 +4837,14 @@ struct FRegimentMarchBoard::FScene
         }
 
         const auto Hill = battle::MarchHill(ActiveTerrain, ActiveField);
+        const auto* Fortress = ActiveMergonLayout && ActiveMergonLayout->Fortress ? &*ActiveMergonLayout->Fortress : nullptr;
         const std::span<const battle::Obstacle> Earthworks(PalaepaphosEarthworks.GetData(),
             size_t(PalaepaphosEarthworks.Num()));
         const auto SurfacePoint = [&](const FVector& World)
         {
             const FVector Local = World - BoardOrigin;
+            if (Fortress)
+                return FVector(Local.X, Local.Y, 66. + Fortress->WalkingHeightCm({Local.X, Local.Y}));
             const auto Meters = battle::Vec3{float(Local.X / Cm), float(Local.Y / Cm), 0.f};
             const double Relief = Earthworks.empty() ? 0.0
                 : RegimentPalaepaphosReliefCm(Earthworks, FVector2D(Local.X, Local.Y));
