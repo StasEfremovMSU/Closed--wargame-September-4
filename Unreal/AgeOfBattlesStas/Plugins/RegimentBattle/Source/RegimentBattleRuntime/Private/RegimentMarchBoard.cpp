@@ -6059,8 +6059,11 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
         const auto Core = bDetailedCore ? BuildRegimentGroundMesh(Hill ? &*Hill : nullptr,
             HalfExtent.X, HalfExtent.Y, Areas, false, Terrain == T::Narva) : UE::Geometry::FDynamicMesh3{};
         const auto Surroundings = MakeSurroundingLandscape(Terrain, HalfExtent, bDetailedCore ? &Core : nullptr, Areas);
-        if (!TestTrue(TEXT("The surroundings contain a bounded exterior mesh"),
-            Surroundings.Ground.TriangleCount() > 0 && Surroundings.Ground.TriangleCount() <= 10000))
+        constexpr int32 TriangleLimit = 10000;
+        const int32 Triangles = Surroundings.Ground.TriangleCount();
+        if (!TestTrue(FString::Printf(TEXT("%s (terrain %d, %d x %d m) exterior has %d triangles, expected 1 to %d"),
+            RegimentMissionPresets::TerrainKey(Terrain), int32(Terrain), int32(Field.width_m), int32(Field.height_m),
+            Triangles, TriangleLimit), Triangles > 0 && Triangles <= TriangleLimit))
             return false;
         const auto Bounds = Surroundings.Ground.GetBounds();
         TestTrue(TEXT("Visible countryside extends beyond each side"),
