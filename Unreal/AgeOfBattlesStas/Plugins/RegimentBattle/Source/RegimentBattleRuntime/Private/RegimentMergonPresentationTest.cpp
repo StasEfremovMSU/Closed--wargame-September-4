@@ -295,7 +295,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                         Bounds.Min.Z < -540. && Bounds.Max.Z > 80.;
                 }));
         }
-        for (const auto* Surface : Masonry)
+        for (auto* Surface : Masonry)
         {
             const auto* Material = Surface->GetMaterial(0);
             if (!Material || Material->GetFName() != TEXT("M_FortAshlar"))
