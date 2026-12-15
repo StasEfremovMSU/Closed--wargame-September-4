@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "battle/Simulation.h"
 #include "battle/PersonalContribution.h"
 #include "battle/Combat.h"
@@ -121,6 +122,8 @@ void AdvancePegasusFlight(World &world) {
             unit.pose.position.z = height;
             unit.slot.position.z = height;
         }
+        if (controlled_dragon && previous > 0.f && height == 0.f)
+            RecordHeroLanding(world, lead);
     }
 }
 
@@ -760,6 +763,7 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     ExpireTimeReturns(w);
     UpdateAutomaticMagic(w, requested_casts);
     AdvanceFortressGateCapture(w);
+    AdvanceHeroism(w);
     ++w.tick;
     UpdateOfficerOrders(w);
     if (auto *unit = FindUnit(w, w.controlled); unit && unit->personal_combat != PersonalCombatState{} &&

@@ -138,7 +138,13 @@ enum class EventKind : uint8_t {
     OfficerOrder,
     StandardDropped,
     StandardCaptured,
-    StandardRecovered
+    StandardRecovered,
+    HeroicDeed
+};
+enum class HeroicDeed : uint8_t {
+    None, OfficerDefeated, DuelWon, FirstOnWall, StandardHeld, CommanderSaved, Rallied, StandardCaptured,
+    ShieldLine, MountedCharge, PikeAndShot, CounterStrike, VolleyAdvance, ReserveCommitted,
+    TrollBlow, DragonLanding, OrcCharge, SoulHarvest
 };
 enum class OfficerOrderAction : uint8_t {
     None, FollowMe, HoldFormation, Advance, CloseRanks, RallyToStandard, Volley, StandFast, Count
@@ -175,6 +181,7 @@ struct BattleEvent {
     PersonalCombatResult personal_result{};
     PersonalCombatSide personal_side{};
     OfficerOrderAction officer_order{};
+    HeroicDeed deed{};
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {

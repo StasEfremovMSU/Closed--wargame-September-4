@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "RegimentDiscipline.h"
 #include "RegimentStandardRules.h"
 #include "MagicRules.h"
@@ -690,6 +691,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
             regiment.calm_counter - staff.calm_ticks >= leadership_delay &&
             ((world.officers.empty() && !world.command_state) ||
              DisciplineTest(world, regiment, staff.leadership, 0x52414c4cull))) {
+            RecordHeroRally(world, regiment);
             regiment.panic = false;
             command::WakeCommandForPanicChange(world, regiment.id);
             regiment.calm_counter = 0;

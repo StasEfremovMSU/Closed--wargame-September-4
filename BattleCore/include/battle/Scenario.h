@@ -33,6 +33,9 @@ constexpr bool UsesGunpowder(RangedWeapon weapon) {
     return weapon == RangedWeapon::Gunpowder || weapon == RangedWeapon::Musket;
 }
 enum class BattlePlatform : uint8_t { None, IndianElephant, AfricanElephant, ScythedChariot, Catapult, Ballista, FieldGun };
+enum class HeroEra : uint8_t {
+    None, Ancient, HighMedieval, LateMedieval, Renaissance, Sengoku, NorthernWar, Napoleonic, Magic
+};
 enum class MonsterKind : uint8_t { None, Troll, SiegeLizard, Dragon };
 enum class FieldGunClass : uint8_t { Heavy, Light };
 constexpr bool IsSiegeEngine(BattlePlatform platform) {
@@ -79,6 +82,7 @@ struct UnitSpec {
     bool time_skiff{};
     uint8_t dragon_body_wound_limit{}; // Zero means ordinary health without a dragon wound table.
     MonsterKind monster_kind{};
+    bool orc_chief{}, orc{}, pikeman{};
 };
 constexpr MonsterKind EffectiveMonsterKind(const UnitSpec &unit) {
     // Scenarios saved before monster kinds identified dragons through their wound table.
@@ -168,6 +172,7 @@ struct Rules {
     bool automatic_magic{};
     std::optional<int32_t> manual_power_ring_team;
     std::optional<int32_t> stationary_death_ring_team;
+    HeroEra hero_era{};
 };
 struct ScenarioObjective {
     bool operator==(const ScenarioObjective &) const = default;

@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "battle/Combat.h"
 #include "battle/MagicCircle.h"
 #include "MagicRules.h"
@@ -559,7 +560,10 @@ float MeleeDamage(const World &world, const UnitState &attacker, const UnitState
     if (pursuit)
         return defender.health;
     const float magic_power = 1.f + .10f * float(MagicMeleePower(world, attacker.regiment,attacker.id));
-    float attack = weapon.damage * AttackStrength(FindRegiment(world, attacker.regiment)) * magic_power;
+    const auto *attacking = FindRegiment(world, attacker.regiment);
+    float attack = weapon.damage * AttackStrength(attacking) * magic_power;
+    if (attacking && !attacking->panic && attacking->hero.push_until > world.tick)
+        attack *= 1.15f;
     float guard = defender.armour;
     const auto *regiment = FindRegiment(world, defender.regiment);
     // Once the charge is spent, grounded melee infantry can contest the rider's reach.
@@ -2703,10 +2707,23 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         const bool pursuit = tactics && !projectile && regiment &&
                              regiment->pursuit_target == target->regiment &&
                              IsFormationFrontRank(*regiment, u);
+        // A possessed rider can gallop independently of the formation's run-up.
+        // Measure the actual stride toward this victim, after collision constraints.
+        float personal_pace = 0.f;
+        if (w.scenario.rules.hero_era == HeroEra::HighMedieval && tactics && contact && !projectile &&
+            !pursuit && regiment && !regiment->panic && u.id == w.controlled && IsHorseCavalry(u) &&
+            w.tick >= regiment->hero.ready_tick && CavalryImpactGrounded(w, u, *target) &&
+            !TerrainForbidsCharge(u.pose.position, target->pose.position, w.scenario.obstacles, false)) {
+            const auto delta = Ground(target->pose.position - u.pose.position);
+            const auto gap = Length(delta);
+            if (gap > .01f)
+                personal_pace = std::clamp(contact->ForwardMovement(u, delta * (1.f / gap)) / .25f, 0.f, 1.45f);
+        }
         const bool charge_ready = tactics && !projectile && regiment && !pursuit &&
                                   ChargeReady(w, *regiment, u, *target);
-        const float charge_pace = charge_ready ? MountedChargePace(contact, *regiment, u) : 0.f;
-        const bool charge = charge_ready && charge_pace >= .25f;
+        const float charge_pace = personal_pace >= .8f ? personal_pace :
+            charge_ready ? MountedChargePace(contact, *regiment, u) : 0.f;
+        const bool charge = charge_pace >= .25f;
         if (contact && w.scenario.rules.sustained_melee && !projectile && !pursuit && !charge &&
             regiment && regiment->units.size() > 1 && u.control == ControlMode::FormationControlled &&
             u.platform == BattlePlatform::None && u.troop != UnitTroop::Mounted &&
@@ -3157,6 +3174,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             attack.personal_side = intent.side;
             attack.personal_aim_yaw = intent.aim_yaw;
             attack.personal_power = PersonalStrikePower(w, *u, intent.result);
+            RecordHeroLaunch(w, attack, *u, false);
             w.events.push_back(e);
             continue;
         }
@@ -3218,6 +3236,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 ProjectileRange(w, *u, e.aim_point ? *e.aim_point : t->pose.position);
         auto &attack = w.attacks.emplace_back(PendingAttack{e.id, e.source, e.target, e.due_tick,
             e.amount, e.hit, range, e.projectile, charge, pursuit, {}, {}});
+        if (w.scenario.rules.hero_era != HeroEra::None)
+            RecordHeroLaunch(w, attack, *u, e.projectile && VolleyRelease(w, FindRegiment(w, u->regiment), *u));
         if (structure_fire || tower_fire) {
             const auto delta = *e.aim_point - u->pose.position;
             u->pose.yaw = std::atan2(delta.y, delta.x);
@@ -3326,6 +3346,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
     std::map<UnitId, ArmorExchange> fire_armor;
     struct HeavyStagger { UnitId target, source; EventId cause; };
     std::vector<HeavyStagger> heavy_staggers;
+    std::vector<PendingAttack> personal_hits;
     const auto note_armor = [&](const UnitState &armored, const UnitState &opponent, EventId cause) {
         if (MagicModifiers(w, armored.regiment, armored.id).flags & 256)
             fire_armor.try_emplace(opponent.id, ArmorExchange{armored.id, cause});
@@ -3662,6 +3683,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 if (perfect_until) {
                     t->personal_combat.counter_target = s->id;
                     t->personal_combat.counter_until = w.tick + 1 + PersonalCounterTicks;
+                    if (w.scenario.rules.hero_era == HeroEra::Sengoku)
+                        t->perfect_reply_until = perfect ? t->personal_combat.counter_until : 0;
                     t->personal_combat.perfect_parry_until = 0;
                 }
                 t->parry_until = 0;
@@ -3687,6 +3710,9 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             const bool dragon_breath = a.projectile && IsDragonBreath(*s);
             float amount = dragon_breath ? std::max(0.f, a.damage - t->armour) : a.damage;
             AttackAspect aspect = AttackAspect::Front;
+            if (!tactics && !a.projectile)
+                if (const auto *r = FindRegiment(w, s->regiment); r && !r->panic && r->hero.push_until > w.tick)
+                    amount *= 1.15f;
             std::string reason = "attack resolved";
             if (tactics || (contact && !a.projectile))
                 aspect = aspects.Classify(*s, *t);
@@ -3741,6 +3767,10 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             } else {
                 const auto direct_victim = record_hit(a, *t, amount, std::move(reason), aspect,
                                                       dragon_breath || (tactics && a.projectile), true);
+                if (a.player_launched && direct_victim == a.target && w.events.back().amount > 0.f) {
+                    personal_hits.push_back(a);
+                    personal_hits.back().charge = charge;
+                }
                 if (personal && !direct_victim) {
                     Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "personal strike deflected", a.id, aspect);
                     w.events.back().personal_result = a.personal_result;
@@ -3773,6 +3803,13 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             if (r && !tactics)
                 close_ranks.insert(r->id);
         }
+    }
+    // Resolve only direct hits after simultaneous casualties, so an officer who fell
+    // on this same tick cannot be rescued. Use the actual killing blow's ID.
+    for (const auto &hit : personal_hits) {
+        const auto &result = damage.find(hit.target.value)->second;
+        if (const auto *actor = FindUnit(w, hit.source))
+            RecordHeroHit(w, hit, *actor, result.cause == hit.id && result.source == hit.source, hit.charge);
     }
     for (const auto &stagger : heavy_staggers) {
         auto *victim = FindUnit(w, stagger.target);
@@ -3877,6 +3914,7 @@ void UpdateMorale(World &w) {
         else
             r.calm_counter = 0;
         if (r.calm_counter >= effects.calm_ticks) {
+            RecordHeroRally(w, r);
             r.panic = false;
             command::WakeCommandForPanicChange(w, r.id);
             r.calm_counter = 0;

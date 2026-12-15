@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "battle/Formation.h"
 #include "battle/Combat.h"
 #include "MagicRules.h"
@@ -1171,6 +1172,8 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderT
         }
     }
     speed *= MagicMovementMultiplier(w, r.id);
+    if (!r.panic && r.hero.march_until > w.tick)
+        speed *= 1.2f;
     if (!w.scenario.rules.regiment_tactics)
         return speed;
     return speed * (1.f - .35f * r.fatigue) * (r.disordered ? .70f : 1.f);
@@ -2662,7 +2665,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                     else
                         r.march_lane.reset();
                 }
+                const auto before_step = r.pose.position;
                 r.pose = next;
+                if (w.scenario.rules.hero_era != HeroEra::None)
+                    RecordHeroMovement(w, r, before_step);
                 const bool arrived = Distance(next.position, target.position) < .001f &&
                     std::abs(Angle(next.yaw - target.yaw)) < .001f;
                 if (r.retreat_waypoint) {

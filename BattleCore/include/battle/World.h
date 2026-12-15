@@ -58,6 +58,9 @@ struct UnitState : UnitSpec {
     Tick time_skiff_climb_until{};
     bool fortress_descending{};
     DragonWounds dragon_wounds{};
+    UnitId melee_threat{};
+    Tick melee_threat_until{}, perfect_reply_until{};
+    bool officer_defeat_counted{};
 };
 inline constexpr float DragonGroundSpeedScale(const UnitState &unit) {
     return 1.f - .5f * unit.dragon_wounds.forelegs;
@@ -107,6 +110,14 @@ struct OfficerOrderState {
     bool started_follow{};
     std::array<Tick, OfficerOrderCount> ready_ticks{};
     bool operator==(const OfficerOrderState &) const = default;
+};
+struct HeroSupport {
+    bool operator==(const HeroSupport &) const = default;
+    Tick push_until{}, march_until{}, ready_tick{}, volley_until{}, holding_since{};
+    UnitId volley_leader{}, holder{}, fallen_bearer{};
+    Vec3 fall_point{};
+    Tick hold_until{};
+    bool reserve_used{};
 };
 struct RegimentState : RegimentSpec {
     std::vector<UnitId> units;
@@ -165,6 +176,7 @@ struct RegimentState : RegimentSpec {
     FlightAltitude flight_altitude{};
     bool manual_flight_control{};
     OfficerOrderState officer_order{};
+    HeroSupport hero{};
 };
 struct SmokeCloud {
     Vec3 center{};
@@ -194,6 +206,7 @@ struct PendingAttack {
     PersonalCombatSide personal_side{};
     float personal_aim_yaw{};
     float personal_power{1.f};
+    bool player_launched{};
 };
 struct SiegeSegmentState {
     unsigned remaining_hits{};
@@ -306,6 +319,7 @@ struct World {
     std::vector<MagicCastState> magic_casts;
     std::vector<MagicEffectState> magic_effects;
     std::vector<RegimentStandardState> regiment_standards;
+    std::vector<Vec3> claimed_wall_bays; // Stable centres, including auxiliary Daykan decks.
 };
 struct WorldStats {
     uint64_t living_units{}, dead_units{}, regiment_count{}, rank_and_file_count{},

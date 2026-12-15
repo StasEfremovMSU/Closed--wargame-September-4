@@ -792,3 +792,23 @@ TEST_CASE("control.personal_combat_replay_preserves_intent_and_rejects_malformed
     test::Write(path, json.dump());
     CHECK_FALSE(io::LoadReplay(path));
 }
+
+TEST_CASE("heroism.sengoku_only_a_landed_reply_after_a_perfect_parry_restores_cohesion") {
+    for (Tick offset : {1u, 3u}) {
+        auto scenario = OfficerDuel();
+        scenario.rules.hero_era = HeroEra::Sengoku;
+        Duel duel(scenario);
+        duel.Unit(Opponent).ready_tick = duel.world.tick;
+        duel.Send();
+        REQUIRE_FALSE(duel.world.attacks.empty());
+        auto due = duel.world.attacks.front().due_tick;
+        duel.To(due - offset);
+        duel.Send({Action(PersonalCombatAction::Parry)});
+        duel.To(due);
+        REQUIRE(duel.Status().counter_target);
+        duel.world.regiments.front().cohesion = .5f;
+        duel.Send({Action(PersonalCombatAction::BeginStrike), Action(PersonalCombatAction::ReleaseStrike)});
+        REQUIRE(duel.Event(EventKind::Hit, PersonalCombatResult::CounterStrike));
+        CHECK((duel.world.regiments.front().cohesion > .5f) == (offset == 1));
+    }
+}

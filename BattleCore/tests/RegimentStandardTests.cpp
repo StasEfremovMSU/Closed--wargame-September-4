@@ -433,3 +433,50 @@ TEST_CASE("standards.no_loss_preserves_the_existing_state_hash") {
     // Recorded against the unchanged BattleCore at 7c53bc5.
     CHECK(StateHash(world) == 5512599880172727524ull);
 }
+
+TEST_CASE("heroism.hold_requires_continuous_presence_at_a_friendly_loss") {
+    for (unsigned interruption : {0u, 1u, 2u, 3u, 4u}) {
+        auto scenario = StandardScenario(false);
+        scenario.rules.hero_era = HeroEra::Ancient;
+        StandardBattle battle(scenario);
+        battle.move(Captain, battle.fall_point);
+        battle.kill(Bearer);
+        battle.regiment().cohesion = .5f;
+        battle.to(30);
+        REQUIRE_FALSE(battle.event(EventKind::HeroicDeed));
+        if (interruption == 1)
+            battle.move(Captain, battle.fall_point + Vec3{5.f, 0.f, 0.f});
+        if (interruption == 2) {
+            REQUIRE(AcquireControl(battle.world, Rescuer) == Status::Ok);
+            REQUIRE(AcquireControl(battle.world, Captain) == Status::Ok);
+        }
+        if (interruption == 3)
+            battle.regiment().panic = true;
+        if (interruption == 4)
+            battle.kill(Captain);
+        battle.step();
+        if (interruption == 1)
+            battle.move(Captain, battle.fall_point);
+        battle.to(61);
+        CHECK((battle.regiment().cohesion > .5f) == !interruption);
+        if (!interruption) {
+            REQUIRE(battle.event(EventKind::HeroicDeed));
+            CHECK(battle.event(EventKind::HeroicDeed)->deed == HeroicDeed::StandardHeld);
+        }
+    }
+}
+
+TEST_CASE("heroism.manual_trophy_echo_does_not_run_discipline_twice") {
+    auto scenario = StandardScenario();
+    scenario.rules.hero_era = HeroEra::HighMedieval;
+    StandardBattle battle(scenario);
+    REQUIRE(AcquireControl(battle.world, Enemy) == Status::Ok);
+    battle.move(Enemy, battle.fall_point);
+    battle.kill(Bearer);
+    battle.to(7);
+    battle.pickup(Enemy);
+    REQUIRE(battle.event(Captured));
+    REQUIRE(battle.event(EventKind::HeroicDeed));
+    CHECK(battle.event(EventKind::HeroicDeed)->deed == HeroicDeed::StandardCaptured);
+    CHECK(std::ranges::count(battle.world.events, Captured, &BattleEvent::kind) == 1);
+}

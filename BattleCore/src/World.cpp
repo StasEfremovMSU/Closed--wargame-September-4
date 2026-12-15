@@ -28,6 +28,8 @@ Result<Scenario> ValidateScenario(Scenario s) {
     auto bad = [&](std::string message) {
         return Result<Scenario>{Status::InvalidInput, {}, {{"scenario", 0, std::move(message)}}};
     };
+    if (s.rules.hero_era > HeroEra::Magic)
+        return bad("invalid hero era");
     if (s.schema_version != 1)
         return bad("unsupported scenario version");
     if (s.rules.magic_cycle_seconds == 0 || s.rules.magic_cycle_seconds > 3600)

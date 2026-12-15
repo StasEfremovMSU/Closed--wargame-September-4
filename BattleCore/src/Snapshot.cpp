@@ -1,5 +1,6 @@
 #include "battle/Snapshot.h"
 #include "PersonalCombatRules.h"
+#include "Heroism.h"
 #include "OfficerOrderRules.h"
 #include "RegimentStandardRules.h"
 #include "battle/Control.h"
@@ -580,6 +581,8 @@ Result<World> Restore(const Snapshot &s) {
             return bad("invalid pending order");
     if (w.scenario.command_setup.has_value() != w.command_state.has_value())
         return bad("command runtime is missing or has no scenario setup");
+    if (!ValidHeroism(w) || (s.schema_version == 2 && w.scenario.rules.hero_era != HeroEra::None))
+        return bad("invalid heroism state");
     if (!ValidRegimentStandards(w))
         return bad("invalid regimental standard state");
     if (w.command_state) {
@@ -803,6 +806,12 @@ struct Hash {
             text("dragon wound limit");
             n(u.dragon_body_wound_limit);
         }
+        if (u.orc || u.orc_chief || u.pikeman) {
+            text("hero troop roles");
+            n(u.orc);
+            n(u.orc_chief);
+            n(u.pikeman);
+        }
         if (u.monster_kind != MonsterKind::None) {
             text("monster kind");
             n(uint8_t(u.monster_kind));
@@ -826,6 +835,16 @@ uint64_t StateHash(const World &w) {
     h.n(uint64_t(w.winner_team));
     h.n(w.controlled.value);
     const auto &rules = w.scenario.rules;
+    if (rules.hero_era != HeroEra::None) {
+        h.text("hero era");
+        h.n(uint8_t(rules.hero_era));
+    }
+    if (!w.claimed_wall_bays.empty()) {
+        h.text("claimed wall bays");
+        h.n(w.claimed_wall_bays.size());
+        for (const auto point : w.claimed_wall_bays)
+            h.vec(point);
+    }
     const auto hash_regiment_profile = [&](const RegimentSpec &r) {
         if (r.loose_skirmish)
             h.text("loose skirmish");
@@ -887,6 +906,16 @@ uint64_t StateHash(const World &w) {
         if (u.time_skiff_climb_until) {
             h.text("skiff climb");
             h.n(u.time_skiff_climb_until);
+        }
+        if (u.perfect_reply_until) {
+            h.text("perfect reply");
+            h.n(u.perfect_reply_until);
+        }
+        if (u.melee_threat || u.melee_threat_until || u.officer_defeat_counted) {
+            h.text("hero contact");
+            h.n(u.melee_threat.value);
+            h.n(u.melee_threat_until);
+            h.n(u.officer_defeat_counted);
         }
         if (u.dragon_wounds != DragonWounds{}) {
             h.text("dragon wounds");
@@ -1029,6 +1058,20 @@ uint64_t StateHash(const World &w) {
         h.n(r.order.has_value());
         if (r.order)
             h.order(*r.order);
+        if (const auto &hero = r.hero; hero != HeroSupport{}) {
+            h.text("hero support");
+            h.n(hero.push_until);
+            h.n(hero.march_until);
+            h.n(hero.ready_tick);
+            h.n(hero.volley_until);
+            h.n(hero.holding_since);
+            h.n(hero.volley_leader.value);
+            h.n(hero.holder.value);
+            h.n(hero.fallen_bearer.value);
+            h.vec(hero.fall_point);
+            h.n(hero.hold_until);
+            h.n(hero.reserve_used);
+        }
         if (const auto &state = r.officer_order; state != OfficerOrderState{}) {
             h.text("officer order");
             h.n(uint8_t(state.action));
@@ -1231,6 +1274,8 @@ uint64_t StateHash(const World &w) {
             h.text("ballista bolt at siege tower");
             h.n(a.siege_tower);
         }
+        if (a.player_launched)
+            h.text("player launched");
         if (a.personal_result != PersonalCombatResult::None) {
             h.text("officer personal strike");
             h.n(uint8_t(a.personal_result));

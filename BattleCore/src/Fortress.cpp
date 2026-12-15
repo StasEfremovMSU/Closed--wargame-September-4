@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "Fortress.h"
 #include "FortressBodies.h"
 #include "LocalMelee.h"
@@ -1782,6 +1783,8 @@ void MoveCourtyardFile(World &world, FortressBodies &bodies, UnitState &unit, De
         next = best;
     }
     bodies.Move(unit, next);
+    if (goal.climbing && next == goal.point && next.z > from.z)
+        RecordWallAscent(world, unit);
 }
 
 void AdvanceDaykanWallGuards(World &world, const RegimentState &post, FortressBodies &bodies,

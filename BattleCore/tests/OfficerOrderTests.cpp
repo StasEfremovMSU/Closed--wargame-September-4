@@ -608,3 +608,54 @@ TEST_CASE("officer_orders.rejects_malformed_command_and_inconsistent_snapshot") 
     snapshot.state.regiments.front().officer_order.active_until += 50;
     CHECK_FALSE(Restore(snapshot));
 }
+
+TEST_CASE("heroism.northern_advance_needs_a_released_volley_and_movement") {
+    for (bool fired : {false, true}) {
+        auto scenario = OrderScenario(false, true);
+        scenario.rules.hero_era = HeroEra::NorthernWar;
+        scenario.rules.linear_infantry = true;
+        scenario.rules.ranged_cohorts = 8;
+        for (auto &unit : std::span(scenario.units).subspan(3, 3))
+            unit.kneeling_fire = true;
+        scenario.regiments.front().formation.columns = 9;
+        for (auto &unit : std::span(scenario.units).subspan(3, 3))
+            unit.ranged_weapon = RangedWeapon::Musket;
+        OrderBattle battle(scenario);
+        if (fired) {
+            auto post = battle.Unit(Officer).pose;
+            post.position.x -= 2.f;
+            REQUIRE(SetExternalPose(battle.world, Officer, post, battle.world.tick) == Status::Ok);
+            battle.Send({Voice(Volley)});
+            REQUIRE(battle.Event(OfficerOrderEvent));
+            battle.To(13);
+            REQUIRE(battle.Event(EventKind::AttackLaunched));
+        }
+        auto start = battle.Regiment().pose.position;
+        battle.Send({Voice(Advance)});
+        REQUIRE(battle.Event(OfficerOrderEvent));
+        for (unsigned i = 0; i < 10 && !battle.Event(EventKind::HeroicDeed); ++i)
+            battle.Send();
+        CHECK(Distance(start, battle.Regiment().pose.position) > 0.f);
+        CHECK((battle.Regiment().hero.march_until > battle.world.tick) == fired);
+        if (fired) {
+            REQUIRE(battle.Event(EventKind::HeroicDeed));
+            CHECK(battle.Event(EventKind::HeroicDeed)->deed == HeroicDeed::VolleyAdvance);
+        }
+    }
+}
+
+TEST_CASE("heroism.only_recovered_flight_earns_rally") {
+    for (bool routed : {false, true}) {
+        auto scenario = OrderScenario();
+        scenario.rules.hero_era = HeroEra::Ancient;
+        scenario.rules.calm_ticks = 4;
+        OrderBattle battle(scenario);
+        battle.Regiment().panic = routed;
+        battle.Send({Voice(RallyToStandard)});
+        REQUIRE(battle.Event(OfficerOrderEvent));
+        for (int i = 0; i < 50 && !battle.Event(EventKind::HeroicDeed); ++i)
+            battle.Send();
+        CHECK_FALSE(battle.Regiment().panic);
+        CHECK(bool(battle.Event(EventKind::HeroicDeed)) == routed);
+    }
+}

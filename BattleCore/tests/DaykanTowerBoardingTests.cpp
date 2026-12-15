@@ -16,6 +16,7 @@ TEST_CASE("fortress.Daykan a deployed tower carries infantry from the ground aft
     scenario.siege_segments = MarchFortressSegments(*scenario.fortress);
     scenario.obstacles = MarchObstacles(terrain, field);
     scenario.field_bounds = TerrainFieldBounds{180, 130};
+    scenario.rules.hero_era = HeroEra::LateMedieval;
     scenario.rules.local_melee = true;
     scenario.rules.regiment_tactics = true;
     const auto company = [&](RegimentId id, int team, Vec3 start, unsigned count, unsigned files, bool bowmen) {
@@ -82,4 +83,6 @@ TEST_CASE("fortress.Daykan a deployed tower carries infantry from the ground aft
         }
     }
     CHECK(arrived.size() >= 3);
+    CHECK_FALSE(world.claimed_wall_bays.empty());
+    CHECK(std::ranges::count(world.events, EventKind::HeroicDeed, &BattleEvent::kind) == 0);
 }

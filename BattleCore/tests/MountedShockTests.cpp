@@ -1,5 +1,6 @@
 #include "TestSupport.h"
 #include "battle/Combat.h"
+#include "battle/Control.h"
 #include "doctest.h"
 
 using namespace battle;
@@ -211,4 +212,33 @@ TEST_CASE("combat.mounted_shock_zero_speed_battle_cannot_spend_an_elephant_runup
     CHECK(std::ranges::none_of(world.events, [](const auto &event) {
         return event.kind == EventKind::CavalryImpact;
     }));
+}
+
+TEST_CASE("heroism.possessed_rider_leads_real_regiment_charge") {
+    auto scenario = MountedShockScenario(BattlePlatform::None);
+    scenario.rules.hero_era = HeroEra::HighMedieval;
+    scenario.officers.push_back({{1}, {1}, 2, .9f, .9f, .9f, 18.f});
+    auto made = CreateWorld(scenario, 7);
+    REQUIRE(made);
+    auto &w = made.value;
+    REQUIRE(AcquireControl(w, {1}) == Status::Ok);
+    Order charge;
+    charge.type = OrderType::MeleeAssault;
+    charge.recipient = {1};
+    charge.target_regiment = {2};
+    REQUIRE(SubmitOrder(w, charge) == Status::Ok);
+    REQUIRE(ApplyControlCommand(w, {.kind = CommandKind::MoveControlledUnit, .unit = {1},
+                                    .velocity = {6.f, 0.f, 0.f}}) == Status::Ok);
+    REQUIRE(ApplyControlCommand(w, {.kind = CommandKind::AttackControlledUnit, .unit = {1},
+                                    .target = {7}}) == Status::Ok);
+    for (unsigned i = 0; i < 80; ++i) {
+        REQUIRE(Step(w, {}, {}, FlatNavigationService{}));
+        if (std::ranges::count(w.events, HeroicDeed::MountedCharge, &BattleEvent::deed)) {
+            CHECK(w.regiments.front().hero.push_until > w.tick);
+            return;
+        }
+    }
+    CAPTURE(w.units.front().pose.position.x);
+    CAPTURE(w.regiments.front().charge_runup_m);
+    FAIL("no personal charge despite a mounted approach");
 }

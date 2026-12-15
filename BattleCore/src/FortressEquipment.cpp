@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "battle/FortressEquipment.h"
 
 #include "Fortress.h"
@@ -1240,6 +1241,7 @@ void AdvanceLadderAssault(World &w, SiegeEquipmentState &equipment, FortressBodi
             if (const auto next = ClearLadderLanding(w, bodies, equipment, i, *soldier, *mouth, step)) {
                 bodies.Move(*soldier, *next);
                 if (next->z == top.z) {
+                    RecordWallAscent(w, *soldier);
                     slot = {};
                     mouth->attacker_present = true;
                 }
@@ -2521,8 +2523,10 @@ void AdvanceTowerBoarder(World &w, FortressBodies &bodies, SiegeTowerState &towe
     if (boarder.phase == Phase::Landing) {
         if (const auto next = TowerLandingStep(w, bodies, tower, *unit, landing, climb_step, scale)) {
             bodies.Move(*unit, *next);
-            if (next->z == landing.z)
+            if (next->z == landing.z) {
+                RecordWallAscent(w, *unit);
                 boarder = {};
+            }
         }
         return;
     }
@@ -2898,8 +2902,10 @@ void AdvanceDaykanTower(World &w, FortressBodies &bodies, SiegeTowerState &tower
         } else {
             if (const auto next = TowerLandingStep(w, bodies, tower, *unit, landing, step, scale)) {
                 bodies.Move(*unit, *next);
-                if (next->z == landing.z)
+                if (next->z == landing.z) {
+                    RecordWallAscent(w, *unit);
                     id = {};
+                }
             }
             continue;
         }

@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "battle/Control.h"
 #include "FieldCombat.h"
 #include "MagicRules.h"
@@ -626,6 +627,15 @@ Status ReleaseControl(World &w, UnitId id) {
     u->attack_target = {};
     ClearRegimentFollowing(w, id);
     w.controlled = {};
+    if (w.scenario.rules.hero_era != HeroEra::None)
+        for (auto &r : w.regiments) {
+            if (r.hero.holder == id || r.officer_order.issuer == id)
+                InterruptHeroHold(r);
+            if (r.hero.volley_leader == id) {
+                r.hero.volley_leader = {};
+                r.hero.volley_until = 0;
+            }
+        }
     UpdateOfficerOrders(w);
     Changed(w, id, u->regiment ? "returning to formation" : "returned to group command");
     return Status::Ok;
@@ -778,6 +788,8 @@ Status ApplyControlCommand(World &w, const Command &c) {
         u->attack_target = {};
         u->rear_rank_march = false;
         u->pose.position = *destination;
+        if (ascend)
+            RecordWallAscent(w, *u);
         w.events.push_back({{w.next_event_id++}, w.tick, EventKind::OrderChanged,
             u->id, {}, {}, 0.f, std::string(ascend ? FortressLadderAscended : FortressLadderDescended)});
         return Status::Ok;

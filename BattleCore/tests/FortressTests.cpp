@@ -1758,3 +1758,39 @@ TEST_CASE("fortress.wall deck melee has no directional attack aspect") {
     REQUIRE(FortressDeckMeleePath(world, attacker.pose.position, defender.pose.position));
     CHECK(ClassifyAttackAspect(world, attacker, defender) == AttackAspect::Front);
 }
+
+TEST_CASE("heroism.first_attacking_ascent_is_once_per_bay") {
+    auto scenario = test::Duel(1);
+    auto fort = MarchFortressLayout({}, MarchTerrain::EasternDaykan);
+    fort.defending_team = 1;
+    scenario.fortress = fort;
+    scenario.rules.hero_era = HeroEra::LateMedieval;
+    const auto walls = MarchFortressWalls(fort);
+    scenario.obstacles.assign(walls.begin(), walls.end());
+    scenario.siege_segments = MarchFortressSegments(fort);
+    scenario.units.front().pose = {fort.ladder_feet[1], 0.f};
+    scenario.regiments.front().pose = scenario.units.front().pose;
+    SUBCASE("regimental officer") {}
+    SUBCASE("independent commander inspires the nearest infantry") {
+        auto infantry = scenario.units.front();
+        infantry.id = {3};
+        scenario.units.push_back(infantry);
+        scenario.units.front().regiment = {};
+        scenario.officers.push_back({{1}, {1}, 1});
+    }
+    auto created = CreateWorld(scenario, 18);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    for (bool up : {true, false, true}) {
+        auto dest = FortressLadderDestination(world, {1}, up);
+        REQUIRE(dest);
+        REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::UseFortressLadder, .unit = {1},
+                                            .pose = {*dest, 0.f}}) == Status::Ok);
+    }
+    REQUIRE(std::ranges::count(world.events, HeroicDeed::FirstOnWall, &BattleEvent::deed) == 1);
+    CHECK(world.regiments.front().hero.push_until > 80);
+    const auto &deed = *std::ranges::find(world.events, HeroicDeed::FirstOnWall, &BattleEvent::deed);
+    CHECK(deed.regiment == RegimentId{1});
+    CHECK(deed.due_tick == world.regiments.front().hero.push_until);
+}

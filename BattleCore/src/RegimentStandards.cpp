@@ -1,3 +1,4 @@
+#include "Heroism.h"
 #include "RegimentStandardRules.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
@@ -127,6 +128,7 @@ void PickUp(World &w, RegimentStandardState &standard, const UnitState &actor) {
     } else if (standard.capturing_team != team) {
         standard.capturing_team = team;
         Emit(w, standard, EventKind::StandardCaptured, actor.id, "regimental standard captured");
+        RecordTrophy(w, standard, actor.id);
     }
 }
 
@@ -196,6 +198,7 @@ void DropRegimentStandard(World &w, const UnitState &former_carrier) {
     it->position = DropPoint(w, former_carrier);
     it->pickup_tick = std::min(w.tick, std::numeric_limits<Tick>::max() - DropGraceTicks) + DropGraceTicks;
     Emit(w, *it, EventKind::StandardDropped, former_carrier.id, "regimental standard dropped");
+    RecordStandardLoss(w, *it, former_carrier.id);
 }
 
 void AdvanceRegimentStandards(World &w) {
