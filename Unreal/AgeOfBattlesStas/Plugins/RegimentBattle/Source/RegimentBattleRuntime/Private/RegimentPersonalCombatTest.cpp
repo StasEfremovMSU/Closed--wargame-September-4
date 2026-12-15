@@ -3,7 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentPersonalCombat.h"
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalGestureTest, "RegimentBattle.Presentation.OfficerInput.PersonalGestures",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalGestureTest, "RegimentBattle.Presentation.PersonalCombat.PersonalGestures",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentPersonalGestureTest::RunTest(const FString&)
@@ -121,7 +121,7 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalDodgeTest, "RegimentBattle.Presentation.OfficerInput.PersonalDodge",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalDodgeTest, "RegimentBattle.Presentation.PersonalCombat.PersonalDodge",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentPersonalDodgeTest::RunTest(const FString&)
@@ -159,7 +159,7 @@ bool FRegimentPersonalDodgeTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentParryFocusTest, "RegimentBattle.Presentation.OfficerInput.PerfectParryFocus",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentParryFocusTest, "RegimentBattle.Presentation.PersonalCombat.PerfectParryFocus",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentParryFocusTest::RunTest(const FString&)
