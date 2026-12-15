@@ -11789,6 +11789,60 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonAmbushOrderTest, "RegimentBattle.Mergon.AmbushOrders",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMergonAmbushOrderTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("The real First Encounter preset loads"),
+            RegimentMissionPresets::LoadBuiltIn(MissionFirstEncounterId, Preset)))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+    if (!TestTrue(TEXT("The authored encounter creates its tactical world"), bool(Created)))
+        return false;
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Ambush command game world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    if (!TestNotNull(TEXT("Battlefield"), Field))
+        return false;
+    Field->Session.Reset(new FRegimentBattleSession(std::move(Created.value), false, Preset.Field, Preset.Terrain));
+    auto& Session = *Field->Session;
+    auto& Simulation = Session.Simulation;
+    Session.Opening.Reset();
+    Session.MissionProgress.Emplace(Preset, Simulation);
+    const battle::RegimentId Recipient{1};
+    const battle::RegimentId Hidden{MissionRegimentsPerTeam + 2};
+    const battle::RegimentId Scout{MissionRegimentsPerTeam + 4};
+    const auto* HiddenCompany = battle::FindRegiment(Simulation, Hidden);
+    const auto* ScoutCompany = battle::FindRegiment(Simulation, Scout);
+    if (!TestTrue(TEXT("Attack orders have a live scout and a separate hidden company"),
+            HiddenCompany && Session.MissionProgress->HidesRegiment(Hidden) && ScoutCompany && !ScoutCompany->units.empty()))
+        return false;
+    const auto& Nodes = Simulation.command_state->hierarchy.nodes;
+    const auto Leaf = std::ranges::find(Nodes, Recipient, &battle::command::CommandNode::regiment);
+    if (!TestTrue(TEXT("The vanguard can be commanded by its own officer"), Leaf != Nodes.end()))
+        return false;
+    const auto Officer = std::ranges::find(Simulation.officers, Leaf->commander, &battle::OfficerSpec::id);
+    if (!TestTrue(TEXT("The vanguard officer is deployed"), Officer != Simulation.officers.end()))
+        return false;
+    Simulation.controlled = Officer->unit;
+    battle::FindUnit(Simulation, Simulation.controlled)->control = battle::ControlMode::PlayerControlled;
+    Field->OfficerHudState.bActive = true;
+    Field->SelectedOfficerRegiment = Recipient.value;
+    Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(Simulation, Simulation.controlled, Recipient);
+    Field->IssueOfficerOrder(ERegimentPlayerOrder::MeleeAssault);
+    TestTrue(TEXT("The officer enters target selection with ambush companies concealed"),
+        Session.PlotOrder == ERegimentPlayerOrder::MeleeAssault);
+    TestTrue(TEXT("The target picker accepts the exposed road scout"),
+        RegimentOfficerOrders::PointedEnemy(Simulation, ScoutCompany->pose.position) == Scout);
+    TestFalse(TEXT("The target picker masks the unreleased formation"),
+        bool(RegimentOfficerOrders::PointedEnemy(Simulation, HiddenCompany->pose.position)));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoiceOrdersInputContextTest, "RegimentBattle.VoiceOrders.InputContext",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

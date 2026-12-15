@@ -579,6 +579,7 @@ private:
     friend class FRegimentFireWallLifecycleTest;
     friend class FRegimentFieldCardPresentationTest;
     friend class FRegimentVoiceOrdersInputContextTest;
+    friend class FRegimentMergonAmbushOrderTest;
     friend struct FRegimentCrisisAutomationFixture;
 #endif
     void AttachHud();

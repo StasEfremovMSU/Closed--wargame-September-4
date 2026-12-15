@@ -208,6 +208,19 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
                 continue;
             const auto Path = battle::FindGroundMarchRoute(Navigation, World, Regiment, Objective.center, std::nullopt);
             Routed += Path.status == battle::Status::Ok && !Path.waypoints.empty();
+            if (Path.status != battle::Status::Ok)
+            {
+                const auto Footprint = battle::Footprint(Regiment);
+                const auto Ground = Navigation.FindPath({Regiment.pose, Objective.center, Footprint});
+                AddInfo(FString::Printf(TEXT("%s company %llu route to %.1f,%.1f: formations %d, terrain %d (start %.1f,%.1f, footprint %.1fx%.1f)"),
+                    *Preset.Name, Regiment.id.value, Objective.center.x, Objective.center.y, int32(Path.status), int32(Ground.status),
+                    Regiment.pose.position.x, Regiment.pose.position.y, Footprint.width_m, Footprint.depth_m));
+                for (const auto& Other : World.regiments)
+                    if (Other.id != Regiment.id && !Other.units.empty() && battle::RectanglesOverlap(
+                            {Objective.center, Regiment.pose.yaw}, Footprint, Other.pose, battle::Footprint(Other)))
+                        AddInfo(FString::Printf(TEXT("Destination overlaps company %llu at %.1f,%.1f"),
+                            Other.id.value, Other.pose.position.x, Other.pose.position.y));
+            }
         }
         TestTrue(Preset.Name + TEXT(" has sufficient eligible infantry routes to the goal"),
             Routed >= Preset.Objective.RequiredRegiments);
@@ -268,19 +281,99 @@ bool FRegimentMergonAmbushTest::RunTest(const FString&)
         return false;
     Progress.Update(World);
     TestTrue(TEXT("The opening manoeuvre remains playable"), World.outcome == battle::BattleOutcome::Running);
+    TMap<battle::Tick, TArray<battle::RegimentId>> Arrivals;
     for (const auto Id : Hidden)
     {
         const int32 Slot = MissionAuthoredRegimentSlot(Id);
         const auto Arrival = battle::Tick(Preset.Roster[Slot].ArrivalSeconds) * Rate;
-        if (!TestTrue(TEXT("A concealed company has a positive release time"), Arrival > 1))
-            continue;
+        if (TestTrue(TEXT("A concealed company has a positive release time"), Arrival > 1))
+            Arrivals.FindOrAdd(Arrival).Add(Id);
+    }
+    TArray<battle::Tick> ArrivalTicks;
+    Arrivals.GetKeys(ArrivalTicks);
+    ArrivalTicks.Sort();
+    for (const auto Arrival : ArrivalTicks)
+    {
         World.tick = Arrival - 1;
         Progress.Update(World);
-        TestTrue(TEXT("A flanking company stays hidden until its scheduled release"), Progress.HidesRegiment(Id));
+        for (const auto Id : Arrivals[Arrival])
+            TestTrue(TEXT("A flanking company stays hidden until its scheduled release"), Progress.HidesRegiment(Id));
         World.tick = Arrival;
         Progress.Update(World);
-        TestTrue(TEXT("The flanking company becomes actionable once released"),
-            !Progress.HidesRegiment(Id) && !battle::FindRegiment(World, Id)->units.empty());
+        for (const auto Id : Arrivals[Arrival])
+            TestTrue(TEXT("The flanking company becomes actionable once released"),
+                !Progress.HidesRegiment(Id) && !battle::FindRegiment(World, Id)->units.empty());
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonReinforcementClearanceTest, "RegimentBattle.Mergon.ReinforcementClearance", Flags)
+
+bool FRegimentMergonReinforcementClearanceTest::RunTest(const FString&)
+{
+    constexpr auto Rate = FRegimentBattlePlayback::StepsPerSecond;
+    for (const auto Mission : {MissionFirstEncounterId, MissionLargeSoLeylId})
+    {
+        FMissionPreset Preset;
+        battle::World World;
+        if (!LoadWorld(*this, Mission, Preset, World))
+            continue;
+        FRegimentMissionProgress Progress(Preset, World);
+        TArray<battle::RegimentId> FirstArrivals;
+        int32 Arrival = MAX_int32;
+        for (const auto& Regiment : World.regiments)
+        {
+            const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
+            if (Regiment.team != 1 || Slot == INDEX_NONE || !Progress.HidesRegiment(Regiment.id))
+                continue;
+            const int32 Delay = Preset.Roster[Slot].ArrivalSeconds;
+            if (Delay < Arrival)
+            {
+                FirstArrivals.Reset();
+                Arrival = Delay;
+            }
+            if (Delay == Arrival)
+                FirstArrivals.Add(Regiment.id);
+        }
+        if (!TestTrue(Preset.Name + TEXT(" has two simultaneous scheduled attackers"), FirstArrivals.Num() >= 2))
+            continue;
+        auto& Occupant = *battle::FindRegiment(World, {1});
+        const auto OccupiedStart = battle::FindRegiment(World, FirstArrivals[0])->pose.position;
+        const auto Displacement = OccupiedStart - Occupant.pose.position;
+        Occupant.pose.position = OccupiedStart;
+        for (auto& Slot : Occupant.slots)
+            Slot.position = Slot.position + Displacement;
+        for (const auto Id : Occupant.units)
+        {
+            auto* Unit = battle::FindUnit(World, Id);
+            Unit->pose.position = Unit->pose.position + Displacement;
+            Unit->slot.position = Unit->slot.position + Displacement;
+        }
+        const auto BlockedStart = battle::FindRegiment(World, FirstArrivals[1])->pose.position;
+        World.scenario.obstacles.push_back({BlockedStart.x - 2.f, BlockedStart.y - 2.f,
+            BlockedStart.x + 2.f, BlockedStart.y + 2.f, true, battle::TerrainFeature::Barrier});
+
+        World.tick = battle::Tick(Arrival) * Rate;
+        Progress.Update(World);
+        for (const auto Id : FirstArrivals)
+        {
+            const auto& Released = *battle::FindRegiment(World, Id);
+            if (!TestTrue(Preset.Name + TEXT(" deploys the wave despite local obstacles"),
+                    !Progress.HidesRegiment(Id) && !Released.units.empty()))
+                continue;
+            const auto Footprint = battle::Footprint(Released);
+            TestTrue(Preset.Name + TEXT(" releases onto free terrain"), battle::FormationTerrainFits(World, Released.pose, Footprint));
+            TestFalse(Preset.Name + TEXT(" avoids intersecting an active formation"), std::ranges::any_of(World.regiments,
+                [&](const auto& Other)
+                {
+                    return Other.id != Id && !Other.units.empty() &&
+                        battle::RectanglesOverlap(Released.pose, Footprint, Other.pose, battle::Footprint(Other));
+                }));
+            for (const auto Member : Released.units)
+                if (const auto* Unit = battle::FindUnit(World, Member))
+                    TestTrue(Preset.Name + TEXT(" spawns living members onto clear ground"),
+                        Unit->alive && battle::FormationTerrainFits(World, Unit->pose, {.4f, .4f}));
+        }
     }
     return !HasAnyErrors();
 }
