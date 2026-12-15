@@ -57,6 +57,12 @@ bool FRegimentOfficerSettingsTest::RunTest(const FString&)
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Attack"), TEXT("I"));
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Camera"), TEXT("O"));
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Right"), TEXT("Zero"));
+    Legacy.Write(Filename, false);
+    Loaded.Load(Filename);
+    TestEqual(TEXT("A legacy profile's implicit P stays with shove"), Loaded.Key(Action::Shove), EKeys::P);
+    TestEqual(TEXT("A legacy profile keeps its other implicit combat key"), Loaded.Key(Action::BattleCry), EKeys::F1);
+    TestEqual(TEXT("Pickup gets the next available binding when P was an implicit fallback"),
+        Loaded.Key(Action::PickUpStandard), EKeys::F2);
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Parry"), TEXT("P"));
     Legacy.Write(Filename, false);
     Loaded.Load(Filename);

@@ -144,6 +144,11 @@ std::span<const RegimentStandardState> RegimentStandards(const World &w) {
 }
 
 std::optional<UnitId> NearbyStandardPickup(const World &w, UnitId actor) {
+    return NearbyStandardPickup(w, actor, nullptr, nullptr);
+}
+
+std::optional<UnitId> NearbyStandardPickup(const World &w, UnitId actor,
+    bool (*accept_owner)(RegimentId, const void *), const void *context) {
     if (w.regiment_standards.empty() || !actor || actor != w.controlled)
         return {};
     const auto *unit = FindUnit(w, actor);
@@ -152,7 +157,7 @@ std::optional<UnitId> NearbyStandardPickup(const World &w, UnitId actor) {
     UnitId target;
     float best = std::numeric_limits<float>::max();
     for (const auto &standard : w.regiment_standards) {
-        if (!CanPickUp(w, standard, *unit))
+        if ((accept_owner && !accept_owner(standard.owner, context)) || !CanPickUp(w, standard, *unit))
             continue;
         const auto distance = Distance(standard.position, unit->pose.position);
         if (distance < best) {

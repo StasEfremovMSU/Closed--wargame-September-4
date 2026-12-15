@@ -134,7 +134,9 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
         EKeys::F6, EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10, EKeys::F12, EKeys::ThumbMouseButton,
         EKeys::ThumbMouseButton2};
     const FRegimentOfficerSettings Defaults;
-    for (int32 Index = FirstCombatKey; Index < ActionCount; ++Index)
+    constexpr int32 PickupIndex = int32(ERegimentOfficerInputAction::PickUpStandard);
+    // Older actions retain their defaults and implicit fallbacks before pickup takes a free key.
+    for (int32 Index = FirstCombatKey; Index < PickupIndex; ++Index)
     {
         const auto& Preferred = Defaults.Keys[Index];
         if (!Loaded.Keys[Index].IsValid() && !Unique.Contains(Preferred))
@@ -147,7 +149,9 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
     {
         if (Loaded.Keys[Index].IsValid())
             continue;
-        const auto* Available = Algo::FindByPredicate(Alternatives, [&Unique](const FKey& Key) { return !Unique.Contains(Key); });
+        const auto& Preferred = Defaults.Keys[Index];
+        const auto* Available = !Unique.Contains(Preferred) ? &Preferred
+            : Algo::FindByPredicate(Alternatives, [&Unique](const FKey& Key) { return !Unique.Contains(Key); });
         if (Available)
         {
             Loaded.Keys[Index] = *Available;

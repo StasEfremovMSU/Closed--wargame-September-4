@@ -6366,6 +6366,14 @@ struct FRegimentCrisisAutomationFixture
     FRegimentBattleSession& Session() const { return *Field->Session; }
     FVector Origin() const { return Field->GetBattleOrigin(); }
 
+    UMaterialInterface* SetStandardTestPaint() const
+    {
+        auto* Base = UMaterial::GetDefaultMaterial(MD_Surface);
+        Field->BlueFigureMaterial = UMaterialInstanceDynamic::Create(Base, Field);
+        Field->BlueMarkerMaterial = UMaterialInstanceDynamic::Create(Base, Field);
+        return Field->BlueFigureMaterial.Get();
+    }
+
     void PrepareStandardInput()
     {
         Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
@@ -6530,6 +6538,27 @@ bool FRegimentStandardPickupInputTest::RunTest(const FString&)
     TestTrue(TEXT("Click submits the same actor and original bearer as P"), SubmittedPickup());
     Session.PendingCommands.clear();
 
+    FMissionPreset Preset;
+    Preset.Tutorial = ERegimentTutorial::Infantry;
+    Session.MissionProgress.Emplace(Preset, Session.Simulation);
+    Standards.push_back({.original_bearer = {21}, .owner = FRegimentCrisisAutomationFixture::Hostiles,
+        .owner_team = 1, .position = {.25f, 0.f, 0.f}, .pickup_tick = 19});
+    TestTrue(TEXT("The enemy owner is hidden by the active tutorial"),
+        Session.MissionProgress->HidesRegiment(FRegimentCrisisAutomationFixture::Hostiles));
+    TestEqual(TEXT("A nearer hidden standard does not mask the visible offer"),
+        Setup.Field->GetStandardPickupOffer().Bearer, uint64(12));
+    Button->OnMouseButtonDown(Geometry, Down);
+    Button->OnMouseButtonUp(Geometry, Up);
+    TestTrue(TEXT("The click selects the visible standard when a hidden standard is closer"), SubmittedPickup());
+    Session.PendingCommands.clear();
+    Setup.Controller->bShowMouseCursor = false;
+    Key(EKeys::P, IE_Pressed);
+    TestTrue(TEXT("The shortcut selects the visible standard when a hidden standard is closer"), SubmittedPickup());
+    Session.PendingCommands.clear();
+    Key(EKeys::P, IE_Released);
+    Standards.pop_back();
+    Session.MissionProgress.Reset();
+
     using Action = ERegimentOfficerInputAction;
     for (int32 Index = 0; Index < FRegimentOfficerSettings::ActionCount; ++Index)
         if (Bindings.Key(Action(Index)) == EKeys::P)
@@ -6559,6 +6588,7 @@ bool FRegimentStandardPresentationTest::RunTest(const FString&)
     Setup.PrepareStandardInput();
     auto& Session = Setup.Session();
     Session.bPerfFullDetail = true;
+    const auto* OriginalPaint = Setup.SetStandardTestPaint();
     auto& Simulation = Session.Simulation;
     auto& Standard = Simulation.regiment_standards.front();
     const auto Mesh = [&] { return Session.FallenFieldStandards.Find(ERegimentFieldStandard::Generic); };
@@ -6576,6 +6606,8 @@ bool FRegimentStandardPresentationTest::RunTest(const FString&)
     const auto Ground = Transform();
     TestTrue(TEXT("The fallen pole lies by the drop point"), FMath::Abs(Ground.GetLocation().X -
         Setup.Origin().X - 100.) < 80. && FMath::Abs(Ground.GetRotation().GetAxisZ().Z) < .15);
+    TestTrue(TEXT("Fallen generic cloth keeps the original figure material"),
+        Mesh()->PaintSlot != INDEX_NONE && Mesh()->Components[0]->GetMaterial(Mesh()->PaintSlot) == OriginalPaint);
 
     battle::BattleEvent Drop{.tick = 20, .kind = battle::EventKind::StandardDropped,
         .source = {12}, .target = {12}, .regiment = {1}, .aim_point = Standard.position};
@@ -6601,6 +6633,8 @@ bool FRegimentStandardPresentationTest::RunTest(const FString&)
         Setup.Origin().X - 600.) < 80. && Carried.GetRotation().GetAxisZ().Z > .8);
     TestTrue(TEXT("The trophy retains the original side's paint batch"),
         !Mesh()->Components[1].IsValid() || Mesh()->Components[1]->GetInstanceCount() == 0);
+    TestTrue(TEXT("Captured generic cloth keeps the original figure material"),
+        Mesh()->PaintSlot != INDEX_NONE && Mesh()->Components[0]->GetMaterial(Mesh()->PaintSlot) == OriginalPaint);
     Drop.kind = battle::EventKind::StandardCaptured;
     Drop.source = {21};
     Session.Notices.ObserveStandard(Simulation, Drop, DropPoint);
@@ -10797,7 +10831,12 @@ const battle::RegimentStandardState* ARegimentBattleField::StandardPickupTarget(
         (Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
         return nullptr;
     const auto& World = Session->Simulation;
-    const auto Bearer = battle::NearbyStandardPickup(World, World.controlled);
+    const auto Bearer = Session->MissionProgress
+        ? battle::NearbyStandardPickup(World, World.controlled, [](battle::RegimentId OwnerId, const void* Context)
+        {
+            return static_cast<const FRegimentBattleSession*>(Context)->IsCrisisRegimentVisible(OwnerId);
+        }, Session.Get())
+        : battle::NearbyStandardPickup(World, World.controlled);
     if (!Bearer)
         return nullptr;
     if (std::ranges::any_of(Session->VisibleCommands(), [](const auto& Entry)
@@ -10805,8 +10844,7 @@ const battle::RegimentStandardState* ARegimentBattleField::StandardPickupTarget(
         return nullptr;
     const auto Standards = battle::RegimentStandards(World);
     const auto It = std::ranges::lower_bound(Standards, *Bearer, {}, &battle::RegimentStandardState::original_bearer);
-    return It != Standards.end() && It->original_bearer == *Bearer && Session->IsCrisisRegimentVisible(It->owner)
-        ? &*It : nullptr;
+    return It != Standards.end() && It->original_bearer == *Bearer ? &*It : nullptr;
 }
 
 FRegimentStandardPickupOffer ARegimentBattleField::GetStandardPickupOffer() const
@@ -14550,6 +14588,10 @@ bool ARegimentBattleField::PresentFrame()
     const FLinearColor ProxyColors[2] = {
         ProxyTeamColor(0, FLinearColor(.045f, .24f, .78f)), ProxyTeamColor(1, FLinearColor(.76f, .20f, .045f))
     };
+    UMaterialInterface* const BannerMaterials[2] = {
+        FactionMaterials[0] ? FactionMaterials[0].Get() : BlueFigureMaterial.Get(),
+        FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeFigureMaterial.Get()
+    };
     const FVector StandardCameraLocation = bAllRich
         ? PlayerPresentationCamera(GetWorld()->GetFirstPlayerController(), false).Location
         : Session->LastPresentationCamera.Location;
@@ -15245,7 +15287,7 @@ bool ARegimentBattleField::PresentFrame()
                 {
                     const int32 Team = bBlue ? 0 : 1;
                     auto* Heraldry = FactionMaterials[Team].Get();
-                    auto* BannerMaterial = Heraldry ? Heraldry : (bBlue ? BlueFigureMaterial.Get() : OrangeFigureMaterial.Get());
+                    auto* BannerMaterial = BannerMaterials[Team];
                     if (const auto* Faction = Session->FigureFaction(Unit, Team); Faction && bUsesShield)
                     {
                         const FVector Forward = Rig->GetMeshForward();
@@ -15998,9 +16040,7 @@ bool ARegimentBattleField::PresentFrame()
     for (auto& Flag : Session->FieldStandards)
         Flag.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     Session->PresentMovedStandards(*this, bAllRich ? nullptr : &Session->LastPresentationCamera, Origin, HiddenOfficer,
-        TimberMaterial ? TimberMaterial->GetMaterial() : nullptr,
-        FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
-        FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get());
+        TimberMaterial ? TimberMaterial->GetMaterial() : nullptr, BannerMaterials[0], BannerMaterials[1]);
     for (auto& Entry : Session->EraHeadgear)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->HistoricalDress)
