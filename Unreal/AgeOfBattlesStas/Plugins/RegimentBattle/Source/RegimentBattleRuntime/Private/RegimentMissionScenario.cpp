@@ -1,4 +1,5 @@
 #include "RegimentMissionScenario.h"
+#include "RegimentSinenaLayout.h"
 #include "RegimentMergon.h"
 #include "RegimentCommanderProfiles.h"
 #include "RegimentMissionTutorial.h"

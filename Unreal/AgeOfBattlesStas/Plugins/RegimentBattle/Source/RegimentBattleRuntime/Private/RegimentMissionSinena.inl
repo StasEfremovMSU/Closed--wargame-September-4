@@ -9,17 +9,18 @@ void PrepareSinenaBridge(battle::Scenario& Scenario, const FMissionPreset& Prese
         NextUnit = FMath::Max(NextUnit, Unit.id.value + 1);
     const auto& Troop = Crossbows->Troop;
     const FText Names[] = {
-        NSLOCTEXT("RegimentMission", "SinenaSouthWestTower", "Южная западная башня · арбалетчики"),
-        NSLOCTEXT("RegimentMission", "SinenaSouthEastTower", "Южная восточная башня · арбалетчики"),
+        NSLOCTEXT("RegimentMission", "SinenaFirstGateWestTower", "Западная башня южных ворот · арбалетчики"),
+        NSLOCTEXT("RegimentMission", "SinenaFirstGateEastTower", "Восточная башня южных ворот · арбалетчики"),
     };
+    const float FirstGate = RegimentSinena::GateAxesM[0];
+    const float Deck = RegimentSinena::FightingDeckM;
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Names); ++Index)
     {
-        const auto& Tower = battle::SinenaWatchtowers[Index];
         battle::RegimentSpec Post;
         Post.id = {FirstFortressPostRegimentId + uint64(Index)};
         Post.team = 0;
         Post.name = TCHAR_TO_UTF8(*Names[Index].ToString());
-        Post.pose = {Tower.center + battle::Vec3{1.6f, 0.f, Tower.deck_m}, 0.f};
+        Post.pose = {{FirstGate + 1.6f, RegimentSinena::TowerOffsetsM[Index], Deck}, 0.f};
         Post.formation = {5, .82f, .29f};
         Post.speed = 0.f;
         Post.wall_detachment = true;
@@ -41,19 +42,18 @@ void PrepareSinenaBridge(battle::Scenario& Scenario, const FMissionPreset& Prese
             Unit.speed = 0.f;
             Unit.armour = Troop.Armour;
             Unit.weapon = Troop.Weapon;
-            // These tower crossbows cover the open southern approach before the Legion reaches the bridge.
+            // The forward towers cover the roadway from both sides.
             Unit.weapon.range = 34.f;
             Unit.d20 = Troop.D20;
             Scenario.units.push_back(std::move(Unit));
         }
     }
 
-    const auto& Tower = battle::SinenaWatchtowers.front();
     if (Preset.Individuals[0][0].Kind == EMissionIndividualKind::Illusion)
         if (const auto Mage = std::ranges::find(Scenario.units, MissionIndividualId(0, 0), &battle::UnitSpec::id);
             Mage != Scenario.units.end())
         {
             Mage->name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "SinenaIllusionist", "Молодой иллюзионист").ToString());
-            Mage->pose.position = Tower.center + battle::Vec3{-1.6f, 0.f, Tower.deck_m};
+            Mage->pose.position = {FirstGate - 2.15f, RegimentSinena::TowerOffsetsM[0], Deck};
         }
 }

@@ -160,17 +160,6 @@ TArray<FShapeBatch> MakeSinenaBridgeTerrain(battle::MarchField Field)
     for (int32 Course = 0; Course < Courses; ++Course)
     {
         const double X = -Bank + (Course + .5) * Pitch;
-        if (Course % 6 == 3)
-        {
-            AddBox(Batches, B::WallStone, {X, 0., -151.}, {242., 2. * Deck, 180.});
-            for (const double Side : {-1., 1.})
-            {
-                AddShape(Batches, EShape::Box, B::WallStone, {X, Side * Deck, -141.},
-                    {185., 185., 208.}, FRotator(0., 45., 0.));
-                AddShape(Batches, EShape::Box, B::WallCap, {X, Side * Deck, -37.},
-                    {170., 170., 26.}, FRotator(0., 45., 0.));
-            }
-        }
         for (const double Side : {-1., 1.})
         {
             const double Edge = Side * (Deck - 24.);

@@ -10,6 +10,7 @@
 #include "RegimentLandscapePresentation.h"
 #include "RegimentMissionPreset.h"
 #include "RegimentMissionRoster.h"
+#include "RegimentSinenaLayout.h"
 #include "RegimentPalaepaphosEarthworks.h"
 #include "RegimentPalaepaphosGround.h"
 #include "RegimentPalaepaphosSettlement.h"
@@ -2244,8 +2245,12 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (bSinena)
         {
             const double Shoulder = FMath::Abs(Point.X) - ChannelHalfWidth;
+            const double Setback = -Point.X - HalfExtent.X;
+            const double CityRise = 2420. * FMath::SmoothStep(1640., 8300., Setback) *
+                (1. - FMath::SmoothStep(10800., 22200., Setback)) *
+                (1. - FMath::SmoothStep(3800., 7600., FMath::Abs(Point.Y - RegimentSinena::ElagonCenterYCm)));
             return FMath::Lerp(SinenaShoreHeight(Point, HalfExtent), OrdinaryHeight,
-                FMath::SmoothStep(700., 2200., Shoulder) * FMath::SmoothStep(0., 2500., Distance));
+                FMath::SmoothStep(700., 2200., Shoulder) * FMath::SmoothStep(0., 2500., Distance)) + CityRise;
         }
         if (Terrain == T::Borodino && Point.X < -HalfExtent.X)
         {
@@ -3323,6 +3328,7 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
 }
 
 #include "RegimentSinenaBridgeBoard.inl"
+#include "RegimentSinenaArchitecture.inl"
 
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
     bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false,
@@ -4343,6 +4349,7 @@ struct FRegimentMarchBoard::FScene
                 if (Area.feature == battle::TerrainFeature::RedoubtRamp || Area.feature == battle::TerrainFeature::RedoubtBank)
                     PalaepaphosEarthworks.Add(Area);
         FBoardSurfaceMaterials Survey;
+        UE::Geometry::FDynamicMesh3 SinenaArchitecture;
         if (bAuthoredDaykan)
             Terrain = CreateVisual(Actor->GetRootComponent(), {});
         else
@@ -4374,6 +4381,8 @@ struct FRegimentMarchBoard::FScene
             const bool bContinuousGround = Survey.Ground || bMergonWoodland || RingSite == S::SaltPillars;
             auto Batches = MakeTerrain(Choice, Field, bContinuousGround,
                 Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver, Scenery.RelicPlinthTop);
+            if (RingSite == S::SinenaBridge && Field.HalfWidth() > 66.f && Field.HalfHeight() > 23.f)
+                SinenaArchitecture = MakeSinenaArchitecture(Batches);
             if (Scenery.RelicPlinthTop)
                 AddRelicChalice(Batches, *Scenery.RelicPlinthTop);
             Terrain = CreateVisual(Actor->GetRootComponent(), Batches, false, Survey);
@@ -4469,6 +4478,8 @@ struct FRegimentMarchBoard::FScene
                 constexpr B BankMaterials[] = {B::Meadow};
                 Survey.bExterior = true;
                 AddSurface(*Root, Terrain, MoveTemp(Banks), BankMaterials, false, Survey);
+                constexpr B ArchitectureMaterials[] = {B::WallStone, B::WallPale, B::PaphosShadow, B::Orange, B::Brass};
+                AddSurface(*Root, Terrain, MoveTemp(SinenaArchitecture), ArchitectureMaterials, false, Survey);
                 constexpr B PavingMaterials[] = {B::WallStone};
                 auto* Paving = LoadObject<UMaterialInterface>(nullptr,
                     TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving"));
