@@ -210,6 +210,16 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         const auto AscendingBridge = RenderedGroundHeight(*Owner, {44.5, 22.});
         TestTrue(TEXT("The stone bridge rises from the lower gate toward the high court"), AscendingBridge &&
             *AscendingBridge > 600. && *AscendingBridge < 1450.);
+        const auto CheckTread = [&](FVector2D A, FVector2D B, FVector2D C, const TCHAR* Label)
+        {
+            const auto First = RenderedGroundHeight(*Owner, A);
+            const auto SameTread = RenderedGroundHeight(*Owner, B);
+            const auto NextTread = RenderedGroundHeight(*Owner, C);
+            TestTrue(Label, First && SameTread && NextTread && FMath::IsNearlyEqual(*First, *SameTread, 1.) &&
+                FMath::IsWithinInclusive(FMath::Abs(*NextTread - *First), 18., 22.));
+        };
+        CheckTread({31., 2.5}, {31.04, 2.5}, {31.16, 2.5}, TEXT("The western ascent has level treads and short stone risers"));
+        CheckTread({45.5, 22.06}, {45.5, 22.1}, {45.5, 22.2}, TEXT("The rising bridge has level treads and short stone risers"));
         TestTrue(TEXT("Both west square crowns stand one tower above the gate"), WestGate &&
             Algo::CountIf(Squares, [&](const FBox& Bounds)
             {
@@ -222,9 +232,10 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         const auto Bank = RenderedGroundHeight(*Owner, {6., 0.});
         TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),
             Floor && Bank && *Bank - *Floor >= 400.);
-        const auto River = RenderedGroundHeight(*Owner, {15.7, 0.});
+        const auto River = RenderedGroundHeight(*Owner, {14.15, 0.});
+        const auto Riverbed = RenderedGroundHeight(*Owner, {14.15, 0.}, true);
         TestTrue(TEXT("The west river lies inside the gorge below exposed banks"),
-            Floor && Bank && River && *River > *Floor + 35. && *Bank - *River > 300.);
+            Riverbed && Bank && River && *River > *Riverbed + 35. && *Bank - *River > 300.);
         TestTrue(TEXT("The river runs five and a half metres below the field"), River &&
             FMath::IsNearlyEqual(*River, -550., 4.));
         const auto Moat = RenderedGroundHeight(*Owner, {34.85, 26.5});
