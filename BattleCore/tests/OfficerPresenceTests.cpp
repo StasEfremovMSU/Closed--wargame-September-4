@@ -6,6 +6,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/Magic.h"
 #include "battle/OfficerPresence.h"
+#include "battle/PersonalContribution.h"
 #include "battle/Snapshot.h"
 #include "../src/RegimentDiscipline.h"
 #include "doctest.h"
@@ -323,6 +324,160 @@ TEST_CASE("combat.presence_inside_ranks_reduces_panic_risk_and_preserves_mandato
     world.regiments.front().ranged_losses = 5;
     UpdateRegimentDiscipline(world);
     CHECK(world.regiments.front().panic);
+}
+
+TEST_CASE("combat.personal_contribution_reports_only_a_tipped_panic_roll") {
+    // At full open-order morale the shooting check passes on 13 or lower.
+    // Seed 4 rolls 14 and is saved by an officer at the center; seed 0 already
+    // passes with 13 and seed 6 rolls 17 even with the presence bonus.
+    uint64_t seed = 4;
+    bool credit = true, panic = false;
+    unsigned losses = 4, melee_losses = 0;
+    bool already_panic = false, release = false, undead = false;
+    SUBCASE("a marginal roll is saved") {}
+    SUBCASE("an ordinary pass earns no credit") { seed = 0; credit = false; }
+    SUBCASE("an unsuccessful roll earns no credit") { seed = 6; credit = false; panic = true; }
+    SUBCASE("the mandatory shooting rout earns no credit") { losses = 5; credit = false; panic = true; }
+    SUBCASE("a failed melee roll overrides a tipped shooting roll") { melee_losses = 5; credit = false; panic = true; }
+    SUBCASE("two tipped rolls credit the regiment once") { melee_losses = 1; }
+    SUBCASE("an already panicking regiment earns no credit") { already_panic = true; credit = false; panic = true; }
+    SUBCASE("an immune regiment earns no credit") { undead = true; credit = false; }
+    SUBCASE("giving up control earns no credit") { release = true; credit = false; panic = true; }
+    auto world = PresenceWorld(false, seed);
+    auto &regiment = world.regiments.front();
+    regiment.formation.shape = FormationShape::OpenOrder;
+    regiment.ranged_losses = losses;
+    if (melee_losses) {
+        regiment.discipline_window_until = world.tick + 1;
+        regiment.discipline_window_count = FiguresPerRegiment;
+        regiment.melee_losses = melee_losses;
+    }
+    regiment.panic = already_panic;
+    regiment.requires_undead_leadership = undead;
+    TakePost(world, 0.f);
+    std::vector<CommandEnvelope> commands;
+    if (release)
+        commands.push_back({world.tick, 1, {.kind = CommandKind::ReleaseControl, .unit = Officer}});
+    PersonalContribution contribution;
+    CHECK_FALSE(contribution.controlled);
+    CHECK(contribution.saved_regiments.empty());
+    REQUIRE(StepWithPersonalContribution(world, commands, {}, FlatNavigationService{}, contribution));
+    CHECK(contribution.controlled == (release ? UnitId{} : Officer));
+    CHECK(regiment.panic == panic);
+    const std::vector<RegimentId> expected = credit ? std::vector{OwnRegiment} : std::vector<RegimentId>{};
+    CHECK(contribution.saved_regiments == expected);
+}
+
+TEST_CASE("combat.personal_contribution_credits_current_officer_orders_for_each_saved_regiment") {
+    auto scenario = PresenceScenario();
+    auto &ally = scenario.regiments.back();
+    ally.team = scenario.regiments.front().team;
+    ally.pose = {{-10.f, 3.5f, 0.f}, 0.f};
+    ally.formation.shape = FormationShape::OpenOrder;
+    for (auto &unit : std::span(scenario.units).last(FiguresPerRegiment))
+        unit.pose = ally.pose;
+    auto made = CreateWorld(scenario, 1);
+    REQUIRE(made);
+    auto &world = made.value;
+    TakePost(world, 0.f);
+    for (auto &regiment : world.regiments)
+        regiment.ranged_losses = 4;
+
+    std::vector<CommandEnvelope> commands;
+    for (const auto &regiment : world.regiments) {
+        commands.push_back({world.tick, commands.size() + 1,
+                            {.kind = CommandKind::OfficerOrder, .regiment = regiment.id, .unit = Officer,
+                             .officer_order = OfficerOrderAction::StandFast}});
+    }
+    UnitId expected_actor = Officer;
+    bool saves_both = true;
+    SUBCASE("both orders avert rout") {}
+    SUBCASE("switching control cancels the previous officer's orders") {
+        expected_actor = {2};
+        saves_both = false;
+        commands.push_back({world.tick, 3, {.kind = CommandKind::AcquireControl, .unit = expected_actor}});
+    }
+    PersonalContribution contribution;
+    REQUIRE(StepWithPersonalContribution(world, commands, {}, FlatNavigationService{}, contribution));
+    CHECK(contribution.controlled == expected_actor);
+    for (const auto &regiment : world.regiments) {
+        CHECK(regiment.panic == !saves_both);
+        CHECK(std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+            return event.kind == EventKind::OfficerOrder && event.officer_order == OfficerOrderAction::StandFast &&
+                event.regiment == regiment.id && event.source == Officer;
+        }));
+    }
+    const std::vector<RegimentId> expected = saves_both ? std::vector{OwnRegiment, OtherRegiment}
+                                                       : std::vector<RegimentId>{};
+    CHECK(contribution.saved_regiments == expected);
+}
+
+TEST_CASE("combat.personal_contribution_matches_default_capture_and_clears_on_reuse") {
+    auto world = PresenceWorld(false, 4);
+    auto &regiment = world.regiments.front();
+    regiment.formation.shape = FormationShape::OpenOrder;
+    regiment.ranged_losses = 4;
+    TakePost(world, 0.f);
+    auto baseline = world;
+    const FlatNavigationService navigation;
+    PersonalContribution contribution;
+    auto reported = StepWithPersonalContribution(world, {}, {}, navigation, contribution);
+    auto original = Step(baseline, {}, {}, navigation);
+    REQUIRE(reported);
+    REQUIRE(original);
+    REQUIRE(contribution.saved_regiments == std::vector{OwnRegiment});
+    CHECK(reported.value.tick == original.value.tick);
+    REQUIRE(reported.value.events.size() == original.value.events.size());
+    for (size_t i = 0; i < original.value.events.size(); ++i) {
+        const auto &a = reported.value.events[i], &b = original.value.events[i];
+        CHECK(a.id == b.id);
+        CHECK(a.kind == b.kind);
+        CHECK(a.reason == b.reason);
+    }
+
+    const test::TempDir temporary;
+    const auto reported_path = temporary.path / "reported.json";
+    const auto original_path = temporary.path / "original.json";
+    const auto reported_snapshot = Capture(world), original_snapshot = Capture(baseline);
+    REQUIRE(io::SaveSnapshot(reported_path, reported_snapshot));
+    REQUIRE(io::SaveSnapshot(original_path, original_snapshot));
+    CHECK(StateHash(reported_snapshot.state) == StateHash(original_snapshot.state));
+    const auto saved_reported = io::LoadSnapshot(reported_path), saved_original = io::LoadSnapshot(original_path);
+    REQUIRE(saved_reported);
+    REQUIRE(saved_original);
+    CHECK(StateHash(saved_reported.value.state) == StateHash(saved_original.value.state));
+
+    REQUIRE(StepWithPersonalContribution(world, {}, {}, navigation, contribution));
+    CHECK(contribution.controlled == Officer);
+    CHECK(contribution.saved_regiments.empty());
+
+    contribution.saved_regiments.push_back(OwnRegiment);
+    SimulationOptions invalid;
+    invalid.tick_ms = 25;
+    CHECK_FALSE(StepWithPersonalContribution(world, {}, invalid, navigation, contribution));
+    CHECK_FALSE(contribution.controlled);
+    CHECK(contribution.saved_regiments.empty());
+}
+
+TEST_CASE("combat.personal_contribution_keeps_the_actor_killed_after_a_control_switch") {
+    auto world = PresenceWorld();
+    TakePost(world, 0.f);
+    const UnitId replacement{2};
+    const CommandEnvelope change{world.tick, 1, {.kind = CommandKind::AcquireControl, .unit = replacement}};
+    PendingAttack hit;
+    hit.id = {world.next_event_id++};
+    hit.source = {10};
+    hit.target = replacement;
+    hit.due_tick = world.tick + 1;
+    hit.damage = 250.f;
+    hit.hit = hit.projectile = true;
+    world.attacks.push_back(hit);
+    PersonalContribution contribution;
+    REQUIRE(StepWithPersonalContribution(world, {&change, 1}, {}, FlatNavigationService{}, contribution));
+    REQUIRE_FALSE(FindUnit(world, replacement)->alive);
+    CHECK_FALSE(world.controlled);
+    CHECK(contribution.controlled == replacement);
+    CHECK(contribution.saved_regiments.empty());
 }
 
 TEST_CASE("combat.presence_ahead_of_advancing_front_adds_only_regimental_shock") {

@@ -1,4 +1,5 @@
 #include "battle/Simulation.h"
+#include "battle/PersonalContribution.h"
 #include "battle/Combat.h"
 #include "CombatGeometry.h"
 #include "battle/Control.h"
@@ -263,9 +264,9 @@ Status ApplyFireInstruction(World &w, const Command &packet) {
 }
 } // namespace
 
-Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
-                        const SimulationOptions &o, const NavigationService &base_navigation,
-                        StepProfile *profile) {
+static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> input,
+                                   const SimulationOptions &o, const NavigationService &base_navigation,
+                                   StepProfile *profile, PersonalContribution *contribution) {
     BookTerrainNavigation book_navigation(w,base_navigation);
     const NavigationService &nav = book_navigation.Active() ? book_navigation : base_navigation;
     if (profile)
@@ -603,6 +604,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                                     : "unavailable or invalid command target"});
     }
     w.commands = std::move(future);
+    const UnitId controlled_after_commands = w.controlled;
     AdvanceRegimentStandards(w);
     UpdateOfficerOrders(w);
     AdvancePegasusFlight(w);
@@ -611,6 +613,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     auto command = command::UpdateCommand(w, nav, o.group_policy, o.group_order_commitment);
     if (command.status != command::StubStatus::Ready)
         return {Status::InvalidInput, {}, {{"command.runtime", 0, "command update rejected"}}};
+    if (contribution)
+        contribution->controlled = controlled_after_commands;
     PlanFortressAssault(w, nav);
     UpdateFieldPosture(w);
     UpdateOfficers(w, nav);
@@ -750,7 +754,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         }
     }
     if (w.scenario.rules.regiment_tactics || std::ranges::any_of(w.regiments, &RegimentSpec::requires_undead_leadership))
-        UpdateRegimentDiscipline(w, contact ? &*contact : nullptr);
+        UpdateRegimentDiscipline(w, contact ? &*contact : nullptr, contribution);
     UpdateMagicEffects(w);
     ResolveMagicCasts(w);
     ExpireTimeReturns(w);
@@ -765,5 +769,19 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     UpdateMagicCircleFacing(w);
     mark(&StepProfile::commit_ms);
     return {Status::Ok, {w.tick, w.events}, {}};
+}
+
+Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
+                        const SimulationOptions &o, const NavigationService &navigation,
+                        StepProfile *profile) {
+    return StepImpl(w, input, o, navigation, profile, nullptr);
+}
+
+Result<TickResult> StepWithPersonalContribution(
+    World &w, std::span<const CommandEnvelope> input, const SimulationOptions &o,
+    const NavigationService &navigation, PersonalContribution &contribution, StepProfile *profile) {
+    contribution.controlled = {};
+    contribution.saved_regiments.clear();
+    return StepImpl(w, input, o, navigation, profile, &contribution);
 }
 } // namespace battle

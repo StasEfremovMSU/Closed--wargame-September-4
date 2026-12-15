@@ -12,6 +12,7 @@
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "battle/Officers.h"
+#include "battle/PersonalContribution.h"
 #include <array>
 #include <limits>
 #include <set>
@@ -497,7 +498,8 @@ bool RallyAreaClear(const World &world, const RegimentState &regiment) {
     });
 }
 
-void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &pressure) {
+void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &pressure,
+                    PersonalContribution *contribution) {
     const auto staff = GetStaffEffects(world, regiment);
     if (regiment.requires_undead_leadership && !staff.has_leadership) {
         RemoveRoutedRegiment(world, regiment, "undead: disintegrated without leadership", true);
@@ -558,14 +560,26 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     std::string_view cause;
     const float panic_resistance = presence.PanicResistance() + (voice_hold ? .15f : 0.f) +
                                    (stand_fast ? .40f : 0.f);
+    const bool can_credit = contribution && contribution->controlled &&
+        world.controlled == contribution->controlled && !regiment.panic;
+    const bool player_order = can_credit && regiment.officer_order.issuer == contribution->controlled;
+    const float resistance_without_player = player_order ? 0.f :
+        (voice_hold ? .15f : 0.f) + (stand_fast ? .40f : 0.f);
+    bool prevented_rout = false;
     const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason,
                            bool can_resist = true) {
-        if (!regiment.requires_undead_leadership && incident &&
-            !DisciplineTest(world, regiment, resolve - penalty, salt, can_resist ? panic_resistance : 0.f)) {
+        if (regiment.requires_undead_leadership || !incident)
+            return false;
+        const float probability = resolve - penalty;
+        if (!DisciplineTest(world, regiment, probability, salt, can_resist ? panic_resistance : 0.f)) {
             fails = true;
             cause = reason;
             return true;
         }
+        // The same seed, tick, regiment and salt reproduce this incident's roll.
+        // Keep ordinary leadership and any resistance that came from another issuer.
+        if (can_credit && can_resist && !prevented_rout && panic_resistance > resistance_without_player)
+            prevented_rout = !DisciplineTest(world, regiment, probability, salt, resistance_without_player);
         return false;
     };
     if (uint64_t(regiment.ranged_losses) * 2 > regiment.discipline_window_count) {
@@ -638,6 +652,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
                                regiment.order->type == OrderType::MoveTo))
             regiment.order->status = OrderStatus::Cancelled;
         Emit(world, regiment, cause.empty() ? "panic: withdraw to rally point" : std::string(cause));
+    } else if (prevented_rout) {
+        contribution->saved_regiments.push_back(regiment.id);
     }
 
     const bool undisturbed = !inside_line && !retreat_through && !regiment.melee_engaged &&
@@ -720,6 +736,10 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
 } // namespace
 
 void UpdateRegimentDiscipline(World &world, const LocalMelee *contact) {
+    UpdateRegimentDiscipline(world, contact, nullptr);
+}
+
+void UpdateRegimentDiscipline(World &world, const LocalMelee *contact, PersonalContribution *contribution) {
     std::vector<Pressure> pressures(world.regiments.size());
     if (world.scenario.rules.regiment_tactics) {
         CollectImpact(world, pressures);
@@ -733,7 +753,7 @@ void UpdateRegimentDiscipline(World &world, const LocalMelee *contact) {
             (world.scenario.rules.regiment_tactics || regiment.requires_undead_leadership)) {
             if (world.scenario.rules.regiment_tactics)
                 ApplyDirectionalMeleeShock(world, regiment, pressures[i], contact, legacy_contact);
-            UpdateRegiment(world, regiment, pressures[i]);
+            UpdateRegiment(world, regiment, pressures[i], contribution);
             regiment_left |= regiment.units.empty();
         }
     }
