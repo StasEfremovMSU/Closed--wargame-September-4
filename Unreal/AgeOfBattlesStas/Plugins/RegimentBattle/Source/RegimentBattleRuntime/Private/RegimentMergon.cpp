@@ -130,11 +130,11 @@ void MakeFirstEncounter(FMissionPreset& Preset)
     Conceal(1, {26, 0, 16}, 45.f, 0.f, 2);
     Conceal(2, {0, 23, 13}, -12.f, 34.f, 3);
     Place(Preset, 1, 3, {0, 24}, 25.f, 0.f, 2, 6);
-    Conceal(4, {0, 0, 35}, -31.f, -50.f, 1);
-    Conceal(5, Infantry({35, 0, 8}, TEXT("elf_veteran_swords")), -31.f, 50.f, 3);
-    Conceal(6, {24, 0, 12}, 7.f, -49.f, 1);
+    Conceal(4, {0, 0, 35}, -4.f, -22.f, 1);
+    Conceal(5, Infantry({35, 0, 8}, TEXT("elf_veteran_swords")), -4.f, 22.f, 3);
+    Conceal(6, {24, 0, 12}, 10.f, -30.f, 1);
     Conceal(7, {0, 0, 38}, 60.f, 0.f, 2);
-    Conceal(8, {34, 0, 5}, 7.f, 49.f, 3);
+    Conceal(8, {34, 0, 5}, 10.f, 30.f, 3);
     Conceal(9, {0, 25}, 75.f, 8.f, 2);
     SetIndividual(Preset, 0, 0, Kind::Hero, -63.f, 4.f);
     SetIndividual(Preset, 1, 0, Kind::Hero, 30.f, 8.f);
@@ -166,8 +166,8 @@ void MakeTimeCup(FMissionPreset& Preset)
     Place(Preset, 1, 3, Cavalry(22, TEXT("orc_cavalry")), 92.f, -58.f, 1, 5);
     Place(Preset, 1, 4, Infantry({45, 0}, TEXT("orc_veteran_swords")), 90.f, -34.f, 1, 8);
     Place(Preset, 1, 5, {0, 31}, 83.f, 13.f, 3, 8);
-    Place(Preset, 1, 6, {36, 0}, 37.f, 17.f, 2, 7);
-    Place(Preset, 1, 7, {0, 25}, 55.f, 32.f, 3, 8);
+    Place(Preset, 1, 6, {36, 0}, 37.f, 14.f, 2, 7);
+    Place(Preset, 1, 7, {0, 25}, 75.f, 43.f, 3, 8);
     Place(Preset, 1, 8, {38, 0}, 59.f, 8.f, 3, 8);
     Place(Preset, 1, 9, {0, 24}, 26.f, 1.f, 2, 7);
     SetIndividual(Preset, 0, 0, Kind::Hero, -53.f, -7.f);
@@ -268,7 +268,7 @@ void EnlargeSoLeyl(FMissionPreset& Preset)
     // Retain the original fording line and put the added defenders on the bank or in reserve.
     Place(Preset, 0, 5, Cavalry(22, TEXT("orc_cavalry")), -67.f, -38.f, 1, 5);
     Place(Preset, 0, 6, {38, 0}, -49.f, -43.f, 1, 8);
-    Place(Preset, 0, 7, {0, 30}, -54.f, -15.f, 1, 8);
+    Place(Preset, 0, 7, {0, 30}, -53.f, -22.f, 1, 8);
     Place(Preset, 0, 8, Infantry({44, 0}, TEXT("orc_veteran_swords")), -79.f, 0.f, 2, 8);
     Place(Preset, 0, 9, {0, 31}, -52.f, 56.f, 3, 8);
     Place(Preset, 0, 10, Cavalry(23, TEXT("orc_veteran_cavalry")), -75.f, 33.f, 3, 5);

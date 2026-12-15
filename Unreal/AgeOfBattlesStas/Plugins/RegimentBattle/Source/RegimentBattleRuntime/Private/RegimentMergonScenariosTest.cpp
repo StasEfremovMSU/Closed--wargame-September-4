@@ -194,8 +194,9 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
                 continue;
             const auto Authored = std::ranges::find(World.scenario.regiments, Company.id, &battle::RegimentSpec::id);
             const auto Shift = Regiment->pose.position - Company.pose.position;
-            if (!TestTrue(Label + TEXT(" retains its authored start"),
-                    Authored != World.scenario.regiments.end() && battle::Dot(Shift, Shift) < 1.f))
+            if (!TestTrue(FString::Printf(TEXT("%s retains its authored start (%.1f, %.1f), deployed at (%.1f, %.1f)"),
+                    *Label, Company.pose.position.x, Company.pose.position.y, Regiment->pose.position.x,
+                    Regiment->pose.position.y), Authored != World.scenario.regiments.end() && battle::Dot(Shift, Shift) < 1.f))
                 continue;
             if (Regiment->units.empty())
                 continue;
@@ -348,7 +349,16 @@ bool FRegimentMergonArmyScaleTest::RunTest(const FString&)
                 if (Special.Kind == EMissionIndividualKind::None)
                     continue;
                 const auto* Unit = battle::FindUnit(World, MissionIndividualId(Team, Slot));
-                const bool bDeployed = Unit && Unit->alive && !Unit->regiment && Unit->independent_team == Team;
+                bool bDeployed = Unit && Unit->alive && !Unit->regiment && Unit->independent_team == Team;
+                if (Special.Kind == EMissionIndividualKind::Troll && Unit && Unit->alive)
+                {
+                    // The tactical builder gives an individual troll its own autonomous formation.
+                    const auto* Troll = battle::FindRegiment(World, Unit->regiment);
+                    bDeployed = battle::EffectiveMonsterKind(*Unit) == battle::MonsterKind::Troll &&
+                        Troll && Troll->team == Team && Troll->autonomous_single_figure &&
+                        MissionAuthoredRegimentSlot(Troll->id) == INDEX_NONE &&
+                        Troll->units.size() == 1 && Troll->units.front() == Unit->id;
+                }
                 TestTrue(Label + TEXT(" deploys its individual alongside the line troops"), bDeployed);
                 bHasIndividual |= bDeployed;
             }

@@ -52,7 +52,7 @@ FString LargeMapTestDirectory()
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLargeRingMapMenuTest, "RegimentBattle.LargeRingMaps.Menu",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentLargeRingMapMenuTest::RunTest(const FString&)
 {
@@ -315,7 +315,7 @@ void CheckOutpost(FAutomationTestBase& Test, const FMissionPreset& Preset,
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLargeRingMapStartTest, "RegimentBattle.LargeRingMaps.TacticalStart",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
 {
