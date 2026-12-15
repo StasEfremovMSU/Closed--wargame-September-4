@@ -4,13 +4,14 @@
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/Magic.h"
+#include "battle/MarchMission.h"
 #include <limits>
 #include <set>
 
 namespace battle {
 namespace {
 constexpr float PickupReachM = 2.f;
-constexpr float LevelToleranceM = .35f;
+constexpr float SurfaceToleranceM = .18f;
 constexpr Tick DropGraceTicks = 6;
 constexpr Tick PlayerReserveTicks = 25;
 constexpr Tick AiPickupIntervalTicks = 4;
@@ -48,14 +49,54 @@ bool CanCarry(const World &w, const RegimentStandardState &standard, const UnitS
     return actor.id == standard.original_bearer || !CarriesImplicitStandard(w, actor.id);
 }
 
+float FieldGroundLevel(const World &w, const UnitState &unit) {
+    // Field formations stand on the plane of their scenario regiment.
+    // Hill relief drives XY terrain rules and does not change this core Z.
+    if (unit.regiment) {
+        const auto regiment = std::ranges::lower_bound(w.scenario.regiments, unit.regiment, {}, &RegimentSpec::id);
+        if (regiment != w.scenario.regiments.end() && regiment->id == unit.regiment)
+            return regiment->flight_capable ? FlightHeight(FlightAltitude::Ground) : regiment->pose.position.z;
+    }
+    const auto spawn = std::ranges::lower_bound(w.scenario.units, unit.id, {}, &UnitSpec::id);
+    return !unit.time_skiff && spawn != w.scenario.units.end() && spawn->id == unit.id
+        ? spawn->pose.position.z : 0.f;
+}
+
+float FortressSurfaceBelow(const World &w, Vec3 point) {
+    const auto &fort = *w.scenario.fortress;
+    float surface = fort.center.z;
+    const auto consider = [&](float offset) {
+        const float height = fort.center.z + offset;
+        if (height > surface && height <= point.z + SurfaceToleranceM &&
+            CanStandOnFortressDeck(w, {point.x, point.y, height}))
+            surface = height;
+    };
+    consider(fort.walk_height);
+    consider(MarchFortressTowerWalkHeight(fort));
+    consider(MarchFortressGateWalkHeight(fort));
+    const float scale = fort.wall_half_thickness / .8f;
+    for (const auto &deck : MarchAuxiliaryFortressDecks(fort))
+        consider(deck.center.z * scale);
+    return surface;
+}
+
+bool CanReachStandard(const World &w, const RegimentStandardState &standard, const UnitState &actor) {
+    auto from = actor.pose.position;
+    const auto level = w.scenario.fortress ? FortressSurfaceBelow(w, from) : FieldGroundLevel(w, actor);
+    if (std::abs(from.z - level) > SurfaceToleranceM ||
+        std::abs(standard.position.z - level) > SurfaceToleranceM)
+        return false;
+    from.z = level;
+    return FortressMeleePath(w, standard.position, from);
+}
+
 bool CanPickUp(const World &w, const RegimentStandardState &standard, const UnitState &actor) {
     if (standard.carrier || w.tick < standard.pickup_tick ||
         !IsLiving(&actor) || actor.platform != BattlePlatform::None || actor.time_skiff ||
         actor.jump_started_tick || actor.fortress_descending || IsAirbornePegasus(w, actor) ||
         EffectiveMonsterKind(actor) != MonsterKind::None ||
         Distance(standard.position, actor.pose.position) > PickupReachM ||
-        std::abs(standard.position.z - actor.pose.position.z) > LevelToleranceM ||
-        !FortressMeleePath(w, standard.position, actor.pose.position) ||
+        !CanReachStandard(w, standard, actor) ||
         IsTimeSuspended(w, actor.regiment, actor.id) || IsSiegeEquipmentCrew(w, actor.id))
         return false;
     const auto *formation = FindRegiment(w, actor.regiment);
@@ -93,11 +134,7 @@ Vec3 DropPoint(const World &w, const UnitState &unit) {
     auto point = unit.pose.position;
     if (unit.jump_started_tick)
         point.z = unit.jump_base_z;
-    if (const auto &fort = w.scenario.fortress;
-        fort && point.z > fort->center.z && !CanStandOnFortressDeck(w, point))
-        point.z = fort->center.z;
-    else if (IsAirbornePegasus(w, unit) || unit.time_skiff)
-        point.z = 0.f;
+    point.z = w.scenario.fortress ? FortressSurfaceBelow(w, point) : FieldGroundLevel(w, unit);
     return point;
 }
 } // namespace
@@ -168,7 +205,7 @@ void AdvanceRegimentStandards(World &w) {
             continue;
         if (const auto &fort = w.scenario.fortress;
             fort && standard.position.z > fort->center.z && !CanStandOnFortressDeck(w, standard.position))
-            standard.position.z = fort->center.z;
+            standard.position.z = FortressSurfaceBelow(w, standard.position);
         if (elapsed < PlayerReserveTicks && IsPossessed(w, possessed) &&
             CanPickUp(w, standard, *possessed))
             continue;

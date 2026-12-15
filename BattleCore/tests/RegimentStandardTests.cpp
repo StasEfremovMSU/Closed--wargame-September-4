@@ -284,10 +284,13 @@ TEST_CASE("standards.time_return_does_not_duplicate_a_recovered_standard") {
 TEST_CASE("standards.wall_standard_can_only_be_reached_from_the_same_deck") {
     StandardBattle battle(true, 41, false, true);
     battle.fall_point = {6.f, -4.f, 4.8f};
-    battle.move(Bearer, battle.fall_point);
+    REQUIRE(ReleaseControl(battle.world, Captain) == Status::Ok);
+    REQUIRE(AcquireControl(battle.world, Bearer) == Status::Ok);
+    battle.move(Bearer, battle.fall_point + Vec3{0.f, 0.f, 1.2f});
     battle.kill(Bearer);
     REQUIRE(battle.event(Dropped));
     CHECK(battle.event(Dropped)->aim_point == battle.fall_point);
+    REQUIRE(AcquireControl(battle.world, Captain) == Status::Ok);
     battle.move(Captain, {5.f, -4.f, 0.f});
     battle.to(7);
     CHECK_FALSE(NearbyStandardPickup(battle.world, Captain));
@@ -295,6 +298,63 @@ TEST_CASE("standards.wall_standard_can_only_be_reached_from_the_same_deck") {
     CHECK(battle.event(EventKind::CommandRejected));
     battle.move(Captain, {6.f, -4.8f, 4.8f});
     CHECK(NearbyStandardPickup(battle.world, Captain) == Bearer);
+    battle.pickup(Captain);
+    CHECK(battle.event(Recovered));
+}
+
+TEST_CASE("standards.unsupported_external_pose_cannot_create_or_reach_a_floating_standard") {
+    for (const float ground : {0.f, 2.25f}) {
+        auto scenario = StandardScenario();
+        for (auto &regiment : scenario.regiments)
+            regiment.pose.position.z = ground;
+        for (auto &unit : scenario.units)
+            unit.pose.position.z = ground;
+        StandardBattle battle(scenario);
+        const auto floating = battle.fall_point + Vec3{0.f, 0.f, 3.f};
+        REQUIRE(ReleaseControl(battle.world, Captain) == Status::Ok);
+        REQUIRE(AcquireControl(battle.world, Bearer) == Status::Ok);
+        battle.move(Bearer, floating);
+        battle.kill(Bearer);
+        REQUIRE(battle.event(Dropped));
+        CHECK(battle.event(Dropped)->aim_point == battle.fall_point);
+        REQUIRE(AcquireControl(battle.world, Captain) == Status::Ok);
+        battle.move(Captain, floating);
+        battle.to(7);
+        CHECK_FALSE(NearbyStandardPickup(battle.world, Captain));
+        battle.pickup(Captain);
+        CHECK(battle.event(EventKind::CommandRejected));
+        battle.move(Captain, battle.fall_point);
+        battle.pickup(Captain);
+        CHECK(battle.event(Recovered));
+    }
+}
+
+TEST_CASE("standards.native_jump_drops_to_the_scenario_base_plane") {
+    auto scenario = StandardScenario();
+    for (auto &regiment : scenario.regiments)
+        regiment.pose.position.z = 2.25f;
+    for (auto &unit : scenario.units)
+        unit.pose.position.z = 2.25f;
+    StandardBattle battle(scenario);
+    REQUIRE(ReleaseControl(battle.world, Captain) == Status::Ok);
+    REQUIRE(AcquireControl(battle.world, Bearer) == Status::Ok);
+    REQUIRE(battle.send({.kind = CommandKind::JumpControlledUnit, .unit = Bearer}) == Status::Ok);
+    battle.to(6);
+    REQUIRE(battle.unit(Bearer).pose.position.z > 2.25f);
+    battle.kill(Bearer);
+    REQUIRE(battle.event(Dropped));
+    CHECK(battle.event(Dropped)->aim_point == battle.fall_point);
+}
+
+TEST_CASE("standards.a_nearby_sampled_figure_must_stand_on_its_supported_level") {
+    StandardBattle battle;
+    battle.kill(Bearer);
+    battle.move(Captain, battle.fall_point + Vec3{0.f, 0.f, .3f});
+    battle.to(7);
+    CHECK_FALSE(NearbyStandardPickup(battle.world, Captain));
+    battle.pickup(Captain);
+    CHECK(battle.event(EventKind::CommandRejected));
+    battle.move(Captain, battle.fall_point);
     battle.pickup(Captain);
     CHECK(battle.event(Recovered));
 }
