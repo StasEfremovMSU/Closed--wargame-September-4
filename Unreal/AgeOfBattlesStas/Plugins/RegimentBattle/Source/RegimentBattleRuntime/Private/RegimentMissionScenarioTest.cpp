@@ -106,7 +106,7 @@ void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, c
         TArray<FBox> Roofs;
         for (const auto* Component : Instances)
         {
-            const auto* Mesh = Component->GetStaticMesh();
+            const UStaticMesh* Mesh = Component->GetStaticMesh();
             if (!Mesh)
                 continue;
             const FName Shape = Mesh->GetFName();
