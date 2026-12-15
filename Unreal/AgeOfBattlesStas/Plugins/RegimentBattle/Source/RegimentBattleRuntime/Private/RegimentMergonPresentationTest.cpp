@@ -97,12 +97,19 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             OpenLane(-14.) && OpenLane(0.) && OpenLane(14.) && !Covers(Perimeter, 120., 0.));
 
         Show(TimeCup);
-        TestTrue(TEXT("The relic clearing has a plinth at the actual objective"),
-            Covers(MeshFootprints(*Owner, TEXT("FarmPlinth")), 68., -40.));
+        const auto Plinths = MeshFootprints(*Owner, TEXT("FarmPlinth"));
+        TestTrue(TEXT("The roadside plinth identifies the reachable part of the clearing"),
+            Covers(Plinths, 68., -49.2));
+        auto RelicDressing = Plinths;
+        RelicDressing.Append(MeshFootprints(*Owner, TEXT("FieldBoulder")));
+        TestFalse(TEXT("The relic and its surrounding stones leave the road clear"), RelicDressing.ContainsByPredicate([](const FBox& B)
+        {
+            return B.Min.X < 7900. && B.Max.X > 3100. && B.Min.Y < -3500. && B.Max.Y > -4500.;
+        }));
         TestTrue(TEXT("The relic's chalice bowl rises above the plinth at that objective"),
             MeshFootprints(*Owner, TEXT("Cone")).ContainsByPredicate([](const FBox& B)
             {
-                return B.IsInsideOrOnXY(FVector(6800., -4000., 0.)) && B.Min.Z >= 100. && B.GetSize().X > 100.;
+                return B.IsInsideOrOnXY(FVector(6800., -4920., 0.)) && B.Min.Z >= 100. && B.GetSize().X > 100.;
             }));
         Show(MageCouncil);
         TestTrue(TEXT("The cut-off outpost has a visible line-side refuge"),
