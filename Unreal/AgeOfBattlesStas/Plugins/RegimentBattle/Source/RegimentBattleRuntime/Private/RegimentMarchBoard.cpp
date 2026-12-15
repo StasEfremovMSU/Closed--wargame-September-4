@@ -619,7 +619,7 @@ FPaintedTerrainVisual MakePaintedTerrain(TConstArrayView<battle::Obstacle> Areas
 }
 
 void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const battle::TerrainHill* Hill = nullptr,
-                 FRegimentFieldScenery* Scenery = nullptr)
+                 FRegimentFieldScenery* Scenery = nullptr, const TOptional<FVector>& RelicPlinthTop = {})
 {
     const FVector2D Groves[] =
     {
@@ -638,13 +638,22 @@ void AddWoodland(TArray<FShapeBatch>& Batches, battle::MarchField Field, const b
             const double Y = Grove.Y * VerticalScale + Random.FRandRange(-325.0f, 325.0f);
             const double Height = Random.FRandRange(235.0f, 550.0f);
             const double Ground = Hill ? Cm * battle::HillHeight(*Hill, {float(X / Cm), float(Y / Cm), 0.f}) : 0.0;
+            // These fallback copses are separate from the authored woods. Keep their foliage off the relic.
+            constexpr double RelicClearingRadiusCm = 1150.;
+            const bool bInRelicClearing = RelicPlinthTop &&
+                FVector2D(X - RelicPlinthTop->X, Y - RelicPlinthTop->Y).SizeSquared() <
+                    FMath::Square(RelicClearingRadiusCm);
             if (Scenery)
             {
                 if (Index % 3 == 0)
-                    Scenery->Place(Index == 0 ? TEXT("WoodEdgeSparse") : TEXT("WoodEdgeOpening"), {X, Y, Ground - 5.},
-                                   Random.FRandRange(-180.f, 180.f), FVector(Height / 500.));
+                {
+                    const double Yaw = Random.FRandRange(-180.f, 180.f);
+                    if (!bInRelicClearing)
+                        Scenery->Place(Index == 0 ? TEXT("WoodEdgeSparse") : TEXT("WoodEdgeOpening"), {X, Y, Ground - 5.},
+                            Yaw, FVector(Height / 500.));
+                }
             }
-            else
+            else if (!bInRelicClearing)
                 AddTree(Batches, Random, {X, Y, Ground}, Height, true, true);
         }
     }
@@ -3316,7 +3325,8 @@ FLinearColor EarthTone(EBoardColor Color, battle::MarchTerrain Terrain, const FL
 #include "RegimentSinenaBridgeBoard.inl"
 
 TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField Field, bool bSurveyGround = false,
-    bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false)
+    bool bSurveyLake = false, FRegimentFieldScenery* Scenery = nullptr, bool bSurveyRiver = false,
+    const TOptional<FVector>& RelicPlinthTop = {})
 {
     if (Terrain == battle::MarchTerrain::SinenaBridge)
         return MakeSinenaBridgeTerrain(Field);
@@ -3363,7 +3373,7 @@ TArray<FShapeBatch> MakeTerrain(battle::MarchTerrain Terrain, battle::MarchField
                     {Side * 500.0, Y, .6}, {Width - 2000.0, 98.0, 2.0}, Side * 1.0);
             }
     }
-    AddWoodland(Batches, Field, nullptr, Scenery);
+    AddWoodland(Batches, Field, nullptr, Scenery, RelicPlinthTop);
     return Batches;
 }
 
@@ -4363,7 +4373,7 @@ struct FRegimentMarchBoard::FScene
             const bool bPaintedRiver = Survey.bSurveyRiver && (Choice != battle::MarchTerrain::Cannae || bStockMap);
             const bool bContinuousGround = Survey.Ground || bMergonWoodland || RingSite == S::SaltPillars;
             auto Batches = MakeTerrain(Choice, Field, bContinuousGround,
-                Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver);
+                Survey.bSurveyLake, bStockMap || bFortress ? &Scenery : nullptr, bPaintedRiver, Scenery.RelicPlinthTop);
             if (Scenery.RelicPlinthTop)
                 AddRelicChalice(Batches, *Scenery.RelicPlinthTop);
             Terrain = CreateVisual(Actor->GetRootComponent(), Batches, false, Survey);
