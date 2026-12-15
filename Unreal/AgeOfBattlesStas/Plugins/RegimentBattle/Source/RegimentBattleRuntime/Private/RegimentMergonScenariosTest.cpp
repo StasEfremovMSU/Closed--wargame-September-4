@@ -255,6 +255,31 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
                 {
                     return Regiment->team == 1 && Regiment->pose.position.x < 12.f;
                 }) == 4);
+            for (int32 Team = 0; Team < 2; ++Team)
+            {
+                const auto* Regiment = battle::FindRegiment(World,
+                    {uint64(MissionRosterIndex(Team, 2) + 1)});
+                if (TestNotNull(TEXT("Both flanks retain a deployed line company"), Regiment))
+                {
+                    const battle::Vec3 Contact{Team == 0 ? -24.f : -17.f, 13.f, 0.f};
+                    const auto Path = battle::FindGroundMarchRoute(Navigation, World, *Regiment, Contact, std::nullopt);
+                    TestTrue(TEXT("Both lines can close to fighting distance in front of the fortress"),
+                        Path.status == battle::Status::Ok && !Path.waypoints.empty() &&
+                        battle::Dot(Path.waypoints.back().position - Contact, Path.waypoints.back().position - Contact) < 1.f);
+                }
+                const auto* Individual = battle::FindUnit(World, MissionIndividualId(Team, 0));
+                if (TestNotNull(TEXT("The Lion and the Legion mage remain in the opening"), Individual))
+                {
+                    const auto& Entry = Preset.Individuals[Team][0];
+                    const auto Footprint = MissionIndividualFootprint(Entry.Kind);
+                    TestTrue(TEXT("The independent figures start clear of masonry and the troops"), Individual->alive &&
+                        battle::FormationTerrainFits(World, Individual->pose, Footprint) &&
+                        !Deployed.ContainsByPredicate([&](const auto* Other)
+                        {
+                            return battle::RectanglesOverlap(Individual->pose, Footprint, Other->pose, battle::Footprint(*Other));
+                        }));
+                }
+            }
         }
         if (Episode.Goal != EMissionGoal::Breakthrough || !World.scenario.objective)
             continue;

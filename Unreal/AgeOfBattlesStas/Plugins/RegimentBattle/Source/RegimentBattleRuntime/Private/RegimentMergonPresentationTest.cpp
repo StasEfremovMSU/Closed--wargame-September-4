@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/AllOf.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -98,8 +99,14 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                         FMath::IsNearlyEqual(Bounds.GetSize().X, 586., 16.) &&
                         FMath::IsNearlyEqual(Bounds.GetSize().Y, 586., 16.);
                 }));
-        const auto Sections = MeshFootprints(*Owner, TEXT("FortTowerLift"));
+        const auto Courses = MeshFootprints(*Owner, TEXT("FortTowerLift"));
+        const auto Sections = Courses.FilterByPredicate([](const FBox& Bounds) { return Bounds.Min.Z < 10.; });
         TestEqual(TEXT("Eight separate five-metre sections make two ten-metre platforms"), Sections.Num(), 8);
+        TestTrue(TEXT("Composite tower masonry keeps the undistorted 2.4-metre courses"),
+            Courses.Num() == 24 && Algo::AllOf(Courses, [](const FBox& Bounds)
+            {
+                return FMath::IsNearlyEqual(Bounds.GetSize().Z, 240., 8.);
+            }));
         for (const FVector2D Center : {FVector2D(28.75, 12.5), FVector2D(50., 33.)})
             for (double X : {-2.5, 2.5})
                 for (double Y : {-2.5, 2.5})
@@ -243,7 +250,11 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
                     Y >= Area.min_y && Y <= Area.max_y;
             });
         };
-        for (const FVector2f At : {FVector2f(13.f, 0.f), FVector2f(22.f, 0.f), FVector2f(40.f, 5.25f),
+        TestTrue(TEXT("The plan includes a bridge tied into the road on both banks"),
+            ShowsAt(battle::TerrainFeature::Bridge, 13.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 10.f, 0.f) &&
+            ShowsAt(battle::TerrainFeature::Road, 22.f, 0.f));
+        TestFalse(TEXT("The road surface stops at the deck"), ShowsAt(battle::TerrainFeature::Road, 16.f, 0.f));
+        for (const FVector2f At : {FVector2f(22.f, 0.f), FVector2f(40.f, 5.25f),
                 FVector2f(45.5f, 13.5f), FVector2f(39.f, 30.5f)})
         {
             TestTrue(TEXT("The plan marks the bridge and all four through lanes"),
