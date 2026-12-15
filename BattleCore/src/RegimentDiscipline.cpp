@@ -3,6 +3,7 @@
 #include "FieldCombat.h"
 #include "Fortress.h"
 #include "LocalMelee.h"
+#include "OfficerPresence.h"
 #include "Routing.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
@@ -83,6 +84,7 @@ void CollectDirectionalContact(const RegimentState &defending, const RegimentSta
 }
 
 void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
+    const auto presence = GetOfficerPresence(world);
     std::set<std::pair<RegimentId, EventId>> artillery_impacts;
     for (const auto &event : world.events) {
         if (event.kind == EventKind::CavalryImpact && event.amount > 0.f) {
@@ -171,13 +173,25 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
             pressure.morale += force * .45f;
             pressure.cohesion += force * .25f;
         } else {
-            pressure.morale += force * .42f;
-            pressure.cohesion += force * .38f;
             const auto *attacker = FindUnit(world, event.source);
+            const auto *attacking = attacker ? FindRegiment(world, attacker->regiment) : nullptr;
+            float assault_scale = 1.f;
+            if (presence.ahead > 0.f && attacking && attacking->id == presence.regiment &&
+                attacking->team != regiment->team && !attacking->panic &&
+                attacking->flight_altitude == FlightAltitude::Ground &&
+                regiment->flight_altitude == FlightAltitude::Ground &&
+                attacker->control == ControlMode::FormationControlled && !attacker->skirmisher &&
+                !attacker->skirmisher_returning &&
+                IsAttacking(attacking->ai_action) && attacking->ai_action != OrderType::Pursue &&
+                (attacking->waypoint < attacking->route.size() || attacking->melee_engaged) &&
+                event.reason.starts_with("melee hit") &&
+                Dot(Forward(attacking->pose.yaw), target->pose.position - attacking->pose.position) > 0.f)
+                assault_scale += .12f * presence.strength * presence.ahead;
+            pressure.morale += force * .42f * assault_scale;
+            pressure.cohesion += force * .38f * assault_scale;
             if (!attacker || UnitTeam(world, *attacker) == regiment->team)
                 continue;
             pressure.melee_hit = true;
-            const auto *attacking = FindRegiment(world, attacker->regiment);
             if (regiment->flight_altitude != FlightAltitude::Ground ||
                 (attacking && attacking->flight_altitude != FlightAltitude::Ground))
                 continue;
@@ -483,6 +497,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
             return;
     }
     const auto count = regiment.units.size();
+    const auto presence = GetOfficerPresence(world, regiment.id);
     const bool open = regiment.formation.shape == FormationShape::OpenOrder;
     const bool inside_line = ColumnInsideLine(world, regiment);
     const bool new_breach = inside_line && world.tick >= regiment.breach_rearm_tick;
@@ -495,8 +510,9 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const bool retreat_through = pressure.retreat_size >= count;
     const float disruption = retreat_through ? .35f * TickSeconds : 0.f;
     const float cavalry_disruption = std::min(.55f, pressure.cavalry_disruption);
+    const float front_steadiness = 1.f - .08f * presence.strength * presence.front;
     regiment.morale = regiment.requires_undead_leadership ? 1.f : std::max(0.f, regiment.morale -
-        (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness -
+        (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness * front_steadiness -
         (new_breach ? .30f : 0.f));
     const float shell_shock = std::min(4u, pressure.artillery_shots) * .06f;
     regiment.cohesion = std::max(0.f, regiment.cohesion - pressure.cohesion -
@@ -522,8 +538,11 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const float resolve = std::clamp(.65f + .15f * (morale - 1.f) + leadership_resolve, 0.f, .95f);
     bool fails = false;
     std::string_view cause;
-    const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason) {
-        if (!regiment.requires_undead_leadership && incident && !DisciplineTest(world, regiment, resolve - penalty, salt)) {
+    const float panic_resistance = .15f * presence.strength * std::lerp(.5f, 1.f, presence.interior);
+    const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason,
+                           bool can_resist = true) {
+        if (!regiment.requires_undead_leadership && incident &&
+            !DisciplineTest(world, regiment, resolve - penalty, salt, can_resist ? panic_resistance : 0.f)) {
             fails = true;
             cause = reason;
             return true;
@@ -545,13 +564,13 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     if (regiment.melee_engaged && regiment.melee_opponent &&
         (regiment.melee_contact_since == world.tick || regiment.melee_contact_since == world.tick + 1)) {
         const auto enemy_magic = MagicModifiers(world,regiment.melee_opponent);
-        if (!check((enemy_magic.flags & 1024) != 0, .1f, 0x46454152ull, "panic: enchanted enemy in melee"))
-            check(enemy_magic.dread_checks > 1, .1f, 0x4645415232ull, "panic: enchanted enemy in melee");
+        if (!check((enemy_magic.flags & 1024) != 0, .1f, 0x46454152ull, "panic: enchanted enemy in melee", false))
+            check(enemy_magic.dread_checks > 1, .1f, 0x4645415232ull, "panic: enchanted enemy in melee", false);
     }
     check(new_breach, .45f, 0x425245414348ull, "panic: enemy column broke through the line");
-    check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander");
+    check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander", false);
     if (check(pressure.army_commander_lost, .10f, 0x41524d59ull,
-              "panic: lost the army commander"))
+              "panic: lost the army commander", false))
         regiment.cannot_rally = true;
     if (retreat_through && !regiment.retreat_overlap) {
         if (pressure.retreat_size > count) {
@@ -656,7 +675,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
                                                            .04f * staff.standard));
         regiment.cohesion =
             std::min(1.f, regiment.cohesion +
-                              TickSeconds * (.11f + .04f * staff.leadership + .1f * staff.music));
+                              TickSeconds * (.11f + .04f * staff.leadership + .1f * staff.music) *
+                                  (1.f + .20f * presence.strength));
     }
 
     if (!regiment.disordered && regiment.cohesion < DisorderThreshold) {

@@ -160,14 +160,24 @@ bool UsesOrderedHorseFollowThrough(const World &world, const RegimentState &regi
 }
 
 bool DisciplineTest(const World &world, const RegimentState &regiment, float probability,
-                    uint64_t salt) {
+                    uint64_t salt, float failure_reduction) {
     // Tabletop d20 with deterministic per-incident rolls for replays.
     uint64_t roll = world.seed ^ (world.tick * 0x9e3779b97f4a7c15ull) ^
                     (regiment.id.value * 0xbf58476d1ce4e5b9ull) ^ salt;
     roll = (roll ^ (roll >> 30)) * 0xbf58476d1ce4e5b9ull;
     roll = (roll ^ (roll >> 27)) * 0x94d049bb133111ebull;
     roll ^= roll >> 31;
-    return float(1 + roll % 20) <= 20.f * std::clamp(probability, 0.f, 1.f);
+    const float face = float(1 + roll % 20);
+    const float threshold = 20.f * std::clamp(probability, 0.f, 1.f);
+    if (face <= threshold)
+        return true;
+    if (failure_reduction <= 0.f || threshold < 1.f)
+        return false;
+    // Keep every original passing face. The fractional part uses the same
+    // roll and lets the remaining failure probability shrink proportionally.
+    const float pass_faces = std::floor(threshold);
+    const float fraction = float((roll / 20) & 0xFFFFFFu) * (1.f / 16777216.f);
+    return face - 1.f + fraction < pass_faces + (20.f - pass_faces) * failure_reduction;
 }
 
 void UpdateFieldPosture(World &world) {

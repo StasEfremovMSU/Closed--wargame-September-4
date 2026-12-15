@@ -8,6 +8,7 @@
 #include "CavalryTuning.h"
 #include "Fortress.h"
 #include "LocalMelee.h"
+#include "OfficerPresence.h"
 #include "Routing.h"
 #include "TerrainSpeed.h"
 #include "battle/Officers.h"
@@ -67,12 +68,18 @@ float RankRefillSpeed(const UnitState &unit, float pace, float fatigue_factor, b
            fatigue_factor * (disordered ? .82f : 1.f) * pressure_factor;
 }
 
+bool AllowsPresenceMarch(const RegimentState &regiment, OrderType action) {
+    return !regiment.panic && !regiment.fortress_transit && !IsWithdrawing(action) &&
+        action != OrderType::Pursue && !regiment.pursuit_target &&
+        regiment.cavalry_phase == CavalryPhase::None;
+}
+
 float WheelGroundFactor(const World &world, const RegimentState &regiment, float turn, float dt,
-                        float fatigue_factor, bool disordered, float pressure_factor) {
+                        float fatigue_factor, bool disordered, float pressure_factor, float march_scale) {
     if (turn == 0.f || (!world.scenario.hill && world.scenario.obstacles.empty()))
         return 1.f;
     const auto axis = Forward(turn);
-    const float pace = PaceMultiplier(world, regiment);
+    const float pace = PaceMultiplier(world, regiment) * march_scale;
     float factor = 1.f;
     for (const auto id : regiment.units) {
         const auto &unit = *FindUnit(world, id);
@@ -1133,7 +1140,7 @@ void UpdateSkirmishers(World &w) {
     }
 }
 
-static float FormationSpeedAtPace(const World &w, const RegimentState &r, float pace) {
+static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderType action, float pace) {
     float speed = r.speed;
     float engine_limit = std::numeric_limits<float>::max();
     for (auto id : r.units) {
@@ -1150,7 +1157,9 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
                 engine_limit = std::min(engine_limit, SiegeTravelLimit(u->platform, u->field_gun_class));
         }
     }
-    speed = std::min(speed * pace, engine_limit);
+    const float scale = AllowsPresenceMarch(r, action)
+        ? 1.f + .05f * GetOfficerPresence(w, r.id).strength : 1.f;
+    speed = std::min(speed * pace * scale, engine_limit);
     if (!r.panic && !w.siege_equipment.empty())
         speed = std::min(speed, SiegeEquipmentTravelLimit(w, r.id));
     if (!r.panic) {
@@ -1167,7 +1176,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, float 
     return speed * (1.f - .35f * r.fatigue) * (r.disordered ? .70f : 1.f);
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r) {
-    const float speed = FormationSpeedAtPace(w, r, PaceMultiplier(w, r));
+    const float speed = FormationSpeedAtPace(w, r, r.ai_action, PaceMultiplier(w, r));
     if (!r.panic && r.follow_position == RegimentFollowPosition::RearRank)
         if (const auto *officer = FindUnit(w, r.following_officer); officer && officer->alive) {
             const float sustainable = std::min(speed, .85f * officer->speed);
@@ -1177,7 +1186,7 @@ float FormationTravelSpeed(const World &w, const RegimentState &r) {
     return speed;
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r, OrderType type, MovementPace pace) {
-    return FormationSpeedAtPace(w, r, type == OrderType::FallBack ? .5f : OrderedPaceMultiplier(pace));
+    return FormationSpeedAtPace(w, r, type, type == OrderType::FallBack ? .5f : OrderedPaceMultiplier(pace));
 }
 bool PreserveFallbackFacing(const World &world, const RegimentState &regiment, Vec3 destination) {
     if (!world.scenario.rules.regiment_tactics)
@@ -2417,6 +2426,9 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const auto troop = lead.troop;
         const float fatigue_factor = regiment_tactics ? 1.f - .35f * r.fatigue : 1.f;
         const Pose previous = shared_step[index].value_or(r.pose);
+        const auto presence = AllowsPresenceMarch(r, r.ai_action) ? GetOfficerPresence(w, r.id) : OfficerPresence{};
+        const float march_scale = 1.f + .05f * presence.strength;
+        const float reform_scale = 1.f + .20f * presence.strength * std::lerp(.5f, 1.f, presence.rear);
         const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r, troop, dt * mobility) : Vec3{};
         if (regiment_tactics && r.panic && r.individual_routing) {
             r.march_launch_age = 0.f;
@@ -2552,7 +2564,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                     turn_limit = std::min(turn_limit, rank_budget / wheel_radius);
                     const float planned_turn = std::clamp(requested_turn, -turn_limit, turn_limit);
                     const float ground = WheelGroundFactor(w, r, planned_turn, dt, fatigue_factor,
-                                                          disordered, pressure_factor);
+                                                          disordered, pressure_factor, march_scale);
                     turn_limit = std::abs(planned_turn) * ground;
                     rank_budget *= ground;
                 }
@@ -2836,7 +2848,10 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
                 continue;
             const auto from = u->pose.position;
             const auto station = escort ? EscortStation(w, r, *u, *escort) : u->slot;
-            float refill_speed = mobility * RankRefillSpeed(*u, pace, fatigue_factor, disordered,
+            const bool returning = u->control == ControlMode::Returning || r.pose == previous;
+            const float slot_scale = !escort && !yield_for_officer && !locked && !deploying && !back_step
+                ? (returning ? reform_scale : march_scale) : 1.f;
+            float refill_speed = mobility * RankRefillSpeed(*u, pace * slot_scale, fatigue_factor, disordered,
                                                            1.f - .35f * r.artillery_pressure);
             if (escort && station != u->slot && contact) {
                 const float escort_speed = escort->leader->control == ControlMode::PlayerControlled

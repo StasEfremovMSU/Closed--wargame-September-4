@@ -10,6 +10,7 @@
 #include "MagicRules.h"
 #include "FieldCombat.h"
 #include "FlightRules.h"
+#include "OfficerPresence.h"
 #include "battle/Formation.h"
 #include "battle/Navigation.h"
 #include "battle/Officers.h"
@@ -522,8 +523,11 @@ void LocalMelee::Refresh(World &w, FinalGroundIndex *positions) {
                     const auto duration = ContactDuration(r, now);
                     if (duration >= SustainedContactTicks) {
                         r.fatigue = std::min(1.f, r.fatigue + .14f + .0005f * float(std::min(duration, Tick{120})));
-                        if (!r.panic)
-                            r.melee_recovery_until = now + std::clamp(duration / 3, Tick{18}, Tick{34});
+                        if (!r.panic) {
+                            const float rate = 1.f + .15f * GetOfficerPresence(w, r.id).strength;
+                            const auto delay = std::clamp(duration / 3, Tick{18}, Tick{34});
+                            r.melee_recovery_until = now + Tick(std::ceil(float(delay) / rate));
+                        }
                     }
                     r.melee_contact_since = 0;
                 }

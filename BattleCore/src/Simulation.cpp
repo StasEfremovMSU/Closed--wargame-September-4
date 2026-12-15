@@ -9,6 +9,7 @@
 #include "LocalMelee.h"
 #include "MagicRules.h"
 #include "RegimentDiscipline.h"
+#include "OfficerPresence.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
 #include "battle/FortressSiege.h"
@@ -408,7 +409,10 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             if (recipient_regiment && (MagicModifiers(w,recipient_regiment->id).flags & 512) &&
                 (!issuer_unit || issuer_unit->regiment != recipient_regiment->id))
                 status = Status::Conflict;
-            else status = SubmitOrder(w, order);
+            else {
+                ApplyPersonalOrderResponse(w, order);
+                status = SubmitOrder(w, order);
+            }
             if (personal && status == Status::Ok) {
                 const auto *recipient = FindRegiment(w, order.recipient);
                 if (recipient->following_officer == source) {

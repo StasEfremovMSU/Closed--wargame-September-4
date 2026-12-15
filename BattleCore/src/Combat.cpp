@@ -13,6 +13,7 @@
 #include "CavalryTuning.h"
 #include "CombatGeometry.h"
 #include "LocalMelee.h"
+#include "OfficerPresence.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
 #include "battle/FortressSiege.h"
@@ -665,7 +666,8 @@ MarksmanBallistics MarksmanProfile(const UnitState &unit) {
 }
 
 float RangedHitChance(const World &world, const UnitState &shooter, const UnitState &target,
-                      const RangedAim &aim, float distance, float range, bool aimed_fire) {
+                      const RangedAim &aim, float distance, float range, bool aimed_fire,
+                      const OfficerPresence &presence) {
     const float skill = shooter.platform == BattlePlatform::Ballista ? 1.f : shooter.archer_skill;
     if (skill <= 0.f || !ArtilleryCanTarget(world, shooter, target))
         return 0.f;
@@ -724,7 +726,11 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     // accuracy loss in between, and mundane weapons retain a small miss chance.
     const float fraction = distance / range;
     const float retention = MarksmanProfile(shooter).range_retention;
-    const float chance = HitProbability(accuracy * (1.f + retention * fraction), skill, distance, range);
+    float chance = HitProbability(accuracy * (1.f + retention * fraction), skill, distance, range);
+    if (presence.strength > 0.f && post && post->id == presence.regiment && !post->panic &&
+        shooter.control == ControlMode::FormationControlled && shooter.platform == BattlePlatform::None &&
+        shooter.ranged_weapon != RangedWeapon::Arcane)
+        chance = std::min(1.f, chance * (1.f + .05f * presence.strength));
     return retention > 0.f ? std::min(chance, .98f) : chance;
 }
 
@@ -744,6 +750,7 @@ class TacticalArchery {
     const World &world_;
     const LocalMelee &contact_;
     std::span<const Obstacle> cover_;
+    OfficerPresence presence_;
     std::optional<FinalGroundIndex> owned_geometry_;
     const SpatialIndex &index_;
     std::span<const int32_t> teams_;
@@ -1102,7 +1109,7 @@ class TacticalArchery {
         RangedAim aim;
         AssessLane(shooter, target.pose.position, &target, team, aim, last_frontage, require_safe, obstruction);
         if (aim.target) {
-            aim.hit_chance = RangedHitChance(world_, shooter, target, aim, distance, range, true);
+            aim.hit_chance = RangedHitChance(world_, shooter, target, aim, distance, range, true, presence_);
             if (aim.hit_chance <= 0.f) {
                 NoteFireObstruction(obstruction, RegimentFireStatus::ImpossibleShot);
                 return {.impossible = true};
@@ -1114,7 +1121,7 @@ class TacticalArchery {
   public:
     TacticalArchery(const World &world, const LocalMelee &contact, std::span<const Obstacle> cover,
                     FinalGroundIndex *positions = nullptr)
-        : world_(world), contact_(contact), cover_(cover),
+        : world_(world), contact_(contact), cover_(cover), presence_(GetOfficerPresence(world)),
           owned_geometry_(positions ? std::nullopt : std::optional<FinalGroundIndex>(std::in_place, world, contact)),
           index_((positions ? *positions : *owned_geometry_).Index()),
           teams_((positions ? *positions : *owned_geometry_).Teams()),
@@ -1124,7 +1131,7 @@ class TacticalArchery {
 
     // The parent remains alive until the workers finish. Buffers belong to the worker or its query session.
     TacticalArchery(const TacticalArchery &shared, std::span<ShotUnit> units)
-        : world_(shared.world_), contact_(shared.contact_), cover_(shared.cover_),
+        : world_(shared.world_), contact_(shared.contact_), cover_(shared.cover_), presence_(shared.presence_),
           index_(shared.index_), teams_(shared.teams_), max_radius_(shared.max_radius_),
           units_(units) {}
 
@@ -1160,7 +1167,8 @@ class TacticalArchery {
         const Vec3 endpoint = nearest ? nearest->pose.position : point;
         const auto mask = AssessLane(shooter, endpoint, nearest, team, aim);
         if (aim.target && RangedHitChance(world_, shooter, *nearest, aim,
-            ProjectileDistance(shooter.pose.position, endpoint), RangeAt(shooter, *nearest, discipline), true) <= 0.f)
+            ProjectileDistance(shooter.pose.position, endpoint), RangeAt(shooter, *nearest, discipline),
+            true, presence_) <= 0.f)
             return FireLaneMask::ImpossibleShot;
         return mask == FireLaneMask::Clear && SmokeObscures(world_, shooter.pose.position, endpoint)
             ? FireLaneMask::Cover : mask;
@@ -2043,6 +2051,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
         bool manual = false;
     };
     const auto *officer = FindUnit(w, w.controlled);
+    const auto presence = GetOfficerPresence(w);
     const RegimentId battery = officer && officer->platform == BattlePlatform::None &&
                                         CanCommandRegiment(w, officer->id, officer->regiment)
                                     ? officer->regiment : RegimentId{};
@@ -2380,7 +2389,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                     if (distance > range || terrain_blocked ||
                         (hill && !HillHasLineOfSight(*hill, from, to)) || MagicBlocksShot(w, from, to))
                         return false;
-                    const float chance = RangedHitChance(w, u, target, {}, distance, range, false);
+                    const float chance = RangedHitChance(w, u, target, {}, distance, range, false, presence);
                     if (chance <= 0.f)
                         return false;
                     aim.hit_chance = chance;
@@ -2755,6 +2764,13 @@ static bool DragonScalesDeflect(const World &world, const UnitState &victim, con
 static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId source,
                                 EventId cause, AttackAspect aspect, bool projectile) {
     const bool tactics = w.scenario.rules.regiment_tactics;
+    const auto presence = tactics && w.controlled == u->id ? GetOfficerPresence(w, u->regiment) : OfficerPresence{};
+    const bool witnessed = presence.strength > 0.f && r && std::ranges::any_of(r->units, [&](UnitId id) {
+        const auto *member = FindUnit(w, id);
+        return member && member != u && member->alive &&
+            Distance(member->pose.position, u->pose.position) <= presence.reach_m &&
+            !IsTimeSuspended(w, r->id, id);
+    });
     RecordMagicCasualty(w, source, *u);
     float fall_height = 0.f;
     if (((r && r->flight_capable) || u->time_skiff) && u->pose.position.z > 0.f) {
@@ -2795,6 +2811,10 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
     }
     Emit(w, EventKind::Died, source, u->id, u->regiment, 0, "unit died", cause,
          aspect, projectile);
+    // Both the loss of possession and the casualty are final at this point.
+    // Apply the extra pressure once, including deaths after the discipline update.
+    if (witnessed)
+        r->morale = std::max(0.f, r->morale - .10f * presence.strength);
     if (fall_height > 0.f)
         Emit(w, EventKind::CorpseDropped, source, u->id, u->regiment, fall_height,
              u->dragon_body_wound_limit ? "fallen dragon landed" : "fallen Pegasus landed");

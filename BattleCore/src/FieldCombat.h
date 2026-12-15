@@ -20,6 +20,7 @@ bool ChargeReady(const World &, const RegimentState &, const UnitState &, const 
 bool IsFormedHeavyWedge(const RegimentState &, const UnitSpec &);
 bool SquareResistsCavalry(const RegimentState &, const UnitState &rider, const UnitState &defender);
 void RegisterCharge(World &, RegimentState &);
-bool DisciplineTest(const World &, const RegimentState &, float probability, uint64_t salt);
+bool DisciplineTest(const World &, const RegimentState &, float probability, uint64_t salt,
+                    float failure_reduction = 0.f);
 bool SmokeObscures(const World &, Vec3 from, Vec3 to);
 } // namespace battle

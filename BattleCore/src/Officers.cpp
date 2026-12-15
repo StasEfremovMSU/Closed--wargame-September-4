@@ -12,6 +12,7 @@
 #include "FieldCombat.h"
 #include "LocalMelee.h"
 #include "MagicRules.h"
+#include "OfficerPresence.h"
 #include "Routing.h"
 #include <array>
 #include <limits>
@@ -535,6 +536,21 @@ void Emit(World &w, EventKind kind, RegimentId id, std::string reason) {
     w.events.push_back({{w.next_event_id++}, w.tick, kind, {}, {}, id, 0, std::move(reason)});
 }
 } // namespace
+void ApplyPersonalOrderResponse(const World &w, Order &order) {
+    constexpr Tick BaseResponseTicks = 20;
+    if (!order.player_direct || order.priority != PlayerOrderPriority || !order.issuer || !order.recipient ||
+        order.maneuver_group || order.created_tick > w.tick || order.delivery_tick <= w.tick ||
+        order.delivery_tick - order.created_tick != BaseResponseTicks ||
+        (order.expiry_tick && order.expiry_tick <= order.delivery_tick))
+        return;
+    const auto presence = GetOfficerPresence(w, order.recipient);
+    if (presence.officer != order.issuer)
+        return;
+    const float rate = 1.f + .30f * presence.strength * std::lerp(.5f, 1.f, presence.rear);
+    const auto delay = Tick(std::lround(float(BaseResponseTicks) / rate));
+    order.delivery_tick = std::max(w.tick, order.created_tick + delay);
+}
+
 OfficerId Commander(const World &w, RegimentId reg) {
     if (w.scenario.rules.regiment_tactics && w.command_state && reg) {
         const auto &nodes = w.command_state->hierarchy.nodes;

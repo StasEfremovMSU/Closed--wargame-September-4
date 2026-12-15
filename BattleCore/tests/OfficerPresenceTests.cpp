@@ -1,0 +1,455 @@
+#include "ReplayIo.h"
+#include "TestSupport.h"
+#include "battle/Combat.h"
+#include "battle/Control.h"
+#include "battle/Formation.h"
+#include "battle/Snapshot.h"
+#include "../src/LocalMelee.h"
+#include "../src/RegimentDiscipline.h"
+#include "doctest.h"
+
+using namespace battle;
+
+namespace {
+constexpr UnitId Officer{1};
+constexpr RegimentId OwnRegiment{1};
+constexpr RegimentId OtherRegiment{2};
+constexpr int FiguresPerRegiment = 9;
+
+Scenario PresenceScenario(bool fantasy = false) {
+    auto scenario = test::Duel(FiguresPerRegiment);
+    scenario.rules.regiment_tactics = true;
+    scenario.rules.local_player_signals = true;
+    // A three-rank formation gives distinct center, first-rank and rear posts.
+    for (auto &regiment : scenario.regiments) {
+        regiment.formation = {3, 1.f, .3f};
+        regiment.speed = 4.f;
+    }
+    for (auto &unit : scenario.units) {
+        unit.speed = 4.f;
+        unit.health = 100.f;
+        if (fantasy)
+            unit.d20 = D20Profile{2, 12};
+    }
+    scenario.officers.push_back({{1}, Officer, fantasy ? 1u : 2u, .6f, .5f, .5f, 4.f});
+    return scenario;
+}
+
+World PresenceWorld(bool fantasy = false, uint64_t seed = 41) {
+    auto created = CreateWorld(PresenceScenario(fantasy), seed);
+    REQUIRE(created);
+    return std::move(created.value);
+}
+
+void TakePost(World &world, float depth, float lateral = 0.f) {
+    const auto &regiment = *FindRegiment(world, OwnRegiment);
+    REQUIRE(AcquireControl(world, Officer) == Status::Ok);
+    auto pose = regiment.pose;
+    pose.position = pose.position + Forward(pose.yaw) * depth + Right(pose.yaw) * lateral;
+    REQUIRE(SetExternalPose(world, Officer, pose, world.tick) == Status::Ok);
+}
+
+void Run(World &world, unsigned ticks) {
+    const FlatNavigationService nav;
+    while (ticks--)
+        REQUIRE(Step(world, {}, {}, nav));
+}
+
+void QueueDirectOrder(World &world, Tick delay = 20, uint64_t group = 0, Tick expiry = 0,
+                      RegimentId recipient = OwnRegiment) {
+    Command input{CommandKind::IssueOrder};
+    input.order.type = OrderType::MoveTo;
+    input.order.recipient = recipient;
+    input.order.issuer = {1};
+    input.order.priority = PlayerOrderPriority;
+    input.order.created_tick = world.tick;
+    input.order.delivery_tick = world.tick + delay;
+    input.order.expiry_tick = expiry;
+    input.order.point = {-5.f, 0.f, 0.f};
+    input.order.maneuver_group = group;
+    // Like a direct HUD order, the issuer can be carried solely in the order.
+    const CommandEnvelope envelope{world.tick, world.tick + 1, input};
+    REQUIRE(Step(world, {&envelope, 1}, {}, FlatNavigationService{}));
+}
+
+void ApplyHitPressure(World &world, RegimentId defending, UnitId attacker, UnitId target,
+                      bool projectile = false) {
+    world.events.clear();
+    BattleEvent hit{{world.next_event_id++}, world.tick + 1, EventKind::Hit,
+                    attacker, target, defending, 50.f, "melee hit: front"};
+    hit.projectile = projectile;
+    world.events.push_back(hit);
+    FindRegiment(world, defending)->last_damage_tick = world.tick + 1;
+    UpdateRegimentDiscipline(world);
+}
+
+void KillOfficer(World &world) {
+    const BattleEvent fatal{{world.next_event_id}, world.tick, EventKind::AttackLaunched,
+                             {10}, Officer, OtherRegiment, 250.f, "ranged attack",
+                             world.tick + 1, true, true};
+    world.events.clear();
+    CommitCombatEvents(world, {&fatal, 1});
+    REQUIRE_FALSE(FindUnit(world, Officer)->alive);
+    UpdateRegimentDiscipline(world);
+}
+} // namespace
+
+TEST_CASE("officers.presence_direct_order_delivers_once_at_fifteen_ticks") {
+    for (bool fantasy : {false, true}) {
+        auto world = PresenceWorld(fantasy);
+        TakePost(world, -1.05f);
+        QueueDirectOrder(world);
+        REQUIRE(world.pending_orders.size() == 1);
+        CHECK(world.pending_orders.front().player_direct);
+        CHECK(world.pending_orders.front().delivery_tick == 15);
+
+        const test::TempDir temporary;
+        const auto file = temporary.path / "officer-order.json";
+        REQUIRE(io::SaveSnapshot(file, Capture(world)));
+        auto saved = io::LoadSnapshot(file);
+        REQUIRE(saved);
+        auto restored = Restore(saved.value);
+        REQUIRE(restored);
+        auto &resumed = restored.value;
+        REQUIRE(ReleaseControl(world, Officer) == Status::Ok);
+        REQUIRE(ReleaseControl(resumed, Officer) == Status::Ok);
+
+        Run(world, 14);
+        Run(resumed, 14);
+        REQUIRE(world.pending_orders.size() == 1);
+        CHECK(world.pending_orders.front().delivery_tick == 15);
+        Run(world, 1);
+        Run(resumed, 1);
+        CHECK(world.pending_orders.empty());
+        const auto &regiment = world.regiments.front();
+        REQUIRE(regiment.order);
+        CHECK(regiment.order->delivery_tick == 15);
+        CHECK(StateHash(resumed) == StateHash(world));
+    }
+}
+
+TEST_CASE("officers.presence_preserves_group_delays_expiry_and_immediate_orders") {
+    auto world = PresenceWorld();
+    TakePost(world, -1.05f);
+    Tick delay = 20, expiry = 0;
+    uint64_t group = 0;
+
+    SUBCASE("synchronized launch") { group = 7; }
+    SUBCASE("explicit start wait") { delay = 27; }
+    SUBCASE("immediate order") { delay = 0; }
+    SUBCASE("order expired before original delivery") { expiry = 18; }
+
+    QueueDirectOrder(world, delay, group, expiry);
+    if (!delay) {
+        REQUIRE(world.regiments.front().order);
+        CHECK(world.regiments.front().order->delivery_tick == 0);
+    } else {
+        REQUIRE(world.pending_orders.size() == 1);
+        CHECK(world.pending_orders.front().delivery_tick == delay);
+        CHECK(world.pending_orders.front().expiry_tick == expiry);
+    }
+}
+
+TEST_CASE("officers.presence_does_not_accelerate_a_temporarily_commanded_regiment") {
+    auto scenario = PresenceScenario();
+    scenario.regiments[1].team = 0;
+    scenario.regiments[1].pose.position = {-7.f, 0.f, 0.f};
+    scenario.regiments[1].pose.yaw = 0.f;
+    for (auto &unit : std::span(scenario.units).subspan(FiguresPerRegiment))
+        unit.pose = scenario.regiments[1].pose;
+    auto enemy = scenario.regiments[1];
+    enemy.id = {3};
+    enemy.team = 1;
+    enemy.pose.position.x = 20.f;
+    scenario.regiments.push_back(enemy);
+    auto soldier = scenario.units.back();
+    soldier.id = {19};
+    soldier.regiment = enemy.id;
+    soldier.pose = enemy.pose;
+    scenario.units.push_back(soldier);
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, 1.f);
+    REQUIRE(AssessLocalSignal(world, Officer, OtherRegiment).temporary_command);
+    REQUIRE(AssessLocalSignal(world, Officer, OtherRegiment).status == LocalSignalStatus::Ready);
+    QueueDirectOrder(world, 20, 0, 0, OtherRegiment);
+    REQUIRE(world.pending_orders.size() == 1);
+    CHECK(world.pending_orders.front().player_direct);
+    CHECK(world.pending_orders.front().delivery_tick == 20);
+}
+
+TEST_CASE("officers.presence_march_speed_fades_in_the_rotated_footprint_frame") {
+    auto world = PresenceWorld();
+    auto &regiment = world.regiments.front();
+    regiment.pose.yaw = Pi / 2.f;
+    const auto control_speed = FormationTravelSpeed(world, regiment, OrderType::MoveTo, MovementPace::Walk);
+    REQUIRE(control_speed == doctest::Approx(4.f));
+
+    TakePost(world, -1.05f);
+    CHECK(FormationTravelSpeed(world, regiment) == doctest::Approx(4.2f));
+    CHECK(FormationTravelSpeed(world, world.regiments.back()) == doctest::Approx(4.f));
+    TakePost(world, -3.30f);
+    CHECK(FormationTravelSpeed(world, regiment) == doctest::Approx(4.1f));
+    TakePost(world, -5.31f);
+    CHECK(FormationTravelSpeed(world, regiment) == doctest::Approx(4.f));
+
+    TakePost(world, -1.05f);
+    regiment.route = {{{-10.f, 10.f, 0.f}, regiment.pose.yaw}};
+    regiment.ai_action = OrderType::MoveTo;
+    const float from = regiment.pose.position.y;
+    AdvanceFormations(world, .05f);
+    CHECK(regiment.pose.position.y - from == doctest::Approx(.21f));
+    REQUIRE(ReleaseControl(world, Officer) == Status::Ok);
+    CHECK(FormationTravelSpeed(world, regiment) == doctest::Approx(4.f));
+}
+
+TEST_CASE("officers.presence_ineligible_figures_leave_formation_speed_at_baseline") {
+    auto scenario = PresenceScenario();
+    UnitId controlled = Officer;
+
+    SUBCASE("staff role") { scenario.officers.front().role = 3; }
+    SUBCASE("detached mage") {
+        scenario.units.front().regiment = {};
+        scenario.units.front().independent_team = 0;
+        scenario.officers.front().role = 1;
+        scenario.officers.front().magic_school = MagicSchool::Time;
+    }
+    SUBCASE("the only figure in a regiment") {
+        scenario.units.erase(scenario.units.begin() + 1, scenario.units.begin() + FiguresPerRegiment);
+        scenario.regiments.front().autonomous_single_figure = true;
+    }
+    SUBCASE("ordinary figure in player control") { controlled = {2}; }
+
+    auto result = CreateWorld(scenario, 41);
+    REQUIRE(result);
+    auto &world = result.value;
+    REQUIRE(AcquireControl(world, controlled) == Status::Ok);
+    CHECK(FormationTravelSpeed(world, world.regiments.front()) == doctest::Approx(4.f));
+}
+
+TEST_CASE("formation.presence_rear_officer_closes_a_gap_faster_than_center") {
+    const auto distance = [](std::optional<float> depth) {
+        auto world = PresenceWorld();
+        if (depth)
+            TakePost(world, *depth);
+        auto &member = *FindUnit(world, {2});
+        member.pose.position.x -= 2.f;
+        const auto from = member.pose.position;
+        AdvanceFormations(world, .05f);
+        return Distance(from, member.pose.position);
+    };
+
+    CHECK(distance(std::nullopt) == doctest::Approx(.20f));
+    CHECK(distance(0.f) == doctest::Approx(.22f));
+    CHECK(distance(-1.05f) == doctest::Approx(.24f));
+}
+
+TEST_CASE("combat.presence_rebuilds_cohesion_faster_and_mitigates_morale_at_first_rank") {
+    auto baseline = PresenceWorld();
+    auto world = baseline;
+    TakePost(world, 1.f);
+    baseline.regiments.front().cohesion = world.regiments.front().cohesion = .70f;
+    UpdateRegimentDiscipline(baseline);
+    UpdateRegimentDiscipline(world);
+    const float baseline_gain = baseline.regiments.front().cohesion - .70f;
+    REQUIRE(baseline_gain > 0.f);
+    CHECK(world.regiments.front().cohesion - .70f == doctest::Approx(1.20f * baseline_gain));
+
+    ApplyHitPressure(world, OwnRegiment, {10}, {2}, true);
+    ApplyHitPressure(baseline, OwnRegiment, {10}, {2}, true);
+    CHECK(world.regiments.front().morale > baseline.regiments.front().morale);
+}
+
+TEST_CASE("combat.presence_inside_ranks_reduces_panic_risk_and_preserves_mandatory_rout") {
+    unsigned baseline_panics = 0, led_panics = 0;
+    for (unsigned seed = 0; seed < 128; ++seed) {
+        auto baseline = PresenceWorld(false, seed);
+        auto world = baseline;
+        TakePost(world, 0.f);
+        // Existing sustained shooting-loss incident: 4 losses of a nine-file window.
+        baseline.regiments.front().ranged_losses = world.regiments.front().ranged_losses = 4;
+        UpdateRegimentDiscipline(baseline);
+        UpdateRegimentDiscipline(world);
+        baseline_panics += baseline.regiments.front().panic;
+        led_panics += world.regiments.front().panic;
+    }
+    CHECK(led_panics < baseline_panics);
+
+    auto world = PresenceWorld();
+    TakePost(world, 0.f);
+    world.regiments.front().ranged_losses = 5;
+    UpdateRegimentDiscipline(world);
+    CHECK(world.regiments.front().panic);
+}
+
+TEST_CASE("combat.presence_ahead_of_advancing_front_adds_only_regimental_shock") {
+    auto baseline = PresenceWorld();
+    auto world = baseline;
+    auto aside = baseline;
+    auto behind = baseline;
+    auto personal = baseline;
+    for (auto *battle : {&baseline, &world, &aside, &behind, &personal}) {
+        auto &regiment = battle->regiments.front();
+        regiment.ai_action = OrderType::MeleeAssault;
+        regiment.ai_target = OtherRegiment;
+        regiment.route = {{{0.f, 0.f, 0.f}, 0.f}};
+    }
+    TakePost(world, 2.3f);
+    TakePost(aside, 2.3f, 2.f);
+    TakePost(behind, -1.f);
+    TakePost(personal, 2.3f);
+    ApplyHitPressure(baseline, OtherRegiment, {2}, {10});
+    ApplyHitPressure(world, OtherRegiment, {2}, {10});
+    ApplyHitPressure(aside, OtherRegiment, {2}, {10});
+    ApplyHitPressure(behind, OtherRegiment, {2}, {10});
+    ApplyHitPressure(personal, OtherRegiment, Officer, {10});
+
+    const auto &defending = world.regiments.back();
+    const auto &control = baseline.regiments.back();
+    CHECK(defending.morale < control.morale);
+    CHECK(defending.cohesion < control.cohesion);
+    for (const auto *negative : {&aside, &behind, &personal}) {
+        CHECK(negative->regiments.back().morale == control.morale);
+        CHECK(negative->regiments.back().cohesion == control.cohesion);
+    }
+}
+
+TEST_CASE("combat.presence_shortens_recovery_after_sustained_contact") {
+    auto baseline = PresenceWorld();
+    auto world = baseline;
+    TakePost(world, 0.f);
+    for (auto *battle : {&baseline, &world}) {
+        battle->scenario.rules.local_melee = battle->scenario.rules.sustained_melee = true;
+        battle->tick = 100;
+        auto &regiment = battle->regiments.front();
+        regiment.melee_contact_since = 20;
+        regiment.melee_engaged = true;
+        LocalMelee melee(*battle, .05f);
+        melee.Refresh(*battle);
+    }
+    REQUIRE(baseline.regiments.front().melee_recovery_until == 128);
+    CHECK(world.regiments.front().melee_recovery_until == 125);
+}
+
+TEST_CASE("combat.presence_nearby_commander_death_causes_a_single_extra_shock") {
+    auto baseline = PresenceWorld();
+    auto near = baseline;
+    auto far = baseline;
+    auto released = baseline;
+    auto unwitnessed = baseline;
+    TakePost(near, 0.f);
+    TakePost(far, 7.f);
+    TakePost(released, 0.f);
+    TakePost(unwitnessed, 0.f);
+    for (const auto id : unwitnessed.regiments.front().units)
+        if (id != Officer)
+            FindUnit(unwitnessed, id)->pose.position.y += 15.f;
+    REQUIRE(ReleaseControl(released, Officer) == Status::Ok);
+    UpdateRegimentDiscipline(released);
+    CHECK(released.regiments.front().morale == 1.f);
+
+    KillOfficer(baseline);
+    KillOfficer(near);
+    KillOfficer(far);
+    KillOfficer(released);
+    KillOfficer(unwitnessed);
+    const float morale = baseline.regiments.front().morale;
+    CHECK(near.regiments.front().morale == doctest::Approx(morale - .10f));
+    CHECK(far.regiments.front().morale == morale);
+    CHECK(released.regiments.front().morale == morale);
+    CHECK(unwitnessed.regiments.front().morale == morale);
+    const float after_loss = near.regiments.front().morale;
+    near.events.clear();
+    ++near.tick;
+    UpdateRegimentDiscipline(near);
+    CHECK(near.regiments.front().morale >= after_loss);
+}
+
+TEST_CASE("combat.presence_boosts_ordinary_regimental_projectile_hits_within_the_same_range") {
+    auto scenario = PresenceScenario();
+    auto &archer = scenario.units[1];
+    archer.archer = true;
+    archer.ranged_weapon = RangedWeapon::Bow;
+    archer.ammunition = 8;
+    archer.weapon = {8.f, 30.f, 20, 1, 50.f, .80f};
+    auto built = CreateWorld(scenario, 41);
+    REQUIRE(built);
+    auto baseline = std::move(built.value);
+    auto world = baseline;
+    TakePost(world, -1.05f);
+    const auto shot_sample = [](World &battle) {
+        std::vector<BattleEvent> events;
+        BuildCombatEvents(battle, events);
+        const auto shot = std::ranges::find_if(events, [](const BattleEvent &event) {
+            return event.source == UnitId{2} && event.projectile;
+        });
+        return shot == events.end() ? std::optional<BattleEvent>{} : std::optional(*shot);
+    };
+
+    unsigned baseline_hits = 0, led_hits = 0;
+    for (unsigned seed = 0; seed < 128; ++seed) {
+        baseline.seed = world.seed = seed;
+        const auto original = shot_sample(baseline);
+        const auto led = shot_sample(world);
+        REQUIRE(original);
+        REQUIRE(led);
+        CHECK(led->projectile_range_m == original->projectile_range_m);
+        if (original->hit) {
+            CHECK(led->hit);
+            CHECK(led->amount == original->amount);
+        }
+        baseline_hits += original->hit;
+        led_hits += led->hit;
+    }
+    CHECK(led_hits > baseline_hits);
+
+    auto &regiment = world.regiments.front();
+    regiment.manual_fire_control = true;
+    regiment.fire_directive = {RegimentFireMode::TargetRegiment, OtherRegiment};
+    REQUIRE(AssessRegimentFireDirective(world, OwnRegiment) == RegimentFireStatus::Ready);
+    FindUnit(world, {2})->archer_skill = 0.f;
+    CHECK(AssessRegimentFireDirective(world, OwnRegiment) == RegimentFireStatus::ImpossibleShot);
+    CHECK_FALSE(shot_sample(world));
+}
+
+TEST_CASE("formation.presence_respects_equipment_speed_cap") {
+    auto scenario = PresenceScenario();
+    for (auto &unit : std::span(scenario.units).subspan(1, FiguresPerRegiment - 1)) {
+        unit.platform = BattlePlatform::FieldGun;
+        unit.field_gun_class = FieldGunClass::Light;
+        unit.archer = true;
+        unit.weapon.range = 30.f;
+    }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, -1.05f);
+    CHECK(FormationTravelSpeed(world, world.regiments.front()) == doctest::Approx(2.4f));
+    CHECK(FormationTravelSpeed(world, world.regiments.front(), OrderType::MoveTo, MovementPace::Run) ==
+          doctest::Approx(2.4f));
+}
+
+TEST_CASE("combat.presence_stasis_switch_and_release_remove_cohesion_bonus") {
+    auto baseline = PresenceWorld(true);
+    auto switched = baseline;
+    auto halted = baseline;
+    TakePost(switched, 0.f);
+    TakePost(halted, 0.f);
+    REQUIRE(AcquireControl(switched, {2}) == Status::Ok);
+    for (auto *battle : {&baseline, &switched, &halted})
+        battle->regiments.front().cohesion = .50f;
+
+    MagicEffectState stasis;
+    stasis.spell = SpellKind::BookTimeStasis;
+    stasis.expires_tick = 20;
+    stasis.location = FindUnit(halted, Officer)->pose.position;
+    stasis.time_length_m = stasis.time_width_m = 2.f;
+    halted.magic_effects.push_back(stasis);
+
+    UpdateRegimentDiscipline(baseline);
+    UpdateRegimentDiscipline(switched);
+    UpdateRegimentDiscipline(halted);
+    CHECK(switched.regiments.front().cohesion == baseline.regiments.front().cohesion);
+    CHECK(halted.regiments.front().cohesion == baseline.regiments.front().cohesion);
+}

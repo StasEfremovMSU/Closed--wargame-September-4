@@ -2,6 +2,7 @@
 #include "FieldCombat.h"
 #include "MagicRules.h"
 #include "LocalMelee.h"
+#include "OfficerPresence.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
@@ -138,6 +139,48 @@ void StopFollowing(World &w, RegimentState &r) {
     ResetRegimentDecision(w, r);
 }
 } // namespace
+
+OfficerPresence GetOfficerPresence(const World &w, RegimentId recipient) {
+    if (!w.controlled)
+        return {};
+    const auto *officer = FindUnit(w, w.controlled);
+    if (!officer || !officer->alive || officer->control != ControlMode::PlayerControlled ||
+        !officer->regiment || (recipient && officer->regiment != recipient) ||
+        EffectiveMonsterKind(*officer) != MonsterKind::None || officer->time_skiff)
+        return {};
+    const auto *record = CommandingOfficer(w, officer->id);
+    const auto *regiment = FindRegiment(w, officer->regiment);
+    // The active roster contains living members. A single surviving officer
+    // has nobody to lead, even if the original formation was much larger.
+    if (!record || !regiment || regiment->autonomous_single_figure || regiment->wall_detachment ||
+        regiment->requires_undead_leadership || regiment->units.size() < 2 ||
+        std::ranges::find(regiment->units, officer->id) == regiment->units.end() ||
+        IsTimeSuspended(w, regiment->id, officer->id) ||
+        (record->magic_circle && MagicCircleRegimentSchool(w, *regiment) != MagicSchool::None))
+        return {};
+
+    const auto size = Footprint(*regiment);
+    const auto offset = officer->pose.position - regiment->pose.position;
+    const float depth = Dot(offset, Forward(regiment->pose.yaw));
+    const float lateral = std::abs(Dot(offset, Right(regiment->pose.yaw)));
+    const float half_depth = .5f * size.depth_m, half_width = .5f * size.width_m;
+    const float spacing = regiment->formation.spacing_m;
+    const float beyond = Length({std::max(0.f, std::abs(depth) - half_depth),
+                                 std::max(0.f, lateral - half_width),
+                                 std::max(0.f, std::abs(offset.z) - spacing)});
+    const float reach = record->lead_dist > 0.f ? record->lead_dist : DefaultSignalRangeM;
+    if (beyond >= reach)
+        return {};
+
+    const float first_rank = std::max(0.f, half_depth - regiment->formation.body_radius_m);
+    const float normalized_depth = depth / std::max(first_rank, .5f * spacing);
+    const float rear = std::clamp(-normalized_depth, 0.f, 1.f);
+    const float interior = 1.f - std::min(1.f, std::max(std::abs(normalized_depth), lateral / half_width));
+    const float front = 1.f - std::min(1.f, std::abs(depth - first_rank) / spacing);
+    const float ahead = std::clamp((depth - half_depth) / spacing, 0.f, 1.f) *
+        (1.f - std::min(1.f, lateral / std::max(.5f * spacing, .5f * half_width)));
+    return {regiment->id, record->id, 1.f - beyond / reach, reach, rear, interior, front, ahead};
+}
 
 bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {
     const auto *u = FindUnit(w, unit);
