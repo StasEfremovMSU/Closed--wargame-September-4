@@ -253,6 +253,28 @@ TEST_CASE("officer_orders.new_panic_cancels_a_healthy_regiments_rally_maneuver")
     CHECK(battle.Availability().actions[size_t(RallyToStandard) - 1].ready_tick > 0);
 }
 
+TEST_CASE("officer_orders.a_completed_rally_does_not_redirect_regimental_initiative") {
+    auto scenario = OrderScenario();
+    scenario.rules.calm_ticks = 1;
+    OrderBattle battle(scenario);
+    auto &regiment = battle.Regiment();
+    regiment.panic = true;
+    battle.Unit(Standard).pose.position = regiment.pose.position;
+    battle.Send({Voice(RallyToStandard)});
+    REQUIRE(battle.Event(OfficerOrderEvent));
+    while (regiment.panic && battle.world.tick < 20)
+        battle.Send();
+    REQUIRE_FALSE(regiment.panic);
+    REQUIRE(regiment.order);
+    REQUIRE(regiment.order->status == OrderStatus::Completed);
+    constexpr float enemy_is_ahead = -10.f;
+    REQUIRE(regiment.rally_point.x < enemy_is_ahead);
+    regiment.decision_tick = 0;
+    battle.Send();
+    REQUIRE_FALSE(regiment.route.empty());
+    CHECK(regiment.route.back().position.x > enemy_is_ahead);
+}
+
 TEST_CASE("officer_orders.volley_waits_then_launches_one_group_of_ready_shooters") {
     auto scenario = OrderScenario(false, true);
     scenario.rules.ranged_cohorts = 8;

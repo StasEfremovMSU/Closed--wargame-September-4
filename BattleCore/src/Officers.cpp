@@ -1342,7 +1342,8 @@ void UpdateOfficers(World &w, const NavigationService &nav) {
             const auto *enemy = d.target ? FindRegiment(w, d.target) : nullptr;
             const auto rear = enemy && IsAttacking(d.action) && r.pose.position.z > 0.f
                 ? PegasusRearLanding(w, r, *enemy) : std::nullopt;
-            if (HasOfficerOrder(w, r, OfficerOrderAction::RallyToStandard)) {
+            if (active && r.order->id == r.officer_order.movement_order &&
+                HasOfficerOrder(w, r, OfficerOrderAction::RallyToStandard)) {
                 if (!existing_route) {
                     d.path = FindOfficerRallyRoute(nav, w, r, RegimentRallyPoint(w, r));
                     if (d.path.status != Status::Ok) {
