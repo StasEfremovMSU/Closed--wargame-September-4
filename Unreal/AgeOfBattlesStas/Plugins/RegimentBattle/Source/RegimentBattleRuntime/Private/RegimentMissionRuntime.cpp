@@ -808,9 +808,13 @@ void FRegimentMissionRuntime::BeginTactical()
     const auto* MergonLayout = RegimentMergon::FindLayout(Preset.Id);
     if (MergonLayout && MergonLayout->Fortress)
     {
-        const auto& Fort = *MergonLayout->Fortress;
-        Focus = PointOnBoard({Fort.FrontX + .17f * Fort.Depth, Fort.CenterY, 0.f});
-        CameraOffset = FVector(-.74, -.72, .76) * (100. * Fort.Frontage);
+        const auto& Bounds = MergonLayout->Fortress->Bounds;
+        const FVector2f Size = Bounds.GetSize();
+        const FVector2f Center = Bounds.GetCenter();
+        // Keep the battlefield approach and the entire three-court outline in the opening view.
+        Focus = PointOnBoard({Center.X - .64f * Size.X, Center.Y - .1f * Size.Y, 0.f});
+        const double Span = 100. * FMath::Max(Size.X, Size.Y);
+        CameraOffset = FVector(-.16, .65, 2.52) * Span;
         CameraScale = 1.0;
         Rotation = (-CameraOffset).Rotation();
     }

@@ -72,6 +72,107 @@ void EarthworkRevetment(FRegimentFieldScenery& Layout, const battle::Obstacle& A
     }
 }
 
+void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort,
+    FRegimentFieldScenery::FHeight Height)
+{
+    using Module = EMergonFortModule;
+    using Edge = EMergonFortEdge;
+    using Kit = FMergonFortress;
+    constexpr double Deck = 720.;
+    constexpr double WallDeck = 480.;
+    constexpr double CellCm = 100. * Kit::Cell;
+    const auto Floor = [&](FVector2D At) { return FVector(At, Height(At)); };
+    for (const auto& Piece : Fort.Modules)
+    {
+        const FVector2D Center = 100. * FVector2D(Piece.Center);
+        const FVector Position = Floor(Center);
+        switch (Piece.Kind)
+        {
+        case Module::Tower:
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTower"), Position, Piece.Yaw);
+            break;
+        case Module::TowerEnd:
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerEnd"), Position, Piece.Yaw);
+            break;
+        case Module::TowerStraight:
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerStraight"), Position, Piece.Yaw);
+            break;
+        case Module::TowerTee:
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerTee"), Position, Piece.Yaw);
+            break;
+        case Module::PlatformSection:
+        {
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortTowerLift"), Position, 0., {1., 1., Deck / 240.});
+            // Bury the wall stem in the section. Only the matching outer parapet rises above the deck.
+            const auto Crown = [&](Edge Side, FVector2D Out, double Yaw, double Trim)
+            {
+                if (!EnumHasAnyFlags(Piece.RoofEdges, Side))
+                    return;
+                const auto EdgeAt = Center + Out * (.5 * CellCm - 26.);
+                const bool bVertical = Out.X != 0.;
+                const bool bNorth = EnumHasAnyFlags(Piece.RoofEdges, Edge::North);
+                const FVector2D At = EdgeAt + FVector2D(0., bVertical ? (bNorth ? .5 : -.5) * Trim : 0.);
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"),
+                    FVector(At, Position.Z + Deck - WallDeck - 1.), Yaw, {(CellCm - Trim) / CellCm, .30, 1.});
+            };
+            Crown(Edge::North, {0., -1.}, 180., 0.);
+            Crown(Edge::East, {1., 0.}, -90., 49.);
+            Crown(Edge::South, {0., 1.}, 0., 0.);
+            Crown(Edge::West, {-1., 0.}, 90., 49.);
+            break;
+        }
+        case Module::RoundTower:
+        {
+            const double Scale = Kit::RoundRadius / 2.5;
+            Layout.PlaceDecoration(TEXT("RoyalCastle/TowerRound"), Position, 0., {Scale, Scale, 1.});
+            // The kit's two sockets face -X and -Y. Close the arch cuts with ashlar at their springing level.
+            for (const FVector2D Out : {FVector2D(-1., 0.), FVector2D(0., -1.)})
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWallPlain"),
+                    Position + FVector(238. * Scale * Out, 473.), Out.X != 0. ? 90. : 0.,
+                    {.386 * Scale, .18, .51});
+            break;
+        }
+        case Module::Wall:
+        {
+            const double SpanCm = 100. * Piece.Length;
+            const int32 Count = FMath::Max(1, FMath::RoundToInt(SpanCm / CellCm));
+            const double Step = SpanCm / Count;
+            const FVector2D Along = FVector2D(1., 0.).GetRotated(Piece.Yaw);
+            for (int32 Index = 0; Index < Count; ++Index)
+            {
+                const auto At = Center + ((Index + .5) * Step - .5 * SpanCm) * Along;
+                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"), Floor(At), Piece.Yaw, {Step / CellCm, 1., 1.});
+            }
+            break;
+        }
+        case Module::Arch:
+            Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWalkBridge"), Position, Piece.Yaw,
+                {Piece.Length / Kit::Cell, 1., 1.});
+            break;
+        case Module::WoodenBridge:
+        {
+            // The stock deck top is at 102.5 cm. Fit its ramps and spans to the level approach.
+            constexpr double Ramp = 120.;
+            constexpr double HeightScale = .55;
+            constexpr double Base = -39.;
+            const double Start = Center.X - 50. * Piece.Length;
+            const double Span = (100. * Piece.Length - 2. * Ramp) / 2.;
+            const double Width = Kit::BridgeWidth / 3.85;
+            const auto At = [&](double X) { return Floor({X, Center.Y}) + FVector(0., 0., Base); };
+            Layout.PlaceDecoration(TEXT("BridgeApproach"), At(Start + .5 * Ramp), 0.,
+                {Ramp / 400., Width, HeightScale});
+            for (int32 Index = 0; Index < 2; ++Index)
+                Layout.PlaceDecoration(TEXT("BridgeSpan"), At(Start + Ramp + (Index + .5) * Span), 0.,
+                    {Span / 400., Width, HeightScale});
+            Layout.PlaceDecoration(TEXT("BridgeSupport"), At(Start + Ramp + Span), 0., {1., Width, HeightScale});
+            Layout.PlaceDecoration(TEXT("BridgeApproach"), At(Start + Ramp + 2. * Span + .5 * Ramp), 180.,
+                {Ramp / 400., Width, HeightScale});
+            break;
+        }
+        }
+    }
+}
+
 void Farm(FRegimentFieldScenery& Layout, FVector2D P, FVector2D Size, FRegimentFieldScenery::FHeight Height, bool Barn,
           FName Roof)
 {
@@ -146,47 +247,21 @@ void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
         const bool bAlongX = Size.X >= Size.Y;
         switch (Piece.Structure)
         {
-        case EMergonStructure::FortressWall:
         case EMergonStructure::CampPalisade:
         {
-            const bool bPalisade = Piece.Structure == EMergonStructure::CampPalisade;
-            const FName Mesh = bPalisade ? TEXT("TimberRail") : TEXT("AntiqueFortress/FortWallHigh");
-            // These kits have 4 m timber and 5 m masonry modules along local X.
-            const double ModuleLength = bPalisade ? 400. : 500.;
+            constexpr double ModuleLength = 400.;
             const double CountAlong = bAlongX ? Size.X : Size.Y;
             const double Width = bAlongX ? Size.Y : Size.X;
             const int32 Count = FMath::Max(1, FMath::RoundToInt(CountAlong / ModuleLength));
             const double Step = CountAlong / Count;
-            double Yaw = bAlongX ? 0. : 90.;
-            if (!bPalisade && Layout.Fortress)
-            {
-                const auto& Fort = *Layout.Fortress;
-                // Place the masonry parapet on the outward face.
-                if (bAlongX && Center.Y > 100. * Fort.CenterY)
-                    Yaw = 180.;
-                if (!bAlongX && Center.X < 100. * (Fort.FrontX + .5 * Fort.Depth))
-                    Yaw = -90.;
-            }
-            const FVector Scale(Step / ModuleLength, Width / (bPalisade ? 100. : 160.), bPalisade ? 1.65 : 1.25);
+            const double Yaw = bAlongX ? 0. : 90.;
+            const FVector Scale(Step / ModuleLength, Width / 100., 1.65);
             for (int32 Index = 0; Index < Count; ++Index)
             {
                 FVector2D At = Center;
                 (bAlongX ? At.X : At.Y) = (bAlongX ? Min.X : Min.Y) + (Index + .5) * Step;
-                PlaceDecoration(Mesh, Floor(At), Yaw, Scale);
+                PlaceDecoration(TEXT("TimberRail"), Floor(At), Yaw, Scale);
             }
-            break;
-        }
-        case EMergonStructure::FortressTower:
-        {
-            const auto& Fort = *Layout.Fortress;
-            const bool bGateTower = FMath::IsNearlyEqual(Area.min_x, Fort.FrontX) &&
-                FMath::IsNearlyEqual(FMath::Abs(Center.Y / 100. - Fort.CenterY),
-                    .5 * (Fort.GateWidth + Fort.TowerWidth));
-            const FName Mesh = bGateTower ? TEXT("AntiqueFortress/FortTowerHighEnd") :
-                TEXT("AntiqueFortress/FortTowerHigh");
-            const double Yaw = bGateTower && Center.Y > 100. * Fort.CenterY ? 180. : 0.;
-            // Fit the masonry footing to the simulation footprint. The crenellations overhang above head height.
-            PlaceDecoration(Mesh, Floor(Center), Yaw, {Size.X / 500., Size.Y / 500., bGateTower ? 1.65 : 1.3});
             break;
         }
         case EMergonStructure::None:
@@ -213,6 +288,8 @@ void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
         }
     }
 
+    if (Layout.Fortress)
+        DressUmbrelstadt(*this, *Layout.Fortress, Height);
     if (!Layout.Landmark)
         return;
     const FVector2D At(100. * Layout.Landmark->x, 100. * Layout.Landmark->y);

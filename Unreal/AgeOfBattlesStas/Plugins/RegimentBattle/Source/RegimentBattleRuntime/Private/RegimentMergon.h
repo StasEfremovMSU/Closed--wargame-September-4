@@ -20,7 +20,7 @@ struct FMergonEpisode
     FString MenuName() const;
 };
 
-enum class EMergonStructure { None, FortressWall, FortressTower, CampPalisade };
+enum class EMergonStructure { None, CampPalisade };
 enum class EMergonLandmark { None, Relic, Relief, Camp };
 
 struct FMergonTerrainPiece
@@ -29,18 +29,43 @@ struct FMergonTerrainPiece
     EMergonStructure Structure = EMergonStructure::None;
 };
 
+enum class EMergonFortModule
+{
+    Tower,
+    TowerEnd,
+    TowerStraight,
+    TowerTee,
+    PlatformSection,
+    RoundTower,
+    Wall,
+    Arch,
+    WoodenBridge
+};
+
+enum class EMergonFortEdge : uint8 { None = 0, North = 1, East = 2, South = 4, West = 8 };
+ENUM_CLASS_FLAGS(EMergonFortEdge);
+
+struct FMergonFortModule
+{
+    EMergonFortModule Kind;
+    FVector2f Center;
+    float Length = 5.f;
+    float Yaw = 0.f;
+    EMergonFortEdge RoofEdges = EMergonFortEdge::None;
+};
+
 struct FMergonFortress
 {
-    float FrontX = 24.f;
-    float CenterY = 0.f;
-    float Frontage = 300.f;
-    float Depth = 180.f;
-    float WallThickness = 6.f;
-    float GateWidth = 32.f;
-    float TowerWidth = 16.f;
+    static constexpr float Cell = 5.f;
+    static constexpr float WallWidth = 1.6f;
+    static constexpr float ArchDepth = 1.7f;
+    static constexpr float ArchClearWidth = 4.05f;
+    static constexpr float RoundRadius = 2.65f;
+    static constexpr float BridgeWidth = 4.f;
 
-    battle::Obstacle Bounds() const;
-    battle::Vec3 GateCenter() const { return {FrontX + .5f * WallThickness, CenterY, 0.f}; }
+    TArray<FMergonFortModule> Modules;
+    FVector2f WestGate = FVector2f::ZeroVector;
+    FBox2f Bounds{ForceInit};
 };
 
 struct FMergonLayout

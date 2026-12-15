@@ -33,34 +33,151 @@ FMergonTerrainPiece Barrier(Structure Type, float X0, float Y0, float X1, float 
     return {{X0, Y0, X1, Y1, true, Feature::Barrier}, Type};
 }
 
-FMergonLayout UmbralFortress()
+FMergonLayout Umbrelstadt()
 {
+    using Module = EMergonFortModule;
+    using Edge = EMergonFortEdge;
+    using Kit = FMergonFortress;
     FMergonLayout Layout;
     auto& Fort = Layout.Fortress.Emplace();
-    const auto Bounds = Fort.Bounds();
-    const float West = Bounds.min_x;
-    const float East = Bounds.max_x;
-    const float South = Bounds.min_y;
-    const float North = Bounds.max_y;
-    const float Wall = Fort.WallThickness;
-    const float Tower = Fort.TowerWidth;
-    const float GateSouth = Fort.CenterY - .5f * Fort.GateWidth;
-    const float GateNorth = Fort.CenterY + .5f * Fort.GateWidth;
-    Layout.Landmark = Fort.GateCenter();
-    Layout.Pieces = {
-        Patch(Feature::Road, -180.f, Fort.CenterY - 5.f, East - 26.f, Fort.CenterY + 5.f),
-        Barrier(Structure::FortressWall, West, South + Tower, West + Wall, GateSouth - Tower),
-        Barrier(Structure::FortressWall, West, GateNorth + Tower, West + Wall, North - Tower),
-        Barrier(Structure::FortressWall, East - Wall, South + Tower, East, North - Tower),
-        Barrier(Structure::FortressWall, West + Tower, South, East - Tower, South + Wall),
-        Barrier(Structure::FortressWall, West + Tower, North - Wall, East - Tower, North),
-        Barrier(Structure::FortressTower, West, GateSouth - Tower, West + Tower, GateSouth),
-        Barrier(Structure::FortressTower, West, GateNorth, West + Tower, GateNorth + Tower),
-        Barrier(Structure::FortressTower, West, South, West + Tower, South + Tower),
-        Barrier(Structure::FortressTower, West, North - Tower, West + Tower, North),
-        Barrier(Structure::FortressTower, East - Tower, South, East, South + Tower),
-        Barrier(Structure::FortressTower, East - Tower, North - Tower, East, North),
+    // The supplied plan has X right and Y down. Coordinates below are battlefield metres.
+    const FVector2f WestNorth(24.f, -5.f), WestSouth(24.f, 5.f);
+    const FVector2f RoundWest(40.f, -3.6f), RoundEast(51.f, -3.6f);
+    const FVector2f MiddleWest(40.f, 13.5f), MiddleEast(51.f, 13.5f);
+    const FVector2f LowerNorth(37.5f, 25.5f), LowerSouth(39.f, 35.5f);
+    const FVector2f PlatformWest(28.75f, 12.5f), PlatformEast(50.f, 33.f);
+    Fort.WestGate = {WestNorth.X - 1.75f, 0.f};
+    Layout.Landmark = battle::Vec3{Fort.WestGate.X, Fort.WestGate.Y, 0.f};
+
+    const auto Block = [&](FVector2f Center, FVector2f Half)
+    {
+        const auto Min = Center - Half;
+        const auto Max = Center + Half;
+        Layout.Pieces.Add(Barrier(Structure::None, Min.X, Min.Y, Max.X, Max.Y));
+        Fort.Bounds += Min;
+        Fort.Bounds += Max;
     };
+    const auto AddSquare = [&](Module Kind, FVector2f Center, float Yaw = 0.f, Edge Outside = Edge::None)
+    {
+        Fort.Modules.Add({Kind, Center, Kit::Cell, Yaw, Outside});
+        Block(Center, FVector2f(.5f * Kit::Cell));
+    };
+    const auto AddPlatform = [&](FVector2f Center)
+    {
+        const auto AddSection = [&](float X, float Y, Edge Outside)
+        {
+            AddSquare(Module::PlatformSection, Center + .5f * Kit::Cell * FVector2f(X, Y), 0.f, Outside);
+        };
+        AddSection(-1.f, -1.f, Edge::North | Edge::West);
+        AddSection(1.f, -1.f, Edge::North | Edge::East);
+        AddSection(-1.f, 1.f, Edge::South | Edge::West);
+        AddSection(1.f, 1.f, Edge::South | Edge::East);
+    };
+    const auto AddRound = [&](FVector2f Center)
+    {
+        Fort.Modules.Add({Module::RoundTower, Center});
+        // BattleCore takes rectangles. Short strips inscribe the round drum instead of blocking its corners.
+        constexpr int32 Strips = 9;
+        constexpr float HalfStrip = Kit::RoundRadius / Strips;
+        for (int32 Index = -Strips / 2; Index <= Strips / 2; ++Index)
+        {
+            const float Y = 2.f * Index * HalfStrip;
+            const float EdgeY = FMath::Abs(Y) + .75f * HalfStrip;
+            const float X = FMath::Sqrt(FMath::Square(Kit::RoundRadius) - FMath::Square(EdgeY));
+            Block(Center + FVector2f(0.f, Y), FVector2f(X, HalfStrip));
+        }
+    };
+    const auto AddWall = [&](FVector2f From, FVector2f To)
+    {
+        const auto Run = To - From;
+        const float Length = Run.Size();
+        Fort.Modules.Add({Module::Wall, .5f * (From + To), Length,
+            FMath::RadiansToDegrees(FMath::Atan2(Run.Y, Run.X))});
+        // Only the northwestern run is diagonal. Subdivide it to keep its blocking boundary fitted.
+        const int32 Count = (Run.X == 0.f || Run.Y == 0.f) ? 1 : FMath::CeilToInt(Length / 1.5f);
+        const auto Step = Run / float(Count);
+        const auto Normal = FVector2f(-Run.Y, Run.X) * (.5f * Kit::WallWidth / Length);
+        const FVector2f Half(.5f * FMath::Abs(Step.X) + FMath::Abs(Normal.X),
+            .5f * FMath::Abs(Step.Y) + FMath::Abs(Normal.Y));
+        for (int32 Index = 0; Index < Count; ++Index)
+            Block(From + (Index + .5f) * Step, Half);
+    };
+    const auto Road = [&](FVector2f Min, FVector2f Max)
+    {
+        Layout.Pieces.Add(Patch(Feature::Road, Min.X, Min.Y, Max.X, Max.Y));
+    };
+    const auto AddArch = [&](FVector2f Center, float Span, bool bAlongX, float Approach)
+    {
+        Fort.Modules.Add({Module::Arch, Center, Span, bAlongX ? 0.f : 90.f});
+        const float Clear = .5f * Kit::ArchClearWidth * Span / Kit::Cell;
+        const float PierHalf = .5f * (.5f * Span - Clear);
+        const auto Along = bAlongX ? FVector2f(1.f, 0.f) : FVector2f(0.f, 1.f);
+        const FVector2f Across(Along.Y, Along.X);
+        const auto Pier = PierHalf * Along + .5f * Kit::ArchDepth * Across;
+        Block(Center - (Clear + PierHalf) * Along, Pier);
+        Block(Center + (Clear + PierHalf) * Along, Pier);
+        const auto RoadHalf = Clear * Along + Approach * Across;
+        Road(Center - RoadHalf, Center + RoadHalf);
+    };
+
+    AddSquare(Module::TowerEnd, WestNorth);
+    AddSquare(Module::Tower, WestSouth);
+    AddSquare(Module::TowerTee, MiddleWest, 0.f);
+    AddSquare(Module::TowerStraight, MiddleEast, 90.f);
+    AddSquare(Module::Tower, LowerNorth);
+    AddSquare(Module::TowerEnd, LowerSouth);
+    AddPlatform(PlatformWest);
+    AddPlatform(PlatformEast);
+    AddRound(RoundWest);
+    AddRound(RoundEast);
+
+    // From/To also orient the outward crenels (+Y in the imported wall mesh).
+    constexpr float Seam = .08f;
+    constexpr float HalfCell = .5f * Kit::Cell;
+    const auto NorthWestAxis = (RoundWest - WestNorth).GetSafeNormal();
+    AddWall(RoundWest - (Kit::RoundRadius - Seam) * NorthWestAxis,
+        WestNorth + (HalfCell - Seam) * NorthWestAxis);
+    AddWall({RoundEast.X - Kit::RoundRadius + Seam, RoundEast.Y},
+        {RoundWest.X + Kit::RoundRadius - Seam, RoundWest.Y});
+    AddWall({MiddleEast.X, MiddleEast.Y - HalfCell + Seam},
+        {RoundEast.X, RoundEast.Y + Kit::RoundRadius - Seam});
+    AddWall({MiddleWest.X - HalfCell + Seam, MiddleWest.Y},
+        {PlatformWest.X + Kit::Cell - Seam, MiddleWest.Y});
+
+    const FVector2f InnerWest(MiddleWest.X, 5.25f), InnerEast(.5f * (MiddleWest.X + MiddleEast.X), MiddleWest.Y);
+    constexpr float InnerWestSpan = 5.f, InnerEastSpan = 5.f;
+    AddWall({RoundWest.X, RoundWest.Y + Kit::RoundRadius - Seam},
+        {InnerWest.X, InnerWest.Y - .5f * InnerWestSpan + Seam});
+    AddWall({InnerWest.X, InnerWest.Y + .5f * InnerWestSpan - Seam},
+        {MiddleWest.X, MiddleWest.Y - HalfCell + Seam});
+    AddWall({MiddleWest.X + HalfCell - Seam, MiddleWest.Y},
+        {InnerEast.X - .5f * InnerEastSpan + Seam, InnerEast.Y});
+    AddWall({InnerEast.X + .5f * InnerEastSpan - Seam, InnerEast.Y},
+        {MiddleEast.X - HalfCell + Seam, MiddleEast.Y});
+
+    const float LowerWallX = .5f * (MiddleWest.X + LowerNorth.X);
+    AddWall({LowerWallX, MiddleWest.Y + HalfCell - Seam},
+        {LowerWallX, LowerNorth.Y - HalfCell + Seam});
+    AddWall({MiddleEast.X, PlatformEast.Y - Kit::Cell + Seam},
+        {MiddleEast.X, MiddleEast.Y + HalfCell - Seam});
+    AddWall({LowerSouth.X + HalfCell - Seam, LowerSouth.Y},
+        {PlatformEast.X - Kit::Cell + Seam, LowerSouth.Y});
+
+    AddArch(Fort.WestGate, WestSouth.Y - WestNorth.Y - Kit::Cell + 2.f * Seam, false, 5.f);
+    AddArch(InnerWest, InnerWestSpan, false, 6.f);
+    AddArch(InnerEast, InnerEastSpan, true, 6.f);
+    AddArch({LowerSouth.X, .5f * (LowerSouth.Y + LowerNorth.Y)},
+        LowerSouth.Y - LowerNorth.Y - Kit::Cell + 2.f * Seam, false, 5.f);
+
+    const float BridgeEnd = Fort.WestGate.X - .5f * Kit::ArchDepth;
+    constexpr float BridgeLength = 10.f;
+    const float BridgeStart = BridgeEnd - BridgeLength;
+    Fort.Modules.Add({Module::WoodenBridge, {BridgeEnd - .5f * BridgeLength, Fort.WestGate.Y}, BridgeLength});
+    Fort.Bounds += FVector2f(BridgeStart, Fort.WestGate.Y);
+    Road({BridgeStart - 66.f, Fort.WestGate.Y - .5f * Kit::BridgeWidth},
+        {Fort.WestGate.X - 4.5f, Fort.WestGate.Y + .5f * Kit::BridgeWidth});
+    Layout.Pieces.Add(Patch(Feature::Bridge, BridgeStart, Fort.WestGate.Y - .5f * Kit::BridgeWidth,
+        BridgeEnd, Fort.WestGate.Y + .5f * Kit::BridgeWidth));
     return Layout;
 }
 
@@ -178,20 +295,20 @@ void MakeTimeCup(FMissionPreset& Preset)
 void MakeGoldenLion(FMissionPreset& Preset)
 {
     const auto& Fort = *RegimentMergon::FindLayout(Preset.Id)->Fortress;
-    const float West = Fort.FrontX;
-    const float Gate = Fort.CenterY;
-    Preset.Field = {520, 390};
+    const float West = Fort.WestGate.X;
+    const float Gate = Fort.WestGate.Y;
+    Preset.Field = {158, 104};
     Preset.Objective.TimeLimitSeconds = 360;
-    Place(Preset, 0, 0, {26, 0, 16}, West - 69.f, Gate, 2, 8);
-    Place(Preset, 0, 1, {0, 23}, West - 82.f, Gate - 21.f, 1, 8);
-    Place(Preset, 0, 2, {22, 8, 8}, West - 94.f, Gate + 22.f, 3, 8);
-    Place(Preset, 0, 3, {19, 0, 13}, West - 111.f, Gate + 4.f, 2, 7);
-    Place(Preset, 1, 0, {36, 0, 12}, West + 30.f, Gate, 2, 7);
-    Place(Preset, 1, 1, {0, 0, 37}, West + 50.f, Gate - 14.f, 1, 7);
-    Place(Preset, 1, 2, {0, 24}, West + 53.f, Gate + 16.f, 3, 7);
-    Place(Preset, 1, 3, {32, 0, 8}, West + 76.f, Gate, 2, 7);
-    SetIndividual(Preset, 0, 0, Kind::Hero, West - 75.f, Gate + 11.f);
-    SetIndividual(Preset, 1, 0, Kind::Grave, West + 69.f, Gate + 7.f);
+    Place(Preset, 0, 0, {26, 0, 16}, West - 60.f, Gate, 2, 8);
+    Place(Preset, 0, 1, {0, 23}, West - 70.f, Gate - 12.f, 1, 8);
+    Place(Preset, 0, 2, {22, 8, 8}, West - 71.f, Gate + 13.f, 3, 8);
+    Place(Preset, 0, 3, {19, 0, 13}, West - 83.f, Gate + 1.f, 2, 7);
+    Place(Preset, 1, 0, {36, 0, 12}, West - 22.f, Gate, 2, 7);
+    Place(Preset, 1, 1, {0, 0, 37}, West - 31.f, Gate - 12.f, 1, 7);
+    Place(Preset, 1, 2, {0, 24}, West - 31.f, Gate + 13.f, 3, 7);
+    Place(Preset, 1, 3, {32, 0, 8}, West - 39.f, Gate + 1.f, 2, 7);
+    SetIndividual(Preset, 0, 0, Kind::Hero, West - 65.f, Gate + 7.f);
+    SetIndividual(Preset, 1, 0, Kind::Grave, West - 26.f, Gate + 7.f);
 }
 
 void MakeMageCouncil(FMissionPreset& Preset)
@@ -294,11 +411,6 @@ FString FMergonEpisode::MenuName() const
         Number, Chapter, FText::AsNumber(EpisodeNumber), Title).ToString();
 }
 
-battle::Obstacle FMergonFortress::Bounds() const
-{
-    return {FrontX, CenterY - .5f * Frontage, FrontX + Depth, CenterY + .5f * Frontage};
-}
-
 TConstArrayView<FMergonEpisode> RegimentMergon::Episodes()
 {
     static const FText ChapterOne = LOCTEXT("ForgottenGrievances", "Забытые обиды");
@@ -346,7 +458,7 @@ const FMergonLayout* RegimentMergon::FindLayout(FGuid Id)
             Patch(Feature::Forest, -15.f, -63.f, 25.f, -12.f),
             Patch(Feature::Forest, -6.f, 25.f, 64.f, 62.f),
             Patch(Feature::Forest, 50.f, -27.f, 69.f, -11.f)}, {}, CupClearing, EMergonLandmark::Relic}},
-        {GoldenLion, UmbralFortress()},
+        {GoldenLion, Umbrelstadt()},
         {MageCouncil, {{
             Patch(Feature::Road, -102.f, 25.f, 90.f, 34.f),
             Patch(Feature::PloughedField, -43.f, -61.f, -15.f, 14.f),
@@ -426,7 +538,7 @@ void RegimentMergon::ApplyEpisode(FMissionPreset& Preset)
     else if (Id == GoldenLion)
         Preset.Briefing = LOCTEXT("LionBrief",
             "Поход приводит людей к Умбрельштадту. Златоокий Лев строит войско перед западными воротами. "
-            "Деккер выводит Проклятый легион из крепостного двора. Удержите открытый подход и разгромите Легион "
+            "Деккер уже вывел Проклятый легион на поле перед деревянным мостом. Удержите подход и разгромите Легион "
             "или к концу боя сохраните большую долю исходного войска в строю.").ToString();
     else if (Id == MissionLargeSoLeylId)
     {
