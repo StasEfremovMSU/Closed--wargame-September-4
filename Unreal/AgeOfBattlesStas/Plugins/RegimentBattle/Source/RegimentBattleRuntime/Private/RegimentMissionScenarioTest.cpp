@@ -4,6 +4,13 @@
 #include "RegimentMissionScenario.h"
 #include "RegimentAncientFigures.h"
 #include "RegimentGameModules.h"
+#include "RegimentMarchBoard.h"
+#include "Components/DynamicMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "DynamicMesh/DynamicMesh3.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Magic.h"
@@ -85,6 +92,100 @@ bool FRegimentMeetingEngagementTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSinenaBridgeTest, "RegimentBattle.Mission.SinenaBridge",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
+namespace
+{
+void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, const TArray<FVector>& Occupants)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    AActor* Owner = World->SpawnActor<AActor>();
+    {
+        FRegimentMarchBoard Board(*Owner, FVector::ZeroVector, false);
+        Board.SetTerrain(Preset.Terrain, Preset.Field, MissionSinenaBridgeId);
+        const TInlineComponentArray<UInstancedStaticMeshComponent*> Instances(Owner);
+        TArray<FBox> Stonework;
+        TArray<FBox> Roofs;
+        for (const auto* Component : Instances)
+        {
+            const auto* Mesh = Component->GetStaticMesh();
+            if (!Mesh)
+                continue;
+            const FName Shape = Mesh->GetFName();
+            if (Shape != TEXT("Cube") && Shape != TEXT("Cylinder") && Shape != TEXT("Cone"))
+                continue;
+            for (int32 Index = 0; Index < Component->GetInstanceCount(); ++Index)
+            {
+                FTransform Transform;
+                if (Component->GetInstanceTransform(Index, Transform, true))
+                    (Shape == TEXT("Cone") ? Roofs : Stonework).Add(Mesh->GetBoundingBox().TransformBy(Transform));
+            }
+        }
+
+        const TInlineComponentArray<UDynamicMeshComponent*> Surfaces(Owner);
+        const auto GalleryAt = [&](double X, double Y, double Z)
+        {
+            const FVector Start(X - 500., Y, Z), End(X + 500., Y, Z);
+            for (const auto* Surface : Surfaces)
+            {
+                if (!Surface->Bounds.GetBox().Intersect(FBox(Start, End)))
+                    continue;
+                const FTransform ToWorld = Surface->GetComponentTransform();
+                const auto* Mesh = Surface->GetMesh();
+                for (const int32 Index : Mesh->TriangleIndicesItr())
+                {
+                    FVector A, B, C, Hit, Normal;
+                    Mesh->GetTriVertices(Index, A, B, C);
+                    if (FMath::SegmentTriangleIntersection(Start, End, ToWorld.TransformPosition(A),
+                        ToWorld.TransformPosition(B), ToWorld.TransformPosition(C), Hit, Normal))
+                        return true;
+                }
+            }
+            return false;
+        };
+        for (const double X : {-2400., 2400.})
+        {
+            Test.TestTrue(TEXT("Each gate carries masonry above its central opening"), GalleryAt(X, 200., 1025.));
+            for (const double Y : {-1400., 200., 1400.})
+                Test.TestFalse(TEXT("The roadway remains open under each gate gallery"), GalleryAt(X, Y, 320.));
+            for (const double Y : {-1900., 1900.})
+            {
+                const auto AtTower = [X, Y](const FBox& Bounds)
+                {
+                    const FVector Center = Bounds.GetCenter();
+                    return FMath::Abs(Center.X - X) < 70. && FMath::Abs(Center.Y - Y) < 70. &&
+                        (Y < 0. ? Bounds.Max.Y <= -1500. : Bounds.Min.Y >= 1500.);
+                };
+                Test.TestTrue(TEXT("Each round gate tower is carried by a pier below the waterline"),
+                    Stonework.ContainsByPredicate([&](const FBox& Bounds)
+                    { return AtTower(Bounds) && Bounds.Min.Z < -224. && Bounds.Max.Z >= 0. && Bounds.GetSize().Y > 500.; }));
+                Test.TestTrue(TEXT("Each gate pair has two conical roofs clear of the lane"),
+                    Roofs.ContainsByPredicate([&](const FBox& Bounds)
+                    { return AtTower(Bounds) && Bounds.Min.Z >= 1200. && Bounds.GetSize().Z > 350.; }));
+            }
+        }
+        for (const FVector& Position : Occupants)
+        {
+            Test.TestTrue(TEXT("Every elevated defender stands on visible platform masonry"),
+                Stonework.ContainsByPredicate([&](const FBox& Bounds)
+                {
+                    return FMath::IsNearlyEqual(Bounds.Max.Z, Position.Z, 3.) &&
+                        Bounds.GetSize().X > 400. && Bounds.GetSize().Y > 400. &&
+                        Bounds.IsInsideXY(Position);
+                }));
+        }
+        for (const double X : {-6200., 6200.})
+            for (const double Y : {-1400., 1400.})
+                Test.TestTrue(TEXT("Every old corner carries a raised stone plinth"),
+                    Stonework.ContainsByPredicate([X, Y](const FBox& Bounds)
+                    {
+                        const FVector Center = Bounds.GetCenter();
+                        return FMath::Abs(Center.X - X) < 70. && FMath::Abs(Center.Y - Y) < 70. &&
+                            Bounds.Max.Z > 200. && Bounds.GetSize().Y > 180. && Bounds.GetSize().Y < 600.;
+                    }));
+    }
+    World->DestroyWorld(false);
+}
+}
+
 bool FRegimentSinenaBridgeTest::RunTest(const FString&)
 {
     FMissionPreset Preset;
@@ -105,27 +206,49 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
     TestEqual(TEXT("The Legion has twice the original bridge infantry"), AuthoredCombatants[1], 446);
 
     int32 GuardPosts = 0;
+    TSet<int32> OccupiedSides;
+    TArray<FVector> Occupants;
     for (const auto& Post : Scenario.regiments)
     {
         if (!Post.wall_detachment)
             continue;
         ++GuardPosts;
-        TestTrue(TEXT("The two elevated crossbow posts begin on the southern shore"),
-            Post.team == 0 && Post.pose.position.x > 60.f && Post.pose.position.z == 11.f);
-        TestEqual(TEXT("Each post fields twice the original crossbowmen"),
-            int32(std::ranges::count_if(Scenario.units, [&](const auto& Unit)
-            { return Unit.regiment == Post.id && Unit.ranged_weapon == battle::RangedWeapon::Crossbow; })), 20);
+        TestTrue(TEXT("The two elevated crossbow posts begin at the first gate"),
+            Post.team == 0 && FMath::Abs(Post.pose.position.x - 24.f) <= 2.f &&
+            FMath::Abs(FMath::Abs(Post.pose.position.y) - 19.f) <= .5f && Post.pose.position.z == 11.f);
+        OccupiedSides.Add(Post.pose.position.y < 0.f ? -1 : 1);
+        int32 Crossbowmen = 0;
+        for (const auto& Unit : Scenario.units)
+        {
+            if (Unit.regiment != Post.id || Unit.ranged_weapon != battle::RangedWeapon::Crossbow)
+                continue;
+            ++Crossbowmen;
+            const auto P = Unit.pose.position;
+            TestTrue(TEXT("The crossbow ranks fit inside their own tower deck"),
+                FMath::Abs(P.x - 24.f) < 2.8f && FMath::Abs(P.y - Post.pose.position.y) < 2.8f && P.z == 11.f);
+            Occupants.Emplace(P.x * 100., P.y * 100., P.z * 100.);
+        }
+        TestEqual(TEXT("Each post fields twice the original crossbowmen"), Crossbowmen, 20);
     }
-    TestEqual(TEXT("The north towers start vacant"), GuardPosts, 2);
-    TestTrue(TEXT("The bridge has no fortress gates"), !Scenario.fortress && Scenario.siege_segments.empty());
+    TestEqual(TEXT("The second gate starts vacant"), GuardPosts, 2);
+    TestEqual(TEXT("The two guard posts occupy opposite sides of the roadway"), OccupiedSides.Num(), 2);
+    TestTrue(TEXT("The galleries leave the crossing free of fortress gate mechanics"),
+        !Scenario.fortress && Scenario.siege_segments.empty());
     const auto Illusionist = std::ranges::find(Scenario.officers, battle::MagicSchool::Illusion,
         &battle::OfficerSpec::magic_school);
     if (TestTrue(TEXT("The illusionist takes part in the defense"), Illusionist != Scenario.officers.end()))
     {
         const auto* Mage = battle::FindUnit(Created.value, Illusionist->unit);
-        TestTrue(TEXT("The illusionist starts with the tower guard"),
-            Mage && Mage->pose.position.x > 60.f && Mage->pose.position.z == 11.f);
+        TestTrue(TEXT("The illusionist starts on a first-gate deck with the tower guard"),
+            Mage && FMath::Abs(Mage->pose.position.x - 24.f) < 2.8f &&
+            FMath::Abs(FMath::Abs(Mage->pose.position.y) - 19.f) < 2.8f && Mage->pose.position.z == 11.f);
+        if (Mage)
+        {
+            const auto P = Mage->pose.position;
+            Occupants.Emplace(P.x * 100., P.y * 100., P.z * 100.);
+        }
     }
+    CheckSinenaBoard(*this, Preset, Occupants);
     TestEqual(TEXT("Six working catapults cover the interval between barricades"),
         int32(std::ranges::count_if(Scenario.units, [](const auto& Unit)
         { return Unit.platform == battle::BattlePlatform::Catapult && Unit.pose.position.x < 18.f; })), 6);
@@ -163,7 +286,7 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
             if (!Source || !Target)
                 continue;
             if (Event.projectile && Source->pose.position.z > 10.f &&
-                Source->ranged_weapon == battle::RangedWeapon::Crossbow && Target->pose.position.x > 85.f)
+                Source->ranged_weapon == battle::RangedWeapon::Crossbow && Target->pose.position.x > 58.f)
                 bOpeningCrossbowFire = true;
             if (!Event.projectile && OnBridgeDeck(*Source) && battle::UnitTeam(Created.value, *Source) == 1 &&
                 battle::UnitTeam(Created.value, *Target) == 0)
@@ -179,7 +302,7 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
     }
     AddInfo(FString::Printf(TEXT("Sinena vanguard X: start %.2f m, closest %.2f m after %llu ticks."),
         StartX, ClosestX, Created.value.tick));
-    TestTrue(TEXT("The kingdom crossbows fire at the Legion while it is still distant"), bOpeningCrossbowFire);
+    TestTrue(TEXT("The elevated crossbows cover the approach to the first barricade"), bOpeningCrossbowFire);
     TestTrue(TEXT("A Legion regiment reaches the bridge deck under AI command"), bReachedDeck);
     TestTrue(TEXT("The Legion launches a melee attack from the bridge deck"), bMeleeOnDeck);
     return !HasAnyErrors();
