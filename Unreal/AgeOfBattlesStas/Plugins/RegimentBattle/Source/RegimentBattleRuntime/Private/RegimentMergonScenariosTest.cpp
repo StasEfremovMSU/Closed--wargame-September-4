@@ -1,0 +1,336 @@
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "RegimentBattlePlayback.h"
+#include "RegimentGameModules.h"
+#include "RegimentMissionProgress.h"
+#include "RegimentMissionScenario.h"
+
+#include "Algo/Count.h"
+#include "Misc/Paths.h"
+
+#include <algorithm>
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/Formation.h"
+#include "battle/Simulation.h"
+THIRD_PARTY_INCLUDES_END
+
+namespace
+{
+constexpr auto Flags = EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::EngineFilter;
+
+const FGuid TimeCup(0xEAA66B67, 0xD97D4A56, 0x82CEB349, 0x6E834E6F);
+const FGuid GoldenLion(0x18627BCD, 0x68974E3C, 0xA25685F0, 0x263244F1);
+const FGuid MageCouncil(0x32F313E6, 0x763B4F84, 0xB9AA7FE7, 0xFD806F59);
+const FGuid BloodScorpion(0xB853FB46, 0x360E4562, 0x8B0CD063, 0xD14642CB);
+
+struct FEpisode
+{
+    FGuid Id;
+    FGuid Source;
+    const TCHAR* Chapter;
+    const TCHAR* Title;
+    EMissionGoal Goal;
+};
+
+const FEpisode Episodes[] = {
+    {MissionFirstEncounterId, {}, TEXT("Забытые обиды"), TEXT("Первая встреча"), EMissionGoal::Eliminate},
+    {TimeCup, TimeCup, TEXT("Забытые обиды"), TEXT("Чаша Времени"), EMissionGoal::Breakthrough},
+    {GoldenLion, GoldenLion, TEXT("Забытые обиды"), TEXT("Гибель Златоокого Льва"), EMissionGoal::Eliminate},
+    {MissionLargeSoLeylId, MissionSoLeylId, TEXT("Забытые обиды"), TEXT("Милосердие Деккера"), EMissionGoal::Crossing},
+    {MissionSinenaBridgeId, MissionSinenaBridgeId, TEXT("Падение Элагона"), TEXT("Последний мост"), EMissionGoal::Crossing},
+    {MageCouncil, MageCouncil, TEXT("Падение Элагона"), TEXT("Совет магов"), EMissionGoal::Breakthrough},
+    {BloodScorpion, BloodScorpion, TEXT("Падение Элагона"), TEXT("Кровавый Скорпион"), EMissionGoal::Breakthrough},
+};
+
+bool LoadWorld(FAutomationTestBase& Test, FGuid Id, FMissionPreset& Preset, battle::World& World)
+{
+    if (!Test.TestTrue(TEXT("Episode loads by its permanent identity"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+        return false;
+    FText Error;
+    if (!RegimentMissionPresets::Validate(Preset, Error))
+    {
+        Test.AddError(Preset.Name + TEXT(" — ") + Error.ToString());
+        return false;
+    }
+    const auto Opening = MakeMissionOpening(Preset);
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, Opening, EMissionDeployment::AuthoredStart), 42);
+    if (!Created)
+    {
+        Test.AddError(Preset.Name + TEXT(" failed world creation."));
+        for (const auto& Diagnostic : Created.diagnostics)
+            Test.AddError(UTF8_TO_TCHAR(Diagnostic.message.c_str()));
+        return false;
+    }
+    World = std::move(Created.value);
+    return true;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonCatalogTest, "RegimentBattle.Mergon.Catalog", Flags)
+
+bool FRegimentMergonCatalogTest::RunTest(const FString&)
+{
+    const FString Directory = FPaths::ProjectSavedDir() / TEXT("MergonChapterCatalogTest");
+    const auto Game = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, Directory);
+    const auto Editor = RegimentGameModules::Catalog().FilterByPredicate([](const auto& Item)
+    {
+        return Item.EraId == MagicalMedievalEraId;
+    });
+    for (const auto* Menu : {&Game, &Editor})
+    {
+        TestTrue(TEXT("Both menus contain the chapters and at least two subsequent chronicles"),
+            Menu->Num() >= UE_ARRAY_COUNT(Episodes) + 2);
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Episodes); ++Index)
+        {
+            const auto& Episode = Episodes[Index];
+            const FString Title(Episode.Title);
+            TestEqual(Title + TEXT(" has one menu entry"),
+                int32(Algo::CountIf(*Menu, [&](const auto& Item) { return Item.Id == Episode.Id; })), 1);
+            if (Menu->IsValidIndex(Index))
+            {
+                const auto& Item = (*Menu)[Index];
+                TestTrue(Title + TEXT(" appears in sequence with chapter and episode titles"),
+                    Item.Id == Episode.Id && Item.Name.Contains(Title) && Item.Name.Contains(Episode.Chapter));
+            }
+        }
+        for (const auto Id : {MissionDaykanId, MissionLargeThirdOutpostId})
+            TestEqual(TEXT("Later chronicles still have one entry"),
+                int32(Algo::CountIf(*Menu, [&](const auto& Item) { return Item.Id == Id; })), 1);
+    }
+
+    FMissionPreset Starter;
+    TestTrue(TEXT("First Encounter is the magical module starter"),
+        RegimentGameModules::OpenPlayable(MagicalMedievalEraId, Starter) && Starter.Id == MissionFirstEncounterId);
+    for (const auto& Episode : Episodes)
+    {
+        const auto* Item = Game.FindByPredicate([&](const auto& Entry) { return Entry.Id == Episode.Id; });
+        if (!Item)
+            continue;
+        FMissionPreset Preset;
+        FText Error;
+        if (!RegimentGameModules::LoadPlayable(MagicalMedievalEraId, Directory, *Item, Preset, Error))
+        {
+            AddError(Item->Name + TEXT(" — ") + Error.ToString());
+            continue;
+        }
+        TestTrue(Item->Name + TEXT(" preserves its source identity and opens as a read-only authored battle"),
+            Preset.Id == Episode.Id && Preset.HistoricalIdentity == Episode.Source &&
+            Preset.IsReadOnly() && Preset.bDirectDeployment && Preset.PaintedTerrain.IsEmpty());
+        TestTrue(Item->Name + TEXT(" presents an actionable briefing for its own goal"),
+            Preset.Objective.Goal == Episode.Goal && !Preset.Briefing.IsEmpty());
+    }
+    FMissionPreset Editable;
+    TestTrue(TEXT("Legacy So-Leyl still opens by the original source ID"),
+        RegimentMissionPresets::LoadBuiltIn(MissionSoLeylId, Editable) &&
+        Editable.HistoricalIdentity == MissionSoLeylId);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonWorldTest, "RegimentBattle.Mergon.AuthoredWorlds", Flags)
+
+bool FRegimentMergonWorldTest::RunTest(const FString&)
+{
+    for (const auto& Episode : Episodes)
+    {
+        FMissionPreset Preset;
+        battle::World World;
+        if (!LoadWorld(*this, Episode.Id, Preset, World))
+            continue;
+        FRegimentMissionProgress Progress(Preset, World);
+        for (int32 Team = 0; Team < 2; ++Team)
+        {
+            TestTrue(Preset.Name + TEXT(" fields a playable force on each side"),
+                std::ranges::any_of(World.regiments, [Team](const auto& Regiment)
+                {
+                    return Regiment.team == Team && !Regiment.units.empty();
+                }));
+        }
+        if (Episode.Id == MissionSinenaBridgeId)
+            continue; // An existing bridge and garrison start are covered by RegimentBattle.Mission.SinenaBridge.
+        for (const auto& Regiment : World.regiments)
+        {
+            if (Regiment.units.empty())
+                continue;
+            TestTrue(FString::Printf(TEXT("%s company %llu starts clear of terrain"), *Preset.Name, Regiment.id.value),
+                battle::FormationTerrainFits(World, Regiment.pose, battle::Footprint(Regiment)));
+        }
+        if (Episode.Id == GoldenLion)
+        {
+            const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+            const battle::FormationFootprint Column{8.f, 8.f};
+            const battle::Pose Outside{{0.f, 0.f, 0.f}, 0.f};
+            const battle::Pose Courtyard{{48.f, 0.f, 0.f}, 0.f};
+            TestTrue(TEXT("A company can pass directly from the field into the Umbral courtyard through the gate"),
+                Navigation.CanTraverse(Outside, Courtyard, Column));
+            for (float Flank : {-105.f, 105.f})
+            {
+                const battle::Pose Field{{0.f, Flank, 0.f}, 0.f};
+                const battle::Pose Interior{{48.f, Flank, 0.f}, 0.f};
+                TestFalse(TEXT("The fortress frontage blocks travel on either side of the gate"),
+                    Navigation.CanTraverse(Field, Interior, Column));
+            }
+            TestFalse(TEXT("The rear of the broad fortress is closed"),
+                Navigation.CanTraverse({{182.f, 0.f, 0.f}, 0.f}, {{222.f, 0.f, 0.f}, 0.f}, Column));
+        }
+        if (Episode.Goal != EMissionGoal::Breakthrough || !World.scenario.objective)
+            continue;
+        const auto& Objective = *World.scenario.objective;
+        const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        int32 Routed = 0;
+        Progress.Update(World);
+        TestTrue(Preset.Name + TEXT(" does not begin in victory"), World.outcome == battle::BattleOutcome::Running);
+        for (auto& Regiment : World.regiments)
+        {
+            const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
+            if (Slot == INDEX_NONE || !IsMissionBreakthroughInfantry(Slot, Preset.Roster[Slot],
+                    Preset.Objective.Breakthrough->Group))
+                continue;
+            const auto Path = battle::FindGroundMarchRoute(Navigation, World, Regiment, Objective.center, std::nullopt);
+            Routed += Path.status == battle::Status::Ok && !Path.waypoints.empty();
+        }
+        TestTrue(Preset.Name + TEXT(" has sufficient eligible infantry routes to the goal"),
+            Routed >= Preset.Objective.RequiredRegiments);
+        // Deliver eligible companies with enough living fighters, exercising the real objective scorer.
+        for (auto& Regiment : World.regiments)
+        {
+            const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
+            if (Slot == INDEX_NONE || !IsMissionBreakthroughInfantry(Slot, Preset.Roster[Slot],
+                    Preset.Objective.Breakthrough->Group))
+                continue;
+            Regiment.pose.position = Objective.center;
+            for (const auto Member : Regiment.units)
+                battle::FindUnit(World, Member)->pose.position = Objective.center;
+        }
+        ++World.tick;
+        Progress.Update(World);
+        TestTrue(Preset.Name + TEXT(" awards victory to the infantry that reaches the actual objective"),
+            World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonAmbushTest, "RegimentBattle.Mergon.Ambush", Flags)
+
+bool FRegimentMergonAmbushTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    battle::World World;
+    if (!LoadWorld(*this, MissionFirstEncounterId, Preset, World))
+        return false;
+    constexpr battle::Tick Rate = FRegimentBattlePlayback::StepsPerSecond;
+    FRegimentMissionProgress Progress(Preset, World);
+    auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    TArray<battle::RegimentId> Hidden;
+    const FString OpeningStatus = Progress.Status(World).ToString();
+    TestFalse(TEXT("The defender HUD receives no warning of hidden units at the start"),
+        OpeningStatus.Contains(TEXT("Подкрепление прибудет")));
+    for (const auto& Regiment : World.regiments)
+        if (Regiment.team == 1 && Progress.HidesRegiment(Regiment.id))
+        {
+            Hidden.Add(Regiment.id);
+            TestTrue(TEXT("A hidden regiment has no targetable soldiers"), Regiment.units.empty());
+        }
+    TestTrue(TEXT("At least two separate flanking companies are hidden"), Hidden.Num() >= 2);
+    if (Hidden.IsEmpty())
+        return false;
+    if (!TestTrue(TEXT("The marching column can take its opening simulation step"), bool(battle::Step(World, {}, {}, Navigation))))
+        return false;
+    Progress.Update(World);
+    TestTrue(TEXT("The opening manoeuvre remains playable"), World.outcome == battle::BattleOutcome::Running);
+    for (const auto Id : Hidden)
+    {
+        const int32 Slot = MissionAuthoredRegimentSlot(Id);
+        const auto Arrival = battle::Tick(Preset.Roster[Slot].ArrivalSeconds) * Rate;
+        if (!TestTrue(TEXT("A concealed company has a positive release time"), Arrival > 1))
+            continue;
+        World.tick = Arrival - 1;
+        Progress.Update(World);
+        TestTrue(TEXT("A flanking company stays hidden until its scheduled release"), Progress.HidesRegiment(Id));
+        World.tick = Arrival;
+        Progress.Update(World);
+        TestTrue(TEXT("The flanking company becomes actionable once released"),
+            !Progress.HidesRegiment(Id) && !battle::FindRegiment(World, Id)->units.empty());
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonFordWavesTest, "RegimentBattle.Mergon.FordWaves", Flags)
+
+bool FRegimentMergonFordWavesTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    battle::World World;
+    if (!LoadWorld(*this, MissionLargeSoLeylId, Preset, World))
+        return false;
+    TMap<int32, TArray<battle::RegimentId>> Waves;
+    for (const auto& Regiment : World.regiments)
+    {
+        const int32 Slot = MissionAuthoredRegimentSlot(Regiment.id);
+        if (Regiment.team == 1 && Slot != INDEX_NONE)
+            Waves.FindOrAdd(Preset.Roster[Slot].ArrivalSeconds).Add(Regiment.id);
+    }
+    TestTrue(TEXT("The undead attack with an opening line and at least two separate later waves"),
+        Waves.Contains(0) && Waves.Num() >= 3);
+    if (!Waves.Contains(0) || Waves.Num() < 3)
+        return false;
+
+    FRegimentMissionProgress Progress(Preset, World);
+    const auto Eliminate = [&](const TArray<battle::RegimentId>& Ids)
+    {
+        for (const auto Id : Ids)
+        {
+            auto* Regiment = battle::FindRegiment(World, Id);
+            for (const auto UnitId : Regiment->units)
+            {
+                auto* Unit = battle::FindUnit(World, UnitId);
+                Unit->alive = false;
+                Unit->control = battle::ControlMode::Dead;
+            }
+            Regiment->units.clear();
+        }
+    };
+    Eliminate(Waves[0]);
+    ++World.tick;
+    World.outcome = battle::BattleOutcome::Victory;
+    World.winner_team = 0; // BattleCore sees only the deployed force.
+    Progress.Update(World);
+    TestTrue(TEXT("Killing the first undead wave does not award the defenders victory"),
+        World.outcome == battle::BattleOutcome::Running);
+
+    TArray<int32> Arrivals;
+    Waves.GetKeys(Arrivals);
+    Arrivals.Sort();
+    for (const int32 Delay : Arrivals)
+    {
+        if (!Delay)
+            continue;
+        World.tick = battle::Tick(Delay) * FRegimentBattlePlayback::StepsPerSecond - 1;
+        Progress.Update(World);
+        for (const auto Id : Waves[Delay])
+            TestTrue(TEXT("Each later wave remains concealed until its own arrival"), Progress.HidesRegiment(Id));
+        ++World.tick;
+        Progress.Update(World);
+        for (const auto Id : Waves[Delay])
+            TestTrue(TEXT("Each later wave enters with living troops"),
+                !Progress.HidesRegiment(Id) && !battle::FindRegiment(World, Id)->units.empty());
+
+        Eliminate(Waves[Delay]);
+        ++World.tick;
+        World.outcome = battle::BattleOutcome::Victory;
+        World.winner_team = 0;
+        Progress.Update(World);
+        for (const auto Id : Waves[Delay])
+            TestTrue(TEXT("A released company is never spawned a second time"),
+                battle::FindRegiment(World, Id)->units.empty());
+        TestTrue(TEXT("Only eliminating the final wave ends the defence"),
+            World.outcome == (Delay == Arrivals.Last() ? battle::BattleOutcome::Victory : battle::BattleOutcome::Running));
+    }
+    TestEqual(TEXT("The defenders win with no viable company left to cross"), World.winner_team, 0);
+    return !HasAnyErrors();
+}
+
+#endif
