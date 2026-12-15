@@ -54,6 +54,7 @@
 #include "Misc/Parse.h"
 #include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Intersection/IntrTriangle2AxisAlignedBox2.h"
 #include "Misc/AutomationTest.h"
 #include "StaticMeshResources.h"
 #endif
@@ -2482,7 +2483,9 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
                 Bend * FMath::SmoothStep(0., Reach, D);
             if (bVillageJunction)
             {
-                const double FollowLane = FMath::SmoothStep(0., JunctionNear, D) *
+                // Settle into the narrow lane west of the church before reaching its foundation.
+                constexpr double ApproachBendCm = 1150.;
+                const double FollowLane = FMath::SmoothStep(0., ApproachBendCm, D) *
                     (1. - FMath::SmoothStep(JunctionFar + 1150., JunctionFar + 5500., D));
                 Shift = FMath::Lerp(Shift, Village.X - 375. - Center, FollowLane);
             }
@@ -7899,6 +7902,30 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
         }
         if (Site.Terrain == T::Wachau)
         {
+            const auto* Footings = Layout.Village.FindByPredicate([](const FShapeBatch& Batch)
+            {
+                return Batch.Shape == EShape::Box && Batch.Color == EBoardColor::WallStone;
+            });
+            if (TestNotNull(TEXT("Wachau has masonry footings"), Footings))
+            {
+                int32 Intersections = 0;
+                for (const auto& Footing : Footings->Instances)
+                {
+                    // Test the generated road triangles in the oriented footing's local plane.
+                    const FAxisAlignedBox2d Box(FVector2D(-50., -50.), FVector2D(50., 50.));
+                    const auto Project = [&](int32 Id)
+                    {
+                        return FVector2D(Footing.InverseTransformPosition(Road.GetVertex(Id)));
+                    };
+                    for (const int32 Id : Road.TriangleIndicesItr())
+                    {
+                        const auto V = Road.GetTriangle(Id);
+                        const FTriangle2d Projected(Project(V.A), Project(V.B), Project(V.C));
+                        Intersections += FIntrTriangle2AxisAlignedBox2d(Projected, Box, false).Test();
+                    }
+                }
+                TestEqual(TEXT("Wachau's ridge road clears every masonry footing in plan view"), Intersections, 0);
+            }
             const FDynamicMeshAABBTree3 VillageLane(&Layout.VillageRoads, true);
             const FDynamicMeshAABBTree3 RidgeRoad(&Road, true);
             const FVector2D Junction(-.33 * Half.X - 375., Half.Y + 2840.);
