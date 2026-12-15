@@ -250,8 +250,8 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             TestTrue(Label, First && SameTread && NextTread && FMath::IsNearlyEqual(*First, *SameTread, 1.) &&
                 FMath::IsWithinInclusive(FMath::Abs(*NextTread - *First), 18., 22.));
         };
-        CheckTread({30.02, 2.5}, {30.2, 2.5}, {30.4, 2.5}, TEXT("The western ascent has level treads and short stone risers"));
-        CheckTread({45.5, 22.02}, {45.5, 22.08}, {45.5, 22.2}, TEXT("The rising bridge has level treads and short stone risers"));
+        CheckTread({30.02, 2.5}, {30.15, 2.5}, {30.35, 2.5}, TEXT("The western ascent has level treads and short stone risers"));
+        CheckTread({45.5, 22.1}, {45.5, 22.2}, {45.5, 22.32}, TEXT("The rising bridge has level treads and short stone risers"));
         TestTrue(TEXT("Both west square crowns stand one tower above the gate"), WestGate &&
             Algo::CountIf(Squares, [&](const FBox& Bounds)
             {
@@ -259,7 +259,8 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                     Bounds.Max.Z > (*WestGate)->Bounds.Origin.Z + (*WestGate)->Bounds.BoxExtent.Z + 550.;
             }) == 2);
         TestTrue(TEXT("The round roofs tower above the paved court"), Algo::AllOf(Rounds,
-            [](const FBox& Bounds) { return Bounds.Max.Z > 1880. && Bounds.Max.Z < 2230.; }));
+            [](const FBox& Bounds) { const bool bWest = Bounds.GetCenter().X < 4500.;
+                return FMath::IsNearlyEqual(Bounds.Max.Z, bWest ? 2345. : 2660., 5.); }));
         const auto Floor = RenderedGroundHeight(*Owner, {15.7, 0.}, true);
         const auto Bank = RenderedGroundHeight(*Owner, {6., 0.});
         TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),

@@ -76,24 +76,9 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
     FRegimentFieldScenery::FHeight Height)
 {
     using Module = EMergonFortModule;
-    using Edge = EMergonFortEdge;
     using Kit = FMergonFortress;
-    constexpr double CourseHeight = 240.;
     constexpr double WallDeck = 480.;
     constexpr double CellCm = 100. * Kit::Cell;
-    const auto Courses = [&](FName Mesh, const FVector& Top, double Yaw, FVector Size)
-    {
-        double Foot = 0.;
-        const double HalfDepth = Mesh == TEXT("AntiqueFortress/FortTowerLift") ? 250. : 80.;
-        for (double X : {-1., 0., 1.})
-            for (double Y : {-1., 0., 1.})
-            {
-                const FVector2D Offset = FVector2D(X * Size.X * 250., Y * Size.Y * HalfDepth).GetRotated(Yaw);
-                Foot = FMath::Min(Foot, Height(FVector2D(Top.X, Top.Y) + Offset));
-            }
-        for (double Z = Top.Z - CourseHeight; Z + CourseHeight > Foot - 35.; Z -= CourseHeight)
-            Layout.PlaceDecoration(Mesh, FVector(Top.X, Top.Y, Z + 1.), Yaw, Size);
-    };
     for (const auto& Piece : Fort.Modules)
     {
         const FVector2D Center = 100. * FVector2D(Piece.Center);
@@ -108,29 +93,27 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
             const FName Mesh = Piece.Kind == Module::TowerEnd ? TEXT("AntiqueFortress/FortTowerHighEnd") :
                 Piece.Kind == Module::TowerStraight ? TEXT("AntiqueFortress/FortTowerHighStraight") :
                 Piece.Kind == Module::TowerTee ? TEXT("AntiqueFortress/FortTowerHighTee") : TEXT("AntiqueFortress/FortTowerHigh");
-            Courses(TEXT("AntiqueFortress/FortTowerLift"), Position, Piece.Yaw, FVector::OneVector);
             Layout.PlaceDecoration(Mesh, Position, Piece.Yaw);
             break;
         }
-        case Module::PlatformSection:
+        case Module::Platform:
         {
-            Courses(TEXT("AntiqueFortress/FortTowerLift"), Position, 0., FVector::OneVector);
-            // Bury the wall stem in the section. Only the matching outer parapet rises above the deck.
-            const auto Crown = [&](Edge Side, FVector2D Out, double Yaw, double Trim)
+            const auto Parapets = [&](FVector2D Out, double Yaw, double Trim)
             {
-                if (!EnumHasAnyFlags(Piece.RoofEdges, Side))
-                    return;
-                const auto EdgeAt = Center + Out * (.5 * CellCm - 26.);
-                const bool bVertical = Out.X != 0.;
-                const bool bNorth = EnumHasAnyFlags(Piece.RoofEdges, Edge::North);
-                const FVector2D At = EdgeAt + FVector2D(0., bVertical ? (bNorth ? .5 : -.5) * Trim : 0.);
-                Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"),
-                    FVector(At, Position.Z - WallDeck - 1.), Yaw, {(CellCm - Trim) / CellCm, .30, 1.});
+                const auto Edge = Center + Out * (50. * Piece.Length - 26.);
+                const FVector2D Along(-Out.Y, Out.X);
+                for (double Side : {-1., 1.})
+                {
+                    const auto At = Edge + Along * (.5 * Side * (CellCm - Trim));
+                    // The stone body buries each stock wall up to its battlements.
+                    Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWall"),
+                        FVector(At, Position.Z - WallDeck - 1.), Yaw, {(CellCm - Trim) / CellCm, .30, 1.});
+                }
             };
-            Crown(Edge::North, {0., -1.}, 180., 0.);
-            Crown(Edge::East, {1., 0.}, -90., 49.);
-            Crown(Edge::South, {0., 1.}, 0., 0.);
-            Crown(Edge::West, {-1., 0.}, 90., 49.);
+            Parapets({0., -1.}, 180., 0.);
+            Parapets({1., 0.}, -90., 49.);
+            Parapets({0., 1.}, 0., 0.);
+            Parapets({-1., 0.}, 90., 49.);
             break;
         }
         case Module::RoundTower:
@@ -148,29 +131,9 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
         }
         case Module::Wall:
         {
-            const double SpanCm = 100. * Piece.Length;
-            const int32 Count = FMath::Max(1, FMath::RoundToInt(SpanCm / CellCm));
-            const double Step = SpanCm / Count;
-            const FVector2D Along = FVector2D(1., 0.).GetRotated(Piece.Yaw);
-            for (int32 Index = 0; Index < Count; ++Index)
-            {
-                const auto At = Center + ((Index + .5) * Step - .5 * SpanCm) * Along;
-                const FVector Size(Step / CellCm, 1., 1.);
-                double Base = Piece.BaseCm;
-                if (Base < 0.)
-                {
-                    FVector2D Inside = At;
-                    if (At.Y < -310.)
-                        Inside.Y += 90.;
-                    else if (At.Y > 1435. && At.Y < 2810.)
-                        Inside.X = FMath::Clamp(At.X, 100. * Kit::RampWest + 10., 100. * Kit::RampEast - 10.);
-                    Base = FMath::Max(0., Fort.WalkingHeightCm(Inside));
-                }
-                const FVector Crown(At, Base);
-                Courses(TEXT("AntiqueFortress/FortWallLift"), Crown, Piece.Yaw, Size);
-                Layout.PlaceDecoration(Piece.BaseCm == 0. ? TEXT("AntiqueFortress/FortWall") :
-                    TEXT("AntiqueFortress/FortWallHigh"), Crown, Piece.Yaw, Size);
-            }
+            const FName Mesh = Piece.BaseCm == 0. ? TEXT("AntiqueFortress/FortWall") : TEXT("AntiqueFortress/FortWallHigh");
+            for (const auto& Section : Fort.WallSections(Piece))
+                Layout.PlaceDecoration(Mesh, Section.Center, Piece.Yaw, {Section.LengthCm / CellCm, 1., 1.});
             break;
         }
         case Module::Arch:
@@ -186,8 +149,6 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
             const FVector Pivot(Center, 100. * Kit::GateFloor);
             Layout.OpenLowerGatehouse.Emplace(FRotator(0., Piece.Yaw, 0.), Pivot,
                 FVector(Kit::GateWidthScale, Kit::GateDepthScale, 1.));
-            Courses(TEXT("AntiqueFortress/FortWallLift"), Pivot, Piece.Yaw,
-                {Kit::GateWidthScale, 2. * Kit::GateFace / Kit::WallWidth, 1.});
             break;
         }
         case Module::WoodenBridge:

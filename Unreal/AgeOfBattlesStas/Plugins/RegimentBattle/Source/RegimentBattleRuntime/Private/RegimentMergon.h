@@ -37,7 +37,7 @@ enum class EMergonFortModule
     TowerEnd,
     TowerStraight,
     TowerTee,
-    PlatformSection,
+    Platform,
     RoundTower,
     Wall,
     Arch,
@@ -46,17 +46,19 @@ enum class EMergonFortModule
     WoodenBridge
 };
 
-enum class EMergonFortEdge : uint8 { None = 0, North = 1, East = 2, South = 4, West = 8 };
-ENUM_CLASS_FLAGS(EMergonFortEdge);
-
 struct FMergonFortModule
 {
     EMergonFortModule Kind;
     FVector2f Center;
     float Length = 5.f;
     float Yaw = 0.f;
-    EMergonFortEdge RoofEdges = EMergonFortEdge::None;
     double BaseCm = 0.;
+};
+
+struct FMergonWallSection
+{
+    FVector Center;
+    double LengthCm;
 };
 
 struct FMergonRavineSection
@@ -107,7 +109,7 @@ struct FMergonFortress
     static constexpr float GateFace = 2.40f * GateDepthScale;
     static constexpr float DrawbridgeTip = 6.37f * GateDepthScale;
     static constexpr double DeckCm = 8.;
-    static constexpr double UpperCourtCm = 1900.;
+    static constexpr double UpperCourtCm = 1140.;
     static constexpr double IntermediateCourtCm = 750.;
     static constexpr double RiverCm = -550.;
     static constexpr double RampWest = 40.7;
@@ -125,6 +127,7 @@ struct FMergonFortress
 
     double GroundHeightCm(FVector2D At) const;
     double WalkingHeightCm(FVector2D At) const;
+    TArray<FMergonWallSection, TInlineAllocator<4>> WallSections(const FMergonFortModule& Wall) const;
     UE::Geometry::FDynamicMesh3 BuildGround(FVector2D HalfExtent) const;
     UE::Geometry::FDynamicMesh3 BuildPaving() const;
     UE::Geometry::FDynamicMesh3 BuildMasonry() const;
