@@ -30,7 +30,7 @@ bool IsAllowedPersonalKey(const FKey& Key, ERegimentOfficerInputAction Action)
         EKeys::MouseScrollDown, EKeys::AnyKey};
     const FKey CombatReserved[] = {EKeys::Z, EKeys::X, EKeys::C, EKeys::N, EKeys::Comma, EKeys::Period,
         EKeys::Slash, EKeys::Semicolon, EKeys::U, EKeys::MiddleMouseButton, EKeys::PageUp, EKeys::PageDown,
-        EKeys::L, EKeys::LeftControl, EKeys::RightControl, EKeys::Zero, EKeys::J, EKeys::K};
+        EKeys::L, EKeys::LeftControl, EKeys::RightControl, EKeys::Zero, EKeys::J, EKeys::K, EKeys::F11};
     if (Action >= ERegimentOfficerInputAction::Shove && Algo::Find(CombatReserved, Key))
         return false;
     return Key.IsValid() && Key.IsDigital() && !Key.IsGamepadKey() && !Key.IsTouch() &&
@@ -125,7 +125,7 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
         Loaded.Keys[Index] = EKeys::Invalid;
     }
     const FKey Alternatives[] = {EKeys::I, EKeys::O, EKeys::P, EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4, EKeys::F5,
-        EKeys::F6, EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10, EKeys::F11, EKeys::F12, EKeys::ThumbMouseButton,
+        EKeys::F6, EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10, EKeys::F12, EKeys::ThumbMouseButton,
         EKeys::ThumbMouseButton2};
     const FRegimentOfficerSettings Defaults;
     for (int32 Index = FirstCombatKey; Index < ActionCount; ++Index)

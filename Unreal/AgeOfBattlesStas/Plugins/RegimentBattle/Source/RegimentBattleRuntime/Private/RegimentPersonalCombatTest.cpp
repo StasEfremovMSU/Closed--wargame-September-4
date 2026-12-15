@@ -94,6 +94,22 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
     const auto Gun = Input.TakeStep(Frame.Officer, true);
     TestTrue(TEXT("A gun-owned press is offered once to the ready or not-ready gun path"),
         Gun.size() == 1 && Gun.front().bGun);
+    for (const bool bGuardFirst : {true, false})
+    {
+        FInput MixedInput;
+        FFrame MixedFrame;
+        MixedFrame.Officer = {7};
+        MixedFrame.bGun = true;
+        MixedInput.Sample(MixedFrame);
+        MixedFrame.Keys[bGuardFirst ? Guard : Primary] = {false, true, true};
+        MixedInput.Sample(MixedFrame);
+        MixedFrame.Keys = {};
+        MixedFrame.Keys[bGuardFirst ? Primary : Guard] = {false, true, true};
+        MixedInput.Sample(MixedFrame);
+        const auto Step = MixedInput.TakeStep(MixedFrame.Officer, true);
+        TestTrue(TEXT("A guard and a gun press queued in either order before one step only parry"),
+            Step.size() == 1 && !Step.front().bGun && Step.front().Command.personal_action == Action::Parry);
+    }
     Frame.bGun = false;
     Frame.Keys[Primary] = {false, false, true};
     Input.Sample(Frame);

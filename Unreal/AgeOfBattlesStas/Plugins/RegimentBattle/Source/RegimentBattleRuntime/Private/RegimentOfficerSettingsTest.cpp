@@ -66,12 +66,20 @@ bool FRegimentOfficerSettingsTest::RunTest(const FString&)
         Loaded.Key(Action::Shove) != Loaded.Key(Action::BattleCry));
     TestFalse(TEXT("New binding protects spellbook"), Loaded.Bind(Action::Shove, EKeys::U));
     TestFalse(TEXT("New binding cannot reuse a movement key"), Loaded.Bind(Action::Shove, EKeys::W));
-    TestTrue(TEXT("Shove may be rebound to a spare key"), Loaded.Bind(Action::Shove, EKeys::F11));
+    TestFalse(TEXT("Shove cannot rebind the fullscreen toggle"), Loaded.Bind(Action::Shove, EKeys::F11));
+    TestFalse(TEXT("Cry cannot rebind the fullscreen toggle"), Loaded.Bind(Action::BattleCry, EKeys::F11));
+    TestTrue(TEXT("Shove may be rebound to a spare key"), Loaded.Bind(Action::Shove, EKeys::F12));
     TestTrue(TEXT("Cry may be rebound to a spare mouse key"), Loaded.Bind(Action::BattleCry, EKeys::ThumbMouseButton));
     Loaded.Save(Filename);
     Loaded.Load(Filename);
-    TestEqual(TEXT("Custom shove survives settings round trip"), Loaded.Key(Action::Shove), EKeys::F11);
+    TestEqual(TEXT("Custom shove survives settings round trip"), Loaded.Key(Action::Shove), EKeys::F12);
     TestEqual(TEXT("Custom cry survives settings round trip"), Loaded.Key(Action::BattleCry), EKeys::ThumbMouseButton);
+    Legacy.SetString(TEXT("OfficerControls"), TEXT("Shove"), TEXT("F11"));
+    Legacy.Write(Filename, false);
+    Loaded.Load(Filename);
+    TestTrue(TEXT("An older conflicting combat binding migrates to a spare key"),
+        Loaded.Key(Action::Shove).IsValid() && Loaded.Key(Action::Shove) != EKeys::F11);
+    TestEqual(TEXT("Reserved-key migration preserves the existing attack binding"), Loaded.Key(Action::Attack), EKeys::I);
     GConfig->UnloadFile(Filename);
     IFileManager::Get().Delete(*Filename, false, true);
     Settings.SetMouse(99.f);

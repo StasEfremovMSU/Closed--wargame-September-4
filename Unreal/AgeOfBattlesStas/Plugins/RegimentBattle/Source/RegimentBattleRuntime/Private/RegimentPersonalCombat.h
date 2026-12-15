@@ -162,9 +162,13 @@ public:
                 SubmittedCharge = {};
             }
         }
+        const bool bGuardQueued = bGun && std::ranges::any_of(Pending, [](const FIntent& Intent)
+        {
+            return !Intent.bGun && Intent.Command.personal_action == Action::Parry;
+        });
         for (const auto& Intent : Pending)
         {
-            if (Intent.bGun ? !bGun : bGun && IsStrike(Intent))
+            if (Intent.bGun ? !bGun || bGuardQueued : bGun && IsStrike(Intent))
                 continue;
             if (!Intent.bGun)
             {

@@ -3287,8 +3287,9 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                         {
                             if (State.DragonTorsoLimit)
                                 return LOCTEXT("DragonAttackHint", "Укус / дыхание");
-                            if (Combat.Counter > 0.f)
-                                return CombatWait(LOCTEXT("PersonalCounterHint", "Ответьте ударом"), Combat.Counter);
+                            if (Combat.Counter > 0.f && (State.bAttackReady || Combat.bCharging))
+                                return CombatWait(Combat.bCharging ? LOCTEXT("PersonalCounterRelease", "Отпустите для ответа")
+                                    : LOCTEXT("PersonalCounterHint", "Ответьте ударом"), Combat.Counter);
                             if (Combat.bHeavyReady)
                                 return LOCTEXT("PersonalHeavyReady", "Отпустите для тяжёлого удара");
                             if (Combat.bCharging)
@@ -3304,7 +3305,9 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                         const auto& State = OfficerState(Field);
                         if (Item == Action::Parry && State.bParryActive)
                             return Blue;
-                        if (Item == Action::Attack && (State.PersonalCombat.bHeavyReady || State.PersonalCombat.Counter > 0.f))
+                        const auto& Combat = State.PersonalCombat;
+                        if (Item == Action::Attack && (Combat.bHeavyReady ||
+                            (Combat.Counter > 0.f && (State.bAttackReady || Combat.bCharging))))
                             return Brass;
                         const bool bReady = Item == Action::Attack ? State.bAttackReady : State.bParryReady;
                         return bReady ? Ink : Muted;

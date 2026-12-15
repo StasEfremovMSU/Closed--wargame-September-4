@@ -12269,11 +12269,12 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             OfficerHudState.AimPoint.Reset();
             OfficerAimSeconds = 0.f;
         }
-        else if (OfficerAimSeconds <= 0.f)
+        else if (OfficerAimSeconds <= 0.f || (OfficerHudState.PersonalCombat.Counter > 0.f && OfficerHudState.AimPoint.IsSet()))
         {
             OfficerAimSeconds = .05f;
             OfficerHudState.AimPoint.Reset();
-            if (OfficerHudState.bAttackReady && !OfficerHudState.bFieldGunNearby)
+            // The core locks a counter to the attacker whose blow was parried.
+            if (OfficerHudState.bAttackReady && !OfficerHudState.bFieldGunNearby && OfficerHudState.PersonalCombat.Counter <= 0.f)
                 if (const auto* Aim = battle::FindUnit(World,
                     RegimentOfficerOrders::PersonalTarget(World, float(FMath::DegreesToRadians(OfficerCameraYaw)),
                         false, bDragon)))
