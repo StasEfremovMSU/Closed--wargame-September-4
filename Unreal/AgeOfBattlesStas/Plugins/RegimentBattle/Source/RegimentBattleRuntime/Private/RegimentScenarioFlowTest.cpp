@@ -160,6 +160,8 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->ChooseTerrain(battle::MarchTerrain::OpenField);
     TestTrue(TEXT("An edit callback cannot change historical terrain"), Hud->Draft.Terrain == HistoricalTerrain);
 
+    TOptional<FMissionPreset> TerrainPreview;
+    Hud->OnTerrainChanged = [&TerrainPreview](const FMissionPreset& Preview) { TerrainPreview = Preview; };
     Hud->SetModuleContext(TEXT("sengoku"), Draft);
     Hud->PreviewScenario(*Alternate);
     Hud->BriefingCopyName->SetText(FText::FromString(TEXT("Scenario Flow ") + FGuid::NewGuid().ToString(EGuidFormats::Digits)));
@@ -167,6 +169,9 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     TestTrue(TEXT("The copy action opens the custom battlefield editor"), Hud->SetupStep == EStep::Battlefield);
     TestTrue(TEXT("Creating a copy uses the previewed scenario"), Hud->Draft.Terrain == HistoricalTerrain);
     const auto CopyId = Hud->Draft.EditableCopyId;
+    TestTrue(TEXT("The battlefield preview receives the saved draft identity when a historical briefing is copied"),
+        CopyId.IsValid() && TerrainPreview && TerrainPreview->EditableCopyId == CopyId &&
+        !TerrainPreview->Id.IsValid() && TerrainPreview->Terrain == HistoricalTerrain);
     if (TestTrue(TEXT("Saving a historical scenario creates an editable copy"), CopyId.IsValid()))
     {
         const auto PresetDirectory = RegimentMissionPresets::Directory();
@@ -285,7 +290,11 @@ bool FRegimentScenarioFlowTest::RunTest(const FString&)
     Hud->ChooseFieldSize(CroppingField);
     TestTrue(TEXT("Shrinking the battlefield preserves terrain that would be cropped"),
         Hud->Draft.Field == OriginalField && Hud->Draft.PaintedTerrain.Num() == 1 && Hud->bPresetError);
+    TerrainPreview.Reset();
     Hud->ChooseTerrain(battle::MarchTerrain::Hill);
+    TestTrue(TEXT("The battlefield preview receives current paint when the base map changes"),
+        TerrainPreview && TerrainPreview->Terrain == battle::MarchTerrain::Hill &&
+        TerrainPreview->PaintedTerrain == Hud->Draft.PaintedTerrain);
     TestTrue(TEXT("Changing the base map keeps the painted area"),
         Hud->Draft.Terrain == battle::MarchTerrain::Hill && Hud->Draft.PaintedTerrain.Num() == 1);
     Hud->SetSetupStep(EStep::Deployment);

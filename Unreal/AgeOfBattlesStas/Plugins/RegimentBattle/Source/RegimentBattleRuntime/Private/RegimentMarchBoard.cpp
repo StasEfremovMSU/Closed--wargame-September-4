@@ -5058,13 +5058,18 @@ struct FRegimentMarchBoard::FScene
     }
 
     void SetTerrain(battle::MarchTerrain Choice, const battle::MarchField& Field, const FGuid& MissionId = {},
-        TConstArrayView<battle::Obstacle> PaintedTerrain = {})
+        TConstArrayView<battle::Obstacle> PaintedTerrain = {}, const FMissionPreset* Draft = nullptr)
     {
         AActor* Actor = Owner.Get();
         using S = ERegimentRingMapScenery;
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
-        const bool bStockVistas = UsesStockVistas(Choice, bStockMap, RingSite, PaintedTerrain.IsEmpty()) &&
-            IsStockVistaMission(MissionId);
+        FGuid VistaMissionId = MissionId;
+        if (Draft)
+            VistaMissionId = Draft->Id.IsValid() ? Draft->Id : Draft->HistoricalIdentity;
+        const bool bStockDraft = !Draft || (VistaMissionId.IsValid() && !Draft->EditableCopyId.IsValid() &&
+            Draft->PaintedTerrain.IsEmpty() && Draft->Era.Id != MagicalMedievalEraId);
+        const bool bStockVistas = bStockDraft && UsesStockVistas(Choice, bStockMap, RingSite, PaintedTerrain.IsEmpty()) &&
+            IsStockVistaMission(VistaMissionId);
         if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite &&
             bStockVistas == bActiveStockVistas && Terrain.Root.IsValid() &&
             ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
@@ -5544,6 +5549,16 @@ void FRegimentMarchBoard::SetTerrain(battle::MarchTerrain Terrain, const battle:
     TConstArrayView<battle::Obstacle> PaintedTerrain)
 {
     Scene->SetTerrain(Terrain, Field, MissionId, PaintedTerrain);
+}
+
+void FRegimentMarchBoard::SetTerrain(const FMissionPreset& Draft, ERegimentBoardTerrainContext Context)
+{
+    using C = ERegimentBoardTerrainContext;
+    // Preserve the preview's existing surface inputs while evaluating vistas against its draft.
+    const FGuid RingMissionId = Context == C::SetupPreview ? FGuid{} : Draft.Id;
+    const auto Paint = Context == C::Battle ? TConstArrayView<battle::Obstacle>(Draft.PaintedTerrain) :
+        TConstArrayView<battle::Obstacle>{};
+    Scene->SetTerrain(Draft.Terrain, Draft.Field, RingMissionId, Paint, &Draft);
 }
 
 bool FRegimentMarchBoard::HasDaykanScenery() const
@@ -7759,6 +7774,28 @@ bool FRegimentStockVistaHazeTest::RunTest(const FString&)
             FGuid::Parse(TEXT("B60CD12CBABE4FF6894C48ECB4F96421"), CrecyCampaign);
             Board.SetTerrain(T::Crecy, {735, 480}, CrecyCampaign);
             TestTrue(TEXT("The stock campaign stage uses distance haze"), Fog->FogDensity >= .018f);
+            FMissionPreset Draft;
+            if (TestTrue(TEXT("The catalogue supplies the campaign stage"), RegimentMissionPresets::LoadBuiltIn(CrecyCampaign, Draft)))
+            {
+                Draft.PaintedTerrain.Append(Paint, UE_ARRAY_COUNT(Paint));
+                Board.SetTerrain(Draft, ERegimentBoardTerrainContext::SetupPreview);
+                TestTrue(TEXT("A painted historical draft uses the original preview haze"),
+                    FMath::IsNearlyEqual(Fog->FogDensity, .006f));
+                Draft.PaintedTerrain.Reset();
+                Board.SetTerrain(Draft, ERegimentBoardTerrainContext::SetupPreview);
+                TestTrue(TEXT("An unpainted catalogue draft uses distance haze"), Fog->FogDensity >= .018f);
+                Board.SetTerrain(Draft, ERegimentBoardTerrainContext::Battle);
+                TestTrue(TEXT("The catalogue campaign carries its distance haze into battle"), Fog->FogDensity >= .018f);
+                Draft.EditableCopyId = FGuid(0x788422DD, 0x9AB54474, 0xA6FB874D, 0x54BD6622);
+                Draft.Id.Invalidate();
+                Draft.HistoricalIdentity.Invalidate();
+                Board.SetTerrain(Draft, ERegimentBoardTerrainContext::SetupPreview);
+                TestTrue(TEXT("An unpainted editable copy uses the original preview haze"),
+                    FMath::IsNearlyEqual(Fog->FogDensity, .006f));
+                Board.SetTerrain(Draft, ERegimentBoardTerrainContext::Battle);
+                TestTrue(TEXT("The same editable copy uses the original battle haze"),
+                    FMath::IsNearlyEqual(Fog->FogDensity, .006f));
+            }
             Board.SetTerrain(T::Hill, Field, MissionLargeHillEncounterId);
             TestTrue(TEXT("Switching to a Ring site restores its original haze"),
                 FMath::IsNearlyEqual(Fog->StartDistance, 65175.f, .1f) &&
