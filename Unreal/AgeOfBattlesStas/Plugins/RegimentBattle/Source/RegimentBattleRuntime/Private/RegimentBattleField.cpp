@@ -11350,7 +11350,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoiceOrdersInputContextTest, "RegimentBattle.VoiceOrders.InputContext",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FRegimentVoiceOrdersInputContextTest::RunTest(const FString&)
 {

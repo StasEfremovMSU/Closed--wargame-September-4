@@ -68,7 +68,7 @@ FText Seconds(battle::Tick Now, battle::Tick Deadline)
 {
     FNumberFormattingOptions Format;
     Format.SetUseGrouping(false).SetMinimumFractionalDigits(1).SetMaximumFractionalDigits(1);
-    return FText::Format(LOCTEXT("Seconds", "{0} с"), FText::AsNumber(double(RemainingTenths(Now, Deadline)) / 10., &Format));
+    return FText::Format(LOCTEXT("Seconds", "{0}\u00A0с"), FText::AsNumber(double(RemainingTenths(Now, Deadline)) / 10., &Format));
 }
 
 const battle::UnitState* RelaySpeaker(const battle::World& World, const battle::BattleEvent& Accepted,

@@ -4407,7 +4407,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[MakeCenterOrderMessage(Field)]
             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
             [
-                SNew(SBox).MaxDesiredWidth(300.f)[MakeVoiceOrderCue(Field, false)]
+                SNew(SBox).MaxDesiredWidth(440.f)[MakeVoiceOrderCue(Field, false)]
             ]
             + SVerticalBox::Slot().FillHeight(.66f)[SNullWidget::NullWidget]
         ]
