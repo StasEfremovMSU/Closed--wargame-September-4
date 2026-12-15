@@ -12,6 +12,7 @@ class ACameraActor;
 class APlayerController;
 class FRegimentMarchBoard;
 class FRegimentOfficerSettings;
+class SRegimentBattleHud;
 class SWidget;
 class UInstancedStaticMeshComponent;
 class ULocalPlayer;
@@ -24,6 +25,7 @@ struct FKey;
 struct FRegimentBattleSession;
 struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
+struct FRegimentBattleCrisisCard;
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
 namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; }
 
@@ -507,6 +509,11 @@ public:
     TConstArrayView<FRegimentSpellStatus> GetSpellStatuses() const;
     bool CanPossessOfficer(uint64 NodeId) const;
     void PossessOfficer(uint64 NodeId = 0);
+    const FRegimentBattleCrisisCard* GetBattleCrisisCard() const;
+    FText GetBattleCrisisDestination() const;
+    bool HasBattleCrisisCursor() const;
+    bool CanUseBattleCrisisAction() const;
+    void AcceptBattleCrisis(uint64 Revision, uint64 Officer);
     bool IsChoosingOfficer() const;
     void OpenOfficerPicker(uint64 FocusNode = 0);
     uint32 GetOfficerPickerRevision() const { return OfficerPickerRevision; }
@@ -593,6 +600,9 @@ private:
     void UpdateVoiceOrderRelays();
     void CancelOfficerTarget();
     void OnOfficerPossessionQueued();
+    bool HasBattleCrisisContext() const;
+    bool IsPointerOverBattleCrisis() const;
+    void ObserveBattleCrisis();
     void ShowOfficerNotice(FText Notice);
     void QueueOfficerMotion();
     void UpdateOfficerCamera(float DeltaSeconds);
@@ -657,7 +667,8 @@ private:
     double OfficerCameraDistance = 365.0;
     double OfficerCameraZoom = 365.0;
     FVector OfficerCameraPivot = FVector::ZeroVector;
-    TSharedPtr<SWidget> BattleHud;
+    TSharedPtr<SRegimentBattleHud> BattleHud;
+    uint64 BattleCrisisRevision = 0;
     TWeakObjectPtr<ULocalPlayer> HudPlayer;
     // Runtime rendering resource, outside the serialized battlefield actor layout.
     TStrongObjectPtr<UMaterialInterface> FigurePartMaterial;

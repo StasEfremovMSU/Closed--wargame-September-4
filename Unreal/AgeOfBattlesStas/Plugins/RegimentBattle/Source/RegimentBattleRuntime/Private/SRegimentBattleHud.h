@@ -12,4 +12,8 @@ public:
     SLATE_END_ARGS()
 
     void Construct(const FArguments& InArgs);
+    bool IsPointerOverBattleCrisis() const;
+
+private:
+    TSharedPtr<SWidget> CrisisCard;
 };

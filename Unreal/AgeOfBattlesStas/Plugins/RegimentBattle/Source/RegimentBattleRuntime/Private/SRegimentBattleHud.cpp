@@ -6,6 +6,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
 #include "RegimentAudioSettings.h"
+#include "RegimentBattleCrisisPresentation.h"
 #include "RegimentBattleField.h"
 #include "RegimentDirectPossession.h"
 #include "RegimentBattleNotices.h"
@@ -3978,6 +3979,156 @@ bool ShowTacticalDock(TWeakObjectPtr<ARegimentBattleField> Field)
     return Field.IsValid() && !OfficerState(Field).bActive && !PendingOfficer(Field);
 }
 
+const FRegimentBattleCrisisCard* ReadBattleCrisis(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    const auto* Battle = Field.Get();
+    return Battle ? Battle->GetBattleCrisisCard() : nullptr;
+}
+
+TSharedRef<SWidget> MakeBattleCrisisCard(TWeakObjectPtr<ARegimentBattleField> Field, TSharedPtr<SWidget>& PointerSurface)
+{
+    using RegimentBattleCrisis::State;
+    static const FSlateRoundedBoxBrush Surface(FLinearColor(FColor::FromHex(TEXT("14212BF9"))), 6.f,
+        FLinearColor(FColor::FromHex(TEXT("644D3C"))), 1.f);
+    static const FLinearColor Pressure(FColor::FromHex(TEXT("FFD3A4")));
+    static const FLinearColor Relieved(FColor::FromHex(TEXT("A2DAC7")));
+    static const FLinearColor Loss(FColor::FromHex(TEXT("FFB0A4")));
+    const auto Accent = [Field]() -> FSlateColor
+    {
+        const auto* Card = ReadBattleCrisis(Field);
+        if (Card)
+            switch (Card->State)
+            {
+                case State::Active: return Pressure;
+                case State::Relieved: return Relieved;
+                case State::Lost: return Loss;
+                case State::Ended: return Muted;
+            }
+        return Pressure;
+    };
+    const auto Text = [Field](FText FRegimentBattleCrisisCard::*Member)
+    {
+        return TAttribute<FText>::CreateLambda([Field, Member]
+        {
+            const auto* Card = ReadBattleCrisis(Field);
+            return Card ? Card->*Member : FText::GetEmpty();
+        });
+    };
+    const auto Consume = [](const FGeometry&, const FPointerEvent& Event)
+    {
+        return Event.GetEffectingButton() == EKeys::LeftMouseButton || Event.GetEffectingButton() == EKeys::RightMouseButton
+            ? FReply::Handled() : FReply::Unhandled();
+    };
+    const auto Pressed = MakeShared<TOptional<TPair<uint64, uint64>>>();
+    auto Border = SNew(SBorder)
+        .Tag(FName(TEXT("BattleCrisisCard")))
+        .BorderImage(&Surface)
+        .Padding(FMargin(11, 6, 9, 7))
+        .Visibility_Lambda([Field]
+        {
+            const auto* Battle = Field.Get();
+            if (!ReadBattleCrisis(Field))
+                return EVisibility::Collapsed;
+            return Battle->HasBattleCrisisCursor() ? EVisibility::Visible : EVisibility::HitTestInvisible;
+        })
+        .OnMouseButtonDown_Lambda(Consume)
+        .OnMouseButtonUp_Lambda(Consume)
+        [
+            SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Text(Text(&FRegimentBattleCrisisCard::Title))
+                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+                .ColorAndOpacity_Lambda(Accent)
+                .Visibility(EVisibility::HitTestInvisible)
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 2)
+            [
+                SNew(STextBlock).Tag(FName(TEXT("BattleCrisisRegiment")))
+                .Text(Text(&FRegimentBattleCrisisCard::Regiment)).ColorAndOpacity(Ink)
+                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                .OverflowPolicy(ETextOverflowPolicy::Ellipsis).Visibility(EVisibility::HitTestInvisible)
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Tag(FName(TEXT("BattleCrisisDetail")))
+                .Text(Text(&FRegimentBattleCrisisCard::Detail)).ColorAndOpacity(Ink)
+                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                .AutoWrapText(true).Visibility(EVisibility::HitTestInvisible)
+            ]
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Text(Text(&FRegimentBattleCrisisCard::Guidance)).ColorAndOpacity(Muted)
+                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12)).AutoWrapText(true)
+                .Visibility_Lambda([Field]
+                {
+                    const auto* Card = ReadBattleCrisis(Field);
+                    return Card && !Card->Guidance.IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                })
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
+            [
+                SNew(SHorizontalBox)
+                .Visibility_Lambda([Field]
+                {
+                    const auto* Card = ReadBattleCrisis(Field);
+                    return Card && Card->State == State::Active ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                })
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+                [
+                    SNew(STextBlock).Tag(FName(TEXT("BattleCrisisDestination")))
+                    .Text_Lambda([Field]
+                    {
+                        const auto* Battle = Field.Get();
+                        return Battle ? Battle->GetBattleCrisisDestination() : FText::GetEmpty();
+                    })
+                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12)).ColorAndOpacity_Lambda(Accent)
+                    .Visibility(EVisibility::HitTestInvisible)
+                ]
+                + SHorizontalBox::Slot().AutoWidth()
+                [
+                    SNew(SButton).Tag(FName(TEXT("BattleCrisisPossession")))
+                    .ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(FSlateColor(FLinearColor(.35f, .22f, .14f)))
+                    .ContentPadding(FMargin(7, 3)).IsFocusable(false)
+                    .ClickMethod(EButtonClickMethod::PreciseClick)
+                    .Visibility_Lambda([Field]
+                    {
+                        const auto* Battle = Field.Get();
+                        return Battle && Battle->CanUseBattleCrisisAction() ? EVisibility::Visible : EVisibility::Collapsed;
+                    })
+                    .ToolTipText(LOCTEXT("CrisisOfficerTip", "Взять управление ближайшим доступным офицером."))
+                    .OnPressed_Lambda([Field, Pressed]
+                    {
+                        Pressed->Reset();
+                        const auto* Battle = Field.Get();
+                        const auto* Card = Battle ? Battle->GetBattleCrisisCard() : nullptr;
+                        if (Card && Battle->CanUseBattleCrisisAction())
+                            Pressed->Emplace(Card->Revision, Card->Officer);
+                    })
+                    .OnClicked_Lambda([Field, Pressed]
+                    {
+                        if (auto* Battle = Field.Get(); Battle && Pressed->IsSet())
+                            Battle->AcceptBattleCrisis(Pressed->GetValue().Key, Pressed->GetValue().Value);
+                        Pressed->Reset();
+                        return FReply::Handled();
+                    })
+                    [
+                        SNew(STextBlock).Text(LOCTEXT("CrisisOfficerButton", "К офицеру")).ColorAndOpacity(Pressure)
+                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+                    ]
+                ]
+            ]
+        ];
+    PointerSurface = Border;
+    return SNew(SBox).WidthOverride(246.f)
+        .Visibility_Lambda([Field] { return ReadBattleCrisis(Field) ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
+        [
+            SNew(SScaleBox).Stretch(EStretch::ScaleToFitX).StretchDirection(EStretchDirection::DownOnly)
+            .Visibility(EVisibility::SelfHitTestInvisible)
+            [Border]
+        ];
+}
+
 TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     return SNew(SHorizontalBox)
@@ -4413,12 +4564,17 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         ]
         + SOverlay::Slot().Padding(TAttribute<FMargin>::CreateLambda([Field]
         {
-            return FMargin(18, 82, 18, ShowPlaybackControls(Field) ? BottomControlsHeight : 18);
+            return FMargin(18, ReadBattleCrisis(Field) ? 56.f : 82.f,
+                ShowTacticalDock(Field) ? TacticalDockWidth + 24.f : 18.f,
+                ShowPlaybackControls(Field) ? BottomControlsHeight : 18);
         }))
         [
             SNew(SHorizontalBox)
             .Visibility(EVisibility::SelfHitTestInvisible)
-            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 8, 0)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(TAttribute<FMargin>::CreateLambda([Field]
+            {
+                return FMargin(0, ReadBattleCrisis(Field) ? 26.f : 0.f, 8.f, 0);
+            }))
             [
                 SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
                 + SVerticalBox::Slot().FillHeight(1.f).HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(0, 0, 0, 6)
@@ -4437,6 +4593,10 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             + SHorizontalBox::Slot().FillWidth(1.f).Padding(8, 0, 0, 0)
             [
                 SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 0, 0, 4)
+                [
+                    MakeBattleCrisisCard(Field, CrisisCard)
+                ]
                 + SVerticalBox::Slot().FillHeight(1.f).HAlign(HAlign_Right).VAlign(VAlign_Top)
                 [
                     MakeOfficerCommandSheet(Field, false)
@@ -4616,6 +4776,13 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         ]
         + SOverlay::Slot()[SNew(SRegimentOfficerPicker).Field(Field)]
     ];
+}
+
+bool SRegimentBattleHud::IsPointerOverBattleCrisis() const
+{
+    return CrisisCard && FSlateApplication::IsInitialized() &&
+        CrisisCard->GetVisibility() == EVisibility::Visible &&
+        CrisisCard->GetCachedGeometry().IsUnderLocation(FSlateApplication::Get().GetCursorPos());
 }
 
 #if WITH_DEV_AUTOMATION_TESTS

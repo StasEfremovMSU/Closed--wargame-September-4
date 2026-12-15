@@ -17,6 +17,7 @@
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
 #include "Mass/EntityFragments.h"
@@ -45,6 +46,7 @@
 #include "HAL/PlatformProcess.h"
 #include "RegimentGroupPolicy.h"
 #include "RegimentBattleGround.h"
+#include "RegimentBattleCrisisPresentation.h"
 #include "RegimentAncientFigures.h"
 #include "RegimentFantasyCreatures.h"
 #include "RegimentEraCatalog.h"
@@ -95,6 +97,7 @@
 #include "SRegimentBattleHud.h"
 #include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/App.h"
 #include "Layout/Children.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Text/STextBlock.h"
@@ -2278,6 +2281,15 @@ struct FOfficerHotkeyPress
 
 struct FRegimentBattleSession
 {
+    RegimentBattleCrisis::Observer CrisisObserver;
+    std::optional<RegimentBattleCrisis::Result> CrisisResult;
+    TOptional<battle::Tick> LastCrisisTick;
+    FRegimentBattleCrisisCard CrisisCard;
+#if WITH_DEV_AUTOMATION_TESTS
+    std::optional<RegimentBattleCrisis::Result> CrisisPreview;
+    bool bBuildCrisisPreview = false;
+#endif
+
     FRegimentHintMotion ContextHintMotion;
     uint64 ContextHintSampleTick = 0;
     bool bHintSeesEnemy = false;
@@ -2958,6 +2970,76 @@ struct FRegimentBattleSession
         bQueueInitialPossession = false;
         return true;
     }
+
+    battle::UnitId FindCrisisOfficer(const RegimentBattleCrisis::Result& Situation) const
+    {
+        using namespace RegimentBattleCrisis;
+        if (Situation.state != State::Active || !Situation.actionable)
+            return {};
+        battle::UnitId Best;
+        float BestDistance = FMath::Square(24.f);
+        for (const auto& Officer : Simulation.officers)
+        {
+            const auto* Unit = battle::FindUnit(Simulation, Officer.unit);
+            if (!Unit || !Unit->alive || Unit->health <= 0.f || Unit->control == battle::ControlMode::Dead ||
+                Unit->jump_started_tick || Unit->fortress_descending)
+                continue;
+            const auto Offset = Unit->pose.position - Situation.position;
+            const float Distance = FMath::Square(Offset.x) + FMath::Square(Offset.y);
+            if (FMath::Abs(Offset.z) > 1.15f || Distance > BestDistance ||
+                (Best && Distance == BestDistance && Officer.unit >= Best) || !CanQueueOfficerPossession(Officer.unit))
+                continue;
+            const auto* Regiment = battle::FindRegiment(Simulation, Unit->regiment);
+            if (battle::IsInTimeCorridor(Simulation, Unit->regiment) ||
+                (Regiment && Regiment->flight_capable && Regiment->flight_altitude != battle::FlightAltitude::Ground))
+                continue;
+            Best = Officer.unit;
+            BestDistance = Distance;
+        }
+        return Best;
+    }
+
+#if WITH_DEV_AUTOMATION_TESTS
+    std::optional<RegimentBattleCrisis::Result> MakeCrisisPreview() const
+    {
+        using namespace RegimentBattleCrisis;
+        // Isolated pressure scenario. Nothing is written to the running battle.
+        for (const auto& Officer : Simulation.officers)
+        {
+            if (!IsOfficerAvailable(Officer.unit))
+                continue;
+            const auto* Anchor = battle::FindUnit(Simulation, Officer.unit);
+            if (!Anchor || !Anchor->regiment)
+                continue;
+            battle::World Fixture;
+            Fixture.regiments.resize(2);
+            auto& Friendly = Fixture.regiments[0];
+            Friendly.id = Anchor->regiment;
+            Friendly.formation.shape = battle::FormationShape::Square;
+            Friendly.morale = .35f;
+            Friendly.initial_count = 1;
+            Friendly.units = {{1}};
+            auto& Enemy = Fixture.regiments[1];
+            Enemy.id = {Friendly.id.value + 1};
+            Enemy.team = 1;
+            Enemy.initial_count = 1;
+            Enemy.units = {{2}};
+            Fixture.units.resize(2);
+            Fixture.units[0].id = {1};
+            Fixture.units[0].regiment = Friendly.id;
+            Fixture.units[0].pose.position = Anchor->pose.position;
+            Fixture.units[1].id = {2};
+            Fixture.units[1].regiment = Enemy.id;
+            Fixture.units[1].pose.position = Anchor->pose.position + battle::Vec3{6.f, 0.f, 0.f};
+            Observer PreviewObserver;
+            std::optional<Result> Preview;
+            for (Fixture.tick = 0; Fixture.tick <= 20; ++Fixture.tick)
+                Preview = PreviewObserver.Update(Fixture, 0);
+            return Preview;
+        }
+        return {};
+    }
+#endif
 
     bool SetDirectPossessionCard(FRegimentFieldCard& Card, const battle::UnitState& Unit,
         const FMissionPreset* Preset = nullptr) const
@@ -6161,6 +6243,7 @@ struct FRegimentCrisisAutomationFixture
         if (!Field || !Controller)
             return false;
         World->AddController(Controller);
+        Controller->SetAsLocalPlayerController();
         Controller->bShowMouseCursor = true;
 
         battle::World Simulation;
@@ -6187,6 +6270,7 @@ struct FRegimentCrisisAutomationFixture
         Simulation.officers.push_back({.id = {2}, .unit = {21}});
         Field->Session.Reset(new FRegimentBattleSession(MoveTemp(Simulation), false, {}, battle::MarchTerrain::OpenField));
         Field->Session->Opening.Reset();
+        Field->Session->HistoricalFigures.Init(ERegimentHistoricalFigure::None, 3);
         return true;
     }
 
@@ -6194,13 +6278,13 @@ struct FRegimentCrisisAutomationFixture
 
     bool PublishThrough(battle::Tick Tick) const
     {
-        do
+        for (;; ++Session().Simulation.tick)
         {
             if (!Field->PresentFrame())
                 return false;
+            if (Session().Simulation.tick >= Tick)
+                return true;
         }
-        while (Session().Simulation.tick < Tick && ++Session().Simulation.tick);
-        return true;
     }
 };
 
@@ -6277,15 +6361,34 @@ bool FRegimentCrisisPossessionSafetyTest::RunTest(const FString&)
     Hud->SlatePrepass();
     TestTrue(TEXT("A living eligible friendly officer is selectable"), Button->GetVisibility().IsVisible());
     TestFalse(TEXT("The action does not take keyboard focus"), Button->SupportsKeyboardFocus());
+    const auto Press = [&]
+    {
+        const FVector2D Point(12, 12);
+        const FGeometry Geometry = FGeometry::MakeRoot(FVector2D(80, 30), FSlateLayoutTransform());
+        return Button->OnMouseButtonDown(Geometry,
+            FPointerEvent(0, Point, Point, {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.f, {})).IsEventHandled();
+    };
 
+    TestTrue(TEXT("The button consumes a mouse press"), Press());
     Session.Simulation.units[0].alive = false;
     Button->SimulateClick();
     TestTrue(TEXT("Click-time eligibility rejects a casualty even before Slate redraws"), Session.PendingCommands.empty());
     Session.Simulation.units[0].alive = true;
+    TestTrue(TEXT("A new press captures the current offer"), Press());
     Setup.Controller->bShowMouseCursor = false;
     Button->SimulateClick();
     TestTrue(TEXT("The action does not accept a captured-mouse click"), Session.PendingCommands.empty());
     Setup.Controller->bShowMouseCursor = true;
+    TestTrue(TEXT("Press before the published threat changes"), Press());
+    Session.Simulation.units[2].pose.position.x = 100.f;
+    TestTrue(TEXT("Publish lost contact"), Setup.PublishThrough(40));
+    Button->SimulateClick();
+    TestTrue(TEXT("The prior offer cannot activate after contact is lost"), Session.PendingCommands.empty());
+
+    Session.Simulation.units[2].pose.position.x = 6.f;
+    TestTrue(TEXT("Publish restored pressure"), Setup.PublishThrough(50));
+    Hud->SlatePrepass();
+    TestTrue(TEXT("Press the fresh action"), Press());
     Button->SimulateClick();
     if (TestEqual(TEXT("The ordinary pipeline queues one voluntary switch"), Session.PendingCommands.size(), size_t(1)))
     {
@@ -7430,6 +7533,10 @@ bool ARegimentBattleField::StartBattle()
     Session.Reset(new FRegimentBattleSession(std::move(Created.value), bCampaign, Field, Terrain));
     Session->Units.Reserve(int32(Session->Simulation.units.size()));
     const TCHAR* CommandLine = FCommandLine::Get();
+#if WITH_DEV_AUTOMATION_TESTS
+    Session->bBuildCrisisPreview = !bCampaign && FApp::IsUnattended() &&
+        FParse::Param(CommandLine, TEXT("RegimentFieldOnly")) && FParse::Param(CommandLine, TEXT("RegimentCrisisPreview"));
+#endif
     if (FParse::Param(CommandLine, TEXT("RegimentPerfReport")))
     {
         int32 PerfTicks = 400;
@@ -8604,6 +8711,133 @@ void ARegimentBattleField::PossessOfficer(uint64 NodeId)
         OnOfficerPossessionQueued();
 }
 
+bool ARegimentBattleField::HasBattleCrisisContext() const
+{
+    if (!Session || Session->IsOpening() || Session->IsScriptedPerf() || bSmokeRun ||
+        (Mission && (!Mission->TacticalScenario || Mission->bSmoke || Mission->IsBattleReportOpen())) ||
+        bSetupRequested || bRestartRequested || HudState.Status == ERegimentBattleStatus::Failed ||
+        Session->Simulation.outcome != battle::BattleOutcome::Running || !GetWorld()->IsGameWorld() ||
+        GetNetMode() != NM_Standalone || GetWorld()->IsPlayingReplay())
+        return false;
+    const auto* Controller = GetWorld()->GetFirstPlayerController();
+    if (!Controller || !Controller->IsLocalController() ||
+        (Controller->PlayerState && Controller->PlayerState->IsOnlyASpectator()))
+        return false;
+    if (const auto* Unit = battle::FindUnit(Session->Simulation, Session->Simulation.controlled))
+        return battle::UnitTeam(Session->Simulation, *Unit) == 0;
+    return !Session->Simulation.controlled;
+}
+
+void ARegimentBattleField::ObserveBattleCrisis()
+{
+    if (!HasBattleCrisisContext())
+    {
+        if (Session->LastCrisisTick)
+        {
+            Session->CrisisObserver.Reset();
+            Session->LastCrisisTick.Reset();
+            Session->CrisisResult.reset();
+            Session->CrisisCard = {};
+        }
+        return;
+    }
+    const auto& World = Session->Simulation;
+    if (Session->LastCrisisTick && Session->LastCrisisTick.GetValue() == World.tick)
+        return;
+    Session->LastCrisisTick = World.tick;
+    auto Situation = Session->CrisisObserver.Update(World, 0, [this](battle::RegimentId Id)
+    {
+        return !Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Id);
+    });
+#if WITH_DEV_AUTOMATION_TESTS
+    if (Session->bBuildCrisisPreview)
+    {
+        Session->bBuildCrisisPreview = false;
+        Session->CrisisPreview = Session->MakeCrisisPreview();
+        if (Session->CrisisPreview)
+            UE_LOG(LogRegimentBattle, Display, TEXT("RegimentBattle crisis preview: isolated observer returned active distress."));
+    }
+    if (Session->CrisisPreview)
+        Situation = Session->CrisisPreview;
+#endif
+    const auto Previous = Session->CrisisResult;
+    Session->CrisisResult = Situation;
+    auto& Card = Session->CrisisCard;
+    if (!Situation)
+    {
+        Card = {};
+        return;
+    }
+    const auto Officer = Session->FindCrisisOfficer(*Situation);
+    const bool bNewSituation = !Previous || Previous->kind != Situation->kind ||
+        Previous->regiment != Situation->regiment || Previous->state != Situation->state ||
+        Previous->actionable != Situation->actionable;
+    if (bNewSituation || Previous->flank != Situation->flank || Card.Officer != Officer.value)
+    {
+        Card = RegimentBattleCrisisPresentation::Describe(*Situation);
+        if (const auto* Regiment = battle::FindRegiment(World, Situation->regiment))
+            Card.Regiment = RegimentName(*Regiment);
+        Card.Revision = ++BattleCrisisRevision;
+        Card.Officer = Officer.value;
+    }
+    Card.Position = Session->WorldLocation(Situation->position, GetBattleOrigin());
+}
+
+const FRegimentBattleCrisisCard* ARegimentBattleField::GetBattleCrisisCard() const
+{
+    return HasBattleCrisisContext() && Session->CrisisResult && !IsChoosingOfficer() &&
+        (!Session->LastCrisisTick || Session->Simulation.tick >= Session->LastCrisisTick.GetValue())
+        ? &Session->CrisisCard : nullptr;
+}
+
+FText ARegimentBattleField::GetBattleCrisisDestination() const
+{
+    const auto* Card = GetBattleCrisisCard();
+    if (!Card)
+        return FText::GetEmpty();
+    const auto Camera = PlayerPresentationCamera(GetWorld()->GetFirstPlayerController(), false);
+    const auto* Unit = battle::FindUnit(Session->Simulation, Session->Simulation.controlled);
+    const FVector Origin = Unit ? Session->WorldLocation(Unit->pose.position, GetBattleOrigin()) : Camera.Location;
+    return RegimentBattleCrisisPresentation::Destination(Card->Position, Origin, Camera.Rotation.Yaw);
+}
+
+bool ARegimentBattleField::HasBattleCrisisCursor() const
+{
+    const auto* Controller = GetWorld()->GetFirstPlayerController();
+    return Controller && Controller->bShowMouseCursor;
+}
+
+bool ARegimentBattleField::CanUseBattleCrisisAction() const
+{
+    const auto* Card = GetBattleCrisisCard();
+    return Card && Card->Officer && HasBattleCrisisCursor() &&
+        (!Session->Simulation.controlled || OfficerCommandsOpen()) && !PreparedSpell &&
+        !Session->PlotOrder && !Session->Ladder && OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed &&
+        !std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit);
+}
+
+bool ARegimentBattleField::IsPointerOverBattleCrisis() const
+{
+    return BattleHud && HasBattleCrisisCursor() && GetBattleCrisisCard() && BattleHud->IsPointerOverBattleCrisis();
+}
+
+void ARegimentBattleField::AcceptBattleCrisis(uint64 Revision, uint64 Officer)
+{
+#if WITH_DEV_AUTOMATION_TESTS
+    if (Session && Session->CrisisPreview)
+        return;
+#endif
+    if (!CanUseBattleCrisisAction())
+        return;
+    const auto& Card = Session->CrisisCard;
+    if (Card.Revision == Revision && Card.Officer == Officer &&
+        Session->FindCrisisOfficer(*Session->CrisisResult).value == Officer &&
+        Session->QueueOfficerPossession({Officer}))
+        OnOfficerPossessionQueued();
+    else
+        ShowOfficerNotice(LOCTEXT("CrisisOfficerUnavailable", "Офицер у участка больше недоступен."));
+}
+
 void ARegimentBattleField::OnOfficerPossessionQueued()
 {
     Session->VoiceOrderRelays.Reset();
@@ -9522,6 +9756,11 @@ void ARegimentBattleField::UpdateManeuverInput(APlayerController& Controller)
     const bool bStart = Session->PlotOrder && Controller.WasInputKeyJustPressed(EKeys::LeftMouseButton);
     const bool bRelease = Session->PlotOrder && Session->DragAnchor &&
         Controller.WasInputKeyJustReleased(EKeys::LeftMouseButton);
+    if ((bStart || bRelease) && IsPointerOverBattleCrisis())
+    {
+        Session->DragAnchor.Reset();
+        return;
+    }
     const double Now = FPlatformTime::Seconds();
     if (!bStart && !bRelease && Now < Session->NextFieldRefresh)
         return;
@@ -11315,7 +11554,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
             Held(Action::Forward, EKeys::Up) - Held(Action::Backward, EKeys::Down));
         const bool bCancel = Controller->WasInputKeyJustPressed(EKeys::Escape) ||
             Controller->WasInputKeyJustPressed(EKeys::RightMouseButton);
-        if (bCancel || (Controller->WasInputKeyJustPressed(EKeys::LeftMouseButton) &&
+        if (bCancel || (Controller->WasInputKeyJustPressed(EKeys::LeftMouseButton) && !IsPointerOverBattleCrisis() &&
             TryCastOfficerSpell(*PreparedSpell, Controller)))
         {
             ClearPreparedMagic();
@@ -13028,6 +13267,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     }
     if (!Session)
         return;
+    ObserveBattleCrisis();
     const bool bFallenModeChanged = Session->UpdateFallenMode(!bSmokeRun && !(Mission && Mission->bSmoke) &&
         Session->PerfKeepFallen.Get(RegimentFallenSettings::KeepFallen()));
     if (PresentedTick.IsSet() && Session->Perf && Session->Perf->IsMeasuring())
@@ -13391,6 +13631,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 HudState.OrangeStarting += Session->MissionProgress->ArrivedFigureCount(1);
             }
         }
+        ObserveBattleCrisis();
         Session->Trace.AfterStep(Simulation, StepCommands, StepOutcome);
         if (Session->CommandCapture)
             Session->CommandCapture->Checkpoint(Simulation.tick, Simulation.outcome != battle::BattleOutcome::Running,
@@ -13726,6 +13967,7 @@ bool ARegimentBattleField::PresentFrame()
     if (Mass.IsProcessing())
         return false;
 
+    ObserveBattleCrisis();
     const bool bMeasureFrame = Session->Perf && Session->Perf->IsMeasuring();
     const double StartTime = bMeasureFrame ? FPlatformTime::Seconds() : 0.0;
     double PhaseStart = StartTime;
