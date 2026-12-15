@@ -89,6 +89,22 @@
 
 Общие правила размещения применяются в [RegimentMedievalKit.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMedievalKit.cpp). Подложки шести карт создаёт [BakeRegimentSurveyAtlases.py](../Unreal/AgeOfBattlesStas/Scripts/BakeRegimentSurveyAtlases.py). Тест `Layout` проверяет расстановку, а `CastillonChannel` — параметры русла Кастийона. [RegimentLateMedievalKitTest.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentLateMedievalKitTest.cpp), [RegimentMarchBoard.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMarchBoard.cpp).
 
+## Четвёртый цикл — Раннее Новое время и Япония Сэнгоку
+
+Пять штатных карт получили согласованные грунтовые подложки и местный декор. Атлас задаёт крупный рисунок почвы, а общие модели травы, кустов и камней повторно используются с разной расстановкой. Узнаваемые ориентиры остаются местными.
+
+| Карта | Ориентиры |
+|---|---|
+| Брейтенфельд | Золотистая стерня на пашне, зелёные края и сухой кустарник с луговыми группами |
+| Нёрдлинген | Перепад Альбуха от пастбища к охристой земле и каменной осыпи, укрепления остаются свободными |
+| Окэхадзама | Низина и семь обследованных лесных массивов, влажная трава по краям просеки |
+| Нагасино | Широкая пойма с осокой, сухими террасами и гравием, русло и три прохода сохраняют читаемые границы |
+| Сэкигахара | Сохранённая исходная роспись, смягчённые борозды и тёплое дно долины с прохладными склонами |
+
+Грунтовые атласы создаёт [BakeRegimentSurveyAtlases.py](../Unreal/AgeOfBattlesStas/Scripts/BakeRegimentSurveyAtlases.py). Декор использует общие модели и размещение на высоте поверхности в [RegimentFieldScenery.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentFieldScenery.cpp), подключённое при построении штатного поля в [RegimentMarchBoard.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMarchBoard.cpp). Собственные правила не добавляют игрового укрытия. Новая расстановка декора действует только на штатных полях без нарисованного рельефа. На штатной Сэкигахаре удалены два лишних дальних холма Ridge и Saddle, в том числе для нарисованного фона.
+
+Тесты Unreal `RegimentBattle.Presentation.EarlyModernKit.Layout` и `RegimentBattle.Presentation.EarlyModernKit.BoardGuard` в [RegimentEarlyModernKitTest.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentEarlyModernKitTest.cpp) проверяют размещение и границы применения. Запекание атласов проверено отдельно на соответствие обследованным данным и повторяемость результата.
+
 ## Приёмка повторно используемого набора
 
 - Сравнить кадры до и после с одинаковыми камерой, временем боя и настройками. Нужны общий план, полковой ракурс, уровень офицера и взгляд за край поля.
