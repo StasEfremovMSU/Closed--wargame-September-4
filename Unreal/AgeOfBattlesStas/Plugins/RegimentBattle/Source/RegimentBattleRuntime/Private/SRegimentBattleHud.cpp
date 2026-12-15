@@ -42,7 +42,9 @@
 #include "battle/Magic.h"
 #include "battle/Terrain.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Layout/ArrangedChildren.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "RegimentBattleHud"
@@ -4863,6 +4865,72 @@ bool SRegimentBattleHud::IsPointerOverBattleCrisis() const
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerGuardHudTest, "RegimentBattle.Presentation.PersonalCombat.GuardHud",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOfficerGuardHudTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("HUD fixture world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Officer = World->SpawnActor<ARegimentBattleField>();
+    if (!TestNotNull(TEXT("HUD fixture battlefield"), Officer))
+        return false;
+    auto& State = const_cast<FRegimentOfficerHudState&>(Officer->GetOfficerControlState());
+    State.bActive = true;
+    State.bAttackReady = true;
+    State.PersonalCombat.bEligible = true;
+    State.PersonalCombat.Counter = .5f;
+    State.PersonalCombat.bGuardRepress = true;
+    State.PersonalCombat.ParryWait = .2f;
+
+    const FVector2D DockSize(640., 128.);
+    const auto FindLabel = [&](const auto& Find, const FArrangedWidget& Widget, const FString& Caption) -> TOptional<FSlateRect>
+    {
+        if (Widget.Widget->GetType() == FName(TEXT("STextBlock")) &&
+            StaticCastSharedRef<STextBlock>(Widget.Widget)->GetText().ToString().Contains(Caption, ESearchCase::CaseSensitive))
+        {
+            const auto Bounds = Widget.Geometry.GetLayoutBoundingRect();
+            const auto Desired = Widget.Widget->GetDesiredSize();
+            TestTrue(TEXT("The text is measured at full size and fits in the officer HUD dock"),
+                Desired.X > 0. && Desired.Y > 0. && Bounds.Right - Bounds.Left >= Desired.X - .01 &&
+                Bounds.Bottom - Bounds.Top >= Desired.Y - .01 && Bounds.Left >= 0. && Bounds.Right <= DockSize.X &&
+                Bounds.Top >= 0. && Bounds.Bottom <= DockSize.Y);
+            return Bounds;
+        }
+        FArrangedChildren Children(EVisibility::Visible);
+        Widget.Widget->ArrangeChildren(Widget.Geometry, Children);
+        for (int32 Index = 0; Index < Children.Num(); ++Index)
+            if (const auto Found = Find(Find, Children[Index], Caption))
+                return Found;
+        return {};
+    };
+    const auto Arrange = [&]
+    {
+        const auto Hints = MakeOfficerCombatHints(Officer);
+        Hints->SlatePrepass(1.f);
+        TestTrue(TEXT("The active officer can see personal combat prompts"), Hints->GetVisibility().IsVisible());
+        return FArrangedWidget(Hints, FGeometry::MakeRoot(DockSize, FSlateLayoutTransform()));
+    };
+    const auto Consumed = Arrange();
+    const auto Counter = FindLabel(FindLabel, Consumed, LOCTEXT("PersonalCounterHint", "Ответьте ударом").ToString());
+    const auto Repress = FindLabel(FindLabel, Consumed, LOCTEXT("PersonalGuardRepress", "Отпустите и нажмите снова").ToString());
+    TestTrue(TEXT("Counter and new guard press prompts appear together on the same row without overlapping"),
+        Counter && Repress && Counter->Right <= Repress->Left && Counter->Top < Repress->Bottom && Repress->Top < Counter->Bottom);
+
+    State.bAttackReady = false;
+    State.bParryActive = true;
+    State.PersonalCombat = {};
+    State.PersonalCombat.bEligible = true;
+    TestTrue(TEXT("Regular protection is explicitly shown"),
+        FindLabel(FindLabel, Arrange(), LOCTEXT("PersonalGuardActive", "В защите").ToString()).IsSet());
+    State.PersonalCombat.bPerfectGuard = true;
+    TestTrue(TEXT("The ideal parry window has its own visible prompt"),
+        FindLabel(FindLabel, Arrange(), LOCTEXT("PersonalGuardPerfectWindow", "Окно точного парирования").ToString()).IsSet());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSoulLanternHudTest, "Regiment.Battle.Magic.SoulLanternHud",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
