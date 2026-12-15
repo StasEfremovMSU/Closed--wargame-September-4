@@ -2069,65 +2069,83 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 double DaykanHighlandHeight(const battle::TerrainHill& Hill, FVector2D Point, double Distance)
 {
     const double Base = Cm * battle::HillHeight(Hill, {float(Point.X / Cm), float(Point.Y / Cm), 0.f});
-    const double Fold = FMath::PerlinNoise2D(Point / 16000. + FVector2D(3.2, 8.7));
-    const double Spur = FMath::PerlinNoise2D(Point / 5800. + FVector2D(1.7, 4.3));
+    // Sample spacing grows with distance. Fade each octave before individual grid
+    // vertices can become isolated peaks, including the authored skirt's short waves.
+    const double Fold = FMath::PerlinNoise2D(Point / 16000. + FVector2D(3.2, 8.7)) *
+        (1. - FMath::SmoothStep(48000., 90000., Distance));
+    const double Spur = FMath::PerlinNoise2D(Point / 5800. + FVector2D(1.7, 4.3)) *
+        (1. - FMath::SmoothStep(14000., 31000., Distance));
     const double Crags = FMath::PerlinNoise2D(Point / 2700.);
-    const double Near = 1050. + 1200. * Fold + 550. * Spur + 220. * Crags;
-    const double Ridge = 1. - FMath::Abs(FMath::PerlinNoise2D(Point / 30000. + FVector2D(4.5, 1.3)) + .3 * Fold);
-    const double Peaks = 3500. + 10300. * FMath::Square(Ridge) + 3600. * Fold + 1650. * Spur;
+    const double Near = 880. + 990. * Fold + 490. * Spur + 230. * Crags * (1. - FMath::SmoothStep(8000., 16000., Distance));
+    const double Ridge = FMath::PerlinNoise2D(Point / 35500. + FVector2D(4.5, 1.3)) + .21 * Fold;
+    const double Peaks = 5400. + 8100. * FMath::Exp(-5. * Ridge * Ridge) + 2600. * Fold;
     const double Shoulder = FMath::Lerp(Near, Peaks, FMath::SmoothStep(21000., 82000., Distance));
-    return Base + FMath::Lerp(-360., Shoulder, FMath::SmoothStep(0., 6900., Distance));
+    const double Floor = FMath::Lerp(Base, 3600., FMath::SmoothStep(35000., 72000., Distance));
+    return Floor + FMath::Lerp(-330., Shoulder, FMath::SmoothStep(0., 6900., Distance)) *
+        (1. - FMath::SmoothStep(112000., 220000., Distance));
 }
 
 void DressDaykanHighlands(FSurroundingLandscape& Landscape, FVector2D Half, FRegimentFieldScenery::FHeight Ground)
 {
     using B = EBoardColor;
     FRandomStream Random(81789);
-    for (int32 Layer = 0; Layer < 3; ++Layer)
+    // The low copses follow the foot of the hills, with gaps at the open approaches.
+    const FVector2D Foot[] = {
+        {-13600., -5200.}, {-9800., -3400.}, {-7300., -5900.}, {-3600., -4150.},
+        {-850., -5400.}, {2900., -3250.}, {7800., -4600.}, {13800., -3800.},
+        {-15200., 3500.}, {-9100., 5800.}, {-2600., 3800.}, {2300., 5300.}, {11200., 3900.}
+    };
+    for (int32 Layer = 0; Layer < 4; ++Layer)
     {
-        const int32 Stands = 20 + 6 * Layer;
+        const bool bFoot = Layer == 3;
+        const int32 Stands = bFoot ? int32(UE_ARRAY_COUNT(Foot)) : 18 + 5 * Layer;
         for (int32 Stand = 0; Stand < Stands; ++Stand)
         {
             const double Angle = (Stand + Random.FRandRange(.05f, .95f)) * 2. * UE_DOUBLE_PI / Stands;
-            const FVector2D Out(FMath::Cos(Angle), FMath::Sin(Angle));
+            const FVector2D Out = bFoot ? FVector2D(0., FMath::Sign(Foot[Stand].Y)) :
+                FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
             const FVector2D Along(-Out.Y, Out.X);
             const double Depth = Layer == 0 ? Random.FRandRange(7200.f, 15800.f) :
                 Layer == 1 ? Random.FRandRange(19000.f, 33000.f) : Random.FRandRange(37000.f, 65000.f);
             const double Radius = FMath::Min((Half.X + Depth) / FMath::Max(.001, FMath::Abs(Out.X)),
                 (Half.Y + Depth) / FMath::Max(.001, FMath::Abs(Out.Y)));
-            const FVector2D Center = Out * Radius;
-            const float Span = Random.FRandRange(2400.f, 5200.f) + 950.f * Layer;
-            const double Drift = Random.FRandRange(-.55f, .55f);
-            const bool bFirs = Random.FRand() < .18f + .27f * Layer;
-            const int32 Count = Random.RandRange(25, 45);
+            const FVector2D Center = bFoot ? Foot[Stand] + Out * Half.Y : Out * Radius;
+            const float Span = bFoot ? Random.FRandRange(910.f, 1850.f) : Random.FRandRange(1900.f, 5200.f) + 750.f * Layer;
+            const double Drift = Random.FRandRange(-.8f, .8f);
+            const bool bFirs = !bFoot && Random.FRand() < .18f + .27f * Layer;
+            const int32 Count = bFoot ? Random.RandRange(18, 30) : Random.RandRange(23, 45);
+            const double Breadth = Span * Random.FRandRange(.23f, .72f);
             for (int32 Tree = 0; Tree < Count; ++Tree)
             {
                 const double T = Random.FRandRange(-1.f, 1.f);
-                const FVector2D Point = Center + Along * (T * Span) +
-                    Out * (Drift * T * Span + 780. * FMath::Sin(T * 4.) + Random.FRandRange(-1130.f, 1130.f));
-                if (FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y) < 5100.)
+                const double Swell = FMath::Sin(T * 4.) * .45 + Random.FRandRange(-1.f, 1.f) * (1. - .67 * T * T);
+                const FVector2D Point = Center + Along * (T * Span) + Out * (Drift * T * Span + Breadth * Swell);
+                if (FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y) < 2650.)
                     continue;
                 const bool bNeedles = Random.FRand() < .84f ? bFirs : !bFirs;
-                const double Height = Random.FRandRange(720.f, 1470.f) * (1. - .27 * T * T);
+                const double Height = (bFoot ? Random.FRandRange(340.f, 780.f) : Random.FRandRange(620.f, 1470.f)) *
+                    (1. - .32 * T * T);
                 const double Width = Height * (bNeedles ? .6 : .97) * Random.FRandRange(.82f, 1.1f);
                 const B Color = Layer == 2 ? B::DistantTrees : Random.FRand() < .32f ? B::PineLight : B::Pine;
                 AddShape(Landscape.Groves, bNeedles ? EShape::HorizonConifer : EShape::HorizonBroadleaf,
-                    Color, FVector(Point, Ground(Point) - 48.), {Width, Width * .93, Height},
+                    Color, FVector(Point, Ground(Point) - Height * .11), {Width, Width * .93, Height},
                     FRotator(0., Random.FRandRange(-180.f, 180.f), 0.), false);
             }
-            if (Random.FRand() < .43f)
+            if (!bFoot && Random.FRand() < .43f)
                 continue;
-            // Partially bury overlapping ledges on one flank of the wood.
-            const FVector2D Shelf = Center + Along * (Random.FRandRange(-1.25f, 1.25f) * Span) + Out * 2100.;
-            const double Yaw = FMath::RadiansToDegrees(Angle) + Random.FRandRange(62.f, 118.f);
-            for (int32 Rock = -2; Rock <= 2; ++Rock)
+            // A slumped outcrop with smaller fragments falling away down the slope.
+            const FVector2D Shelf = Center + Along * (Random.FRandRange(-1.4f, 1.4f) * Span) + Out * (bFoot ? 460. : 1700.);
+            const double Size = bFoot ? Random.FRandRange(2.6f, 4.8f) : Random.FRandRange(5.f, 10.f);
+            for (int32 Rock = 0; Rock < 4; ++Rock)
             {
-                const FVector2D Point = Shelf + Along * (Rock * 920.) + Out * Random.FRandRange(-390.f, 390.f);
-                if (FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y) < 5100.)
+                const FVector2D Point = Shelf + Along * (Size * Random.FRandRange(-155.f, 155.f)) -
+                    Out * (Size * Rock * Random.FRandRange(21.f, 58.f));
+                if (FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y) < 2650.)
                     continue;
-                const double Scale = (3.8 - .9 * FMath::Abs(Rock)) * Random.FRandRange(.7f, 1.4f);
-                Landscape.Scenery.PlaceDecoration(TEXT("CliffCorner"), FVector(Point, Ground(Point) - 220. * Scale),
-                    Yaw + Random.FRandRange(-22.f, 22.f), {Scale, Scale, Scale * Random.FRandRange(.78f, 1.28f)});
+                const double Scale = Size * (1. - .21 * Rock);
+                const double Yaw = Random.FRandRange(-180.f, 180.f);
+                Landscape.Scenery.PlaceDecoration(TEXT("FieldBoulder"), FVector(Point, Ground(Point) - 41. * Scale),
+                    Yaw, {Scale * 1.4, Scale, Scale * Random.FRandRange(.65f, 1.2f)});
             }
         }
     }
@@ -2419,7 +2437,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             if (ExteriorDistance(Point) >= 0.0)
             {
                 const double Height = GroundHeight(Point);
-                Vertices[Row * XAxis.Num() + Column] = Mesh.AppendVertex(FVector(Point.X, Point.Y, Height));
+                // Match TownGround's local east/-north turf coordinates, then rotate the component back
+                // onto the battle axes. The height sampler below only reads Z from these vertices.
+                const FVector2D Local = bTownSkirt ? FVector2D(Point.Y, -Point.X) : Point;
+                Vertices[Row * XAxis.Num() + Column] = Mesh.AppendVertex(FVector(Local, Height));
                 UVs->AppendElement(FVector2f(float(Point.X / 1000.0), float(Point.Y / 1000.0)));
                 if (bSurveyGround)
                     Normals->AppendElement(FVector3f::UpVector);
@@ -3222,7 +3243,7 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
     {
         if (Color == B::Pine) return 0x394F37;
         if (Color == B::PineLight) return 0x556A42;
-        if (Color == B::DistantTrees) return 0x596E62;
+        if (Color == B::DistantTrees) return 0x64776D;
     }
     if ((Terrain == T::Alesia || Terrain == T::Wachau) && Color == B::Dust)
         return 0xA39A7C;
@@ -4517,6 +4538,8 @@ struct FRegimentMarchBoard::FScene
                 SetExterior(*Root, MakeSurroundingLandscape(Choice, Skirt, nullptr, {}, true, false, false, true), Survey);
                 if (USceneComponent* ExteriorRoot = Exterior.Root.Get())
                     ExteriorRoot->SetRelativeScale3D(FVector(Scale));
+                if (!Exterior.Surfaces.IsEmpty() && Exterior.Surfaces[0].IsValid())
+                    Exterior.Surfaces[0]->SetRelativeRotation(FRotator(0., 90., 0.));
                 return;
             }
             using B = EBoardColor;
@@ -4956,8 +4979,8 @@ bool FRegimentDaykanSceneryTest::RunTest(const FString&)
             bool bOutside = true;
             for (const int32 Id : Mesh->VertexIndicesItr())
             {
-                const FVector P = Mesh->GetVertex(Id);
-                bOutside &= FMath::Abs(P.X) >= 18000. || FMath::Abs(P.Y) >= 13000.;
+                const FVector P = Surface->GetComponentTransform().TransformPosition(Mesh->GetVertex(Id)) - Origin;
+                bOutside &= FMath::Abs(P.X) >= 17999.99 || FMath::Abs(P.Y) >= 12999.99;
             }
             TestTrue(TEXT("Daykan retains its authored playing surface"), bOutside);
             TestTrue(TEXT("The broken skyline uses a bounded mesh"),
@@ -4982,7 +5005,7 @@ bool FRegimentDaykanHighlandsTest::RunTest(const FString&)
     constexpr auto Map = battle::MarchTerrain::EasternDaykan;
     const FVector2D Half(18000., 15000.);
     const auto Layout = MakeSurroundingLandscape(Map, Half, nullptr, {}, true, false, false, true);
-    int32 Near = 0, Far = 0;
+    int32 Near = 0, Far = 0, Foot = 0;
     bool bExterior = true;
     for (const auto& Batch : Layout.Groves)
     {
@@ -4992,6 +5015,8 @@ bool FRegimentDaykanHighlandsTest::RunTest(const FString&)
             const FVector P = Instance.GetLocation();
             const double Gap = FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y);
             bExterior &= Gap > 1500.;
+            if (P.Y < -Half.Y && Gap < 5800. && FMath::Abs(P.X + 2500.) < 9800.)
+                ++Foot;
             if (Gap < 20000.)
                 ++Near;
             else
@@ -4999,9 +5024,10 @@ bool FRegimentDaykanHighlandsTest::RunTest(const FString&)
         }
     }
     TestTrue(TEXT("Foothills and ridgelines both carry woods"), Near > 300 && Far > 300);
+    TestTrue(TEXT("Woods descend into the approach visible from the walls"), Foot > 45);
     TestTrue(TEXT("The woods leave the battlefield clear"), bExterior && Layout.Scenery.ScreenCover.empty());
     TestTrue(TEXT("Trees share a bounded set of batches"), Near + Far <= 3600 && Layout.Groves.Num() <= 6);
-    const auto* Crags = Layout.Scenery.Instances.Find(TEXT("CliffCorner"));
+    const auto* Crags = Layout.Scenery.Instances.Find(TEXT("FieldBoulder"));
     TestTrue(TEXT("Exposed stone breaks the slopes"), Crags && Crags->Num() > 40 && Crags->Num() <= 390);
     return !HasAnyErrors();
 }
