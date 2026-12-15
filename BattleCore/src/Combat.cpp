@@ -665,6 +665,11 @@ MarksmanBallistics MarksmanProfile(const UnitState &unit) {
     return {};
 }
 
+bool ReceivesPresenceAccuracy(const UnitState &shooter, const RegimentState &regiment) {
+    return !regiment.panic && shooter.control == ControlMode::FormationControlled &&
+        shooter.platform == BattlePlatform::None && shooter.ranged_weapon != RangedWeapon::Arcane;
+}
+
 float RangedHitChance(const World &world, const UnitState &shooter, const UnitState &target,
                       const RangedAim &aim, float distance, float range, bool aimed_fire,
                       const OfficerPresence &presence) {
@@ -727,10 +732,8 @@ float RangedHitChance(const World &world, const UnitState &shooter, const UnitSt
     const float fraction = distance / range;
     const float retention = MarksmanProfile(shooter).range_retention;
     float chance = HitProbability(accuracy * (1.f + retention * fraction), skill, distance, range);
-    if (presence.strength > 0.f && post && post->id == presence.regiment && !post->panic &&
-        shooter.control == ControlMode::FormationControlled && shooter.platform == BattlePlatform::None &&
-        shooter.ranged_weapon != RangedWeapon::Arcane)
-        chance = std::min(1.f, chance * (1.f + .05f * presence.strength));
+    if (presence.strength > 0.f && post && post->id == presence.regiment && ReceivesPresenceAccuracy(shooter, *post))
+        chance = std::min(1.f, chance * (1.f + presence.RangedAccuracy()));
     return retention > 0.f ? std::min(chance, .98f) : chance;
 }
 
@@ -1647,6 +1650,17 @@ float MaxProjectileRange(const World &world, const UnitState &unit, FireDiscipli
 bool HasProjectileAmmunition(const World &world, const UnitState &unit) {
     return unit.ammunition_remaining || (!unit.ammunition && !unit.ranged_attack) ||
            UsesFortressArrowSupply(world, unit);
+}
+
+bool HasPresenceShooter(const World &world, const RegimentState &regiment) {
+    if (regiment.panic)
+        return false;
+    return std::ranges::any_of(regiment.units, [&](UnitId id) {
+        const auto *shooter = FindUnit(world, id);
+        return shooter && shooter->alive && ReceivesPresenceAccuracy(*shooter, regiment) &&
+            (shooter->archer || shooter->ranged_attack) && shooter->archer_skill > 0.f &&
+            FiringWeapon(*shooter).range > 0.f && HasProjectileAmmunition(world, *shooter);
+    });
 }
 
 RegimentFireStatus AssessRegimentSiegeTarget(const World &world, RegimentId id, uint32_t segment) {
@@ -2814,7 +2828,7 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
     // Both the loss of possession and the casualty are final at this point.
     // Apply the extra pressure once, including deaths after the discipline update.
     if (witnessed)
-        r->morale = std::max(0.f, r->morale - .10f * presence.strength);
+        r->morale = std::max(0.f, r->morale - presence.DeathMoraleLoss());
     if (fall_height > 0.f)
         Emit(w, EventKind::CorpseDropped, source, u->id, u->regiment, fall_height,
              u->dragon_body_wound_limit ? "fallen dragon landed" : "fallen Pegasus landed");

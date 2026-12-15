@@ -104,6 +104,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
 #include "battle/Magic.h"
 #include "battle/MagicCircle.h"
+#include "battle/OfficerPresence.h"
 #include "battle/Simulation.h"
 #include "RegimentMagicEffects.h"
 #include "RegimentMagicRingEffects.h"
@@ -128,6 +129,112 @@ constexpr double MagicCircleCameraDistance = 570.0;
 constexpr double DragonCameraDistance = 1250.0;
 constexpr double DragonCameraPitch = -24.0;
 FText MagicSchoolName(battle::MagicSchool School);
+
+FText PresenceValue(float Rate, bool bSigned = true, bool bMoralePoints = false)
+{
+    FNumberFormattingOptions Format;
+    Format.SetMaximumFractionalDigits(1);
+    const float Magnitude = FMath::Abs(Rate);
+    const float Shown = FMath::Max(.001f, FMath::FloorToFloat(Magnitude * 1000.f) / 1000.f);
+    auto Text = bMoralePoints
+        ? FText::Format(LOCTEXT("PresenceMoralePoints", "{0} п. п."), FText::AsNumber(Shown * 100.f, &Format))
+        : FText::AsPercent(Shown, &Format);
+    if (Magnitude < .001f)
+        Text = FText::Format(LOCTEXT("PresenceLessThan", "<{0}"), Text);
+    return !bSigned ? Text
+        : FText::Format(Rate < 0.f ? LOCTEXT("PresenceNegative", "−{0}") : LOCTEXT("PresencePositive", "+{0}"), Text);
+}
+
+void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FRegimentOfficerHudState& State)
+{
+    using Position = battle::OfficerPresencePosition;
+    FText PositionText;
+    FText Title;
+    FText Benefit = LOCTEXT("PresenceResponseShort", "отклик {0}");
+    float Rate = Display.order_response;
+    switch (Display.position)
+    {
+    case Position::Rear:
+        Title = LOCTEXT("PresenceRearTitle", "Личное командование");
+        PositionText = LOCTEXT("PresenceRearPost", "Задний ряд");
+        break;
+    case Position::Center:
+        Title = LOCTEXT("PresenceCenterTitle", "Опора строя");
+        PositionText = LOCTEXT("PresenceCenterPost", "Внутри строя");
+        if (Display.panic_risk < 0.f)
+        {
+            Benefit = LOCTEXT("PresencePanicShort", "риск паники {0}");
+            Rate = Display.panic_risk;
+        }
+        break;
+    case Position::Front:
+        Title = LOCTEXT("PresenceFrontTitle", "Личный пример");
+        PositionText = LOCTEXT("PresenceFrontPost", "Первый ряд");
+        if (Display.morale_loss < 0.f)
+        {
+            Benefit = LOCTEXT("PresenceMoraleShort", "потеря духа {0}");
+            Rate = Display.morale_loss;
+        }
+        break;
+    case Position::Ahead:
+        Title = LOCTEXT("PresenceFrontTitle", "Личный пример");
+        PositionText = LOCTEXT("PresenceAheadPost", "Впереди строя");
+        if (Display.melee_pressure > 0.f)
+        {
+            Benefit = LOCTEXT("PresenceAssaultShort", "натиск {0}");
+            Rate = Display.melee_pressure;
+        }
+        break;
+    case Position::Flank:
+    case Position::Outside:
+        Title = LOCTEXT("PresenceNeutralTitle", "Присутствие командира");
+        PositionText = Display.position == Position::Flank ? LOCTEXT("PresenceFlankPost", "На фланге")
+                                                           : LOCTEXT("PresenceOutsidePost", "Вне строя");
+        if (Display.march_speed > 0.f)
+        {
+            Benefit = LOCTEXT("PresenceMarchShort", "скорость марша {0}");
+            Rate = Display.march_speed;
+        }
+        break;
+    default:
+        State.PresenceSummary = State.PresenceDetails = FText::GetEmpty();
+        return;
+    }
+    State.PresenceSummary = FText::Format(LOCTEXT("PresenceSummary", "{0} · {1}"),
+        PositionText, FText::Format(Benefit, PresenceValue(Rate)));
+
+    TArray<FText> Lines{
+        Title,
+        FText::Format(LOCTEXT("PresencePostAndInfluence", "{0} · Влияние {1}"),
+            PositionText, PresenceValue(Display.influence, false)),
+        FText::GetEmpty()
+    };
+    const auto Add = [&](const FText& Label, float Value)
+    {
+        if (Value != 0.f)
+            Lines.Add(FText::Format(LOCTEXT("PresenceModifier", "{0}  {1}"), Label, PresenceValue(Value)));
+    };
+    Add(LOCTEXT("PresenceOrderRate", "Скорость реакции на одиночный приказ"), Display.order_response);
+    Add(LOCTEXT("PresenceRefillRate", "Возвращение бойцов на места"), Display.rank_refill);
+    Add(LOCTEXT("PresenceMarchRate", "Скорость самостоятельного марша"), Display.march_speed);
+    Add(LOCTEXT("PresenceCohesionRate", "Восстановление сплочённости в затишье"), Display.cohesion_recovery);
+    Add(LOCTEXT("PresencePanicRate", "Риск паники при обычной проверке"), Display.panic_risk);
+    Add(LOCTEXT("PresenceMoraleRate", "Потеря боевого духа от давления"), Display.morale_loss);
+    Add(LOCTEXT("PresencePressureRate", "Натиск при ударах полка по врагу впереди"), Display.melee_pressure);
+    Add(LOCTEXT("PresenceRangedRate", "Обычная стрельба · шанс попадания"), Display.ranged_accuracy);
+    Add(LOCTEXT("PresenceRecoveryRate", "Скорость восстановления после рукопашной"), Display.melee_recovery);
+
+    Lines.Add(FText::GetEmpty());
+    Lines.Add(LOCTEXT("PresenceOrderCondition", "Реакция на приказ · обычная задержка, без отсрочки и общего манёвра."));
+    if (Display.march_speed > 0.f)
+        Lines.Add(LOCTEXT("PresenceMarchCondition", "Марш · действуют ограничения движения и снаряжения."));
+    if (Display.ranged_accuracy > 0.f)
+        Lines.Add(LOCTEXT("PresenceRangedCondition", "Стрельба · изменение относительно обычного шанса при доступном выстреле."));
+    if (Display.death_morale_loss < 0.f)
+        Lines.Add(FText::Format(LOCTEXT("PresenceDeathCondition", "Гибель командира рядом с действующим бойцом полка · боевой дух {0}"),
+            PresenceValue(Display.death_morale_loss, true, true)));
+    State.PresenceDetails = FText::Join(FText::FromString(TEXT("\n")), Lines);
+}
 FText MagicSpellName(battle::SpellKind Spell);
 constexpr int32 RecentMagicLimit = 5;
 
@@ -2431,6 +2538,8 @@ struct FRegimentBattleSession
     TArray<FRegimentDecisionHudEntry> DecisionEntries;
     battle::UnitId OfficerHotkeys[UE_ARRAY_COUNT(OfficerDigitKeys())]{};
     TOptional<battle::Tick> LastIncomingOrderTick;
+    TOptional<battle::Tick> LastOfficerPresenceTick;
+    battle::RegimentId LastOfficerPresenceRegiment;
     battle::Tick LastOfficerStatusTick = 0;
     battle::UnitId LastStatusOfficer;
     battle::RegimentId LastStatusRegiment;
@@ -11286,6 +11395,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         OfficerHudState.MagicCircleStatus = FText::GetEmpty();
         CancelOfficerTarget();
         Session->LastStatusOfficer = {};
+        Session->LastOfficerPresenceTick.Reset();
+        OfficerHudState.PresenceSummary = OfficerHudState.PresenceDetails = FText::GetEmpty();
         OfficerHudState.StaffOrderStatus = OfficerHudState.FireActivity = OfficerHudState.BatteryActivity = FText::GetEmpty();
         OfficerHudState.bActive = OfficerHudState.bCanCommand = OfficerHudState.bAdditionalRegiments = false;
         OfficerHudState.bFortress = false;
@@ -11633,6 +11744,15 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             const auto* Member = battle::FindUnit(World, Id);
             return Member && Member->alive && (Member->archer || Member->ranged_attack.has_value());
         }));
+    const auto PresenceRecipient = Regiment && !OfficerHudState.bMagicCircle ? Regiment->id : battle::RegimentId{};
+    if (bNewOfficer || Session->LastOfficerPresenceRegiment != PresenceRecipient ||
+        !Session->LastOfficerPresenceTick.IsSet() || *Session->LastOfficerPresenceTick != World.tick)
+    {
+        Session->LastOfficerPresenceTick = World.tick;
+        Session->LastOfficerPresenceRegiment = PresenceRecipient;
+        DescribeOfficerPresence(battle::InspectOfficerPresence(World, PresenceRecipient, OfficerHudState.bRangedRegiment),
+            OfficerHudState);
+    }
     OfficerHudState.bCanDeploySkirmishers = Regiment && World.scenario.rules.local_melee && Regiment->skirmisher_count > 0;
     OfficerHudState.FireMode = ERegimentPlayerOrder::FireAtWill;
     if (Regiment && Regiment->fire_discipline == battle::FireDiscipline::Cease)

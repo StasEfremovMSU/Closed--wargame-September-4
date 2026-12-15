@@ -177,16 +177,13 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
             const auto *attacking = attacker ? FindRegiment(world, attacker->regiment) : nullptr;
             float assault_scale = 1.f;
             if (presence.ahead > 0.f && attacking && attacking->id == presence.regiment &&
-                attacking->team != regiment->team && !attacking->panic &&
-                attacking->flight_altitude == FlightAltitude::Ground &&
+                attacking->team != regiment->team && AllowsPresenceAssault(*attacking) &&
                 regiment->flight_altitude == FlightAltitude::Ground &&
                 attacker->control == ControlMode::FormationControlled && !attacker->skirmisher &&
                 !attacker->skirmisher_returning &&
-                IsAttacking(attacking->ai_action) && attacking->ai_action != OrderType::Pursue &&
-                (attacking->waypoint < attacking->route.size() || attacking->melee_engaged) &&
                 event.reason.starts_with("melee hit") &&
                 Dot(Forward(attacking->pose.yaw), target->pose.position - attacking->pose.position) > 0.f)
-                assault_scale += .12f * presence.strength * presence.ahead;
+                assault_scale += presence.MeleePressure();
             pressure.morale += force * .42f * assault_scale;
             pressure.cohesion += force * .38f * assault_scale;
             if (!attacker || UnitTeam(world, *attacker) == regiment->team)
@@ -510,7 +507,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const bool retreat_through = pressure.retreat_size >= count;
     const float disruption = retreat_through ? .35f * TickSeconds : 0.f;
     const float cavalry_disruption = std::min(.55f, pressure.cavalry_disruption);
-    const float front_steadiness = 1.f - .08f * presence.strength * presence.front;
+    const float front_steadiness = 1.f - presence.MoraleSteadiness();
     regiment.morale = regiment.requires_undead_leadership ? 1.f : std::max(0.f, regiment.morale -
         (pressure.morale + disruption * .4f + cavalry_disruption * .55f) * steadiness * front_steadiness -
         (new_breach ? .30f : 0.f));
@@ -538,7 +535,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     const float resolve = std::clamp(.65f + .15f * (morale - 1.f) + leadership_resolve, 0.f, .95f);
     bool fails = false;
     std::string_view cause;
-    const float panic_resistance = .15f * presence.strength * std::lerp(.5f, 1.f, presence.interior);
+    const float panic_resistance = presence.PanicResistance();
     const auto check = [&](bool incident, float penalty, uint64_t salt, std::string_view reason,
                            bool can_resist = true) {
         if (!regiment.requires_undead_leadership && incident &&
@@ -676,7 +673,7 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
         regiment.cohesion =
             std::min(1.f, regiment.cohesion +
                               TickSeconds * (.11f + .04f * staff.leadership + .1f * staff.music) *
-                                  (1.f + .20f * presence.strength));
+                                  (1.f + presence.CohesionRecovery()));
     }
 
     if (!regiment.disordered && regiment.cohesion < DisorderThreshold) {

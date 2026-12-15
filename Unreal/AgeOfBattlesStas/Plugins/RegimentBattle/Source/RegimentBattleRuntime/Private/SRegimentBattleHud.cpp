@@ -474,6 +474,69 @@ const FRegimentOfficerHudState& OfficerState(TWeakObjectPtr<ARegimentBattleField
     return Battle ? Battle->GetOfficerControlState() : Empty;
 }
 
+class SOfficerPresenceEmblem final : public SLeafWidget
+{
+public:
+    SLATE_BEGIN_ARGS(SOfficerPresenceEmblem) {}
+    SLATE_END_ARGS()
+
+    void Construct(const FArguments&) {}
+
+    FVector2D ComputeDesiredSize(float) const override { return {19.f, 16.f}; }
+
+    int32 OnPaint(const FPaintArgs&, const FGeometry& Geometry, const FSlateRect&,
+        FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle&, bool bParentEnabled) const override
+    {
+        const auto Effect = ShouldBeEnabled(bParentEnabled) ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect;
+        const auto Stroke = [&](TArray<FVector2f> Points)
+        {
+            FSlateDrawElement::MakeLines(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Points),
+                Effect, Brass, true, 1.4f);
+        };
+        Stroke({{2.f, 3.f}, {14.f, 3.f}, {13.f, 9.5f}, {8.f, 14.f}, {3.f, 9.5f}, {2.f, 3.f}});
+        Stroke({{5.f, 8.5f}, {8.f, 6.f}, {11.f, 8.5f}});
+        return Layer;
+    }
+};
+
+TSharedRef<SWidget> MakeOfficerPresenceEmblem(TWeakObjectPtr<ARegimentBattleField> Field, bool bInteractive)
+{
+    return SNew(SOfficerPresenceEmblem)
+        .Visibility_Lambda([Field, bInteractive]
+        {
+            if (OfficerState(Field).PresenceSummary.IsEmpty())
+                return EVisibility::Collapsed;
+            return bInteractive ? EVisibility::Visible : EVisibility::HitTestInvisible;
+        })
+        .ToolTipText_Lambda([Field, bInteractive]
+        {
+            return bInteractive ? OfficerState(Field).PresenceDetails : FText::GetEmpty();
+        });
+}
+
+TSharedRef<SWidget> MakeOfficerPresenceSummary(TWeakObjectPtr<ARegimentBattleField> Field, bool bInteractive)
+{
+    return SNew(SBox)
+        .Padding(FMargin(0.f, 3.f, 0.f, bInteractive ? 6.f : 0.f))
+        .Visibility_Lambda([Field, bInteractive]
+        {
+            if (OfficerState(Field).PresenceSummary.IsEmpty())
+                return EVisibility::Collapsed;
+            return bInteractive ? EVisibility::SelfHitTestInvisible : EVisibility::HitTestInvisible;
+        })
+        [
+            SNew(STextBlock)
+            .Text_Lambda([Field] { return OfficerState(Field).PresenceSummary; })
+            .ToolTipText_Lambda([Field, bInteractive]
+            {
+                return bInteractive ? OfficerState(Field).PresenceDetails : FText::GetEmpty();
+            })
+            .AutoWrapText(true)
+            .ColorAndOpacity(Brass)
+            .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+        ];
+}
+
 const FRegimentDecisionHudEntry* PendingOfficer(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     const auto* Battle = Field.Get();
@@ -1405,18 +1468,30 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)
                 [
-                    SNew(STextBlock)
-                    .Text_Lambda([Field]
-                    {
-                        const auto& State = OfficerState(Field);
-                        return FText::Format(State.bTemporaryCommand
-                            ? LOCTEXT("TemporaryRecipient", "{0} · без офицера")
-                            : LOCTEXT("SelectedRecipient", "Выбран · {0}"),
-                            ShortFriendlyRegimentName(Field, State.Regiment));
-                    })
-                    .ToolTipText_Lambda([Field] { return OfficerState(Field).CommandScope; })
-                    .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
-                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                    SNew(SHorizontalBox).Visibility(EVisibility::SelfHitTestInvisible)
+                    + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                    [
+                        MakeOfficerPresenceEmblem(Field, true)
+                    ]
+                    + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                    [
+                        SNew(STextBlock)
+                        .Text_Lambda([Field]
+                        {
+                            const auto& State = OfficerState(Field);
+                            return FText::Format(State.bTemporaryCommand
+                                ? LOCTEXT("TemporaryRecipient", "{0} · без офицера")
+                                : LOCTEXT("SelectedRecipient", "Выбран · {0}"),
+                                ShortFriendlyRegimentName(Field, State.Regiment));
+                        })
+                        .ToolTipText_Lambda([Field] { return OfficerState(Field).CommandScope; })
+                        .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                        .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                    ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    MakeOfficerPresenceSummary(Field, true)
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
                 [
@@ -2852,11 +2927,23 @@ TSharedRef<SWidget> MakeCompactOfficerHud(TWeakObjectPtr<ARegimentBattleField> F
                         ]
                         + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
                         [
-                            SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).Regiment; })
-                            .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-                            .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                            SNew(SHorizontalBox)
+                            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                            [
+                                MakeOfficerPresenceEmblem(Field, false)
+                            ]
+                            + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                            [
+                                SNew(STextBlock).Text_Lambda([Field] { return OfficerState(Field).Regiment; })
+                                .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                                .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                            ]
                         ]
                     ]
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    MakeOfficerPresenceSummary(Field, false)
                 ]
                 + SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
                 [

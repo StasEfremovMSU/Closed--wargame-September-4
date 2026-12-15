@@ -69,16 +69,6 @@ float RankRefillSpeed(const UnitState &unit, float pace, float fatigue_factor, b
            fatigue_factor * (disordered ? .82f : 1.f) * pressure_factor;
 }
 
-bool AllowsPresenceMarch(const RegimentState &regiment, OrderType action) {
-    return !regiment.panic && !regiment.fortress_transit && !IsWithdrawing(action) &&
-        action != OrderType::Pursue && !regiment.pursuit_target &&
-        regiment.cavalry_phase == CavalryPhase::None;
-}
-
-bool SynchronizedMarch(const RegimentState &regiment) {
-    return regiment.order && regiment.order->status == OrderStatus::Active && regiment.order->maneuver_group;
-}
-
 float WheelGroundFactor(const World &world, const RegimentState &regiment, float turn, float dt,
                         float fatigue_factor, bool disordered, float pressure_factor, float march_scale) {
     if (turn == 0.f || (!world.scenario.hill && world.scenario.obstacles.empty()))
@@ -1164,7 +1154,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderT
         }
     }
     const float scale = !synchronized && AllowsPresenceMarch(r, action)
-        ? 1.f + .05f * GetOfficerPresence(w, r.id).strength : 1.f;
+        ? 1.f + GetOfficerPresence(w, r.id).MarchSpeed() : 1.f;
     speed = std::min(speed * pace * scale, engine_limit);
     if (!r.panic && !w.siege_equipment.empty())
         speed = std::min(speed, SiegeEquipmentTravelLimit(w, r.id));
@@ -2438,8 +2428,8 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const float fatigue_factor = regiment_tactics ? 1.f - .35f * r.fatigue : 1.f;
         const Pose previous = shared_step[index].value_or(r.pose);
         const auto presence = AllowsPresenceMarch(r, r.ai_action) ? GetOfficerPresence(w, r.id) : OfficerPresence{};
-        const float march_scale = SynchronizedMarch(r) ? 1.f : 1.f + .05f * presence.strength;
-        const float reform_scale = 1.f + .20f * presence.strength * std::lerp(.5f, 1.f, presence.rear);
+        const float march_scale = SynchronizedMarch(r) ? 1.f : 1.f + presence.MarchSpeed();
+        const float reform_scale = 1.f + presence.RankRefill();
         const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r, troop, dt * mobility) : Vec3{};
         if (regiment_tactics && r.panic && r.individual_routing) {
             r.march_launch_age = 0.f;

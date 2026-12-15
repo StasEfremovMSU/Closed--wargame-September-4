@@ -140,7 +140,7 @@ void StopFollowing(World &w, RegimentState &r) {
 }
 } // namespace
 
-OfficerPresence GetOfficerPresence(const World &w, RegimentId recipient) {
+OfficerPresence GetOfficerPresence(const World &w, RegimentId recipient, bool inspect_position) {
     if (!w.controlled)
         return {};
     const auto *officer = FindUnit(w, w.controlled);
@@ -179,7 +179,54 @@ OfficerPresence GetOfficerPresence(const World &w, RegimentId recipient) {
     const float front = 1.f - std::min(1.f, std::abs(depth - first_rank) / spacing);
     const float ahead = std::clamp((depth - half_depth) / spacing, 0.f, 1.f) *
         (1.f - std::min(1.f, lateral / std::max(.5f * spacing, .5f * half_width)));
-    return {regiment->id, record->id, 1.f - beyond / reach, reach, rear, interior, front, ahead};
+    using Position = OfficerPresencePosition;
+    Position position{};
+    if (inspect_position) {
+        // Describe the post in formation space, independent of which modifiers apply there.
+        if (std::abs(offset.z) > spacing || depth < -half_depth)
+            position = Position::Outside;
+        else if (lateral > half_width)
+            position = Position::Flank;
+        else if (depth > half_depth)
+            position = Position::Ahead;
+        else if (first_rank > 0.f && depth <= -first_rank + .5f * spacing && depth < 0.f)
+            position = Position::Rear;
+        else if (first_rank > 0.f && depth >= first_rank - .5f * spacing && depth > 0.f)
+            position = Position::Front;
+        else
+            position = Position::Center;
+    }
+    return {regiment->id, record->id, 1.f - beyond / reach, reach, rear, interior, front, ahead, position};
+}
+
+OfficerPresenceDisplay InspectOfficerPresence(const World &w, RegimentId recipient, bool inspect_ranged) {
+    const auto presence = recipient ? GetOfficerPresence(w, recipient, true) : OfficerPresence{};
+    if (!presence.regiment || presence.strength <= 0.f)
+        return {};
+    const auto &regiment = *FindRegiment(w, recipient);
+    OfficerPresenceDisplay display;
+    display.position = presence.position;
+    display.influence = presence.strength;
+    display.order_response = presence.OrderResponse();
+    if (AllowsPresenceMarch(regiment, regiment.ai_action)) {
+        display.rank_refill = presence.RankRefill();
+        if (!SynchronizedMarch(regiment))
+            display.march_speed = presence.MarchSpeed();
+    }
+    if (w.scenario.rules.regiment_tactics) {
+        display.morale_loss = -presence.MoraleSteadiness();
+        display.panic_risk = -presence.PanicResistance();
+        display.death_morale_loss = -presence.DeathMoraleLoss();
+        if (!regiment.panic)
+            display.cohesion_recovery = presence.CohesionRecovery();
+        if (AllowsPresenceAssault(regiment))
+            display.melee_pressure = presence.MeleePressure();
+    }
+    if (w.scenario.rules.local_melee && AllowsPresenceMeleeRecovery(w, regiment))
+        display.melee_recovery = presence.strength * (float(PresenceExtraRecoveryTicks) / PresenceRecoveryPeriod);
+    if (inspect_ranged && HasPresenceShooter(w, regiment))
+        display.ranged_accuracy = presence.RangedAccuracy();
+    return display;
 }
 
 bool CanCommandRegiment(const World &w, UnitId unit, RegimentId regiment) {

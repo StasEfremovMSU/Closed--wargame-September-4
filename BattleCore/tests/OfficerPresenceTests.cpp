@@ -178,6 +178,7 @@ TEST_CASE("officers.presence_does_not_accelerate_a_temporarily_commanded_regimen
     TakePost(world, 1.f);
     REQUIRE(AssessLocalSignal(world, Officer, OtherRegiment).temporary_command);
     REQUIRE(AssessLocalSignal(world, Officer, OtherRegiment).status == LocalSignalStatus::Ready);
+    CHECK(InspectOfficerPresence(world, OtherRegiment).position == OfficerPresencePosition::None);
     CHECK(QueueDirectOrder(world, 20, 0, 0, OtherRegiment) == 20);
     REQUIRE(world.pending_orders.size() == 1);
     CHECK(world.pending_orders.front().player_direct);
@@ -506,4 +507,162 @@ TEST_CASE("combat.presence_stasis_switch_and_release_remove_cohesion_bonus") {
     UpdateRegimentDiscipline(halted);
     CHECK(switched.regiments.front().cohesion == baseline.regiments.front().cohesion);
     CHECK(halted.regiments.front().cohesion == baseline.regiments.front().cohesion);
+}
+
+TEST_CASE("officers.presence_display_tracks_rank_and_fade_in_rotated_formation") {
+    auto world = PresenceWorld();
+    world.regiments.front().pose.yaw = Pi / 2.f;
+    struct Sample {
+        float depth, lateral;
+        OfficerPresencePosition position;
+        float influence, orders, reform, panic, morale;
+    };
+    constexpr Sample posts[]{
+        {-1.05f, 0.f, OfficerPresencePosition::Rear, 1.f, .30f, .20f, -.075f, 0.f},
+        {0.f, 0.f, OfficerPresencePosition::Center, 1.f, .15f, .10f, -.15f, 0.f},
+        {1.f, 0.f, OfficerPresencePosition::Front, 1.f, .15f, .10f, -.075f, -.08f},
+        {2.3f, 0.f, OfficerPresencePosition::Ahead, .75f, .1125f, .075f, -.05625f, 0.f},
+        {-3.3f, 0.f, OfficerPresencePosition::Outside, .5f, .15f, .10f, -.0375f, 0.f},
+        {1.f, 3.3f, OfficerPresencePosition::Flank, .5f, .075f, .05f, -.0375f, -.04f},
+        {-5.31f, 0.f, OfficerPresencePosition::None, 0.f, 0.f, 0.f, 0.f, 0.f},
+    };
+    for (const auto &post : posts) {
+        CAPTURE(post.depth);
+        CAPTURE(post.lateral);
+        TakePost(world, post.depth, post.lateral);
+        const auto display = InspectOfficerPresence(world, OwnRegiment);
+        CHECK(display.position == post.position);
+        CHECK(display.influence == doctest::Approx(post.influence));
+        CHECK(display.order_response == doctest::Approx(post.orders));
+        CHECK(display.rank_refill == doctest::Approx(post.reform));
+        CHECK(display.panic_risk == doctest::Approx(post.panic));
+        CHECK(display.morale_loss == doctest::Approx(post.morale));
+        CHECK(display.melee_pressure == 0.f); // There is no assault.
+        CHECK(display.ranged_accuracy == 0.f); // There are no shooters.
+    }
+}
+
+TEST_CASE("officers.presence_display_uses_actual_rank_centers_at_different_depths") {
+    auto scenario = PresenceScenario();
+    float rear = -.5f, front = .5f;
+    SUBCASE("two ranks") { scenario.regiments.front().formation.columns = 5; }
+    SUBCASE("five ranks") {
+        scenario.regiments.front().formation.columns = 2;
+        rear = -2.f;
+        front = 2.f;
+    }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, rear);
+    CHECK(InspectOfficerPresence(world, OwnRegiment).position == OfficerPresencePosition::Rear);
+    TakePost(world, front);
+    CHECK(InspectOfficerPresence(world, OwnRegiment).position == OfficerPresencePosition::Front);
+    TakePost(world, front - .5f * (front - rear));
+    CHECK(InspectOfficerPresence(world, OwnRegiment).position == OfficerPresencePosition::Center);
+    if (front > 1.f) {
+        TakePost(world, 1.f);
+        const auto display = InspectOfficerPresence(world, OwnRegiment);
+        CHECK(display.position == OfficerPresencePosition::Center);
+        CHECK(display.morale_loss == 0.f);
+    }
+}
+
+TEST_CASE("officers.presence_display_clears_on_recipient_and_possession_changes") {
+    auto scenario = PresenceScenario(true);
+    scenario.officers.push_back({{2}, {10}, 1u, .6f, .5f, .5f, 4.f});
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, 0.f);
+    CHECK(InspectOfficerPresence(world, OtherRegiment).position == OfficerPresencePosition::None);
+    CHECK(InspectOfficerPresence(world, {}).position == OfficerPresencePosition::None);
+
+    SUBCASE("stasis") {
+        MagicEffectState stasis;
+        stasis.spell = SpellKind::BookTimeStasis;
+        stasis.expires_tick = 20;
+        stasis.location = FindUnit(world, Officer)->pose.position;
+        stasis.time_length_m = stasis.time_width_m = 2.f;
+        world.magic_effects.push_back(stasis);
+    }
+    SUBCASE("release") { REQUIRE(ReleaseControl(world, Officer) == Status::Ok); }
+    SUBCASE("death") { KillOfficer(world); }
+    SUBCASE("switch officer") {
+        REQUIRE(AcquireControl(world, {10}) == Status::Ok);
+        CHECK(InspectOfficerPresence(world, OtherRegiment).influence > 0.f);
+    }
+    CHECK(InspectOfficerPresence(world, OwnRegiment).position == OfficerPresencePosition::None);
+    CHECK(InspectOfficerPresence(world, OwnRegiment).cohesion_recovery == 0.f);
+}
+
+TEST_CASE("officers.presence_display_reflects_current_maneuver_without_advancing_it") {
+    auto world = PresenceWorld();
+    TakePost(world, -3.30f);
+    auto &regiment = world.regiments.front();
+    const auto before = StateHash(world);
+    const auto display = InspectOfficerPresence(world, OwnRegiment);
+    CHECK(StateHash(world) == before);
+    CHECK(display.march_speed == doctest::Approx(.025f));
+    CHECK(display.cohesion_recovery == doctest::Approx(.10f));
+    CHECK(display.death_morale_loss == doctest::Approx(-.05f));
+    auto baseline = world;
+    REQUIRE(ReleaseControl(baseline, Officer) == Status::Ok);
+    CHECK(FormationTravelSpeed(world, regiment) ==
+          doctest::Approx(FormationTravelSpeed(baseline, baseline.regiments.front()) * (1.f + display.march_speed)));
+    CHECK(QueueDirectOrder(world) == 17);
+    REQUIRE(world.pending_orders.size() == 1);
+    CHECK(world.pending_orders.front().delivery_tick == 17);
+
+    Order march;
+    march.type = OrderType::MoveTo;
+    march.recipient = OwnRegiment;
+    march.maneuver_group = 7;
+    march.point = regiment.pose.position + Vec3{8.f, 0.f, 0.f};
+    REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    Run(world, 1);
+    const auto shared = InspectOfficerPresence(world, OwnRegiment);
+    CHECK(shared.march_speed == 0.f);
+    CHECK(shared.order_response > 0.f); // A future solo order can still respond faster.
+    CHECK(shared.rank_refill > 0.f);
+    CHECK(FormationTravelSpeed(world, regiment) ==
+          doctest::Approx(PreviewManeuverTravelSpeed(world, regiment, OrderType::MoveTo, MovementPace::Walk, true)));
+}
+
+TEST_CASE("officers.presence_display_shows_only_eligible_conditional_combat_rates") {
+    auto scenario = PresenceScenario();
+    scenario.rules.local_melee = scenario.rules.sustained_melee = true;
+    auto &archer = scenario.units[1];
+    archer.archer = true;
+    archer.ranged_weapon = RangedWeapon::Bow;
+    archer.ammunition = 8;
+    archer.weapon = {8.f, 30.f, 20, 1, 50.f, .80f};
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, 2.3f);
+    auto &regiment = world.regiments.front();
+    regiment.ai_action = OrderType::MeleeAssault;
+    regiment.route = {{{0.f, 0.f, 0.f}, 0.f}};
+    CHECK(InspectOfficerPresence(world, OwnRegiment).melee_pressure == doctest::Approx(.09f));
+    CHECK(InspectOfficerPresence(world, OwnRegiment).melee_recovery == 0.f);
+    TakePost(world, 2.3f, 2.f);
+    CHECK(InspectOfficerPresence(world, OwnRegiment).melee_pressure == 0.f);
+
+    TakePost(world, 0.f);
+    regiment.ai_action = OrderType::Hold;
+    world.tick = 100;
+    regiment.contact_end_tick = 96;
+    regiment.melee_recovery_until = 128;
+    CHECK(InspectOfficerPresence(world, OwnRegiment).melee_recovery == doctest::Approx(.15f));
+    CHECK(InspectOfficerPresence(world, OwnRegiment).ranged_accuracy == doctest::Approx(.05f));
+    FindUnit(world, {2})->archer_skill = 0.f;
+    CHECK(InspectOfficerPresence(world, OwnRegiment).ranged_accuracy == 0.f);
+
+    regiment.panic = true;
+    const auto routed = InspectOfficerPresence(world, OwnRegiment);
+    CHECK(routed.melee_recovery == 0.f);
+    CHECK(routed.cohesion_recovery == 0.f);
+    CHECK(routed.rank_refill == 0.f);
+    CHECK(routed.march_speed == 0.f);
 }

@@ -331,6 +331,8 @@ struct FRegimentOfficerHudState
     FText Officer;
     FText CommandTitle;
     FText CommandScope;
+    FText PresenceSummary;
+    FText PresenceDetails;
     FText AdjutantStatus;
     FText AdjutantDonor;
     bool bCanRequestAdjutant = false;

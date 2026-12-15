@@ -547,7 +547,7 @@ static Tick PersonalOrderDelivery(const World &w, const Order &order) {
     const auto presence = GetOfficerPresence(w, order.recipient);
     if (presence.officer != order.issuer)
         return order.delivery_tick;
-    const float rate = 1.f + .30f * presence.strength * std::lerp(.5f, 1.f, presence.rear);
+    const float rate = 1.f + presence.OrderResponse();
     const auto delay = Tick(std::lround(float(BaseResponseTicks) / rate));
     return std::max(w.tick, order.created_tick + delay);
 }

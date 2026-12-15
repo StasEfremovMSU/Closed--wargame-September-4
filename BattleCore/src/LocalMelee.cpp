@@ -547,20 +547,26 @@ void LocalMelee::Refresh(World &w, FinalGroundIndex *positions) {
     }
 }
 
+bool AllowsPresenceMeleeRecovery(const World &w, const RegimentState &regiment) {
+    const Tick now = w.tick + 1;
+    return IsRecoveringFromMelee(w, regiment) && regiment.contact_end_tick &&
+        regiment.contact_end_tick < now && regiment.melee_recovery_until > now;
+}
+
 void AdvanceOfficerMeleeRecovery(World &w) {
     const auto presence = GetOfficerPresence(w);
     if (!presence.regiment)
         return;
     auto &regiment = *FindRegiment(w, presence.regiment);
     const Tick now = w.tick + 1;
-    if (!IsRecoveringFromMelee(w, regiment) || !regiment.contact_end_tick ||
-        regiment.contact_end_tick >= now || regiment.melee_recovery_until <= now)
+    if (!AllowsPresenceMeleeRecovery(w, regiment))
         return;
     // At full strength the regiment earns three extra recovery ticks every
     // twenty steps. The contact-end tick anchors the cadence even if control
     // changes. The existing deadline records progress already earned.
-    const auto phase = (now - regiment.contact_end_tick - 1) % 20;
-    if ((phase + 1) * 3 / 20 != phase * 3 / 20 &&
+    const auto phase = (now - regiment.contact_end_tick - 1) % PresenceRecoveryPeriod;
+    if ((phase + 1) * PresenceExtraRecoveryTicks / PresenceRecoveryPeriod !=
+            phase * PresenceExtraRecoveryTicks / PresenceRecoveryPeriod &&
         DisciplineTest(w, regiment, presence.strength, 0x5245464f524dull)) {
         --regiment.melee_recovery_until;
         if (regiment.melee_recovery_until == now)
