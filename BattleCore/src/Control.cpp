@@ -215,10 +215,11 @@ OfficerPresenceDisplay InspectOfficerPresence(const World &w, RegimentId recipie
     }
     if (w.scenario.rules.regiment_tactics) {
         display.morale_loss = -presence.MoraleSteadiness();
-        display.panic_risk = -presence.PanicResistance();
         display.death_morale_loss = -presence.DeathMoraleLoss();
-        if (!regiment.panic)
+        if (!regiment.panic) {
+            display.panic_risk = -presence.PanicResistance();
             display.cohesion_recovery = presence.CohesionRecovery();
+        }
         if (AllowsPresenceAssault(regiment))
             display.melee_pressure = presence.MeleePressure();
     }

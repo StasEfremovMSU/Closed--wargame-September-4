@@ -665,6 +665,11 @@ MarksmanBallistics MarksmanProfile(const UnitState &unit) {
     return {};
 }
 
+bool ParticipatesInCombat(const World &world, const UnitState &unit, bool tower_archer) {
+    return unit.alive && !IsTimeSuspended(world, unit.regiment, unit.id) &&
+        (tower_archer || !IsSiegeEquipmentCrew(world, unit.id));
+}
+
 bool ReceivesPresenceAccuracy(const UnitState &shooter, const RegimentState &regiment) {
     return !regiment.panic && shooter.control == ControlMode::FormationControlled &&
         shooter.platform == BattlePlatform::None && shooter.ranged_weapon != RangedWeapon::Arcane;
@@ -1659,7 +1664,8 @@ bool HasPresenceShooter(const World &world, const RegimentState &regiment) {
         const auto *shooter = FindUnit(world, id);
         return shooter && shooter->alive && ReceivesPresenceAccuracy(*shooter, regiment) &&
             (shooter->archer || shooter->ranged_attack) && shooter->archer_skill > 0.f &&
-            FiringWeapon(*shooter).range > 0.f && HasProjectileAmmunition(world, *shooter);
+            FiringWeapon(*shooter).range > 0.f && HasProjectileAmmunition(world, *shooter) &&
+            ParticipatesInCombat(world, *shooter, shooter->archer && IsSiegeTowerArcher(world, id));
     });
 }
 
@@ -2077,8 +2083,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     for (size_t i = 0; i < w.units.size(); ++i) {
         const auto &u = w.units[i];
         const bool tower_archer = u.alive && u.archer && IsSiegeTowerArcher(w, u.id);
-        if (!u.alive || IsTimeSuspended(w, u.regiment, u.id) ||
-            (!tower_archer && IsSiegeEquipmentCrew(w, u.id)))
+        if (!ParticipatesInCombat(w, u, tower_archer))
             continue;
         // A closed rank can prevent use of the secondary weapon while still allowing a melee strike.
         const auto *secondary_regiment = u.ranged_attack ? FindRegiment(w, u.regiment) : nullptr;

@@ -3,6 +3,8 @@
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/FortressEquipment.h"
+#include "battle/Magic.h"
 #include "battle/OfficerPresence.h"
 #include "battle/Snapshot.h"
 #include "../src/RegimentDiscipline.h"
@@ -662,7 +664,46 @@ TEST_CASE("officers.presence_display_shows_only_eligible_conditional_combat_rate
     regiment.panic = true;
     const auto routed = InspectOfficerPresence(world, OwnRegiment);
     CHECK(routed.melee_recovery == 0.f);
+    CHECK(routed.panic_risk == 0.f);
     CHECK(routed.cohesion_recovery == 0.f);
     CHECK(routed.rank_refill == 0.f);
     CHECK(routed.march_speed == 0.f);
+}
+
+TEST_CASE("officers.presence_display_omits_shooters_unavailable_for_combat") {
+    auto scenario = PresenceScenario();
+    constexpr UnitId Shooter{2};
+    auto &archer = scenario.units[1];
+    archer.archer = true;
+    archer.ranged_weapon = RangedWeapon::Bow;
+    archer.ammunition = 8;
+    archer.weapon = {8.f, 30.f, 20, 1, 50.f, .80f};
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, -3.30f);
+    REQUIRE(InspectOfficerPresence(world, OwnRegiment).ranged_accuracy == doctest::Approx(.025f));
+
+    SUBCASE("time stasis") {
+        MagicEffectState stasis;
+        stasis.spell = SpellKind::BookTimeStasis;
+        stasis.expires_tick = 20;
+        stasis.location = FindUnit(world, Shooter)->pose.position;
+        stasis.time_length_m = stasis.time_width_m = .5f;
+        world.magic_effects.push_back(stasis);
+        REQUIRE(IsTimeSuspended(world, OwnRegiment, Shooter));
+        REQUIRE_FALSE(IsTimeSuspended(world, OwnRegiment, Officer));
+    }
+    SUBCASE("ram crew") {
+        SiegeEquipmentState ram;
+        ram.kind = SiegeEquipmentKind::Ram;
+        ram.phase = SiegeEquipmentPhase::Striking;
+        ram.crew[0] = Shooter;
+        world.siege_equipment.push_back(ram);
+        REQUIRE(IsSiegeEquipmentCrew(world, Shooter));
+    }
+
+    const auto display = InspectOfficerPresence(world, OwnRegiment);
+    CHECK(display.influence == doctest::Approx(.5f));
+    CHECK(display.ranged_accuracy == 0.f);
 }
