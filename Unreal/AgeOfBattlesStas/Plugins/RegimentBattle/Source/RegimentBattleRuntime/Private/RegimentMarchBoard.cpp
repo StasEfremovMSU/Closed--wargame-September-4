@@ -1,5 +1,6 @@
 #include "RegimentMarchBoard.h"
 #include "RegimentBattlePlayback.h"
+#include "RegimentDaykanTown.h"
 #include "RegimentFieldScenery.h"
 #include "RegimentSiegePresentation.h"
 #include "RegimentGeneratedGround.h"
@@ -1754,21 +1755,25 @@ void AddHorizonForest(TArray<FShapeBatch>& Groves, battle::MarchTerrain Terrain,
 
     FRandomStream Forest(85417 + int32(Terrain));
     const int32 GroveCount = bDry ? 13 : 17;
+    // A second, closer layer uses the same water, ice and road exclusions.
+    const int32 MidGroves = bDry ? 7 : 12;
     const bool bKeepRiverOpen = battle::MarchHasWaterCrossings(Terrain);
-    for (int32 Grove = 0; Grove < GroveCount; ++Grove)
+    for (int32 Grove = 0; Grove < GroveCount + MidGroves; ++Grove)
     {
+        const bool bMiddle = Grove >= GroveCount;
         // Stagger copse positions and depths so they don't read as a continuous ring.
-        const double Angle = (Grove + Forest.FRandRange(.05f, .95f)) * (2. * UE_DOUBLE_PI / GroveCount);
+        const double Angle = (Grove + Forest.FRandRange(.05f, .95f)) *
+            (2. * UE_DOUBLE_PI / (bMiddle ? MidGroves : GroveCount));
         const FVector2D Out(FMath::Cos(Angle), FMath::Sin(Angle));
         const FVector2D Along(-Out.Y, Out.X);
-        const double Beyond = Forest.FRandRange(68000.f, 100000.f);
+        const double Beyond = bMiddle ? Forest.FRandRange(31000.f, 46500.f) : Forest.FRandRange(68000.f, 100000.f);
         const double Radius = FMath::Min((HalfExtent.X + Beyond) / FMath::Max(.001, FMath::Abs(Out.X)),
             (HalfExtent.Y + Beyond) / FMath::Max(.001, FMath::Abs(Out.Y)));
         const FVector2D Center = Out * Radius;
         const float Spread = Forest.FRandRange(3150.f, 7400.f);
         const bool bConifer = bNeedles || (!bDry && Grove % 5 == 2);
         const auto Shape = bConifer ? EShape::HorizonConifer : EShape::HorizonBroadleaf;
-        const int32 TreeCount = Forest.RandRange(7, bDry ? 9 : 10);
+        const int32 TreeCount = bMiddle ? Forest.RandRange(17, 26) : Forest.RandRange(7, bDry ? 9 : 10);
         for (int32 Tree = 0; Tree < TreeCount; ++Tree)
         {
             const FVector2D Point = Center + Along * Forest.FRandRange(-Spread, Spread) +
@@ -2059,6 +2064,75 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
     return EdgeSamples;
 }
 
+// The streamed TownGround has a coarse, undulating skirt. Start underneath it,
+// cross it beyond the playable edge, then break up its skyline in successive folds.
+double DaykanHighlandHeight(const battle::TerrainHill& Hill, FVector2D Point, double Distance)
+{
+    const double Base = Cm * battle::HillHeight(Hill, {float(Point.X / Cm), float(Point.Y / Cm), 0.f});
+    const double Fold = FMath::PerlinNoise2D(Point / 16000. + FVector2D(3.2, 8.7));
+    const double Spur = FMath::PerlinNoise2D(Point / 5800. + FVector2D(1.7, 4.3));
+    const double Crags = FMath::PerlinNoise2D(Point / 2700.);
+    const double Near = 1050. + 1200. * Fold + 550. * Spur + 220. * Crags;
+    const double Ridge = 1. - FMath::Abs(FMath::PerlinNoise2D(Point / 30000. + FVector2D(4.5, 1.3)) + .3 * Fold);
+    const double Peaks = 3500. + 10300. * FMath::Square(Ridge) + 3600. * Fold + 1650. * Spur;
+    const double Shoulder = FMath::Lerp(Near, Peaks, FMath::SmoothStep(21000., 82000., Distance));
+    return Base + FMath::Lerp(-360., Shoulder, FMath::SmoothStep(0., 6900., Distance));
+}
+
+void DressDaykanHighlands(FSurroundingLandscape& Landscape, FVector2D Half, FRegimentFieldScenery::FHeight Ground)
+{
+    using B = EBoardColor;
+    FRandomStream Random(81789);
+    for (int32 Layer = 0; Layer < 3; ++Layer)
+    {
+        const int32 Stands = 20 + 6 * Layer;
+        for (int32 Stand = 0; Stand < Stands; ++Stand)
+        {
+            const double Angle = (Stand + Random.FRandRange(.05f, .95f)) * 2. * UE_DOUBLE_PI / Stands;
+            const FVector2D Out(FMath::Cos(Angle), FMath::Sin(Angle));
+            const FVector2D Along(-Out.Y, Out.X);
+            const double Depth = Layer == 0 ? Random.FRandRange(7200.f, 15800.f) :
+                Layer == 1 ? Random.FRandRange(19000.f, 33000.f) : Random.FRandRange(37000.f, 65000.f);
+            const double Radius = FMath::Min((Half.X + Depth) / FMath::Max(.001, FMath::Abs(Out.X)),
+                (Half.Y + Depth) / FMath::Max(.001, FMath::Abs(Out.Y)));
+            const FVector2D Center = Out * Radius;
+            const float Span = Random.FRandRange(2400.f, 5200.f) + 950.f * Layer;
+            const double Drift = Random.FRandRange(-.55f, .55f);
+            const bool bFirs = Random.FRand() < .18f + .27f * Layer;
+            const int32 Count = Random.RandRange(25, 45);
+            for (int32 Tree = 0; Tree < Count; ++Tree)
+            {
+                const double T = Random.FRandRange(-1.f, 1.f);
+                const FVector2D Point = Center + Along * (T * Span) +
+                    Out * (Drift * T * Span + 780. * FMath::Sin(T * 4.) + Random.FRandRange(-1130.f, 1130.f));
+                if (FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y) < 5100.)
+                    continue;
+                const bool bNeedles = Random.FRand() < .84f ? bFirs : !bFirs;
+                const double Height = Random.FRandRange(720.f, 1470.f) * (1. - .27 * T * T);
+                const double Width = Height * (bNeedles ? .6 : .97) * Random.FRandRange(.82f, 1.1f);
+                const B Color = Layer == 2 ? B::DistantTrees : Random.FRand() < .32f ? B::PineLight : B::Pine;
+                AddShape(Landscape.Groves, bNeedles ? EShape::HorizonConifer : EShape::HorizonBroadleaf,
+                    Color, FVector(Point, Ground(Point) - 48.), {Width, Width * .93, Height},
+                    FRotator(0., Random.FRandRange(-180.f, 180.f), 0.), false);
+            }
+            if (Random.FRand() < .43f)
+                continue;
+            // Partially bury overlapping ledges on one flank of the wood.
+            const FVector2D Shelf = Center + Along * (Random.FRandRange(-1.25f, 1.25f) * Span) + Out * 2100.;
+            const double Yaw = FMath::RadiansToDegrees(Angle) + Random.FRandRange(62.f, 118.f);
+            for (int32 Rock = -2; Rock <= 2; ++Rock)
+            {
+                const FVector2D Point = Shelf + Along * (Rock * 920.) + Out * Random.FRandRange(-390.f, 390.f);
+                if (FMath::Max(FMath::Abs(Point.X) - Half.X, FMath::Abs(Point.Y) - Half.Y) < 5100.)
+                    continue;
+                const double Scale = (3.8 - .9 * FMath::Abs(Rock)) * Random.FRandRange(.7f, 1.4f);
+                Landscape.Scenery.PlaceDecoration(TEXT("CliffCorner"), FVector(Point, Ground(Point) - 220. * Scale),
+                    Yaw + Random.FRandRange(-22.f, 22.f), {Scale, Scale, Scale * Random.FRandRange(.78f, 1.28f)});
+            }
+        }
+    }
+}
+
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
     bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
@@ -2158,6 +2232,23 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         WaterXSamples = RiverX;
         WaterYSamples = RiverY;
     }
+    const bool bTownSkirt = Terrain == T::EasternDaykan && !Core && bFieldScenery;
+    const auto TownHill = bTownSkirt ? battle::MarchHill(Terrain, {360, 260}) : std::nullopt;
+    if (bTownSkirt)
+    {
+        const auto Refine = [](TArray<double>& Axis, double Half)
+        {
+            for (int32 I = -16; I <= 16; ++I)
+                Axis.Add(Half * (I / 16.));
+            for (double D = 850.; D < 140000.; D += FMath::Max(900., D * .095))
+            {
+                Axis.Add(Half + D);
+                Axis.Add(-Half - D);
+            }
+        };
+        Refine(InnerX, HalfExtent.X);
+        Refine(InnerY, HalfExtent.Y);
+    }
     const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX), WaterXSamples);
     if (bThermopylae)
         for (const double Offset : {450., 900., 2100., 3150., 5700., 6900., 10200., 12900., 18100., 22300., 37000.})
@@ -2203,6 +2294,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     const auto GroundHeight = [&](FVector2D Point)
     {
         const double Distance = ExteriorDistance(Point);
+        if (TownHill)
+            return DaykanHighlandHeight(*TownHill, Point, Distance);
         const FVector2D PlayablePoint(FMath::Clamp(Point.X, -HalfExtent.X, HalfExtent.X),
             FMath::Clamp(Point.Y, -HalfExtent.Y, HalfExtent.Y));
         const double EdgeHeight = Rim.FindRef(PlayablePoint);
@@ -2407,6 +2500,11 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const auto Sample = SampleExteriorHeight(Point);
         return Sample ? Sample.GetValue() : GroundHeight(Point);
     };
+    if (bTownSkirt)
+    {
+        DressDaykanHighlands(Result, HalfExtent, RenderedHeight);
+        return Result;
+    }
     if (Terrain == T::Patay)
     {
         const battle::MarchField Field{float(2. * HalfExtent.X / Cm), float(2. * HalfExtent.Y / Cm)};
@@ -3120,6 +3218,12 @@ uint32 TerrainColor(EBoardColor Color, battle::MarchTerrain Terrain)
 {
     using T = battle::MarchTerrain;
     using B = EBoardColor;
+    if (Terrain == T::EasternDaykan)
+    {
+        if (Color == B::Pine) return 0x394F37;
+        if (Color == B::PineLight) return 0x556A42;
+        if (Color == B::DistantTrees) return 0x596E62;
+    }
     if ((Terrain == T::Alesia || Terrain == T::Wachau) && Color == B::Dust)
         return 0xA39A7C;
     if (HasWinterSurroundings(Terrain))
@@ -3460,11 +3564,6 @@ struct FRegimentMarchBoard::FScene
             bStockMap = IsStockBattleMap(*World);
             if (bStockMap)
             {
-                if (Basic)
-                {
-                    Shapes[int32(EShape::HorizonBroadleaf)].Reset(MakeHorizonTreeMesh(InOwner, *Basic, false));
-                    Shapes[int32(EShape::HorizonConifer)].Reset(MakeHorizonTreeMesh(InOwner, *Basic, true));
-                }
                 Daylight = MakeUnique<FRegimentDaylight>();
                 Daylight->Initialize(*World, InOwner, BoardOrigin);
                 if (!FParse::Param(FCommandLine::Get(), TEXT("RegimentNoGrass")))
@@ -3576,6 +3675,7 @@ struct FRegimentMarchBoard::FScene
             ReleaseDaykanScenery();
             return false;
         }
+        RegimentDaykanTown::DressHouses(*DaykanScenery->GetLoadedLevel());
         const auto Sections = battle::MarchFortressSegments(Fortress);
         for (AActor* GateActor : DaykanScenery->GetLoadedLevel()->Actors)
         {
@@ -3861,6 +3961,15 @@ struct FRegimentMarchBoard::FScene
 
     void SetExterior(USceneComponent& Parent, FSurroundingLandscape Landscape, FBoardSurfaceMaterials Survey = {})
     {
+        if (!Shapes[int32(EShape::HorizonBroadleaf)])
+        {
+            if (auto* Basic = LoadObject<UMaterialInterface>(nullptr,
+                TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+            {
+                Shapes[int32(EShape::HorizonBroadleaf)].Reset(MakeHorizonTreeMesh(*Parent.GetOwner(), *Basic, false));
+                Shapes[int32(EShape::HorizonConifer)].Reset(MakeHorizonTreeMesh(*Parent.GetOwner(), *Basic, true));
+            }
+        }
         for (auto& Batch : Landscape.Landmarks)
         {
             auto* Existing = Landscape.Groves.FindByPredicate([&Batch](const FShapeBatch& Other)
@@ -4400,6 +4509,14 @@ struct FRegimentMarchBoard::FScene
             if (bAuthoredDaykan)
             {
                 PlacePaintedTerrain(nullptr);
+                // Work in the same unscaled centimetres as the streamed mesh and its local-space turf.
+                const double Scale = DaykanScenery->LevelTransform.GetScale3D().X;
+                const FVector2D Skirt(FMath::Max(15000., HalfExtent.X / Scale), FMath::Max(15000., HalfExtent.Y / Scale));
+                Survey.Ground = LoadObject<UMaterialInterface>(nullptr,
+                    TEXT("/BattleScenery/Maps/CastleTown/Art/M_TownGround.M_TownGround"));
+                SetExterior(*Root, MakeSurroundingLandscape(Choice, Skirt, nullptr, {}, true, false, false, true), Survey);
+                if (USceneComponent* ExteriorRoot = Exterior.Root.Get())
+                    ExteriorRoot->SetRelativeScale3D(FVector(Scale));
                 return;
             }
             using B = EBoardColor;
@@ -4829,8 +4946,23 @@ bool FRegimentDaykanSceneryTest::RunTest(const FString&)
                 bCloudShadows = true;
         }
         TestTrue(TEXT("Streamed Daykan projects moving cloud shadows onto the town"), bCloudShadows);
-        TestEqual(TEXT("The authored ground replaces the generated board surface"),
-            TInlineComponentArray<UDynamicMeshComponent*>(Owner).Num(), 0);
+        const TInlineComponentArray<UDynamicMeshComponent*> Surfaces(Owner);
+        if (TestEqual(TEXT("Only the exterior ridges supplement the authored ground"), Surfaces.Num(), 1))
+        {
+            const auto* Surface = Surfaces[0];
+            TestTrue(TEXT("The ridges are visual only"), Surface->GetCollisionEnabled() == ECollisionEnabled::NoCollision &&
+                !Surface->CanEverAffectNavigation());
+            const auto* Mesh = Surface->GetMesh();
+            bool bOutside = true;
+            for (const int32 Id : Mesh->VertexIndicesItr())
+            {
+                const FVector P = Mesh->GetVertex(Id);
+                bOutside &= FMath::Abs(P.X) >= 18000. || FMath::Abs(P.Y) >= 13000.;
+            }
+            TestTrue(TEXT("Daykan retains its authored playing surface"), bOutside);
+            TestTrue(TEXT("The broken skyline uses a bounded mesh"),
+                Mesh->GetBounds().Max.Z > 9000. && Mesh->TriangleCount() < 45000);
+        }
         Board.SetTerrain(T::EasternDaykan, {360, 260});
         TestEqual(TEXT("Reopening Daykan retains a single level"), World->GetStreamingLevels().Num(), 1);
         Board.SetTerrain(T::OpenField, {360, 260});
@@ -4839,6 +4971,38 @@ bool FRegimentDaykanSceneryTest::RunTest(const FString&)
         TestFalse(TEXT("Leaving Daykan restores the host's daylight"), bool(TActorIterator<ADirectionalLight>(World)));
     }
     World->DestroyWorld(false);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDaykanHighlandsTest, "RegimentBattle.Presentation.DaykanHighlands",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDaykanHighlandsTest::RunTest(const FString&)
+{
+    constexpr auto Map = battle::MarchTerrain::EasternDaykan;
+    const FVector2D Half(18000., 15000.);
+    const auto Layout = MakeSurroundingLandscape(Map, Half, nullptr, {}, true, false, false, true);
+    int32 Near = 0, Far = 0;
+    bool bExterior = true;
+    for (const auto& Batch : Layout.Groves)
+    {
+        TestFalse(TEXT("Distant woods cast no dynamic shadows"), Batch.bCastShadow);
+        for (const auto& Instance : Batch.Instances)
+        {
+            const FVector P = Instance.GetLocation();
+            const double Gap = FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y);
+            bExterior &= Gap > 1500.;
+            if (Gap < 20000.)
+                ++Near;
+            else
+                ++Far;
+        }
+    }
+    TestTrue(TEXT("Foothills and ridgelines both carry woods"), Near > 300 && Far > 300);
+    TestTrue(TEXT("The woods leave the battlefield clear"), bExterior && Layout.Scenery.ScreenCover.empty());
+    TestTrue(TEXT("Trees share a bounded set of batches"), Near + Far <= 3600 && Layout.Groves.Num() <= 6);
+    const auto* Crags = Layout.Scenery.Instances.Find(TEXT("CliffCorner"));
+    TestTrue(TEXT("Exposed stone breaks the slopes"), Crags && Crags->Num() > 40 && Crags->Num() <= 390);
     return !HasAnyErrors();
 }
 
