@@ -57,7 +57,7 @@ namespace
 FIntPoint RiverCell(FVector2D At)
 {
     constexpr double CellM = 4.;
-    return {FMath::FloorToInt(At.X / CellM), FMath::FloorToInt(At.Y / CellM)};
+    return {FMath::FloorToInt32(At.X / CellM), FMath::FloorToInt32(At.Y / CellM)};
 }
 }
 
@@ -989,7 +989,8 @@ FMergonLayout Umbrelstadt()
     Road({LowerBridgeEnd, Lower.Y - HalfClear}, {Lower.X + Kit::GateFace, Lower.Y + HalfClear});
     Layout.Pieces.Add(Patch(Feature::Bridge, LowerBridgeStart, Lower.Y - HalfClear, LowerBridgeEnd, Lower.Y + HalfClear));
     const auto& StairArch = Fort.RiverCrossings[Fort.StairRiverCrossing];
-    Layout.Pieces.Add(Patch(Feature::Bridge, Kit::RampWest, StairArch.FirstY(), Kit::RampEast, StairArch.LastY()));
+    Layout.Pieces.Add(Patch(Feature::Bridge,
+        float(Kit::RampWest), float(StairArch.FirstY()), float(Kit::RampEast), float(StairArch.LastY())));
 
     // Keep the 2.4-metre route through both arches. The sides of the raised southern
     // bridge are retaining edges while its 9.2-metre deck is open to manoeuvre.

@@ -4672,10 +4672,10 @@ struct FRegimentMarchBoard::FScene
                 };
                 if (bStockMap)
                 {
-                    auto Exterior = MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
+                    auto Surroundings = MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
                         true, false, false, true, RingSite, MergonFortress);
-                    AddWater(MergonFortress->BuildRiver(Exterior.Ground), true);
-                    SetExterior(*Root, MoveTemp(Exterior), Paint);
+                    AddWater(MergonFortress->BuildRiver(Surroundings.Ground), true);
+                    SetExterior(*Root, MoveTemp(Surroundings), Paint);
                 }
                 constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
