@@ -1,5 +1,6 @@
 #include "RegimentMarchBoard.h"
 #include "RegimentAncientKit.h"
+#include "RegimentMedievalKit.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentDaykanTown.h"
 #include "RegimentFieldScenery.h"
@@ -2255,7 +2256,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     // the last wet cell so the coarse outer triangles cannot tilt the river.
     const bool bFloodplain = bSurveyRiver && Terrain == T::Hydaspes;
     const bool bKephissos = bSurveyRiver && Terrain == T::Chaeronea;
-    const bool bGranicus = bSurveyRiver && Terrain == T::Granicus;
+    const bool bSurveyStream = bSurveyRiver && (Terrain == T::Granicus || Terrain == T::Kalka || Terrain == T::Dorylaeum);
     constexpr double SurveyReach = 29000.; // ConfigureSurveyRiver
     const double OutletX[] = {-HalfExtent.X - SurveyReach - 2100., HalfExtent.X + SurveyReach + 2100.};
     const double FarBank[] = {HalfExtent.Y + SurveyReach + 2100.};
@@ -2265,7 +2266,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         WaterYSamples = FarBank;
     const auto SurveyBankDistance = [=](FVector2D Point)
     {
-        if (bGranicus)
+        if (bSurveyStream)
             return FMath::Max(FMath::Abs(Point.X) - ChannelHalfWidth, FMath::Abs(Point.Y) - HalfExtent.Y * 1.86);
         // Only the two mouths and (at Hydaspes) the far shore enter the exterior.
         // Include both adjoining reaches at each mouth to allow for their bends.
@@ -2273,7 +2274,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             Point.Y - HalfExtent.Y - SurveyReach) : FMath::Abs(Point.Y + .875 * HalfExtent.Y) - .075 * HalfExtent.Y;
         return FMath::Max(Across, FMath::Abs(Point.X) - HalfExtent.X - SurveyReach);
     };
-    const bool bSurveyOutlets = bFloodplain || bKephissos || bGranicus;
+    const bool bSurveyOutlets = bFloodplain || bKephissos || bSurveyStream;
     const bool bTownSkirt = Terrain == T::EasternDaykan && !Core && bFieldScenery;
     const auto TownHill = bTownSkirt ? battle::MarchHill(Terrain, {360, 260}) : std::nullopt;
     if (bTownSkirt)
@@ -2613,7 +2614,10 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsWater);
         AddRegimentRingExteriorScenery(Result.Scenery, RingSite, HalfExtent, RenderedHeight);
         if (RingSite == ERegimentRingMapScenery::None)
+        {
             RegimentAncientKit::DressHorizon(Result.Scenery, Terrain, HalfExtent, RenderedHeight);
+            RegimentMedievalKit::DressHorizon(Result.Scenery, Terrain, HalfExtent, RenderedHeight);
+        }
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
             {
@@ -2929,6 +2933,18 @@ const FRegimentSkyProfile& SkyProfileFor(battle::MarchTerrain Terrain)
     static constexpr FRegimentSkyProfile Daykan{
         {.073f, .24f, .53f}, {.46f, .63f, .78f}, {.38f, .47f, .61f}, {.96f, .99f, 1.06f},
         {.31f, .22f, .11f}, {.37f, .89f, .44f, .53f}, -49.f, 6150.f, 0.f, 8.f, 1.38f, 1.4f, .34f };
+    static constexpr FRegimentSkyProfile Downs{
+        {.09f, .23f, .43f}, {.58f, .68f, .76f}, {.34f, .42f, .55f}, {.94f, .96f, 1.f},
+        {.34f, .26f, .14f}, {.33f, .87f, .50f, .71f}, -36.f, 6200.f, 21.f, 7.45f, 1.77f, 2.4f, .29f };
+    static constexpr FRegimentSkyProfile Steppe{
+        {.064f, .23f, .56f}, {.60f, .70f, .76f}, {.40f, .48f, .57f}, {.99f, .97f, .92f},
+        {.46f, .32f, .14f}, {.38f, .87f, .32f, .38f}, -35.f, 5850.f, -26.f, 7.85f, 1.55f, 1.6f, .22f };
+    if (Terrain == T::Hastings)
+        return Downs;
+    if (Terrain == T::Kalka)
+        return Steppe;
+    if (Terrain == T::Dorylaeum)
+        return Stubble;
     if (Terrain == T::Hydaspes)
         return Monsoon;
     if (Terrain == T::Granicus)
@@ -4528,10 +4544,14 @@ struct FRegimentMarchBoard::FScene
         const auto Hill = battle::MarchHill(Choice, Field);
         const FVector2D HalfExtent(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         if (bStockMap && RingSite == S::None && PaintedTerrain.IsEmpty())
-            RegimentAncientKit::DressField(Scenery, Choice, HalfExtent, Areas, [&](const FVector2D& P)
+        {
+            const auto GroundAt = [&](const FVector2D& P)
             {
                 return Hill ? Cm * battle::HillHeight(*Hill, {float(P.X / Cm), float(P.Y / Cm), 0.f}) : 0.;
-            }, Survey.bSurveyRiver);
+            };
+            RegimentAncientKit::DressField(Scenery, Choice, HalfExtent, Areas, GroundAt, Survey.bSurveyRiver);
+            RegimentMedievalKit::DressField(Scenery, Choice, HalfExtent, Areas, GroundAt, Survey.bSurveyRiver, Survey.bSurveyLake);
+        }
         ScreenCover = std::move(Scenery.ScreenCover);
         if (bAuthoredDaykan && !Daylight)
         {
@@ -5981,18 +6001,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentAncientRiverExteriorTest, "RegimentBat
 bool FRegimentAncientRiverExteriorTest::RunTest(const FString&)
 {
     using T = battle::MarchTerrain;
-    for (const T Terrain : {T::Hydaspes, T::Chaeronea, T::Granicus, T::Thermopylae})
+    for (const T Terrain : {T::Hydaspes, T::Chaeronea, T::Granicus, T::Thermopylae, T::Kalka, T::Dorylaeum})
     {
         const bool bSea = Terrain == T::Thermopylae;
         const battle::MarchField Field = bSea ? battle::MarchField{735, 455} : battle::MarchField{765, 510};
         const FVector2D Half(Cm * Field.HalfWidth(), Cm * Field.HalfHeight());
         const auto Areas = battle::MarchTerrainAreas(Terrain, Field);
         const auto Hill = battle::MarchHill(Terrain, Field);
-        const auto Core = BuildRegimentGroundMesh(&*Hill, Half.X, Half.Y, Areas, bSea);
+        const auto Core = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, Half.X, Half.Y, Areas, bSea);
         const auto Layout = MakeSurroundingLandscape(Terrain, Half, &Core, Areas, true, false, !bSea, true);
         const auto InChannel = [&](FVector P)
         {
-            if (Terrain == T::Granicus)
+            if (Terrain == T::Granicus || Terrain == T::Kalka || Terrain == T::Dorylaeum)
                 return FMath::Abs(P.X) < 500. && FMath::Abs(P.Y) < Half.Y + 21000.;
             if (bSea)
                 return P.Y < -.51 * Half.Y;
@@ -6027,7 +6047,7 @@ bool FRegimentAncientRiverExteriorTest::RunTest(const FString&)
         }
         TestTrue(FString::Printf(TEXT("Continuous rim and level exterior water on %s (%.2f cm)"),
             RegimentMissionPresets::TerrainKey(Terrain), Error), Rim.IsEmpty() && Samples > 0 && Error < .1);
-        if (Terrain == T::Hydaspes)
+        if (Terrain == T::Hydaspes || Terrain == T::Dorylaeum || Terrain == T::Kalka)
         {
             for (const auto& Batch : Layout.Groves)
                 for (const auto& Tree : Batch.Instances)

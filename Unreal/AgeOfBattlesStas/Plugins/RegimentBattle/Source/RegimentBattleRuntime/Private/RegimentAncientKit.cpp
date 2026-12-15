@@ -1,25 +1,11 @@
 #include "RegimentAncientKit.h"
+#include "RegimentSceneryKit.h"
 
 namespace RegimentAncientKit
 {
 using T = battle::MarchTerrain;
 using F = battle::TerrainFeature;
 constexpr double Cm = 100.;
-
-// Match the moving shore in RegimentRiverMaterial.py. The simulation owns the
-// wider exclusion strip, so only sample this curve outside its ford openings.
-static double GranicusBank(double Y, double Side, bool bSurvey)
-{
-    constexpr double Width = Cm * battle::MarchRiverHalfWidth;
-    if (!bSurvey)
-        return Side * Width;
-    const double Variation = .64 * FMath::Sin(Y * .0011 + .9) + .23 * FMath::Sin(Y * .0027 + 1.2);
-    const double Half = Width * (.47 + .14 * Variation);
-    const double Turns = .65 * FMath::Sin(Y * .00105 + .3) + .27 * FMath::Sin(Y * .00029 + 1.1) +
-        .08 * FMath::Sin(Y * .0035);
-    const double Breaks = .6 * FMath::Sin(Y * .0093 + .8 * FMath::Sin(Y * .0023));
-    return (Width * .92 - Half) * Turns + Side * (Half + Width * .045 * Breaks);
-}
 
 // The near bank of each transverse reach interpolates between shared junctions.
 // The outer reaches continue beyond the survey, as in ConfigureSurveyRiver.
@@ -65,17 +51,6 @@ static double DryBeach(double X, FVector2D Half, double Scale)
     return 2. * Half.Y * (Shore + .005) + 165. * Scale;
 }
 
-static void PlantPair(FRegimentFieldScenery& Layout, FVector2D P, FRegimentFieldScenery::FHeight Height,
-    double Yaw, double Scale)
-{
-    // Both trunks and the two small shrubs are part of the same imported mesh.
-    double Base = Height(P);
-    for (const FVector2D Root : {FVector2D(-250., -65.), FVector2D(190., 45.),
-                               FVector2D(-350., 10.), FVector2D(90., 120.)})
-        Base = FMath::Min(Base, Height(P + Root.GetRotated(Yaw) * Scale));
-    Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Base - 12. * Scale), Yaw, FVector(Scale));
-}
-
 void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::span<const battle::Obstacle> Areas,
     FRegimentFieldScenery::FHeight Height, bool bSurveyRiver)
 {
@@ -104,7 +79,7 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
         {
             const FVector2D P = Bank + Inland * R.FRandRange(850.f, 1550.f);
             if (FMath::Abs(P.X) + 660. < Half.X && FMath::Abs(P.Y) + 660. < Half.Y)
-                PlantPair(Layout, P, Height, R.FRandRange(-180.f, 180.f), Scale * 1.24);
+                RegimentSceneryKit::PlantPair(Layout, P, Height, R.FRandRange(-180.f, 180.f), Scale * 1.24);
         }
         else
             Scatter(TEXT("RiverPebbles"), Bank + Inland * 64., 1.8 * Scale, 2., .55);
@@ -122,7 +97,7 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
                     bOpen |= FMath::Abs(Y - Cm * Ford.y) < Cm * Ford.half_width + 670.;
                 if (bOpen)
                     continue;
-                const FVector2D Bank(GranicusBank(Y, Side, bSurveyRiver), Y);
+                const FVector2D Bank(RegimentSceneryKit::StreamBank(Y, Side, bSurveyRiver), Y);
                 if (R.FRand() < (Side > 0. ? .72f : .28f))
                 {
                     const double Scale = R.FRandRange(.84f, 1.67f);
@@ -273,7 +248,7 @@ void DressHorizon(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, FReg
                 const double Radius = R.FRandRange(340.f, 1340.f);
                 const FVector2D P = Grove + FVector2D(Radius, 0.).GetRotated(Bearing + I * 137.5);
                 const double Scale = R.FRandRange(.85f, 1.61f);
-                PlantPair(Layout, P, Height, Bearing + 82. * I, Scale);
+                RegimentSceneryKit::PlantPair(Layout, P, Height, Bearing + 82. * I, Scale);
                 const FVector2D Bush = P + FVector2D(520., 0.).GetRotated(R.FRandRange(-180.f, 180.f));
                 Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Bush, Height(Bush) - 13.),
                     Bearing + I * 36., FVector(Scale * 1.45));
