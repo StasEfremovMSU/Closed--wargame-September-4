@@ -182,27 +182,58 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
         }
         }
     }
+    for (const auto& Arch : Fort.RiverCrossings)
+        Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWalkBridge"), FVector(100. * Arch.Center, Arch.BaseCm),
+            90., {Arch.Span / Kit::Cell, Arch.Depth / Kit::ArchDepth, Arch.HeightScale()});
 }
 
 void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortress& Fort,
     FRegimentFieldScenery::FHeight Height)
 {
     FRandomStream Random(5814);
+    const auto ClearOfPortals = [](const FVector2D& At)
+    {
+        return At.X < 3380. || At.X > 5660. || FMath::Abs(At.Y - 2000.) > 465.;
+    };
+    for (int32 Index = 4; Index < Fort.River.Num() - 3; Index += 5)
+    {
+        const auto& Section = Fort.River[Index];
+        const FVector2D Flow = Fort.RiverDirection(Index);
+        const FVector2D Right(-Flow.Y, Flow.X);
+        if (Section.Center.Y < -52. || Section.Center.X > 79. ||
+            (Section.Center.X < 23. && FMath::Abs(Section.Center.Y) < 4.7))
+            continue;
+        const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Flow.Y, Flow.X));
+        for (const double Bank : {Section.RightBank, -Section.LeftBank})
+        {
+            const FVector2D Stone = 100. * (Section.Center + .82 * Bank * Right);
+            const FVector2D Crown = 100. * (Section.Center + 1.05 * Bank * Right);
+            if (!ClearOfPortals(Stone))
+                continue;
+            const FName Rock = Index % 2 == 0 ? TEXT("CliffLedge") : TEXT("CliffCorner");
+            Layout.PlaceDecoration(Rock, FVector(Stone, Height(Stone) - 165.), Yaw + Random.FRandRange(-12.f, 12.f),
+                {.62, .39, .53});
+            Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Crown, Height(Crown) - 12.),
+                Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.64f, 1.0f)));
+        }
+    }
     for (const auto& Ravine : Fort.Ravines)
     {
         const float AxisYaw = Ravine.bAlongX ? 0.f : 90.f;
-        const bool bLowerMoat = &Ravine == &Fort.Ravines[2];
+        const bool bLowerMoat = &Ravine == &Fort.Ravines[1];
         for (float Along = Ravine.Sections[0].Along + 2.7f; Along < Ravine.Sections.Last().Along - 1.6f;
              Along += Random.FRandRange(3.9f, 5.2f))
         {
             const auto Section = Ravine.Profile(Along);
-            if (Section.Depth < 1.7f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 4.7f) ||
-                (bLowerMoat && FMath::Abs(Along - Fort.LowerGate.Y) < 4.0f))
+            if (Section.Depth < 1.7f || (bLowerMoat && FMath::Abs(Along - Fort.LowerGate.Y) < 4.0f))
                 continue;
             const auto At = [&](float Fraction)
             {
                 return 100. * FVector2D(Ravine.Point(Along, FMath::Lerp(Section.NearCrest, Section.FarCrest, Fraction)));
             };
+            const FVector2D Talus = At(Random.FRandRange(.39f, .65f));
+            if (!ClearOfPortals(Talus) || Fort.RiverHeightCm(Talus) < -100.)
+                continue;
             for (float Fraction : {.15f, .86f})
             {
                 const FVector2D P = At(Fraction);
@@ -212,7 +243,6 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
                     {Random.FRandRange(.59f, .92f), Random.FRandRange(.61f, .89f),
                         Section.Depth * (bCorner ? .183f : .224f)});
             }
-            const FVector2D Talus = At(Random.FRandRange(.39f, .65f));
             Layout.PlaceDecoration(TEXT("FieldBoulder"), FVector(Talus, Height(Talus) - 16.),
                 Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(1.0f, 2.4f)));
             const FVector2D Soil = At(Random.FRandRange(.12f, .20f));
@@ -222,10 +252,10 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
     }
 
     // Broadleaf stands sit on the toes outside the approach and below the outer rampart.
-    for (const FVector2D P : {FVector2D(1670., -1710.), FVector2D(1560., -1130.),
-            FVector2D(1540., 710.), FVector2D(1670., 1360.), FVector2D(1980., 1830.),
-            FVector2D(2390., -1340.), FVector2D(2830., -1090.), FVector2D(3500., -1160.),
-            FVector2D(4150., -1350.), FVector2D(4660., -1080.), FVector2D(5210., -1310.)})
+    for (const FVector2D P : {FVector2D(1030., -1710.), FVector2D(2240., -1340.),
+            FVector2D(935., 835.), FVector2D(1180., 1425.), FVector2D(1950., 2265.),
+            FVector2D(2830., -1090.), FVector2D(3500., -1160.), FVector2D(4150., -1350.),
+            FVector2D(4660., -1080.), FVector2D(5210., -1310.), FVector2D(6610., 3240.)})
     {
         const double Scale = Random.FRandRange(.76f, 1.0f);
         Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Height(P) - 27.),
@@ -237,12 +267,14 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
         const auto& Ravine = Fort.Ravines[Index % Fort.Ravines.Num()];
         const float Along = Random.FRandRange(Ravine.Sections[0].Along, Ravine.Sections.Last().Along);
         const auto Section = Ravine.Profile(Along);
-        if (Section.Depth < .5f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 2.75f) ||
-            (&Ravine == &Fort.Ravines[2] && FMath::Abs(Along - Fort.LowerGate.Y) < 2.75f))
+        if (Section.Depth < .5f ||
+            (&Ravine == &Fort.Ravines[1] && FMath::Abs(Along - Fort.LowerGate.Y) < 2.75f))
             continue;
         const float Across = Index % 3 == 0 ? Section.FarCrest + Random.FRandRange(.17f, .67f) :
             Section.NearCrest - Random.FRandRange(.12f, .75f);
         const FVector2D P = 100. * FVector2D(Ravine.Point(Along, Across));
+        if (!ClearOfPortals(P) || Fort.RiverHeightCm(P) < -100.)
+            continue;
         Layout.PlaceDecoration(TEXT("MeadowTuft"), FVector(P, Height(P) - 3.),
             Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.67f, 1.1f)));
     }

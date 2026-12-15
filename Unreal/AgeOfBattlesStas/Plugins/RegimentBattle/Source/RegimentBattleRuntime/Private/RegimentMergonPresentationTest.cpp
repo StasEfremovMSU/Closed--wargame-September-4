@@ -195,10 +195,11 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         TestTrue(TEXT("The wooden bridge projects west from the entry along Y=0"),
             Covers(WoodenBridge, 13., 0.) && !Covers(WoodenBridge, 14., 5.));
         const auto Arches = MeshFootprints(*Owner, TEXT("FortWalkBridge"));
+        const auto UpperArches = Arches.FilterByPredicate(
+            [](const FBox& Bounds) { return Bounds.Min.Z > 1120. && Bounds.Min.Z < 1220.; });
         TestTrue(TEXT("Both internal arches remain above the high court"),
-            Arches.Num() == 2 && !Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
-            Covers(Arches, 45.5, 13.5) && Algo::AllOf(Arches,
-                [](const FBox& Bounds) { return Bounds.Min.Z > 1120. && Bounds.Min.Z < 1220.; }));
+            UpperArches.Num() == 2 && !Covers(Arches, 22., 0.) && Covers(UpperArches, 40., 5.25) &&
+            Covers(UpperArches, 45.5, 13.5));
         const auto Gates = TInlineComponentArray<USkeletalMeshComponent*>(Owner);
         const auto* WestGate = Gates.FindByPredicate([](const USkeletalMeshComponent* Component)
         {
@@ -290,11 +291,13 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             TestTrue(FString::Printf(TEXT("A low stock river arch straddles the channel at X=%.2f"), At.X),
                 Arches.ContainsByPredicate([&](const FBox& Bounds)
                 {
-                    return Bounds.IsInsideOrOnXY(FVector(100. * At, 0.)) &&
+                    return FMath::IsNearlyEqual(Bounds.GetCenter().X, 100. * At.X, 35.) &&
+                        Bounds.IsInsideOrOnXY(FVector(100. * At, 0.)) &&
                         FMath::IsNearlyEqual(Bounds.GetCenter().Y, 100. * At.Y, 45.) &&
                         Bounds.Min.Z < -540. && Bounds.Max.Z > 80.;
                 }));
         }
+        bool bHitMasonry = false;
         for (auto* Surface : Masonry)
         {
             const auto* Material = Surface->GetMaterial(0);
@@ -303,6 +306,10 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
             {
                 const UE::Geometry::FDynamicMeshAABBTree3 Tree(&Mesh, true);
+                double ControlDistance = 0.;
+                int32 ControlFace = INDEX_NONE;
+                bHitMasonry |= Tree.FindNearestHitTriangle(FRay3d({3630., 2000., 350.}, FVector::ForwardVector),
+                    ControlDistance, ControlFace) && ControlDistance < 300.;
                 for (const double Y : {1965., 2000., 2035.})
                 {
                     for (const double Z : {-500., -250.})
@@ -317,6 +324,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                 }
             });
         }
+        TestTrue(TEXT("The river-passage rays probe the stone curtain below its upper wall"), bHitMasonry);
         const auto Moat = RenderedGroundHeight(*Owner, {34.85, 26.5});
         TestTrue(TEXT("A separate deep moat surrounds the lower gatework"), Moat && *Moat < -400.);
         const auto GateFoot = RenderedGroundHeight(*Owner, {17.40, 2.67});

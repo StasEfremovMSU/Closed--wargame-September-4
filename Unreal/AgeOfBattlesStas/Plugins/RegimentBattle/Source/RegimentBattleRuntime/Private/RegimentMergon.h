@@ -2,6 +2,7 @@
 
 #include "RegimentMissionPreset.h"
 #include "Containers/ArrayView.h"
+#include "Containers/Map.h"
 
 #include <vector>
 
@@ -53,6 +54,7 @@ struct FMergonFortModule
     float Length = 5.f;
     float Yaw = 0.f;
     double BaseCm = 0.;
+    int32 RiverCrossing = INDEX_NONE;
 };
 
 struct FMergonWallSection
@@ -80,6 +82,31 @@ struct FMergonRavine
 };
 
 enum class EMergonFortGround : int32 { Meadow, Turf, Scree, Limestone, Shale, Count };
+
+struct FMergonRiverSection
+{
+    FVector2D Center;
+    // Bank widths on either side of the downstream axis, in metres.
+    double RightBank;
+    double LeftBank;
+    double BedWidth;
+    double Depth;
+};
+
+struct FMergonRiverCrossing
+{
+    FVector2D Center;
+    double Span;
+    double Depth;
+    double BaseCm;
+    double TopCm;
+
+    // FortWalkBridge measures 5 × 1.7 m, with 4.8 m to the deck and 5.48 m to the crown.
+    double HeightScale() const { return (TopCm - BaseCm) / 548.; }
+    double StoneJoinCm() const { return BaseCm + 480. * HeightScale() - 6.; }
+    double FirstY() const { return Center.Y - .5 * Span; }
+    double LastY() const { return Center.Y + .5 * Span; }
+};
 
 struct FMergonTerraceBand
 {
@@ -119,6 +146,11 @@ struct FMergonFortress
 
     TArray<FMergonFortModule> Modules;
     TArray<FMergonRavine> Ravines;
+    TArray<FMergonRiverSection> River;
+    TArray<FMergonRiverCrossing> RiverCrossings;
+    int32 StairRiverCrossing = INDEX_NONE;
+    FBox2D RiverBounds{ForceInit};
+    TMap<FIntPoint, TArray<int32>> RiverReachIndex;
     TArray<FMergonTerraceBand> Paving;
     FVector2f WestGate = FVector2f::ZeroVector;
     FVector2f WestGatehouse = FVector2f::ZeroVector;
@@ -126,6 +158,9 @@ struct FMergonFortress
     FBox2f Bounds{ForceInit};
 
     double GroundHeightCm(FVector2D At) const;
+    void SetRiverCourse(TConstArrayView<FMergonRiverSection> Stations);
+    FVector2D RiverDirection(int32 Section) const;
+    double RiverHeightCm(FVector2D At, FVector2D* Direction = nullptr) const;
     double WalkingHeightCm(FVector2D At) const;
     TArray<FMergonWallSection, TInlineAllocator<4>> WallSections(const FMergonFortModule& Wall) const;
     UE::Geometry::FDynamicMesh3 BuildGround(FVector2D HalfExtent) const;

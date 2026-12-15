@@ -2171,7 +2171,7 @@ TArray<double> ExteriorAxis(double Half, TArray<double> EdgeSamples, TConstArray
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
     bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
-    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None)
+    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None, const FMergonFortress* Fort = nullptr)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -2268,6 +2268,18 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         WaterXSamples = RiverX;
         WaterYSamples = RiverY;
     }
+    if (Fort)
+    {
+        // Add cross sections outside the playable boundary. Keep the existing
+        // edge samples intact so the soil and water meet without a seam.
+        constexpr double Pitch = 110.;
+        for (double X = HalfExtent.X + Pitch; X < Fort->RiverBounds.Max.X + Pitch; X += Pitch)
+            InnerX.Add(X);
+        for (double Y = -HalfExtent.Y - Pitch; Y > Fort->RiverBounds.Min.Y - Pitch; Y -= Pitch)
+            InnerY.Add(Y);
+        for (double Y = HalfExtent.Y + Pitch; Y < Fort->RiverBounds.Max.Y + Pitch; Y += Pitch)
+            InnerY.Add(Y);
+    }
     const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX), WaterXSamples);
     if (bThermopylae)
         for (const double Offset : {450., 900., 2100., 3150., 5700., 6900., 10200., 12900., 18100., 22300., 37000.})
@@ -2315,7 +2327,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Distance = ExteriorDistance(Point);
         const FVector2D PlayablePoint(FMath::Clamp(Point.X, -HalfExtent.X, HalfExtent.X),
             FMath::Clamp(Point.Y, -HalfExtent.Y, HalfExtent.Y));
-        const double EdgeHeight = Rim.FindRef(PlayablePoint);
+        const double EdgeHeight = Fort && Distance > 0. && Fort->RiverHeightCm(PlayablePoint) < 0. ?
+            0. : Rim.FindRef(PlayablePoint);
         if (Terrain == T::Narva && IsWater(Point))
             return 0.0;
         if (Terrain == T::Cannae && Point.Y <= -HalfExtent.Y - 235.0 && Point.Y >= -HalfExtent.Y - 1765.0)
@@ -2329,6 +2342,11 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const double Relief = Undulation * (bDry ? 5800.0 : 8400.0);
         const double OrdinaryHeight = EdgeHeight * (1.0 - FMath::SmoothStep(0., 4200., Distance)) +
             (Relief - 240.0) * FMath::SmoothStep(1200., 40000., Distance);
+        if (Fort)
+        {
+            const double Bed = Fort->RiverHeightCm(Point);
+            return Bed < 0. ? FMath::Min(OrdinaryHeight, Bed) : OrdinaryHeight;
+        }
         if (bSinena)
         {
             const double Shoulder = FMath::Abs(Point.X) - ChannelHalfWidth;
@@ -2597,7 +2615,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
         const auto IsSceneryWater = [&](const FVector2D& Point)
         {
-            return IsWater(Point) || (bPairedSinena && SinenaShoreHeight(Point, HalfExtent) <= SinenaWaterZ + 36.);
+            return IsWater(Point) || (Fort && Fort->RiverHeightCm(Point) < -100.) ||
+                (bPairedSinena && SinenaShoreHeight(Point, HalfExtent) <= SinenaWaterZ + 36.);
         };
         if (!bSaltFlat)
             Result.Scenery.Horizon(Terrain, HalfExtent, RenderedHeight, IsSceneryWater);
@@ -4632,14 +4651,36 @@ struct FRegimentMarchBoard::FScene
                         Paint.Ground = Material;
                     }
                 }
+                const auto AddWater = [&](UE::Geometry::FDynamicMesh3 Mesh, bool bExterior)
+                {
+                    if (Mesh.TriangleCount() == 0)
+                        return;
+                    constexpr B WetMaterials[] = {B::DeepWater, B::DeepWater, B::DeepWater};
+                    AddSurface(*Root, Terrain, MoveTemp(Mesh), WetMaterials, bExterior);
+                    auto* Water = Colors[int32(B::DeepWater)].Get();
+                    auto* Surface = Terrain.Surfaces.Last().Get();
+                    if (!Water || !Surface)
+                        return;
+                    const FLinearColor Directions[] = {{.7071f, .7071f, 0.f}, {1.f, 0.f, 0.f}};
+                    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Directions); ++Index)
+                    {
+                        auto* Downstream = UMaterialInstanceDynamic::Create(Water->Parent, Actor);
+                        Downstream->CopyParameterOverrides(Water);
+                        Downstream->SetVectorParameterValue(TEXT("FlowDirection"), Directions[Index]);
+                        Surface->SetMaterial(Index + 1, Downstream);
+                    }
+                };
                 if (bStockMap)
-                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
-                        true, false, false, true, RingSite), Paint);
+                {
+                    auto Exterior = MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
+                        true, false, false, true, RingSite, MergonFortress);
+                    AddWater(MergonFortress->BuildRiver(Exterior.Ground), true);
+                    SetExterior(*Root, MoveTemp(Exterior), Paint);
+                }
                 constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
                 static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
                 AddSurface(*Root, Terrain, MoveTemp(Ground), GroundMaterials, false, {}, Paint.Ground);
-                constexpr B WetMaterials[] = {B::DeepWater};
-                AddSurface(*Root, Terrain, MoveTemp(River), WetMaterials);
+                AddWater(MoveTemp(River), false);
                 constexpr B StoneMaterials[] = {B::WallStone};
                 auto* Paving = LoadObject<UMaterialInterface>(nullptr,
                     TEXT("/BattleScenery/Meshes/AntiqueFortress/Materials/M_FortPaving.M_FortPaving"));
