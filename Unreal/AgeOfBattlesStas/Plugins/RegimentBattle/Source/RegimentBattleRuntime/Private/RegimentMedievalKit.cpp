@@ -24,9 +24,260 @@ static void Outcrop(FRegimentFieldScenery& Layout, FHeight Height, FRandomStream
     }
 }
 
+namespace
+{
+using Feature = battle::TerrainFeature;
+
+bool IsLateMedieval(T Terrain)
+{
+    return Terrain == T::Crecy || Terrain == T::Grunwald || Terrain == T::Agincourt ||
+        Terrain == T::Patay || Terrain == T::Castillon || Terrain == T::Bosworth;
+}
+
+FBox2D Bounds(const battle::Obstacle& Area)
+{
+    return {{100. * Area.min_x, 100. * Area.min_y}, {100. * Area.max_x, 100. * Area.max_y}};
+}
+
+struct FRegionalPlanting
+{
+    FRegimentFieldScenery& Layout;
+    FHeight Height;
+    FRandomStream Random;
+    FVector2D Half;
+    std::span<const battle::Obstacle> Areas;
+    bool bExterior = false;
+
+    FVector2D Offset(FVector2D Spread)
+    {
+        return Spread * FVector2D(FMath::Sqrt(Random.FRand()), 0.).GetRotated(Random.FRandRange(-180.f, 180.f));
+    }
+
+    bool HasRoom(FVector2D P, double Radius) const
+    {
+        const double Edge = FMath::Max(FMath::Abs(P.X) - Half.X, FMath::Abs(P.Y) - Half.Y);
+        if (bExterior)
+            return Edge > Radius;
+        if (Edge >= -Radius)
+            return false;
+        for (const auto& Area : Areas)
+        {
+            double Setback = 0.;
+            switch (Area.feature)
+            {
+                case Feature::Road: Setback = 540.; break;
+                case Feature::River: Setback = 185.; break;
+                case Feature::RedoubtRamp: Setback = 880.; break;
+                case Feature::RedoubtBank:
+                case Feature::Barrier:
+                case Feature::Hedge: Setback = 110.; break;
+                default: continue;
+            }
+            if (Bounds(Area).ExpandBy(Radius + Setback).IsInside(P))
+                return false;
+        }
+        return true;
+    }
+
+    void Detail(FName Mesh, FVector2D P, double Scale, double Depth = 8., double Rise = 1.)
+    {
+        if (HasRoom(P, 135. * Scale))
+            Layout.PlaceDecoration(Mesh, FVector(P, Height(P) - Depth * Scale), Random.FRandRange(-180.f, 180.f),
+                {Scale, Scale, Rise * Scale});
+    }
+
+    void TreePair(FVector2D P, double Scale)
+    {
+        if (HasRoom(P, 480. * Scale))
+            RegimentSceneryKit::PlantPair(Layout, P, Height, Random.FRandRange(-180.f, 180.f), Scale);
+    }
+
+    void Patch(FName Mesh, FVector2D P, FVector2D Spread, int32 Count, float Size, double Rise = 1.)
+    {
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const FVector2D Plant = P + Offset(Spread);
+            Detail(Mesh, Plant, Size * Random.FRandRange(.59f, 1.24f), 8., Rise);
+        }
+    }
+};
+
+void WoodlandMargins(FRegionalPlanting& Planting, T Terrain, const FBox2D& Wood)
+{
+    const FVector2D Center = Wood.GetCenter();
+    const FVector2D Size = Wood.GetSize();
+    const double IntoField = Center.Y > 0. ? -1. : 1.;
+    const bool bWet = Terrain == T::Agincourt;
+    const int32 Sites = FMath::Clamp(FMath::RoundToInt(Size.X / 1470.), 3, 17);
+    for (int32 I = 0; I < Sites; ++I)
+    {
+        const double Along = (I + Planting.Random.FRandRange(.05f, .95f)) / Sites;
+        // Leave openings along the front of the existing canopy and layer smaller plants below it.
+        const double Depth = .30 + .16 * FMath::Sin(Along * 11. + Center.X / 5750.) +
+            Planting.Random.FRandRange(-.13f, .16f);
+        const FVector2D P(FMath::Lerp(Wood.Min.X, Wood.Max.X, .07 + .86 * Along),
+            Center.Y + IntoField * Size.Y * Depth);
+        if (FMath::Abs(P.Y) > .49 * Planting.Half.Y)
+            Planting.TreePair(P, Planting.Random.FRandRange(.92f, 1.53f));
+        Planting.Patch(TEXT("HazelShrub"), P + FVector2D(0., IntoField * 280.), {630., 490.}, 3, 1.33f);
+        Planting.Patch(bWet ? TEXT("Sedge") : TEXT("MeadowTuft"), P + FVector2D(0., IntoField * 480.),
+            {790., 600.}, 5, bWet ? 1.76f : 1.52f, bWet ? .67 : .75);
+    }
+}
+
+void FieldMargins(FRegionalPlanting& Planting, T Terrain, const FBox2D& Field)
+{
+    const bool bAlongX = Field.GetSize().X > Field.GetSize().Y;
+    const FVector2D Size = Field.GetSize();
+    const double Length = bAlongX ? Size.X : Size.Y;
+    const int32 Count = FMath::Clamp(FMath::RoundToInt(Length / 2310.), 3, 12);
+    for (int32 I = 0; I < Count; ++I)
+    {
+        const double Along = (I + Planting.Random.FRandRange(.18f, .83f)) / Count;
+        const double Offset = Planting.Random.FRandRange(-230.f, 420.f);
+        const FVector2D P = bAlongX
+            ? FVector2D(FMath::Lerp(Field.Min.X, Field.Max.X, Along), Field.Max.Y + Offset)
+            : FVector2D(Field.Max.X + Offset, FMath::Lerp(Field.Min.Y, Field.Max.Y, Along));
+        Planting.Patch(Terrain == T::Patay ? TEXT("DryThorn") : TEXT("MeadowTuft"), P,
+            {610., 415.}, 6, 1.28f, .68);
+    }
+}
+
+void CastillonBanks(FRegionalPlanting& Planting, const FBox2D& Bank, bool bChannel)
+{
+    const bool bAlongX = Bank.GetSize().X > Bank.GetSize().Y;
+    const double Start = bAlongX ? Bank.Min.X : Bank.Min.Y;
+    const double End = bAlongX ? Bank.Max.X : Bank.Max.Y;
+    for (double Along = Start + 940.; Along < End - 1070.; Along += Planting.Random.FRandRange(1200.f, 2660.f))
+    {
+        const double Inset = Planting.Random.FRandRange(510.f, 990.f);
+        // Use the landward bank of the old channel and the toe of the camp embankment.
+        const FVector2D P = bAlongX ? FVector2D(Along, Bank.Max.Y + Inset) : FVector2D(Bank.Max.X + Inset, Along);
+        const FVector2D Span = bAlongX ? FVector2D(770., 410.) : FVector2D(410., 770.);
+        Planting.Patch(TEXT("Sedge"), P, Span, bChannel ? 6 : 5, bChannel ? 2.45f : 1.86f, .83);
+        Planting.Patch(TEXT("RiverPebbles"), P, .64 * Span, 3, 2.1f, .59);
+        if (bChannel && Planting.Random.FRand() < .18f)
+            Planting.Detail(TEXT("BankWillow"), P + FVector2D(260., 240.), Planting.Random.FRandRange(1.34f, 2.03f));
+    }
+}
+
+void MarshIsland(FRegionalPlanting& Planting, T Terrain, const FBox2D& Wetland)
+{
+    const bool bRedemore = Terrain == T::Bosworth;
+    const FVector2D Spread = Wetland.GetSize() * FVector2D(.26, .30);
+    for (int32 I = 0; I < (bRedemore ? 7 : 5); ++I)
+    {
+        const FVector2D P = Wetland.GetCenter() + Planting.Offset(Spread);
+        Planting.Patch(TEXT("Sedge"), P, {770., 535.}, 12, bRedemore ? 2.46f : 1.88f, .77);
+        if (bRedemore && I < 3)
+            Planting.Detail(TEXT("BankWillow"), P, Planting.Random.FRandRange(1.25f, 2.05f), 10., .78);
+    }
+}
+
+void DressLateField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half,
+    std::span<const battle::Obstacle> Areas, FHeight Height)
+{
+    FRegionalPlanting Planting{Layout, Height, FRandomStream(41983 + int32(Terrain)), Half, Areas};
+    for (const auto& Area : Areas)
+    {
+        const FBox2D Box = Bounds(Area);
+        if (Area.feature == Feature::Forest)
+            WoodlandMargins(Planting, Terrain, Box);
+        else if (Area.feature == Feature::PloughedField)
+            FieldMargins(Planting, Terrain, Box);
+        else if (Area.feature == Feature::Marsh && (Terrain == T::Bosworth || Terrain == T::Castillon))
+            MarshIsland(Planting, Terrain, Box);
+        else if (Terrain == T::Castillon && (Area.feature == Feature::River || Area.feature == Feature::RedoubtBank))
+            CastillonBanks(Planting, Box, Area.feature == Feature::River);
+        else if (Terrain == T::Patay && Area.feature == Feature::Hedge)
+            Planting.Patch(TEXT("DryThorn"), Box.GetCenter() + FVector2D(340., -440.),
+                Box.GetSize() * .48 + FVector2D(560., 490.), 15, 1.45f, .64);
+    }
+
+    if (Terrain == T::Crecy)
+    {
+        // The eastern shoulder of the oblique chalk ridge. Separate lenses keep the crest traversable.
+        const FVector2D Spurs[] = {{.30, -.71}, {.43, -.56}, {.58, -.35}, {.58, -.03}, {.67, .37}, {.73, .57}};
+        for (const FVector2D Spur : Spurs)
+        {
+            const FVector2D P = Half * Spur;
+            if (Planting.HasRoom(P, 1510.))
+                Outcrop(Layout, Height, Planting.Random, P, Planting.Random.FRandRange(1.4f, 2.6f), 8);
+            Planting.Patch(TEXT("FieldFlints"), P, {1740., 910.}, 14, 2.52f, .65);
+            Planting.Patch(TEXT("DryThorn"), P, {1920., 1120.}, 8, 1.32f, .61);
+        }
+    }
+    else if (Terrain == T::Patay)
+    {
+        // Dry remnants at the shoulders of the swale, clear of the actual junction.
+        const FVector2D Knolls[] = {{-.26, -.49}, {-.28, -.24}, {-.23, -.13}, {-.29, .17}, {-.34, .39}, {-.26, .57}};
+        for (const FVector2D Knoll : Knolls)
+        {
+            const FVector2D P = Half * Knoll;
+            Planting.Patch(TEXT("ShaleChips"), P, {1380., 890.}, 12, 1.94f, .64);
+            Planting.Patch(TEXT("DryThorn"), P, {1610., 920.}, 9, 1.67f, .70);
+        }
+    }
+}
+
+void DressLateHorizon(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, FHeight Height)
+{
+    FRegionalPlanting Planting{Layout, Height, FRandomStream(14621 + int32(Terrain)), Half, {}, true};
+    TArray<FVector2D, TInlineAllocator<8>> Margins;
+    FName GroundCover = TEXT("MeadowTuft");
+    const bool bWoods = Terrain == T::Crecy || Terrain == T::Grunwald || Terrain == T::Agincourt;
+    switch (Terrain)
+    {
+        case T::Crecy:
+            Margins = {{-.61, -1.19}, {-.41, -1.37}, {.83, 1.19}, {.59, 1.34}};
+            GroundCover = TEXT("FieldFlints");
+            break;
+        case T::Grunwald:
+            Margins = {{-.78, -1.24}, {-.45, -1.16}, {-.22, -1.37}, {.18, 1.31}, {.48, 1.17}, {.71, 1.30}};
+            break;
+        case T::Agincourt:
+            Margins = {{-.75, -1.25}, {-.31, -1.16}, {.22, -1.20}, {.72, -1.29},
+                       {-.60, 1.23}, {-.16, 1.28}, {.33, 1.18}, {.70, 1.27}};
+            GroundCover = TEXT("Sedge");
+            break;
+        case T::Patay:
+            Margins = {{-.63, -1.21}, {.41, -1.17}, {-.49, 1.19}, {.55, 1.34}};
+            GroundCover = TEXT("DryThorn");
+            break;
+        case T::Castillon:
+            Margins = {{-.53, 1.18}, {-.32, 1.24}, {.11, 1.20}, {.55, 1.33}};
+            GroundCover = TEXT("Sedge");
+            break;
+        case T::Bosworth:
+            Margins = {{-.59, -1.24}, {-.25, -1.17}, {-.51, 1.22}, {.49, 1.29}};
+            break;
+        default: return;
+    }
+    for (const FVector2D Margin : Margins)
+    {
+        const FVector2D P = Half * Margin;
+        for (int32 I = 0; I < 6; ++I)
+        {
+            const FVector2D Site = P + Planting.Offset({3260., 1170.});
+            if (bWoods)
+                Planting.TreePair(Site, Planting.Random.FRandRange(.95f, 1.65f));
+            else if (I % 3 == 0)
+                Planting.Detail(Terrain == T::Castillon ? TEXT("BankWillow") : TEXT("HazelShrub"), Site, 1.68);
+            Planting.Patch(GroundCover, Site + FVector2D(0., Margin.Y > 0. ? -340. : 340.),
+                {740., 580.}, 4, 1.63f, .75);
+        }
+    }
+}
+}
+
 void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::span<const battle::Obstacle> Areas,
     FHeight Height, bool bSurveyRiver, bool bSurveyLake)
 {
+    if (IsLateMedieval(Terrain))
+    {
+        DressLateField(Layout, Terrain, Half, Areas, Height);
+        return;
+    }
     const bool bSteppe = Terrain == T::Kalka;
     const bool bDry = Terrain == T::Dorylaeum;
     if (!bSteppe && !bDry && Terrain != T::Peipus && Terrain != T::Hastings)
@@ -172,8 +423,13 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
         }
 }
 
-void DressHorizon(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, FHeight Height)
+void DressHorizon(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, FHeight Height, bool bAllowLateMedieval)
 {
+    if (bAllowLateMedieval && IsLateMedieval(Terrain))
+    {
+        DressLateHorizon(Layout, Terrain, Half, Height);
+        return;
+    }
     const bool bSnow = Terrain == T::Peipus;
     const bool bRock = Terrain == T::Dorylaeum || bSnow;
     if (!bRock && Terrain != T::Hastings && Terrain != T::Kalka)

@@ -1533,7 +1533,8 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         if (Terrain != T::Borodino && Low.X <= -HalfX + .1) Low.X -= BeyondField;
         if (High.X >= HalfX - .1 && (Terrain != T::Narva || bNarvaEastReach))
             High.X += BeyondField;
-        if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord) Low.Y -= BeyondField;
+        if (bExtendAcrossField && Low.Y <= -HalfY + .1 && !bFord && Terrain != T::Castillon)
+            Low.Y -= BeyondField;
         if (bExtendAcrossField && High.Y >= HalfY - .1)
         {
             if (Terrain == T::Austerlitz && bFord)
@@ -1627,11 +1628,12 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
 
     for (int32 Index = 0; Index < Regions.Num(); ++Index)
     {
-        const auto& Water = Regions[Index];
-        Ground.SetVectorParameterValue(FName(*FString::Printf(TEXT("StreamRegion%d"), Index)), Water);
+        FLinearColor Water = Regions[Index];
+        const FName RegionParameter(*FString::Printf(TEXT("StreamRegion%d"), Index));
         const FName BanksParameter(*FString::Printf(TEXT("StreamBanks%d"), Index));
         if (Index >= PlayableCount)
         {
+            Ground.SetVectorParameterValue(RegionParameter, Water);
             const auto& East = Exterior[Index - PlayableCount];
             const auto& West = Exterior[Index - PlayableCount + 1];
             Ground.SetVectorParameterValue(BanksParameter, FLinearColor(West.Banks.X, West.Banks.Y, East.Banks.X, East.Banks.Y));
@@ -1644,7 +1646,8 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         const auto AtJoin = [&](bool bDownstream)
         {
             const float End = bDownstream ? (bAlongX ? Water.B : Water.A) : (bAlongX ? Water.R : Water.G);
-            double LargestOverlap = 0.0;
+            // The Castillon channel has two surveyed reaches offset at their shared end.
+            double LargestOverlap = Terrain == T::Castillon && !bAlongX ? -.011 * HalfX : 0.;
             FVector2D Joined = Banks;
             for (int32 Next = 0; Next < PlayableCount; ++Next)
             {
@@ -1682,6 +1685,18 @@ bool ConfigureSurveyRiver(UMaterialInstanceDynamic& Ground, battle::MarchTerrain
         }
         else if (Terrain == T::Austerlitz && bFord && Water.A > HalfY)
             Exit = FVector2D(.5 * (Exit.X + Exit.Y));
+        if (Terrain == T::Castillon && !bAlongX)
+        {
+            // Narrow the inland end and widen only the shader's across-channel bounds at bends.
+            if (Water.A > .75 * HalfY && Water.A < HalfY && Exit.Equals(Banks, .1))
+            {
+                const double Tip = .5 * (Exit.X + Exit.Y);
+                Exit = {Tip - 24., Tip + 24.};
+            }
+            Water.R = float(FMath::Min(double(Water.R), FMath::Min(Entry.X, Exit.X)));
+            Water.B = float(FMath::Max(double(Water.B), FMath::Max(Entry.Y, Exit.Y)));
+        }
+        Ground.SetVectorParameterValue(RegionParameter, Water);
         Ground.SetVectorParameterValue(BanksParameter, FLinearColor(Entry.X, Entry.Y, Exit.X, Exit.Y));
     }
     Ground.SetVectorParameterValue(TEXT("StreamRegionInfo"),
@@ -2167,7 +2182,7 @@ void DressDaykanHighlands(FSurroundingLandscape& Landscape, FVector2D Half, FReg
 FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVector2D HalfExtent,
     const UE::Geometry::FDynamicMesh3* Core, std::span<const battle::Obstacle> Areas, bool bSurveyGround = false,
     bool bSurveyLake = false, bool bSurveyRiver = false, bool bFieldScenery = false,
-    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None)
+    ERegimentRingMapScenery RingSite = ERegimentRingMapScenery::None, bool bUnpaintedBattlefield = true)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -2635,7 +2650,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         if (RingSite == ERegimentRingMapScenery::None)
         {
             RegimentAncientKit::DressHorizon(Result.Scenery, Terrain, HalfExtent, RenderedHeight);
-            RegimentMedievalKit::DressHorizon(Result.Scenery, Terrain, HalfExtent, RenderedHeight);
+            RegimentMedievalKit::DressHorizon(Result.Scenery, Terrain, HalfExtent, RenderedHeight, bUnpaintedBattlefield);
         }
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Areas, [&](FVector2D Point) -> TOptional<double>
@@ -4689,7 +4704,8 @@ struct FRegimentMarchBoard::FScene
                 PlantMeadow(&Mesh);
                 if (bStockMap)
                     SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Mesh, Areas,
-                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite), Survey);
+                        Survey.Ground != nullptr, Survey.bSurveyLake, Survey.bSurveyRiver, true, RingSite,
+                        PaintedTerrain.IsEmpty()), Survey);
                 const B BaseGround = Choice == T::Cannae ? B::Plain : Choice == T::Palaepaphos ? B::DryGrass : B::Meadow;
                 const B GroundMaterials[] = {BaseGround,
                     B::Stubble, B::Dust, B::Harvest, BaseGround, B::DeepWater, B::Ford, B::Bank,
@@ -5479,6 +5495,39 @@ bool FRegimentSurveyGroundContinuityTest::RunTest(const FString&)
         }
     }
     World->DestroyWorld(false);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCastillonChannelTest, "RegimentBattle.Presentation.LateMedievalKit.CastillonChannel",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCastillonChannelTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    constexpr battle::MarchField Field{765, 510};
+    auto* Base = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Battle/Materials/Terrain/M_RegimentMappedGround.M_RegimentMappedGround"));
+    if (!TestNotNull(TEXT("Castillon uses the mapped ground material"), Base))
+        return false;
+    auto* Surface = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
+    const auto Areas = RegimentVisualTerrainAreas(T::Castillon, Field);
+    if (!TestTrue(TEXT("The surveyed channel is configured"), ConfigureSurveyRiver(*Surface, T::Castillon, Field, Areas)))
+        return false;
+
+    FLinearColor Upstream = FLinearColor::Black, Downstream = FLinearColor::Black, SouthReach = FLinearColor::Black;
+    if (!TestTrue(TEXT("The two reaches expose bank coordinates"),
+        Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamBanks2")), Upstream) &&
+        Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamBanks3")), Downstream)))
+        return false;
+    const double HalfX = Cm * Field.HalfWidth();
+    TestTrue(TEXT("The old channel shares a wetted cross section at the bend"),
+        FMath::IsNearlyEqual(double(Upstream.B), -.775 * HalfX, 1.) &&
+        FMath::IsNearlyEqual(double(Upstream.A), -.715 * HalfX, 1.) &&
+        FMath::IsNearlyEqual(Upstream.B, Downstream.R, 1.f) &&
+        FMath::IsNearlyEqual(Upstream.A, Downstream.G, 1.f));
+    TestTrue(TEXT("The southern cross reach stops at its authored bank"),
+        Surface->GetVectorParameterValue(FMaterialParameterInfo(TEXT("StreamRegion6")), SouthReach) &&
+        FMath::IsNearlyEqual(double(SouthReach.G), -Cm * Field.HalfHeight(), 1.));
     return !HasAnyErrors();
 }
 
