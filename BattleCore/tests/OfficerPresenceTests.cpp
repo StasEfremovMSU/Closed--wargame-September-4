@@ -459,6 +459,39 @@ TEST_CASE("combat.personal_contribution_matches_default_capture_and_clears_on_re
     CHECK(contribution.saved_regiments.empty());
 }
 
+TEST_CASE("combat.personal_contribution_excludes_rout_from_a_later_spell") {
+    auto scenario = PresenceScenario();
+    scenario.rules.automatic_magic = true;
+    scenario.regiments.front().formation.shape = FormationShape::OpenOrder;
+    scenario.regiments.back().pose.position.x = 5.f;
+    const UnitId mage{10};
+    scenario.officers.push_back({.id = {2}, .unit = mage, .magic_school = MagicSchool::Illusion});
+    for (auto &unit : std::span(scenario.units).first(FiguresPerRegiment))
+        unit.d20 = D20Profile{.magic_resistance = 0};
+    auto made = CreateWorld(scenario, 4);
+    REQUIRE(made);
+    auto &world = made.value;
+    world.regiments.front().ranged_losses = 4;
+    TakePost(world, 0.f);
+    const FlatNavigationService navigation;
+    PersonalContribution contribution;
+
+    auto no_spell = world;
+    REQUIRE(StepWithPersonalContribution(no_spell, {}, {}, navigation, contribution));
+    REQUIRE(contribution.saved_regiments == std::vector{OwnRegiment});
+    REQUIRE_FALSE(no_spell.regiments.front().panic);
+
+    world.magic_casts.push_back({.caster = mage, .target = OwnRegiment,
+        .spell = SpellKind::BookIllusionHomesickness, .due_tick = world.tick + 1, .automatic = true});
+    REQUIRE(StepWithPersonalContribution(world, {}, {}, navigation, contribution));
+    REQUIRE(world.regiments.front().panic);
+    REQUIRE(std::ranges::any_of(world.events, [&](const BattleEvent &event) {
+        return event.kind == EventKind::SpellResolved && event.source == mage &&
+            event.regiment == OwnRegiment && event.hit;
+    }));
+    CHECK(contribution.saved_regiments.empty());
+}
+
 TEST_CASE("combat.personal_contribution_keeps_the_actor_killed_after_a_control_switch") {
     auto world = PresenceWorld();
     TakePost(world, 0.f);

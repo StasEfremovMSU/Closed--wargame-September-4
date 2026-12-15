@@ -767,6 +767,12 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
         InterruptPersonalCombat(w, *unit);
     CompleteDeployments(w);
     UpdateMagicCircleFacing(w);
+    if (contribution) {
+        std::erase_if(contribution->saved_regiments, [&](RegimentId id) {
+            const auto *regiment = FindRegiment(w, id);
+            return !regiment || regiment->units.empty() || regiment->panic;
+        });
+    }
     mark(&StepProfile::commit_ms);
     return {Status::Ok, {w.tick, w.events}, {}};
 }
