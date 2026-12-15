@@ -13,6 +13,7 @@ struct FMissionRosterEntry;
 namespace battle { struct UnitSpec; }
 
 namespace battle { struct UnitState; struct World; }
+namespace RegimentVoiceOrders { struct FClip; }
 enum class ERegimentHistoricalFigure : uint8;
 
 class FRegimentPhalanxAudioContacts
@@ -39,7 +40,7 @@ enum class ERegimentSound : uint8
     PhalanxImpact, CasualtyVoice, MagicRingWind,
     SpellInvocation, SpellRelease, SpellResisted, SpellFire, SpellTornado,
     SiegeStoneImpact, SiegeWoodImpact, PhalanxRoll,
-    OrcDeath, MonsterGrowl, OrcShout, HumanShout, MagicSwirl, MarchDrum,
+    OrcDeath, MonsterGrowl, OrcShout, HumanShout, MagicSwirl, MarchDrum, OfficerCall,
     Count
 };
 
@@ -59,6 +60,8 @@ public:
     void Preload(UWorld& World);
     void Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
         bool bPersonal = false, bool bUseCooldown = true);
+    float PlayOfficerCall(UWorld& World, const FVector& Position, uint64 Source, uint64 Tick,
+        battle::OfficerOrderAction Action, bool bRelay, bool bAllowSpeech = true);
     void PlayMarchInstrument(UWorld& World, ERegimentSound Instrument, const FVector& Position,
         uint64 Source, uint64 Tick);
     void PlayMagicRingWind(UWorld& World, const FVector& Position, uint64 Caster, uint64 DueTick, float Phase);
@@ -92,7 +95,8 @@ private:
     };
 
     void PlayCue(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
-        bool bPersonal, bool bUseCooldown, float Phase, bool bCadence = false);
+        bool bPersonal, bool bUseCooldown, float Phase, bool bCadence = false,
+        const RegimentVoiceOrders::FClip* Speech = nullptr, float* Duration = nullptr);
     USoundAttenuation* GetAttenuation(UWorld& World, int32 Range);
     void UpdateLoop(UWorld& World, FLoop& Loop, float TargetGain, const FVector* Position = nullptr,
         int32 Range = 0, const TArray<int16>* Stream = nullptr);

@@ -52,6 +52,9 @@
 #include "RegimentBattleNotices.h"
 #include "RegimentFieldFeedback.h"
 #include "RegimentBattleAudio.h"
+#include "RegimentLocalVoice.h"
+#include "RegimentVoiceOrdersPresentation.h"
+#include "RegimentVoiceOrderSupport.h"
 #include "RegimentSmokePresentation.h"
 #include "RegimentMarchBoard.h"
 #include "RegimentMissionRuntime.h"
@@ -2569,6 +2572,33 @@ struct FRegimentBattleSession
     FRegimentBattleNotices Notices;
     FRegimentFieldFeedback Feedback;
     FRegimentBattleAudio Audio;
+    struct FVoiceOrderReadiness
+    {
+        battle::UnitId Officer;
+        battle::RegimentId Regiment;
+        battle::Tick NextRefresh;
+        battle::OfficerOrdersStatus View;
+    };
+    TOptional<FVoiceOrderReadiness> VoiceOrderReadiness;
+    struct FVoiceOrderReceipt
+    {
+        battle::EventId Event;
+        battle::UnitId Officer;
+        battle::RegimentId Regiment;
+        battle::OfficerOrderAction Action;
+        double ExpiresAt;
+        FText Rejection;
+        bool bRelayed = false;
+    };
+    TOptional<FVoiceOrderReceipt> VoiceOrderReceipt;
+    struct FVoiceOrderRelay
+    {
+        battle::BattleEvent Accepted;
+        battle::RegimentId OriginalJuniorRegiment;
+        double DueAt;
+        bool bAllowSpeech;
+    };
+    TArray<FVoiceOrderRelay, TInlineAllocator<4>> VoiceOrderRelays;
     struct FAudioMotion
     {
         FVector Position = FVector::ZeroVector;
@@ -7203,6 +7233,8 @@ bool ARegimentBattleField::StartBattle()
 {
     if (!RegimentAuth::CanPlay())
         return false;
+    if (!bSmokeRun && !(Mission && Mission->bSmoke) && GetWorld()->AllowAudioPlayback())
+        RegimentVoiceOrders::Prewarm();
     const bool bCampaign = Mission && Mission->TacticalScenario.has_value();
     auto Scenario = bCampaign ? *Mission->TacticalScenario : MakeBattle();
     const auto& Settings = RegimentOfficerSettings();
@@ -7798,6 +7830,8 @@ void ARegimentBattleField::ToggleBattlePause()
         ClearPreparedMagic();
         Session->Playback.SetPaused(!IsBattlePaused());
         Session->Audio.SetPaused(IsBattlePaused());
+        if (IsBattlePaused())
+            Session->VoiceOrderRelays.Reset();
         Session->UpdateMagicRingFeedback(*GetWorld());
         if (auto* Kick = Session->ArtilleryKick.Get())
             Kick->ResetKick();
@@ -8369,6 +8403,7 @@ void ARegimentBattleField::OpenOfficerPicker(uint64 FocusNode)
     }
     Session->Playback.SetOfficerSelection(true);
     Session->Audio.SetPaused(true);
+    Session->VoiceOrderRelays.Reset();
     Session->UpdateMagicRingFeedback(*GetWorld());
     ClearOfficerDirectInput();
     SetOfficerMouseCapture(false);
@@ -8406,6 +8441,7 @@ void ARegimentBattleField::PossessOfficer(uint64 NodeId)
 
 void ARegimentBattleField::OnOfficerPossessionQueued()
 {
+    Session->VoiceOrderRelays.Reset();
     if (Mission)
         Mission->StopMapFlyover();
     CloseOfficerPicker();
@@ -9816,6 +9852,214 @@ void ARegimentBattleField::ToggleOfficerCommands()
     SetOfficerMouseCapture(CanDirectControlOfficer());
 }
 
+FText ARegimentBattleField::VoiceOrderInputBlocker() const
+{
+    if (!Session || !Session->Simulation.controlled || Session->IsOpening() ||
+        Session->Simulation.outcome != battle::BattleOutcome::Running || Session->IsScriptedPerf() ||
+        bSmokeRun || (Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
+        return LOCTEXT("VoiceOrderInactive", "Нужен действующий офицер");
+    if (IsBattlePaused() || IsChoosingOfficer())
+        return LOCTEXT("VoiceOrderPaused", "Бой на паузе");
+    if (PreparedSpell || Session->PlotOrder || Session->Ladder || OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed ||
+        (FSlateApplication::IsInitialized() && (FSlateApplication::Get().AnyMenusVisible() ||
+            FSlateApplication::Get().GetActiveModalWindow())))
+        return LOCTEXT("VoiceOrderInputBusy", "Закройте меню или завершите действие");
+    return FText::GetEmpty();
+}
+
+void ARegimentBattleField::UpdateVoiceOrderReadiness()
+{
+    if (!OfficerCommandsOpen())
+    {
+        Session->VoiceOrderReadiness.Reset();
+        return;
+    }
+    auto& Cached = Session->VoiceOrderReadiness;
+    const auto& World = Session->Simulation;
+    const battle::RegimentId Recipient{SelectedOfficerRegiment};
+    const auto* Regiment = battle::FindRegiment(World, Recipient);
+    const auto Active = Regiment && Regiment->officer_order.active_until > World.tick
+        ? Regiment->officer_order.action : battle::OfficerOrderAction::None;
+    if (Cached && Cached->Officer == World.controlled && Cached->Regiment == Recipient &&
+        Cached->NextRefresh > World.tick && Cached->View.active == Active)
+        return;
+    auto View = battle::InspectOfficerOrders(World, World.controlled, Recipient, *Session->Navigation);
+    battle::Tick NextRefresh = World.tick + 4;
+    for (const auto& Entry : View.actions)
+        if (Entry.ready_tick > World.tick)
+            NextRefresh = FMath::Min(NextRefresh, Entry.ready_tick);
+    Cached.Emplace(FRegimentBattleSession::FVoiceOrderReadiness{World.controlled, Recipient, NextRefresh, MoveTemp(View)});
+}
+
+FRegimentVoiceOrderRow ARegimentBattleField::GetVoiceOrderRow(battle::OfficerOrderAction Action) const
+{
+    using namespace RegimentVoiceOrders;
+    using S = battle::OfficerOrderStatus;
+    if (!Session || !battle::IsOfficerOrderAction(Action))
+        return {};
+    const auto& World = Session->Simulation;
+    const battle::RegimentId Recipient{SelectedOfficerRegiment};
+    const auto& Cached = Session->VoiceOrderReadiness;
+    if (!Cached || Cached->Regiment != Recipient || Cached->Officer != World.controlled)
+        return {LOCTEXT("VoiceOrderChecking", "Проверяем")};
+    const size_t Index = size_t(Action) - 1;
+    const auto& Available = Cached->View.actions[Index];
+    if (const auto* Regiment = battle::FindRegiment(World, Recipient);
+        Regiment && Cached->View.signal.status != battle::LocalSignalStatus::EnemyRegiment &&
+        Cached->View.signal.status != battle::LocalSignalStatus::NoOfficer)
+    {
+        const auto& Timing = Regiment->officer_order;
+        if (Timing.action == Action && Timing.active_until > World.tick)
+        {
+            const auto Time = Seconds(World.tick, Timing.active_until);
+            if (Action == battle::OfficerOrderAction::Volley && Cached->View.volley_tick > World.tick)
+                return {FText::Format(LOCTEXT("VoiceOrderVolleyTimer", "Залп через {0}"),
+                    Seconds(World.tick, Cached->View.volley_tick)), false, true};
+            return {FText::Format(LOCTEXT("VoiceOrderActive", "Действует {0}"), Time), false, true};
+        }
+        if (Timing.ready_ticks[Index] > World.tick && Available.status != S::OutOfRange &&
+            Available.status != S::OutsideCommand)
+            return {FText::Format(LOCTEXT("VoiceOrderCooldown", "Снова через {0}"), Seconds(World.tick, Timing.ready_ticks[Index]))};
+    }
+    if (const auto Blocker = VoiceOrderInputBlocker(); !Blocker.IsEmpty())
+        return {Blocker};
+    return {Reason(Available.status), Available.status == S::Ready};
+}
+
+FText ARegimentBattleField::GetVoiceOrderRange() const
+{
+    if (!Session || !Session->VoiceOrderReadiness || Session->VoiceOrderReadiness->Regiment.value != SelectedOfficerRegiment ||
+        Session->VoiceOrderReadiness->Officer != Session->Simulation.controlled)
+        return FText::GetEmpty();
+    const auto& Signal = Session->VoiceOrderReadiness->View.signal;
+    return Signal.receiver && Signal.range_m > 0.f ? FText::Format(LOCTEXT("VoiceOrderRange", "Голос · {0} / {1} м"),
+        FText::AsNumber(FMath::RoundToInt(Signal.distance_m)), FText::AsNumber(FMath::RoundToInt(Signal.range_m))) : FText::GetEmpty();
+}
+
+void ARegimentBattleField::IssueVoiceOrder(battle::OfficerOrderAction Action)
+{
+    if (!battle::IsOfficerOrderAction(Action) || !VoiceOrderInputBlocker().IsEmpty())
+        return;
+    const auto& World = Session->Simulation;
+    const battle::RegimentId Recipient{SelectedOfficerRegiment};
+    for (const auto& Entry : Session->VisibleCommands())
+        if (ChangesControlledUnit(Entry) ||
+            (Entry.command.kind == battle::CommandKind::OfficerOrder && Entry.command.regiment == Recipient))
+            return;
+    const auto View = battle::InspectOfficerOrders(World, World.controlled, Recipient, *Session->Navigation);
+    const auto& Available = View.actions[size_t(Action) - 1];
+    if (Available.status != battle::OfficerOrderStatus::Ready)
+    {
+        Session->VoiceOrderReceipt.Emplace(FRegimentBattleSession::FVoiceOrderReceipt{
+            {}, World.controlled, Recipient, Action, FPlatformTime::Seconds() + 3., RegimentVoiceOrders::Reason(Available.status)});
+        return;
+    }
+    battle::Command Command;
+    Command.kind = battle::CommandKind::OfficerOrder;
+    Command.unit = World.controlled;
+    Command.regiment = Recipient;
+    Command.officer_order = Action;
+    Session->QueueCommand(Command);
+}
+
+FText ARegimentBattleField::GetVoiceOrderCue() const
+{
+    using namespace RegimentVoiceOrders;
+    if (!Session || IsChoosingOfficer() || PreparedSpell || Session->PlotOrder ||
+        OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed || (Mission && Mission->IsBattleReportOpen()))
+        return FText::GetEmpty();
+    const auto& World = Session->Simulation;
+    if (!World.controlled || World.outcome != battle::BattleOutcome::Running)
+        return FText::GetEmpty();
+    const auto& Receipt = Session->VoiceOrderReceipt;
+    const bool bRecent = Receipt && Receipt->Officer == World.controlled && FPlatformTime::Seconds() < Receipt->ExpiresAt;
+    const battle::RegimentId Selected{SelectedOfficerRegiment};
+    const auto* Regiment = battle::FindRegiment(World, bRecent ? Receipt->Regiment : Selected);
+    const auto Name = Regiment ? RegimentName(*Regiment) : LOCTEXT("VoiceOrderNoSelectedName", "Без полка");
+    if (bRecent && !Receipt->Rejection.IsEmpty())
+        return FText::Format(LOCTEXT("VoiceOrderRejectedCue", "{0} · {1}"), Phrase(Receipt->Action), Receipt->Rejection);
+    auto Detail = bRecent && Receipt->bRelayed ? LOCTEXT("VoiceOrderRelayed", "Младший командир повторил")
+        : LOCTEXT("VoiceOrderAccepted", "Приказ принят");
+    const auto* Timing = Regiment ? &Regiment->officer_order : nullptr;
+    const bool bActive = Timing && Timing->issuer == World.controlled && Timing->active_until > World.tick &&
+        (!bRecent || Timing->action == Receipt->Action);
+    if (!bRecent && !bActive)
+        return FText::GetEmpty();
+    if (bActive)
+    {
+        const auto Left = Seconds(World.tick, Timing->active_until);
+        Detail = bRecent && Receipt->bRelayed
+            ? FText::Format(LOCTEXT("VoiceOrderRelayedTimer", "Младший командир повторил · {0}"), Left)
+            : FText::Format(LOCTEXT("VoiceOrderActive", "Действует {0}"), Left);
+    }
+    return FText::Format(LOCTEXT("VoiceOrderCue", "{0} · {1}\n{2}"), Phrase(bActive ? Timing->action : Receipt->Action), Detail, Name);
+}
+
+void ARegimentBattleField::ObserveVoiceOrder(const battle::BattleEvent& Event)
+{
+    const auto& World = Session->Simulation;
+    if (Event.source != World.controlled || !battle::IsOfficerOrderAction(Event.officer_order))
+        return;
+    const double Now = FPlatformTime::Seconds();
+    if (Event.kind == battle::EventKind::CommandRejected)
+    {
+        Session->VoiceOrderReceipt.Emplace(FRegimentBattleSession::FVoiceOrderReceipt{
+            Event.id, Event.source, Event.regiment, Event.officer_order, Now + 3., RegimentVoiceOrders::Rejection(Event.reason)});
+        return;
+    }
+    if (!RegimentVoiceOrders::IsVoiceAcceptance(Event))
+        return;
+    Session->VoiceOrderReceipt.Emplace(FRegimentBattleSession::FVoiceOrderReceipt{
+        Event.id, Event.source, Event.regiment, Event.officer_order, Now + 3., FText::GetEmpty()});
+    if (bSmokeRun || (Mission && Mission->bSmoke))
+        return;
+    const auto* Issuer = battle::FindUnit(World, Event.source);
+    if (!Issuer || !Issuer->alive)
+        return;
+    const auto* Clip = RegimentVoiceOrders::FindClip(Event.officer_order);
+    const FVector Mouth = Session->WorldLocation(Issuer->pose.position, GetBattleOrigin()) +
+        FVector(0., 0., Issuer->troop == battle::UnitTroop::Mounted ? 205. : 146.);
+    const double Started = Session->Audio.PlayOfficerCall(*GetWorld(), Mouth, Event.source.value, Event.tick,
+        Event.officer_order, false, Clip != nullptr);
+    const double Duration = Started > 0. ? Started : Clip ? double(Clip->Samples.Num()) / Clip->SampleRate : .28;
+    if (const auto* Junior = battle::FindUnit(World, Event.target); Junior && Junior->alive && Session->VoiceOrderRelays.Num() < 4)
+        Session->VoiceOrderRelays.Add({Event, Junior->regiment, Now + Duration + .22, Clip != nullptr});
+}
+
+void ARegimentBattleField::UpdateVoiceOrderRelays()
+{
+    if (Session->VoiceOrderRelays.IsEmpty())
+        return;
+    const auto& World = Session->Simulation;
+    if (IsBattlePaused() || World.outcome != battle::BattleOutcome::Running)
+    {
+        Session->VoiceOrderRelays.Reset();
+        return;
+    }
+    const double Now = FPlatformTime::Seconds();
+    Session->VoiceOrderRelays.RemoveAll([&](const FRegimentBattleSession::FVoiceOrderRelay& Relay)
+    {
+        if (Relay.Accepted.source != World.controlled)
+            return true;
+        if (Now < Relay.DueAt)
+            return false;
+        if (Now <= Relay.DueAt + .75)
+            if (const auto* Speaker = RegimentVoiceOrders::RelaySpeaker(World, Relay.Accepted, Relay.OriginalJuniorRegiment))
+            {
+                const FVector Mouth = Session->WorldLocation(Speaker->pose.position, GetBattleOrigin()) +
+                    FVector(0., 0., Speaker->troop == battle::UnitTroop::Mounted ? 205. : 146.);
+                Session->Audio.PlayOfficerCall(*GetWorld(), Mouth, Speaker->id.value, World.tick,
+                    Relay.Accepted.officer_order, true, Relay.bAllowSpeech);
+                if (auto& Receipt = Session->VoiceOrderReceipt; Receipt && Receipt->Event == Relay.Accepted.id)
+                {
+                    Receipt->bRelayed = true;
+                    Receipt->ExpiresAt = Now + 2.5;
+                }
+            }
+        return true;
+    });
+}
+
 void ARegimentBattleField::ToggleOfficerView()
 {
     if (!OfficerHudState.bActive || OfficerHudState.bPlanning || PreparedSpell)
@@ -10761,6 +11005,17 @@ void ARegimentBattleField::ProcessOfficerInput()
         Controller->IsInputKeyDown(EKeys::RightControl);
     const bool bOrdersOpen = OfficerCommandsOpen() || Controller->WasInputKeyJustPressed(EKeys::Tab);
     const auto& World = Session->Simulation;
+    const bool bLeftAlt = Controller->IsInputKeyDown(EKeys::LeftAlt);
+    battle::OfficerOrderAction VoiceShortcut{};
+    if (bLeftAlt && World.controlled && !bControlHeld)
+    {
+        for (int32 Digit = 1; Digit <= int32(battle::OfficerOrderCount); ++Digit)
+            if (Controller->WasInputKeyJustPressed(OfficerDigitKeys()[Digit]))
+            {
+                VoiceShortcut = RegimentVoiceOrders::VoiceDigit(Digit, bLeftAlt, bool(World.controlled), bControlHeld);
+                break;
+            }
+    }
     const auto* Pilot = World.controlled ? battle::FindUnit(World, World.controlled) : nullptr;
     const auto* PilotRegiment = Pilot && Pilot->regiment ? battle::FindRegiment(World, Pilot->regiment) : nullptr;
     const bool bFlightPilot = Pilot && Pilot->alive && (Pilot->time_skiff || (PilotRegiment && PilotRegiment->flight_capable));
@@ -10780,7 +11035,7 @@ void ARegimentBattleField::ProcessOfficerInput()
         bControlPressed, bControlHeld, bControlReleased, bDigit);
     for (const auto& Key : OfficerDigitKeys())
     {
-        if (!Controller->WasInputKeyJustPressed(Key))
+        if (!Controller->WasInputKeyJustPressed(Key) || battle::IsOfficerOrderAction(VoiceShortcut))
             continue;
         const auto Press = Session->PressOfficerHotkey(Key, bControlHeld, bOrdersOpen, Bindings);
         switch (Press.Action)
@@ -10889,6 +11144,15 @@ void ARegimentBattleField::ProcessOfficerInput()
         ToggleOfficerCommands();
         return;
     }
+    if (battle::IsOfficerOrderAction(VoiceShortcut))
+    {
+        if (!Controller->WasInputKeyJustPressed(EKeys::Escape))
+        {
+            IssueVoiceOrder(VoiceShortcut);
+            return;
+        }
+        // Escape must still cancel map targeting or pause the battle.
+    }
     using InputAction = ERegimentOfficerInputAction;
     if (OfficerHudState.bMage)
     {
@@ -10983,7 +11247,8 @@ void ARegimentBattleField::ProcessOfficerInput()
 
     for (const auto& Key : Keys)
     {
-        if (!Controller->WasInputKeyJustPressed(Key.Key))
+        if (!Controller->WasInputKeyJustPressed(Key.Key) ||
+            (battle::IsOfficerOrderAction(VoiceShortcut) && Key.Key == OfficerDigitKeys()[int32(VoiceShortcut)]))
             continue;
         bool bPersonalKey = false;
         if (bDirectAtStart)
@@ -12649,6 +12914,11 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->bLoggedGroupPolicyOverride = LogGroupPolicyOverride(Simulation, Session->GroupPolicy->FeatureSchema());
         for (const auto& Event : Simulation.events)
         {
+            if (battle::IsOfficerOrderAction(Event.officer_order))
+            {
+                ObserveVoiceOrder(Event);
+                continue;
+            }
             if (Event.kind == battle::EventKind::SpellResolved &&
                 (battle::CanDirectSpellCaster(Simulation, Event.source) ||
                  (Event.source == Session->PendingMagicResultCaster && Event.tick <= Session->PendingMagicResultDeadline)))
@@ -12929,6 +13199,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Mission ? Mission->GetPreset().Terrain : battle::MarchTerrain::OpenField,
             Mission ? Mission->GetPreset().Field : battle::MarchField{});
     const bool bSimulationFrame = PresentedTick.GetValue() != Session->GetDisplayTick();
+    UpdateVoiceOrderRelays();
     bool bCameraFrame = false;
     if (!bSimulationFrame && !bSmokeRun && !(Mission && Mission->bSmoke) && !Session->bPerfFullDetail &&
         FPlatformTime::Seconds() - Session->LastPresentationTime >= .08)
@@ -12941,6 +13212,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     }
     if ((bSimulationFrame || bCameraFrame || bOfficerPresentationDirty || bFallenModeChanged) && !PresentFrame())
         return;
+    UpdateVoiceOrderReadiness();
     Session->VisualFrame.Present(Session->VisualAlpha());
     Session->PresentOfficerMotion(Session->VisualAlpha());
     if (bTickOverviewCamera && !IsChoosingOfficer() && !OfficerHudState.bActive && !Mission->IsBattleReportOpen())

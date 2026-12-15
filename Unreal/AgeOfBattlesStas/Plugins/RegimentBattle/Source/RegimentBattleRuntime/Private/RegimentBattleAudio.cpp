@@ -1,4 +1,5 @@
 #include "RegimentBattleAudio.h"
+#include "RegimentLocalVoice.h"
 
 #include "AudioDefines.h"
 #include "AudioDevice.h"
@@ -149,6 +150,7 @@ constexpr FCue Cues[] = {
     {TEXT("human_shout"), EBus::Combat, .27f, 90, 1, 1100., Field, {}, ESignalTone::None, TEXT("HumanShout")},
     {TEXT("magic_swirl"), EBus::Combat, .35f, 85, 2, 1250., Field, {}, ESignalTone::None, TEXT("Swirl")},
     {TEXT("march_drum"), EBus::Commands, .47f, 90, 2, 1700., Field, {}, ESignalTone::None, TEXT("Drum")},
+    {TEXT("officer_call"), EBus::Commands, .85f, 0, 3, 0., Field, {TEXT("Signals/Drum_Hit_01")}},
 };
 static_assert(UE_ARRAY_COUNT(Cues) == int32(ERegimentSound::Count));
 
@@ -411,16 +413,17 @@ TArray<int16> GeneratePhalanxRoll(uint32 Seed)
     return Data;
 }
 
-USoundWaveProcedural* CreateProceduralWave(UWorld& World, const TArray<int16>& Data, const TCHAR* Name = nullptr)
+USoundWaveProcedural* CreateProceduralWave(UWorld& World, const TArray<int16>& Data,
+    const TCHAR* Name = nullptr, int32 SampleRate = SignalSampleRate)
 {
     if (Data.IsEmpty())
         return nullptr;
     const FName WaveName = Name
         ? MakeUniqueObjectName(&World, USoundWaveProcedural::StaticClass(), FName(Name)) : NAME_None;
     auto* Wave = NewObject<USoundWaveProcedural>(&World, WaveName);
-    Wave->SetSampleRate(SignalSampleRate);
+    Wave->SetSampleRate(SampleRate);
     Wave->NumChannels = 1;
-    Wave->Duration = float(Data.Num()) / SignalSampleRate;
+    Wave->Duration = float(Data.Num()) / SampleRate;
     Wave->bLooping = false;
     Wave->QueueAudio(reinterpret_cast<const uint8*>(Data.GetData()), Data.Num() * int32(sizeof(int16)));
     return Wave;
@@ -616,6 +619,7 @@ void FRegimentBattleAudio::Preload(UWorld& World)
         return;
 
     bLoaded = true;
+    RegimentVoiceOrders::Prewarm();
     Voices.Reserve(MaximumVoices);
     GetFieldRecordings(TEXT("River"));
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Cues); ++Index)
@@ -664,6 +668,19 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
     PlayCue(World, Sound, Position, Source, Tick, bPersonal, bUseCooldown, 0.f);
 }
 
+float FRegimentBattleAudio::PlayOfficerCall(UWorld& World, const FVector& Position, uint64 Source, uint64 Tick,
+    battle::OfficerOrderAction Action, bool bRelay, bool bAllowSpeech)
+{
+    const auto* Speech = bAllowSpeech ? RegimentVoiceOrders::FindClip(Action) : nullptr;
+    float Duration = 0.f;
+    PlayCue(World, ERegimentSound::OfficerCall, Position, Source, Tick, !bRelay, false, 0.f, false, Speech, &Duration);
+    if (ShouldProbe())
+        UE_LOG(LogTemp, Display, TEXT("RegimentVoice order=%d relay=%d tick=%llu source=%llu xyz=(%.0f,%.0f,%.0f) rate=%d playing=%d"),
+            int32(Action), int32(bRelay), static_cast<unsigned long long>(Tick), static_cast<unsigned long long>(Source),
+            Position.X, Position.Y, Position.Z, Speech ? Speech->SampleRate : 0, int32(Duration > 0.f));
+    return Duration;
+}
+
 void FRegimentBattleAudio::PlayMarchInstrument(UWorld& World, ERegimentSound Instrument, const FVector& Position,
     uint64 Source, uint64 Tick)
 {
@@ -692,7 +709,8 @@ void FRegimentBattleAudio::StopMagicRingWind()
 }
 
 void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source,
-    uint64 Tick, bool bPersonal, bool bUseCooldown, float Phase, bool bCadence)
+    uint64 Tick, bool bPersonal, bool bUseCooldown, float Phase, bool bCadence,
+    const RegimentVoiceOrders::FClip* Speech, float* Duration)
 {
     if (bPaused || !CanPlay(World))
         return;
@@ -724,7 +742,7 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     const auto Recordings = GetFieldRecordings(Cue.RecordingCategory);
     const int32 BaseCount = Variants.Num() + int32(bGenerated);
     const int32 VariantCount = BaseCount + Recordings.Num();
-    if (VariantCount == 0)
+    if (!Speech && VariantCount == 0)
         return;
 
     Voices.RemoveAll([](const FVoice& Voice) { return !Voice.Component.IsValid() || !Voice.Component->IsPlaying(); });
@@ -801,11 +819,13 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     {
         return Recording.Name == LastRecording;
     });
-    const int32 Variant = SelectCueVariant(Choice, VariantCount, Previous ? Previous->Variant : INDEX_NONE,
+    const int32 Variant = Speech ? INDEX_NONE : SelectCueVariant(Choice, VariantCount, Previous ? Previous->Variant : INDEX_NONE,
         LastRecordingIndex == INDEX_NONE ? INDEX_NONE : BaseCount + LastRecordingIndex);
     const auto* Recording = Variant >= BaseCount ? &Recordings[Variant - BaseCount] : nullptr;
     USoundWave* Wave;
-    if (Recording)
+    if (Speech)
+        Wave = CreateProceduralWave(World, Speech->Samples, TEXT("RegimentOfficerVoice"), Speech->SampleRate);
+    else if (Recording)
         Wave = CreateProceduralWave(World, Recording->Samples, Recording->Name);
     else if (bRingWind)
         Wave = CreateProceduralWave(World, GenerateRingWind(Phase));
@@ -822,14 +842,17 @@ void FRegimentBattleAudio::PlayCue(UWorld& World, ERegimentSound Sound, const FV
     if (!Wave)
         return;
     const float Pitch = Cue.Bus == EBus::Commands || bRingWind ? 1.f : .97f + float((Choice >> 8) % 7) * .01f;
-    const float Gain = Cue.Gain * (bCadence ? .48f : bPersonal ? 1.08f : 1.f);
+    const float Gain = (Sound == ERegimentSound::OfficerCall && !Speech ? .33f : Cue.Gain) *
+        (bCadence ? .48f : bPersonal ? 1.08f : 1.f);
     auto* Audio = UGameplayStatics::SpawnSoundAtLocation(&World, Wave, Position, FRotator::ZeroRotator,
         Gain * BusGain, Pitch, 0.f, GetAttenuation(World, Cue.Range));
     if (!Audio)
         return;
 
-    if (bGenerated || Recording)
+    if (bGenerated || Recording || Speech)
         Audio->StopDelayed(Wave->Duration / Pitch + .10f);
+    if (Duration)
+        *Duration = Wave->Duration / Pitch;
     History.Add(Source, {Tick, Variant});
     if (Recording)
         LastFieldRecording.Add(Cue.RecordingCategory, Recording->Name);

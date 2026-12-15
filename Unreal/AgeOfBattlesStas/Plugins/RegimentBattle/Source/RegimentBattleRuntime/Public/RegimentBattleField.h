@@ -24,6 +24,14 @@ struct FRegimentBattleSession;
 struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
+namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; }
+
+struct FRegimentVoiceOrderRow
+{
+    FText Status;
+    bool bReady = false;
+    bool bActive = false;
+};
 
 enum class ERegimentBattleStatus : uint8
 {
@@ -477,6 +485,10 @@ public:
     const FRegimentDecisionHudEntry* GetPendingOfficerPreview() const;
     bool OfficerCommandsOpen() const { return OfficerInput.bCommandsOpen; }
     void ToggleOfficerCommands();
+    void IssueVoiceOrder(battle::OfficerOrderAction Action);
+    FRegimentVoiceOrderRow GetVoiceOrderRow(battle::OfficerOrderAction Action) const;
+    FText GetVoiceOrderCue() const;
+    FText GetVoiceOrderRange() const;
     void ToggleOfficerView();
     static FKey OfficerSpellShortcut(int32 SpellIndex);
     void CastOfficerSpell(int32 SpellIndex);
@@ -571,6 +583,10 @@ private:
     void UpdatePreparedMagic();
     void ClearPreparedMagic();
     void ProcessOfficerInput();
+    FText VoiceOrderInputBlocker() const;
+    void UpdateVoiceOrderReadiness();
+    void ObserveVoiceOrder(const battle::BattleEvent& Event);
+    void UpdateVoiceOrderRelays();
     void CancelOfficerTarget();
     void OnOfficerPossessionQueued();
     void ShowOfficerNotice(FText Notice);

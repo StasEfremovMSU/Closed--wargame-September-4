@@ -8,6 +8,7 @@
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "RegimentLocalVoice.h"
 #include "Widgets/SWindow.h"
 
 #if WITH_EDITOR
@@ -72,6 +73,7 @@ class FRegimentBattleRuntimeModule : public FDefaultModuleImpl
 
     void ShutdownModule() override
     {
+        RegimentVoiceOrders::Shutdown();
         if (BackgroundLimitTick.IsValid())
         {
             FTSTicker::RemoveTicker(BackgroundLimitTick);

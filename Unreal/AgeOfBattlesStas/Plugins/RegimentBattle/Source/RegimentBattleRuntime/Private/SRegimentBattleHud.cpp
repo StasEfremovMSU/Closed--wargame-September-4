@@ -12,6 +12,7 @@
 #include "RegimentBattlePlayback.h"
 #include "RegimentOfficerSettings.h"
 #include "RegimentOfficerOrders.h"
+#include "RegimentVoiceOrdersPresentation.h"
 #include "SRegimentOfficerPicker.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
@@ -1120,6 +1121,89 @@ bool IsArmyOfficer(TWeakObjectPtr<ARegimentBattleField> Field)
     return OfficerState(Field).CommandTier == 3;
 }
 
+TSharedRef<SWidget> MakeVoiceOrderCue(TWeakObjectPtr<ARegimentBattleField> Field, bool bInSheet)
+{
+    return SNew(SBorder).BorderImage(bInSheet ? &OfficerSection : &OfficerPanel).Padding(FMargin(7, 4))
+        .Visibility_Lambda([Field, bInSheet]
+        {
+            const auto* Battle = Field.Get();
+            return Battle && Battle->OfficerCommandsOpen() == bInSheet && !Battle->GetVoiceOrderCue().IsEmpty()
+                ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+        })
+        [
+            SNew(STextBlock)
+            .Text_Lambda([Field] { return Field.IsValid() ? Field->GetVoiceOrderCue() : FText::GetEmpty(); })
+            .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+            .AutoWrapText(true)
+        ];
+}
+
+TSharedRef<SWidget> MakeVoiceOrderPanel(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    auto Rows = SNew(SVerticalBox);
+    Rows->AddSlot().AutoHeight().Padding(2, 0, 2, 3)
+    [
+        SNew(SHorizontalBox)
+        + SHorizontalBox::Slot().FillWidth(1.f)
+        [
+            SNew(STextBlock).Text(LOCTEXT("VoiceOrderHeading", "Голосовые приказы"))
+            .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+        ]
+        + SHorizontalBox::Slot().AutoWidth()
+        [
+            SNew(STextBlock)
+            .Text_Lambda([Field] { return Field.IsValid() ? Field->GetVoiceOrderRange() : FText::GetEmpty(); })
+            .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+        ]
+    ];
+    for (int32 Digit = 1; Digit <= int32(battle::OfficerOrderCount); ++Digit)
+    {
+        const auto Action = battle::OfficerOrderAction(Digit);
+        const auto Read = [Field, Action] { return Field.IsValid() ? Field->GetVoiceOrderRow(Action) : FRegimentVoiceOrderRow{}; };
+        Rows->AddSlot().AutoHeight().Padding(0, 0, 0, 2)
+        [
+            SNew(SButton).ButtonStyle(&ControlStyle()).IsFocusable(false)
+            .ContentPadding(FMargin(5, 2))
+            .ButtonColorAndOpacity_Lambda([Read] { return FSlateColor(Read().bActive ? OfficerSelectedTint : OfficerControlTint); })
+            .ToolTipText_Lambda([Read, Action]
+            {
+                return FText::Format(LOCTEXT("VoiceOrderTooltip", "{0}\n{1}"), RegimentVoiceOrders::Effect(Action), Read().Status);
+            })
+            .OnClicked_Lambda([Field, Action]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->IssueVoiceOrder(Action);
+                return FReply::Handled();
+            })
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+                [
+                    SNew(STextBlock).Text(FText::Format(LOCTEXT("VoiceOrderKey", "Alt+{0}"), FText::AsNumber(Digit)))
+                    .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                ]
+                + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 4, 0)
+                [
+                    SNew(STextBlock).Text(RegimentVoiceOrders::Phrase(Action))
+                    .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                ]
+                + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+                [
+                    SNew(STextBlock).Text_Lambda([Read] { return Read().Status; })
+                    .ColorAndOpacity_Lambda([Read]() -> FSlateColor
+                    {
+                        const auto Row = Read();
+                        return Row.bActive ? Brass : Row.bReady ? Blue : Muted;
+                    })
+                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                ]
+            ]
+        ];
+    }
+    return SNew(SBorder).BorderImage(&OfficerSection).Padding(FMargin(5, 4))[Rows];
+}
+
 TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField> Field, bool bArmy)
 {
     using O = ERegimentPlayerOrder;
@@ -1489,105 +1573,113 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
                     ]
                 ]
-                + SVerticalBox::Slot().AutoHeight()
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
                 [
-                    MakeOfficerPresenceSummary(Field, true)
+                    MakeVoiceOrderPanel(Field)
                 ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 3)
                 [
-                    SNew(STextBlock)
-                    .Visibility_Lambda([Field]
-                    {
-                        const auto& State = OfficerState(Field);
-                        return State.CommandTier >= 2 && !State.CommandScope.IsEmpty()
-                            ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
-                    })
-                    .Text_Lambda([Field] { return OfficerState(Field).CommandScope; })
-                    .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
-                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-                [
-                    SNew(SBox)
-                    .Visibility_Lambda([CanShowOrder]
-                    {
-                        return CanShowOrder(O::GeneralMainAttack)
-                            ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
-                    })
-                    [MainAttack]
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-                [
-                    SNew(SBorder).BorderImage(&OfficerSection).Padding(FMargin(8, 5))
-                    .Visibility_Lambda([Field]
-                    {
-                        return OfficerState(Field).StaffOrderStatus.IsEmpty()
-                            ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
-                    })
-                    [MakeStaffOrderReceipt(Field, true)]
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-                [
-                    SNew(STextBlock)
-                    .Visibility_Lambda([Field]
-                    {
-                        return OfficerState(Field).SignalStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
-                    })
-                    .Text_Lambda([Field]
-                    {
-                        const auto& State = OfficerState(Field);
-                        const auto& Detail = State.SignalWarning.IsEmpty() ? State.SignalSupport : State.SignalWarning;
-                        return Detail.IsEmpty() ? State.SignalStatus :
-                            FText::Format(LOCTEXT("SignalWithSupport", "{0}\n{1}"), State.SignalStatus, Detail);
-                    })
-                    .ToolTipText_Lambda([Field]
-                    {
-                        const auto& Support = OfficerState(Field).SignalSupport;
-                        return Support.IsEmpty() ? LOCTEXT("CommandSignalBrief", "Приказ слышен ближайшему бойцу в радиусе сигнала.")
-                            : Support;
-                    })
-                    .AutoWrapText(true)
-                    .ColorAndOpacity_Lambda([Field]() -> FSlateColor
-                    {
-                        return OfficerState(Field).SignalWarning.IsEmpty() ? Brass : Orange;
-                    })
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 7)
-                [
-                    SNew(STextBlock)
-                    .Visibility_Lambda([Field]
-                    {
-                        const auto& Order = OfficerState(Field).Order;
-                        return Order.Delivery == ERegimentOrderDelivery::None && Order.Follow != ERegimentFollowStatus::Off
-                            ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
-                    })
-                    .Text_Lambda([Field]
-                    {
-                        const auto& State = OfficerState(Field);
-                        const auto Activity = State.Order.Activity.IsEmpty()
-                            ? LOCTEXT("OfficerNoOrder", "Ожидает приказа") : State.Order.Activity;
-                        return State.Formation.IsEmpty() ? Activity
-                            : FText::Format(LOCTEXT("OfficerActivityAndFormation", "{0} · {1}"), State.Formation, Activity);
-                    })
-                    .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
-                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-                [
-                    MakeOfficerOrderFeedback(Field, true)
-                ]
-                + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
-                [
-                    SNew(SSeparator).Thickness(1.f).ColorAndOpacity(OfficerEdge)
+                    MakeVoiceOrderCue(Field, true)
                 ]
                 + SVerticalBox::Slot().FillHeight(1.f)
                 [
-                    SNew(SBox).HeightOverride(305.f)
+                    SNew(SBox).MaxDesiredHeight(305.f)
                     [
                         SNew(SScrollBox).AllowOverscroll(EAllowOverscroll::No)
                         .ScrollBarThickness(FVector2D(5, 5))
                         .ConsumeMouseWheel(EConsumeMouseWheel::Always)
+                        + SScrollBox::Slot().Padding(0, 0, 4, 0)
+                        [
+                            MakeOfficerPresenceSummary(Field, true)
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 6)
+                        [
+                            SNew(STextBlock)
+                            .Visibility_Lambda([Field]
+                            {
+                                const auto& State = OfficerState(Field);
+                                return State.CommandTier >= 2 && !State.CommandScope.IsEmpty()
+                                    ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                            })
+                            .Text_Lambda([Field] { return OfficerState(Field).CommandScope; })
+                            .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                            .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 6)
+                        [
+                            SNew(SBox)
+                            .Visibility_Lambda([CanShowOrder]
+                            {
+                                return CanShowOrder(O::GeneralMainAttack)
+                                    ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
+                            })
+                            [MainAttack]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 6)
+                        [
+                            SNew(SBorder).BorderImage(&OfficerSection).Padding(FMargin(8, 5))
+                            .Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).StaffOrderStatus.IsEmpty()
+                                    ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+                            })
+                            [MakeStaffOrderReceipt(Field, true)]
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 7)
+                        [
+                            SNew(STextBlock)
+                            .Visibility_Lambda([Field]
+                            {
+                                return OfficerState(Field).SignalStatus.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
+                            })
+                            .Text_Lambda([Field]
+                            {
+                                const auto& State = OfficerState(Field);
+                                const auto& Detail = State.SignalWarning.IsEmpty() ? State.SignalSupport : State.SignalWarning;
+                                return Detail.IsEmpty() ? State.SignalStatus :
+                                    FText::Format(LOCTEXT("SignalWithSupport", "{0}\n{1}"), State.SignalStatus, Detail);
+                            })
+                            .ToolTipText_Lambda([Field]
+                            {
+                                const auto& Support = OfficerState(Field).SignalSupport;
+                                return Support.IsEmpty() ? LOCTEXT("CommandSignalBrief", "Приказ слышен ближайшему бойцу в радиусе сигнала.")
+                                    : Support;
+                            })
+                            .AutoWrapText(true)
+                            .ColorAndOpacity_Lambda([Field]() -> FSlateColor
+                            {
+                                return OfficerState(Field).SignalWarning.IsEmpty() ? Brass : Orange;
+                            })
+                            .Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 7)
+                        [
+                            SNew(STextBlock)
+                            .Visibility_Lambda([Field]
+                            {
+                                const auto& Order = OfficerState(Field).Order;
+                                return Order.Delivery == ERegimentOrderDelivery::None && Order.Follow != ERegimentFollowStatus::Off
+                                    ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                            })
+                            .Text_Lambda([Field]
+                            {
+                                const auto& State = OfficerState(Field);
+                                const auto Activity = State.Order.Activity.IsEmpty()
+                                    ? LOCTEXT("OfficerNoOrder", "Ожидает приказа") : State.Order.Activity;
+                                return State.Formation.IsEmpty() ? Activity
+                                    : FText::Format(LOCTEXT("OfficerActivityAndFormation", "{0} · {1}"), State.Formation, Activity);
+                            })
+                            .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                            .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 6)
+                        [
+                            MakeOfficerOrderFeedback(Field, true)
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 6)
+                        [
+                            SNew(SSeparator).Thickness(1.f).ColorAndOpacity(OfficerEdge)
+                        ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
                         [
                             SNew(SBox)
@@ -4270,7 +4362,12 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                 [
                     SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
                     + SOverlay::Slot()[MakePossessionEntry(Field)]
-                    + SOverlay::Slot()[MakeOfficerCommandHint(Field)]
+                    + SOverlay::Slot()
+                    [
+                        SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
+                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[MakeOfficerCommandHint(Field)]
+                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 3, 0, 0)[MakeVoiceOrderCue(Field, false)]
+                    ]
                 ]
             ]
         ]

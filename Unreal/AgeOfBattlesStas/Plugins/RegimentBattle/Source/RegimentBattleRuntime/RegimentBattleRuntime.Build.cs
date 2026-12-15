@@ -12,6 +12,6 @@ public class RegimentBattleRuntime : ModuleRules
         if (Target.bBuildEditor)
             PrivateDependencyModuleNames.Add("ToolMenus");
         if (Target.Platform == UnrealTargetPlatform.Win64)
-            PublicSystemLibraries.AddRange(new[] { "Advapi32.lib", "Winhttp.lib" });
+            PublicSystemLibraries.AddRange(new[] { "Advapi32.lib", "Winhttp.lib", "WindowsApp.lib" });
     }
 }
