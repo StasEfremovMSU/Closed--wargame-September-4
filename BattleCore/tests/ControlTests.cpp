@@ -281,6 +281,22 @@ TEST_CASE("control.airborne_dragon_keeps_moving_under_outward_steering_at_field_
         start = {-16.f, 10.f, 0.f};
         outward = {-5.6f, 5.6f, 0.f};
     }
+    SUBCASE("southeast corner with a small inward residual") {
+        start = {19.7f, -13.7f, 0.f};
+        outward = {8.f, .02f, 0.f};
+    }
+    SUBCASE("northwest corner with a small inward residual") {
+        start = {-19.7f, 13.7f, 0.f};
+        outward = {-8.f, -.02f, 0.f};
+    }
+    SUBCASE("southeast corner with a small outward residual") {
+        start = {19.7f, -13.7f, 0.f};
+        outward = {8.f, -.02f, 0.f};
+    }
+    SUBCASE("northwest corner with a small outward residual") {
+        start = {-19.7f, 13.7f, 0.f};
+        outward = {-8.f, .02f, 0.f};
+    }
     scenario.regiments[0].pose.position = scenario.units[0].pose.position = start;
 
     auto created = CreateWorld(scenario, 42);
@@ -325,7 +341,7 @@ TEST_CASE("control.airborne_dragon_keeps_moving_under_outward_steering_at_field_
     CHECK(stayed_in_field);
     CHECK(longest_step <= .401f);
     CHECK(shortest_window > 1.f);
-    CHECK(unit.desired_velocity == outward);
+    CHECK(Distance(unit.desired_velocity, outward) < .001f);
     CHECK(unit.pose.yaw == doctest::Approx(aim));
 
     const Vec3 before = unit.pose.position;
@@ -384,6 +400,46 @@ TEST_CASE("control.airborne_dragon_keeps_usable_input_components_at_field_limits
     submit({.kind = CommandKind::MoveControlledUnit, .velocity = input});
     CHECK(unit.pose.position.x == doctest::Approx(from.x + .05f * expected_velocity.x));
     CHECK(unit.pose.position.y == doctest::Approx(from.y + .05f * expected_velocity.y));
+}
+
+TEST_CASE("control.near_head_on_airborne_dragon_has_consistent_bank_at_either_edge") {
+    const auto displacement = [](float edge_sign, float lateral) {
+        auto scenario = test::Duel();
+        scenario.field_bounds = TerrainFieldBounds{20.f, 14.f};
+        auto &spec = scenario.regiments[0];
+        spec.flight_capable = true;
+        spec.autonomous_single_figure = true;
+        auto &unit = scenario.units[0];
+        unit.dragon_body_wound_limit = 4;
+        unit.speed = 10.f;
+        const auto footprint = Footprint(spec.formation, 1);
+        const auto inset = TerrainFieldInset(*scenario.field_bounds, 0.f,
+                                            footprint.depth_m * .5f, footprint.width_m * .5f);
+        spec.pose.position = unit.pose.position = {edge_sign * inset.x, 0.f, 0.f};
+
+        auto created = CreateWorld(scenario, 42);
+        REQUIRE(created);
+        auto &world = created.value;
+        const UnitId dragon{1};
+        REQUIRE(AcquireControl(world, dragon) == Status::Ok);
+        auto *controlled = FindUnit(world, dragon);
+        controlled->pose.position.z = FlightHeight(FlightAltitude::High);
+        const Vec3 from = controlled->pose.position;
+        REQUIRE(ApplyControlCommand(world, {.kind = CommandKind::MoveControlledUnit, .unit = dragon,
+            .velocity = {edge_sign * 8.f, edge_sign * lateral, 0.f}}) == Status::Ok);
+        AdvanceControlled(world, .05f, nullptr);
+        return controlled->pose.position - from;
+    };
+
+    for (const float edge_sign : {1.f, -1.f}) {
+        const Vec3 almost_head_on = displacement(edge_sign, -.078f);
+        const Vec3 opposite = displacement(edge_sign, .082f);
+        const Vec3 slightly_more_lateral = displacement(edge_sign, -.082f);
+        CHECK(Length(almost_head_on) > .3f);
+        CHECK(Length(slightly_more_lateral) > .3f);
+        CHECK(Distance(almost_head_on, slightly_more_lateral) < .1f);
+        CHECK(Distance(opposite, slightly_more_lateral) < .1f);
+    }
 }
 
 TEST_CASE("control.monster_melee_dragon_sweeps_close_enemies_before_using_breath") {

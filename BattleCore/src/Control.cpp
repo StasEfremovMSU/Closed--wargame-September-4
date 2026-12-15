@@ -817,12 +817,14 @@ Vec3 GlideAlongFieldEdge(Vec3 from, Vec3 requested, Vec3 inset) {
 
     // Let the field clamp handle ordinary diagonal movement along a face.
     // At a corner only the components aimed out of the field need assistance.
-    const float lateral = Dot(step, along);
+    constexpr float deliberate_lateral_ratio = .15f;
+    const float lateral = Dot(step, along) / distance;
+    const float lateral_input = std::clamp((std::abs(lateral) - deliberate_lateral_ratio) /
+                                          deliberate_lateral_ratio, 0.f, 1.f);
     const float station = Dot(from, along);
     const float lateral_gap = half_length - std::copysign(1.f, lateral) * station;
-    if (station * lateral < 0.f && half_length - std::abs(station) <= .15f * half_width)
+    if (lateral_input > 0.f && station * lateral < 0.f && half_length - std::abs(station) <= .15f * half_width)
         return requested;
-    const float lateral_input = std::min(1.f, std::abs(lateral) / (.15f * distance));
     const float open_side = std::clamp((lateral_gap - 3.f * half_width) / blend_width, 0.f, 1.f);
     const float edge_blend = std::clamp((2.f * half_width + blend_width - gap) / blend_width, 0.f, 1.f);
     const float blend = edge_blend * (1.f - lateral_input * open_side);
@@ -836,10 +838,12 @@ Vec3 GlideAlongFieldEdge(Vec3 from, Vec3 requested, Vec3 inset) {
     const Vec3 radial{from.x - center.x, from.y - center.y, 0.f};
     const float radius = Length(radial);
     const Vec3 normal = radius > .00001f ? radial * (1.f / radius) : outward;
-    const float turn = lateral < -.01f * distance ? -1.f : 1.f;
-    const Vec3 tangent{-turn * normal.y, turn * normal.x, 0.f};
+    const Vec3 tangent{-normal.y, normal.x, 0.f};
     const float correction = std::clamp(1.f - radius / (.75f * half_width), -.75f, .75f);
-    const Vec3 guide = tangent + normal * correction;
+    // Bank toward the inside of the turn as lateral intent reverses the tangent.
+    // Small lateral inputs use the same bank as a head-on approach.
+    const float turn = lateral < 0.f ? Pi * lateral_input : 0.f;
+    const Vec3 guide = tangent * std::cos(turn) + normal * (correction - std::sin(turn));
     const Vec3 direction = step * ((1.f - blend) / distance) + guide * blend;
     const float length = Length(direction);
     return length > .00001f ? from + direction * (distance / length) : requested;
