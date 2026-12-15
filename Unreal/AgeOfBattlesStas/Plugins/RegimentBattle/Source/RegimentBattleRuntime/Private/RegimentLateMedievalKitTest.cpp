@@ -135,7 +135,7 @@ bool FRegimentLateMedievalHorizonTest::RunTest(const FString&)
         {T::Agincourt, TEXT("Agincourt"), false},
         {T::Grunwald, TEXT("Grunwald"), false},
         {T::Jena, TEXT("Jena"), true},
-        {T::Sekigahara, TEXT("Sekigahara"), true},
+        {T::Sekigahara, TEXT("Sekigahara"), false},
     };
     for (const FSite& Site : Sites)
     {

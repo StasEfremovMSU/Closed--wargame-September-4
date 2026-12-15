@@ -2,6 +2,8 @@
 #include "RegimentSceneryKit.h"
 #include "Math/RandomStream.h"
 
+#include <algorithm>
+
 namespace RegimentMedievalKit
 {
 using T = battle::MarchTerrain;
@@ -47,6 +49,8 @@ struct FRegionalPlanting
     FVector2D Half;
     std::span<const battle::Obstacle> Areas;
     bool bExterior = false;
+    double EarthworkSetback = 110.;
+    double BarrierSetback = 110.;
 
     FVector2D Offset(FVector2D Spread)
     {
@@ -67,10 +71,10 @@ struct FRegionalPlanting
             {
                 case Feature::Road: Setback = 540.; break;
                 case Feature::River: Setback = 185.; break;
-                case Feature::RedoubtRamp: Setback = 880.; break;
-                case Feature::RedoubtBank:
+                case Feature::RedoubtRamp: Setback = FMath::Max(880., EarthworkSetback); break;
+                case Feature::RedoubtBank: Setback = EarthworkSetback; break;
                 case Feature::Barrier:
-                case Feature::Hedge: Setback = 110.; break;
+                case Feature::Hedge: Setback = BarrierSetback; break;
                 default: continue;
             }
             if (Bounds(Area).ExpandBy(Radius + Setback).IsInside(P))
@@ -79,9 +83,9 @@ struct FRegionalPlanting
         return true;
     }
 
-    void Detail(FName Mesh, FVector2D P, double Scale, double Depth = 8., double Rise = 1.)
+    void Detail(FName Mesh, FVector2D P, double Scale, double Depth = 8., double Rise = 1., double Footprint = 135.)
     {
-        if (HasRoom(P, 135. * Scale))
+        if (HasRoom(P, Footprint * Scale))
             Layout.PlaceDecoration(Mesh, FVector(P, Height(P) - Depth * Scale), Random.FRandRange(-180.f, 180.f),
                 {Scale, Scale, Rise * Scale});
     }
@@ -101,6 +105,151 @@ struct FRegionalPlanting
         }
     }
 };
+
+void BreitenfeldStubble(FRegionalPlanting& Planting)
+{
+    for (const auto& Area : Planting.Areas)
+    {
+        if (Area.feature != Feature::PloughedField)
+            continue;
+        const FBox2D Field = Bounds(Area);
+        for (int32 I = 0; I < 12; ++I)
+        {
+            const double Progress = (I + Planting.Random.FRandRange(.22f, .78f)) / 12.;
+            const FVector2D Center(
+                FMath::Lerp(Field.Min.X, Field.Max.X, Progress),
+                FMath::Lerp(Field.Min.Y, Field.Max.Y, Planting.Random.FRandRange(.21f, .79f)));
+            // Flatten the existing dry scrub to low, broken clumps within the strip of stubble.
+            Planting.Patch(TEXT("DryThorn"), Center, {590., 580.}, 9, 1.08f, .32);
+        }
+    }
+
+    // Grassy islands at the far margins lead into the exterior tree line.
+    for (const double Side : {-1., 1.})
+    {
+        for (const double X : {-.81, -.48, -.12, .43, .81})
+        {
+            const FVector2D Center(Planting.Half.X * X,
+                Side * Planting.Half.Y * Planting.Random.FRandRange(.76f, .90f));
+            Planting.Patch(TEXT("MeadowTuft"), Center, {1360., 1050.}, 13, 1.54f, .71);
+        }
+    }
+}
+
+void AlbuchShoulders(FRegionalPlanting& Planting)
+{
+    FBox2D Works(ForceInit);
+    for (const auto& Area : Planting.Areas)
+        if (Area.feature == Feature::RedoubtBank || Area.feature == Feature::RedoubtRamp)
+            Works += Bounds(Area);
+    if (!Works.bIsValid)
+        return;
+
+    for (const double Side : {-1., 1.})
+    {
+        const double Edge = Side < 0. ? Works.Min.X : Works.Max.X;
+        for (int32 I = 0; I < 7; ++I)
+        {
+            const double Along = (I + Planting.Random.FRandRange(.18f, .82f)) / 7.;
+            const FVector2D Center(Edge + Side * Planting.Random.FRandRange(2320.f, 4320.f),
+                FMath::Lerp(Works.Min.Y, Works.Max.Y, .12 + .76 * Along));
+            Planting.Patch(TEXT("ShaleChips"), Center, {1070., 930.}, 12, 1.86f, .67);
+            for (int32 Stone = 0; Stone < 3; ++Stone)
+            {
+                const FVector2D Site = Center + Planting.Offset({680., 550.});
+                Planting.Detail(TEXT("FieldBoulder"), Site, Planting.Random.FRandRange(.78f, 1.78f),
+                    29., .86, 280.);
+            }
+        }
+    }
+}
+
+void ValleyMargins(FRegionalPlanting& Planting, bool bOkehazama)
+{
+    for (const auto& Area : Planting.Areas)
+    {
+        if (Area.feature != Feature::Forest)
+            continue;
+        const FBox2D Wood = Bounds(Area);
+        const double Inward = Wood.GetCenter().Y < 0. ? 1. : -1.;
+        const double Woodline = Inward > 0. ? Wood.Max.Y : Wood.Min.Y;
+        const double GroupSpacing = bOkehazama ? 2450. : 2190.;
+        const int32 Groups = FMath::Clamp(FMath::RoundToInt(Wood.GetSize().X / GroupSpacing), 2, 6);
+        for (int32 I = 0; I < Groups; ++I)
+        {
+            const double Progress = (I + Planting.Random.FRandRange(.14f, .86f)) / Groups;
+            const FVector2D Center(FMath::Lerp(Wood.Min.X, Wood.Max.X, Progress),
+                Woodline + Inward * Planting.Random.FRandRange(660.f, 1340.f));
+            Planting.Patch(TEXT("HazelShrub"), Center, {750., 430.}, bOkehazama ? 4 : 3,
+                bOkehazama ? 1.85f : 1.33f, .78);
+            if (bOkehazama)
+            {
+                // A lower damp layer steps away from the canopies, above the open ravine floor.
+                const FVector2D Toe = Center + FVector2D(210., Inward * 810.);
+                Planting.Patch(TEXT("Sedge"), Toe, {780., 540.}, 6, 1.77f, .70);
+            }
+            else if (I % 2 == 0)
+            {
+                for (int32 Stone = 0; Stone < 3; ++Stone)
+                {
+                    const FVector2D Site = Center + Planting.Offset({590., 390.});
+                    Planting.Detail(TEXT("FieldBoulder"), Site, Planting.Random.FRandRange(.79f, 1.44f),
+                        27., .79, 280.);
+                }
+            }
+        }
+    }
+}
+
+void RengogawaBanks(FRegionalPlanting& Planting, bool bSurveyRiver)
+{
+    const auto Crossings = battle::MarchCrossingsFor(T::Nagashino);
+    constexpr double TacticalBank = 100. * battle::MarchRiverHalfWidth;
+    constexpr int32 GroupsPerBank = 19;
+    for (const double Side : {-1., 1.})
+    {
+        for (int32 Group = 0; Group < GroupsPerBank; ++Group)
+        {
+            const double Progress = (Group + Planting.Random.FRandRange(.16f, .84f)) / GroupsPerBank;
+            const double CenterY = (2. * Progress - 1.) * (Planting.Half.Y - 560.);
+            for (int32 I = 0; I < 7; ++I)
+            {
+                const double Y = CenterY + Planting.Random.FRandRange(-460.f, 460.f);
+                const bool bAtFord = std::ranges::any_of(Crossings, [Y](const auto& Ford)
+                {
+                    return FMath::Abs(Y - 100. * Ford.y) <= 100. * Ford.half_width + 740.;
+                });
+                if (bAtFord)
+                    continue;
+
+                // The shader bends the water inside the wider tactical strip. Sample at every
+                // instance and leave a dry shoulder beyond both courses, including the fallback.
+                const double Shore = Side * RegimentSceneryKit::StreamBank(Y, Side, bSurveyRiver);
+                const double Bank = FMath::Max(TacticalBank + 240., Shore + 525.);
+                const FVector2D Site(Side * (Bank + Planting.Random.FRandRange(95.f, 465.f)), Y);
+                const bool bPebble = I % 3 == 0;
+                Planting.Detail(bPebble ? TEXT("RiverPebbles") : TEXT("Sedge"), Site,
+                    Planting.Random.FRandRange(.89f, 1.42f), bPebble ? 3. : 8., bPebble ? .67 : .76);
+            }
+        }
+    }
+}
+
+void DressEarlyModernField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half,
+    std::span<const battle::Obstacle> Areas, FHeight Height, bool bSurveyRiver)
+{
+    FRegionalPlanting Planting{Layout, Height, FRandomStream(23897 + int32(Terrain)), Half, Areas,
+        false, 1100., 560.};
+    switch (Terrain)
+    {
+        case T::Breitenfeld: BreitenfeldStubble(Planting); break;
+        case T::Nordlingen: AlbuchShoulders(Planting); break;
+        case T::Okehazama: ValleyMargins(Planting, true); break;
+        case T::Nagashino: RengogawaBanks(Planting, bSurveyRiver); break;
+        case T::Sekigahara: ValleyMargins(Planting, false); break;
+        default: break;
+    }
+}
 
 void WoodlandMargins(FRegionalPlanting& Planting, T Terrain, const FBox2D& Wood)
 {
@@ -286,7 +435,10 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
     const bool bSteppe = Terrain == T::Kalka;
     const bool bDry = Terrain == T::Dorylaeum;
     if (!bSteppe && !bDry && Terrain != T::Peipus && Terrain != T::Hastings)
+    {
+        DressEarlyModernField(Layout, Terrain, Half, Areas, Height, bSurveyRiver);
         return;
+    }
 
     FRandomStream R(10661 + int32(Terrain));
     const auto Inside = [&](FVector2D P, double Margin)

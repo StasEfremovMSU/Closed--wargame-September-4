@@ -652,7 +652,7 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
         if (!IsWater(House))
             Farm(*this, House, {670., 450.}, Height, false, TEXT("RoofTile"));
     }
-    if (MapId == Map::Jena || MapId == Map::Sekigahara)
+    if (MapId == Map::Jena)
     {
         At(TEXT("Ridge"), {-.37 * Half.X, Half.Y + 5900.}, 18., {3.1, 2.1, 1.7}, 145.);
         At(TEXT("Saddle"), {-.37 * Half.X + 6900., Half.Y + 6750.}, -12., {2.6, 2., 1.5}, 125.);
