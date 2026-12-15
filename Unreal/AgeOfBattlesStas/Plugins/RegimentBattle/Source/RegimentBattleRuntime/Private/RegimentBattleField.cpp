@@ -11385,6 +11385,9 @@ bool FRegimentVoiceOrdersInputContextTest::RunTest(const FString&)
     Session.Opening.Reset();
     Field->OfficerHudState.bActive = true;
     Field->SelectedOfficerRegiment = 1;
+    // This fixture polls input without the normal officer HUD refresh.
+    Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(
+        Session.Simulation, Session.Simulation.controlled, {Field->SelectedOfficerRegiment});
 
     FRegimentOfficerSettings Bindings;
     const auto Key = [&](const FKey& Button, EInputEvent Edge)
@@ -11471,6 +11474,8 @@ bool FRegimentVoiceOrdersInputContextTest::RunTest(const FString&)
     Field->ToggleOfficerCommands();
     Field->ToggleOfficerCommands();
     Frame();
+    TestTrue(TEXT("Tab cancels melee targeting then opens the order sheet"),
+        Field->OfficerCommandsOpen() && !Session.PlotOrder && Session.PendingCommands.empty());
     Key(EKeys::LeftAlt, IE_Pressed);
     Key(EKeys::Four, IE_Pressed);
     Frame();
