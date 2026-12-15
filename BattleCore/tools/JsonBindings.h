@@ -553,7 +553,7 @@ inline void from_json(const nlohmann::json &j, Command &c) {
     c.personal_side = defaults.personal_side;
     if (c.kind == CommandKind::PersonalCombat) {
         c.personal_action = PersonalCombatAction(ReadJsonUnsigned(
-            j.at("personal_action"), uint8_t(PersonalCombatAction::BattleCry), "invalid personal combat action"));
+            j.at("personal_action"), uint8_t(PersonalCombatAction::MaintainGuard), "invalid personal combat action"));
         c.personal_side = PersonalCombatSide(ReadJsonUnsigned(
             j.at("personal_side"), uint8_t(PersonalCombatSide::Right), "invalid personal combat side"));
         if (!ValidPersonalCombatCommand(c))

@@ -4,6 +4,7 @@
 #include "battle/PersonalCombat.h"
 #include "doctest.h"
 #include "json.hpp"
+#include <limits>
 
 using namespace battle;
 
@@ -228,6 +229,235 @@ TEST_CASE("control.personal_combat_parry_is_frontal_and_counter_is_explicit") {
     REQUIRE(strike);
     CHECK(strike->due_tick - strike->tick == (counter ? 1 : 2));
     CHECK_FALSE(duel.Status().counter_target);
+}
+
+TEST_CASE("control.personal_combat_held_guard_follows_aim_beyond_the_short_parry") {
+    Duel duel;
+    auto parry = Action(PersonalCombatAction::Parry);
+    parry.pose.yaw = Pi;
+    duel.Send({parry});
+    const Tick perfect_until = duel.Status().perfect_parry_until;
+    const Tick parry_ready_tick = duel.Status().parry_ready_tick;
+    const auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    duel.Send({maintain});
+    CHECK(duel.Status().parry_ready_tick == parry_ready_tick);
+    while (duel.world.tick < 18)
+        duel.Send({maintain});
+
+    CHECK(duel.Unit(Officer).pose.yaw == doctest::Approx(0.f));
+    CHECK(duel.Status().parry_until == duel.world.tick + 1);
+    CHECK(duel.Status().parry_ready_tick >= duel.Status().parry_until);
+    CHECK(duel.Status().perfect_parry_until == perfect_until);
+}
+
+TEST_CASE("control.personal_combat_held_guard_blocks_one_frontal_strike_then_allows_a_counter") {
+    auto scenario = OfficerDuel();
+    bool counter = false;
+    SUBCASE("continued hold cannot block a second frontal attack against historical infantry") {
+        scenario.rules.linear_infantry = true;
+    }
+    SUBCASE("fantasy foot combat") {
+        scenario.rules.local_melee = true;
+        scenario.rules.regiment_tactics = true;
+        scenario.units[1].d20 = D20Profile{20, 10, 10};
+        scenario.units[0].d20 = D20Profile{0, 10, 10};
+    }
+    SUBCASE("continued hold leaves the explicit counter available") { counter = true; }
+    Duel duel(scenario);
+    auto parry = Action(PersonalCombatAction::Parry);
+    parry.pose.yaw = Pi;
+    duel.Send({parry});
+    const auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    while (duel.world.tick < 20)
+        duel.Send({maintain});
+
+    duel.Unit(Opponent).ready_tick = duel.world.tick;
+    duel.Send({maintain});
+    REQUIRE(duel.world.attacks.size() == 1);
+    const auto attack = duel.world.attacks.front();
+    while (duel.world.tick < attack.due_tick)
+        duel.Send({maintain});
+
+    const auto *guard = duel.Event(EventKind::Parried, PersonalCombatResult::Parry);
+    REQUIRE(guard);
+    CHECK(guard->cause == attack.id);
+    CHECK(guard->source == Officer);
+    CHECK(guard->target == Opponent);
+    CHECK(duel.Unit(Officer).health == 100.f);
+    CHECK(duel.Status().counter_target == Opponent);
+    CHECK(duel.Status().parry_until == 0);
+
+    if (counter) {
+        duel.Send({maintain, Action(PersonalCombatAction::BeginStrike), Action(PersonalCombatAction::ReleaseStrike)});
+        CHECK(duel.Event(EventKind::AttackLaunched, PersonalCombatResult::CounterStrike));
+    } else {
+        duel.Unit(Opponent).ready_tick = duel.world.tick;
+        duel.Send({maintain});
+        REQUIRE(duel.world.attacks.size() == 1);
+        const auto due = duel.world.attacks.front().due_tick;
+        while (duel.world.tick < due)
+            duel.Send({maintain});
+        CHECK_FALSE(duel.Event(EventKind::Parried, PersonalCombatResult::Parry));
+        CHECK(duel.Unit(Officer).health < 100.f);
+
+        duel.Send({Action(PersonalCombatAction::Parry)});
+        CHECK(duel.Status().parry_until > duel.world.tick);
+    }
+}
+
+TEST_CASE("control.personal_combat_held_guard_preserves_perfect_timing_and_the_frontal_sector") {
+    Duel duel;
+    Tick offset = 2;
+    float yaw = 0.f;
+    SUBCASE("a hold can still deflect perfectly on the second result tick") {}
+    SUBCASE("the next result tick deflects without perfect timing") { offset = 3; }
+    SUBCASE("turning the shield past its sector fails to block") { yaw = Pi / 3.f; offset = 6; }
+    duel.Unit(Opponent).ready_tick = duel.world.tick;
+    duel.Send();
+    REQUIRE(duel.world.attacks.size() == 1);
+    const Tick due = duel.world.attacks.front().due_tick;
+    REQUIRE(due >= duel.world.tick + offset);
+    duel.To(due - offset);
+    duel.Send({Action(PersonalCombatAction::Parry)});
+    auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    maintain.pose.yaw = yaw;
+    while (duel.world.tick < due)
+        duel.Send({maintain});
+
+    if (yaw == 0.f) {
+        CHECK(duel.Event(EventKind::Parried, offset == 2 ? PersonalCombatResult::PerfectParry : PersonalCombatResult::Parry));
+        CHECK(duel.Unit(Officer).health == 100.f);
+    } else {
+        CHECK(duel.Unit(Officer).health < 100.f);
+        CHECK(duel.Status().parry_until > due);
+        CHECK_FALSE(duel.Status().counter_target);
+    }
+}
+
+TEST_CASE("control.personal_combat_held_guard_consumes_on_only_one_simultaneous_attack") {
+    auto scenario = OfficerDuel();
+    const UnitId other{3};
+    auto regiment = scenario.regiments[1];
+    regiment.id = {3};
+    regiment.pose.position.y = .52f;
+    scenario.regiments.push_back(regiment);
+    auto unit = scenario.units[1];
+    unit.id = other;
+    unit.regiment = regiment.id;
+    unit.pose = regiment.pose;
+    scenario.units.push_back(unit);
+    Duel duel(scenario);
+    duel.Send({Action(PersonalCombatAction::Parry)});
+    const auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    while (duel.world.tick < 20)
+        duel.Send({maintain});
+
+    duel.Unit(Opponent).ready_tick = duel.Unit(other).ready_tick = duel.world.tick;
+    duel.Send({maintain});
+    REQUIRE(duel.world.attacks.size() == 2);
+    const auto due = duel.world.attacks.front().due_tick;
+    REQUIRE(duel.world.attacks.back().due_tick == due);
+    while (duel.world.tick < due)
+        duel.Send({maintain});
+    REQUIRE(duel.Event(EventKind::Parried, PersonalCombatResult::Parry));
+    CHECK(std::ranges::count(duel.world.events, EventKind::Parried, &BattleEvent::kind) == 1);
+    CHECK(duel.Unit(Officer).health == doctest::Approx(90.f));
+}
+
+TEST_CASE("control.personal_combat_held_guard_ends_and_cannot_restart_without_a_new_press") {
+    Duel duel;
+    const auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    SUBCASE("an unstarted guard cannot be renewed") {}
+    SUBCASE("ordinary non-personal parry cannot be renewed") {
+        duel.Send({{.kind = CommandKind::ParryControlledUnit, .unit = Officer}});
+        while (duel.world.tick < 8)
+            duel.Send({maintain});
+    }
+    SUBCASE("an extended guard expires on the first missed renewal") {
+        duel.Send({Action(PersonalCombatAction::Parry)});
+        while (duel.world.tick < 18)
+            duel.Send({maintain});
+        duel.Send();
+        REQUIRE(duel.Status().parry_until == 0);
+    }
+    SUBCASE("a control switch discards the old guard") {
+        duel.Send({Action(PersonalCombatAction::Parry)});
+        duel.Send({{.kind = CommandKind::AcquireControl, .unit = Opponent},
+                   {.kind = CommandKind::AcquireControl, .unit = Officer}});
+    }
+    SUBCASE("stasis interrupts an extended guard") {
+        duel.Send({Action(PersonalCombatAction::Parry)});
+        while (duel.world.tick < 18)
+            duel.Send({maintain});
+        duel.world.magic_effects.push_back({.spell = SpellKind::BookTimeStasis, .expires_tick = 21,
+            .location = duel.Unit(Officer).pose.position, .time_length_m = .5f, .time_width_m = .5f});
+        duel.Send();
+        CHECK(duel.Unit(Officer).parry_until == 0);
+        duel.To(22);
+    }
+    for (int i = 0; i < 16; ++i) {
+        duel.Send({maintain});
+        CHECK(duel.Status().parry_until == 0);
+    }
+    duel.Send({Action(PersonalCombatAction::Parry)});
+    CHECK(duel.Status().parry_until == duel.world.tick + 6);
+}
+
+TEST_CASE("control.personal_combat_held_guard_survives_snapshot") {
+    Duel duel;
+    duel.Send({Action(PersonalCombatAction::Parry)});
+    const auto short_parry = Restore(Capture(duel.world));
+    REQUIRE(short_parry);
+    CHECK(StateHash(short_parry.value) == StateHash(duel.world));
+
+    auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    maintain.pose.yaw = .25f;
+    while (duel.world.tick < 20)
+        duel.Send({maintain});
+    CHECK(duel.Status().parry_until == 21);
+    const auto restored = Restore(Capture(duel.world));
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(duel.world));
+    auto corrupted = Capture(duel.world);
+    auto *guard = FindUnit(corrupted.state, Officer);
+    ++guard->parry_until;
+    ++guard->parry_ready_tick;
+    CHECK_FALSE(Restore(corrupted));
+}
+
+TEST_CASE("control.personal_combat_held_guard_survives_replay") {
+    const test::TempDir temporary;
+    const auto path = temporary.path / "replay.json";
+    const auto scenario = OfficerDuel();
+    Duel duel(scenario);
+    duel.Send({Action(PersonalCombatAction::Parry)});
+    auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    maintain.pose.yaw = .25f;
+    while (duel.world.tick < 20)
+        duel.Send({maintain});
+    REQUIRE(io::WriteReplay(path, scenario, 42, duel.history));
+    const auto loaded = io::LoadReplay(path);
+    REQUIRE(loaded);
+    REQUIRE(loaded.value.commands.size() == duel.history.size());
+    CHECK(loaded.value.commands.back().command.personal_action == PersonalCombatAction::MaintainGuard);
+    CHECK(loaded.value.commands.back().command.pose.yaw == .25f);
+
+    Duel replay(loaded.value.scenario);
+    const auto commands = std::span(loaded.value.commands).subspan(1);
+    REQUIRE(Step(replay.world, commands, {}, replay.nav));
+    replay.To(duel.world.tick);
+    CHECK(StateHash(replay.world) == StateHash(duel.world));
+}
+
+TEST_CASE("control.personal_combat_held_guard_rejects_non_finite_aim") {
+    Duel duel;
+    duel.Send({Action(PersonalCombatAction::Parry)});
+    auto maintain = Action(PersonalCombatAction::MaintainGuard);
+    maintain.pose.yaw = std::numeric_limits<float>::quiet_NaN();
+    const auto hash = StateHash(duel.world);
+    const CommandEnvelope malformed{duel.world.tick, duel.sequence, maintain};
+    CHECK(Step(duel.world, {&malformed, 1}, {}, duel.nav).status == battle::Status::InvalidInput);
+    CHECK(StateHash(duel.world) == hash);
 }
 
 TEST_CASE("control.personal_combat_guard_cancels_an_older_attack_designation_before_counter") {

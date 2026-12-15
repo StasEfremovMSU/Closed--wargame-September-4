@@ -81,7 +81,7 @@ enum class CommandKind : uint8_t {
     OfficerOrder,
     PickUpStandard
 };
-enum class PersonalCombatAction : uint8_t { BeginStrike, ReleaseStrike, CancelStrike, Parry, Dodge, Shove, BattleCry };
+enum class PersonalCombatAction : uint8_t { BeginStrike, ReleaseStrike, CancelStrike, Parry, Dodge, Shove, BattleCry, MaintainGuard };
 // A tagged wire record; only fields belonging to kind are consumed.
 enum class SpellBoost : uint8_t { None, Power, Range, AreaLength, AreaWidth };
 enum class SpellOption : uint8_t { Default, TimeLoopMove, TimeLoopRanged, TimeLoopMelee, TimeWindsRanged };

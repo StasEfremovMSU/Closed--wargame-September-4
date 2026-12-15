@@ -243,11 +243,17 @@ Result<World> Restore(const Snapshot &s) {
             return bad("invalid runtime unit");
         if (const auto &personal = u.personal_combat; personal != PersonalCombatState{}) {
             const auto &queued = personal.queued_strike;
+            const Tick perfect_until = personal.perfect_parry_until;
+            // Tap snapshots keep the original four-tick gap. A held guard beyond that can only
+            // carry protection up to the next tick boundary.
+            const bool invalid_guard = perfect_until && (u.parry_until < 4 ||
+                perfect_until > u.parry_until - 4 ||
+                (perfect_until < u.parry_until - 4 && u.parry_until != w.tick + 1));
             const bool active = personal.charge_start || personal.perfect_parry_until || personal.counter_until > w.tick ||
                 personal.dodge_until || personal.cry_until > w.tick || queued.result != PersonalCombatResult::None;
             if (!u.alive || personal.charge_start > w.tick + 1 ||
                 (active && !EligibleForPersonalCombat(w, u)) ||
-                (personal.perfect_parry_until && (u.parry_until < 4 || u.parry_until - 4 != personal.perfect_parry_until)) ||
+                invalid_guard ||
                 (bool(personal.counter_target) != bool(personal.counter_until)) ||
                 (personal.counter_target && !FindUnit(w, personal.counter_target)) ||
                 !Finite(personal.dodge_direction) || personal.dodge_direction.z != 0.f ||

@@ -84,7 +84,7 @@ bool ValidPersonalCombatCommand(const Command &command) {
     if (command.kind != CommandKind::PersonalCombat)
         return true;
     const auto action = command.personal_action;
-    if (!command.unit || action > PersonalCombatAction::BattleCry ||
+    if (!command.unit || action > PersonalCombatAction::MaintainGuard ||
         command.personal_side > PersonalCombatSide::Right || !Finite(command.pose) || !Finite(command.velocity) ||
         command.pose.position != Vec3{} ||
         (action != PersonalCombatAction::ReleaseStrike && command.personal_side != PersonalCombatSide::Center) ||
@@ -97,7 +97,8 @@ bool ValidPersonalCombatCommand(const Command &command) {
 
 bool IsPersonalCombatMotion(const Command &command) {
     return command.kind == CommandKind::PersonalCombat &&
-        (command.personal_action == PersonalCombatAction::Dodge || command.personal_action == PersonalCombatAction::Parry);
+        (command.personal_action == PersonalCombatAction::Dodge || command.personal_action == PersonalCombatAction::Parry ||
+         command.personal_action == PersonalCombatAction::MaintainGuard);
 }
 
 bool IsOrdinaryFootCombatant(const World &w, const UnitState &unit) {
@@ -183,6 +184,20 @@ Status ApplyPersonalCombatCommand(World &w, UnitState &unit, const Command &comm
     auto &s = unit.personal_combat;
     if (command.personal_action == PersonalCombatAction::CancelStrike) {
         s.charge_start = 0;
+        return Status::Ok;
+    }
+    if (command.personal_action == PersonalCombatAction::MaintainGuard) {
+        // The original perfect deadline also identifies a personal guard after its perfect window.
+        // At the last boundary, commands run before parry expiry for the upcoming result tick.
+        if (!s.perfect_parry_until || unit.parry_until <= w.tick ||
+            unit.jump_started_tick || s.dodge_until > w.tick || s.stagger_until > w.tick ||
+            s.charge_start || s.queued_strike.result != PersonalCombatResult::None)
+            return Status::Ok;
+        if (!EligibleForPersonalCombat(w, unit))
+            return Status::Conflict;
+        unit.parry_until = std::max(unit.parry_until, w.tick + 2);
+        unit.parry_ready_tick = std::max(unit.parry_ready_tick, unit.parry_until);
+        unit.parry_yaw = std::remainder(command.pose.yaw, 2 * Pi);
         return Status::Ok;
     }
     const auto status = InspectPersonalCombat(w, unit.id);
