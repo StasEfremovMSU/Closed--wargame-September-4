@@ -4,6 +4,7 @@
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
 #include "OfficerOrderRules.h"
+#include "RegimentStandardRules.h"
 #include "PersonalCombatRules.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
@@ -68,7 +69,7 @@ void FindLocalSignalStaff(const World &w, const UnitState &sender, LocalSignalAs
     const auto consider = [&](const OfficerSpec &record, uint32_t role) {
         if (record.role != role)
             return;
-        const auto *unit = FindUnit(w, record.unit);
+        const auto *unit = role == 3 ? FriendlyStandardCarrier(w, record.unit) : FindUnit(w, record.unit);
         if (!unit || !unit->alive || UnitTeam(w, *unit) != team)
             return;
         const auto offset = sender.pose.position - unit->pose.position;

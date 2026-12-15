@@ -15,6 +15,7 @@
 #include "LocalMelee.h"
 #include "PersonalCombatRules.h"
 #include "OfficerOrderRules.h"
+#include "RegimentStandardRules.h"
 #include "OfficerPresence.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -3019,6 +3020,7 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
         Emit(w, EventKind::CorpseDropped, source, u->id, u->regiment, fall_height,
              u->dragon_body_wound_limit ? "fallen dragon landed" : "fallen Pegasus landed");
     DropFallenSiegeTowerOccupant(w, *u, source, cause);
+    DropRegimentStandard(w, *u);
 }
 
 float MonsterWoundDamage(const World &w, const UnitState &victim) {
@@ -3821,14 +3823,26 @@ void UpdateBattleOutcome(World &w) {
     }
 }
 void UpdateMorale(World &w) {
+    std::vector<RegimentId> captured_standards;
+    for (const auto &event : w.events)
+        if (event.kind == EventKind::StandardCaptured)
+            captured_standards.push_back(event.regiment);
     for (auto &r : w.regiments) {
         if (r.wall_detachment || r.units.empty() || r.requires_undead_leadership)
             continue;
         const auto effects = GetStaffEffects(w, r);
         uint64_t count = r.units.size();
-        if (!r.panic && r.initial_count &&
+        bool trophy_shock = false;
+        uint64_t incident = 0;
+        for (const auto owner : captured_standards)
+            if (owner == r.id && !DisciplineTest(w, r,
+                    std::clamp(.65f + .15f * (r.morale - 1.f) + .15f * effects.leadership, 0.f, .95f) - .10f,
+                    StandardCaptureSalt + incident++))
+                trophy_shock = true;
+        const bool attrition = r.initial_count &&
             double(count) / double(r.initial_count) < effects.panic_fraction &&
-            (r.panic_loss_count == 0 || count < r.panic_loss_count)) {
+            (r.panic_loss_count == 0 || count < r.panic_loss_count);
+        if (!r.panic && (trophy_shock || attrition)) {
             r.panic = true;
             command::WakeCommandForPanicChange(w, r.id);
             r.panic_loss_count = count;
@@ -3841,7 +3855,8 @@ void UpdateMorale(World &w) {
                 (r.order->type == OrderType::Attack || r.order->type == OrderType::MeleeAssault ||
                  r.order->type == OrderType::MoveTo))
                 r.order->status = OrderStatus::Cancelled;
-            Emit(w, EventKind::OrderChanged, {}, {}, r.id, 0, "panic: withdraw to rally point");
+            Emit(w, EventKind::OrderChanged, {}, {}, r.id, 0,
+                 trophy_shock ? StandardCapturePanicReason : "panic: withdraw to rally point");
         }
         if (!r.panic)
             continue;

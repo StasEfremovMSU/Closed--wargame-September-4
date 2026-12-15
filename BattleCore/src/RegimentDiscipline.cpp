@@ -1,4 +1,5 @@
 #include "RegimentDiscipline.h"
+#include "RegimentStandardRules.h"
 #include "MagicRules.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -34,7 +35,7 @@ struct DirectionalContact {
 
 struct Pressure {
     float morale{}, cohesion{}, cavalry_disruption{};
-    unsigned casualties{}, ranged_losses{}, melee_losses{}, melee_kills{}, artillery_shots{};
+    unsigned casualties{}, ranged_losses{}, melee_losses{}, melee_kills{}, artillery_shots{}, standards_captured{};
     bool melee_hit{}, commander_lost{}, army_commander_lost{};
     AttackAspect melee_shock{AttackAspect::Front};
     std::optional<size_t> directional_hit;
@@ -89,6 +90,11 @@ void CollectImpact(const World &world, std::vector<Pressure> &pressures) {
     const auto presence = GetOfficerPresence(world);
     std::set<std::pair<RegimentId, EventId>> artillery_impacts;
     for (const auto &event : world.events) {
+        if (event.kind == EventKind::StandardCaptured) {
+            if (const auto *regiment = FindRegiment(world, event.regiment))
+                ++pressures[regiment - world.regiments.data()].standards_captured;
+            continue;
+        }
         if (event.kind == EventKind::CavalryImpact && event.amount > 0.f) {
             const auto *attacker = FindUnit(world, event.source);
             const auto *defending = FindRegiment(world, event.regiment);
@@ -412,6 +418,7 @@ void LeaveBattlefield(World &world, UnitId id) {
         unit->rout_waypoint = 0;
         if (unit->jump_started_tick || unit->parry_ready_tick || unit->personal_combat != PersonalCombatState{})
             ClearPersonalActions(*unit);
+        DropRegimentStandard(world, *unit);
     }
     if (world.controlled == id) {
         ClearRegimentFollowing(world, id);
@@ -581,6 +588,8 @@ void UpdateRegiment(World &world, RegimentState &regiment, const Pressure &press
     }
     check(new_breach, .45f, 0x425245414348ull, "panic: enemy column broke through the line");
     check(pressure.commander_lost, .05f, 0x434f4d4dull, "panic: lost the regiment commander", false);
+    for (uint64_t i = 0; i < pressure.standards_captured; ++i)
+        check(true, .10f, StandardCaptureSalt + i, StandardCapturePanicReason);
     if (check(pressure.army_commander_lost, .10f, 0x41524d59ull,
               "panic: lost the army commander", false))
         regiment.cannot_rally = true;

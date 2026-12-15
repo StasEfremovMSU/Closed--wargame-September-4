@@ -1,4 +1,5 @@
 #include "OfficerOrderRules.h"
+#include "RegimentStandardRules.h"
 #include "BookTerrainNavigation.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -64,24 +65,36 @@ bool SuitableRegiment(const World &w, const RegimentState &r, UnitId issuer) {
     return has_formed_figures;
 }
 
+const UnitState *AvailableCarrier(const World &w, const RegimentState &r, const OfficerSpec &officer) {
+    if (officer.role != 3)
+        return nullptr;
+    const auto *posted = FindUnit(w, officer.unit);
+    if (!posted || posted->regiment != r.id)
+        return nullptr;
+    const auto *unit = FriendlyStandardCarrier(w, officer.unit);
+    return unit && (unit->regiment != r.id || std::ranges::find(r.units, unit->id) != r.units.end()) &&
+        !unit->skirmisher && !unit->skirmisher_returning && !IsTimeSuspended(w, unit->regiment, unit->id) &&
+        !IsSiegeEquipmentCrew(w, unit->id) ? unit : nullptr;
+}
+
 bool StandardAvailable(const World &w, const RegimentState &r, UnitId id) {
-    const auto *unit = FindUnit(w, id);
-    return unit && unit->alive && unit->regiment == r.id &&
-        std::ranges::find(r.units, id) != r.units.end() &&
-        !unit->skirmisher && !unit->skirmisher_returning && !IsTimeSuspended(w, r.id, id) &&
-        !IsSiegeEquipmentCrew(w, id);
+    return std::ranges::any_of(w.officers, [&](const auto &officer) {
+        const auto *carrier = AvailableCarrier(w, r, officer);
+        return carrier && carrier->id == id;
+    });
 }
 
 UnitId StandardFor(const World &w, const RegimentState &r) {
     UnitId standard;
     float best = StandardReachM;
     for (const auto &officer : w.officers) {
-        if (officer.role != 3 || !StandardAvailable(w, r, officer.unit))
+        const auto *carrier = AvailableCarrier(w, r, officer);
+        if (!carrier)
             continue;
-        const auto distance = Distance(r.pose.position, FindUnit(w, officer.unit)->pose.position);
-        if (distance < best || (distance == best && (!standard || officer.unit < standard))) {
+        const auto distance = Distance(r.pose.position, carrier->pose.position);
+        if (distance < best || (distance == best && (!standard || carrier->id < standard))) {
             best = distance;
-            standard = officer.unit;
+            standard = carrier->id;
         }
     }
     return standard;
@@ -482,8 +495,7 @@ bool ValidateOfficerOrderState(const World &w, const RegimentState &r) {
         r.follow_position != RegimentFollowPosition::BehindOfficer))
         return false;
     if (state.action == Action::RallyToStandard) {
-        const auto record = std::ranges::find(w.officers, state.standard, &OfficerSpec::unit);
-        if (!StandardAvailable(w, r, state.standard) || record == w.officers.end() || record->role != 3)
+        if (!StandardAvailable(w, r, state.standard))
             return false;
     } else if (state.standard) {
         return false;

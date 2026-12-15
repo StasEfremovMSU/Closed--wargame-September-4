@@ -15,6 +15,7 @@
 #include "MagicRules.h"
 #include "OfficerPresence.h"
 #include "OfficerOrderRules.h"
+#include "RegimentStandardRules.h"
 #include "Routing.h"
 #include <array>
 #include <limits>
@@ -576,10 +577,12 @@ RegimentStaffEffects GetStaffEffects(const World &w, const RegimentState &regime
     RegimentStaffEffects effects{w.scenario.rules.panic_fraction, w.scenario.rules.calm_ticks};
     if (w.scenario.rules.regiment_tactics || regiment.requires_undead_leadership) {
         for (const auto &officer : w.officers) {
-            const auto *unit = FindUnit(w, officer.unit);
+            const auto *unit = officer.role == 3 && !w.command_state
+                ? FriendlyStandardCarrier(w, officer.unit) : FindUnit(w, officer.unit);
             if (!unit || !unit->alive || UnitTeam(w, *unit) != regiment.team)
                 continue;
-            const bool embedded = unit->regiment == regiment.id;
+            const auto *posted = officer.role == 3 ? FindUnit(w, officer.unit) : unit;
+            const bool embedded = posted && posted->regiment == regiment.id;
             constexpr float CrossRegimentSkeletonReachScale = .5f;
             const float reach = embedded && !regiment.requires_undead_leadership
                 ? std::max(regiment.formation.spacing_m, officer.lead_dist)
@@ -622,8 +625,9 @@ RegimentStaffEffects GetStaffEffects(const World &w, const RegimentState &regime
             [](const auto &record, OfficerId target) { return record.id < target; });
         if (officer == w.officers.end() || officer->id != id || officer->role != role)
             return nullptr;
-        const auto *unit = FindUnit(w, officer->unit);
-        if (!unit || !unit->alive || unit->regiment != regiment.id)
+        const auto *posted = FindUnit(w, officer->unit);
+        const auto *unit = role == 3 ? FriendlyStandardCarrier(w, officer->unit) : posted;
+        if (!posted || !unit || !unit->alive || posted->regiment != regiment.id)
             return nullptr;
         const float radius = std::max(0.f, officer->lead_dist);
         return radius > 0 && Distance(unit->pose.position, regiment.pose.position) <= radius

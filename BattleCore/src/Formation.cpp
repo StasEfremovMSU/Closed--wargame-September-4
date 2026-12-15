@@ -10,6 +10,7 @@
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
 #include "OfficerOrderRules.h"
+#include "RegimentStandardRules.h"
 #include "Routing.h"
 #include "TerrainSpeed.h"
 #include "battle/Officers.h"
@@ -1685,7 +1686,7 @@ std::vector<RegimentEscort> RegimentEscorts(const World &w) {
         const auto *leader = officer(leaf->commander);
         const auto *commander = rear_rank && rear_rank->id == leaf->regiment
             ? FindUnit(w, rear_rank->following_officer) : (leader ? FindUnit(w, leader->unit) : nullptr);
-        const auto *member = FindUnit(w, staff->unit);
+        const auto *member = standard ? FriendlyStandardCarrier(w, staff->unit) : FindUnit(w, staff->unit);
         if (!commander || !commander->alive ||
             (commander->regiment != leaf->regiment && (!rear_rank || rear_rank->id != leaf->regiment)) ||
             !member || !member->alive || member->regiment != leaf->regiment ||

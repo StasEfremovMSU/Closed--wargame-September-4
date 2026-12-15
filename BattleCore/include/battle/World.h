@@ -272,6 +272,15 @@ struct MagicEffectState {
     float time_yaw{}, time_length_m{}, time_width_m{};
     Tick next_upkeep_tick{}; // Zero preserves the original one-cycle cadence for older effects.
 };
+// A standard is implicit on its original officer until first lost.
+struct RegimentStandardState {
+    UnitId original_bearer{}, carrier{};
+    RegimentId owner{};
+    int32_t owner_team{};
+    std::optional<int32_t> capturing_team{};
+    Vec3 position{}; // Last ground position. The live carrier supplies its carried pose.
+    Tick pickup_tick{};
+};
 struct World {
     Tick tick{};
     uint64_t seed{}, next_event_id{1}, next_order_id{1}, last_launch_id{};
@@ -296,6 +305,7 @@ struct World {
     std::vector<SiegeTowerState> siege_towers;
     std::vector<MagicCastState> magic_casts;
     std::vector<MagicEffectState> magic_effects;
+    std::vector<RegimentStandardState> regiment_standards;
 };
 struct WorldStats {
     uint64_t living_units{}, dead_units{}, regiment_count{}, rank_and_file_count{},

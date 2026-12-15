@@ -12,6 +12,7 @@
 #include "OfficerOrderRules.h"
 #include "MagicRules.h"
 #include "RegimentDiscipline.h"
+#include "RegimentStandardRules.h"
 #include "OfficerPresence.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -304,8 +305,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::OfficerOrder) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::PickUpStandard) ||
             !ValidPersonalCombatCommand(e.command) || !ValidOfficerOrderCommand(e.command) ||
+            !ValidStandardPickupCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -370,7 +372,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             reject_signal(AssessLocalSignal(w, packet.unit, packet.regiment).status,
                           packet.unit, packet.regiment))
             continue;
-        if (packet.kind == CommandKind::IssueOrder) {
+        if (packet.kind == CommandKind::PickUpStandard) {
+            status = PickUpRegimentStandard(w, packet);
+        } else if (packet.kind == CommandKind::IssueOrder) {
             auto order = packet.order;
             const bool personal = local_signals &&
                 (packet.unit || order.priority == PlayerOrderPriority || order.player_direct);
@@ -599,6 +603,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
                                     : "unavailable or invalid command target"});
     }
     w.commands = std::move(future);
+    AdvanceRegimentStandards(w);
     UpdateOfficerOrders(w);
     AdvancePegasusFlight(w);
     if (!w.scenario.rules.regiment_tactics)

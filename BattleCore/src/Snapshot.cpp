@@ -1,6 +1,7 @@
 #include "battle/Snapshot.h"
 #include "PersonalCombatRules.h"
 #include "OfficerOrderRules.h"
+#include "RegimentStandardRules.h"
 #include "battle/Control.h"
 #include "battle/MagicCircle.h"
 #include "ArmyStaff.h"
@@ -29,6 +30,11 @@ Result<World> Restore(const Snapshot &s) {
              return e.command.kind == CommandKind::IssueCommandTask;
          })))
         return bad("version 2 snapshots cannot contain command hierarchy state");
+    if (s.schema_version == 2 && (!s.state.regiment_standards.empty() ||
+        std::ranges::any_of(s.state.commands, [](const auto &e) {
+            return e.command.kind == CommandKind::PickUpStandard;
+        })))
+        return bad("version 2 snapshots cannot contain regimental standard state");
     auto valid = ValidateScenario(s.state.scenario);
     if (!valid)
         return {valid.status, {}, valid.diagnostics};
@@ -528,8 +534,9 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::OfficerOrder) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::PickUpStandard) ||
             !ValidPersonalCombatCommand(e.command) || !ValidOfficerOrderCommand(e.command) ||
+            !ValidStandardPickupCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -567,6 +574,8 @@ Result<World> Restore(const Snapshot &s) {
             return bad("invalid pending order");
     if (w.scenario.command_setup.has_value() != w.command_state.has_value())
         return bad("command runtime is missing or has no scenario setup");
+    if (!ValidRegimentStandards(w))
+        return bad("invalid regimental standard state");
     if (w.command_state) {
         auto command_valid = command::ValidateCommandState(w, *w.command_state);
         if (!command_valid)
@@ -1556,6 +1565,21 @@ uint64_t StateHash(const World &w) {
                 h.vec(effect.location);
                 h.n(effect.unit.value);
             }
+        }
+    }
+    if (!w.regiment_standards.empty()) {
+        h.text("regimental standards");
+        h.n(w.regiment_standards.size());
+        for (const auto &standard : w.regiment_standards) {
+            h.n(standard.original_bearer.value);
+            h.n(standard.carrier.value);
+            h.n(standard.owner.value);
+            h.n(uint64_t(standard.owner_team));
+            h.n(standard.capturing_team.has_value());
+            if (standard.capturing_team)
+                h.n(uint64_t(*standard.capturing_team));
+            h.vec(standard.position);
+            h.n(standard.pickup_tick);
         }
     }
     return h.h;

@@ -13,7 +13,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::OfficerOrder))
+    if (raw > uint8_t(CommandKind::PickUpStandard))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -626,7 +626,8 @@ inline void to_json(nlohmann::json &j, const BattleEvent &e) {
 inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.id = j.value("id", EventId{});
     e.tick = j.value("tick", Tick{});
-    e.kind = j.value("kind", EventKind{});
+    e.kind = EventKind(ReadJsonUnsigned(j.value("kind", nlohmann::json(0)),
+                                        uint8_t(EventKind::StandardRecovered), "invalid event kind"));
     e.source = j.value("source", UnitId{});
     e.target = j.value("target", UnitId{});
     e.regiment = j.value("regiment", RegimentId{});
@@ -654,6 +655,9 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
         (j.contains("officer_order") && (!IsOfficerOrderAction(e.officer_order) ||
             (e.kind != EventKind::OfficerOrder && e.kind != EventKind::CommandRejected))))
         throw std::invalid_argument("invalid officer order event");
+    const bool standard_event = e.kind >= EventKind::StandardDropped && e.kind <= EventKind::StandardRecovered;
+    if (standard_event && (!e.source || !e.target || !e.regiment || e.projectile || !j.contains("aim_point")))
+        throw std::invalid_argument("invalid standard event");
     e.aim_point.reset();
     if (const auto point = j.find("aim_point"); point != j.end()) {
         e.aim_point = point->get<Vec3>();
@@ -664,7 +668,7 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
             (e.kind == EventKind::Hit || e.kind == EventKind::Miss);
         const bool harvest = e.kind == EventKind::GraveManaHarvested && e.source && e.target && !e.projectile;
         if (!Finite(*e.aim_point) ||
-            (!harvest && (e.target ||
+            (!standard_event && !harvest && (e.target ||
              (!structure_event && !tower_impact && (e.kind != EventKind::AttackLaunched || !e.projectile)))))
             throw std::invalid_argument("invalid event aim point");
     }
@@ -1180,6 +1184,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicCastState, caster, target, 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MagicEffectState, caster, target, spell, expires_tick,
                                                result, location, unit, power_bonus, circle, time_yaw,
                                                time_length_m, time_width_m, next_upkeep_tick)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RegimentStandardState, original_bearer, carrier, owner,
+                                               owner_team, capturing_team, position, pickup_tick)
 inline void to_json(nlohmann::json &j, const World &w) {
     j = {{"tick", w.tick}, {"seed", w.seed}, {"next_event_id", w.next_event_id},
          {"next_order_id", w.next_order_id}, {"last_launch_id", w.last_launch_id}, {"scenario", w.scenario},
@@ -1202,6 +1208,8 @@ inline void to_json(nlohmann::json &j, const World &w) {
         j["magic_casts"] = w.magic_casts;
     if (!w.magic_effects.empty())
         j["magic_effects"] = w.magic_effects;
+    if (!w.regiment_standards.empty())
+        j["regiment_standards"] = w.regiment_standards;
 }
 inline void from_json(const nlohmann::json &j, World &w) {
     const World defaults;
@@ -1232,6 +1240,7 @@ inline void from_json(const nlohmann::json &j, World &w) {
     w.siege_towers = j.value("siege_towers", defaults.siege_towers);
     w.magic_casts = j.value("magic_casts", defaults.magic_casts);
     w.magic_effects = j.value("magic_effects", defaults.magic_effects);
+    w.regiment_standards = j.value("regiment_standards", defaults.regiment_standards);
 }
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Snapshot, schema_version, state)
 } // namespace battle

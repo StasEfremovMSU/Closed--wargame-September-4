@@ -135,7 +135,10 @@ enum class EventKind : uint8_t {
     SiegeGateOpened,
     DirectionalMeleeShock,
     PersonalCombat,
-    OfficerOrder
+    OfficerOrder,
+    StandardDropped,
+    StandardCaptured,
+    StandardRecovered
 };
 enum class OfficerOrderAction : uint8_t {
     None, FollowMe, HoldFormation, Advance, CloseRanks, RallyToStandard, Volley, StandFast, Count
