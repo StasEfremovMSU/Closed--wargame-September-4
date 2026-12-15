@@ -336,6 +336,56 @@ TEST_CASE("control.airborne_dragon_keeps_moving_under_outward_steering_at_field_
     CHECK(regiment.pose == unit.pose);
 }
 
+TEST_CASE("control.airborne_dragon_keeps_usable_input_components_at_field_limits") {
+    auto scenario = test::Duel();
+    scenario.field_bounds = TerrainFieldBounds{20.f, 14.f};
+    auto &spec = scenario.regiments[0];
+    spec.flight_capable = true;
+    spec.autonomous_single_figure = true;
+    scenario.units[0].dragon_body_wound_limit = 4;
+    scenario.units[0].speed = 10.f;
+    const auto footprint = Footprint(spec.formation, 1);
+    const auto inset = TerrainFieldInset(*scenario.field_bounds, 0.f,
+                                        footprint.depth_m * .5f, footprint.width_m * .5f);
+    Vec3 start{inset.x, 0.f, 0.f};
+    Vec3 input{8.f, 5.f, 0.f};
+    Vec3 expected_velocity{0.f, 5.f, 0.f};
+    SUBCASE("oblique steering toward positive Y") {}
+    SUBCASE("oblique steering toward negative Y") {
+        input.y = expected_velocity.y = -5.f;
+    }
+    SUBCASE("one inward component at the corner") {
+        start.y = -inset.y;
+        input = {-4.f, -8.f, 0.f};
+        expected_velocity = {-4.f, 0.f, 0.f};
+    }
+    spec.pose.position = scenario.units[0].pose.position = start;
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const UnitId dragon{1};
+    const auto &unit = *FindUnit(world, dragon);
+    const FlatNavigationService nav;
+    const auto submit = [&](Command command) {
+        command.unit = dragon;
+        const CommandEnvelope envelope{world.tick, world.tick + 1, command};
+        REQUIRE(Step(world, {&envelope, 1}, {}, nav));
+    };
+    submit({CommandKind::AcquireControl});
+    submit({.kind = CommandKind::SetFlightAltitude, .regiment = {1}, .flight_altitude = FlightAltitude::High});
+    for (int tick = 0; tick < 70; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(unit.pose.position.z == FlightHeight(FlightAltitude::High));
+    CHECK(unit.pose.position.x == doctest::Approx(start.x));
+    CHECK(unit.pose.position.y == doctest::Approx(start.y));
+
+    const Vec3 from = unit.pose.position;
+    submit({.kind = CommandKind::MoveControlledUnit, .velocity = input});
+    CHECK(unit.pose.position.x == doctest::Approx(from.x + .05f * expected_velocity.x));
+    CHECK(unit.pose.position.y == doctest::Approx(from.y + .05f * expected_velocity.y));
+}
+
 TEST_CASE("control.monster_melee_dragon_sweeps_close_enemies_before_using_breath") {
     auto scenario = test::Duel(2);
     auto &dragon = scenario.units[0];

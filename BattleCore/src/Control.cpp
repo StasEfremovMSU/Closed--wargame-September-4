@@ -815,17 +815,31 @@ Vec3 GlideAlongFieldEdge(Vec3 from, Vec3 requested, Vec3 inset) {
     if (half_width <= .00001f || gap >= 2.f * half_width + blend_width)
         return requested;
 
+    // Let the field clamp handle ordinary diagonal movement along a face.
+    // At a corner only the components aimed out of the field need assistance.
+    const float lateral = Dot(step, along);
+    const float station = Dot(from, along);
+    const float lateral_gap = half_length - std::copysign(1.f, lateral) * station;
+    if (station * lateral < 0.f && half_length - std::abs(station) <= .15f * half_width)
+        return requested;
+    const float lateral_input = std::min(1.f, std::abs(lateral) / (.15f * distance));
+    const float open_side = std::clamp((lateral_gap - 3.f * half_width) / blend_width, 0.f, 1.f);
+    const float edge_blend = std::clamp((2.f * half_width + blend_width - gap) / blend_width, 0.f, 1.f);
+    const float blend = edge_blend * (1.f - lateral_input * open_side);
+    if (blend <= 0.f)
+        return requested;
+
     // Follow two parallel passes joined by rounded inward turns. The nearest
     // point of the center segment gives a tangent that continues through corners.
     const float end = half_length - half_width;
-    const Vec3 center = outward * (edge - half_width) + along * std::clamp(Dot(from, along), -end, end);
+    const Vec3 center = outward * (edge - half_width) + along * std::clamp(station, -end, end);
     const Vec3 radial{from.x - center.x, from.y - center.y, 0.f};
     const float radius = Length(radial);
     const Vec3 normal = radius > .00001f ? radial * (1.f / radius) : outward;
-    const Vec3 tangent{-normal.y, normal.x, 0.f};
+    const float turn = lateral < -.01f * distance ? -1.f : 1.f;
+    const Vec3 tangent{-turn * normal.y, turn * normal.x, 0.f};
     const float correction = std::clamp(1.f - radius / (.75f * half_width), -.75f, .75f);
     const Vec3 guide = tangent + normal * correction;
-    const float blend = std::clamp((2.f * half_width + blend_width - gap) / blend_width, 0.f, 1.f);
     const Vec3 direction = step * ((1.f - blend) / distance) + guide * blend;
     const float length = Length(direction);
     return length > .00001f ? from + direction * (distance / length) : requested;
