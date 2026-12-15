@@ -5,6 +5,7 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentGameModules.h"
 #include "RegimentMarchBoard.h"
+#include "RegimentRingMapScenery.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -94,13 +95,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentSinenaBridgeTest, "RegimentBattle.Miss
 
 namespace
 {
-void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, const TArray<FVector>& Occupants)
+void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, const TArray<FVector>& Occupants,
+    bool bPaired = true)
 {
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     AActor* Owner = World->SpawnActor<AActor>();
     {
         FRegimentMarchBoard Board(*Owner, FVector::ZeroVector, false);
-        Board.SetTerrain(Preset.Terrain, Preset.Field, MissionSinenaBridgeId);
+        Board.SetTerrain(Preset.Terrain, Preset.Field, Preset.Id);
         const TInlineComponentArray<UInstancedStaticMeshComponent*> Instances(Owner);
         TArray<FBox> Stonework;
         TArray<FBox> Roofs;
@@ -141,7 +143,23 @@ void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, c
             }
             return false;
         };
-        for (const double X : {-2400., 2400.})
+        if (!bPaired)
+        {
+            for (const double X : {-2400., 2400.})
+                Test.TestFalse(TEXT("Custom Sinena boards keep the middle of the bridge open to the sky"),
+                    GalleryAt(X, 200., 1025.));
+            const auto TowerCount = [&](FName Name)
+            {
+                int32 Count = 0;
+                for (const auto* Component : Instances)
+                    if (const UStaticMesh* Mesh = Component->GetStaticMesh(); Mesh && Mesh->GetFName() == Name)
+                        Count += Component->GetInstanceCount();
+                return Count;
+            };
+            Test.TestEqual(TEXT("Custom Sinena keeps its two old fighting towers"), TowerCount(TEXT("FortTowerCorner")), 2);
+            Test.TestEqual(TEXT("Custom Sinena keeps its two old northern towers"), TowerCount(TEXT("TowerRoundHigh")), 2);
+        }
+        else for (const double X : {-2400., 2400.})
         {
             Test.TestTrue(TEXT("Each gate carries masonry above its central opening"), GalleryAt(X, 200., 1025.));
             for (const double Y : {-1400., 200., 1400.})
@@ -172,13 +190,14 @@ void CheckSinenaBoard(FAutomationTestBase& Test, const FMissionPreset& Preset, c
                         Bounds.IsInsideXY(Position);
                 }));
         }
-        for (const double X : {-6200., 6200.})
-            for (const double Y : {-1400., 1400.})
+        if (bPaired)
+            for (const FVector2D Site : {FVector2D(-6200., -1400.), FVector2D(-6200., 1400.),
+                FVector2D(6200., -1400.), FVector2D(6200., 1400.)})
                 Test.TestTrue(TEXT("Every old corner carries a raised stone plinth"),
-                    Stonework.ContainsByPredicate([X, Y](const FBox& Bounds)
+                    Stonework.ContainsByPredicate([Site](const FBox& Bounds)
                     {
                         const FVector Center = Bounds.GetCenter();
-                        return FMath::Abs(Center.X - X) < 70. && FMath::Abs(Center.Y - Y) < 70. &&
+                        return FMath::Abs(Center.X - Site.X) < 70. && FMath::Abs(Center.Y - Site.Y) < 70. &&
                             Bounds.Max.Z > 200. && Bounds.GetSize().Y > 180. && Bounds.GetSize().Y < 600.;
                     }));
     }
@@ -308,6 +327,45 @@ bool FRegimentSinenaBridgeTest::RunTest(const FString&)
     TestTrue(TEXT("The elevated crossbows cover the approach to the first barricade"), bOpeningCrossbowFire);
     TestTrue(TEXT("A Legion regiment reaches the bridge deck under AI command"), bReachedDeck);
     TestTrue(TEXT("The Legion launches a melee attack from the bridge deck"), bMeleeOnDeck);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCustomSinenaTest, "RegimentBattle.Mission.SinenaBridgeCustom",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCustomSinenaTest::RunTest(const FString&)
+{
+    FMissionPreset Preset;
+    if (!TestTrue(TEXT("Load a Sinena terrain preset to use as a custom template"),
+        RegimentMissionPresets::LoadBuiltIn(MissionSinenaBridgeId, Preset)))
+        return false;
+    Preset.Id = FGuid(0x48261C6D, 0xE98D427B, 0xA3C74503, 0xF9B08AA1);
+    const auto Scenario = BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart);
+    int32 GuardPosts = 0;
+    for (const auto& Post : Scenario.regiments)
+    {
+        if (!Post.wall_detachment)
+            continue;
+        ++GuardPosts;
+        TestTrue(TEXT("Custom bridge crossbows keep their posts on the southern shore"),
+            Post.pose.position.x > 62.f && FMath::Abs(Post.pose.position.y) == 14.f && Post.pose.position.z == 11.f);
+    }
+    TestEqual(TEXT("The custom bridge retains both outposts"), GuardPosts, 2);
+    const auto Illusionist = std::ranges::find(Scenario.officers, battle::MagicSchool::Illusion,
+        &battle::OfficerSpec::magic_school);
+    if (TestTrue(TEXT("The custom bridge keeps its illusionist"), Illusionist != Scenario.officers.end()))
+    {
+        const auto Unit = std::ranges::find(Scenario.units, Illusionist->unit, &battle::UnitSpec::id);
+        TestTrue(TEXT("The custom illusionist keeps the original corner deck position"),
+            Unit != Scenario.units.end() && Unit->pose.position.x > 60.f && Unit->pose.position.y == -14.f &&
+            Unit->pose.position.z == 11.f);
+    }
+    CheckSinenaBoard(*this, Preset, {}, false);
+
+    FRegimentFieldScenery Exterior;
+    const auto Site = RegimentRingMapSceneryFor(Preset.Id, Preset.Terrain);
+    AddRegimentRingExteriorScenery(Exterior, Site, {15000., 8000.}, [](const FVector2D&) { return 0.; });
+    TestTrue(TEXT("Custom Sinena terrain has no Elagon skyline"), Exterior.Instances.IsEmpty());
     return !HasAnyErrors();
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFirstEncounterTest, "RegimentBattle.Mission.FirstEncounter",
