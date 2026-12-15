@@ -6,6 +6,26 @@ struct DragonWounds {
     bool operator==(const DragonWounds &) const = default;
     uint8_t head{}, torso{}, forelegs{}, wings{}, tail{};
 };
+struct PersonalStrikeIntent {
+    bool operator==(const PersonalStrikeIntent &) const = default;
+    PersonalCombatResult result{};
+    PersonalCombatSide side{};
+    float aim_yaw{};
+    UnitId target{};
+};
+struct PersonalCombatState {
+    bool operator==(const PersonalCombatState &) const = default;
+    Tick charge_start{}; // One-based tick to represent a press at tick zero.
+    Tick strike_ready_tick{}, heavy_recovery_until{};
+    Tick perfect_parry_until{};
+    UnitId counter_target{};
+    Tick counter_until{};
+    Vec3 dodge_direction{};
+    Tick dodge_until{}, dodge_ready_tick{}, shove_ready_tick{};
+    Tick cry_until{}, cry_ready_tick{};
+    Tick stagger_until{};
+    PersonalStrikeIntent queued_strike{};
+};
 struct UnitState : UnitSpec {
     bool alive{true};
     ControlMode control{ControlMode::FormationControlled};
@@ -23,6 +43,7 @@ struct UnitState : UnitSpec {
     float jump_base_z{};
     Tick parry_until{}, parry_ready_tick{};
     float parry_yaw{};
+    PersonalCombatState personal_combat{};
     Tick ranged_ready_tick{};
     uint32_t rout_waypoint{};
     Tick field_gun_deploy_until{};
@@ -159,6 +180,10 @@ struct PendingAttack {
     std::optional<OfficerArrowTrajectory> officer_arrow;
     uint32_t siege_segment{};
     uint32_t siege_tower{};
+    PersonalCombatResult personal_result{};
+    PersonalCombatSide personal_side{};
+    float personal_aim_yaw{};
+    float personal_power{1.f};
 };
 struct SiegeSegmentState {
     unsigned remaining_hits{};

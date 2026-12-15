@@ -1,4 +1,5 @@
 #include "battle/Snapshot.h"
+#include "PersonalCombatRules.h"
 #include "battle/Control.h"
 #include "battle/MagicCircle.h"
 #include "ArmyStaff.h"
@@ -233,6 +234,26 @@ Result<World> Restore(const Snapshot &s) {
             ((u.dagger_drawn || u.skirmisher || u.skirmisher_returning) && (!u.archer || !u.alive)) ||
             (u.skirmisher && u.skirmisher_returning))
             return bad("invalid runtime unit");
+        if (const auto &personal = u.personal_combat; personal != PersonalCombatState{}) {
+            const auto &queued = personal.queued_strike;
+            const bool active = personal.charge_start || personal.perfect_parry_until || personal.counter_until > w.tick ||
+                personal.dodge_until || personal.cry_until > w.tick || queued.result != PersonalCombatResult::None;
+            if (!u.alive || personal.charge_start > w.tick + 1 ||
+                (active && !EligibleForPersonalCombat(w, u)) ||
+                (personal.perfect_parry_until && (u.parry_until < 4 || u.parry_until - 4 != personal.perfect_parry_until)) ||
+                (bool(personal.counter_target) != bool(personal.counter_until)) ||
+                (personal.counter_target && !FindUnit(w, personal.counter_target)) ||
+                !Finite(personal.dodge_direction) || personal.dodge_direction.z != 0.f ||
+                (personal.dodge_until && (personal.dodge_until <= w.tick || personal.dodge_until > personal.dodge_ready_tick ||
+                    std::abs(Length(personal.dodge_direction) - 1.f) > .0001f)) ||
+                (!personal.dodge_until && personal.dodge_direction != Vec3{}) ||
+                personal.cry_until > personal.cry_ready_tick || personal.heavy_recovery_until > personal.strike_ready_tick ||
+                (queued.result != PersonalCombatResult::None &&
+                    (!IsPersonalStrike(queued.result) || queued.side > PersonalCombatSide::Right ||
+                     !std::isfinite(queued.aim_yaw) || std::abs(queued.aim_yaw) > Pi || personal.charge_start)) ||
+                (queued.result == PersonalCombatResult::None && queued != PersonalStrikeIntent{}))
+                return bad("invalid personal combat state");
+        }
         if ((!u.time_skiff && u.time_skiff_climb_until) ||
             (u.time_skiff && u.alive && u.pose.position.z != FlightHeight(FlightAltitude::Low) &&
              u.pose.position.z != FlightHeight(FlightAltitude::High)))
@@ -463,7 +484,8 @@ Result<World> Restore(const Snapshot &s) {
     std::set<uint64_t> attacks;
     for (auto &a : w.attacks)
         if (!a.id || !attacks.insert(a.id.value).second || a.id.value > w.last_launch_id ||
-            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target || (!a.round_shot && !a.siege_segment && !a.siege_tower))) ||
+            !FindUnit(w, a.source) || (!FindUnit(w, a.target) && (a.target ||
+                (!a.round_shot && !a.siege_segment && !a.siege_tower && !IsPersonalStrike(a.personal_result)))) ||
             a.due_tick <= w.tick ||
             !std::isfinite(a.damage) || a.damage < 0 || !std::isfinite(a.range_m) || a.range_m <= 0 ||
             ((a.charge || a.pursuit) && a.projectile) || (a.charge && a.pursuit) ||
@@ -477,7 +499,16 @@ Result<World> Restore(const Snapshot &s) {
             (a.round_shot && (!a.projectile || FindUnit(w, a.source)->platform != BattlePlatform::FieldGun ||
                               !Finite(a.round_shot->origin) || !Finite(a.round_shot->aim))) ||
             (a.officer_arrow && (!w.scenario.rules.controlled_arrow_aim || !a.projectile || a.round_shot ||
-                                 !Finite(a.officer_arrow->origin) || !Finite(a.officer_arrow->aim))))
+                                 !Finite(a.officer_arrow->origin) || !Finite(a.officer_arrow->aim))) ||
+            (a.personal_result != PersonalCombatResult::None &&
+                (!IsPersonalStrike(a.personal_result) || !EligibleForPersonalCombat(w, *FindUnit(w, a.source)) ||
+                 a.projectile || a.charge || a.pursuit || (!a.target && a.hit) ||
+                 a.personal_side > PersonalCombatSide::Right ||
+                 !std::isfinite(a.personal_aim_yaw) || std::abs(a.personal_aim_yaw) > Pi ||
+                 !std::isfinite(a.personal_power) || a.personal_power < 1.f ||
+                 a.personal_power > PersonalHeavyPower * PersonalCryPower)) ||
+            (a.personal_result == PersonalCombatResult::None &&
+                (a.personal_side != PersonalCombatSide::Center || a.personal_aim_yaw != 0.f || a.personal_power != 1.f)))
             return bad("invalid pending attack");
     for (const auto &cloud : w.smoke)
         if (!Finite(cloud.center) || !std::isfinite(cloud.radius_m) || cloud.radius_m <= 0.f ||
@@ -494,7 +525,8 @@ Result<World> Restore(const Snapshot &s) {
         if (!e.sequence || !queued.insert(e.sequence).second ||
             !std::binary_search(w.accepted_sequences.begin(), w.accepted_sequences.end(),
                                 e.sequence) ||
-            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::SetMagicCircleAutomation) ||
+            e.tick < w.tick || uint8_t(e.command.kind) > uint8_t(CommandKind::PersonalCombat) ||
+            !ValidPersonalCombatCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -514,7 +546,8 @@ Result<World> Restore(const Snapshot &s) {
         if (e.command.kind == CommandKind::MoveControlledUnit ||
             e.command.kind == CommandKind::FaceControlledUnit ||
             e.command.kind == CommandKind::JumpControlledUnit ||
-            e.command.kind == CommandKind::ParryControlledUnit || e.command.kind == CommandKind::UseFortressLadder)
+            e.command.kind == CommandKind::ParryControlledUnit || e.command.kind == CommandKind::UseFortressLadder ||
+            IsPersonalCombatMotion(e.command))
             movement[{e.tick, e.command.unit.value}] |= 1;
         if (e.command.kind == CommandKind::ExternalPoseSample) {
             if (e.command.sample_tick != e.tick)
@@ -676,6 +709,10 @@ struct Hash {
             n(c.siege_segment);
         if (c.kind == CommandKind::SetFlightAltitude)
             n(uint8_t(c.flight_altitude));
+        if (c.kind == CommandKind::PersonalCombat) {
+            n(uint8_t(c.personal_action));
+            n(uint8_t(c.personal_side));
+        }
         if (c.kind == CommandKind::CastSpell) {
             n(uint8_t(c.spell));
             if (c.spell_boost != SpellBoost::None || c.spell_extra_mana || c.spell_additional_range_mana) {
@@ -848,6 +885,26 @@ uint64_t StateHash(const World &w) {
             h.n(u.parry_until);
             h.n(u.parry_ready_tick);
             h.f(u.parry_yaw);
+        }
+        if (const auto &s = u.personal_combat; s != PersonalCombatState{}) {
+            h.text("officer personal combat");
+            h.n(s.charge_start);
+            h.n(s.strike_ready_tick);
+            h.n(s.heavy_recovery_until);
+            h.n(s.perfect_parry_until);
+            h.n(s.counter_target.value);
+            h.n(s.counter_until);
+            h.vec(s.dodge_direction);
+            h.n(s.dodge_until);
+            h.n(s.dodge_ready_tick);
+            h.n(s.shove_ready_tick);
+            h.n(s.cry_until);
+            h.n(s.cry_ready_tick);
+            h.n(s.stagger_until);
+            h.n(uint8_t(s.queued_strike.result));
+            h.n(uint8_t(s.queued_strike.side));
+            h.f(s.queued_strike.aim_yaw);
+            h.n(s.queued_strike.target.value);
         }
         if (u.ammunition)
             h.n(u.ammunition_remaining);
@@ -1141,6 +1198,13 @@ uint64_t StateHash(const World &w) {
         if (a.siege_tower) {
             h.text("ballista bolt at siege tower");
             h.n(a.siege_tower);
+        }
+        if (a.personal_result != PersonalCombatResult::None) {
+            h.text("officer personal strike");
+            h.n(uint8_t(a.personal_result));
+            h.n(uint8_t(a.personal_side));
+            h.f(a.personal_aim_yaw);
+            h.f(a.personal_power);
         }
     }
     h.n(w.pending_orders.size());

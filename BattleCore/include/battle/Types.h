@@ -133,9 +133,17 @@ enum class EventKind : uint8_t {
     CorpseDropped,
     GraveManaHarvested,
     SiegeGateOpened,
-    DirectionalMeleeShock
+    DirectionalMeleeShock,
+    PersonalCombat
 };
 enum class AttackAspect : uint8_t { Front, Flank, Rear };
+enum class PersonalCombatSide : uint8_t { Center, Left, Right };
+enum class PersonalCombatResult : uint8_t {
+    None, LightStrike, HeavyStrike, CounterStrike, Parry, PerfectParry, Dodge, Shove, BattleCry, Stagger
+};
+constexpr bool IsPersonalStrike(PersonalCombatResult result) {
+    return result >= PersonalCombatResult::LightStrike && result <= PersonalCombatResult::CounterStrike;
+}
 struct BattleEvent {
     EventId id{};
     Tick tick{};
@@ -153,6 +161,8 @@ struct BattleEvent {
     uint32_t siege_segment{};
     uint32_t siege_tower{};
     float projectile_range_m{}; // Launch geometry consumed when creating the pending attack.
+    PersonalCombatResult personal_result{};
+    PersonalCombatSide personal_side{};
 };
 enum class BattleOutcome : uint8_t { Running, Victory, Draw };
 namespace command {

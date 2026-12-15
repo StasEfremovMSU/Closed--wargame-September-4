@@ -1,4 +1,5 @@
 #pragma once
+#include "battle/PersonalCombat.h"
 #include "battle/Snapshot.h"
 #include "json.hpp"
 #include <limits>
@@ -12,7 +13,7 @@ inline void from_json(const nlohmann::json &j, CommandKind &value) {
         raw = uint64_t(j.get<int64_t>());
     else
         throw std::invalid_argument("CommandKind must be a nonnegative integer");
-    if (raw > uint8_t(CommandKind::SetMagicCircleAutomation))
+    if (raw > uint8_t(CommandKind::PersonalCombat))
         throw std::invalid_argument("invalid CommandKind value");
     value = CommandKind(raw);
 }
@@ -491,6 +492,10 @@ inline void to_json(nlohmann::json &j, const Command &c) {
          {"formation", c.formation}, {"unit", c.unit}, {"target", c.target},
          {"velocity", c.velocity}, {"pose", c.pose}, {"sample_tick", c.sample_tick},
          {"command_task", c.command_task}, {"skirmishers_enabled", c.skirmishers_enabled}};
+    if (c.kind == CommandKind::PersonalCombat) {
+        j["personal_action"] = uint8_t(c.personal_action);
+        j["personal_side"] = uint8_t(c.personal_side);
+    }
     if (c.kind == CommandKind::SetRegimentFollowing)
         j["follow_enabled"] = c.follow_enabled;
     if (c.kind == CommandKind::SetRegimentFollowing && c.follow_position == RegimentFollowPosition::RearRank)
@@ -537,6 +542,18 @@ inline void from_json(const nlohmann::json &j, Command &c) {
     c.target = j.value("target", defaults.target);
     c.velocity = j.value("velocity", defaults.velocity);
     c.pose = j.value("pose", defaults.pose);
+    c.personal_action = defaults.personal_action;
+    c.personal_side = defaults.personal_side;
+    if (c.kind == CommandKind::PersonalCombat) {
+        c.personal_action = PersonalCombatAction(ReadJsonUnsigned(
+            j.at("personal_action"), uint8_t(PersonalCombatAction::BattleCry), "invalid personal combat action"));
+        c.personal_side = PersonalCombatSide(ReadJsonUnsigned(
+            j.at("personal_side"), uint8_t(PersonalCombatSide::Right), "invalid personal combat side"));
+        if (!ValidPersonalCombatCommand(c))
+            throw std::invalid_argument("invalid personal combat command");
+    } else if (j.contains("personal_action") || j.contains("personal_side")) {
+        throw std::invalid_argument("personal combat fields require a personal combat command");
+    }
     c.sample_tick = j.value("sample_tick", defaults.sample_tick);
     c.command_task = j.value("command_task", defaults.command_task);
     c.skirmishers_enabled = j.value("skirmishers_enabled", defaults.skirmishers_enabled);
@@ -584,6 +601,10 @@ inline void to_json(nlohmann::json &j, const BattleEvent &e) {
         j["siege_segment"] = e.siege_segment;
     if (e.siege_tower)
         j["siege_tower"] = e.siege_tower;
+    if (e.personal_result != PersonalCombatResult::None) {
+        j["personal_result"] = uint8_t(e.personal_result);
+        j["personal_side"] = uint8_t(e.personal_side);
+    }
 }
 inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.id = j.value("id", EventId{});
@@ -602,6 +623,14 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
     e.high_arc = j.value("high_arc", false);
     e.siege_segment = j.value("siege_segment", uint32_t{});
     e.siege_tower = j.value("siege_tower", uint32_t{});
+    e.personal_result = j.contains("personal_result")
+        ? PersonalCombatResult(ReadJsonUnsigned(j.at("personal_result"), uint8_t(PersonalCombatResult::Stagger),
+                                               "invalid personal combat event"))
+        : PersonalCombatResult::None;
+    e.personal_side = j.contains("personal_side")
+        ? PersonalCombatSide(ReadJsonUnsigned(j.at("personal_side"), uint8_t(PersonalCombatSide::Right),
+                                             "invalid personal combat event side"))
+        : PersonalCombatSide::Center;
     e.aim_point.reset();
     if (const auto point = j.find("aim_point"); point != j.end()) {
         e.aim_point = point->get<Vec3>();
@@ -617,6 +646,19 @@ inline void from_json(const nlohmann::json &j, BattleEvent &e) {
             throw std::invalid_argument("invalid event aim point");
     }
 }
+inline void to_json(nlohmann::json &j, PersonalCombatResult value) { j = uint8_t(value); }
+inline void from_json(const nlohmann::json &j, PersonalCombatResult &value) {
+    value = PersonalCombatResult(ReadJsonUnsigned(j, uint8_t(PersonalCombatResult::Stagger),
+                                                  "invalid personal combat result"));
+}
+inline void to_json(nlohmann::json &j, PersonalCombatSide value) { j = uint8_t(value); }
+inline void from_json(const nlohmann::json &j, PersonalCombatSide &value) {
+    value = PersonalCombatSide(ReadJsonUnsigned(j, uint8_t(PersonalCombatSide::Right), "invalid personal combat side"));
+}
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(PersonalStrikeIntent, result, side, aim_yaw, target)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(PersonalCombatState, charge_start, strike_ready_tick,
+    heavy_recovery_until, perfect_parry_until, counter_target, counter_until, dodge_direction, dodge_until,
+    dodge_ready_tick, shove_ready_tick, cry_until, cry_ready_tick, stagger_until, queued_strike)
 inline void to_json(nlohmann::json &j, const UnitState &u) {
     j = static_cast<const UnitSpec &>(u);
     j["alive"] = u.alive;
@@ -666,6 +708,8 @@ inline void to_json(nlohmann::json &j, const UnitState &u) {
         j["parry_ready_tick"] = u.parry_ready_tick;
         j["parry_yaw"] = u.parry_yaw;
     }
+    if (u.personal_combat != PersonalCombatState{})
+        j["personal_combat"] = u.personal_combat;
     if (u.ammunition)
         j["ammunition_remaining"] = u.ammunition_remaining;
     if (u.ranged_ready_tick)
@@ -726,6 +770,7 @@ inline void from_json(const nlohmann::json &j, UnitState &u) {
     u.parry_until = j.value("parry_until", defaults.parry_until);
     u.parry_ready_tick = j.value("parry_ready_tick", defaults.parry_ready_tick);
     u.parry_yaw = j.value("parry_yaw", defaults.parry_yaw);
+    u.personal_combat = j.value("personal_combat", defaults.personal_combat);
     u.ammunition_remaining = defaults.ammunition_remaining;
     u.ranged_ready_tick = j.value("ranged_ready_tick", defaults.ranged_ready_tick);
     u.kneeling_fire_tick = defaults.kneeling_fire_tick;
@@ -1004,6 +1049,12 @@ inline void to_json(nlohmann::json &j, const PendingAttack &a) {
         j["siege_segment"] = a.siege_segment;
     if (a.siege_tower)
         j["siege_tower"] = a.siege_tower;
+    if (a.personal_result != PersonalCombatResult::None) {
+        j["personal_result"] = a.personal_result;
+        j["personal_side"] = a.personal_side;
+        j["personal_aim_yaw"] = a.personal_aim_yaw;
+        j["personal_power"] = a.personal_power;
+    }
 }
 inline void from_json(const nlohmann::json &j, PendingAttack &a) {
     const PendingAttack defaults;
@@ -1019,6 +1070,10 @@ inline void from_json(const nlohmann::json &j, PendingAttack &a) {
     a.pursuit = j.value("pursuit", defaults.pursuit);
     a.siege_segment = j.value("siege_segment", defaults.siege_segment);
     a.siege_tower = j.value("siege_tower", defaults.siege_tower);
+    a.personal_result = j.value("personal_result", defaults.personal_result);
+    a.personal_side = j.value("personal_side", defaults.personal_side);
+    a.personal_aim_yaw = j.value("personal_aim_yaw", defaults.personal_aim_yaw);
+    a.personal_power = j.value("personal_power", defaults.personal_power);
     a.round_shot.reset();
     if (const auto shot = j.find("round_shot"); shot != j.end())
         a.round_shot = RoundShotTrajectory{shot->at("origin").get<Vec3>(), shot->at("aim").get<Vec3>()};

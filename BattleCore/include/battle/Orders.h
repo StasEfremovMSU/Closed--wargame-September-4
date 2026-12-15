@@ -76,8 +76,10 @@ enum class CommandKind : uint8_t {
     OperateSiegeEquipment,
     CastSpell,
     SetFlightAltitude,
-    SetMagicCircleAutomation
+    SetMagicCircleAutomation,
+    PersonalCombat
 };
+enum class PersonalCombatAction : uint8_t { BeginStrike, ReleaseStrike, CancelStrike, Parry, Dodge, Shove, BattleCry };
 // A tagged wire record; only fields belonging to kind are consumed.
 enum class SpellBoost : uint8_t { None, Power, Range, AreaLength, AreaWidth };
 enum class SpellOption : uint8_t { Default, TimeLoopMove, TimeLoopRanged, TimeLoopMelee, TimeWindsRanged };
@@ -108,6 +110,8 @@ struct Command {
     std::optional<int32_t> manual_power_ring_team;
     std::optional<int32_t> stationary_death_ring_team;
     SpellOption spell_option{};
+    PersonalCombatAction personal_action{};
+    PersonalCombatSide personal_side{};
 };
 struct CommandEnvelope {
     Tick tick{};

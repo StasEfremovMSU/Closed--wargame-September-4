@@ -7,6 +7,7 @@
 #include "ArmyStaff.h"
 #include "ArtillerySupply.h"
 #include "LocalMelee.h"
+#include "PersonalCombatRules.h"
 #include "MagicRules.h"
 #include "RegimentDiscipline.h"
 #include "OfficerPresence.h"
@@ -310,7 +311,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
         auto kind = e.command.kind;
         if (kind == CommandKind::MoveControlledUnit || kind == CommandKind::FaceControlledUnit ||
             kind == CommandKind::JumpControlledUnit ||
-            kind == CommandKind::ParryControlledUnit || kind == CommandKind::UseFortressLadder)
+            kind == CommandKind::ParryControlledUnit || kind == CommandKind::UseFortressLadder ||
+            IsPersonalCombatMotion(e.command))
             movement_sources[{e.tick, e.command.unit.value}] |= 1;
         if (kind == CommandKind::ExternalPoseSample)
             movement_sources[{e.tick, e.command.unit.value}] |= 2;
@@ -322,7 +324,8 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             continue;
         if (!e.sequence || !Finite(e.command.pose) || !Finite(e.command.velocity) ||
             !ValidOrderShape(e.command.order) || e.tick < w.tick ||
-            uint8_t(e.command.kind) > uint8_t(CommandKind::SetMagicCircleAutomation) ||
+            uint8_t(e.command.kind) > uint8_t(CommandKind::PersonalCombat) ||
+            !ValidPersonalCombatCommand(e.command) ||
             (e.command.kind == CommandKind::SetFlightAltitude && e.command.flight_altitude > FlightAltitude::High) ||
             (e.command.kind == CommandKind::CastSpell && !FindSpellSpec(e.command.spell)) ||
             (e.command.kind == CommandKind::SetRegimentFireDirective &&
@@ -608,6 +611,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     PlanFortressAssault(w, nav);
     UpdateFieldPosture(w);
     UpdateOfficers(w, nav);
+    if (auto *unit = FindUnit(w, w.controlled); unit && unit->personal_combat != PersonalCombatState{} &&
+        !EligibleForPersonalCombat(w, *unit))
+        InterruptPersonalCombat(w, *unit);
     mark(&StepProfile::orders_ms);
     std::optional<LocalMelee> contact;
     if (w.scenario.rules.local_melee)
@@ -647,10 +653,11 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     }
     auto *controlled = FindUnit(w, w.controlled);
     const bool jumping = controlled && controlled->jump_started_tick;
+    const bool dodging = controlled && w.tick < controlled->personal_combat.dodge_until;
     const auto controlled_circle = ControlledMagicCircleRegiment(w);
     AdvanceControlled(w, .05f, rear_rank, &nav, contact ? &*contact : nullptr);
     AdvanceAutomaticMagicSupport(w, .05f, nav);
-    if (contact && !controlled_circle) {
+    if (contact && !controlled_circle && !dodging) {
         if (controlled && controlled->alive &&
             !FortressDeckMeleePath(w, controlled->pose.position, controlled->pose.position)) {
             const Vec3 destination = controlled->pose.position;
@@ -745,6 +752,9 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
     UpdateAutomaticMagic(w, requested_casts);
     AdvanceFortressGateCapture(w);
     ++w.tick;
+    if (auto *unit = FindUnit(w, w.controlled); unit && unit->personal_combat != PersonalCombatState{} &&
+        !EligibleForPersonalCombat(w, *unit))
+        InterruptPersonalCombat(w, *unit);
     CompleteDeployments(w);
     UpdateMagicCircleFacing(w);
     mark(&StepProfile::commit_ms);

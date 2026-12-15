@@ -6,6 +6,7 @@
 #include "OfficerPresence.h"
 #include "Routing.h"
 #include "battle/Control.h"
+#include "PersonalCombatRules.h"
 #include "battle/Formation.h"
 #include "battle/MarchMission.h"
 #include "battle/Officers.h"
@@ -394,13 +395,15 @@ void ClearManeuver(RegimentState &regiment) {
 
 void LeaveBattlefield(World &world, UnitId id) {
     if (auto *unit = FindUnit(world, id)) {
+        if (unit->personal_combat != PersonalCombatState{})
+            InterruptPersonalCombat(world, *unit);
         unit->health = 0.f;
         unit->alive = false;
         unit->control = ControlMode::Dead;
         unit->dagger_drawn = unit->skirmisher = unit->skirmisher_returning = unit->bypassing = false;
         unit->contact_travel = {};
         unit->rout_waypoint = 0;
-        if (unit->jump_started_tick || unit->parry_ready_tick)
+        if (unit->jump_started_tick || unit->parry_ready_tick || unit->personal_combat != PersonalCombatState{})
             ClearPersonalActions(*unit);
     }
     if (world.controlled == id) {

@@ -3,6 +3,7 @@
 #include "MagicRules.h"
 #include "LocalMelee.h"
 #include "OfficerPresence.h"
+#include "PersonalCombatRules.h"
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
@@ -105,6 +106,7 @@ void ClearJump(UnitState &u) {
 void EndParry(UnitState &u) {
     u.parry_until = 0;
     u.parry_yaw = 0.f;
+    u.personal_combat.perfect_parry_until = 0;
 }
 
 void Changed(World &w, UnitId id, std::string reason) {
@@ -594,6 +596,7 @@ void ClearPersonalActions(UnitState &u) {
     ClearJump(u);
     EndParry(u);
     u.parry_ready_tick = 0;
+    u.personal_combat = {};
 }
 
 RegimentId ControlledMagicCircleRegiment(const World &w) {
@@ -610,6 +613,7 @@ Status ReleaseControl(World &w, UnitId id) {
         return Status::NotFound;
     if (w.controlled != id)
         return Status::Conflict;
+    InterruptPersonalCombat(w, *u);
     ClearJump(*u);
     EndParry(*u);
     u->control = u->regiment ? ControlMode::Returning : ControlMode::FormationControlled;
@@ -675,6 +679,7 @@ Status SetExternalPose(World &w, UnitId id, Pose pose, Tick tick) {
             return Status::Conflict;
         pose.yaw = u->pose.yaw;
     }
+    InterruptPersonalCombat(w, *u);
     ClearJump(*u);
     EndParry(*u);
     if (pose.position != u->pose.position)
@@ -748,9 +753,14 @@ Status ApplyControlCommand(World &w, const Command &c) {
     auto *u = FindUnit(w, c.unit);
     if (!u || !u->alive)
         return Status::NotFound;
-    if (w.controlled != c.unit || u->control != ControlMode::PlayerControlled ||
-        IsTimeSuspended(w, u->regiment, u->id))
+    if (w.controlled != c.unit || u->control != ControlMode::PlayerControlled)
         return Status::Conflict;
+    if (c.kind == CommandKind::PersonalCombat && c.personal_action == PersonalCombatAction::CancelStrike)
+        return ApplyPersonalCombatCommand(w, *u, c);
+    if (IsTimeSuspended(w, u->regiment, u->id))
+        return Status::Conflict;
+    if (c.kind == CommandKind::PersonalCombat)
+        return ApplyPersonalCombatCommand(w, *u, c);
     if (c.kind == CommandKind::UseFortressLadder) {
         if (ControlledMagicCircleRegiment(w))
             return Status::Conflict;
@@ -758,6 +768,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         const auto destination = FortressLadderDestination(w, u->id, ascend);
         if (!destination || *destination != c.pose.position)
             return Status::Conflict;
+        InterruptPersonalCombat(w, *u);
         TakeOverInfantryFollower(w, *u);
         ClearRegimentFollowing(w, u->id);
         u->desired_velocity = {};
@@ -820,9 +831,13 @@ Status ApplyControlCommand(World &w, const Command &c) {
     }
     if (c.kind == CommandKind::JumpControlledUnit) {
         if (u->platform != BattlePlatform::None || u->time_skiff || u->dragon_body_wound_limit || u->jump_started_tick ||
-            w.tick + 1 < u->parry_until || ControlledMagicCircleRegiment(w))
+            w.tick + 1 < u->parry_until || ControlledMagicCircleRegiment(w) ||
+            w.tick < u->personal_combat.dodge_until || w.tick < u->personal_combat.stagger_until ||
+            w.tick < u->personal_combat.heavy_recovery_until ||
+            u->personal_combat.queued_strike.result != PersonalCombatResult::None)
             return Status::Conflict;
         TakeOverInfantryFollower(w, *u);
+        u->personal_combat.charge_start = 0;
         u->jump_started_tick = w.tick + 1;
         u->jump_base_z = u->pose.position.z;
         return Status::Ok;
@@ -831,13 +846,15 @@ Status ApplyControlCommand(World &w, const Command &c) {
         if (!std::isfinite(c.pose.yaw))
             return Status::InvalidInput;
         if (u->platform != BattlePlatform::None || u->dragon_body_wound_limit || u->jump_started_tick ||
-            w.tick < u->parry_ready_tick)
+            w.tick < u->parry_ready_tick || w.tick < u->personal_combat.dodge_until ||
+            w.tick < u->personal_combat.stagger_until)
             return Status::Conflict;
         TakeOverInfantryFollower(w, *u);
         // Impacts carry the result tick. Store the first result tick outside the window.
         u->parry_until = w.tick + 1 + ParryWindowTicks;
         u->parry_ready_tick = w.tick + ParryCooldownTicks;
         u->parry_yaw = std::remainder(c.pose.yaw, 2 * Pi);
+        u->personal_combat.perfect_parry_until = 0;
         return Status::Ok;
     }
     if (c.kind == CommandKind::MoveControlledUnit) {
@@ -859,6 +876,11 @@ Status ApplyControlCommand(World &w, const Command &c) {
             u->attack_target = {};
             return Status::Ok;
         }
+        if (u->personal_combat.charge_start || IsPersonalStrike(u->personal_combat.queued_strike.result) ||
+            w.tick < u->personal_combat.strike_ready_tick || w.tick < u->personal_combat.dodge_until ||
+            w.tick < u->personal_combat.stagger_until || u->personal_combat.perfect_parry_until ||
+            w.tick < u->personal_combat.counter_until)
+            return Status::Conflict;
         auto *t = FindUnit(w, c.target);
         if (!t || !t->alive || !ArtilleryCanTarget(w, *u, *t) ||
             UnitTeam(w, *t) == UnitTeam(w, *u))
@@ -1082,6 +1104,14 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
         return;
     if (IsTimeSuspended(w, u->regiment, u->id))
         return;
+    if (w.tick < u->personal_combat.dodge_until) {
+        if (u->parry_until && w.tick + 1 >= u->parry_until)
+            EndParry(*u);
+        if (u->parry_ready_tick && w.tick + 1 >= u->parry_ready_tick)
+            u->parry_ready_tick = 0;
+        if (AdvancePersonalDodge(w, *u))
+            return;
+    }
     if (const auto *figure = FindRegiment(w, u->regiment); figure && AttachedInfantry(*figure)) {
         if (u->parry_until && w.tick + 1 >= u->parry_until)
             EndParry(*u);
@@ -1105,6 +1135,10 @@ void AdvanceControlled(World &w, float dt, const RegimentState *rear_rank, const
     } else if (!circle && u->rear_rank_march)
         velocity = {};
     velocity = velocity * MagicMovementMultiplier(w, u->regiment, u->id);
+    if (w.tick < u->personal_combat.heavy_recovery_until)
+        velocity = velocity * .55f;
+    if (w.tick < u->personal_combat.stagger_until)
+        velocity = {};
     if (u->dragon_body_wound_limit)
         velocity = velocity * (u->pose.position.z > 0.f ? DragonFlightSpeedScale(*u) : DragonGroundSpeedScale(*u));
     next.position = next.position + velocity * dt;

@@ -13,6 +13,7 @@
 #include "CavalryTuning.h"
 #include "CombatGeometry.h"
 #include "LocalMelee.h"
+#include "PersonalCombatRules.h"
 #include "OfficerPresence.h"
 #include "FieldCombat.h"
 #include "Fortress.h"
@@ -256,14 +257,15 @@ bool ControlledMeleeFigure(const World &world, const UnitState &unit) {
 }
 
 bool ValidControlledMeleeTarget(const World &world, const UnitState &source, const UnitState &target,
-                                float aim_yaw, const LocalMelee *contact) {
+                                float aim_yaw, const LocalMelee *contact, float weapon_range = 0.f) {
+    const float range = weapon_range > 0.f ? weapon_range : source.weapon.range;
     return target.alive && UnitTeam(world, target) != UnitTeam(world, source) &&
            !IsTimeSuspended(world, target.regiment, target.id) &&
            InControlledAttackArc(source, target, aim_yaw) && !MeleeAltitudeSeparates(world, source, target) &&
            MeleeStrikeDistance(world, source, target) <=
-               (contact ? contact->MeleeReach(source, target, source.weapon.range) : source.weapon.range) &&
+               (contact ? contact->MeleeReach(source, target, range) : range) &&
            !MagicBlocksShot(world, source.pose.position, target.pose.position) &&
-           (contact ? contact->CanStrike(source, target, source.weapon.range) :
+           (contact ? contact->CanStrike(source, target, range) :
                       FortressMeleePath(world, source.pose.position, target.pose.position));
 }
 
@@ -280,6 +282,16 @@ const UnitState *ClosestControlledMeleeTarget(const World &world, const UnitStat
         }
     }
     return best;
+}
+
+const UnitState *PersonalStrikeTarget(const World &w, const UnitState &source, const PersonalStrikeIntent &strike,
+                                     const LocalMelee &contact) {
+    const auto *selected = FindUnit(w, strike.target);
+    if (selected && ValidControlledMeleeTarget(w, source, *selected, strike.aim_yaw, &contact))
+        return selected;
+    if (strike.result == PersonalCombatResult::CounterStrike)
+        return nullptr;
+    return ClosestControlledMeleeTarget(w, source, strike.aim_yaw, &contact);
 }
 
 constexpr float SiegeArcCosine = .70710678f;
@@ -2025,6 +2037,81 @@ AttackAspect ClassifyAttackAspect(const World &world, const UnitState &attacker,
                                   const UnitState &defender) {
     return AttackAspects(world).Classify(attacker, defender);
 }
+
+UnitId SelectPersonalCombatShoveTarget(const World &w, const UnitState &source, UnitId preferred, float yaw) {
+    const LocalMelee contact(w, 0.f);
+    const auto viable = [&](const UnitState &target) {
+        return IsOrdinaryFootCombatant(w, target) && !target.jump_started_tick &&
+            !(MagicModifiers(w, target.regiment, target.id).flags & 8) &&
+            target.personal_combat.stagger_until <= w.tick + 1 &&
+            Distance(source.pose.position, target.pose.position) <= PersonalShoveRangeM &&
+            ValidControlledMeleeTarget(w, source, target, yaw, &contact, PersonalShoveRangeM);
+    };
+    if (const auto *target = FindUnit(w, preferred); target && viable(*target))
+        return preferred;
+    UnitId best{};
+    std::pair<float, UnitId> nearest;
+    for (const auto &candidate : w.units) {
+        if (!viable(candidate))
+            continue;
+        const auto rank = std::pair{Distance(source.pose.position, candidate.pose.position), candidate.id};
+        if (!best || rank < nearest) {
+            nearest = rank;
+            best = candidate.id;
+        }
+    }
+    return best;
+}
+
+namespace {
+Tick PersonalStrikeWindup(PersonalCombatResult result) {
+    if (result == PersonalCombatResult::HeavyStrike)
+        return PersonalHeavyWindup;
+    return result == PersonalCombatResult::CounterStrike ? PersonalCounterWindup : PersonalLightWindup;
+}
+
+Tick PersonalStrikeRecovery(PersonalCombatResult result) {
+    if (result == PersonalCombatResult::HeavyStrike)
+        return PersonalHeavyRecovery;
+    return result == PersonalCombatResult::CounterStrike ? PersonalCounterRecovery : PersonalLightRecovery;
+}
+
+float PersonalStrikePower(const World &w, const UnitState &unit, PersonalCombatResult result) {
+    return (result == PersonalCombatResult::HeavyStrike ? PersonalHeavyPower : 1.f) *
+        (w.tick < unit.personal_combat.cry_until ? PersonalCryPower : 1.f);
+}
+
+void AppendPersonalStrike(const World &w, const LocalMelee *contact, std::vector<BattleEvent> &out) {
+    const auto *officer = FindUnit(w, w.controlled);
+    if (!officer)
+        return;
+    const auto &strike = officer->personal_combat.queued_strike;
+    if (!IsPersonalStrike(strike.result) || !EligibleForPersonalCombat(w, *officer))
+        return;
+    std::optional<LocalMelee> fallback;
+    if (!contact) {
+        fallback.emplace(w, 0.f);
+        contact = &*fallback;
+    }
+    const auto *target = PersonalStrikeTarget(w, *officer, strike, *contact);
+    BattleEvent event{{w.next_event_id + out.size()}, w.tick, EventKind::AttackLaunched,
+                      officer->id, target ? target->id : UnitId{}, officer->regiment, 0.f, "personal melee"};
+    event.due_tick = w.tick + PersonalStrikeWindup(strike.result);
+    event.personal_result = strike.result;
+    event.personal_side = strike.side;
+    if (target) {
+        auto weapon = officer->weapon;
+        weapon.damage *= PersonalStrikePower(w, *officer, strike.result);
+        event.hit = PassesD20Attack(w, *officer, *target, false, RoutForfeitsMeleeDefense(w, *target));
+        event.aspect = ClassifyAttackAspect(w, *officer, *target);
+        event.amount = w.scenario.rules.regiment_tactics
+            ? MeleeDamage(w, *officer, *target, weapon, event.aspect, false, false, false, 0.f)
+            : std::max(0.f, weapon.damage - target->armour);
+    }
+    out.push_back(std::move(event));
+}
+} // namespace
+
 void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *checks) {
     std::optional<LocalMelee> contact;
     if (w.scenario.rules.local_melee)
@@ -2044,6 +2131,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
                        const LocalMelee *contact, std::span<const UnitId> moving_siege,
                        const Command *field_gun_shot, StepProfile *profile, FinalGroundIndex *final_positions) {
     out.clear();
+    AppendPersonalStrike(w, contact, out);
     std::optional<int32_t> first_team;
     bool enemies = false;
     for (const auto &r : w.regiments)
@@ -2083,7 +2171,7 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
     for (size_t i = 0; i < w.units.size(); ++i) {
         const auto &u = w.units[i];
         const bool tower_archer = u.alive && u.archer && IsSiegeTowerArcher(w, u.id);
-        if (!ParticipatesInCombat(w, u, tower_archer))
+        if (!ParticipatesInCombat(w, u, tower_archer) || u.personal_combat.stagger_until > w.tick)
             continue;
         // A closed rank can prevent use of the secondary weapon while still allowing a melee strike.
         const auto *secondary_regiment = u.ranged_attack ? FindRegiment(w, u.regiment) : nullptr;
@@ -2799,7 +2887,7 @@ static void ApplyCombatCasualty(World &w, UnitState *u, RegimentState *r, UnitId
     u->control = ControlMode::Dead;
     u->dagger_drawn = u->skirmisher = u->skirmisher_returning = u->bypassing = false;
     u->contact_travel = {};
-    if (u->jump_started_tick || u->parry_ready_tick)
+    if (u->jump_started_tick || u->parry_ready_tick || u->personal_combat != PersonalCombatState{})
         ClearPersonalActions(*u);
     if (r) {
         std::erase(r->units, u->id);
@@ -2928,6 +3016,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches) {
     CommitCombatEvents(w, launches, contact ? &*contact : nullptr);
 }
 void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const LocalMelee *contact) {
+    const UnitId controlled_at_start = w.controlled;
     std::vector<BattleEvent> ordered(launches.begin(), launches.end());
     std::sort(ordered.begin(), ordered.end(), [](auto &a, auto &b) { return a.id < b.id; });
     std::set<RegimentId> charges;
@@ -2952,6 +3041,28 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             continue;
         auto *u = FindUnit(w, e.source);
         auto *t = FindUnit(w, e.target);
+        if (IsPersonalStrike(e.personal_result)) {
+            if (!u || !u->alive || u->personal_combat.queued_strike.result != e.personal_result ||
+                !EligibleForPersonalCombat(w, *u) || (MagicModifiers(w, u->regiment, u->id).flags & 1))
+                continue;
+            auto &state = u->personal_combat;
+            const auto intent = state.queued_strike;
+            state.queued_strike = {};
+            state.strike_ready_tick = std::max(state.heavy_recovery_until, w.tick + PersonalStrikeRecovery(intent.result));
+            u->ready_tick = std::max(u->ready_tick, state.strike_ready_tick);
+            if (intent.result == PersonalCombatResult::HeavyStrike)
+                state.heavy_recovery_until = state.strike_ready_tick;
+            w.last_launch_id = e.id.value;
+            w.next_event_id = std::max(w.next_event_id, e.id.value + 1);
+            auto &attack = w.attacks.emplace_back(PendingAttack{e.id, e.source, e.target, e.due_tick,
+                e.amount, e.hit, u->weapon.range});
+            attack.personal_result = intent.result;
+            attack.personal_side = intent.side;
+            attack.personal_aim_yaw = intent.aim_yaw;
+            attack.personal_power = PersonalStrikePower(w, *u, intent.result);
+            w.events.push_back(e);
+            continue;
+        }
         const bool field_gun = u && e.projectile && u->platform == BattlePlatform::FieldGun;
         const bool round_shot = field_gun && e.reason == FieldGunRoundShotReason;
         const bool canister = field_gun && e.reason == FieldGunCanisterReason && e.due_tick == w.tick + 1;
@@ -3116,6 +3227,8 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
     std::map<uint64_t, Damage> damage;
     struct ArmorExchange { UnitId armored; EventId cause; };
     std::map<UnitId, ArmorExchange> fire_armor;
+    struct HeavyStagger { UnitId target, source; EventId cause; };
+    std::vector<HeavyStagger> heavy_staggers;
     const auto note_armor = [&](const UnitState &armored, const UnitState &opponent, EventId cause) {
         if (MagicModifiers(w, armored.regiment, armored.id).flags & 256)
             fire_armor.try_emplace(opponent.id, ArmorExchange{armored.id, cause});
@@ -3124,6 +3237,10 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                                    std::string reason, AttackAspect aspect, bool projectile) {
         Emit(w, EventKind::Hit, attack.source, target.id, target.regiment, amount,
              std::move(reason), attack.id, aspect, projectile);
+        w.events.back().personal_result = attack.personal_result;
+        w.events.back().personal_side = attack.personal_side;
+        if (attack.personal_result == PersonalCombatResult::HeavyStrike && amount > 0.f)
+            heavy_staggers.push_back({target.id, attack.source, attack.id});
         auto &d = damage[target.id.value];
         d.amount += amount;
         if (!d.cause && d.amount >= target.health && amount > 0.f) {
@@ -3288,6 +3405,7 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
         }
     };
     std::vector<PendingAttack> pending;
+    std::optional<LocalMelee> personal_contact;
     for (const auto &a : w.attacks) {
         if (a.due_tick > w.tick + 1) {
             pending.push_back(a);
@@ -3402,7 +3520,22 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 continue;
             }
         }
-        if (!a.projectile && s && t && s->alive && t->alive) {
+        const bool personal = IsPersonalStrike(a.personal_result);
+        if (personal) {
+            if (hit && EligibleForPersonalCombat(w, *s) &&
+                !(MagicModifiers(w, s->regiment, s->id).flags & 1)) {
+                if (!contact && !personal_contact)
+                    personal_contact.emplace(w, 0.f);
+                hit = ValidControlledMeleeTarget(w, *s, *t, a.personal_aim_yaw,
+                                                contact ? contact : &*personal_contact, a.range_m);
+                if (hit) {
+                    note_armor(*t, *s, a.id);
+                    note_armor(*s, *t, a.id);
+                }
+            } else {
+                hit = false;
+            }
+        } else if (!a.projectile && s && t && s->alive && t->alive) {
             const float reach = contact ? contact->MeleeReach(*s, *t, a.range_m) : a.range_m;
             const bool exchange = !IsTimeSuspended(w, s->regiment, s->id) &&
                 !IsTimeSuspended(w, t->regiment, t->id) && !MeleeAltitudeSeparates(w, *s, *t) &&
@@ -3427,12 +3560,21 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             const float distance = Length(toward_attacker);
             if (distance > .0001f &&
                 Dot(Forward(t->parry_yaw), toward_attacker) >= distance * ParryArcCosine) {
+                const Tick perfect_until = t->personal_combat.perfect_parry_until;
+                const bool perfect = w.tick + 1 < perfect_until;
+                if (perfect_until) {
+                    t->personal_combat.counter_target = s->id;
+                    t->personal_combat.counter_until = w.tick + 1 + PersonalCounterTicks;
+                    t->personal_combat.perfect_parry_until = 0;
+                }
                 t->parry_until = 0;
                 t->parry_yaw = 0.f;
                 Tick &melee_ready = t->archer ? t->dagger_ready_tick : t->ready_tick;
                 melee_ready = std::min(melee_ready, w.tick + 1);
                 Emit(w, EventKind::Parried, t->id, s->id, t->regiment, 0,
-                     "melee strike parried", a.id);
+                     perfect ? "perfect parry" : "melee strike parried", a.id);
+                if (perfect_until)
+                    w.events.back().personal_result = perfect ? PersonalCombatResult::PerfectParry : PersonalCombatResult::Parry;
                 continue;
             }
         }
@@ -3453,7 +3595,9 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 aspect = aspects.Classify(*s, *t);
             if (tactics) {
                 if (!a.projectile) {
-                    const auto weapon = s->archer ? DaggerWeapon(*s) : s->weapon;
+                    auto weapon = s->archer ? DaggerWeapon(*s) : s->weapon;
+                    if (personal)
+                        weapon.damage *= a.personal_power;
                     const auto *defending = FindRegiment(w, t->regiment);
                     const bool defended_square = defending && (IsHorseCavalry(*s) || (charge && IsElephant(s->platform))) &&
                         SquareResistsCavalry(*defending, *s, *t);
@@ -3500,12 +3644,20 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
             } else {
                 const auto direct_victim = record_hit(a, *t, amount, std::move(reason), aspect,
                                                       dragon_breath || (tactics && a.projectile), true);
+                if (personal && !direct_victim) {
+                    Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "personal strike deflected", a.id, aspect);
+                    w.events.back().personal_result = a.personal_result;
+                    w.events.back().personal_side = a.personal_side;
+                }
                 if (dragon_breath && UnitTeam(w, *s) != UnitTeam(w, *t))
                     spread_breath(a, *s, *t, direct_victim);
             }
-        } else
+        } else {
             Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "miss or unavailable target",
                  a.id, AttackAspect::Front, tactics && a.projectile);
+            w.events.back().personal_result = a.personal_result;
+            w.events.back().personal_side = a.personal_side;
+        }
     }
     w.attacks = std::move(pending);
     std::set<RegimentId> close_ranks;
@@ -3525,6 +3677,14 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                 close_ranks.insert(r->id);
         }
     }
+    for (const auto &stagger : heavy_staggers) {
+        auto *victim = FindUnit(w, stagger.target);
+        StaggerPersonalCombat(w, *victim, stagger.source, w.tick + 1, PersonalHeavyStaggerTicks, stagger.cause);
+    }
+    if (controlled_at_start && controlled_at_start != w.controlled)
+        std::erase_if(w.attacks, [&](const PendingAttack &a) {
+            return IsPersonalStrike(a.personal_result) && a.source == controlled_at_start;
+        });
     for (const auto &[id, counter] : fire_armor) {
         auto *foe = FindUnit(w, id);
         if (!foe || !foe->alive)
