@@ -2626,6 +2626,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
+    const bool bStockVistaGround = UsesStockVistas(Terrain, bStockVistaMission, RingSite, bUnpaintedBattlefield);
+    const bool bNarvaStockGround = Terrain == T::Narva && bStockVistaGround;
     FSurroundingLandscape Result;
     FDynamicMesh3& Mesh = Result.Ground;
     Mesh.EnableAttributes();
@@ -2762,7 +2764,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     // Narva's earthworks and curved shore require a dense rim. Keep every rim and mouth
     // sample, and reduce the number of distance bands that reuse that grid outside the field.
     constexpr double NarvaOffsets[] = {1300., 4200., 15500., 48000., LandscapeReach};
-    const TConstArrayView<double> Offsets = Terrain == T::Narva ? MakeArrayView(NarvaOffsets) : MakeArrayView(StandardOffsets);
+    const TConstArrayView<double> Offsets = bNarvaStockGround ? MakeArrayView(NarvaOffsets) : MakeArrayView(StandardOffsets);
     const TArray<double> XAxis = ExteriorAxis(HalfExtent.X, MoveTemp(InnerX), WaterXSamples, Offsets);
     if (bThermopylae)
         for (const double Offset : {450., 900., 2100., 3150., 5700., 6900., 10200., 12900., 18100., 22300., 37000.})
@@ -2908,8 +2910,8 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         }
         if (Terrain == T::Narva)
         {
-            const double Fade = FMath::SmoothStep(0., 4200., Distance);
-            return FMath::Lerp(EdgeHeight, OrdinaryHeight * FMath::SmoothStep(0., 9000., NarvaBankDistance(Point)), Fade);
+            const double BankHeight = OrdinaryHeight * FMath::SmoothStep(0., 9000., NarvaBankDistance(Point));
+            return bNarvaStockGround ? FMath::Lerp(EdgeHeight, BankHeight, FMath::SmoothStep(0., 4200., Distance)) : BankHeight;
         }
         return OrdinaryHeight;
     };
@@ -3042,7 +3044,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         DressDaykanHighlands(Result, HalfExtent, RenderedHeight);
         return Result;
     }
-    const bool bStockVistas = bStockVistaMission && UsesStockVistas(Terrain, bFieldScenery, RingSite, bUnpaintedBattlefield);
+    const bool bStockVistas = bFieldScenery && bStockVistaGround;
     TArray<FBox2D, TInlineAllocator<2>> VistaRoadClearings;
     if (bStockVistas && HasStockVistaRoads(Terrain))
         AddStockVistaRoads(Result, Terrain, HalfExtent, Areas, XAxis, [&](FVector2D Point) -> TOptional<double>
@@ -6810,6 +6812,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattlefieldSurroundingsTest, "Regiment
 bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
 {
     using T = battle::MarchTerrain;
+    using S = ERegimentRingMapScenery;
     const std::pair<T, battle::MarchField> Cases[] = {
         {T::River, {80, 60}}, {T::Cannae, {}}, {T::Peipus, {300, 220}}, {T::Waterloo, {600, 400}},
         {T::OpenField, {160, 95}}, {T::Narva, {420, 300}}, {T::Narva, {790, 510}}
@@ -6824,7 +6827,12 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
             HalfExtent.X, HalfExtent.Y, Areas, false, Terrain == T::Narva) : UE::Geometry::FDynamicMesh3{};
         const auto Surroundings = MakeSurroundingLandscape(Terrain, HalfExtent, bDetailedCore ? &Core : nullptr, Areas);
         constexpr int32 TriangleLimit = 10000;
-        const int32 Triangles = Surroundings.Ground.TriangleCount();
+        const auto StockNarva = Terrain == T::Narva ?
+            MakeSurroundingLandscape(Terrain, HalfExtent, &Core, Areas, true, false, true, true, S::None, true, true) :
+            FSurroundingLandscape{};
+        const int32 Triangles = Terrain == T::Narva ? StockNarva.Ground.TriangleCount() : Surroundings.Ground.TriangleCount();
+        if (Terrain == T::Narva)
+            TestEqual(TEXT("Standalone unpainted Narva uses the same exterior geometry budget"), Surroundings.Ground.TriangleCount(), Triangles);
         if (!TestTrue(FString::Printf(TEXT("%s (terrain %d, %d x %d m) exterior has %d triangles, expected 1 to %d"),
             RegimentMissionPresets::TerrainKey(Terrain), int32(Terrain), int32(Field.width_m), int32(Field.height_m),
             Triangles, TriangleLimit), Triangles > 0 && Triangles <= TriangleLimit))
@@ -6841,10 +6849,10 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
         }
         if (Terrain == T::Narva)
         {
-            const int32 Water = Surroundings.Materials.IndexOfByKey(EBoardColor::DeepWater);
+            const int32 Water = StockNarva.Materials.IndexOfByKey(EBoardColor::DeepWater);
             if (!TestTrue(TEXT("Narva's river continues beyond the bank"), Water != INDEX_NONE))
                 return false;
-            const auto& Mesh = Surroundings.Ground;
+            const auto& Mesh = StockNarva.Ground;
             bool bEastWater = false, bSouthWater = false;
             for (const int32 Id : Mesh.TriangleIndicesItr())
             {
@@ -6879,6 +6887,40 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
                 }
             }
             TestTrue(TEXT("Narva retains every playable rim sample at its original elevation"), bSeam);
+            if (Field.width_m == 420)
+            {
+                // Both grids retain the first exterior band. Sample its heights, since the low
+                // river mouth itself may be level for both profiles.
+                TMap<FVector2D, double> NearRim;
+                const auto DistanceToField = [&](const FVector& P)
+                {
+                    return FMath::Max(FMath::Abs(P.X) - HalfExtent.X, FMath::Abs(P.Y) - HalfExtent.Y);
+                };
+                for (const int32 Id : Mesh.VertexIndicesItr())
+                {
+                    const FVector P = Mesh.GetVertex(Id);
+                    if (DistanceToField(P) == 1300.)
+                        NearRim.Add(FVector2D(P), P.Z);
+                }
+                const auto CheckExcluded = [&](const TCHAR* Variant, S RingSite, bool bUnpainted, bool bStock)
+                {
+                    const auto Layout = MakeSurroundingLandscape(Terrain, HalfExtent, &Core, Areas,
+                        true, false, true, true, RingSite, bUnpainted, bStock);
+                    TestEqual(FString(Variant) + TEXT(" retains the original exterior sampling depth"),
+                        Layout.Ground.TriangleCount(), 12348);
+                    bool bLegacyProfile = false;
+                    for (const int32 Id : Layout.Ground.VertexIndicesItr())
+                    {
+                        const FVector P = Layout.Ground.GetVertex(Id);
+                        if (const double* StockZ = NearRim.Find(FVector2D(P)))
+                            bLegacyProfile |= !FMath::IsNearlyEqual(P.Z, *StockZ, .001);
+                    }
+                    TestTrue(FString(Variant) + TEXT(" retains the earlier near-rim height profile"), bLegacyProfile);
+                };
+                CheckExcluded(TEXT("Painted Narva"), S::None, false, true);
+                CheckExcluded(TEXT("Editable or custom Narva"), S::None, true, false);
+                CheckExcluded(TEXT("Ring Narva"), S::WatchHill, true, true);
+            }
         }
         int32 Instances = 0;
         for (const auto& Batch : Surroundings.Groves)
@@ -7687,13 +7729,26 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
                     return Area.feature == F::Road && FMath::IsNearlyEqual(Cm * Area.min_x, -.83 * Half.X, 1.) &&
                         FMath::IsNearlyEqual(Cm * Area.max_x, -.27 * Half.X, 1.);
                 }));
+            // Compare in plan view so tall tree centres and buried trunks cannot miss the road by height alone.
+            FDynamicMesh3 Footprint(Road);
+            for (const int32 Id : Footprint.VertexIndicesItr())
+            {
+                const FVector P = Footprint.GetVertex(Id);
+                Footprint.SetVertex(Id, {P.X, P.Y, 0.});
+            }
+            const FDynamicMeshAABBTree3 RoadFootprint(&Footprint, true);
+            const auto LacksClearance = [&](const FTransform& Tree)
+            {
+                const FVector P = Tree.GetLocation();
+                double DistanceSquared = 0.;
+                return RoadFootprint.FindNearestTriangle({P.X, P.Y, 0.}, DistanceSquared) == INDEX_NONE ||
+                    DistanceSquared <= FMath::Square(400.);
+            };
             for (const auto& Batch : Layout.Groves)
-                for (const auto& Tree : Batch.Instances)
-                {
-                    const FVector P = Tree.GetLocation();
-                    TestTrue(TEXT("Trees leave the west track clear"), P.X >= -Half.X || P.X <= -Half.X - Reach[0] ||
-                        FMath::Abs(P.Y - Site.West * Half.Y) > 550.);
-                }
+                TestTrue(TEXT("Grove shapes leave the rendered west road clear"), !Batch.Instances.ContainsByPredicate(LacksClearance));
+            for (const auto& Entry : Layout.Scenery.Instances)
+                if (Entry.Key == TEXT("WoodEdgeSparse") || Entry.Key == TEXT("WoodEdgeDense") || Entry.Key == TEXT("WoodEdgeOpening"))
+                    TestTrue(TEXT("Compound wood-edge meshes leave the rendered west road clear"), !Entry.Value.ContainsByPredicate(LacksClearance));
         }
         if (Site.Terrain == T::Chaeronea || Site.Terrain == T::Poltava)
         {
