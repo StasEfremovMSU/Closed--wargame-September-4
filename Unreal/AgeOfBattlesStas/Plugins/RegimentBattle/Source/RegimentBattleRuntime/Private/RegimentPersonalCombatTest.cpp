@@ -3,8 +3,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "RegimentPersonalCombat.h"
 
-using namespace RegimentPersonalCombat;
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalGestureTest, "RegimentBattle.Presentation.OfficerInput.PersonalGestures",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -12,17 +10,18 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
 {
     using Action = battle::PersonalCombatAction;
     using Side = battle::PersonalCombatSide;
+    using Key = RegimentPersonalCombat::EKey;
     for (const double FrameSeconds : {1.0 / 240., 1.0 / 15.})
     {
-        FInput Input;
-        FFrame Frame;
+        RegimentPersonalCombat::FInput Input;
+        RegimentPersonalCombat::FFrame Frame;
         Frame.Officer = {7};
         Input.Sample(Frame);
-        Frame.Keys[Primary] = {true, true, false};
+        Frame.Keys[Key::Primary] = {true, true, false};
         Frame.AimYaw = 1.f;
         Input.Sample(Frame);
         Frame.Now += FrameSeconds;
-        Frame.Keys[Primary] = {false, false, true};
+        Frame.Keys[Key::Primary] = {false, false, true};
         Frame.HorizontalMouse = -9.f;
         Frame.AimYaw = -3.1f;
         Input.Sample(Frame);
@@ -34,14 +33,14 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
         for (int CatchUp = 0; CatchUp < 8; ++CatchUp)
             TestTrue(TEXT("Extra steps do not repeat the strike"), Input.TakeStep(Frame.Officer, false).empty());
         Frame.HorizontalMouse = 0.f;
-        Frame.Keys[Primary] = {false, true, true};
+        Frame.Keys[Key::Primary] = {false, true, true};
         Input.Sample(Frame);
         const auto SameFrame = Input.TakeStep(Frame.Officer, false);
         TestTrue(TEXT("Both edges in one frame yield a single neutral slash"),
             SameFrame.size() == 2 && SameFrame.back().Command.personal_action == Action::ReleaseStrike &&
             SameFrame.back().Command.personal_side == Side::Center);
 
-        Frame.Keys[Primary] = {true, true, false};
+        Frame.Keys[Key::Primary] = {true, true, false};
         Input.Sample(Frame);
         const auto Begin = Input.TakeStep(Frame.Officer, false);
         TestTrue(TEXT("A held input starts the authoritative charge once"), Begin.size() == 1 &&
@@ -49,7 +48,7 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
         for (int Held = 0; Held < 12; ++Held)
         {
             Frame.Now += FrameSeconds;
-            Frame.Keys[Primary] = {true, false, false};
+            Frame.Keys[Key::Primary] = {true, false, false};
             Input.Sample(Frame);
             TestTrue(TEXT("Holding leaves charge timing to the core"), Input.TakeStep(Frame.Officer, false).empty());
         }
@@ -59,25 +58,25 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
             Cancel.size() == 1 && Cancel.front().Command.personal_action == Action::CancelStrike);
         Frame.Officer = {8};
         Input.Sample(Frame);
-        Frame.Keys[Primary] = {false, false, true};
+        Frame.Keys[Key::Primary] = {false, false, true};
         Input.Sample(Frame);
         TestTrue(TEXT("Held input released after transfer cannot strike with the new officer"),
             Input.TakeStep(Frame.Officer, false).empty());
-        Frame.Keys[Primary] = {true, true, false};
-        Frame.Keys[Guard] = {true, true, false};
+        Frame.Keys[Key::Primary] = {true, true, false};
+        Frame.Keys[Key::Guard] = {true, true, false};
         Input.Sample(Frame);
         const auto Parry = Input.TakeStep(Frame.Officer, false);
         TestTrue(TEXT("Guard takes precedence over a simultaneous primary press"),
             Parry.size() == 1 && Parry.front().Command.personal_action == Action::Parry);
     }
-    FInput Input;
-    FFrame Frame;
+    RegimentPersonalCombat::FInput Input;
+    RegimentPersonalCombat::FFrame Frame;
     Frame.Officer = {7};
     Input.Sample(Frame);
-    Frame.Keys[Primary] = {true, true, false};
+    Frame.Keys[Key::Primary] = {true, true, false};
     Input.Sample(Frame);
     Input.TakeStep(Frame.Officer, false);
-    Frame.Keys[Primary] = {true, true, true};
+    Frame.Keys[Key::Primary] = {true, true, true};
     Frame.HorizontalMouse = 9.f;
     Input.Sample(Frame);
     const auto Repress = Input.TakeStep(Frame.Officer, false);
@@ -88,7 +87,7 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
     Input.TakeStep(Frame.Officer, false);
     Frame.Keys = {};
     Input.Sample(Frame);
-    Frame.Keys[Primary] = {true, true, false};
+    Frame.Keys[Key::Primary] = {true, true, false};
     Frame.bGun = true;
     Input.Sample(Frame);
     const auto Gun = Input.TakeStep(Frame.Officer, true);
@@ -96,26 +95,26 @@ bool FRegimentPersonalGestureTest::RunTest(const FString&)
         Gun.size() == 1 && Gun.front().bGun);
     for (const bool bGuardFirst : {true, false})
     {
-        FInput MixedInput;
-        FFrame MixedFrame;
+        RegimentPersonalCombat::FInput MixedInput;
+        RegimentPersonalCombat::FFrame MixedFrame;
         MixedFrame.Officer = {7};
         MixedFrame.bGun = true;
         MixedInput.Sample(MixedFrame);
-        MixedFrame.Keys[bGuardFirst ? Guard : Primary] = {false, true, true};
+        MixedFrame.Keys[bGuardFirst ? Key::Guard : Key::Primary] = {false, true, true};
         MixedInput.Sample(MixedFrame);
         MixedFrame.Keys = {};
-        MixedFrame.Keys[bGuardFirst ? Primary : Guard] = {false, true, true};
+        MixedFrame.Keys[bGuardFirst ? Key::Primary : Key::Guard] = {false, true, true};
         MixedInput.Sample(MixedFrame);
         const auto Step = MixedInput.TakeStep(MixedFrame.Officer, true);
         TestTrue(TEXT("A guard and a gun press queued in either order before one step only parry"),
             Step.size() == 1 && !Step.front().bGun && Step.front().Command.personal_action == Action::Parry);
     }
     Frame.bGun = false;
-    Frame.Keys[Primary] = {false, false, true};
+    Frame.Keys[Key::Primary] = {false, false, true};
     Input.Sample(Frame);
     TestTrue(TEXT("Leaving gun aim while held never converts the release into melee"),
         Input.TakeStep(Frame.Officer, false).empty());
-    Frame.Keys[Primary] = {true, true, false};
+    Frame.Keys[Key::Primary] = {true, true, false};
     Input.Sample(Frame);
     TestTrue(TEXT("Entering gun aim before dispatch aborts a pending melee press"),
         Input.TakeStep(Frame.Officer, true).empty());
@@ -127,35 +126,36 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalDodgeTest, "RegimentBattle.Pre
 
 bool FRegimentPersonalDodgeTest::RunTest(const FString&)
 {
-    FInput Input;
-    FFrame Frame;
+    RegimentPersonalCombat::FInput Input;
+    RegimentPersonalCombat::FFrame Frame;
     Frame.Officer = {10};
     Input.Sample(Frame);
-    const auto Sample = [&](EKey Key, FKeyEdges Edges, double Seconds)
+    using Key = RegimentPersonalCombat::EKey;
+    const auto Sample = [&](Key Direction, RegimentPersonalCombat::FKeyEdges Edges, double Seconds)
     {
         Frame.Now = Seconds;
         Frame.Keys = {};
-        Frame.Keys[Key] = Edges;
+        Frame.Keys[Direction] = Edges;
         Input.Sample(Frame);
         return Input.TakeStep(Frame.Officer, false);
     };
-    TestTrue(TEXT("First movement press is ordinary movement"), Sample(Right, {true, true, false}, 1.).empty());
-    TestTrue(TEXT("Repeated press without release cannot dodge"), Sample(Right, {true, true, false}, 1.1).empty());
-    Sample(Right, {false, false, true}, 1.12);
-    const auto Dodge = Sample(Right, {true, true, false}, 1.24);
+    TestTrue(TEXT("First movement press is ordinary movement"), Sample(Key::Right, {true, true, false}, 1.).empty());
+    TestTrue(TEXT("Repeated press without release cannot dodge"), Sample(Key::Right, {true, true, false}, 1.1).empty());
+    Sample(Key::Right, {false, false, true}, 1.12);
+    const auto Dodge = Sample(Key::Right, {true, true, false}, 1.24);
     TestTrue(TEXT("Tap the configured strafe action twice to dodge to the right of aim"),
         Dodge.size() == 1 && Dodge.front().Command.personal_action == battle::PersonalCombatAction::Dodge &&
         Dodge.front().Command.velocity.y > .99f);
-    Sample(Right, {false, false, true}, 1.25);
-    TestTrue(TEXT("A third press starts a new pair"), Sample(Right, {true, true, false}, 1.26).empty());
-    Sample(Right, {false, false, true}, 1.27);
-    TestTrue(TEXT("Switching direction cannot complete the pair"), Sample(Left, {false, true, true}, 1.28).empty());
-    TestTrue(TEXT("Returning to the first direction also starts a fresh pair"), Sample(Right, {false, true, true}, 1.30).empty());
-    TestTrue(TEXT("An older tap expires"), Sample(Right, {false, true, true}, 1.70).empty());
+    Sample(Key::Right, {false, false, true}, 1.25);
+    TestTrue(TEXT("A third press starts a new pair"), Sample(Key::Right, {true, true, false}, 1.26).empty());
+    Sample(Key::Right, {false, false, true}, 1.27);
+    TestTrue(TEXT("Switching direction cannot complete the pair"), Sample(Key::Left, {false, true, true}, 1.28).empty());
+    TestTrue(TEXT("Returning to the first direction also starts a fresh pair"), Sample(Key::Right, {false, true, true}, 1.30).empty());
+    TestTrue(TEXT("An older tap expires"), Sample(Key::Right, {false, true, true}, 1.70).empty());
     Input.Suspend();
     Frame.Keys = {};
     Input.Sample(Frame);
-    TestTrue(TEXT("A context or binding change clears the old tap"), Sample(Right, {false, true, true}, 1.75).empty());
+    TestTrue(TEXT("A context or binding change clears the old tap"), Sample(Key::Right, {false, true, true}, 1.75).empty());
     return !HasAnyErrors();
 }
 
@@ -165,7 +165,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentParryFocusTest, "RegimentBattle.Presen
 bool FRegimentParryFocusTest::RunTest(const FString&)
 {
     using Result = battle::PersonalCombatResult;
-    FFocus Focus;
+    RegimentPersonalCombat::FFocus Focus;
     battle::BattleEvent Event;
     Event.id = {1};
     Event.source = {7};
