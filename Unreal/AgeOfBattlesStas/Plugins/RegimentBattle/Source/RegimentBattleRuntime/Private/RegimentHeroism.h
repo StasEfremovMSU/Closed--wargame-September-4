@@ -19,6 +19,8 @@ struct FResponse
     float Cheer(const battle::UnitState& Unit, battle::Tick Tick) const;
     float Knockdown(battle::UnitId Target, battle::Tick Tick) const;
     FText Notice(battle::Tick Tick) const;
+    bool HasPoseAt(battle::Tick Tick) const;
+    bool NeedsTimeAt(battle::Tick Tick) const;
     bool IsLocal(const battle::UnitState& Unit) const;
 
     battle::Tick Start = 0;

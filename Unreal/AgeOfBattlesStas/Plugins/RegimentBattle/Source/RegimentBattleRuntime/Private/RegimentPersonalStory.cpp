@@ -289,13 +289,8 @@ void FRegimentBattleReportAccumulator::ObservePersonalEvent(const battle::World&
     if (PlayedCard == INDEX_NONE)
         return;
     auto& Card = Report.PersonalCards[PlayedCard];
-    if (Event.kind == EEvent::OrderChanged && Event.reason.starts_with("rallied: ") &&
-        battle::CanCommandRegiment(World, Card.Unit, Event.regiment) &&
-        !std::ranges::any_of(World.events, [&](const auto& Other)
-        {
-            return Other.kind == EEvent::HeroicDeed && Other.deed == battle::HeroicDeed::Rallied &&
-                Other.regiment == Event.regiment;
-        }))
+    if (World.scenario.rules.hero_era == battle::HeroEra::None && Event.kind == EEvent::OrderChanged &&
+        Event.reason.starts_with("rallied: ") && battle::CanCommandRegiment(World, Card.Unit, Event.regiment))
     {
         ++Card.Rallies;
         Remember(Card, EMoment::Rally, Event.tick, Event.regiment);

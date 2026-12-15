@@ -195,6 +195,16 @@ float FResponse::Knockdown(battle::UnitId Target, battle::Tick Tick) const
     return 0.f;
 }
 
+bool FResponse::HasPoseAt(battle::Tick Tick) const
+{
+    return (Start && Tick >= Start && Tick < Start + 20) || (!Falls.IsEmpty() && Tick < Falls.Last().End);
+}
+
+bool FResponse::NeedsTimeAt(battle::Tick Tick) const
+{
+    return HasPoseAt(Tick) || !Notice(Tick).IsEmpty();
+}
+
 FText FResponse::Notice(battle::Tick Tick) const
 {
     return Tick >= NoticeTick && Tick < NoticeTick + 60 ? LastNotice : FText::GetEmpty();

@@ -8,6 +8,7 @@
 #include "RegimentGameModules.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentMissionScenario.h"
+#include "RegimentStepWorker.h"
 #include "battle/PersonalContribution.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHeroMissionTest, "RegimentBattle.Heroism.Missions",
@@ -35,6 +36,8 @@ bool FRegimentHeroMissionTest::RunTest(const FString&)
                 std::ranges::any_of(Scenario.units, [](const auto& Unit) { return Unit.pikeman; }));
         TestFalse(TEXT("Era technique in officer help"), RegimentHeroism::Tip(Module.Era).IsEmpty());
     }
+    TestTrue(TEXT("Archived identifier maps even without an installed module"),
+        RegimentHeroism::Profile(TEXT("fantasy")) == EEra::Magic);
     if (const auto* Archived = RegimentEraCatalog::Find(TEXT("fantasy")))
         TestTrue(TEXT("Archived fantasy profile"), Archived->Rules.hero_era == EEra::Magic);
     FMissionPreset Orcs;
@@ -111,6 +114,9 @@ bool FRegimentHeroResponseTest::RunTest(const FString&)
     Rally.deed = EDeed::Rallied;
     World.events = {Rally, {{4}, 3, EEvent::OrderChanged, {}, {}, {1}, 0.f, "rallied: hold and reform ranks"}};
     Played.Observe(World, &Second);
+    World.tick = 4;
+    World.events = {{{5}, 4, EEvent::OrderChanged, {}, {}, {1}, 0.f, "rallied: hold and reform ranks"}};
+    Played.Observe(World, &Second);
     World.outcome = battle::BattleOutcome::Draw;
     const auto Result = Played.Finish(World);
     if (!Result || !TestEqual(TEXT("Two actors"), Result->PersonalCards.Num(), 2))
@@ -121,7 +127,7 @@ bool FRegimentHeroResponseTest::RunTest(const FString&)
     TestEqual(TEXT("Capture plus delayed victory and rally"), Actor.Episodes.Num(), 3);
     TestTrue(TEXT("Victory remains with shooter"), Actor.Episodes.ContainsByPredicate([](const auto& Episode)
         { return Episode.Description.ToString().Contains(TEXT("офицер")); }));
-    TestEqual(TEXT("Rally not counted twice"), Result->PersonalCards[1].Rallies, 0);
+    TestEqual(TEXT("Neither the typed rally nor a subsequent automatic recovery belongs to the current officer"), Result->PersonalCards[1].Rallies, 0);
     TestTrue(TEXT("No credit to new actor"), Result->PersonalCards[1].Episodes.IsEmpty());
 
     RegimentHeroism::FResponse Response;
@@ -175,6 +181,12 @@ bool FRegimentHeroResponseTest::RunTest(const FString&)
     TestTrue(TEXT("Victim starts to stand"), Landing.Knockdown({4}, 16) < .5f);
     TestEqual(TEXT("Survivor gets up"), Landing.Knockdown({4}, 18), 0.f);
     TestEqual(TEXT("Actor stays up"), Landing.Knockdown({1}, 9), 0.f);
+    TestTrue(TEXT("An outcome on the landing tick keeps presentation time running"), Landing.NeedsTimeAt(2));
+    TestTrue(TEXT("A fallen victim needs another post-battle frame"), Landing.HasPoseAt(9));
+    TestTrue(TEXT("The last cheer frame must schedule the return to rest"), Landing.HasPoseAt(21));
+    TestFalse(TEXT("No extra pose frames at rest"), Landing.HasPoseAt(22));
+    TestTrue(TEXT("The notice alone can drive the clock"), Landing.NeedsTimeAt(61));
+    TestFalse(TEXT("Clock can stop after the final notice"), Landing.NeedsTimeAt(62));
     const FString Folder = TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/");
     for (const TCHAR* Name : {TEXT("Mercenary_Captain"), TEXT("Mercenary_Archer")})
     {
@@ -196,6 +208,77 @@ bool FRegimentHeroResponseTest::RunTest(const FString&)
         const auto Guard = Rig.Evaluate(Motion, Local, nullptr);
         RegimentHeroism::Salute(Motion, 1.f);
         TestTrue(TEXT("Parry takes priority"), Rig.Evaluate(Motion, Local, nullptr).Equals(Guard));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentHeroWorkerTest, "RegimentBattle.Heroism.Worker",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentHeroWorkerTest::RunTest(const FString&)
+{
+    battle::Scenario Scenario;
+    Scenario.rules.hero_era = battle::HeroEra::Ancient;
+    for (uint64 Team = 0; Team < 2; ++Team)
+    {
+        auto& Regiment = Scenario.regiments.emplace_back();
+        Regiment.id = {Team + 1};
+        Regiment.team = int32(Team);
+        Regiment.pose = {{Team ? 30.f : -30.f, 0.f, 0.f}, Team ? battle::Pi : 0.f};
+        for (uint64 Index = 1; Index <= 2; ++Index)
+        {
+            auto& Unit = Scenario.units.emplace_back();
+            Unit.id = {2 * Team + Index};
+            Unit.regiment = Regiment.id;
+            Unit.pose = Regiment.pose;
+        }
+    }
+    Scenario.officers = {{.id = {1}, .unit = {1}, .role = 1}, {.id = {2}, .unit = {2}, .role = 3}};
+    const auto Initial = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("Hero worker fixture initializes"), bool(Initial)))
+        return false;
+    const battle::FlatNavigationService Navigation;
+    for (bool bWorker : {false, true})
+    {
+        auto World = Initial.value;
+        FRegimentBattleReportAccumulator Played(World);
+        battle::PersonalContribution Contribution;
+        std::vector<battle::CommandEnvelope> Commands{{0, 1, {.kind = battle::CommandKind::AcquireControl, .unit = {1}}}};
+        if (!TestTrue(TEXT("Possess the holder"), bool(battle::StepWithPersonalContribution(
+            World, Commands, {}, Navigation, Contribution)) && World.controlled == battle::UnitId{1}))
+            return false;
+        Played.Observe(World, &Contribution);
+        // Resume at the last tick of a hold. BattleCore must generate the actual zero-ID event.
+        auto& Hold = World.regiments[0].hero;
+        Hold.holder = {1};
+        Hold.fallen_bearer = {2};
+        Hold.fall_point = World.units[0].pose.position;
+        Hold.hold_until = World.tick + 1;
+        Commands.clear();
+        if (bWorker)
+        {
+            FRegimentStepWorker Worker;
+            Worker.Start(World, Commands, {}, Navigation, false, nullptr, true);
+            const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!Worker.Ready() && std::chrono::steady_clock::now() < Deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!TestTrue(TEXT("Worker publishes the hold step"), Worker.Ready() && Worker.Commit(World, &Contribution)))
+                return false;
+        }
+        else if (!TestTrue(TEXT("Synchronous hold step"),
+            bool(battle::StepWithPersonalContribution(World, Commands, {}, Navigation, Contribution))))
+            return false;
+        TestTrue(TEXT("The published step identifies the holder"), std::ranges::any_of(World.events, [](const auto& Event)
+        {
+            return Event.kind == battle::EventKind::HeroicDeed && Event.deed == battle::HeroicDeed::StandardHeld &&
+                !Event.id && Event.source == battle::UnitId{1};
+        }));
+        Played.Observe(World, &Contribution);
+        World.outcome = battle::BattleOutcome::Draw;
+        const auto Report = Played.Finish(World);
+        TestTrue(TEXT("Both paths retain one hold for the same actor"), Report && Report->PersonalCards.Num() == 1 &&
+            Report->PersonalCards[0].Unit == battle::UnitId{1} && Report->PersonalCards[0].Episodes.Num() == 1 &&
+            Report->PersonalCards[0].Episodes[0].Deed == battle::HeroicDeed::StandardHeld);
     }
     return true;
 }

@@ -829,6 +829,7 @@ struct FUnitView : FFigureComponents
     FTransform ShieldRestPose;
     bool bPoseInitialized = false;
     bool bPoseWasMoving = false;
+    bool bHeroPose = false;
     bool bIdlePose = false;
     uint64 IdlePoseTick = 0;
     bool bDagger = false;
@@ -10735,7 +10736,7 @@ void ARegimentBattleField::IssueVoiceOrder(battle::OfficerOrderAction Action)
 
 FText ARegimentBattleField::GetHeroNotice() const
 {
-    return Session ? Session->HeroResponse.Notice(Session->Simulation.tick) : FText::GetEmpty();
+    return Session ? Session->HeroResponse.Notice(GetBattleNoticeTick()) : FText::GetEmpty();
 }
 
 FText ARegimentBattleField::GetHeroEraTip() const
@@ -14483,7 +14484,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     const bool bLingeringEffects = bBattleEnded &&
         (Session->Smoke.HasActivePuffs(Simulation.tick, Session->PostBattleTicks) || Session->Smoke.HasVisiblePuffs() ||
             !Session->MagicPulses.IsEmpty() || !Session->GraveHarvests.IsEmpty() || !Session->MagicRingCues.IsEmpty());
+    const auto BeforeHeroTick = GetBattleNoticeTick();
     if (bBattleEnded && (Session->HasFallen() || !GetBattleNotices().IsEmpty() || bLingeringEffects ||
+        Session->HeroResponse.NeedsTimeAt(BeforeHeroTick) ||
         !Session->DragonBreaths.IsEmpty() || bRecoveringDragon) && !IsBattlePaused())
     {
         const auto Speed = GetBattleSpeed();
@@ -14504,7 +14507,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         const bool bBreathPoseFrame = !Session->DragonBreaths.IsEmpty() &&
             uint64(PreviousTicks) != uint64(Session->PostBattleTicks);
         const bool bHitPoseFrame = bRecoveringDragon && uint64(PreviousTicks) != uint64(Session->PostBattleTicks);
-        const bool bResampleFigures = bSpellPoseFrame || bBreathPoseFrame || bHitPoseFrame;
+        // Test the old sample so crossing the cue deadline also draws the restored pose.
+        const bool bHeroPoseFrame = BeforeHeroTick != GetBattleNoticeTick() && Session->HeroResponse.HasPoseAt(BeforeHeroTick);
+        const bool bResampleFigures = bSpellPoseFrame || bBreathPoseFrame || bHitPoseFrame || bHeroPoseFrame;
         if (bResampleFigures)
         {
             if (!PresentFrame())
@@ -14592,6 +14597,7 @@ bool ARegimentBattleField::PresentFrame()
     const auto& Simulation = Session->Simulation;
     const FVector Origin = GetBattleOrigin();
     const uint64 DisplayTick = Session->GetDisplayTick();
+    const auto HeroTick = GetBattleNoticeTick();
     const double IdleSeconds = double(DisplayTick) * FRegimentBattlePlayback::StepSeconds;
     // Slow breathing remains visible at distance without uploading every instance every simulation step.
     const double ProxyIdleSeconds = double(RegimentIdle::ProxyTick(DisplayTick)) * FRegimentBattlePlayback::StepSeconds;
@@ -14913,7 +14919,7 @@ bool ARegimentBattleField::PresentFrame()
             Transform = FTransform(Rotation, Location);
         }
 
-        const float Knockdown = Session->HeroResponse.Knockdown(Unit.id, Simulation.tick);
+        const float Knockdown = Session->HeroResponse.Knockdown(Unit.id, HeroTick);
         if (Knockdown > 0.f && !Rise)
         {
             // Feet pivot with the body in both LODs. Lift the prone torso slightly clear of the terrain.
@@ -14922,8 +14928,8 @@ bool ARegimentBattleField::PresentFrame()
             Rotation = RiseTilt * Rotation;
             Transform = FTransform(Rotation, Location);
         }
-        const float Cheer = Knockdown > 0.f || Rise || bControlledYaw ? 0.f : Session->HeroResponse.Cheer(Unit, Simulation.tick);
-        const double Wave = Cheer > 0.f ? 16. * Cheer * FMath::Sin(double(Simulation.tick - Session->HeroResponse.Start) * .55) : 0.;
+        const float Cheer = Knockdown > 0.f || Rise || bControlledYaw ? 0.f : Session->HeroResponse.Cheer(Unit, HeroTick);
+        const double Wave = Cheer > 0.f ? 16. * Cheer * FMath::Sin(double(HeroTick - Session->HeroResponse.Start) * .55) : 0.;
         int32 VisualRoot = INDEX_NONE;
         const auto TrackRoot = [&](double OldYaw, double NewYaw)
         {
@@ -15594,7 +15600,10 @@ bool ARegimentBattleField::PresentFrame()
             AddProxy();
             continue;
         }
-        if (auto* Figure = View.Figure.Get(); Figure && (bSimulationFrame || Rise || bNewRich || (Motion && !Motion->bSampled)))
+        const bool bRefreshHero = View.bHeroPose || Cheer > 0.f || Knockdown > 0.f;
+        View.bHeroPose = Cheer > 0.f || Knockdown > 0.f;
+        if (auto* Figure = View.Figure.Get(); Figure &&
+            (bSimulationFrame || Rise || bRefreshHero || bNewRich || (Motion && !Motion->bSampled)))
         {
             if (auto* Shield = View.Shield.Get(); PaintedShield && Shield && bRoofShield != View.bRoofShield)
             {
@@ -15854,7 +15863,7 @@ bool ARegimentBattleField::PresentFrame()
             if (!FigureTransform.Equals(Figure->GetComponentTransform(), 0.0))
                 Figure->SetWorldTransform(FigureTransform);
             if (Motion)
-                Motion->Sample(FigureTransform, HorseTransform, bNewRich || (Rise && !bSimulationFrame));
+                Motion->Sample(FigureTransform, HorseTransform, bNewRich || ((Rise || bRefreshHero) && !bSimulationFrame));
             if (bPrimaryJavelin && !bDagger)
                 if (auto* InHand = View.Weapon.Get())
                 {
