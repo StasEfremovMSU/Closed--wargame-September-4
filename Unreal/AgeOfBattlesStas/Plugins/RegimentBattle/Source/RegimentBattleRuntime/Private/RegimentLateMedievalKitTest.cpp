@@ -118,4 +118,36 @@ bool FRegimentLateMedievalKitTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentLateMedievalHorizonTest, "RegimentBattle.Presentation.LateMedievalKit.Horizon",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentLateMedievalHorizonTest::RunTest(const FString&)
+{
+    using T = battle::MarchTerrain;
+    struct FSite
+    {
+        T Terrain;
+        const TCHAR* Name;
+        bool bHasHills;
+    };
+    const FSite Sites[] = {
+        {T::Agincourt, TEXT("Agincourt"), false},
+        {T::Grunwald, TEXT("Grunwald"), false},
+        {T::Jena, TEXT("Jena"), true},
+        {T::Sekigahara, TEXT("Sekigahara"), true},
+    };
+    for (const FSite& Site : Sites)
+    {
+        FRegimentFieldScenery Layout;
+        Layout.Horizon(Site.Terrain, {37000., 24000.},
+            [](const FVector2D&) { return 0.; }, [](const FVector2D&) { return false; });
+        for (const FName Mesh : {FName(TEXT("Ridge")), FName(TEXT("Saddle"))})
+        {
+            TestEqual(FString::Printf(TEXT("%s keeps its intended %s landmark"), Site.Name, *Mesh.ToString()),
+                Layout.Instances.Contains(Mesh), Site.bHasHills);
+        }
+    }
+    return !HasAnyErrors();
+}
 #endif
