@@ -36,7 +36,7 @@ SURVEYS = {
     "OpenField": (STEPPE, 7, -14, (5, 0, -3)),
     "StoneWalls": (MEADOW, 12, 6, (0, 2, 3)),
     "StirlingBridge": (LOWLAND, 6, 32, (-3, 2, 5)),
-    "Cannae": (DRY, 8, -21, (8, 0, -4)),
+    "Cannae": (DRY, 0, 0, (1, 4, -6)),
     "Peipus": (SNOW, 0, 0, (2, 4, 7)),
     "Hill": (MEADOW, 5, -26, (-3, 5, 1)),
     "Waterloo": (LOWLAND, 13, -18, (5, 0, -6)),
@@ -44,7 +44,7 @@ SURVEYS = {
     "Pavia": (LOWLAND, 10, 22, (-3, 4, 0)),
     "Poltava": (STEPPE, 8, 11, (-2, 2, 0)),
     "Nagashino": (JAPAN, 12, -19, (4, 0, -3)),
-    "Gaugamela": (DRY, 2, 5, (5, 1, -6)),
+    "Gaugamela": (DRY, 0, 0, (9, 0, -4)),
     "Zama": (DRY, 3, 17, (4, -2, -3)),
     "Kalka": (STEPPE, 1, 17, (-3, -4, -2)),
     "Dorylaeum": (STEPPE, 4, -30, (5, -4, 3)),
@@ -60,8 +60,8 @@ SURVEYS = {
     "Issus": (COAST, 4, 21, (3, -2, -1)),
     "Alesia": (MEADOW, 7, -27, (-5, 3, 2)),
     "Chaeronea": (STEPPE, 6, 22, (4, 2, -4)),
-    "Hydaspes": (LOWLAND, 5, -10, (5, 8, -1)),
-    "Granicus": (STEPPE, 6, -16, (5, 4, -2)),
+    "Hydaspes": (LOWLAND, 0, 0, (-4, 8, -5)),
+    "Granicus": (STEPPE, 0, 0, (3, 5, -3)),
     "Fraustadt": (SNOW, 0, 0, (-6, -4, 0)),
     "Kliszow": (LOWLAND, 6, -28, (2, 6, 2)),
     "Bouvines": (LOWLAND, 10, 8, (3, -1, -2)),
@@ -244,6 +244,58 @@ def lay_fields(grid, color, rng, palette, count, heading, bend, grain, zones, sh
     return color
 
 
+def river_soil(grid, color, layout, medium, grain, powder):
+    # Keep wet grass continuous past the joints of the floodplain reaches.
+    zones = layout["zones"]
+    if not layout["fixed_crossings"]:
+        reaches = sorted(zones["water"])
+        shore = np.interp(grid.x[0], [(a+c)*.5 for a, _, c, _ in reaches],
+                          [b for _, b, _, _ in reaches]).astype(np.float32)
+        distance = shore - grid.y + .065 * medium + .032 * grain
+        wet = 1. - smoothstep(.02, .38, distance)
+        silt = smoothstep(.05, .72, .6 * medium + .42 * grain + .22 * powder)
+        color = lerp(color, np.array((66, 101, 69), np.float32), wet * .74)
+        return lerp(color, np.array((136, 146, 98), np.float32), wet * silt * .79)
+
+    # In metres. Derive each approach from the exported roads, following the
+    # centreline in PrepareRegimentMappedGround only within the gravel fan.
+    width, height = layout["field_m"]
+    x, y = grid.x * (.5 * width), grid.y * (.5 * height)
+    bank = zones["water"][0][2] * width * .5
+    distance = np.abs(x) - bank
+    wet = 1. - smoothstep(0., 26., distance + 7. * medium + 4. * grain)
+    color = lerp(color, np.array((82, 105, 61), np.float32), wet * .72)
+    weight = smoothstep(0., 26., distance - 1.8)
+    fan = np.zeros_like(x)
+    for center in sorted({(b+d)*.25*height for _, b, _, d in zones["road"]}):
+        bend = weight * (5.4 * np.sin(.029*x + .041*center) +
+                         1.8 * np.sin(.067*x - .101*center) + .16*center)
+        edge = np.abs(y - center - bend) + 1.3 * grain + .65 * powder
+        fan = np.maximum(fan, 1. - smoothstep(2., 9. - 4. * weight, edge))
+    gravel = np.array((184, 159, 108), np.float32) + (9. * powder + 8. * grain)[..., None]
+    return lerp(color, gravel, fan * .82 * (1. - smoothstep(12., 47., distance)))
+
+
+def dry_plain(grid, color, harvest, medium, grain, powder):
+    # Broken patches of chalk and exposed earth. Keep the centre open.
+    drift = .58 * medium + .38 * grain + .18 * powder
+    chalk = np.array((201, 175, 123), np.float32) + (9. * grain + 5. * powder)[..., None]
+    color = lerp(color, chalk, .42 * smoothstep(.15, .78, drift))
+    if not harvest:
+        edge = np.abs(grid.y) + .18 * drift + .04 * grid.x
+        return lerp(color, chalk, .51 * (1. - smoothstep(.14, .56, edge)))
+
+    # Same field margins as RegimentAncientKit. Leave breaks in the stubble
+    # and keep the furrows faint enough to read the formations above them.
+    margin = np.abs(grid.y - .28 * grid.x) - .72 + .007 * grain + .003 * powder
+    outer = smoothstep(.58, .63, np.abs(grid.y))
+    rows = np.sin(615. * margin + 6. * medium)
+    stubble = np.array((181, 149, 83), np.float32) + (12. * drift + 2. * rows)[..., None]
+    color = lerp(color, stubble, outer * smoothstep(-.012, .023, margin) * .63)
+    verge = (1. - smoothstep(.003, .021, np.abs(margin))) * smoothstep(-.68, .01, drift)
+    return lerp(color, np.array((105, 98, 53), np.float32), outer * verge * .53)
+
+
 def frozen_lake(grid, color, width, rng, grain):
     # Match the shore in M_RegimentMappedGround. Keep ice seams under the lake shading,
     # and break up the shore with windblown snow before it reaches the open ice.
@@ -329,6 +381,11 @@ def bake(name, recipe, layout, art=None, brush=None):
     color = lay_fields(grid, color, rng, palette, count, heading, medium, grain, zones, sheltered,
                        art is not None, row_contrast)
 
+    if name in {"Hydaspes", "Granicus"}:
+        color = river_soil(grid, color, layout, medium, grain, powder)
+    elif name in {"Gaugamela", "Cannae"}:
+        color = dry_plain(grid, color, name == "Cannae", medium, grain, powder)
+
     # The soft ground tone under the trees follows the playable groves and their irregular edges.
     wood = np.array(palette.low, dtype=np.float32) * .81 + np.array((0., 3., 3.), dtype=np.float32)
     if palette == SNOW:
@@ -357,7 +414,11 @@ def bake(name, recipe, layout, art=None, brush=None):
         gain = 1.35 if palette == SNOW else 2.15
         detail = (gain + .50 * powder + .8 * rock - .35 * forest) * fine + .75 * grit
     color += detail[..., None]
-    if brush is not None and not art:
+    if name == "Hydaspes":
+        # The Borodino brush still carries fine diagonal furrows at the corners.
+        flecks = grid.noise(rng, 846, 515)
+        color += (flecks * (4.8 + 1.5 * grain) + 2.4 * powder)[..., None]
+    elif brush is not None and not art:
         weight = .24 if palette == SNOW else .68
         color += (weight * ground_brush(brush, seed, grid.size))[..., None]
     if name == "Peipus":
@@ -378,8 +439,8 @@ def main():
     keys = set(re.findall(r'MarchTerrain::\w+,\s*TEXT\("([^"]+)"\)', table))
     core = (project.parent.parent / "BattleCore/include/battle/MarchMission.h").read_text(encoding="utf-8")
     order = [value.strip() for value in core.split("enum class MarchTerrain {")[1].split("}")[0].split(",")]
-    # These siege maps use their own ground art instead of an offline survey atlas.
-    catalogue = expected | {"AntiqueFortress", "Palaepaphos"}
+    # Only explicitly listed terrains may omit the offline survey atlas.
+    catalogue = expected | {"AntiqueFortress", "Palaepaphos", "SinenaBridge", "EasternDaykan", "ThirdOutpost"}
     if keys != catalogue or set(order) != catalogue:
         raise ValueError(f"Terrain palette coverage differs from the mission catalogue: "
                          f"{(keys ^ catalogue) | (set(order) ^ catalogue)}")

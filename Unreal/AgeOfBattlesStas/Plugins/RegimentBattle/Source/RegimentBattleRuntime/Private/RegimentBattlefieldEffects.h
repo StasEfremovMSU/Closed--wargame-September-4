@@ -60,7 +60,7 @@ private:
     };
 
     void AddBurst(ERegimentEffectKind Kind, FBurst Burst, const FVector& Camera);
-    void FindCavalry(const battle::World& World);
+    void FindCavalry(const battle::World& World, battle::MarchTerrain Terrain);
     void ObserveCavalry(const battle::World& World, const FVector& Origin, battle::MarchTerrain Terrain, const FVector& Camera);
 
     TStaticArray<FBurst, MaxPuffs> Bursts;

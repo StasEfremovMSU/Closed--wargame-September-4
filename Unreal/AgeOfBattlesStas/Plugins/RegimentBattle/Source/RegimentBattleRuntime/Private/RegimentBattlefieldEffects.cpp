@@ -153,16 +153,20 @@ void FRegimentBattlefieldEffects::AddBurst(ERegimentEffectKind Kind, FBurst Burs
         Bursts[Replacement] = Burst;
 }
 
-void FRegimentBattlefieldEffects::FindCavalry(const battle::World& World)
+void FRegimentBattlefieldEffects::FindCavalry(const battle::World& World, battle::MarchTerrain Terrain)
 {
     TSet<uint64> Staff;
     for (const auto& Officer : World.officers)
         Staff.Add(Officer.unit.value);
+    const bool bDryPlain = Terrain == battle::MarchTerrain::Gaugamela || Terrain == battle::MarchTerrain::Cannae;
     TMap<uint64, int32> MountedBalance;
     for (const auto& Unit : World.units)
         if (Unit.regiment && !Staff.Contains(Unit.id.value))
-            MountedBalance.FindOrAdd(Unit.regiment.value) +=
-                Unit.troop == battle::UnitTroop::Mounted && Unit.platform == battle::BattlePlatform::None ? 1 : -1;
+        {
+            const bool bHorse = Unit.troop == battle::UnitTroop::Mounted && Unit.platform == battle::BattlePlatform::None;
+            const bool bChariot = bDryPlain && Unit.platform == battle::BattlePlatform::ScythedChariot;
+            MountedBalance.FindOrAdd(Unit.regiment.value) += (bHorse || bChariot) ? 1 : -1;
+        }
     for (const auto& Regiment : World.regiments)
         if (MountedBalance.FindRef(Regiment.id.value) > 0)
             PreviousCavalryCenters.Add(Regiment.id.value, FVector2D(Regiment.pose.position.x, Regiment.pose.position.y));
@@ -224,7 +228,7 @@ void FRegimentBattlefieldEffects::ObserveStep(const battle::World& World, const 
             Reset();
     }
     if (!LastStep.IsSet())
-        FindCavalry(World);
+        FindCavalry(World, Terrain);
     LastStep = World.tick;
 
     const auto* Hill = World.scenario.hill ? &*World.scenario.hill : nullptr;
