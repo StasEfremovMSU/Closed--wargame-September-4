@@ -40,7 +40,7 @@ TConstArrayView<FModuleDefinition> ModuleDefinitions()
             FGuid(0x7E801C0A, 0x1E9941BD, 0x983E0DFE, 0x4DC07B33),
             FGuid(0x33BC0C6F, 0x226A5081, 0x95759648, 0xC085EA58)}, // Jena
         {MagicalMedievalEraId, LOCTEXT("MagicalMedieval", "Магическое Средневековье"),
-            MissionSinenaBridgeId, {}},
+            MissionFirstEncounterId, {}},
     };
     return Definitions;
 }
@@ -61,7 +61,7 @@ const FRegimentEraDefinition* FindInstalledModule(FStringView Id)
 bool LoadStartingPreset(const FRegimentEraDefinition& Era, FMissionPreset& Preset)
 {
     FText Error;
-    const FGuid Id = FStringView(Era.Id).Equals(MagicalMedievalEraId) ? MissionSinenaBridgeId : Era.MissionId;
+    const FGuid Id = FStringView(Era.Id).Equals(MagicalMedievalEraId) ? MissionFirstEncounterId : Era.MissionId;
     return RegimentMissionPresets::LoadBuiltIn(Id, Preset) &&
         FStringView(Era.Id).Equals(Preset.Era.Id) &&
         RegimentMissionPresets::Validate(Preset, Error);
@@ -147,12 +147,6 @@ TArray<FMissionPresetListItem> RegimentGameModules::PlayablePresets(FStringView 
     });
     if (Id.IsEmpty())
         Items.Insert({FGuid{}, LOCTEXT("CustomBattle", "Своя битва").ToString(), true}, 0);
-    else if (Id.Equals(MagicalMedievalEraId))
-    {
-        const auto BuiltIns = RegimentMissionPresets::BuiltIns();
-        if (const auto* Encounter = Algo::FindBy(BuiltIns, MissionFirstEncounterId, &FMissionPresetListItem::Id))
-            Items.Add(*Encounter);
-    }
     Items.Append(RegimentMissionPresets::ListForEra(Directory, Id));
     return Items;
 }

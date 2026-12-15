@@ -1,6 +1,7 @@
 #include "RegimentMissionProgress.h"
 
 #include "RegimentBattlePlayback.h"
+#include "RegimentMergon.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
@@ -87,7 +88,7 @@ FText EventTime(TOptional<battle::Tick> Tick)
 }
 
 FRegimentMissionProgress::FRegimentMissionProgress(const FMissionPreset& Preset, battle::World& World)
-    : Objective(Preset.Objective), Terrain(Preset.Terrain)
+    : MissionId(Preset.Id), Objective(Preset.Objective), Terrain(Preset.Terrain)
 {
     ScheduleReinforcements(Preset.Roster, World);
     if (Preset.Tutorial != ERegimentTutorial::None)
@@ -234,12 +235,19 @@ void FRegimentMissionProgress::ScheduleReinforcements(const FMissionRoster& Rost
                 First = &Waiting;
         if (!First)
             continue;
-        if (const auto Officer = std::ranges::find(World.officers, Group.commander, &battle::OfficerSpec::id);
-            Officer != World.officers.end())
+        const auto ParkStaff = [&](battle::OfficerId Id)
         {
-            Park(Officer->unit);
-            First->Staff.Add(Officer->unit);
-        }
+            if (const auto Officer = std::ranges::find(World.officers, Id, &battle::OfficerSpec::id);
+                Officer != World.officers.end())
+            {
+                Park(Officer->unit);
+                First->Staff.AddUnique(Officer->unit);
+            }
+        };
+        ParkStaff(Group.commander);
+        if (MissionId == MissionFirstEncounterId || MissionId == MissionLargeSoLeylId)
+            for (const auto Deputy : Group.succession)
+                ParkStaff(Deputy);
         Detach(*First, Group);
     }
 }
@@ -573,7 +581,27 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
     }
     if (!Result.IsEmpty())
         return;
+    const auto Deadline = battle::Tick(Objective.TimeLimitSeconds) * FRegimentBattlePlayback::StepsPerSecond;
+    const bool bMergonWaves = MissionId == MissionLargeSoLeylId;
+    const auto EnemyWaiting = [this]
+    {
+        return Reinforcements.ContainsByPredicate([](const auto& Entry) { return Entry.Regiment.team == 1; });
+    };
+    const bool bEnemyArrivalsPending = (bMergonWaves || MissionId == MissionFirstEncounterId) && EnemyWaiting();
     ActivateReinforcements(World);
+    // BattleCore only sees deployed units. Preserve the battle through a gap between enemy arrivals.
+    if (bEnemyArrivalsPending && World.tick < Deadline &&
+        (World.outcome == battle::BattleOutcome::Draw ||
+            (World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0)))
+    {
+        if (DeployedTeamEliminated(World, 0))
+        {
+            Finish(World, 1, LOCTEXT("MergonDefendersLost", "Оборона разгромлена."));
+            return;
+        }
+        World.outcome = battle::BattleOutcome::Running;
+    }
+    const bool bAwaitingWave = bMergonWaves && EnemyWaiting();
     if (!IsReserveExercise() && (World.outcome == battle::BattleOutcome::Draw ||
         (Objective.Goal != EMissionGoal::Eliminate && DeployedTeamEliminated(World, 0) && DeployedTeamEliminated(World, 1))))
     {
@@ -582,7 +610,6 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
         Result = LOCTEXT("HistoricalMutualDefeat", "Обе армии уничтожены. Ничья.");
         return;
     }
-    const auto Deadline = battle::Tick(Objective.TimeLimitSeconds) * FRegimentBattlePlayback::StepsPerSecond;
     if (Objective.Goal == EMissionGoal::Eliminate)
     {
         UpdateElimination(World, Deadline);
@@ -616,7 +643,14 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
         for (const auto Id : StartsOnAttackingBank)
         {
             const auto* Regiment = battle::FindRegiment(World, Id);
-            if (!Regiment || Passed.Contains(Id.value) || !CanFieldHalfInitialStrength(*Regiment))
+            if (!Regiment || Passed.Contains(Id.value))
+                continue;
+            if (bAwaitingWave && AwaitsReinforcement(Id))
+            {
+                ++CanStillCross;
+                continue;
+            }
+            if (!CanFieldHalfInitialStrength(*Regiment))
                 continue;
             uint64 Beyond = 0;
             for (const auto Fighter : Regiment->units)
@@ -644,7 +678,7 @@ void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommand
             Finish(World, Objective.CrossingTeam, LOCTEXT("Crossed", "Нужное число полков вышло на другой берег."));
         else if (World.outcome == battle::BattleOutcome::Victory && World.winner_team == Objective.CrossingTeam)
             Finish(World, Objective.CrossingTeam, LOCTEXT("OpenedBridge", "Оборона разгромлена. Выход к переправе открыт."));
-        else if (Passed.Num() + CanStillCross < Objective.RequiredRegiments)
+        else if (!bAwaitingWave && Passed.Num() + CanStillCross < Objective.RequiredRegiments)
             Finish(World, 1 - Objective.CrossingTeam,
                 LOCTEXT("CrossingInsufficientStrength", "У наступающих осталось слишком мало полков, способных завершить переправу."));
         else if (World.tick >= Deadline || World.outcome != battle::BattleOutcome::Running)
@@ -758,7 +792,14 @@ FText FRegimentMissionProgress::Status(const battle::World& World) const
     const FText Status = ObjectiveStatus(World);
     if (LastReinforcementArrival && Result.IsEmpty() &&
         World.tick - *LastReinforcementArrival < 8 * FRegimentBattlePlayback::StepsPerSecond)
-        return FText::Format(LOCTEXT("ReinforcementsArrived", "{0}\nПодкрепление прибыло."), Status);
+    {
+        const FText Arrival = MissionId == MissionFirstEncounterId ? LOCTEXT("AmbushArrived", "Эльфы атакуют из засады.") :
+            MissionId == MissionLargeSoLeylId ? LOCTEXT("FordWaveArrived", "Новая волна Легиона у брода.") :
+            LOCTEXT("ReinforcementsArrived", "Подкрепление прибыло.");
+        return FText::Format(LOCTEXT("ReinforcementStatus", "{0}\n{1}"), Status, Arrival);
+    }
+    if (MissionId == MissionFirstEncounterId || MissionId == MissionLargeSoLeylId)
+        return Status;
     if (!Reinforcements.IsEmpty() && Result.IsEmpty() && World.outcome == battle::BattleOutcome::Running)
     {
         battle::Tick Next = Reinforcements[0].Arrival;
@@ -796,9 +837,15 @@ FText FRegimentMissionProgress::ObjectiveStatus(const battle::World& World) cons
         return FText::Format(LOCTEXT("HistoricalEliminationClock", "Разгром противника · осталось {0} с"), Remaining);
     }
     if (Objective.Goal == EMissionGoal::Breakthrough && Objective.Breakthrough)
+    {
+        if (const auto* Episode = RegimentMergon::FindEpisode(MissionId))
+            return FText::Format(LOCTEXT("EpisodeBreakthroughProgress",
+                "{0} · пехота синей группы {1}\nНа рубеже {2}/{3} · осталось {4} с"),
+                Episode->ObjectiveLabel, Objective.Breakthrough->Group, InBreakthrough, Objective.RequiredRegiments, Remaining);
         return FText::Format(LOCTEXT("BreakthroughProgress",
             "Прорыв · пехота синей группы {0}\nНа рубеже {1}/{2} · осталось {3} с"),
             Objective.Breakthrough->Group, InBreakthrough, Objective.RequiredRegiments, Remaining);
+    }
     if (Objective.Goal == EMissionGoal::Crossing)
         return FText::Format(LOCTEXT("CrossingProgress",
             "{0} переправляют полки · {1}/{2}\n{3} удерживают выход · осталось {4} с"),

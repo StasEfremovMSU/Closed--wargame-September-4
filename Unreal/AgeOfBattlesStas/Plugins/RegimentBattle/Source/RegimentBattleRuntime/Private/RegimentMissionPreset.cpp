@@ -1,4 +1,5 @@
 #include "RegimentMissionPreset.h"
+#include "RegimentMergon.h"
 #include "RegimentEraCatalog.h"
 #include "RegimentMissionScenario.h"
 
@@ -774,6 +775,7 @@ bool RegimentMissionPresets::Validate(const FMissionPreset& Preset, FText& OutEr
         return false;
     }
     auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
+    RegimentMergon::AppendTerrain(Preset.Id, Obstacles, true);
     for (const auto& Area : Preset.PaintedTerrain)
         if (battle::TerrainBlocksMovement(Area))
             Obstacles.push_back(Area);

@@ -371,6 +371,7 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
         int32 LargeFoot = 0;
         for (int32 Slot = 0; Slot < MissionRosterCapacity; ++Slot)
         {
+            constexpr int32 FordWaves[] = {0, 0, 55, 55, 110, 110};
             const auto& BeforeEntry = Original.Roster[Slot];
             const auto& AfterEntry = Preset.Roster[Slot];
             const FString Company = FString::Printf(TEXT("%s team %d slot %d"),
@@ -378,12 +379,15 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
             TestEqual(Company + TEXT(" retains eligibility"), AfterEntry.bEnabled, BeforeEntry.bEnabled);
             if (!BeforeEntry.bEnabled)
                 continue;
-            TestTrue(Company + TEXT(" retains troop roles and arrival time"),
+            const int32 SlotOnSide = MissionTeamSlot(Slot);
+            const int32 Arrival = Map.Source == MissionSoLeylId && MissionTeam(Slot) == 1 &&
+                SlotOnSide < UE_ARRAY_COUNT(FordWaves) ? FordWaves[SlotOnSide] : BeforeEntry.ArrivalSeconds;
+            TestTrue(Company + TEXT(" keeps its role and deploys in its authored wave"),
                 AfterEntry.bCavalry == BeforeEntry.bCavalry && AfterEntry.Platform == BeforeEntry.Platform &&
                 AfterEntry.MountedProfile == BeforeEntry.MountedProfile &&
                 AfterEntry.InfantryProfile == BeforeEntry.InfantryProfile &&
                 AfterEntry.FactionOverride == BeforeEntry.FactionOverride &&
-                AfterEntry.ArrivalSeconds == BeforeEntry.ArrivalSeconds &&
+                AfterEntry.ArrivalSeconds == Arrival &&
                 MissionGroup(Slot, AfterEntry) == MissionGroup(Slot, BeforeEntry));
             const RegimentId Id{uint64(Slot + 1)};
             const auto Before = CountRegiment(Base.value, Id, BaseOfficers, BaseCompanies);

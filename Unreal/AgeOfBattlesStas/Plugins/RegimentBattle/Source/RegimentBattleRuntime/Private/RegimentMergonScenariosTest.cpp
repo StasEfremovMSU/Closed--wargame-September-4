@@ -4,6 +4,7 @@
 
 #include "RegimentBattlePlayback.h"
 #include "RegimentGameModules.h"
+#include "RegimentMissionAuthoring.h"
 #include "RegimentMissionProgress.h"
 #include "RegimentMissionScenario.h"
 
@@ -151,12 +152,28 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
         }
         if (Episode.Id == MissionSinenaBridgeId)
             continue; // An existing bridge and garrison start are covered by RegimentBattle.Mission.SinenaBridge.
-        for (const auto& Regiment : World.regiments)
+        const auto Opening = MakeMissionOpening(Preset);
+        TArray<const battle::RegimentState*> Deployed;
+        for (const auto& Company : Opening)
         {
-            if (Regiment.units.empty())
+            const auto* Regiment = battle::FindRegiment(World, Company.id);
+            const FString Label = FString::Printf(TEXT("%s company %llu"), *Preset.Name, Company.id.value);
+            if (!TestNotNull(Label + TEXT(" has a tactical formation"), Regiment))
                 continue;
-            TestTrue(FString::Printf(TEXT("%s company %llu starts clear of terrain"), *Preset.Name, Regiment.id.value),
-                battle::FormationTerrainFits(World, Regiment.pose, battle::Footprint(Regiment)));
+            const auto Authored = std::ranges::find(World.scenario.regiments, Company.id, &battle::RegimentSpec::id);
+            const auto Shift = Regiment->pose.position - Company.pose.position;
+            if (!TestTrue(Label + TEXT(" retains its authored start"),
+                    Authored != World.scenario.regiments.end() && battle::Dot(Shift, Shift) < 1.f))
+                continue;
+            if (Regiment->units.empty())
+                continue;
+            const auto Footprint = battle::Footprint(*Regiment);
+            TestTrue(Label + TEXT(" starts clear of terrain"), battle::FormationTerrainFits(World, Regiment->pose, Footprint));
+            TestFalse(Label + TEXT(" does not overlap another company"), Deployed.ContainsByPredicate([&](const auto* Other)
+            {
+                return battle::RectanglesOverlap(Regiment->pose, Footprint, Other->pose, battle::Footprint(*Other));
+            }));
+            Deployed.Add(Regiment);
         }
         if (Episode.Id == GoldenLion)
         {
@@ -237,6 +254,16 @@ bool FRegimentMergonAmbushTest::RunTest(const FString&)
     TestTrue(TEXT("At least two separate flanking companies are hidden"), Hidden.Num() >= 2);
     if (Hidden.IsEmpty())
         return false;
+    FText AuthoringError;
+    if (const auto Preview = BuildMissionAuthoringPreview(Preset, AuthoringError))
+        for (const auto Id : Hidden)
+            TestFalse(TEXT("The briefing map does not reveal the ambush positions"),
+                Preview->Spawns.ContainsByPredicate([Id](const auto& Spawn)
+                {
+                    return Spawn.Slot == MissionAuthoredRegimentSlot(Id);
+                }));
+    else
+        AddError(AuthoringError.ToString());
     if (!TestTrue(TEXT("The marching column can take its opening simulation step"), bool(battle::Step(World, {}, {}, Navigation))))
         return false;
     Progress.Update(World);

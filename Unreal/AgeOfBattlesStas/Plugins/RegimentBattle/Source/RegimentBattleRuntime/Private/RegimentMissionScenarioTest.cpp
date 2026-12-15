@@ -194,7 +194,7 @@ bool FRegimentFirstEncounterTest::RunTest(const FString&)
     FMissionPreset Preset;
     FText Error;
     if (!TestTrue(TEXT("First Encounter appears in the magical era battle menu"),
-        Item && !Item->bHistorical && !Item->bPlayableExercise &&
+        Item && Item->bHistorical && !Item->bPlayableExercise &&
             RegimentGameModules::LoadPlayable(MagicalMedievalEraId, FString{}, *Item, Preset, Error)))
         return false;
 

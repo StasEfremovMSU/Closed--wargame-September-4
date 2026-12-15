@@ -1,4 +1,5 @@
 #include "RegimentMissionScenario.h"
+#include "RegimentMergon.h"
 #include "RegimentCommanderProfiles.h"
 #include "RegimentMissionTutorial.h"
 #include "Internationalization/Internationalization.h"
@@ -535,6 +536,7 @@ TOptional<int32> FindInvalidScaledDeployment(const FMissionPreset& Preset)
     const auto* Era = Preset.Era.IsSet() ? RegimentEraCatalog::Find(Preset.Era.Id) : nullptr;
     const auto Roster = ResolveMissionRoster(DeploymentRoster(Preset), RegimentFigureTarget(Preset), IncludesArmyStaff(Preset, Era));
     auto Obstacles = battle::MarchObstacles(Preset.Terrain, Preset.Field);
+    RegimentMergon::AppendTerrain(Preset.Id, Obstacles, true);
     for (const auto& Area : Preset.PaintedTerrain)
         if (battle::TerrainBlocksMovement(Area))
             Obstacles.push_back(Area);
@@ -725,6 +727,8 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
     Scenario.rules.individual_rout = bRegimentTactics;
     Scenario.rules.controlled_arrow_aim = true;
     Scenario.obstacles = battle::MarchTerrainAreas(Terrain, Field);
+    if (IndividualPreset)
+        RegimentMergon::AppendTerrain(IndividualPreset->Id, Scenario.obstacles);
     // The full-width pavement carries whole formations abreast. Narrow bridge traffic rules
     // reserve a crossing for a single regiment, which would let its garrison seal the deck.
     if (Terrain == battle::MarchTerrain::SinenaBridge)
@@ -765,7 +769,9 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         GroupHasCavalry[GroupIndex] |= bMountedRegiment;
         const int32 StaffStart = Entry.Mounted + Entry.Spearmen + Entry.Swords + Entry.PlatformCount;
         auto Anchor = Company->pose;
-        if (Entry.ArrivalSeconds > 0 && DeploymentMode == EMissionDeployment::AuthoredStart)
+        if (Entry.ArrivalSeconds > 0 && DeploymentMode == EMissionDeployment::AuthoredStart &&
+            !(IndividualPreset && RegimentMergon::IsHiddenAmbushArrival(
+                IndividualPreset->Id, Company->team, Entry.ArrivalSeconds)))
             Anchor.yaw = Anchor.position.x >= 0.f ? battle::Pi : 0.f;
         if (DeploymentMode == EMissionDeployment::MarchContact)
         {
@@ -1749,6 +1755,20 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
     {
         const auto& Zone = *Preset.Objective.Breakthrough;
         Scenario.objective = battle::ScenarioObjective{{Zone.X, Zone.Y, 0.f}, Zone.Radius, 1};
+        if (RegimentMergon::FindEpisode(Preset.Id))
+        {
+            const auto Blue = ArmyId(0, MissionRosterExtent(Preset.Roster));
+            for (auto& Task : Scenario.command_setup->missions)
+            {
+                const bool bReliefOrAssault = Task.recipient == Blue;
+                Task.action = bReliefOrAssault ? battle::command::TaskKind::Attack : battle::command::TaskKind::Defend;
+                Task.intent.target_regiment = {};
+                Task.intent.objective_position = Scenario.objective->center;
+                Task.intent.objective_radius_m = Zone.Radius;
+                Task.authority.pursuit_limit_m = Zone.Radius;
+                Task.authority.may_pursue = bReliefOrAssault;
+            }
+        }
     }
     if (Preset.Objective.Goal == EMissionGoal::Crossing)
     {

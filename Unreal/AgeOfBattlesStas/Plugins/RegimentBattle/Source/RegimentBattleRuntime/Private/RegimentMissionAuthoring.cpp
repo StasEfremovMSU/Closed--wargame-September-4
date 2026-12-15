@@ -1,4 +1,5 @@
 #include "RegimentMissionAuthoring.h"
+#include "RegimentMergon.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
@@ -120,6 +121,8 @@ TOptional<FMissionAuthoringPreview> BuildMissionAuthoringPreview(const FMissionP
                 continue;
             const int32 Slot = int32(Company.id.value - 1);
             const auto& Entry = Preset.Roster[Slot];
+            if (RegimentMergon::IsHiddenAmbushArrival(Preset.Id, Company.team, Entry.ArrivalSeconds))
+                continue;
             const auto& Name = std::ranges::find(World.scenario.regiments, Company.id, &battle::RegimentSpec::id)->name;
             Preview.Spawns.Add({Slot, MissionGroup(Slot, Entry), UTF8_TO_TCHAR(Name.c_str()),
                 Company.pose, Regiment->pose, battle::Footprint(*Regiment)});

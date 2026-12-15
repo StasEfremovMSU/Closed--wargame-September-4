@@ -18,10 +18,6 @@ bool FRegimentChronicleCatalogTest::RunTest(const FString&)
     const auto Items = RegimentGameModules::PlayablePresets(MagicalMedievalEraId, Directory);
     const FGuid Chronicles[] = {MissionSinenaBridgeId, MissionLargeSoLeylId, MissionDaykanId, MissionLargeThirdOutpostId};
     const auto EditorCatalog = RegimentGameModules::Catalog();
-    TestEqual(TEXT("The fantasy game menu lists four shipped chronicles"),
-        int32(Algo::CountIf(Items, [](const auto& Item) { return Item.bBuiltIn && Item.bHistorical; })), 4);
-    TestEqual(TEXT("The editor lists the same four shipped chronicles"),
-        int32(Algo::CountIf(EditorCatalog, [](const auto& Item) { return Item.EraId == MagicalMedievalEraId; })), 4);
     for (const FGuid Id : Chronicles)
     {
         const auto* InGame = Algo::FindBy(Items, Id, &FMissionPresetListItem::Id);
@@ -31,8 +27,8 @@ bool FRegimentChronicleCatalogTest::RunTest(const FString&)
     }
 
     FMissionPreset Starter;
-    TestTrue(TEXT("The module opens with the battle at Sinena Bridge"),
-        RegimentGameModules::OpenPlayable(MagicalMedievalEraId, Starter) && Starter.HistoricalIdentity == MissionSinenaBridgeId);
+    TestTrue(TEXT("The module starts with the first chapter of Mergon"),
+        RegimentGameModules::OpenPlayable(MagicalMedievalEraId, Starter) && Starter.Id == MissionFirstEncounterId);
     for (const FGuid Id : {MissionLargeCopperRoadBridgeId, MissionFantasyFiguresId, MissionRandomEncounterId,
             MissionElvenTimeScoutId, MissionLargeOpenFieldEncounterId, MissionLargeHillEncounterId,
             MissionLargeStoneWallsEncounterId, MissionSoLeylId, MissionThirdOutpostId})

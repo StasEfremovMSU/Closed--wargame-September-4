@@ -1,5 +1,6 @@
 #include "RegimentMissionPreset.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentMergon.h"
 
 #include "Algo/Find.h"
 #include "Internationalization/Internationalization.h"
@@ -308,24 +309,16 @@ FMissionPreset EraPreset(const FRegimentEraDefinition& Era)
     return Preset;
 }
 
-FText FirstEncounterName()
-{
-    return LOCTEXT("FirstEncounterTitle", "Первая встреча");
-}
-
 FMissionPreset FirstEncounterPreset(const FRegimentEraDefinition& Era)
 {
     FMissionPreset Preset;
     RegimentMissionPresets::ApplyEra(Preset, Era);
     Preset.Id = MissionFirstEncounterId;
-    Preset.Name = FirstEncounterName().ToString();
-    Preset.Briefing = LOCTEXT("FirstEncounterBriefing",
-        "Пехота Королевства и Кольцо Власти идут походной колонной. Эльфы атакуют с трёх направлений, "
-        "пока полки не успели развернуться. Удержите строй, прикройте магов и разгромите противника.").ToString();
     Preset.Era.BlueFaction = TEXT("humans");
     Preset.Era.OrangeFaction = TEXT("elves");
     Preset.Terrain = battle::MarchTerrain::OpenField;
     Preset.Field = {144, 106};
+    Preset.Objective.TimeLimitSeconds = 270;
     Preset.bDirectDeployment = true;
     Preset.bReadOnlyPreset = true;
     EmptyRoster(Preset);
@@ -340,9 +333,15 @@ FMissionPreset FirstEncounterPreset(const FRegimentEraDefinition& Era)
     Place(Preset, MissionRosterIndex(0, 1), Bowmen, -27.f, 0.f);
     Place(Preset, MissionRosterIndex(0, 2), RearGuard, -42.f, 0.f);
 
-    Place(Preset, MissionRosterIndex(1, 0), {0, 14, 14}, -14.f, -33.f, 1);
-    Place(Preset, MissionRosterIndex(1, 1), {20, 0, 8}, 19.f, 0.f, 2);
-    Place(Preset, MissionRosterIndex(1, 2), {0, 16, 12}, -14.f, 33.f, 3);
+    FMissionRosterEntry Left{0, 14, 14};
+    FMissionRosterEntry Front{20, 0, 8};
+    FMissionRosterEntry Right{0, 16, 12};
+    Left.ArrivalSeconds = Front.ArrivalSeconds = Right.ArrivalSeconds = 12;
+    Place(Preset, MissionRosterIndex(1, 0), Left, -14.f, -31.f, 1);
+    Place(Preset, MissionRosterIndex(1, 1), Front, 45.f, 0.f, 2);
+    Place(Preset, MissionRosterIndex(1, 2), Right, -14.f, 31.f, 3);
+    Place(Preset, MissionRosterIndex(1, 3), {0, 10}, 24.f, 0.f, 2);
+    RegimentMergon::ApplyEpisode(Preset);
     return Preset;
 }
 
@@ -519,6 +518,7 @@ bool LoadLargeMap(const FLargeMap& Map, FMissionPreset& OutPreset)
             *Entry.StartX -= 15.f;
     }
 
+    RegimentMergon::ApplyEpisode(Preset);
     FText Error;
     if (!RegimentMissionPresets::Validate(Preset, Error))
     {
@@ -547,7 +547,8 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
                 Era.Id == MagicalMedievalEraId});
     if (RegimentEraCatalog::Find(MagicalMedievalEraId))
     {
-        Presets.Add({MissionFirstEncounterId, FirstEncounterName().ToString(), true, MagicalMedievalEraId});
+        for (const auto& Episode : RegimentMergon::Episodes())
+            Presets.Add({Episode.Id, Episode.MenuName(), true, MagicalMedievalEraId, false, true, false, true});
         Presets.Add({MissionRandomEncounterId, LOCTEXT("RandomEncounter", "Случайная встреча").ToString(),
             true, MagicalMedievalEraId, false, false, true});
         Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
@@ -556,7 +557,9 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
             true, MagicalMedievalEraId, false, false, true});
         for (const auto& Map : LargeMaps())
         {
-            const bool bChronicle = Map.Id == MissionLargeSoLeylId || Map.Id == MissionLargeThirdOutpostId;
+            if (RegimentMergon::FindEpisode(Map.Id))
+                continue;
+            const bool bChronicle = Map.Id == MissionLargeThirdOutpostId;
             Presets.Add({Map.Id, Map.Name.ToString(), true, MagicalMedievalEraId, false, bChronicle, false, true});
         }
     }
@@ -566,7 +569,8 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
             true, TEXT("ancient"), false, true});
     }
     for (const auto& Historical : HistoricalPresets())
-        if (CurrentPlayableMissionId(Historical.Item.Id) == Historical.Item.Id)
+        if (CurrentPlayableMissionId(Historical.Item.Id) == Historical.Item.Id &&
+            !RegimentMergon::FindEpisode(Historical.Item.Id))
             Presets.Add(Historical.Item);
     return Presets;
 }
@@ -603,6 +607,9 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
         return LoadLargeMap(*Map, OutPreset);
     if (Id == MissionRandomEncounterId)
         return LoadEncounter(0, OutPreset);
+    if (const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
+        Era && RegimentMergon::LoadStandalone(Id, *Era, OutPreset))
+        return true;
     if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId || Id == MissionFirstEncounterId)
     {
         const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
@@ -654,6 +661,11 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
             if (Id == Historical.Item.Id)
             {
                 OutPreset = Historical.Preset;
+                if (Id == MissionSinenaBridgeId)
+                {
+                    OutPreset.Id = Id;
+                    RegimentMergon::ApplyEpisode(OutPreset);
+                }
                 return true;
             }
         }

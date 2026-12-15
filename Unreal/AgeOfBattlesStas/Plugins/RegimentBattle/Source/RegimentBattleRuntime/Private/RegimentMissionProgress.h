@@ -69,6 +69,7 @@ private:
     void ObserveReserve(const battle::World& World);
     void UpdateBreakthrough(battle::World& World, battle::Tick Deadline);
 
+    FGuid MissionId;
     FMissionObjective Objective;
     battle::MarchTerrain Terrain;
     TOptional<FRegimentTutorialProgress> Tutorial;
