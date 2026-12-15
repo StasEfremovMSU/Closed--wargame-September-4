@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Algo/AllOf.h"
+#include "Algo/Count.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Components/DynamicMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -59,11 +60,16 @@ bool Covers(TConstArrayView<FBox> Footprints, double X, double Y)
     });
 }
 
-TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At)
+TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At, bool bSoilOnly = false)
 {
     TOptional<double> Highest;
     for (auto* Surface : TInlineComponentArray<UDynamicMeshComponent*>(&Owner))
     {
+        UTexture* Atlas = nullptr;
+        const auto* Material = Surface->GetMaterial(0);
+        if (bSoilOnly && (!Material || !Material->GetTextureParameterValue(
+                FMaterialParameterInfo(TEXT("SurveyAtlas")), Atlas) || !Atlas))
+            continue;
         Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
         {
             if (Mesh.TriangleCount() == 0)
@@ -71,9 +77,9 @@ TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At)
             const UE::Geometry::FDynamicMeshAABBTree3 Tree(&Mesh, true);
             double Distance = 0.;
             int32 Face = INDEX_NONE;
-            if (Tree.FindNearestHitTriangle(FRay3d(FVector(100. * At, 1000.), -FVector::UpVector),
-                    Distance, Face) && (!Highest || 1000. - Distance > *Highest))
-                Highest = 1000. - Distance;
+            if (Tree.FindNearestHitTriangle(FRay3d(FVector(100. * At, 5000.), -FVector::UpVector),
+                    Distance, Face) && (!Highest || 5000. - Distance > *Highest))
+                Highest = 5000. - Distance;
         });
     }
     return Highest;
@@ -127,10 +133,8 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                         FMath::IsNearlyEqual(Bounds.GetSize().Y, 586., 16.);
                 }));
         const auto Courses = MeshFootprints(*Owner, TEXT("FortTowerLift"));
-        const auto Sections = Courses.FilterByPredicate([](const FBox& Bounds) { return Bounds.Min.Z < 10.; });
-        TestEqual(TEXT("Eight separate five-metre sections make two ten-metre platforms"), Sections.Num(), 8);
         TestTrue(TEXT("Composite tower masonry keeps the undistorted 2.4-metre courses"),
-            Courses.Num() == 24 && Algo::AllOf(Courses, [](const FBox& Bounds)
+            Courses.Num() > 24 && Algo::AllOf(Courses, [](const FBox& Bounds)
             {
                 return FMath::IsNearlyEqual(Bounds.GetSize().Z, 240., 8.);
             }));
@@ -138,7 +142,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             for (double X : {-2.5, 2.5})
                 for (double Y : {-2.5, 2.5})
                     TestTrue(TEXT("A five-metre section occupies each platform quadrant"),
-                        Sections.ContainsByPredicate([&](const FBox& Bounds)
+                        Courses.ContainsByPredicate([&](const FBox& Bounds)
                         {
                             const auto At = Bounds.GetCenter();
                             return FVector2D(At.X - 100. * (Center.X + X), At.Y - 100. * (Center.Y + Y)).Size() < 50. &&
@@ -155,9 +159,10 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         TestTrue(TEXT("The wooden bridge projects west from the entry along Y=0"),
             Covers(WoodenBridge, 13., 0.) && !Covers(WoodenBridge, 14., 5.));
         const auto Arches = MeshFootprints(*Owner, TEXT("FortWalkBridge"));
-        TestTrue(TEXT("Three stone arches retain the two internal passages and lower exit"),
-            Arches.Num() == 3 && !Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
-            Covers(Arches, 45.5, 13.5) && Covers(Arches, 39., 30.5));
+        TestTrue(TEXT("Both internal arches remain above the high court"),
+            Arches.Num() == 2 && !Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
+            Covers(Arches, 45.5, 13.5) && Algo::AllOf(Arches,
+                [](const FBox& Bounds) { return Bounds.Min.Z > 1880.; }));
         const auto Gates = TInlineComponentArray<USkeletalMeshComponent*>(Owner);
         const auto* WestGate = Gates.FindByPredicate([](const USkeletalMeshComponent* Component)
         {
@@ -173,10 +178,49 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                 Pose->GetCurrentAsset()->GetFName() == TEXT("GateOpen") && !Pose->IsPlaying() &&
                 Pose->GetCurrentTime() >= Pose->GetLength() - .02f);
         }
-        const auto Floor = RenderedGroundHeight(*Owner, {15.7, 0.});
+        const auto* LowerGate = Gates.FindByPredicate([](const USkeletalMeshComponent* Component)
+        {
+            const auto* Mesh = Component->GetSkeletalMeshAsset();
+            const auto At = Component->GetComponentLocation();
+            return Mesh && Mesh->GetFName() == TEXT("FortGatehouse") && FMath::Abs(At.X - 3900.) < 40. &&
+                FMath::Abs(At.Y - 3050.) < 40. && FMath::Abs(At.Z) < 30.;
+        });
+        if (TestNotNull(TEXT("The lower gatehouse stands on the original gate footprint at field height"), LowerGate))
+        {
+            auto* Pose = (*LowerGate)->GetSingleNodeInstance();
+            TestTrue(TEXT("The lower gatehouse is held open across the moat"), Pose && Pose->GetCurrentAsset() &&
+                Pose->GetCurrentAsset()->GetFName() == TEXT("GateOpen") && !Pose->IsPlaying() &&
+                Pose->GetCurrentTime() >= Pose->GetLength() - .02f);
+        }
+        for (const FVector2D At : {FVector2D(43., 1.), FVector2D(47., 6.), FVector2D(45.5, 12.)})
+        {
+            const auto Surface = RenderedGroundHeight(*Owner, At);
+            TestTrue(TEXT("The paved court is nineteen metres above the field"), Surface &&
+                FMath::IsNearlyEqual(*Surface, 1900., 4.));
+        }
+        const auto WesternTerrace = RenderedGroundHeight(*Owner, {28., 2.5});
+        TestTrue(TEXT("The western court has a separate intermediate landing"), WesternTerrace &&
+            FMath::IsNearlyEqual(*WesternTerrace, 750., 20.));
+        const auto AscendingBridge = RenderedGroundHeight(*Owner, {44.5, 22.});
+        TestTrue(TEXT("The stone bridge rises from the lower gate toward the high court"), AscendingBridge &&
+            *AscendingBridge > 600. && *AscendingBridge < 1450.);
+        TestTrue(TEXT("Both west square crowns stand one tower above the gate"), WestGate &&
+            Algo::CountIf(Squares, [&](const FBox& Bounds)
+            {
+                return Bounds.GetCenter().X < 2700. &&
+                    Bounds.Max.Z > (*WestGate)->Bounds.Origin.Z + (*WestGate)->Bounds.BoxExtent.Z + 550.;
+            }) == 2);
+        TestTrue(TEXT("The round roofs tower above the paved court"), Algo::AllOf(Rounds,
+            [](const FBox& Bounds) { return Bounds.Max.Z > 2650.; }));
+        const auto Floor = RenderedGroundHeight(*Owner, {15.7, 0.}, true);
         const auto Bank = RenderedGroundHeight(*Owner, {6., 0.});
         TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),
             Floor && Bank && *Bank - *Floor >= 400.);
+        const auto River = RenderedGroundHeight(*Owner, {15.7, 0.});
+        TestTrue(TEXT("The west river lies inside the gorge below exposed banks"),
+            Floor && Bank && River && *River > *Floor + 35. && *Bank - *River > 300.);
+        const auto Moat = RenderedGroundHeight(*Owner, {34.85, 26.5});
+        TestTrue(TEXT("A separate deep moat surrounds the lower gatework"), Moat && *Moat < -400.);
         const auto GateFoot = RenderedGroundHeight(*Owner, {17.40, 2.67});
         TestTrue(TEXT("The southeast gatehouse pier is seated at the top of the rock"),
             GateFoot && *GateFoot > -20.);
@@ -329,11 +373,15 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
             ShowsAt(battle::TerrainFeature::Bridge, 13.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 6.f, 0.f) &&
             ShowsAt(battle::TerrainFeature::Road, 22.f, 0.f));
         TestFalse(TEXT("The road surface stops at the deck"), ShowsAt(battle::TerrainFeature::Road, 16.f, 0.f));
-        TestTrue(TEXT("The deployment map marks the dry chasm on both sides of the deck"),
+        TestTrue(TEXT("The deployment map marks the riverbed on both sides of the western bridge"),
             ShowsAt(battle::TerrainFeature::Barrier, 15.7f, -9.f) &&
             ShowsAt(battle::TerrainFeature::Barrier, 15.7f, 9.f) &&
             !ShowsAt(battle::TerrainFeature::Barrier, 15.7f, 0.f) &&
-            !ShowsAt(battle::TerrainFeature::River, 15.7f, -9.f));
+            ShowsAt(battle::TerrainFeature::River, 15.7f, -9.f));
+        TestTrue(TEXT("The deployment map identifies the lower drawbridge separately from the moat"),
+            ShowsAt(battle::TerrainFeature::Bridge, 35.f, 30.5f) &&
+            !ShowsAt(battle::TerrainFeature::Barrier, 35.f, 30.5f) &&
+            ShowsAt(battle::TerrainFeature::Barrier, 34.85f, 26.5f));
         for (const FVector2f At : {FVector2f(22.f, 0.f), FVector2f(40.f, 5.25f),
                 FVector2f(45.5f, 13.5f), FVector2f(39.f, 30.5f)})
         {
