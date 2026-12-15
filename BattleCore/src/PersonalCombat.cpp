@@ -268,10 +268,15 @@ bool AdvancePersonalDodge(World &w, UnitState &unit) {
     auto &s = unit.personal_combat;
     if (s.dodge_until <= w.tick)
         return false;
+    const float mobility = std::clamp(MagicMovementMultiplier(w, unit.regiment, unit.id), 0.f, 1.f);
+    const float max_step = DodgeStepM * mobility;
+    if (max_step <= 0.f) {
+        ClearDodge(s);
+        return true;
+    }
     const float radius = BodyRadius(w, unit);
     const Vec3 from = unit.pose.position;
-    const float mobility = std::clamp(MagicMovementMultiplier(w, unit.regiment, unit.id), 0.f, 1.f);
-    Vec3 step = s.dodge_direction * (DodgeStepM * mobility);
+    Vec3 step = s.dodge_direction * max_step;
     Vec3 to = from + step;
     const bool on_deck = FortressDeckMeleePath(w, from, from);
     float limit = on_deck ? float(FortressDeckMeleePath(w, from, to)) : UnitTerrainLimit(w, from, to, radius);
@@ -287,7 +292,7 @@ bool AdvancePersonalDodge(World &w, UnitState &unit) {
         limit = std::min(limit, FireWallMovementLimit(w, unit.pose, {to, unit.pose.yaw}, {2.f * radius, 2.f * radius}));
     step = step * limit;
     const float moved = Length(step);
-    if (moved <= .0001f || moved > DodgeStepM + .00001f || !ClearsBodies(w, unit, step, radius)) {
+    if (moved <= .0001f || moved > max_step + .00001f || !ClearsBodies(w, unit, step, radius)) {
         ClearDodge(s);
         return true;
     }

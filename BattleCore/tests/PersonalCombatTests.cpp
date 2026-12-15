@@ -330,6 +330,35 @@ TEST_CASE("control.personal_combat_dodge_does_not_execute_an_older_attack_design
     CHECK(duel.Event(EventKind::AttackLaunched, PersonalCombatResult::LightStrike));
 }
 
+TEST_CASE("control.personal_combat_bounded_dodge_respects_reduced_mobility_distance") {
+    auto scenario = OfficerDuel({5.f, 0.f, 0.f});
+    scenario.field_bounds = TerrainFieldBounds{10.f, .75f};
+    scenario.officers.push_back({.id = {2}, .unit = Opponent, .magic_school = MagicSchool::Nature});
+    Duel duel(scenario);
+    auto dodge = Action(PersonalCombatAction::Dodge);
+    dodge.velocity = {1.f, 0.f, 0.f};
+    duel.Send({dodge});
+    REQUIRE(duel.Event(EventKind::PersonalCombat, PersonalCombatResult::Dodge));
+    bool outside_inset = true;
+    auto circle = SpellCircle::None;
+    SUBCASE("rooted near the field edge") { circle = SpellCircle::Power; }
+    SUBCASE("slowed near the field edge") {}
+    SUBCASE("slowed inside the field") { outside_inset = false; }
+    if (outside_inset)
+        duel.Unit(Officer).pose.position.y = .61f;
+    duel.world.magic_effects.push_back({.caster = Opponent, .target = {1}, .spell = SpellKind::NatureSnare,
+        .expires_tick = duel.world.tick + 20, .circle = circle});
+    const auto position = duel.Unit(Officer).pose.position;
+    duel.Send();
+    const float moved = Distance(position, duel.Unit(Officer).pose.position);
+    if (circle == SpellCircle::Power)
+        CHECK(moved == 0.f);
+    else if (outside_inset)
+        CHECK(moved <= .11251f);
+    else
+        CHECK(moved == doctest::Approx(.1125f));
+}
+
 TEST_CASE("control.personal_combat_shove_interrupts_one_melee_attack_without_damage") {
     Duel duel;
     duel.Unit(Opponent).ready_tick = duel.world.tick;
