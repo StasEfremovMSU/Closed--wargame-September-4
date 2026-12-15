@@ -988,9 +988,6 @@ FMergonLayout Umbrelstadt()
     Road({-8.5f, Lower.Y - 1.2f}, {LowerBridgeStart, Lower.Y + 1.2f});
     Road({LowerBridgeEnd, Lower.Y - HalfClear}, {Lower.X + Kit::GateFace, Lower.Y + HalfClear});
     Layout.Pieces.Add(Patch(Feature::Bridge, LowerBridgeStart, Lower.Y - HalfClear, LowerBridgeEnd, Lower.Y + HalfClear));
-    const auto& StairArch = Fort.RiverCrossings[Fort.StairRiverCrossing];
-    Layout.Pieces.Add(Patch(Feature::Bridge,
-        float(Kit::RampWest), float(StairArch.FirstY()), float(Kit::RampEast), float(StairArch.LastY())));
 
     // Keep the 2.4-metre route through both arches. The sides of the raised southern
     // bridge are retaining edges while its 9.2-metre deck is open to manoeuvre.
@@ -1026,10 +1023,10 @@ FMergonLayout Umbrelstadt()
         {{14.3, 4.}, 5.25, 3.15, 1.60, 6.90}, {{15.7, 9.}, 5.15, 5.30, 1.82, 6.86},
         {{21., 16.}, 4.9, 4.30, 1.82, 7.00}, {{29.5, 19.3}, 4.5, 4.10, 1.70, 6.95},
         {{35.6, WaterlineY}, 3.55, 3.55, 1.35, 7.00}, {{38.75, WaterlineY}, 3.10, 2.95, 1.34, 7.08},
-        {{53.1, WaterlineY}, 3.25, 3.20, 1.38, 7.05}, {{58., 21.3}, 3.85, 3.98, 1.80, 7.05},
-        {{65., 25.}, 4.15, 4.25, 1.75, 6.90}, {{72., 29.8}, 4.50, 4.32, 1.85, 6.90},
-        {{79., 35.8}, 4.25, 4.55, 1.80, 6.90}, {{93., 48.}, 4.55, 4.95, 1.90, 6.95},
-        {{113., 63.}, 5.30, 4.90, 2.10, 7.12}, {{143., 85.}, 5.8, 5.7, 2.4, 7.18}
+        {{53.1, WaterlineY}, 3.25, 3.20, 1.38, 7.05}, {{58., 20.35}, 3.85, 3.98, 1.80, 7.05},
+        {{65., 21.75}, 4.15, 4.25, 1.75, 6.90}, {{72., 24.15}, 4.50, 4.32, 1.85, 6.90},
+        {{79., 27.3}, 4.25, 4.55, 1.80, 6.90}, {{93., 34.45}, 4.55, 4.95, 1.90, 6.95},
+        {{113., 48.}, 5.30, 4.90, 2.10, 7.12}, {{143., 70.}, 5.8, 5.7, 2.4, 7.18}
     };
     Fort.SetRiverCourse(Course);
 

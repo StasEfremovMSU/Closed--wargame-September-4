@@ -193,28 +193,37 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
     FRandomStream Random(5814);
     const auto ClearOfPortals = [](const FVector2D& At)
     {
-        return At.X < 3380. || At.X > 5660. || FMath::Abs(At.Y - 2000.) > 465.;
+        return At.X < 3200. || At.X > 5800. || FMath::Abs(At.Y - 2000.) > 465.;
     };
-    for (int32 Index = 4; Index < Fort.River.Num() - 3; Index += 5)
+    for (const bool bRightBank : {true, false})
     {
-        const auto& Section = Fort.River[Index];
-        const FVector2D Flow = Fort.RiverDirection(Index);
-        const FVector2D Right(-Flow.Y, Flow.X);
-        if (Section.Center.Y < -52. || Section.Center.X > 79. ||
-            (Section.Center.X < 23. && FMath::Abs(Section.Center.Y) < 4.7))
-            continue;
-        const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Flow.Y, Flow.X));
-        for (const double Bank : {Section.RightBank, -Section.LeftBank})
+        const double Side = bRightBank ? 1. : -1.;
+        for (int32 Index = 4; Index < Fort.River.Num() - 3; Index += Random.RandRange(4, 8))
         {
-            const FVector2D Stone = 100. * (Section.Center + .82 * Bank * Right);
-            const FVector2D Crown = 100. * (Section.Center + 1.05 * Bank * Right);
+            const auto& Section = Fort.River[Index];
+            if (Section.Center.Y < -51. || Section.Center.X > 79. ||
+                (Section.Center.X < 23. && FMath::Abs(Section.Center.Y) < 5.8))
+                continue;
+            const FVector2D Flow = Fort.RiverDirection(Index);
+            const FVector2D Out = Side * FVector2D(-Flow.Y, Flow.X);
+            const double Width = bRightBank ? Section.RightBank : Section.LeftBank;
+            const FVector2D Stone = 100. * (Section.Center + Random.FRandRange(.82f, .97f) * Width * Out);
             if (!ClearOfPortals(Stone))
                 continue;
-            const FName Rock = Index % 2 == 0 ? TEXT("CliffLedge") : TEXT("CliffCorner");
-            Layout.PlaceDecoration(Rock, FVector(Stone, Height(Stone) - 165.), Yaw + Random.FRandRange(-12.f, 12.f),
-                {.62, .39, .53});
-            Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Crown, Height(Crown) - 12.),
-                Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.64f, 1.0f)));
+            // Set the foot below the downhill edge so the rock rises out of
+            // the bank rather than hanging from the slope.
+            const double Base = Height(Stone - 48. * Out) - Random.FRandRange(24.f, 48.f);
+            const double Yaw = FMath::RadiansToDegrees(FMath::Atan2(Flow.Y, Flow.X));
+            const FName Rock = Random.FRand() < .72f ? TEXT("CliffLedge") : TEXT("CliffCorner");
+            Layout.PlaceDecoration(Rock, FVector(Stone, Base), Yaw + Random.FRandRange(-28.f, 28.f),
+                {Random.FRandRange(.34f, .55f), Random.FRandRange(.27f, .40f), Random.FRandRange(.31f, .47f)});
+            if (Random.FRand() < .65f)
+            {
+                const FVector2D Crown = 100. * (Section.Center + Random.FRandRange(1.02f, 1.18f) * Width * Out) +
+                    Random.FRandRange(-110.f, 140.f) * Flow;
+                Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Crown, Height(Crown) - 12.),
+                    Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.55f, .86f)));
+            }
         }
     }
     for (const auto& Ravine : Fort.Ravines)
@@ -252,12 +261,12 @@ void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortres
     }
 
     // Broadleaf stands sit on the toes outside the approach and below the outer rampart.
-    for (const FVector2D P : {FVector2D(1030., -1710.), FVector2D(2240., -1340.),
-            FVector2D(935., 835.), FVector2D(1180., 1425.), FVector2D(1950., 2265.),
+    for (const FVector2D P : {FVector2D(1110., -1840.), FVector2D(2320., -1510.),
+            FVector2D(1350., 1810.), FVector2D(1900., 2500.),
             FVector2D(2830., -1090.), FVector2D(3500., -1160.), FVector2D(4150., -1350.),
-            FVector2D(4660., -1080.), FVector2D(5210., -1310.), FVector2D(6610., 3240.)})
+            FVector2D(4660., -1080.), FVector2D(5210., -1310.), FVector2D(6610., 3140.)})
     {
-        const double Scale = Random.FRandRange(.76f, 1.0f);
+        const double Scale = P.X < 2050. && P.Y > 0. ? Random.FRandRange(.56f, .72f) : Random.FRandRange(.76f, 1.0f);
         Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Height(P) - 27.),
             Random.FRandRange(-14.f, 14.f), FVector(Scale, Scale, Scale * 1.42));
     }
