@@ -365,7 +365,11 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
         }
         const auto BaseOfficers = OfficerUnits(Base.value);
         const auto LargeOfficers = OfficerUnits(World);
-        TestEqual(Label + TEXT(" retains the number of command figures"), LargeOfficers.Num(), BaseOfficers.Num());
+        const bool bExpandedFord = Map.Source == MissionSoLeylId;
+        if (bExpandedFord)
+            TestTrue(Label + TEXT(" has command figures for the additional companies"), LargeOfficers.Num() > BaseOfficers.Num());
+        else
+            TestEqual(Label + TEXT(" retains the number of command figures"), LargeOfficers.Num(), BaseOfficers.Num());
 
         int32 OriginalFoot = 0;
         int32 LargeFoot = 0;
@@ -376,9 +380,16 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
             const auto& AfterEntry = Preset.Roster[Slot];
             const FString Company = FString::Printf(TEXT("%s team %d slot %d"),
                 *Label, MissionTeam(Slot), MissionTeamSlot(Slot) + 1);
-            TestEqual(Company + TEXT(" retains eligibility"), AfterEntry.bEnabled, BeforeEntry.bEnabled);
-            if (!BeforeEntry.bEnabled)
+            if (!bExpandedFord || BeforeEntry.bEnabled)
+                TestEqual(Company + TEXT(" retains eligibility"), AfterEntry.bEnabled, BeforeEntry.bEnabled);
+            if (!AfterEntry.bEnabled)
                 continue;
+            const RegimentId Id{uint64(Slot + 1)};
+            const auto After = CountRegiment(World, Id, LargeOfficers, LargeCompanies);
+            TestTrue(Company + TEXT(" has its full live starting complement"),
+                After.Foot() + After.Mounted + After.Platforms + After.Staff == AfterEntry.Total());
+            if (bExpandedFord && !BeforeEntry.bEnabled)
+                continue; // Mergon.ArmyScale and FordWaves verify the new companies and their arrivals.
             const int32 SlotOnSide = MissionTeamSlot(Slot);
             const int32 Arrival = Map.Source == MissionSoLeylId && MissionTeam(Slot) == 1 &&
                 SlotOnSide < UE_ARRAY_COUNT(FordWaves) ? FordWaves[SlotOnSide] : BeforeEntry.ArrivalSeconds;
@@ -389,9 +400,7 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 AfterEntry.FactionOverride == BeforeEntry.FactionOverride &&
                 AfterEntry.ArrivalSeconds == Arrival &&
                 MissionGroup(Slot, AfterEntry) == MissionGroup(Slot, BeforeEntry));
-            const RegimentId Id{uint64(Slot + 1)};
             const auto Before = CountRegiment(Base.value, Id, BaseOfficers, BaseCompanies);
-            const auto After = CountRegiment(World, Id, LargeOfficers, LargeCompanies);
             if (Map.Source == MissionThirdOutpostId && MissionTeam(Slot) == 0 &&
                 AfterEntry.Platform == BattlePlatform::Catapult)
             {
@@ -399,8 +408,6 @@ bool FRegimentLargeRingMapStartTest::RunTest(const FString&)
                 TestEqual(Company + TEXT(" deploys exactly one siege lizard"), After.Platforms, 1);
                 TestEqual(Company + TEXT(" deploys without command staff"), After.Staff, 0);
             }
-            TestTrue(Company + TEXT(" has its full live starting complement"),
-                After.Foot() + After.Mounted + After.Platforms + After.Staff == AfterEntry.Total());
             TestTrue(Company + TEXT(" retains the mounts, platforms and command staff"),
                 After.Mounted == Before.Mounted && After.Platforms == Before.Platforms && After.Staff == Before.Staff);
             if (BeforeEntry.InfantryProfile.Contains(TEXT("troll")))

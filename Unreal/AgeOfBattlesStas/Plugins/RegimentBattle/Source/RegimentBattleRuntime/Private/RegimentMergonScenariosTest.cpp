@@ -132,7 +132,7 @@ bool FRegimentMergonCatalogTest::RunTest(const FString&)
         TestTrue(TEXT("The visible siege opens the original Eastern Daykan scenario"),
             RegimentGameModules::LoadPlayable(MagicalMedievalEraId, Directory, *Item, Daykan, Error) &&
             Daykan.Id == MissionDaykanId && Daykan.HistoricalIdentity == MissionDaykanId && Daykan.IsReadOnly() &&
-            Daykan.Terrain == battle::MarchTerrain::EasternDaykan);
+            Daykan.Terrain == battle::MarchTerrain::EasternDaykan && Daykan.Name == Item->Name);
     }
 
     FMissionPreset Starter;
@@ -359,6 +359,8 @@ bool FRegimentMergonArmyScaleTest::RunTest(const FString&)
             continue;
         FRegimentMissionProgress Progress(Preset, World);
         const auto Navigation = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+        // The tactical battlefield enables local voice commands as it starts play.
+        World.scenario.rules.local_player_signals = true;
         if (!TestTrue(Preset.Name + TEXT(" can select that regiment's officer"),
                 battle::AcquireControl(World, Issuer) == battle::Status::Ok))
             continue;

@@ -283,6 +283,12 @@ TConstArrayView<FHistoricalPreset> HistoricalPresets()
             Item.EraId = Preset.Era.Id;
             if (Item.bHistorical)
                 Preset.HistoricalIdentity = Item.Id;
+            if (Item.Id == MissionDaykanId)
+            {
+                Item.Name = LOCTEXT("DaykanTestSiege", "Тестовая осада · Штурм Восточного Дайкана").ToString();
+                Preset.Name = Item.Name;
+                Preset.Id = Item.Id;
+            }
             Loaded.Add({MoveTemp(Item), MoveTemp(Preset)});
         }
         return Loaded;
@@ -306,42 +312,6 @@ FMissionPreset EraPreset(const FRegimentEraDefinition& Era)
         Preset.bReadOnlyPreset = true;
     }
     Preset.bDirectDeployment = true;
-    return Preset;
-}
-
-FMissionPreset FirstEncounterPreset(const FRegimentEraDefinition& Era)
-{
-    FMissionPreset Preset;
-    RegimentMissionPresets::ApplyEra(Preset, Era);
-    Preset.Id = MissionFirstEncounterId;
-    Preset.Era.BlueFaction = TEXT("humans");
-    Preset.Era.OrangeFaction = TEXT("elves");
-    Preset.Terrain = battle::MarchTerrain::OpenField;
-    Preset.Field = {144, 106};
-    Preset.Objective.TimeLimitSeconds = 270;
-    Preset.bDirectDeployment = true;
-    Preset.bReadOnlyPreset = true;
-    EmptyRoster(Preset);
-
-    FMissionRosterEntry Vanguard{16, 0, 12};
-    Vanguard.FormationFiles = 4;
-    FMissionRosterEntry Bowmen{0, 22};
-    Bowmen.FormationFiles = 4;
-    FMissionRosterEntry RearGuard{21, 0, 4};
-    RearGuard.FormationFiles = 4;
-    Place(Preset, MissionRosterIndex(0, 0), Vanguard, -12.f, 0.f);
-    Place(Preset, MissionRosterIndex(0, 1), Bowmen, -27.f, 0.f);
-    Place(Preset, MissionRosterIndex(0, 2), RearGuard, -42.f, 0.f);
-
-    FMissionRosterEntry Left{0, 14, 14};
-    FMissionRosterEntry Front{20, 0, 8};
-    FMissionRosterEntry Right{0, 16, 12};
-    Left.ArrivalSeconds = Front.ArrivalSeconds = Right.ArrivalSeconds = 12;
-    Place(Preset, MissionRosterIndex(1, 0), Left, -14.f, -31.f, 1);
-    Place(Preset, MissionRosterIndex(1, 1), Front, 45.f, 0.f, 2);
-    Place(Preset, MissionRosterIndex(1, 2), Right, -14.f, 31.f, 3);
-    Place(Preset, MissionRosterIndex(1, 3), {0, 10}, 24.f, 0.f, 2);
-    RegimentMergon::ApplyEpisode(Preset);
     return Preset;
 }
 
@@ -457,7 +427,7 @@ TConstArrayView<FLargeMap> LargeMaps()
             {190, 132}, 200, 1.28f, 1.22f},
         {MissionLargeSoLeylId, MissionSoLeylId,
             LOCTEXT("LargeSoLeyl", "Со-Лейл · Берега Сухого моря"),
-            {216, 150}, 150, 1.19f, 1.26f},
+            {252, 174}, 150, 1.19f, 1.26f},
         {MissionLargeThirdOutpostId, MissionThirdOutpostId,
             LOCTEXT("LargeThirdOutpost", "Третья застава · Подножие Дрикха"),
             {306, 216}, 150, 1.16f, 1.22f},
@@ -549,6 +519,9 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
     {
         for (const auto& Episode : RegimentMergon::Episodes())
             Presets.Add({Episode.Id, Episode.MenuName(), true, MagicalMedievalEraId, false, true, false, true});
+        if (const auto* Siege = Algo::FindByPredicate(HistoricalPresets(), [](const auto& Historical)
+            { return Historical.Item.Id == MissionDaykanId; }))
+            Presets.Add(Siege->Item);
         Presets.Add({MissionRandomEncounterId, LOCTEXT("RandomEncounter", "Случайная встреча").ToString(),
             true, MagicalMedievalEraId, false, false, true});
         Presets.Add({MissionElvenTimeScoutId, ElvenTimeScoutName().ToString(),
@@ -570,7 +543,7 @@ TArray<FMissionPresetListItem> RegimentMissionPresets::BuiltIns()
     }
     for (const auto& Historical : HistoricalPresets())
         if (CurrentPlayableMissionId(Historical.Item.Id) == Historical.Item.Id &&
-            !RegimentMergon::FindEpisode(Historical.Item.Id))
+            !RegimentMergon::FindEpisode(Historical.Item.Id) && Historical.Item.Id != MissionDaykanId)
             Presets.Add(Historical.Item);
     return Presets;
 }
@@ -610,15 +583,13 @@ bool RegimentMissionPresets::LoadBuiltIn(FGuid Id, FMissionPreset& OutPreset)
     if (const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
         Era && RegimentMergon::LoadStandalone(Id, *Era, OutPreset))
         return true;
-    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId || Id == MissionFirstEncounterId)
+    if (Id == MissionFantasyFiguresId || Id == MissionElvenTimeScoutId)
     {
         const auto* Era = RegimentEraCatalog::Find(MagicalMedievalEraId);
         if (!Era)
             return false;
         if (Id == MissionFantasyFiguresId)
             OutPreset = FantasyFiguresPreset(*Era);
-        else if (Id == MissionFirstEncounterId)
-            OutPreset = FirstEncounterPreset(*Era);
         else
             OutPreset = ElvenTimeScoutPreset(*Era);
     }

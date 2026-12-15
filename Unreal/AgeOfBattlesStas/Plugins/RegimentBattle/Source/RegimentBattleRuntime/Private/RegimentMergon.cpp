@@ -86,21 +86,93 @@ void SetBreakthrough(FMissionPreset& Preset, battle::Vec3 Target, float Radius, 
     Preset.Objective.Breakthrough = FMissionBreakthrough{Target.x, Target.y, Radius, Group};
 }
 
+FMissionRosterEntry Infantry(FMissionRosterEntry Entry, const TCHAR* Profile)
+{
+    Entry.InfantryProfile = Profile;
+    return Entry;
+}
+
+FMissionRosterEntry Cavalry(int32 Mounted, const TCHAR* Profile)
+{
+    FMissionRosterEntry Entry{0, 0};
+    Entry.bCavalry = true;
+    Entry.Mounted = Mounted;
+    Entry.MountedProfile = Profile;
+    return Entry;
+}
+
+void MakeFirstEncounter(FMissionPreset& Preset)
+{
+    Preset.HistoricalIdentity.Invalidate();
+    Preset.Era.OrangeFaction = TEXT("elves");
+    Preset.Field = {204, 154};
+    Preset.Objective.TimeLimitSeconds = 270;
+
+    // The center marches in narrow road columns, screened by the two foot detachments.
+    Place(Preset, 0, 0, {27, 0, 15}, -12.f, 0.f, 2, 4);
+    Place(Preset, 0, 1, {0, 29}, -32.f, 0.f, 2, 4);
+    Place(Preset, 0, 2, {30, 0, 11}, -53.f, 0.f, 2, 4);
+    Place(Preset, 0, 3, {0, 0, 39}, -74.f, 0.f, 2, 4);
+    Place(Preset, 0, 4, {0, 24, 7}, -38.f, -12.f, 1, 6);
+    Place(Preset, 0, 5, {0, 0, 37}, -58.f, -12.f, 1, 6);
+    Place(Preset, 0, 6, {24, 4, 10}, -78.f, -15.f, 1, 6);
+    Place(Preset, 0, 7, {0, 25}, -39.f, 12.f, 3, 6);
+    Place(Preset, 0, 8, {22, 0, 12}, -58.f, 12.f, 3, 6);
+    Place(Preset, 0, 9, {0, 0, 35}, -78.f, 14.f, 3, 6);
+
+    // Only the road scout is visible. The wings and the force ahead release together.
+    const auto Conceal = [&](int32 Slot, FMissionRosterEntry Entry, float X, float Y, int32 Group)
+    {
+        Entry.ArrivalSeconds = 12;
+        Place(Preset, 1, Slot, MoveTemp(Entry), X, Y, Group, 7);
+    };
+    Conceal(0, {0, 24, 13}, -12.f, -34.f, 1);
+    Conceal(1, {26, 0, 16}, 45.f, 0.f, 2);
+    Conceal(2, {0, 23, 13}, -12.f, 34.f, 3);
+    Place(Preset, 1, 3, {0, 24}, 25.f, 0.f, 2, 6);
+    Conceal(4, {0, 0, 35}, -31.f, -50.f, 1);
+    Conceal(5, Infantry({35, 0, 8}, TEXT("elf_veteran_swords")), -31.f, 50.f, 3);
+    Conceal(6, {24, 0, 12}, 7.f, -49.f, 1);
+    Conceal(7, {0, 0, 38}, 60.f, 0.f, 2);
+    Conceal(8, {34, 0, 5}, 7.f, 49.f, 3);
+    Conceal(9, {0, 25}, 75.f, 8.f, 2);
+    SetIndividual(Preset, 0, 0, Kind::Hero, -63.f, 4.f);
+    SetIndividual(Preset, 1, 0, Kind::Hero, 30.f, 8.f);
+}
+
 void MakeTimeCup(FMissionPreset& Preset)
 {
-    Preset.Field = {184, 136};
+    Preset.Field = {246, 170};
     Preset.Era.OrangeFaction = TEXT("orcs");
     Preset.Objective.TimeLimitSeconds = 210;
     SetBreakthrough(Preset, CupClearing, 12.f, 1, 1);
-    FMissionRosterEntry Escort{0, 15, 5};
+    FMissionRosterEntry Escort{0, 27, 6};
     Escort.FactionOverride = TEXT("elves");
-    Place(Preset, 0, 0, {13, 0, 8}, -45.f, 0.f, 1, 5);
-    Place(Preset, 0, 1, Escort, -59.f, 13.f, 2, 6);
-    Place(Preset, 0, 2, {0, 13}, -65.f, -8.f, 3, 5);
-    Place(Preset, 1, 0, {17, 0, 4}, 42.f, -24.f, 2, 5);
-    Place(Preset, 1, 1, {0, 13}, 61.f, -55.f, 1, 6);
-    Place(Preset, 1, 2, {12, 0, 7}, 76.f, -19.f, 3, 5);
+    Place(Preset, 0, 0, {24, 0, 18}, -45.f, 0.f, 1, 7);
+    Place(Preset, 0, 1, Escort, -59.f, 15.f, 2, 8);
+    Place(Preset, 0, 2, {0, 24}, -63.f, -10.f, 3, 7);
+    Place(Preset, 0, 3, {0, 0, 42}, -53.f, -30.f, 1, 7);
+    Place(Preset, 0, 4, {32, 0, 9}, -73.f, 24.f, 2, 7);
+    Place(Preset, 0, 5, Escort, -78.f, -29.f, 3, 7);
+    Place(Preset, 0, 6, {34, 0, 8}, -77.f, 1.f, 1, 7);
+    Place(Preset, 0, 7, {0, 27}, -89.f, 42.f, 2, 8);
+    Place(Preset, 0, 8, Cavalry(20, TEXT("human_light_lances")), -98.f, -15.f, 3, 6);
+    Place(Preset, 0, 9, {28, 0, 10}, -105.f, 17.f, 2, 7);
+
+    // Hold the wooded approaches and the flanks without occupying the Cup itself.
+    Place(Preset, 1, 0, {37, 0}, 42.f, -24.f, 2, 7);
+    Place(Preset, 1, 1, {0, 27}, 61.f, -58.f, 1, 8);
+    Place(Preset, 1, 2, {36, 0}, 76.f, -19.f, 3, 7);
+    Place(Preset, 1, 3, Cavalry(22, TEXT("orc_cavalry")), 92.f, -58.f, 1, 5);
+    Place(Preset, 1, 4, Infantry({45, 0}, TEXT("orc_veteran_swords")), 90.f, -34.f, 1, 8);
+    Place(Preset, 1, 5, {0, 31}, 83.f, 13.f, 3, 8);
+    Place(Preset, 1, 6, {36, 0}, 37.f, 17.f, 2, 7);
+    Place(Preset, 1, 7, {0, 25}, 55.f, 32.f, 3, 8);
+    Place(Preset, 1, 8, {38, 0}, 59.f, 8.f, 3, 8);
+    Place(Preset, 1, 9, {0, 24}, 26.f, 1.f, 2, 7);
     SetIndividual(Preset, 0, 0, Kind::Hero, -53.f, -7.f);
+    SetIndividual(Preset, 1, 0, Kind::Hero, 94.f, -18.f);
+    SetIndividual(Preset, 1, 1, Kind::Troll, 51.f, -17.f);
 }
 
 void MakeGoldenLion(FMissionPreset& Preset)
@@ -124,38 +196,94 @@ void MakeGoldenLion(FMissionPreset& Preset)
 
 void MakeMageCouncil(FMissionPreset& Preset)
 {
-    Preset.Field = {218, 158};
+    Preset.Field = {258, 182};
     Preset.Objective.TimeLimitSeconds = 240;
     SetBreakthrough(Preset, ReliefPoint, 15.f, 3, 2);
-    Place(Preset, 0, 0, {24, 0, 10}, -53.f, 27.f, 3, 7);
-    Place(Preset, 0, 1, {0, 9, 20}, -71.f, 43.f, 3, 7);
-    // The automatic magic circle forms behind the cut-off crossbows. Leave the rally point clear of both.
-    Place(Preset, 0, 2, {0, 15}, ReliefPoint.x + 18.f, ReliefPoint.y + 12.f, 2, 7);
-    Place(Preset, 0, 3, {0, 22}, -56.f, 5.f, 1, 7);
-    Place(Preset, 1, 0, {28, 0, 6}, 21.f, 14.f, 1, 7);
-    Place(Preset, 1, 1, {0, 19}, 48.f, 13.f, 2, 7);
-    Place(Preset, 1, 2, {15, 0, 13}, 52.f, 54.f, 3, 7);
-    Place(Preset, 1, 3, {0, 0, 25}, 94.f, 14.f, 2, 7);
+    Place(Preset, 0, 0, {32, 0, 12}, -53.f, 27.f, 3, 8);
+    Place(Preset, 0, 1, {0, 12, 30}, -71.f, 43.f, 3, 8);
+    // Keep the cut-off crossbows apart from the relief objective and the two advance regiments.
+    Place(Preset, 0, 2, Infantry({0, 29}, TEXT("human_crossbows")), ReliefPoint.x + 18.f, ReliefPoint.y + 12.f, 2, 8);
+    Place(Preset, 0, 3, Infantry({0, 28}, TEXT("human_crossbows")), -55.f, 5.f, 1, 8);
+    Place(Preset, 0, 4, {38, 0, 5}, -68.f, -18.f, 1, 8);
+    Place(Preset, 0, 5, {0, 0, 38}, -91.f, 16.f, 2, 8);
+    Place(Preset, 0, 6, {33, 0, 8}, -87.f, 58.f, 2, 8);
+    Place(Preset, 0, 7, Cavalry(24, TEXT("human_heavy_swords")), -100.f, -25.f, 1, 6);
+    Place(Preset, 0, 8, {0, 25}, -88.f, 39.f, 2, 7);
+    Place(Preset, 0, 9, {22, 0, 21}, -109.f, 2.f, 1, 8);
+    Place(Preset, 0, 10, Cavalry(21, TEXT("human_light_lances")), -101.f, 70.f, 2, 6);
+    Place(Preset, 0, 11, Infantry({1, 0}, TEXT("fire_dragon")), -102.f, -50.f, 1);
+
+    Place(Preset, 1, 0, {32, 0, 12}, 21.f, 14.f, 1, 8);
+    Place(Preset, 1, 1, {0, 29}, 48.f, 13.f, 2, 7);
+    Place(Preset, 1, 2, {24, 0, 19}, 52.f, 54.f, 3, 8);
+    Place(Preset, 1, 3, {0, 0, 38}, 94.f, 14.f, 2, 8);
+    Place(Preset, 1, 4, {41, 0}, 27.f, -11.f, 1, 8);
+    Place(Preset, 1, 5, {0, 26}, 55.f, -22.f, 1, 8);
+    Place(Preset, 1, 6, {0, 0, 44}, 46.f, 74.f, 3, 8);
+    Place(Preset, 1, 7, {30, 0, 11}, 82.f, 69.f, 3, 8);
+    Place(Preset, 1, 8, {0, 27}, 104.f, 64.f, 3, 8);
+    Place(Preset, 1, 9, {38, 0}, 72.f, -8.f, 2, 8);
+    Place(Preset, 1, 10, Cavalry(22, TEXT("undead_cavalry")), 109.f, -16.f, 2, 6);
     SetIndividual(Preset, 0, 0, Kind::Air, -61.f, 18.f);
     SetIndividual(Preset, 0, 1, Kind::Water, ReliefPoint.x + 16.f, ReliefPoint.y + 8.f);
+    SetIndividual(Preset, 0, 2, Kind::Hero, -62.f, 35.f);
+    SetIndividual(Preset, 1, 0, Kind::Hero, 66.f, 61.f);
 }
 
 void MakeBloodScorpion(FMissionPreset& Preset)
 {
-    Preset.Field = {210, 150};
+    Preset.Field = {244, 172};
     Preset.Objective.TimeLimitSeconds = 180;
     SetBreakthrough(Preset, LegionCamp, 11.f, 2, 1);
-    FMissionRosterEntry Swords{19, 0};
-    Swords.InfantryProfile = TEXT("human_veteran_swords");
-    FMissionRosterEntry Berserker{1, 0};
-    Berserker.InfantryProfile = TEXT("berserker_dual_axes");
-    Place(Preset, 0, 0, Swords, -50.f, 3.f, 2, 5);
-    Place(Preset, 0, 1, {0, 14}, -65.f, -10.f, 1, 5);
-    Place(Preset, 0, 2, Berserker, -56.f, 15.f, 3);
-    Place(Preset, 1, 0, {16, 0, 7}, 34.f, 17.f, 2, 6);
-    Place(Preset, 1, 1, {0, 16}, 49.f, -21.f, 1, 6);
-    Place(Preset, 1, 2, {0, 0, 21}, 76.f, 22.f, 3, 6);
+    Place(Preset, 0, 0, Infantry({40, 0}, TEXT("human_veteran_swords")), -50.f, 3.f, 2, 7);
+    Place(Preset, 0, 1, {0, 26}, -65.f, -12.f, 1, 7);
+    Place(Preset, 0, 2, Infantry({1, 0}, TEXT("berserker_dual_axes")), -56.f, 15.f, 3);
+    Place(Preset, 0, 3, {0, 0, 40}, -66.f, 9.f, 2, 7);
+    Place(Preset, 0, 4, {32, 0, 11}, -80.f, -26.f, 1, 8);
+    Place(Preset, 0, 5, {0, 29}, -42.f, 22.f, 3, 8);
+    Place(Preset, 0, 6, {34, 0, 10}, -84.f, 1.f, 2, 7);
+    Place(Preset, 0, 7, {0, 0, 37}, -82.f, 19.f, 3, 7);
+    Place(Preset, 0, 8, {0, 25}, -65.f, 41.f, 3, 7);
+    Place(Preset, 0, 9, Cavalry(21, TEXT("human_light_lances")), -99.f, -15.f, 1, 6);
+    Place(Preset, 0, 10, {27, 0, 13}, -103.f, 18.f, 3, 8);
+
+    // Protect the camp from both flanks, leaving room to march through its gate.
+    Place(Preset, 1, 0, {25, 0, 16}, 34.f, 18.f, 2, 8);
+    Place(Preset, 1, 1, {0, 28}, 49.f, -21.f, 1, 7);
+    Place(Preset, 1, 2, {0, 0, 40}, 76.f, 22.f, 3, 8);
+    Place(Preset, 1, 3, {35, 0, 9}, 64.f, -33.f, 1, 7);
+    Place(Preset, 1, 4, {0, 0, 37}, 42.f, 43.f, 3, 8);
+    Place(Preset, 1, 5, {0, 25}, 61.f, 38.f, 3, 8);
+    Place(Preset, 1, 6, {36, 0, 7}, 89.f, -19.f, 2, 8);
+    Place(Preset, 1, 7, {0, 24}, 106.f, 2.f, 2, 7);
+    Place(Preset, 1, 8, Cavalry(20, TEXT("undead_cavalry")), 93.f, 36.f, 3, 6);
+    Place(Preset, 1, 9, {33, 0, 10}, 41.f, -40.f, 1, 8);
+    SetIndividual(Preset, 0, 0, Kind::Hero, -51.f, 10.f);
     SetIndividual(Preset, 1, 0, Kind::Grave, LegionCamp.x + 8.f, LegionCamp.y);
+    SetIndividual(Preset, 1, 1, Kind::Hero, 79.f, -11.f);
+}
+
+void EnlargeSoLeyl(FMissionPreset& Preset)
+{
+    // Retain the original fording line and put the added defenders on the bank or in reserve.
+    Place(Preset, 0, 5, Cavalry(22, TEXT("orc_cavalry")), -67.f, -38.f, 1, 5);
+    Place(Preset, 0, 6, {38, 0}, -49.f, -43.f, 1, 8);
+    Place(Preset, 0, 7, {0, 30}, -54.f, -15.f, 1, 8);
+    Place(Preset, 0, 8, Infantry({44, 0}, TEXT("orc_veteran_swords")), -79.f, 0.f, 2, 8);
+    Place(Preset, 0, 9, {0, 31}, -52.f, 56.f, 3, 8);
+    Place(Preset, 0, 10, Cavalry(23, TEXT("orc_veteran_cavalry")), -75.f, 33.f, 3, 5);
+    SetIndividual(Preset, 0, 3, Kind::Troll, -36.f, -8.f);
+
+    Place(Preset, 1, 6, {34, 0, 9}, 27.f, -36.f, 1, 7);
+    Place(Preset, 1, 7, {0, 29}, 37.f, 38.f, 3, 7);
+    Place(Preset, 1, 8, {32, 0, 13}, 70.f, -14.f, 1, 7);
+    Place(Preset, 1, 9, {0, 0, 43}, 73.f, 13.f, 2, 7);
+    Place(Preset, 1, 10, {35, 0, 10}, 86.f, -4.f, 2, 7);
+    Place(Preset, 1, 11, {0, 29}, 84.f, 43.f, 3, 7);
+    SetIndividual(Preset, 1, 0, Kind::Hero, 47.f, 15.f);
+    constexpr int32 ArrivalSeconds[] = {0, 0, 55, 55, 110, 110, 0, 0, 55, 55, 110, 110};
+    for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(ArrivalSeconds); ++Slot)
+        Preset.Roster[MissionRosterIndex(1, Slot)].ArrivalSeconds = ArrivalSeconds[Slot];
 }
 }
 
@@ -204,7 +332,7 @@ const FMergonLayout* RegimentMergon::FindLayout(FGuid Id)
 {
     static const TMap<FGuid, FMergonLayout> Layouts = {
         {MissionFirstEncounterId, {{
-            Patch(Feature::Road, -70.f, -5.f, 67.f, 5.f),
+            Patch(Feature::Road, -96.f, -5.f, 90.f, 5.f),
             Patch(Feature::Forest, -67.f, -49.f, -31.f, -16.f),
             Patch(Feature::Forest, -67.f, 16.f, -31.f, 49.f),
             Patch(Feature::Forest, -25.f, -51.f, 21.f, -41.f),
@@ -253,7 +381,8 @@ bool RegimentMergon::LoadStandalone(FGuid Id, const FRegimentEraDefinition& Era,
 {
     struct FBuilder { FGuid Id; void (*Create)(FMissionPreset&); };
     const FBuilder Builders[] = {
-        {TimeCup, MakeTimeCup}, {GoldenLion, MakeGoldenLion}, {MageCouncil, MakeMageCouncil}, {BloodScorpion, MakeBloodScorpion}
+        {MissionFirstEncounterId, MakeFirstEncounter}, {TimeCup, MakeTimeCup}, {GoldenLion, MakeGoldenLion},
+        {MageCouncil, MakeMageCouncil}, {BloodScorpion, MakeBloodScorpion}
     };
     const auto Builder = std::ranges::find(Builders, Id, &FBuilder::Id);
     if (Builder == std::end(Builders))
@@ -291,7 +420,7 @@ void RegimentMergon::ApplyEpisode(FMissionPreset& Preset)
             "Разгромите неприятеля или к концу боя сохраните большую долю исходного войска в строю.").ToString();
     else if (Id == TimeCup)
         Preset.Briefing = LOCTEXT("CupBrief",
-            "После столкновения у лесной дороги эльфийский дозор согласился провести небольшой королевский отряд к Чаше Времени. "
+            "После столкновения у лесной дороги эльфийский дозор согласился провести королевское войско к Чаше Времени. "
             "Орки заняли подступы к поляне. Ведите пехоту синей группы 1 по дороге в обход чащи. "
             "Выведите на поляну хотя бы половину исходного состава её полка в строю. Эпизод — игровая адаптация.").ToString();
     else if (Id == GoldenLion)
@@ -307,9 +436,7 @@ void RegimentMergon::ApplyEpisode(FMissionPreset& Preset)
             "Легион приходит несколькими волнами. Разбейте их или продержитесь восемь минут. "
             "Легион побеждает, если уничтожит оборону или проведёт через центральный брод два полка, "
             "сохранивших не менее половины исходного состава.").ToString();
-        constexpr int32 ArrivalSeconds[] = {0, 0, 55, 55, 110, 110};
-        for (int32 Slot = 0; Slot < UE_ARRAY_COUNT(ArrivalSeconds); ++Slot)
-            Preset.Roster[MissionRosterIndex(1, Slot)].ArrivalSeconds = ArrivalSeconds[Slot];
+        EnlargeSoLeyl(Preset);
     }
     else if (Id == MissionSinenaBridgeId)
         Preset.Briefing = LOCTEXT("BridgeBrief",
