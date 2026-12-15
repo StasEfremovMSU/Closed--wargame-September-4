@@ -244,6 +244,11 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
                 TestTrue(FString::Printf(TEXT("A narrow column travels segment %d from the west bridge to the lower gate"),
                     Index), Cross(From.x, From.y, To.x, To.y));
             }
+            TestFalse(TEXT("Units cannot cross the dry chasm north of the bridge"), Cross(9, -10, 23, -10));
+            TestFalse(TEXT("Units cannot cross the dry chasm south of the bridge"), Cross(9, 9, 22, 9));
+            TestFalse(TEXT("The dry chasm does not block a shot between its two banks"),
+                battle::EvaluateTerrainShot({9.f, -10.f, 1.f}, {23.f, -10.f, 1.f}, World.scenario.obstacles).blocked);
+            TestTrue(TEXT("The lower gate remains independently accessible without the west bridge"), Cross(9, 30.5f, 42, 30.5f));
             TestFalse(TEXT("The north masonry from west square to first round tower is impermeable"), Cross(32, -9, 32, 0));
             TestFalse(TEXT("The north masonry between round towers is impermeable"), Cross(45.5f, -9, 45.5f, 1));
             TestFalse(TEXT("The eastern wall blocks access from the field to the upper east court"), Cross(56, 5, 46, 5));

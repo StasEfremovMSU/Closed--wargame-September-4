@@ -3,7 +3,12 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Algo/AllOf.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Components/DynamicMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "DynamicMesh/DynamicMeshAABBTree3.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "RegimentCommanderProfiles.h"
@@ -50,6 +55,26 @@ bool Covers(TConstArrayView<FBox> Footprints, double X, double Y)
     {
         return Bounds.IsInsideOrOnXY(FVector(100. * X, 100. * Y, 0.));
     });
+}
+
+TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At)
+{
+    TOptional<double> Highest;
+    for (auto* Surface : TInlineComponentArray<UDynamicMeshComponent*>(&Owner))
+    {
+        Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
+        {
+            if (Mesh.TriangleCount() == 0)
+                return;
+            const UE::Geometry::FDynamicMeshAABBTree3 Tree(&Mesh, true);
+            double Distance = 0.;
+            int32 Face = INDEX_NONE;
+            if (Tree.FindNearestHitTriangle(FRay3d(FVector(100. * At, 1000.), -FVector::UpVector),
+                    Distance, Face) && (!Highest || 1000. - Distance > *Highest))
+                Highest = 1000. - Distance;
+        });
+    }
+    return Highest;
 }
 }
 
@@ -126,11 +151,41 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             MeshFootprints(*Owner, TEXT("RoofTurret")).IsEmpty());
         const auto WoodenBridge = MeshFootprints(*Owner, TEXT("BridgeSpan"));
         TestTrue(TEXT("The wooden bridge projects west from the entry along Y=0"),
-            Covers(WoodenBridge, 13., 0.) && Covers(WoodenBridge, 20., 0.) && !Covers(WoodenBridge, 16., 5.));
+            Covers(WoodenBridge, 13., 0.) && !Covers(WoodenBridge, 14., 5.));
         const auto Arches = MeshFootprints(*Owner, TEXT("FortWalkBridge"));
-        TestTrue(TEXT("Stone arches span the west entrance, two internal walls and lower exit"),
-            Arches.Num() == 4 && Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
+        TestTrue(TEXT("Three stone arches retain the two internal passages and lower exit"),
+            Arches.Num() == 3 && !Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
             Covers(Arches, 45.5, 13.5) && Covers(Arches, 39., 30.5));
+        const auto Gates = TInlineComponentArray<USkeletalMeshComponent*>(Owner);
+        const auto* WestGate = Gates.FindByPredicate([](const USkeletalMeshComponent* Component)
+        {
+            const auto* Mesh = Component->GetSkeletalMeshAsset();
+            const auto At = Component->GetComponentLocation();
+            return Mesh && Mesh->GetFName() == TEXT("FortGatehouse") && At.X > 1700. && At.X < 2300. &&
+                FMath::Abs(At.Y) < 10. && FMath::Abs(At.Z) < 30. && Component->Bounds.BoxExtent.Z > 350.;
+        });
+        if (TestNotNull(TEXT("A full square gate tower stands on the eastern bridge landing"), WestGate))
+        {
+            auto* Pose = (*WestGate)->GetSingleNodeInstance();
+            TestTrue(TEXT("The western gate is held at the end of its open pose"), Pose && Pose->GetCurrentAsset() &&
+                Pose->GetCurrentAsset()->GetFName() == TEXT("GateOpen") && !Pose->IsPlaying() &&
+                Pose->GetCurrentTime() >= Pose->GetLength() - .02f);
+        }
+        const auto Floor = RenderedGroundHeight(*Owner, {15.7, 0.});
+        const auto Bank = RenderedGroundHeight(*Owner, {9., 0.});
+        TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),
+            Floor && Bank && *Bank - *Floor >= 400.);
+        TestTrue(TEXT("Timber supports descend from the deck to the gorge floor"),
+            Floor && MeshFootprints(*Owner, TEXT("BridgeSupport")).ContainsByPredicate([&](const FBox& Bounds)
+            {
+                return Bounds.Min.Z <= *Floor + 35. && Bounds.Max.Z > -49. && Bounds.GetSize().Z > 350.;
+            }));
+        auto Cliffs = MeshFootprints(*Owner, TEXT("CliffLedge"));
+        Cliffs.Append(MeshFootprints(*Owner, TEXT("CliffCorner")));
+        TestTrue(TEXT("Rock faces flank the wooden bridge and continue under the fort"),
+            Cliffs.ContainsByPredicate([](const FBox& B) { return B.Max.Y < 0 && B.GetCenter().X < 2000.; }) &&
+            Cliffs.ContainsByPredicate([](const FBox& B) { return B.Min.Y > 0 && B.GetCenter().X < 2500.; }) &&
+            Cliffs.ContainsByPredicate([](const FBox& B) { return B.GetCenter().Y < -800. && B.GetCenter().X > 2500.; }));
         auto Walls = MeshFootprints(*Owner, TEXT("FortWallHigh"));
         Walls.Append(MeshFootprints(*Owner, TEXT("FortWall")));
         TestTrue(TEXT("Fitted masonry follows the angled north wall and separated perimeter runs"),
@@ -143,6 +198,12 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             Covers(Walls, 33., 2.) || Covers(Walls, 45.5, 3.) || Covers(Walls, 44., 22.));
 
         Show(TimeCup);
+        TestTrue(TEXT("Switching missions removes the cliffs and gate tower"),
+            MeshFootprints(*Owner, TEXT("CliffLedge")).IsEmpty() &&
+            !TInlineComponentArray<USkeletalMeshComponent*>(Owner).ContainsByPredicate([](const auto* Component)
+            {
+                return Component->GetSkeletalMeshAsset() && Component->GetSkeletalMeshAsset()->GetFName() == TEXT("FortGatehouse");
+            }));
         const auto Plinths = MeshFootprints(*Owner, TEXT("FarmPlinth"));
         TestTrue(TEXT("The roadside plinth identifies the reachable part of the clearing"),
             Covers(Plinths, 68., -49.2));
@@ -255,6 +316,11 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
             ShowsAt(battle::TerrainFeature::Bridge, 13.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 10.f, 0.f) &&
             ShowsAt(battle::TerrainFeature::Road, 22.f, 0.f));
         TestFalse(TEXT("The road surface stops at the deck"), ShowsAt(battle::TerrainFeature::Road, 16.f, 0.f));
+        TestTrue(TEXT("The deployment map marks the dry chasm on both sides of the deck"),
+            ShowsAt(battle::TerrainFeature::Barrier, 15.7f, -9.f) &&
+            ShowsAt(battle::TerrainFeature::Barrier, 15.7f, 9.f) &&
+            !ShowsAt(battle::TerrainFeature::Barrier, 15.7f, 0.f) &&
+            !ShowsAt(battle::TerrainFeature::River, 15.7f, -9.f));
         for (const FVector2f At : {FVector2f(22.f, 0.f), FVector2f(40.f, 5.25f),
                 FVector2f(45.5f, 13.5f), FVector2f(39.f, 30.5f)})
         {
