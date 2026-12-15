@@ -85,9 +85,9 @@
 | Кастийон | Валы лагеря с открытым проходом, пойма и старое русло Лидуара с камышом и галькой по краям |
 | Босворт | Сухая возвышенность Амбион, заболоченная низина Редмор с отдельными группами осоки и открытая дорога Фенн-Лейн |
 
-На штатном Кастийоне материал воды состыковывает берега двух смещённых отрезков старого русла, сужает открытый конец и сохраняет контур южного берега. Камыш и галька оставляют изгиб видимым. Для пользовательских и нарисованных полей сохраняется прежняя геометрия материала.
+На штатном Кастийоне материал воды состыковывает берега двух смещённых отрезков старого русла, сужает открытый конец и сохраняет контур южного берега. Камыш и галька оставляют изгиб видимым. Для пользовательских и нарисованных полей материал сохраняет прежние границы русла.
 
-Общие правила размещения применяются в [RegimentMedievalKit.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMedievalKit.cpp). Подложки шести карт создаёт [BakeRegimentSurveyAtlases.py](../Unreal/AgeOfBattlesStas/Scripts/BakeRegimentSurveyAtlases.py). Тесты [RegimentLateMedievalKitTest.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentLateMedievalKitTest.cpp) проверяют расстановку и параметры русла Кастийона.
+Общие правила размещения применяются в [RegimentMedievalKit.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMedievalKit.cpp). Подложки шести карт создаёт [BakeRegimentSurveyAtlases.py](../Unreal/AgeOfBattlesStas/Scripts/BakeRegimentSurveyAtlases.py). Тест `Layout` проверяет расстановку, а `CastillonChannel` — параметры русла Кастийона. [RegimentLateMedievalKitTest.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentLateMedievalKitTest.cpp), [RegimentMarchBoard.cpp](../Unreal/AgeOfBattlesStas/Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private/RegimentMarchBoard.cpp).
 
 ## Приёмка повторно используемого набора
 
