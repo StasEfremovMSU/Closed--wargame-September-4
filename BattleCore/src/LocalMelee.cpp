@@ -523,11 +523,8 @@ void LocalMelee::Refresh(World &w, FinalGroundIndex *positions) {
                     const auto duration = ContactDuration(r, now);
                     if (duration >= SustainedContactTicks) {
                         r.fatigue = std::min(1.f, r.fatigue + .14f + .0005f * float(std::min(duration, Tick{120})));
-                        if (!r.panic) {
-                            const float rate = 1.f + .15f * GetOfficerPresence(w, r.id).strength;
-                            const auto delay = std::clamp(duration / 3, Tick{18}, Tick{34});
-                            r.melee_recovery_until = now + Tick(std::ceil(float(delay) / rate));
-                        }
+                        if (!r.panic)
+                            r.melee_recovery_until = now + std::clamp(duration / 3, Tick{18}, Tick{34});
                     }
                     r.melee_contact_since = 0;
                 }
@@ -547,6 +544,27 @@ void LocalMelee::Refresh(World &w, FinalGroundIndex *positions) {
             u.melee_bypass_retry_tick = 0;
             u.melee_bypass_side = 0;
         }
+    }
+}
+
+void AdvanceOfficerMeleeRecovery(World &w) {
+    const auto presence = GetOfficerPresence(w);
+    if (!presence.regiment)
+        return;
+    auto &regiment = *FindRegiment(w, presence.regiment);
+    const Tick now = w.tick + 1;
+    if (!IsRecoveringFromMelee(w, regiment) || !regiment.contact_end_tick ||
+        regiment.contact_end_tick >= now || regiment.melee_recovery_until <= now)
+        return;
+    // At full strength the regiment earns three extra recovery ticks every
+    // twenty steps. The contact-end tick anchors the cadence even if control
+    // changes. The existing deadline records progress already earned.
+    const auto phase = (now - regiment.contact_end_tick - 1) % 20;
+    if ((phase + 1) * 3 / 20 != phase * 3 / 20 &&
+        DisciplineTest(w, regiment, presence.strength, 0x5245464f524dull)) {
+        --regiment.melee_recovery_until;
+        if (regiment.melee_recovery_until == now)
+            regiment.melee_recovery_until = 0;
     }
 }
 

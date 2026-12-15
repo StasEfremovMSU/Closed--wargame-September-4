@@ -675,6 +675,7 @@ Result<TickResult> Step(World &w, std::span<const CommandEnvelope> input,
             }))
             final_positions.emplace(w, *contact);
         contact->Refresh(w, final_positions ? &*final_positions : nullptr);
+        AdvanceOfficerMeleeRecovery(w);
     }
     if (controlled && controlled->alive &&
         (controlled->dragon_body_wound_limit || IsIndependentMeleeFigure(w, *controlled))) {

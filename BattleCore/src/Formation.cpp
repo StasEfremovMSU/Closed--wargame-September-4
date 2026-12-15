@@ -12,6 +12,7 @@
 #include "Routing.h"
 #include "TerrainSpeed.h"
 #include "battle/Officers.h"
+#include "battle/OfficerPresence.h"
 #include "battle/command/Services.h"
 #include <array>
 #include <bit>
@@ -72,6 +73,10 @@ bool AllowsPresenceMarch(const RegimentState &regiment, OrderType action) {
     return !regiment.panic && !regiment.fortress_transit && !IsWithdrawing(action) &&
         action != OrderType::Pursue && !regiment.pursuit_target &&
         regiment.cavalry_phase == CavalryPhase::None;
+}
+
+bool SynchronizedMarch(const RegimentState &regiment) {
+    return regiment.order && regiment.order->status == OrderStatus::Active && regiment.order->maneuver_group;
 }
 
 float WheelGroundFactor(const World &world, const RegimentState &regiment, float turn, float dt,
@@ -1140,7 +1145,8 @@ void UpdateSkirmishers(World &w) {
     }
 }
 
-static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderType action, float pace) {
+static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderType action, float pace,
+                                  bool synchronized) {
     float speed = r.speed;
     float engine_limit = std::numeric_limits<float>::max();
     for (auto id : r.units) {
@@ -1157,7 +1163,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderT
                 engine_limit = std::min(engine_limit, SiegeTravelLimit(u->platform, u->field_gun_class));
         }
     }
-    const float scale = AllowsPresenceMarch(r, action)
+    const float scale = !synchronized && AllowsPresenceMarch(r, action)
         ? 1.f + .05f * GetOfficerPresence(w, r.id).strength : 1.f;
     speed = std::min(speed * pace * scale, engine_limit);
     if (!r.panic && !w.siege_equipment.empty())
@@ -1176,7 +1182,7 @@ static float FormationSpeedAtPace(const World &w, const RegimentState &r, OrderT
     return speed * (1.f - .35f * r.fatigue) * (r.disordered ? .70f : 1.f);
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r) {
-    const float speed = FormationSpeedAtPace(w, r, r.ai_action, PaceMultiplier(w, r));
+    const float speed = FormationSpeedAtPace(w, r, r.ai_action, PaceMultiplier(w, r), SynchronizedMarch(r));
     if (!r.panic && r.follow_position == RegimentFollowPosition::RearRank)
         if (const auto *officer = FindUnit(w, r.following_officer); officer && officer->alive) {
             const float sustainable = std::min(speed, .85f * officer->speed);
@@ -1186,7 +1192,12 @@ float FormationTravelSpeed(const World &w, const RegimentState &r) {
     return speed;
 }
 float FormationTravelSpeed(const World &w, const RegimentState &r, OrderType type, MovementPace pace) {
-    return FormationSpeedAtPace(w, r, type, type == OrderType::FallBack ? .5f : OrderedPaceMultiplier(pace));
+    return PreviewManeuverTravelSpeed(w, r, type, pace, SynchronizedMarch(r));
+}
+float PreviewManeuverTravelSpeed(const World &w, const RegimentState &r, OrderType type, MovementPace pace,
+                                 bool synchronized) {
+    return FormationSpeedAtPace(w, r, type, type == OrderType::FallBack ? .5f : OrderedPaceMultiplier(pace),
+                                synchronized);
 }
 bool PreserveFallbackFacing(const World &world, const RegimentState &regiment, Vec3 destination) {
     if (!world.scenario.rules.regiment_tactics)
@@ -2427,7 +2438,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
         const float fatigue_factor = regiment_tactics ? 1.f - .35f * r.fatigue : 1.f;
         const Pose previous = shared_step[index].value_or(r.pose);
         const auto presence = AllowsPresenceMarch(r, r.ai_action) ? GetOfficerPresence(w, r.id) : OfficerPresence{};
-        const float march_scale = 1.f + .05f * presence.strength;
+        const float march_scale = SynchronizedMarch(r) ? 1.f : 1.f + .05f * presence.strength;
         const float reform_scale = 1.f + .20f * presence.strength * std::lerp(.5f, 1.f, presence.rear);
         const auto escape = !shared_step[index] ? LooseSkirmishEscape(w, r, troop, dt * mobility) : Vec3{};
         if (regiment_tactics && r.panic && r.individual_routing) {

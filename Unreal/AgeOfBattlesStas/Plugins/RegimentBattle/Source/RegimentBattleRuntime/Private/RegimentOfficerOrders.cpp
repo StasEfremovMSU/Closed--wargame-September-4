@@ -13,6 +13,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/FortressSiege.h"
 #include "battle/Formation.h"
+#include "battle/OfficerPresence.h"
 #include "battle/Officers.h"
 #include "battle/Terrain.h"
 #include "battle/command/Services.h"
@@ -1676,7 +1677,7 @@ battle::FormationFootprint ManeuverArrivalFootprint(const battle::RegimentState&
 }
 
 std::vector<FTimePath> TimePaths(const battle::World& World, std::span<const FManeuverRoute> Routes,
-    battle::OrderType Type, battle::MovementPace Pace, float Delay)
+    battle::OrderType Type, battle::MovementPace Pace, float Delay, bool bSynchronized)
 {
     std::vector<FTimePath> Paths(Routes.size());
     if (Routes.size() == 1 && Routes.front().bFortressTransit)
@@ -1691,7 +1692,7 @@ std::vector<FTimePath> TimePaths(const battle::World& World, std::span<const FMa
     for (size_t I = 0; I < Routes.size(); ++I)
     {
         const auto& Regiment = *battle::FindRegiment(World, Routes[I].Id);
-        Speeds.push_back(battle::FormationTravelSpeed(World, Regiment, Type, Pace));
+        Speeds.push_back(battle::PreviewManeuverTravelSpeed(World, Regiment, Type, Pace, bSynchronized));
         auto& Path = Paths[I];
         Path.push_back({0.f, Routes[I].Start, battle::Footprint(Regiment)});
         if (Delay > 0.f)
@@ -1773,45 +1774,73 @@ struct FReservedPath
     bool bFortressTransit = false;
 };
 
+float PlottedDepartureDelay(const battle::World& World, battle::RegimentId Id, battle::OrderType Type)
+{
+    const auto* Officer = LivingBlueUnit(World, World.controlled);
+    const auto* Record = Officer ? OfficerRecord(World, Officer->id) : nullptr;
+    if (!Record)
+        return 1.f;
+    battle::Command Command{battle::CommandKind::IssueOrder};
+    Command.unit = Officer->id;
+    Command.order.type = Type;
+    Command.order.recipient = Id;
+    Command.order.issuer = Record->id;
+    Command.order.priority = battle::PlayerOrderPriority;
+    Command.order.created_tick = World.tick;
+    Command.order.delivery_tick = World.tick + FRegimentBattlePlayback::StepsPerSecond;
+    const auto Launch = battle::PreviewPersonalOrderDelivery(World, Command);
+    return float(Launch - World.tick) / FRegimentBattlePlayback::StepsPerSecond;
+}
+
 std::vector<FReservedPath> PendingManeuverPaths(const battle::World& World, const battle::NavigationService& Navigation,
     std::span<const FManeuverRoute> Routes, std::span<const battle::CommandEnvelope> Pending)
 {
-    std::map<battle::RegimentId, const battle::Order*> Latest;
-    const auto Remember = [&](const battle::Order& Order)
+    struct FPendingRoute
+    {
+        const battle::Order* Order;
+        battle::Tick Delivery;
+    };
+    std::map<battle::RegimentId, FPendingRoute> Latest;
+    const auto Remember = [&](const battle::Order& Order, battle::Tick Delivery)
     {
         const auto* Regiment = battle::FindRegiment(World, Order.recipient);
         if (Regiment && Regiment->team == 0 && !Regiment->units.empty() &&
             std::ranges::find(Routes, Order.recipient, &FManeuverRoute::Id) == Routes.end())
-            Latest[Order.recipient] = &Order;
+            Latest[Order.recipient] = {&Order, Delivery};
     };
     if (World.scenario.fortress)
         for (const auto& Regiment : World.regiments)
             if (Regiment.fortress_transit && Regiment.order &&
                 Regiment.order->status == battle::OrderStatus::Active &&
                 Regiment.fortress_transit->order == Regiment.order->id)
-                Remember(*Regiment.order);
+                Remember(*Regiment.order, Regiment.order->delivery_tick);
     for (const auto& Order : World.pending_orders)
-        Remember(Order);
+        Remember(Order, Order.delivery_tick);
     for (const auto& Envelope : Pending)
         if (Envelope.command.kind == battle::CommandKind::IssueOrder)
-            Remember(Envelope.command.order);
+            Remember(Envelope.command.order,
+                std::max(Envelope.tick, battle::PreviewPersonalOrderDelivery(World, Envelope.command)));
     using FGroupKey = std::tuple<battle::OfficerId, battle::Tick, uint64, battle::RegimentId>;
     std::map<FGroupKey, std::vector<battle::RegimentId>> Groups;
-    for (const auto& [Id, Order] : Latest)
+    for (const auto& [Id, Route] : Latest)
+    {
+        const auto* Order = Route.Order;
         if (Order->type == battle::OrderType::MoveTo || Order->type == battle::OrderType::FallBack)
-            Groups[{Order->issuer, Order->delivery_tick, Order->maneuver_group,
+            Groups[{Order->issuer, Route.Delivery, Order->maneuver_group,
                 Order->maneuver_group ? battle::RegimentId{} : Id}].push_back(Id);
+    }
     std::vector<FReservedPath> Reserved;
     for (const auto& [Key, Members] : Groups)
     {
-        const auto& First = *Latest.at(Members.front());
+        const auto& FirstRoute = Latest.at(Members.front());
+        const auto& First = *FirstRoute.Order;
         const auto& Lead = *battle::FindRegiment(World, Members.front());
         const auto Shared = Members.size() > 1 ? battle::FindFormationGroupRoute(Navigation, World, Members,
             First.point - Lead.pose.position) : battle::PathResult{};
         std::vector<FManeuverRoute> Other;
         for (const auto Id : Members)
         {
-            const auto& Order = *Latest.at(Id);
+            const auto& Order = *Latest.at(Id).Order;
             const auto& Regiment = *battle::FindRegiment(World, Id);
             const battle::Pose Goal{Order.point, Order.facing.value_or(Regiment.pose.yaw)};
             auto& R = Other.emplace_back(FManeuverRoute{Id, Regiment.pose, Goal, Order.move_columns, {}, true});
@@ -1833,9 +1862,9 @@ std::vector<FReservedPath> PendingManeuverPaths(const battle::World& World, cons
                 for (const auto& P : Shared.waypoints)
                     R.Path.push_back({P.position + (Regiment.pose.position - Lead.pose.position), Regiment.pose.yaw});
         }
-        const auto DelayTicks = First.delivery_tick - std::min(First.delivery_tick, World.tick);
+        const auto DelayTicks = FirstRoute.Delivery - std::min(FirstRoute.Delivery, World.tick);
         auto Occupied = TimePaths(World, Other, First.type, First.pace,
-            float(DelayTicks) / FRegimentBattlePlayback::StepsPerSecond);
+            float(DelayTicks) / FRegimentBattlePlayback::StepsPerSecond, First.maneuver_group != 0);
         for (size_t J = 0; J < Occupied.size(); ++J)
             Reserved.push_back({Other[J].Id, std::move(Occupied[J]), Other[J].bFortressTransit});
     }
@@ -1889,7 +1918,9 @@ void CheckManeuverConflicts(const battle::World& World, const battle::Navigation
     {
         if (Reserved.empty())
             return;
-        const auto Paths = TimePaths(World, Routes, Type, Pace, 1.f);
+        const bool bSynchronized = Routes.size() > 1;
+        const float Delay = bSynchronized ? 1.f : PlottedDepartureDelay(World, Routes.front().Id, Type);
+        const auto Paths = TimePaths(World, Routes, Type, Pace, Delay, bSynchronized);
         for (size_t I = 0; I < Routes.size(); ++I)
         {
             auto& Route = Routes[I];
@@ -1900,8 +1931,12 @@ void CheckManeuverConflicts(const battle::World& World, const battle::Navigation
     }
 
     std::vector<FTimePath> Paths;
+    std::vector<float> Delays;
     for (auto& Route : Routes)
-        Paths.emplace_back(std::move(TimePaths(World, {&Route, 1}, Type, Pace, 1.f).front()));
+    {
+        Delays.push_back(PlottedDepartureDelay(World, Route.Id, Type));
+        Paths.emplace_back(std::move(TimePaths(World, {&Route, 1}, Type, Pace, Delays.back(), false).front()));
+    }
     const auto External = Reserved.size();
     // Try both entrance orders: the formation nearest the gate may have to leave its post first.
     for (bool bReverse : {false, true})
@@ -1927,9 +1962,12 @@ void CheckManeuverConflicts(const battle::World& World, const battle::Navigation
                     Route.bReachable = false;
                     break;
                 }
+                // As soon as we schedule a deliberate wait, delivery uses the full
+                // signal delay plus that wait, just as the submitted packet does.
+                const float DelayChange = Route.WaitTicks ? 1.f : 2.f - Delays[I];
                 Route.WaitTicks += FRegimentBattlePlayback::StepsPerSecond;
                 for (size_t K = 1; K < Path.size(); ++K)
-                    Path[K].seconds += 1.f;
+                    Path[K].seconds += DelayChange;
             }
             if (!Route.bReachable)
                 break;

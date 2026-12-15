@@ -5,6 +5,7 @@
 #include "battle/FortressEquipment.h"
 #include "battle/FortressSiege.h"
 #include "battle/MarchMission.h"
+#include "battle/OfficerPresence.h"
 #include "CavalryTuning.h"
 #include "Fortress.h"
 #include "battle/Control.h"
@@ -536,19 +537,36 @@ void Emit(World &w, EventKind kind, RegimentId id, std::string reason) {
     w.events.push_back({{w.next_event_id++}, w.tick, kind, {}, {}, id, 0, std::move(reason)});
 }
 } // namespace
-void ApplyPersonalOrderResponse(const World &w, Order &order) {
+static Tick PersonalOrderDelivery(const World &w, const Order &order) {
     constexpr Tick BaseResponseTicks = 20;
     if (!order.player_direct || order.priority != PlayerOrderPriority || !order.issuer || !order.recipient ||
         order.maneuver_group || order.created_tick > w.tick || order.delivery_tick <= w.tick ||
         order.delivery_tick - order.created_tick != BaseResponseTicks ||
         (order.expiry_tick && order.expiry_tick <= order.delivery_tick))
-        return;
+        return order.delivery_tick;
     const auto presence = GetOfficerPresence(w, order.recipient);
     if (presence.officer != order.issuer)
-        return;
+        return order.delivery_tick;
     const float rate = 1.f + .30f * presence.strength * std::lerp(.5f, 1.f, presence.rear);
     const auto delay = Tick(std::lround(float(BaseResponseTicks) / rate));
-    order.delivery_tick = std::max(w.tick, order.created_tick + delay);
+    return std::max(w.tick, order.created_tick + delay);
+}
+
+void ApplyPersonalOrderResponse(const World &w, Order &order) {
+    order.delivery_tick = PersonalOrderDelivery(w, order);
+}
+
+Tick PreviewPersonalOrderDelivery(const World &w, const Command &command) {
+    auto order = command.order;
+    if (command.kind != CommandKind::IssueOrder)
+        return order.delivery_tick;
+    order.player_direct = true;
+    const Tick earliest = PersonalOrderDelivery(w, order);
+    if (earliest == order.delivery_tick || !w.scenario.rules.local_player_signals)
+        return earliest;
+    return (!command.unit || command.unit == w.controlled) &&
+        AssessLocalSignal(w, w.controlled, order.recipient).status == LocalSignalStatus::Ready
+        ? earliest : order.delivery_tick;
 }
 
 OfficerId Commander(const World &w, RegimentId reg) {

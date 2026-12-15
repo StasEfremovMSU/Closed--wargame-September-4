@@ -3,8 +3,8 @@
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
+#include "battle/OfficerPresence.h"
 #include "battle/Snapshot.h"
-#include "../src/LocalMelee.h"
 #include "../src/RegimentDiscipline.h"
 #include "doctest.h"
 
@@ -55,7 +55,7 @@ void Run(World &world, unsigned ticks) {
         REQUIRE(Step(world, {}, {}, nav));
 }
 
-void QueueDirectOrder(World &world, Tick delay = 20, uint64_t group = 0, Tick expiry = 0,
+Tick QueueDirectOrder(World &world, Tick delay = 20, uint64_t group = 0, Tick expiry = 0,
                       RegimentId recipient = OwnRegiment) {
     Command input{CommandKind::IssueOrder};
     input.order.type = OrderType::MoveTo;
@@ -67,9 +67,11 @@ void QueueDirectOrder(World &world, Tick delay = 20, uint64_t group = 0, Tick ex
     input.order.expiry_tick = expiry;
     input.order.point = {-5.f, 0.f, 0.f};
     input.order.maneuver_group = group;
+    const Tick forecast = PreviewPersonalOrderDelivery(world, input);
     // Like a direct HUD order, the issuer can be carried solely in the order.
     const CommandEnvelope envelope{world.tick, world.tick + 1, input};
     REQUIRE(Step(world, {&envelope, 1}, {}, FlatNavigationService{}));
+    return forecast;
 }
 
 void ApplyHitPressure(World &world, RegimentId defending, UnitId attacker, UnitId target,
@@ -98,8 +100,10 @@ TEST_CASE("officers.presence_direct_order_delivers_once_at_fifteen_ticks") {
     for (bool fantasy : {false, true}) {
         auto world = PresenceWorld(fantasy);
         TakePost(world, -1.05f);
-        QueueDirectOrder(world);
+        const Tick forecast = QueueDirectOrder(world);
         REQUIRE(world.pending_orders.size() == 1);
+        CHECK(forecast == 15);
+        CHECK(world.pending_orders.front().delivery_tick == forecast);
         CHECK(world.pending_orders.front().player_direct);
         CHECK(world.pending_orders.front().delivery_tick == 15);
 
@@ -139,7 +143,8 @@ TEST_CASE("officers.presence_preserves_group_delays_expiry_and_immediate_orders"
     SUBCASE("immediate order") { delay = 0; }
     SUBCASE("order expired before original delivery") { expiry = 18; }
 
-    QueueDirectOrder(world, delay, group, expiry);
+    const Tick forecast = QueueDirectOrder(world, delay, group, expiry);
+    CHECK(forecast == delay);
     if (!delay) {
         REQUIRE(world.regiments.front().order);
         CHECK(world.regiments.front().order->delivery_tick == 0);
@@ -173,7 +178,7 @@ TEST_CASE("officers.presence_does_not_accelerate_a_temporarily_commanded_regimen
     TakePost(world, 1.f);
     REQUIRE(AssessLocalSignal(world, Officer, OtherRegiment).temporary_command);
     REQUIRE(AssessLocalSignal(world, Officer, OtherRegiment).status == LocalSignalStatus::Ready);
-    QueueDirectOrder(world, 20, 0, 0, OtherRegiment);
+    CHECK(QueueDirectOrder(world, 20, 0, 0, OtherRegiment) == 20);
     REQUIRE(world.pending_orders.size() == 1);
     CHECK(world.pending_orders.front().player_direct);
     CHECK(world.pending_orders.front().delivery_tick == 20);
@@ -243,6 +248,40 @@ TEST_CASE("formation.presence_rear_officer_closes_a_gap_faster_than_center") {
     CHECK(distance(std::nullopt) == doctest::Approx(.20f));
     CHECK(distance(0.f) == doctest::Approx(.22f));
     CHECK(distance(-1.05f) == doctest::Approx(.24f));
+}
+
+TEST_CASE("formation.presence_does_not_speed_up_unpossessed_members_of_a_shared_translation") {
+    auto scenario = PresenceScenario();
+    auto &ally = scenario.regiments[1];
+    ally.pose = {{-10.f, 4.f, 0.f}, 0.f};
+    ally.team = 0;
+    ally.speed = 5.f;
+    for (auto &unit : std::span(scenario.units).subspan(FiguresPerRegiment)) {
+        unit.pose = ally.pose;
+        unit.speed = 5.f;
+    }
+    auto created = CreateWorld(scenario, 41);
+    REQUIRE(created);
+    auto &world = created.value;
+    TakePost(world, -1.05f);
+    const auto &led = world.regiments.front();
+    CHECK(PreviewManeuverTravelSpeed(world, led, OrderType::MoveTo, MovementPace::Walk, true) ==
+          doctest::Approx(4.f));
+    CHECK(PreviewManeuverTravelSpeed(world, led, OrderType::MoveTo, MovementPace::Walk, false) ==
+          doctest::Approx(4.2f));
+    for (const auto &regiment : world.regiments) {
+        Order march;
+        march.type = OrderType::MoveTo;
+        march.recipient = regiment.id;
+        march.maneuver_group = 7;
+        march.point = regiment.pose.position + Vec3{8.f, 0.f, 0.f};
+        march.facing = regiment.pose.yaw;
+        REQUIRE(SubmitOrder(world, march) == Status::Ok);
+    }
+    Run(world, 1);
+    for (const auto &regiment : world.regiments)
+        CHECK(regiment.pose.position.x == doctest::Approx(-9.8f));
+    CHECK(FormationTravelSpeed(world, world.regiments.front()) == doctest::Approx(4.f));
 }
 
 TEST_CASE("combat.presence_rebuilds_cohesion_faster_and_mitigates_morale_at_first_rank") {
@@ -315,7 +354,7 @@ TEST_CASE("combat.presence_ahead_of_advancing_front_adds_only_regimental_shock")
     }
 }
 
-TEST_CASE("combat.presence_shortens_recovery_after_sustained_contact") {
+TEST_CASE("combat.presence_earns_recovery_only_while_the_officer_is_available") {
     auto baseline = PresenceWorld();
     auto world = baseline;
     TakePost(world, 0.f);
@@ -325,11 +364,26 @@ TEST_CASE("combat.presence_shortens_recovery_after_sustained_contact") {
         auto &regiment = battle->regiments.front();
         regiment.melee_contact_since = 20;
         regiment.melee_engaged = true;
-        LocalMelee melee(*battle, .05f);
-        melee.Refresh(*battle);
+        Run(*battle, 1);
     }
     REQUIRE(baseline.regiments.front().melee_recovery_until == 128);
-    CHECK(world.regiments.front().melee_recovery_until == 125);
+    CHECK(world.regiments.front().melee_recovery_until == 128);
+    Run(world, 7);
+    CHECK(world.regiments.front().melee_recovery_until == 127);
+
+    REQUIRE(ReleaseControl(world, Officer) == Status::Ok);
+    Run(world, 7);
+    CHECK(world.regiments.front().melee_recovery_until == 127);
+    CHECK(IsRecoveringFromMelee(world, world.regiments.front()));
+
+    TakePost(world, 0.f);
+    Run(world, 6);
+    CHECK(world.regiments.front().melee_recovery_until == 126);
+    TakePost(world, -12.f);
+    Run(world, 5);
+    CHECK(world.regiments.front().melee_recovery_until == 0);
+    REQUIRE(ReleaseControl(world, Officer) == Status::Ok);
+    CHECK_FALSE(IsRecoveringFromMelee(world, world.regiments.front()));
 }
 
 TEST_CASE("combat.presence_nearby_commander_death_causes_a_single_extra_shock") {

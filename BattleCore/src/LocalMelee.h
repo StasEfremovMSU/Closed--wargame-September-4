@@ -6,6 +6,7 @@
 namespace battle {
 class FinalGroundIndex;
 float MeleeStrikeDistance(const World &, const UnitState &, const UnitState &);
+void AdvanceOfficerMeleeRecovery(World &);
 
 struct RegimentEscort {
     const UnitState *member{};
