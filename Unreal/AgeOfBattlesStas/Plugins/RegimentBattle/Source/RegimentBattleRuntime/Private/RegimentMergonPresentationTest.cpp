@@ -60,13 +60,17 @@ bool Covers(TConstArrayView<FBox> Footprints, double X, double Y)
     });
 }
 
-TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At, bool bSoilOnly = false)
+TOptional<double> RenderedGroundHeight(AActor& Owner, FVector2D At, bool bSoilOnly = false, bool bWaterOnly = false)
 {
     TOptional<double> Highest;
     for (auto* Surface : TInlineComponentArray<UDynamicMeshComponent*>(&Owner))
     {
         UTexture* Atlas = nullptr;
         const auto* Material = Surface->GetMaterial(0);
+        FLinearColor Flow;
+        if (bWaterOnly && (!Material || !Material->GetVectorParameterValue(
+                FMaterialParameterInfo(TEXT("FlowDirection")), Flow)))
+            continue;
         if (bSoilOnly && (!Material || !Material->GetTextureParameterValue(
                 FMaterialParameterInfo(TEXT("SurveyAtlas")), Atlas) || !Atlas))
             continue;
@@ -271,6 +275,48 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             Riverbed && Bank && River && *River > *Riverbed + 35. && *Bank - *River > 300.);
         TestTrue(TEXT("The river runs five and a half metres below the field"), River &&
             FMath::IsNearlyEqual(*River, -550., 4.));
+        const FVector2D RiverCourse[] = {{16., -51.5}, {15.7, -9.}, {14.15, 0.}, {15.7, 9.},
+            {21., 16.}, {29.5, 19.3}, {38.75, 20.}, {45.5, 20.}, {51., 20.},
+            {58., 21.3}, {65., 25.}, {72., 29.8}, {78.5, 35.4}};
+        for (const FVector2D At : RiverCourse)
+        {
+            const auto Water = RenderedGroundHeight(*Owner, At, false, true);
+            const auto Bed = RenderedGroundHeight(*Owner, At, true);
+            TestTrue(FString::Printf(TEXT("Continuous river water over a cut bed at (%.2f, %.2f)"), At.X, At.Y),
+                Water && Bed && FMath::IsNearlyEqual(*Water, -550., 4.) && *Bed < *Water - 25.);
+        }
+        for (const FVector2D At : {FVector2D(38.75, 20.), FVector2D(45.3, 20.), FVector2D(51., 20.)})
+        {
+            TestTrue(FString::Printf(TEXT("A low stock river arch straddles the channel at X=%.2f"), At.X),
+                Arches.ContainsByPredicate([&](const FBox& Bounds)
+                {
+                    return Bounds.IsInsideOrOnXY(FVector(100. * At, 0.)) &&
+                        FMath::IsNearlyEqual(Bounds.GetCenter().Y, 100. * At.Y, 45.) &&
+                        Bounds.Min.Z < -540. && Bounds.Max.Z > 80.;
+                }));
+        }
+        for (const auto* Surface : Masonry)
+        {
+            const auto* Material = Surface->GetMaterial(0);
+            if (!Material || Material->GetFName() != TEXT("M_FortAshlar"))
+                continue;
+            Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
+            {
+                const UE::Geometry::FDynamicMeshAABBTree3 Tree(&Mesh, true);
+                for (const double Y : {1965., 2000., 2035.})
+                {
+                    for (const double Z : {-500., -250.})
+                    {
+                        double Distance = 0.;
+                        int32 Face = INDEX_NONE;
+                        const bool bHit = Tree.FindNearestHitTriangle(FRay3d({3630., Y, Z}, FVector::ForwardVector),
+                            Distance, Face);
+                        TestTrue(TEXT("River passage is open through both curtains and staircase foundations"),
+                            !bHit || Distance > 1740.);
+                    }
+                }
+            });
+        }
         const auto Moat = RenderedGroundHeight(*Owner, {34.85, 26.5});
         TestTrue(TEXT("A separate deep moat surrounds the lower gatework"), Moat && *Moat < -400.);
         const auto GateFoot = RenderedGroundHeight(*Owner, {17.40, 2.67});

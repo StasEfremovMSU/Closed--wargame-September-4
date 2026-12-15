@@ -246,6 +246,10 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
             }
             TestFalse(TEXT("Units cannot cross the gorge north of the bridge"), Cross(9, -10, 23, -10));
             TestFalse(TEXT("Units cannot cross the gorge south of the bridge"), Cross(9, 9, 22, 9));
+            TestFalse(TEXT("The incoming river blocks crossing beside the north field edge"), Cross(10, -48, 23, -48));
+            TestFalse(TEXT("The outgoing river blocks crossing east of the outer moat"), Cross(68, 21, 68, 34));
+            TestFalse(TEXT("The river remains impassable beside the east field edge"), Cross(77, 26, 77, 43));
+            TestTrue(TEXT("A column crosses the river on the rising stair deck"), Cross(45.5, 18, 45.5, 23));
             TestFalse(TEXT("The river gorge does not block a shot between its two banks"),
                 battle::EvaluateTerrainShot({9.f, -10.f, 1.f}, {23.f, -10.f, 1.f}, World.scenario.obstacles).blocked);
             TestTrue(TEXT("The lower gate remains independently accessible without the west bridge"), Cross(9, 30.5f, 42, 30.5f));
