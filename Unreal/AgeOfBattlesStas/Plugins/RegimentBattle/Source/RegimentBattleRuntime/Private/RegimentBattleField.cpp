@@ -6664,6 +6664,12 @@ bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
     CheckSurface({28.f, 2.5f, 0.f}, 750., TEXT("Intermediate landing"));
     CheckSurface({45.5f, 5.f, 0.f}, 1900., TEXT("Upper court"));
     CheckSurface({45.5f, 22.f, 0.f}, 856.25, TEXT("Ascending bridge"));
+    const FVector UnderBridge(3850., 2200., 800.);
+    const FVector TowardBridge = FVector(1., 0., -.1).GetSafeNormal();
+    TestFalse(TEXT("A ray into the side of the ascending bridge cannot issue a ground order"),
+        Session.PickGround(Origin + UnderBridge, TowardBridge, Origin).IsSet());
+    TestFalse(TEXT("A ray starting beneath the upper court cannot select the inside of its masonry"),
+        Session.PickGround(Origin + FVector(4550., 500., 1800.), -FVector::UpVector, Origin).IsSet());
     Session.AddGroundLine({45.5f, 14.35f, 0.f}, {45.5f, 29.4f, 0.f}, Origin, ERegimentFieldLineKind::Route);
     TestTrue(TEXT("A route preview follows the incline and the successive landings"), Session.FieldLines.Num() > 5 &&
         Algo::AllOf(Session.FieldLines, [&](const FRegimentFieldLine& Line)
