@@ -356,19 +356,23 @@ def ice_fissures(grid, rng):
     return np.asarray(lines.filter(ImageFilter.GaussianBlur(.72 * scale)), np.float32) / 255.
 
 
-def frozen_lake(grid, color, width, rng, grain):
+def frozen_lake(grid, color, width, rng, broad, medium, grain):
     # Shore and transition match M_RegimentMappedGround.
     map_x = 50. * width * grid.x
     shore = .020 + .027 * np.sin(map_x * .00013) + .008 * np.sin(map_x * .00041)
     distance = grid.y * .5 - shore
     ice = smoothstep(-.018, .039, distance)
-    wind = .62 * grid.noise(rng, 12, 49) + .32 * grid.noise(rng, 47, 189) + .21 * grain
-    snow = smoothstep(-.12, .68, wind)
+    # Broad patches of exposed ice interrupt the wind trails. Keep the two
+    # directional layers faint so they only fray the edges of the drifts.
+    sweep = .15 * grid.noise(rng, 12, 49) + .06 * grid.noise(rng, 47, 189)
+    wind = .29 * broad + .51 * medium + .24 * grain + sweep
+    snow = smoothstep(-.09, .78, wind)
+    snow = np.maximum(snow, .55 * smoothstep(.83, 1.04, grid.y + .09 * wind))
     rim = 1. - smoothstep(.002, .046, np.abs(distance + .016 * wind))
     blue = np.array((119, 158, 177), np.float32) + (15. * wind + 6. * grain)[..., None]
     color = lerp(color, blue, .72 * ice)
     color -= (ice_fissures(grid, rng) * ice * 62.)[..., None]
-    return lerp(color, np.array((226, 234, 237), np.float32), np.maximum(.83 * snow, rim * .69))
+    return lerp(color, np.array((226, 234, 237), np.float32), np.maximum(.73 * snow, rim * .69))
 
 
 def ground_brush(path, seed, size):
@@ -488,7 +492,7 @@ def bake(name, recipe, layout, art=None, brush=None):
         weight = .24 if palette == SNOW else .68
         color += (weight * ground_brush(brush, seed, grid.size))[..., None]
     if name == "Peipus":
-        color = frozen_lake(grid, color, width, rng, grain)
+        color = frozen_lake(grid, color, width, rng, broad, medium, grain)
     return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
 
 
