@@ -51,6 +51,27 @@ bool FRegimentOfficerSettingsTest::RunTest(const FString&)
     TestEqual(TEXT("An existing V binding stays with its original action"), Loaded.Key(Action::Jump), EKeys::V);
     TestTrue(TEXT("A legacy profile receives a free view key"),
         Loaded.Key(Action::Camera).IsValid() && Loaded.Key(Action::Camera) != EKeys::V);
+    TestEqual(TEXT("I shoves by default"), Settings.Key(Action::Shove), EKeys::I);
+    TestEqual(TEXT("O cries by default"), Settings.Key(Action::BattleCry), EKeys::O);
+    Legacy.SetString(TEXT("OfficerControls"), TEXT("Attack"), TEXT("I"));
+    Legacy.SetString(TEXT("OfficerControls"), TEXT("Camera"), TEXT("O"));
+    Legacy.SetString(TEXT("OfficerControls"), TEXT("Right"), TEXT("Zero"));
+    Legacy.Write(Filename, false);
+    Loaded.Load(Filename);
+    TestEqual(TEXT("New actions do not reset an older I binding"), Loaded.Key(Action::Attack), EKeys::I);
+    TestEqual(TEXT("New actions do not reset an older O view binding"), Loaded.Key(Action::Camera), EKeys::O);
+    TestEqual(TEXT("Previously allowed 0 still works"), Loaded.Key(Action::Right), EKeys::Zero);
+    TestTrue(TEXT("Both new actions fall back to unique unused keys"),
+        Loaded.Key(Action::Shove) != EKeys::I && Loaded.Key(Action::BattleCry) != EKeys::O &&
+        Loaded.Key(Action::Shove) != Loaded.Key(Action::BattleCry));
+    TestFalse(TEXT("New binding protects spellbook"), Loaded.Bind(Action::Shove, EKeys::U));
+    TestFalse(TEXT("New binding cannot reuse a movement key"), Loaded.Bind(Action::Shove, EKeys::W));
+    TestTrue(TEXT("Shove may be rebound to a spare key"), Loaded.Bind(Action::Shove, EKeys::F11));
+    TestTrue(TEXT("Cry may be rebound to a spare mouse key"), Loaded.Bind(Action::BattleCry, EKeys::ThumbMouseButton));
+    Loaded.Save(Filename);
+    Loaded.Load(Filename);
+    TestEqual(TEXT("Custom shove survives settings round trip"), Loaded.Key(Action::Shove), EKeys::F11);
+    TestEqual(TEXT("Custom cry survives settings round trip"), Loaded.Key(Action::BattleCry), EKeys::ThumbMouseButton);
     GConfig->UnloadFile(Filename);
     IFileManager::Get().Delete(*Filename, false, true);
     Settings.SetMouse(99.f);

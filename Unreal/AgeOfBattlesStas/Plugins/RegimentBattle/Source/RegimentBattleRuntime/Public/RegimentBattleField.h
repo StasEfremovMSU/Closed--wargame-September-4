@@ -23,7 +23,7 @@ struct FKey;
 struct FRegimentBattleSession;
 struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
-namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; }
+namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
 
 enum class ERegimentBattleStatus : uint8
 {
@@ -192,7 +192,7 @@ struct FRegimentOrderPresentation
 
 enum class ERegimentOfficerCombatCue : uint8
 {
-    None, Hit, Armour, Miss, Blocked, Parried, ArrowDodged, Wounded
+    None, Hit, Armour, Miss, Blocked, Parried, ArrowDodged, Wounded, PerfectParry, Shove
 };
 
 enum class ERegimentContextHint : uint8 { None, Maneuver, Enemy, OutsideSignal };
@@ -232,6 +232,24 @@ struct FRegimentMagicPickerEntry
     FText Name;
     FText Detail;
     bool bEnabled = true;
+};
+
+struct FRegimentPersonalCombatHudState
+{
+    bool bEligible = false;
+    bool bCharging = false;
+    bool bHeavyReady = false;
+    bool bDodgeReady = false;
+    bool bShoveReady = false;
+    bool bCryReady = false;
+    float Charge = 0.f;
+    float StrikeWait = 0.f;
+    float ParryWait = 0.f;
+    float DodgeWait = 0.f;
+    float ShoveWait = 0.f;
+    float CryWait = 0.f;
+    float CryActive = 0.f;
+    float Counter = 0.f;
 };
 
 struct FRegimentOfficerHudState
@@ -320,6 +338,7 @@ struct FRegimentOfficerHudState
     bool bParryReady = true;
     bool bParryActive = false;
     bool bIncomingArrow = false;
+    FRegimentPersonalCombatHudState PersonalCombat;
     ERegimentOfficerCombatCue CombatCue = ERegimentOfficerCombatCue::None;
     ERegimentContextHint ContextHint = ERegimentContextHint::None;
     FText CombatText;
@@ -560,7 +579,7 @@ private:
     bool IsGeneralOrderOverview() const;
     bool IsOfficerTacticalOverview() const;
     void UpdateOfficerViewBlade(ACameraActor& Camera, double Swing);
-    void UpdateOfficerCombatEvents();
+    bool UpdateOfficerCombatEvents();
     void UpdateManeuverInput(APlayerController& Controller);
     void RefreshRegimentCards();
     void RestoreOfficerCamera();
@@ -568,6 +587,10 @@ private:
     bool CanDirectControlOfficer() const;
     void ClearOfficerDirectInput();
     void QueueOfficerActions(float AimYaw, bool bDirect);
+    void QueuePersonalOfficerActions(bool bDirect);
+    bool CanUsePersonalOfficerInput() const;
+    void SuspendPersonalOfficerInput();
+    battle::ManualFieldGunAim ReadOfficerGunAim() const;
     void UpdateArtilleryAim(float DeltaSeconds, const ACameraActor& Camera);
     int32 CountFigures() const;
     int32 CountValidEntities() const;

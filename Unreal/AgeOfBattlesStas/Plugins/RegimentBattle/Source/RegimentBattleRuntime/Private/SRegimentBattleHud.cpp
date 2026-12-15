@@ -3044,8 +3044,10 @@ FLinearColor OfficerCombatTint(const FRegimentOfficerHudState& State)
     switch (State.CombatCue)
     {
     case ERegimentOfficerCombatCue::Hit:
+    case ERegimentOfficerCombatCue::Shove:
         return FLinearColor(1.f, .79f, .28f);
     case ERegimentOfficerCombatCue::Parried:
+    case ERegimentOfficerCombatCue::PerfectParry:
     case ERegimentOfficerCombatCue::ArrowDodged:
         return Blue;
     case ERegimentOfficerCombatCue::Wounded:
@@ -3183,6 +3185,75 @@ TSharedRef<SWidget> MakeOfficerCombatReticle(TWeakObjectPtr<ARegimentBattleField
         ];
 }
 
+FText CombatSeconds(float Seconds)
+{
+    FNumberFormattingOptions Format;
+    Format.SetMinimumFractionalDigits(1).SetMaximumFractionalDigits(1);
+    return FText::AsNumber(FMath::CeilToFloat(Seconds * 10.f) / 10.f, &Format);
+}
+
+FText CombatWait(FText Label, float Seconds)
+{
+    return Seconds > 0.f
+        ? FText::Format(LOCTEXT("CombatTimeLeft", "{0} · {1} с"), Label, CombatSeconds(Seconds))
+        : Label;
+}
+
+TSharedRef<SWidget> MakePersonalCombatActions(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    using Action = ERegimentOfficerInputAction;
+    return SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(8, 6))
+        .Visibility_Lambda([Field]
+        {
+            const auto& State = OfficerState(Field);
+            return State.PersonalCombat.bEligible && !State.bFieldGunNearby ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+        })
+        [
+            SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight()
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& Combat = OfficerState(Field).PersonalCombat;
+                    return FText::Format(LOCTEXT("OfficerDodgeKeys", "{0}/{1}/{2}/{3} ×2 · {4}"),
+                        OfficerKeyHint(Action::Forward), OfficerKeyHint(Action::Backward),
+                        OfficerKeyHint(Action::Left), OfficerKeyHint(Action::Right),
+                        CombatWait(LOCTEXT("PersonalDodge", "Уклонение"), Combat.DodgeWait));
+                }).ColorAndOpacity_Lambda([Field]() -> FSlateColor
+                {
+                    return OfficerState(Field).PersonalCombat.bDodgeReady ? Ink : Muted;
+                }).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& Combat = OfficerState(Field).PersonalCombat;
+                    return FText::Format(LOCTEXT("OfficerShoveKey", "{0} · {1}"), OfficerKeyHint(Action::Shove),
+                        CombatWait(LOCTEXT("PersonalShove", "Толчок"), Combat.ShoveWait));
+                }).ColorAndOpacity_Lambda([Field]() -> FSlateColor
+                {
+                    return OfficerState(Field).PersonalCombat.bShoveReady ? Ink : Muted;
+                }).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
+            [
+                SNew(STextBlock).Text_Lambda([Field]
+                {
+                    const auto& Combat = OfficerState(Field).PersonalCombat;
+                    const FText Cry = Combat.CryActive > 0.f
+                        ? CombatWait(LOCTEXT("PersonalCryActive", "Клич действует"), Combat.CryActive)
+                        : CombatWait(LOCTEXT("PersonalCryHint", "Боевой клич"), Combat.CryWait);
+                    return FText::Format(LOCTEXT("OfficerCryKey", "{0} · {1}"), OfficerKeyHint(Action::BattleCry), Cry);
+                }).ColorAndOpacity_Lambda([Field]() -> FSlateColor
+                {
+                    const auto& Combat = OfficerState(Field).PersonalCombat;
+                    return Combat.CryActive > 0.f ? Brass : Combat.bCryReady ? Ink : Muted;
+                }).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+            ]
+        ];
+}
+
 TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     using Action = ERegimentOfficerInputAction;
@@ -3210,18 +3281,31 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                 [
                     SNew(STextBlock).Text_Lambda([Field, Item]
                     {
+                        const auto& State = OfficerState(Field);
+                        const auto& Combat = State.PersonalCombat;
                         if (Item == Action::Attack)
-                            return OfficerState(Field).DragonTorsoLimit
-                                ? LOCTEXT("DragonAttackHint", "Укус / дыхание")
-                                : LOCTEXT("PersonalAttackHint", "Личный удар");
-                        return OfficerState(Field).bParryActive ? LOCTEXT("PersonalGuardActive", "В защите")
-                                                               : LOCTEXT("PersonalGuardHint", "Парирование");
+                        {
+                            if (State.DragonTorsoLimit)
+                                return LOCTEXT("DragonAttackHint", "Укус / дыхание");
+                            if (Combat.Counter > 0.f)
+                                return CombatWait(LOCTEXT("PersonalCounterHint", "Ответьте ударом"), Combat.Counter);
+                            if (Combat.bHeavyReady)
+                                return LOCTEXT("PersonalHeavyReady", "Отпустите для тяжёлого удара");
+                            if (Combat.bCharging)
+                                return FText::Format(LOCTEXT("PersonalChargeHint", "Замах · {0}"), FText::AsPercent(Combat.Charge));
+                            return CombatWait(Combat.bEligible ? LOCTEXT("PersonalHoldAttackHint", "Удерживайте для замаха")
+                                : LOCTEXT("PersonalAttackHint", "Личный удар"), Combat.StrikeWait);
+                        }
+                        return State.bParryActive ? LOCTEXT("PersonalGuardActive", "В защите")
+                            : CombatWait(LOCTEXT("PersonalGuardHint", "Парирование"), Combat.ParryWait);
                     })
                     .ColorAndOpacity_Lambda([Field, Item]() -> FSlateColor
                     {
                         const auto& State = OfficerState(Field);
                         if (Item == Action::Parry && State.bParryActive)
                             return Blue;
+                        if (Item == Action::Attack && (State.PersonalCombat.bHeavyReady || State.PersonalCombat.Counter > 0.f))
+                            return Brass;
                         const bool bReady = Item == Action::Attack ? State.bAttackReady : State.bParryReady;
                         return bReady ? Ink : Muted;
                     })
@@ -3229,8 +3313,7 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                 ]
             ];
     };
-    return SNew(SHorizontalBox)
-        .Visibility_Lambda([Field] { return OfficerCombatVisibility(Field); })
+    const auto PrimaryActions = SNew(SHorizontalBox)
         + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)[ActionPrompt(Action::Attack)]
         + SHorizontalBox::Slot().AutoWidth()[ActionPrompt(Action::Parry)]
         + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Bottom).Padding(8, 0, 0, 0)
@@ -3273,8 +3356,17 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                 ]
             ]
         ];
+    return SNew(SVerticalBox)
+        .Visibility_Lambda([Field] { return OfficerCombatVisibility(Field); })
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 0, 0, 4)
+        [
+            MakePersonalCombatActions(Field)
+        ]
+        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
+        [
+            PrimaryActions
+        ];
 }
-
 
 class SRegimentRoleIcon final : public SLeafWidget
 {

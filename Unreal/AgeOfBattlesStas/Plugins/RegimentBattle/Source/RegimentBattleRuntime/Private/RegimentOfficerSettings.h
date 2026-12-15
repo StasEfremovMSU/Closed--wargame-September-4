@@ -5,7 +5,7 @@
 
 enum class ERegimentOfficerInputAction : uint8
 {
-    Forward, Backward, Left, Right, TurnLeft, TurnRight, Run, Jump, Attack, Parry, Camera, Count
+    Forward, Backward, Left, Right, TurnLeft, TurnRight, Run, Jump, Attack, Parry, Camera, Shove, BattleCry, Count
 };
 
 class FRegimentOfficerSettings

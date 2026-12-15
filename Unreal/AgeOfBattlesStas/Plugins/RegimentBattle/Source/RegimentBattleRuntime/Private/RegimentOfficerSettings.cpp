@@ -12,7 +12,8 @@ namespace
 constexpr const TCHAR* Section = TEXT("OfficerControls");
 constexpr const TCHAR* ActionNames[] = {
     TEXT("Forward"), TEXT("Backward"), TEXT("Left"), TEXT("Right"), TEXT("TurnLeft"),
-    TEXT("TurnRight"), TEXT("Run"), TEXT("Jump"), TEXT("Attack"), TEXT("Parry"), TEXT("Camera")
+    TEXT("TurnRight"), TEXT("Run"), TEXT("Jump"), TEXT("Attack"), TEXT("Parry"), TEXT("Camera"),
+    TEXT("Shove"), TEXT("BattleCry")
 };
 static_assert(UE_ARRAY_COUNT(ActionNames) == FRegimentOfficerSettings::ActionCount);
 
@@ -27,6 +28,11 @@ bool IsAllowedPersonalKey(const FKey& Key, ERegimentOfficerInputAction Action)
         EKeys::H, EKeys::T, EKeys::B, EKeys::Y, EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four,
         EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine, EKeys::MouseScrollUp,
         EKeys::MouseScrollDown, EKeys::AnyKey};
+    const FKey CombatReserved[] = {EKeys::Z, EKeys::X, EKeys::C, EKeys::N, EKeys::Comma, EKeys::Period,
+        EKeys::Slash, EKeys::Semicolon, EKeys::U, EKeys::MiddleMouseButton, EKeys::PageUp, EKeys::PageDown,
+        EKeys::L, EKeys::LeftControl, EKeys::RightControl, EKeys::Zero, EKeys::J, EKeys::K};
+    if (Action >= ERegimentOfficerInputAction::Shove && Algo::Find(CombatReserved, Key))
+        return false;
     return Key.IsValid() && Key.IsDigital() && !Key.IsGamepadKey() && !Key.IsTouch() &&
         !Algo::Find(Reserved, Key) && (Key != EKeys::RightShift || Action == ERegimentOfficerInputAction::Run);
 }
@@ -34,7 +40,7 @@ bool IsAllowedPersonalKey(const FKey& Key, ERegimentOfficerInputAction Action)
 
 FRegimentOfficerSettings::FRegimentOfficerSettings()
     : Keys{EKeys::W, EKeys::S, EKeys::A, EKeys::D, EKeys::Q, EKeys::E, EKeys::LeftShift,
-           EKeys::SpaceBar, EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::V}
+           EKeys::SpaceBar, EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::V, EKeys::I, EKeys::O}
 {
 }
 
@@ -63,7 +69,8 @@ FText FRegimentOfficerSettings::ActionLabel(ERegimentOfficerInputAction Action)
         LOCTEXT("Left", "Шаг влево"), LOCTEXT("Right", "Шаг вправо"),
         LOCTEXT("TurnLeft", "Поворот влево"), LOCTEXT("TurnRight", "Поворот вправо"),
         LOCTEXT("Run", "Бег"), LOCTEXT("Jump", "Прыжок"),
-        LOCTEXT("Attack", "Удар"), LOCTEXT("Parry", "Парирование"), LOCTEXT("Camera", "Сменить вид офицера")
+        LOCTEXT("Attack", "Удар"), LOCTEXT("Parry", "Парирование"), LOCTEXT("Camera", "Сменить вид офицера"),
+        LOCTEXT("Shove", "Толчок"), LOCTEXT("BattleCry", "Боевой клич")
     };
     static_assert(UE_ARRAY_COUNT(Labels) == ActionCount);
     return int32(Action) < ActionCount ? Labels[int32(Action)] : FText::GetEmpty();
@@ -74,9 +81,10 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
     FConfigFile File;
     File.Read(Filename);
     FRegimentOfficerSettings Loaded;
+    constexpr int32 FirstCombatKey = int32(ERegimentOfficerInputAction::Shove);
     bool bValid = true;
     TSet<FKey> Unique;
-    for (int32 Index = 0; Index < ActionCount; ++Index)
+    for (int32 Index = 0; Index < FirstCombatKey; ++Index)
     {
         FString Name;
         if (File.GetString(Section, ActionNames[Index], Name))
@@ -93,7 +101,54 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
             bValid = false;
         Unique.Add(Loaded.Keys[Index]);
     }
-    *this = bValid ? Loaded : FRegimentOfficerSettings{};
+    if (!bValid)
+    {
+        Loaded = {};
+        Unique.Reset();
+        for (int32 Index = 0; Index < FirstCombatKey; ++Index)
+            Unique.Add(Loaded.Keys[Index]);
+    }
+    // Reserve explicitly saved combat keys before assigning either missing default.
+    for (int32 Index = FirstCombatKey; Index < ActionCount; ++Index)
+    {
+        FString Name;
+        if (File.GetString(Section, ActionNames[Index], Name))
+        {
+            const FKey Saved{FName(*Name)};
+            if (IsAllowedPersonalKey(Saved, ERegimentOfficerInputAction(Index)) && !Unique.Contains(Saved))
+            {
+                Loaded.Keys[Index] = Saved;
+                Unique.Add(Saved);
+                continue;
+            }
+        }
+        Loaded.Keys[Index] = EKeys::Invalid;
+    }
+    const FKey Alternatives[] = {EKeys::I, EKeys::O, EKeys::P, EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4, EKeys::F5,
+        EKeys::F6, EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10, EKeys::F11, EKeys::F12, EKeys::ThumbMouseButton,
+        EKeys::ThumbMouseButton2};
+    const FRegimentOfficerSettings Defaults;
+    for (int32 Index = FirstCombatKey; Index < ActionCount; ++Index)
+    {
+        const auto& Preferred = Defaults.Keys[Index];
+        if (!Loaded.Keys[Index].IsValid() && !Unique.Contains(Preferred))
+        {
+            Loaded.Keys[Index] = Preferred;
+            Unique.Add(Preferred);
+        }
+    }
+    for (int32 Index = FirstCombatKey; Index < ActionCount; ++Index)
+    {
+        if (Loaded.Keys[Index].IsValid())
+            continue;
+        const auto* Available = Algo::FindByPredicate(Alternatives, [&Unique](const FKey& Key) { return !Unique.Contains(Key); });
+        if (Available)
+        {
+            Loaded.Keys[Index] = *Available;
+            Unique.Add(*Available);
+        }
+    }
+    *this = Loaded;
     float Multiplier;
     if (File.GetFloat(Section, TEXT("MouseSensitivity"), Multiplier))
         SetMouse(Multiplier);

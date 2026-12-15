@@ -79,6 +79,9 @@
 #include "Engine/Texture2D.h"
 #include "RegimentTacticalKnowledge.h"
 #include "RegimentOfficerSettings.h"
+#include "RegimentPersonalCombat.h"
+#include "battle/PersonalCombat.h"
+#include "UnrealClient.h"
 #include "RegimentContextHints.h"
 #include "RegimentOfficerView.h"
 #include "RegimentPerfCapture.h"
@@ -252,6 +255,7 @@ struct FOfficerSwingVisual
     uint64 StartTick;
     uint64 WindupTicks;
     ERegimentStrikeVariant Variant;
+    battle::PersonalCombatResult Result = battle::PersonalCombatResult::None;
 
     double Age(uint64 Tick, double Alpha) const
     {
@@ -260,6 +264,21 @@ struct FOfficerSwingVisual
 
     double Windup() const { return double(WindupTicks) * FRegimentBattlePlayback::StepSeconds; }
 };
+
+ERegimentStrikeVariant OfficerStrikeVariant(const battle::BattleEvent& Event)
+{
+    using Side = battle::PersonalCombatSide;
+    if (battle::IsPersonalStrike(Event.personal_result))
+        return Event.personal_side == Side::Left ? ERegimentStrikeVariant::First
+            : Event.personal_side == Side::Right ? ERegimentStrikeVariant::Third : ERegimentStrikeVariant::Second;
+    return RegimentStrikeVariant(Event.id.value);
+}
+
+bool GunOwnsPrimary(const battle::ManualFieldGunAim& Aim)
+{
+    using Status = battle::ManualFieldGunStatus;
+    return Aim.status != Status::NoBattery && Aim.status != Status::Distant;
+}
 
 bool ChangesControlledUnit(const battle::CommandEnvelope& Entry)
 {
@@ -882,6 +901,7 @@ struct FAttackVisual
     uint64 MeleeImpactTick = 0;
     ERegimentStrikeVariant StrikeVariant = ERegimentStrikeVariant::First;
     uint64 ProjectileImpactTick = 0;
+    battle::PersonalCombatResult PersonalResult = battle::PersonalCombatResult::None;
 };
 
 constexpr double DualAxeRecoveryTicks = 7.5;
@@ -2779,6 +2799,13 @@ struct FRegimentBattleSession
     TSet<uint64> FlamingBowLaunchers;
     FRegimentBattlePlayback Playback;
     TOptional<FOfficerSwingVisual> OfficerSwing;
+    RegimentPersonalCombat::FInput PersonalInput;
+    RegimentPersonalCombat::FFocus ParryFocus;
+    std::array<FKey, RegimentPersonalCombat::Count> PersonalBindings;
+    double OfficerGuardContactAt = -1.;
+    double OfficerImpactAt = -1.;
+    double OfficerImpactStrength = 0.;
+    TOptional<TPair<battle::Tick, battle::PersonalCombatResult>> OfficerGesture;
     TMap<uint64, FOfficerFigureMotion> OfficerMotion;
     battle::Tick AttemptedMeleeWindup = 0;
     bool bDragonBreathPressed = false;
@@ -4286,7 +4313,9 @@ struct FRegimentBattleSession
                 if (const auto* Target = battle::FindUnit(Simulation, Event.target))
                     Notices.ObserveHit(Simulation, Event, *Target, WorldLocation(Target->pose.position, Origin));
             const bool bParried = Event.kind == battle::EventKind::Parried;
-            if (bParried || (Event.kind == battle::EventKind::Hit && Event.amount > 0.f) ||
+            const bool bShoved = Event.kind == battle::EventKind::PersonalCombat &&
+                Event.personal_result == battle::PersonalCombatResult::Shove;
+            if (bParried || bShoved || (Event.kind == battle::EventKind::Hit && Event.amount > 0.f) ||
                 Event.kind == battle::EventKind::Died)
             {
                 auto* View = Units.Find(Event.target.value);
@@ -4321,7 +4350,7 @@ struct FRegimentBattleSession
                 else if (View)
                 {
                     View->Hit = FHitVisual{ Event.tick, Axis };
-                    if (!bParried && Target->alive)
+                    if (!bParried && !bShoved && Target->alive)
                         if (const auto Creature = FantasyCreature(*Target);
                             Creature && *Creature != ERegimentFantasyCreature::OrcSiegeLizard)
                         {
@@ -4335,7 +4364,7 @@ struct FRegimentBattleSession
                 }
                 if (!View)
                     continue;
-                if (!bParried && MeleeSmoke && Source && !Source->archer)
+                if (!bParried && !bShoved && MeleeSmoke && Source && !Source->archer)
                 {
                     if (Event.kind == battle::EventKind::Died)
                     {
@@ -4389,8 +4418,8 @@ struct FRegimentBattleSession
             if (!Event.reason.starts_with(battle::ControlledOffHandStrikeReason) &&
                 !Event.reason.starts_with(battle::ControlledDragonSweepReason))
                 Attacks.Add(Event.source.value, { Event.tick, Event.target, TargetPos, Event.projectile,
-                    bMeleeImpact ? Event.due_tick : 0, RegimentStrikeVariant(Event.id.value),
-                    Event.projectile ? Event.due_tick : 0 });
+                    bMeleeImpact ? Event.due_tick : 0, OfficerStrikeVariant(Event),
+                    Event.projectile ? Event.due_tick : 0, Event.personal_result });
             if (Event.projectile)
             {
                 const auto* Source = battle::FindUnit(Simulation, Event.source);
@@ -4813,6 +4842,17 @@ struct FRegimentBattleSession
                 Unit = battle::FindUnit(Simulation, Event.source);
                 LastMeleeAudioTick = Event.tick;
                 Sound = bPersonal ? ERegimentSound::OfficerParry : ERegimentSound::Steel;
+                break;
+            case EventKind::PersonalCombat:
+                Unit = battle::FindUnit(Simulation, Event.source);
+                if (!Unit)
+                    continue;
+                if (Event.personal_result == battle::PersonalCombatResult::BattleCry)
+                    Sound = ChargeVoice(*Unit);
+                else if (Event.personal_result == battle::PersonalCombatResult::Shove)
+                    Sound = ERegimentSound::OfficerHit;
+                else
+                    continue;
                 break;
             case EventKind::CavalryImpact:
                 Unit = battle::FindUnit(Simulation, Event.source);
@@ -10560,6 +10600,59 @@ void ARegimentBattleField::ClearOfficerDirectInput()
     {
         Session->bDragonBreathPressed = false;
         Session->PilotAltitudeKeys = {};
+        SuspendPersonalOfficerInput();
+    }
+}
+
+void ARegimentBattleField::SuspendPersonalOfficerInput()
+{
+    Session->PersonalInput.Suspend();
+    Session->ParryFocus.Clear();
+    Session->OfficerImpactAt = -1.;
+    Session->OfficerGuardContactAt = -1.;
+    Session->OfficerGesture.Reset();
+}
+
+bool ARegimentBattleField::CanUsePersonalOfficerInput() const
+{
+    if (!CanDirectControlOfficer() || IsChoosingOfficer() || Session->IsOpening() || Session->Ladder ||
+        Session->IsScriptedPerf() || bSmokeRun || (Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())) ||
+        std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit))
+        return false;
+    const auto* Controller = GetWorld()->GetFirstPlayerController();
+    const auto* Player = Controller ? Controller->GetLocalPlayer() : nullptr;
+    return Player && Player->ViewportClient && Player->ViewportClient->Viewport &&
+        FSlateApplication::IsInitialized() && FSlateApplication::Get().IsActive() &&
+        Player->ViewportClient->Viewport->HasFocus();
+}
+
+battle::ManualFieldGunAim ARegimentBattleField::ReadOfficerGunAim() const
+{
+    if (const auto* Camera = OfficerCamera.Get())
+        return Session->AimFieldGun(Camera->GetActorLocation(), Camera->GetActorForwardVector(), GetBattleOrigin());
+    return {};
+}
+
+void ARegimentBattleField::QueuePersonalOfficerActions(bool bDirect)
+{
+    const auto& World = Session->Simulation;
+    if (!bDirect)
+        SuspendPersonalOfficerInput();
+    const auto Aim = Session->PersonalInput.NeedsGunAim() ? ReadOfficerGunAim() : battle::ManualFieldGunAim{};
+    for (const auto& Intent : Session->PersonalInput.TakeStep(World.controlled, GunOwnsPrimary(Aim)))
+    {
+        if (!Intent.bGun)
+            Session->QueueCommand(Intent.Command);
+        else if (Aim.status == battle::ManualFieldGunStatus::Ready)
+        {
+            battle::Command Fire;
+            Fire.kind = battle::CommandKind::FireFieldGun;
+            Fire.unit = World.controlled;
+            Fire.target = Aim.target;
+            Session->QueueCommand(Fire);
+        }
+        else
+            ShowOfficerNotice(FieldGunStatusText(Aim, World.tick));
     }
 }
 
@@ -10653,6 +10746,12 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
 
 void ARegimentBattleField::ProcessOfficerInput()
 {
+    bool bPersonalSampled = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bPersonalSampled)
+            SuspendPersonalOfficerInput();
+    };
     auto* Controller = GetWorld()->GetFirstPlayerController();
     if (!Controller || Session->IsOpening() || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
@@ -10871,12 +10970,13 @@ void ARegimentBattleField::ProcessOfficerInput()
                 Session->QueueCommand(Command);
         }
     }
+    float MouseX = 0.f;
     if (bDirectAtStart || (!IsOfficerTacticalOverview() && Controller->IsInputKeyDown(EKeys::RightMouseButton)))
     {
-        float X = 0.f, Y = 0.f;
-        Controller->GetInputMouseDelta(X, Y);
+        float MouseY = 0.f;
+        Controller->GetInputMouseDelta(MouseX, MouseY);
         const auto Look = RegimentOfficerView::MouseLook(OfficerCameraYaw, OfficerCameraPitch,
-            X, Y, Bindings.Mouse(), Bindings.IsFirstPerson());
+            MouseX, MouseY, Bindings.Mouse(), Bindings.IsFirstPerson());
         OfficerCameraYaw = Look.Yaw;
         OfficerCameraPitch = Look.Pitch;
     }
@@ -10911,9 +11011,42 @@ void ARegimentBattleField::ProcessOfficerInput()
     };
     const bool bPrimaryPressed = ActionPressed(InputAction::Attack);
     const bool bSecondaryPressed = ActionPressed(InputAction::Parry);
-    Session->bDragonBreathPressed |= bDragon && bSecondaryPressed && !bPrimaryPressed;
-    OfficerInput.RememberActions(bPrimaryPressed || (bDragon && bSecondaryPressed),
-        !bDragon && bSecondaryPressed, ActionPressed(InputAction::Jump));
+    if (battle::InspectPersonalCombat(World, World.controlled).eligible)
+    {
+        if (!CanUsePersonalOfficerInput())
+            return;
+        const std::array<FKey, RegimentPersonalCombat::Count> CombatKeys{
+            Bindings.Key(InputAction::Attack), Bindings.Key(InputAction::Parry),
+            Bindings.Key(InputAction::Shove), Bindings.Key(InputAction::BattleCry),
+            Bindings.Key(InputAction::Forward), Bindings.Key(InputAction::Backward),
+            Bindings.Key(InputAction::Left), Bindings.Key(InputAction::Right)};
+        if (CombatKeys != Session->PersonalBindings)
+        {
+            SuspendPersonalOfficerInput();
+            Session->PersonalBindings = CombatKeys;
+        }
+        RegimentPersonalCombat::FFrame Frame;
+        Frame.Officer = World.controlled;
+        Frame.Now = FPlatformTime::Seconds();
+        Frame.AimYaw = float(FMath::DegreesToRadians(OfficerCameraYaw));
+        Frame.HorizontalMouse = MouseX;
+        Frame.bGun = bPrimaryPressed && GunOwnsPrimary(ReadOfficerGunAim());
+        for (size_t Index = 0; Index < CombatKeys.size(); ++Index)
+        {
+            const auto& Key = CombatKeys[Index];
+            Frame.Keys[Index] = {Controller->IsInputKeyDown(Key), Controller->WasInputKeyJustPressed(Key),
+                Controller->WasInputKeyJustReleased(Key)};
+        }
+        Session->PersonalInput.Sample(Frame);
+        bPersonalSampled = true;
+        OfficerInput.RememberActions(false, false, ActionPressed(InputAction::Jump));
+    }
+    else
+    {
+        Session->bDragonBreathPressed |= bDragon && bSecondaryPressed && !bPrimaryPressed;
+        OfficerInput.RememberActions(bPrimaryPressed || (bDragon && bSecondaryPressed),
+            !bDragon && bSecondaryPressed, ActionPressed(InputAction::Jump));
+    }
     const auto RememberTap = [Controller](int32& Axis, const FKey& Positive, const FKey& Negative)
     {
         const int32 Tap = int32(Controller->WasInputKeyJustPressed(Positive)) -
@@ -10941,6 +11074,10 @@ void ARegimentBattleField::QueueOfficerMotion()
     if (!Controller || !Unit || !Unit->alive || std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit))
     {
         Session->Ladder.Reset();
+        if (Unit && Unit->alive)
+            QueuePersonalOfficerActions(false);
+        else
+            SuspendPersonalOfficerInput();
         return;
     }
     if (Session->Ladder)
@@ -10949,6 +11086,7 @@ void ARegimentBattleField::QueueOfficerMotion()
         if (Ladder.Officer == Unit->id)
         {
             ClearOfficerDirectInput();
+            QueuePersonalOfficerActions(false);
             battle::Command Command;
             Command.unit = Unit->id;
             if (World.tick >= Ladder.EndsAt)
@@ -10994,6 +11132,7 @@ void ARegimentBattleField::QueueOfficerMotion()
         Session->QueueCommand(Face);
     }
     QueueOfficerActions(Yaw, bMovingAllowed);
+    QueuePersonalOfficerActions(bMovingAllowed && CanUsePersonalOfficerInput());
     const auto Follower = std::ranges::find(World.regiments, Unit->id, &battle::RegimentState::following_officer);
     const bool bFollowing = Follower != World.regiments.end() && !Follower->panic && !Follower->melee_engaged &&
         !battle::IsDeploying(World, *Follower);
@@ -11162,7 +11301,7 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
     Blade->SetVisibility(true);
 }
 
-void ARegimentBattleField::UpdateOfficerCombatEvents()
+bool ARegimentBattleField::UpdateOfficerCombatEvents()
 {
     auto& World = Session->Simulation;
     auto& GunShots = Session->PersonalGunShots;
@@ -11172,9 +11311,21 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
     const auto Windup = Session->AttemptedMeleeWindup;
     Session->AttemptedMeleeWindup = 0;
     if (!World.controlled || PossessedOfficer != World.controlled.value)
-        return;
+        return false;
 
     using ECue = ERegimentOfficerCombatCue;
+    using Result = battle::PersonalCombatResult;
+    const bool bDirect = CanUsePersonalOfficerInput();
+    const double Now = FPlatformTime::Seconds();
+    bool bFocusStarted = false;
+    const auto Kick = [this, bDirect, Now](double Strength)
+    {
+        if (bDirect)
+        {
+            Session->OfficerImpactAt = Now;
+            Session->OfficerImpactStrength = Strength;
+        }
+    };
     ECue Cue = ECue::None;
     battle::UnitId Impact;
     bool bLaunched = false;
@@ -11196,7 +11347,8 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
                 bLaunched = true;
                 if (!Event.projectile)
                     Session->OfficerSwing = FOfficerSwingVisual{Event.tick,
-                        FMath::Max<battle::Tick>(1, Event.due_tick - Event.tick), RegimentStrikeVariant(Event.id.value)};
+                        FMath::Max<battle::Tick>(1, Event.due_tick - Event.tick), OfficerStrikeVariant(Event),
+                        Event.personal_result};
             }
             break;
         case battle::EventKind::Hit:
@@ -11204,6 +11356,8 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
             {
                 Cue = bOwnAttack ? (Event.amount > 0.f ? ECue::Hit : ECue::Armour) : ECue::Wounded;
                 Impact = bOwnAttack ? Event.target : battle::UnitId{};
+                if (Event.amount > 0.f && battle::IsPersonalStrike(Event.personal_result))
+                    Kick(bIncoming ? 1.0 : Event.personal_result == Result::HeavyStrike ? .88 : .43);
             }
             break;
         case battle::EventKind::Parried:
@@ -11211,7 +11365,36 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
             {
                 Cue = bOwnAttack ? ECue::Parried : ECue::Blocked;
                 Impact = bOwnAttack ? Event.target : Event.source;
+                if (bOwnAttack && (Event.personal_result == Result::Parry || Event.personal_result == Result::PerfectParry))
+                {
+                    Kick(Event.personal_result == Result::PerfectParry ? .70 : .48);
+                    if (bDirect)
+                    {
+                        Session->OfficerGuardContactAt = Now;
+                        bFocusStarted |= Session->ParryFocus.Observe(Event, World.controlled,
+                            GetNetMode() == NM_Standalone, Now);
+                    }
+                    if (Event.personal_result == Result::PerfectParry)
+                        Cue = ECue::PerfectParry;
+                }
             }
+            break;
+        case battle::EventKind::PersonalCombat:
+            if (bOwnAttack)
+            {
+                if (Event.personal_result == Result::Shove)
+                {
+                    Cue = ECue::Shove;
+                    Impact = Event.target;
+                    Kick(.65);
+                }
+                else if (Event.personal_result == Result::Dodge)
+                    Kick(.32);
+                if (bDirect && (Event.personal_result == Result::Shove || Event.personal_result == Result::BattleCry))
+                    Session->OfficerGesture = TPair<battle::Tick, Result>{Event.tick, Event.personal_result};
+            }
+            else if (bIncoming && Event.personal_result == Result::Shove)
+                Kick(.77);
             break;
         case battle::EventKind::Miss:
             if (bOwnAttack && Cue == ECue::None)
@@ -11232,7 +11415,7 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
             Cue = ECue::Miss;
     }
     if (Cue == ECue::None)
-        return;
+        return bFocusStarted;
     OfficerHudState.CombatCue = Cue;
     OfficerCueSeconds = 1.12f;
     OfficerHudState.ImpactPoint.Reset();
@@ -11256,6 +11439,12 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
     case ECue::Parried:
         OfficerHudState.CombatText = LOCTEXT("OfficerContactParried", "Удар отражён");
         break;
+    case ECue::PerfectParry:
+        OfficerHudState.CombatText = LOCTEXT("OfficerPerfectParry", "Точное парирование");
+        break;
+    case ECue::Shove:
+        OfficerHudState.CombatText = LOCTEXT("OfficerSuccessfulShove", "Противник сбит с шага");
+        break;
     case ECue::ArrowDodged:
         OfficerHudState.CombatText = LOCTEXT("OfficerContactArrowDodged", "Вы уклонились от стрелы");
         break;
@@ -11265,6 +11454,7 @@ void ARegimentBattleField::UpdateOfficerCombatEvents()
     default:
         break;
     }
+    return bFocusStarted;
 }
 
 void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraActor& Camera)
@@ -11373,6 +11563,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     OfficerHudState.bMage = false;
     OfficerHudState.bTimeSpellBook = false;
     OfficerHudState.DragonTorsoLimit = 0;
+    OfficerHudState.PersonalCombat = {};
     const auto* Unit = battle::FindUnit(World, World.controlled);
     if (!Unit || !Unit->alive || World.outcome != battle::BattleOutcome::Running)
     {
@@ -11510,6 +11701,32 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     const bool bBreathReady = bDragon && Unit->ranged_attack && Unit->ammunition_remaining &&
         World.tick >= Unit->ranged_ready_tick;
     OfficerHudState.bAttackReady = (bBreathReady || World.tick >= Unit->ready_tick) && !OfficerHudState.bParryActive;
+    const auto Personal = battle::InspectPersonalCombat(World, Unit->id);
+    if (Personal.eligible)
+    {
+        const auto Remaining = [&World](battle::Tick Until)
+        {
+            return Until > World.tick ? float((Until - World.tick) * FRegimentBattlePlayback::StepSeconds) : 0.f;
+        };
+        auto& Hud = OfficerHudState.PersonalCombat;
+        Hud.bEligible = true;
+        Hud.bCharging = Personal.charging;
+        Hud.bHeavyReady = Personal.heavy_ready;
+        Hud.bDodgeReady = Personal.can_dodge;
+        Hud.bShoveReady = Personal.can_shove;
+        Hud.bCryReady = Personal.can_cry;
+        Hud.Charge = Personal.charging ? FMath::Min(1.f, float(World.tick - Personal.charge_started_tick) /
+            float(battle::PersonalChargeThresholdTicks)) : 0.f;
+        Hud.StrikeWait = Remaining(Personal.strike_ready_tick);
+        Hud.ParryWait = Remaining(Personal.parry_ready_tick);
+        Hud.DodgeWait = Remaining(Personal.dodge_ready_tick);
+        Hud.ShoveWait = Remaining(Personal.shove_ready_tick);
+        Hud.CryWait = Remaining(Personal.cry_ready_tick);
+        Hud.CryActive = Remaining(Personal.cry_until);
+        Hud.Counter = Personal.counter_target ? Remaining(Personal.counter_until) : 0.f;
+        OfficerHudState.bAttackReady = Personal.can_attack;
+        OfficerHudState.bParryReady = Personal.can_parry;
+    }
     OfficerHudState.Pace = Session->Pace == battle::MovementPace::Walk ? LOCTEXT("PaceWalk", "Шаг")
         : Session->Pace == battle::MovementPace::March ? LOCTEXT("PaceMarch", "Марш") : LOCTEXT("PaceRun", "Бег");
     const auto* Entry = Session->DecisionEntries.FindByPredicate(
@@ -12030,7 +12247,12 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             return;
         }
         View->bOverrideAspectRatioAxisConstraint = false;
-        const FRotator Rotation(OfficerCameraPitch, OfficerCameraYaw, 0.0);
+        const double Now = FPlatformTime::Seconds();
+        const double Focus = Session->ParryFocus.Weight(Now);
+        const double Impact = Session->OfficerImpactStrength *
+            (1. - FMath::SmoothStep(0., .16, Now - Session->OfficerImpactAt));
+        const double GuardContact = 1. - FMath::SmoothStep(0., .14, Now - Session->OfficerGuardContactAt);
+        const FRotator Rotation(OfficerCameraPitch + 1.35 * Impact, OfficerCameraYaw, .75 * Impact);
         const bool bMounted = Unit->troop == battle::UnitTroop::Mounted;
         const FVector Origin = GetBattleOrigin();
         const double Alpha = Session->VisualAlpha();
@@ -12039,7 +12261,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             ? FMath::Lerp(Session->WorldLocation(Session->PreviousOfficerPosition, Origin) +
                 FVector(0., 0., Session->PreviousOfficerAirClearance), CurrentFooting, Alpha)
             : CurrentFooting;
-        View->SetFieldOfView(RegimentOfficerView::FieldOfView(bFirstPerson));
+        View->SetFieldOfView(RegimentOfficerView::FieldOfView(bFirstPerson) - float(3. * Focus));
 
         OfficerAimSeconds -= DeltaSeconds;
         if (!CanDirectControlOfficer())
@@ -12075,9 +12297,16 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             Camera->SetActorLocationAndRotation(Eyes, Rotation);
             UpdateArtilleryAim(DeltaSeconds, *Camera);
             const auto& Swing = Session->OfficerSwing;
-            const double Reach = Swing ? RegimentOfficerView::BladeReach(Swing->Age(World.tick, Alpha), Swing->Windup()) : 0.0;
+            double Reach = Swing ? RegimentOfficerView::BladeReach(Swing->Age(World.tick, Alpha), Swing->Windup()) : 0.0;
+            if (Swing && Swing->Result == battle::PersonalCombatResult::HeavyStrike)
+                Reach *= 1.22;
+            else if (Swing && Swing->Result == battle::PersonalCombatResult::CounterStrike)
+                Reach *= .82;
+            if (OfficerHudState.PersonalCombat.bCharging)
+                Reach = -.12 - .24 * OfficerHudState.PersonalCombat.Charge;
             if (!IsBattlePaused())
-                OfficerGuardAlpha = FMath::Lerp(OfficerGuardAlpha, OfficerHudState.bParryActive ? 1.0 : 0.0,
+                OfficerGuardAlpha = FMath::Lerp(OfficerGuardAlpha,
+                    OfficerHudState.bParryActive ? 1.0 : FMath::Max(GuardContact, Focus),
                     1.0 - FMath::Exp(-34.0 * DeltaSeconds));
             if (!bDragon && Unit->platform == battle::BattlePlatform::None && !OfficerHudState.bFieldGunNearby)
                 UpdateOfficerViewBlade(*Camera, Reach);
@@ -12106,6 +12335,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         const FVector Focus = OfficerCameraPivot + Shoulder;
         FVector Wanted = Focus - Orbit.Vector() * (OfficerCameraZoom + (bMounted ? 80.0 : 0.0));
         FRotator CameraRotation = Orbit;
+        CameraRotation.Roll = Rotation.Roll;
         const double MinimumZ = Session->TerrainZAt(Wanted, Origin) + 85.0;
         if (Wanted.Z < MinimumZ)
         {
@@ -12222,6 +12452,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         Session->Perf->RecordGameFrame(Session->IsPerfOfficerView(), FPlatformTime::Seconds(), Session->Simulation.tick);
     if (!Session->IsScriptedPerf() && !bSmokeRun && !(Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
         ProcessOfficerInput();
+    else
+        SuspendPersonalOfficerInput();
 
     if (!bCameraApplied && OverviewCamera)
     {
@@ -12322,16 +12554,17 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         !(Mission && Mission->bSmoke) && FPlatformProcess::SupportsMultithreading())
         Session->Worker = MakeUnique<FRegimentStepWorker>();
     auto* Worker = Session->Worker.Get();
+    const double PlaybackSeconds = Session->ParryFocus.ScaleDelta(FPlatformTime::Seconds(), DeltaSeconds);
     if (Worker)
     {
         const double Rate = GetBattleSpeed() == ERegimentBattleSpeed::Half ? .5
             : GetBattleSpeed() == ERegimentBattleSpeed::Double ? 2. : 1.;
-        Session->VisualClock.Advance(DeltaSeconds * Rate, FRegimentBattlePlayback::StepSeconds, IsBattlePaused());
+        Session->VisualClock.Advance(PlaybackSeconds * Rate, FRegimentBattlePlayback::StepSeconds, IsBattlePaused());
     }
     // In async mode one pass can publish the previous result, another can start the next step.
     const int32 StepsPerFrame = Worker && Worker->Busy() ? 2 : bLargeBattle ? 1 : 8;
     if (Simulation.outcome == battle::BattleOutcome::Running && HudState.Status != ERegimentBattleStatus::Failed)
-        Session->Playback.AddTime(DeltaSeconds, bLargeBattle ? 2 : 0);
+        Session->Playback.AddTime(PlaybackSeconds, bLargeBattle ? 2 : 0);
     for (int32 Steps = 0; Steps < StepsPerFrame && Simulation.outcome == battle::BattleOutcome::Running &&
          HudState.Status != ERegimentBattleStatus::Failed &&
          (!bSmokeRun || Simulation.tick < SmokeEndTick) && !Session->Playback.IsPaused(); ++Steps)
@@ -12665,7 +12898,9 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         Session->AirClearance.Rebuild(Simulation);
         Session->RecordCombatEvents(*GetWorld(), Origin, CameraLocation,
             Mission && Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry, CorpsesBeforeStep);
-        UpdateOfficerCombatEvents();
+        const bool bFocusStarted = UpdateOfficerCombatEvents();
+        if (bFocusStarted)
+            Session->Playback.TrimBacklogForFocus();
         if (!bSmokeRun && !(Mission && Mission->bSmoke))
             Session->PlayBattleSounds(*GetWorld(), Origin, RearRankBeforeStep,
                 Mission && Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry
@@ -12673,7 +12908,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         for (const auto& Regiment : Simulation.regiments)
             Session->Notices.ObserveRegiment(Regiment, Simulation.tick,
                 Session->WorldLocation(Regiment.pose.position, Origin));
-        if ((bSmokeRun && Simulation.tick == SmokeAdvanceTick) ||
+        if (bFocusStarted || (bSmokeRun && Simulation.tick == SmokeAdvanceTick) ||
             (Session->Perf && Session->Perf->IsMeasuring() && Session->Perf->IsReady()))
             break;
     }
@@ -13925,13 +14160,15 @@ bool ARegimentBattleField::PresentFrame()
             const bool bKneelingShot = bKneelingCarry && Attack && Attack->bProjectile;
             constexpr double KneelingShotTicks = RegimentKneelingMusketDurationSeconds / FRegimentBattlePlayback::StepSeconds;
             const bool bClub = bOrcTroll;
-            const bool bTimedMelee = (bPolearm || bClub || bOrcChief || (bDualAxes && !bDagger)) &&
+            const bool bPersonalStrike = Attack && battle::IsPersonalStrike(Attack->PersonalResult);
+            const bool bTimedMelee = (bPersonalStrike || bPolearm || bClub || bOrcChief || (bDualAxes && !bDagger)) &&
                 Attack && Attack->MeleeImpactTick != 0;
             const bool bTelegraphTiming = Attack && Attack->TargetId == Simulation.controlled && Attack->MeleeImpactTick != 0;
             const double WindupTicks = bTimedMelee || bTelegraphTiming
                 ? double(Attack->MeleeImpactTick - Attack->StartTick) : 0.0;
             const double RecoverTicks = bDualAxes && !bDagger ? DualAxeRecoveryTicks :
-                bClub ? 12.0 : bOrcChief ? 5.0 : bTimedMelee ? 7.0 : 5.0;
+                bPersonalStrike ? (Attack->PersonalResult == battle::PersonalCombatResult::HeavyStrike ? 7.0 : 4.0)
+                : bClub ? 12.0 : bOrcChief ? 5.0 : bTimedMelee ? 7.0 : 5.0;
             const double AttackDuration = WindupTicks > 0.0
                 ? WindupTicks + RecoverTicks : bKneelingShot ? KneelingShotTicks : AttackPoseTicks;
             const bool bRecentAttack = Attack && Simulation.tick - Attack->StartTick < AttackDuration;
@@ -14096,13 +14333,19 @@ bool ARegimentBattleField::PresentFrame()
                 const double TurnRate = AttackPhase > 0.f || Windup > 0.f || bParrying ? 540. : bMounted ? 210. : 360.;
                 View.Facing = AdvanceVisualFacing(View.PreviousVisualFacing, DesiredFacing, FrameSeconds, TurnRate);
             }
-            const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running ? View.HitWeight(Simulation.tick) : 0.0;
+            const double Recoil = View.HitWeight(Simulation.tick);
+            const double Stagger = Unit.personal_combat.stagger_until > Simulation.tick
+                ? .82 * FMath::Clamp(double(Unit.personal_combat.stagger_until - Simulation.tick) / 5., 0., 1.) : 0.;
+            const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running ? FMath::Max(Recoil, Stagger) : 0.;
+            const auto& Gesture = Session->OfficerGesture;
+            const double GestureAge = bControlled && Gesture ? double(Simulation.tick - Gesture->Key) : 8.;
+            const double GestureWeight = 1. - FMath::SmoothStep(0., 6., GestureAge);
             const auto* Finishing = Preparing ? nullptr : Session->MagicPulses.FindByPredicate([&](const FRegimentMagicPulse& Pulse)
             {
                 return Pulse.Caster == Unit.id && Session->MagicPulseAge(Pulse, Session->PostBattleTicks) < 0.;
             });
             const bool bCastGesture = Preparing || Finishing;
-            const bool bPoseIsMoving = bCastGesture || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
+            const bool bPoseIsMoving = bCastGesture || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
                 Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease || bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0);
             const bool bAnimateIdle = bStanding && !bPoseIsMoving && HitWeight == 0. && !bRecentAttack;
@@ -14129,7 +14372,8 @@ bool ARegimentBattleField::PresentFrame()
                 FMath::DegreesToRadians(View.Facing) - Rig->GetMeshForwardYaw());
             if (HitWeight > 0.0)
             {
-                FigureRotation = FQuat(View.Hit->LeanAxis, FMath::DegreesToRadians(15.0 * HitWeight)) * FigureRotation;
+                const FVector Axis = View.Hit ? View.Hit->LeanAxis : FRotator(0., View.Facing - 90., 0.).Vector();
+                FigureRotation = FQuat(Axis, FMath::DegreesToRadians(15.0 * HitWeight)) * FigureRotation;
                 if (Session->MeleeSmoke && Session->MeleeSmoke->ReactionId == Id)
                 {
                     ++Session->MeleeSmoke->Reactions;
@@ -14186,6 +14430,12 @@ bool ARegimentBattleField::PresentFrame()
                     if (Pose.bElfTimeSorceress)
                         Pose.CastWeight *= 1. - FMath::SmoothStep(.67, 1., Progress);
                     Pose.bCastingWithStaff = bRiggedWeapon && RegimentFantasyMageFigure(Dress);
+                }
+                if (GestureWeight > 0. && !bParrying && !bCastGesture)
+                {
+                    Pose.CastingHand = Gesture->Value == battle::PersonalCombatResult::Shove
+                        ? FVector(57., -24., 111.) : FVector(12., -42., 151.);
+                    Pose.CastWeight = GestureWeight;
                 }
                 Pose.IdleSway = Idle.Sway;
                 Pose.IdleBreath = Idle.Breath;

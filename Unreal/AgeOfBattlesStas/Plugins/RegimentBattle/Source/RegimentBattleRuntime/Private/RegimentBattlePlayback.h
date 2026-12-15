@@ -43,6 +43,7 @@ public:
     ERegimentBattleSpeed GetSpeed() const { return Speed; }
     void SetSpeed(ERegimentBattleSpeed InSpeed) { Speed = InSpeed; }
     void ResetClock() { Accumulator = 0.0; }
+    void TrimBacklogForFocus() { Accumulator = FMath::Min(Accumulator, .5 * StepSeconds); }
 
 private:
     double Accumulator = 0.0;
