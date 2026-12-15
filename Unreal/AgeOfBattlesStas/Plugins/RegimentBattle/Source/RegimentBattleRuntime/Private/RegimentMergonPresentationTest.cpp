@@ -99,6 +99,11 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         Show(TimeCup);
         TestTrue(TEXT("The relic clearing has a plinth at the actual objective"),
             Covers(MeshFootprints(*Owner, TEXT("FarmPlinth")), 68., -40.));
+        TestTrue(TEXT("The relic's chalice bowl rises above the plinth at that objective"),
+            MeshFootprints(*Owner, TEXT("Cone")).ContainsByPredicate([](const FBox& B)
+            {
+                return B.IsInsideOrOnXY(FVector(6800., -4000., 0.)) && B.Min.Z >= 100. && B.GetSize().X > 100.;
+            }));
         Show(MageCouncil);
         TestTrue(TEXT("The cut-off outpost has a visible line-side refuge"),
             MeshFootprints(*Owner, TEXT("Farmhouse")).ContainsByPredicate([](const FBox& B)
@@ -154,6 +159,67 @@ bool FRegimentMergonCommanderTest::RunTest(const FString&)
             return Node.team == Fixture.Team && Node.level != battle::command::Level::Army &&
                 RegimentCommanderProfiles::Describe(Created.value, Node.commander, Preset.Era.Id).Name == Fixture.Name;
         }));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMergonDeploymentPlanTest, "RegimentBattle.Mergon.DeploymentPlan", Flags)
+
+bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
+{
+    const auto LoadPlan = [&](FGuid Id, FMissionPreset& Preset)
+    {
+        FText Error;
+        if (!TestTrue(TEXT("The built-in mission loads"), RegimentMissionPresets::LoadBuiltIn(Id, Preset)))
+            return TOptional<FMissionAuthoringPreview>{};
+        const auto Preview = BuildMissionAuthoringPreview(Preset, Error);
+        TestTrue(Preset.Name + TEXT(" has a tactical deployment plan"), Preview && Preview->bTactical);
+        return Preview;
+    };
+    const auto HasSlot = [](const FMissionAuthoringPreview& Plan, int32 Team, int32 Slot)
+    {
+        return Plan.Spawns.ContainsByPredicate([&](const FMissionAuthoringSpawn& Spawn)
+        {
+            return Spawn.Slot == MissionRosterIndex(Team, Slot);
+        });
+    };
+
+    FMissionPreset Fortress;
+    if (const auto Preview = LoadPlan(GoldenLion, Fortress))
+    {
+        const auto ShowsAt = [&](battle::TerrainFeature Feature, float X, float Y)
+        {
+            return Preview->Terrain.ContainsByPredicate([&](const battle::Obstacle& Area)
+            {
+                return Area.feature == Feature && X >= Area.min_x && X <= Area.max_x &&
+                    Y >= Area.min_y && Y <= Area.max_y;
+            });
+        };
+        TestTrue(TEXT("The plan shows the road through the gate and from it into the courtyard"),
+            ShowsAt(battle::TerrainFeature::Road, 27.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 120.f, 0.f));
+        TestTrue(TEXT("The plan shows the fortified lips and the far wall around an open gateway"),
+            ShowsAt(battle::TerrainFeature::Barrier, 27.f, -24.f) && ShowsAt(battle::TerrainFeature::Barrier, 27.f, 24.f) &&
+            ShowsAt(battle::TerrainFeature::Barrier, 201.f, 0.f) && !ShowsAt(battle::TerrainFeature::Barrier, 27.f, 0.f));
+    }
+
+    FMissionPreset Ford;
+    if (const auto Preview = LoadPlan(MissionLargeSoLeylId, Ford))
+    {
+        TestTrue(TEXT("Both initial Legion companies appear on the ford briefing plan"),
+            HasSlot(*Preview, 1, 0) && HasSlot(*Preview, 1, 1));
+        for (int32 Slot = 2; Slot < 6; ++Slot)
+            TestFalse(FString::Printf(TEXT("The ford briefing plan leaves future wave slot %d off the field"), Slot),
+                HasSlot(*Preview, 1, Slot));
+        Ford.Id.Invalidate();
+        Ford.HistoricalIdentity.Invalidate();
+        Ford.bReadOnlyPreset = false;
+        FText Error;
+        if (const auto Editable = BuildMissionAuthoringPreview(Ford, Error))
+            for (int32 Slot = 2; Slot < 6; ++Slot)
+                TestTrue(FString::Printf(TEXT("Generic mission authoring keeps editable reinforcement slot %d"), Slot),
+                    HasSlot(*Editable, 1, Slot));
+        else
+            AddError(Error.ToString());
     }
     return true;
 }
