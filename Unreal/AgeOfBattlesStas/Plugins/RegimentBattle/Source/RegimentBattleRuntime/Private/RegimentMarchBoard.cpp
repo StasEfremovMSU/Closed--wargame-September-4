@@ -1834,6 +1834,18 @@ bool HasNorthernWarDressing(battle::MarchTerrain Terrain)
     return Terrain == T::Lesnaya || Terrain == T::Narva || Terrain == T::Poltava;
 }
 
+bool HasNapoleonicVistas(battle::MarchTerrain Terrain)
+{
+    using T = battle::MarchTerrain;
+    switch (Terrain)
+    {
+    case T::Austerlitz: case T::Borodino: case T::Marengo: case T::Wachau: case T::Waterloo:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool HasStockVistaTerrain(battle::MarchTerrain Terrain)
 {
     using T = battle::MarchTerrain;
@@ -1846,19 +1858,7 @@ bool HasStockVistaTerrain(battle::MarchTerrain Terrain)
     case T::Okehazama: case T::Sekigahara: case T::Lesnaya: case T::Narva: case T::Poltava:
         return true;
     default:
-        return false;
-    }
-}
-
-bool HasStockHorizonWoods(battle::MarchTerrain Terrain)
-{
-    using T = battle::MarchTerrain;
-    switch (Terrain)
-    {
-    case T::Austerlitz: case T::Borodino: case T::Marengo: case T::Wachau: case T::Waterloo:
-        return true;
-    default:
-        return HasStockVistaTerrain(Terrain);
+        return HasNapoleonicVistas(Terrain);
     }
 }
 
@@ -1884,7 +1884,7 @@ bool HasStockVistaRoads(battle::MarchTerrain Terrain)
     case T::Thermopylae: case T::Okehazama: case T::Chaeronea: case T::Poltava:
         return true;
     default:
-        return false;
+        return HasNapoleonicVistas(Terrain);
     }
 }
 
@@ -1985,7 +1985,7 @@ FVector2D ScenicVillageCenter(battle::MarchTerrain Terrain, FVector2D HalfExtent
 
 template <typename FSurfaceHeight>
 void MakeScenicVillage(FSurroundingLandscape& Landscape, battle::MarchTerrain Terrain, FVector2D HalfExtent,
-    FSurfaceHeight HeightAt)
+    FSurfaceHeight HeightAt, bool bRidgeRoad = false)
 {
     using B = EBoardColor;
     auto& Batches = Landscape.Village;
@@ -2167,11 +2167,12 @@ void MakeScenicVillage(FSurroundingLandscape& Landscape, battle::MarchTerrain Te
     const FVector2D ChurchLane[] = {{-500,-2080}, {-335,-1340}, {-360,-830}, {-380,-187}};
     const FVector2D WachauLane[] = {{0,-2710}, {-180,-1800}, {-335,-1340}, {-360,-830}, {-375,0}};
     Lane(MainLane, 207.0);
-    Lane(bWachau ? MakeArrayView(WachauLane) : MakeArrayView(ChurchLane), 148.0);
+    if (!bRidgeRoad)
+        Lane(bWachau ? MakeArrayView(WachauLane) : MakeArrayView(ChurchLane), 148.0);
     auto& Road = Landscape.VillageRoads;
     Road = BuildRegimentScenicTrackMesh(nullptr, Tracks);
     auto* Normals = Road.Attributes()->PrimaryNormals();
-    const int32 MainVertexCount = Road.VertexCount() * Tracks[0].Stations.Num() /
+    const int32 MainVertexCount = bRidgeRoad ? Road.VertexCount() : Road.VertexCount() * Tracks[0].Stations.Num() /
         (Tracks[0].Stations.Num() + Tracks[1].Stations.Num());
     for (const int32 Id : Road.VertexIndicesItr())
     {
@@ -2348,7 +2349,8 @@ std::vector<battle::Obstacle> VistaRoadAreas(battle::MarchTerrain Terrain, battl
         // Extend the visible approach only. The original gameplay road remains unchanged.
         if ((Terrain == T::Okehazama && Area.min_x <= -.95 * Field.HalfWidth()) ||
             (Terrain == T::Chaeronea && Area.min_x <= -.89 * Field.HalfWidth()) ||
-            (Terrain == T::Poltava && Area.min_x <= -.82 * Field.HalfWidth() && Area.max_x < 0.f))
+            (Terrain == T::Poltava && Area.min_x <= -.82 * Field.HalfWidth() && Area.max_x < 0.f) ||
+            (Terrain == T::Borodino && Area.min_x <= -.87 * Field.HalfWidth()))
             Area.min_x = -Field.HalfWidth();
         if (Terrain == T::Chaeronea && Area.max_x >= .93 * Field.HalfWidth())
             Area.max_x = Field.HalfWidth();
@@ -2356,11 +2358,29 @@ std::vector<battle::Obstacle> VistaRoadAreas(battle::MarchTerrain Terrain, battl
     return RoadAreas;
 }
 
+// Intersect a village lane's textured edge with the narrow ridge road at the village junction.
+TOptional<FVector> VistaRoadJunctionEdge(const UE::Geometry::FDynamicMesh3& Lane, double X, float Across)
+{
+    const auto* UVs = Lane.Attributes()->PrimaryUV();
+    for (const int32 Id : Lane.EdgeIndicesItr())
+    {
+        if (!Lane.IsBoundaryEdge(Id))
+            continue;
+        const auto Ends = Lane.GetEdgeV(Id);
+        if (UVs->GetElement(Ends.A).X != Across || UVs->GetElement(Ends.B).X != Across)
+            continue;
+        const FVector A = Lane.GetVertex(Ends.A), B = Lane.GetVertex(Ends.B);
+        if (A.X != B.X && X >= FMath::Min(A.X, B.X) && X <= FMath::Max(A.X, B.X))
+            return FMath::Lerp(A, B, (X - A.X) / (B.X - A.X));
+    }
+    return {};
+}
+
 // Take the exact last row from the interior strip. This carries its ruts, width and texture
 // through the seam without having to duplicate the profile or its along-road phase.
 void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain Terrain, FVector2D Half,
-    std::span<const battle::Obstacle> Areas, TConstArrayView<double> XAxis,
-    TFunctionRef<TOptional<double>(FVector2D)> GroundAt, TArray<FBox2D, TInlineAllocator<2>>& Clearings)
+    std::span<const battle::Obstacle> Areas, TConstArrayView<double> XAxis, TConstArrayView<double> YAxis,
+    TFunctionRef<TOptional<double>(FVector2D)> GroundAt, TArray<FBox2D, TInlineAllocator<3>>& Clearings)
 {
     using namespace UE::Geometry;
     using T = battle::MarchTerrain;
@@ -2383,21 +2403,25 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
     {
         constexpr double Step = 25.;
         const auto Sample = [&](FVector2D Offset) { return GroundAt(P + Offset).Get(Z); };
-        const double Dx = (Sample({Step, 0.}) - Sample({-Step, 0.})) / (P.X == Half.X || P.X == -Half.X ? Step : 2. * Step);
-        const double Dy = (Sample({0., Step}) - Sample({0., -Step})) / (2. * Step);
+        const double Dx = (Sample({Step, 0.}) - Sample({-Step, 0.})) / (FMath::Abs(P.X) == Half.X ? Step : 2. * Step);
+        const double Dy = (Sample({0., Step}) - Sample({0., -Step})) / (FMath::Abs(P.Y) == Half.Y ? Step : 2. * Step);
         return FVector3f(FVector(-Dx, -Dy, 1.).GetSafeNormal());
     };
-    for (const double Side : {-1., 1.})
+    const auto AddExit = [&](bool bAlongX, double Side)
     {
-        const double Edge = Side * Half.X;
+        const auto Along = [&](FVector V) { return bAlongX ? V.X : V.Y; };
+        const auto Across = [&](FVector V) { return bAlongX ? V.Y : V.X; };
+        const auto PointAt = [&](double A, double B) { return bAlongX ? FVector2D(A, B) : FVector2D(B, A); };
+        const double Edge = Side * (bAlongX ? Half.X : Half.Y);
         TArray<int32, TInlineAllocator<9>> Seam;
         for (const int32 Id : Interior.VertexIndicesItr())
-            if (FMath::IsNearlyEqual(Interior.GetVertex(Id).X, Edge, .01))
+            if (FMath::IsNearlyEqual(Along(Interior.GetVertex(Id)), Edge, .01) &&
+                FMath::IsNearlyEqual(InnerUVs->GetElement(Id).Y, float(Edge / 1000.), .001f))
                 Seam.Add(Id);
         if (Seam.IsEmpty())
-            continue;
-        Seam.Sort([&](int32 A, int32 B) { return Interior.GetVertex(A).Y < Interior.GetVertex(B).Y; });
-        const double Center = Interior.GetVertex(Seam[Seam.Num() / 2]).Y;
+            return;
+        Seam.Sort([&](int32 A, int32 B) { return Across(Interior.GetVertex(A)) < Across(Interior.GetVertex(B)); });
+        const double Center = Across(Interior.GetVertex(Seam[Seam.Num() / 2]));
         TArray<double, TInlineAllocator<9>> Lifts;
         for (const int32 Id : Seam)
         {
@@ -2410,23 +2434,33 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
         for (const int32 Id : Interior.VertexIndicesItr())
         {
             const FVector V = Interior.GetVertex(Id);
-            const double Gap = Side * (Edge - V.X);
+            const double Gap = Side * (Edge - Along(V));
             if (Gap > .01 && Gap < Closest && InnerUVs->GetElement(Id).X == .5f &&
-                FMath::Abs(V.Y - Center) < 400.)
+                FMath::Abs(Across(V) - Center) < 400.)
             {
                 Closest = Gap;
-                Tangent = (Center - V.Y) / Gap;
+                Tangent = (Center - Across(V)) / Gap;
             }
         }
         const double Reach = Terrain == T::Thermopylae ? 22000. : Terrain == T::Sekigahara ? 32500. : 27500.;
         const double Bend = 1230. * FMath::Sin(int32(Terrain) * 1.47 + Side * 2.56);
+        const bool bVillageJunction = Terrain == T::Wachau && !bAlongX && Side > 0. &&
+            Landscape.VillageRoads.TriangleCount() > 0;
+        const FVector2D Village = ScenicVillageCenter(Terrain, Half);
+        const double JunctionDepth = Village.Y - Half.Y;
+        const double JunctionNear = JunctionDepth - 200., JunctionFar = JunctionDepth + 200.;
         TArray<double> Stations{0., Reach};
+        if (bVillageJunction)
+        {
+            Stations.Add(JunctionNear);
+            Stations.Add(JunctionFar);
+        }
         for (double D = 155.; D < Reach; D += 155.)
             Stations.Add(D);
         // Keep the strip segmented at the exterior grid's changes of longitudinal grade.
-        for (const double X : XAxis)
+        for (const double A : bAlongX ? XAxis : YAxis)
         {
-            const double D = Side * (X - Edge);
+            const double D = Side * (A - Edge);
             if (D > 0. && D < Reach)
                 Stations.Add(D);
         }
@@ -2434,27 +2468,49 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
 
         FBox2D Clearing(ForceInit);
         int32 Previous = INDEX_NONE;
+        double LastStation = -1.;
         for (const double D : Stations)
         {
-            if (D > 0. && Previous != INDEX_NONE && FMath::Abs(Exterior.GetVertex(Previous).X - (Edge + Side * D)) < .01)
+            if (D - LastStation < .01 || (bVillageJunction && D > JunctionNear && D < JunctionFar))
                 continue;
+            LastStation = D;
+            const bool bAtVillageLane = bVillageJunction && (D == JunctionNear || D == JunctionFar);
+            if (bVillageJunction && D == JunctionFar)
+                Previous = INDEX_NONE; // The existing transverse lane fills this junction.
             const double Width = 1. - .82 * FMath::SmoothStep(3500., Reach, D);
-            const double Shift = FMath::Clamp(Tangent, -.13, .13) * 3500. * (1. - FMath::Exp(-D / 3500.)) +
+            double Shift = FMath::Clamp(Tangent, -.13, .13) * 3500. * (1. - FMath::Exp(-D / 3500.)) +
                 Bend * FMath::SmoothStep(0., Reach, D);
+            if (bVillageJunction)
+            {
+                const double FollowLane = FMath::SmoothStep(0., JunctionNear, D) *
+                    (1. - FMath::SmoothStep(JunctionFar + 1150., JunctionFar + 5500., D));
+                Shift = FMath::Lerp(Shift, Village.X - 375. - Center, FollowLane);
+            }
             struct FRoadVertex
             {
                 FVector2D Point;
                 double Ground;
+                double Height;
             };
             TArray<FRoadVertex, TInlineAllocator<9>> Row;
-            for (const int32 Id : Seam)
+            for (int32 I = 0; I < Seam.Num(); ++I)
             {
-                const FVector V = Interior.GetVertex(Id);
-                const FVector2D P(Edge + Side * D, Center + (V.Y - Center) * Width + Shift);
+                const FVector V = Interior.GetVertex(Seam[I]);
+                FVector2D P = PointAt(Edge + Side * D, Center + (Across(V) - Center) * Width + Shift);
+                TOptional<FVector> Contact;
+                if (bAtVillageLane)
+                {
+                    Contact = VistaRoadJunctionEdge(Landscape.VillageRoads, P.X, D == JunctionNear ? 0.f : 1.f);
+                    if (Contact)
+                        P.Y = Contact->Y;
+                }
                 const auto Ground = GroundAt(P);
                 if (!Ground)
                     break;
-                Row.Add({P, *Ground});
+                const double LiftBlend = bVillageJunction
+                    ? 1. - FMath::SmoothStep(250., 800., FMath::Abs(D - JunctionDepth)) : 0.;
+                const double Height = Contact ? Contact->Z : *Ground + FMath::Lerp(Lifts[I], RegimentScenicRoadLiftCm, LiftBlend);
+                Row.Add({P, *Ground, Height});
             }
             if (Row.Num() != Seam.Num())
                 break;
@@ -2465,15 +2521,15 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
                 const auto& V = Row[I];
                 const auto UV = InnerUVs->GetElement(Seam[I]);
                 Normals->AppendElement(NormalAt(V.Point, V.Ground));
-                UVs->AppendElement({UV.X, float(V.Point.X / 1000.)});
-                Exterior.AppendVertex(FVector(V.Point, V.Ground + Lifts[I]));
+                UVs->AppendElement({UV.X, float((bAlongX ? V.Point.X : V.Point.Y) / 1000.)});
+                Exterior.AppendVertex(FVector(V.Point, V.Height));
                 Clearing += V.Point;
             }
             if (Previous != INDEX_NONE)
             {
                 const auto Face = [&](int32 A, int32 B, int32 C)
                 {
-                    if (Side > 0.)
+                    if ((Side > 0.) == bAlongX)
                         Swap(B, C);
                     const int32 Id = Exterior.AppendTriangle(A, B, C);
                     Exterior.Attributes()->GetMaterialID()->SetValue(Id, 0);
@@ -2489,7 +2545,7 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
             Previous = First;
         }
         if (!Clearing.bIsValid)
-            continue;
+            return;
         Clearings.Add(Clearing.ExpandBy(1150.));
 
         // At the seam the original analytic height can differ slightly from the rendered triangles.
@@ -2497,10 +2553,10 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
         for (const int32 Id : Interior.VertexIndicesItr())
         {
             FVector V = Interior.GetVertex(Id);
-            const double Depth = Side * (Edge - V.X);
-            if (Depth < -.01 || Depth > 950. || FMath::Abs(V.Y - Center) > 800.)
+            const double Depth = Side * (Edge - Along(V));
+            if (Depth < -.01 || Depth > 950. || FMath::Abs(Across(V) - Center) > 800.)
                 continue;
-            const FVector2D AtEdge(Edge, V.Y);
+            const FVector2D AtEdge = PointAt(Edge, Across(V));
             if (const auto Ground = GroundAt(AtEdge))
             {
                 const double Blend = 1. - FMath::SmoothStep(0., 950., Depth);
@@ -2510,6 +2566,12 @@ void AddStockVistaRoads(FSurroundingLandscape& Landscape, battle::MarchTerrain T
                 InnerNormals->SetElement(Id, Normal.GetSafeNormal());
             }
         }
+    };
+    for (const double Side : {-1., 1.})
+    {
+        AddExit(true, Side);
+        if (Terrain == T::Wachau)
+            AddExit(false, Side);
     }
 }
 
@@ -3045,13 +3107,22 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         return Result;
     }
     const bool bStockVistas = bFieldScenery && bStockVistaGround;
-    TArray<FBox2D, TInlineAllocator<2>> VistaRoadClearings;
+    const bool bNapoleonicVistas = bStockVistas && HasNapoleonicVistas(Terrain);
+    const bool bVillage = Terrain == T::Borodino || Terrain == T::Wachau;
+    const FVector2D VillageCenter = ScenicVillageCenter(Terrain, HalfExtent);
+    if (bVillage)
+        MakeScenicVillage(Result, Terrain, HalfExtent, RenderedHeight, bNapoleonicVistas && Terrain == T::Wachau);
+    TArray<FBox2D, TInlineAllocator<3>> VistaRoadClearings;
     if (bStockVistas && HasStockVistaRoads(Terrain))
-        AddStockVistaRoads(Result, Terrain, HalfExtent, Areas, XAxis, [&](FVector2D Point) -> TOptional<double>
+        AddStockVistaRoads(Result, Terrain, HalfExtent, Areas, XAxis, YAxis, [&](FVector2D Point) -> TOptional<double>
         {
             return AvoidWater(Point) ? TOptional<double>{} : SampleExteriorHeight(Point);
         }, VistaRoadClearings);
 
+    const auto InVistaRoadClearing = [&](FVector2D Point)
+    {
+        return VistaRoadClearings.ContainsByPredicate([&](const FBox2D& Road) { return Road.IsInside(Point); });
+    };
     const auto MoveToVerge = [&](FVector2D Point)
     {
         for (const auto& Road : VistaRoadClearings)
@@ -3142,8 +3213,6 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             return SampleExteriorHeight(Point);
         });
     };
-    const bool bVillage = Terrain == T::Borodino || Terrain == T::Wachau;
-    const FVector2D VillageCenter = ScenicVillageCenter(Terrain, HalfExtent);
     if (bFieldScenery)
     {
         const bool bSaltFlat = RingSite == ERegimentRingMapScenery::SaltPillars;
@@ -3166,7 +3235,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
         Roads.Append(VistaRoadClearings);
         if (!bSaltFlat)
             AddHorizonForest(Result.Groves, Terrain, HalfExtent, Roads, ForestHeight);
-        if (RingSite == ERegimentRingMapScenery::None && bUnpaintedBattlefield && HasStockHorizonWoods(Terrain))
+        if (RingSite == ERegimentRingMapScenery::None && bUnpaintedBattlefield && HasStockVistaTerrain(Terrain))
         {
             auto Clearings = Roads;
             for (const auto& Area : PatayRoadAreas)
@@ -3208,9 +3277,6 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
     }
     else
         Result.Landmarks = MakeExteriorLandmark(Terrain, HalfExtent, RenderedHeight);
-    if (bVillage)
-        MakeScenicVillage(Result, Terrain, HalfExtent, RenderedHeight);
-
     if (bPalaepaphos)
     {
         AddPalaepaphosArchitecture(Result.Village, BuildPalaepaphosExteriorSettlement(HalfExtent, RenderedHeight));
@@ -3316,7 +3382,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             if (bVillage && FMath::Abs(VillageOffset.X) < 4550.0 && FMath::Abs(VillageOffset.Y) < 2450.0)
                 continue;
             if (Distance < 2200.0 || AvoidWater(Candidate) || (bSnow && CellColor(Candidate) == EBoardColor::Ice) ||
-                (bSurveyLake && Candidate.Y > HalfExtent.Y * .18))
+                (bSurveyLake && Candidate.Y > HalfExtent.Y * .18) || (bNapoleonicVistas && InVistaRoadClearing(Candidate)))
                 continue;
             const FVector2D Point = MoveToVerge(Candidate);
             if (Terrain == T::Poltava && Point != Candidate &&
@@ -3381,6 +3447,7 @@ FSurroundingLandscape MakeSurroundingLandscape(battle::MarchTerrain Terrain, FVe
             (battle::MarchHasWaterCrossings(Terrain) && FMath::Abs(Point.Y) >= HalfExtent.Y &&
                 FMath::Abs(Point.X) < ChannelHalfWidth + 850.) ||
             (bVillage && FMath::Abs(VillageOffset.X) < 5400. && FMath::Abs(VillageOffset.Y) < 3550.) ||
+            (bNapoleonicVistas && InVistaRoadClearing(Point)) ||
             EdgeCorridors.ContainsByPredicate([&](const FBox2D& Corridor) { return Corridor.IsInside(Point); }) ||
             LandmarkPivots.ContainsByPredicate([&](FVector2D Pivot) { return (Point - Pivot).SizeSquared() < FMath::Square(2200.); }))
             return {};
@@ -3759,7 +3826,9 @@ struct FRegimentDaylight
         const auto& SkyProfile = SkyProfileFor(Terrain);
         const FRotator LightingAngle(SkyProfile.SunPitch, OriginalSunRotation.Yaw + SkyProfile.SunYawOffset, 0.f);
         const bool bPalaepaphos = Terrain == battle::MarchTerrain::Palaepaphos;
-        const bool bVistaDry = bDry || Terrain == battle::MarchTerrain::Poltava;
+        const bool bVistaDry = bDry || Terrain == battle::MarchTerrain::Poltava ||
+            Terrain == battle::MarchTerrain::Marengo;
+        const bool bVistaCold = bCold || Terrain == battle::MarchTerrain::Austerlitz;
         if (bPalaepaphos && !CyprusFill.IsValid())
         {
             if (AActor* Owner = BoardOwner.Get())
@@ -3838,11 +3907,11 @@ struct FRegimentDaylight
                 Component->SetFogHeightFalloff(bValleyMist ? .125f : .095f);
                 Component->SetFogInscatteringColor(bPalaepaphos ? FLinearColor(.39f, .44f, .48f) :
                     bValleyMist ? FLinearColor(.33f, .42f, .46f) :
-                    bCold ? FLinearColor(.37f, .43f, .50f) :
+                    bVistaCold ? FLinearColor(.37f, .43f, .50f) :
                     bVistaDry ? FLinearColor(.42f, .37f, .31f) : FLinearColor(.36f, .42f, .46f));
                 Component->SetStartDistance(float(FMath::Clamp(HalfSize * (bValleyMist ? .79 : .90), 23000., 44000.)));
                 Component->SetFogMaxOpacity(bValleyMist ? .54f : bVistaDry ? .43f : .49f);
-                Component->SetFogDensity(bValleyMist ? .030f : bCold ? .024f : bVistaDry ? .020f : .025f);
+                Component->SetFogDensity(bValleyMist ? .030f : bVistaCold ? .024f : bVistaDry ? .020f : .025f);
             }
             else
             {
@@ -5201,7 +5270,8 @@ struct FRegimentMarchBoard::FScene
             Root->SetWorldLocationAndRotation(BoardOrigin, FRotator::ZeroRotator);
             Root->SetWorldScale3D(FVector::OneVector);
             const bool bNorthernDressing = bStockVistas && HasNorthernWarDressing(Choice);
-            if (!bNorthernDressing)
+            const bool bNapoleonicDressing = bStockVistas && HasNapoleonicVistas(Choice);
+            if (!bNorthernDressing && !bNapoleonicDressing)
                 AddFieldScenery(*Root, Terrain, Scenery);
             const auto PlacePaintedTerrain = [&](const UE::Geometry::FDynamicMesh3* Ground)
             {
@@ -5263,7 +5333,7 @@ struct FRegimentMarchBoard::FScene
                 if (bStockMap && GrassMesh.Get() && RingSite != S::SaltPillars)
                 {
                     const bool bExtendedApproach = bStockVistas &&
-                        (Choice == T::Okehazama || Choice == T::Chaeronea || Choice == T::Poltava);
+                        (Choice == T::Okehazama || Choice == T::Chaeronea || Choice == T::Poltava || Choice == T::Borodino);
                     auto MeadowOverrides = bExtendedApproach ? VistaRoadAreas(Choice, Field, Areas) :
                         PaintedTerrain.IsEmpty() ? std::vector<battle::Obstacle>{} : Areas;
                     for (const auto& Area : PaintedTerrain)
@@ -5298,19 +5368,40 @@ struct FRegimentMarchBoard::FScene
                 auto Mesh = BuildRegimentGroundMesh(Hill ? &*Hill : nullptr, HalfExtent.X, HalfExtent.Y, Areas,
                     Choice == T::Thermopylae,
                     Choice == T::Narva || Choice == T::Poltava || Choice == T::Nordlingen, Choice == T::Palaepaphos);
-                if (bNorthernDressing)
+                if (bNorthernDressing || bNapoleonicDressing)
                 {
                     using namespace UE::Geometry;
                     const FDynamicMeshAABBTree3 Ground(&Mesh, true);
                     const double RayZ = Mesh.GetBounds().Max.Z + 100.;
-                    Scenery.DressNorthernField(Choice, HalfExtent, Areas, [&](const FVector2D& P)
+                    const auto GroundAt = [&](FVector2D P) -> TOptional<double>
                     {
                         double Time = 0.;
                         int32 Triangle = INDEX_NONE;
-                        if (Ground.FindNearestHitTriangle(FRay3d({P.X, P.Y, RayZ}, -FVector::UpVector), Time, Triangle))
-                            return RayZ - Time;
-                        return Hill ? Cm * battle::HillHeight(*Hill, {float(P.X / Cm), float(P.Y / Cm), 0.f}) : 0.;
-                    }, Survey.bSurveyRiver);
+                        if (!Ground.FindNearestHitTriangle(FRay3d({P.X, P.Y, RayZ}, -FVector::UpVector), Time, Triangle))
+                            return {};
+                        if (bNapoleonicDressing)
+                        {
+                            using G = ERegimentGroundMaterial;
+                            const auto Material = G(Mesh.Attributes()->GetMaterialID()->GetValue(Triangle));
+                            if (Material == G::Water || Material == G::Ford || Material == G::Marsh)
+                                return {};
+                        }
+                        return RayZ - Time;
+                    };
+                    if (bNorthernDressing)
+                        Scenery.DressNorthernField(Choice, HalfExtent, Areas, [&](const FVector2D& P)
+                        {
+                            if (const auto GroundZ = GroundAt(P))
+                                return *GroundZ;
+                            return Hill ? Cm * battle::HillHeight(*Hill, {float(P.X / Cm), float(P.Y / Cm), 0.f}) : 0.;
+                        }, Survey.bSurveyRiver);
+                    else
+                    {
+                        const auto AccentAreas = Choice == T::Borodino ? VistaRoadAreas(Choice, Field, Areas)
+                            : std::vector<battle::Obstacle>{};
+                        Scenery.DressNapoleonicField(Choice, HalfExtent, AccentAreas.empty() ? Areas : AccentAreas,
+                            GroundAt, [&](FVector2D P, double Margin) { return RegimentNearScenicTrack(P, Tracks, Margin); });
+                    }
                     AddFieldScenery(*Root, Terrain, Scenery);
                 }
                 PlacePaintedTerrain(&Mesh);
@@ -7615,7 +7706,11 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
     {
         T Terrain;
         battle::MarchField Field;
-        double West, East; // Authored centre of each through-road exit. Zero denotes no exit here.
+        // Authored cross-coordinate of each exit, as a fraction of that side's half length.
+        // Zero denotes no road on that side.
+        double West, East;
+        double South = 0., North = 0.;
+        bool bSurveyRiver = false;
     };
     constexpr FSite Sites[] = {
         {T::Breitenfeld, {790, 510}, .50, .50},
@@ -7626,6 +7721,11 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
         {T::Okehazama, {735, 480}, .148, 0.},
         {T::Chaeronea, {560, 380}, .46, .46},
         {T::Poltava, {765, 495}, -.077, 0.},
+        {T::Austerlitz, {790, 510}, .330, .479, 0., 0., true},
+        {T::Borodino, {820, 535}, .280, 0., 0., 0., true},
+        {T::Marengo, {790, 510}, -.020, -.020},
+        {T::Waterloo, {790, 535}, -.0445, -.0445},
+        {T::Wachau, {820, 535}, 0., .076, -.385, -.330},
     };
     for (const auto& Site : Sites)
     {
@@ -7638,19 +7738,22 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
         const auto MakeLayout = [&](bool bStock, S RingSite = S::None, bool bUnpainted = true)
         {
             return MakeSurroundingLandscape(Site.Terrain, Half, &Core, Areas,
-                true, false, Site.Terrain == T::Chaeronea, bStock, RingSite, bUnpainted);
+                true, false, Site.bSurveyRiver || Site.Terrain == T::Chaeronea, true, RingSite, bUnpainted, bStock);
         };
         const auto Layout = MakeLayout(true);
         const auto& Road = Layout.ExteriorRoads;
         if (!TestTrue(Name + TEXT(" has an exterior lane"), Road.TriangleCount() > 0))
             continue;
 
-        int32 Exits[2] = {};
-        double Reach[2] = {};
+        const double Centers[] = {Site.West, Site.East, Site.South, Site.North};
+        const auto AlongY = [&](FVector V) { return FMath::Abs(V.Y) >= Half.Y - .01; };
+        int32 Exits[4] = {};
+        double Reach[4] = {};
         bool bOnlyExits = true;
         bool bSeamUV = true;
         bool bGrounded = true;
-        int32 MatchedInnerVertices = 0;
+        int32 MatchedInnerVertices = 0, MissingGround = 0, BadLift = 0, BadNormal = 0, BadWinding = 0;
+        double MinVertexLift = 2000., MaxVertexLift = -2000.;
         const auto& Interior = Layout.InteriorRoads;
         const auto* InnerUVs = Interior.Attributes()->PrimaryUV();
         const FDynamicMeshAABBTree3 Ground(&Layout.Ground, true);
@@ -7660,15 +7763,19 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
         for (const int32 Id : Road.VertexIndicesItr())
         {
             const FVector V = Road.GetVertex(Id);
-            const int32 Side = V.X < 0. ? 0 : 1;
-            const double Centre = Side == 0 ? Site.West : Site.East;
-            const double Depth = FMath::Abs(V.X) - Half.X;
-            bOnlyExits &= Centre != 0. && Depth >= -.01 && FMath::Abs(V.Y) < Half.Y;
+            const bool bAlongY = AlongY(V);
+            const double Along = bAlongY ? V.Y : V.X;
+            const double Across = bAlongY ? V.X : V.Y;
+            const double CrossLimit = bAlongY ? Half.X : Half.Y;
+            const int32 Side = (bAlongY ? 2 : 0) + (Along < 0. ? 0 : 1);
+            const double Center = Centers[Side];
+            const double Depth = FMath::Abs(Along) - (bAlongY ? Half.Y : Half.X);
+            bOnlyExits &= Center != 0. && Depth >= -.01 && FMath::Abs(Across) < CrossLimit;
             Reach[Side] = FMath::Max(Reach[Side], Depth);
             if (Depth < .01)
             {
                 ++Exits[Side];
-                bSeamUV &= FMath::Abs(V.Y - Centre * Half.Y) < 730.;
+                bSeamUV &= FMath::Abs(Across - Center * CrossLimit) < 730.;
                 for (const int32 InnerId : Interior.VertexIndicesItr())
                     if (V.Equals(Interior.GetVertex(InnerId), .05) &&
                         UVs->GetElement(Id).Equals(InnerUVs->GetElement(InnerId), .001f))
@@ -7679,15 +7786,33 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
             }
             double Time = 0.;
             int32 Triangle = INDEX_NONE;
-            const bool bHit = Ground.FindNearestHitTriangle(FRay3d({V.X, V.Y, RayZ}, -FVector::UpVector), Time, Triangle);
+            FVector Sample(V.X, V.Y, RayZ);
+            bool bHit = Ground.FindNearestHitTriangle(FRay3d(Sample, -FVector::UpVector), Time, Triangle);
+            if (!bHit && Depth < .01)
+            {
+                // A vertical ray through an open mesh boundary can miss an otherwise exact seam vertex.
+                // Sample 0.05 cm outward while the position and UV above still require an exact join.
+                Sample[bAlongY ? 1 : 0] += FMath::Sign(Along) * .05;
+                bHit = Ground.FindNearestHitTriangle(FRay3d(Sample, -FVector::UpVector), Time, Triangle);
+                if (bHit)
+                    AddInfo(Name + FString::Printf(TEXT(" verified ground just outside seam (%.2f, %.2f)"), V.X, V.Y));
+            }
             const double Lift = V.Z - (RayZ - Time);
-            bGrounded &= bHit && Lift >= 4. && Lift <= 28.;
+            MissingGround += !bHit;
+            if (bHit)
+            {
+                MinVertexLift = FMath::Min(MinVertexLift, Lift);
+                MaxVertexLift = FMath::Max(MaxVertexLift, Lift);
+                BadLift += Lift < 4. || Lift > 28.;
+            }
         }
         double MinFaceLift = 28., MaxFaceLift = 0.;
         for (const int32 Triangle : Road.TriangleIndicesItr())
         {
             const auto IDs = Road.GetTriangle(Triangle);
-            const FVector P = (Road.GetVertex(IDs.A) + Road.GetVertex(IDs.B) + Road.GetVertex(IDs.C)) / 3.;
+            const FVector A = Road.GetVertex(IDs.A), B = Road.GetVertex(IDs.B), C = Road.GetVertex(IDs.C);
+            BadWinding += FVector::CrossProduct(C - A, B - A).Z <= 0.;
+            const FVector P = (A + B + C) / 3.;
             double Time = 0.;
             int32 GroundTriangle = INDEX_NONE;
             bGrounded &= Ground.FindNearestHitTriangle(FRay3d({P.X, P.Y, RayZ}, -FVector::UpVector), Time, GroundTriangle);
@@ -7700,21 +7825,26 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
             for (int32 Corner = 0; Corner < 3; ++Corner)
             {
                 const FVector V = Road.GetVertex(IDs[Corner]);
-                if (FMath::Abs(FMath::Abs(V.X) - Half.X) < .01)
-                    bSeamUV &= FMath::IsNearlyEqual(double(UVs->GetElement(UVIds[Corner]).Y), V.X / 1000., .001);
+                const bool bAlongY = AlongY(V);
+                const double Along = bAlongY ? V.Y : V.X;
+                if (FMath::Abs(FMath::Abs(Along) - (bAlongY ? Half.Y : Half.X)) < .01)
+                    bSeamUV &= FMath::IsNearlyEqual(double(UVs->GetElement(UVIds[Corner]).Y), Along / 1000., .001);
                 const FVector3f Normal = Normals->GetElement(NormalIds[Corner]);
-                bGrounded &= Normal.Z > .40f && FMath::IsNearlyEqual(Normal.SizeSquared(), 1.f, .01f);
+                BadNormal += Normal.Z <= .40f || !FMath::IsNearlyEqual(Normal.SizeSquared(), 1.f, .01f);
             }
         }
         TestTrue(Name + TEXT(" continues only authored exits at the board edge"), bOnlyExits && bSeamUV);
         TestEqual(Name + TEXT(" joins the true interior surface with matching position and UV"),
-            MatchedInnerVertices, Exits[0] + Exits[1]);
+            MatchedInnerVertices, Exits[0] + Exits[1] + Exits[2] + Exits[3]);
         TestTrue(Name + FString::Printf(TEXT(" triangles remain above the grade (%.2f to %.2f cm)"), MinFaceLift, MaxFaceLift),
             MinFaceLift > 1. && MaxFaceLift < 36.);
-        TestTrue(Name + TEXT(" reaches 180 to 350 metres with a matching row at each exit"),
-            (Site.West == 0. ? Exits[0] == 0 : Exits[0] >= 9 && Reach[0] >= 18000. && Reach[0] <= 35000.) &&
-            (Site.East == 0. ? Exits[1] == 0 : Exits[1] >= 9 && Reach[1] >= 18000. && Reach[1] <= 35000.));
-        TestTrue(Name + TEXT(" has a low road profile and upward normals on the triangulated ground"), bGrounded);
+        for (int32 Side = 0; Side < UE_ARRAY_COUNT(Exits); ++Side)
+            TestTrue(Name + FString::Printf(TEXT(" has the expected reach and seam on side %d"), Side),
+                Centers[Side] == 0. ? Exits[Side] == 0 : Exits[Side] >= 9 && Reach[Side] >= 18000. && Reach[Side] <= 35000.);
+        TestTrue(Name + FString::Printf(
+            TEXT(" has a low road profile and upward normals (lift %.2f to %.2f, %d misses, %d lifts, %d normals, %d reversed faces)"),
+            MinVertexLift, MaxVertexLift, MissingGround, BadLift, BadNormal, BadWinding),
+            bGrounded && MissingGround == 0 && BadLift == 0 && BadNormal == 0 && BadWinding == 0);
 
         if (Site.Terrain == T::Chaeronea)
         {
@@ -7733,6 +7863,9 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
                     return Area.feature == F::Road && FMath::IsNearlyEqual(Cm * Area.min_x, -.83 * Half.X, 1.) &&
                         FMath::IsNearlyEqual(Cm * Area.max_x, -.27 * Half.X, 1.);
                 }));
+        }
+        if (Site.Terrain == T::Poltava || HasNapoleonicVistas(Site.Terrain))
+        {
             // Compare in plan view so tall tree centres and buried trunks cannot miss the road by height alone.
             FDynamicMesh3 Footprint(Road);
             for (const int32 Id : Footprint.VertexIndicesItr())
@@ -7749,12 +7882,48 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
                     DistanceSquared <= FMath::Square(400.);
             };
             for (const auto& Batch : Layout.Groves)
-                TestTrue(TEXT("Grove shapes leave the rendered west road clear"), !Batch.Instances.ContainsByPredicate(LacksClearance));
+                TestTrue(Name + TEXT(" grove shapes leave the rendered route clear"), !Batch.Instances.ContainsByPredicate(LacksClearance));
             for (const auto& Entry : Layout.Scenery.Instances)
                 if (Entry.Key == TEXT("WoodEdgeSparse") || Entry.Key == TEXT("WoodEdgeDense") || Entry.Key == TEXT("WoodEdgeOpening"))
-                    TestTrue(TEXT("Compound wood-edge meshes leave the rendered west road clear"), !Entry.Value.ContainsByPredicate(LacksClearance));
+                    TestTrue(Name + TEXT(" compound wood edges leave the rendered route clear"), !Entry.Value.ContainsByPredicate(LacksClearance));
         }
-        if (Site.Terrain == T::Chaeronea || Site.Terrain == T::Poltava)
+        if (Site.Terrain == T::Borodino)
+        {
+            TestTrue(TEXT("Borodino extends only the west approach and keeps the original east end"),
+                FMath::IsNearlyEqual(Interior.GetBounds().Min.X, -Half.X, .01) &&
+                FMath::IsNearlyEqual(Interior.GetBounds().Max.X, .73 * Half.X, 1.) &&
+                std::ranges::any_of(Areas, [&](const auto& Area)
+                {
+                    return Area.feature == F::Road && FMath::IsNearlyEqual(Cm * Area.min_x, -.88 * Half.X, 1.);
+                }));
+        }
+        if (Site.Terrain == T::Wachau)
+        {
+            const FDynamicMeshAABBTree3 VillageLane(&Layout.VillageRoads, true);
+            const FDynamicMeshAABBTree3 RidgeRoad(&Road, true);
+            const FVector2D Junction(-.33 * Half.X - 375., Half.Y + 2840.);
+            const auto RoadHeight = [&](const FDynamicMeshAABBTree3& Tree, FVector2D P) -> TOptional<double>
+            {
+                double Time = 0.;
+                int32 Triangle = INDEX_NONE;
+                if (Tree.FindNearestHitTriangle(FRay3d({P.X, P.Y, RayZ}, -FVector::UpVector), Time, Triangle))
+                    return RayZ - Time;
+                return {};
+            };
+            TestTrue(TEXT("Wachau's ridge road passes through the village lane junction without an overlapping strip"),
+                RoadHeight(RidgeRoad, Junction - FVector2D(0., 245.)).IsSet() &&
+                RoadHeight(RidgeRoad, Junction + FVector2D(0., 245.)).IsSet() &&
+                !RoadHeight(RidgeRoad, Junction).IsSet() && RoadHeight(VillageLane, Junction).IsSet() &&
+                !RoadHeight(VillageLane, Junction - FVector2D(0., 245.)).IsSet());
+            for (const double Side : {-1., 1.})
+            {
+                const auto LaneZ = RoadHeight(VillageLane, Junction + FVector2D(0., Side * 185.));
+                const auto RidgeZ = RoadHeight(RidgeRoad, Junction + FVector2D(0., Side * 215.));
+                TestTrue(TEXT("The ridge and village lanes seat on the same grade at the junction"),
+                    LaneZ && RidgeZ && FMath::Abs(*LaneZ - *RidgeZ) < 9.);
+            }
+        }
+        if (Site.Terrain == T::Chaeronea || Site.Terrain == T::Poltava || Site.Terrain == T::Wachau)
         {
             TestEqual(TEXT("Painted terrain keeps its exterior road layout"), MakeLayout(true, S::None, false).ExteriorRoads.TriangleCount(), 0);
             TestEqual(TEXT("Ring terrain keeps its exterior road layout"), MakeLayout(true, S::WatchHill).ExteriorRoads.TriangleCount(), 0);
@@ -7764,7 +7933,7 @@ bool FRegimentStockVistaRoadsTest::RunTest(const FString&)
 
     constexpr battle::MarchField Field{560, 380};
     const FVector2D Half(28000., 19000.);
-    for (const T Terrain : {T::Alesia, T::Granicus, T::Palaepaphos, T::Nordlingen, T::Lesnaya, T::Narva, T::Waterloo, T::Lutzen})
+    for (const T Terrain : {T::Alesia, T::Granicus, T::Palaepaphos, T::Nordlingen, T::Lesnaya, T::Narva, T::Jena, T::Lutzen})
     {
         const auto Areas = RegimentVisualTerrainAreas(Terrain, Field);
         const auto Layout = MakeSurroundingLandscape(Terrain, Half, nullptr, Areas, true, false, true, true);
@@ -7798,9 +7967,11 @@ bool FRegimentStockVistaOutcropsTest::RunTest(const FString&)
         {T::Crecy, {735, 480}}, {T::Grunwald, {765, 480}}, {T::Patay, {765, 480}},
         {T::Breitenfeld, {790, 510}}, {T::Nordlingen, {790, 510}}, {T::Nagashino, {735, 480}, true},
         {T::Okehazama, {735, 480}}, {T::Sekigahara, {735, 510}},
-        {T::Waterloo, {790, 535}, false, false}, {T::Lutzen, {790, 510}, false, false},
+        {T::Waterloo, {790, 535}}, {T::Lutzen, {790, 510}, false, false},
+        {T::Austerlitz, {790, 510}, true}, {T::Borodino, {820, 535}, true},
+        {T::Marengo, {790, 510}},
         {T::Lesnaya, {790, 510}, true}, {T::Narva, {790, 510}, true}, {T::Poltava, {765, 495}},
-        {T::Wachau, {820, 535}, false, false}, {T::Mikatagahara, {735, 480}, false, false},
+        {T::Wachau, {820, 535}}, {T::Jena, {790, 510}, false, false}, {T::Mikatagahara, {735, 480}, false, false},
     };
     int32 Plains = 0, Valley = 0;
     for (const auto& Site : Sites)
@@ -7857,7 +8028,17 @@ bool FRegimentStockVistaOutcropsTest::RunTest(const FString&)
                 TiltedMasses >= 2 && Added > TiltedMasses && Added <= 75);
             TestTrue(Name + TEXT(" anchors the new groups below the exterior surface, clear of routes and water"),
                 bGrounded && bClear);
-            TestEqual(Name + TEXT(" changes no cover"), Layout.Scenery.ScreenCover.size(), Painted.Scenery.ScreenCover.size());
+            if (HasNapoleonicVistas(Terrain))
+            {
+                // Road clearings may move decorative exterior groves. These never feed the playable cover list.
+                TestTrue(Name + TEXT(" adds no exterior cover on the playable field"),
+                    std::ranges::none_of(Layout.Scenery.ScreenCover, [&](const auto& Cover)
+                    {
+                        return FMath::Abs(Cm * Cover.center.x) < Half.X && FMath::Abs(Cm * Cover.center.y) < Half.Y;
+                    }));
+            }
+            else
+                TestEqual(Name + TEXT(" changes no cover"), Layout.Scenery.ScreenCover.size(), Painted.Scenery.ScreenCover.size());
         }
         if (Terrain == T::Narva)
         {
@@ -7883,9 +8064,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStockVistaHazeTest, "RegimentBattle.Pr
 bool FRegimentStockVistaHazeTest::RunTest(const FString&)
 {
     using T = battle::MarchTerrain;
-    UPackage* Package = CreatePackage(TEXT("/Game/Battle/Maps/UEDPIE_77_RegimentField"));
+    UPackage* Package = CreatePackage(TEXT("/Game/Battle/Maps/UEDPIE_154_RegimentField"));
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, TEXT("VistaHazeWorld"), Package);
-    World->StreamingLevelsPrefix = TEXT("UEDPIE_77_");
+    World->StreamingLevelsPrefix = TEXT("UEDPIE_154_");
     GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     AActor* Owner = World->SpawnActor<AActor>();
     {
@@ -7958,9 +8139,18 @@ bool FRegimentStockVistaHazeTest::RunTest(const FString&)
                     TestTrue(TEXT("Narva's winter haze retains its cool tone"),
                         Fog->FogInscatteringLuminance.B > Fog->FogInscatteringLuminance.R);
             }
-            Board.SetTerrain(T::Wachau, {820, 535});
-            TestTrue(TEXT("Switching to a later battlefield restores its original haze"),
-                FMath::IsNearlyEqual(Fog->StartDistance, 67650.f, .1f) &&
+            for (const auto& [Terrain, SiteField] : {std::pair{T::Austerlitz, Field}, std::pair{T::Marengo, Field},
+                std::pair{T::Borodino, battle::MarchField{820, 535}}, std::pair{T::Wachau, battle::MarchField{820, 535}},
+                std::pair{T::Waterloo, battle::MarchField{790, 535}}})
+            {
+                Board.SetTerrain(Terrain, SiteField);
+                TestTrue(FString(RegimentMissionPresets::TerrainKey(Terrain)) + TEXT(" applies its stock distance haze"),
+                    Fog->StartDistance >= 23000.f && Fog->StartDistance <= 44000.f &&
+                    Fog->FogDensity >= .018f && Fog->FogMaxOpacity >= .38f && !Fog->bEnableVolumetricFog);
+            }
+            Board.SetTerrain(T::Jena, Field);
+            TestTrue(TEXT("The delisted battlefield retains its original haze"),
+                FMath::IsNearlyEqual(Fog->StartDistance, 65175.f, .1f) &&
                 FMath::IsNearlyEqual(Fog->FogDensity, .006f) && FMath::IsNearlyEqual(Fog->FogMaxOpacity, .24f));
         }
     }

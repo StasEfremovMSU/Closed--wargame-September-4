@@ -44,6 +44,8 @@ struct FRegimentFieldScenery
                          [](FVector2D, double) { return false; });
     void DressNorthernField(battle::MarchTerrain Map, FVector2D Half, std::span<const battle::Obstacle> Areas,
                            FHeight Height, bool bSurveyRiver);
+    void DressNapoleonicField(battle::MarchTerrain Map, FVector2D Half, std::span<const battle::Obstacle> Areas,
+        TFunctionRef<TOptional<double>(FVector2D)> GroundAt, TFunctionRef<bool(FVector2D, double)> IsScenicTrack);
     void Horizon(battle::MarchTerrain Map, FVector2D Half, FHeight Height,
                  TFunctionRef<bool(const FVector2D&)> IsWater);
 };

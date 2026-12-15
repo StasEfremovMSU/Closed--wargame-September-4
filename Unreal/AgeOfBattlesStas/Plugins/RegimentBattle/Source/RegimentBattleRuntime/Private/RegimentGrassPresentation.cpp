@@ -135,7 +135,8 @@ TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, ba
     const bool bBorodino = Terrain == T::Borodino;
     const bool bPalaepaphos = Terrain == T::Palaepaphos;
     const auto Fort = bPalaepaphos ? battle::MarchFortressLayout(Field, Terrain) : battle::MarchFortress{};
-    const int32 Budget = bBorodino ? 5400 : MaxClumps;
+    // Sparse Borodino meadow uses its own candidate grid and keeps denser cover in the patches.
+    const int32 Budget = bBorodino ? 4400 : MaxClumps;
     const double MinimumSpacing = bBorodino ? 285.0 : MinSpacingCm;
     const double Spacing = FMath::Max(MinimumSpacing, FMath::Sqrt(4.0 * HalfWidth * HalfDepth / Budget));
     const int32 Columns = FMath::Clamp(FMath::FloorToInt(2.0 * HalfWidth / Spacing), 1, Budget);
@@ -165,7 +166,8 @@ TArray<FTransform> BuildRegimentGrassTransforms(battle::MarchTerrain Terrain, ba
                 : FMath::Lerp(bBorodino ? .27 : .49, .99, Growth);
             const double Spread = FMath::Lerp(.82, 1.12, Growth) * Random.FRandRange(.86f, 1.12f);
             const double Height = (bPalaepaphos ? FMath::Lerp(.38, .82, Growth)
-                : FMath::Lerp(bBorodino ? .67 : .74, 1.18, Growth)) * Random.FRandRange(.88f, 1.10f);
+                : bBorodino ? FMath::Lerp(.46, 1.23, Growth) : FMath::Lerp(.74, 1.18, Growth)) *
+                Random.FRandRange(.88f, 1.10f);
             const bool bCyprusCourt = bPalaepaphos && FMath::Abs(X - 100. * Fort.center.x) < 100. * Fort.half_width
                 && FMath::Abs(Y - 100. * Fort.center.y) < 100. * Fort.half_height;
             if (Random.FRand() > Chance || bCyprusCourt || !ClearOfFieldFeatures(X, Y, Areas) ||

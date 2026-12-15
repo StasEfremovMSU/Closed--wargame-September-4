@@ -726,6 +726,99 @@ void FRegimentFieldScenery::DressNorthernField(Map MapId, FVector2D Half, std::s
     }
 }
 
+void FRegimentFieldScenery::DressNapoleonicField(Map Terrain, FVector2D Half, std::span<const battle::Obstacle> Areas,
+    TFunctionRef<TOptional<double>(FVector2D)> GroundAt, TFunctionRef<bool(FVector2D, double)> IsScenicTrack)
+{
+    struct FAccent
+    {
+        const TCHAR* Mesh;
+        TConstArrayView<FVector2D> Sites;
+        FVector2D Spread;
+        double Size;
+        double Height;
+        double Radius;
+        double Burial;
+        int32 Count;
+    };
+    static const FVector2D Pratzen[] = {{.13, -.48}, {.38, -.43}, {.48, -.19}, {.27, .16}, {.49, .60}, {-.51, -.51}};
+    static const FVector2D Goldbach[] = {{-.185, -.68}, {-.075, -.39}, {-.165, -.18}, {-.064, .14},
+        {-.19, .58}, {.40, .78}, {.62, .70}, {.89, .74}};
+    static const FVector2D BorodinoToes[] = {{-.17, -.22}, {-.16, .21}, {.168, -.22}, {.169, .21}, {-.20, .52}, {.42, -.52}};
+    static const FVector2D BorodinoMeadow[] = {{-.42, .04}, {-.23, -.28}, {-.23, .155}, {.17, -.23}, {.22, .17},
+        {.48, .18}, {.51, .49}, {-.76, -.29}};
+    static const FVector2D WaterlooMargins[] = {{.08, -.18}, {.19, -.18}, {.21, -.29}, {.025, -.49}, {-.09, -.62},
+        {.39, .68}, {.42, .86}, {-.35, .29}};
+    static const FVector2D WaterlooGardens[] = {{.09, -.155}, {.205, -.15}, {.10, -.28}, {-.083, -.59}, {.12, -.64},
+        {.42, .72}, {.30, .88}};
+    static const FVector2D WachauMargins[] = {{-.68, -.82}, {-.615, -.60}, {-.50, -.92}, {-.85, .17}, {-.49, .77},
+        {-.09, .90}, {.30, -.33}, {.50, .79}};
+    static const FVector2D WachauMeadow[] = {{-.66, -.71}, {-.51, -.94}, {-.60, -.58}, {-.66, .16}, {-.18, .77},
+        {.25, -.78}, {.61, .38}, {.03, -.35}};
+    static const FVector2D MarengoWalls[] = {{-.81, .44}, {-.80, .62}, {-.70, .65}, {-.59, .54}, {-.57, .48}, {-.78, .35}};
+    static const FVector2D MarengoVines[] = {{-.83, .45}, {-.89, .52}, {-.82, .64}, {-.72, .68}, {-.62, .54},
+        {-.55, .50}, {.40, -.57}, {.73, .80}};
+    FAccent Accents[2];
+    switch (Terrain)
+    {
+    case Map::Austerlitz:
+        Accents[0] = {TEXT("Snowbank"), Pratzen, {960., 740.}, .95, .53, 295., 15., 4};
+        Accents[1] = {TEXT("Sedge"), Goldbach, {325., 975.}, 1.31, .75, 135., 6., 6};
+        break;
+    case Map::Borodino:
+        Accents[0] = {TEXT("FieldFlints"), BorodinoToes, {970., 455.}, 1.38, .52, 120., 6., 6};
+        Accents[1] = {TEXT("MeadowTuft"), BorodinoMeadow, {1560., 930.}, 1.64, .83, 130., 6., 9};
+        break;
+    case Map::Waterloo:
+        Accents[0] = {TEXT("MeadowTuft"), WaterlooMargins, {1030., 625.}, 1.48, .77, 130., 6., 9};
+        Accents[1] = {TEXT("HazelShrub"), WaterlooGardens, {695., 530.}, 1.23, .75, 140., 9., 5};
+        break;
+    case Map::Wachau:
+        Accents[0] = {TEXT("FieldFlints"), WachauMargins, {960., 575.}, 1.62, .56, 120., 6., 6};
+        Accents[1] = {TEXT("MeadowTuft"), WachauMeadow, {1230., 785.}, 1.42, .82, 130., 6., 8};
+        break;
+    case Map::Marengo:
+        Accents[0] = {TEXT("ShaleChips"), MarengoWalls, {665., 445.}, 1.35, .73, 125., 6., 7};
+        Accents[1] = {TEXT("DryThorn"), MarengoVines, {975., 390.}, 1.25, .66, 165., 8., 7};
+        break;
+    default:
+        return;
+    }
+
+    TArray<FBox2D, TInlineAllocator<32>> Reserved;
+    for (const auto& Area : Areas)
+    {
+        if (Area.feature != Feature::PloughedField)
+            Reserved.Emplace(FVector2D(100. * Area.min_x, 100. * Area.min_y), FVector2D(100. * Area.max_x, 100. * Area.max_y));
+    }
+    FRandomStream Random(56827 + int32(Terrain));
+    for (const auto& Accent : Accents)
+    {
+        const FName Mesh(Accent.Mesh);
+        for (const FVector2D Anchor : Accent.Sites)
+        {
+            const double Aspect = Random.FRandRange(-24.f, 24.f);
+            for (int32 I = 0; I < Accent.Count; ++I)
+            {
+                const double Angle = Random.FRandRange(-180.f, 180.f);
+                const FVector2D Offset = (Accent.Spread * FVector2D(FMath::Sqrt(Random.FRand()), 0.).GetRotated(Angle))
+                    .GetRotated(Aspect);
+                const FVector2D P = Half * Anchor + Offset;
+                const double Scale = Accent.Size * Random.FRandRange(.68f, 1.25f);
+                const double Clearance = FMath::Max(180., Accent.Radius * Scale + 55.);
+                if (FMath::Abs(P.X) + Clearance >= Half.X || FMath::Abs(P.Y) + Clearance >= Half.Y ||
+                    IsScenicTrack(P, Clearance) || Reserved.ContainsByPredicate([&](const FBox2D& Area)
+                    {
+                        return Area.ExpandBy(Clearance).IsInside(P);
+                    }))
+                    continue;
+                if (const auto Height = GroundAt(P))
+                    PlaceDecoration(Mesh, FVector(P, *Height - Accent.Burial * Scale), Angle,
+                        {Scale, Scale, Accent.Height * Scale});
+            }
+        }
+    }
+}
+
 void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
                                     TFunctionRef<bool(const FVector2D&)> IsWater)
 {
