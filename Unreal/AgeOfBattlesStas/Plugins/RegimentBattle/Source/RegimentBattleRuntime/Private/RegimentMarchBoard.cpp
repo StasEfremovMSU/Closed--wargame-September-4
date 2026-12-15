@@ -6889,33 +6889,37 @@ bool FRegimentBattlefieldSurroundingsTest::RunTest(const FString&)
             TestTrue(TEXT("Narva retains every playable rim sample at its original elevation"), bSeam);
             if (Field.width_m == 420)
             {
-                // Both grids retain the first exterior band. Sample its heights, since the low
-                // river mouth itself may be level for both profiles.
-                TMap<FVector2D, double> NearRim;
-                const auto DistanceToField = [&](const FVector& P)
+                // Reference heights from the original 420 x 300 m Narva exterior, in centimetres.
+                // Sample dry shoulders near both mouths at 13 m and 42 m from the rim.
+                const struct FBankSample
                 {
-                    return FMath::Max(FMath::Abs(P.X) - HalfExtent.X, FMath::Abs(P.Y) - HalfExtent.Y);
+                    FVector Position;
+                    double Tolerance;
+                } Samples[] = {
+                    {{12000., -16300., .0020331}, .0001},
+                    {{22300., -3000., .0035294}, .0001},
+                    {{12000., -19200., 2.71844}, .001},
+                    {{25200., -9000., 1.20401}, .001},
                 };
-                for (const int32 Id : Mesh.VertexIndicesItr())
-                {
-                    const FVector P = Mesh.GetVertex(Id);
-                    if (DistanceToField(P) == 1300.)
-                        NearRim.Add(FVector2D(P), P.Z);
-                }
                 const auto CheckExcluded = [&](const TCHAR* Variant, S RingSite, bool bUnpainted, bool bStock)
                 {
                     const auto Layout = MakeSurroundingLandscape(Terrain, HalfExtent, &Core, Areas,
                         true, false, true, true, RingSite, bUnpainted, bStock);
                     TestEqual(FString(Variant) + TEXT(" retains the original exterior sampling depth"),
                         Layout.Ground.TriangleCount(), 12348);
-                    bool bLegacyProfile = false;
-                    for (const int32 Id : Layout.Ground.VertexIndicesItr())
+                    using namespace UE::Geometry;
+                    const FDynamicMeshAABBTree3 Ground(&Layout.Ground, true);
+                    const double RayZ = Layout.Ground.GetBounds().Max.Z + 100.;
+                    for (const FBankSample& Sample : Samples)
                     {
-                        const FVector P = Layout.Ground.GetVertex(Id);
-                        if (const double* StockZ = NearRim.Find(FVector2D(P)))
-                            bLegacyProfile |= !FMath::IsNearlyEqual(P.Z, *StockZ, .001);
+                        const FVector P = Sample.Position;
+                        double Time = 0.;
+                        int32 Triangle = INDEX_NONE;
+                        const FString Label = FString::Printf(TEXT("%s bank height at (%.0f, %.0f) cm"), Variant, P.X, P.Y);
+                        if (TestTrue(Label + TEXT(" has ground"), Ground.FindNearestHitTriangle(
+                            FRay3d({P.X, P.Y, RayZ}, -FVector::UpVector), Time, Triangle)))
+                            TestEqual(Label, RayZ - Time, P.Z, Sample.Tolerance);
                     }
-                    TestTrue(FString(Variant) + TEXT(" retains the earlier near-rim height profile"), bLegacyProfile);
                 };
                 CheckExcluded(TEXT("Painted Narva"), S::None, false, true);
                 CheckExcluded(TEXT("Editable or custom Narva"), S::None, true, false);
