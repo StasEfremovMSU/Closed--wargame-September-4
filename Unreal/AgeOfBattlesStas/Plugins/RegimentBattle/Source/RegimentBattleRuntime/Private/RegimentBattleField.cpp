@@ -2719,6 +2719,7 @@ struct FRegimentBattleSession
     }
     std::optional<battle::command::GroupPolicy> GroupPolicy;
     TUniquePtr<FRegimentCommandCapture> CommandCapture;
+    battle::PersonalContribution StepContribution;
     // Teardown joins the worker before destroying its navigation, policy or capture.
     TUniquePtr<FRegimentStepWorker> Worker;
     FRegimentVisualClock VisualClock;
@@ -13814,6 +13815,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
         const auto Options = RegimentGroupPolicy::SimulationOptions(Session->GroupPolicy ? &*Session->GroupPolicy : nullptr);
         const bool bMeasureStep = Session->Perf && Session->Perf->IsMeasuring() && !Session->Perf->IsReady();
+        auto* Contribution = Mission && Mission->HasBattleReport() ? &Session->StepContribution : nullptr;
         if (!bPublishing)
         {
             if (Simulation.controlled)
@@ -13822,7 +13824,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             if (Worker)
             {
                 Worker->Start(Simulation, Session->PendingCommands, Options, *Session->Navigation,
-                    bMeasureStep, Session->CommandCapture.Get());
+                    bMeasureStep, Session->CommandCapture.Get(), Contribution != nullptr);
                 break;
             }
         }
@@ -13852,9 +13854,13 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         auto* Profile = bMeasureStep ? &StepProfile : nullptr;
         bool bStepped;
         if (Worker)
-            bStepped = Worker->Commit(Simulation);
+            bStepped = Worker->Commit(Simulation, Contribution);
         else if (Session->CommandCapture)
-            bStepped = Session->CommandCapture->Step(Simulation, StepCommands, Options, *Session->Navigation, Profile);
+            bStepped = Session->CommandCapture->Step(Simulation, StepCommands, Options, *Session->Navigation,
+                Profile, Contribution);
+        else if (Contribution)
+            bStepped = bool(battle::StepWithPersonalContribution(Simulation, StepCommands, Options, *Session->Navigation,
+                *Contribution, Profile));
         else
             bStepped = bool(battle::Step(Simulation, StepCommands, Options, *Session->Navigation, Profile));
         if (bMeasureStep && bStepped)
@@ -14069,7 +14075,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         {
             Mission->RecordCampaignOutcome(Simulation.outcome, Simulation.winner_team);
             Mission->ObserveBattleReport(Simulation,
-                Session->MissionProgress ? &*Session->MissionProgress : nullptr);
+                Session->MissionProgress ? &*Session->MissionProgress : nullptr, Contribution);
         }
         if (!StepCommands.empty())
         {

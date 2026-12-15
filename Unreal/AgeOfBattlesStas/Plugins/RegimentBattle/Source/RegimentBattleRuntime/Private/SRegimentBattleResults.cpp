@@ -11,6 +11,8 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScaleBox.h"
 #include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SWidgetSwitcher.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Text/STextBlock.h"
@@ -29,6 +31,9 @@ const FSlateRoundedBoxBrush Panel(FLinearColor(FColor::FromHex(TEXT("131E29"))),
     FLinearColor(FColor::FromHex(TEXT("475562"))), 1.f);
 const FSlateRoundedBoxBrush RowTint(FLinearColor(FColor::FromHex(TEXT("1E2C38"))), 4.f);
 const FSlateRoundedBoxBrush TotalTint(FLinearColor(FColor::FromHex(TEXT("2D4051"))), 4.f);
+const FSlateRoundedBoxBrush StoryPanel(FLinearColor(FColor::FromHex(TEXT("192734"))), 8.f,
+    FLinearColor(FColor::FromHex(TEXT("3E5364"))), 1.f);
+const FSlateRoundedBoxBrush DistinctionTint(FLinearColor(FColor::FromHex(TEXT("352E25"))), 5.f);
 
 TSharedRef<STextBlock> Text(const FText& Label, int32 Size = 15, const FLinearColor& Color = Ink,
     bool bBold = false, bool bWrap = false)
@@ -163,6 +168,137 @@ TSharedRef<SWidget> Statistic(const FText& Label, const FText& Value)
         + SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)[Text(Value, 24, Ink, true)]
     ];
 }
+
+FText PersonalDuration(battle::Tick Ticks)
+{
+    const uint64 Seconds = Ticks / FRegimentBattlePlayback::StepsPerSecond;
+    if (Seconds == 0)
+        return LOCTEXT("LessThanSecond", "менее 1 с");
+    if (Seconds < 60)
+        return FText::Format(LOCTEXT("ShortDuration", "{0} с"), Seconds);
+    return Duration(Seconds);
+}
+
+TSharedRef<SWidget> PersonalCard(const FRegimentPersonalCard& Card, ERegimentPersonalObjective Objective)
+{
+    const bool bNamed = !Card.Name.IsEmpty();
+    const bool bDistinction = Card.PanicSaves >= FRegimentPersonalCard::ResolutePanicSaves;
+    const FText Time = FText::Format(LOCTEXT("PlayedFor", "Под вашим управлением · {0}"), PersonalDuration(Card.PlayedTicks));
+    FText State;
+    if (Card.bAliveAtEnd)
+    {
+        if (*Card.bAliveAtEnd)
+            State = LOCTEXT("AliveAtEnd", "Жив к концу боя");
+        else if (Card.Episodes.ContainsByPredicate([](const auto& Episode) { return Episode.Kind == ERegimentPersonalMoment::Death; }))
+            State = LOCTEXT("FallenAtEnd", "Пал в бою");
+        else
+            State = LOCTEXT("OutOfBattle", "Выбыл из боя");
+    }
+    auto Identity = SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()
+        [Text(bNamed ? Card.Name : Card.Role, 23, Ink, true, true)];
+    if (bNamed)
+        Identity->AddSlot().AutoHeight().Padding(0, 3, 0, 0)[Text(Card.Role, 15, Brass, true, true)];
+    if (!Card.Regiment.IsEmpty())
+        Identity->AddSlot().AutoHeight().Padding(0, 2, 0, 0)[Text(Card.Regiment, 15, Muted, false, true)];
+    Identity->AddSlot().AutoHeight().Padding(0, 7, 0, 0)[Text(Time, 14, Muted, false, true)];
+
+    auto Standing = SNew(SVerticalBox);
+    if (bDistinction)
+        Standing->AddSlot().AutoHeight().HAlign(HAlign_Right).Padding(0, 0, 0, 5)
+        [
+            SNew(SBorder).BorderImage(&DistinctionTint).Padding(FMargin(12.f, 7.f))
+            .ToolTipText(LOCTEXT("ResoluteHelp", "Два или более зачтённых случая предотвращённой паники за бой"))
+            [Text(LOCTEXT("Resolute", "«Несокрушимый»"), 16, Brass, true)]
+        ];
+    if (!State.IsEmpty())
+        Standing->AddSlot().AutoHeight().HAlign(HAlign_Right)
+        [Text(State, 14, *Card.bAliveAtEnd ? Blue : Orange, true)];
+    auto Body = SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight()
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f).Padding(0, 0, 12, 0)[Identity]
+            + SHorizontalBox::Slot().AutoWidth()[Standing]
+        ];
+
+    auto Metrics = SNew(SWrapBox).UseAllottedSize(true);
+    int32 MetricCount = 0;
+    const auto AddMetric = [&](const FText& Label, const FText& Value)
+    {
+        ++MetricCount;
+        Metrics->AddSlot().Padding(FMargin(0.f, 0.f, 6.f, 6.f))
+        [
+            SNew(SBorder).BorderImage(&RowTint).Padding(FMargin(9.f, 5.f))
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)[Text(Label, 14, Muted)]
+                + SHorizontalBox::Slot().AutoWidth()[Text(Value, 14, Ink, true)]
+            ]
+        ];
+    };
+    const auto AddCount = [&](const FText& Label, int32 Count)
+    {
+        if (Count > 0)
+            AddMetric(Label, FText::AsNumber(Count));
+    };
+    AddCount(LOCTEXT("Defeats", "Лично повержено"), Card.EnemyDefeats);
+    AddCount(LOCTEXT("Parries", "Ударов отражено"), Card.Parries);
+    AddCount(LOCTEXT("PanicSaves", "Случаев паники предотвращено"), Card.PanicSaves);
+    AddCount(LOCTEXT("Rallies", "Восстановлений строя под вашим командованием"), Card.Rallies);
+    AddCount(LOCTEXT("Recovered", "Знамён возвращено"), Card.StandardsRecovered);
+    AddCount(LOCTEXT("Captured", "Знамён захвачено"), Card.StandardsCaptured);
+    AddCount(LOCTEXT("SuccessfulSpells", "Успешных заклинаний"), Card.SuccessfulSpells);
+    AddCount(LOCTEXT("VoiceOrders", "Голосовых приказов принято"), Card.VoiceOrders);
+    if (Card.ObjectiveTicks >= FRegimentBattlePlayback::StepsPerSecond)
+        AddMetric(Objective == ERegimentPersonalObjective::Crest ? LOCTEXT("HeldCrest", "На гребне под контролем")
+            : LOCTEXT("HeldCrossing", "Переправа без противника"), PersonalDuration(Card.ObjectiveTicks));
+    if (Card.CohortSize > 0)
+    {
+        const auto WholePercent = FNumberFormattingOptions().SetMaximumFractionalDigits(0);
+        AddMetric(LOCTEXT("Cohort", "Осталось из исходного состава"),
+            FText::Format(LOCTEXT("CohortNumbers", "{0} из {1} · {2}"), Card.CohortSurvivors, Card.CohortSize,
+                FText::AsPercent(double(Card.CohortSurvivors) / Card.CohortSize, &WholePercent)));
+    }
+    if (MetricCount > 0)
+        Body->AddSlot().AutoHeight().Padding(0, 9, 0, 0)[Metrics];
+
+    for (const auto& Episode : Card.Episodes)
+    {
+        Body->AddSlot().AutoHeight().Padding(0, 4, 0, 0)
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().AutoWidth()
+            [SNew(SBox).WidthOverride(60.f)[Text(TimelineTime(Episode.Tick), 13, Brass)]]
+            + SHorizontalBox::Slot().FillWidth(1.f)[Text(Episode.Description, 14, Ink, false, true)]
+        ];
+    }
+    return SNew(SBorder).BorderImage(&StoryPanel).Padding(FMargin(17.f, 13.f))[Body];
+}
+
+TSharedRef<SWidget> PersonalStory(const FRegimentBattleReport& Report)
+{
+    auto Scroll = SNew(SScrollBox);
+    for (const auto& Card : Report.PersonalCards)
+        Scroll->AddSlot().Padding(0, 0, 10, 8)[PersonalCard(Card, Report.PersonalObjective)];
+    return SNew(SBox).MaxDesiredHeight(420.f)[Scroll];
+}
+
+TSharedRef<SWidget> ResultsTab(const FText& Label, const TSharedRef<SWidgetSwitcher>& Pages, int32 Index)
+{
+    return SNew(SButton).HAlign(HAlign_Center).ContentPadding(FMargin(15.f, 7.f))
+        .ButtonColorAndOpacity_Lambda([Pages, Index]
+        {
+            return FSlateColor(Pages->GetActiveWidgetIndex() == Index
+                ? FLinearColor(FColor::FromHex(TEXT("755629"))) : FLinearColor(FColor::FromHex(TEXT("35485B"))));
+        })
+        .OnClicked_Lambda([Pages, Index]
+        {
+            Pages->SetActiveWidgetIndex(Index);
+            return FReply::Handled();
+        })
+        [Text(Label, 15, Ink, true)];
+}
 }
 
 TSharedRef<SWidget> MakeRegimentBattleDebrief(const FRegimentBattleReport& Report,
@@ -185,6 +321,31 @@ TSharedRef<SWidget> MakeRegimentBattleDebrief(const FRegimentBattleReport& Repor
                 [StrengthRow(Row.Name, Row.Count, &RowTint, Ink, false)];
     }
 
+    const auto General = SNew(SVerticalBox)
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 12)
+        [BattleTimeline(Report)]
+        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 10.f, 2.f)
+        [ScoreRow(LOCTEXT("Formation", "Подразделение"), Headings, &RowTint, Muted, true)]
+        + SVerticalBox::Slot().AutoHeight()
+        [SNew(SBox).MaxDesiredHeight(300.f)[Score]];
+    TSharedRef<SWidget> Content = General;
+    if (!Report.PersonalCards.IsEmpty())
+    {
+        const auto Pages = SNew(SWidgetSwitcher).WidgetIndex(0)
+            + SWidgetSwitcher::Slot()[PersonalStory(Report)]
+            + SWidgetSwitcher::Slot()[General];
+        Content = SNew(SVerticalBox)
+            + SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 10)
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
+                [ResultsTab(LOCTEXT("YourContribution", "Ваш вклад в сражение"), Pages, 0)]
+                + SHorizontalBox::Slot().AutoWidth()
+                [ResultsTab(LOCTEXT("GeneralResults", "Общие итоги"), Pages, 1)]
+            ]
+            + SVerticalBox::Slot().AutoHeight()[Pages];
+    }
+
     return SNew(SResultsOverlay).PanelWidth(940.f).OnClose(OnLeave)
     [
         SNew(SVerticalBox)
@@ -198,12 +359,8 @@ TSharedRef<SWidget> MakeRegimentBattleDebrief(const FRegimentBattleReport& Repor
             + SHorizontalBox::Slot().FillWidth(1.f)[Text(Result, 19, bDraw ? Brass : (Winner == 0 ? Blue : Orange), true)]
             + SHorizontalBox::Slot().AutoWidth()[Text(Duration(Report.ElapsedSeconds), 16, Muted)]
         ]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 12)
-        [BattleTimeline(Report)]
-        + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 10.f, 2.f)
-        [ScoreRow(LOCTEXT("Formation", "Подразделение"), Headings, &RowTint, Muted, true)]
         + SVerticalBox::Slot().AutoHeight()
-        [SNew(SBox).MaxDesiredHeight(300.f)[Score]]
+        [Content]
         + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 15, 0, 0)
         [
             SNew(SHorizontalBox)

@@ -1,4 +1,8 @@
 #include "RegimentCommandCapture.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "battle/PersonalContribution.h"
+THIRD_PARTY_INCLUDES_END
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -46,15 +50,20 @@ TUniquePtr<FRegimentCommandCapture> FRegimentCommandCapture::Configure()
 
 bool FRegimentCommandCapture::Step(battle::World& World, std::span<const battle::CommandEnvelope> Commands,
     const battle::SimulationOptions& Options, const battle::NavigationService& Navigation,
-    battle::StepProfile* Profile)
+    battle::StepProfile* Profile, battle::PersonalContribution* Contribution)
 {
+    const auto Step = [&]
+    {
+        return Contribution ? bool(battle::StepWithPersonalContribution(World, Commands, Options, Navigation,
+            *Contribution, Profile)) : bool(battle::Step(World, Commands, Options, Navigation, Profile));
+    };
     const battle::command::ScopedCommandAudit Scope(Audit, Mode);
     if (!Shadow)
-        return bool(battle::Step(World, Commands, Options, Navigation, Profile));
+        return Step();
 
     const auto Observer = Shadow->Observer();
     const battle::command::ScopedRegimentDecisionObserver RegimentScope(Observer);
-    return bool(battle::Step(World, Commands, Options, Navigation, Profile));
+    return Step();
 }
 
 void FRegimentCommandCapture::Flush(battle::Tick Tick)

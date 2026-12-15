@@ -2,6 +2,8 @@
 
 Игровой проект находится в этой папке. Исходники симуляции лежат в [BattleCore](../../BattleCore). Тестовая Windows-сборка доступна на [WargamesRealms](https://wargamesrealms.ru/ageofbattles/).
 
+Правила подсчёта личного вклада описаны в [справке об итогах боя](docs/officer-results.md).
+
 ## Сборка для Windows
 
 Понадобятся Unreal Engine 5.8, Visual Studio 2022 с компонентами C++ и CMake. Из корня репозитория соберите обе библиотеки BattleCore:

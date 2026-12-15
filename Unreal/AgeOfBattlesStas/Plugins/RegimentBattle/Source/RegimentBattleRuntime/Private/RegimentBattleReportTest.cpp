@@ -3,12 +3,65 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "RegimentBattleReport.h"
+#include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
+#include "ImageUtils.h"
+#include "Layout/Children.h"
+#include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "SRegimentBattleResults.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/SWindow.h"
+#include "Widgets/Text/STextBlock.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/MarchMission.h"
+#include "battle/Magic.h"
+#include "battle/PersonalContribution.h"
+#include "battle/Terrain.h"
 #include "battle/World.h"
 THIRD_PARTY_INCLUDES_END
+
+namespace
+{
+TSharedPtr<SWidget> FindVisibleCaption(const TSharedRef<SWidget>& Widget, const TCHAR* Caption, bool bButton)
+{
+    if (!Widget->GetVisibility().IsVisible())
+        return nullptr;
+    if (bButton && Widget->GetType() == FName(TEXT("SButton")) &&
+        FindVisibleCaption(Widget, Caption, false))
+        return Widget;
+    if (!bButton && Widget->GetType() == FName(TEXT("STextBlock")) &&
+        StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString() == Caption)
+        return Widget;
+    if (auto* Children = Widget->GetChildren())
+        for (int32 Index = 0; Index < Children->Num(); ++Index)
+            if (auto Found = FindVisibleCaption(Children->GetChildAt(Index), Caption, bButton))
+                return Found;
+    return nullptr;
+}
+
+bool CapturePersonalStory(const TSharedRef<SWidget>& Results, const FString& Path)
+{
+    auto& Slate = FSlateApplication::Get();
+    const auto Window = SNew(SWindow).ClientSize(FVector2D(1100, 720)).SizingRule(ESizingRule::FixedSize)
+        .UseOSWindowBorder(false).CreateTitleBar(false)[Results];
+    Slate.AddWindow(Window, false);
+    TArray<FColor> Pixels;
+    FIntVector Size;
+    const bool bCaptured = Slate.TakeScreenshot(Window, Pixels, Size);
+    Slate.RequestDestroyWindow(Window);
+    if (!bCaptured || Size.X < 1 || Size.Y < 1 || Pixels.Num() != Size.X * Size.Y)
+        return false;
+    for (auto& Pixel : Pixels)
+        Pixel.A = 255;
+    TArray64<uint8> Png;
+    FImageUtils::PNGCompressImageArray(Size.X, Size.Y, Pixels, Png);
+    return !Png.IsEmpty() && FFileHelper::SaveArrayToFile(Png, *Path);
+}
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBattleReportTest,
     "RegimentBattle.Results.ScoreboardAndLocalStatistics",
@@ -161,6 +214,297 @@ bool FRegimentBattleMissionMomentsTest::RunTest(const FString&)
     return TestTrue(TEXT("An uneventful battle never invents turning points"),
         SparseReport && SparseReport->Moments.Num() == 1 &&
         SparseReport->Moments[0].Kind == ERegimentBattleMomentKind::BattleEnded) && !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalStoryTest,
+    "RegimentBattle.Results.PersonalStoryIsPrimary",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersonalStoryTest::RunTest(const FString&)
+{
+    using EEvent = battle::EventKind;
+    battle::World World;
+    auto& Blue = World.regiments.emplace_back();
+    Blue.id = {1};
+    Blue.name = "Северный пехотный полк";
+    Blue.units = {{1}, {2}, {3}, {4}};
+    auto& Red = World.regiments.emplace_back();
+    Red.id = {2};
+    Red.name = "Рубежная стража";
+    Red.team = 1;
+    Red.units = {{5}, {6}, {7}};
+    World.regiments.emplace_back().id = {3};
+    World.regiments.back().name = "Арьергард";
+    for (uint64 Id = 1; Id <= 7; ++Id)
+    {
+        auto& Unit = World.units.emplace_back();
+        Unit.id = {Id};
+        Unit.regiment = {Id <= 4 ? uint64(1) : uint64(2)};
+    }
+    World.units[1].name = "Матвей Леснин";
+    World.units[0].name = "Данила Ветров";
+    World.officers = {{.id = {1}, .unit = {1}, .role = 1}, {.id = {2}, .unit = {2}, .role = 2}};
+
+    FRegimentBattleReportAccumulator Played(World);
+    FRegimentBattleReportAccumulator Unplayed(World);
+    const auto Publish = [&](const battle::PersonalContribution& Contribution)
+    {
+        Played.Observe(World, &Contribution);
+        Unplayed.Observe(World);
+    };
+    const auto AdvanceThrough = [&](battle::Tick LastTick)
+    {
+        World.events.clear();
+        while (World.tick < LastTick)
+        {
+            ++World.tick;
+            Publish({World.controlled, {}});
+        }
+    };
+    World.tick = 160;
+    World.events = {{{1}, 159, EEvent::AttackLaunched, {2}, {5}}}; // Before the player enters.
+    Publish({});
+
+    ++World.tick;
+    World.controlled = {2};
+    World.units[4].alive = false;
+    World.events = {
+        {{2}, 160, EEvent::ControlChanged, {}, {2}, {1}, 0.f, "player acquired control"},
+        {.id = {3}, .tick = 161, .kind = EEvent::Died, .source = {2}, .target = {5}, .cause = {1}},
+        {{4}, 160, EEvent::AttackLaunched, {2}, {6}, {2}, 0.f, "shot", 163},
+        {{5}, 161, EEvent::Parried, {2}, {7}, {1}},
+        {{6}, 161, EEvent::OrderChanged, {}, {}, {1}, 0.f, "rallied: hold and reform ranks"}
+    };
+    const battle::PersonalContribution First{{2}, {{1}}};
+    Publish(First);
+    Publish(First);
+    AdvanceThrough(162);
+
+    ++World.tick;
+    World.controlled = {1};
+    World.units[5].alive = World.units[6].alive = false;
+    World.units[2].regiment = {3};
+    World.events = {
+        {{7}, 162, EEvent::ControlChanged, {}, {2}, {1}, 0.f, "returning to formation"},
+        {{8}, 162, EEvent::ControlChanged, {}, {1}, {1}, 0.f, "player acquired control"},
+        {{9}, 162, EEvent::OfficerOrder, {1}, {}, {1}},
+        {{10}, 162, EEvent::CommandRejected, {1}, {}, {1}},
+        {.id = {11}, .tick = 163, .kind = EEvent::Died, .source = {2}, .target = {6}, .cause = {4}},
+        {{12}, 163, EEvent::Died, {3}, {7}, {2}}
+    };
+    Publish({{1}, {}});
+    AdvanceThrough(1959);
+
+    ++World.tick;
+    World.controlled = {2};
+    World.units[3].alive = false;
+    World.events = {
+        {{13}, 1959, EEvent::ControlChanged, {}, {1}, {1}, 0.f, "returning to formation"},
+        {{14}, 1959, EEvent::ControlChanged, {}, {2}, {1}, 0.f, "player acquired control"},
+        {{15}, 1959, EEvent::AttackLaunched, {2}, {4}, {1}, 0.f, "melee", 1960},
+        {{16}, 1960, EEvent::StandardRecovered, {2}, {}, {1}},
+        {.id = {17}, .tick = 1960, .kind = EEvent::Died, .source = {2}, .target = {4}, .regiment = {1}, .cause = {15}}
+    };
+    Publish({{2}, {}});
+    AdvanceThrough(2089);
+
+    ++World.tick;
+    World.controlled = {}; // Control was removed by the final-tick death.
+    World.units[1].alive = false;
+    World.events = {
+        {{18}, 2090, EEvent::ControlChanged, {}, {2}, {1}, 0.f, "controlled unit died"},
+        {{19}, 2090, EEvent::Died, {6}, {2}, {1}},
+    };
+    Publish(First);
+    World.outcome = battle::BattleOutcome::Victory;
+    World.winner_team = 0;
+    auto PlayedReport = Played.Finish(World);
+    const auto UnplayedReport = Unplayed.Finish(World);
+    if (!PlayedReport || !UnplayedReport)
+        return false;
+    if (!TestEqual(TEXT("Each played figure has exactly one card"), PlayedReport->PersonalCards.Num(), 2))
+        return false;
+    const auto& Commander = PlayedReport->PersonalCards[0];
+    const auto& Officer = PlayedReport->PersonalCards[1];
+    TestTrue(TEXT("Cards retain first-control order"), Commander.Unit.value == 2 && Officer.Unit.value == 1);
+    TestEqual(TEXT("Legacy role alone does not determine the current regiment commander"),
+        Commander.Role.ToString(), FString(TEXT("Командир полка")));
+    TestEqual(TEXT("The other officer has a separate role"), Officer.Role.ToString(), FString(TEXT("Офицер")));
+    TestEqual(TEXT("Repeated intervals and the final possession tick accumulate"), Commander.PlayedTicks, battle::Tick(133));
+    TestEqual(TEXT("The duration of the other figure stays separate"), Officer.PlayedTicks, battle::Tick(1797));
+    TestEqual(TEXT("Only the player-launched hostile kill counts, even after switching"), Commander.EnemyDefeats, 1);
+    TestEqual(TEXT("An AI ally killing an enemy does not credit the selected officer"), Officer.EnemyDefeats, 0);
+    TestEqual(TEXT("Parries credit the actual defender"), Commander.Parries, 1);
+    TestEqual(TEXT("A repeated observation cannot duplicate a panic save"), Commander.PanicSaves, 2);
+    TestEqual(TEXT("A rally and a panic prevention are recorded separately"), Commander.Rallies, 1);
+    TestEqual(TEXT("The second possession can contribute a recovered standard"), Commander.StandardsRecovered, 1);
+    TestEqual(TEXT("A rejected order does not count"), Officer.VoiceOrders, 1);
+    TestTrue(TEXT("The casualty on the final tick is visible and receives an episode"),
+        Commander.bAliveAtEnd == TOptional<bool>(false) && Commander.Episodes.Last().Kind == ERegimentPersonalMoment::Death);
+    TestEqual(TEXT("Transferred survivors still belong to their original cohort"), Commander.CohortSurvivors, 2);
+    TestEqual(TEXT("The original cohort remains the denominator"), Commander.CohortSize, 4);
+    TestEqual(TEXT("Personal episodes are bounded"), Commander.Episodes.Num(), 3);
+
+    PlayedReport->Mission = FText::FromString(TEXT("Последний рубеж"));
+    PlayedReport->SideNames[0] = FText::FromString(TEXT("Северные полки"));
+    PlayedReport->SideNames[1] = FText::FromString(TEXT("Рубежная стража"));
+    const auto Passive = MakeRegimentBattleDebrief(*UnplayedReport, {}, {});
+    TestTrue(TEXT("Battles without possession open on the original scoreboard"),
+        FindVisibleCaption(Passive, TEXT("Подразделение"), false).IsValid());
+    TestFalse(TEXT("Battles without possession do not show personal navigation"),
+        FindVisibleCaption(Passive, TEXT("Ваш вклад в сражение"), true).IsValid());
+
+    const auto Results = MakeRegimentBattleDebrief(*PlayedReport, {}, {});
+    PlayedReport.Reset();
+    FString ScreenshotPath;
+    if (FParse::Value(FCommandLine::Get(), TEXT("RegimentStoryScreenshot="), ScreenshotPath))
+        TestTrue(TEXT("The real personal results window is captured"), CapturePersonalStory(Results, ScreenshotPath));
+    TestTrue(TEXT("A battle with possession opens the personal story"),
+        FindVisibleCaption(Results, TEXT("Ваш вклад в сражение"), true).IsValid());
+    TestFalse(TEXT("The scoreboard is hidden on the initial personal tab"),
+        FindVisibleCaption(Results, TEXT("Подразделение"), false).IsValid());
+    TestTrue(TEXT("Two credited panic saves earn the battle distinction"),
+        FindVisibleCaption(Results, TEXT("«Несокрушимый»"), false).IsValid());
+    TestTrue(TEXT("The confirmed fatal casualty appears on the card"),
+        FindVisibleCaption(Results, TEXT("Пал в бою"), false).IsValid());
+    const auto General = FindVisibleCaption(Results, TEXT("Общие итоги"), true);
+    if (TestTrue(TEXT("General results remain available after possession"), General.IsValid()))
+    {
+        StaticCastSharedPtr<SButton>(General)->SimulateClick();
+        TestTrue(TEXT("General results show the original scoreboard"),
+            FindVisibleCaption(Results, TEXT("Подразделение"), false).IsValid());
+        const auto Personal = FindVisibleCaption(Results, TEXT("Ваш вклад в сражение"), true);
+        if (TestTrue(TEXT("The personal page is still available"), Personal.IsValid()))
+        {
+            StaticCastSharedPtr<SButton>(Personal)->SimulateClick();
+            TestFalse(TEXT("Returning to the personal page hides the scoreboard"),
+                FindVisibleCaption(Results, TEXT("Подразделение"), false).IsValid());
+        }
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalObjectiveTest,
+    "RegimentBattle.Results.PersonalObjectiveRequiresPresence",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersonalObjectiveTest::RunTest(const FString&)
+{
+    const auto Terrain = battle::MarchTerrain::StirlingBridge;
+    const auto Crossings = battle::MarchCrossingsFor(Terrain);
+    if (!TestFalse(TEXT("The crossing map has a playable bridge"), Crossings.empty()))
+        return false;
+    const auto Cross = Crossings.front();
+    const float Bank = battle::MarchCrossingBankX(Terrain);
+    battle::World World;
+    World.units.resize(2);
+    auto& Actor = World.units[0];
+    auto& Opponent = World.units[1];
+    Actor.id = World.controlled = {1};
+    Opponent.id = {2};
+    Opponent.independent_team = 1;
+    const battle::PersonalContribution Contribution{{1}, {}};
+    FRegimentBattleReportAccumulator Bridge(World, {ERegimentPersonalObjective::Crossing, Bank, Cross.y, Cross.half_width});
+    for (World.tick = 1; World.tick <= 129; ++World.tick)
+    {
+        Actor.pose.position = {World.tick <= 40 || (World.tick >= 102 && World.tick < 110) ? Bank + 1.f : 0.f,
+            Cross.y, 0.f};
+        Opponent.pose.position = {World.tick <= 61 ? 0.f : -Bank - 1.f, Cross.y, 0.f};
+        Bridge.Observe(World, &Contribution);
+    }
+    World.outcome = battle::BattleOutcome::Draw;
+    const auto BridgeReport = Bridge.Finish(World);
+    if (!BridgeReport || !TestEqual(TEXT("One figure played on the bridge map"), BridgeReport->PersonalCards.Num(), 1))
+        return false;
+    TestEqual(TEXT("Only the complete uncontested interval between bridge checks counts"),
+        BridgeReport->PersonalCards[0].ObjectiveTicks, battle::Tick(20));
+
+    World.tick = 0;
+    World.scenario.hill = battle::MarchHill(battle::MarchTerrain::Hill);
+    if (!World.scenario.hill)
+        return false;
+    const auto Crest = battle::HillObjectiveCrest(*World.scenario.hill);
+    if (!Crest)
+        return false;
+    FRegimentBattleReportAccumulator Hill(World, {ERegimentPersonalObjective::Crest});
+    for (World.tick = 1; World.tick <= 60; ++World.tick)
+    {
+        Actor.pose.position = Crest->center;
+        if (World.tick > 40)
+            Actor.pose.position.x += 2.f * Crest->radius_x_m;
+        Hill.Observe(World, &Contribution, World.tick > 20);
+    }
+    const auto HillReport = Hill.Finish(World);
+    if (!HillReport || !TestEqual(TEXT("One figure played on the crest map"), HillReport->PersonalCards.Num(), 1))
+        return false;
+    TestEqual(TEXT("Crest credit requires presence and mission control on the same tick"),
+        HillReport->PersonalCards[0].ObjectiveTicks, battle::Tick(20));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalMagicTest,
+    "RegimentBattle.Results.PersonalMageSpells",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersonalMagicTest::RunTest(const FString&)
+{
+    using EEvent = battle::EventKind;
+    using ESpell = battle::SpellKind;
+    battle::World World;
+    World.units.resize(2);
+    World.units[0].id = {1};
+    World.units[1].id = {2};
+    World.officers = {
+        {.id = {1}, .unit = {1}, .magic_school = battle::MagicSchool::Grave},
+        {.id = {2}, .unit = {2}, .magic_school = battle::MagicSchool::Time}
+    };
+    auto& Spell = World.magic_casts.emplace_back();
+    Spell.caster = {1};
+    Spell.spell = ESpell::BookGraveWingedDemon;
+    FRegimentBattleReportAccumulator Observe(World);
+    const auto Publish = [&](battle::Tick Tick, battle::UnitId Actor)
+    {
+        World.tick = Tick;
+        World.controlled = Actor;
+        const battle::PersonalContribution Contribution{Actor, {}};
+        Observe.Observe(World, &Contribution);
+    };
+
+    Spell.automatic = true;
+    Spell.due_tick = 20;
+    Publish(1, {});
+    World.events = {{{1}, 1, EEvent::ControlChanged, {}, {1}, {}, 0.f, "player acquired control"}};
+    Publish(2, {1});
+    Spell.due_tick = 0;
+    Spell.automatic = false;
+    World.events = {{{2}, 83, EEvent::SpellResolved, {1}, {}, {}, 0.f, "spell succeeded", 20, true}};
+    Publish(83, {1});
+
+    // A manually started demon cast can land after the player changes figures.
+    Spell.due_tick = 103;
+    World.events.clear();
+    Publish(84, {1});
+    World.events = {
+        {{3}, 103, EEvent::ControlChanged, {}, {1}, {}, 0.f, "returned to group command"},
+        {{4}, 103, EEvent::ControlChanged, {}, {2}, {}, 0.f, "player acquired control"}
+    };
+    Publish(104, {2});
+    Spell.due_tick = 0;
+    World.events = {{{5}, 166, EEvent::SpellResolved, {1}, {}, {}, 0.f, "spell succeeded", 103, true}};
+    Publish(166, {2});
+
+    // An instant, successful Time Rift has a resolution event without a pending cast.
+    World.magic_casts.push_back({.caster = {2}, .spell = ESpell::BookTimeRift});
+    World.events = {{{6}, 167, EEvent::SpellResolved, {2}, {}, {}, 0.f, "spell succeeded", 167, true}};
+    Publish(167, {2});
+    World.outcome = battle::BattleOutcome::Draw;
+    const auto Report = Observe.Finish(World);
+    if (!Report || !TestEqual(TEXT("Two mages have cards"), Report->PersonalCards.Num(), 2))
+        return false;
+    TestEqual(TEXT("An AI-started spell earns no credit, and a delayed player spell stays with its caster"),
+        Report->PersonalCards[0].SuccessfulSpells, 1);
+    TestEqual(TEXT("An instant player spell counts even with no windup"), Report->PersonalCards[1].SuccessfulSpells, 1);
+    return !HasAnyErrors();
 }
 
 #endif

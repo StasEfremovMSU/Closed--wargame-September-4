@@ -7,6 +7,8 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Simulation.h"
 THIRD_PARTY_INCLUDES_END
 
+namespace battle { struct PersonalContribution; }
+
 class FRegimentCommandCapture
 {
 public:
@@ -16,7 +18,7 @@ public:
     // only after that step has committed or the worker has joined.
     bool Step(battle::World& World, std::span<const battle::CommandEnvelope> Commands,
         const battle::SimulationOptions& Options, const battle::NavigationService& Navigation,
-        battle::StepProfile* Profile);
+        battle::StepProfile* Profile, battle::PersonalContribution* Contribution = nullptr);
     void Flush(battle::Tick Tick);
     void Checkpoint(battle::Tick Tick, bool bTerminal, bool bMeasuring);
 

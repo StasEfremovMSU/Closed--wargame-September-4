@@ -43,6 +43,10 @@ public:
     FText Status(const battle::World& World) const;
     FText Report() const;
     TOptional<battle::Tick> FirstCrestControlTick() const { return FirstHillControl; }
+    bool CrestHeldAt(battle::Tick Tick) const
+    {
+        return LastHillSample && *LastHillSample == Tick && bBlueOnCrest && !bHillContested;
+    }
     TOptional<battle::Tick> FirstReserveContactTick() const { return FirstContact; }
 
 private:

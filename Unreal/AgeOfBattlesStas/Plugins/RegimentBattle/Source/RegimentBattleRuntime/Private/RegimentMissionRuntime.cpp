@@ -353,21 +353,35 @@ void FRegimentMissionRuntime::BeginBattleReport(const battle::World* World)
 {
     CloseStatisticsOverlay();
     BattleReport.Reset();
-    if (World)
-        BattleReport.Emplace(*World);
+    if (!World)
+        return;
+    FRegimentPersonalZone Zone;
+    if (IsCrestObjective(Preset.Objective.Goal))
+        Zone.Kind = ERegimentPersonalObjective::Crest;
+    else if (Preset.Objective.Goal == EMissionGoal::Crossing)
+    {
+        const auto Crossings = battle::MarchCrossingsFor(Preset.Terrain);
+        const int32 Index = Preset.Terrain == battle::MarchTerrain::StirlingBridge ? 0 : Preset.Objective.Crossing;
+        if (Index >= 0 && size_t(Index) < Crossings.size())
+        {
+            const auto& Crossing = Crossings[Index];
+            Zone = {ERegimentPersonalObjective::Crossing, battle::MarchCrossingBankX(Preset.Terrain),
+                Crossing.y, Crossing.half_width};
+        }
+    }
+    BattleReport.Emplace(*World, Zone);
 }
 
-void FRegimentMissionRuntime::ObserveBattleReport(const battle::World& World, const FRegimentMissionProgress* Progress)
+void FRegimentMissionRuntime::ObserveBattleReport(const battle::World& World, const FRegimentMissionProgress* Progress,
+    const battle::PersonalContribution* Contribution)
 {
     if (!BattleReport)
         return;
     if (Progress && Progress->ReinforcementsArrivedAt(World.tick))
         BattleReport->RegisterArrivals(World);
+    BattleReport->Observe(World, Contribution, Progress && Progress->CrestHeldAt(World.tick));
     if (World.outcome == battle::BattleOutcome::Running)
-    {
-        BattleReport->Observe(World);
         return;
-    }
     const FRegimentBattleDebriefMilestones Milestones = Progress
         ? FRegimentBattleDebriefMilestones{Progress->FirstCrestControlTick(), Progress->FirstReserveContactTick()}
         : FRegimentBattleDebriefMilestones{};

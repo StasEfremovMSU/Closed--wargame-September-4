@@ -1,6 +1,10 @@
 #pragma once
 
 #include "RegimentCommandCapture.h"
+THIRD_PARTY_INCLUDES_START
+#include "battle/PersonalContribution.h"
+THIRD_PARTY_INCLUDES_END
+
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -16,8 +20,10 @@ class FRegimentStepWorker final
     battle::SimulationOptions Options;
     const battle::NavigationService* Navigation = nullptr;
     FRegimentCommandCapture* Capture = nullptr;
+    battle::PersonalContribution Contribution;
     bool bSucceeded = false;
     bool bMeasure = false;
+    bool bTrackContribution = false;
 
     void Run()
     {
@@ -35,8 +41,14 @@ class FRegimentStepWorker final
             const auto Begin = std::chrono::steady_clock::now();
             Profile = {};
             auto* StepProfile = bMeasure ? &Profile : nullptr;
-            bSucceeded = Capture ? Capture->Step(Buffer, Commands, Options, *Navigation, StepProfile)
-                : bool(battle::Step(Buffer, Commands, Options, *Navigation, StepProfile));
+            if (Capture)
+                bSucceeded = Capture->Step(Buffer, Commands, Options, *Navigation, StepProfile,
+                    bTrackContribution ? &Contribution : nullptr);
+            else if (bTrackContribution)
+                bSucceeded = bool(battle::StepWithPersonalContribution(Buffer, Commands, Options, *Navigation,
+                    Contribution, StepProfile));
+            else
+                bSucceeded = bool(battle::Step(Buffer, Commands, Options, *Navigation, StepProfile));
             Milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Begin).count();
             EPhase Expected = EPhase::Running;
             if (!Phase.compare_exchange_strong(Expected, EPhase::Complete))
@@ -82,7 +94,7 @@ public:
 
     void Start(const battle::World& World, std::vector<battle::CommandEnvelope>& Pending,
         battle::SimulationOptions Settings, const battle::NavigationService& Paths, bool bMeasureStep,
-        FRegimentCommandCapture* CommandCapture = nullptr)
+        FRegimentCommandCapture* CommandCapture = nullptr, bool bTrackPersonalContribution = false)
     {
         Buffer = World; // Reuse the previous frame's allocations, no shared simulation storage.
         Commands.clear();
@@ -91,6 +103,7 @@ public:
         Navigation = &Paths;
         Capture = CommandCapture;
         bMeasure = bMeasureStep;
+        bTrackContribution = bTrackPersonalContribution;
         Phase.store(EPhase::Running);
         Phase.notify_one();
     }
@@ -113,12 +126,16 @@ public:
         }
     }
 
-    bool Commit(battle::World& World)
+    bool Commit(battle::World& World, battle::PersonalContribution* CompletedContribution = nullptr)
     {
         if (!Ready())
             return false;
         if (bSucceeded)
+        {
             std::swap(World, Buffer);
+            if (CompletedContribution && bTrackContribution)
+                std::swap(*CompletedContribution, Contribution);
+        }
         Phase.store(EPhase::Idle);
         return bSucceeded;
     }

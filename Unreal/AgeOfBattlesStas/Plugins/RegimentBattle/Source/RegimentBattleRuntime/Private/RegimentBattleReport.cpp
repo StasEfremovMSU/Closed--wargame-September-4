@@ -6,6 +6,7 @@
 #include "RegimentBattlePlayback.h"
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/PersonalContribution.h"
 #include "battle/World.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -63,8 +64,10 @@ FText BattleEndDescription(const battle::World& World)
 }
 }
 
-FRegimentBattleReportAccumulator::FRegimentBattleReportAccumulator(const battle::World& World)
+FRegimentBattleReportAccumulator::FRegimentBattleReportAccumulator(const battle::World& World, FRegimentPersonalZone Zone)
+    : PersonalZone(Zone), PreviousControlled(World.controlled)
 {
+    Report.PersonalObjective = Zone.Kind;
     for (const auto& Regiment : World.regiments)
         if (Regiment.team == 0 || Regiment.team == 1)
         {
@@ -139,13 +142,20 @@ void FRegimentBattleReportAccumulator::ObserveOrderMoment(const battle::BattleEv
         RememberMoment(EKind::Rally, Event.tick, *Row, LOCTEXT("Rally", "«{0}»: полк оправился от паники."));
 }
 
-void FRegimentBattleReportAccumulator::Observe(const battle::World& World)
+void FRegimentBattleReportAccumulator::Observe(const battle::World& World,
+    const battle::PersonalContribution* Contribution, bool bCrestHeld)
 {
-    if (bFinished)
+    if (bFinished || (ObservedTick && World.tick <= *ObservedTick))
         return;
+    if (!ObservedTick || World.tick - *ObservedTick != 1)
+        CrossingSample.Reset();
+    ObservedTick = World.tick;
+    int32 PlayedCard = Contribution && PreviousControlled ? RegisterCharacter(World, PreviousControlled) : INDEX_NONE;
     using EKind = ERegimentBattleMomentKind;
     for (const auto& Event : World.events)
     {
+        if (Contribution)
+            ObservePersonalEvent(World, Event, PlayedCard);
         if (Event.kind == battle::EventKind::OrderChanged)
             ObserveOrderMoment(Event);
         else if (Event.kind == battle::EventKind::CommandVacant)
@@ -169,18 +179,28 @@ void FRegimentBattleReportAccumulator::Observe(const battle::World& World)
         if (Event.kind != battle::EventKind::Died || ConfirmedDeaths.Contains(Event.target.value))
             continue;
         const int32* Target = RowsByUnit.Find(Event.target.value);
-        const auto* Unit = Target ? battle::FindUnit(World, Event.target) : nullptr;
+        const auto* Unit = Target || Contribution ? battle::FindUnit(World, Event.target) : nullptr;
         if (!Unit || Unit->alive)
             continue;
         ConfirmedDeaths.Add(Event.target.value);
+        if (Contribution)
+            ObservePersonalDeath(World, Event, *Unit);
         if (const int32* Source = RowsByUnit.Find(Event.source.value);
-            Source && Report.Rows[*Source].Team != Report.Rows[*Target].Team)
+            Source && Target && Report.Rows[*Source].Team != Report.Rows[*Target].Team)
         {
             ++Report.Rows[*Source].Count.Eliminated;
             RememberMoment(EKind::FirstLoss, Event.tick, *Target,
                 LOCTEXT("FirstLoss", "Первая потеря от удара противника · «{0}»."));
         }
     }
+    if (Contribution)
+    {
+        ObservePersonalTick(World, *Contribution, bCrestHeld);
+        // Core resolves the attack on its published due tick, before emitting any casualties.
+        PersonalAttacks.RemoveAllSwap([&World](const auto& Attack) { return Attack.Due <= World.tick; },
+            EAllowShrinking::No);
+    }
+    PreviousControlled = World.controlled;
 }
 
 void FRegimentBattleReportAccumulator::BuildTimeline(const battle::World& World,
@@ -239,6 +259,7 @@ TOptional<FRegimentBattleReport> FRegimentBattleReportAccumulator::Finish(const 
         Side.Eliminated += Row.Count.Eliminated;
         Side.Panicked += Row.Count.Panicked;
     }
+    FinishPersonalCards(World);
     Report.ElapsedSeconds = World.tick / FRegimentBattlePlayback::StepsPerSecond;
     Report.Outcome = World.outcome;
     Report.Winner = World.winner_team;
