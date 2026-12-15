@@ -95,6 +95,9 @@
 #include "SRegimentBattleHud.h"
 #include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Layout/Children.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Text/STextBlock.h"
 #include "GameFramework/PlayerInput.h"
 #include "InputKeyEventArgs.h"
 #include "Rendering/DrawElements.h"
@@ -6132,6 +6135,164 @@ bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
     {
         TestFalse(TEXT("Battle teardown unregisters the effect component"), Component->IsRegistered());
         TestFalse(TEXT("Battle teardown removes the effect from its owner"), Field->GetInstanceComponents().Contains(Component));
+    }
+    return !HasAnyErrors();
+}
+
+struct FRegimentCrisisAutomationFixture
+{
+    UWorld* World = nullptr;
+    ARegimentBattleField* Field = nullptr;
+    APlayerController* Controller = nullptr;
+
+    ~FRegimentCrisisAutomationFixture()
+    {
+        if (World)
+            World->DestroyWorld(false);
+    }
+
+    bool Start()
+    {
+        World = UWorld::CreateWorld(EWorldType::Game, false);
+        if (!World)
+            return false;
+        Field = World->SpawnActor<ARegimentBattleField>();
+        Controller = World->SpawnActor<APlayerController>();
+        if (!Field || !Controller)
+            return false;
+        World->AddController(Controller);
+        Controller->bShowMouseCursor = true;
+
+        battle::World Simulation;
+        auto& Defenders = Simulation.regiments.emplace_back();
+        Defenders.id = {1};
+        Defenders.name = "North Company";
+        Defenders.units = {{11}, {12}};
+        Defenders.initial_count = 2;
+        Defenders.formation.shape = battle::FormationShape::Square;
+        Defenders.morale = .35f;
+        auto& Attackers = Simulation.regiments.emplace_back();
+        Attackers.id = {2};
+        Attackers.team = 1;
+        Attackers.units = {{21}};
+        Attackers.initial_count = 1;
+        for (const auto Id : {11u, 12u, 21u})
+        {
+            auto& Unit = Simulation.units.emplace_back();
+            Unit.id = {Id};
+            Unit.regiment = {Id == 21 ? 2u : 1u};
+            Unit.pose.position.x = Id == 21 ? 6.f : float(Id - 11);
+        }
+        Simulation.officers.push_back({.id = {1}, .unit = {11}});
+        Simulation.officers.push_back({.id = {2}, .unit = {21}});
+        Field->Session.Reset(new FRegimentBattleSession(MoveTemp(Simulation), false, {}, battle::MarchTerrain::OpenField));
+        Field->Session->Opening.Reset();
+        return true;
+    }
+
+    FRegimentBattleSession& Session() const { return *Field->Session; }
+
+    bool PublishThrough(battle::Tick Tick) const
+    {
+        do
+        {
+            if (!Field->PresentFrame())
+                return false;
+        }
+        while (Session().Simulation.tick < Tick && ++Session().Simulation.tick);
+        return true;
+    }
+};
+
+namespace
+{
+TSharedPtr<SWidget> FindCrisisWidget(const TSharedRef<SWidget>& Root, FName Tag)
+{
+    if (Root->GetTag() == Tag)
+        return Root;
+    FChildren* Children = Root->GetAllChildren();
+    for (int32 Index = 0; Index < Children->Num(); ++Index)
+        if (const auto Match = FindCrisisWidget(Children->GetChildAt(Index), Tag))
+            return Match;
+    return {};
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCrisisSessionFeedbackTest, "RegimentBattle.Crises.SessionFeedback",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCrisisSessionFeedbackTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Setup;
+    if (!TestTrue(TEXT("Create the test battle session"), Setup.Start()))
+        return false;
+    const auto Hud = SNew(SRegimentBattleHud).Field(Setup.Field);
+    const auto Card = FindCrisisWidget(Hud, TEXT("BattleCrisisCard"));
+    const auto Name = FindCrisisWidget(Hud, TEXT("BattleCrisisRegiment"));
+    const auto Detail = FindCrisisWidget(Hud, TEXT("BattleCrisisDetail"));
+    const auto Destination = FindCrisisWidget(Hud, TEXT("BattleCrisisDestination"));
+    if (!TestTrue(TEXT("The battle HUD includes the actual crisis card, friendly name, detail and destination"),
+        Card && Name && Detail && Destination))
+        return false;
+
+    const auto Visible = [&] { Hud->SlatePrepass(); return Card->GetVisibility().IsVisible(); };
+    const auto Text = [](const TSharedPtr<SWidget>& Row) { return StaticCastSharedPtr<STextBlock>(Row)->GetText(); };
+    TestTrue(TEXT("Present confirmed distress"), Setup.PublishThrough(30));
+    TestTrue(TEXT("A real nearby threat shows in the battle HUD"), Visible());
+    TestEqual(TEXT("The card names the actual allied regiment"), Text(Name).ToString(), FString(TEXT("North Company")));
+    TestFalse(TEXT("The player can locate the crisis"), Text(Destination).IsEmpty());
+    const FText Danger = Text(Detail);
+    TestFalse(TEXT("The card explains the risk"), Danger.IsEmpty());
+
+    Setup.Session().Playback.SetPaused(true);
+    TestTrue(TEXT("A redraw of the same paused tick succeeds"), Setup.PublishThrough(30));
+    TestTrue(TEXT("Pausing preserves the current crisis"), Visible() && Text(Detail).EqualTo(Danger));
+    Setup.Session().Playback.SetPaused(false);
+
+    Setup.Session().Simulation.units[2].pose.position.x = 100.f;
+    Setup.Session().Simulation.regiments[0].morale = .9f;
+    TestTrue(TEXT("Present sustained recovery"), Setup.PublishThrough(100));
+    TestTrue(TEXT("Recovery replaces the risk with a short factual outcome"),
+        Visible() && !Text(Detail).IsEmpty() && !Text(Detail).EqualTo(Danger));
+    TestTrue(TEXT("Present normal expiry"), Setup.PublishThrough(185));
+    TestFalse(TEXT("The outcome clears itself on simulation ticks"), Visible());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCrisisPossessionSafetyTest, "RegimentBattle.Crises.PossessionSafety",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCrisisPossessionSafetyTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Setup;
+    if (!TestTrue(TEXT("Create the test battle session"), Setup.Start()))
+        return false;
+    const auto Hud = SNew(SRegimentBattleHud).Field(Setup.Field);
+    const auto Button = StaticCastSharedPtr<SButton>(FindCrisisWidget(Hud, TEXT("BattleCrisisPossession")));
+    if (!TestTrue(TEXT("The battle HUD supplies an ordinary Slate possession action"), Button.IsValid()))
+        return false;
+
+    auto& Session = Setup.Session();
+    TestTrue(TEXT("Present confirmed distress"), Setup.PublishThrough(30));
+    Hud->SlatePrepass();
+    TestTrue(TEXT("A living eligible friendly officer is selectable"), Button->GetVisibility().IsVisible());
+    TestFalse(TEXT("The action does not take keyboard focus"), Button->SupportsKeyboardFocus());
+
+    Session.Simulation.units[0].alive = false;
+    Button->SimulateClick();
+    TestTrue(TEXT("Click-time eligibility rejects a casualty even before Slate redraws"), Session.PendingCommands.empty());
+    Session.Simulation.units[0].alive = true;
+    Setup.Controller->bShowMouseCursor = false;
+    Button->SimulateClick();
+    TestTrue(TEXT("The action does not accept a captured-mouse click"), Session.PendingCommands.empty());
+    Setup.Controller->bShowMouseCursor = true;
+    Button->SimulateClick();
+    if (TestEqual(TEXT("The ordinary pipeline queues one voluntary switch"), Session.PendingCommands.size(), size_t(1)))
+    {
+        const auto& Command = Session.PendingCommands.front().command;
+        TestTrue(TEXT("The switch names the exact allied officer and changes no immediate state"),
+            Command.kind == battle::CommandKind::AcquireControl && Command.unit == battle::UnitId{11} &&
+                !Session.Simulation.controlled);
     }
     return !HasAnyErrors();
 }
