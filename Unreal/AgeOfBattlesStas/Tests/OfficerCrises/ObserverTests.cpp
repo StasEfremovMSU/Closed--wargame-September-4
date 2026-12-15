@@ -110,7 +110,9 @@ TEST_CASE("a contested bridge or ford needs a continuous second of local pressur
     CHECK(alert->state == State::Active);
     CHECK(alert->actionable);
     CHECK(alert->regiment == RegimentId{1});
-    CHECK(alert->position == Vec3{0, 0, 0});
+    CHECK(alert->position.x == 1.f);
+    CHECK(std::abs(alert->position.y) < 1.f);
+    CHECK(alert->position.z == 0.f);
 }
 
 TEST_CASE("crossing rejects misleading centers and another lane") {
@@ -123,6 +125,36 @@ TEST_CASE("crossing rejects misleading centers and another lane") {
         Move(world, {2}, {0, 13, 0});
     }
     CHECK_FALSE(Through(observer, world, 100));
+}
+
+TEST_CASE("a fight near either end of the Sinena bridge marks local contact") {
+    Fixture fixture;
+    fixture.scenario.obstacles = MarchTerrainAreas(MarchTerrain::SinenaBridge, {180, 90});
+    fixture.Add(0, {52, 0, 0}, UnitTroop::Infantry, BattlePlatform::None, 2);
+    fixture.Add(1, {57, 0, 0}, UnitTroop::Infantry, BattlePlatform::None, 1);
+    auto world = fixture.Publish();
+    world.units[0].pose.position = {52, 0, 0};
+    world.units[1].pose.position = {52, 0, 0};
+    SUBCASE("a comrade in the middle must not hide the contact near the mouth") {
+        world.units[0].pose.position.x = 0;
+    }
+    SUBCASE("all fighters are near one end") {}
+
+    Observer observer;
+    const auto east = Through(observer, world, 20);
+    REQUIRE(east);
+    CHECK(east->kind == Kind::Crossing);
+    CHECK(east->regiment == RegimentId{1});
+    CHECK(east->position == Vec3{54.5f, 0, 0});
+
+    world.units[1].pose.position.x = -52;
+    world.units[2].pose.position.x = -57;
+    const auto west = Through(observer, world, 25);
+    REQUIRE(west);
+    CHECK(west->actionable);
+    CHECK(west->kind == Kind::Crossing);
+    CHECK(west->regiment == RegimentId{1});
+    CHECK(west->position == Vec3{-54.5f, 0, 0});
 }
 
 TEST_CASE("a Daykan breach needs both sides at the same section and height") {
@@ -151,6 +183,10 @@ TEST_CASE("a Daykan breach needs both sides at the same section and height") {
     SUBCASE("opponents at the open gate") {}
     SUBCASE("opponents elsewhere on the wall") {
         Move(world, {2}, tangent * 12);
+        expectBreach = false;
+    }
+    SUBCASE("both sides outside the same mouth of the open gate") {
+        Move(world, {2}, normal * 8);
         expectBreach = false;
     }
     SUBCASE("defenders on a different level") {

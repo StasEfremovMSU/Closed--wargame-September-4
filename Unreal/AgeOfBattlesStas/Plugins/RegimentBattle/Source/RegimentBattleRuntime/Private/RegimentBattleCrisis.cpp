@@ -145,6 +145,20 @@ struct Site {
         return acrossX ? point.x - center.x : point.y - center.y;
     }
 
+    bool InvolvesOpening(Vec3 first, Vec3 second) const {
+        if (Contains(first, 0.f, 0.f) || Contains(second, 0.f, 0.f))
+            return true;
+        const Vec3 delta = second - first;
+        const Pose contact{(first + second) * .5f, std::atan2(delta.y, delta.x)};
+        return TerrainAreaOverlaps(area, contact, DistanceXY(first, second) * .5f, 0.f);
+    }
+
+    Vec3 CrossingDestination(Vec3 first, Vec3 second) const {
+        const auto middle = (first + second) * .5f;
+        return {std::clamp(middle.x, area.min_x, area.max_x),
+                std::clamp(middle.y, area.min_y, area.max_y), first.z};
+    }
+
     void Query(const SpatialIndex &index, float approach, float edge, std::vector<size_t> &units) const {
         const float halfX = (area.max_x - area.min_x) * .5f + (acrossX ? approach : edge);
         const float halfY = (area.max_y - area.min_y) * .5f + (acrossX ? edge : approach);
@@ -269,46 +283,41 @@ private:
 
     void DetectSite(Kind kind, size_t index, const Site &site, Candidates &result) const {
         const bool crossing = kind == Kind::Crossing;
-        const float approach = crossing ? 6.f : site.open ? 6.f : .45f;
+        const float approach = site.open ? 6.f : .45f;
         const float across = crossing ? 1.f : .2f;
+        const float range = crossing ? CrossingRange : BreachRange;
         std::vector<size_t> enemies;
         site.Query(hostile_, approach, across, enemies);
-        std::erase_if(enemies, [&](size_t i) {
-            return !AtSite(site, world_.units[i].pose.position, approach, across);
-        });
-        if (enemies.empty())
+        if (!std::ranges::any_of(enemies, [&](size_t i) {
+                return AtSite(site, world_.units[i].pose.position, approach, across);
+            }))
             return;
 
         std::vector<size_t> friends;
         site.Query(friendly_, approach, across, friends);
-        // Keep the nearest real fighter in each regiment and height band.
-        std::map<std::pair<RegimentId, float>, size_t> local;
+        // Probe each occupied part of the site without comparing all the individual soldiers.
+        // Include whether the sample occupies the opening so a fighter beside it cannot mask one inside.
+        std::set<std::tuple<RegimentId, float, float, float, bool>> cells;
         for (size_t i : friends) {
             const auto &unit = world_.units[i];
-            if (!AtSite(site, unit.pose.position, approach, across) ||
-                FindRegiment(world_, unit.regiment)->panic)
+            const Key key{kind, unit.regiment, index};
+            const Vec3 point = unit.pose.position;
+            if (result.contains(key) || !AtSite(site, point, approach, across) ||
+                FindRegiment(world_, key.regiment)->panic)
                 continue;
-            const auto point = unit.pose.position;
-            const auto key = std::pair{unit.regiment, std::floor(point.z * 2.f)};
-            const auto [it, inserted] = local.try_emplace(key, i);
-            if (!inserted && DistanceXY(point, site.center) < DistanceXY(world_.units[it->second].pose.position, site.center))
-                it->second = i;
-        }
-        for (const auto &[idAndLevel, i] : local) {
-            const Key key{kind, idAndLevel.first, index};
-            if (result.contains(key))
+            const auto cell = std::tuple{unit.regiment, std::floor(point.x), std::floor(point.y),
+                                         std::floor(point.z * 2.f), site.Contains(point, 0.f, 0.f)};
+            if (!cells.insert(cell).second)
                 continue;
-            const Vec3 point = world_.units[i].pose.position;
+
+            hostile_.QueryRadiusPayloadsInto(point, std::hypot(range, LevelTolerance), enemies);
             for (size_t j : enemies) {
                 const Vec3 foe = world_.units[j].pose.position;
-                if (crossing && !site.Contains(point, 0.f, 0.f) && !site.Contains(foe, 0.f, 0.f) &&
-                    site.ApproachCoordinate(point) * site.ApproachCoordinate(foe) >= 0.f)
+                if (!AtSite(site, foe, approach, across) || DistanceXY(point, foe) > range ||
+                    (site.open && !site.InvolvesOpening(point, foe)) || !CanReach(world_, point, foe))
                     continue;
-                if (DistanceXY(point, foe) > (crossing ? CrossingRange : BreachRange) ||
-                    !CanReach(world_, point, foe))
-                    continue;
-                Vec3 destination = site.center;
-                destination.z = point.z;
+                const Vec3 destination = crossing ? site.CrossingDestination(point, foe) :
+                                                    Vec3{site.center.x, site.center.y, point.z};
                 result.emplace(key, Result{kind, State::Active, key.regiment, destination, FlankSide::Unknown, true});
                 break;
             }
