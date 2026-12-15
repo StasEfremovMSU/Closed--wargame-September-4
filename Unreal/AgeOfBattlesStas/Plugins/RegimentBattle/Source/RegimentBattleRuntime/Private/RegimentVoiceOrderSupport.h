@@ -27,12 +27,11 @@ public:
     battle::OfficerOrderAction Sample(const std::array<FDigitKey, 10>& Digits, bool bLeftAlt,
         bool bControlled, bool bControl, bool bAltAssigned)
     {
-        bool bChordHeld = false;
+        // Keep ownership through repeat events even if Alt was released first.
         for (size_t Index = 0; Index < Digits.size(); ++Index)
         {
             const auto& Key = Digits[Index];
             Claimed[Index] &= Key.bDown || Key.bPressed;
-            bChordHeld |= Claimed[Index];
         }
 
         battle::OfficerOrderAction Order{};
@@ -42,8 +41,7 @@ public:
                 Order = VoiceDigit(int(Index), bLeftAlt, bControlled, bControl);
                 break;
             }
-        // Repeated press events stay with the original chord even if its modifier was released first.
-        if (bChordHeld || battle::IsOfficerOrderAction(Order))
+        if (battle::IsOfficerOrderAction(Order))
             for (size_t Index = 0; Index < Digits.size(); ++Index)
                 Claimed[Index] |= Digits[Index].bPressed;
         return bAltAssigned ? battle::OfficerOrderAction::None : Order;

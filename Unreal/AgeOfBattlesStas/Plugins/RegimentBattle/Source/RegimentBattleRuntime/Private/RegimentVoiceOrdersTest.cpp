@@ -28,6 +28,34 @@ bool FRegimentVoiceOrdersShortcutsTest::RunTest(const FString&)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoiceOrdersDigitOwnershipTest, "RegimentBattle.VoiceOrders.DigitOwnership",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentVoiceOrdersDigitOwnershipTest::RunTest(const FString&)
+{
+    using namespace RegimentVoiceOrders;
+    using A = battle::OfficerOrderAction;
+    struct FModifiers { bool bAlt; bool bCtrl; };
+    const FModifiers LegacyRoutes[] = {{false, false}, {false, true}, {true, true}};
+    for (const int32 Digit : {6, 9})
+    {
+        for (const auto& Modifiers : LegacyRoutes)
+        {
+            FDigitLatch Keys;
+            std::array<FDigitKey, 10> Press{};
+            Press[4] = {true, true};
+            TestTrue(TEXT("Alt+4 claims the original voice digit"),
+                Keys.Sample(Press, true, true, false, false) == A::CloseRanks && Keys.Consumes(4));
+            Press[Digit] = {true, true};
+            const auto Order = Keys.Sample(Press, Modifiers.bAlt, true, Modifiers.bCtrl, false);
+            TestTrue(FString::Printf(TEXT("Digit %d remains available to legacy input with Alt=%d Ctrl=%d"),
+                Digit, int32(Modifiers.bAlt), int32(Modifiers.bCtrl)), Order == A::None && !Keys.Consumes(Digit));
+            TestTrue(TEXT("The original repeated digit is still reserved until release"), Keys.Consumes(4));
+        }
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoiceOrdersAcceptedEventRelayTest, "RegimentBattle.VoiceOrders.AcceptedEventRelay",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
