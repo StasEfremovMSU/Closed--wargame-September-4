@@ -325,3 +325,20 @@ TEST_CASE("heroism.touching_flanks_support_despite_wide_centres") {
     CAPTURE(other.formation.spacing_m);
     CHECK(DeedEvent(w, Deed::ShieldLine));
 }
+
+TEST_CASE("heroism.support_measures_the_gap_between_both_formation_edges") {
+    for (const bool officer_between : {false, true}) {
+        auto w = Lines(HeroEra::Ancient);
+        auto &other = w.regiments.back();
+        // Widths are 3.3 m. The two gaps are 11.7 m and 14.7 m.
+        const float delta = officer_between ? 12.f : 9.f;
+        other.pose.position.y += delta;
+        for (auto id : other.units)
+            FindUnit(w, id)->pose.position.y += delta;
+        if (officer_between)
+            REQUIRE(SetExternalPose(w, {1}, {{-10.f, 8.f, 0.f}, 0.f}, w.tick) == Status::Ok);
+        GiveOrder(w, OfficerOrderAction::HoldFormation);
+        Advance(w, 19);
+        CHECK(bool(DeedEvent(w, Deed::ShieldLine)) == !officer_between);
+    }
+}

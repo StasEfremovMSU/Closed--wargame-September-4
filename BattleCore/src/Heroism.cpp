@@ -142,6 +142,24 @@ bool WithinLineReach(const RegimentState &r, Vec3 point) {
     return std::hypot(side, front, offset.z) <= LineReach;
 }
 
+bool AdjacentLines(const RegimentState &a, const RegimentState &b) {
+    if (std::abs(a.pose.position.z - b.pose.position.z) > LineReach)
+        return false;
+    if (RectanglesOverlap(a.pose, Footprint(a), b.pose, Footprint(b)))
+        return true;
+    // For disjoint oriented rectangles the minimum separation is attained
+    // between a corner on one footprint and an edge of the other.
+    const auto near_corner = [](const RegimentState &line, const RegimentState &other) {
+        const auto size = Footprint(line);
+        const auto side = Right(line.pose.yaw) * (.5f * size.width_m);
+        const auto front = Forward(line.pose.yaw) * (.5f * size.depth_m);
+        const auto centre = line.pose.position;
+        return WithinLineReach(other, centre + side + front) || WithinLineReach(other, centre + side - front) ||
+               WithinLineReach(other, centre - side + front) || WithinLineReach(other, centre - side - front);
+    };
+    return near_corner(a, b) || near_corner(b, a);
+}
+
 void LeadOrcs(World &w, const UnitState &actor) {
     for (auto &ally : w.regiments) {
         if (ally.team != UnitTeam(w, actor) || !Ready(w, ally) || !WithinLineReach(ally, actor.pose.position) ||
@@ -163,10 +181,8 @@ void SupportLines(World &w, RegimentState &r, UnitId issuer) {
     const auto pike = [](const UnitState &u) { return u.pikeman; };
     const bool shooters = !ancient && HasRole(w, r, gun);
     const bool pikes = !ancient && HasRole(w, r, pike);
-    const auto point = FindUnit(w, issuer)->pose.position;
     for (auto &ally : w.regiments) {
-        if (ally.team != r.team || !Ready(w, ally) ||
-            (!WithinLineReach(ally, point) && !WithinLineReach(ally, r.pose.position)))
+        if (ally.team != r.team || !Ready(w, ally) || !AdjacentLines(ally, r))
             continue;
         const bool pair = ancient ? ally.id != r.id && CloseLine(ally) :
             (shooters && HasRole(w, ally, pike)) || (pikes && HasRole(w, ally, gun));
@@ -308,7 +324,7 @@ void RecordStandardLoss(World &w, const RegimentStandardState &flag, UnitId bear
     auto *r = FindRegiment(w, flag.owner);
     const auto *actor = FindUnit(w, w.controlled);
     if (!r || r->panic || !actor || actor->regiment != r->id || !actor->alive ||
-        Distance(actor->pose.position, flag.position) > 4.f)
+        Distance(actor->pose.position, flag.position) > 4.f || !WithinLineReach(*r, flag.position))
         return;
     r->hero.holder = actor->id;
     r->hero.fallen_bearer = bearer;
@@ -335,7 +351,7 @@ void AdvanceHeroism(World &w) {
         if (h.holder) {
             if (!actor || actor->id != h.holder || !actor->alive || actor->regiment != r.id || r.panic ||
                 actor->jump_started_tick || Distance(actor->pose.position, h.fall_point) > 4.f ||
-                !FortressMeleePath(w, actor->pose.position, h.fall_point)) {
+                !WithinLineReach(r, h.fall_point) || !FortressMeleePath(w, actor->pose.position, h.fall_point)) {
                 InterruptHeroHold(r);
             } else if (w.tick + 1 >= h.hold_until) {
                 RestoreDiscipline(r, .18f);

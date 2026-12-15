@@ -435,7 +435,7 @@ TEST_CASE("standards.no_loss_preserves_the_existing_state_hash") {
 }
 
 TEST_CASE("heroism.hold_requires_continuous_presence_at_a_friendly_loss") {
-    for (unsigned interruption : {0u, 1u, 2u, 3u, 4u}) {
+    for (unsigned interruption : {0u, 1u, 2u, 3u, 4u, 5u}) {
         auto scenario = StandardScenario(false);
         scenario.rules.hero_era = HeroEra::Ancient;
         StandardBattle battle(scenario);
@@ -454,7 +454,11 @@ TEST_CASE("heroism.hold_requires_continuous_presence_at_a_friendly_loss") {
             battle.regiment().panic = true;
         if (interruption == 4)
             battle.kill(Captain);
+        if (interruption == 5)
+            battle.regiment().pose.position.y -= 20.f;
         battle.step();
+        if (interruption == 5)
+            battle.regiment().pose.position.y += 20.f;
         if (interruption == 1)
             battle.move(Captain, battle.fall_point);
         battle.to(61);

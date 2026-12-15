@@ -3758,19 +3758,21 @@ void CommitCombatEvents(World &w, std::span<const BattleEvent> launches, const L
                         reason = "risky volley: friendly fire";
                 }
             }
+            // Only the intended victim can earn credit, never the secondary spread.
+            // Preserve the existing guard and armour rules for each kind of hit.
+            const auto direct_victim = canister
+                ? record_hit(a, *t, amount, std::string(FieldGunCanisterReason), AttackAspect::Front, true)
+                : record_hit(a, *t, amount, std::move(reason), aspect, dragon_breath || (tactics && a.projectile), true);
+            if (a.player_launched && direct_victim == a.target && w.events.back().amount > 0.f) {
+                personal_hits.push_back(a);
+                personal_hits.back().charge = charge;
+            }
             if (canister) {
-                record_hit(a, *t, amount, std::string(FieldGunCanisterReason), AttackAspect::Front, true);
                 for (const auto &impact : artillery().CanisterSpread(*s, t->pose.position, t->id, UnitTeam(w, *s), a.range_m))
                     if (impact.unit)
                         record_hit(a, *impact.unit, impact.damage, std::string(FieldGunCanisterReason),
                                    AttackAspect::Front, true);
             } else {
-                const auto direct_victim = record_hit(a, *t, amount, std::move(reason), aspect,
-                                                      dragon_breath || (tactics && a.projectile), true);
-                if (a.player_launched && direct_victim == a.target && w.events.back().amount > 0.f) {
-                    personal_hits.push_back(a);
-                    personal_hits.back().charge = charge;
-                }
                 if (personal && !direct_victim) {
                     Emit(w, EventKind::Miss, a.source, a.target, {}, 0, "personal strike deflected", a.id, aspect);
                     w.events.back().personal_result = a.personal_result;

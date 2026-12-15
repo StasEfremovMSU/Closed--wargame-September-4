@@ -797,3 +797,23 @@ TEST_CASE("formation.repeated_artillery_shots_coalesce_and_resume_after_panic") 
     }
     CHECK(StateHash(restored) == StateHash(world));
 }
+
+TEST_CASE("heroism.targeted_canister_only_credits_the_intended_officer") {
+    auto scenario = GunFixture(18.f, 7).scenario;
+    scenario.rules.hero_era = HeroEra::Napoleonic;
+    scenario.officers = {{{1}, {5}, 2}, {{2}, {6}, 1}};
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &w = created.value;
+    REQUIRE(AcquireControl(w, {1}) == Status::Ok);
+    REQUIRE(ApplyControlCommand(w, {.kind = CommandKind::AttackControlledUnit, .unit = {1},
+                                    .target = {5}}) == Status::Ok);
+    const auto shot = LaunchGun(w);
+    REQUIRE(shot.target == UnitId{5});
+    REQUIRE_FALSE(FindUnit(w, {5})->alive);
+    REQUIRE_FALSE(FindUnit(w, {6})->alive);
+    REQUIRE(std::ranges::count(w.events, HeroicDeed::OfficerDefeated, &BattleEvent::deed) == 1);
+    const auto &deed = *std::ranges::find(w.events, HeroicDeed::OfficerDefeated, &BattleEvent::deed);
+    CHECK(deed.target == shot.target);
+    CHECK(deed.cause == shot.id);
+}
