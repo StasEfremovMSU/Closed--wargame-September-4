@@ -12,6 +12,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "RegimentStepWorker.h"
 #include "SRegimentBattleResults.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/SWindow.h"
@@ -662,6 +663,122 @@ bool FRegimentPersonalCircleNameTest::RunTest(const FString&)
             Card.Name.ToString(), FString(TEXT("Вера Струна")));
         TestEqual(TEXT("A dissolved ring is identified as broken"),
             Card.Role.ToString(), FString(TEXT("Кольцо разомкнуто")));
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalStepPathsTest,
+    "RegimentBattle.Results.PersonalContributionStepPaths",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersonalStepPathsTest::RunTest(const FString&)
+{
+    using ECommand = battle::CommandKind;
+    battle::Scenario Scenario;
+    for (uint64 Team = 0; Team < 2; ++Team)
+    {
+        auto& Regiment = Scenario.regiments.emplace_back();
+        Regiment.id = {Team + 1};
+        Regiment.team = int32(Team);
+        Regiment.pose = {{Team == 0 ? -30.f : 30.f, 0.f, 0.f}, Team == 0 ? 0.f : battle::Pi};
+        for (uint64 Member = 1; Member <= 2; ++Member)
+        {
+            auto& Unit = Scenario.units.emplace_back();
+            Unit.id = {Team * 2 + Member};
+            Unit.regiment = Regiment.id;
+            Unit.pose = Regiment.pose;
+        }
+    }
+    Scenario.units[0].name = "Артём Луговой";
+    Scenario.units[1].name = "Вера Струна";
+    Scenario.officers = {{.id = {1}, .unit = {1}, .role = 1}, {.id = {2}, .unit = {2}, .role = 2}};
+    const auto Initial = battle::CreateWorld(Scenario, 42);
+    if (!TestTrue(TEXT("The two-sided fixture initializes in BattleCore"), bool(Initial)))
+        return false;
+
+    struct FInput
+    {
+        TOptional<ECommand> Command;
+        battle::UnitId Target;
+        uint64 Controlled;
+    };
+    const FInput Inputs[] = {
+        {ECommand::AcquireControl, {2}, 2}, {{}, {}, 2},
+        {ECommand::AcquireControl, {1}, 1}, {ECommand::ReleaseControl, {1}, 0},
+        {ECommand::AcquireControl, {2}, 2}, {{}, {}, 2}
+    };
+    struct FPath
+    {
+        const TCHAR* Label;
+        bool bWorker;
+        bool bCapture;
+    };
+    const FPath Paths[] = {
+        {TEXT("Synchronous"), false, false}, {TEXT("Capture"), false, true},
+        {TEXT("Worker"), true, false}, {TEXT("Worker with capture"), true, true}
+    };
+    const battle::FlatNavigationService Navigation;
+    TOptional<FRegimentBattleReport> Synchronous;
+    for (const FPath& Path : Paths)
+    {
+        auto World = Initial.value;
+        FRegimentBattleReportAccumulator Observe(World);
+        // The default capture records its audit in memory. Step needs no output path or flush.
+        FRegimentCommandCapture Capture;
+        auto Worker = Path.bWorker ? MakeUnique<FRegimentStepWorker>() : nullptr;
+        battle::PersonalContribution Contribution;
+        for (const FInput& Input : Inputs)
+        {
+            const battle::Tick Before = World.tick;
+            std::vector<battle::CommandEnvelope> Commands;
+            if (Input.Command)
+                Commands.push_back({Before, Before + 1, {.kind = *Input.Command, .unit = Input.Target}});
+            Observe.PreparePossession(World, Commands);
+            bool bStepped;
+            if (Worker)
+            {
+                Worker->Start(World, Commands, {}, Navigation, false, Path.bCapture ? &Capture : nullptr, true);
+                const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while (!Worker->Ready() && std::chrono::steady_clock::now() < Deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (!TestTrue(FString::Printf(TEXT("%s completed within two seconds"), Path.Label), Worker->Ready()))
+                    return false;
+                TestEqual(TEXT("The published world advances only when the worker commits"), World.tick, Before);
+                bStepped = Worker->Commit(World, &Contribution);
+            }
+            else if (Path.bCapture)
+                bStepped = Capture.Step(World, Commands, {}, Navigation, nullptr, &Contribution);
+            else
+                bStepped = bool(battle::StepWithPersonalContribution(World, Commands, {}, Navigation, Contribution));
+            if (!TestTrue(FString::Printf(TEXT("%s completed a valid step"), Path.Label), bStepped))
+                return false;
+            TestEqual(TEXT("Exactly one simulated tick was published"), World.tick, Before + 1);
+            TestEqual(TEXT("Published telemetry follows the actual possession command"), Contribution.controlled.value, Input.Controlled);
+            Observe.Observe(World, &Contribution);
+        }
+        // Close the debrief after the fixed input sequence, independently of the battle outcome rules.
+        World.outcome = battle::BattleOutcome::Draw;
+        auto Outcome = Observe.Finish(World);
+        if (!Outcome || !TestEqual(FString::Printf(TEXT("%s produces two personal cards"), Path.Label),
+            Outcome->PersonalCards.Num(), 2))
+            return false;
+        const auto& Cards = Outcome->PersonalCards;
+        if (!Synchronous)
+        {
+            TestEqual(TEXT("The first card is the figure possessed first"), Cards[0].Unit.value, uint64(2));
+            TestEqual(TEXT("The switch creates a separate card"), Cards[1].Unit.value, uint64(1));
+            TestEqual(TEXT("The repeated session contributes four ticks"), Cards[0].PlayedTicks, battle::Tick(4));
+            TestEqual(TEXT("The release tick belongs to neither figure"), Cards[1].PlayedTicks, battle::Tick(1));
+            Synchronous = MoveTemp(Outcome);
+            continue;
+        }
+        for (int32 Index = 0; Index < Cards.Num(); ++Index)
+        {
+            const auto& Reference = Synchronous->PersonalCards[Index];
+            TestTrue(FString::Printf(TEXT("%s card %d matches synchronous identity and played ticks"), Path.Label, Index),
+                Cards[Index].Unit == Reference.Unit && Cards[Index].Name.EqualTo(Reference.Name) &&
+                Cards[Index].Role.EqualTo(Reference.Role) && Cards[Index].PlayedTicks == Reference.PlayedTicks);
+        }
     }
     return !HasAnyErrors();
 }
