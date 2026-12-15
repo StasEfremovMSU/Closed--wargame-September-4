@@ -120,6 +120,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Magic.h"
 #include "battle/MagicCircle.h"
 #include "battle/OfficerPresence.h"
+#include "battle/RegimentStandards.h"
 #include "battle/Simulation.h"
 #include "RegimentMagicEffects.h"
 #include "RegimentMagicRingEffects.h"
@@ -815,6 +816,7 @@ struct FUnitView : FFigureComponents
     float IdlePhase = 0.f;
     bool bIdleWalking = false;
     FVector StandardHand = FVector::ZeroVector;
+    bool bOriginalStandardProps = false;
     FRegimentFigureAppearance Appearance{};
     TUniquePtr<FRegimentFigureAnchors> Anchors;
     TArray<FRegimentOutfitAttachment> OutfitPose;
@@ -829,6 +831,19 @@ struct FUnitView : FFigureComponents
     bool bRoofShield = false;
     ERegimentSarissaRank SarissaRank = ERegimentSarissaRank::None;
     bool bPlatformVisible = false;
+
+    void RemoveOriginalStandardProps()
+    {
+        if (!bOriginalStandardProps)
+            return;
+        if (auto* Pole = Weapon.Get())
+            Pole->DestroyComponent();
+        if (auto* Flag = Insignia.Get())
+            Flag->DestroyComponent();
+        Weapon.Reset();
+        Insignia.Reset();
+        bOriginalStandardProps = false;
+    }
     TOptional<FVector> BreathMouth;
     int32 BreathRoot = INDEX_NONE;
     TOptional<FHitVisual> Hit;
@@ -839,6 +854,7 @@ struct FUnitView : FFigureComponents
     {
         DestroyFigure();
         static_cast<FFigureComponents&>(*this) = {};
+        bOriginalStandardProps = false;
         Anchors.Reset();
         OutfitPose.Reset();
         bPoseInitialized = bPoseWasMoving = bDagger = bRoofShield = bKneelingCarry = false;
@@ -1559,7 +1575,7 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
     double PikeLength, double FigureScale, double RiderHeight, const FRegimentRiderTack& Tack, double MountScale,
     bool bRefreshedPolearm, ERegimentSarissaRank SarissaRank,
     const FRegimentEraTroop* MountedProfile, const FRegimentEraFirearm* MountedFirearm, const FLinearColor& TeamColor,
-    const FRegimentFigureAppearance& Appearance, bool bPatternedStandard, double Stature)
+    const FRegimentFigureAppearance& Appearance, bool bCarriesOriginalStandard, bool bPatternedStandard, double Stature)
 {
     const auto Part = [&](FVector Position, FVector Size, const FLinearColor& Color,
         ERegimentFigureSurface Surface, double Pitch = 0.0)
@@ -1612,7 +1628,7 @@ void AddProxyFigure(FInstanceBatch& Batch, const FTransform& Transform, const ba
             Part(Leg.End + FVector(4, 0, -4) * Stature, FVector(23, 16, 12) * Stature, Timber, Hide);
         }
     }
-    if (Command == ECommandFigure::Standard)
+    if (Command == ECommandFigure::Standard && bCarriesOriginalStandard)
     {
         if (bPatternedStandard)
             Part({-10, 8, 162 + Height}, {4.2, 4.2, 192}, Timber, Wood);
@@ -2779,6 +2795,12 @@ struct FRegimentBattleSession
     TMap<ERegimentInstrument, FAncientMeshBatch> Instruments;
     TMap<ERegimentFieldStandard, FAncientMeshBatch> FieldStandards;
     TMap<ERegimentFieldStandard, FAncientMeshBatch> FallenFieldStandards;
+
+    bool HasMovedStandard(battle::UnitId Bearer) const
+    {
+        return std::ranges::binary_search(battle::RegimentStandards(Simulation), Bearer, {},
+            &battle::RegimentStandardState::original_bearer);
+    }
     TMap<ERegimentEraVisual, FAncientMeshBatch> EraHeadgear;
     TArray<ERegimentHistoricalFigure> HistoricalFigures;
     TMap<ERegimentHistoricalFigure, FHistoricalOutfitBatch> HistoricalDress;
@@ -4428,6 +4450,13 @@ struct FRegimentBattleSession
                             ++FriendlyHits.FindOrAdd(Event.regiment.value);
                     }
                 }
+            if (Event.aim_point && (Event.kind == battle::EventKind::StandardDropped ||
+                Event.kind == battle::EventKind::StandardCaptured || Event.kind == battle::EventKind::StandardRecovered))
+            {
+                const auto* Carrier = battle::FindUnit(Simulation, Event.source);
+                if (IsCrisisRegimentVisible(Event.regiment) && (!Carrier || IsCrisisRegimentVisible(Carrier->regiment)))
+                    Notices.ObserveStandard(Simulation, Event, WorldLocation(*Event.aim_point, Origin));
+            }
             if (Event.kind == battle::EventKind::OfficerSucceeded || Event.kind == battle::EventKind::CommandVacant ||
                 (Event.kind == battle::EventKind::Died && OfficerUnits.Contains(Event.target.value)))
                 if (const auto* FallenUnit = battle::FindUnit(Simulation, Event.target))
@@ -5217,7 +5246,7 @@ struct FRegimentBattleSession
             if (Command == ECommandFigure::Musician)
                 Grounded(Instruments.Find(MusicianInstrument(Unit, Side)), GroundAt(Grip),
                     Facing * FRotator(11, -42, 70).Quaternion(), FVector(EraScale));
-            else if (Command == ECommandFigure::Standard)
+            else if (Command == ECommandFigure::Standard && !HasMovedStandard(Unit.id))
             {
                 const auto Style = RegimentFieldStandard(EraId, Faction ? FStringView(Faction->Id) : FStringView());
                 auto& Flag = FallenFieldStandards.FindOrAdd(Style);
@@ -5334,6 +5363,60 @@ struct FRegimentBattleSession
         }
         for (auto& Entry : FantasyCreatures)
             Entry.Value.FAncientMeshBatch::Present(Owner, *Owner.GetRootComponent(), Blue, Orange);
+    }
+
+    void PresentMovedStandards(AActor& Owner, const FPresentationCamera* Camera, const FVector& Origin,
+        battle::UnitId HiddenOfficer, UMaterialInterface* Base, UMaterialInterface* Blue, UMaterialInterface* Orange)
+    {
+        for (auto& Flag : FallenFieldStandards)
+            Flag.Value.Reset();
+        for (const auto& Standard : battle::RegimentStandards(Simulation))
+        {
+            if (!IsCrisisRegimentVisible(Standard.owner))
+                continue;
+            const auto* Carrier = battle::FindUnit(Simulation, Standard.carrier);
+            if (Standard.carrier && (!Carrier || !Carrier->alive || Carrier->id == HiddenOfficer ||
+                !IsCrisisRegimentVisible(Carrier->regiment) ||
+                (Camera && !VisibleUnits[int32(Carrier - Simulation.units.data())])))
+                continue;
+            FVector At = Carrier ? VisualUnitLocation(*Carrier, Origin) : WorldLocation(Standard.position, Origin);
+            if (!Carrier && Camera && !Camera->Sees(At, 180.f))
+                continue;
+            const int32 Side = Standard.owner_team == 0 ? 0 : 1;
+            const int32 Slot = MissionAuthoredRegimentSlot(Standard.owner);
+            const auto* Faction = Slot != INDEX_NONE && RosterFactions[Slot] ? RosterFactions[Slot] : Factions[Side];
+            const auto Style = RegimentFieldStandard(EraId, Faction ? FStringView(Faction->Id) : FStringView());
+            const double Scale = Faction ? RegimentEraFigureScale(Faction->Visual) : 1.;
+            auto& Asset = FallenFieldStandards.FindOrAdd(Style);
+            if (!Asset.Mesh)
+                Asset.Create(Owner, BuildRegimentFieldStandard(Style, true), Base);
+            if (!Asset.Mesh)
+                continue;
+            auto& Batch = Asset.Batches[Side];
+            if (Carrier)
+            {
+                // Sling the pole on the left shoulder so the carrier keeps their own weapon and poses.
+                const auto* View = Units.Find(Carrier->id.value);
+                const double Yaw = View ? View->Facing : FMath::RadiansToDegrees(double(Carrier->pose.yaw));
+                const FQuat Facing = FRotator(0, Yaw, 0).Quaternion();
+                const double Height = Carrier->troop == battle::UnitTroop::Mounted ? 268. : 195.;
+                At += Facing.RotateVector(FVector(-18, -38, Height) * Scale);
+                Batch.Transforms.Emplace(Facing * FRotator(8, -90, -7).Quaternion(), At, FVector(Scale));
+                if (View)
+                    Batch.TrackLast(VisualFrame, View->PresentationRoot);
+            }
+            else
+            {
+                const bool bElevated = Simulation.scenario.fortress && Standard.position.z >
+                    Simulation.scenario.fortress->center.z + .15f;
+                const FVector Normal = bElevated ? FVector::UpVector : FallenGroundNormal(At, Origin);
+                const double Yaw = double(Standard.original_bearer.value % 360);
+                Batch.Transforms.Add(RegimentGroundedFallenPose(Asset.Mesh->GetBounds().GetBox(), At,
+                    FRotator(0, Yaw, 90).Quaternion(), FVector(Scale), Normal));
+            }
+        }
+        for (auto& Flag : FallenFieldStandards)
+            Flag.Value.Present(Owner, *Owner.GetRootComponent(), Blue, Orange);
     }
 
     void PresentFallen(AActor& Owner, const FPresentationCamera* Camera, const FVector& Origin,
@@ -6281,6 +6364,31 @@ struct FRegimentCrisisAutomationFixture
     }
 
     FRegimentBattleSession& Session() const { return *Field->Session; }
+    FVector Origin() const { return Field->GetBattleOrigin(); }
+
+    void PrepareStandardInput()
+    {
+        Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
+        auto& Simulation = Session().Simulation;
+        Simulation.tick = 20;
+        Simulation.controlled = {11};
+        Simulation.units[0].control = battle::ControlMode::PlayerControlled;
+        Simulation.units[1].alive = false;
+        Simulation.units[1].control = battle::ControlMode::Dead;
+        Simulation.officers[0].role = 2;
+        Simulation.officers.push_back({.id = {3}, .unit = {12}, .role = 3});
+        Session().OfficerUnits.Add(12, ECommandFigure::Standard);
+        Simulation.regiments[1].name = "South Company";
+        Simulation.regiment_standards.push_back({
+            .original_bearer = {12}, .owner = {1}, .position = {1.f, 0.f, 0.f}, .pickup_tick = 19});
+        Field->OfficerHudState.bActive = true;
+    }
+
+    void SampleInput(const FRegimentOfficerSettings& Bindings, bool bFocused = true)
+    {
+        Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+        Field->ProcessOfficerInput(Controller, Bindings, bFocused);
+    }
 
     bool PublishThrough(battle::Tick Tick) const
     {
@@ -6347,6 +6455,158 @@ bool FRegimentCrisisSessionFeedbackTest::RunTest(const FString&)
     TestTrue(TEXT("Present normal expiry"), Setup.PublishThrough(185));
     TestTrue(TEXT("The published outcome clears itself on simulation ticks"), Setup.Field->GetBattleCrisisCard() == nullptr);
     TestFalse(TEXT("The card collapses in the Slate layout when the outcome expires"), Visible());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandardPickupInputTest, "RegimentBattle.Standards.PickupInput",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStandardPickupInputTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Setup;
+    if (!TestTrue(TEXT("Create a battle with a possessed officer"), Setup.Start()))
+        return false;
+    Setup.PrepareStandardInput();
+    auto& Session = Setup.Session();
+    auto& Standards = Session.Simulation.regiment_standards;
+    auto& Actor = Session.Simulation.units[0];
+    FRegimentOfficerSettings Bindings;
+    const auto Key = [&](const FKey& Button, EInputEvent Edge)
+    {
+        Setup.Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Button, Edge,
+            Edge == IE_Released ? 0.f : 1.f, 0, INPUTDEVICEID_NONE));
+        Setup.SampleInput(Bindings);
+    };
+    const auto SubmittedPickup = [&]
+    {
+        return Session.PendingCommands.size() == 1 &&
+            Session.PendingCommands.front().command.kind == battle::CommandKind::PickUpStandard &&
+            Session.PendingCommands.front().command.unit == battle::UnitId{11} &&
+            Session.PendingCommands.front().command.target == battle::UnitId{12};
+    };
+    Setup.Controller->bShowMouseCursor = false;
+    Key(EKeys::P, IE_Pressed);
+    TestTrue(TEXT("Default P submits one physical pickup from the possessed officer"), SubmittedPickup());
+    Session.PendingCommands.clear();
+    Key(EKeys::P, IE_Released);
+    Actor.pose.position.x = -5.f;
+    Key(EKeys::P, IE_Pressed);
+    TestTrue(TEXT("P cannot submit a pickup outside the core's reach"), Session.PendingCommands.empty());
+    Key(EKeys::P, IE_Released);
+    Actor.pose.position.x = 0.f;
+    const auto Hud = SNew(SRegimentBattleHud).Field(Setup.Field);
+    const auto Button = StaticCastSharedPtr<SButton>(FindCrisisWidget(Hud, TEXT("RegimentStandardPickup")));
+    if (!TestTrue(TEXT("The real Slate HUD supplies a dedicated pickup button"), Button.IsValid()))
+        return false;
+    Hud->SlatePrepass();
+    TestFalse(TEXT("Direct control shows the shortcut without a clickable action"), Button->GetVisibility().IsVisible());
+    Setup.Controller->bShowMouseCursor = true;
+    Hud->SlatePrepass();
+    TestTrue(TEXT("The contextual button becomes clickable in cursor mode"), Button->GetVisibility().IsVisible());
+    TestFalse(TEXT("The button does not take keyboard focus"), Button->SupportsKeyboardFocus());
+    TestEqual(TEXT("An unclaimed friendly standard names its original regiment"),
+        Setup.Field->GetStandardPickupOffer().Label.ToString(), FString(TEXT("Поднять знамя · North Company")));
+    Standards.front().capturing_team = 1;
+    TestEqual(TEXT("The friendly player can return a former trophy"),
+        Setup.Field->GetStandardPickupOffer().Label.ToString(), FString(TEXT("Вернуть знамя · North Company")));
+    Standards.front().capturing_team.reset();
+    const FVector2D Point(12, 12);
+    const FGeometry Geometry = FGeometry::MakeRoot(FVector2D(240, 30), FSlateLayoutTransform());
+    const FPointerEvent Down(0, Point, Point, {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.f, {});
+    const FPointerEvent Up(0, Point, Point, {}, EKeys::LeftMouseButton, 0.f, {});
+    Button->OnMouseEnter(Geometry, Down);
+    Button->OnMouseButtonDown(Geometry, Down);
+    Actor.pose.position.x = -5.f;
+    Standards.push_back({.original_bearer = {21}, .owner = FRegimentCrisisAutomationFixture::Hostiles,
+        .owner_team = 1, .position = {-5.f, 0.f, 0.f}, .pickup_tick = 19});
+    TestEqual(TEXT("A nearby hostile standard offers capture and names its owner"),
+        Setup.Field->GetStandardPickupOffer().Label.ToString(), FString(TEXT("Захватить знамя · South Company")));
+    Button->OnMouseButtonUp(Geometry, Up);
+    TestTrue(TEXT("Releasing a stale click cannot pick up a different standard"), Session.PendingCommands.empty());
+    Standards.pop_back();
+    Actor.pose.position.x = 0.f;
+    Button->OnMouseButtonDown(Geometry, Down);
+    Button->OnMouseButtonUp(Geometry, Up);
+    TestTrue(TEXT("Click submits the same actor and original bearer as P"), SubmittedPickup());
+    Session.PendingCommands.clear();
+
+    using Action = ERegimentOfficerInputAction;
+    for (int32 Index = 0; Index < FRegimentOfficerSettings::ActionCount; ++Index)
+        if (Bindings.Key(Action(Index)) == EKeys::P)
+            TestTrue(TEXT("The standard shortcut can be rebound"), Bindings.Bind(Action(Index), EKeys::F12));
+    Setup.Controller->bShowMouseCursor = false;
+    Key(EKeys::P, IE_Pressed);
+    TestTrue(TEXT("P respects the rebind"), Session.PendingCommands.empty());
+    Key(EKeys::P, IE_Released);
+    Key(EKeys::F12, IE_Pressed);
+    TestTrue(TEXT("The new shortcut uses the same validated pickup action"), SubmittedPickup());
+    Session.PendingCommands.clear();
+    Key(EKeys::F12, IE_Released);
+    Standards.front().carrier = {21};
+    Key(EKeys::F12, IE_Pressed);
+    TestTrue(TEXT("A carried standard cannot be picked up again"), Session.PendingCommands.empty());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandardPresentationTest, "RegimentBattle.Standards.Presentation",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentStandardPresentationTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Setup;
+    if (!TestTrue(TEXT("Create a battle with a dropped standard"), Setup.Start()))
+        return false;
+    Setup.PrepareStandardInput();
+    auto& Session = Setup.Session();
+    Session.bPerfFullDetail = true;
+    auto& Simulation = Session.Simulation;
+    auto& Standard = Simulation.regiment_standards.front();
+    const auto Mesh = [&] { return Session.FallenFieldStandards.Find(ERegimentFieldStandard::Generic); };
+    TestTrue(TEXT("Present the standard after its bearer falls"), Setup.PublishThrough(20));
+    if (!TestTrue(TEXT("The battle renders the physical standard as a field batch"),
+        Mesh() && Mesh()->Components[0].IsValid()))
+        return false;
+    const auto Transform = [&]
+    {
+        FTransform Pose;
+        TestTrue(TEXT("There is one visible owner's standard"), Mesh()->Components[0]->GetInstanceCount() == 1 &&
+            Mesh()->Components[0]->GetInstanceTransform(0, Pose, true));
+        return Pose;
+    };
+    const auto Ground = Transform();
+    TestTrue(TEXT("The fallen pole lies by the drop point"), FMath::Abs(Ground.GetLocation().X -
+        Setup.Origin().X - 100.) < 80. && FMath::Abs(Ground.GetRotation().GetAxisZ().Z) < .15);
+
+    battle::BattleEvent Drop{.tick = 20, .kind = battle::EventKind::StandardDropped,
+        .source = {12}, .target = {12}, .regiment = {1}, .aim_point = Standard.position};
+    const FVector DropPoint = Setup.Origin() + FVector(100, 0, 0);
+    Session.Notices.ObserveStandard(Simulation, Drop, DropPoint);
+    Drop.kind = battle::EventKind::Died;
+    Session.Notices.ObserveStaff(Simulation, Drop, Simulation.units[1], DropPoint);
+    if (TestEqual(TEXT("A fallen standard supersedes the older casualty notice"), Session.Notices.GetEntries().Num(), 1))
+    {
+        TestEqual(TEXT("The drop notice identifies the standard's owner"),
+            Session.Notices.GetEntries()[0].Actor.Name.ToString(), FString(TEXT("North Company")));
+        TestEqual(TEXT("The drop notice anchors at the standard"),
+            Session.Notices.GetEntries()[0].Location, DropPoint);
+    }
+
+    Standard.carrier = {21};
+    Standard.capturing_team = 1;
+    Simulation.units[1].alive = true;
+    Simulation.units[1].control = battle::ControlMode::FormationControlled;
+    TestTrue(TEXT("Present the enemy carrier and revived original bearer"), Setup.PublishThrough(21));
+    const auto Carried = Transform();
+    TestTrue(TEXT("The trophy stands upright at the enemy carrier"), FMath::Abs(Carried.GetLocation().X -
+        Setup.Origin().X - 600.) < 80. && Carried.GetRotation().GetAxisZ().Z > .8);
+    TestTrue(TEXT("The trophy retains the original side's paint batch"),
+        !Mesh()->Components[1].IsValid() || Mesh()->Components[1]->GetInstanceCount() == 0);
+    Drop.kind = battle::EventKind::StandardCaptured;
+    Drop.source = {21};
+    Session.Notices.ObserveStandard(Simulation, Drop, DropPoint);
+    const auto& Capture = Session.Notices.GetEntries().Last();
+    TestEqual(TEXT("The capture notice identifies the enemy carrier"), Capture.Actor.Name.ToString(), FString(TEXT("South Company")));
+    TestEqual(TEXT("The capture notice still identifies the original regiment"), Capture.Target.Name.ToString(), FString(TEXT("North Company")));
     return !HasAnyErrors();
 }
 
@@ -10528,6 +10788,74 @@ bool ARegimentBattleField::CanDirectControlOfficer() const
         !Session->PlotOrder && !PreparedSpell && !IsBattlePaused();
 }
 
+const battle::RegimentStandardState* ARegimentBattleField::StandardPickupTarget() const
+{
+    if (!Session || !Session->Simulation.controlled || Session->IsOpening() || IsChoosingOfficer() ||
+        IsBattlePaused() || Session->Simulation.outcome != battle::BattleOutcome::Running ||
+        OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed || Session->PlotOrder || PreparedSpell ||
+        Session->Ladder || Session->IsScriptedPerf() || bSmokeRun ||
+        (Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
+        return nullptr;
+    const auto& World = Session->Simulation;
+    const auto Bearer = battle::NearbyStandardPickup(World, World.controlled);
+    if (!Bearer)
+        return nullptr;
+    if (std::ranges::any_of(Session->VisibleCommands(), [](const auto& Entry)
+        { return ChangesControlledUnit(Entry) || Entry.command.kind == battle::CommandKind::PickUpStandard; }))
+        return nullptr;
+    const auto Standards = battle::RegimentStandards(World);
+    const auto It = std::ranges::lower_bound(Standards, *Bearer, {}, &battle::RegimentStandardState::original_bearer);
+    return It != Standards.end() && It->original_bearer == *Bearer && Session->IsCrisisRegimentVisible(It->owner)
+        ? &*It : nullptr;
+}
+
+FRegimentStandardPickupOffer ARegimentBattleField::GetStandardPickupOffer() const
+{
+    const auto* Target = StandardPickupTarget();
+    if (!Target)
+        return {};
+    const auto& World = Session->Simulation;
+    const auto* OwnerRegiment = battle::FindRegiment(World, Target->owner);
+    const auto* Actor = battle::FindUnit(World, World.controlled);
+    if (!OwnerRegiment || !Actor)
+        return {};
+    const int32 Team = battle::UnitTeam(World, *Actor);
+    const auto Label = Team == Target->owner_team && Target->capturing_team
+        ? LOCTEXT("ReturnStandard", "Вернуть знамя · {0}")
+        : Team != Target->owner_team && Target->capturing_team != Team
+            ? LOCTEXT("CaptureStandard", "Захватить знамя · {0}")
+            : LOCTEXT("LiftStandard", "Поднять знамя · {0}");
+    return {Actor->id.value, Target->original_bearer.value, FText::Format(Label, RegimentName(*OwnerRegiment))};
+}
+
+bool ARegimentBattleField::IsStandardPickupCursorVisible() const
+{
+    const auto* Controller = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+    return Controller && Controller->bShowMouseCursor;
+}
+
+void ARegimentBattleField::ClickStandardPickup(uint64 ExpectedActor, uint64 ExpectedBearer)
+{
+    if (ExpectedActor && ExpectedBearer && IsStandardPickupCursorVisible())
+        QueueStandardPickup(ExpectedActor, ExpectedBearer);
+}
+
+void ARegimentBattleField::QueueStandardPickup(uint64 ExpectedActor, uint64 ExpectedBearer)
+{
+    if (const auto* Target = StandardPickupTarget())
+    {
+        if (ExpectedActor && (Session->Simulation.controlled.value != ExpectedActor ||
+            Target->original_bearer.value != ExpectedBearer))
+            return;
+        battle::Command Command;
+        Command.kind = battle::CommandKind::PickUpStandard;
+        Command.unit = Session->Simulation.controlled;
+        Command.target = Target->original_bearer;
+        Command.regiment = Target->owner;
+        Session->QueueCommand(Command);
+    }
+}
+
 namespace
 {
 battle::MagicSchool UnitMagicSchool(const battle::World& World, battle::UnitId Unit)
@@ -11731,6 +12059,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         const auto& Key = Bindings.Key(Action);
         return !(bPilotAltitude && Key == EKeys::SpaceBar) && Controller->WasInputKeyJustPressed(Key);
     };
+    if (bViewportFocused && !bOrdersOpen && ActionPressed(InputAction::PickUpStandard))
+        QueueStandardPickup();
     const bool bPrimaryPressed = ActionPressed(InputAction::Attack);
     const bool bSecondaryPressed = ActionPressed(InputAction::Parry);
     if (battle::InspectPersonalCombat(World, World.controlled).eligible)
@@ -13510,6 +13840,20 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->bLoggedGroupPolicyOverride = LogGroupPolicyOverride(Simulation, Session->GroupPolicy->FeatureSchema());
         for (const auto& Event : Simulation.events)
         {
+            if (Event.source && Event.source == Session->PreviousControlledOfficer &&
+                (Event.kind == battle::EventKind::StandardDropped || Event.kind == battle::EventKind::StandardCaptured ||
+                 Event.kind == battle::EventKind::StandardRecovered))
+            {
+                if (const auto* OwnerRegiment = battle::FindRegiment(Simulation, Event.regiment))
+                {
+                    const auto Message = Event.kind == battle::EventKind::StandardDropped
+                        ? LOCTEXT("OfficerStandardDropped", "Вы уронили знамя · {0}")
+                        : Event.kind == battle::EventKind::StandardCaptured
+                            ? LOCTEXT("OfficerStandardCaptured", "Вы захватили знамя · {0}")
+                            : LOCTEXT("OfficerStandardRecovered", "Вы вернули знамя · {0}");
+                    ShowOfficerNotice(FText::Format(Message, RegimentName(*OwnerRegiment)));
+                }
+            }
             if (battle::IsOfficerOrderAction(Event.officer_order))
             {
                 ObserveVoiceOrder(Event);
@@ -13608,6 +13952,13 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             if (Event.reason == "unavailable or invalid command target" &&
                 std::ranges::any_of(StepCommands, [&Event](const auto& Entry)
                 {
+                    return Entry.command.kind == battle::CommandKind::PickUpStandard &&
+                        Entry.command.unit == Event.source && Entry.command.regiment == Event.regiment;
+                }))
+                RejectRegimentOrder(LOCTEXT("OfficerStandardPickupRejected", "Знамя недоступно для подбора."));
+            else if (Event.reason == "unavailable or invalid command target" &&
+                std::ranges::any_of(StepCommands, [&Event](const auto& Entry)
+                {
                     return Entry.command.kind == battle::CommandKind::CastSpell &&
                         Entry.command.unit == Event.source && Entry.command.regiment == Event.regiment;
                 }))
@@ -13684,6 +14035,27 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
         if (!StepCommands.empty())
         {
+            for (const auto& Entry : StepCommands)
+            {
+                const auto& Command = Entry.command;
+                if (Command.kind != battle::CommandKind::PickUpStandard || Command.unit != Simulation.controlled)
+                    continue;
+                const auto Standards = battle::RegimentStandards(Simulation);
+                const auto Standard = std::ranges::lower_bound(Standards, Command.target, {},
+                    &battle::RegimentStandardState::original_bearer);
+                if (Standard != Standards.end() && Standard->original_bearer == Command.target &&
+                    Standard->carrier == Command.unit && Standard->capturing_team &&
+                    !std::ranges::any_of(Simulation.events, [&Command](const auto& Event)
+                    {
+                        return Event.kind == battle::EventKind::StandardCaptured &&
+                            Event.source == Command.unit && Event.target == Command.target;
+                    }))
+                {
+                    if (const auto* OwnerRegiment = battle::FindRegiment(Simulation, Standard->owner))
+                        ShowOfficerNotice(FText::Format(LOCTEXT("OfficerTrophyLifted", "Вы снова подняли трофей · {0}"),
+                            RegimentName(*OwnerRegiment)));
+                }
+            }
             if (std::ranges::any_of(StepCommands, [&](const auto& Packet)
             {
                 return Packet.command.kind == battle::CommandKind::IssueCommandTask &&
@@ -14206,6 +14578,8 @@ bool ARegimentBattleField::PresentFrame()
             FUnitView Removed;
             if (Session->Units.RemoveAndCopyValue(Id, Removed))
             {
+                if (Removed.bOriginalStandardProps && Session->HasMovedStandard(Unit.id))
+                    Removed.RemoveOriginalStandardProps();
                 if (IsBuiltEntity(Mass, Removed.Entity))
                 {
                     Mass.Defer().DestroyEntity(Removed.Entity);
@@ -14394,6 +14768,9 @@ bool ARegimentBattleField::PresentFrame()
              Simulation.tick > FigureAttack->MeleeImpactTick));
         const auto ProxyBreath = [&] { return bStandingInProxy ? RegimentIdle::BreathAt(ProxyIdleSeconds, View.IdlePhase) : 0.0; };
         const ECommandFigure CommandFigure = Session->CommandFigure(Unit.id);
+        const bool bCarriesOriginalStandard = CommandFigure == ECommandFigure::Standard && !Session->HasMovedStandard(Unit.id);
+        if (!bCarriesOriginalStandard && View.bOriginalStandardProps)
+            View.RemoveOriginalStandardProps();
         if (auto* Platform = Session->PlatformModel(Unit); Platform && Platform->Mesh)
         {
             const TOptional<double> IdleBreath = bStandingInProxy ? TOptional<double>{ProxyBreath()} : TOptional<double>{};
@@ -14490,9 +14867,9 @@ bool ARegimentBattleField::PresentFrame()
         const auto Instrument = CommandFigure == ECommandFigure::Musician
             ? Session->MusicianInstrument(Unit, Side) : ERegimentInstrument::Count;
         auto* InstrumentModel = Instrument != ERegimentInstrument::Count ? Session->Instruments.Find(Instrument) : nullptr;
-        const auto StandardStyle = CommandFigure == ECommandFigure::Standard && EraFaction
+        const auto StandardStyle = bCarriesOriginalStandard && EraFaction
             ? RegimentFieldStandard(Session->EraId, EraFaction->Id) : ERegimentFieldStandard::Generic;
-        auto* FieldStandard = CommandFigure == ECommandFigure::Standard ? Session->FieldStandards.Find(StandardStyle) : nullptr;
+        auto* FieldStandard = bCarriesOriginalStandard ? Session->FieldStandards.Find(StandardStyle) : nullptr;
         const bool bPatternedStandard = FieldStandard && FieldStandard->Mesh.Get();
         const auto* MountedProfile = bMounted && Unit.regiment && Unit.regiment.value <= MissionRosterCapacity
             ? Session->MountedProfiles[Unit.regiment.value - 1] : nullptr;
@@ -14678,7 +15055,7 @@ bool ARegimentBattleField::PresentFrame()
                 bMusket, PikeLength, EraScale, RiderHeight, MountedTack, MountScale,
                 Session->bAncient || Dress >= ERegimentHistoricalFigure::Egyptian, SarissaRank, MountedProfile,
                 bMountedShot ? MountedFirearm : nullptr,
-                ProxyColors[Side], View.Appearance, bPatternedStandard, Stature);
+                ProxyColors[Side], View.Appearance, bCarriesOriginalStandard, bPatternedStandard, Stature);
             Session->ProxyBatches[Side].Track(VisualFrame, VisualRoot, FirstPart);
             if (bPatternedStandard)
             {
@@ -14960,8 +15337,9 @@ bool ARegimentBattleField::PresentFrame()
                         View.Weapon = Bow;
                         Bow->SetVisibility(!bDagger);
                     }
-                    else if (CommandFigure == ECommandFigure::Standard && StaffCylinder && (bPatternedStandard || StaffBlock))
+                    else if (bCarriesOriginalStandard && StaffCylinder && (bPatternedStandard || StaffBlock))
                     {
+                        View.bOriginalStandardProps = true;
                         View.Weapon = NewFigureProp(*this, *Figure, *StaffCylinder, WoodProp);
                         if (bPatternedStandard)
                         {
@@ -15340,7 +15718,7 @@ bool ARegimentBattleField::PresentFrame()
                 if (!bElvenHorn && HandWeapon == battle::RangedWeapon::Crossbow && !bDagger && (!bRangedSidearm || bShowSidearm))
                     Grip.SetRotation(FRotationMatrix::MakeFromXZ(Rig->GetMeshForward(), FVector::UpVector).ToQuat());
                 Figure->RefreshBoneTransforms();
-                if (CommandFigure == ECommandFigure::Standard && View.Insignia.IsValid())
+                if (View.bOriginalStandardProps && View.Insignia.IsValid())
                 {
                     const auto Hand = Grip.GetLocation();
                     const double Scale = View.MeshScale;
@@ -15472,7 +15850,7 @@ bool ARegimentBattleField::PresentFrame()
                     Shield->SetRelativeTransform(ShieldPose);
             }
         }
-        if (CommandFigure == ECommandFigure::Standard && View.bPoseInitialized && View.Insignia.IsValid())
+        if (View.bOriginalStandardProps && View.bPoseInitialized && View.Insignia.IsValid())
         {
             const double DistanceSquared = FVector::DistSquared(StandardCameraLocation, Location);
             const double Time = double(DisplayTick) * FRegimentBattlePlayback::StepSeconds;
@@ -15619,6 +15997,10 @@ bool ARegimentBattleField::PresentFrame()
             FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get());
     for (auto& Flag : Session->FieldStandards)
         Flag.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
+    Session->PresentMovedStandards(*this, bAllRich ? nullptr : &Session->LastPresentationCamera, Origin, HiddenOfficer,
+        TimberMaterial ? TimberMaterial->GetMaterial() : nullptr,
+        FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
+        FactionMaterials[1] ? FactionMaterials[1].Get() : OrangeMarkerMaterial.Get());
     for (auto& Entry : Session->EraHeadgear)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->HistoricalDress)
@@ -15853,6 +16235,8 @@ void ARegimentBattleField::ClearBattle()
         for (const auto& Entry : Session->Instruments)
             Entry.Value.Destroy();
         for (const auto& Flag : Session->FieldStandards)
+            Flag.Value.Destroy();
+        for (const auto& Flag : Session->FallenFieldStandards)
             Flag.Value.Destroy();
         for (const auto& Entry : Session->EraHeadgear)
             Entry.Value.Destroy();

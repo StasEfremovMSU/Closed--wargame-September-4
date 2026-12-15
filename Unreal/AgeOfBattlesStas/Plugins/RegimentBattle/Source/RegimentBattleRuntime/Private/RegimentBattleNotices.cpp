@@ -1,5 +1,6 @@
 #include "RegimentBattleNotices.h"
 
+#include "battle/RegimentStandards.h"
 #include <algorithm>
 
 namespace
@@ -82,7 +83,8 @@ void FRegimentBattleNotices::ObserveStaff(const battle::World& World, const batt
         battle::UnitTeam(World, Fallen)};
     if (Event.kind == battle::EventKind::Died)
     {
-        if (Officer->role == 3)
+        if (Officer->role == 3 &&
+            !std::ranges::binary_search(battle::RegimentStandards(World), Fallen.id, {}, &battle::RegimentStandardState::original_bearer))
             Add({ERegimentBattleNotice::StandardLost, Location, Event.tick, Command, {}});
         else if (Officer->role == 1 || Officer->role == 2)
         {
@@ -112,6 +114,34 @@ void FRegimentBattleNotices::ObserveStaff(const battle::World& World, const batt
     }
     Add({bHandover ? ERegimentBattleNotice::Handover : ERegimentBattleNotice::Vacant, Location,
         Event.tick, Loss.Command, NewOfficer, Fallen.id.value, Event.tick - FMath::Min(uint64(Event.tick), Loss.Tick)});
+}
+
+void FRegimentBattleNotices::ObserveStandard(const battle::World& World, const battle::BattleEvent& Event,
+    const FVector& Location)
+{
+    const auto* Owner = battle::FindRegiment(World, Event.regiment);
+    if (!Owner)
+        return;
+    const FRegimentNoticeParticipant Standard{RegimentName(*Owner), Owner->team};
+    if (Event.kind == battle::EventKind::StandardDropped)
+    {
+        Add({ERegimentBattleNotice::StandardDropped, Location, Event.tick, Standard, {}});
+        return;
+    }
+    if (Event.kind != battle::EventKind::StandardCaptured && Event.kind != battle::EventKind::StandardRecovered)
+        return;
+    const auto* Carrier = battle::FindUnit(World, Event.source);
+    if (!Carrier)
+        return;
+    const auto* CarrierRegiment = battle::FindRegiment(World, Carrier->regiment);
+    const auto Kind = Event.kind == battle::EventKind::StandardCaptured
+        ? ERegimentBattleNotice::StandardCaptured : ERegimentBattleNotice::StandardRecovered;
+    if (CarrierRegiment == Owner)
+        Add({Kind, Location, Event.tick, Standard, {}});
+    else
+        Add({Kind, Location, Event.tick,
+            {CarrierRegiment ? RegimentName(*CarrierRegiment) : IndependentAttackerName(World, *Carrier),
+                battle::UnitTeam(World, *Carrier)}, Standard});
 }
 
 void FRegimentBattleNotices::ObserveRegiment(

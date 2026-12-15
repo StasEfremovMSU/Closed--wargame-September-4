@@ -27,13 +27,20 @@ struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
 struct FRegimentBattleCrisisCard;
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
-namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; }
+namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; }
 
 struct FRegimentVoiceOrderRow
 {
     FText Status;
     bool bReady = false;
     bool bActive = false;
+};
+
+struct FRegimentStandardPickupOffer
+{
+    uint64 Actor = 0;
+    uint64 Bearer = 0;
+    FText Label;
 };
 
 enum class ERegimentBattleStatus : uint8
@@ -492,6 +499,9 @@ public:
     FRegimentVoiceOrderRow GetVoiceOrderRow(battle::OfficerOrderAction Action) const;
     FText GetVoiceOrderCue() const;
     FText GetVoiceOrderRange() const;
+    FRegimentStandardPickupOffer GetStandardPickupOffer() const;
+    bool IsStandardPickupCursorVisible() const;
+    void ClickStandardPickup(uint64 ExpectedActor, uint64 ExpectedBearer);
     void ToggleOfficerView();
     static FKey OfficerSpellShortcut(int32 SpellIndex);
     void CastOfficerSpell(int32 SpellIndex);
@@ -594,6 +604,8 @@ private:
     void ClearPreparedMagic();
     void ProcessOfficerInput();
     void ProcessOfficerInput(APlayerController* Controller, const FRegimentOfficerSettings& Bindings, bool bViewportFocused);
+    const battle::RegimentStandardState* StandardPickupTarget() const;
+    void QueueStandardPickup(uint64 ExpectedActor = 0, uint64 ExpectedBearer = 0);
     FText VoiceOrderInputBlocker() const;
     void UpdateVoiceOrderReadiness();
     void ObserveVoiceOrder(const battle::BattleEvent& Event);

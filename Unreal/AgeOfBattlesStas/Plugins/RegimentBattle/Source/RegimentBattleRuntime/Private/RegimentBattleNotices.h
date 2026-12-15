@@ -5,7 +5,8 @@
 
 enum class ERegimentBattleNotice : uint8
 {
-    Flank, Rear, Retreat, Rout, Rally, Rallied, OfficerLost, StandardLost, Handover, Vacant, Charge, SpellCasting, SpellFlight
+    Flank, Rear, Retreat, Rout, Rally, Rallied, OfficerLost, StandardLost, Handover, Vacant, Charge, SpellCasting, SpellFlight,
+    StandardDropped, StandardCaptured, StandardRecovered
 };
 
 struct FRegimentNoticeParticipant
@@ -37,6 +38,7 @@ public:
         const battle::UnitState& Target, const FVector& Location);
     void ObserveStaff(const battle::World& World, const battle::BattleEvent& Event,
         const battle::UnitState& Fallen, const FVector& Location);
+    void ObserveStandard(const battle::World& World, const battle::BattleEvent& Event, const FVector& Location);
     void ObserveRegiment(const battle::RegimentState& Regiment, uint64 Tick, const FVector& Location);
     void ObserveSpell(FText Spell, int32 Team, uint64 Tick, const FVector& Location, bool bFlight);
     void Expire(uint64 Tick);

@@ -53,27 +53,36 @@ bool FRegimentOfficerSettingsTest::RunTest(const FString&)
         Loaded.Key(Action::Camera).IsValid() && Loaded.Key(Action::Camera) != EKeys::V);
     TestEqual(TEXT("I shoves by default"), Settings.Key(Action::Shove), EKeys::I);
     TestEqual(TEXT("O cries by default"), Settings.Key(Action::BattleCry), EKeys::O);
+    TestEqual(TEXT("P picks up the standard by default"), Settings.Key(Action::PickUpStandard), EKeys::P);
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Attack"), TEXT("I"));
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Camera"), TEXT("O"));
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Right"), TEXT("Zero"));
+    Legacy.SetString(TEXT("OfficerControls"), TEXT("Parry"), TEXT("P"));
     Legacy.Write(Filename, false);
     Loaded.Load(Filename);
     TestEqual(TEXT("New actions do not reset an older I binding"), Loaded.Key(Action::Attack), EKeys::I);
     TestEqual(TEXT("New actions do not reset an older O view binding"), Loaded.Key(Action::Camera), EKeys::O);
     TestEqual(TEXT("Previously allowed 0 still works"), Loaded.Key(Action::Right), EKeys::Zero);
+    TestEqual(TEXT("The new shortcut preserves a saved P binding"), Loaded.Key(Action::Parry), EKeys::P);
     TestTrue(TEXT("Both new actions fall back to unique unused keys"),
         Loaded.Key(Action::Shove) != EKeys::I && Loaded.Key(Action::BattleCry) != EKeys::O &&
         Loaded.Key(Action::Shove) != Loaded.Key(Action::BattleCry));
+    TestTrue(TEXT("The pickup shortcut migrates to an unused key"),
+        Loaded.Key(Action::PickUpStandard).IsValid() && Loaded.Key(Action::PickUpStandard) != EKeys::P &&
+        Loaded.Key(Action::PickUpStandard) != Loaded.Key(Action::Shove) &&
+        Loaded.Key(Action::PickUpStandard) != Loaded.Key(Action::BattleCry));
     TestFalse(TEXT("New binding protects spellbook"), Loaded.Bind(Action::Shove, EKeys::U));
     TestFalse(TEXT("New binding cannot reuse a movement key"), Loaded.Bind(Action::Shove, EKeys::W));
     TestFalse(TEXT("Shove cannot rebind the fullscreen toggle"), Loaded.Bind(Action::Shove, EKeys::F11));
     TestFalse(TEXT("Cry cannot rebind the fullscreen toggle"), Loaded.Bind(Action::BattleCry, EKeys::F11));
     TestTrue(TEXT("Shove may be rebound to a spare key"), Loaded.Bind(Action::Shove, EKeys::F12));
     TestTrue(TEXT("Cry may be rebound to a spare mouse key"), Loaded.Bind(Action::BattleCry, EKeys::ThumbMouseButton));
+    TestTrue(TEXT("Pickup may be rebound to a spare mouse key"), Loaded.Bind(Action::PickUpStandard, EKeys::ThumbMouseButton2));
     Loaded.Save(Filename);
     Loaded.Load(Filename);
     TestEqual(TEXT("Custom shove survives settings round trip"), Loaded.Key(Action::Shove), EKeys::F12);
     TestEqual(TEXT("Custom cry survives settings round trip"), Loaded.Key(Action::BattleCry), EKeys::ThumbMouseButton);
+    TestEqual(TEXT("Custom pickup survives settings round trip"), Loaded.Key(Action::PickUpStandard), EKeys::ThumbMouseButton2);
     Legacy.SetString(TEXT("OfficerControls"), TEXT("Shove"), TEXT("F11"));
     Legacy.Write(Filename, false);
     Loaded.Load(Filename);

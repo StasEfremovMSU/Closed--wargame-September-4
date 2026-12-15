@@ -121,6 +121,12 @@ FText NoticeHeading(const FRegimentBattleNotice& Notice)
         case ERegimentBattleNotice::StandardLost:
             return bOurs ? LOCTEXT("NoticeOwnStandardLost", "Наш знаменосец выбыл")
                          : LOCTEXT("NoticeEnemyStandardLost", "Знаменосец противника выбыл");
+        case ERegimentBattleNotice::StandardDropped:
+            return LOCTEXT("NoticeStandardDropped", "Знамя упало");
+        case ERegimentBattleNotice::StandardCaptured:
+            return LOCTEXT("NoticeStandardCaptured", "Знамя захвачено");
+        case ERegimentBattleNotice::StandardRecovered:
+            return LOCTEXT("NoticeStandardRecovered", "Знамя возвращено");
         case ERegimentBattleNotice::Handover:
             return Notice.TransferTicks == 0 ? LOCTEXT("NoticeImmediateHandover", "Офицер выбыл · смена сразу")
                 : FText::Format(LOCTEXT("NoticeHandoverDelay", "Офицер выбыл · смена через {0} с"),
@@ -1849,6 +1855,60 @@ FText OfficerKeyHint(ERegimentOfficerInputAction Item)
     if (Key == EKeys::LeftShift || Key == EKeys::RightShift)
         return LOCTEXT("ShiftShort", "Shift");
     return Key.GetDisplayName(false);
+}
+
+TSharedRef<SWidget> MakeStandardPickup(TWeakObjectPtr<ARegimentBattleField> Field)
+{
+    const auto Offer = [Field]
+    {
+        return Field.IsValid() ? Field->GetStandardPickupOffer() : FRegimentStandardPickupOffer{};
+    };
+    const auto Text = [Offer]
+    {
+        const auto Current = Offer().Label;
+        return Current.IsEmpty() ? Current : FText::Format(LOCTEXT("StandardPickupKey", "{0}  [{1}]"),
+            Current, OfficerKeyHint(ERegimentOfficerInputAction::PickUpStandard));
+    };
+    const auto Pressed = MakeShared<FRegimentStandardPickupOffer>();
+    return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
+        + SOverlay::Slot()
+        [
+            SNew(SButton)
+            .Tag(TEXT("RegimentStandardPickup"))
+            .IsFocusable(false)
+            .ClickMethod(EButtonClickMethod::PreciseClick)
+            .ButtonStyle(&ControlStyle())
+            .ContentPadding(FMargin(12, 6))
+            .Visibility_Lambda([Field, Offer]
+            {
+                return Field.IsValid() && Field->IsStandardPickupCursorVisible() && Offer().Bearer
+                    ? EVisibility::Visible : EVisibility::Collapsed;
+            })
+            .OnPressed_Lambda([Pressed, Offer] { *Pressed = Offer(); })
+            .OnClicked_Lambda([Field, Pressed]
+            {
+                if (auto* Battle = Field.Get())
+                    Battle->ClickStandardPickup(Pressed->Actor, Pressed->Bearer);
+                return FReply::Handled();
+            })
+            [
+                SNew(STextBlock).Text_Lambda(Text).ColorAndOpacity(Ink)
+            ]
+        ]
+        + SOverlay::Slot()
+        [
+            SNew(SBorder)
+            .BorderImage(&Panel)
+            .Padding(FMargin(12, 6))
+            .Visibility_Lambda([Field, Offer]
+            {
+                return Field.IsValid() && !Field->IsStandardPickupCursorVisible() && Offer().Bearer
+                    ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+            })
+            [
+                SNew(STextBlock).Text_Lambda(Text).ColorAndOpacity(Ink)
+            ]
+        ];
 }
 
 FText PersonalControlHints(bool bFirstPerson)
@@ -4627,6 +4687,10 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
         [
             MakeOfficerCombatReticle(Field)
+        ]
+        + SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(0, 100, 0, 0)
+        [
+            MakeStandardPickup(Field)
         ]
         + SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Bottom).Padding(TAttribute<FMargin>::CreateLambda([Field]
         {

@@ -13,7 +13,7 @@ constexpr const TCHAR* Section = TEXT("OfficerControls");
 constexpr const TCHAR* ActionNames[] = {
     TEXT("Forward"), TEXT("Backward"), TEXT("Left"), TEXT("Right"), TEXT("TurnLeft"),
     TEXT("TurnRight"), TEXT("Run"), TEXT("Jump"), TEXT("Attack"), TEXT("Parry"), TEXT("Camera"),
-    TEXT("Shove"), TEXT("BattleCry")
+    TEXT("Shove"), TEXT("BattleCry"), TEXT("PickUpStandard")
 };
 static_assert(UE_ARRAY_COUNT(ActionNames) == FRegimentOfficerSettings::ActionCount);
 
@@ -40,7 +40,7 @@ bool IsAllowedPersonalKey(const FKey& Key, ERegimentOfficerInputAction Action)
 
 FRegimentOfficerSettings::FRegimentOfficerSettings()
     : Keys{EKeys::W, EKeys::S, EKeys::A, EKeys::D, EKeys::Q, EKeys::E, EKeys::LeftShift,
-           EKeys::SpaceBar, EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::V, EKeys::I, EKeys::O}
+           EKeys::SpaceBar, EKeys::LeftMouseButton, EKeys::RightMouseButton, EKeys::V, EKeys::I, EKeys::O, EKeys::P}
 {
 }
 
@@ -75,7 +75,8 @@ FText FRegimentOfficerSettings::ActionLabel(ERegimentOfficerInputAction Action)
         LOCTEXT("TurnLeft", "Поворот влево"), LOCTEXT("TurnRight", "Поворот вправо"),
         LOCTEXT("Run", "Бег"), LOCTEXT("Jump", "Прыжок"),
         LOCTEXT("Attack", "Удар"), LOCTEXT("Parry", "Парирование"), LOCTEXT("Camera", "Сменить вид офицера"),
-        LOCTEXT("Shove", "Толчок"), LOCTEXT("BattleCry", "Боевой клич")
+        LOCTEXT("Shove", "Толчок"), LOCTEXT("BattleCry", "Боевой клич"),
+        LOCTEXT("PickUpStandard", "Подобрать знамя")
     };
     static_assert(UE_ARRAY_COUNT(Labels) == ActionCount);
     return int32(Action) < ActionCount ? Labels[int32(Action)] : FText::GetEmpty();
@@ -113,7 +114,7 @@ void FRegimentOfficerSettings::Load(const FString& Filename)
         for (int32 Index = 0; Index < FirstCombatKey; ++Index)
             Unique.Add(Loaded.Keys[Index]);
     }
-    // Reserve explicitly saved combat keys before assigning either missing default.
+    // Reserve explicitly saved combat keys before assigning missing defaults.
     for (int32 Index = FirstCombatKey; Index < ActionCount; ++Index)
     {
         FString Name;
