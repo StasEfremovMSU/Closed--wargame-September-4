@@ -17,6 +17,7 @@ public:
 
     FRegimentOfficerSettings();
     const FKey& Key(ERegimentOfficerInputAction Action) const { return Keys[int32(Action)]; }
+    bool HasBinding(const FKey& Key) const;
     bool Bind(ERegimentOfficerInputAction Action, const FKey& Key);
     float Mouse() const { return MouseMultiplier; }
     void SetMouse(float Multiplier);

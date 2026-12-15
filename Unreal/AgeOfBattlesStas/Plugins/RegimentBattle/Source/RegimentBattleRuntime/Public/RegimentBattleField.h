@@ -11,6 +11,7 @@
 class ACameraActor;
 class APlayerController;
 class FRegimentMarchBoard;
+class FRegimentOfficerSettings;
 class SWidget;
 class UInstancedStaticMeshComponent;
 class ULocalPlayer;
@@ -570,6 +571,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FRegimentFireWallLifecycleTest;
     friend class FRegimentFieldCardPresentationTest;
+    friend class FRegimentVoiceOrdersInputContextTest;
 #endif
     void AttachHud();
     void RemoveHud();
@@ -583,6 +585,7 @@ private:
     void UpdatePreparedMagic();
     void ClearPreparedMagic();
     void ProcessOfficerInput();
+    void ProcessOfficerInput(APlayerController* Controller, const FRegimentOfficerSettings& Bindings, bool bViewportFocused);
     FText VoiceOrderInputBlocker() const;
     void UpdateVoiceOrderReadiness();
     void ObserveVoiceOrder(const battle::BattleEvent& Event);
@@ -605,6 +608,7 @@ private:
     void QueueOfficerActions(float AimYaw, bool bDirect);
     void QueuePersonalOfficerActions(bool bDirect);
     bool CanUsePersonalOfficerInput() const;
+    bool CanUsePersonalOfficerInput(bool bViewportFocused) const;
     void SuspendPersonalOfficerInput();
     battle::ManualFieldGunAim ReadOfficerGunAim() const;
     void UpdateArtilleryAim(float DeltaSeconds, const ACameraActor& Camera);

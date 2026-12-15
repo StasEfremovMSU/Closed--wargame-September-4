@@ -56,6 +56,11 @@ bool FRegimentOfficerSettings::Bind(ERegimentOfficerInputAction Action, const FK
     return true;
 }
 
+bool FRegimentOfficerSettings::HasBinding(const FKey& Key) const
+{
+    return Algo::Find(Keys, Key) != nullptr;
+}
+
 void FRegimentOfficerSettings::SetMouse(float Multiplier)
 {
     if (FMath::IsFinite(Multiplier))

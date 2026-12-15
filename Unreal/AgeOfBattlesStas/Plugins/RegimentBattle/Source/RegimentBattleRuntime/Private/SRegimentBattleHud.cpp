@@ -1156,6 +1156,16 @@ TSharedRef<SWidget> MakeVoiceOrderPanel(TWeakObjectPtr<ARegimentBattleField> Fie
             .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
         ]
     ];
+    Rows->AddSlot().AutoHeight().Padding(2, 0, 2, 3)
+    [
+        SNew(STextBlock).Text(LOCTEXT("VoiceOrderAltBinding", "Левый Alt занят. Выберите приказ кнопкой."))
+        .Visibility_Lambda([]
+        {
+            return RegimentOfficerSettings().HasBinding(EKeys::LeftAlt) ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+        })
+        .ColorAndOpacity(Muted).Font(FCoreStyle::GetDefaultFontStyle("Regular", 12))
+        .AutoWrapText(true)
+    ];
     for (int32 Digit = 1; Digit <= int32(battle::OfficerOrderCount); ++Digit)
     {
         const auto Action = battle::OfficerOrderAction(Digit);
@@ -1180,23 +1190,31 @@ TSharedRef<SWidget> MakeVoiceOrderPanel(TWeakObjectPtr<ARegimentBattleField> Fie
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
                 [
                     SNew(STextBlock).Text(FText::Format(LOCTEXT("VoiceOrderKey", "Alt+{0}"), FText::AsNumber(Digit)))
+                    .Visibility_Lambda([]
+                    {
+                        return RegimentOfficerSettings().HasBinding(EKeys::LeftAlt) ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                    })
                     .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
                 ]
                 + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center).Padding(0, 0, 4, 0)
                 [
                     SNew(STextBlock).Text(RegimentVoiceOrders::Phrase(Action))
                     .ColorAndOpacity(Ink).Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
-                    .OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+                    .AutoWrapText(true)
                 ]
                 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                 [
-                    SNew(STextBlock).Text_Lambda([Read] { return Read().Status; })
-                    .ColorAndOpacity_Lambda([Read]() -> FSlateColor
-                    {
-                        const auto Row = Read();
-                        return Row.bActive ? Brass : Row.bReady ? Blue : Muted;
-                    })
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                    SNew(SBox).MaxDesiredWidth(132.f)
+                    [
+                        SNew(STextBlock).Text_Lambda([Read] { return Read().Status; })
+                        .ColorAndOpacity_Lambda([Read]() -> FSlateColor
+                        {
+                            const auto Row = Read();
+                            return Row.bActive ? Brass : Row.bReady ? Blue : Muted;
+                        })
+                        .Font(FCoreStyle::GetDefaultFontStyle("Regular", 11))
+                        .AutoWrapText(true)
+                    ]
                 ]
             ]
         ];
@@ -4362,12 +4380,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                 [
                     SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
                     + SOverlay::Slot()[MakePossessionEntry(Field)]
-                    + SOverlay::Slot()
-                    [
-                        SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[MakeOfficerCommandHint(Field)]
-                        + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 3, 0, 0)[MakeVoiceOrderCue(Field, false)]
-                    ]
+                    + SOverlay::Slot()[MakeOfficerCommandHint(Field)]
                 ]
             ]
         ]
@@ -4392,6 +4405,10 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             SNew(SVerticalBox).Visibility(EVisibility::HitTestInvisible)
             + SVerticalBox::Slot().FillHeight(.34f)[SNullWidget::NullWidget]
             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[MakeCenterOrderMessage(Field)]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
+            [
+                SNew(SBox).MaxDesiredWidth(300.f)[MakeVoiceOrderCue(Field, false)]
+            ]
             + SVerticalBox::Slot().FillHeight(.66f)[SNullWidget::NullWidget]
         ]
         + SOverlay::Slot().Padding(TAttribute<FMargin>::CreateLambda([Field]

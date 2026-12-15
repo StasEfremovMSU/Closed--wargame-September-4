@@ -3,6 +3,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Algo/Find.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -94,6 +95,8 @@
 #include "SRegimentBattleHud.h"
 #include "StaticMeshAttributes.h"
 #if WITH_DEV_AUTOMATION_TESTS
+#include "GameFramework/PlayerInput.h"
+#include "InputKeyEventArgs.h"
 #include "Rendering/DrawElements.h"
 #include "SRegimentFieldOverlay.h"
 #include "StaticMeshResources.h"
@@ -2580,6 +2583,7 @@ struct FRegimentBattleSession
         battle::OfficerOrdersStatus View;
     };
     TOptional<FVoiceOrderReadiness> VoiceOrderReadiness;
+    RegimentVoiceOrders::FDigitLatch VoiceDigits;
     struct FVoiceOrderReceipt
     {
         battle::EventId Event;
@@ -9863,7 +9867,7 @@ FText ARegimentBattleField::VoiceOrderInputBlocker() const
     if (PreparedSpell || Session->PlotOrder || Session->Ladder || OfficerHudState.MagicPicker != ERegimentMagicPicker::Closed ||
         (FSlateApplication::IsInitialized() && (FSlateApplication::Get().AnyMenusVisible() ||
             FSlateApplication::Get().GetActiveModalWindow())))
-        return LOCTEXT("VoiceOrderInputBusy", "Закройте меню или завершите действие");
+        return LOCTEXT("VoiceOrderInputBusy", "Завершите действие");
     return FText::GetEmpty();
 }
 
@@ -9978,7 +9982,7 @@ FText ARegimentBattleField::GetVoiceOrderCue() const
     const auto Name = Regiment ? RegimentName(*Regiment) : LOCTEXT("VoiceOrderNoSelectedName", "Без полка");
     if (bRecent && !Receipt->Rejection.IsEmpty())
         return FText::Format(LOCTEXT("VoiceOrderRejectedCue", "{0} · {1}"), Phrase(Receipt->Action), Receipt->Rejection);
-    auto Detail = bRecent && Receipt->bRelayed ? LOCTEXT("VoiceOrderRelayed", "Младший командир повторил")
+    auto Detail = bRecent && Receipt->bRelayed ? LOCTEXT("VoiceOrderRelayed", "Младший командир подтвердил")
         : LOCTEXT("VoiceOrderAccepted", "Приказ принят");
     const auto* Timing = Regiment ? &Regiment->officer_order : nullptr;
     const bool bActive = Timing && Timing->issuer == World.controlled && Timing->active_until > World.tick &&
@@ -9989,7 +9993,7 @@ FText ARegimentBattleField::GetVoiceOrderCue() const
     {
         const auto Left = Seconds(World.tick, Timing->active_until);
         Detail = bRecent && Receipt->bRelayed
-            ? FText::Format(LOCTEXT("VoiceOrderRelayedTimer", "Младший командир повторил · {0}"), Left)
+            ? FText::Format(LOCTEXT("VoiceOrderRelayedTimer", "Младший командир подтвердил · {0}"), Left)
             : FText::Format(LOCTEXT("VoiceOrderActive", "Действует {0}"), Left);
     }
     return FText::Format(LOCTEXT("VoiceOrderCue", "{0} · {1}\n{2}"), Phrase(bActive ? Timing->action : Receipt->Action), Detail, Name);
@@ -10857,17 +10861,27 @@ void ARegimentBattleField::SuspendPersonalOfficerInput()
     Session->OfficerGesture.Reset();
 }
 
-bool ARegimentBattleField::CanUsePersonalOfficerInput() const
+namespace
 {
-    if (!CanDirectControlOfficer() || IsChoosingOfficer() || Session->IsOpening() || Session->Ladder ||
-        Session->IsScriptedPerf() || bSmokeRun || (Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())) ||
-        std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit))
-        return false;
-    const auto* Controller = GetWorld()->GetFirstPlayerController();
+bool OfficerViewportFocused(const APlayerController* Controller)
+{
     const auto* Player = Controller ? Controller->GetLocalPlayer() : nullptr;
     return Player && Player->ViewportClient && Player->ViewportClient->Viewport &&
         FSlateApplication::IsInitialized() && FSlateApplication::Get().IsActive() &&
         Player->ViewportClient->Viewport->HasFocus();
+}
+}
+
+bool ARegimentBattleField::CanUsePersonalOfficerInput() const
+{
+    return CanUsePersonalOfficerInput(OfficerViewportFocused(GetWorld()->GetFirstPlayerController()));
+}
+
+bool ARegimentBattleField::CanUsePersonalOfficerInput(bool bViewportFocused) const
+{
+    return bViewportFocused && CanDirectControlOfficer() && !IsChoosingOfficer() && !Session->IsOpening() && !Session->Ladder &&
+        !Session->IsScriptedPerf() && !bSmokeRun && !(Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())) &&
+        !std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit);
 }
 
 battle::ManualFieldGunAim ARegimentBattleField::ReadOfficerGunAim() const
@@ -10990,32 +11004,42 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
 
 void ARegimentBattleField::ProcessOfficerInput()
 {
+    auto* Controller = GetWorld()->GetFirstPlayerController();
+    ProcessOfficerInput(Controller, RegimentOfficerSettings(), OfficerViewportFocused(Controller));
+}
+
+void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
+    const FRegimentOfficerSettings& Bindings, bool bViewportFocused)
+{
     bool bPersonalSampled = false;
     ON_SCOPE_EXIT
     {
         if (!bPersonalSampled)
             SuspendPersonalOfficerInput();
     };
-    auto* Controller = GetWorld()->GetFirstPlayerController();
     if (!Controller || Session->IsOpening() || Session->Simulation.outcome != battle::BattleOutcome::Running)
         return;
 
-    const auto& Bindings = RegimentOfficerSettings();
     const bool bControlHeld = Controller->IsInputKeyDown(EKeys::LeftControl) ||
         Controller->IsInputKeyDown(EKeys::RightControl);
     const bool bOrdersOpen = OfficerCommandsOpen() || Controller->WasInputKeyJustPressed(EKeys::Tab);
     const auto& World = Session->Simulation;
-    const bool bLeftAlt = Controller->IsInputKeyDown(EKeys::LeftAlt);
-    battle::OfficerOrderAction VoiceShortcut{};
-    if (bLeftAlt && World.controlled && !bControlHeld)
+    const bool bLeftAlt = Controller->IsInputKeyDown(EKeys::LeftAlt) || Controller->WasInputKeyJustPressed(EKeys::LeftAlt) ||
+        (bViewportFocused && Controller->GetLocalPlayer() && FSlateApplication::IsInitialized() &&
+            FSlateApplication::Get().GetModifierKeys().IsLeftAltDown());
+    std::array<RegimentVoiceOrders::FDigitKey, UE_ARRAY_COUNT(OfficerDigitKeys())> Digits;
+    for (size_t Index = 0; Index < Digits.size(); ++Index)
     {
-        for (int32 Digit = 1; Digit <= int32(battle::OfficerOrderCount); ++Digit)
-            if (Controller->WasInputKeyJustPressed(OfficerDigitKeys()[Digit]))
-            {
-                VoiceShortcut = RegimentVoiceOrders::VoiceDigit(Digit, bLeftAlt, bool(World.controlled), bControlHeld);
-                break;
-            }
+        const auto& Key = OfficerDigitKeys()[Index];
+        Digits[Index] = {Controller->IsInputKeyDown(Key), Controller->WasInputKeyJustPressed(Key)};
     }
+    const auto VoiceShortcut = Session->VoiceDigits.Sample(Digits, bLeftAlt, bool(World.controlled), bControlHeld,
+        bLeftAlt && Bindings.HasBinding(EKeys::LeftAlt));
+    const auto ConsumedByVoice = [this](const FKey& Key)
+    {
+        const auto* Digit = Algo::Find(OfficerDigitKeys(), Key);
+        return Digit && Session->VoiceDigits.Consumes(size_t(Digit - OfficerDigitKeys()));
+    };
     const auto* Pilot = World.controlled ? battle::FindUnit(World, World.controlled) : nullptr;
     const auto* PilotRegiment = Pilot && Pilot->regiment ? battle::FindRegiment(World, Pilot->regiment) : nullptr;
     const bool bFlightPilot = Pilot && Pilot->alive && (Pilot->time_skiff || (PilotRegiment && PilotRegiment->flight_capable));
@@ -11033,10 +11057,11 @@ void ARegimentBattleField::ProcessOfficerInput()
         bPilotAltitude ? Pilot->id : battle::UnitId{},
         Controller->WasInputKeyJustPressed(EKeys::SpaceBar), Controller->IsInputKeyDown(EKeys::SpaceBar),
         bControlPressed, bControlHeld, bControlReleased, bDigit);
-    for (const auto& Key : OfficerDigitKeys())
+    for (size_t Digit = 0; Digit < Digits.size(); ++Digit)
     {
-        if (!Controller->WasInputKeyJustPressed(Key) || battle::IsOfficerOrderAction(VoiceShortcut))
+        if (!Digits[Digit].bPressed || Session->VoiceDigits.Consumes(Digit))
             continue;
+        const auto& Key = OfficerDigitKeys()[Digit];
         const auto Press = Session->PressOfficerHotkey(Key, bControlHeld, bOrdersOpen, Bindings);
         switch (Press.Action)
         {
@@ -11144,15 +11169,6 @@ void ARegimentBattleField::ProcessOfficerInput()
         ToggleOfficerCommands();
         return;
     }
-    if (battle::IsOfficerOrderAction(VoiceShortcut))
-    {
-        if (!Controller->WasInputKeyJustPressed(EKeys::Escape))
-        {
-            IssueVoiceOrder(VoiceShortcut);
-            return;
-        }
-        // Escape must still cancel map targeting or pause the battle.
-    }
     using InputAction = ERegimentOfficerInputAction;
     if (OfficerHudState.bMage)
     {
@@ -11194,7 +11210,7 @@ void ARegimentBattleField::ProcessOfficerInput()
         {EKeys::J, ERegimentPlayerOrder::CommandHold}, {EKeys::K, ERegimentPlayerOrder::WingHold}
     };
     const auto& CameraKey = Bindings.Key(InputAction::Camera);
-    if (Controller->WasInputKeyJustPressed(CameraKey) && !Session->PlotOrder &&
+    if (Controller->WasInputKeyJustPressed(CameraKey) && !ConsumedByVoice(CameraKey) && !Session->PlotOrder &&
         !(bPilotAltitude && CameraKey == EKeys::SpaceBar) &&
         !(OfficerCommandsOpen() && std::ranges::any_of(Keys, [&CameraKey](const auto& Entry)
         {
@@ -11216,6 +11232,8 @@ void ARegimentBattleField::ProcessOfficerInput()
         }
         ToggleBattlePause();
     }
+    else if (battle::IsOfficerOrderAction(VoiceShortcut))
+        IssueVoiceOrder(VoiceShortcut);
     if (AltitudeInput != EPilotAltitudeInput::None && CanDirectControlOfficer())
     {
         using Altitude = battle::FlightAltitude;
@@ -11247,8 +11265,7 @@ void ARegimentBattleField::ProcessOfficerInput()
 
     for (const auto& Key : Keys)
     {
-        if (!Controller->WasInputKeyJustPressed(Key.Key) ||
-            (battle::IsOfficerOrderAction(VoiceShortcut) && Key.Key == OfficerDigitKeys()[int32(VoiceShortcut)]))
+        if (!Controller->WasInputKeyJustPressed(Key.Key) || ConsumedByVoice(Key.Key))
             continue;
         bool bPersonalKey = false;
         if (bDirectAtStart)
@@ -11278,7 +11295,7 @@ void ARegimentBattleField::ProcessOfficerInput()
     const bool bSecondaryPressed = ActionPressed(InputAction::Parry);
     if (battle::InspectPersonalCombat(World, World.controlled).eligible)
     {
-        if (!CanUsePersonalOfficerInput())
+        if (!CanUsePersonalOfficerInput(bViewportFocused))
             return;
         const std::array<FKey, RegimentPersonalCombat::Count> CombatKeys{
             Bindings.Key(InputAction::Attack), Bindings.Key(InputAction::Parry),
@@ -11330,6 +11347,139 @@ void ARegimentBattleField::ProcessOfficerInput()
     if (!Bindings.IsFirstPerson() && !FMath::IsNearlyZero(Wheel))
         OfficerCameraDistance = RegimentOfficerView::ZoomDistance(OfficerCameraDistance, Wheel);
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoiceOrdersInputContextTest, "RegimentBattle.VoiceOrders.InputContext",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentVoiceOrdersInputContextTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Input fixture world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    auto* Controller = World->SpawnActor<APlayerController>();
+    if (!TestNotNull(TEXT("Battlefield"), Field) || !TestNotNull(TEXT("Player controller"), Controller))
+        return false;
+    Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
+
+    battle::World Simulation;
+    Simulation.tick = 20;
+    Simulation.scenario.rules.local_player_signals = true;
+    Simulation.scenario.rules.regiment_tactics = true;
+    Simulation.controlled = {1};
+    auto& Regiment = Simulation.regiments.emplace_back();
+    Regiment.id = {1};
+    Regiment.units = {{1}, {2}};
+    Simulation.units.resize(2);
+    Simulation.units[0].id = {1};
+    Simulation.units[0].regiment = {1};
+    Simulation.units[0].control = battle::ControlMode::PlayerControlled;
+    Simulation.units[1].id = {2};
+    Simulation.units[1].regiment = {1};
+    Simulation.units[1].pose.position.x = 2.f;
+    Simulation.officers.push_back({{1}, {1}, 2, .8f, .8f, .8f, 18.f});
+    Field->Session.Reset(new FRegimentBattleSession(std::move(Simulation), false, {}, battle::MarchTerrain::OpenField));
+    auto& Session = *Field->Session;
+    Session.Opening.Reset();
+    Field->OfficerHudState.bActive = true;
+    Field->SelectedOfficerRegiment = 1;
+
+    FRegimentOfficerSettings Bindings;
+    const auto Key = [&](const FKey& Button, EInputEvent Edge)
+    {
+        Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Button, Edge,
+            Edge == IE_Released ? 0.f : 1.f, 0, INPUTDEVICEID_NONE));
+    };
+    const auto Frame = [&]
+    {
+        Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+        Field->ProcessOfficerInput(Controller, Bindings, true);
+    };
+    using A = battle::PersonalCombatAction;
+    Frame();
+    Key(EKeys::LeftMouseButton, IE_Pressed);
+    Frame();
+    auto Personal = Session.PersonalInput.TakeStep({1}, false);
+    if (!TestTrue(TEXT("A regular primary press has started a real strike"),
+        Personal.size() == 1 && Personal.front().Command.personal_action == A::BeginStrike))
+        return false;
+
+    Session.OfficerImpactAt = 12.;
+    Key(EKeys::LeftAlt, IE_Pressed);
+    Key(EKeys::Four, IE_Pressed);
+    Key(EKeys::Five, IE_Pressed);
+    Key(EKeys::LeftMouseButton, IE_Released);
+    Frame();
+    const auto IsCloseRanks = [](const battle::CommandEnvelope& Entry)
+    {
+        return Entry.command.kind == battle::CommandKind::OfficerOrder &&
+            Entry.command.officer_order == battle::OfficerOrderAction::CloseRanks && Entry.command.regiment == battle::RegimentId{1};
+    };
+    TestTrue(TEXT("Two digit edges dispatch one voice order and no legacy order"),
+        Session.PendingCommands.size() == 1 && IsCloseRanks(Session.PendingCommands.front()) && !Session.PlotOrder);
+    Personal = Session.PersonalInput.TakeStep({1}, false);
+    TestTrue(TEXT("A voice shortcut delivers the same-frame strike release"),
+        Personal.size() == 1 && Personal.front().Command.personal_action == A::ReleaseStrike);
+    TestEqual(TEXT("The shortcut preserves ongoing personal feedback"), Session.OfficerImpactAt, 12.);
+
+    Session.PendingCommands.clear();
+    Key(EKeys::LeftAlt, IE_Released);
+    Key(EKeys::Four, IE_Pressed);
+    Key(EKeys::Five, IE_Pressed);
+    Frame();
+    TestTrue(TEXT("Repeated press events cannot leak through after Alt is released first"),
+        Session.PendingCommands.empty() && !Session.PlotOrder);
+    Key(EKeys::Four, IE_Released);
+    Key(EKeys::Five, IE_Released);
+    Frame();
+
+    Field->SelectedOfficerRegiment = 0;
+    Key(EKeys::LeftAlt, IE_Pressed);
+    Key(EKeys::Four, IE_Pressed);
+    Key(EKeys::RightMouseButton, IE_Pressed);
+    Frame();
+    Personal = Session.PersonalInput.TakeStep({1}, false);
+    TestTrue(TEXT("An unavailable voice order still keeps a simultaneous guard press"),
+        Session.PendingCommands.empty() && Session.VoiceOrderReceipt && !Session.VoiceOrderReceipt->Rejection.IsEmpty() &&
+        Personal.size() == 1 && Personal.front().Command.personal_action == A::Parry);
+    Key(EKeys::LeftAlt, IE_Released);
+    Key(EKeys::Four, IE_Released);
+    Key(EKeys::RightMouseButton, IE_Released);
+    Frame();
+
+    Field->SelectedOfficerRegiment = 1;
+    TestTrue(TEXT("An existing standalone Alt binding is legal"), Bindings.Bind(ERegimentOfficerInputAction::BattleCry, EKeys::LeftAlt));
+    Frame();
+    Key(EKeys::LeftAlt, IE_Pressed);
+    Key(EKeys::Four, IE_Pressed);
+    Frame();
+    Personal = Session.PersonalInput.TakeStep({1}, false);
+    TestTrue(TEXT("A remapped Alt keeps its personal action and the digits cannot dispatch"),
+        Session.PendingCommands.empty() && !Session.PlotOrder && Personal.size() == 1 &&
+        Personal.front().Command.personal_action == A::BattleCry);
+    Key(EKeys::LeftAlt, IE_Released);
+    Key(EKeys::Four, IE_Released);
+    Frame();
+    Key(EKeys::Four, IE_Pressed);
+    Frame();
+    TestTrue(TEXT("A fresh plain Four restores legacy melee targeting"),
+        Session.PlotOrder && *Session.PlotOrder == ERegimentPlayerOrder::MeleeAssault);
+    Bindings = {};
+    Key(EKeys::Four, IE_Released);
+    Field->ToggleOfficerCommands();
+    Field->ToggleOfficerCommands();
+    Frame();
+    Key(EKeys::LeftAlt, IE_Pressed);
+    Key(EKeys::Four, IE_Pressed);
+    Frame();
+    TestTrue(TEXT("The same shortcut dispatches from Tab without a melee plot"),
+        Field->OfficerCommandsOpen() && !Session.PlotOrder && Session.PendingCommands.size() == 1 &&
+        IsCloseRanks(Session.PendingCommands.front()));
+    return !HasAnyErrors();
+}
+#endif
 
 void ARegimentBattleField::QueueOfficerMotion()
 {

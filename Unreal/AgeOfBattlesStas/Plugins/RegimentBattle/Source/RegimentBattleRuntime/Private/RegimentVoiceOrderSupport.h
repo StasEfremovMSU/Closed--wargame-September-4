@@ -2,6 +2,7 @@
 
 #include "battle/Types.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstring>
 #include <span>
@@ -13,6 +14,46 @@ inline constexpr battle::OfficerOrderAction VoiceDigit(int Digit, bool bLeftAlt,
     return bLeftAlt && bControlled && !bControl && Digit >= 1 && Digit <= int(battle::OfficerOrderCount)
         ? battle::OfficerOrderAction(Digit) : battle::OfficerOrderAction::None;
 }
+
+struct FDigitKey
+{
+    bool bDown = false;
+    bool bPressed = false;
+};
+
+class FDigitLatch
+{
+public:
+    battle::OfficerOrderAction Sample(const std::array<FDigitKey, 10>& Digits, bool bLeftAlt,
+        bool bControlled, bool bControl, bool bAltAssigned)
+    {
+        bool bChordHeld = false;
+        for (size_t Index = 0; Index < Digits.size(); ++Index)
+        {
+            const auto& Key = Digits[Index];
+            Claimed[Index] &= Key.bDown || Key.bPressed;
+            bChordHeld |= Claimed[Index];
+        }
+
+        battle::OfficerOrderAction Order{};
+        for (size_t Index = 1; Index <= battle::OfficerOrderCount; ++Index)
+            if (Digits[Index].bPressed && !Claimed[Index])
+            {
+                Order = VoiceDigit(int(Index), bLeftAlt, bControlled, bControl);
+                break;
+            }
+        // Repeated press events stay with the original chord even if its modifier was released first.
+        if (bChordHeld || battle::IsOfficerOrderAction(Order))
+            for (size_t Index = 0; Index < Digits.size(); ++Index)
+                Claimed[Index] |= Digits[Index].bPressed;
+        return bAltAssigned ? battle::OfficerOrderAction::None : Order;
+    }
+
+    bool Consumes(size_t Digit) const { return Claimed[Digit]; }
+
+private:
+    std::array<bool, 10> Claimed{};
+};
 
 inline constexpr battle::Tick RemainingTenths(battle::Tick Now, battle::Tick Deadline)
 {
