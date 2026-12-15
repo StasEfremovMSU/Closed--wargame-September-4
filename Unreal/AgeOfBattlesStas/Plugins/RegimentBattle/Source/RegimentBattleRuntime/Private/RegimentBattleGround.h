@@ -59,8 +59,17 @@ inline TOptional<FVector> RegimentGroundPoint(const FVector& RayOrigin, const FV
         !ClipAxis(Relative.Y, Ray.Y, Hill->radius_y_m * Cm)))
         return BaseHit;
 
-    if (GroundClearance(Start) <= 0.0)
-        return RayOrigin + Ray * Start;
+    const auto SurfaceHit = [&](double Distance, double Clearance) -> TOptional<FVector>
+    {
+        // A retaining face can reverse the clearance without touching the walking surface.
+        constexpr double FortressHitToleranceCm = .25;
+        if (Fortress && !FMath::IsNearlyZero(Clearance, FortressHitToleranceCm))
+            return {};
+        return RayOrigin + Ray * Distance;
+    };
+    const double StartClearance = GroundClearance(Start);
+    if (StartClearance <= 0.0)
+        return SurfaceHit(Start, StartClearance);
 
     double Clear = Start;
     const int32 TerrainSamples = Fortress
@@ -82,7 +91,7 @@ inline TOptional<FVector> RegimentGroundPoint(const FVector& RayOrigin, const FV
             else
                 Hit = Mid;
         }
-        return RayOrigin + Ray * Hit;
+        return SurfaceHit(Hit, Fortress ? GroundClearance(Hit) : 0.0);
     }
-    return BaseHit;
+    return Fortress ? TOptional<FVector>{} : BaseHit;
 }
