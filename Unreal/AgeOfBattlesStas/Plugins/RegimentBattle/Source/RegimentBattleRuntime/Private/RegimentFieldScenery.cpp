@@ -1,5 +1,6 @@
 #include "RegimentFieldScenery.h"
 #include "RegimentHillPresentation.h"
+#include "RegimentSceneryKit.h"
 #include "battle/FortressSiege.h"
 #include <algorithm>
 
@@ -583,6 +584,146 @@ bool FRegimentFieldScenery::TerrainArea(Map MapId, const battle::Obstacle& Area,
         break;
     }
     return false;
+}
+
+void FRegimentFieldScenery::DressNorthernField(Map MapId, FVector2D Half, std::span<const battle::Obstacle> Areas,
+    FHeight Height, bool bSurveyRiver)
+{
+    const auto Bounds = [](const battle::Obstacle& Area)
+    {
+        return FBox2D({100. * Area.min_x, 100. * Area.min_y}, {100. * Area.max_x, 100. * Area.max_y});
+    };
+    const auto Crossings = battle::MarchCrossingsFor(MapId);
+    FRandomStream Random(68131 + int32(MapId));
+    const auto HasRoom = [&](FVector2D P, double Radius)
+    {
+        if (FMath::Abs(P.X) + Radius >= Half.X || FMath::Abs(P.Y) + Radius >= Half.Y)
+            return false;
+        if (MapId == Map::Lesnaya && FMath::Abs(P.X) < 2200. + Radius &&
+            std::ranges::any_of(Crossings, [&](const auto& Ford)
+            {
+                return FMath::Abs(P.Y - 100. * Ford.y) <= 100. * Ford.half_width + 350. + Radius;
+            }))
+            return false;
+        return std::ranges::none_of(Areas, [&](const auto& Area)
+        {
+            double Setback;
+            switch (Area.feature)
+            {
+                case Feature::River: Setback = MapId == Map::Narva ? 620. : 35.; break;
+                case Feature::Ford: case Feature::Road: Setback = 440.; break;
+                case Feature::RedoubtRamp: case Feature::RedoubtBank: case Feature::RedoubtFrontBank:
+                case Feature::RedoubtInterior: Setback = MapId == Map::Narva ? 1300. : 300.; break;
+                case Feature::Barrier: Setback = 210.; break;
+                default: return false;
+            }
+            return Bounds(Area).ExpandBy(Radius + Setback).IsInside(P);
+        });
+    };
+    const auto Scatter = [&](FName Mesh, FVector2D Site, FVector2D Spread, int32 Count, double Scale,
+        double Rise, double Footprint = 145., double Burial = 8.)
+    {
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const FVector2D Offset = FVector2D(FMath::Sqrt(Random.FRand()), 0.).GetRotated(Random.FRandRange(-180.f, 180.f));
+            const FVector2D P = Site + Spread * Offset;
+            const double Size = Scale * Random.FRandRange(.65f, 1.22f);
+            if (HasRoom(P, Footprint * Size))
+                PlaceDecoration(Mesh, FVector(P, Height(P) - Burial * Size),
+                    Random.FRandRange(-180.f, 180.f), {Size, Size, Rise * Size});
+        }
+    };
+
+    if (MapId == Map::Lesnaya)
+    {
+        // Leave the surveyed crossings and their land approaches open on both banks.
+        for (const double Side : {-1., 1.})
+            for (const double Station : {-.93, -.78, -.55, -.44, -.135, .139, .46, .62, .74, .91})
+            {
+                const double Y = Station * Half.Y + Random.FRandRange(-240.f, 240.f);
+                const double Shore = RegimentSceneryKit::StreamBank(Y, Side, bSurveyRiver);
+                Scatter(TEXT("Sedge"), {Shore + Side * 735., Y}, {270., 480.}, 5, 1.65, .86);
+                Scatter(TEXT("BankWillow"), {Shore + Side * 1140., Y + 165.}, {105., 340.}, 1, 2.03, .94, 215.);
+            }
+        for (const auto& Area : Areas)
+        {
+            const FBox2D Box = Bounds(Area);
+            const FVector2D Center = Box.GetCenter();
+            const FVector2D Size = Box.GetSize();
+            if (Area.feature == Feature::Barrier)
+            {
+                // Three back-lot patches screen the isolated cottages without blocking the yard or approach.
+                for (const double Position : {-.40, .04, .40})
+                {
+                    const FVector2D Behind(Center.X + Size.X * Position, Box.Max.Y + 1070. - 280. * FMath::Abs(Position));
+                    Scatter(TEXT("HazelShrub"), Behind, {440., 295.}, 4, 1.22, .76);
+                    Scatter(TEXT("MeadowTuft"), Behind + FVector2D(210., 380.), {560., 490.}, 5, 1.45, .80);
+                }
+            }
+            if (Area.feature == Feature::Forest)
+            {
+                const double Facing = Center.Y > 0. ? -1. : 1.;
+                for (int32 I = 0; I < 8; ++I)
+                {
+                    const double X = Box.Min.X + Size.X * ((I + Random.FRandRange(.18f, .82f)) / 8.);
+                    const double Y = Center.Y + Facing * Size.Y * Random.FRandRange(.22f, .51f);
+                    const FVector2D Edge(X, Y);
+                    for (int32 Tree = 0; Tree < 4; ++Tree)
+                    {
+                        const FVector2D P = Edge + FVector2D(Random.FRandRange(-1330.f, 1330.f),
+                            Facing * Random.FRandRange(-1770.f, 520.f));
+                        const double Scale = Random.FRandRange(.78f, 1.34f);
+                        if (HasRoom(P, 470. * Scale))
+                            RegimentSceneryKit::PlantPair(*this, P, Height, Random.FRandRange(-180.f, 180.f), Scale);
+                    }
+                    Scatter(TEXT("HazelShrub"), Edge + FVector2D(0., Facing * 760.), {620., 580.}, 3, 1.16, .78);
+                }
+            }
+        }
+        return;
+    }
+
+    if (MapId == Map::Narva)
+    {
+        // Small windrows on exposed land. The last four follow the landward bank of the bend.
+        const FVector2D Sites[] = {{-.74, -.51}, {-.43, -.65}, {-.29, -.17}, {-.23, .42}, {-.63, .67},
+            {.36, .35}, {.71, .72}, {.58, -.92}, {.61, -.79}, {.65, -.68}, {.71, -.56}};
+        for (const FVector2D Site : Sites)
+        {
+            const FVector2D P = Half * Site;
+            Scatter(TEXT("Snowbank"), P, {650., 295.}, 2, 1.72, .66, 395., 17.);
+            Scatter(TEXT("FieldFlints"), P + FVector2D(-395., 105.), {570., 300.}, 5, 1.35, .63);
+            Scatter(TEXT("DryThorn"), P + FVector2D(-230., 380.), {580., 420.}, 3, .92, .42);
+        }
+        return;
+    }
+
+    // Poltava's footslopes and the back of the works retain low stubble, leaving the firing gaps bare.
+    for (const auto& Area : Areas)
+    {
+        const FBox2D Box = Bounds(Area);
+        const FVector2D Center = Box.GetCenter();
+        if (Area.feature == Feature::Forest)
+        {
+            const double Facing = Center.Y > 0. ? -1. : 1.;
+            const double Y = Center.Y + Facing * (Box.GetExtent().Y + 515.);
+            for (int32 I = 0; I < 6; ++I)
+            {
+                const double X = Box.Min.X + Box.GetSize().X * ((I + Random.FRandRange(.22f, .78f)) / 6.);
+                const FVector2D Toe(X, Y + Random.FRandRange(-680.f, 680.f));
+                Scatter(TEXT("MeadowTuft"), Toe, {1570., 930.}, 5, 1.74, .64);
+                Scatter(TEXT("FieldFlints"), Toe, {1410., 680.}, 3, 1.55, .75);
+            }
+        }
+        if (Area.feature == Feature::RedoubtInterior)
+        {
+            const FVector2D Apron = Center.X > .20 * Half.X
+                ? FVector2D(Box.Max.X + 1320., Center.Y)
+                : FVector2D(Center.X, Box.Max.Y + 1260.);
+            Scatter(TEXT("MeadowTuft"), Apron, {780., 410.}, 4, 1.14, .58);
+            Scatter(TEXT("FieldFlints"), Apron, {460., 360.}, 3, 1.31, .68);
+        }
+    }
 }
 
 void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,

@@ -196,4 +196,106 @@ bool FRegimentEarlyModernBoardGuardTest::RunTest(const FString&)
     Custom->DestroyWorld(false);
     return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentNorthernFieldDressingTest, "RegimentBattle.Presentation.NorthernFieldDressing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentNorthernFieldDressingTest::RunTest(const FString&)
+{
+    using T = EarlyModernTerrain;
+    using F = EarlyModernFeature;
+    struct FSite
+    {
+        T Terrain;
+        battle::MarchField Field;
+        FName Primary;
+        FName Secondary;
+    };
+    const FSite Sites[] = {
+        {T::Lesnaya, {790, 510}, TEXT("BankWillow"), TEXT("Sedge")},
+        {T::Narva, {790, 510}, TEXT("Snowbank"), TEXT("DryThorn")},
+        {T::Poltava, {765, 495}, TEXT("MeadowTuft"), TEXT("FieldFlints")},
+    };
+    auto* Package = CreatePackage(TEXT("/Game/Battle/Maps/UEDPIE_79_RegimentField"));
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, Package);
+    World->StreamingLevelsPrefix = TEXT("UEDPIE_79_");
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    AActor* Owner = World->SpawnActor<AActor>();
+    {
+        FRegimentMarchBoard Board(*Owner, FVector::ZeroVector, false);
+        for (const FSite& Site : Sites)
+        {
+            const auto Areas = battle::MarchTerrainAreas(Site.Terrain, Site.Field);
+            const auto Crossings = battle::MarchCrossingsFor(Site.Terrain);
+            const auto Collect = [&](FName Name)
+            {
+                TArray<FTransform> Transforms;
+                for (const auto* Component : TInlineComponentArray<UInstancedStaticMeshComponent*>(Owner))
+                {
+                    if (!Component->GetStaticMesh() || Component->GetStaticMesh()->GetFName() != Name)
+                        continue;
+                    for (int32 I = 0; I < Component->GetInstanceCount(); ++I)
+                    {
+                        FTransform Transform;
+                        if (!Component->GetInstanceTransform(I, Transform, true))
+                            continue;
+                        const FVector P = Transform.GetLocation();
+                        if (FMath::Abs(P.X) < 100. * Site.Field.HalfWidth() && FMath::Abs(P.Y) < 100. * Site.Field.HalfHeight())
+                            Transforms.Add(Transform);
+                    }
+                }
+                return Transforms;
+            };
+            const FGuid Custom(0x788422DD, 0x9AB54474, 0xA6FB874D, 0x54BD6622);
+            Board.SetTerrain(Site.Terrain, Site.Field, Custom);
+            const auto BasePrimary = Collect(Site.Primary);
+            const auto BaseSecondary = Collect(Site.Secondary);
+            const auto BaseCover = Board.GetScreenCover().size();
+            Board.SetTerrain(Site.Terrain, Site.Field);
+            const FString Map = FString::Printf(TEXT("Northern battlefield %d"), int32(Site.Terrain));
+            TestEqual(Map + TEXT(" new dressing contributes no tactical cover"), Board.GetScreenCover().size(), BaseCover);
+            for (const auto& [Name, Base] : {std::pair{Site.Primary, &BasePrimary}, std::pair{Site.Secondary, &BaseSecondary}})
+            {
+                auto Instances = Collect(Name);
+                Instances.RemoveAll([&](const FTransform& Instance)
+                {
+                    return Base->ContainsByPredicate([&](const FTransform& Prior) { return Prior.Equals(Instance); });
+                });
+                TestTrue(Map + TEXT(" adds bounded clusters of ") + Name.ToString(),
+                    Instances.Num() >= 5 && Instances.Num() < 140);
+                bool bClear = true;
+                for (const FTransform& Instance : Instances)
+                {
+                    const FVector P = Instance.GetLocation();
+                    for (const auto& Area : Areas)
+                    {
+                        if (Area.feature == F::River || Area.feature == F::RedoubtRamp || Area.feature == F::RedoubtBank ||
+                            Area.feature == F::RedoubtFrontBank || Area.feature == F::Barrier || Area.feature == F::Road)
+                            bClear &= !IsInBufferedArea(P, Area, Area.feature == F::River && Site.Terrain == T::Lesnaya ? 0. : 120.);
+                    }
+                    if (Site.Terrain == T::Lesnaya && FMath::Abs(P.X) < 2200.)
+                        for (const auto& Ford : Crossings)
+                            bClear &= FMath::Abs(P.Y - 100. * Ford.y) > 100. * Ford.half_width + 350.;
+                    if (Site.Terrain == T::Poltava && P.X < -.27 * 100. * Site.Field.HalfWidth())
+                        bClear &= FMath::Abs(P.Y + .077 * 100. * Site.Field.HalfHeight()) > 550.;
+                }
+                TestTrue(Map + TEXT(" keeps water, roads and fortifications clear"), bClear);
+            }
+            if (Site.Terrain == T::Lesnaya)
+            {
+                const auto Sparse = Collect(TEXT("WoodEdgeSparse"));
+                const auto Dense = Collect(TEXT("WoodEdgeDense"));
+                const auto Open = Collect(TEXT("WoodEdgeOpening"));
+                for (const auto& Area : Areas)
+                    if (Area.feature == F::Forest)
+                        TestTrue(TEXT("The stock board renders each Lesnaya woodland"),
+                            Sparse.ContainsByPredicate([&](const FTransform& Tree) { return IsInBufferedArea(Tree.GetLocation(), Area, 0.); }) ||
+                            Dense.ContainsByPredicate([&](const FTransform& Tree) { return IsInBufferedArea(Tree.GetLocation(), Area, 0.); }) ||
+                            Open.ContainsByPredicate([&](const FTransform& Tree) { return IsInBufferedArea(Tree.GetLocation(), Area, 0.); }));
+            }
+        }
+    }
+    World->DestroyWorld(false);
+    GEngine->DestroyWorldContext(World);
+    return !HasAnyErrors();
+}
 #endif
