@@ -30,7 +30,7 @@ TArray<FBox> MeshFootprints(AActor& Owner, FName MeshName)
     TArray<FBox> Boxes;
     for (const auto* Component : TInlineComponentArray<UInstancedStaticMeshComponent*>(&Owner))
     {
-        const auto* Mesh = Component->GetStaticMesh();
+        const auto* Mesh = Component->GetStaticMesh().Get();
         if (!Mesh || Mesh->GetFName() != MeshName)
             continue;
         for (int32 Index = 0; Index < Component->GetInstanceCount(); ++Index)
