@@ -105,8 +105,12 @@ def evaluate(assignments, mask, **inputs):
 def read_profiles():
     board = (SCRIPTS.parent / "Plugins/RegimentBattle/Source/RegimentBattleRuntime/Private"
              / "RegimentMarchBoard.cpp")
-    profiles = re.findall(r"FRegimentSkyProfile (\w+)\{[^\n]*\n[^\n]*\n\s*\{[^{}]+\},\s*\{([^{}]+)\}",
-                          board.read_text(encoding="utf-8"))
+    source = board.read_text(encoding="utf-8")
+    declared = set(re.findall(r"\bFRegimentSkyProfile\s+(\w+)\s*(?:=\s*)?\{", source))
+    profiles = re.findall(r"FRegimentSkyProfile (\w+)\{[^\n]*\n[^\n]*\n\s*\{[^{}]+\},\s*\{([^{}]+)\}", source)
+    missing = declared.difference(name for name, _ in profiles)
+    if missing:
+        raise ValueError(f"Could not read sky profiles from {board}: {', '.join(sorted(missing))}")
     if not profiles:
         raise ValueError(f"No sky profiles read from {board}")
     return {name: np.array([float(x.strip().rstrip("f")) for x in layout.split(",")])
