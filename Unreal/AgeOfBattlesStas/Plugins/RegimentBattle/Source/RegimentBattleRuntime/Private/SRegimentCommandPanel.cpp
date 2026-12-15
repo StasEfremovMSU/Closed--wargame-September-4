@@ -310,7 +310,8 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
         SNew(SOverlay)
         .Visibility(EVisibility::SelfHitTestInvisible)
         + SOverlay::Slot()[Markers]
-        + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0, 60, InArgs._RightInset, 0)
+        + SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(TAttribute<FMargin>::CreateLambda(
+            [Top = InArgs._TopInset, Right = InArgs._RightInset] { return FMargin(0, Top.Get(), Right, 0); }))
         [
             SNew(SBox).WidthOverride(326.f)
             [
@@ -331,7 +332,13 @@ void SRegimentCommandPanel::Construct(const FArguments& InArgs)
                 [
                     SNew(SBorder).BorderImage(&CommandBackground).Padding(FMargin(6))
                     [
-                        SNew(SBox).MaxDesiredHeight(335.f)
+                        SNew(SBox).MaxDesiredHeight(TAttribute<FOptionalSize>::CreateLambda([this, Top = InArgs._TopInset]
+                        {
+                            const float Height = GetCachedGeometry().GetLocalSize().Y;
+                            const float Inset = Top.Get();
+                            return FOptionalSize(Inset > 60.f && Height > 0.f
+                                ? FMath::Clamp(Height - Inset - 120.f, 72.f, 335.f) : 335.f);
+                        }))
                         [
                             SNew(SScrollBox)
                             + SScrollBox::Slot()[Branches]

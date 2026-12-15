@@ -2971,6 +2971,11 @@ struct FRegimentBattleSession
         return true;
     }
 
+    bool IsCrisisRegimentVisible(battle::RegimentId Id) const
+    {
+        return !MissionProgress || (!MissionProgress->HidesRegiment(Id) && !MissionProgress->AwaitsReserveRelease(Id));
+    }
+
     battle::UnitId FindCrisisOfficer(const RegimentBattleCrisis::Result& Situation) const
     {
         using namespace RegimentBattleCrisis;
@@ -6223,6 +6228,7 @@ bool FRegimentFireWallLifecycleTest::RunTest(const FString&)
 
 struct FRegimentCrisisAutomationFixture
 {
+    static constexpr battle::RegimentId Hostiles{MissionRegimentsPerTeam + 2};
     UWorld* World = nullptr;
     ARegimentBattleField* Field = nullptr;
     APlayerController* Controller = nullptr;
@@ -6255,7 +6261,7 @@ struct FRegimentCrisisAutomationFixture
         Defenders.formation.shape = battle::FormationShape::Square;
         Defenders.morale = .35f;
         auto& Attackers = Simulation.regiments.emplace_back();
-        Attackers.id = {2};
+        Attackers.id = Hostiles;
         Attackers.team = 1;
         Attackers.units = {{21}};
         Attackers.initial_count = 1;
@@ -6263,7 +6269,7 @@ struct FRegimentCrisisAutomationFixture
         {
             auto& Unit = Simulation.units.emplace_back();
             Unit.id = {Id};
-            Unit.regiment = {Id == 21 ? 2u : 1u};
+            Unit.regiment = Id == 21 ? Hostiles : battle::RegimentId{1};
             Unit.pose.position.x = Id == 21 ? 6.f : float(Id - 11);
         }
         Simulation.officers.push_back({.id = {1}, .unit = {11}});
@@ -6339,7 +6345,33 @@ bool FRegimentCrisisSessionFeedbackTest::RunTest(const FString&)
     TestTrue(TEXT("Recovery replaces the risk with a short factual outcome"),
         Visible() && !Text(Detail).IsEmpty() && !Text(Detail).EqualTo(Danger));
     TestTrue(TEXT("Present normal expiry"), Setup.PublishThrough(185));
-    TestFalse(TEXT("The outcome clears itself on simulation ticks"), Visible());
+    TestTrue(TEXT("The published outcome clears itself on simulation ticks"), Setup.Field->GetBattleCrisisCard() == nullptr);
+    TestFalse(TEXT("The card collapses in the Slate layout when the outcome expires"), Visible());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentCrisisMissionVisibilityTest, "RegimentBattle.Crises.MissionVisibility",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentCrisisMissionVisibilityTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Setup;
+    if (!TestTrue(TEXT("Create the test battle session"), Setup.Start()))
+        return false;
+    auto& Session = Setup.Session();
+    FMissionPreset Preset;
+    Preset.Tutorial = ERegimentTutorial::Infantry;
+    Session.MissionProgress.Emplace(Preset, Session.Simulation);
+    using Fixture = FRegimentCrisisAutomationFixture;
+    if (!TestTrue(TEXT("The nearby tutorial regiment is hidden separately from reserves"),
+        Session.MissionProgress->HidesRegiment(Fixture::Hostiles) &&
+            !Session.MissionProgress->AwaitsReserveRelease(Fixture::Hostiles)))
+        return false;
+    TestTrue(TEXT("Publish while the adversary is hidden"), Setup.PublishThrough(30));
+    TestTrue(TEXT("Only the unrevealed enemy was in contact, so there is no alert"), Setup.Field->GetBattleCrisisCard() == nullptr);
+    Session.MissionProgress.Reset();
+    TestTrue(TEXT("Publish the same contact after visibility restrictions lift"), Setup.PublishThrough(55));
+    TestTrue(TEXT("A visible opponent can now establish pressure"), Setup.Field->GetBattleCrisisCard() != nullptr);
     return !HasAnyErrors();
 }
 
@@ -6361,35 +6393,37 @@ bool FRegimentCrisisPossessionSafetyTest::RunTest(const FString&)
     Hud->SlatePrepass();
     TestTrue(TEXT("A living eligible friendly officer is selectable"), Button->GetVisibility().IsVisible());
     TestFalse(TEXT("The action does not take keyboard focus"), Button->SupportsKeyboardFocus());
-    const auto Press = [&]
-    {
-        const FVector2D Point(12, 12);
-        const FGeometry Geometry = FGeometry::MakeRoot(FVector2D(80, 30), FSlateLayoutTransform());
-        return Button->OnMouseButtonDown(Geometry,
-            FPointerEvent(0, Point, Point, {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.f, {})).IsEventHandled();
-    };
+    const FVector2D Point(12, 12);
+    const FGeometry Geometry = FGeometry::MakeRoot(FVector2D(95, 30), FSlateLayoutTransform());
+    const FPointerEvent MouseDown(0, Point, Point, {EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0.f, {});
+    const FPointerEvent MouseUp(0, Point, Point, {}, EKeys::LeftMouseButton, 0.f, {});
+    Button->OnMouseEnter(Geometry, MouseDown);
+    const auto Press = [&] { return Button->OnMouseButtonDown(Geometry, MouseDown).IsEventHandled(); };
+    const auto Release = [&] { return Button->OnMouseButtonUp(Geometry, MouseUp).IsEventHandled(); };
 
     TestTrue(TEXT("The button consumes a mouse press"), Press());
     Session.Simulation.units[0].alive = false;
-    Button->SimulateClick();
+    TestTrue(TEXT("The button consumes the release for a changed officer"), Release());
     TestTrue(TEXT("Click-time eligibility rejects a casualty even before Slate redraws"), Session.PendingCommands.empty());
     Session.Simulation.units[0].alive = true;
     TestTrue(TEXT("A new press captures the current offer"), Press());
     Setup.Controller->bShowMouseCursor = false;
-    Button->SimulateClick();
+    TestTrue(TEXT("The prior press can complete without issuing a command"), Release());
     TestTrue(TEXT("The action does not accept a captured-mouse click"), Session.PendingCommands.empty());
     Setup.Controller->bShowMouseCursor = true;
     TestTrue(TEXT("Press before the published threat changes"), Press());
     Session.Simulation.units[2].pose.position.x = 100.f;
-    TestTrue(TEXT("Publish lost contact"), Setup.PublishThrough(40));
-    Button->SimulateClick();
-    TestTrue(TEXT("The prior offer cannot activate after contact is lost"), Session.PendingCommands.empty());
+    TestTrue(TEXT("Publish the first tick of lost contact before the next observer sample"), Setup.PublishThrough(31));
+    TestTrue(TEXT("The regular observer sample still advertises the previous offer"), Setup.Field->CanUseBattleCrisisAction());
+    TestTrue(TEXT("The stale press is handled on release"), Release());
+    TestTrue(TEXT("The prior offer cannot activate on the first tick without contact"), Session.PendingCommands.empty());
 
+    TestTrue(TEXT("Wait for the next regular sample to remove the action"), Setup.PublishThrough(35));
     Session.Simulation.units[2].pose.position.x = 6.f;
-    TestTrue(TEXT("Publish restored pressure"), Setup.PublishThrough(50));
+    TestTrue(TEXT("Publish restored pressure"), Setup.PublishThrough(40));
     Hud->SlatePrepass();
     TestTrue(TEXT("Press the fresh action"), Press());
-    Button->SimulateClick();
+    TestTrue(TEXT("The fresh button release is handled"), Release());
     if (TestEqual(TEXT("The ordinary pipeline queues one voluntary switch"), Session.PendingCommands.size(), size_t(1)))
     {
         const auto& Command = Session.PendingCommands.front().command;
@@ -8732,7 +8766,7 @@ void ARegimentBattleField::ObserveBattleCrisis()
 {
     if (!HasBattleCrisisContext())
     {
-        if (Session->LastCrisisTick)
+        if (Session && Session->LastCrisisTick)
         {
             Session->CrisisObserver.Reset();
             Session->LastCrisisTick.Reset();
@@ -8747,7 +8781,7 @@ void ARegimentBattleField::ObserveBattleCrisis()
     Session->LastCrisisTick = World.tick;
     auto Situation = Session->CrisisObserver.Update(World, 0, [this](battle::RegimentId Id)
     {
-        return !Session->MissionProgress || !Session->MissionProgress->AwaitsReserveRelease(Id);
+        return Session->IsCrisisRegimentVisible(Id);
     });
 #if WITH_DEV_AUTOMATION_TESTS
     if (Session->bBuildCrisisPreview)
@@ -8771,7 +8805,7 @@ void ARegimentBattleField::ObserveBattleCrisis()
     const auto Officer = Session->FindCrisisOfficer(*Situation);
     const bool bNewSituation = !Previous || Previous->kind != Situation->kind ||
         Previous->regiment != Situation->regiment || Previous->state != Situation->state ||
-        Previous->actionable != Situation->actionable;
+        Previous->actionable != Situation->actionable || Previous->siege_contact != Situation->siege_contact;
     if (bNewSituation || Previous->flank != Situation->flank || Card.Officer != Officer.value)
     {
         Card = RegimentBattleCrisisPresentation::Describe(*Situation);
@@ -8830,12 +8864,18 @@ void ARegimentBattleField::AcceptBattleCrisis(uint64 Revision, uint64 Officer)
     if (!CanUseBattleCrisisAction())
         return;
     const auto& Card = Session->CrisisCard;
-    if (Card.Revision == Revision && Card.Officer == Officer &&
-        Session->FindCrisisOfficer(*Session->CrisisResult).value == Officer &&
-        Session->QueueOfficerPossession({Officer}))
+    if (Card.Revision != Revision || Card.Officer != Officer)
+        return;
+    const auto Current = Session->CrisisObserver.Revalidate(Session->Simulation, 0, [this](battle::RegimentId Id)
+    {
+        return Session->IsCrisisRegimentVisible(Id);
+    });
+    if (Current && Session->FindCrisisOfficer(*Current).value == Officer && Session->QueueOfficerPossession({Officer}))
         OnOfficerPossessionQueued();
     else
-        ShowOfficerNotice(LOCTEXT("CrisisOfficerUnavailable", "Офицер у участка больше недоступен."));
+        ShowOfficerNotice(Current
+            ? LOCTEXT("CrisisOfficerUnavailable", "Офицер у участка больше недоступен.")
+            : LOCTEXT("CrisisContactChanged", "Обстановка на участке изменилась."));
 }
 
 void ARegimentBattleField::OnOfficerPossessionQueued()

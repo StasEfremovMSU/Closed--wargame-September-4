@@ -8,9 +8,10 @@ struct FRegimentDecisionHudEntry;
 class SRegimentCommandPanel final : public SCompoundWidget
 {
 public:
-    SLATE_BEGIN_ARGS(SRegimentCommandPanel) {}
+    SLATE_BEGIN_ARGS(SRegimentCommandPanel) : _TopInset(60.f) {}
         SLATE_ARGUMENT(ARegimentBattleField*, Field)
         SLATE_ARGUMENT(float, RightInset)
+        SLATE_ATTRIBUTE(float, TopInset)
     SLATE_END_ARGS()
 
     void Construct(const FArguments& InArgs);

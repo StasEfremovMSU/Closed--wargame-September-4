@@ -205,7 +205,45 @@ TEST_CASE("a Daykan breach needs both sides at the same section and height") {
         REQUIRE(alert);
         CHECK(alert->regiment == RegimentId{1});
         CHECK(alert->position == center);
+        CHECK(alert->siege_contact == SiegeContact::OpenGate);
     }
+}
+
+TEST_CASE("a wall fight distinguishes an intact wall walk from a destroyed wall") {
+    Fixture fixture;
+    const MarchField field{360, 260};
+    fixture.scenario.fortress = MarchFortressLayout(field, MarchTerrain::EasternDaykan);
+    REQUIRE(fixture.scenario.fortress);
+    const auto& fort = *fixture.scenario.fortress;
+    fixture.scenario.siege_segments = MarchFortressSegments(fort);
+    fixture.scenario.obstacles = MarchObstacles(MarchTerrain::EasternDaykan, field);
+    const auto section = std::ranges::find(fixture.scenario.siege_segments, SiegeSegmentKind::Wall,
+                                           &SiegeSegmentSpec::kind);
+    REQUIRE(section != fixture.scenario.siege_segments.end());
+    const auto bounds = section->bounds;
+    const Vec3 center{(bounds.min_x + bounds.max_x) * .5f, (bounds.min_y + bounds.max_y) * .5f, fort.center.z};
+    const bool acrossX = (bounds.max_x - bounds.min_x) < (bounds.max_y - bounds.min_y);
+    const Vec3 normal = acrossX ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+    const Vec3 tangent = acrossX ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    const auto wallWalk = center + Vec3{0, 0, fort.walk_height};
+    fixture.Add(0, wallWalk - tangent * .4f, UnitTroop::Infantry, BattlePlatform::None, 1);
+    fixture.Add(1, wallWalk + tangent * .4f, UnitTroop::Infantry, BattlePlatform::None, 1);
+    auto world = fixture.Publish();
+    SiegeContact expected = SiegeContact::WallWalk;
+    SUBCASE("fighters on the intact wall walk") {}
+    SUBCASE("fighters at the actual breach") {
+        const auto sectionIndex = size_t(section - fixture.scenario.siege_segments.begin());
+        world.siege_segments.at(sectionIndex).remaining_hits = 0;
+        std::erase(world.scenario.obstacles, bounds);
+        world.units[0].pose.position = center - normal;
+        world.units[1].pose.position = center + normal;
+        expected = SiegeContact::BreachedWall;
+    }
+    Observer observer;
+    const auto alert = Through(observer, world, 20);
+    REQUIRE(alert);
+    CHECK(alert->kind == Kind::Breach);
+    CHECK(alert->siege_contact == expected);
 }
 
 TEST_CASE("Waterloo cavalry threatens live unscreened artillery but a gun line can be screened") {
@@ -320,6 +358,25 @@ TEST_CASE("a pause and a gap in publication cannot complete qualification") {
     CHECK_FALSE(observer.Update(world, 0));
     CHECK_FALSE(Through(observer, world, 119));
     REQUIRE(Through(observer, world, 120));
+}
+
+TEST_CASE("an officer offer cannot be accepted after the first published loss of contact") {
+    auto world = Distress();
+    Observer observer;
+    const auto initial = Through(observer, world, 30);
+    REQUIRE(initial);
+    REQUIRE(initial->actionable);
+    REQUIRE(observer.Revalidate(world, 0));
+    CHECK_FALSE(observer.Revalidate(world, 1));
+    CHECK_FALSE(observer.Revalidate(world, 0, [](RegimentId id) { return id != RegimentId{2}; }));
+    ++world.tick;
+    Move(world, {2}, {65, 0, 0});
+    const auto offer = observer.Update(world, 0);
+    REQUIRE(offer);
+    REQUIRE(offer->actionable);
+    CHECK_FALSE(observer.Revalidate(world, 0));
+    Move(world, {2}, {-65, 0, 0});
+    CHECK(observer.Revalidate(world, 0));
 }
 
 TEST_CASE("relief takes three seconds and the cooldown covers the same subject across kinds") {

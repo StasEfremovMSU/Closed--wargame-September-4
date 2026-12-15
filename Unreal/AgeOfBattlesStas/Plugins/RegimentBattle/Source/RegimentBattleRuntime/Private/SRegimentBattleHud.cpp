@@ -89,6 +89,7 @@ const FSlateRoundedBoxBrush ActionMessage(FLinearColor(FColor::FromHex(TEXT("111
 constexpr float OfficerPanelWidth = 396.f;
 constexpr float TacticalDockWidth = 416.f;
 constexpr float BottomControlsHeight = 72.f;
+constexpr float CrisisCardTop = 56.f;
 
 TSharedRef<SWidget> MakeBattleRegimentRoster(TWeakObjectPtr<ARegimentBattleField> Field, bool bOfficerMode);
 
@@ -4021,7 +4022,6 @@ TSharedRef<SWidget> MakeBattleCrisisCard(TWeakObjectPtr<ARegimentBattleField> Fi
     };
     const auto Pressed = MakeShared<TOptional<TPair<uint64, uint64>>>();
     auto Border = SNew(SBorder)
-        .Tag(FName(TEXT("BattleCrisisCard")))
         .BorderImage(&Surface)
         .Padding(FMargin(11, 6, 9, 7))
         .Visibility_Lambda([Field]
@@ -4038,7 +4038,7 @@ TSharedRef<SWidget> MakeBattleCrisisCard(TWeakObjectPtr<ARegimentBattleField> Fi
             + SVerticalBox::Slot().AutoHeight()
             [
                 SNew(STextBlock).Text(Text(&FRegimentBattleCrisisCard::Title))
-                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
                 .ColorAndOpacity_Lambda(Accent)
                 .Visibility(EVisibility::HitTestInvisible)
             ]
@@ -4046,20 +4046,20 @@ TSharedRef<SWidget> MakeBattleCrisisCard(TWeakObjectPtr<ARegimentBattleField> Fi
             [
                 SNew(STextBlock).Tag(FName(TEXT("BattleCrisisRegiment")))
                 .Text(Text(&FRegimentBattleCrisisCard::Regiment)).ColorAndOpacity(Ink)
-                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 13))
+                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
                 .OverflowPolicy(ETextOverflowPolicy::Ellipsis).Visibility(EVisibility::HitTestInvisible)
             ]
             + SVerticalBox::Slot().AutoHeight()
             [
                 SNew(STextBlock).Tag(FName(TEXT("BattleCrisisDetail")))
                 .Text(Text(&FRegimentBattleCrisisCard::Detail)).ColorAndOpacity(Ink)
-                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
-                .AutoWrapText(true).Visibility(EVisibility::HitTestInvisible)
+                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 16))
+                .WrapTextAt(278.f).Visibility(EVisibility::HitTestInvisible)
             ]
             + SVerticalBox::Slot().AutoHeight()
             [
                 SNew(STextBlock).Text(Text(&FRegimentBattleCrisisCard::Guidance)).ColorAndOpacity(Muted)
-                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12)).AutoWrapText(true)
+                .Font(FCoreStyle::GetDefaultFontStyle("Regular", 15)).WrapTextAt(278.f)
                 .Visibility_Lambda([Field]
                 {
                     const auto* Card = ReadBattleCrisis(Field);
@@ -4082,7 +4082,7 @@ TSharedRef<SWidget> MakeBattleCrisisCard(TWeakObjectPtr<ARegimentBattleField> Fi
                         const auto* Battle = Field.Get();
                         return Battle ? Battle->GetBattleCrisisDestination() : FText::GetEmpty();
                     })
-                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 12)).ColorAndOpacity_Lambda(Accent)
+                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 14)).ColorAndOpacity_Lambda(Accent)
                     .Visibility(EVisibility::HitTestInvisible)
                 ]
                 + SHorizontalBox::Slot().AutoWidth()
@@ -4114,13 +4114,13 @@ TSharedRef<SWidget> MakeBattleCrisisCard(TWeakObjectPtr<ARegimentBattleField> Fi
                     })
                     [
                         SNew(STextBlock).Text(LOCTEXT("CrisisOfficerButton", "К офицеру")).ColorAndOpacity(Pressure)
-                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+                        .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
                     ]
                 ]
             ]
         ];
     PointerSurface = Border;
-    return SNew(SBox).WidthOverride(246.f)
+    return SNew(SBox).Tag(FName(TEXT("BattleCrisisCard"))).WidthOverride(300.f)
         .Visibility_Lambda([Field] { return ReadBattleCrisis(Field) ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
         [
             SNew(SScaleBox).Stretch(EStretch::ScaleToFitX).StretchDirection(EStretchDirection::DownOnly)
@@ -4464,6 +4464,13 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         + SOverlay::Slot()
         [
             SNew(SRegimentCommandPanel).Field(InArgs._Field).RightInset(TacticalDockWidth + 30.f)
+            .TopInset_Lambda([this, Field]
+            {
+                if (!ShowTacticalDock(Field) || !ReadBattleCrisis(Field))
+                    return 60.f;
+                const float CardHeight = CrisisCard ? float(CrisisCard->GetDesiredSize().Y) : 0.f;
+                return CrisisCardTop + FMath::Max(150.f, CardHeight) + 8.f;
+            })
         ]
         + SOverlay::Slot().VAlign(VAlign_Top).HAlign(HAlign_Center).Padding(TAttribute<FMargin>::CreateLambda([Field]
         {
@@ -4564,7 +4571,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         ]
         + SOverlay::Slot().Padding(TAttribute<FMargin>::CreateLambda([Field]
         {
-            return FMargin(18, ReadBattleCrisis(Field) ? 56.f : 82.f,
+            return FMargin(18, ReadBattleCrisis(Field) ? CrisisCardTop : 82.f,
                 ShowTacticalDock(Field) ? TacticalDockWidth + 24.f : 18.f,
                 ShowPlaybackControls(Field) ? BottomControlsHeight : 18);
         }))
@@ -4573,7 +4580,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             .Visibility(EVisibility::SelfHitTestInvisible)
             + SHorizontalBox::Slot().FillWidth(1.f).Padding(TAttribute<FMargin>::CreateLambda([Field]
             {
-                return FMargin(0, ReadBattleCrisis(Field) ? 26.f : 0.f, 8.f, 0);
+                return FMargin(0, ReadBattleCrisis(Field) ? 82.f - CrisisCardTop : 0.f, 8.f, 0);
             }))
             [
                 SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)

@@ -12,9 +12,24 @@ FRegimentBattleCrisisCard Describe(const RegimentBattleCrisis::Result& Situation
     switch (Situation.kind)
     {
     case Kind::Breach:
-        Card.Title = LOCTEXT("Breach", "Пролом в стене");
-        Card.Detail = LOCTEXT("BreachRisk", "Враг может войти в крепость.");
-        Card.Guidance = LOCTEXT("BreachHelp", "Прикройте проход со двора.");
+        if (Situation.siege_contact == SiegeContact::BreachedWall)
+        {
+            Card.Title = LOCTEXT("Breach", "Пролом в стене");
+            Card.Detail = LOCTEXT("BreachRisk", "Враг может войти в крепость.");
+            Card.Guidance = LOCTEXT("BreachHelp", "Прикройте проход со двора.");
+        }
+        else if (Situation.siege_contact == SiegeContact::OpenGate)
+        {
+            Card.Title = LOCTEXT("OpenGate", "Бой у открытых ворот");
+            Card.Detail = LOCTEXT("GateRisk", "Враг может пройти во двор.");
+            Card.Guidance = LOCTEXT("GateHelp", "Удерживайте проход у ворот.");
+        }
+        else
+        {
+            Card.Title = LOCTEXT("WallWalk", "Бой на стене");
+            Card.Detail = LOCTEXT("WallWalkRisk", "Враг вышел на стену.");
+            Card.Guidance = LOCTEXT("WallWalkHelp", "Поддержите защитников стены.");
+        }
         break;
     case Kind::Crossing:
         Card.Title = LOCTEXT("Crossing", "Бой за переправу");
@@ -36,7 +51,7 @@ FRegimentBattleCrisisCard Describe(const RegimentBattleCrisis::Result& Situation
     case Kind::Distress:
         Card.Title = LOCTEXT("Distress", "Полк под давлением");
         Card.Detail = LOCTEXT("DistressRisk", "Строй может рассыпаться.");
-        Card.Guidance = LOCTEXT("DistressHelp", "Прикройте полк свежим строем.");
+        Card.Guidance = LOCTEXT("DistressHelp", "Поддержите полк соседним отрядом.");
         break;
     }
 

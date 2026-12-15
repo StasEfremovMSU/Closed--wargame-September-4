@@ -126,12 +126,14 @@ struct Site {
     bool acrossX;
     bool open;
     bool groundOnly;
+    SiegeContact siegeContact;
 
     // Crossings extend in the direction of travel. Wall segments extend along
     // the wall, so their approaches run along the short axis.
-    static Site Make(const Obstacle &area, bool crossing, bool open, bool groundOnly, float z) {
+    static Site Make(const Obstacle &area, bool crossing, bool open, bool groundOnly, float z,
+                     SiegeContact contact = SiegeContact::None) {
         return {area, {(area.min_x + area.max_x) * .5f, (area.min_y + area.max_y) * .5f, z},
-                crossing || area.max_x - area.min_x < area.max_y - area.min_y, open, groundOnly};
+                crossing || area.max_x - area.min_x < area.max_y - area.min_y, open, groundOnly, contact};
     }
 
     bool Contains(Vec3 point, float alongApproach, float alongEdge) const {
@@ -276,8 +278,12 @@ private:
         for (size_t i = 0; i < world_.siege_segments.size() && i < world_.scenario.siege_segments.size(); ++i) {
             const auto &segment = world_.scenario.siege_segments[i];
             const bool open = !world_.siege_segments[i].remaining_hits;
-            if (open || segment.kind == SiegeSegmentKind::Wall)
-                visit(Kind::Breach, i + 1, Site::Make(segment.bounds, false, open, open, fort->center.z));
+            const bool wall = segment.kind == SiegeSegmentKind::Wall;
+            if (open || wall) {
+                const auto contact = !open ? SiegeContact::WallWalk :
+                                     wall ? SiegeContact::BreachedWall : SiegeContact::OpenGate;
+                visit(Kind::Breach, i + 1, Site::Make(segment.bounds, false, open, open, fort->center.z, contact));
+            }
         }
     }
 
@@ -318,7 +324,8 @@ private:
                     continue;
                 const Vec3 destination = crossing ? site.CrossingDestination(point, foe) :
                                                     Vec3{site.center.x, site.center.y, point.z};
-                result.emplace(key, Result{kind, State::Active, key.regiment, destination, FlankSide::Unknown, true});
+                result.emplace(key, Result{kind, State::Active, key.regiment, destination, FlankSide::Unknown, true,
+                                           site.siegeContact});
                 break;
             }
         }
@@ -467,6 +474,16 @@ Observer::~Observer() = default;
 
 void Observer::Reset() {
     *history_ = {};
+}
+
+std::optional<Result> Observer::Revalidate(const World &world, int32_t team, const RegimentVisible &visible) const {
+    const auto &history = *history_;
+    if (world.outcome != BattleOutcome::Running || history.team != team || world.tick < history.lastTick ||
+        !history.current || !history.result || history.result->state != State::Active || !history.result->actionable)
+        return {};
+    const auto candidates = BattlefieldSample(world, team, visible).Detect();
+    const auto current = candidates.find(*history.current);
+    return current != candidates.end() ? std::optional{current->second} : std::nullopt;
 }
 
 std::optional<Result> Observer::Update(const World &world, int32_t team, const RegimentVisible &visible) {
