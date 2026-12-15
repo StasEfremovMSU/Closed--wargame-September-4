@@ -11841,6 +11841,38 @@ bool FRegimentMergonAmbushOrderTest::RunTest(const FString&)
         RegimentOfficerOrders::PointedEnemy(Simulation, ScoutCompany->pose.position) == Scout);
     TestFalse(TEXT("The target picker masks the unreleased formation"),
         bool(RegimentOfficerOrders::PointedEnemy(Simulation, HiddenCompany->pose.position)));
+
+    const battle::RegimentId Flank{uint64(MissionRosterIndex(0, 7) + 1)};
+    const battle::RegimentId HiddenFlank{uint64(MissionRosterIndex(1, 8) + 1)};
+    const auto FlankLeaf = std::ranges::find(Nodes, Flank, &battle::command::CommandNode::regiment);
+    if (!TestTrue(TEXT("The second-block flank has a command leaf"), FlankLeaf != Nodes.end()))
+        return false;
+    const auto FlankOfficer = std::ranges::find(Simulation.officers, FlankLeaf->commander, &battle::OfficerSpec::id);
+    if (!TestTrue(TEXT("The second-block flank officer can take control"), FlankOfficer != Simulation.officers.end() &&
+            battle::AcquireControl(Simulation, FlankOfficer->unit) == battle::Status::Ok))
+        return false;
+    Field->RefreshRegimentCards();
+    Field->SelectRegimentCard(Flank.value, false);
+    TestEqual(TEXT("The tactical HUD selects the second-block flank card"), Field->GetSelectedRegimentCard(), Flank.value);
+    Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(Simulation, FlankOfficer->unit, Flank);
+    Field->IssueOfficerOrder(ERegimentPlayerOrder::MeleeAssault);
+    TestTrue(TEXT("The second-block flank can enter target selection"), Session.PlotOrder == ERegimentPlayerOrder::MeleeAssault);
+    const auto* Ambushers = battle::FindRegiment(Simulation, HiddenFlank);
+    if (!TestTrue(TEXT("The second-block enemy remains off the field before release"),
+            Ambushers && Session.MissionProgress->HidesRegiment(HiddenFlank) &&
+            !RegimentOfficerOrders::PointedEnemy(Simulation, Ambushers->pose.position)))
+        return false;
+    Simulation.tick = battle::Tick(Preset.Roster[MissionRosterIndex(1, 8)].ArrivalSeconds) *
+        FRegimentBattlePlayback::StepsPerSecond;
+    Session.MissionProgress->Update(Simulation);
+    if (!TestTrue(TEXT("The second-block ambush has deployed"), !Ambushers->units.empty()))
+        return false;
+    TestTrue(TEXT("The tactical target picker accepts the released second-block flank"), std::ranges::any_of(Ambushers->units,
+        [&](const auto Member)
+        {
+            const auto* Unit = battle::FindUnit(Simulation, Member);
+            return Unit && RegimentOfficerOrders::PointedEnemy(Simulation, Unit->pose.position) == HiddenFlank;
+        }));
     return !HasAnyErrors();
 }
 

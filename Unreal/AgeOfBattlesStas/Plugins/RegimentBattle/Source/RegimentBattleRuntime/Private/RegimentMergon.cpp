@@ -116,7 +116,7 @@ void MakeFirstEncounter(FMissionPreset& Preset)
     Place(Preset, 0, 4, {0, 24, 7}, -38.f, -12.f, 1, 6);
     Place(Preset, 0, 5, {0, 0, 37}, -58.f, -12.f, 1, 6);
     Place(Preset, 0, 6, {24, 4, 10}, -78.f, -15.f, 1, 6);
-    Place(Preset, 0, 7, {0, 25}, -39.f, 12.f, 3, 6);
+    Place(Preset, 0, 7, {0, 25}, -41.f, 10.f, 3, 6);
     Place(Preset, 0, 8, {22, 0, 12}, -58.f, 12.f, 3, 6);
     Place(Preset, 0, 9, {0, 0, 35}, -78.f, 14.f, 3, 6);
 

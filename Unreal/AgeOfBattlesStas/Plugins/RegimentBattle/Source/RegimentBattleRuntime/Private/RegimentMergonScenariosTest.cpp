@@ -14,9 +14,10 @@
 #include <algorithm>
 
 THIRD_PARTY_INCLUDES_START
+#include "battle/Control.h"
 #include "battle/Formation.h"
-#include "battle/OfficerOrders.h"
 #include "battle/Simulation.h"
+#include "battle/command/Services.h"
 THIRD_PARTY_INCLUDES_END
 
 namespace
@@ -75,6 +76,23 @@ bool IsOrdinaryRegiment(const FMissionRosterEntry& Entry)
 {
     return Entry.bEnabled && Entry.Platform == battle::BattlePlatform::None &&
         !Entry.IsSoloFigure() && !Entry.IsTrollCompany();
+}
+
+bool IsUnderGroupCommand(const battle::World& World, battle::RegimentId Id)
+{
+    using namespace battle::command;
+    if (!World.command_state)
+        return false;
+    const auto& Hierarchy = World.command_state->hierarchy;
+    const auto Leaf = std::ranges::find(Hierarchy.nodes, Id, &CommandNode::regiment);
+    if (Leaf == Hierarchy.nodes.end() || Leaf->level != Level::Regiment)
+        return false;
+    const auto* Group = FindNode(Hierarchy, Leaf->parent);
+    if (!Group || Group->level != Level::Group || Group->team != Leaf->team ||
+        std::ranges::find(Group->children, Leaf->id) == Group->children.end())
+        return false;
+    const auto Officer = std::ranges::find(World.officers, Group->commander, &battle::OfficerSpec::id);
+    return Officer != World.officers.end() && battle::CanCommandRegiment(World, Officer->unit, Id);
 }
 }
 
@@ -417,7 +435,12 @@ bool FRegimentMergonAmbushTest::RunTest(const FString&)
     {
         const int32 Slot = MissionAuthoredRegimentSlot(Id);
         ConcealedGroups.Add(MissionGroup(Slot, Preset.Roster[Slot]));
-        ExtendedArrivals += Slot >= 12;
+        if (Slot >= 12)
+        {
+            ++ExtendedArrivals;
+            TestFalse(TEXT("A concealed second-block company is not yet attached to an active group"),
+                IsUnderGroupCommand(World, Id));
+        }
     }
     TestEqual(TEXT("The concealed ambush attacks from three directions"), ConcealedGroups.Num(), 3);
     TestTrue(TEXT("The ambush releases second-block regiments"), ExtendedArrivals >= 3);
@@ -457,8 +480,13 @@ bool FRegimentMergonAmbushTest::RunTest(const FString&)
         World.tick = Arrival;
         Progress.Update(World);
         for (const auto Id : Arrivals[Arrival])
+        {
             TestTrue(TEXT("The flanking company becomes actionable once released"),
                 !Progress.HidesRegiment(Id) && !battle::FindRegiment(World, Id)->units.empty());
+            if (MissionAuthoredRegimentSlot(Id) >= 12)
+                TestTrue(TEXT("A released second-block company accepts its group command"),
+                    IsUnderGroupCommand(World, Id));
+        }
     }
     return !HasAnyErrors();
 }
@@ -602,8 +630,24 @@ bool FRegimentMergonFordWavesTest::RunTest(const FString&)
         ++World.tick;
         Progress.Update(World);
         for (const auto Id : Waves[Delay])
-            TestTrue(TEXT("Each later wave enters with living troops"),
-                !Progress.HidesRegiment(Id) && !battle::FindRegiment(World, Id)->units.empty());
+        {
+            const auto* Regiment = battle::FindRegiment(World, Id);
+            if (!TestTrue(TEXT("Each later wave enters with living troops"),
+                    !Progress.HidesRegiment(Id) && Regiment && !Regiment->units.empty()))
+                continue;
+            const auto Footprint = battle::Footprint(*Regiment);
+            TestTrue(TEXT("Later waves deploy on clear ground, including the final wave"),
+                battle::FormationTerrainFits(World, Regiment->pose, Footprint));
+            TestFalse(TEXT("Later waves do not overlap an active formation"), std::ranges::any_of(World.regiments,
+                [&](const auto& Other)
+                {
+                    return Other.id != Id && !Other.units.empty() &&
+                        battle::RectanglesOverlap(Regiment->pose, Footprint, Other.pose, battle::Footprint(Other));
+                }));
+            if (MissionAuthoredRegimentSlot(Id) >= 12)
+                TestTrue(TEXT("A released second-block Legion company accepts its group command"),
+                    IsUnderGroupCommand(World, Id));
+        }
 
         Eliminate(Waves[Delay]);
         ++World.tick;

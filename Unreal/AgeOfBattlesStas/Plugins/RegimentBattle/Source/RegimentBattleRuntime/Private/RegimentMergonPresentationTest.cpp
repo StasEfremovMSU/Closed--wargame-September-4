@@ -214,9 +214,10 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
     FMissionPreset Ford;
     if (const auto Preview = LoadPlan(MissionLargeSoLeylId, Ford))
     {
-        TestTrue(TEXT("Both initial Legion companies appear on the ford briefing plan"),
-            HasSlot(*Preview, 1, 0) && HasSlot(*Preview, 1, 1));
-        for (int32 Slot = 2; Slot < 6; ++Slot)
+        for (const int32 Slot : {0, 1, 6, 7})
+            TestTrue(FString::Printf(TEXT("The ford briefing plan shows opening slot %d"), Slot), HasSlot(*Preview, 1, Slot));
+        constexpr int32 LaterSlots[] = {2, 3, 4, 5, 8, 9, 10, 11};
+        for (const int32 Slot : LaterSlots)
             TestFalse(FString::Printf(TEXT("The ford briefing plan leaves future wave slot %d off the field"), Slot),
                 HasSlot(*Preview, 1, Slot));
         Ford.Id.Invalidate();
@@ -224,7 +225,7 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
         Ford.bReadOnlyPreset = false;
         FText Error;
         if (const auto Editable = BuildMissionAuthoringPreview(Ford, Error))
-            for (int32 Slot = 2; Slot < 6; ++Slot)
+            for (const int32 Slot : LaterSlots)
                 TestTrue(FString::Printf(TEXT("Generic mission authoring keeps editable reinforcement slot %d"), Slot),
                     HasSlot(*Editable, 1, Slot));
         else
