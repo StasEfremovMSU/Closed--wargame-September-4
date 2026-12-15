@@ -1,5 +1,6 @@
 #include "ReplayIo.h"
 #include "TestSupport.h"
+#include "battle/Magic.h"
 #include "battle/PersonalCombat.h"
 #include "doctest.h"
 #include "json.hpp"
@@ -286,6 +287,49 @@ TEST_CASE("control.personal_combat_dodge_moves_in_four_bounded_steps_with_its_ow
     CHECK(duel.Status().can_dodge);
 }
 
+TEST_CASE("control.personal_combat_dodge_obeys_immobilization_before_and_during_motion") {
+    auto scenario = OfficerDuel({5.f, 0.f, 0.f});
+    scenario.officers.push_back({.id = {2}, .unit = Opponent, .magic_school = MagicSchool::Nature});
+    Duel duel(scenario);
+    auto dodge = Action(PersonalCombatAction::Dodge);
+    dodge.velocity = {1.f, 0.f, 0.f};
+    bool started = false;
+    SUBCASE("a rooted officer cannot start a dodge") {}
+    SUBCASE("an active dodge stops on the first rooted tick") {
+        started = true;
+        duel.Send({dodge});
+        REQUIRE(duel.Event(EventKind::PersonalCombat, PersonalCombatResult::Dodge));
+    }
+    duel.world.magic_effects.push_back({.caster = Opponent, .target = {1}, .spell = SpellKind::NatureSnare,
+        .expires_tick = duel.world.tick + 20, .circle = SpellCircle::Power});
+    const auto position = duel.Unit(Officer).pose.position;
+    if (started) {
+        duel.Send();
+    } else {
+        CHECK_FALSE(duel.Status().can_dodge);
+        duel.Send({dodge});
+    }
+    CHECK(duel.Unit(Officer).pose.position == position);
+    CHECK(duel.Status().dodge_until == 0);
+    CHECK_FALSE(duel.Event(EventKind::PersonalCombat, PersonalCombatResult::Dodge));
+}
+
+TEST_CASE("control.personal_combat_dodge_does_not_execute_an_older_attack_designation") {
+    Duel duel(OfficerDuel({1.7f, 0.f, 0.f}));
+    duel.Send({{.kind = CommandKind::AttackControlledUnit, .unit = Officer, .target = Opponent}});
+    REQUIRE(duel.world.attacks.empty());
+    auto dodge = Action(PersonalCombatAction::Dodge);
+    dodge.velocity = {1.f, 0.f, 0.f};
+    const Tick start = duel.world.tick;
+    duel.Send({dodge});
+    REQUIRE(duel.Event(EventKind::PersonalCombat, PersonalCombatResult::Dodge));
+    CHECK(duel.world.attacks.empty());
+    duel.To(start + 4);
+    CHECK(duel.Unit(Opponent).health == 100.f);
+    duel.Send({Action(PersonalCombatAction::BeginStrike), Action(PersonalCombatAction::ReleaseStrike)});
+    CHECK(duel.Event(EventKind::AttackLaunched, PersonalCombatResult::LightStrike));
+}
+
 TEST_CASE("control.personal_combat_shove_interrupts_one_melee_attack_without_damage") {
     Duel duel;
     duel.Unit(Opponent).ready_tick = duel.world.tick;
@@ -424,6 +468,32 @@ TEST_CASE("control.personal_combat_snapshot_roundtrips_charge_windup_hit_and_rec
     }));
     CHECK_FALSE(InspectPersonalCombat(restored, Officer).can_attack);
     CHECK(duel.Status().strike_ready_tick == press + 30);
+}
+
+TEST_CASE("control.personal_combat_magic_casualty_cancels_pending_strike_before_capture") {
+    auto scenario = OfficerDuel();
+    scenario.rules.automatic_magic = true;
+    scenario.officers.push_back({.id = {2}, .unit = Opponent, .magic_school = MagicSchool::Fire});
+    scenario.units[0].d20.emplace();
+    scenario.units[0].d20->magic_resistance = 0;
+    Duel duel(scenario);
+    constexpr Tick cast_due = 10;
+    duel.world.magic_casts.push_back({.caster = Opponent, .target = {1}, .spell = SpellKind::FireBolt,
+        .due_tick = cast_due, .ready_tick = cast_due + MagicRecoveryTicks, .automatic = true});
+    duel.Send({Action(PersonalCombatAction::BeginStrike)});
+    duel.To(8);
+    duel.Send({Action(PersonalCombatAction::ReleaseStrike)});
+    REQUIRE(duel.world.attacks.size() == 1);
+    REQUIRE(duel.world.attacks.front().personal_result == PersonalCombatResult::HeavyStrike);
+    REQUIRE(duel.world.attacks.front().due_tick > duel.world.tick + 1);
+    REQUIRE(Restore(Capture(duel.world)));
+    duel.Send();
+    REQUIRE_FALSE(duel.Unit(Officer).alive);
+    CHECK_FALSE(duel.world.controlled);
+    CHECK(duel.world.attacks.empty());
+    const auto restored = Restore(Capture(duel.world));
+    REQUIRE(restored);
+    CHECK(StateHash(restored.value) == StateHash(duel.world));
 }
 
 TEST_CASE("control.personal_combat_replay_preserves_intent_and_rejects_malformed_inputs") {

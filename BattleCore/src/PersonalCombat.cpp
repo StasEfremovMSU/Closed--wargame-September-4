@@ -142,7 +142,8 @@ PersonalCombatStatus InspectPersonalCombat(const World &w, UnitId id) {
     status.can_attack = free && !status.charging && melee_enabled &&
         (status.counter_target || w.tick >= status.strike_ready_tick);
     status.can_parry = free && w.tick >= status.parry_ready_tick;
-    status.can_dodge = free && recovered && w.tick >= status.dodge_ready_tick;
+    status.can_dodge = free && recovered && w.tick >= status.dodge_ready_tick &&
+        MagicMovementMultiplier(w, unit->regiment, id) > 0.f;
     status.can_shove = free && recovered && melee_enabled && w.tick >= status.shove_ready_tick;
     status.can_cry = free && w.tick >= status.cry_ready_tick;
     return status;
@@ -228,6 +229,7 @@ Status ApplyPersonalCombatCommand(World &w, UnitState &unit, const Command &comm
     case PersonalCombatAction::Dodge: {
         if (!status.can_dodge)
             return Status::Conflict;
+        unit.attack_target = {};
         const double magnitude = std::hypot(double(command.velocity.x), double(command.velocity.y));
         s.dodge_direction = {float(command.velocity.x / magnitude), float(command.velocity.y / magnitude), 0.f};
         s.dodge_until = w.tick + DodgeTicks;
@@ -238,6 +240,7 @@ Status ApplyPersonalCombatCommand(World &w, UnitState &unit, const Command &comm
     case PersonalCombatAction::Shove: {
         if (!status.can_shove)
             return Status::Conflict;
+        unit.attack_target = {};
         s.charge_start = 0;
         s.shove_ready_tick = w.tick + ShoveCooldown;
         const auto target = SelectPersonalCombatShoveTarget(w, unit, command.target, command.pose.yaw);
@@ -251,6 +254,7 @@ Status ApplyPersonalCombatCommand(World &w, UnitState &unit, const Command &comm
     case PersonalCombatAction::BattleCry:
         if (!status.can_cry)
             return Status::Conflict;
+        unit.attack_target = {};
         s.cry_until = w.tick + CryTicks;
         s.cry_ready_tick = w.tick + CryCooldown;
         Publish(w, w.tick + 1, PersonalCombatResult::BattleCry, unit, {}, PersonalCryPower - 1.f, "personal battle cry");
@@ -266,7 +270,8 @@ bool AdvancePersonalDodge(World &w, UnitState &unit) {
         return false;
     const float radius = BodyRadius(w, unit);
     const Vec3 from = unit.pose.position;
-    Vec3 step = s.dodge_direction * DodgeStepM;
+    const float mobility = std::clamp(MagicMovementMultiplier(w, unit.regiment, unit.id), 0.f, 1.f);
+    Vec3 step = s.dodge_direction * (DodgeStepM * mobility);
     Vec3 to = from + step;
     const bool on_deck = FortressDeckMeleePath(w, from, from);
     float limit = on_deck ? float(FortressDeckMeleePath(w, from, to)) : UnitTerrainLimit(w, from, to, radius);

@@ -2959,6 +2959,8 @@ static void ApplyMagicHit(World &w, UnitId source, UnitState &victim, bool wound
         regiment->last_damage_tick = w.tick + 1;
     if (victim.health > 0.f)
         return;
+    if (victim.personal_combat != PersonalCombatState{})
+        InterruptPersonalCombat(w, victim);
     ApplyCombatCasualty(w, &victim, regiment, source, cause, AttackAspect::Front, false);
     if (regiment && !regiment->units.empty() && !w.scenario.rules.regiment_tactics)
         CloseCasualtyGaps(w, *regiment);
