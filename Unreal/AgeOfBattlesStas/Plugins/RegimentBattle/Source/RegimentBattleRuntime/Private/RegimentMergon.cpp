@@ -339,10 +339,27 @@ UE::Geometry::FDynamicMesh3 FMergonFortress::BuildMasonry() const
                     {.5 * Section.LengthCm, 50. * WallWidth + FaceOverlap}, Module.Yaw);
                 FoundationSide(Corners[0], Corners[1]);
                 FoundationSide(Corners[2], Corners[3]);
-                if (Index == 0)
-                    FoundationSide(Corners[3], Corners[0]);
-                if (Index + 1 == Sections.Num())
-                    FoundationSide(Corners[1], Corners[2]);
+                const auto CloseEnd = [&](int32 Neighbor, FVector A, FVector B)
+                {
+                    if (Sections.IsValidIndex(Neighbor) && Sections[Neighbor].Center.Z >= Section.Center.Z)
+                        return;
+                    // Recess the middle of the return so its face clears the stock wall end.
+                    const FVector Inward = FVector::CrossProduct(FVector::UpVector, B - A).GetSafeNormal();
+                    const FVector Middle = .5 * (A + B) + FaceOverlap * Inward;
+                    if (Sections.IsValidIndex(Neighbor))
+                    {
+                        const double Foot = Sections[Neighbor].Center.Z + PlinthCover;
+                        Stone.Wall(A, Middle, Foot, Foot);
+                        Stone.Wall(Middle, B, Foot, Foot);
+                    }
+                    else
+                    {
+                        FoundationSide(A, Middle);
+                        FoundationSide(Middle, B);
+                    }
+                };
+                CloseEnd(Index - 1, Corners[3], Corners[0]);
+                CloseEnd(Index + 1, Corners[1], Corners[2]);
                 CoverFoundation(Corners);
             }
             break;
