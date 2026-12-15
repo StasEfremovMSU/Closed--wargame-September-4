@@ -278,7 +278,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             FMath::IsNearlyEqual(*River, -550., 4.));
         const FVector2D RiverCourse[] = {{16., -51.5}, {15.7, -9.}, {14.15, 0.}, {15.7, 9.},
             {21., 16.}, {29.5, 19.3}, {38.75, 20.}, {45.5, 20.}, {51., 20.},
-            {58., 21.3}, {65., 25.}, {72., 29.8}, {78.5, 35.4}};
+            {58., 20.35}, {65., 21.75}, {72., 24.15}, {78.5, 27.1}};
         for (const FVector2D At : RiverCourse)
         {
             const auto Water = RenderedGroundHeight(*Owner, At, false, true);

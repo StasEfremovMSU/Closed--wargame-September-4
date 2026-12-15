@@ -17,6 +17,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/Formation.h"
 #include "battle/Simulation.h"
+#include "battle/Terrain.h"
 #include "battle/command/Services.h"
 THIRD_PARTY_INCLUDES_END
 
@@ -247,9 +248,20 @@ bool FRegimentMergonWorldTest::RunTest(const FString&)
             TestFalse(TEXT("Units cannot cross the gorge north of the bridge"), Cross(9, -10, 23, -10));
             TestFalse(TEXT("Units cannot cross the gorge south of the bridge"), Cross(9, 9, 22, 9));
             TestFalse(TEXT("The incoming river blocks crossing beside the north field edge"), Cross(10, -48, 23, -48));
-            TestFalse(TEXT("The outgoing river blocks crossing east of the outer moat"), Cross(68, 21, 68, 34));
-            TestFalse(TEXT("The river remains impassable beside the east field edge"), Cross(77, 26, 77, 43));
+            TestFalse(TEXT("The outgoing river blocks crossing east of the outer moat"), Cross(68, 16, 68, 30));
+            TestFalse(TEXT("The river remains impassable beside the east field edge"), Cross(77, 19, 77, 34));
             TestTrue(TEXT("A column crosses the river on the rising stair deck"), Cross(45.5, 18, 45.5, 23));
+            const battle::Vec3 StairFoot{45.5f, 23.f, 0.f}, StairHead{45.5f, 18.f, 0.f};
+            TestEqual(TEXT("Infantry keeps normal speed along the rising stairs"),
+                battle::TerrainSpeedMultiplier(StairFoot, StairHead, World.scenario.obstacles,
+                    battle::UnitTroop::Infantry, 3.f), 1.f);
+            TestEqual(TEXT("Cavalry keeps normal speed along the rising stairs"),
+                battle::TerrainSpeedMultiplier(StairFoot, StairHead, World.scenario.obstacles,
+                    battle::UnitTroop::Mounted, 4.f), 1.f);
+            TestFalse(TEXT("The rising stairs retain their original charge eligibility"),
+                battle::TerrainForbidsCharge(StairFoot, StairHead, World.scenario.obstacles));
+            TestTrue(TEXT("The west wooden bridge still forbids charges"),
+                battle::TerrainForbidsCharge({8.f, 0.f, 0.f}, {17.f, 0.f, 0.f}, World.scenario.obstacles));
             TestFalse(TEXT("The river gorge does not block a shot between its two banks"),
                 battle::EvaluateTerrainShot({9.f, -10.f, 1.f}, {23.f, -10.f, 1.f}, World.scenario.obstacles).blocked);
             TestTrue(TEXT("The lower gate remains independently accessible without the west bridge"), Cross(9, 30.5f, 42, 30.5f));
