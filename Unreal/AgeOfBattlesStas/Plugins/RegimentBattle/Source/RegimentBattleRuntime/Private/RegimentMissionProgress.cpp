@@ -1,7 +1,10 @@
 #include "RegimentMissionProgress.h"
 
+#include "Algo/AllOf.h"
+
 #include "RegimentBattlePlayback.h"
 #include "RegimentMergon.h"
+#include "RegimentMissionScenario.h"
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Formation.h"
@@ -80,6 +83,59 @@ std::optional<battle::Pose> ReservePosition(const battle::World& World, const ba
     return std::nullopt;
 }
 
+battle::FormationFootprint ArrivalStaffSize(const battle::UnitState& Unit)
+{
+    return Unit.troop == battle::UnitTroop::Mounted ? battle::FormationFootprint{.75f, 1.65f}
+        : battle::FormationFootprint{.6f, .6f};
+}
+
+std::optional<battle::Vec3> ClearReinforcementOffset(const battle::World& World,
+    const battle::GridNavigationService& Navigation, const battle::RegimentState& Regiment,
+    TConstArrayView<battle::UnitId> Staff, bool bStayOnAttackingBank)
+{
+    std::vector<battle::FormationBlock> Occupied;
+    for (const auto& Other : World.regiments)
+        if (!Other.units.empty())
+            Occupied.push_back({Other.pose, battle::Footprint(Other)});
+    for (const auto& Unit : World.units)
+        if (Unit.alive && (!Unit.regiment || Unit.skirmisher || Unit.control != battle::ControlMode::FormationControlled))
+            Occupied.push_back({Unit.pose, ArrivalStaffSize(Unit)});
+
+    const auto Footprint = battle::Footprint(Regiment);
+    const auto Fits = [&](battle::Vec3 Offset)
+    {
+        const battle::Pose Arrival{Regiment.pose.position + Offset, Regiment.pose.yaw};
+        if (bStayOnAttackingBank &&
+            Arrival.position.x < battle::MarchCrossingBankX(battle::MarchTerrain::River) + 2.f)
+            return false;
+        if (!Navigation.CanTraverse(Arrival, Arrival, Footprint, Occupied))
+            return false;
+        return Algo::AllOf(Staff, [&](battle::UnitId Id)
+        {
+            const auto* Unit = battle::FindUnit(World, Id);
+            if (!Unit)
+                return false;
+            const battle::Pose Position{Unit->pose.position + Offset, Unit->pose.yaw};
+            return Navigation.CanTraverse(Position, Position, ArrivalStaffSize(*Unit), Occupied) &&
+                !battle::RectanglesOverlap(Arrival, Footprint, Position, ArrivalStaffSize(*Unit));
+        });
+    };
+    if (Fits({}))
+        return battle::Vec3{};
+
+    // Keep the arrival in its own sector. Retry on later ticks if every nearby position is blocked.
+    constexpr int32 MaxShift = 24;
+    for (int32 Radius = 1; Radius <= MaxShift; ++Radius)
+        for (int32 X = -Radius; X <= Radius; ++X)
+        {
+            const int32 StepY = FMath::Abs(X) == Radius ? 1 : 2 * Radius;
+            for (int32 Y = -Radius; Y <= Radius; Y += StepY)
+                if (const battle::Vec3 Offset{float(X), float(Y), 0.f}; Fits(Offset))
+                    return Offset;
+        }
+    return std::nullopt;
+}
+
 FText EventTime(TOptional<battle::Tick> Tick)
 {
     return Tick ? FText::AsCultureInvariant(FString::Printf(TEXT("%.1f с"),
@@ -88,7 +144,7 @@ FText EventTime(TOptional<battle::Tick> Tick)
 }
 
 FRegimentMissionProgress::FRegimentMissionProgress(const FMissionPreset& Preset, battle::World& World)
-    : MissionId(Preset.Id), Objective(Preset.Objective), Terrain(Preset.Terrain)
+    : MissionId(Preset.Id), Objective(Preset.Objective), Terrain(Preset.Terrain), Field(Preset.Field)
 {
     ScheduleReinforcements(Preset.Roster, World);
     if (Preset.Tutorial != ERegimentTutorial::None)
@@ -256,16 +312,45 @@ void FRegimentMissionProgress::ActivateReinforcements(battle::World& World)
 {
     using namespace battle::command;
     LastArrivalStrength[0] = LastArrivalStrength[1] = 0;
+    const bool bFord = MissionId == MissionLargeSoLeylId;
+    std::optional<battle::GridNavigationService> Navigation;
+    if ((bFord || MissionId == MissionFirstEncounterId) &&
+        Reinforcements.ContainsByPredicate([&](const auto& Waiting) { return Waiting.Arrival <= World.tick; }))
+        Navigation.emplace(MakeMissionNavigation(World.scenario.obstacles, Field));
     const int32 Arrived = Reinforcements.RemoveAll([&](FReinforcement& Waiting)
     {
         if (World.tick < Waiting.Arrival)
             return false;
+        battle::Vec3 Offset{};
+        if (Navigation)
+        {
+            if (World.command_state && !Waiting.Commands.empty())
+            {
+                const auto Parent = Waiting.Commands.front().Node.parent;
+                const auto& Nodes = World.command_state->hierarchy.nodes;
+                if (Parent && std::ranges::find(Nodes, Parent, &CommandNode::id) == Nodes.end() &&
+                    std::ranges::none_of(Waiting.Commands, [Parent](const auto& Entry) { return Entry.Node.id == Parent; }))
+                    return false;
+            }
+            const auto Cleared = ClearReinforcementOffset(World, *Navigation, Waiting.Regiment, Waiting.Staff, bFord);
+            if (!Cleared)
+                return false;
+            Offset = *Cleared;
+            Waiting.Regiment.pose.position = Waiting.Regiment.pose.position + Offset;
+            for (auto& Slot : Waiting.Regiment.slots)
+                Slot.position = Slot.position + Offset;
+        }
         const auto RegimentId = Waiting.Regiment.id;
         // An order sent while the regiment was off the field cannot carry over.
         std::erase_if(World.pending_orders, [&](const auto& Order) { return Order.recipient == RegimentId; });
         const auto Deploy = [&](battle::UnitId Id)
         {
             auto* Unit = battle::FindUnit(World, Id);
+            if (Offset != battle::Vec3{})
+            {
+                Unit->pose.position = Unit->pose.position + Offset;
+                Unit->slot.position = Unit->slot.position + Offset;
+            }
             Unit->alive = true;
             Unit->control = battle::ControlMode::FormationControlled;
         };

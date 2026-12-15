@@ -369,10 +369,12 @@ bool FRegimentMergonReinforcementClearanceTest::RunTest(const FString&)
                     return Other.id != Id && !Other.units.empty() &&
                         battle::RectanglesOverlap(Released.pose, Footprint, Other.pose, battle::Footprint(Other));
                 }));
-            for (const auto Member : Released.units)
-                if (const auto* Unit = battle::FindUnit(World, Member))
-                    TestTrue(Preset.Name + TEXT(" spawns living members onto clear ground"),
-                        Unit->alive && battle::FormationTerrainFits(World, Unit->pose, {.4f, .4f}));
+            TestTrue(Preset.Name + TEXT(" spawns every living member onto clear ground"),
+                std::ranges::all_of(Released.units, [&](const auto Member)
+                {
+                    const auto* Unit = battle::FindUnit(World, Member);
+                    return Unit && Unit->alive && battle::FormationTerrainFits(World, Unit->pose, {.4f, .4f});
+                }));
         }
     }
     return !HasAnyErrors();

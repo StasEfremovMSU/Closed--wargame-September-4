@@ -129,14 +129,15 @@ void MakeMageCouncil(FMissionPreset& Preset)
     SetBreakthrough(Preset, ReliefPoint, 15.f, 3, 2);
     Place(Preset, 0, 0, {24, 0, 10}, -53.f, 27.f, 3, 7);
     Place(Preset, 0, 1, {0, 9, 20}, -71.f, 43.f, 3, 7);
-    Place(Preset, 0, 2, {0, 15}, ReliefPoint.x + 10.f, ReliefPoint.y + 5.f, 2, 7);
+    // The automatic magic circle forms behind the cut-off crossbows. Leave the rally point clear of both.
+    Place(Preset, 0, 2, {0, 15}, ReliefPoint.x + 18.f, ReliefPoint.y + 12.f, 2, 7);
     Place(Preset, 0, 3, {0, 22}, -56.f, 5.f, 1, 7);
     Place(Preset, 1, 0, {28, 0, 6}, 21.f, 14.f, 1, 7);
     Place(Preset, 1, 1, {0, 19}, 48.f, 13.f, 2, 7);
     Place(Preset, 1, 2, {15, 0, 13}, 52.f, 54.f, 3, 7);
     Place(Preset, 1, 3, {0, 0, 25}, 94.f, 14.f, 2, 7);
     SetIndividual(Preset, 0, 0, Kind::Air, -61.f, 18.f);
-    SetIndividual(Preset, 0, 1, Kind::Water, ReliefPoint.x + 7.f, ReliefPoint.y - 5.f);
+    SetIndividual(Preset, 0, 1, Kind::Water, ReliefPoint.x + 16.f, ReliefPoint.y + 8.f);
 }
 
 void MakeBloodScorpion(FMissionPreset& Preset)

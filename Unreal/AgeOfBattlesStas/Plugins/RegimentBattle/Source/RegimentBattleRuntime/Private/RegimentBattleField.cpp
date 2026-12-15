@@ -9288,7 +9288,8 @@ void ARegimentBattleField::IssueOfficerOrder(ERegimentPlayerOrder Order)
             : LOCTEXT("ReserveWaitsForExerciseOrder", "Нажмите «Ввести резерв» и дождитесь доставки приказа."));
         return;
     }
-    if (Target == ERegimentOrderTarget::Enemy && Session->MissionProgress &&
+    if (Target == ERegimentOrderTarget::Enemy && Mission &&
+        Mission->GetPreset().Tutorial == ERegimentTutorial::Infantry && Session->MissionProgress &&
         Session->MissionProgress->HidesRegiment({MissionRegimentsPerTeam + 2}))
     {
         ShowOfficerNotice(LOCTEXT("AcademyAttackAfterTargets", "Полк противника появится после стрельбы по мишеням."));

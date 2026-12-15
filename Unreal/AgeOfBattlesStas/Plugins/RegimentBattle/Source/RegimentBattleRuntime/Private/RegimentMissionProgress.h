@@ -72,6 +72,7 @@ private:
     FGuid MissionId;
     FMissionObjective Objective;
     battle::MarchTerrain Terrain;
+    battle::MarchField Field;
     TOptional<FRegimentTutorialProgress> Tutorial;
     FText Result;
     TArray<FReinforcement> Reinforcements;
