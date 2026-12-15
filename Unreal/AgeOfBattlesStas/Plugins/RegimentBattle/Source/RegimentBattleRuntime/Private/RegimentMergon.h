@@ -5,6 +5,8 @@
 
 #include <vector>
 
+namespace UE::Geometry { class FDynamicMesh3; }
+
 struct FMergonEpisode
 {
     FGuid Id;
@@ -39,6 +41,7 @@ enum class EMergonFortModule
     RoundTower,
     Wall,
     Arch,
+    GateTower,
     WoodenBridge
 };
 
@@ -54,6 +57,26 @@ struct FMergonFortModule
     EMergonFortEdge RoofEdges = EMergonFortEdge::None;
 };
 
+struct FMergonRavineSection
+{
+    float Along;
+    float NearCrest;
+    float FarCrest;
+    float Depth;
+};
+
+struct FMergonRavine
+{
+    // Along is measured in battlefield metres. For a north–south run it is Y.
+    bool bAlongX;
+    TArray<FMergonRavineSection> Sections;
+    FMergonRavineSection Profile(float Along) const;
+    FVector2f Point(float Along, float Across) const;
+    float Height(FVector2f At) const;
+};
+
+enum class EMergonFortGround : int32 { Meadow, Turf, Scree, Limestone, Shale, Count };
+
 struct FMergonFortress
 {
     static constexpr float Cell = 5.f;
@@ -61,11 +84,22 @@ struct FMergonFortress
     static constexpr float ArchDepth = 1.7f;
     static constexpr float ArchClearWidth = 4.05f;
     static constexpr float RoundRadius = 2.65f;
-    static constexpr float BridgeWidth = 4.f;
+    static constexpr float BridgeWidth = 3.f;
+    static constexpr float BridgeStart = 7.65f;
+    static constexpr float GateWidthScale = 1.08f;
+    static constexpr float GateDepthScale = .68f;
+    static constexpr float GateFloor = -.19f;
+    static constexpr float GateClearWidth = 2.64f;
+    static constexpr float GateFace = 2.40f * GateDepthScale;
+    static constexpr float DrawbridgeTip = 6.37f * GateDepthScale;
 
     TArray<FMergonFortModule> Modules;
+    TArray<FMergonRavine> Ravines;
     FVector2f WestGate = FVector2f::ZeroVector;
     FBox2f Bounds{ForceInit};
+
+    double GroundHeightCm(FVector2D At) const;
+    UE::Geometry::FDynamicMesh3 BuildGround(FVector2D HalfExtent) const;
 };
 
 struct FMergonLayout

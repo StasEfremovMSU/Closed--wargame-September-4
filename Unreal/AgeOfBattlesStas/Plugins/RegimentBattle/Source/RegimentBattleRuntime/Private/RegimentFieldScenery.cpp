@@ -153,27 +153,97 @@ void DressUmbrelstadt(FRegimentFieldScenery& Layout, const FMergonFortress& Fort
             Layout.PlaceDecoration(TEXT("AntiqueFortress/FortWalkBridge"), Position, Piece.Yaw,
                 {Piece.Length / Kit::Cell, 1., 1.});
             break;
+        case Module::GateTower:
+            Layout.OpenFortressGatehouse.Emplace(FRotator(0., Piece.Yaw, 0.),
+                FVector(Center, 100. * Kit::GateFloor), FVector(Kit::GateWidthScale, Kit::GateDepthScale, 1.));
+            break;
         case Module::WoodenBridge:
         {
-            // The stock deck top is at 102.5 cm. Fit its ramps and spans to the level approach.
+            // The fixed spans meet the stock gatehouse drawbridge at its open deck height.
             constexpr double Ramp = 120.;
-            constexpr double HeightScale = .40;
-            constexpr double Base = -8.;
+            constexpr double DeckTop = 100. * Kit::GateFloor + 27.;
+            constexpr double Base = -24.;
+            constexpr double HeightScale = (DeckTop - Base) / 102.5;
             const double Start = Center.X - 50. * Piece.Length;
-            const double Span = (100. * Piece.Length - 2. * Ramp) / 2.;
+            const double Span = (100. * Piece.Length - Ramp) / 2.;
             const double Width = Kit::BridgeWidth / 3.85;
-            const auto At = [&](double X) { return Floor({X, Center.Y}) + FVector(0., 0., Base); };
+            const auto At = [&](double X) { return FVector(X, Center.Y, Base); };
             Layout.PlaceDecoration(TEXT("BridgeApproach"), At(Start + .5 * Ramp), 0.,
                 {Ramp / 400., Width, HeightScale});
             for (int32 Index = 0; Index < 2; ++Index)
                 Layout.PlaceDecoration(TEXT("BridgeSpan"), At(Start + Ramp + (Index + .5) * Span), 0.,
                     {Span / 400., Width, HeightScale});
-            Layout.PlaceDecoration(TEXT("BridgeSupport"), At(Start + Ramp + Span), 0., {1., Width, HeightScale});
-            Layout.PlaceDecoration(TEXT("BridgeApproach"), At(Start + Ramp + 2. * Span + .5 * Ramp), 180.,
-                {Ramp / 400., Width, HeightScale});
+            for (double X : {Start + Ramp + Span, Center.X + 50. * Piece.Length + 102.})
+            {
+                constexpr double BentTop = 83.;
+                constexpr double BentBottom = -155.;
+                const double Feet = FMath::Min(Height({X, Center.Y - 160. * Width}),
+                    Height({X, Center.Y + 160. * Width})) - 38.;
+                const double Cap = DeckTop - 14.;
+                const double Scale = (Cap - Feet) / (BentTop - BentBottom);
+                Layout.PlaceDecoration(TEXT("BridgeSupport"), {X, Center.Y, Cap - BentTop * Scale}, 0.,
+                    {1., Width, Scale});
+            }
             break;
         }
         }
+    }
+}
+
+void DressUmbrelstadtRavines(FRegimentFieldScenery& Layout, const FMergonFortress& Fort,
+    FRegimentFieldScenery::FHeight Height)
+{
+    FRandomStream Random(5814);
+    for (const auto& Ravine : Fort.Ravines)
+    {
+        const float AxisYaw = Ravine.bAlongX ? 0.f : 90.f;
+        for (float Along = Ravine.Sections[0].Along + 2.7f; Along < Ravine.Sections.Last().Along - 1.6f;
+             Along += Random.FRandRange(3.9f, 5.2f))
+        {
+            const auto Section = Ravine.Profile(Along);
+            if (Section.Depth < 1.7f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 4.7f))
+                continue;
+            const auto At = [&](float Fraction)
+            {
+                return 100. * FVector2D(Ravine.Point(Along, FMath::Lerp(Section.NearCrest, Section.FarCrest, Fraction)));
+            };
+            for (float Fraction : {.15f, .86f})
+            {
+                const FVector2D P = At(Fraction);
+                const bool bCorner = Random.FRand() > .52f;
+                Layout.PlaceDecoration(bCorner ? TEXT("CliffCorner") : TEXT("CliffLedge"),
+                    FVector(P, -100. * Section.Depth - 24.), AxisYaw + Random.FRandRange(-17.f, 18.f),
+                    {Random.FRandRange(.59f, .92f), Random.FRandRange(.61f, .89f),
+                        Section.Depth * (bCorner ? .183f : .224f)});
+            }
+            const FVector2D Talus = At(Random.FRandRange(.39f, .65f));
+            Layout.PlaceDecoration(TEXT("FieldBoulder"), FVector(Talus, Height(Talus) - 16.),
+                Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(1.0f, 2.4f)));
+            const FVector2D Soil = At(Random.FRandRange(.12f, .20f));
+            Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Soil, Height(Soil) - 12.),
+                Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.65f, 1.08f)));
+        }
+    }
+
+    // Broadleaf stands sit on the toes outside the approach and below the outer rampart.
+    for (const FVector2D P : {FVector2D(1670., -1710.), FVector2D(1560., -1130.),
+            FVector2D(1540., 710.), FVector2D(1670., 1360.), FVector2D(1980., 1830.),
+            FVector2D(2830., -1090.), FVector2D(3500., -1160.), FVector2D(4660., -1080.)})
+        Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Height(P) - 27.),
+            Random.FRandRange(-14.f, 14.f), FVector(Random.FRandRange(.72f, .99f)));
+
+    for (int32 Index = 0; Index < 86; ++Index)
+    {
+        const auto& Ravine = Fort.Ravines[Index % Fort.Ravines.Num()];
+        const float Along = Random.FRandRange(Ravine.Sections[0].Along, Ravine.Sections.Last().Along);
+        const auto Section = Ravine.Profile(Along);
+        if (Section.Depth < .5f || (!Ravine.bAlongX && FMath::Abs(Along - Fort.WestGate.Y) < 2.75f))
+            continue;
+        const float Across = Index % 3 == 0 ? Section.FarCrest + Random.FRandRange(.17f, .67f) :
+            Section.NearCrest - Random.FRandRange(.12f, .75f);
+        const FVector2D P = 100. * FVector2D(Ravine.Point(Along, Across));
+        Layout.PlaceDecoration(TEXT("MeadowTuft"), FVector(P, Height(P) - 3.),
+            Random.FRandRange(-180.f, 180.f), FVector(Random.FRandRange(.67f, 1.1f)));
     }
 }
 
@@ -293,7 +363,10 @@ void FRegimentFieldScenery::Mergon(const FMergonLayout& Layout, Map Terrain,
     }
 
     if (Layout.Fortress)
+    {
         DressUmbrelstadt(*this, *Layout.Fortress, Height);
+        DressUmbrelstadtRavines(*this, *Layout.Fortress, Height);
+    }
     if (!Layout.Landmark)
         return;
     const FVector2D At(100. * Layout.Landmark->x, 100. * Layout.Landmark->y);

@@ -361,6 +361,7 @@ struct FBoardVisual
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     FFortressGateVisual Gatehouse;
     FFortressGateVisual OuterGatehouse;
+    FFortressGateVisual OpenGatehouse;
     TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> FortressWalls;
     TArray<int32> FortressWallInstances;
     TArray<FTransform> FortressIntactWalls;
@@ -387,7 +388,7 @@ struct FBoardVisual
             Tower->DestroyComponent();
         OpenFortressTower.Reset();
         HiddenCanopy.Reset();
-        for (auto* Visual : {&Gatehouse, &OuterGatehouse})
+        for (auto* Visual : {&Gatehouse, &OuterGatehouse, &OpenGatehouse})
         {
             if (auto* Gate = Visual->Component.Get())
                 Gate->DestroyComponent();
@@ -3597,7 +3598,7 @@ struct FRegimentMarchBoard::FScene
         return Level && Level->IsLevelVisible();
     }
 
-    static bool PlayFortressGate(USkeletalMeshComponent& Gate, bool bOpen)
+    static bool PlayFortressGate(USkeletalMeshComponent& Gate, bool bOpen, bool bHoldOpen = false)
     {
         const TCHAR* Path = bOpen ? TEXT("/BattleScenery/Meshes/AntiqueFortress/GateOpen.GateOpen")
             : TEXT("/BattleScenery/Meshes/AntiqueFortress/GateClose.GateClose");
@@ -3605,7 +3606,7 @@ struct FRegimentMarchBoard::FScene
         if (!Animation)
             return false;
         Gate.PlayAnimation(Animation, false);
-        if (!bOpen)
+        if (!bOpen || bHoldOpen)
         {
             Gate.SetPosition(Animation->GetPlayLength(), false);
             Gate.Stop();
@@ -3793,7 +3794,8 @@ struct FRegimentMarchBoard::FScene
                 Visual.OpenFortressTower = Tower;
             }
         }
-        const auto AddGate = [&](const TOptional<FTransform>& Pose, int32 Segment, FFortressGateVisual& GateVisual)
+        const auto AddGate = [&](const TOptional<FTransform>& Pose, int32 Segment, FFortressGateVisual& GateVisual,
+                                 bool bHeldOpen = false)
         {
             if (!Pose)
                 return;
@@ -3811,11 +3813,17 @@ struct FRegimentMarchBoard::FScene
             Gate->SetupAttachment(&Parent);
             Gate->SetRelativeTransform(Pose.GetValue());
             Gate->RegisterComponent();
-            ensureMsgf(PlayFortressGate(*Gate, false), TEXT("Missing closed fortress gatehouse animation"));
-            GateVisual = {Gate, Segment, false};
+            ensureMsgf(PlayFortressGate(*Gate, bHeldOpen, bHeldOpen), TEXT("Missing fortress gatehouse animation"));
+            if (bHeldOpen)
+            {
+                Gate->TickAnimation(0.f, false);
+                Gate->RefreshBoneTransforms();
+            }
+            GateVisual = {Gate, Segment, bHeldOpen};
         };
         AddGate(Layout.FortressGatehouse, Layout.FortressGateSegment, Visual.Gatehouse);
         AddGate(Layout.FortressOuterGatehouse, Layout.FortressOuterGateSegment, Visual.OuterGatehouse);
+        AddGate(Layout.OpenFortressGatehouse, INDEX_NONE, Visual.OpenGatehouse, true);
     }
 
     void SetFortressTowerCanopy(const battle::World* World, battle::UnitId OverviewMage)
@@ -4339,6 +4347,7 @@ struct FRegimentMarchBoard::FScene
         const S RingSite = RegimentRingMapSceneryFor(MissionId, Choice);
         const bool bPairedSinena = RingSite == S::PairedSinenaBridge && Field.HalfWidth() > 66.f && Field.HalfHeight() > 23.f;
         const auto* MergonLayout = RegimentMergon::FindLayout(MissionId);
+        const auto* MergonFortress = MergonLayout && MergonLayout->Fortress ? &*MergonLayout->Fortress : nullptr;
         if (!Actor || (Choice == ActiveTerrain && Field == ActiveField && RingSite == ActiveRingSite &&
             MergonLayout == ActiveMergonLayout && Terrain.Root.IsValid() && ActivePaintedTerrain.Num() == PaintedTerrain.Num() &&
             (PaintedTerrain.IsEmpty() || std::equal(ActivePaintedTerrain.GetData(),
@@ -4376,7 +4385,7 @@ struct FRegimentMarchBoard::FScene
         }
         const bool bMergonWoodland = MissionId == MissionFirstEncounterId ||
             (MergonLayout && MergonLayout->LandmarkKind == EMergonLandmark::Relic);
-        UpdateTerrainPalette(Choice, Field, RingSite, bMergonWoodland);
+        UpdateTerrainPalette(Choice, Field, RingSite, bMergonWoodland || MergonFortress);
         auto Areas = RegimentVisualTerrainAreas(Choice, Field);
         const auto Hill = battle::MarchHill(Choice, Field);
         if (MergonLayout)
@@ -4384,6 +4393,8 @@ struct FRegimentMarchBoard::FScene
             RegimentMergon::AppendTerrain(MissionId, Areas);
             Scenery.Mergon(*MergonLayout, Choice, Areas, [&](const FVector2D& At)
             {
+                if (MergonFortress)
+                    return MergonFortress->GroundHeightCm(At);
                 return Hill ? Cm * battle::HillHeight(*Hill, {float(At.X / Cm), float(At.Y / Cm), 0.f}) : 0.;
             });
         }
@@ -4394,7 +4405,7 @@ struct FRegimentMarchBoard::FScene
                     PalaepaphosEarthworks.Add(Area);
         FBoardSurfaceMaterials Survey;
         UE::Geometry::FDynamicMesh3 SinenaArchitecture;
-        if (bAuthoredDaykan)
+        if (bAuthoredDaykan || MergonFortress)
             Terrain = CreateVisual(Actor->GetRootComponent(), {});
         else
         {
@@ -4510,9 +4521,25 @@ struct FRegimentMarchBoard::FScene
                         PaintedMeadow.push_back(Area);
                     const auto& MeadowAreas = PaintedTerrain.IsEmpty() ? Areas : PaintedMeadow;
                     AddGrass(*Root, Choice, BuildRegimentGrassTransforms(Choice, Field, Hill ? &*Hill : nullptr,
-                        MeadowAreas, Tracks, Surface), MeadowAreas, bMergonWoodland);
+                        MeadowAreas, Tracks, Surface), MeadowAreas, bMergonWoodland || MergonFortress);
                 }
             };
+            if (MergonFortress)
+            {
+                auto Ground = MergonFortress->BuildGround(HalfExtent);
+                PlacePaintedTerrain(&Ground);
+                PlantMeadow(&Ground);
+                if (bStockMap)
+                    SetExterior(*Root, MakeSurroundingLandscape(Choice, HalfExtent, &Ground, Areas,
+                        false, false, false, true, RingSite));
+                constexpr B GroundMaterials[] = {B::Meadow, B::BankTurf, B::Scree, B::Limestone, B::RockSeam};
+                static_assert(UE_ARRAY_COUNT(GroundMaterials) == int32(EMergonFortGround::Count));
+                AddSurface(*Root, Terrain, MoveTemp(Ground), GroundMaterials);
+                constexpr B RoadMaterials[] = {B::Dust};
+                AddSurface(*Root, Terrain, BuildRegimentRoadMesh(nullptr, HalfExtent.X, HalfExtent.Y, Areas),
+                    RoadMaterials, true, {}, RoadMaterial.Get());
+                return;
+            }
             if (Choice == T::SinenaBridge)
             {
                 auto Banks = MakeSinenaBanks(HalfExtent);

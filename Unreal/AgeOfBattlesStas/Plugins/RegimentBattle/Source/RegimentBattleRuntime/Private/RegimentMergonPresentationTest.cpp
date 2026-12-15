@@ -172,7 +172,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                 Pose->GetCurrentTime() >= Pose->GetLength() - .02f);
         }
         const auto Floor = RenderedGroundHeight(*Owner, {15.7, 0.});
-        const auto Bank = RenderedGroundHeight(*Owner, {9., 0.});
+        const auto Bank = RenderedGroundHeight(*Owner, {6., 0.});
         TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),
             Floor && Bank && *Bank - *Floor >= 400.);
         TestTrue(TEXT("Timber supports descend from the deck to the gorge floor"),
@@ -313,7 +313,7 @@ bool FRegimentMergonDeploymentPlanTest::RunTest(const FString&)
             });
         };
         TestTrue(TEXT("The plan includes a bridge tied into the road on both banks"),
-            ShowsAt(battle::TerrainFeature::Bridge, 13.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 10.f, 0.f) &&
+            ShowsAt(battle::TerrainFeature::Bridge, 13.f, 0.f) && ShowsAt(battle::TerrainFeature::Road, 6.f, 0.f) &&
             ShowsAt(battle::TerrainFeature::Road, 22.f, 0.f));
         TestFalse(TEXT("The road surface stops at the deck"), ShowsAt(battle::TerrainFeature::Road, 16.f, 0.f));
         TestTrue(TEXT("The deployment map marks the dry chasm on both sides of the deck"),

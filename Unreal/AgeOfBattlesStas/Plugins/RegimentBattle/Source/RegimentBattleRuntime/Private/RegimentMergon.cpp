@@ -2,9 +2,134 @@
 
 #include "Algo/Find.h"
 #include "Containers/Map.h"
+#include "DynamicMesh/DynamicMesh3.h"
+#include "DynamicMesh/DynamicMeshAttributeSet.h"
 #include "RegimentEraCatalog.h"
 
 #include <algorithm>
+
+FMergonRavineSection FMergonRavine::Profile(float Along) const
+{
+    if (Along <= Sections[0].Along)
+        return {Along, Sections[0].NearCrest, Sections[0].FarCrest, 0.f};
+    if (Along >= Sections.Last().Along)
+        return {Along, Sections.Last().NearCrest, Sections.Last().FarCrest, 0.f};
+    const int32 Right = Sections.IndexOfByPredicate([Along](const FMergonRavineSection& Section)
+    {
+        return Section.Along > Along;
+    });
+    const auto& A = Sections[Right - 1];
+    const auto& B = Sections[Right];
+    const float T = (Along - A.Along) / (B.Along - A.Along);
+    return {Along, FMath::Lerp(A.NearCrest, B.NearCrest, T), FMath::Lerp(A.FarCrest, B.FarCrest, T),
+        FMath::Lerp(A.Depth, B.Depth, T)};
+}
+
+FVector2f FMergonRavine::Point(float Along, float Across) const
+{
+    return bAlongX ? FVector2f(Along, Across) : FVector2f(Across, Along);
+}
+
+float FMergonRavine::Height(FVector2f At) const
+{
+    const float Along = bAlongX ? At.X : At.Y;
+    const float Across = bAlongX ? At.Y : At.X;
+    const auto Section = Profile(Along);
+    if (Section.Depth <= 0.f || Across <= Section.NearCrest || Across >= Section.FarCrest)
+        return 0.f;
+    const float T = (Across - Section.NearCrest) / (Section.FarCrest - Section.NearCrest);
+    const float SectionDepth = FMath::SmoothStep(0.f, .26f, T) * (1.f - FMath::SmoothStep(.81f, 1.f, T));
+    const float Fracture = FMath::PerlinNoise2D(FVector2D(At) * .68) + .43f * FMath::PerlinNoise2D(FVector2D(At) * 1.56);
+    return -Section.Depth * SectionDepth * (1.f + .10f * Fracture);
+}
+
+double FMergonFortress::GroundHeightCm(FVector2D At) const
+{
+    double Height = 0.;
+    for (const auto& Ravine : Ravines)
+        Height = FMath::Min(Height, 100. * Ravine.Height(FVector2f(At / 100.)));
+    return Height;
+}
+
+UE::Geometry::FDynamicMesh3 FMergonFortress::BuildGround(FVector2D HalfExtent) const
+{
+    using namespace UE::Geometry;
+    FDynamicMesh3 Mesh;
+    Mesh.EnableAttributes();
+    Mesh.Attributes()->EnableMaterialID();
+    auto* Materials = Mesh.Attributes()->GetMaterialID();
+    auto* Normals = Mesh.Attributes()->PrimaryNormals();
+    auto* UVs = Mesh.Attributes()->PrimaryUV();
+    FBox2D ReliefBounds(ForceInit);
+    for (const auto& Ravine : Ravines)
+        for (const auto& Section : Ravine.Sections)
+        {
+            ReliefBounds += 100. * FVector2D(Ravine.Point(Section.Along, Section.NearCrest));
+            ReliefBounds += 100. * FVector2D(Ravine.Point(Section.Along, Section.FarCrest));
+        }
+    const auto Axis = [&](double Half, double Min, double Max)
+    {
+        TArray<double> Positions{-Half};
+        const auto SampleTo = [&](double End, double Pitch)
+        {
+            const double Start = Positions.Last();
+            const int32 Steps = FMath::CeilToInt((End - Start) / Pitch);
+            for (int32 I = 1; I <= Steps; ++I)
+                Positions.Add(FMath::Lerp(Start, End, double(I) / Steps));
+        };
+        SampleTo(FMath::Clamp(Min - 180., -Half, Half), 380.);
+        SampleTo(FMath::Clamp(Max + 180., -Half, Half), 57.);
+        SampleTo(Half, 380.);
+        return Positions;
+    };
+    const auto X = Axis(HalfExtent.X, ReliefBounds.Min.X, ReliefBounds.Max.X);
+    const auto Y = Axis(HalfExtent.Y, ReliefBounds.Min.Y, ReliefBounds.Max.Y);
+    const auto Height = [this](double X, double Y) { return GroundHeightCm({X, Y}); };
+    for (double Py : Y)
+        for (double Px : X)
+        {
+            const double Z = Height(Px, Py);
+            const double SlopeX = (Height(Px + 25., Py) - Height(Px - 25., Py)) / 50.;
+            const double SlopeY = (Height(Px, Py + 25.) - Height(Px, Py - 25.)) / 50.;
+            Mesh.AppendVertex({Px, Py, Z});
+            Normals->AppendElement(FVector3f(FVector(-SlopeX, -SlopeY, 1.).GetSafeNormal()));
+            UVs->AppendElement(FVector2f(Px / 1000., Py / 1000.));
+        }
+    const auto AddTriangle = [&](int32 A, int32 B, int32 C)
+    {
+        using G = EMergonFortGround;
+        const int32 Face = Mesh.AppendTriangle(A, C, B);
+        const FVector P = Mesh.GetVertex(A), Q = Mesh.GetVertex(B), R = Mesh.GetVertex(C);
+        const FVector Center = (P + Q + R) / 3.;
+        const float Trace = FMath::PerlinNoise2D(FVector2D(Center.X, Center.Y) / 215.);
+        const double Vein = FMath::Sin(Center.Z / 66. + Center.X / 422. - Center.Y / 531. + 1.2 * Trace);
+        const double Up = FVector::CrossProduct(Q - P, R - P).GetSafeNormal().Z;
+        G Tone = G::Meadow;
+        if (Center.Z < -30. || Up < .85)
+            Tone = Center.Z > -107. && Up > .62 ? G::Turf :
+                Up > .91 ? G::Scree : Vein < -.43 ? G::Shale : G::Limestone;
+        Materials->SetValue(Face, int32(Tone));
+        Normals->SetTriangle(Face, {A, C, B});
+        UVs->SetTriangle(Face, {A, C, B});
+    };
+    for (int32 Row = 0; Row + 1 < Y.Num(); ++Row)
+        for (int32 Column = 0; Column + 1 < X.Num(); ++Column)
+        {
+            const int32 A = Row * X.Num() + Column;
+            const int32 C = A + X.Num();
+            if ((Row + Column) % 2 == 0)
+            {
+                AddTriangle(A, A + 1, C + 1);
+                AddTriangle(A, C + 1, C);
+            }
+            else
+            {
+                AddTriangle(A, A + 1, C);
+                AddTriangle(A + 1, C + 1, C);
+            }
+        }
+    return Mesh;
+}
 
 #define LOCTEXT_NAMESPACE "RegimentMergon"
 
@@ -33,6 +158,38 @@ FMergonTerrainPiece Barrier(Structure Type, float X0, float Y0, float X1, float 
     return {{X0, Y0, X1, Y1, true, Feature::Barrier}, Type};
 }
 
+void BlockRavines(FMergonLayout& Layout, const FMergonFortress& Fort)
+{
+    const auto BlockRun = [&](const FMergonRavine& Ravine, float Start, float End)
+    {
+        const int32 Count = FMath::CeilToInt((End - Start) / 1.15f);
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            const auto A = Ravine.Profile(FMath::Lerp(Start, End, float(Index) / Count));
+            const auto B = Ravine.Profile(FMath::Lerp(Start, End, float(Index + 1) / Count));
+            if (FMath::Max(A.Depth, B.Depth) < .32f)
+                continue;
+            // The crest is ragged. Keep each blocker within a step of the actual drop.
+            const auto Min = Ravine.Point(A.Along, FMath::Min(A.NearCrest, B.NearCrest) + .13f);
+            const auto Max = Ravine.Point(B.Along, FMath::Max(A.FarCrest, B.FarCrest) - .13f);
+            Layout.Pieces.Add(Patch(Feature::Barrier, Min.X, Min.Y, Max.X, Max.Y));
+        }
+    };
+    for (const auto& Ravine : Fort.Ravines)
+    {
+        const float Start = Ravine.Sections[0].Along;
+        const float End = Ravine.Sections.Last().Along;
+        if (Ravine.bAlongX)
+            BlockRun(Ravine, Start, End);
+        else
+        {
+            const float HalfDeck = .5f * Fort.BridgeWidth;
+            BlockRun(Ravine, Start, Fort.WestGate.Y - HalfDeck);
+            BlockRun(Ravine, Fort.WestGate.Y + HalfDeck, End);
+        }
+    }
+}
+
 FMergonLayout Umbrelstadt()
 {
     using Module = EMergonFortModule;
@@ -47,7 +204,10 @@ FMergonLayout Umbrelstadt()
     const FVector2f LowerNorth(37.5f, 25.5f), LowerSouth(39.f, 35.5f);
     const FVector2f PlatformWest(28.75f, 12.5f), PlatformEast(50.f, 33.f);
     Fort.WestGate = {WestNorth.X - 1.75f, 0.f};
-    Layout.Landmark = battle::Vec3{Fort.WestGate.X, Fort.WestGate.Y, 0.f};
+    // Keep the opening deployment tied to the original axis. The larger gatehouse
+    // sits forward of the square towers so their masonry and crowns remain distinct.
+    const FVector2f Gate(18.95f, Fort.WestGate.Y);
+    Layout.Landmark = battle::Vec3{Gate.X, Gate.Y, 0.f};
 
     const auto Block = [&](FVector2f Center, FVector2f Half)
     {
@@ -163,21 +323,49 @@ FMergonLayout Umbrelstadt()
     AddWall({LowerSouth.X + HalfCell - Seam, LowerSouth.Y},
         {PlatformEast.X - Kit::Cell + Seam, LowerSouth.Y});
 
-    AddArch(Fort.WestGate, WestSouth.Y - WestNorth.Y - Kit::Cell + 2.f * Seam, false);
     AddArch(InnerWest, InnerWestSpan, false);
     AddArch(InnerEast, InnerEastSpan, true);
     AddArch({LowerSouth.X, .5f * (LowerSouth.Y + LowerNorth.Y)},
         LowerSouth.Y - LowerNorth.Y - Kit::Cell + 2.f * Seam, false);
 
-    const float BridgeEnd = Fort.WestGate.X - .5f * Kit::ArchDepth;
-    constexpr float BridgeLength = 10.f;
-    const float BridgeStart = BridgeEnd - BridgeLength;
-    Fort.Modules.Add({Module::WoodenBridge, {BridgeEnd - .5f * BridgeLength, Fort.WestGate.Y}, BridgeLength});
-    Fort.Bounds += FVector2f(BridgeStart, Fort.WestGate.Y);
-    Road({BridgeStart - 66.f, Fort.WestGate.Y - .5f * Kit::BridgeWidth},
-        {BridgeStart, Fort.WestGate.Y + .5f * Kit::BridgeWidth});
-    Layout.Pieces.Add(Patch(Feature::Bridge, BridgeStart, Fort.WestGate.Y - .5f * Kit::BridgeWidth,
-        BridgeEnd, Fort.WestGate.Y + .5f * Kit::BridgeWidth));
+    Fort.Modules.Add({Module::GateTower, Gate, Kit::Cell, 90.f});
+    const float HalfClear = .5f * Kit::GateClearWidth;
+    const float HalfGate = HalfCell * Kit::GateWidthScale;
+    for (float Side : {-1.f, 1.f})
+    {
+        Block(Gate + FVector2f(0.f, Side * .5f * (HalfClear + HalfGate)),
+            {Kit::GateFace, .5f * (HalfGate - HalfClear)});
+        AddWall({Gate.X + 1.05f, Gate.Y + Side * (HalfGate - .22f)},
+            {WestNorth.X - HalfCell + Seam, Gate.Y + Side * 3.45f});
+    }
+
+    const float BridgeEnd = Gate.X - Kit::GateFace;
+    const float HalfBridge = .5f * Kit::BridgeWidth;
+    const float FixedBridgeEnd = Gate.X - Kit::DrawbridgeTip;
+    const float FixedLength = FixedBridgeEnd - Kit::BridgeStart;
+    Fort.Modules.Add({Module::WoodenBridge, {.5f * (Kit::BridgeStart + FixedBridgeEnd), Gate.Y}, FixedLength});
+    Fort.Bounds += FVector2f(Kit::BridgeStart, Gate.Y);
+    Road({Kit::BridgeStart - 66.f, Gate.Y - HalfBridge}, {Kit::BridgeStart, Gate.Y + HalfBridge});
+    Road({BridgeEnd, Gate.Y - HalfClear}, {Fort.WestGate.X + 1.f, Gate.Y + HalfClear});
+    Road({28.5f, 29.3f}, {LowerSouth.X, 31.7f});
+    Layout.Pieces.Add(Patch(Feature::Bridge, Kit::BridgeStart, Gate.Y - HalfBridge, BridgeEnd, Gate.Y + HalfBridge));
+
+    // The dry channel bends into the northern escarpment. Its southern end
+    // levels out before the separate road to the lower gate.
+    Fort.Ravines = {
+        {false, {{-23.f, 16.3f, 17.4f, 0.f}, {-19.f, 13.2f, 19.65f, 2.4f},
+            {-15.f, 11.80f, 19.80f, 5.10f}, {-11.f, 11.05f, 19.45f, 5.45f},
+            {-7.f, 10.64f, 18.90f, 5.5f}, {-4.f, 8.52f, 18.65f, 5.45f},
+            {-1.85f, Kit::BridgeStart, BridgeEnd - .14f, 5.48f},
+            {1.85f, Kit::BridgeStart, BridgeEnd - .14f, 5.48f}, {4.3f, 8.72f, 18.8f, 5.20f},
+            {8.5f, 10.55f, 19.60f, 5.15f}, {12.7f, 12.0f, 21.80f, 4.85f},
+            {16.9f, 14.4f, 22.70f, 4.0f}, {22.f, 19.5f, 23.3f, 1.0f}, {26.f, 23.f, 24.f, 0.f}}},
+        {true, {{15.f, -14.5f, -11.5f, 0.f}, {19.f, -16.2f, -9.4f, 3.8f},
+            {24.f, -15.8f, -7.95f, 5.f}, {29.f, -14.3f, -7.5f, 4.6f},
+            {34.f, -15.6f, -7.35f, 4.8f}, {40.f, -14.9f, -6.8f, 4.7f}, {46.f, -14.8f, -6.95f, 4.9f},
+            {51.f, -15.2f, -6.9f, 4.1f}, {56.f, -13.75f, -7.6f, 2.1f}, {60.f, -11.4f, -9.f, 0.f}}}
+    };
+    BlockRavines(Layout, Fort);
     return Layout;
 }
 
