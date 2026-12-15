@@ -499,6 +499,8 @@ public:
     void ToggleOfficerCommands();
     void IssueVoiceOrder(battle::OfficerOrderAction Action);
     FRegimentVoiceOrderRow GetVoiceOrderRow(battle::OfficerOrderAction Action) const;
+    FText GetHeroNotice() const;
+    FText GetHeroEraTip() const;
     FText GetVoiceOrderCue() const;
     FText GetVoiceOrderRange() const;
     FRegimentStandardPickupOffer GetStandardPickupOffer() const;

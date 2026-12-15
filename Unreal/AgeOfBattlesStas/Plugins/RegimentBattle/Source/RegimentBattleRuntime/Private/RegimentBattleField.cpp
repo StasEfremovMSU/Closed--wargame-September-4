@@ -54,6 +54,7 @@
 #include "RegimentPalaepaphosEarthworks.h"
 #include "RegimentBattleNotices.h"
 #include "RegimentFieldFeedback.h"
+#include "RegimentHeroism.h"
 #include "RegimentBattleAudio.h"
 #include "RegimentLocalVoice.h"
 #include "RegimentVoiceOrdersPresentation.h"
@@ -2610,6 +2611,7 @@ struct FRegimentBattleSession
     RegimentOfficerOrders::FPlayerOrderJournal PlayerOrderJournal;
     FRegimentBattleNotices Notices;
     FRegimentFieldFeedback Feedback;
+    RegimentHeroism::FResponse HeroResponse;
     FRegimentBattleAudio Audio;
     struct FVoiceOrderReadiness
     {
@@ -4912,6 +4914,14 @@ struct FRegimentBattleSession
     {
         if (!Audio.CanPlay(World))
             return;
+        if (HeroResponse.Start && Simulation.tick == HeroResponse.Start && HeroResponse.Speaker)
+            if (const auto* Witness = battle::FindUnit(Simulation, HeroResponse.Speaker))
+                Audio.PlayHeroResponse(World, ChargeVoice(*Witness),
+                    WorldLocation(Witness->pose.position, Origin) + FVector(0., 0., 146.), Witness->id.value, Simulation.tick);
+        if (HeroResponse.Musician && (Simulation.tick == HeroResponse.Start + 3 || Simulation.tick == HeroResponse.Start + 13))
+            if (const auto* Player = battle::FindUnit(Simulation, HeroResponse.Musician); Player && HeroResponse.IsLocal(*Player))
+                Audio.Play(World, RegimentMusicians::Signal(MusicianInstrument(*Player, battle::UnitTeam(Simulation, *Player))),
+                    WorldLocation(Player->pose.position, Origin) + FVector(0., 0., 120.), Player->id.value, Simulation.tick, false, false);
         if (bAncient)
             PhalanxAudioContacts.Refresh(Simulation);
         using battle::EventKind;
@@ -10723,6 +10733,16 @@ void ARegimentBattleField::IssueVoiceOrder(battle::OfficerOrderAction Action)
     Session->QueueCommand(Command);
 }
 
+FText ARegimentBattleField::GetHeroNotice() const
+{
+    return Session ? Session->HeroResponse.Notice(Session->Simulation.tick) : FText::GetEmpty();
+}
+
+FText ARegimentBattleField::GetHeroEraTip() const
+{
+    return Session ? RegimentHeroism::Tip(Session->Simulation.scenario.rules.hero_era) : FText::GetEmpty();
+}
+
 FText ARegimentBattleField::GetVoiceOrderCue() const
 {
     using namespace RegimentVoiceOrders;
@@ -14012,8 +14032,11 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             Session->bLoggedGroupPolicyOverride = LogGroupPolicyOverride(Simulation, Session->GroupPolicy->FeatureSchema());
         for (const auto& Event : Simulation.events)
         {
+            if (Event.kind == battle::EventKind::HeroicDeed || Event.kind == battle::EventKind::PersonalCombat)
+                Session->HeroResponse.Observe(Simulation, Event);
             if (Event.source && Event.source == Session->PreviousControlledOfficer &&
-                (Event.kind == battle::EventKind::StandardDropped || Event.kind == battle::EventKind::StandardCaptured ||
+                (Event.kind == battle::EventKind::StandardDropped ||
+                 (Event.kind == battle::EventKind::StandardCaptured && Simulation.scenario.rules.hero_era == battle::HeroEra::None) ||
                  Event.kind == battle::EventKind::StandardRecovered))
             {
                 if (const auto* OwnerRegiment = battle::FindRegiment(Simulation, Event.regiment))
@@ -14890,10 +14913,21 @@ bool ARegimentBattleField::PresentFrame()
             Transform = FTransform(Rotation, Location);
         }
 
+        const float Knockdown = Session->HeroResponse.Knockdown(Unit.id, Simulation.tick);
+        if (Knockdown > 0.f && !Rise)
+        {
+            // Feet pivot with the body in both LODs. Lift the prone torso slightly clear of the terrain.
+            RiseTilt = FQuat(Rotation.GetAxisY(), FMath::DegreesToRadians(-86. * Knockdown));
+            Location.Z += 14. * Knockdown;
+            Rotation = RiseTilt * Rotation;
+            Transform = FTransform(Rotation, Location);
+        }
+        const float Cheer = Knockdown > 0.f || Rise || bControlledYaw ? 0.f : Session->HeroResponse.Cheer(Unit, Simulation.tick);
+        const double Wave = Cheer > 0.f ? 16. * Cheer * FMath::Sin(double(Simulation.tick - Session->HeroResponse.Start) * .55) : 0.;
         int32 VisualRoot = INDEX_NONE;
         const auto TrackRoot = [&](double OldYaw, double NewYaw)
         {
-            if (VisualFrame.Alpha >= 1. || Rise || !Unit.alive ||
+            if (VisualFrame.Alpha >= 1. || Rise || Knockdown > 0.f || !Unit.alive ||
                 (View.PreviousVisualPose.position == Position && OldYaw == NewYaw && View.PreviousAirClearance == Clearance))
                 return;
             const FVector Previous = Session->WorldLocation(View.PreviousVisualPose.position, Origin);
@@ -15241,7 +15275,7 @@ bool ARegimentBattleField::PresentFrame()
                 const FQuat Flutter = RegimentFieldStandardFlutters(StandardStyle)
                     ? RegimentStandardFlutter(Time, View.IdlePhase, DistanceSquared).Quaternion() : FQuat::Identity;
                 const FQuat Across(FVector::UpVector, FMath::DegreesToRadians(90.0));
-                AddOutfitPart(FieldStandard, FTransform(Rotation * Across * Flutter,
+                AddOutfitPart(FieldStandard, FTransform(Rotation * Across * FRotator(0., Wave, 0.).Quaternion() * Flutter,
                     ProxyPose.TransformPosition(Hoist), FVector(EraScale) * Stretch));
             }
             if (ProxyHat || CommandKit)
@@ -15759,7 +15793,7 @@ bool ARegimentBattleField::PresentFrame()
                 View.Facing = AdvanceVisualFacing(View.PreviousVisualFacing, DesiredFacing, FrameSeconds, TurnRate);
             }
             const double Recoil = View.HitWeight(Simulation.tick);
-            const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running ? Recoil : 0.;
+            const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running && Knockdown == 0.f ? Recoil : 0.;
             const FVector GuardRecoil = bControlled ? FRotator(0., View.Facing, 0.).UnrotateVector(
                 Session->ParryContact.Deflection(Unit.id, FPlatformTime::Seconds())) : FVector::ZeroVector;
             FVector StaggerRecoil = FVector::ZeroVector;
@@ -15779,7 +15813,7 @@ bool ARegimentBattleField::PresentFrame()
                 return Pulse.Caster == Unit.id && Session->MagicPulseAge(Pulse, Session->PostBattleTicks) < 0.;
             });
             const bool bCastGesture = Preparing || Finishing;
-            const bool bPoseIsMoving = bCastGesture || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
+            const bool bPoseIsMoving = bCastGesture || Cheer > 0.f || Knockdown > 0.f || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
                 Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease || bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0) || !GuardRecoil.IsNearlyZero() || !StaggerRecoil.IsNearlyZero();
             const bool bAnimateIdle = bStanding && !bPoseIsMoving && HitWeight == 0. && !bRecentAttack;
@@ -15895,6 +15929,9 @@ bool ARegimentBattleField::PresentFrame()
                 if (!View.Anchors && (HistoricalDress || View.Shield.IsValid() || Pose.bHideStockHead ||
                     CommandFigure == ECommandFigure::Musician || View.OffhandAxe.IsValid()))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
+                if (Cheer > 0.f && HitWeight == 0. && CommandFigure != ECommandFigure::Musician && !bRoofShield &&
+                    SarissaRank == ERegimentSarissaRank::None && !bShowMountedGun && !bKneelingCarry)
+                    RegimentHeroism::Salute(Pose, Cheer);
                 auto Grip = Rig->Evaluate(Pose, Figure->BoneSpaceTransforms, View.Anchors.Get());
                 if (auto* Axe = View.OffhandAxe.Get(); Axe && View.Anchors)
                 {
@@ -16044,7 +16081,8 @@ bool ARegimentBattleField::PresentFrame()
             const FQuat Flutter = RegimentFieldStandardFlutters(StandardStyle)
                 ? RegimentStandardFlutter(Time, View.IdlePhase, DistanceSquared).Quaternion() : FQuat::Identity;
             const auto Across = FVector::CrossProduct(FVector::UpVector, Rig->GetMeshForward());
-            const auto FlagRotation = FRotationMatrix::MakeFromXZ(Across, FVector::UpVector).ToQuat() * Flutter;
+            const auto FlagRotation = FRotationMatrix::MakeFromXZ(Across, FVector::UpVector).ToQuat() *
+                FRotator(0., Wave, 0.).Quaternion() * Flutter;
             const FVector Center = bPatternedStandard ? FVector(0, 0, RegimentStandardGripToCloth)
                 : FVector(0, 0, 131) + FlagRotation.GetAxisX() * 36.0;
             const FVector ClothScale = bPatternedStandard ? FVector(1.0) : FVector(.72, .045, .52);

@@ -1706,6 +1706,12 @@ TSharedRef<SWidget> MakeOfficerCommandSheet(TWeakObjectPtr<ARegimentBattleField>
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 6)
                         [
+                            SNew(STextBlock)
+                            .Text_Lambda([Field] { return Field.IsValid() ? Field->GetHeroEraTip() : FText::GetEmpty(); })
+                            .AutoWrapText(true).ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Regular", 13))
+                        ]
+                        + SScrollBox::Slot().Padding(0, 0, 4, 6)
+                        [
                             SNew(SSeparator).Thickness(1.f).ColorAndOpacity(OfficerEdge)
                         ]
                         + SScrollBox::Slot().Padding(0, 0, 4, 8)
@@ -4634,6 +4640,24 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
             + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
             [
                 SNew(SBox).MaxDesiredWidth(440.f)[MakeVoiceOrderCue(Field, false)]
+            ]
+            + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
+            [
+                SNew(SBox).MaxDesiredWidth(480.f)
+                .Visibility_Lambda([Field]
+                {
+                    return Field.IsValid() && !Field->GetHeroNotice().IsEmpty()
+                        ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+                })
+                [
+                    SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(9, 5))
+                    [
+                        SNew(STextBlock)
+                        .Text_Lambda([Field] { return Field.IsValid() ? Field->GetHeroNotice() : FText::GetEmpty(); })
+                        .Justification(ETextJustify::Center).AutoWrapText(true)
+                        .ColorAndOpacity(Brass).Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+                    ]
+                ]
             ]
             + SVerticalBox::Slot().FillHeight(.66f)[SNullWidget::NullWidget]
         ]

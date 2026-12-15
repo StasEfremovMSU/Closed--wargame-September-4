@@ -668,6 +668,13 @@ void FRegimentBattleAudio::Play(UWorld& World, ERegimentSound Sound, const FVect
     PlayCue(World, Sound, Position, Source, Tick, bPersonal, bUseCooldown, 0.f);
 }
 
+void FRegimentBattleAudio::PlayHeroResponse(UWorld& World, ERegimentSound Voice, const FVector& Position,
+    uint64 Source, uint64 Tick)
+{
+    const auto* Speech = Voice == ERegimentSound::HumanShout ? RegimentVoiceOrders::HeroResponseClip() : nullptr;
+    PlayCue(World, Voice, Position, Source, Tick, true, false, 0.f, false, Speech);
+}
+
 float FRegimentBattleAudio::PlayOfficerCall(UWorld& World, const FVector& Position, uint64 Source, uint64 Tick,
     battle::OfficerOrderAction Action, bool bRelay, bool bAllowSpeech)
 {

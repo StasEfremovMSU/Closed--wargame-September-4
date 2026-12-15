@@ -65,7 +65,7 @@ struct FRegimentPersonalZone
 // Order also defines which events take precedence in the short chronicle.
 enum class ERegimentPersonalMoment : uint8
 {
-    Death, PanicAverted, StandardRecovered, StandardCaptured, ObjectiveHeld, Rally, EnemyDefeated, Spell, Order, Parry
+    Death, Heroism, PanicAverted, StandardRecovered, StandardCaptured, ObjectiveHeld, Rally, EnemyDefeated, Spell, Order, Parry
 };
 
 struct FRegimentPersonalEpisode
@@ -74,6 +74,7 @@ struct FRegimentPersonalEpisode
     battle::Tick Tick;
     battle::RegimentId Regiment;
     FText Description;
+    battle::HeroicDeed Deed = battle::HeroicDeed::None;
 };
 
 struct FRegimentPersonalCard

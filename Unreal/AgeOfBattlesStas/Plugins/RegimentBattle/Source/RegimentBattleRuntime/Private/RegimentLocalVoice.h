@@ -20,6 +20,7 @@ enum class ELocalVoiceStatus { Preparing, Unavailable, Installed };
 // Game-thread cache. Prewarming owns no world and never touches UObjects on the worker.
 void Prewarm();
 const FClip* FindClip(battle::OfficerOrderAction Action);
+const FClip* HeroResponseClip();
 ELocalVoiceStatus LocalVoiceStatus();
 void Shutdown();
 }

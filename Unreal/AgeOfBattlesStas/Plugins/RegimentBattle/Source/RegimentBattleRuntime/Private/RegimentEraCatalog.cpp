@@ -1,4 +1,5 @@
 #include "RegimentEraCatalog.h"
+#include "RegimentHeroism.h"
 #include "RegimentMissionPreset.h"
 
 #include "Dom/JsonObject.h"
@@ -237,6 +238,7 @@ bool ReadRules(const FManifestObject& Root, FRegimentEraDefinition& Era)
         return false;
     if (Rules.risky_volley && !Rules.regiment_tactics)
         return Data.Invalid(TEXT("risky_volley"), TEXT("requires regiment_tactics"));
+    Rules.hero_era = RegimentHeroism::Profile(Era.Id);
     Rules.ranged_cohorts = static_cast<uint32>(Cohorts);
     return true;
 }

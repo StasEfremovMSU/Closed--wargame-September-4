@@ -60,6 +60,7 @@ public:
     void Preload(UWorld& World);
     void Play(UWorld& World, ERegimentSound Sound, const FVector& Position, uint64 Source, uint64 Tick,
         bool bPersonal = false, bool bUseCooldown = true);
+    void PlayHeroResponse(UWorld& World, ERegimentSound Voice, const FVector& Position, uint64 Source, uint64 Tick);
     float PlayOfficerCall(UWorld& World, const FVector& Position, uint64 Source, uint64 Tick,
         battle::OfficerOrderAction Action, bool bRelay, bool bAllowSpeech = true);
     void PlayMarchInstrument(UWorld& World, ERegimentSound Instrument, const FVector& Position,

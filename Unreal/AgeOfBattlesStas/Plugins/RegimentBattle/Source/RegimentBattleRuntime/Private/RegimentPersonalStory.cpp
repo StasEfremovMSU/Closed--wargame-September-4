@@ -1,4 +1,5 @@
 #include "RegimentBattleReport.h"
+#include "RegimentHeroism.h"
 #include "Algo/MaxElement.h"
 #include "RegimentBattlePlayback.h"
 #include "RegimentMagicLabels.h"
@@ -85,10 +86,13 @@ FText FigureRole(const battle::World& World, const battle::UnitState& Unit, cons
     return LOCTEXT("Figure", "Боец");
 }
 
-void Remember(FRegimentPersonalCard& Card, EMoment Kind, battle::Tick Tick, battle::RegimentId Regiment = {})
+void Remember(FRegimentPersonalCard& Card, EMoment Kind, battle::Tick Tick, battle::RegimentId Regiment = {},
+    const battle::BattleEvent* Deed = nullptr)
 {
-    const FRegimentPersonalEpisode Episode{Kind, Tick, Regiment, {}};
-    if (auto* Existing = Card.Episodes.FindByPredicate([Kind](const auto& Entry) { return Entry.Kind == Kind; }))
+    const FRegimentPersonalEpisode Episode{Kind, Tick, Regiment, Deed ? RegimentHeroism::Message(*Deed) : FText::GetEmpty(),
+        Deed ? Deed->deed : battle::HeroicDeed::None};
+    if (auto* Existing = Card.Episodes.FindByPredicate([&](const auto& Entry)
+        { return Entry.Kind == Kind && Entry.Deed == Episode.Deed; }))
     {
         if (Kind == EMoment::Death)
             *Existing = Episode;
@@ -107,6 +111,7 @@ FText EpisodeText(EMoment Kind, const FText& Regiment, EObjective Objective)
 {
     switch (Kind)
     {
+    case EMoment::Heroism: return {}; // Already localized with the original effect and amount.
     case EMoment::Death: return LOCTEXT("DeathMoment", "Персонаж пал в бою.");
     case EMoment::PanicAverted:
         return Regiment.IsEmpty() ? LOCTEXT("PanicMoment", "Ваше вмешательство предотвратило панику.")
@@ -237,6 +242,26 @@ void FRegimentBattleReportAccumulator::ObservePersonalEvent(const battle::World&
         // Core publishes death-related control loss before the casualty in the same step.
         return;
     }
+    if (Event.kind == EEvent::HeroicDeed)
+    {
+        // A projectile or a rally may finish after control has passed to another figure.
+        // Capture already has an authoritative, named episode from StandardCaptured.
+        using D = battle::HeroicDeed;
+        if (Event.deed == D::StandardCaptured || Event.deed == D::None)
+            return;
+        const int32 Index = RegisterCharacter(World, Event.source);
+        if (Index == INDEX_NONE)
+            return;
+        auto& Hero = Report.PersonalCards[Index];
+        if (Event.deed == D::Rallied)
+        {
+            ++Hero.Rallies;
+            Remember(Hero, EMoment::Rally, Event.tick, Event.regiment);
+        }
+        else
+            Remember(Hero, EMoment::Heroism, Event.tick, Event.regiment, &Event);
+        return;
+    }
     if (Event.kind == EEvent::SpellResolved)
     {
         int32 CasterCard = INDEX_NONE;
@@ -265,7 +290,12 @@ void FRegimentBattleReportAccumulator::ObservePersonalEvent(const battle::World&
         return;
     auto& Card = Report.PersonalCards[PlayedCard];
     if (Event.kind == EEvent::OrderChanged && Event.reason.starts_with("rallied: ") &&
-        battle::CanCommandRegiment(World, Card.Unit, Event.regiment))
+        battle::CanCommandRegiment(World, Card.Unit, Event.regiment) &&
+        !std::ranges::any_of(World.events, [&](const auto& Other)
+        {
+            return Other.kind == EEvent::HeroicDeed && Other.deed == battle::HeroicDeed::Rallied &&
+                Other.regiment == Event.regiment;
+        }))
     {
         ++Card.Rallies;
         Remember(Card, EMoment::Rally, Event.tick, Event.regiment);
@@ -320,7 +350,13 @@ void FRegimentBattleReportAccumulator::ObservePersonalDeath(const battle::World&
     {
         auto& Card = Report.PersonalCards[Launch->Card];
         ++Card.EnemyDefeats;
-        Remember(Card, EMoment::EnemyDefeated, Event.tick);
+        if (!std::ranges::any_of(World.events, [&](const auto& Other)
+            {
+                return Other.kind == battle::EventKind::HeroicDeed && Other.source == Event.source &&
+                    Other.cause == Event.cause && (Other.deed == battle::HeroicDeed::OfficerDefeated ||
+                    Other.deed == battle::HeroicDeed::DuelWon);
+            }))
+            Remember(Card, EMoment::EnemyDefeated, Event.tick);
     }
 }
 
@@ -405,6 +441,8 @@ void FRegimentBattleReportAccumulator::FinishPersonalCards(const battle::World& 
         });
         for (auto& Episode : Card.Episodes)
         {
+            if (Episode.Kind == EMoment::Heroism)
+                continue;
             const int32* Row = RowsByRegiment.Find(Episode.Regiment.value);
             Episode.Description = EpisodeText(Episode.Kind, Row ? Report.Rows[*Row].Name : FText::GetEmpty(),
                 PersonalZone.Kind);

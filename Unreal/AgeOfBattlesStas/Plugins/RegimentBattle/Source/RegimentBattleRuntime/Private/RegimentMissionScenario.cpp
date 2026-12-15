@@ -1,4 +1,5 @@
 #include "RegimentMissionScenario.h"
+#include "RegimentHeroism.h"
 #include "RegimentMergon.h"
 #include "RegimentCommanderProfiles.h"
 #include "RegimentMissionTutorial.h"
@@ -1027,6 +1028,7 @@ static battle::Scenario BuildMissionBattleWithCircles(const FMissionRoster& Rost
         if (bOrcGeneral)
         {
             General.name = TCHAR_TO_UTF8(*NSLOCTEXT("RegimentMission", "OrcChief", "Орочий вождь").ToString());
+            General.orc = General.orc_chief = true;
             General.health = 36.f;
             General.armour = .85f;
             General.weapon.damage = 5.2f;
@@ -1950,6 +1952,10 @@ battle::Scenario BuildPresetBattle(const FMissionPreset& Preset, std::span<const
             const auto& Troop = FieldGun ? FieldGun.GetValue() : Infantry ? Infantry->Troop :
                 bPlatform ? *Troops.Platform : Unit.troop == battle::UnitTroop::Mounted ? *Troops.Mounted
                 : Unit.archer ? *Troops.Ranged : Troops.Faction->Troops[int32(Role)];
+            Unit.orc = Scenario.rules.hero_era == battle::HeroEra::Magic && Troops.Faction->Id == TEXT("orcs") &&
+                !bPlatform && !Roster[Slot].IsTrollCompany();
+            Unit.pikeman = Scenario.rules.hero_era == battle::HeroEra::Renaissance && !bStaff &&
+                Unit.troop == battle::UnitTroop::Spearman && RegimentHeroism::IsPike(Troop.ArchetypeId);
             Unit.cavalry = Troop.Cavalry;
             if (bMagicalMedieval && Troops.Faction->Id == TEXT("undead") && !bPlatform &&
                 Unit.troop != battle::UnitTroop::Mounted && (!bStaff || RegimentCommanders.Contains(Unit.id.value)))

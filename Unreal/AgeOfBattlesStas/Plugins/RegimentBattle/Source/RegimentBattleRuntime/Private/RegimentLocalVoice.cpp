@@ -17,7 +17,7 @@ namespace
 {
 struct FClips
 {
-    std::array<FClip, battle::OfficerOrderCount> Orders;
+    std::array<FClip, battle::OfficerOrderCount + 1> Orders;
     bool bRussianVoice = false;
 };
 TFuture<FClips> VoiceWarmup;
@@ -37,7 +37,8 @@ FClips SynthesizeRussianClips()
     const auto Deadline = WinRT::FClock::now() + std::chrono::seconds(2);
     for (size_t Index = 0; Index < Clips.Orders.size(); ++Index)
     {
-        const auto Wave = WinRT::SynthesizeWave(Synth.Get(), Phrases[Index], Deadline);
+        const auto* Phrase = Index == battle::OfficerOrderCount ? TEXT("За командиром!") : Phrases[Index];
+        const auto Wave = WinRT::SynthesizeWave(Synth.Get(), Phrase, Deadline);
         if (const auto Pcm = ParseVoiceWave(Wave))
         {
             auto& Clip = Clips.Orders[Index];
@@ -62,6 +63,14 @@ const FClip* FindClip(battle::OfficerOrderAction Action)
     if (!battle::IsOfficerOrderAction(Action) || LocalVoiceStatus() != ELocalVoiceStatus::Installed)
         return nullptr;
     const auto& Clip = VoiceCache.GetValue().Orders[size_t(Action) - 1];
+    return Clip.Samples.IsEmpty() ? nullptr : &Clip;
+}
+
+const FClip* HeroResponseClip()
+{
+    if (LocalVoiceStatus() != ELocalVoiceStatus::Installed)
+        return nullptr;
+    const auto& Clip = VoiceCache.GetValue().Orders.back();
     return Clip.Samples.IsEmpty() ? nullptr : &Clip;
 }
 
