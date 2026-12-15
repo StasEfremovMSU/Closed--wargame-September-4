@@ -216,9 +216,9 @@ def drum(model):
         points = polar_ring(low_radius, bottom) + polar_ring(high_radius, top)
         faces = [(i, (i + 1) % 32, (i + 1) % 32 + 32, i + 32) for i in range(32)]
         if low_radius == high_radius:
-            # One UV seam, with donor's approximate 3.2 m masonry tile density.
-            circumference = math.tau * low_radius
-            uv = [tuple((circumference * j / 32 / 320, h / 320) for j, h in
+            # Whole tile repeats keep both cylinder seams in phase.
+            wraps = 5 if low_radius == 240 else 4
+            uv = [tuple((wraps * j / 32, h / 320) for j, h in
                         ((i, bottom), (i + 1, bottom), (i + 1, top), (i, top))) for i in range(32)]
         else:
             uv = None

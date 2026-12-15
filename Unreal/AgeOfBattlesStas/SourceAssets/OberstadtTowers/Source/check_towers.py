@@ -103,6 +103,22 @@ def round_tower(vertices, faces):
         close(hit.z, height, 1.8)
 
 
+def check_drum_uv_seam(obj, vertices):
+    mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    uv = mesh.uv_layers.active.data
+    ashlar = next(i for i, material in enumerate(mesh.materials) if material.name == "Ashlar")
+    for radius, wraps in ((240, 5), (205, 4)):
+        seam = [float(uv[i].uv.x)
+                for face in mesh.polygons if face.material_index == ashlar
+                and max(vertices[j][2] for j in face.vertices) == 1708
+                and min(vertices[j][2] for j in face.vertices) < 1708
+                for i in face.loop_indices
+                if vertices[mesh.loops[i].vertex_index][:2] == (radius, 0)]
+        assert seam, (radius, "missing UV seam")
+        close(min(seam), 0, .001)
+        close(max(seam), wraps, .001)
+
+
 def check(name, obj, scale):
     for value in obj.location:
         close(value, 0)
@@ -110,6 +126,7 @@ def check(name, obj, scale):
     assert materials == (ROUND if name == NAMES[2] else SQUARE), (name, materials)
     if name == NAMES[2]:
         round_tower(vertices, faces)
+        check_drum_uv_seam(obj, vertices)
     elif name == NAMES[0]:
         bounds(vertices, ((-250, 293), (-250, 293), (0, 1823.5)))
         square_deck(*joined_quarters(vertices, faces))
