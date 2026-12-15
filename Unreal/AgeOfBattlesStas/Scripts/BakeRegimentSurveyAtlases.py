@@ -9,7 +9,7 @@ import re
 import subprocess
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 
 @dataclass(frozen=True)
@@ -46,8 +46,8 @@ SURVEYS = {
     "Nagashino": (JAPAN, 12, -19, (4, 0, -3)),
     "Gaugamela": (DRY, 0, 0, (9, 0, -4)),
     "Zama": (DRY, 3, 17, (4, -2, -3)),
-    "Kalka": (STEPPE, 1, 17, (-3, -4, -2)),
-    "Dorylaeum": (STEPPE, 4, -30, (5, -4, 3)),
+    "Kalka": (MEADOW, 0, 0, (-6, -1, -3)),
+    "Dorylaeum": (DRY, 0, 0, (6, -1, 0)),
     "Grunwald": (WOODLAND, 7, -23, (6, 1, 1)),
     "Crecy": (MEADOW, 10, 32, (0, 0, 5)),
     "Breitenfeld": (MEADOW, 13, 3, (-2, -1, -3)),
@@ -296,23 +296,79 @@ def dry_plain(grid, color, harvest, medium, grain, powder):
     return lerp(color, np.array((105, 98, 53), np.float32), outer * verge * .53)
 
 
+def ford_valley(grid, color, layout, dry, medium, grain, powder):
+    # The last reaches of the exported stream are the shallow stretches.
+    width, _ = layout["field_m"]
+    zones = layout["zones"]
+    bank = zones["water"][0][2]
+    distance = (np.abs(grid.x) - bank) * (.5 * width)
+    texture = .57 * medium + .39 * grain + .22 * powder
+    if dry:
+        # Loose pale stone on the slopes around the four outcrops.
+        scree = np.zeros_like(grid.x)
+        for cx, cy in ((-.70, .72), (-.34, .84), (.72, -.78), (.52, -.62)):
+            radius = np.hypot((grid.x - cx) * 5., (grid.y - cy) * 7.)
+            scree = np.maximum(scree, 1. - smoothstep(.18, 1.36, radius + .56 * texture))
+        chips = np.array((206, 181, 139), np.float32) + (22. * grain + 26. * powder)[..., None]
+        color = lerp(color, chips, .70 * scree + .21 * smoothstep(.13, .72, texture))
+    else:
+        # Extend the two marshes well beyond their tactical boxes with ragged sedge beds.
+        sedge = woodland_mask(grid, zones["marsh"], .08 * medium, .046 * grain, grain)
+        damp = smoothstep(.53, .98, np.abs(grid.y) + .29 * texture)
+        color = lerp(color, np.array((71, 95, 62), np.float32), .49 * damp + .43 * sedge)
+
+    wet = 1. - smoothstep(0., 34. if dry else 59., distance + 28. * texture)
+    fringe = 1. - smoothstep(0., 14., distance + 8. * grain + 3. * powder)
+    color = lerp(color, np.array((88, 106, 61), np.float32), .66 * wet)
+    color = lerp(color, np.array((72, 72, 50), np.float32), .77 * fringe)
+    fan = np.zeros_like(distance)
+    for center in sorted({(b+d)*.5 for _, b, _, d in zones["road"]}):
+        low, high = next((b, d) for _, b, _, d in zones["water"] if b < center < d)
+        across = (grid.y - center) / ((high - low) * .5)
+        radius = np.hypot(across, np.maximum(distance, 0.) / 22.)
+        fan = np.maximum(fan, 1. - smoothstep(.34, 1.17, radius + .35 * texture))
+    gravel = np.array((189, 164, 119), np.float32) + (13. * grain + 18. * powder)[..., None]
+    return lerp(color, gravel, .86 * fan)
+
+
+def ice_fissures(grid, rng):
+    # Short angular offshoots originate on the parent seam. Draw at atlas
+    # resolution so cost depends on total length instead of one mask per segment.
+    lines = Image.new("L", grid.size)
+    pen = ImageDraw.Draw(lines)
+    scale = grid.size[0] / 4096.
+    for _ in range(24):
+        point = rng.uniform((0., .51), (1., 1.)) * grid.size
+        angle = rng.uniform(0., np.pi * 2.)
+        for _ in range(rng.integers(6, 18)):
+            angle += rng.normal(0., .29)
+            end = point + scale * rng.uniform(14., 54.) * np.array((np.cos(angle), np.sin(angle)))
+            pen.line([tuple(point), tuple(end)], 245, max(1, round(2 * scale)))
+            if rng.random() < .25:
+                branch = angle + rng.choice((-1., 1.)) * rng.uniform(.53, 1.25)
+                tip = point
+                for ink in (182, 149, 98, 54):
+                    branch += rng.normal(0., .28)
+                    fork = tip + scale * rng.uniform(9., 32.) * np.array((np.cos(branch), np.sin(branch)))
+                    pen.line([tuple(tip), tuple(fork)], ink)
+                    tip = fork
+            point = end
+    return np.asarray(lines.filter(ImageFilter.GaussianBlur(.72 * scale)), np.float32) / 255.
+
+
 def frozen_lake(grid, color, width, rng, grain):
-    # Match the shore in M_RegimentMappedGround. Keep ice seams under the lake shading,
-    # and break up the shore with windblown snow before it reaches the open ice.
-    X, Y = grid.x, grid.y
-    map_x = 50. * width * X
+    # Shore and transition match M_RegimentMappedGround.
+    map_x = 50. * width * grid.x
     shore = .020 + .027 * np.sin(map_x * .00013) + .008 * np.sin(map_x * .00041)
-    ice = smoothstep(shore - .018, shore + .10, Y * .5)
-    wind = grid.noise(rng, 7, 37)
-    snow = smoothstep(-.39, .87, .80 * wind + .34 * grain)
-    color = lerp(color, np.array((206., 220., 221.), dtype=np.float32), snow * (.42 - .17 * ice))
-    for height, bias, amplitude, stretch in ((.27, .16, .033, 8.0), (.51, -.18, .042, 10.1), (.77, .09, .029, 13.0)):
-        trace = height + bias * X + amplitude * np.sin(stretch * X + height) + .008 * np.sin(39. * X)
-        band = np.abs(Y - trace)
-        interrupted = smoothstep(-.52, -.02, .78 * wind + .29 * grain)
-        frost = (1. - smoothstep(.002, .008, band)) * interrupted * ice
-        color = lerp(color, np.array((209., 226., 231.), dtype=np.float32), frost * .34)
-    return color
+    distance = grid.y * .5 - shore
+    ice = smoothstep(-.018, .039, distance)
+    wind = .62 * grid.noise(rng, 12, 49) + .32 * grid.noise(rng, 47, 189) + .21 * grain
+    snow = smoothstep(-.12, .68, wind)
+    rim = 1. - smoothstep(.002, .046, np.abs(distance + .016 * wind))
+    blue = np.array((119, 158, 177), np.float32) + (15. * wind + 6. * grain)[..., None]
+    color = lerp(color, blue, .72 * ice)
+    color -= (ice_fissures(grid, rng) * ice * 62.)[..., None]
+    return lerp(color, np.array((226, 234, 237), np.float32), np.maximum(.83 * snow, rim * .69))
 
 
 def ground_brush(path, seed, size):
@@ -385,6 +441,16 @@ def bake(name, recipe, layout, art=None, brush=None):
         color = river_soil(grid, color, layout, medium, grain, powder)
     elif name in {"Gaugamela", "Cannae"}:
         color = dry_plain(grid, color, name == "Cannae", medium, grain, powder)
+    elif name in {"Kalka", "Dorylaeum"}:
+        color = ford_valley(grid, color, layout, name == "Dorylaeum", medium, grain, powder)
+    elif name == "Hastings":
+        # Follow the exported Senlac ridge, exposing weathered soil on its upper slopes.
+        brushwood = .51 * medium + .40 * grain + .22 * powder
+        crest = smoothstep(.34, .87, contour + .36 * brushwood)
+        shade = smoothstep(.44, .98, np.abs(grid.y) + .34 * brushwood)
+        color = lerp(color, np.array((72, 93, 52), np.float32), .52 * shade)
+        earth = np.array((179, 150, 94), np.float32) + (18. * brushwood)[..., None]
+        color = lerp(color, earth, crest * smoothstep(-.75, .35, brushwood) * .88)
 
     # The soft ground tone under the trees follows the playable groves and their irregular edges.
     wood = np.array(palette.low, dtype=np.float32) * .81 + np.array((0., 3., 3.), dtype=np.float32)
@@ -414,7 +480,7 @@ def bake(name, recipe, layout, art=None, brush=None):
         gain = 1.35 if palette == SNOW else 2.15
         detail = (gain + .50 * powder + .8 * rock - .35 * forest) * fine + .75 * grit
     color += detail[..., None]
-    if name == "Hydaspes":
+    if name in {"Hydaspes", "Hastings", "Kalka", "Dorylaeum", "Peipus"}:
         # The Borodino brush still carries fine diagonal furrows at the corners.
         flecks = grid.noise(rng, 846, 515)
         color += (flecks * (4.8 + 1.5 * grain) + 2.4 * powder)[..., None]
