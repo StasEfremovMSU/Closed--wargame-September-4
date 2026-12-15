@@ -201,6 +201,8 @@ void FRegimentBattleReportAccumulator::Observe(const battle::World& World,
             EAllowShrinking::No);
     }
     PreviousControlled = World.controlled;
+    if (!PreparedIdentities.IsEmpty())
+        PreparedIdentities.Reset();
 }
 
 void FRegimentBattleReportAccumulator::BuildTimeline(const battle::World& World,

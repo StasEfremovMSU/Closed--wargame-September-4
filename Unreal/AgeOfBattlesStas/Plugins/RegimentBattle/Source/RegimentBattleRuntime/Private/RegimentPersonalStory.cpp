@@ -1,12 +1,14 @@
 #include "RegimentBattleReport.h"
 #include "Algo/MaxElement.h"
 #include "RegimentBattlePlayback.h"
+#include "RegimentMagicLabels.h"
 #include "RegimentMissionIndividuals.h"
 #include <algorithm>
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Control.h"
 #include "battle/Magic.h"
+#include "battle/MagicCircle.h"
 #include "battle/Officers.h"
 #include "battle/PersonalContribution.h"
 #include "battle/Terrain.h"
@@ -21,7 +23,8 @@ using EMoment = ERegimentPersonalMoment;
 using EObjective = ERegimentPersonalObjective;
 constexpr int32 EpisodeLimit = 3;
 
-FText FigureRole(const battle::World& World, const battle::UnitState& Unit, const battle::RegimentState* Regiment)
+FText FigureRole(const battle::World& World, const battle::UnitState& Unit, const battle::RegimentState* Regiment,
+    const battle::OfficerSpec* Officer)
 {
     using battle::MonsterKind;
     switch (battle::EffectiveMonsterKind(Unit))
@@ -34,13 +37,10 @@ FText FigureRole(const battle::World& World, const battle::UnitState& Unit, cons
     default: break;
     }
 
-    const auto Officer = std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit);
-    if (Officer != World.officers.end())
+    if (Officer)
     {
         if (Officer->magic_school != battle::MagicSchool::None)
         {
-            if (Officer->magic_circle)
-                return LOCTEXT("Circle", "Магический отряд");
             if (Officer->magic_school == battle::MagicSchool::Time)
                 return LOCTEXT("TimeSorceress", "Волшебница времени");
             if (Officer->magic_school == battle::MagicSchool::Grave)
@@ -146,21 +146,75 @@ bool IsOnFooting(const battle::World& World, const battle::UnitState& Unit)
 }
 }
 
+FRegimentBattleReportAccumulator::FCharacterIdentity FRegimentBattleReportAccumulator::DescribeCharacter(
+    const battle::World& World, const battle::UnitState& Unit)
+{
+    const auto Officer = std::ranges::find(World.officers, Unit.id, &battle::OfficerSpec::unit);
+    FText Name = Unit.name.empty() ? FText::GetEmpty() : FText::AsCultureInvariant(UTF8_TO_TCHAR(Unit.name.c_str()));
+    if (Officer != World.officers.end() && Officer->magic_circle)
+    {
+        const auto Roster = battle::MagicCircleRoster(World, Unit.id);
+        if (!Roster.empty() && !battle::MagicCircleHasCasualties(World, Roster))
+        {
+            const FText Role = Name.IsEmpty() ? LOCTEXT("Circle", "Магический отряд")
+                : FText::Format(LOCTEXT("CircleMember", "Магический отряд · {0}"), Name);
+            return {Unit.regiment, RegimentMagicLabels::MagicCircleName(Officer->magic_school), Role};
+        }
+        if (!Roster.empty() || battle::DetachedMagicCircleOrigin(World, Unit))
+        {
+            if (Name.IsEmpty())
+                Name = RegimentMagicLabels::MagicSchoolName(Officer->magic_school);
+            return {Unit.regiment, MoveTemp(Name), RegimentMagicLabels::BrokenMagicCircleName()};
+        }
+    }
+    const auto* Regiment = battle::FindRegiment(World, Unit.regiment);
+    return {Unit.regiment, MoveTemp(Name),
+        FigureRole(World, Unit, Regiment, Officer == World.officers.end() ? nullptr : &*Officer)};
+}
+
+void FRegimentBattleReportAccumulator::PreparePossession(const battle::World& World,
+    std::span<const battle::CommandEnvelope> Commands)
+{
+    if (!PreparedIdentities.IsEmpty())
+        PreparedIdentities.Reset();
+    PreparedFromTick = World.tick;
+    const auto SaveCandidate = [&](battle::UnitId Id)
+    {
+        if (!Id || CardsByUnit.Contains(Id.value) || PreparedIdentities.Contains(Id.value))
+            return;
+        if (const auto* Unit = battle::FindUnit(World, Id); Unit && Unit->alive)
+            PreparedIdentities.Add(Id.value, DescribeCharacter(World, *Unit));
+    };
+    SaveCandidate(World.controlled);
+    const auto SaveCommands = [&](std::span<const battle::CommandEnvelope> Packets)
+    {
+        for (const auto& Packet : Packets)
+            if (Packet.tick <= World.tick && Packet.command.kind == battle::CommandKind::AcquireControl)
+                SaveCandidate(Packet.command.unit);
+    };
+    SaveCommands(Commands);
+    SaveCommands(World.commands);
+}
+
 int32 FRegimentBattleReportAccumulator::RegisterCharacter(const battle::World& World, battle::UnitId Id)
 {
     if (const int32* Index = CardsByUnit.Find(Id.value))
         return *Index;
-    const auto* Unit = Id ? battle::FindUnit(World, Id) : nullptr;
-    if (!Unit)
+    if (!Id)
         return INDEX_NONE;
-    const auto* Regiment = battle::FindRegiment(World, Unit->regiment);
+    const auto* Unit = battle::FindUnit(World, Id);
+    const auto* Prepared = World.tick > 0 && PreparedFromTick == World.tick - 1
+        ? PreparedIdentities.Find(Id.value) : nullptr;
+    if (!Prepared && !Unit)
+        return INDEX_NONE;
+    const FCharacterIdentity Identity = Prepared ? *Prepared : DescribeCharacter(World, *Unit);
     const int32 Index = Report.PersonalCards.AddDefaulted();
     CardsByUnit.Add(Id.value, Index);
     auto& Card = Report.PersonalCards[Index];
     Card.Unit = Id;
-    Card.FirstRegiment = Unit->regiment;
-    Card.Role = FigureRole(World, *Unit, Regiment);
-    Card.Name = Unit->name.empty() ? FText::GetEmpty() : FText::AsCultureInvariant(UTF8_TO_TCHAR(Unit->name.c_str()));
+    Card.FirstRegiment = Identity.Regiment;
+    Card.Role = Identity.Role;
+    Card.Name = Identity.Name;
     return Index;
 }
 

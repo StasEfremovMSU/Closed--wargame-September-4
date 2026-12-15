@@ -1,12 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include <span>
 
 THIRD_PARTY_INCLUDES_START
 #include "battle/Types.h"
 THIRD_PARTY_INCLUDES_END
 
-namespace battle { struct PersonalContribution; struct UnitState; struct World; }
+namespace battle { struct CommandEnvelope; struct PersonalContribution; struct UnitState; struct World; }
 
 struct FRegimentBattleCount
 {
@@ -120,16 +121,25 @@ public:
     explicit FRegimentBattleReportAccumulator(const battle::World& World, FRegimentPersonalZone Zone = {});
 
     void RegisterArrivals(const battle::World& World);
+    void PreparePossession(const battle::World& World, std::span<const battle::CommandEnvelope> Commands);
     void Observe(const battle::World& World, const battle::PersonalContribution* Contribution = nullptr,
         bool bCrestHeld = false);
     TOptional<FRegimentBattleReport> Finish(const battle::World& World,
         const FRegimentBattleDebriefMilestones& Milestones = {});
 
 private:
+    struct FCharacterIdentity
+    {
+        battle::RegimentId Regiment;
+        FText Name;
+        FText Role;
+    };
+
     void ObserveOrderMoment(const battle::BattleEvent& Event);
     void RememberMoment(ERegimentBattleMomentKind Kind, battle::Tick Tick, int32 Row, const FText& Message);
     void BuildTimeline(const battle::World& World, const FRegimentBattleDebriefMilestones& Milestones);
     int32 RegisterCharacter(const battle::World& World, battle::UnitId Id);
+    static FCharacterIdentity DescribeCharacter(const battle::World& World, const battle::UnitState& Unit);
     void ObservePersonalEvent(const battle::World& World, const battle::BattleEvent& Event, int32& PlayedCard);
     void ObservePersonalDeath(const battle::World& World, const battle::BattleEvent& Event,
         const battle::UnitState& Target);
@@ -143,6 +153,8 @@ private:
     TSet<uint64> ConfirmedDeaths;
     TOptional<battle::Tick> ObservedTick;
     TMap<uint64, int32> CardsByUnit;
+    TMap<uint64, FCharacterIdentity> PreparedIdentities;
+    battle::Tick PreparedFromTick = 0;
     struct FPersonalAttack
     {
         battle::EventId Id;

@@ -123,6 +123,7 @@ THIRD_PARTY_INCLUDES_START
 #include "battle/RegimentStandards.h"
 #include "battle/Simulation.h"
 #include "RegimentMagicEffects.h"
+#include "RegimentMagicLabels.h"
 #include "RegimentMagicRingEffects.h"
 #include "RegimentMagicRingCamera.h"
 #include "battle/Snapshot.h"
@@ -144,7 +145,9 @@ constexpr double MagicCircleCameraPitch = -24.0;
 constexpr double MagicCircleCameraDistance = 570.0;
 constexpr double DragonCameraDistance = 1250.0;
 constexpr double DragonCameraPitch = -24.0;
-FText MagicSchoolName(battle::MagicSchool School);
+using RegimentMagicLabels::BrokenMagicCircleName;
+using RegimentMagicLabels::MagicCircleName;
+using RegimentMagicLabels::MagicSchoolName;
 
 FText PresenceValue(float Rate, bool bSigned = true, bool bMoralePoints = false)
 {
@@ -253,12 +256,6 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
 }
 FText MagicSpellName(battle::SpellKind Spell);
 constexpr int32 RecentMagicLimit = 5;
-
-FText MagicCircleName(battle::MagicSchool School)
-{
-    return School == battle::MagicSchool::Grave ? LOCTEXT("DeathCircle", "Кольцо Смерти")
-        : LOCTEXT("PowerCircle", "Кольцо Власти");
-}
 
 constexpr double OfficerDefaultCameraDistance = 365.0;
 constexpr double OfficerShoulderOffsetCm = -62.0;
@@ -8692,7 +8689,7 @@ void ARegimentBattleField::RefreshDecisionEntries()
             {
                 const auto Roster = battle::MagicCircleRoster(Battle, Commander->id);
                 const bool bBroken = battle::MagicCircleHasCasualties(Battle, Roster);
-                Entry.Duty = bBroken ? LOCTEXT("BrokenCircle", "Кольцо разомкнуто")
+                Entry.Duty = bBroken ? BrokenMagicCircleName()
                     : LOCTEXT("CircleUnitType", "Магический отряд");
                 Entry.CommanderName = bBroken
                     ? (Commander->name.empty() ? MagicSchoolName(Officer->magic_school)
@@ -10065,7 +10062,7 @@ void ARegimentBattleField::RefreshRegimentCards()
         Card.Name = bCircle ? MagicCircleName(Officer.magic_school)
             : Unit->name.empty() ? MagicSchoolName(Officer.magic_school)
                                  : FText::AsCultureInvariant(UTF8_TO_TCHAR(Unit->name.c_str()));
-        Card.Activity = bBrokenCircle ? LOCTEXT("BrokenCircle", "Кольцо разомкнуто")
+        Card.Activity = bBrokenCircle ? BrokenMagicCircleName()
             : bCircle ? LOCTEXT("BattleRosterMagicCircle", "Магический отряд") : MagicSchoolName(Officer.magic_school);
         Session->UnitCardAnchors.Add(Card.Id, {Unit->id, Card.Living, 210.});
     }
@@ -11003,27 +11000,6 @@ FText MagicSpellName(battle::SpellKind Spell)
     case battle::SpellKind::NatureSnare: return LOCTEXT("SpellNatureSnare", "Цепкая трава");
     case battle::SpellKind::NatureBark: return LOCTEXT("SpellNatureBark", "Древесная кожа");
     case battle::SpellKind::NatureBear: return LOCTEXT("SpellNatureBear", "Медвежья стойка");
-    default: return FText::GetEmpty();
-    }
-}
-
-FText MagicSchoolName(battle::MagicSchool School)
-{
-    switch (School)
-    {
-    case battle::MagicSchool::Fire: return LOCTEXT("MagicSchoolFire", "Огонь");
-    case battle::MagicSchool::Nature: return LOCTEXT("MagicSchoolNature", "Живая природа");
-    case battle::MagicSchool::Grave: return LOCTEXT("MagicSchoolGrave", "Некромантия");
-    case battle::MagicSchool::Air: return LOCTEXT("MagicSchoolAir", "Воздух");
-    case battle::MagicSchool::Water: return LOCTEXT("MagicSchoolWater", "Вода");
-    case battle::MagicSchool::Illusion: return LOCTEXT("MagicSchoolIllusion", "Иллюзии");
-    case battle::MagicSchool::Wolf: return LOCTEXT("MagicSchoolWolf", "Снежный Волк");
-    case battle::MagicSchool::Tiger: return LOCTEXT("MagicSchoolTiger", "Саблезубый Тигр");
-    case battle::MagicSchool::Aurochs: return LOCTEXT("MagicSchoolAurochs", "Каменный Тур");
-    case battle::MagicSchool::Thunder: return LOCTEXT("MagicSchoolThunder", "Посох грома");
-    case battle::MagicSchool::Absolute: return LOCTEXT("MagicSchoolAbsolute", "Посох абсолюта");
-    case battle::MagicSchool::Crown: return LOCTEXT("MagicSchoolCrown", "Магия Медного Двора");
-    case battle::MagicSchool::Time: return LOCTEXT("MagicSchoolTime", "Магия времени");
     default: return FText::GetEmpty();
     }
 }
@@ -13068,7 +13044,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                     [&](battle::UnitId Member) { return battle::CanDirectSpellCaster(World, Member); });
                 OfficerHudState.MagicCircleStatus = FText::Format(
                     LOCTEXT("CircleAvailability", "{0} · маги рядом {1}/{2}"),
-                    bSharedMana ? MagicCircleName(LeaderSchool) : LOCTEXT("BrokenCircle", "Кольцо разомкнуто"),
+                    bSharedMana ? MagicCircleName(LeaderSchool) : BrokenMagicCircleName(),
                     FText::AsNumber(Nearby), FText::AsNumber(MagicRoster.size()));
             }
             UpdatePreparedMagic();
@@ -13820,6 +13796,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         {
             if (Simulation.controlled)
                 QueueOfficerMotion();
+            if (Contribution)
+                Mission->PrepareBattleReportStep(Simulation, Session->PendingCommands);
             Session->Trace.BeforeStep(Simulation);
             if (Worker)
             {

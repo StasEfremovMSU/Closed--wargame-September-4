@@ -6,6 +6,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
 #include "ImageUtils.h"
+#include "Layout/ArrangedChildren.h"
 #include "Layout/Children.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
@@ -41,6 +42,18 @@ TSharedPtr<SWidget> FindVisibleCaption(const TSharedRef<SWidget>& Widget, const 
             if (auto Found = FindVisibleCaption(Children->GetChildAt(Index), Caption, bButton))
                 return Found;
     return nullptr;
+}
+
+TOptional<FSlateRect> FindArrangedBounds(const FArrangedWidget& Widget, TFunctionRef<bool(const SWidget&)> Matches)
+{
+    if (Matches(Widget.Widget.Get()))
+        return Widget.Geometry.GetLayoutBoundingRect();
+    FArrangedChildren Children(EVisibility::Visible);
+    Widget.Widget->ArrangeChildren(Widget.Geometry, Children);
+    for (int32 Index = 0; Index < Children.Num(); ++Index)
+        if (const auto Found = FindArrangedBounds(Children[Index], Matches))
+            return Found;
+    return {};
 }
 
 bool CapturePersonalStory(const TSharedRef<SWidget>& Results, const FString& Path)
@@ -356,6 +369,27 @@ bool FRegimentPersonalStoryTest::RunTest(const FString&)
 
     const auto Results = MakeRegimentBattleDebrief(*PlayedReport, {}, {});
     PlayedReport.Reset();
+    Results->SlatePrepass(1.f);
+    const FVector2D Viewport(1100.0, 720.0);
+    const FArrangedWidget Root(Results, FGeometry::MakeRoot(Viewport, FSlateLayoutTransform()));
+    const auto CheckBounds = [&](const TCHAR* Name, const TOptional<FSlateRect>& Bounds)
+    {
+        if (!TestTrue(FString::Printf(TEXT("'%s' is arranged"), Name), Bounds.IsSet()))
+            return;
+        const auto& Rect = *Bounds;
+        const FString Measured = FString::Printf(TEXT("'%s' bounds at 1100×720: %.1f,%.1f to %.1f,%.1f"),
+            Name, Rect.Left, Rect.Top, Rect.Right, Rect.Bottom);
+        AddInfo(Measured);
+        TestTrue(Measured, Rect.Right > Rect.Left && Rect.Bottom > Rect.Top &&
+            Rect.Left >= -1.f && Rect.Top >= -1.f && Rect.Right <= Viewport.X + 1.f && Rect.Bottom <= Viewport.Y + 1.f);
+    };
+    for (const TCHAR* Caption : {TEXT("Ваш вклад в сражение"), TEXT("Общие итоги"), TEXT("Сыграть снова"), TEXT("К сценарию")})
+    {
+        const auto Button = FindVisibleCaption(Results, Caption, true);
+        CheckBounds(Caption, FindArrangedBounds(Root, [&](const SWidget& Widget) { return &Widget == Button.Get(); }));
+    }
+    CheckBounds(TEXT("Прокрутка карточек"), FindArrangedBounds(Root,
+        [](const SWidget& Widget) { return Widget.GetType() == FName(TEXT("SScrollBox")); }));
     FString ScreenshotPath;
     if (FParse::Value(FCommandLine::Get(), TEXT("RegimentStoryScreenshot="), ScreenshotPath))
         TestTrue(TEXT("The real personal results window is captured"), CapturePersonalStory(Results, ScreenshotPath));
@@ -504,6 +538,131 @@ bool FRegimentPersonalMagicTest::RunTest(const FString&)
     TestEqual(TEXT("An AI-started spell earns no credit, and a delayed player spell stays with its caster"),
         Report->PersonalCards[0].SuccessfulSpells, 1);
     TestEqual(TEXT("An instant player spell counts even with no windup"), Report->PersonalCards[1].SuccessfulSpells, 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalFirstTickDeathTest,
+    "RegimentBattle.Results.PersonalFirstTickPreservesRank",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersonalFirstTickDeathTest::RunTest(const FString&)
+{
+    using EEvent = battle::EventKind;
+    battle::World World;
+    World.tick = 14;
+    auto& Regiment = World.regiments.emplace_back();
+    Regiment.id = {1};
+    Regiment.units = {{1}, {2}};
+    World.units.resize(2);
+    for (uint64 Id = 1; Id <= 2; ++Id)
+    {
+        World.units[Id - 1].id = {Id};
+        World.units[Id - 1].regiment = {1};
+    }
+    World.units[0].name = "Артём Луговой";
+    World.officers = {{.id = {1}, .unit = {1}, .role = 2}, {.id = {2}, .unit = {2}, .role = 1}};
+    FRegimentBattleReportAccumulator Observe(World);
+    const battle::CommandEnvelope Acquire[] = {
+        {.tick = 14, .sequence = 1, .command = {.kind = battle::CommandKind::AcquireControl, .unit = {1}}}
+    };
+    FRegimentBattleReportAccumulator Rejected(World);
+    Rejected.PreparePossession(World, Acquire);
+    auto RejectedWorld = World;
+    ++RejectedWorld.tick;
+    RejectedWorld.outcome = battle::BattleOutcome::Draw;
+    RejectedWorld.events = {{{1}, 14, EEvent::CommandRejected, {1}}};
+    const battle::PersonalContribution NoPossession;
+    Rejected.Observe(RejectedWorld, &NoPossession);
+    const auto RejectedReport = Rejected.Finish(RejectedWorld);
+    TestTrue(TEXT("A rejected acquisition never creates a card"), RejectedReport && RejectedReport->PersonalCards.IsEmpty());
+
+    Observe.PreparePossession(World, Acquire);
+    World.tick = 15;
+    World.units[0].alive = false;
+    Regiment.units = {{2}};
+    World.events = {
+        {{1}, 14, EEvent::ControlChanged, {}, {1}, {1}, 0.f, "player acquired control"},
+        {{2}, 15, EEvent::ControlChanged, {}, {1}, {1}, 0.f, "controlled unit died"},
+        {{3}, 15, EEvent::Died, {}, {1}, {1}}
+    };
+    World.outcome = battle::BattleOutcome::Draw;
+    const battle::PersonalContribution Contribution{{1}, {}};
+    Observe.Observe(World, &Contribution);
+    const auto Report = Observe.Finish(World);
+    if (!Report || !TestEqual(TEXT("An officer lost on the first step of possession still has one card"),
+        Report->PersonalCards.Num(), 1))
+        return false;
+    const auto& Card = Report->PersonalCards[0];
+    TestEqual(TEXT("The role belongs to the officer at acquisition, before succession"),
+        Card.Role.ToString(), FString(TEXT("Командир полка")));
+    TestEqual(TEXT("The identity remains that of the original officer"), Card.Name.ToString(), FString(TEXT("Артём Луговой")));
+    TestTrue(TEXT("The loss is still shown"), Card.bAliveAtEnd == TOptional<bool>(false));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentPersonalCircleNameTest,
+    "RegimentBattle.Results.PersonalMagicCircleNames",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentPersonalCircleNameTest::RunTest(const FString&)
+{
+    struct FRing
+    {
+        battle::MagicSchool School;
+        const TCHAR* Name;
+    };
+    constexpr FRing Rings[] = {
+        {battle::MagicSchool::Fire, TEXT("Кольцо Власти")},
+        {battle::MagicSchool::Grave, TEXT("Кольцо Смерти")}
+    };
+    for (const auto& Ring : Rings)
+    {
+        battle::World World;
+        auto& Regiment = World.regiments.emplace_back();
+        Regiment.id = {1};
+        Regiment.formation.shape = battle::FormationShape::Circle;
+        Regiment.initial_count = 5;
+        World.scenario.regiments.push_back(Regiment);
+        for (uint64 Id = 1; Id <= 5; ++Id)
+        {
+            Regiment.units.push_back({Id});
+            auto& Member = World.units.emplace_back();
+            Member.id = {Id};
+            Member.regiment = {1};
+            Member.name = Id == 1 ? "Вера Струна" : "";
+            World.scenario.units.push_back(Member);
+            World.officers.push_back({.id = {Id}, .unit = {Id}, .role = 1, .magic_school = Ring.School, .magic_circle = true});
+        }
+        World.scenario.officers = World.officers;
+        World.controlled = {1};
+        World.tick = 1;
+        World.outcome = battle::BattleOutcome::Draw;
+        const battle::PersonalContribution Contribution{{1}, {}};
+        FRegimentBattleReportAccumulator Intact(World);
+        Intact.Observe(World, &Contribution);
+        const auto IntactReport = Intact.Finish(World);
+        if (!IntactReport || !TestEqual(TEXT("An intact ring has a card"), IntactReport->PersonalCards.Num(), 1))
+            return false;
+        TestEqual(TEXT("A member of an intact ring uses the same ring name as the battle HUD"),
+            IntactReport->PersonalCards[0].Name.ToString(), FString(Ring.Name));
+
+        // A broken authored ring leaves its surviving mages detached.
+        World.units.back().alive = false;
+        Regiment.units.clear();
+        for (auto& Member : World.units)
+            if (Member.alive)
+                Member.regiment = {};
+        FRegimentBattleReportAccumulator Broken(World);
+        Broken.Observe(World, &Contribution);
+        const auto BrokenReport = Broken.Finish(World);
+        if (!BrokenReport || !TestEqual(TEXT("A member of a dissolved ring still has a card"), BrokenReport->PersonalCards.Num(), 1))
+            return false;
+        const auto& Card = BrokenReport->PersonalCards[0];
+        TestEqual(TEXT("A member of a dissolved ring goes by the mage's own name"),
+            Card.Name.ToString(), FString(TEXT("Вера Струна")));
+        TestEqual(TEXT("A dissolved ring is identified as broken"),
+            Card.Role.ToString(), FString(TEXT("Кольцо разомкнуто")));
+    }
     return !HasAnyErrors();
 }
 

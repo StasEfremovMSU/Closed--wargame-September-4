@@ -372,6 +372,12 @@ void FRegimentMissionRuntime::BeginBattleReport(const battle::World* World)
     BattleReport.Emplace(*World, Zone);
 }
 
+void FRegimentMissionRuntime::PrepareBattleReportStep(const battle::World& World, std::span<const battle::CommandEnvelope> Commands)
+{
+    if (BattleReport)
+        BattleReport->PreparePossession(World, Commands);
+}
+
 void FRegimentMissionRuntime::ObserveBattleReport(const battle::World& World, const FRegimentMissionProgress* Progress,
     const battle::PersonalContribution* Contribution)
 {

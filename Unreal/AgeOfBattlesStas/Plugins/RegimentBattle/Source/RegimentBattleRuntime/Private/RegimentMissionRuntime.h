@@ -39,6 +39,7 @@ struct FRegimentMissionRuntime
     void RecordCampaignOutcome(battle::BattleOutcome Outcome, int32 Winner);
     void BeginBattleReport(const battle::World* World);
     bool HasBattleReport() const { return BattleReport.IsSet(); }
+    void PrepareBattleReportStep(const battle::World& World, std::span<const battle::CommandEnvelope> Commands);
     void ObserveBattleReport(const battle::World& World, const FRegimentMissionProgress* Progress,
         const battle::PersonalContribution* Contribution);
     void PresentFortressDamage(const battle::World& World, uint64 OverviewMage);
