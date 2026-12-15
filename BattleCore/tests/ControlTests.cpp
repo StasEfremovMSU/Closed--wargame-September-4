@@ -267,6 +267,75 @@ TEST_CASE("control.dragon_without_officer_owns_its_movement_and_altitude") {
     CHECK_FALSE(world.controlled);
 }
 
+TEST_CASE("control.airborne_dragon_keeps_moving_under_outward_steering_at_field_limits") {
+    auto scenario = test::Duel();
+    scenario.field_bounds = TerrainFieldBounds{20.f, 14.f};
+    scenario.regiments[0].flight_capable = true;
+    scenario.regiments[0].autonomous_single_figure = true;
+    scenario.units[0].dragon_body_wound_limit = 4;
+    scenario.units[0].speed = 8.f;
+    Vec3 start{16.f, 0.f, 0.f};
+    Vec3 outward{8.f, 0.f, 0.f};
+    SUBCASE("head-on edge") {}
+    SUBCASE("diagonal corner") {
+        start = {-16.f, 10.f, 0.f};
+        outward = {-5.6f, 5.6f, 0.f};
+    }
+    scenario.regiments[0].pose.position = scenario.units[0].pose.position = start;
+
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const UnitId dragon{1};
+    const auto &unit = *FindUnit(world, dragon);
+    const auto &regiment = *FindRegiment(world, {1});
+    const FlatNavigationService nav;
+    const auto submit = [&](Command command) {
+        command.unit = dragon;
+        const CommandEnvelope input{world.tick, world.tick + 1, command};
+        REQUIRE(Step(world, {&input, 1}, {}, nav));
+    };
+    submit({CommandKind::AcquireControl});
+    submit({.kind = CommandKind::SetFlightAltitude, .regiment = regiment.id,
+            .flight_altitude = FlightAltitude::High});
+    for (int tick = 0; tick < 70; ++tick)
+        REQUIRE(Step(world, {}, {}, nav));
+    REQUIRE(unit.pose.position.z == FlightHeight(FlightAltitude::High));
+    constexpr float aim = .25f;
+    submit({.kind = CommandKind::FaceControlledUnit, .pose = {{}, aim}});
+
+    const auto footprint = Footprint(regiment);
+    const auto inset = TerrainFieldInset(*scenario.field_bounds, aim,
+                                        footprint.depth_m * .5f, footprint.width_m * .5f);
+    float shortest_window = 100.f;
+    float longest_step = 0.f;
+    bool stayed_in_field = true;
+    for (int window = 0; window < 20; ++window) {
+        const Vec3 from = unit.pose.position;
+        for (int tick = 0; tick < 20; ++tick) {
+            // The client resends held input each step.
+            const Vec3 before = unit.pose.position;
+            submit({.kind = CommandKind::MoveControlledUnit, .velocity = outward});
+            longest_step = std::max(longest_step, Distance(before, unit.pose.position));
+            stayed_in_field &= std::abs(unit.pose.position.x) <= inset.x + .00001f &&
+                std::abs(unit.pose.position.y) <= inset.y + .00001f;
+        }
+        shortest_window = std::min(shortest_window, Distance(from, unit.pose.position));
+    }
+    CHECK(stayed_in_field);
+    CHECK(longest_step <= .401f);
+    CHECK(shortest_window > 1.f);
+    CHECK(unit.desired_velocity == outward);
+    CHECK(unit.pose.yaw == doctest::Approx(aim));
+
+    const Vec3 before = unit.pose.position;
+    const Vec3 inward{-std::copysign(5.f, before.x), -std::copysign(5.f, before.y), 0.f};
+    submit({.kind = CommandKind::MoveControlledUnit, .velocity = inward});
+    CHECK(unit.pose.position.x == doctest::Approx(before.x + .05f * inward.x));
+    CHECK(unit.pose.position.y == doctest::Approx(before.y + .05f * inward.y));
+    CHECK(regiment.pose == unit.pose);
+}
+
 TEST_CASE("control.monster_melee_dragon_sweeps_close_enemies_before_using_breath") {
     auto scenario = test::Duel(2);
     auto &dragon = scenario.units[0];
