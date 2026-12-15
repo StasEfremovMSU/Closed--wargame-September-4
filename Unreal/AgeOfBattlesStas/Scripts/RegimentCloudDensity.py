@@ -96,8 +96,9 @@ def prepare_texture():
         task.set_editor_property(key, value)
     TOOLS.import_asset_tasks([task])
 
-    texture = ASSETS.load_asset(path)
-    if not isinstance(texture, unreal.Texture2D):
+    texture = next((asset for asset in task.get_objects()
+                    if isinstance(asset, unreal.Texture2D) and asset.get_path_name() == f"{path}.{NAME}"), None)
+    if texture is None:
         raise RuntimeError(f"Could not import {path}")
     if (texture.blueprint_get_size_x(), texture.blueprint_get_size_y()) != (SIZE, SIZE):
         raise RuntimeError(f"Unexpected density mask dimensions at {path}")
