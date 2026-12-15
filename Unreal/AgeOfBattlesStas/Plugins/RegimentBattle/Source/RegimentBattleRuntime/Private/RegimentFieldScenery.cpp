@@ -595,7 +595,13 @@ void FRegimentFieldScenery::Horizon(Map MapId, FVector2D Half, FHeight Height,
     if (MapId == Map::River || MapId == Map::StirlingBridge || MapId == Map::Granicus)
     {
         const double Bank = 100. * battle::MarchRiverHalfWidth;
-        At(TEXT("RiverBluff"), {Bank + 195., Half.Y + 1050.}, 90., {1.7, .85, .85}, 58.);
+        if (MapId == Map::Granicus)
+        {
+            const FVector2D Rock(Bank + 285., Half.Y + 1050.);
+            PlaceDecoration(TEXT("FieldBoulder"), FVector(Rock, Height(Rock) - 67.), 73., {2.65, 1.7, 1.9});
+        }
+        else
+            At(TEXT("RiverBluff"), {Bank + 195., Half.Y + 1050.}, 90., {1.7, .85, .85}, 58.);
         At(TEXT("Sedge"), {Bank + 20., Half.Y + 1600.}, 35., FVector(1.));
     }
     if (MapId == Map::Waterloo)

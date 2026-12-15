@@ -77,6 +77,44 @@ bool FRegimentAncientKitTest::RunTest(const FString&)
         TestTrue(TEXT("Only selected maps gain a horizon"), bOther ? Total == 0 : Total > Count && Total <= 1000);
         TestTrue(TEXT("Purely decorative additions"), Layout.ScreenCover.empty());
     }
+    // Stock Thermopylae has a material inlet displaced from the rectangular water zones.
+    constexpr battle::MarchField Coast{735, 455};
+    FRegimentFieldScenery Beach;
+    const auto Reaches = battle::MarchTerrainAreas(T::Thermopylae, Coast);
+    RegimentAncientKit::DressField(Beach, T::Thermopylae, {36750., 22750.}, Reaches, Flat, false);
+    TestFalse(TEXT("Coastal rocks remain visible"), Beach.Instances.IsEmpty());
+    for (const auto& Entry : Beach.Instances)
+        for (const FTransform& Instance : Entry.Value)
+        {
+            const FVector P = Instance.GetLocation();
+            const double Inlet = (P.X / 73500. - .051) / .131;
+            const double Shore = 45500. * (-.247 + .043 * FMath::Exp(-Inlet * Inlet) +
+                .005 * FMath::Sin(P.X * .00029) + .002 * FMath::Sin(P.X * .00115));
+            TestTrue(TEXT("Rock footprint clears the inlet and water blend"),
+                P.Y - 110. * Instance.GetScale3D().X > Shore + 227.5);
+        }
+
+    auto Banks = Make(T::Granicus);
+    Banks.Horizon(T::Granicus, Half, Flat, [](const FVector2D&) { return false; });
+    TestFalse(TEXT("No open-backed bluff on the banks or river mouth"), Banks.Instances.Contains(TEXT("RiverBluff")));
+
+    const auto Slope = [](const FVector2D& P) { return .13 * P.X - .18 * P.Y; };
+    FRegimentFieldScenery Ridge;
+    RegimentAncientKit::DressHorizon(Ridge, T::Alesia, Half, Slope);
+    TestTrue(TEXT("The wooded ridge has small stands"), Ridge.Instances.Contains(TEXT("WoodEdgeSparse")));
+    for (const auto& Entry : Ridge.Instances)
+        for (const auto& Instance : Entry.Value)
+        {
+            const FVector P = Instance.GetLocation();
+            TestTrue(TEXT("Outcrops and trees are rooted beyond the playable area"),
+                FMath::Abs(P.Y) > Half.Y && P.Z <= Slope(FVector2D(P)));
+            if (Entry.Key == TEXT("WoodEdgeSparse"))
+                for (const FVector Root : {FVector(-250., -65., 0.), FVector(190., 45., 0.)})
+                {
+                    const FVector Foot = Instance.TransformPosition(Root);
+                    TestTrue(TEXT("Both trunks reach sloped terrain"), Foot.Z <= Slope(FVector2D(Foot)));
+                }
+        }
     return !HasAnyErrors();
 }
 #endif

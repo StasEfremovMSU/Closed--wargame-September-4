@@ -26,30 +26,54 @@ static double GranicusBank(double Y, double Side, bool bSurvey)
 static double NearBank(const battle::Obstacle& Reach, std::span<const battle::Obstacle> Areas,
     double X, double HalfX, double Side, bool bSurvey)
 {
-    const auto Edge = [Side](const battle::Obstacle& Area) { return Cm * (Side < 0. ? Area.min_y : Area.max_y); };
-    const double Bank = Edge(Reach);
+    const auto Edges = [Side](const battle::Obstacle& Area)
+    {
+        return FVector2D(Cm * Area.min_y, Cm * Area.max_y + (Side < 0. ? 29000. : 0.));
+    };
+    const FVector2D Banks = Edges(Reach);
     if (!bSurvey)
-        return Bank;
-    double Start = Bank, End = Bank;
+        return Side < 0. ? Banks.X : Banks.Y;
+    FVector2D Start = Banks, End = Banks;
     for (const auto& Other : Areas)
     {
         if (Other.feature != F::River)
             continue;
         if (Other.max_x == Reach.min_x)
-            Start = .5 * (Bank + Edge(Other));
+            Start = (Banks + Edges(Other)) * .5;
         if (Other.min_x == Reach.max_x)
-            End = .5 * (Bank + Edge(Other));
+            End = (Banks + Edges(Other)) * .5;
     }
     const double Left = Cm * Reach.min_x - (Cm * Reach.min_x <= -HalfX + .1 ? 29000. : 0.);
     const double Right = Cm * Reach.max_x + (Cm * Reach.max_x >= HalfX - .1 ? 29000. : 0.);
     const double Mid = .5 * (Left + Right);
-    const double Across = .5 * FMath::Abs(FMath::Lerp(Start, End, FMath::SmoothStep(Left, Right, X)) -
-        (Side < 0. ? Cm * Reach.max_y + 29000. : Cm * Reach.min_y));
+    const FVector2D Joined = FMath::Lerp(Start, End, FMath::SmoothStep(Left, Right, X));
+    const double Across = FMath::Max(24., .5 * (Joined.Y - Joined.X));
     const double Bend = FMath::Clamp(Across * .19, 12., 360.) *
         (.74 * FMath::Sin(X * .00086 + Mid * .000013) + .26 * FMath::Sin(X * .0023 + .4));
     const double Noise = FMath::Clamp(Across * .084, 10., 130.) * FMath::Sin(X * .0032 + .6 * FMath::Sin(X * .0015));
     const double Weight = 1. - FMath::SmoothStep(.76, 1., FMath::Abs(X - Mid) / (.5 * (Right - Left)));
-    return FMath::Lerp(Start, End, FMath::SmoothStep(Left, Right, X)) + Weight * (Bend + Side * Noise);
+    return (Side < 0. ? Joined.X : Joined.Y) + Weight * (Bend + Side * Noise);
+}
+
+// PrepareRegimentMappedGround.py uses full survey dimensions. Allow the
+// complete .005 wet edge plus room for the rock on a curving shoreline.
+static double DryBeach(double X, FVector2D Half, double Scale)
+{
+    const double Inlet = (X / (2. * Half.X) - .051) / .131;
+    const double Shore = -.247 + .043 * FMath::Exp(-Inlet * Inlet) +
+        .005 * FMath::Sin(X * .00029) + .002 * FMath::Sin(X * .00115);
+    return 2. * Half.Y * (Shore + .005) + 165. * Scale;
+}
+
+static void PlantPair(FRegimentFieldScenery& Layout, FVector2D P, FRegimentFieldScenery::FHeight Height,
+    double Yaw, double Scale)
+{
+    // Both trunks and the two small shrubs are part of the same imported mesh.
+    double Base = Height(P);
+    for (const FVector2D Root : {FVector2D(-250., -65.), FVector2D(190., 45.),
+                               FVector2D(-350., 10.), FVector2D(90., 120.)})
+        Base = FMath::Min(Base, Height(P + Root.GetRotated(Yaw) * Scale));
+    Layout.PlaceDecoration(TEXT("WoodEdgeSparse"), FVector(P, Base - 12. * Scale), Yaw, FVector(Scale));
 }
 
 void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::span<const battle::Obstacle> Areas,
@@ -77,7 +101,11 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
         }
         Scatter(TEXT("BankWillow"), Bank + Inland * R.FRandRange(345.f, 635.f), Scale * (bFloodplain ? 2.2 : 1.45));
         if (bFloodplain && R.FRand() < .47f)
-            Scatter(TEXT("WoodEdgeSparse"), Bank + Inland * R.FRandRange(850.f, 1550.f), Scale * 1.24, 13.);
+        {
+            const FVector2D P = Bank + Inland * R.FRandRange(850.f, 1550.f);
+            if (FMath::Abs(P.X) + 660. < Half.X && FMath::Abs(P.Y) + 660. < Half.Y)
+                PlantPair(Layout, P, Height, R.FRandRange(-180.f, 180.f), Scale * 1.24);
+        }
         else
             Scatter(TEXT("RiverPebbles"), Bank + Inland * 64., 1.8 * Scale, 2., .55);
     };
@@ -99,10 +127,10 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
                 {
                     const double Scale = R.FRandRange(.84f, 1.67f);
                     const FVector2D Lip = Bank + FVector2D(Side * 200., 0.);
-                    Layout.PlaceDecoration(TEXT("RiverBluff"), FVector(Lip, Height(Lip) - 53. * Scale),
-                        -Side * 90. + R.FRandRange(-12.f, 12.f), {Scale, 1.05, Scale * .83});
+                    Scatter(TEXT("FieldBoulder"), Lip, Scale * 2.1, 34., .89);
+                    Scatter(TEXT("FieldBoulder"), Lip + FVector2D(Side * 112., -232.), Scale * 1.55, 27.);
+                    Scatter(TEXT("FieldBoulder"), Lip + FVector2D(-Side * 71., 195.), Scale * 1.28, 22., .74);
                     Scatter(TEXT("Scree"), Bank, .95, 10., .71);
-                    Scatter(TEXT("FieldBoulder"), Lip + FVector2D(Side * 226., 72.), Scale * 1.7, 18.);
                 }
                 else
                     WetGroup(Bank, {Side, 0.});
@@ -143,14 +171,21 @@ void DressField(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, std::s
                 continue;
             for (double X = Cm * Area.min_x + 570.; X < Cm * Area.max_x - 570.; X += R.FRandRange(825.f, 1760.f))
             {
-                const double Y = NearBank(Area, Areas, X, Half.X, Side, bSurveyRiver);
                 if (Terrain == T::Thermopylae)
                 {
-                    Scatter(TEXT("FieldBoulder"), {X, Y + 144.}, R.FRandRange(1.2f, 3.8f), 26.);
-                    Scatter(TEXT("Scree"), {X + 235., Y + 168.}, 1.35, 10.);
+                    const double Scale = R.FRandRange(1.2f, 3.8f);
+                    const double Y = FMath::Max(DryBeach(X, Half, Scale), Cm * Area.max_y + 110. * Scale);
+                    Scatter(TEXT("FieldBoulder"), {X, Y}, Scale, 26.);
+                    for (int32 I = 0; I < 3; ++I)
+                    {
+                        const double Flank = X + R.FRandRange(-450.f, 450.f);
+                        const double Size = R.FRandRange(.48f, 1.35f);
+                        Scatter(TEXT("FieldBoulder"), {Flank, FMath::Max(DryBeach(Flank, Half, Size), Y - 94.)},
+                            Size, 22., .76);
+                    }
                 }
                 else
-                    WetGroup({X, Y}, {0., Side});
+                    WetGroup({X, NearBank(Area, Areas, X, Half.X, Side, bSurveyRiver)}, {0., Side});
             }
         }
         return;
@@ -198,6 +233,8 @@ void DressHorizon(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, FReg
     case T::Hydaspes: Relief = 2.1; break;
     default: return;
     }
+    const bool bGreen = Terrain == T::Alesia || Terrain == T::Hydaspes ||
+        Terrain == T::Chaeronea || Terrain == T::Granicus;
     FRandomStream R(7231 + int32(Terrain));
     for (const double Side : {-1., 1.})
     {
@@ -206,23 +243,36 @@ void DressHorizon(FRegimentFieldScenery& Layout, T Terrain, FVector2D Half, FReg
             continue;
         for (const double Fraction : {-.83, -.46, .32, .91})
         {
-            const double Depth = R.FRandRange(8400.f, 20300.f);
+            const double Depth = R.FRandRange(9100.f, 20300.f);
             const FVector2D Center(Half.X * Fraction, Side * (Half.Y + Depth));
-            const double Peak = Relief * R.FRandRange(.72f, 1.35f);
-            const double Bearing = R.FRandRange(-28.f, 28.f);
-            const FVector2D Axis = FVector2D(1., 0.).GetRotated(Bearing);
-            for (int32 I = -3; I <= 3; ++I)
+            if (Terrain == T::Granicus && FMath::Abs(Center.X) < 5100.)
+                continue;
+            const double Peak = Relief * R.FRandRange(1.22f, 2.03f);
+            const int32 Count = R.RandRange(7, 13);
+            for (int32 I = 0; I < Count; ++I)
             {
-                const double Scale = Peak * (1. - .18 * FMath::Abs(I)) * R.FRandRange(.73f, 1.23f);
-                const FVector2D P = Center + Axis * (I * 1090.) + FVector2D(0., R.FRandRange(-510.f, 510.f));
-                if (Terrain == T::Granicus && FMath::Abs(P.X) < 4000.)
-                    continue;
-                const double Yaw = Bearing + R.FRandRange(-25.f, 25.f) + (Side < 0. ? 180. : 0.);
-                Layout.PlaceDecoration(I % 2 ? TEXT("CliffCorner") : TEXT("CliffLedge"),
-                    FVector(P, Height(P) - 134. * Scale), Yaw, {Scale * 1.42, Scale, Scale});
-                const FVector2D Foot = P - FVector2D(0., Side * 173. * Scale);
-                Layout.PlaceDecoration(TEXT("Scree"), FVector(Foot, Height(Foot) - 14. * Scale),
-                    Yaw, {Scale * 1.25, Scale, Scale * .82});
+                const double Radius = double(I) / Count;
+                const double Scale = Peak * (1. - .82 * Radius) * R.FRandRange(.68f, 1.14f);
+                const FVector2D Offset = FVector2D(Radius * Peak * 279., 0.).GetRotated(R.FRandRange(-180.f, 180.f));
+                const FVector2D P = Center + Offset;
+                const double Rise = Scale * R.FRandRange(.69f, 1.34f);
+                Layout.PlaceDecoration(TEXT("FieldBoulder"), FVector(P, Height(P) - 38. * Rise),
+                    R.FRandRange(-180.f, 180.f), {Scale * 1.48, Scale, Rise});
+            }
+            if (!bGreen)
+                continue;
+            const double Bearing = R.FRandRange(-180.f, 180.f);
+            const FVector2D Grove = Center + FVector2D(Peak * 241. + 470., 0.).GetRotated(Bearing);
+            const int32 Pairs = R.RandRange(2, 4);
+            for (int32 I = 0; I < Pairs; ++I)
+            {
+                const double Radius = R.FRandRange(340.f, 1340.f);
+                const FVector2D P = Grove + FVector2D(Radius, 0.).GetRotated(Bearing + I * 137.5);
+                const double Scale = R.FRandRange(.85f, 1.61f);
+                PlantPair(Layout, P, Height, Bearing + 82. * I, Scale);
+                const FVector2D Bush = P + FVector2D(520., 0.).GetRotated(R.FRandRange(-180.f, 180.f));
+                Layout.PlaceDecoration(TEXT("HazelShrub"), FVector(Bush, Height(Bush) - 13.),
+                    Bearing + I * 36., FVector(Scale * 1.45));
             }
         }
     }
