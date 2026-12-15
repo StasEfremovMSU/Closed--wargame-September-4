@@ -9,7 +9,7 @@ import unreal as ue
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / 'AntiqueFortress' / 'Source'))
-from import_unreal import ASSETS, imported, spawn, static_mesh_options, use_legacy_fbx
+from import_unreal import ASSETS, TOOLS, spawn, static_mesh_options, use_legacy_fbx
 
 
 PLUGIN = '/BattleScenery'
@@ -42,15 +42,64 @@ def gallery_sockets(mesh):
         socket.relative_scale = original.relative_scale
 
 
+def import_mesh(file, options):
+    task = ue.AssetImportTask()
+    task.filename = str(file)
+    task.destination_path = DESTINATION
+    task.replace_existing = True
+    task.automated = True
+    # Save only after all imports have succeeded and their bindings are ready.
+    task.save = False
+    task.options = options
+    task.factory = ue.FbxFactory()
+    expected = f'{DESTINATION}/{file.stem}.{file.stem}'
+    imported = []
+    reimported = []
+
+    def record_reimport(asset):
+        if asset and asset.get_path_name() == expected:
+            reimported.append(asset)
+
+    def record_import(factory, asset):
+        if factory == task.factory and asset and asset.get_path_name() == expected:
+            imported.append(asset)
+
+    # UE 5.8 AssetTools broadcasts once for any object returned by the FBX
+    # factory, including the old mesh on failure. Only a successful reimport
+    # has the additional notification from FReimportManager.
+    events = ue.get_editor_subsystem(ue.ImportSubsystem)
+    post_import = events.on_asset_post_import
+    post_reimport = events.on_asset_reimport
+    post_import.add_callable(record_import)
+    post_reimport.add_callable(record_reimport)
+    try:
+        TOOLS.import_asset_tasks([task])
+    finally:
+        post_reimport.remove_callable(record_reimport)
+        post_import.remove_callable(record_import)
+
+    objects = task.get_objects()
+    if len(objects) == 1 and isinstance(objects[0], ue.StaticMesh) and (
+        objects[0] in imported or reimported.count(objects[0]) > 1
+    ):
+        return objects[0]
+    raise RuntimeError(f'Import of {file} did not complete as {expected}. '
+                       f'Task reported: {list(task.imported_object_paths)}')
+
+
 def install_meshes():
+    files = [ROOT / 'Models' / f'{name}.fbx' for name in MODULES]
+    missing = [str(file) for file in files if not file.is_file()]
+    if missing:
+        raise FileNotFoundError(f'Missing tower FBX sources: {", ".join(missing)}')
+
     use_legacy_fbx()
-    options = static_mesh_options()
     materials = {label: load(FORTRESS + '/Materials/M_Fort' + label)
                  for label in ('Ashlar', 'Limestone', 'Paving', 'Cedar', 'Iron')}
     materials['Slate'] = load(PLUGIN + '/Meshes/RoyalCastle/Materials/M_Slate')
-    meshes = {}
-    for name in MODULES:
-        mesh = imported(ROOT / 'Models' / (name + '.fbx'), DESTINATION, options)
+    options = static_mesh_options()
+    meshes = {file.stem: import_mesh(file, options) for file in files}
+    for name, mesh in meshes.items():
         for index, slot in enumerate(mesh.static_materials):
             label = str(slot.get_editor_property('imported_material_slot_name'))
             mesh.set_material(index, materials[label])
@@ -60,7 +109,6 @@ def install_meshes():
             gallery_sockets(mesh)
         if not ASSETS.save_loaded_asset(mesh, False):
             raise RuntimeError(f'Could not save {mesh.get_path_name()}')
-        meshes[name] = mesh
     return meshes
 
 
