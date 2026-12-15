@@ -48,7 +48,7 @@ inline double HitKick(const battle::BattleEvent& Event, bool bOwnAttack, bool bI
     if (Event.kind != battle::EventKind::Hit || Event.amount <= 0.f)
         return 0.;
     if (bIncoming)
-        return Event.personal_result == Result::HeavyStrike ? 1. : .68;
+        return battle::IsPersonalStrike(Event.personal_result) ? 1. : .68;
     if (bOwnAttack && battle::IsPersonalStrike(Event.personal_result))
         return Event.personal_result == Result::HeavyStrike ? .88 : .43;
     return 0.;

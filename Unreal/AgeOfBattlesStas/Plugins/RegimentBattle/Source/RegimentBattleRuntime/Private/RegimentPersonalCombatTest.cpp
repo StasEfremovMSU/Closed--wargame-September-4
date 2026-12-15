@@ -37,9 +37,19 @@ bool FRegimentPersonalImpactTest::RunTest(const FString&)
     Event.kind = Kind::Hit;
     Event.personal_result = Result::None;
     Event.amount = 2.f;
-    TestTrue(TEXT("An ordinary AI melee wound gives the possessed recipient subtle camera feedback"),
-        RegimentOfficerView::HitKick(Event, false, true) > 0. && RegimentOfficerView::HitKick(Event, false, true) < 1.);
+    TestEqual(TEXT("An ordinary AI melee wound gives the possessed recipient subtle camera feedback"),
+        RegimentOfficerView::HitKick(Event, false, true), .68);
     TestEqual(TEXT("An unrelated hit never kicks the camera"), RegimentOfficerView::HitKick(Event, false, false), 0.);
+    Event.personal_result = Result::LightStrike;
+    TestEqual(TEXT("An incoming light personal strike retains its full camera kick"),
+        RegimentOfficerView::HitKick(Event, false, true), 1.);
+    Event.personal_result = Result::CounterStrike;
+    TestEqual(TEXT("An incoming counter retains its full camera kick"),
+        RegimentOfficerView::HitKick(Event, false, true), 1.);
+    Event.personal_result = Result::HeavyStrike;
+    TestEqual(TEXT("An incoming heavy personal strike retains its full camera kick"),
+        RegimentOfficerView::HitKick(Event, false, true), 1.);
+    Event.personal_result = Result::None;
     Event.amount = 0.f;
     TestEqual(TEXT("Armour contact does not cause a wound kick"), RegimentOfficerView::HitKick(Event, false, true), 0.);
     Event.kind = Kind::Miss;
