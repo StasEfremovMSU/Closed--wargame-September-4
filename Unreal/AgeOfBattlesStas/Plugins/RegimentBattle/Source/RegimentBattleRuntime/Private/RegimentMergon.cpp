@@ -120,12 +120,53 @@ public:
     UE::Geometry::FDynamicMesh3 Mesh;
 };
 
-FVector TerraceCorner(const FMergonTerraceBand& Band, bool bFarEnd, bool bFarEdge)
+FVector TerraceCorner(const FMergonTerraceBand& Band, double T, bool bFarEdge)
 {
-    const auto Edges = bFarEnd ? Band.EdgesAtEnd : Band.EdgesAtStart;
-    const double Along = 100. * (bFarEnd ? Band.End : Band.Start);
+    const auto Edges = FMath::Lerp(Band.EdgesAtStart, Band.EdgesAtEnd, T);
+    const double Along = 100. * FMath::Lerp(Band.Start, Band.End, T);
     const double Across = 100. * (bFarEdge ? Edges.Y : Edges.X);
-    return {Band.bAlongX ? Along : Across, Band.bAlongX ? Across : Along, bFarEnd ? Band.EndCm : Band.StartCm};
+    return {Band.bAlongX ? Along : Across, Band.bAlongX ? Across : Along, FMath::Lerp(Band.StartCm, Band.EndCm, T)};
+}
+
+int32 TreadCount(const FMergonTerraceBand& Band)
+{
+    return FMath::Max(1, FMath::CeilToInt(FMath::Abs(Band.EndCm - Band.StartCm) / 20.));
+}
+
+double TreadHeight(const FMergonTerraceBand& Band, int32 Tread, int32 Count)
+{
+    // Keep the continuous presentation surface within ten centimetres of each tread.
+    return FMath::Lerp(Band.StartCm, Band.EndCm, (Tread + .5) / Count);
+}
+
+bool HasCoping(const FMergonTerraceBand& Band)
+{
+    return Band.bAlongX ? Band.Start < 39.3 : Band.End <= FMergonFortress::RampFoot;
+}
+
+double CopingLift(const FMergonTerraceBand& Band, double T)
+{
+    constexpr double Height = 42.;
+    if (Band.bAlongX && Band.StartCm == FMergonFortress::DeckCm)
+        return Height * T;
+    if (!Band.bAlongX && Band.End == FMergonFortress::RampFoot)
+        return Height * (1. - T);
+    return Height;
+}
+
+FVector CopingCorner(const FMergonTerraceBand& Band, double T, bool bFarEdge, bool bOutside)
+{
+    FVector Point = TerraceCorner(Band, T, bFarEdge);
+    const double Offset = (bOutside ? 26. : -5.) * (bFarEdge ? 1. : -1.);
+    (Band.bAlongX ? Point.Y : Point.X) += Offset;
+    Point.Z += CopingLift(Band, T);
+    return Point;
+}
+
+void TerraceFace(FMergonSurfaceMesh& Mesh, bool bAlongX, FVector A, FVector B, FVector C, FVector D)
+{
+    const FVector Points[] = {A, bAlongX ? D : B, C, bAlongX ? B : D};
+    Mesh.Face(Points);
 }
 }
 
@@ -134,10 +175,20 @@ UE::Geometry::FDynamicMesh3 FMergonFortress::BuildPaving() const
     FMergonSurfaceMesh Surface;
     for (const auto& Band : Paving)
     {
-        const FVector A = TerraceCorner(Band, false, false), B = TerraceCorner(Band, true, false);
-        const FVector C = TerraceCorner(Band, true, true), D = TerraceCorner(Band, false, true);
-        const FVector Points[] = {A, Band.bAlongX ? D : B, C, Band.bAlongX ? B : D};
-        Surface.Face(Points);
+        const int32 Count = TreadCount(Band);
+        for (int32 I = 0; I < Count; ++I)
+        {
+            const double From = double(I) / Count, To = double(I + 1) / Count;
+            FVector A = TerraceCorner(Band, From, false), B = TerraceCorner(Band, To, false);
+            FVector C = TerraceCorner(Band, To, true), D = TerraceCorner(Band, From, true);
+            A.Z = B.Z = C.Z = D.Z = TreadHeight(Band, I, Count);
+            TerraceFace(Surface, Band.bAlongX, A, B, C, D);
+        }
+        if (HasCoping(Band))
+            for (const bool bFar : {false, true})
+                TerraceFace(Surface, Band.bAlongX, CopingCorner(Band, 0., bFar, !bFar),
+                    CopingCorner(Band, 1., bFar, !bFar), CopingCorner(Band, 1., bFar, bFar),
+                    CopingCorner(Band, 0., bFar, bFar));
     }
     return MoveTemp(Surface.Mesh);
 }
@@ -151,12 +202,38 @@ UE::Geometry::FDynamicMesh3 FMergonFortress::BuildMasonry() const
     };
     for (const auto& Band : Paving)
     {
-        if (!Band.bAlongX || Band.Start >= 39.3)
+        const int32 Count = TreadCount(Band);
+        if (Count > 1)
+            for (int32 I = 0; I <= Count; ++I)
+            {
+                const double Previous = I == 0 ? Band.StartCm : TreadHeight(Band, I - 1, Count);
+                const double Next = I == Count ? Band.EndCm : TreadHeight(Band, I, Count);
+                const double T = double(I) / Count;
+                FVector A = TerraceCorner(Band, T, false), B = TerraceCorner(Band, T, true);
+                A.Z = B.Z = FMath::Max(Previous, Next);
+                const double Foot = FMath::Min(Previous, Next);
+                const bool bReverse = (Band.EndCm > Band.StartCm) == Band.bAlongX;
+                Stone.Wall(bReverse ? B : A, bReverse ? A : B, Foot, Foot);
+            }
+        if (!HasCoping(Band))
             continue;
-        const auto A = TerraceCorner(Band, false, false), B = TerraceCorner(Band, true, false);
-        const auto C = TerraceCorner(Band, true, true), D = TerraceCorner(Band, false, true);
-        Stone.Wall(A, B, Soil(A), Soil(B));
-        Stone.Wall(C, D, Soil(C), Soil(D));
+        for (const bool bFar : {false, true})
+        {
+            const auto InnerA = CopingCorner(Band, 0., bFar, false), InnerB = CopingCorner(Band, 1., bFar, false);
+            const double LowA = Band.StartCm - 12., LowB = Band.EndCm - 12.;
+            if (bFar == Band.bAlongX)
+                Stone.Wall(InnerA, InnerB, LowA, LowB);
+            else
+                Stone.Wall(InnerB, InnerA, LowB, LowA);
+            if (Band.bAlongX)
+            {
+                const auto A = CopingCorner(Band, 0., bFar, true), B = CopingCorner(Band, 1., bFar, true);
+                if (bFar)
+                    Stone.Wall(B, A, Soil(B), Soil(A));
+                else
+                    Stone.Wall(A, B, Soil(A), Soil(B));
+            }
+        }
     }
     for (const auto& Module : Modules)
     {
@@ -184,7 +261,7 @@ UE::Geometry::FDynamicMesh3 FMergonFortress::BuildMasonry() const
         const double Side = Edge == RampWest ? -1. : 1.;
         const auto Point = [&](double Y)
         {
-            return FVector(100. * Edge, 100. * Y, WalkingHeightCm({100. * Edge, 100. * Y}));
+            return FVector(100. * Edge + Side * 26., 100. * Y, WalkingHeightCm({100. * Edge, 100. * Y}));
         };
         for (int32 Span = 1; Span < UE_ARRAY_COUNT(Stations); ++Span)
         {
@@ -196,11 +273,23 @@ UE::Geometry::FDynamicMesh3 FMergonFortress::BuildMasonry() const
             struct FSection { double Y; double Bottom; };
             const auto WallSection = [&](FSection From, FSection To)
             {
-                const FVector A = Point(From.Y), B = Point(To.Y);
-                if (Side < 0.)
-                    Stone.Wall(B, A, To.Bottom, From.Bottom);
-                else
-                    Stone.Wall(A, B, From.Bottom, To.Bottom);
+                // Split the face at each landing so the arched sides meet the coping on the exact grade.
+                for (const auto& Band : Paving)
+                {
+                    if (Band.bAlongX || !HasCoping(Band))
+                        continue;
+                    const double Start = FMath::Max(From.Y, Band.Start), End = FMath::Min(To.Y, Band.End);
+                    if (Start >= End)
+                        continue;
+                    const auto A = CopingCorner(Band, (Start - Band.Start) / (Band.End - Band.Start), Side > 0., true);
+                    const auto B = CopingCorner(Band, (End - Band.Start) / (Band.End - Band.Start), Side > 0., true);
+                    const double BottomA = FMath::Lerp(From.Bottom, To.Bottom, (Start - From.Y) / (To.Y - From.Y));
+                    const double BottomB = FMath::Lerp(From.Bottom, To.Bottom, (End - From.Y) / (To.Y - From.Y));
+                    if (Side < 0.)
+                        Stone.Wall(B, A, BottomB, BottomA);
+                    else
+                        Stone.Wall(A, B, BottomA, BottomB);
+                }
             };
             if (Spring < 25.)
             {
@@ -220,8 +309,8 @@ UE::Geometry::FDynamicMesh3 FMergonFortress::BuildMasonry() const
                 };
                 const auto A = Profile(I), B = Profile(I + 1);
                 WallSection(A, B);
-                const FVector OuterA(100. * Edge, 100. * A.Y, A.Bottom);
-                const FVector OuterB(100. * Edge, 100. * B.Y, B.Bottom);
+                const FVector OuterA(100. * Edge + Side * 26., 100. * A.Y, A.Bottom);
+                const FVector OuterB(100. * Edge + Side * 26., 100. * B.Y, B.Bottom);
                 const FVector Recess(-Side * 38., 0., 0.);
                 const FVector Points[] = {OuterA, OuterB, OuterB + Recess, OuterA + Recess};
                 Stone.Face(Points, true);

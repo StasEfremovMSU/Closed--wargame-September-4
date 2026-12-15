@@ -810,10 +810,10 @@ void FRegimentMissionRuntime::BeginTactical()
         Pitch = -29.5;
     }
     FRotator Rotation(Pitch, 90, 0);
-    const auto* MergonLayout = RegimentMergon::FindLayout(Preset.Id);
-    if (MergonLayout && MergonLayout->Fortress)
+    const auto* MergonFortress = RegimentMergon::FindFortress(Preset.Id);
+    if (MergonFortress)
     {
-        const auto& Bounds = MergonLayout->Fortress->Bounds;
+        const auto& Bounds = MergonFortress->Bounds;
         const FVector2f Size = Bounds.GetSize();
         const FVector2f Center = Bounds.GetCenter();
         // Keep the battlefield approach and the entire three-court outline in the opening view.
@@ -878,7 +878,7 @@ void FRegimentMissionRuntime::BeginTactical()
         return;
     TacticalCamera = Camera;
     auto* View = Camera->GetCameraComponent();
-    View->SetFieldOfView(bCoastalOverview ? 70.f : 58.f);
+    View->SetFieldOfView(bCoastalOverview ? 70.f : MergonFortress ? 65.f : 58.f);
     ApplyRegimentBattleCameraExposure(*View);
     View->PostProcessSettings.bOverride_MotionBlurAmount = true;
     View->PostProcessSettings.MotionBlurAmount = 0.f;
