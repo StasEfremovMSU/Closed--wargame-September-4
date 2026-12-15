@@ -6662,14 +6662,32 @@ bool FRegimentUmbrelstadtSurfaceTest::RunTest(const FString&)
     CheckSurface({6.f, 0.f, 0.f}, 0., TEXT("Unchanged field approach"));
     CheckSurface({15.7f, 0.f, 0.f}, 8., TEXT("Western bridge deck"));
     CheckSurface({28.f, 2.5f, 0.f}, 750., TEXT("Intermediate landing"));
-    CheckSurface({45.5f, 5.f, 0.f}, 1900., TEXT("Upper court"));
-    CheckSurface({45.5f, 22.f, 0.f}, 856.25, TEXT("Ascending bridge"));
-    const FVector UnderBridge(3850., 2200., 800.);
+    CheckSurface({45.5f, 5.f, 0.f}, 1140., TEXT("Upper court"));
+    CheckSurface({45.5f, 22.f, 0.f}, 515., TEXT("Ascending bridge"));
+    const FVector UnderBridge(3850., 2200., 475.);
     const FVector TowardBridge = FVector(1., 0., -.1).GetSafeNormal();
     TestFalse(TEXT("A ray into the side of the ascending bridge cannot issue a ground order"),
         Session.PickGround(Origin + UnderBridge, TowardBridge, Origin).IsSet());
     TestFalse(TEXT("A ray starting beneath the upper court cannot select the inside of its masonry"),
-        Session.PickGround(Origin + FVector(4550., 500., 1800.), -FVector::UpVector, Origin).IsSet());
+        Session.PickGround(Origin + FVector(4550., 500., 1040.), -FVector::UpVector, Origin).IsSet());
+    const auto CheckGrade = [&](FVector2D Start, FVector2D End, double StartCm, double EndCm, const TCHAR* Label)
+    {
+        const auto AtHeight = [&](FVector2D Point)
+        {
+            return Session.WorldLocation({float(Point.X), float(Point.Y), 0.f}, Origin).Z - Origin.Z;
+        };
+        double Previous = AtHeight(Start);
+        bool bContinuous = FMath::IsNearlyEqual(Previous, StartCm, 1.);
+        for (int32 Sample = 1; Sample <= 100; ++Sample)
+        {
+            const double Height = AtHeight(FMath::Lerp(Start, End, Sample / 100.));
+            bContinuous &= Height >= Previous - .01 && Height <= Previous + 18.;
+            Previous = Height;
+        }
+        TestTrue(Label, bContinuous && FMath::IsNearlyEqual(Previous, EndCm, 1.));
+    };
+    CheckGrade({29., 2.5}, {42., 2.5}, 750., 1140., TEXT("The western stairs climb continuously from the landing"));
+    CheckGrade({45.5, 30.}, {45.5, 14.35}, 8., 1140., TEXT("The southern stairs climb continuously from the lower gate"));
     Session.AddGroundLine({45.5f, 14.35f, 0.f}, {45.5f, 29.4f, 0.f}, Origin, ERegimentFieldLineKind::Route);
     TestTrue(TEXT("A route preview follows the incline and the successive landings"), Session.FieldLines.Num() > 5 &&
         Algo::AllOf(Session.FieldLines, [&](const FRegimentFieldLine& Line)

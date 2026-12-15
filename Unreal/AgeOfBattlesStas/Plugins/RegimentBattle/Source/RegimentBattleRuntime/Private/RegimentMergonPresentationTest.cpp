@@ -132,23 +132,55 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                         FMath::IsNearlyEqual(Bounds.GetSize().X, 586., 16.) &&
                         FMath::IsNearlyEqual(Bounds.GetSize().Y, 586., 16.);
                 }));
-        const auto Courses = MeshFootprints(*Owner, TEXT("FortTowerLift"));
-        TestTrue(TEXT("Composite tower masonry keeps the undistorted 2.4-metre courses"),
-            Courses.Num() > 24 && Algo::AllOf(Courses, [](const FBox& Bounds)
+        TestTrue(TEXT("Umbrelstadt omits the decorative wall and tower lifts"),
+            MeshFootprints(*Owner, TEXT("FortTowerLift")).IsEmpty() &&
+            MeshFootprints(*Owner, TEXT("FortWallLift")).IsEmpty());
+        const auto Masonry = TInlineComponentArray<UDynamicMeshComponent*>(Owner);
+        const auto HasContinuousFace = [&](FVector Low, FVector High)
+        {
+            for (auto* Surface : Masonry)
             {
-                return FMath::IsNearlyEqual(Bounds.GetSize().Z, 240., 8.);
-            }));
-        for (const FVector2D Center : {FVector2D(28.75, 12.5), FVector2D(50., 33.)})
+                const auto* Material = Surface->GetMaterial(0);
+                if (!Material || Material->GetFName() != TEXT("M_FortAshlar"))
+                    continue;
+                bool bFound = false;
+                Surface->GetDynamicMesh()->ProcessMesh([&](const UE::Geometry::FDynamicMesh3& Mesh)
+                {
+                    for (int32 Face : Mesh.TriangleIndicesItr())
+                    {
+                        FVector A, B, C;
+                        Mesh.GetTriVertices(Face, A, B, C);
+                        FBox Bounds(ForceInit);
+                        Bounds += A;
+                        Bounds += B;
+                        Bounds += C;
+                        if (FMath::Abs(Bounds.Min.Y - Low.Y) <= 2. && Bounds.GetSize().Y <= 2. &&
+                            Bounds.Min.X <= Low.X && Bounds.Max.X >= High.X &&
+                            Bounds.Min.Z <= Low.Z && Bounds.Max.Z >= High.Z)
+                        {
+                            bFound = true;
+                            break;
+                        }
+                    }
+                });
+                if (bFound)
+                    return true;
+            }
+            return false;
+        };
+        for (const FVector Center : {FVector(28.75, 12.5, 1363.), FVector(50., 33., 1130.)})
+        {
             for (double X : {-2.5, 2.5})
                 for (double Y : {-2.5, 2.5})
-                    TestTrue(TEXT("A five-metre section occupies each platform quadrant"),
-                        Courses.ContainsByPredicate([&](const FBox& Bounds)
-                        {
-                            const auto At = Bounds.GetCenter();
-                            return FVector2D(At.X - 100. * (Center.X + X), At.Y - 100. * (Center.Y + Y)).Size() < 50. &&
-                                FMath::IsNearlyEqual(Bounds.GetSize().X, 500., 12.) &&
-                                FMath::IsNearlyEqual(Bounds.GetSize().Y, 500., 12.);
-                        }));
+                {
+                    const auto Deck = RenderedGroundHeight(*Owner, {Center.X + X, Center.Y + Y});
+                    TestTrue(TEXT("Paving reaches all four deck quadrants at the composite tower height"),
+                        Deck && FMath::IsNearlyEqual(*Deck, Center.Z, 2.));
+                }
+            const double North = 100. * (Center.Y - 5.);
+            TestTrue(TEXT("Composite tower north face uses continuous full-width ashlar"),
+                HasContinuousFace({100. * Center.X - 490., North, 20.}, {100. * Center.X + 490., North, Center.Z - 2.}));
+        }
         auto Rounds = MeshFootprints(*Owner, TEXT("TowerRound"));
         Rounds.Append(MeshFootprints(*Owner, TEXT("TowerRoundHigh")));
         TestTrue(TEXT("Two round towers are on the northern skyline"),
@@ -162,7 +194,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         TestTrue(TEXT("Both internal arches remain above the high court"),
             Arches.Num() == 2 && !Covers(Arches, 22., 0.) && Covers(Arches, 40., 5.25) &&
             Covers(Arches, 45.5, 13.5) && Algo::AllOf(Arches,
-                [](const FBox& Bounds) { return Bounds.Min.Z > 1880.; }));
+                [](const FBox& Bounds) { return Bounds.Min.Z > 1120. && Bounds.Min.Z < 1220.; }));
         const auto Gates = TInlineComponentArray<USkeletalMeshComponent*>(Owner);
         const auto* WestGate = Gates.FindByPredicate([](const USkeletalMeshComponent* Component)
         {
@@ -195,8 +227,8 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
         for (const FVector2D At : {FVector2D(43., 1.), FVector2D(47., 6.), FVector2D(45.5, 12.)})
         {
             const auto Surface = RenderedGroundHeight(*Owner, At);
-            TestTrue(TEXT("The paved court is nineteen metres above the field"), Surface &&
-                FMath::IsNearlyEqual(*Surface, 1900., 4.));
+            TestTrue(TEXT("The paved court is eleven metres and forty centimetres above the field"), Surface &&
+                FMath::IsNearlyEqual(*Surface, 1140., 4.));
         }
         TestTrue(TEXT("The upper court uses the cooked stone paving material"),
             TInlineComponentArray<UDynamicMeshComponent*>(Owner).ContainsByPredicate([](const auto* Surface)
@@ -209,7 +241,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             FMath::IsNearlyEqual(*WesternTerrace, 750., 20.));
         const auto AscendingBridge = RenderedGroundHeight(*Owner, {44.5, 22.});
         TestTrue(TEXT("The stone bridge rises from the lower gate toward the high court"), AscendingBridge &&
-            *AscendingBridge > 600. && *AscendingBridge < 1450.);
+            FMath::IsNearlyEqual(*AscendingBridge, 515., 12.));
         const auto CheckTread = [&](FVector2D A, FVector2D B, FVector2D C, const TCHAR* Label)
         {
             const auto First = RenderedGroundHeight(*Owner, A);
@@ -218,8 +250,8 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
             TestTrue(Label, First && SameTread && NextTread && FMath::IsNearlyEqual(*First, *SameTread, 1.) &&
                 FMath::IsWithinInclusive(FMath::Abs(*NextTread - *First), 18., 22.));
         };
-        CheckTread({31., 2.5}, {31.04, 2.5}, {31.16, 2.5}, TEXT("The western ascent has level treads and short stone risers"));
-        CheckTread({45.5, 22.06}, {45.5, 22.1}, {45.5, 22.2}, TEXT("The rising bridge has level treads and short stone risers"));
+        CheckTread({30.02, 2.5}, {30.2, 2.5}, {30.4, 2.5}, TEXT("The western ascent has level treads and short stone risers"));
+        CheckTread({45.5, 22.02}, {45.5, 22.08}, {45.5, 22.2}, TEXT("The rising bridge has level treads and short stone risers"));
         TestTrue(TEXT("Both west square crowns stand one tower above the gate"), WestGate &&
             Algo::CountIf(Squares, [&](const FBox& Bounds)
             {
@@ -227,7 +259,7 @@ bool FRegimentMergonBoardTest::RunTest(const FString&)
                     Bounds.Max.Z > (*WestGate)->Bounds.Origin.Z + (*WestGate)->Bounds.BoxExtent.Z + 550.;
             }) == 2);
         TestTrue(TEXT("The round roofs tower above the paved court"), Algo::AllOf(Rounds,
-            [](const FBox& Bounds) { return Bounds.Max.Z > 2650.; }));
+            [](const FBox& Bounds) { return Bounds.Max.Z > 1880. && Bounds.Max.Z < 2230.; }));
         const auto Floor = RenderedGroundHeight(*Owner, {15.7, 0.}, true);
         const auto Bank = RenderedGroundHeight(*Owner, {6., 0.});
         TestTrue(TEXT("The rendered soil drops at least four metres below the bridge"),
