@@ -702,16 +702,49 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         Directions[LeftForearm] = Support.End - Support.Joint;
     }
 
+    if (!Motion.GuardRecoil.IsNearlyZero())
+    {
+        const FVector GuardRecoil = MeshDirection(Motion.GuardRecoil);
+        const double Blend = FMath::Min(1., Motion.GuardRecoil.Size() * 1.65);
+        Directions[LeftArm] = FMath::Lerp(Directions[LeftArm],
+            Forward - Right * .40 - Up * .35 + GuardRecoil * .72, Blend);
+        Directions[LeftForearm] = FMath::Lerp(Directions[LeftForearm],
+            Forward * .28 + Up * .85 + GuardRecoil * 1.15, Blend);
+        Directions[RightArm] = FMath::Lerp(Directions[RightArm],
+            Forward + Right * .53 - Up * .38 + GuardRecoil * .48, Blend);
+        Directions[RightForearm] = FMath::Lerp(Directions[RightForearm],
+            Forward * .23 - Right * .43 + Up * .79 + GuardRecoil * .67, Blend);
+    }
+
+    const bool bStagger = !Motion.StaggerRecoil.IsNearlyZero() && !Motion.bMounted && !Motion.bAirborne;
+    if (bStagger)
+    {
+        // The chest and arms yield over the planted feet, without moving the figure root.
+        const double Stagger = Motion.StaggerRecoil.Size();
+        const FVector StaggerDirection = MeshDirection(Motion.StaggerRecoil);
+        Directions[LeftArm] = FMath::Lerp(Directions[LeftArm],
+            -Right - Up * .25 + StaggerDirection * .55, Stagger);
+        Directions[RightArm] = FMath::Lerp(Directions[RightArm],
+            Right - Up * .35 + StaggerDirection * .55, Stagger);
+        Directions[LeftForearm] = FMath::Lerp(Directions[LeftForearm], Up * .45 - Right * .73, Stagger);
+        Directions[RightForearm] = FMath::Lerp(Directions[RightForearm], Up * .70 + Right * .54, Stagger);
+    }
+
     const int32 HeadBone = AnchorBones[int32(ERegimentFigureAnchor::Head)];
     const double AxeRight = Motion.bDualAxes && !Motion.bParrying ?
         FMath::SmoothStep(.25, .50, double(Motion.AttackPhase)) * (1. - FMath::SmoothStep(.51, .69, double(Motion.AttackPhase))) : 0.;
     const double AxeLeft = Motion.bDualAxes && !Motion.bParrying ?
         FMath::SmoothStep(.52, .70, double(Motion.AttackPhase)) * (1. - FMath::SmoothStep(.73, 1., double(Motion.AttackPhase))) : 0.;
-    const bool bStandingMotion = bTroll || AxeRight > 0. || AxeLeft > 0. || Motion.IdleSway != 0. || Motion.IdleBreath != 0.;
+    const double StaggerX = bStagger ? Motion.StaggerRecoil.X : 0.;
+    const double StaggerY = bStagger ? Motion.StaggerRecoil.Y : 0.;
+    const bool bStandingMotion = bStagger || bTroll || AxeRight > 0. || AxeLeft > 0. ||
+        Motion.IdleSway != 0. || Motion.IdleBreath != 0.;
     const FQuat BodyLean = bStandingMotion
-        ? FQuat(Forward, .039 * Motion.IdleSway + (bTroll ? .10 * Step + .09 * ClubDraw - .10 * ClubFollow : 0.)) *
-            FQuat(Up, -.15 * ClubDraw + .23 * ClubFollow + .30 * (AxeLeft - AxeRight)) *
-            FQuat(Right, .027 * Motion.IdleBreath + .17 * (AxeRight + AxeLeft) + (bTroll ? .12 - .16 * ClubDraw + .24 * ClubFollow : 0.))
+        ? FQuat(Forward, -.43 * StaggerY + .039 * Motion.IdleSway +
+            (bTroll ? .10 * Step + .09 * ClubDraw - .10 * ClubFollow : 0.)) *
+            FQuat(Up, .29 * StaggerY - .15 * ClubDraw + .23 * ClubFollow + .30 * (AxeLeft - AxeRight)) *
+            FQuat(Right, .42 * StaggerX + .027 * Motion.IdleBreath + .17 * (AxeRight + AxeLeft) +
+                (bTroll ? .12 - .16 * ClubDraw + .24 * ClubFollow : 0.))
         : FQuat::Identity;
     const FQuat HeadTurn = bStandingMotion
         ? FQuat(Up, .105 * Motion.IdleSway + .10 * ClubDraw - .13 * ClubFollow) *

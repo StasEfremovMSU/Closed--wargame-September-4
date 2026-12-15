@@ -1,6 +1,6 @@
 #pragma once
 
-#include "battle/Orders.h"
+#include "battle/PersonalCombat.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -63,18 +63,30 @@ public:
         for (size_t Index = 0; Index < Count; ++Index)
         {
             const auto& Key = Frame.Keys[Index];
-            Pressed[Index] = !Blocked[Index] && Key.bPressed && (!Held[Index] || (Key.bReleased && Key.bDown));
+            Pressed[Index] = !Blocked[Index] && Key.bPressed &&
+                (!Held[Index] || (Key.bReleased && (Key.bDown || Index == Guard)));
             Held[Index] = Key.bDown;
             if (!Key.bDown)
                 Blocked[Index] = false;
         }
 
         using Action = battle::PersonalCombatAction;
+        if (!Held[Guard] || Pressed[Guard])
+        {
+            GuardPress.reset();
+            bMaintainingGuard = bGuardRepress = false;
+        }
+        GuardAim = Frame.AimYaw;
         if (Pressed[Guard])
         {
             if (bStrikeHeld)
                 Add(Action::CancelStrike, Frame);
             bStrikeHeld = false;
+            // Multiple edges can reach the same tick. Only the latest press owns its result.
+            std::erase_if(Pending, [](const FIntent& Intent)
+            {
+                return !Intent.bGun && Intent.Command.personal_action == Action::Parry;
+            });
             Add(Action::Parry, Frame);
         }
         else if (Pressed[Primary])
@@ -128,9 +140,10 @@ public:
         Officer = {};
         Pending.clear();
         Tap.reset();
+        GuardPress.reset();
         Held = {};
         Blocked = {};
-        bStrikeHeld = false;
+        bStrikeHeld = bMaintainingGuard = bGuardRepress = false;
     }
 
     bool NeedsGunAim() const
@@ -139,7 +152,16 @@ public:
             std::ranges::any_of(Pending, [](const FIntent& Intent) { return Intent.bGun || IsStrike(Intent); });
     }
 
-    std::vector<FIntent> TakeStep(battle::UnitId Controlled, bool bGun)
+    bool HasGuardInput() const { return Held[Guard] && !Blocked[Guard]; }
+
+    bool NeedsGuardRepress(battle::Tick Tick, const battle::PersonalCombatStatus& Status) const
+    {
+        return HasGuardInput() && Status.eligible && (bGuardRepress ||
+            (GuardPress && Tick > GuardPress->Tick && !CanMaintainGuard(Tick, Status)));
+    }
+
+    std::vector<FIntent> TakeStep(battle::UnitId Controlled, bool bGun, battle::Tick Tick = 0,
+        const battle::PersonalCombatStatus& Status = {}, std::optional<float> AimYaw = std::nullopt)
     {
         std::vector<FIntent> Step;
         using Action = battle::PersonalCombatAction;
@@ -166,9 +188,28 @@ public:
         {
             return !Intent.bGun && Intent.Command.personal_action == Action::Parry;
         });
+        if (GuardPress && Tick > GuardPress->Tick)
+        {
+            bMaintainingGuard = CanMaintainGuard(Tick, Status);
+            if (bMaintainingGuard)
+            {
+                battle::Command Continue;
+                Continue.kind = battle::CommandKind::PersonalCombat;
+                Continue.unit = Controlled;
+                Continue.personal_action = Action::MaintainGuard;
+                Continue.pose.yaw = AimYaw.value_or(GuardAim);
+                Step.push_back({Continue});
+                bStrikeHeld = false;
+            }
+            else
+            {
+                GuardPress.reset();
+                bGuardRepress = true;
+            }
+        }
         for (const auto& Intent : Pending)
         {
-            if (Intent.bGun ? !bGun || bGuardQueued : bGun && IsStrike(Intent))
+            if (Intent.bGun ? !bGun || bGuardQueued : (bGun || bMaintainingGuard) && IsStrike(Intent))
                 continue;
             if (!Intent.bGun)
             {
@@ -177,6 +218,8 @@ public:
                 else if (Intent.Command.personal_action == Action::ReleaseStrike ||
                     Intent.Command.personal_action == Action::CancelStrike)
                     SubmittedCharge = {};
+                else if (Intent.Command.personal_action == Action::Parry && HasGuardInput())
+                    GuardPress = FGuardPress{Tick, Status.parry_ready_tick};
             }
             Step.push_back(Intent);
         }
@@ -186,6 +229,16 @@ public:
 
 private:
     struct FTap { EKey Direction; double Seconds; };
+    struct FGuardPress { battle::Tick Tick; battle::Tick PreviousReadyTick; };
+
+    bool CanMaintainGuard(battle::Tick Tick, const battle::PersonalCombatStatus& Status) const
+    {
+        return Status.eligible && Status.parry_until > Tick && Status.stagger_until <= Tick &&
+            Status.perfect_parry_until != 0 &&
+            (bMaintainingGuard || (Status.parry_ready_tick > GuardPress->PreviousReadyTick &&
+                Status.perfect_parry_until > Tick));
+    }
+
     static bool IsStrike(const FIntent& Intent)
     {
         return Intent.Command.personal_action == battle::PersonalCombatAction::BeginStrike ||
@@ -213,9 +266,13 @@ private:
     battle::UnitId Officer{}, SubmittedCharge{}, CancelOfficer{};
     std::vector<FIntent> Pending;
     std::optional<FTap> Tap;
+    std::optional<FGuardPress> GuardPress;
     std::array<bool, Count> Held{}, Blocked{};
     float Horizontal = 0.f;
+    float GuardAim = 0.f;
     bool bStrikeHeld = false;
+    bool bMaintainingGuard = false;
+    bool bGuardRepress = false;
 };
 
 class FFocus

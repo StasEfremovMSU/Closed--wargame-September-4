@@ -121,6 +121,8 @@ struct FRegimentFigureMotion
     bool bElfTimeSorceress = false;
     bool bGreatsword = false;
     bool bDualAxes = false;
+    FVector GuardRecoil = FVector::ZeroVector; // Unit's +X forward frame.
+    FVector StaggerRecoil = FVector::ZeroVector;
 };
 
 FTransform RegimentDualAxePose(double Phase, bool bOffhand);

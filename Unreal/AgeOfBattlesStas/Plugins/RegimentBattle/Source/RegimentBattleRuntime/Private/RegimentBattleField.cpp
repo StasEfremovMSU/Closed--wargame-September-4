@@ -427,6 +427,13 @@ ERegimentLodPriority FigurePriority(ECommandFigure Command)
     return Command == ECommandFigure::None ? ERegimentLodPriority::Troop : ERegimentLodPriority::Rank;
 }
 
+bool WearsOfficerShield(ECommandFigure Command, const battle::UnitSpec& Unit)
+{
+    return FigurePriority(Command) == ERegimentLodPriority::Command && Unit.troop != battle::UnitTroop::Mounted &&
+        Unit.platform == battle::BattlePlatform::None && !Unit.archer && !Unit.ranged_attack &&
+        Unit.ranged_weapon == battle::RangedWeapon::None;
+}
+
 bool UsesWardenBlade(ECommandFigure Command, ERegimentHistoricalFigure Dress)
 {
     return Dress == ERegimentHistoricalFigure::ElfWarden &&
@@ -694,6 +701,7 @@ struct FHitVisual
 {
     uint64 Tick;
     FVector LeanAxis;
+    uint8 StaggerTicks = 0;
 };
 
 struct FDragonHitVisual
@@ -859,7 +867,7 @@ struct FUnitView : FFigureComponents
 
     double HitWeight(uint64 Tick) const
     {
-        return Hit ? FMath::Max(0.0, 1.0 - double(Tick - Hit->Tick) / HitPoseTicks) : 0.0;
+        return Hit && !Hit->StaggerTicks ? FMath::Max(0.0, 1.0 - double(Tick - Hit->Tick) / HitPoseTicks) : 0.0;
     }
 };
 
@@ -2832,6 +2840,7 @@ struct FRegimentBattleSession
     TUniquePtr<FRegimentFigureRig> Rigs[FigureRoleCount];
     TMap<uint64, FAttackVisual> Attacks;
     TWeakObjectPtr<UStaticMeshComponent> OfficerViewOffhandAxe;
+    TWeakObjectPtr<UStaticMeshComponent> OfficerViewShield;
     TMap<uint64, TPair<battle::UnitId, battle::Tick>> PersonalGunShots;
     TMap<uint64, FFallenFigure> Fallen;
     struct FWallFall
@@ -2870,6 +2879,7 @@ struct FRegimentBattleSession
     TOptional<FOfficerSwingVisual> OfficerSwing;
     RegimentPersonalCombat::FInput PersonalInput;
     RegimentPersonalCombat::FFocus ParryFocus;
+    RegimentOfficerView::FParryContact ParryContact;
     std::array<FKey, RegimentPersonalCombat::Count> PersonalBindings;
     double OfficerGuardContactAt = -1.;
     double OfficerImpactAt = -1.;
@@ -3204,6 +3214,13 @@ struct FRegimentBattleSession
         if (Style && bAncient && Faction)
             return RegimentPaintedShieldStyle(*Style, Faction->Id, Unit.id.value);
         return Style;
+    }
+
+    TOptional<ERegimentAncientShield> EquippedShield(int32 Side, ERegimentHistoricalFigure Dress,
+        bool bMounted, const battle::UnitState& Unit, ECommandFigure Command) const
+    {
+        return Command == ECommandFigure::None || WearsOfficerShield(Command, Unit)
+            ? ShieldStyle(Side, Dress, bMounted, Unit) : TOptional<ERegimentAncientShield>{};
     }
 
     double PikeLength(int32 Side, bool bMounted, ERegimentHistoricalFigure Dress, const battle::UnitState& Unit) const
@@ -4466,7 +4483,9 @@ struct FRegimentBattleSession
             const bool bParried = Event.kind == battle::EventKind::Parried;
             const bool bShoved = Event.kind == battle::EventKind::PersonalCombat &&
                 Event.personal_result == battle::PersonalCombatResult::Shove;
-            if (bParried || bShoved || (Event.kind == battle::EventKind::Hit && Event.amount > 0.f) ||
+            const bool bStaggered = Event.kind == battle::EventKind::PersonalCombat &&
+                Event.personal_result == battle::PersonalCombatResult::Stagger;
+            if (bParried || bShoved || bStaggered || (Event.kind == battle::EventKind::Hit && Event.amount > 0.f) ||
                 Event.kind == battle::EventKind::Died)
             {
                 auto* View = Units.Find(Event.target.value);
@@ -4492,7 +4511,10 @@ struct FRegimentBattleSession
                 if (Event.kind == battle::EventKind::Died)
                 {
                     if (View)
+                    {
                         View->DragonHit.Reset();
+                        View->Hit.Reset();
+                    }
                     const FDeathVisual Death{Event.tick, Axis, GroundLocation, GroundNormal, bElevated};
                     ArchiveFallen(*Target, Death, bTrainingInfantry);
                     if (View)
@@ -4500,8 +4522,11 @@ struct FRegimentBattleSession
                 }
                 else if (View)
                 {
-                    View->Hit = FHitVisual{ Event.tick, Axis };
-                    if (!bParried && !bShoved && Target->alive)
+                    if (bStaggered)
+                        View->Hit = FHitVisual{Event.tick, Axis, uint8(FMath::Clamp(Event.amount, 1.f, 8.f))};
+                    else if (!View->Hit || !View->Hit->StaggerTicks || Event.tick >= View->Hit->Tick + View->Hit->StaggerTicks)
+                        View->Hit = FHitVisual{Event.tick, Axis};
+                    if (!bParried && !bShoved && !bStaggered && Target->alive)
                         if (const auto Creature = FantasyCreature(*Target);
                             Creature && *Creature != ERegimentFantasyCreature::OrcSiegeLizard)
                         {
@@ -4515,7 +4540,7 @@ struct FRegimentBattleSession
                 }
                 if (!View)
                     continue;
-                if (!bParried && !bShoved && MeleeSmoke && Source && !Source->archer)
+                if (!bParried && !bShoved && !bStaggered && MeleeSmoke && Source && !Source->archer)
                 {
                     if (Event.kind == battle::EventKind::Died)
                     {
@@ -8207,9 +8232,9 @@ bool ARegimentBattleField::StartBattle()
                         Session->RiggedWeapons.Add(Dress).Create(*this, Weapon, BaseMaterial);
                 }
             }
-            if (Command == ECommandFigure::None && !Unit.archer)
+            if (!Unit.archer)
             {
-                const auto Shield = Session->ShieldStyle(Side, Dress, bMounted, Unit);
+                const auto Shield = Session->EquippedShield(Side, Dress, bMounted, Unit, Command);
                 if (Shield && !Session->AncientShields.Contains(*Shield))
                     Session->AncientShields.Add(*Shield).Create(*this, BuildRegimentAncientShield(*Shield), BaseMaterial);
             }
@@ -11639,6 +11664,7 @@ void ARegimentBattleField::SuspendPersonalOfficerInput()
 {
     Session->PersonalInput.Suspend();
     Session->ParryFocus.Clear();
+    Session->ParryContact.Clear();
     Session->OfficerImpactAt = -1.;
     Session->OfficerGuardContactAt = -1.;
     Session->OfficerGesture.Reset();
@@ -11680,7 +11706,12 @@ void ARegimentBattleField::QueuePersonalOfficerActions(bool bDirect)
     if (!bDirect)
         SuspendPersonalOfficerInput();
     const auto Aim = Session->PersonalInput.NeedsGunAim() ? ReadOfficerGunAim() : battle::ManualFieldGunAim{};
-    for (const auto& Intent : Session->PersonalInput.TakeStep(World.controlled, GunOwnsPrimary(Aim)))
+    const auto Status = Session->PersonalInput.HasGuardInput()
+        ? battle::InspectPersonalCombat(World, World.controlled) : battle::PersonalCombatStatus{};
+    const auto AimYaw = OfficerCamera.IsValid()
+        ? std::optional<float>(float(FMath::DegreesToRadians(OfficerCameraYaw))) : std::nullopt;
+    for (const auto& Intent : Session->PersonalInput.TakeStep(World.controlled, GunOwnsPrimary(Aim),
+        World.tick, Status, AimYaw))
     {
         if (!Intent.bGun)
             Session->QueueCommand(Intent.Command);
@@ -12403,6 +12434,7 @@ void ARegimentBattleField::RestoreOfficerCamera()
     if (Session)
     {
         Session->OfficerViewOffhandAxe.Reset();
+        Session->OfficerViewShield.Reset();
         Session->OfficerSwing.Reset();
         Session->TrackOfficerMotion({});
     }
@@ -12412,9 +12444,106 @@ void ARegimentBattleField::RestoreOfficerCamera()
     SetOfficerMouseCapture(false);
 }
 
+void ARegimentBattleField::UpdateOfficerViewShield(ACameraActor& Camera, const battle::UnitState& Officer,
+    const FVector& Deflection)
+{
+    auto* Shield = Session->OfficerViewShield.Get();
+    const int32 Index = int32(&Officer - Session->Simulation.units.data());
+    const int32 Team = battle::UnitTeam(Session->Simulation, Officer) ? 1 : 0;
+    const auto Style = OfficerHudState.PersonalCombat.bEligible && Session->HistoricalFigures.IsValidIndex(Index)
+        ? Session->EquippedShield(Team, Session->HistoricalFigures[Index], false, Officer, Session->CommandFigure(Officer.id))
+        : TOptional<ERegimentAncientShield>{};
+    const auto* Painted = Style ? Session->AncientShields.Find(*Style) : nullptr;
+    if (!Painted || !Painted->Mesh)
+    {
+        if (Shield)
+            Shield->SetVisibility(false);
+        return;
+    }
+    if (!Shield)
+    {
+        Shield = NewFigureProp(Camera, *Camera.GetCameraComponent(), *Painted->Mesh, nullptr);
+        Shield->SetCastShadow(false);
+        Session->OfficerViewShield = Shield;
+    }
+    if (Shield->GetStaticMesh() != Painted->Mesh.Get())
+    {
+        Shield->SetStaticMesh(Painted->Mesh.Get());
+        Shield->EmptyOverrideMaterials();
+    }
+    if (Painted->PaintSlot != INDEX_NONE)
+    {
+        auto* Paint = Session->ShieldPaint[Team] ? Session->ShieldPaint[Team].Get() : FactionMaterials[Team].Get();
+        if (Shield->GetMaterial(Painted->PaintSlot) != Paint)
+            Shield->SetMaterial(Painted->PaintSlot, Paint);
+    }
+    const auto Bounds = Painted->Mesh->GetBounds();
+    Shield->SetRelativeTransform(RegimentOfficerView::ShieldPose(OfficerGuardAlpha, Deflection,
+        Bounds.Origin, Bounds.BoxExtent.Z * 2.));
+    Shield->SetVisibility(true);
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerShieldViewTest, "RegimentBattle.Presentation.PersonalCombat.ShieldView",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentOfficerShieldViewTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Shield fixture world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    auto* Camera = World->SpawnActor<ACameraActor>();
+    if (!TestNotNull(TEXT("Battlefield"), Field) || !TestNotNull(TEXT("Officer camera"), Camera))
+        return false;
+    battle::World Simulation;
+    Simulation.controlled = {1};
+    auto& Officer = Simulation.units.emplace_back();
+    Officer.id = {1};
+    Officer.alive = true;
+    Officer.control = battle::ControlMode::PlayerControlled;
+    Simulation.officers.push_back({{1}, {1}, 2, .8f, .8f, .8f, 18.f});
+    Field->Session.Reset(new FRegimentBattleSession(std::move(Simulation), false, {}, battle::MarchTerrain::OpenField));
+    auto& Session = *Field->Session;
+    const auto& Unit = Session.Simulation.units.front();
+    TestTrue(TEXT("The shield fixture uses a real command officer"), Session.CommandFigure(Unit.id) == ECommandFigure::Officer);
+    Field->OfficerHudState.PersonalCombat.bEligible = battle::InspectPersonalCombat(Session.Simulation, Unit.id).eligible;
+    const auto Dress = RegimentHistoricalOfficerStyle(TEXT("rome"), Unit, TEXT("ancient"), true);
+    Session.HistoricalFigures.Add(Dress);
+    const auto Style = Session.EquippedShield(0, Dress, false, Unit, Session.CommandFigure(Unit.id));
+    if (!TestTrue(TEXT("The Roman officer wears the historical scutum"), Style == ERegimentAncientShield::Scutum))
+        return false;
+    auto& Gear = Session.AncientShields.Add(*Style);
+    Gear.Create(*Field, BuildRegimentAncientShield(*Style), nullptr);
+    Field->OfficerGuardAlpha = 1.;
+    Field->UpdateOfficerViewShield(*Camera, Unit, FVector::ZeroVector);
+    auto* Shield = Session.OfficerViewShield.Get();
+    if (!TestNotNull(TEXT("The first-person view mounts the actual shield"), Shield))
+        return false;
+    TestTrue(TEXT("The camera shield uses the same mesh as the officer's kit"),
+        Shield->IsVisible() && Shield->GetStaticMesh() == Gear.Mesh.Get());
+    const FVector Origin = Gear.Mesh->GetBounds().Origin;
+    const auto Rest = Shield->GetRelativeTransform();
+    Field->UpdateOfficerViewShield(*Camera, Unit, FVector(-.8, .6, 0.));
+    const auto Deflected = Shield->GetRelativeTransform();
+    TestTrue(TEXT("First-person impact moves the shield back and to the side"),
+        Deflected.TransformPosition(Origin).X < Rest.TransformPosition(Origin).X - 5. &&
+        Deflected.TransformPosition(Origin).Y > Rest.TransformPosition(Origin).Y + 4.);
+    Session.HistoricalFigures[0] = RegimentHistoricalOfficerStyle(TEXT("france"), Unit, TEXT("napoleonic"), true);
+    Field->UpdateOfficerViewShield(*Camera, Unit, FVector::ZeroVector);
+    TestFalse(TEXT("A Napoleonic officer does not inherit the Roman shield"), Shield->IsVisible());
+    return !HasAnyErrors();
+}
+#endif
+
 void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double Swing)
 {
     const auto* Officer = battle::FindUnit(Session->Simulation, Session->Simulation.controlled);
+    const FVector Deflection = Officer ? FRotator(0., OfficerCameraYaw, 0.).UnrotateVector(
+        Session->ParryContact.Deflection(Officer->id, FPlatformTime::Seconds())) : FVector::ZeroVector;
+    if (Officer)
+        UpdateOfficerViewShield(Camera, *Officer, Deflection);
     const bool bDagger = Officer && Officer->dagger_drawn;
     const FAncientMeshBatch* Authored = nullptr;
     bool bStaff = false;
@@ -12497,11 +12626,13 @@ void ARegimentBattleField::UpdateOfficerViewBlade(ACameraActor& Camera, double S
     const int32 Index = int32(Variant);
     const FVector Attack = (bDagger ? DaggerDirections : BladeDirections)[Index];
     const FVector Travel = (bDagger ? DaggerTravel : BladeTravel)[Index];
-    const FVector Direction = FMath::Lerp(FMath::Lerp(Rest, Attack, Swing), Guard, OfficerGuardAlpha).GetSafeNormal();
+    const FVector Direction = (FMath::Lerp(FMath::Lerp(Rest, Attack, Swing), Guard, OfficerGuardAlpha) +
+        Deflection * .35).GetSafeNormal();
     const FQuat Rotation = FQuat::FindBetweenNormals(MeshAxis, Direction);
     const double Scale = (bStaff && bAuthored ? 74.0 : bDagger ? 27.0 : 56.0) /
         FMath::Max(1.0, 2.0 * Bounds.BoxExtent[Longest]);
-    const FVector Center = FMath::Lerp(FVector(56, 33, -29) + Travel * Swing, FVector(54, 8, -14), OfficerGuardAlpha);
+    const FVector Center = FMath::Lerp(FVector(56, 33, -29) + Travel * Swing, FVector(54, 8, -14), OfficerGuardAlpha) +
+        Deflection * 8.;
     Blade->SetRelativeTransform(FTransform(Rotation, Center - Rotation.RotateVector(Bounds.Origin * Scale), FVector(Scale)));
     Blade->SetVisibility(true);
 }
@@ -12525,8 +12656,10 @@ bool ARegimentBattleField::UpdateOfficerCombatEvents()
     bool bFocusStarted = false;
     const auto Kick = [this, bDirect, Now](double Strength)
     {
-        if (bDirect)
+        if (bDirect && Strength > 0.)
         {
+            if (Session->OfficerImpactAt == Now)
+                Strength = FMath::Max(Strength, Session->OfficerImpactStrength);
             Session->OfficerImpactAt = Now;
             Session->OfficerImpactStrength = Strength;
         }
@@ -12561,8 +12694,9 @@ bool ARegimentBattleField::UpdateOfficerCombatEvents()
             {
                 Cue = bOwnAttack ? (Event.amount > 0.f ? ECue::Hit : ECue::Armour) : ECue::Wounded;
                 Impact = bOwnAttack ? Event.target : battle::UnitId{};
-                if (Event.amount > 0.f && battle::IsPersonalStrike(Event.personal_result))
-                    Kick(bIncoming ? 1.0 : Event.personal_result == Result::HeavyStrike ? .88 : .43);
+                const bool bPersonalWound = bIncoming &&
+                    (OfficerHudState.PersonalCombat.bEligible || battle::IsPersonalStrike(Event.personal_result));
+                Kick(RegimentOfficerView::HitKick(Event, bOwnAttack, bPersonalWound));
             }
             break;
         case battle::EventKind::Parried:
@@ -12576,6 +12710,14 @@ bool ARegimentBattleField::UpdateOfficerCombatEvents()
                     if (bDirect)
                     {
                         Session->OfficerGuardContactAt = Now;
+                        if (const auto* Defender = battle::FindUnit(World, Event.source))
+                        {
+                            const auto* Attacker = battle::FindUnit(World, Event.target);
+                            const auto Delta = Attacker ? Defender->pose.position - Attacker->pose.position : battle::Vec3{};
+                            const FVector Away(Delta.x, Delta.y, 0.);
+                            const FVector Back = -FRotator(0., FMath::RadiansToDegrees(double(Defender->pose.yaw)), 0.).Vector();
+                            Session->ParryContact.Observe(Event, Defender->id, Away.IsNearlyZero() ? Back : Away, Now);
+                        }
                         bFocusStarted |= Session->ParryFocus.Observe(Event, World.controlled,
                             GetNetMode() == NM_Standalone, Now);
                     }
@@ -12920,6 +13062,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Hud.bDodgeReady = Personal.can_dodge;
         Hud.bShoveReady = Personal.can_shove;
         Hud.bCryReady = Personal.can_cry;
+        Hud.bPerfectGuard = OfficerHudState.bParryActive && World.tick < Personal.perfect_parry_until;
+        Hud.bGuardRepress = Session->PersonalInput.NeedsGuardRepress(World.tick, Personal);
         Hud.Charge = Personal.charging ? FMath::Min(1.f, float(World.tick - Personal.charge_started_tick) /
             float(battle::PersonalChargeThresholdTicks)) : 0.f;
         Hud.StrikeWait = Remaining(Personal.strike_ready_tick);
@@ -12929,8 +13073,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         Hud.CryWait = Remaining(Personal.cry_ready_tick);
         Hud.CryActive = Remaining(Personal.cry_until);
         Hud.Counter = Personal.counter_target ? Remaining(Personal.counter_until) : 0.f;
-        OfficerHudState.bAttackReady = Personal.can_attack;
-        OfficerHudState.bParryReady = Personal.can_parry;
+        OfficerHudState.bAttackReady = Personal.can_attack && !OfficerHudState.bParryActive;
+        OfficerHudState.bParryReady = Personal.can_parry && !OfficerHudState.bParryActive && !Hud.bGuardRepress;
     }
     OfficerHudState.Pace = Session->Pace == battle::MovementPace::Walk ? LOCTEXT("PaceWalk", "Шаг")
         : Session->Pace == battle::MovementPace::March ? LOCTEXT("PaceMarch", "Марш") : LOCTEXT("PaceRun", "Бег");
@@ -13446,6 +13590,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 Blade->SetVisibility(false);
             if (auto* Axe = Session->OfficerViewOffhandAxe.Get())
                 Axe->SetVisibility(false);
+            if (auto* Shield = Session->OfficerViewShield.Get())
+                Shield->SetVisibility(false);
             OfficerHudState.AimPoint.Reset();
             OfficerAimSeconds = 0.f;
             UpdateArtilleryAim(DeltaSeconds, *Camera);
@@ -13522,6 +13668,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                     Blade->SetVisibility(false);
                 if (auto* Axe = Session->OfficerViewOffhandAxe.Get())
                     Axe->SetVisibility(false);
+                if (auto* Shield = Session->OfficerViewShield.Get())
+                    Shield->SetVisibility(false);
             }
             return;
         }
@@ -13529,6 +13677,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             Blade->SetVisibility(false);
         if (auto* Axe = Session->OfficerViewOffhandAxe.Get())
             Axe->SetVisibility(false);
+        if (auto* Shield = Session->OfficerViewShield.Get())
+            Shield->SetVisibility(false);
         const FVector Pivot = Footing + (bDragon ? FVector(0, 0, 370.0)
                                                 : FVector(0, 0, bMounted ? 207.0 : 143.0));
         const double Follow = bSnapCamera ? 1.0 : 1.0 - FMath::Exp(-18.0 * DeltaSeconds);
@@ -14995,11 +15145,11 @@ bool ARegimentBattleField::PresentFrame()
             }
         };
         const bool bMusket = CommandFigure == ECommandFigure::None && RegimentShowsBayonetMusket(Unit, EraFaction);
-        const auto ShieldStyle = Session->ShieldStyle(Side, Dress, bMounted, Unit);
+        const auto ShieldStyle = Session->EquippedShield(Side, Dress, bMounted, Unit, CommandFigure);
         const bool bFallbackShield = !bMounted &&
             (Dress == ERegimentHistoricalFigure::None || Visual == ERegimentEraVisual::Sengoku);
-        const bool bUsesShield = !bBareHands && (ShieldStyle.IsSet() || bFallbackShield) && !Unit.archer && !bMusket && !bMountedArchery &&
-            CommandFigure == ECommandFigure::None;
+        const bool bUsesShield = !bBareHands && !Unit.archer && !bMusket && !bMountedArchery &&
+            (ShieldStyle.IsSet() || (CommandFigure == ECommandFigure::None && bFallbackShield));
         auto* PaintedShield = bUsesShield && ShieldStyle ? Session->AncientShields.Find(*ShieldStyle) : nullptr;
         const FVector ShieldAt = bMounted ? FVector(17, -30, 106 + RiderHeight)
             : ShieldStyle == ERegimentAncientShield::ElvenLeaf ? FVector(29, -29, 100) : FVector(26, -24, 104);
@@ -15609,9 +15759,18 @@ bool ARegimentBattleField::PresentFrame()
                 View.Facing = AdvanceVisualFacing(View.PreviousVisualFacing, DesiredFacing, FrameSeconds, TurnRate);
             }
             const double Recoil = View.HitWeight(Simulation.tick);
-            const double Stagger = Unit.personal_combat.stagger_until > Simulation.tick
-                ? .82 * FMath::Clamp(double(Unit.personal_combat.stagger_until - Simulation.tick) / 5., 0., 1.) : 0.;
-            const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running ? FMath::Max(Recoil, Stagger) : 0.;
+            const double HitWeight = Simulation.outcome == battle::BattleOutcome::Running ? Recoil : 0.;
+            const FVector GuardRecoil = bControlled ? FRotator(0., View.Facing, 0.).UnrotateVector(
+                Session->ParryContact.Deflection(Unit.id, FPlatformTime::Seconds())) : FVector::ZeroVector;
+            FVector StaggerRecoil = FVector::ZeroVector;
+            if (View.Hit && View.Hit->StaggerTicks && Simulation.tick < View.Hit->Tick + View.Hit->StaggerTicks &&
+                Simulation.outcome == battle::BattleOutcome::Running)
+            {
+                const double Age = double(Simulation.tick - View.Hit->Tick);
+                const double Weight = 1. - FMath::SmoothStep(0., double(View.Hit->StaggerTicks), Age);
+                const FVector Direction = FVector::CrossProduct(View.Hit->LeanAxis, FVector::UpVector);
+                StaggerRecoil = FRotator(0., View.Facing, 0.).UnrotateVector(Direction) * Weight;
+            }
             const auto& Gesture = Session->OfficerGesture;
             const double GestureAge = bControlled && Gesture ? double(Simulation.tick - Gesture->Key) : 8.;
             const double GestureWeight = 1. - FMath::SmoothStep(0., 6., GestureAge);
@@ -15622,7 +15781,7 @@ bool ARegimentBattleField::PresentFrame()
             const bool bCastGesture = Preparing || Finishing;
             const bool bPoseIsMoving = bCastGesture || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
                 Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease || bShowMountedGun || bAirborne || bParrying ||
-                (bMounted && HitWeight > 0.0);
+                (bMounted && HitWeight > 0.0) || !GuardRecoil.IsNearlyZero() || !StaggerRecoil.IsNearlyZero();
             const bool bAnimateIdle = bStanding && !bPoseIsMoving && HitWeight == 0. && !bRecentAttack;
             const double IdleWeight = RegimentFantasyMageFigure(Dress) ? 1.0 : bClub ? .85 : .46;
             const uint64 IdleTick = Simulation.units.size() > 1000 && !Motion
@@ -15683,6 +15842,8 @@ bool ARegimentBattleField::PresentFrame()
                 const bool bBowPose = bBow && !bHeldLoose && !bSengokuGun && !bGunSwing && !bKneelingCarry && !bElvenHorn;
                 FRegimentFigureMotion Pose{ View.StridePhase, Gait, AttackPhase, bBowPose,
                     bMounted, bThrust, bAirborne, bParrying, Windup };
+                Pose.GuardRecoil = GuardRecoil;
+                Pose.StaggerRecoil = StaggerRecoil;
                 Pose.bElfTimeSorceress = Dress == ERegimentHistoricalFigure::ElfSorceress;
                 Pose.bGreatsword = Dress == ERegimentHistoricalFigure::BerserkerGreatsword && !bDagger;
                 Pose.bDualAxes = bDualAxes && !bDagger;

@@ -27,7 +27,7 @@ struct FRegimentMissionRuntime;
 struct FRegimentBattleNotice;
 struct FRegimentBattleCrisisCard;
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
-namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; }
+namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; struct UnitState; }
 
 struct FRegimentVoiceOrderRow
 {
@@ -260,6 +260,8 @@ struct FRegimentPersonalCombatHudState
     bool bDodgeReady = false;
     bool bShoveReady = false;
     bool bCryReady = false;
+    bool bPerfectGuard = false;
+    bool bGuardRepress = false;
     float Charge = 0.f;
     float StrikeWait = 0.f;
     float ParryWait = 0.f;
@@ -589,6 +591,7 @@ private:
     friend class FRegimentFireWallLifecycleTest;
     friend class FRegimentFieldCardPresentationTest;
     friend class FRegimentVoiceOrdersInputContextTest;
+    friend class FRegimentOfficerShieldViewTest;
     friend struct FRegimentCrisisAutomationFixture;
 #endif
     void AttachHud();
@@ -621,6 +624,7 @@ private:
     bool IsGeneralOrderOverview() const;
     bool IsOfficerTacticalOverview() const;
     void UpdateOfficerViewBlade(ACameraActor& Camera, double Swing);
+    void UpdateOfficerViewShield(ACameraActor& Camera, const battle::UnitState& Officer, const FVector& Deflection);
     bool UpdateOfficerCombatEvents();
     void UpdateManeuverInput(APlayerController& Controller);
     void RefreshRegimentCards();

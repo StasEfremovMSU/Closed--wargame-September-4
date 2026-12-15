@@ -3469,15 +3469,21 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
                             return CombatWait(Combat.bEligible ? LOCTEXT("PersonalHoldAttackHint", "Удерживайте для замаха")
                                 : LOCTEXT("PersonalAttackHint", "Личный удар"), Combat.StrikeWait);
                         }
-                        return State.bParryActive ? LOCTEXT("PersonalGuardActive", "В защите")
-                            : CombatWait(LOCTEXT("PersonalGuardHint", "Парирование"), Combat.ParryWait);
+                        if (Combat.bPerfectGuard)
+                            return LOCTEXT("PersonalGuardPerfectWindow", "Окно точного парирования");
+                        if (State.bParryActive)
+                            return LOCTEXT("PersonalGuardActive", "В защите");
+                        if (Combat.bGuardRepress)
+                            return CombatWait(LOCTEXT("PersonalGuardRepress", "Отпустите и нажмите снова"), Combat.ParryWait);
+                        return CombatWait(Combat.bEligible ? LOCTEXT("PersonalGuardHoldHint", "Удерживайте для защиты")
+                            : LOCTEXT("PersonalGuardHint", "Парирование"), Combat.ParryWait);
                     })
                     .ColorAndOpacity_Lambda([Field, Item]() -> FSlateColor
                     {
                         const auto& State = OfficerState(Field);
-                        if (Item == Action::Parry && State.bParryActive)
-                            return Blue;
                         const auto& Combat = State.PersonalCombat;
+                        if (Item == Action::Parry && State.bParryActive)
+                            return Combat.bPerfectGuard ? Brass : Blue;
                         if (Item == Action::Attack && (Combat.bHeavyReady ||
                             (Combat.Counter > 0.f && (State.bAttackReady || Combat.bCharging))))
                             return Brass;

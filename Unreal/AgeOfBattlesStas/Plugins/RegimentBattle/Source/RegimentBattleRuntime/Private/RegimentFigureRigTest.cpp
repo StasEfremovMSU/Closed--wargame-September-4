@@ -13,6 +13,52 @@
 #include "RegimentFigureRig.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentFigureMeleeReactionTest, "RegimentBattle.Graphics.PersonalCombatReactions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentFigureMeleeReactionTest::RunTest(const FString&)
+{
+    using A = ERegimentFigureAnchor;
+    const auto* Mesh = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Captain.Mercenary_Captain"));
+    if (!TestNotNull(TEXT("The captain's skeleton loads"), Mesh))
+        return false;
+    const FRegimentFigureRig Rig(Mesh->GetRefSkeleton());
+    if (!TestTrue(TEXT("The captain has a working rig"), Rig.IsValid()))
+        return false;
+    TArray<FTransform> Local;
+    FRegimentFigureAnchors Guard, Deflected, DeflectedOtherSide, Standing, Settling, Staggered;
+    FRegimentFigureMotion Motion;
+    Motion.bParrying = true;
+    Rig.Evaluate(Motion, Local, &Guard);
+    Motion.GuardRecoil = FVector(-.8, .6, 0.);
+    Rig.Evaluate(Motion, Local, &Deflected);
+    Motion.GuardRecoil.Y = -.6;
+    Rig.Evaluate(Motion, Local, &DeflectedOtherSide);
+    TestFalse(TEXT("A contact deflects the raised left arm"),
+        Guard.At(A::LeftHand).Equals(Deflected.At(A::LeftHand), .01));
+    TestFalse(TEXT("The attached shield follows the direction of contact"),
+        Rig.LeftShieldDelta(Deflected).Equals(Rig.LeftShieldDelta(DeflectedOtherSide), .01));
+    Motion = {};
+    Rig.Evaluate(Motion, Local, &Standing);
+    Motion.GuardRecoil = FVector(-.03, .02, 0.);
+    Rig.Evaluate(Motion, Local, &Settling);
+    const FVector StandingHand = Standing.At(A::LeftHand).GetLocation();
+    TestTrue(TEXT("A fading deflection brings the arm back toward rest before the envelope ends"),
+        FVector::Dist(StandingHand, Settling.At(A::LeftHand).GetLocation()) <
+            .25 * FVector::Dist(StandingHand, Deflected.At(A::LeftHand).GetLocation()));
+    Motion = {};
+    Motion.StaggerRecoil = FVector(-.8, .6, 0.);
+    Rig.Evaluate(Motion, Local, &Staggered);
+    TestFalse(TEXT("A stagger throws the torso off balance"),
+        Standing.At(A::Torso).Equals(Staggered.At(A::Torso), .01));
+    TestFalse(TEXT("The stagger moves the weapon arm as well as the torso"),
+        Standing.At(A::RightHand).Equals(Staggered.At(A::RightHand), .01));
+    for (const A Foot : {A::LeftFoot, A::RightFoot})
+        TestTrue(TEXT("A grounded stagger leaves both feet planted"), Standing.At(Foot).Equals(Staggered.At(Foot), .001));
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentStandingFigureTest, "RegimentBattle.Graphics.StandingFigureMotion",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
