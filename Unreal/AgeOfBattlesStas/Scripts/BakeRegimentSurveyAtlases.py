@@ -56,6 +56,7 @@ SURVEYS = {
     "Narva": (SNOW, 2, -14, (-2, 0, 4)),
     "Lesnaya": (WOODLAND, 0, 0, (4, -6, 1)),
     "Austerlitz": (SNOW, 0, 0, (-20, -17, -20)),
+    "Borodino": (MEADOW, 0, 0, (0, 0, 0)),
     "Thermopylae": (COAST, 0, 3, (0, -1, 4)),
     "Issus": (COAST, 4, 21, (3, -2, -1)),
     "Alesia": (MEADOW, 7, -27, (-5, 3, 2)),
@@ -387,20 +388,6 @@ def ground_brush(path, seed, size):
     return np.clip(np.asarray(painted, dtype=np.float32) - np.asarray(mid, dtype=np.float32), -38., 38.)
 
 
-def bake_borodino(art):
-    # Its dedicated material already paints the mapped fields, tracks and banks.
-    # Keep the original painted composition and introduce new sub-metre stubble and soil detail.
-    grid = SurveyGrid(ATLAS_SIZE)
-    rng = np.random.default_rng(int.from_bytes(blake2b(b"Borodino", digest_size=8).digest(), "little"))
-    with Image.open(art) as source:
-        color = np.asarray(source.convert("RGB").resize(grid.size, Image.Resampling.LANCZOS), dtype=np.float32)
-    coarse = grid.noise(rng, 176, 95)
-    stubble = grid.noise(rng, 1460, 780)
-    grit = grid.noise(rng, 2260, 1150)
-    details = stubble * (2.1 + .9 * coarse) + .80 * grit
-    return Image.fromarray(np.clip(np.rint(color + details[..., None]), 0, 255).astype(np.uint8))
-
-
 LATE_MEDIEVAL = {"Crecy", "Grunwald", "Agincourt", "Patay", "Castillon", "Bosworth"}
 
 
@@ -643,6 +630,102 @@ def northern_ground(name, grid, layout, relief, broad, medium, grain, powder, rn
     return color
 
 
+NAPOLEONIC_GROUND = {"Austerlitz", "Borodino", "Waterloo", "Wachau", "Marengo"}
+
+
+def napoleonic_ground(name, grid, layout, elevation, contour, broad, medium, grain, powder, rng, brush):
+    """Grade the surveyed relief and soften field boundaries around the scene geometry."""
+    x, y = grid.x, grid.y
+    width, height = layout["field_m"]
+    zones = layout["zones"]
+    wash = .68 * broad + .39 * medium + .16 * grain
+    sward = .60 * medium + .48 * grain + .20 * powder
+    warp_x = .046 * medium + .025 * grain
+    warp_y = .047 * broad + .025 * grain
+    forest = woodland_mask(grid, zones.get("forest", ()), warp_x, warp_y, grain)
+    water = region_mask(grid, zones.get("water", ()), warp_x, warp_y, .115)
+    marsh = region_mask(grid, zones.get("marsh", ()), warp_x, warp_y, .075)
+    damp = np.maximum(water, marsh)
+    road = region_mask(grid, zones.get("road", ()), warp_x * .14, warp_y * .14, .035)
+    open_ground = 1. - np.maximum.reduce((forest, damp, road))
+
+    def pigment(low, high):
+        return lerp(np.asarray(low, np.float32), np.asarray(high, np.float32),
+                    smoothstep(-.75, .75, wash))
+
+    if name == "Austerlitz":
+        turf = pigment((95, 116, 88), (151, 155, 121))
+        frost = pigment((155, 174, 180), (206, 214, 219))
+        # Frost breaks up on the Pratzen shoulders and thins down into the Goldbach valley.
+        crest = smoothstep(.12, .81, contour + .23 * wash + .10 * medium)
+        silver = smoothstep(-.03, .81, wash + .23 * medium)
+        color = lerp(turf, frost, np.maximum(crest * (.71 + .16 * wash), .56 * silver) * (1. - .94 * damp))
+        color = lerp(color, pigment((69, 91, 73), (108, 127, 91)), damp * .83)
+    elif name == "Borodino":
+        meadow = pigment((105, 124, 72), (154, 153, 87))
+        # Keep the painted corner crops and the broad unploughed middle legible.
+        # Low-pass the source prior to grading so the old fine diagonal furrows recede.
+        with Image.open(brush) as source:
+            painting = source.convert("RGB").resize(grid.size, Image.Resampling.LANCZOS)
+        painting = painting.filter(ImageFilter.GaussianBlur(radius=grid.size[0] / 830.))
+        planted = np.asarray(painting, dtype=np.float32)
+        color = .42 * meadow + .58 * planted * np.asarray((.94, 1.02, 1.06), np.float32)
+        # Broad broken shoulders on the battery ridge and around the two detached works.
+        soil = smoothstep(.25, .79, contour + .23 * wash + .25 * sward)
+        works = woodland_mask(grid, ((-.19, -.58, .08, -.26), (-.18, -.26, .18, .24),
+                                      (-.22, .30, .05, .58)), warp_x, warp_y, grain)
+        color = lerp(color, pigment((128, 94, 65), (166, 124, 86)),
+                     np.maximum(.83 * soil, .75 * works))
+        color = lerp(color, pigment((72, 92, 63), (110, 125, 76)), damp * .73)
+    else:
+        parcels = zones["cultivated"]
+        if name == "Waterloo":
+            color = pigment((70, 97, 60), (140, 153, 84))
+            sodden = smoothstep(.04, .74, .73 * sward - .58 * wash - .16 * contour)
+            color = lerp(color, pigment((55, 75, 47), (94, 117, 67)), .63 * sodden)
+            # Merged grassy edges surround the existing farm clusters.
+            parcels = parcels + [(-.91, -.91, -.42, -.63), (.02, -.89, .225, -.53),
+                                 (.39, -.78, .93, -.34), (.40, .16, .93, .41),
+                                 (.41, .56, .93, .87), (-.99, .77, -.53, 1.)]
+            crops = ((146, 127, 76), (126, 128, 69), (122, 125, 73), (96, 123, 64))
+        elif name == "Wachau":
+            color = pigment((101, 116, 73), (153, 146, 90))
+            shoulder = smoothstep(.29, .79, contour + .21 * sward)
+            color = lerp(color, pigment((120, 115, 77), (161, 147, 101)), .56 * shoulder)
+            crops = ((160, 145, 95), (178, 153, 103), (153, 137, 87), (178, 153, 101))
+        else:
+            color = pigment((123, 130, 77), (175, 150, 87))
+            # The west plots stay green where the irrigation reaches them. The
+            # light intervening soil and east field form a warmer, drier plain.
+            irrigated = woodland_mask(grid, ((-.99, .07, -.46, .42), (-.99, .42, -.39, .87)),
+                                      warp_x, warp_y, grain)
+            color = lerp(color, pigment((82, 110, 63), (123, 143, 71)), .68 * irrigated)
+            crops = ((94, 127, 63), (123, 126, 66), (141, 130, 76), (155, 139, 86),
+                     (130, 126, 71), (174, 140, 84), (166, 139, 84))
+        for index, parcel in enumerate(parcels):
+            # Meter-scale clods and stubble vary within each field. Very low
+            # contrast vine rows are confined to two of Marengo's planted plots.
+            mask = region_mask(grid, [parcel], warp_x, warp_y, .055) * open_ground
+            crop = np.asarray(crops[index % len(crops)], np.float32) + (9. * wash + 5.5 * sward)[..., None]
+            if name == "Marengo" and index in (0, 2):
+                rows = np.sin((y + .13 * x) * 377. + .53 * medium)
+                crop += (2.1 * rows * smoothstep(-.48, .46, .74 * medium + .24 * grain))[..., None]
+            color = lerp(color, crop, mask * (.78 + .13 * sward))
+
+    wood = pigment((64, 86, 51), (106, 117, 73))
+    if name == "Borodino":
+        wood *= .96
+    color = lerp(color, wood, forest * (.88 + .10 * sward))
+
+    dy, dx = np.gradient(elevation, height / (elevation.shape[0] - 1), width / (elevation.shape[1] - 1))
+    light = np.asarray(Image.fromarray(-.74 * dx - .46 * dy).resize(grid.size, Image.Resampling.BILINEAR))
+    fine = grid.noise(rng, 1260, 710)
+    grit = grid.noise(rng, 2270, 1170)
+    color += (np.clip(26. * light, -9., 9.) + 7. * sward + 2.7 * powder +
+              (2.2 + 1.1 * grain) * fine + 1.4 * grit)[..., None]
+    return color
+
+
 def bake(name, recipe, layout, art=None, brush=None):
     grid = SurveyGrid(ATLAS_SIZE)
     palette, count, heading, offset = recipe
@@ -659,6 +742,9 @@ def bake(name, recipe, layout, art=None, brush=None):
         return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
     contour = np.asarray(Image.fromarray(elevation).resize(grid.size, Image.Resampling.BICUBIC))
     contour = contour / max(float(np.max(np.abs(elevation))), 1.)
+    if name in NAPOLEONIC_GROUND:
+        color = napoleonic_ground(name, grid, layout, elevation, contour, broad, medium, grain, powder, rng, brush)
+        return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
     if name in EARLY_MODERN_GROUND:
         color = early_modern_ground(name, grid, layout, contour, broad, medium, grain, powder, rng)
         return Image.fromarray(np.clip(np.rint(color), 0, 255).astype(np.uint8))
@@ -731,12 +817,9 @@ def bake(name, recipe, layout, art=None, brush=None):
     # Bake real extra detail at the atlas resolution. Keep snow/ice smoother, and
     # give rock and exposed soil finer variation than the forest carpet.
     fine = grid.noise(rng, 1460, 780)
-    if name == "Waterloo":
-        detail = 2.1 * fine
-    else:
-        grit = grid.noise(rng, 2260, 1150)
-        gain = 1.35 if palette == SNOW else 2.15
-        detail = (gain + .50 * powder + .8 * rock - .35 * forest) * fine + .75 * grit
+    grit = grid.noise(rng, 2260, 1150)
+    gain = 1.35 if palette == SNOW else 2.15
+    detail = (gain + .50 * powder + .8 * rock - .35 * forest) * fine + .75 * grit
     color += detail[..., None]
     if name in {"Hydaspes", "Hastings", "Kalka", "Dorylaeum", "Peipus"}:
         # The Borodino brush still carries fine diagonal furrows at the corners.
@@ -759,7 +842,7 @@ def bake(name, recipe, layout, art=None, brush=None):
 
 def main():
     project = Path(__file__).resolve().parent.parent
-    expected = SURVEYS.keys() | {"Borodino"}
+    expected = SURVEYS.keys()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--battle-cli", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=project / "SourceAssets/Terrain/SurveyMaps")
@@ -783,14 +866,10 @@ def main():
             fields.setdefault(preset["terrain"], preset["field"])
 
     args.out.mkdir(parents=True, exist_ok=True)
-    maps = args.only or [*SURVEYS, "Borodino"]
+    maps = args.only or list(SURVEYS)
     brush = project / "SourceAssets/Terrain/T_Survey_Borodino_Albedo.png"
     for name in maps:
         destination = args.out / f"T_Survey_{name}_Albedo.png"
-        if name == "Borodino":
-            bake_borodino(brush).save(destination, compress_level=5)
-            print(f"{name}: {ATLAS_SIZE[0]} x {ATLAS_SIZE[1]} px", flush=True)
-            continue
         field = fields.get(name, {"width_m": 680, "height_m": 450})
         result = subprocess.run([
             str(args.battle_cli.resolve()), "survey-layout", "--terrain", str(order.index(name)),
