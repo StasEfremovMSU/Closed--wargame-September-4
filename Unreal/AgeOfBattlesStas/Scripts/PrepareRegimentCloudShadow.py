@@ -8,24 +8,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import unreal
 
 from PrepareRegimentTerrainMaterials import ASSETS, EDITOR, TOOLS, connect, custom, expression, scalar
+from RegimentCloudDensity import prepare_texture
 
 
 DIRECTORY = "/Game/Battle/Materials/Terrain"
 NAME = "M_RegimentCloudShadow"
-CLOUD_MASK = "/Engine/EngineSky/T_Sky_Clouds_M"
 
 SHADE = """
-// Mirror interior UVs so the sky texture's opposite borders never meet.
-float2 P = float2(dot(World.xy, float2(0.978, 0.208)), dot(World.xy, float2(-0.208, 0.978)));
-float2 UV = P / 46000.0 - Seconds * float2(0.0074, 0.0034);
-float2 MirroredUV = abs(frac(UV * 0.5) * 2.0 - 1.0);
-float Body = Texture2DSampleLevel(CloudMask, CloudMaskSampler, lerp(0.03, 0.97, MirroredUV), 2.0).r;
-float Coverage = smoothstep(0.07, 0.42, Body);
+// A 1.4 km repeat gives broad patches at the sky's prevailing wind (3.1 m/s).
+float2 UV = World.xy / 140000.0 - Seconds * float2(.0021, .00073);
+float Body = Texture2DSampleLevel(CloudMask, CloudMaskSampler, UV, 2.0).r;
+float Coverage = smoothstep(.44, .62, Body);
 return 1.0 - saturate(Strength) * Coverage;
 """
 
 
 def prepare():
+    clouds = prepare_texture()
     path = f"{DIRECTORY}/{NAME}"
     output = unreal.MaterialProperty.MP_EMISSIVE_COLOR
     if ASSETS.does_asset_exist(path):
@@ -34,7 +33,14 @@ def prepare():
         if not isinstance(node, unreal.MaterialExpressionCustom):
             raise RuntimeError(f"Expected a cloud shade expression in {path}")
         inputs = list(node.get_editor_property("inputs"))
-        if not any(str(pin.get_editor_property("input_name")) == "Strength" for pin in inputs):
+        pin_names = [str(pin.get_editor_property("input_name")) for pin in inputs]
+        connections = list(EDITOR.get_inputs_for_material_expression(material, node))
+        mask = connections[pin_names.index("CloudMask")]
+        if not isinstance(mask, unreal.MaterialExpressionTextureObject):
+            raise RuntimeError(f"Expected a connected cloud texture in {path}")
+        mask.set_editor_property("texture", clouds)
+        mask.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_GRAYSCALE)
+        if "Strength" not in pin_names:
             strength_pin = unreal.CustomInput()
             strength_pin.set_editor_property("input_name", "Strength")
             node.set_editor_property("inputs", inputs + [strength_pin])
@@ -47,12 +53,8 @@ def prepare():
         if not material:
             raise RuntimeError(f"Could not create {path}")
         material.set_editor_property("material_domain", unreal.MaterialDomain.MD_LIGHT_FUNCTION)
-        clouds = unreal.load_asset(CLOUD_MASK)
-        if not clouds:
-            raise RuntimeError(f"Could not load {CLOUD_MASK}")
         mask = expression(material, unreal.MaterialExpressionTextureObject, -620, 100, texture=clouds,
-                          sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if clouds.srgb else
-                          unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+                          sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_GRAYSCALE)
         node = custom(material, SHADE, unreal.CustomMaterialOutputType.CMOT_FLOAT1, [
             ("World", expression(material, unreal.MaterialExpressionWorldPosition, -620, 0), "XYZ"),
             ("CloudMask", mask, ""),
@@ -61,7 +63,9 @@ def prepare():
         ])
         connect(node, output)
 
-    EDITOR.recompile_material(material)
+    errors = EDITOR.recompile_material(material)
+    if errors:
+        raise RuntimeError(f"Could not compile {path}: " + "\n".join(errors))
     if not ASSETS.save_loaded_asset(material):
         raise RuntimeError(f"Could not save {path}")
     unreal.log(f"Prepared battlefield cloud shadow material {path}")

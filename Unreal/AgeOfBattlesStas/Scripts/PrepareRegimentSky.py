@@ -1,4 +1,4 @@
-"""Generate the shared sky dome material using Unreal's built-in cloud mask."""
+"""Generate the shared sky dome material."""
 
 from pathlib import Path
 import sys
@@ -8,11 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import unreal
 
 from PrepareRegimentTerrainMaterials import ASSETS, EDITOR, TOOLS, connect, custom, expression, vector
+from RegimentCloudDensity import prepare_texture
 
 
 DIRECTORY = "/Game/Battle/Materials/Terrain"
 NAME = "M_RegimentSkyDome"
-CLOUD_MASK = "/Engine/EngineSky/T_Sky_Clouds_M"
 
 SKY_COLOR = """
 float3 Ray = normalize(-ViewDirection);
@@ -28,20 +28,19 @@ if (Ray.z > 0.0)
 {
     // Stereographic projection maps the upper hemisphere to a disk without an azimuth seam.
     float2 Disk = Ray.xy / (1.0 + Height);
-    // The mask tiles horizontally. Keep both samples inside its vertical edges.
-    float Phase = 0.18 * (CloudLayout.w - 0.5);
-    float2 Drift = Seconds * CloudWind.xy;
-    float2 UV = Disk * float2(0.62, 0.32) + float2(CloudLayout.z, 0.52 + Phase) - Drift;
-    float2 DetailUV = float2(Disk.x + Disk.y, Disk.y - Disk.x) * float2(0.94, 0.19)
-                      + float2(CloudLayout.z + 0.43, 0.52 - Phase) - Drift * .72;
-    UV.y = 1.0 - abs(frac(UV.y * .5) * 2.0 - 1.0);
-    DetailUV.y = 1.0 - abs(frac(DetailUV.y * .5) * 2.0 - 1.0);
+    float2 MovingDisk = Disk * .96 - Seconds * CloudWind.xy;
+    float2 UV = MovingDisk + CloudLayout.zw;
+    // Sample smaller billows at a rotated angle with the same apparent wind.
+    float2 DetailUV = float2(MovingDisk.x + MovingDisk.y, MovingDisk.y - MovingDisk.x) * 1.52
+                      + CloudLayout.zw + float2(.43, .27);
     float Body = Texture2DSample(CloudMask, CloudMaskSampler, UV).r;
     float Detail = Texture2DSample(CloudMask, CloudMaskSampler, DetailUV).r;
-    float Field = Body * 0.78 + Detail * 0.22;
-    float Amount = smoothstep(CloudLayout.x - 0.05, CloudLayout.x + 0.09, Field)
+    float Field = Body * .88 + Detail * .12;
+    // Remap the existing weather profiles to this mask's density range.
+    float Threshold = .385 + (CloudLayout.x - .26) * .37;
+    float Amount = smoothstep(Threshold - .05, Threshold + .09, Field)
                    * smoothstep(0.008, 0.07, Height) * CloudLayout.y;
-    float Edge = saturate(1.0 - (Field - CloudLayout.x) * 3.1);
+    float Edge = saturate(1.0 - (Field - Threshold) * 3.1);
     float3 Clouds = lerp(CloudShade, CloudLight, saturate(0.20 + Edge * 0.58 + Detail * 0.18));
     Clouds += SunGlow * (0.40 * Edge * pow(TowardSun, 12.0));
     Sky = lerp(Sky, Clouds, Amount);
@@ -52,6 +51,7 @@ return Sky;
 
 
 def prepare():
+    clouds = prepare_texture()
     path = f"{DIRECTORY}/{NAME}"
     if ASSETS.does_asset_exist(path):
         material = ASSETS.load_asset(path)
@@ -63,12 +63,8 @@ def prepare():
     material.set_editor_property("two_sided", True)
     material.set_editor_property("is_sky", True)
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    clouds = unreal.load_asset(CLOUD_MASK)
-    if not clouds:
-        raise RuntimeError(f"Could not load {CLOUD_MASK}")
     mask = expression(material, unreal.MaterialExpressionTextureObject, -620, 80, texture=clouds,
-                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if clouds.srgb else
-                      unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+                      sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_GRAYSCALE)
     layout = expression(material, unreal.MaterialExpressionVectorParameter, -620, 960,
                         parameter_name="CloudLayout", default_value=unreal.LinearColor(.46, .85, .4, .6))
     inputs = [
