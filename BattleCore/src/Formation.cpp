@@ -1758,6 +1758,14 @@ CommandRankApproach ApproachingRank(World &w) {
         const auto &lead = *FindUnit(w, r.units.front());
         if (lead.troop == UnitTroop::Mounted || lead.platform != BattlePlatform::None)
             continue;
+        const float side_speed = Dot(officer->desired_velocity, Right(r.pose.yaw)) * (lateral < 0.f ? -1.f : 1.f);
+        if (std::abs(lateral) > .5f * size.width_m && side_speed > .01f)
+            continue;
+        // Possessing someone already in an ordinary file is not a new approach.
+        // Preserve files that have already opened for a walking officer.
+        if (outside <= .36f && std::abs(lateral) <= .5f * size.width_m &&
+            r.slots == BuildFormationSlots(r.formation, r.pose, uint32_t(r.slots.size())))
+            continue;
         best = distance;
         nearest = {&r, depth < 0.f ? RegimentFollowPosition::RearRank : RegimentFollowPosition::FrontRank};
     }
