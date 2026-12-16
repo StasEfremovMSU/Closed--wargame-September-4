@@ -291,18 +291,23 @@ PathResult FindOfficerRallyRoute(const NavigationService &navigation, const Worl
     return FindFormationRoute(route, w, r, {destination, r.pose.yaw});
 }
 
-OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, RegimentId recipient) {
-    return InspectOfficerOrders(w, issuer, recipient, FlatNavigationService{});
-}
+namespace {
+constexpr auto AllOfficerActions = [] {
+    std::array<Action, OfficerOrderCount> actions{};
+    for (size_t i = 0; i < actions.size(); ++i)
+        actions[i] = Action(i + 1);
+    return actions;
+}();
 
-OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, RegimentId recipient,
-                                         const NavigationService &base_navigation) {
+OfficerOrdersStatus InspectOrders(const World &w, UnitId issuer, RegimentId recipient,
+                                 std::span<const Action> actions, const NavigationService *base_navigation) {
     OfficerOrdersStatus result;
+    result.actions.fill({Availability::Disabled, 0});
     result.signal = AssessLocalSignal(w, issuer, recipient);
     const auto *r = FindRegiment(w, recipient);
     const auto shared = SharedAvailability(w, r, issuer, result.signal.status);
-    for (size_t i = 0; i < result.actions.size(); ++i)
-        result.actions[i].status = shared;
+    for (const auto action : actions)
+        result.actions[Index(action)].status = shared;
     // Timing of another team's abilities is not available to the player.
     if (!r || result.signal.status == LocalSignalStatus::NoOfficer ||
         result.signal.status == LocalSignalStatus::EnemyRegiment)
@@ -314,15 +319,37 @@ OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, Regiment
         if (state.action == Action::Volley)
             result.volley_tick = state.started_tick + OfficerVolleyPreparationTicks;
     }
-    const BookTerrainNavigation book_navigation(w, base_navigation);
-    const NavigationService &navigation = book_navigation.Active() ? book_navigation : base_navigation;
-    for (size_t i = 0; i < result.actions.size(); ++i) {
+    const FlatNavigationService flat;
+    const NavigationService *navigation = base_navigation ? base_navigation : &flat;
+    std::optional<BookTerrainNavigation> book;
+    if (base_navigation && shared == Availability::Ready) {
+        book.emplace(w, *base_navigation);
+        if (book->Active())
+            navigation = &*book;
+    }
+    for (const auto action : actions) {
+        const auto i = Index(action);
         if (state.ready_ticks[i] > w.tick)
             result.actions[i].ready_tick = state.ready_ticks[i];
         if (shared == Availability::Ready)
-            result.actions[i].status = CheckAction(w, *r, issuer, Action(i + 1), navigation);
+            result.actions[i].status = CheckAction(w, *r, issuer, action, *navigation);
     }
     return result;
+}
+} // namespace
+
+OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, RegimentId recipient) {
+    return InspectOfficerOrders(w, issuer, recipient, FlatNavigationService{});
+}
+
+OfficerOrdersStatus InspectOfficerOrders(const World &w, UnitId issuer, RegimentId recipient,
+                                         const NavigationService &base_navigation) {
+    return InspectOrders(w, issuer, recipient, AllOfficerActions, &base_navigation);
+}
+
+OfficerOrdersStatus InspectFieldOfficerOrders(const World &w, UnitId issuer, RegimentId recipient) {
+    // These three actions use the same signal, timing and troop checks but do not consult navigation.
+    return InspectOrders(w, issuer, recipient, FieldOfficerActions, nullptr);
 }
 
 std::string_view OfficerOrderRejectionReason(OfficerOrderStatus status) {

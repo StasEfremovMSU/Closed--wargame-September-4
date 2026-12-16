@@ -23,5 +23,9 @@ struct OfficerOrdersStatus {
 OfficerOrdersStatus InspectOfficerOrders(const World &, UnitId officer, RegimentId recipient);
 OfficerOrdersStatus InspectOfficerOrders(const World &, UnitId officer, RegimentId recipient,
                                          const NavigationService &);
+inline constexpr std::array FieldOfficerActions{OfficerOrderAction::FollowMe, OfficerOrderAction::HoldFormation,
+                                               OfficerOrderAction::CloseRanks};
+// Only the three personal-view shortcuts are inspected. Other action slots are disabled.
+OfficerOrdersStatus InspectFieldOfficerOrders(const World &, UnitId officer, RegimentId recipient);
 std::string_view OfficerOrderRejectionReason(OfficerOrderStatus);
 }

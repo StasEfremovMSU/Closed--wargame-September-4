@@ -2640,6 +2640,7 @@ struct FRegimentBattleSession
         battle::UnitId Officer;
         battle::RegimentId Regiment;
         battle::Tick NextRefresh;
+        bool bFullSheet;
         battle::OfficerOrdersStatus View;
     };
     TOptional<FVoiceOrderReadiness> VoiceOrderReadiness;
@@ -10663,7 +10664,10 @@ void ARegimentBattleField::ToggleOfficerCommands()
         ShowOfficerNotice(FText::GetEmpty());
     }
     else
+    {
         OfficerInput.ToggleCommands(false);
+        UpdateVoiceOrderReadiness();
+    }
     ClearOfficerDirectInput();
     SetOfficerMouseCapture(CanDirectControlOfficer());
 }
@@ -10686,7 +10690,8 @@ FText ARegimentBattleField::VoiceOrderInputBlocker() const
 void ARegimentBattleField::UpdateVoiceOrderReadiness()
 {
     const auto& Rules = Session->Simulation.scenario.rules;
-    if (!OfficerCommandsOpen() && (!OfficerHudState.bActive || !Rules.local_player_signals ||
+    const bool bFullSheet = OfficerCommandsOpen();
+    if (!bFullSheet && (!OfficerHudState.bActive || !Rules.local_player_signals ||
         OfficerHudState.bMage || OfficerHudState.DragonTorsoLimit || !SelectedOfficerRegiment))
     {
         Session->VoiceOrderReadiness.Reset();
@@ -10698,15 +10703,16 @@ void ARegimentBattleField::UpdateVoiceOrderReadiness()
     const auto* Regiment = battle::FindRegiment(World, Recipient);
     const auto Active = Regiment && Regiment->officer_order.active_until > World.tick
         ? Regiment->officer_order.action : battle::OfficerOrderAction::None;
-    if (Cached && Cached->Officer == World.controlled && Cached->Regiment == Recipient &&
+    if (Cached && Cached->Officer == World.controlled && Cached->Regiment == Recipient && Cached->bFullSheet == bFullSheet &&
         Cached->NextRefresh > World.tick && Cached->View.active == Active)
         return;
-    auto View = battle::InspectOfficerOrders(World, World.controlled, Recipient, *Session->Navigation);
+    auto View = bFullSheet ? battle::InspectOfficerOrders(World, World.controlled, Recipient, *Session->Navigation)
+        : battle::InspectFieldOfficerOrders(World, World.controlled, Recipient);
     battle::Tick NextRefresh = World.tick + 4;
     for (const auto& Entry : View.actions)
         if (Entry.ready_tick > World.tick)
             NextRefresh = FMath::Min(NextRefresh, Entry.ready_tick);
-    Cached.Emplace(FRegimentBattleSession::FVoiceOrderReadiness{World.controlled, Recipient, NextRefresh, MoveTemp(View)});
+    Cached.Emplace(FRegimentBattleSession::FVoiceOrderReadiness{World.controlled, Recipient, NextRefresh, bFullSheet, MoveTemp(View)});
 }
 
 FRegimentVoiceOrderRow ARegimentBattleField::GetVoiceOrderRow(battle::OfficerOrderAction Action) const
@@ -12304,6 +12310,13 @@ bool FRegimentVoiceOrdersInputContextTest::RunTest(const FString&)
     TestTrue(TEXT("Field shortcuts use per-action readiness even while the command sheet is closed"),
         !Field->OfficerCommandsOpen() && Field->GetVoiceOrderRow(VoiceAction::FollowMe).bReady &&
         !Field->GetVoiceOrderRow(VoiceAction::HoldFormation).bReady && Field->GetVoiceOrderRow(VoiceAction::CloseRanks).bReady);
+    Field->ToggleOfficerCommands();
+    TestTrue(TEXT("Opening Tab refreshes the other orders before another simulation tick"),
+        Field->OfficerCommandsOpen() && Field->GetVoiceOrderRow(VoiceAction::Advance).bReady);
+    Field->ToggleOfficerCommands();
+    TestTrue(TEXT("Closing Tab restores the field-only action set on the same tick"),
+        !Field->OfficerCommandsOpen() && !Field->GetVoiceOrderRow(VoiceAction::Advance).bReady &&
+        Field->GetVoiceOrderRow(VoiceAction::CloseRanks).bReady);
     Rules.regiment_tactics = true;
     Session.VoiceOrderReadiness.Reset();
 

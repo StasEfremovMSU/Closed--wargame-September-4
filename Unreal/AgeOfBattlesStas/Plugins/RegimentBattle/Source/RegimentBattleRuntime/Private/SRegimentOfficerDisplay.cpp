@@ -415,8 +415,7 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
                                !State.bPlanning;
         int32 Row = 0;
         if (ShowVoice)
-            for (const auto Action : {battle::OfficerOrderAction::FollowMe, battle::OfficerOrderAction::HoldFormation,
-                                      battle::OfficerOrderAction::CloseRanks})
+            for (const auto Action : battle::FieldOfficerActions)
             {
                 if (!Battle->GetVoiceOrderRow(Action).bReady)
                     continue;
