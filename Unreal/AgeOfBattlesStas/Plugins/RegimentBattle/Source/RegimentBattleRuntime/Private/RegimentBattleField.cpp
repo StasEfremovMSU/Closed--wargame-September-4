@@ -2327,8 +2327,40 @@ struct FOfficerHotkeyPress
     int32 Digit = 0;
 };
 
+struct FDragonImpact
+{
+    battle::UnitId Source{};
+    battle::EventId Launch{};
+    battle::Tick Until{};
+    bool bHit = false;
+
+    void Observe(const battle::BattleEvent& Event)
+    {
+        if (!Event.cause || (Event.kind != battle::EventKind::Hit && Event.kind != battle::EventKind::Miss))
+            return;
+        // The cone resolves once per victim. Any damaging hit wins over misses from that launch.
+        if (Launch != Event.cause || Source != Event.source)
+        {
+            Source = Event.source;
+            Launch = Event.cause;
+            bHit = false;
+        }
+        bHit |= Event.kind == battle::EventKind::Hit && Event.amount > 0.f;
+        Until = Event.tick + 4 * FRegimentBattlePlayback::StepsPerSecond;
+    }
+
+    FText Status(battle::UnitId Dragon, battle::Tick Tick, const FText& Readiness) const
+    {
+        if (Source != Dragon || Tick >= Until)
+            return Readiness;
+        const auto Impact = bHit ? LOCTEXT("BreathImpact", "Дыхание попало в цель") : LOCTEXT("BreathMissed", "Промах");
+        return Readiness.IsEmpty() ? Impact : FText::Format(LOCTEXT("BreathAndRecovery", "{0}\n{1}"), Impact, Readiness);
+    }
+};
+
 struct FRegimentBattleSession
 {
+    FDragonImpact DragonImpact;
     RegimentBattleCrisis::Observer CrisisObserver;
     std::optional<RegimentBattleCrisis::Result> CrisisResult;
     TOptional<battle::Tick> LastCrisisTick;
@@ -4404,8 +4436,10 @@ struct FRegimentBattleSession
             if (bFlight && Book && Cast.due_tick % 3 == 0 &&
                 Cast.spell != battle::SpellKind::BookAirTornado && Cast.spell != battle::SpellKind::BookWolfBlizzard)
                 Audio.Play(World, ERegimentSound::MagicSwirl, NoticeLocation, Cast.caster.value, Simulation.tick);
-            Notices.ObserveSpell(MagicSpellName(Cast.spell), battle::UnitTeam(Simulation, *Caster),
-                Simulation.tick, NoticeLocation, bFlight);
+            // The controlled mage sees live cast progress. A timed flight label would outlast the result.
+            if (!bFlight || Cast.caster != Simulation.controlled)
+                Notices.ObserveSpell(MagicSpellName(Cast.spell), battle::UnitTeam(Simulation, *Caster),
+                    Simulation.tick, NoticeLocation, bFlight);
         }
         for (const auto& Event : Simulation.events)
         {
@@ -12422,6 +12456,35 @@ bool FRegimentTutorialDeckTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentDragonImpactTest, "RegimentBattle.Tutorials.DragonImpact",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentDragonImpactTest::RunTest(const FString&)
+{
+    FDragonImpact Impact;
+    battle::BattleEvent Event{.tick = 50, .kind = battle::EventKind::Hit, .source = {7}, .target = {11},
+        .amount = 1.f, .projectile = true, .cause = {15}};
+    Impact.Observe(Event);
+    Event.kind = battle::EventKind::Miss;
+    Event.target = {12};
+    Event.amount = 0.f;
+    Impact.Observe(Event);
+    const auto Recovery = FText::FromString(TEXT("До выдоха · 2 с"));
+    const auto Empty = FText::FromString(TEXT("Дыхание исчерпано"));
+    const auto DuringRecovery = Impact.Status(Event.source, 51, Recovery).ToString();
+    TestTrue(TEXT("Hit survives a miss from the same launch"), Impact.Status(Event.source, 51, {}).ToString().Contains(TEXT("попало")));
+    TestTrue(TEXT("Recovery includes result and timer"), DuringRecovery.Contains(TEXT("попало")) && DuringRecovery.Contains(TEXT("2 с")));
+    Event.cause = {16};
+    Event.tick = 70;
+    Impact.Observe(Event);
+    const auto LastBreath = Impact.Status(Event.source, 70, Empty).ToString();
+    TestTrue(TEXT("A separate miss is visible even on the last charge"), LastBreath.Contains(TEXT("Промах")) &&
+        LastBreath.Contains(TEXT("исчерпано")) && !LastBreath.Contains(TEXT("попало")));
+    TestTrue(TEXT("Result is scoped to the dragon and expires"), Impact.Status({8}, 70, {}).IsEmpty() &&
+        Impact.Status(Event.source, 270, {}).IsEmpty());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialSkillsTest, "RegimentBattle.Tutorials.SkillControls",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -12492,6 +12555,22 @@ bool FRegimentTutorialSkillsTest::RunTest(const FString&)
             Key(EKeys::RightMouseButton, IE_Pressed);
             Key(EKeys::RightMouseButton, IE_Released);
             TestTrue(TEXT("Cancel clears the aim without a cast"), State.PreparedMagic.IsEmpty() && Session.PendingCommands.empty());
+            // A world flight label would linger over the result after this short cast.
+            auto SavedCasts = Simulation.magic_casts;
+            Simulation.magic_casts = {{.caster = Officer, .target = {MissionRegimentsPerTeam + 1},
+                .spell = battle::SpellKind::FireBolt, .due_tick = Simulation.tick + battle::MagicWindupTicks * 3 / 10}};
+            const auto ObserveFlight = [&]()
+            {
+                Session.RecordCombatEvents(*Fixture.World, FVector::ZeroVector, FVector::ZeroVector, false);
+                return std::ranges::any_of(Session.Notices.GetEntries(), [](const auto& Entry)
+                { return Entry.Kind == ERegimentBattleNotice::SpellFlight; });
+            };
+            TestFalse(TEXT("The mage HUD already describes the player's own spell"), ObserveFlight());
+            {
+                TGuardValue<battle::UnitId> MapView(Simulation.controlled, battle::UnitId{});
+                TestTrue(TEXT("An observer still sees the flight"), ObserveFlight());
+            }
+            Simulation.magic_casts = MoveTemp(SavedCasts);
         }
         else
         {
@@ -13593,7 +13672,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         OfficerHudState.DragonHeight = Unit->pose.position.z;
         const auto Breath = std::ranges::find_if(World.attacks, [&](const auto& Attack)
         { return Attack.source == Unit->id && Attack.projectile; });
-        if (Session->MissionProgress && Session->MissionProgress->AwaitingTutorialReport())
+        const bool bReviewed = Session->MissionProgress && Session->MissionProgress->AwaitingTutorialReport();
+        if (bReviewed)
             OfficerHudState.DragonBreathState = LOCTEXT("DragonBreathCredit", "Выдох засчитан · G — отчёт");
         else if (Breath != World.attacks.end())
             OfficerHudState.DragonBreathState = LOCTEXT("DragonBreathFlying", "Выдох · ждите попадания");
@@ -13606,6 +13686,8 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 FMath::CeilToInt((Unit->ranged_ready_tick - World.tick) * FRegimentBattlePlayback::StepSeconds));
         else
             OfficerHudState.DragonBreathState = FText::GetEmpty();
+        if (!bReviewed && Breath == World.attacks.end())
+            OfficerHudState.DragonBreathState = Session->DragonImpact.Status(Unit->id, World.tick, OfficerHudState.DragonBreathState);
     }
     if (bNewOfficer || !Session->LastIncomingOrderTick.IsSet() || *Session->LastIncomingOrderTick != World.tick)
     {
@@ -14626,10 +14708,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
                 Session->HeroResponse.Observe(Simulation, Event);
             if (Event.projectile && Event.source == Simulation.controlled && OfficerHudState.DragonTorsoLimit)
             {
-                if (Event.kind == battle::EventKind::Hit && Event.amount > 0.f)
-                    ShowOfficerNotice(LOCTEXT("BreathImpact", "Дыхание попало в цель"));
-                else if (Event.kind == battle::EventKind::Miss)
-                    ShowOfficerNotice(LOCTEXT("BreathMissed", "Промах · дождитесь восстановления"));
+                Session->DragonImpact.Observe(Event);
             }
             if (Event.source && Event.source == Session->PreviousControlledOfficer &&
                 (Event.kind == battle::EventKind::StandardDropped ||

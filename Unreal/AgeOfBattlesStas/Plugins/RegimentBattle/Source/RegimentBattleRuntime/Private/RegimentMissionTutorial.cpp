@@ -282,11 +282,6 @@ bool RegimentMissionTutorial::Load(ERegimentTutorial Id, FMissionPreset& Out)
     case ERegimentTutorial::None:
         return false;
     }
-    // When the marked squad flees after an impact, the field must stay open for
-    // the player to inspect the effect and leave explicitly. Keep a second squad
-    // off the firing axis, subject to the same exercise restrictions.
-    if (IsMagicLesson(Id))
-        Place(Preset, SecondEnemy, {8, 0}, 32.f, 24.f);
     Out = MoveTemp(Preset);
     return true;
 }
@@ -338,7 +333,6 @@ void RegimentMissionTutorial::PrepareScenario(ERegimentTutorial Id, battle::Scen
         if (Id == ERegimentTutorial::Dragon)
             Rename(Scenario, Lead, LOCTEXT("TrainingDragon", "Огненный дракон"));
         Rename(Scenario, FirstEnemy, LOCTEXT("MagicPracticeTargets", "Учебные мишени"));
-        Rename(Scenario, SecondEnemy, LOCTEXT("ReserveTargets", "Запасные мишени"));
         for (auto& Unit : Scenario.units)
             if (Unit.regiment == FirstEnemy)
             {
@@ -448,9 +442,8 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
         if (bAway && World.tick > StepStarted && std::ranges::any_of(Commands, [](const auto& Entry)
             { return Entry.command.kind == battle::CommandKind::ReleaseControl; }))
             Finish(World);
-        return;
     }
-    switch (Lesson)
+    else switch (Lesson)
     {
     case ERegimentTutorial::Infantry: UpdateInfantry(World); break;
     case ERegimentTutorial::Cavalry: UpdateCavalry(World); break;
@@ -461,7 +454,15 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
     case ERegimentTutorial::Heroism: UpdateHeroism(World, bOfficerCommandsOpen); break;
     case ERegimentTutorial::None: return;
     }
-    if (Result.IsEmpty() && World.outcome != battle::BattleOutcome::Running)
+    if (!Result.IsEmpty() || World.outcome == battle::BattleOutcome::Running)
+        return;
+
+    // The last target may flee on the impact tick or while the player reads the result.
+    // Keep accepting commands until the player acknowledges this successful exercise.
+    if (IsMagicLesson(Lesson) && AwaitingReport() &&
+        World.outcome == battle::BattleOutcome::Victory && World.winner_team == 0)
+        World.outcome = battle::BattleOutcome::Running;
+    else
         Fail(World);
 }
 

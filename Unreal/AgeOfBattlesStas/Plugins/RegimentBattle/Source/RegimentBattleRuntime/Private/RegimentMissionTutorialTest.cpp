@@ -788,6 +788,12 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
     FMissionPreset Preset;
     if (!TestTrue(TEXT("The dragon lesson loads"), RegimentMissionTutorial::Load(ERegimentTutorial::Dragon, Preset)))
         return false;
+    // Recreate the reserve-first case even if the authored lesson contains only marked targets.
+    auto& Extra = Preset.Roster[MissionRegimentsPerTeam + 1];
+    Extra = FMissionRosterEntry{8, 0};
+    Extra.StartX = 32.f;
+    Extra.StartY = 24.f;
+    Extra.Group = 2;
     auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
     if (!TestTrue(TEXT("The dragon and practice squad deploy"), bool(Created)))
         return false;
@@ -811,6 +817,13 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
         Progress.Update(World, false, {}, Commands);
         return true;
     };
+    auto* Reserve = battle::FindRegiment(World, {MissionRegimentsPerTeam + 2});
+    if (!TestNotNull(TEXT("The extra squad deploys"), Reserve))
+        return false;
+    // Set up a rout at the boundary. The simulation removes the fleeing regiment.
+    Reserve->pose.position.x = Preset.Field.HalfWidth();
+    Reserve->morale = 0.f;
+    Reserve->cannot_rally = true;
     const auto Ammo = Dragon->ammunition_remaining;
     for (int32 Tick = 0; Tick < 80; ++Tick)
         if (!Step())
@@ -860,6 +873,8 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
     Move.velocity = {};
     if (!Step(&Move))
         return false;
+    if (!TestTrue(TEXT("Reserve flees before the marked squad is attacked"), Reserve->units.empty()))
+        return false;
     battle::Command Attack;
     Attack.kind = battle::CommandKind::AttackControlledUnit;
     Attack.unit = Dragon->id;
@@ -905,9 +920,10 @@ bool FRegimentTutorialDragonTest::RunTest(const FString&)
             return false;
     }
     TestTrue(TEXT("A damaging breath opens review"), bHit && !Progress.TutorialMarker() && Progress.AwaitingTutorialReport());
-    for (int32 Tick = 0; Tick < 600; ++Tick)
+    for (int32 Tick = 0; Tick < 600 && World.outcome == battle::BattleOutcome::Running; ++Tick)
         if (!Step(&Attack))
             return false;
+    TestTrue(TEXT("Both enemy squads have now left the battlefield"), Targets->units.empty() && Reserve->units.empty());
     TestTrue(TEXT("Holding attack or the target regiment routing cannot dismiss review"),
         World.outcome == battle::BattleOutcome::Running && Progress.AwaitingTutorialReport());
     const battle::Command Release{.kind = battle::CommandKind::ReleaseControl, .unit = Dragon->id};
