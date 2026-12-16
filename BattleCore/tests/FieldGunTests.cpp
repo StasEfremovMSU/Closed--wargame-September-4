@@ -389,6 +389,43 @@ TEST_CASE("combat.possessed_battery_fires_one_round_only_on_the_officer_command"
     }));
 }
 
+TEST_CASE("combat.manual_station_keeps_the_selected_unit_during_reload") {
+    auto scenario = GunFixture(120.f, 4).scenario;
+    auto second = scenario.units.front();
+    second.id = {80};
+    scenario.regiments.front().formation = {3, 3.8f, 1.7f};
+    scenario.units.push_back(second);
+    UnitSpec officer;
+    officer.id = {90};
+    officer.regiment = {1};
+    scenario.units.push_back(officer);
+    scenario.officers.push_back({{1}, officer.id, 2});
+    auto created = CreateWorld(scenario, 31);
+    REQUIRE(created);
+    auto &world = created.value;
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    const auto *selected = FindUnit(world, {1});
+    const auto *other = FindUnit(world, second.id);
+    REQUIRE(AssessManualFieldGun(world, officer.id, {2}).gun == other->id);
+    Command fire;
+    fire.kind = CommandKind::FireFieldGun;
+    fire.unit = officer.id;
+    fire.target = {2};
+    fire.order.target_unit = selected->id;
+    const auto aim = [&] { return AssessManualFieldGun(world, officer.id, fire.target, selected->id); };
+    REQUIRE(aim().gun == selected->id);
+    REQUIRE(aim().status == ManualFieldGunStatus::Ready);
+    CHECK_FALSE(AssessManualFieldGun(world, officer.id, fire.target, fire.target).gun);
+    const FlatNavigationService navigation;
+    for (uint64_t sequence = 1; sequence <= 2; ++sequence) {
+        const CommandEnvelope packet{world.tick, sequence, fire};
+        REQUIRE(Step(world, std::span{&packet, 1u}, {}, navigation));
+        CHECK(selected->ammunition_remaining == 9);
+        CHECK(other->ammunition_remaining == 10);
+        CHECK(aim().status == ManualFieldGunStatus::Reloading);
+    }
+}
+
 TEST_CASE("combat.field_gun_forecast_distinguishes_invalid_lanes_and_nearby_charge") {
     auto scenario = GunFixture(85.f, 1).scenario;
     UnitSpec officer;

@@ -1852,7 +1852,7 @@ RegimentFireStatus AssessRegimentFireDirective(const World &world, RegimentId id
 }
 
 
-ManualFieldGunAim AssessManualFieldGun(const World &world, UnitId officer_id, UnitId target_id) {
+ManualFieldGunAim AssessManualFieldGun(const World &world, UnitId officer_id, UnitId target_id, UnitId station) {
     using Status = ManualFieldGunStatus;
     ManualFieldGunAim result;
     const auto *officer = FindUnit(world, officer_id);
@@ -1874,6 +1874,8 @@ ManualFieldGunAim AssessManualFieldGun(const World &world, UnitId officer_id, Un
         return !current || std::pair{distance(gun), gun.id} < std::pair{distance(*current), current->id};
     };
     for (const auto id : battery->units) {
+        if (station && station != id)
+            continue;
         const auto *gun = FindUnit(world, id);
         if (!gun || !gun->alive || gun->platform != BattlePlatform::FieldGun)
             continue;
@@ -2305,7 +2307,8 @@ void BuildCombatEvents(const World &w, std::vector<BattleEvent> &out, uint64_t *
             (projectile && (!HasProjectileAmmunition(w, u) || (!tower_archer && !CanFireFromRank(w, u, r)))))
             continue;
         if (battery && u.regiment == battery && u.platform == BattlePlatform::FieldGun) {
-            if (manual_target && projectile) {
+            if (manual_target && projectile &&
+                (!field_gun_shot->order.target_unit || field_gun_shot->order.target_unit == u.id)) {
                 const float officer_distance = Distance(officer->pose.position, u.pose.position);
                 if (officer_distance <= closest_gun &&
                     FieldGunTargetGeometry(w, u, *manual_target) == ManualFieldGunStatus::Ready &&

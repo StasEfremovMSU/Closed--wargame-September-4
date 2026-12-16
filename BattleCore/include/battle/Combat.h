@@ -52,7 +52,8 @@ inline bool FieldGunCanFireWhenStationary(const World &world, const UnitState &g
     const auto *battery = FindRegiment(world, gun.regiment);
     return gun.field_gun_deploy_until <= world.tick && (!battery || !battery->battery_limbered);
 }
-ManualFieldGunAim AssessManualFieldGun(const World &, UnitId officer, UnitId target = {});
+// FireFieldGun carries its optional station in order.target_unit. Older orders select automatically.
+ManualFieldGunAim AssessManualFieldGun(const World &, UnitId officer, UnitId target = {}, UnitId station = {});
 enum class RegimentFireStatus : uint8_t {
     NoDesignation, Ceased, NoTarget, NoAmmunition, Waiting, Blocked, Ready,
     OutOfRange, OutsideArc, TerrainObstruction, FriendlyObstruction, MeleeObstruction, ImpossibleShot

@@ -741,12 +741,14 @@ static Result<TickResult> StepImpl(World &w, std::span<const CommandEnvelope> in
     if (field_gun_shot) {
         const auto *officer = FindUnit(w, field_gun_shot->unit);
         const auto fired = std::ranges::any_of(attacks, [&](const auto &event) {
-            if (!officer || event.regiment != officer->regiment || event.target != field_gun_shot->target)
+            if (!officer || event.regiment != officer->regiment || event.target != field_gun_shot->target ||
+                (field_gun_shot->order.target_unit && event.source != field_gun_shot->order.target_unit))
                 return false;
             return event.reason == FieldGunRoundShotReason || event.reason == FieldGunCanisterReason;
         });
         if (!fired) {
-            const auto aim = AssessManualFieldGun(w, field_gun_shot->unit, field_gun_shot->target);
+            const auto aim = AssessManualFieldGun(w, field_gun_shot->unit, field_gun_shot->target,
+                                                  field_gun_shot->order.target_unit);
             const auto reason = aim.status == ManualFieldGunStatus::ImpossibleShot
                 ? FieldGunImpossibleShotReason : FieldGunRejectedReason;
             w.events.push_back({EventId{w.next_event_id++}, w.tick, EventKind::CommandRejected,
