@@ -96,9 +96,13 @@ struct StaffPainter
             }
             Display = Display.Left(Low) + TEXT("…");
         }
+        FullText(X, Y, Width, Display, Font, Color);
+    }
+    void FullText(double X, double Y, double Width, const FString &Value, const FSlateFontInfo &Font, FLinearColor Color) const
+    {
         FSlateDrawElement::MakeText(Elements, Layer,
-                                    Geometry.ToPaintGeometry(FVector2D(Width, 36), FSlateLayoutTransform(FVector2D(X, Y))),
-                                    Display, Font, ESlateDrawEffect::None, Color);
+                                    Geometry.ToPaintGeometry(FVector2D(Width, 40), FSlateLayoutTransform(FVector2D(X, Y))),
+                                    Value, Font, ESlateDrawEffect::None, Color);
     }
     void Bar(double X, double Y, double W, double H, double Fraction, FLinearColor Color) const
     {
@@ -145,14 +149,16 @@ void PaintStaffMap(const StaffPainter &P, const ARegimentBattleField &Field, TCo
     P.Box(Corner.X, Corner.Y, 2 * HalfSize.X, 2 * HalfSize.Y, FLinearColor(FColor(209, 191, 151)));
     if (Legend)
     {
-        const auto Small = FCoreStyle::GetDefaultFontStyle("Regular", 13);
+        const auto Small = FCoreStyle::GetDefaultFontStyle("Regular", 14);
         P.Text(X + 4, Y + 3, Legend - 6, LOCTEXT("MapTitle", "Карта").ToString(), RegimentOfficerDisplay::Heading(18), Ivory);
         const FVector2D Base(X + 16, Y + 46);
         const FVector2D Tip = NorthRight ? Base + FVector2D(12, 0) : Base + FVector2D(0, -12);
         const FVector2D Head = NorthRight ? FVector2D(-4, -3) : FVector2D(-3, 4);
-        P.Stroke({Base, Tip, Tip + Head}, Gold, 1.8f);
+        const FVector2D OtherHead = NorthRight ? FVector2D(-4, 3) : FVector2D(3, 4);
+        P.Stroke({Base, Tip, Tip + Head, Tip, Tip + OtherHead}, Ivory, 2.f);
         P.Text(X + 35, Y + 31, Legend - 38, LOCTEXT("North", "Север").ToString(), Small, Quiet);
-        P.Box(X + 5, Y + 67, 10, 5, FLinearColor(FColor(79, 142, 180)));
+        P.Box(X + 4, Y + 66, 12, 7, Ivory);
+        P.Box(X + 5, Y + 67, 10, 5, FLinearColor(FColor(32, 89, 139)));
         P.Text(X + 22, Y + 58, Legend - 22, LOCTEXT("Allies", "Свои").ToString(), Small, Quiet);
         P.Box(X + 7, Y + 88, 6, 6, Ivory);
         P.Text(X + 22, Y + 80, Legend - 22, LOCTEXT("MapOfficer", "Офицер").ToString(), Small, Quiet);
@@ -215,8 +221,8 @@ void PaintStaffMap(const StaffPainter &P, const ARegimentBattleField &Field, TCo
         Occupied.Add(Cell, &bAlreadyPresent);
         if (bAlreadyPresent)
             continue;
-        P.Box(At.X - 4, At.Y - 2, 8, 4, FLinearColor(FColor(42, 49, 53)));
-        P.Box(At.X - 3, At.Y - 1, 6, 2, FLinearColor(FColor(79, 142, 180)));
+        P.Box(At.X - 5, At.Y - 3, 10, 6, FLinearColor(FColor(233, 223, 190)));
+        P.Box(At.X - 4, At.Y - 2, 8, 4, FLinearColor(FColor(28, 73, 123)));
     }
     if (Incident)
     {
@@ -234,8 +240,10 @@ void PaintStaffMap(const StaffPainter &P, const ARegimentBattleField &Field, TCo
             FLinearColor(FColor(97, 68, 31)), 1.6f);
     }
     const auto At = WorldPoint(Map->OfficerLocation);
-    P.Box(At.X - 2.5, At.Y - 2.5, 5, 5, FLinearColor(FColor(55, 40, 28)));
-    P.Box(At.X - 1.5, At.Y - 1.5, 3, 3, Ivory);
+    const TArray<FVector2D> Officer = {At + FVector2D(0.,-5.), At + FVector2D(5.,0.), At + FVector2D(0.,5.),
+        At + FVector2D(-5.,0.), At + FVector2D(0.,-5.)};
+    P.Stroke(Officer, FLinearColor(FColor(54, 41, 28)), 3.2f);
+    P.Stroke(Officer, Ivory, 1.6f);
 }
 } // namespace OfficerStaffArt
 
@@ -291,17 +299,26 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     }
     else
     {
-        const FLinearColor Veil(FColor(16, 19, 22, 195));
-        P.Box(0, 0, A - 5, H, Veil);
-        P.Box(A + 5, 18, B - A - 10, H - 18, Veil);
-        P.Box(B + 5, 8, W - B - 5, H - 8, Veil);
-        P.Box(0, 0, A - 5, 1, Line);
-        P.Box(A + 5, 18, B - A - 10, 1, Line);
-        P.Box(B + 5, 8, W - B - 5, 1, Line);
+        const FLinearColor Shade(FColor(14, 17, 22));
+        TArray<FSlateGradientStop> Stops;
+        Stops.Emplace(FVector2f(0, 0), Shade.CopyWithNewOpacity(.08f));
+        Stops.Emplace(FVector2f(0, 16), Shade.CopyWithNewOpacity(.79f));
+        Stops.Emplace(FVector2f(0, float(H)*.58f), Shade.CopyWithNewOpacity(.90f));
+        Stops.Emplace(FVector2f(0, float(H)), Shade.CopyWithNewOpacity(.96f));
+        FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), MoveTemp(Stops), Orient_Horizontal);
+        const FLinearColor Engraving(FColor(169, 144, 98, 150));
+        for (const double Divider : {A, B})
+        {
+            P.Box(Divider, 23, 1, H - 37, Engraving);
+            const FVector2D Tip(Divider, 19);
+            P.Stroke({Tip+FVector2D(-3,0), Tip+FVector2D(0,-3), Tip+FVector2D(3,0), Tip+FVector2D(0,3),
+                Tip+FVector2D(-3,0)}, Engraving);
+        }
     }
     const double IdentityX = Wide ? 81. : 69.;
     const double Available = A - IdentityX - 10.;
-    P.Text(IdentityX, 5, Available, State.Officer.ToString(), Title, Ivory);
+    const double HeadingY = HQ ? 5. : 12.;
+    P.Text(IdentityX, HeadingY, Available, State.Officer.ToString(), Title, Ivory);
     if (State.HealthFraction.IsSet())
     {
         const FString Percent = FText::AsPercent(State.HealthFraction.GetValue()).ToString();
@@ -321,8 +338,8 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     {
         const auto &Info = HQ && !State.SignalStatus.IsEmpty() ? State.SignalStatus : State.CommandTitle;
         P.Text(PresenceX, 98, PresenceWidth, Info.ToString(), Small, Gold);
-        if (HQ && !State.SignalWarning.IsEmpty())
-            P.Text(PresenceX, 120, PresenceWidth, State.SignalWarning.ToString(), Small, Amber);
+        if (HQ && !State.SignalWarning.IsEmpty() && !State.SignalStatus.EqualTo(State.SignalWarning))
+            P.Text(PresenceX, 120, PresenceWidth, LOCTEXT("SignalBeyondRange", "Полк вне слышимости").ToString(), Small, Amber);
         else if (!State.TacticalSkill.IsEmpty())
             P.Text(PresenceX, 120, PresenceWidth, State.TacticalSkill.ToString(), Small, Quiet);
     }
@@ -331,8 +348,8 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
     {
         const FString Count = FString::Printf(TEXT("%d / %d"), Unit->Living, Unit->Starting);
         const double CountWidth = Measure->Measure(Count, Small).X + 4.;
-        P.Text(U, HQ ? 8. : 23., UW - CountWidth - 6., StaffName(*Battle, Unit->Name), Title, Ivory);
-        P.Text(B - 12. - CountWidth, HQ ? 14. : 28., CountWidth, Count, Small, Gold);
+        P.Text(U, HeadingY, UW - CountWidth - 6., StaffName(*Battle, Unit->Name), Title, Ivory);
+        P.Text(B - 12. - CountWidth, HeadingY + 6., CountWidth, Count, Small, Gold);
         if (Unit->Cohesion.IsSet())
         {
             const FText Labels[] = {LOCTEXT("Morale", "Боевой дух"), LOCTEXT("Cohesion", "Сплочённость"),
@@ -344,8 +361,9 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
                 if (HQ)
                 {
                     const double Y = 42. + 36. * I;
-                    P.Text(U, Y, UW - 43., Labels[I].ToString(), Small, Quiet);
-                    P.Text(B - 54, Y, 42, Percent, Key, Ivory);
+                    const auto Row = RegimentOfficerLayout::ArrangeMetric(UW, Measure->Measure(Percent, Key).X);
+                    P.Text(U, Y, Row.captionWidth, Labels[I].ToString(), Small, Quiet);
+                    P.FullText(U + Row.valueX, Y, Row.valueWidth, Percent, Key, Ivory);
                     P.Bar(U, Y + 23, UW, 6, Values[I] * .01, I == 2 ? Gold : Green);
                 }
                 else
@@ -400,15 +418,26 @@ int32 SRegimentOfficerDisplay::OnPaint(const FPaintArgs &, const FGeometry &Geom
             for (const auto Action : {battle::OfficerOrderAction::FollowMe, battle::OfficerOrderAction::HoldFormation,
                                       battle::OfficerOrderAction::CloseRanks})
             {
-                const double Y = 16. + 30. * Row++;
+                if (!Battle->GetVoiceOrderRow(Action).bReady)
+                    continue;
+                const double Y = HeadingY + 30. * Row++;
                 P.Box(X, Y, 54, 23, FLinearColor(FColor(83, 73, 55)));
                 P.Text(X + 4, Y, 50, FString::Printf(TEXT("Alt+%d"), int32(Action)), Key, Ivory);
                 P.Text(X + 62, Y, Width - 62., RegimentVoiceOrders::Phrase(Action).ToString(), Small, Ivory);
             }
-        if (!ShowVoice && !State.SignalWarning.IsEmpty())
+        if (!Row && !State.SignalWarning.IsEmpty())
         {
-            P.Text(X, 16, Width, LOCTEXT("VoiceOutOfRange", "Голосовые приказы").ToString(), Title, Ivory);
-            P.Text(X, 52, Width, State.SignalStatus.ToString(), Small, Amber);
+            const bool OutOfRange = !State.SignalStatus.EqualTo(State.SignalWarning);
+            const auto Heading = OutOfRange ? LOCTEXT("SignalBeyondRange", "Полк вне слышимости") : State.SignalWarning;
+            P.Text(X, HeadingY, Width, Heading.ToString(), Title, Ivory);
+            if (OutOfRange)
+                P.Text(X, 52, Width, State.SignalStatus.ToString(), Small, Amber);
+        }
+        else if (!Row && ShowVoice)
+        {
+            const auto Status = Battle->GetVoiceOrderRow(battle::OfficerOrderAction::FollowMe).Status;
+            P.Text(X, HeadingY, Width, LOCTEXT("VoiceOutOfRange", "Голосовые приказы").ToString(), Title, Ivory);
+            P.Text(X, 52, Width, Status.ToString(), Small, Quiet);
         }
     }
     return Layer + 1;

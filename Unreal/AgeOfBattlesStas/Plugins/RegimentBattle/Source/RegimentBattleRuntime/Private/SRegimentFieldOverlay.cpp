@@ -414,7 +414,7 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
         const auto Small = FCoreStyle::GetDefaultFontStyle("Regular", 13);
         const FLinearColor Gold(FColor(219,184,121)), Ivory(FColor(248,239,216)), Alarm(FColor(252,164,92));
         const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
-        const double Width = Size.X >= 1080. ? 246. : 202.;
+        const double Width = Size.X >= 1080. ? 256. : 216.;
         RegimentOfficerLayout::Placement Layout;
         const auto Box = [&](FVector2D At, FVector2D Extent, FLinearColor Color)
         {
@@ -473,7 +473,7 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                 if (!Faction.IsEmpty()) Name.RemoveFromStart(Faction.ToString()+TEXT(" · "));
                 const FString Count = FString::Printf(TEXT("%d/%d"),Card.Living,Card.Starting);
                 const double CountWidth = Measure->Measure(Count,Small).X + 2.;
-                const double NameWidth = Width-CountWidth-43.;
+                const double NameWidth = Width-35.;
                 // Retain the unit type and its distinguishing ordinal when the full roster name is too long.
                 while (Measure->Measure(Name,Heading).X > NameWidth)
                 {
@@ -489,12 +489,13 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                     if (Name.FindLastChar(TEXT(' '),Space) && Name.Mid(Space+1).IsNumeric())
                         Name = Name.Mid(Space+1)+TEXT(" · ")+Name.Left(Space);
                 }
+                Name = FText::FromString(Name.Left(1)).ToUpper().ToString() + Name.Mid(1);
                 Label(At+FVector2D(30,2),NameWidth,Name,Heading,Ivory);
-                Label(At+FVector2D(Width-CountWidth-6,5),CountWidth,Count,Small,Ivory);
+                Label(At+FVector2D(Width-CountWidth-6,28),CountWidth,Count,Small,Ivory);
                 const FText Status = Priority==0 && Incident ? Incident->Title : !Card.FlagState.IsEmpty() ? Card.FlagState :
                     Card.bDisordered ? LOCTEXT("FlagBroken","Строй нарушен") : Card.bContact ? LOCTEXT("FlagContact","Контакт") :
                     Priority==1 ? LOCTEXT("OfficerSelected","Выбранный полк") : LOCTEXT("FlagReady","В строю");
-                Label(At+FVector2D(30,28),Width-35,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
+                Label(At+FVector2D(30,28),Width-CountWidth-43.,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
                 if (Card.Starting>0)
                 {
                     const double Meter = Width-39.;

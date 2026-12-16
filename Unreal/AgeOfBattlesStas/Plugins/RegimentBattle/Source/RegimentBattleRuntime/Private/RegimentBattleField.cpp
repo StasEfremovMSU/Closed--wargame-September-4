@@ -171,7 +171,7 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
     FText PositionText;
     FText Title;
     FText Benefit = LOCTEXT("PresenceResponseShort", "отклик {0}");
-    float Rate = Display.order_response;
+    const float* Primary = &Display.order_response;
     switch (Display.position)
     {
     case Position::Rear:
@@ -184,7 +184,7 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
         if (Display.panic_risk < 0.f)
         {
             Benefit = LOCTEXT("PresencePanicShort", "риск паники {0}");
-            Rate = Display.panic_risk;
+            Primary = &Display.panic_risk;
         }
         break;
     case Position::Front:
@@ -193,7 +193,7 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
         if (Display.morale_loss < 0.f)
         {
             Benefit = LOCTEXT("PresenceMoraleShort", "потеря духа {0}");
-            Rate = Display.morale_loss;
+            Primary = &Display.morale_loss;
         }
         break;
     case Position::Ahead:
@@ -202,7 +202,7 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
         if (Display.melee_pressure > 0.f)
         {
             Benefit = LOCTEXT("PresenceAssaultShort", "натиск {0}");
-            Rate = Display.melee_pressure;
+            Primary = &Display.melee_pressure;
         }
         break;
     case Position::Flank:
@@ -213,7 +213,7 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
         if (Display.march_speed > 0.f)
         {
             Benefit = LOCTEXT("PresenceMarchShort", "скорость марша {0}");
-            Rate = Display.march_speed;
+            Primary = &Display.march_speed;
         }
         break;
     default:
@@ -221,13 +221,15 @@ void DescribeOfficerPresence(const battle::OfficerPresenceDisplay& Display, FReg
         return;
     }
     State.PresenceSummary = FText::Format(LOCTEXT("PresenceSummary", "{0} · {1}"),
-        PositionText, FText::Format(Benefit, PresenceValue(Rate)));
+        PositionText, FText::Format(Benefit, PresenceValue(*Primary)));
 
     State.PresencePosition = PositionText;
     TArray<FText, TInlineAllocator<2>> Effects;
-    const auto ShortEffect = [&](FText Label, float Value)
+    if (*Primary != 0.f)
+        Effects.Add(FText::Format(Benefit, PresenceValue(*Primary)));
+    const auto ShortEffect = [&](FText Label, const float& Value)
     {
-        if (Value != 0.f && Effects.Num() < 2)
+        if (&Value != Primary && Value != 0.f && Effects.Num() < 2)
             Effects.Add(FText::Format(LOCTEXT("StaffEffect", "{0} {1}"), Label, PresenceValue(Value)));
     };
     ShortEffect(LOCTEXT("PostResponse", "Отклик"), Display.order_response);
@@ -10683,7 +10685,9 @@ FText ARegimentBattleField::VoiceOrderInputBlocker() const
 
 void ARegimentBattleField::UpdateVoiceOrderReadiness()
 {
-    if (!OfficerCommandsOpen())
+    const auto& Rules = Session->Simulation.scenario.rules;
+    if (!OfficerCommandsOpen() && (!OfficerHudState.bActive || !Rules.local_player_signals ||
+        OfficerHudState.bMage || OfficerHudState.DragonTorsoLimit || !SelectedOfficerRegiment))
     {
         Session->VoiceOrderReadiness.Reset();
         return;
@@ -10712,6 +10716,8 @@ FRegimentVoiceOrderRow ARegimentBattleField::GetVoiceOrderRow(battle::OfficerOrd
     if (!Session || !battle::IsOfficerOrderAction(Action))
         return {};
     const auto& World = Session->Simulation;
+    if (!World.scenario.rules.local_player_signals)
+        return {Reason(S::Disabled)};
     const battle::RegimentId Recipient{SelectedOfficerRegiment};
     const auto& Cached = Session->VoiceOrderReadiness;
     if (!Cached || Cached->Regiment != Recipient || Cached->Officer != World.controlled)
@@ -12267,6 +12273,39 @@ bool FRegimentVoiceOrdersInputContextTest::RunTest(const FString&)
     // This fixture polls input without the normal officer HUD refresh.
     Field->OfficerHudState.bCanCommand = battle::CanCommandRegiment(
         Session.Simulation, Session.Simulation.controlled, {Field->SelectedOfficerRegiment});
+
+    {
+        battle::OfficerPresenceDisplay Display;
+        Display.position = battle::OfficerPresencePosition::Ahead;
+        Display.order_response = .14f;
+        Display.panic_risk = -.08f;
+        Display.melee_pressure = .21f;
+        FRegimentOfficerHudState Card;
+        DescribeOfficerPresence(Display, Card);
+        TestTrue(TEXT("The ahead bonus survives beside a second live effect"),
+            Card.PresenceEffects.ToString().StartsWith(FText::Format(LOCTEXT("PresenceAssaultShort", "натиск {0}"),
+                PresenceValue(Display.melee_pressure)).ToString()));
+        Display.position = battle::OfficerPresencePosition::Front;
+        Display.morale_loss = -.16f;
+        DescribeOfficerPresence(Display, Card);
+        TestTrue(TEXT("The front rank shows its morale effect before general response and panic bonuses"),
+            Card.PresenceEffects.ToString().StartsWith(FText::Format(LOCTEXT("PresenceMoraleShort", "потеря духа {0}"),
+                PresenceValue(Display.morale_loss)).ToString()));
+    }
+    using VoiceAction = battle::OfficerOrderAction;
+    auto& Rules = Session.Simulation.scenario.rules;
+    Rules.local_player_signals = false;
+    Field->UpdateVoiceOrderReadiness();
+    TestFalse(TEXT("Disabled signals offer no field voice shortcut"), Field->GetVoiceOrderRow(VoiceAction::FollowMe).bReady);
+    Rules.local_player_signals = true;
+    Rules.regiment_tactics = false;
+    Session.VoiceOrderReadiness.Reset();
+    Field->UpdateVoiceOrderReadiness();
+    TestTrue(TEXT("Field shortcuts use per-action readiness even while the command sheet is closed"),
+        !Field->OfficerCommandsOpen() && Field->GetVoiceOrderRow(VoiceAction::FollowMe).bReady &&
+        !Field->GetVoiceOrderRow(VoiceAction::HoldFormation).bReady && Field->GetVoiceOrderRow(VoiceAction::CloseRanks).bReady);
+    Rules.regiment_tactics = true;
+    Session.VoiceOrderReadiness.Reset();
 
     FRegimentOfficerSettings Bindings;
     const auto Key = [&](const FKey& Button, EInputEvent Edge)

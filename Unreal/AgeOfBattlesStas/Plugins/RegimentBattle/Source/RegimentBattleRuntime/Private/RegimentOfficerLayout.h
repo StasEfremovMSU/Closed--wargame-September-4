@@ -26,6 +26,18 @@ constexpr int Priority(std::uint64_t id, std::uint64_t selected, std::uint64_t c
     return id == crisis && crisis ? 0 : id == selected ? 1 : 2;
 }
 
+struct MetricRow
+{
+    double captionWidth, valueX, valueWidth;
+};
+
+inline MetricRow ArrangeMetric(double width, double measuredValue)
+{
+    const double valueWidth = std::ceil(measuredValue) + 1.;
+    const double valueX = width - valueWidth;
+    return {std::max(0., valueX - 6.), valueX, valueWidth};
+}
+
 struct Rect
 {
     double x{}, y{}, w{}, h{};

@@ -12,6 +12,14 @@ int main()
     assert(ModeFor(true, false, true) == Mode::Hidden);
     assert(Priority(7, 5, 7) < Priority(5, 5, 7));
     assert(Priority(5, 5, 7) < Priority(8, 5, 7));
+    // A wide "100%" must remain complete even when the neighbouring caption needs shortening.
+    for (double width : {177., 421.})
+    {
+        const auto row = ArrangeMetric(width, 51.);
+        assert(row.valueWidth >= 51.);
+        assert(row.valueX + row.valueWidth == width);
+        assert(row.captionWidth + 4. <= row.valueX);
+    }
     Placement layout;
     Rect first{}, next{};
     assert(layout.Place(400, 290, 180, 44, 800, 82, 440, first));
