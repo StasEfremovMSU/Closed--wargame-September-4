@@ -3260,7 +3260,7 @@ FLinearColor OfficerCombatTint(const FRegimentOfficerHudState& State)
     case ERegimentOfficerCombatCue::Miss:
         return Muted;
     default:
-        if (State.bFieldGunNearby)
+        if (State.bOperatingFieldGun)
             return State.bAttackReady ? Brass : Orange;
         return State.AimPoint ? Brass : Ink;
     }
@@ -3290,7 +3290,7 @@ public:
         const auto& State = OfficerState(Field);
         const bool bImpact = State.ImpactPoint.IsSet();
         const auto& Point = bImpact ? State.ImpactPoint :
-            State.bFieldGunNearby ? State.FieldGunAimPoint : State.AimPoint;
+            State.bOperatingFieldGun ? State.FieldGunAimPoint : State.AimPoint;
         const auto* Battle = Field.Get();
         const auto* World = Battle ? Battle->GetWorld() : nullptr;
         const auto* Controller = World ? World->GetFirstPlayerController() : nullptr;
@@ -3307,7 +3307,7 @@ public:
         if (Anchor.X < 18 || Anchor.Y < 18 || Anchor.X > Size.X - 18 || Anchor.Y > Size.Y - 18 ||
             FVector2D::DistSquared(Anchor, Size * .5) < FMath::Square(15.0))
             return Layer;
-        const FLinearColor Tint = bImpact || State.bFieldGunNearby ? OfficerCombatTint(State) : Brass;
+        const FLinearColor Tint = bImpact || State.bOperatingFieldGun ? OfficerCombatTint(State) : Brass;
         const double Radius = bImpact ? 10.0 : 6.0;
         const TArray<FVector2D> Points{Anchor + FVector2D(0, -Radius), Anchor + FVector2D(Radius, 0),
             Anchor + FVector2D(0, Radius), Anchor + FVector2D(-Radius, 0), Anchor + FVector2D(0, -Radius)};
@@ -3375,7 +3375,7 @@ TSharedRef<SWidget> MakeOfficerCombatReticle(TWeakObjectPtr<ARegimentBattleField
                         const auto& State = OfficerState(Field);
                         if (!State.CombatText.IsEmpty())
                             return State.CombatText;
-                        return State.bFieldGunNearby && State.bAttackReady
+                        return State.bOperatingFieldGun && State.bAttackReady
                             ? FText::Format(LOCTEXT("ArtilleryReadyPrompt", "{0} · {1} — огонь из орудия"),
                                 State.FieldGunStatus, OfficerKeyHint(ERegimentOfficerInputAction::Attack))
                             : State.FieldGunStatus;
@@ -3408,7 +3408,7 @@ TSharedRef<SWidget> MakePersonalCombatActions(TWeakObjectPtr<ARegimentBattleFiel
         .Visibility_Lambda([Field]
         {
             const auto& State = OfficerState(Field);
-            return State.PersonalCombat.bEligible && !State.bFieldGunNearby ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
+            return State.PersonalCombat.bEligible && !State.bOperatingFieldGun ? EVisibility::HitTestInvisible : EVisibility::Collapsed;
         })
         [
             SNew(SVerticalBox)
@@ -3465,7 +3465,7 @@ TSharedRef<SWidget> MakeOfficerCombatHints(TWeakObjectPtr<ARegimentBattleField> 
             .Visibility_Lambda([Field, Item]
             {
                 const auto& State = OfficerState(Field);
-                return (State.DragonTorsoLimit && Item != Action::Attack) || State.bFieldGunNearby ||
+                return (State.DragonTorsoLimit && Item != Action::Attack) || State.bOperatingFieldGun ||
                     (Item == Action::Attack && !State.PreparedMagic.IsEmpty())
                     ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
             })
@@ -4235,17 +4235,23 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
         })
         + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
         [
-            MakeControl(TAttribute<FText>::CreateLambda([]
+            SNew(SBox).Visibility_Lambda([Field]
             {
-                return FText::Format(LOCTEXT("ToggleOfficerCamera", "{0} · Камера"),
-                    OfficerKeyHint(ERegimentOfficerInputAction::Camera));
-            }), LOCTEXT("SwitchOfficerView", "Переключить вид от первого лица и вид от плеча. В виде от плеча колесо отдаляет камеру до общего плана."),
-                146.f, FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]
+                return OfficerState(Field).bOperatingFieldGun ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+            })
+            [
+                MakeControl(TAttribute<FText>::CreateLambda([]
                 {
-                    if (auto* Battle = Field.Get())
-                        Battle->ToggleOfficerView();
-                    return FReply::Handled();
-                }))
+                    return FText::Format(LOCTEXT("ToggleOfficerCamera", "{0} · Камера"),
+                        OfficerKeyHint(ERegimentOfficerInputAction::Camera));
+                }), LOCTEXT("SwitchOfficerView", "Переключить вид от первого лица и вид от плеча. В виде от плеча колесо отдаляет камеру до общего плана."),
+                    146.f, FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]
+                    {
+                        if (auto* Battle = Field.Get())
+                            Battle->ToggleOfficerView();
+                        return FReply::Handled();
+                    }))
+            ]
         ]
         + SHorizontalBox::Slot().AutoWidth()
         [

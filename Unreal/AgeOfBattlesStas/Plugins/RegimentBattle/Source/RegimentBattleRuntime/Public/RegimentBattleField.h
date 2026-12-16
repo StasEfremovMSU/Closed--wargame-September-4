@@ -401,7 +401,7 @@ struct FRegimentOfficerHudState
     FText FieldGunName;
     FText FieldGunDetails;
     TOptional<FVector> FieldGunAimPoint;
-    bool bFieldGunNearby = false;
+    bool bOperatingFieldGun = false;
     FText RankIcon;
     TWeakObjectPtr<class UTexture2D> Portrait;
     int32 CommandTier = 1;
@@ -609,6 +609,7 @@ private:
     friend class FRegimentFireWallLifecycleTest;
     friend class FRegimentFieldCardPresentationTest;
     friend class FRegimentVoiceOrdersInputContextTest;
+    friend class FRegimentTutorialStationTest;
     friend class FRegimentOfficerShieldViewTest;
     friend struct FRegimentCrisisAutomationFixture;
 #endif
@@ -656,6 +657,7 @@ private:
     bool CanUsePersonalOfficerInput(bool bViewportFocused) const;
     void SuspendPersonalOfficerInput();
     battle::ManualFieldGunAim ReadOfficerGunAim() const;
+    void LeaveFieldGun();
     void UpdateArtilleryAim(float DeltaSeconds, const ACameraActor& Camera);
     int32 CountFigures() const;
     int32 CountValidEntities() const;

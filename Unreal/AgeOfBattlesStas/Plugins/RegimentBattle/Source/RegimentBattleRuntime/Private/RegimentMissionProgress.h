@@ -15,7 +15,8 @@ class FRegimentMissionProgress
 public:
     FRegimentMissionProgress(const FMissionPreset& Preset, battle::World& World);
 
-    void Update(battle::World& World, bool bOfficerCommandsOpen = false);
+    void Update(battle::World& World, bool bOfficerCommandsOpen = false,
+        battle::UnitId Station = {}, std::span<const battle::CommandEnvelope> Commands = {});
     bool StartsPossessed() const { return (Tutorial && Tutorial->StartsPossessed()) || IsHillDefense(); }
     uint64 InitialCommander() const { return ReserveCommander; }
     bool IsHillDefense() const { return Objective.Goal == EMissionGoal::HillDefense; }

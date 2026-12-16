@@ -336,10 +336,9 @@ FRegimentTutorialProgress::FRegimentTutorialProgress(ERegimentTutorial Id, battl
             Infantry->manual_frontage = true;
         break;
     case ERegimentTutorial::Artillery:
-        Step = EStep::ArtilleryShoot;
+        Step = EStep::ArtilleryEnter;
         SetGunSafety(World, Lead, true);
-        if (const auto* Target = battle::FindRegiment(World, FirstEnemy))
-            TargetZone = Zone(Target->pose.position, 4.f);
+        UpdateArtillery(World, {}, {});
         break;
     case ERegimentTutorial::Command:
         Step = EStep::GroupPossess;
@@ -402,7 +401,8 @@ void FRegimentTutorialProgress::Fail(battle::World& World)
     World.winner_team = 1;
 }
 
-void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerCommandsOpen)
+void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerCommandsOpen,
+    battle::UnitId Station, std::span<const battle::CommandEnvelope> Commands)
 {
     if (!Result.IsEmpty())
         return;
@@ -410,7 +410,7 @@ void FRegimentTutorialProgress::Update(battle::World& World, bool bOfficerComman
     {
     case ERegimentTutorial::Infantry: UpdateInfantry(World); break;
     case ERegimentTutorial::Cavalry: UpdateCavalry(World); break;
-    case ERegimentTutorial::Artillery: UpdateArtillery(World); break;
+    case ERegimentTutorial::Artillery: UpdateArtillery(World, Station, Commands); break;
     case ERegimentTutorial::Command: UpdateCommand(World, bOfficerCommandsOpen); break;
     case ERegimentTutorial::Mage: UpdateMage(World); break;
     case ERegimentTutorial::Dragon: UpdateDragon(World); break;
@@ -685,27 +685,52 @@ void FRegimentTutorialProgress::UpdateCavalry(battle::World& World)
     }
 }
 
-void FRegimentTutorialProgress::UpdateArtillery(battle::World& World)
+void FRegimentTutorialProgress::UpdateArtillery(battle::World& World, battle::UnitId Station,
+    std::span<const battle::CommandEnvelope> Commands)
 {
-    const bool bAtBattery = ControlledOfficer(World, Lead) != nullptr;
-    SetGunSafety(World, Lead, !bAtBattery);
+    const auto Gun = std::ranges::find_if(World.units, [](const auto& Unit)
+    { return Unit.alive && Unit.regiment == Lead && Unit.platform == battle::BattlePlatform::FieldGun; });
+    const auto* Targets = battle::FindRegiment(World, FirstEnemy);
+    if (Gun == World.units.end() || !Targets)
+    {
+        Fail(World);
+        return;
+    }
+    const auto* Officer = ControlledOfficer(World, Lead);
+    // The core suppresses automatic fire while the officer is possessed.
+    SetGunSafety(World, Lead, !Officer);
+    const bool bOperating = Officer && Station == Gun->id;
+    const auto Next = bOperating ? EStep::ArtilleryShoot : EStep::ArtilleryEnter;
+    if (Step != Next)
+        Advance(Next, World);
+    TargetZone = bOperating ? Zone(Targets->pose.position, 4.f) : Zone(Gun->pose.position, 2.f);
     for (const auto& Event : World.events)
     {
+        // Misses carry the resolution reason. The cause still names the original launch.
+        if (Event.kind == battle::EventKind::Miss)
+        {
+            ArtilleryLaunches.Remove(Event.cause.value);
+            continue;
+        }
         if (!FiredOn(World, Event, Lead, FirstEnemy, true) || Event.reason != battle::FieldGunRoundShotReason)
             continue;
-        if (Event.kind == battle::EventKind::AttackLaunched && bAtBattery)
+        if (Event.kind == battle::EventKind::AttackLaunched && bOperating && Event.source == Station &&
+            std::ranges::any_of(Commands, [&](const auto& Packet)
+            {
+                const auto& Action = Packet.command;
+                return Action.kind == battle::CommandKind::FireFieldGun && Action.unit == Officer->id &&
+                    Action.order.target_unit == Station && Action.target == Event.target;
+            }))
         {
-            const auto* Gun = battle::FindUnit(World, Event.source);
             const auto* Target = battle::FindUnit(World, Event.target);
-            if (Gun->platform == battle::BattlePlatform::FieldGun &&
-                battle::Distance(Gun->pose.position, Target->pose.position) >= LongShotDistance)
+            if (battle::Distance(Gun->pose.position, Target->pose.position) >= LongShotDistance)
                 ArtilleryLaunches.Add(Event.id.value);
         }
         else if (Event.kind == battle::EventKind::Hit && ArtilleryLaunches.Contains(Event.cause.value))
             Finish(World);
-        else if (Event.kind == battle::EventKind::Miss)
-            ArtilleryLaunches.Remove(Event.cause.value);
     }
+    if (!Gun->ammunition_remaining && ArtilleryLaunches.IsEmpty() && Result.IsEmpty())
+        Gun->ammunition_remaining = Gun->ammunition;
 }
 
 void FRegimentTutorialProgress::UpdateCommand(battle::World& World, bool bOfficerCommandsOpen)
@@ -862,7 +887,7 @@ FText FRegimentTutorialProgress::Status() const
     switch (Lesson)
     {
     case ERegimentTutorial::Cavalry: First = EStep::CavalryPossess; Last = EStep::ReserveShoot; break;
-    case ERegimentTutorial::Artillery: First = Last = EStep::ArtilleryShoot; break;
+    case ERegimentTutorial::Artillery: First = EStep::ArtilleryEnter; Last = EStep::ArtilleryShoot; break;
     case ERegimentTutorial::Command: First = EStep::GroupPossess; Last = EStep::ArmyOrder; break;
     case ERegimentTutorial::Mage: First = EStep::MagePossess; Last = EStep::MageCast; break;
     case ERegimentTutorial::Dragon: First = EStep::DragonPossess; Last = EStep::DragonAttack; break;
@@ -898,7 +923,7 @@ FText FRegimentTutorialProgress::Instruction() const
     case EStep::InfantryRear:
         return LOCTEXT("RearRank", "Вы в первой шеренге. Нажмите Shift+F и дождитесь, пока полк подведёт к вам заднюю шеренгу.");
     case EStep::InfantryShoot:
-        return LOCTEXT("ShootTargets", "Вы в задней шеренге. Нажмите Tab, затем 3 «Удерживать». Дождитесь попадания по мишеням.");
+        return LOCTEXT("ShootTargets", "Вы в задней шеренге. Нажмите Tab, затем 3 «Удерживать позицию». Дождитесь попадания по мишеням.");
     case EStep::InfantryEnemyApproaches:
         return LOCTEXT("WaitEnemy", "Мишени отходят. К переправе движется полк противника.");
     case EStep::InfantryAttack:
@@ -925,8 +950,10 @@ FText FRegimentTutorialProgress::Instruction() const
         return LOCTEXT("ReserveLine", "В панели приказов (Tab) нажмите 1, чтобы развернуть резерв в широкую огневую линию.");
     case EStep::ReserveShoot:
         return LOCTEXT("ReserveShoot", "В панели приказов (Tab) нажмите 3, чтобы удерживать рубеж, и дождитесь первого залпа резервной пехоты.");
+    case EStep::ArtilleryEnter:
+        return LOCTEXT("ArtilleryEnter", "Подойдите к отмеченному орудию и нажмите E. Камера переключится на него.");
     case EStep::ArtilleryShoot:
-        return FText::Format(LOCTEXT("ArtilleryShoot", "Оставайтесь у своей пушки. Наведите прицел на отмеченный полк вдали и нажмите {0}. Зачёт после попадания ядра."),
+        return FText::Format(LOCTEXT("ArtilleryShoot", "Наведите прицел на отмеченный отряд и нажмите {0}. Зачёт после попадания. При промахе повторите. E — выйти."),
             TutorialKey(Keys.Key(Action::Attack)));
     case EStep::GroupPossess:
         return LOCTEXT("ChooseGroup", "Нажмите G и возьмите офицера одной из синих групп. В списке видны его навыки и черты.");

@@ -376,11 +376,12 @@ bool FRegimentTutorialArtilleryTest::RunTest(const FString&)
         return false;
 
     auto Nav = MakeMissionNavigation(World.scenario.obstacles, Preset.Field);
+    battle::UnitId Station;
     const auto Step = [&](std::span<const battle::CommandEnvelope> Commands = {})
     {
         if (!battle::Step(World, Commands, {}, Nav))
             return false;
-        Progress.Update(World);
+        Progress.Update(World, false, Station, Commands);
         return true;
     };
     const uint32 Ammo = Gun->ammunition_remaining;
@@ -395,11 +396,62 @@ bool FRegimentTutorialArtilleryTest::RunTest(const FString&)
     if (!TestTrue(TEXT("The occupied battery simulates while waiting for an order"), Step()))
         return false;
     TestEqual(TEXT("The possessed battery waits for the player"), Gun->ammunition_remaining, Ammo);
+    TestTrue(TEXT("The first instruction marks the station, not the opponent"), Progress.TutorialMarker() &&
+        battle::Distance(Progress.TutorialMarker()->center, Gun->pose.position) < 1.f);
 
     battle::Command Fire;
     Fire.kind = battle::CommandKind::FireFieldGun;
     Fire.unit = Officer;
     Fire.target = Target->id;
+    Fire.order.target_unit = Gun->id;
+    auto Wrong = World;
+    auto Unmanned = Progress;
+    const battle::CommandEnvelope Bypass{World.tick, 1, Fire};
+    const std::span<const battle::CommandEnvelope> Input(&Bypass, 1);
+    if (!battle::Step(Wrong, Input, {}, Nav))
+        return false;
+    Unmanned.Update(Wrong, false, {}, Input);
+    for (int32 Tick = 0; Tick < 60; ++Tick)
+    {
+        if (!battle::Step(Wrong, {}, {}, Nav))
+            return false;
+        Unmanned.Update(Wrong);
+    }
+    TestTrue(TEXT("A shot without station interaction cannot finish the drill"), Wrong.outcome == battle::BattleOutcome::Running);
+    auto LastRound = World;
+    auto Retry = Progress;
+    auto* LastGun = battle::FindUnit(LastRound, Gun->id);
+    LastGun->ammunition_remaining = 1;
+    if (!battle::Step(LastRound, Input, {}, Nav))
+        return false;
+    Retry.Update(LastRound, false, LastGun->id, Input);
+    const auto Flight = std::ranges::find_if(LastRound.attacks, [&](const auto& Shot) { return Shot.source == LastGun->id; });
+    if (!TestTrue(TEXT("A real last round is pending"), Flight != LastRound.attacks.end() && !LastGun->ammunition_remaining))
+        return false;
+    // Force the miss branch of this launch independently of the scenario's random seed.
+    Flight->hit = false;
+    for (int32 Tick = 0; Tick < 60 && !LastGun->ammunition_remaining; ++Tick)
+    {
+        if (!battle::Step(LastRound, {}, {}, Nav))
+            return false;
+        Retry.Update(LastRound, false, LastGun->id);
+    }
+    TestTrue(TEXT("Missing the final round leaves a retry, with the current cooldown intact"),
+        LastRound.outcome == battle::BattleOutcome::Running && LastGun->ammunition_remaining &&
+        LastGun->ready_tick > LastRound.tick);
+    Station = Target->id;
+    if (!Step() || !TestTrue(TEXT("An unrelated station cannot start the drill"), Progress.TutorialMarker() &&
+        Progress.TutorialMarker()->center == Gun->pose.position))
+        return false;
+    Station = Gun->id;
+    if (!Step() || !TestTrue(TEXT("Explicit entry reveals the practice formation"), Progress.TutorialMarker() &&
+        Progress.TutorialMarker()->center == battle::FindRegiment(World, Target->regiment)->pose.position))
+        return false;
+    Station = {};
+    if (!Step() || !TestTrue(TEXT("Exit offers re-entry"), Progress.TutorialMarker() &&
+        Progress.TutorialMarker()->center == Gun->pose.position))
+        return false;
+    Station = Gun->id;
     for (uint32 Round = 0; Round < Ammo && World.outcome == battle::BattleOutcome::Running; ++Round)
     {
         const battle::CommandEnvelope Packet{World.tick, uint64(Round) + 1, Fire};

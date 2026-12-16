@@ -572,11 +572,12 @@ void FRegimentMissionProgress::UpdateHillHold(battle::World& World, battle::Tick
         World.outcome = battle::BattleOutcome::Running;
 }
 
-void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommandsOpen)
+void FRegimentMissionProgress::Update(battle::World& World, bool bOfficerCommandsOpen,
+    battle::UnitId Station, std::span<const battle::CommandEnvelope> Commands)
 {
     if (Tutorial)
     {
-        Tutorial->Update(World, bOfficerCommandsOpen);
+        Tutorial->Update(World, bOfficerCommandsOpen, Station, Commands);
         return;
     }
     if (!Result.IsEmpty())

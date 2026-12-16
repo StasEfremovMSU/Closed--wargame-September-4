@@ -74,6 +74,9 @@
 #include "RegimentFigureEquipment.h"
 #include "RegimentFieldGunFigure.h"
 #include "RegimentFieldScenery.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/Engine.h"
+#endif
 #include "RegimentFigureLod.h"
 #include "RegimentFallenPresentation.h"
 #include "RegimentFallenArchive.h"
@@ -2730,6 +2733,9 @@ struct FRegimentBattleSession
     std::vector<battle::FireSectorSegment> SectorSamples;
     TArray<FRegimentFieldLine> ArtilleryLines;
     TArray<FVector> ArtillerySector;
+    battle::UnitId Station{}, StationOfficer{};
+    double BeforeStationYaw = 0., BeforeStationPitch = 0.;
+    bool bStationKeyConsumed = false;
     battle::ManualFieldGunAim GunAim;
     battle::UnitId GunAimOfficer;
     float GunAimSeconds = 0.f;
@@ -4271,9 +4277,43 @@ struct FRegimentBattleSession
             static_cast<unsigned long long>(Simulation.tick), 2 * Width[0], 2 * Width[1]);
     }
 
+    const battle::UnitState* NearbyStation() const
+    {
+        using Status = battle::ManualFieldGunStatus;
+        const auto* Officer = battle::FindUnit(Simulation, Simulation.controlled);
+        if (!Officer || !Officer->alive || (Station && StationOfficer != Officer->id))
+            return nullptr;
+        const auto* Regiment = battle::FindRegiment(Simulation, Officer->regiment);
+        if (!Regiment || Regiment->panic || Regiment->melee_engaged || battle::IsDeploying(Simulation, *Regiment))
+            return nullptr;
+        const battle::UnitState* Nearest = nullptr;
+        float Reach = 4.f;
+        for (const auto Id : Regiment->units)
+        {
+            if (Station && Id != Station)
+                continue;
+            const auto* Unit = battle::FindUnit(Simulation, Id);
+            if (!Unit || !Unit->alive || Unit->platform != battle::BattlePlatform::FieldGun ||
+                !battle::FieldGunCanFireWhenStationary(Simulation, *Unit))
+                continue;
+            const float Distance = battle::Distance(Officer->pose.position, Unit->pose.position);
+            if (Distance > Reach)
+                continue;
+            const auto Aim = battle::AssessManualFieldGun(Simulation, Officer->id, {}, Id);
+            if (Aim.status == Status::NoTarget || Aim.status == Status::Reloading)
+            {
+                Nearest = Unit;
+                Reach = Distance;
+            }
+        }
+        return Nearest;
+    }
+
     battle::ManualFieldGunAim AimFieldGun(const FVector& Eye, const FVector& Ray, const FVector& Origin) const
     {
-        auto Aim = battle::AssessManualFieldGun(Simulation, Simulation.controlled);
+        if (!Station || !NearbyStation())
+            return {};
+        auto Aim = battle::AssessManualFieldGun(Simulation, Simulation.controlled, {}, Station);
         if (Aim.status != battle::ManualFieldGunStatus::NoTarget)
             return Aim;
         const auto* Officer = battle::FindUnit(Simulation, Simulation.controlled);
@@ -4295,7 +4335,7 @@ struct FRegimentBattleSession
                 Target = Unit.id;
             }
         }
-        return Target ? battle::AssessManualFieldGun(Simulation, Simulation.controlled, Target) : Aim;
+        return Target ? battle::AssessManualFieldGun(Simulation, Simulation.controlled, Target, Station) : Aim;
     }
 
     void CaptureFlamingBowLaunchers()
@@ -10908,7 +10948,7 @@ void ARegimentBattleField::UpdateVoiceOrderRelays()
 
 void ARegimentBattleField::ToggleOfficerView()
 {
-    if (!OfficerHudState.bActive || OfficerHudState.bPlanning || PreparedSpell)
+    if (!OfficerHudState.bActive || OfficerHudState.bPlanning || PreparedSpell || (Session && Session->Station))
         return;
     auto& Settings = RegimentOfficerSettings();
     Settings.SetFirstPerson(!Settings.IsFirstPerson());
@@ -11778,6 +11818,25 @@ bool ARegimentBattleField::CanUsePersonalOfficerInput(bool bViewportFocused) con
         !std::ranges::any_of(Session->VisibleCommands(), ChangesControlledUnit);
 }
 
+void ARegimentBattleField::LeaveFieldGun()
+{
+    if (!Session || !Session->Station)
+        return;
+    OfficerCameraYaw = Session->BeforeStationYaw;
+    OfficerCameraPitch = Session->BeforeStationPitch;
+    Session->Station = Session->StationOfficer = {};
+    Session->GunAim = {};
+    Session->GunAimSeconds = 0.f;
+    Session->ArtilleryLines.Reset();
+    Session->ArtillerySector.Reset();
+    OfficerHudState.bOperatingFieldGun = false;
+    OfficerHudState.FieldGunAimPoint.Reset();
+    OfficerHudState.FieldGunStatus = FText::GetEmpty();
+    OfficerHudState.FieldGunDetails = FText::GetEmpty();
+    OfficerHudState.FieldGunName = FText::GetEmpty();
+    ClearOfficerDirectInput();
+}
+
 battle::ManualFieldGunAim ARegimentBattleField::ReadOfficerGunAim() const
 {
     if (const auto* Camera = OfficerCamera.Get())
@@ -11806,6 +11865,7 @@ void ARegimentBattleField::QueuePersonalOfficerActions(bool bDirect)
             Fire.kind = battle::CommandKind::FireFieldGun;
             Fire.unit = World.controlled;
             Fire.target = Aim.target;
+            Fire.order.target_unit = Aim.gun;
             Session->QueueCommand(Fire);
         }
         else
@@ -11844,25 +11904,6 @@ void ARegimentBattleField::QueueOfficerActions(float AimYaw, bool bDirect)
     }
     if (Actions.Attack != FRegimentOfficerInput::EAttack::None)
     {
-        if (const auto* Camera = OfficerCamera.Get(); !bSoloFigure && Camera && Actions.Attack == FRegimentOfficerInput::EAttack::Strike)
-        {
-            using Status = battle::ManualFieldGunStatus;
-            const auto Aim = Session->AimFieldGun(Camera->GetActorLocation(), Camera->GetActorForwardVector(), GetBattleOrigin());
-            if (Aim.status != Status::NoBattery && Aim.status != Status::Distant)
-            {
-                if (Aim.status == Status::Ready)
-                {
-                    battle::Command Fire;
-                    Fire.kind = battle::CommandKind::FireFieldGun;
-                    Fire.unit = World.controlled;
-                    Fire.target = Aim.target;
-                    Session->QueueCommand(Fire);
-                }
-                else
-                    ShowOfficerNotice(FieldGunStatusText(Aim, World.tick));
-                return;
-            }
-        }
         battle::Command Attack;
         Attack.kind = battle::CommandKind::AttackControlledUnit;
         Attack.unit = World.controlled;
@@ -11922,6 +11963,8 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
     const bool bControlHeld = Controller->IsInputKeyDown(EKeys::LeftControl) ||
         Controller->IsInputKeyDown(EKeys::RightControl);
     const bool bOrdersOpen = OfficerCommandsOpen() || Controller->WasInputKeyJustPressed(EKeys::Tab);
+    if (!Controller->IsInputKeyDown(EKeys::E))
+        Session->bStationKeyConsumed = false;
     const auto& World = Session->Simulation;
     const bool bLeftAlt = Controller->IsInputKeyDown(EKeys::LeftAlt) || Controller->WasInputKeyJustPressed(EKeys::LeftAlt) ||
         (bViewportFocused && Controller->GetLocalPlayer() && FSlateApplication::IsInitialized() &&
@@ -12120,6 +12163,28 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         return;
     }
     const bool bDirectAtStart = CanDirectControlOfficer();
+    if (Controller->WasInputKeyJustPressed(EKeys::E) && CanUsePersonalOfficerInput(bViewportFocused))
+    {
+        if (Session->Station)
+        {
+            Session->bStationKeyConsumed = true;
+            LeaveFieldGun();
+            return;
+        }
+        if (const auto* Gun = Session->NearbyStation())
+        {
+            ClearOfficerDirectInput();
+            Session->bStationKeyConsumed = true;
+            Session->Station = Gun->id;
+            Session->StationOfficer = World.controlled;
+            Session->BeforeStationYaw = OfficerCameraYaw;
+            Session->BeforeStationPitch = OfficerCameraPitch;
+            OfficerCameraYaw = FMath::RadiansToDegrees(double(Gun->pose.yaw));
+            OfficerCameraPitch = -.5;
+            Session->GunAimSeconds = 0.f;
+            return;
+        }
+    }
     if (Controller->WasInputKeyJustPressed(EKeys::Escape))
     {
         if (Session->PlotOrder)
@@ -12157,7 +12222,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         float MouseY = 0.f;
         Controller->GetInputMouseDelta(MouseX, MouseY);
         const auto Look = RegimentOfficerView::MouseLook(OfficerCameraYaw, OfficerCameraPitch,
-            MouseX, MouseY, Bindings.Mouse(), Bindings.IsFirstPerson());
+            MouseX, MouseY, Bindings.Mouse(), Session->Station || Bindings.IsFirstPerson());
         OfficerCameraYaw = Look.Yaw;
         OfficerCameraPitch = Look.Pitch;
     }
@@ -12194,7 +12259,7 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         QueueStandardPickup();
     const bool bPrimaryPressed = ActionPressed(InputAction::Attack);
     const bool bSecondaryPressed = ActionPressed(InputAction::Parry);
-    if (battle::InspectPersonalCombat(World, World.controlled).eligible)
+    if (Session->Station || battle::InspectPersonalCombat(World, World.controlled).eligible)
     {
         if (!CanUsePersonalOfficerInput(bViewportFocused))
             return;
@@ -12213,15 +12278,19 @@ void ARegimentBattleField::ProcessOfficerInput(APlayerController* Controller,
         Frame.Now = FPlatformTime::Seconds();
         Frame.AimYaw = float(FMath::DegreesToRadians(OfficerCameraYaw));
         Frame.HorizontalMouse = MouseX;
-        Frame.bGun = bPrimaryPressed && GunOwnsPrimary(ReadOfficerGunAim());
+        Frame.bGun = bool(Session->Station);
         for (size_t Index = 0; Index < CombatKeys.size(); ++Index)
         {
+            if (Frame.bGun && Index != RegimentPersonalCombat::Primary)
+                continue;
             const auto& Key = CombatKeys[Index];
             Frame.Keys[Index] = {Controller->IsInputKeyDown(Key), Controller->WasInputKeyJustPressed(Key),
                 Controller->WasInputKeyJustReleased(Key)};
         }
         Session->PersonalInput.Sample(Frame);
         bPersonalSampled = true;
+        if (Session->Station)
+            return;
         OfficerInput.RememberActions(false, false, ActionPressed(InputAction::Jump));
     }
     else
@@ -12311,6 +12380,97 @@ bool FRegimentTutorialDeckTest::RunTest(const FString&)
         }
         TestTrue(TEXT("The map has a physical bridge"), Decks > 0);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialStationTest, "RegimentBattle.Tutorials.StationInput",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentTutorialStationTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Fixture;
+    if (!TestTrue(TEXT("Input fixture"), Fixture.Start()))
+        return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(Fixture.World);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(Fixture.World); };
+    auto* Field = Fixture.Field;
+    auto* Controller = Fixture.Controller;
+    Controller->PlayerInput = NewObject<UPlayerInput>(Controller);
+    FMissionPreset Preset;
+    if (!RegimentMissionTutorial::Load(ERegimentTutorial::Artillery, Preset))
+        return false;
+    auto Created = battle::CreateWorld(BuildPresetBattle(Preset, MakeMissionOpening(Preset), EMissionDeployment::AuthoredStart), 42);
+    if (!Created)
+        return false;
+    Field->Session.Reset(new FRegimentBattleSession(MoveTemp(Created.value), true, Preset.Field, Preset.Terrain));
+    auto& Session = Fixture.Session();
+    auto& Simulation = Session.Simulation;
+    Session.HistoricalFigures.Init(ERegimentHistoricalFigure::None, int32(Simulation.units.size()));
+    const auto Officer = RegimentOfficerOrders::FindOfficer(Simulation, 1);
+    if (battle::AcquireControl(Simulation, Officer) != battle::Status::Ok)
+        return false;
+    auto* Leader = battle::FindUnit(Simulation, Officer);
+    auto* Gun = battle::FindUnit(Simulation, battle::AssessManualFieldGun(Simulation, Officer).gun);
+    if (!TestNotNull(TEXT("The officer has a station"), Gun))
+        return false;
+    TestTrue(TEXT("The initial station is within reach"), Session.NearbyStation() == Gun);
+    const FRegimentOfficerSettings Bindings;
+    auto* Camera = Fixture.World->SpawnActor<ACameraActor>();
+    Field->OfficerCamera = Camera;
+    Field->PossessedOfficer = Officer.value;
+    Field->OfficerHudState.bActive = true;
+    Field->OfficerCameraYaw = 16.;
+    Field->OfficerCameraPitch = -4.;
+    const auto Key = [&](const FKey& Button, EInputEvent Edge)
+    {
+        Controller->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(Button, Edge,
+            Edge == IE_Released ? 0.f : 1.f, 0, INPUTDEVICEID_NONE));
+        Controller->PlayerInput->ProcessInputStack({}, 1.f / 60.f, false);
+        Field->ProcessOfficerInput(Controller, Bindings, true);
+    };
+    Leader->pose.position = Gun->pose.position + battle::Vec3{0.f, 9.f, 0.f};
+    Key(EKeys::E, IE_Pressed);
+    TestTrue(TEXT("Away from the station E still turns the officer"), !Session.Station && Field->OfficerMotionTap.Z == 1);
+    Key(EKeys::E, IE_Released);
+    Leader->pose.position = Gun->pose.position + battle::Vec3{0.f, 2.f, 0.f};
+    Field->UpdateArtilleryAim(.1f, *Camera);
+    TestFalse(TEXT("Proximity alone does not capture primary"), Field->OfficerHudState.bOperatingFieldGun);
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Field->UpdateOfficerCamera(.1f);
+    TestTrue(TEXT("E captures the station and anchors the camera to its model"), Field->OfficerHudState.bOperatingFieldGun &&
+        FVector::Dist2D(Camera->GetActorLocation(), Session.WorldLocation(Gun->pose.position, Fixture.Origin())) < 160.);
+    Key(EKeys::LeftMouseButton, IE_Pressed);
+    Field->QueueOfficerMotion();
+    TestTrue(TEXT("The primary press is routed only to this station"), Session.PendingCommands.size() == 1 &&
+        Session.PendingCommands.front().command.kind == battle::CommandKind::FireFieldGun &&
+        Session.PendingCommands.front().command.order.target_unit == Gun->id);
+    Session.PendingCommands.clear();
+    Key(EKeys::E, IE_Pressed);
+    Field->QueueOfficerMotion();
+    Key(EKeys::E, IE_Released);
+    Field->UpdateOfficerCamera(.1f);
+    TestTrue(TEXT("Exit restores the previous view without an E turn"), !Field->OfficerHudState.bOperatingFieldGun &&
+        Field->OfficerCameraYaw == 16. && Field->OfficerCameraPitch == -4.);
+    Key(EKeys::LeftMouseButton, IE_Released);
+    Field->QueueOfficerMotion();
+    TestTrue(TEXT("A held click cannot become an officer strike on exit"), Session.PendingCommands.empty());
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Gun->alive = false;
+    Field->UpdateOfficerCamera(.1f);
+    TestTrue(TEXT("Losing the station restores direct officer control"), !Field->OfficerHudState.bOperatingFieldGun &&
+        Field->OfficerCameraYaw == 16. && Field->OfficerCameraPitch == -4.);
+    Gun->alive = true;
+    Key(EKeys::E, IE_Pressed);
+    Key(EKeys::E, IE_Released);
+    Field->UpdateOfficerCamera(.1f);
+    if (!TestTrue(TEXT("The station can be entered again"), Session.Station == Gun->id))
+        return false;
+    battle::ReleaseControl(Simulation, Officer);
+    Field->UpdateOfficerCamera(.1f);
+    TestTrue(TEXT("Leaving possession clears the station, overlay and camera"), !Session.Station &&
+        !Field->OfficerHudState.bOperatingFieldGun && !Field->OfficerCamera.IsValid() && Session.ArtilleryLines.IsEmpty());
     return true;
 }
 
@@ -12529,6 +12689,23 @@ void ARegimentBattleField::QueueOfficerMotion()
     }
 
     const bool bMovingAllowed = CanDirectControlOfficer();
+    if (Session->Station)
+    {
+        if (!Session->NearbyStation())
+            LeaveFieldGun();
+        else
+        {
+            QueuePersonalOfficerActions(bMovingAllowed);
+            if (battle::Length(Unit->desired_velocity) > .01f)
+            {
+                battle::Command Stop;
+                Stop.unit = Unit->id;
+                Stop.kind = battle::CommandKind::MoveControlledUnit;
+                Session->QueueCommand(Stop);
+            }
+            return;
+        }
+    }
     const auto Axis = [Controller, bMovingAllowed](const FKey& Positive, const FKey& Negative, int32 Tap)
     {
         if (!bMovingAllowed)
@@ -12539,7 +12716,8 @@ void ARegimentBattleField::QueueOfficerMotion()
     };
     using InputAction = ERegimentOfficerInputAction;
     const auto& Bindings = RegimentOfficerSettings();
-    const int32 Turn = Axis(Bindings.Key(InputAction::TurnRight), Bindings.Key(InputAction::TurnLeft), OfficerMotionTap.Z);
+    const int32 Turn = Session->bStationKeyConsumed && Bindings.Key(InputAction::TurnRight) == EKeys::E ? 0 :
+        Axis(Bindings.Key(InputAction::TurnRight), Bindings.Key(InputAction::TurnLeft), OfficerMotionTap.Z);
     const bool bDragon = Unit->dragon_body_wound_limit > 0;
     const bool bFirstPerson = Bindings.IsFirstPerson();
     const bool bIntactMagicCircle = bool(battle::ControlledMagicCircleRegiment(World));
@@ -12603,6 +12781,7 @@ void ARegimentBattleField::QueueOfficerMotion()
 
 void ARegimentBattleField::RestoreOfficerCamera()
 {
+    LeaveFieldGun();
     if (auto* Camera = OfficerCamera.Get())
     {
         if (auto* Controller = GetWorld()->GetFirstPlayerController(); Controller && Controller->GetViewTarget() == Camera)
@@ -13017,11 +13196,13 @@ void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraA
         auto& Sector = Session->ArtillerySector;
         Lines.Reset();
         Sector.Reset();
-        OfficerHudState.FieldGunStatus = FieldGunStatusText(Aim, World.tick);
+        OfficerHudState.FieldGunStatus = Session->Station
+            ? FText::Format(LOCTEXT("StationExit", "{0} · E — выйти"), FieldGunStatusText(Aim, World.tick))
+            : Session->NearbyStation() ? LOCTEXT("StationEnter", "E — занять орудие") : FText::GetEmpty();
         OfficerHudState.FieldGunName = FText::GetEmpty();
         OfficerHudState.FieldGunDetails = FText::GetEmpty();
         OfficerHudState.FieldGunAimPoint.Reset();
-        OfficerHudState.bFieldGunNearby = Aim.gun && Aim.status != Status::Distant;
+        OfficerHudState.bOperatingFieldGun = Aim.gun && Aim.status != Status::Distant;
         if (const auto* Gun = battle::FindUnit(World, Aim.gun))
         {
             OfficerHudState.FieldGunName = Gun->name.empty() ? LOCTEXT("FieldGun", "Полевая пушка")
@@ -13040,7 +13221,7 @@ void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraA
                     OfficerHudState.FieldGunDetails = FText::Format(LOCTEXT("FieldGunWithSupply", "{0} · {1}"),
                         OfficerHudState.FieldGunDetails, SupplyText);
             }
-            if (OfficerHudState.bFieldGunNearby)
+            if (OfficerHudState.bOperatingFieldGun)
             {
                 if (Aim.target)
                 {
@@ -13088,13 +13269,15 @@ void ARegimentBattleField::UpdateArtilleryAim(float DeltaSeconds, const ACameraA
             }
         }
     }
-    if (OfficerHudState.bFieldGunNearby)
+    if (OfficerHudState.bOperatingFieldGun)
         OfficerHudState.bAttackReady = Session->GunAim.status == Status::Ready;
 }
 
 void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
 {
     auto& World = Session->Simulation;
+    if (Session->Station && (!CanDirectControlOfficer() || !Session->NearbyStation()))
+        LeaveFieldGun();
     OfficerHudState.bCanPossess = CanPossessOfficer(0);
     OfficerHudState.bMage = false;
     OfficerHudState.bTimeSpellBook = false;
@@ -13139,7 +13322,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         OfficerHudState.FieldGunName = FText::GetEmpty();
         OfficerHudState.FieldGunDetails = FText::GetEmpty();
         OfficerHudState.FieldGunAimPoint.Reset();
-        OfficerHudState.bFieldGunNearby = false;
+        OfficerHudState.bOperatingFieldGun = false;
         Session->ArtilleryLines.Reset();
         Session->ArtillerySector.Reset();
         Session->GunAimOfficer = {};
@@ -13155,7 +13338,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
     auto* Controller = GetWorld()->GetFirstPlayerController();
     const bool bDragon = Unit->dragon_body_wound_limit > 0;
     const bool bBerserker = battle::IsIndependentMeleeFigure(World, *Unit);
-    const bool bFirstPerson = RegimentOfficerSettings().IsFirstPerson() && !bDragon;
+    const bool bFirstPerson = (Session->Station || RegimentOfficerSettings().IsFirstPerson()) && !bDragon;
     const bool bNewOfficer = PossessedOfficer != Unit->id.value;
     const auto MagicRoster = battle::MagicCircleRoster(World, Unit->id);
     const bool bBrokenCircle = battle::MagicCircleHasCasualties(World, MagicRoster);
@@ -13815,7 +13998,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
             OfficerAimSeconds = .05f;
             OfficerHudState.AimPoint.Reset();
             // The core locks a counter to the attacker whose blow was parried.
-            if (OfficerHudState.bAttackReady && !OfficerHudState.bFieldGunNearby && OfficerHudState.PersonalCombat.Counter <= 0.f)
+            if (OfficerHudState.bAttackReady && !OfficerHudState.bOperatingFieldGun && OfficerHudState.PersonalCombat.Counter <= 0.f)
                 if (const auto* Aim = battle::FindUnit(World,
                     RegimentOfficerOrders::PersonalTarget(World, float(FMath::DegreesToRadians(OfficerCameraYaw)),
                         false, bDragon)))
@@ -13831,6 +14014,11 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
         {
             FVector Eyes = bDragon ? RegimentOfficerView::DragonEyes(Footing, OfficerCameraYaw)
                                   : RegimentOfficerView::Eyes(Footing, bMounted);
+            if (const auto* Station = battle::FindUnit(World, Session->Station))
+            {
+                const auto Forward = FRotator(0., FMath::RadiansToDegrees(double(Station->pose.yaw)), 0.).Vector();
+                Eyes = Session->VisualUnitLocation(*Station, Origin) - Forward * 135. + FVector(0., 0., 182.);
+            }
             if (bDragon)
             {
                 const auto Terrain = Mission ? Mission->GetPreset().Terrain : battle::MarchTerrain::StoneWalls;
@@ -13850,7 +14038,7 @@ void ARegimentBattleField::UpdateOfficerCamera(float DeltaSeconds)
                 OfficerGuardAlpha = FMath::Lerp(OfficerGuardAlpha,
                     OfficerHudState.bParryActive ? 1.0 : FMath::Max(GuardContact, FocusWeight),
                     1.0 - FMath::Exp(-34.0 * DeltaSeconds));
-            if (!bDragon && Unit->platform == battle::BattlePlatform::None && !OfficerHudState.bFieldGunNearby)
+            if (!bDragon && Unit->platform == battle::BattlePlatform::None && !OfficerHudState.bOperatingFieldGun)
                 UpdateOfficerViewBlade(*Camera, Reach);
             else
             {
@@ -14377,7 +14565,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         const battle::io::BattleTraceOutcome StepOutcome{Simulation.outcome, Simulation.winner_team};
         if (Session->MissionProgress)
         {
-            Session->MissionProgress->Update(Simulation, OfficerCommandsOpen());
+            Session->MissionProgress->Update(Simulation, OfficerCommandsOpen(), Session->Station, StepCommands);
             if (StepOutcome.outcome == battle::BattleOutcome::Running &&
                 Simulation.outcome != battle::BattleOutcome::Running)
                 battle::ExpireTimeReturns(Simulation);

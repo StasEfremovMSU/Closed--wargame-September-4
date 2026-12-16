@@ -29,7 +29,8 @@ public:
     bool StartsPossessed() const;
     bool AwaitsReserveRelease(battle::RegimentId Regiment) const;
     bool HidesRegiment(battle::RegimentId Regiment) const;
-    void Update(battle::World& World, bool bOfficerCommandsOpen);
+    void Update(battle::World& World, bool bOfficerCommandsOpen,
+        battle::UnitId Station = {}, std::span<const battle::CommandEnvelope> Commands = {});
     FText Status() const;
     std::optional<battle::ScenarioObjective> Marker() const { return TargetZone; }
 
@@ -40,7 +41,7 @@ private:
         InfantryEnemyApproaches, InfantryAttack, InfantryWithdraw,
         CavalryPossess, CavalryFlank, CavalryFlankAttack, CavalryRear, CavalryAttack, CavalryWithdraw, CavalryLoss,
         ReservePossess, ReserveLine, ReserveShoot,
-        ArtilleryShoot,
+        ArtilleryEnter, ArtilleryShoot,
         GroupPossess, GroupPanel, GroupOrder, ArmyPossess, ArmyPanel, ArmyOrder,
         MagePossess, MageCast,
         DragonPossess, DragonClimb, DragonFly, DragonAttack
@@ -51,7 +52,7 @@ private:
     void Fail(battle::World& World);
     void UpdateInfantry(battle::World& World);
     void UpdateCavalry(battle::World& World);
-    void UpdateArtillery(battle::World& World);
+    void UpdateArtillery(battle::World& World, battle::UnitId Station, std::span<const battle::CommandEnvelope> Commands);
     void UpdateCommand(battle::World& World, bool bOfficerCommandsOpen);
     void UpdateMage(battle::World& World);
     void UpdateDragon(battle::World& World);
