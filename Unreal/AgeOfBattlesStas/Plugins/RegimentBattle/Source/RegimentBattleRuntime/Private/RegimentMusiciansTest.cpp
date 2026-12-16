@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Engine/SkeletalMesh.h"
 #include "Math/TranslationMatrix.h"
 #include "RegimentAncientFigures.h"
 #include "RegimentBattleAudio.h"
@@ -15,9 +16,137 @@ bool FRegimentMusicianInstrumentTest::RunTest(const FString&)
     using E = ERegimentInstrument;
     using RegimentMusicians::Instrument;
 
+    const auto* Captain = LoadObject<USkeletalMesh>(nullptr,
+        TEXT("/Game/Fab/Free_LOWPO__Mercenary_Company___Low_Poly_Characters___Weapons/Mercenary_Captain.Mercenary_Captain"));
+    if (!TestNotNull(TEXT("Ancient captain skeleton"), Captain))
+        return false;
+    const auto& Skeleton = Captain->GetRefSkeleton();
+    const FRegimentFigureRig Rig(Skeleton);
+    const double MeshScale = 165. / (2. * Captain->GetBounds().BoxExtent.Z);
+    const FTransform World(FRotator(3, 83, -5), FVector(900, -310, 50), FVector(MeshScale));
+    const auto BoneWorld = [&](const TArray<FTransform>& Pose, const TCHAR* Name)
+    {
+        FTransform Bone = FTransform::Identity;
+        for (int32 I = Skeleton.FindBoneIndex(Name); I != INDEX_NONE; I = Skeleton.GetParentIndex(I))
+            Bone *= Pose[I];
+        return World.TransformPosition(Bone.GetLocation());
+    };
+    struct FWindCase { E Model; FVector Left, Right, Mouthpiece; };
+    for (const FWindCase& Wind : {FWindCase{E::RomanCornu, {14.46, 0, 12.54}, {.21, 0, 1.79}, {46, -14, 45}},
+        FWindCase{E::Horn, {-10, 0, -8}, {-22, 0, -5.23}, {-37, -14, 21}},
+        FWindCase{E::Aulos, {4, -9, -1}, {4, 9, -1}, {-28, 0, 2}},
+        FWindCase{E::StraightTrumpet, {-4, 0, 0}, {-18, 0, 0}, {-36, 0, 0}},
+        FWindCase{E::Carnyx, {0, 0, -47}, {0, 0, -58}, {-11, 0, -64}},
+        FWindCase{E::WarConch, {12, -5, -3}, {-10, 0, 0}, {-16, 0, 0}}})
+    {
+        const auto Model = RegimentMusicians::Build(Wind.Model, true);
+        double CarryToFace = 0.;
+        for (const double Playing : {0., .25, .45, .65, .85, 1.})
+        {
+            FRegimentFigureMotion Motion;
+            Motion.StridePhase = 1.3f;
+            Motion.GaitWeight = Playing == .45 ? .8f : 0.f;
+            Motion.IdleBreath = Playing == 0. ? .6 : 0.;
+            TArray<FTransform> Pose;
+            FRegimentFigureAnchors Anchors;
+            const auto Hold = RegimentMusicians::AncientWindHold(Wind.Model, Playing);
+            if (!TestTrue(TEXT("The ancient wind has a playing pose"), Hold.IsSet()))
+                return false;
+            Motion.InstrumentHold = &Hold.GetValue();
+            Motion.InstrumentScale = 1. / MeshScale;
+            const auto Prop = Rig.Evaluate(Motion, Pose, &Anchors) * World;
+            const auto Bounds = Captain->GetBounds();
+            const auto Dressed = RegimentHistoricalDressPose(World, Rig.GetMeshForwardYaw(),
+                (Bounds.BoxExtent.Z - Bounds.Origin.Z) * MeshScale, 165.);
+            const bool bCuirass = Wind.Model == E::RomanCornu || Wind.Model == E::Horn;
+            if (bCuirass)
+            {
+                const auto Dress = BuildRegimentHistoricalDress(Wind.Model == E::RomanCornu
+                    ? ERegimentHistoricalFigure::Legionary : ERegimentHistoricalFigure::Punic);
+                const auto Cuirass = Dressed.GetRelativeTransform(World) * Anchors.At(ERegimentFigureAnchor::Torso) * World;
+                double MinGap = TNumericLimits<double>::Max();
+                const int32 TubeCount = Wind.Model == E::RomanCornu ? 9 : 3;
+                for (int32 I = 0; I < Model.Parts.Num(); ++I)
+                {
+                    // Test the main tubing and the two segments bending back towards the mouth.
+                    if (I >= TubeCount && I < Model.Parts.Num() - 2)
+                        continue;
+                    const auto& Tube = Model.Parts[I].Transform;
+                    for (int32 Sample = 0; Sample <= 8; ++Sample)
+                    {
+                        const FVector Point = Cuirass.InverseTransformPosition(Prop.TransformPosition(
+                            Tube.TransformPosition(FVector(0, 0, Sample / 8. - .5))));
+                        for (const auto& Plate : Dress.Parts)
+                        {
+                            const auto& T = Plate.Transform;
+                            if (Plate.Anchor != ERegimentFigureAnchor::Torso || T.GetLocation().Z < 70. || T.GetLocation().Z > 130.)
+                                continue;
+                            const FVector Local = T.GetRotation().UnrotateVector(Point - T.GetLocation());
+                            const FVector Half = T.GetScale3D() * .5;
+                            const double Gap = FMath::Sqrt(FBox(-Half, Half).ComputeSquaredDistanceToPoint(Local)) - Tube.GetScale3D().X * .5;
+                            MinGap = FMath::Min(MinGap, Gap);
+                        }
+                    }
+                }
+                TestTrue(FString::Printf(TEXT("Wind %d at %.2f tube clears cuirass by %.2f cm"),
+                    int32(Wind.Model), Playing, MinGap), MinGap >= 0.);
+            }
+            const double LeftGap = FVector::Dist(BoneWorld(Pose, TEXT("hand_L")), Prop.TransformPosition(Wind.Left));
+            const double RightGap = FVector::Dist(BoneWorld(Pose, TEXT("hand_R")), Prop.TransformPosition(Wind.Right));
+            TestTrue(FString::Printf(TEXT("Wind %d at %.2f left gap %.3f cm"), int32(Wind.Model), Playing, LeftGap), LeftGap < .5);
+            TestTrue(FString::Printf(TEXT("Wind %d at %.2f right gap %.3f cm"), int32(Wind.Model), Playing, RightGap), RightGap < .5);
+            const auto Head = Dressed.GetRelativeTransform(World) * Anchors.At(ERegimentFigureAnchor::Head) * World;
+            const FVector Face = bCuirass ? Head.TransformPosition(FVector(17, 0, 137)) : BoneWorld(Pose, TEXT("spine_006"));
+            const double FaceDistance = FVector::Dist(Face, Prop.TransformPosition(Wind.Mouthpiece));
+            if (Playing == 0.)
+            {
+                CarryToFace = FaceDistance;
+                for (const auto Style : {ERegimentHistoricalFigure::Legionary, ERegimentHistoricalFigure::RomanCavalry})
+                {
+                    const auto Proxy = BuildRegimentAncientMusicianProxy(Style, *Hold, Model);
+                    const bool bRider = Style == ERegimentHistoricalFigure::RomanCavalry;
+                    const auto Tack = RegimentHistoricalRiderTack(Style);
+                    const FVector Shoulder(bRider ? Tack.Seat.X : 0., 0., 123. + (bRider ? RegimentHistoricalSeatOffset(Style) : 0.));
+                    for (const auto Grip : {Wind.Left, Wind.Right})
+                    {
+                        const FVector Contact = Shoulder + Hold->FromShoulders.TransformPosition(Grip);
+                        TestTrue(TEXT("Proxy palm is centered on its grip"), Proxy.Parts.ContainsByPredicate([&](const auto& Part)
+                        {
+                            return Part.Material == ERegimentAncientMaterial::Skin && Part.Transform.GetLocation().Equals(Contact, .5);
+                        }));
+                        TestTrue(TEXT("Instrument geometry meets the proxy palm"), Proxy.Parts.ContainsByPredicate([&](const auto& Part)
+                        {
+                            return (Part.Material == ERegimentAncientMaterial::Wood || Part.Material == ERegimentAncientMaterial::Bronze ||
+                                Part.Material == ERegimentAncientMaterial::Ivory || Part.Material == ERegimentAncientMaterial::Linen) &&
+                                Part.Transform.InverseTransformPosition(Contact).GetAbsMax() <= .501;
+                        }));
+                    }
+                }
+            }
+            else if (Playing == 1.)
+                TestTrue(FString::Printf(TEXT("Wind %d raises mouthpiece to head (%.1f to %.1f cm)"), int32(Wind.Model), CarryToFace, FaceDistance),
+                    FaceDistance < CarryToFace && FaceDistance < (bCuirass ? 5. : 25.));
+        }
+    }
+    for (int32 Phase = 0; Phase < 4; ++Phase)
+    {
+        FRegimentFigureMotion Motion;
+        Motion.GaitWeight = Phase == 1 ? .9f : 0.f;
+        Motion.StridePhase = 1.3f;
+        Motion.bParrying = Phase == 2;
+        Motion.StaggerRecoil = Phase == 3 ? FVector(-.4,.2,0.) : FVector::ZeroVector;
+        FRegimentFigureAnchors Anchors;
+        TArray<FTransform> Pose;
+        Rig.Evaluate(Motion, Pose, &Anchors);
+        const auto Shield = Rig.OfficerShieldPose(Anchors, 1. / MeshScale) * World;
+        TestTrue(TEXT("The shield's inner handle meets the posed left hand"),
+            BoneWorld(Pose, TEXT("hand_L")).Equals(Shield.TransformPosition(FVector(-11, 0, 0)), .1));
+    }
+
     TestTrue(TEXT("Spartan foot use double reeds"), Instrument(TEXT("ancient"), TEXT("sparta"), false) == E::Aulos);
     TestTrue(TEXT("Roman foot use a cornu"), Instrument(TEXT("ancient"), TEXT("rome"), false) == E::RomanCornu);
     TestTrue(TEXT("The Egyptian trumpet has a straight body"), Instrument(TEXT("ancient"), TEXT("egypt"), false) == E::StraightTrumpet);
+    TestFalse(TEXT("Saddle-mounted kettles keep their rack attachment"), RegimentMusicians::AncientWindHold(E::KettleDrums, 1.).IsSet());
     TestTrue(TEXT("Parthian horse use percussion"), Instrument(TEXT("ancient"), TEXT("parthians"), true) == E::KettleDrums);
     TestTrue(TEXT("Gallia uses a carnyx on foot"), Instrument(TEXT("ancient"), TEXT("gauls"), false) == E::Carnyx);
     TestTrue(TEXT("Ottoman foot use reeds"), Instrument(TEXT("renaissance"), TEXT("ottomans"), false) == E::Zurna);

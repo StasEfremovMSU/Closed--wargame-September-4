@@ -2,6 +2,7 @@
 
 #include "ReferenceSkeleton.h"
 #include "RegimentAncientFigures.h"
+#include "RegimentMusicians.h"
 #include "RegimentFigureAppearance.h"
 #include "RegimentFigureIdle.h"
 #include "RegimentBattlePlayback.h"
@@ -301,6 +302,13 @@ FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors
     const auto RestGrip = FRotationMatrix::MakeFromZY((Up + .45 * Forward - .12 * Right).GetSafeNormal(),
         Forward).ToQuat();
     return FTransform(Hand.GetRotation() * RestGrip, Hand.TransformPosition(RestSpace[LeftHand].GetLocation()));
+}
+
+FTransform FRegimentFigureRig::OfficerShieldPose(const FRegimentFigureAnchors& Anchors, double Scale) const
+{
+    const FVector Hand = Anchors.At(ERegimentFigureAnchor::LeftHand).TransformPosition(RestSpace[LeftHand].GetLocation());
+    const FQuat Facing = LeftShieldDelta(Anchors).GetRotation() * FQuat(FVector::UpVector, GetMeshForwardYaw());
+    return FTransform(Facing, Hand - Facing.RotateVector(RegimentOfficerShieldGrip * Scale), FVector(Scale));
 }
 
 FTransform FRegimentFigureRig::LeftAxeGrip(const FRegimentFigureAnchors& Anchors, const FRegimentFigureMotion& Motion) const
@@ -750,6 +758,13 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         ? FQuat(Up, .105 * Motion.IdleSway + .10 * ClubDraw - .13 * ClubFollow) *
             FQuat(Right, .055 * Motion.IdleBreath - .07 * ClubFollow) : FQuat::Identity;
     TArray<FTransform, TInlineAllocator<48>> MeshPose;
+    FTransform WindPose;
+    if (Motion.InstrumentHold)
+    {
+        const FVector Center = (BoneAt(ERegimentFigureAnchor::LeftShoulder) + BoneAt(ERegimentFigureAnchor::RightShoulder)) * .5;
+        const FTransform Shoulders(FQuat(Up, GetMeshForwardYaw()), Center, FVector(Motion.InstrumentScale));
+        WindPose = Motion.InstrumentHold->FromShoulders * Shoulders;
+    }
     MeshPose.SetNumUninitialized(BindPose.Num());
     for (int32 Bone = 0; Bone < BindPose.Num(); ++Bone)
     {
@@ -767,6 +782,22 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
             const FQuat Turned = ((Bone == UpperBodyBone ? BodyLean : HeadTurn) * MeshPose[Bone].GetRotation()).GetNormalized();
             LocalPose[Bone].SetRotation((ParentPose.GetRotation().Inverse() * Turned).GetNormalized());
             MeshPose[Bone].SetRotation(Turned);
+        }
+        if (Motion.InstrumentHold)
+        {
+            if (Bone == UpperBodyBone)
+                WindPose *= RestSpace[Bone].Inverse() * MeshPose[Bone];
+            if (Joint == LeftArm || Joint == RightArm)
+            {
+                const bool bLeft = Joint == LeftArm;
+                const auto Forearm = bLeft ? LeftForearm : RightForearm;
+                const auto Target = WindPose.TransformPosition(bLeft ? Motion.InstrumentHold->LeftGrip : Motion.InstrumentHold->RightGrip);
+                const FVector Shoulder = MeshPose[Bone].GetLocation();
+                const auto Arm = SolveRegimentLimb(Shoulder, Target, BoneLength[Joint], BoneLength[Forearm],
+                    (bLeft ? -Right : Right) - Up);
+                Directions[Joint] = Arm.Joint - Shoulder;
+                Directions[Forearm] = Arm.End - Arm.Joint;
+            }
         }
         if (Joint == INDEX_NONE && !bRidingBoot && !bKneelingBoot && !bOrcBoot)
             continue;
@@ -795,6 +826,8 @@ FTransform FRegimentFigureRig::Evaluate(const FRegimentFigureMotion& Motion, TAr
         // Preserve the sampled pose for the exposed face and headwear before collapsing the stock hood/helmet.
         LocalPose[AnchorBones[int32(ERegimentFigureAnchor::Head)]].SetScale3D(FVector::ZeroVector);
 
+    if (Motion.InstrumentHold)
+        return WindPose;
     if (Motion.bDualAxes)
     {
         const auto Turn = RegimentDualAxePose(Motion.bParrying ? 0. : Motion.AttackPhase, false).GetRotation();

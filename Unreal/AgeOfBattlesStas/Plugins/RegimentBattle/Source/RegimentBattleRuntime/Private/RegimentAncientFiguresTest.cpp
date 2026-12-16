@@ -253,6 +253,17 @@ bool FRegimentAncientStyleTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Sparta uses an aspis"), RegimentAncientShieldStyle(TEXT("sparta")) == ERegimentAncientShield::Aspis);
     TestTrue(TEXT("Carthage uses its own round design"), RegimentAncientShieldStyle(TEXT("carthage")) == ERegimentAncientShield::Carthaginian);
     TestTrue(TEXT("Macedonians have a distinct pike silhouette"), RegimentAncientPikeLength(TEXT("macedon")) > 300.0);
+    for (const auto Style : {ERegimentAncientShield::Scutum, ERegimentAncientShield::Carthaginian,
+        ERegimentAncientShield::Aspis})
+    {
+        const auto Shield = BuildRegimentAncientShield(Style, true);
+        TestTrue(TEXT("A modeled rear handgrip crosses the palm behind the shield face"),
+            Shield.Parts.ContainsByPredicate([](const FRegimentAncientPart& Part)
+            {
+                return Part.Material == ERegimentAncientMaterial::Leather &&
+                    Part.Transform.InverseTransformPosition(FVector(-11, 0, 0)).GetAbsMax() <= .5;
+            }));
+    }
     TestTrue(TEXT("Ordinary spears keep their baseline length"), RegimentAncientPikeLength(TEXT("rome")) == 242.0);
     return true;
 }

@@ -846,6 +846,7 @@ struct FUnitView : FFigureComponents
     float StridePhase = 0.f;
     float IdlePhase = 0.f;
     bool bIdleWalking = false;
+    TOptional<battle::Tick> InstrumentCueTick;
     FVector StandardHand = FVector::ZeroVector;
     bool bOriginalStandardProps = false;
     FRegimentFigureAppearance Appearance{};
@@ -2868,6 +2869,7 @@ struct FRegimentBattleSession
     TArray<FFieldGunWreck> GunWrecks;
     bool bGunWrecksSettling = false;
     TMap<ERegimentAncientShield, FAncientMeshBatch> AncientShields;
+    TMap<ERegimentAncientShield, FAncientMeshBatch> OfficerShields;
     TMap<ERegimentInstrument, FAncientMeshBatch> Instruments;
     TMap<ERegimentFieldStandard, FAncientMeshBatch> FieldStandards;
     TMap<ERegimentFieldStandard, FAncientMeshBatch> FallenFieldStandards;
@@ -2884,6 +2886,7 @@ struct FRegimentBattleSession
     FAncientMeshBatch CommandKits[2];
     FAncientMeshBatch CostumeFaces[2];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> HistoricalProxies;
+    TMap<TPair<ERegimentHistoricalFigure, ERegimentInstrument>, FAncientMeshBatch> MusicianProxies;
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> FlyingProxies;
     FAncientMeshBatch SarissaProxies[int32(ERegimentSarissaRank::Carry)];
     TMap<ERegimentHistoricalFigure, FAncientMeshBatch> HistoricalMounts;
@@ -4861,7 +4864,14 @@ struct FRegimentBattleSession
         const auto* Musician = battle::FindUnit(Simulation, Signal.musician);
         ERegimentSound Cue = ERegimentSound::RegimentSignal;
         if (Musician)
+        {
+            if (bAncient)
+                if (auto* View = Units.Find(Musician->id.value))
+                    View->InstrumentCueTick = Simulation.tick;
             Cue = RegimentMusicians::Signal(MusicianInstrument(*Musician, battle::UnitTeam(Simulation, *Musician)));
+        }
+        if (!Audio.CanPlay(World))
+            return;
         Audio.Play(World, Cue, WorldLocation((Musician ? Musician : Officer)->pose.position, Origin),
             (uint64(1) << 62) | Officer->id.value, Simulation.tick, /*bPersonal=*/true, /*bUseCooldown=*/false);
     }
@@ -4883,10 +4893,18 @@ struct FRegimentBattleSession
             ? ERegimentSound::HumanShout : ERegimentSound::ChargeShout;
     }
 
-    void PlayMovementSounds(UWorld& World, const FVector& Origin, battle::RegimentId ReadyBeforeStep)
+    const battle::UnitState* LivingMusician(const battle::RegimentState& Regiment) const
+    {
+        for (const auto Id : Regiment.units)
+            if (CommandFigure(Id) == ECommandFigure::Musician)
+                if (const auto* Player = battle::FindUnit(Simulation, Id); Player && Player->alive)
+                    return Player;
+        return nullptr;
+    }
+
+    void PlayMovementSounds(UWorld& World, const FVector& Origin)
     {
         const auto* Unit = battle::FindUnit(Simulation, Simulation.controlled);
-        PlayRearMarchSignal(World, Origin, Unit, ReadyBeforeStep);
         if (Unit && Unit->alive && Unit->platform == battle::BattlePlatform::None)
         {
             const FVector At = WorldLocation(Unit->pose.position, Origin);
@@ -4924,7 +4942,10 @@ struct FRegimentBattleSession
         }
         else
             AudioOfficer = 0;
+    }
 
+    void UpdateMarchSoundsAndPoses(UWorld& World, const FVector& Origin, bool bAudible)
+    {
         // Sample formations at 4 Hz. No per-soldier scans or audio components for individual troops.
         if (Simulation.tick % 5 != 0)
             return;
@@ -4943,20 +4964,19 @@ struct FRegimentBattleSession
                 Regiment.charge_runup_m > .30f;
             const ERegimentSound Cue = !bMounted ? ERegimentSound::March
                 : (bCharging || Travel > 100.0 ? ERegimentSound::HorseGallop : ERegimentSound::HorseWalk);
-            Audio.Play(World, Cue, At, Regiment.id.value, Simulation.tick);
+            if (bAudible)
+                Audio.Play(World, Cue, At, Regiment.id.value, Simulation.tick);
             // Stagger the 5.5-second phrases across marching formations.
             if (Simulation.tick % 110 != (Regiment.id.value % 22) * 5)
                 continue;
-            for (const auto Id : Regiment.units)
-                if (CommandFigure(Id) == ECommandFigure::Musician)
-                    if (const auto* Musician = battle::FindUnit(Simulation, Id); Musician && Musician->alive)
-                    {
-                        const auto Instrument = MusicianInstrument(*Musician, Regiment.team);
-                        Audio.PlayMarchInstrument(World, RegimentMusicians::Signal(Instrument),
-                            WorldLocation(Musician->pose.position, Origin) + FVector(0, 0, 120),
-                            Regiment.id.value, Simulation.tick);
-                        break;
-                    }
+            if (const auto* Musician = LivingMusician(Regiment))
+            {
+                if (bAncient)
+                    Units.FindOrAdd(Musician->id.value).InstrumentCueTick = Simulation.tick;
+                if (bAudible)
+                    Audio.PlayMarchInstrument(World, RegimentMusicians::Signal(MusicianInstrument(*Musician, Regiment.team)),
+                        WorldLocation(Musician->pose.position, Origin) + FVector(0, 0, 120), Regiment.id.value, Simulation.tick);
+            }
         }
     }
 
@@ -5024,8 +5044,15 @@ struct FRegimentBattleSession
     void PlayBattleSounds(UWorld& World, const FVector& Origin, battle::RegimentId ReadyBeforeStep,
         battle::RegimentId PracticeTargets)
     {
-        if (!Audio.CanPlay(World))
+        const bool bAudible = Audio.CanPlay(World);
+        if (bAncient || bAudible)
+            PlayRearMarchSignal(World, Origin, battle::FindUnit(Simulation, Simulation.controlled), ReadyBeforeStep);
+        if (!bAudible)
+        {
+            if (bAncient)
+                UpdateMarchSoundsAndPoses(World, Origin, false);
             return;
+        }
         if (HeroResponse.Start && Simulation.tick == HeroResponse.Start && HeroResponse.Speaker)
             if (const auto* Witness = battle::FindUnit(Simulation, HeroResponse.Speaker))
                 Audio.PlayHeroResponse(World, ChargeVoice(*Witness),
@@ -5171,14 +5198,11 @@ struct FRegimentBattleSession
                 Sound = Regiment && Regiment->order && Regiment->order->type == battle::OrderType::Rally
                     ? ERegimentSound::Rally : ERegimentSound::RegimentSignal;
                 if (Regiment && Sound == ERegimentSound::RegimentSignal)
-                    for (auto Id : Regiment->units)
-                        if (CommandFigure(Id) == ECommandFigure::Musician)
-                            if (const auto* Player = battle::FindUnit(Simulation, Id); Player && Player->alive)
-                            {
-                                Unit = Player;
-                                Sound = RegimentMusicians::Signal(MusicianInstrument(*Unit, Regiment->team));
-                                break;
-                            }
+                    if (const auto* Player = LivingMusician(*Regiment))
+                    {
+                        Unit = Player;
+                        Sound = RegimentMusicians::Signal(MusicianInstrument(*Unit, Regiment->team));
+                    }
                 break;
             case EventKind::OrderChanged:
                 Regiment = battle::FindRegiment(Simulation, Event.regiment);
@@ -5245,7 +5269,8 @@ struct FRegimentBattleSession
                 Simulation.tick % 90 == Effect.caster.value % 90)
                 Audio.Play(World, ERegimentSound::MagicSwirl, WorldLocation(Effect.location, Origin) + FVector(0, 0, 90),
                     Effect.caster.value, Simulation.tick);
-        PlayMovementSounds(World, Origin, ReadyBeforeStep);
+        PlayMovementSounds(World, Origin);
+        UpdateMarchSoundsAndPoses(World, Origin, true);
     }
 
     void AddFallenProxy(AActor& Owner, UMaterialInterface* Material, int32 Side, int32 UnitIndex,
@@ -8249,7 +8274,7 @@ bool ARegimentBattleField::StartBattle()
         {
             const ERegimentInstrument Model = Session->MusicianInstrument(Unit, Side);
             if (!Session->Instruments.Contains(Model))
-                Session->Instruments.Add(Model).Create(*this, RegimentMusicians::Build(Model), BaseMaterial);
+                Session->Instruments.Add(Model).Create(*this, RegimentMusicians::Build(Model, Session->bAncient), BaseMaterial);
         }
         if (Unit.time_skiff && !Session->TimeSkiff.Mesh)
             Session->TimeSkiff.Create(*this, BuildRegimentElfTimeSkiff(), BaseMaterial, true);
@@ -8316,6 +8341,15 @@ bool ARegimentBattleField::StartBattle()
                 Dress = RegimentHistoricalOfficerStyle(Faction->Id, Unit, EraId,
                     FigurePriority(Command) == ERegimentLodPriority::Command || Command == ECommandFigure::Bodyguard);
             Dress = RegimentZombieStyle(Dress, Unit.id.value);
+            if (Session->bAncient && Command == ECommandFigure::Musician)
+            {
+                const auto Instrument = Session->MusicianInstrument(Unit, Side);
+                const TPair<ERegimentHistoricalFigure, ERegimentInstrument> Key(Dress, Instrument);
+                if (!Session->MusicianProxies.Contains(Key))
+                    if (const auto Hold = RegimentMusicians::AncientWindHold(Instrument, 0.))
+                        Session->MusicianProxies.Add(Key).Create(*this, BuildRegimentAncientMusicianProxy(
+                            Dress, *Hold, RegimentMusicians::Build(Instrument, true)), BaseMaterial);
+            }
             if (Dress != ERegimentHistoricalFigure::None && !Session->HistoricalDress.Contains(Dress))
             {
                 const auto Model = BuildRegimentHistoricalDress(Dress);
@@ -8359,6 +8393,8 @@ bool ARegimentBattleField::StartBattle()
                 const auto Shield = Session->EquippedShield(Side, Dress, bMounted, Unit, Command);
                 if (Shield && !Session->AncientShields.Contains(*Shield))
                     Session->AncientShields.Add(*Shield).Create(*this, BuildRegimentAncientShield(*Shield), BaseMaterial);
+                if (Session->bAncient && Shield && WearsOfficerShield(Command, Unit) && !Session->OfficerShields.Contains(*Shield))
+                    Session->OfficerShields.Add(*Shield).Create(*this, BuildRegimentAncientShield(*Shield, true), BaseMaterial);
             }
             const auto HandProp = HistoricalHandProp(Session->bAncient, Dress, Unit);
             if (Command == ECommandFigure::None && HandProp != battle::RangedWeapon::None &&
@@ -14706,6 +14742,11 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         {
             if (Event.kind == battle::EventKind::HeroicDeed || Event.kind == battle::EventKind::PersonalCombat)
                 Session->HeroResponse.Observe(Simulation, Event);
+            if (Session->bAncient && Event.kind == battle::EventKind::OfficerSucceeded)
+                if (const auto* Regiment = battle::FindRegiment(Simulation, Event.regiment);
+                    Regiment && (!Regiment->order || Regiment->order->type != battle::OrderType::Rally))
+                    if (const auto* Musician = Session->LivingMusician(*Regiment))
+                        Session->Units.FindOrAdd(Musician->id.value).InstrumentCueTick = Event.tick;
             if (Event.projectile && Event.source == Simulation.controlled && OfficerHudState.DragonTorsoLimit)
             {
                 Session->DragonImpact.Observe(Event);
@@ -15311,6 +15352,8 @@ bool ARegimentBattleField::PresentFrame()
     Session->TimeSkiff.Reset();
     for (auto& Entry : Session->AncientShields)
         Entry.Value.Reset();
+    for (auto& Entry : Session->OfficerShields)
+        Entry.Value.Reset();
     for (auto& Entry : Session->Instruments)
         Entry.Value.Reset();
     for (auto& Flag : Session->FieldStandards)
@@ -15326,6 +15369,8 @@ bool ARegimentBattleField::PresentFrame()
     for (auto& Face : Session->CostumeFaces)
         Face.Reset();
     for (auto& Entry : Session->HistoricalProxies)
+        Entry.Value.Reset();
+    for (auto& Entry : Session->MusicianProxies)
         Entry.Value.Reset();
     for (auto& Entry : Session->FlyingProxies)
         Entry.Value.Reset();
@@ -15865,7 +15910,9 @@ bool ARegimentBattleField::PresentFrame()
             (Dress == ERegimentHistoricalFigure::None || Visual == ERegimentEraVisual::Sengoku);
         const bool bUsesShield = !bBareHands && !Unit.archer && !bMusket && !bMountedArchery &&
             (ShieldStyle.IsSet() || (CommandFigure == ECommandFigure::None && bFallbackShield));
-        auto* PaintedShield = bUsesShield && ShieldStyle ? Session->AncientShields.Find(*ShieldStyle) : nullptr;
+        const bool bOfficerGrip = Session->bAncient && bUsesShield && ShieldStyle && WearsOfficerShield(CommandFigure, Unit);
+        auto* PaintedShield = bUsesShield && ShieldStyle
+            ? (bOfficerGrip ? Session->OfficerShields : Session->AncientShields).Find(*ShieldStyle) : nullptr;
         const FVector ShieldAt = bMounted ? FVector(17, -30, 106 + RiderHeight)
             : ShieldStyle == ERegimentAncientShield::ElvenLeaf ? FVector(29, -29, 100) : FVector(26, -24, 104);
         const auto* ShieldRegiment = bHasTestudo && PaintedShield && !bMounted &&
@@ -15921,6 +15968,10 @@ bool ARegimentBattleField::PresentFrame()
             auto* HistoricalProxy = SarissaRank == ERegimentSarissaRank::None
                 ? (bPegasusFlying ? Session->FlyingProxies : Session->HistoricalProxies).Find(Dress)
                 : &Session->SarissaProxies[int32(SarissaRank) - 1];
+            auto* MusicianProxy = InstrumentModel && Session->bAncient
+                ? Session->MusicianProxies.Find({Dress, Instrument}) : nullptr;
+            if (MusicianProxy && MusicianProxy->Mesh)
+                HistoricalProxy = MusicianProxy;
             const bool bBakedBody = HistoricalProxy && HistoricalProxy->Mesh;
             auto* ProxyHat = !bBakedBody && EraHat && EraHat->Mesh ? EraHat : nullptr;
             const bool bCoveredProxy = RegimentHeadgearCoversFace(ERegimentHistoricalFigure::None, Visual);
@@ -15973,7 +16024,7 @@ bool ARegimentBattleField::PresentFrame()
                 }
                 AddOutfitPart(CommandKit, ProxyDress);
             }
-            if (InstrumentModel && InstrumentModel->Mesh)
+            if (InstrumentModel && InstrumentModel->Mesh && !(MusicianProxy && MusicianProxy->Mesh))
             {
                 const auto Carry = RegimentMusicians::Carry(Instrument, bMounted);
                 const double Scale = EraScale * Stature;
@@ -15981,7 +16032,13 @@ bool ARegimentBattleField::PresentFrame()
                 AddOutfitPart(InstrumentModel, FTransform(Rotation * Carry.GetRotation(),
                     ProxyPose.TransformPosition(Feet + Carry.GetLocation() * Scale), FVector(Scale) * Stretch));
             }
-            if (PaintedShield && PaintedShield->Mesh)
+            if (PaintedShield && PaintedShield->Mesh && bOfficerGrip && !bRoofShield)
+            {
+                const double Scale = EraScale * Stature;
+                const FVector Center = FVector(19, -29, 93) * Scale - RegimentOfficerShieldGrip;
+                AddOutfitPart(PaintedShield, FTransform(ProxyRotation, ProxyPose.TransformPosition(Center), Stretch));
+            }
+            else if (PaintedShield && PaintedShield->Mesh)
                 AddOutfitPart(PaintedShield, FTransform(
                     bRoofShield ? Rotation * FRotator(90, 0, 0).Quaternion() : Rotation,
                     ProxyPose.TransformPosition(bRoofShield ? RoofShieldAt : ShieldAt), Stretch));
@@ -16497,7 +16554,21 @@ bool ARegimentBattleField::PresentFrame()
                 return Pulse.Caster == Unit.id && Session->MagicPulseAge(Pulse, Session->PostBattleTicks) < 0.;
             });
             const bool bCastGesture = Preparing || Finishing;
-            const bool bPoseIsMoving = bCastGesture || Cheer > 0.f || Knockdown > 0.f || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
+            double Playing = 0.;
+            if (Session->bAncient && InstrumentModel)
+            {
+                if (Session->HeroResponse.Musician == Unit.id && Session->HeroResponse.IsLocal(Unit) &&
+                    (HeroTick == Session->HeroResponse.Start + 3 || HeroTick == Session->HeroResponse.Start + 13))
+                    View.InstrumentCueTick = Simulation.tick;
+                if (View.InstrumentCueTick)
+                {
+                    const double Age = double(Simulation.tick - *View.InstrumentCueTick);
+                    Playing = FMath::SmoothStep(0., 4., Age) * (1. - FMath::SmoothStep(17., 24., Age));
+                }
+            }
+            const auto WindHold = Session->bAncient && InstrumentModel
+                ? RegimentMusicians::AncientWindHold(Instrument, Playing) : TOptional<FRegimentInstrumentHold>{};
+            const bool bPoseIsMoving = (WindHold && Playing > 0.) || bCastGesture || Cheer > 0.f || Knockdown > 0.f || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||
                 Windup > 0.f || KneelingMusketAim > 0.f || bLooseRelease || bShowMountedGun || bAirborne || bParrying ||
                 (bMounted && HitWeight > 0.0) || !GuardRecoil.IsNearlyZero() || !StaggerRecoil.IsNearlyZero();
             const bool bAnimateIdle = bStanding && !bPoseIsMoving && HitWeight == 0. && !bRecentAttack;
@@ -16610,6 +16681,11 @@ bool ARegimentBattleField::PresentFrame()
                 Pose.bLooseRelease = bLooseRelease;
                 Pose.bAncientBow = bBow && bHandProp && HandWeapon == battle::RangedWeapon::Bow;
                 Pose.bOrcBow = bOrcBow;
+                if (WindHold)
+                {
+                    Pose.InstrumentHold = &WindHold.GetValue();
+                    Pose.InstrumentScale = EraScale * Stature / View.MeshScale;
+                }
                 if (!View.Anchors && (HistoricalDress || View.Shield.IsValid() || Pose.bHideStockHead ||
                     CommandFigure == ECommandFigure::Musician || View.OffhandAxe.IsValid()))
                     View.Anchors = MakeUnique<FRegimentFigureAnchors>();
@@ -16623,7 +16699,7 @@ bool ARegimentBattleField::PresentFrame()
                     OffhandGrip.SetScale3D(FVector(EraScale * Stature / View.MeshScale));
                     Axe->SetRelativeTransform(OffhandGrip);
                 }
-                if (!bElvenHorn && HandWeapon == battle::RangedWeapon::Crossbow && !bDagger && (!bRangedSidearm || bShowSidearm))
+                if (!WindHold && !bElvenHorn && HandWeapon == battle::RangedWeapon::Crossbow && !bDagger && (!bRangedSidearm || bShowSidearm))
                     Grip.SetRotation(FRotationMatrix::MakeFromXZ(Rig->GetMeshForward(), FVector::UpVector).ToQuat());
                 Figure->RefreshBoneTransforms();
                 if (View.bOriginalStandardProps && View.Insignia.IsValid())
@@ -16639,7 +16715,9 @@ bool ARegimentBattleField::PresentFrame()
                 else if (CommandFigure == ECommandFigure::Musician && View.Weapon.IsValid())
                 {
                     const double Scale = EraScale * Stature / View.MeshScale;
-                    if (bElvenHorn)
+                    if (WindHold)
+                        View.Weapon->SetRelativeTransform(Grip);
+                    else if (bElvenHorn)
                         View.Weapon->SetRelativeTransform(ElvenHornGripPose(Grip, Scale));
                     else
                     {
@@ -16753,7 +16831,9 @@ bool ARegimentBattleField::PresentFrame()
             }
             if (auto* Shield = View.Shield.Get(); Shield && View.Anchors && !View.bRoofShield)
             {
-                const FTransform ShieldPose = View.ShieldRestPose * Rig->LeftShieldDelta(*View.Anchors);
+                const FTransform ShieldPose = bOfficerGrip
+                    ? Rig->OfficerShieldPose(*View.Anchors, 1. / View.MeshScale)
+                    : View.ShieldRestPose * Rig->LeftShieldDelta(*View.Anchors);
                 if (!ShieldPose.Equals(Shield->GetRelativeTransform()))
                     Shield->SetRelativeTransform(ShieldPose);
             }
@@ -16900,6 +16980,10 @@ bool ARegimentBattleField::PresentFrame()
         else
             Entry.Value.Present(*this, *GetRootComponent(), Blue, Orange);
     }
+    for (auto& Entry : Session->OfficerShields)
+        Entry.Value.Present(*this, *GetRootComponent(),
+            Session->ShieldPaint[0] ? Session->ShieldPaint[0].Get() : FactionMaterials[0].Get(),
+            Session->ShieldPaint[1] ? Session->ShieldPaint[1].Get() : FactionMaterials[1].Get());
     for (auto& Entry : Session->Instruments)
         Entry.Value.Present(*this, *GetRootComponent(),
             FactionMaterials[0] ? FactionMaterials[0].Get() : BlueMarkerMaterial.Get(),
@@ -16921,6 +17005,8 @@ bool ARegimentBattleField::PresentFrame()
     for (auto& Entry : Session->HistoricalProxies)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1],
             FigurePartMaterial.Get());
+    for (auto& Entry : Session->MusicianProxies)
+        Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1]);
     for (auto& Entry : Session->FlyingProxies)
         Entry.Value.Present(*this, *GetRootComponent(), FactionMaterials[0], FactionMaterials[1],
             FigurePartMaterial.Get());
@@ -17139,6 +17225,8 @@ void ARegimentBattleField::ClearBattle()
             Part.Destroy();
         for (const auto& Entry : Session->AncientShields)
             Entry.Value.Destroy();
+        for (const auto& Entry : Session->OfficerShields)
+            Entry.Value.Destroy();
         for (const auto& Entry : Session->Instruments)
             Entry.Value.Destroy();
         for (const auto& Flag : Session->FieldStandards)
@@ -17156,6 +17244,8 @@ void ARegimentBattleField::ClearBattle()
         for (const auto& Face : Session->CostumeFaces)
             Face.Destroy();
         for (const auto& Entry : Session->HistoricalProxies)
+            Entry.Value.Destroy();
+        for (const auto& Entry : Session->MusicianProxies)
             Entry.Value.Destroy();
         for (const auto& Entry : Session->FlyingProxies)
             Entry.Value.Destroy();

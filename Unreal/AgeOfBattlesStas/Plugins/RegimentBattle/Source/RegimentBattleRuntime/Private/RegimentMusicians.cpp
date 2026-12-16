@@ -216,7 +216,7 @@ FText RegimentMusicians::RoleName(E Instrument)
     }
 }
 
-FRegimentAncientFigure RegimentMusicians::Build(E Instrument)
+FRegimentAncientFigure RegimentMusicians::Build(E Instrument, bool bAncient)
 {
     FRegimentAncientFigure Figure;
     switch (Instrument)
@@ -236,6 +236,11 @@ FRegimentAncientFigure RegimentMusicians::Build(E Instrument)
         Tube(Figure, {2, 0, -5}, {15, 0, 0}, 16., M::Ivory);
         Bell(Figure, {13, 0, 0}, {28, 0, 12}, 25., M::Ivory);
         Add(Figure, P::Ring, M::Bronze, {-20, 0, -6}, {8.5, 8.5, 3.}, FRotator(90, 0, 0));
+        if (bAncient)
+        {
+            Tube(Figure, {-23, 0, -5}, {-31, 0, 25}, 5., M::Ivory);
+            Tube(Figure, {-31, 0, 25}, {-37, -14, 21}, 3.8, M::Bronze);
+        }
         break;
     case E::ElvenHorn:
     {
@@ -285,6 +290,12 @@ FRegimentAncientFigure RegimentMusicians::Build(E Instrument)
         Tube(Figure, {-30, 0, -21}, {27, 0, 22}, 4.4, M::Wood);
         Tube(Figure, {31, 0, 24}, {40, 0, 20}, 7.5, M::Bronze);
         Bell(Figure, RimPoint(9), RimPoint(9) + FVector(22., 0, 5.), 20., M::Bronze);
+        if (bAncient)
+        {
+            // The mouth tube bends back from the big hoop, leaving its plane in front of the armour.
+            Tube(Figure, {40, 0, 20}, {42, -4, 33}, 4.5, M::Bronze);
+            Tube(Figure, {42, -4, 33}, {46, -14, 45}, 3.6, M::Bronze);
+        }
         break;
     }
     case E::Aulos:
@@ -343,6 +354,46 @@ FRegimentAncientFigure RegimentMusicians::Build(E Instrument)
         break;
     }
     return Figure;
+}
+
+TOptional<FRegimentInstrumentHold> RegimentMusicians::AncientWindHold(E Instrument, double Playing)
+{
+    const auto Hold = [Playing](FVector Left, FVector Right, FVector Mouthpiece, FRotator Rotation,
+        FVector CarryCenter = FVector(23, 0, -16), FVector Lips = FVector(10, 0, 14))
+    {
+        const auto Turn = Rotation.Quaternion();
+        const FVector Carry = CarryCenter - Turn.RotateVector((Left + Right) * .5);
+        const FVector Play = Lips - Turn.RotateVector(Mouthpiece);
+        return FRegimentInstrumentHold{FTransform(Turn, FMath::Lerp(Carry, Play, Playing)), Left, Right};
+    };
+    switch (Instrument)
+    {
+    case E::RomanCornu:
+        // The hands are 78% and 53% of the way along the wooden crossbar.
+        return Hold({14.46, 0, 12.54}, {.21, 0, 1.79}, {46, -14, 45}, {38, -90, 0}, {32, 0, -10}, {19, 0, 39});
+    case E::Horn:
+    {
+        const FVector Left(-10, 0, -8), Right(-22, 0, -5.23), Mouth(-37, -14, 21);
+        const FVector Mid = (Left + Right) * .5;
+        const FRotator Rest(-74, 5, 0), Play(-23, -63, 0);
+        const FVector RaisedGrip = FVector(19, 0, 39) + Play.RotateVector(Mid - Mouth);
+        const FVector Grip = FMath::Lerp(FVector(34, -3, -5), RaisedGrip, Playing);
+        // Turn about the hands as the musician raises the bell. The mouth tube
+        // approaches the lips above the Punic collar rather than crossing it.
+        const auto Turn = FMath::Lerp(Rest, Play, Playing).Quaternion();
+        return FRegimentInstrumentHold{FTransform(Turn, Grip - Turn.RotateVector(Mid)), Left, Right};
+    }
+    case E::StraightTrumpet:
+        return Hold({-4, 0, 0}, {-18, 0, 0}, {-36, 0, 0}, {-24, -22, 0});
+    case E::Aulos:
+        return Hold({4, -9, -1}, {4, 9, -1}, {-28, 0, 2}, {-35, 0, 0});
+    case E::Carnyx:
+        return Hold({0, 0, -47}, {0, 0, -58}, {-11, 0, -64}, {8, -18, 0});
+    case E::WarConch:
+        return Hold({12, -5, -3}, {-10, 0, 0}, {-16, 0, 0}, {-18, -16, 0});
+    default:
+        return {};
+    }
 }
 
 FTransform RegimentMusicians::Carry(E Instrument, bool bMounted)

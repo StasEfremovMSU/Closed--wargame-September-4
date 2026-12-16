@@ -1,4 +1,5 @@
 #include "RegimentAncientFigures.h"
+#include "RegimentMusicians.h"
 #include "RegimentFallenPresentation.h"
 #include "RegimentFallenArchive.h"
 #include "RegimentEraCatalog.h"
@@ -1025,7 +1026,7 @@ double RegimentAncientSpearLength(double BaseLength, uint64 Id)
     return BaseLength * (1.0 + Step * Variation);
 }
 
-FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield)
+FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield, bool bOfficerGrip)
 {
     FRegimentAncientFigure Model;
     const FRotator Facing(90, 0, 0);
@@ -1210,7 +1211,15 @@ FRegimentAncientFigure BuildRegimentAncientShield(ERegimentAncientShield Shield)
             Part(Model, P::Disc, M::Dark, {12, 0, 0}, {12, 12, 4}, Facing);
         }
         break;
-    }    }
+    }
+    }
+    if (bOfficerGrip)
+    {
+        const FVector Side(0, 9, 0);
+        Bar(Model, M::Leather, RegimentOfficerShieldGrip - Side, RegimentOfficerShieldGrip + Side, 4, P::Disc);
+        for (const double Sign : {-1., 1.})
+            Bar(Model, M::Bronze, RegimentOfficerShieldGrip + Side * Sign, FVector(2, 0, 0) + Side * Sign, 3.5);
+    }
     return Model;
 }
 
@@ -3042,7 +3051,8 @@ FRegimentAncientFigure BuildRegimentHistoricalMount(ERegimentHistoricalFigure St
 }
 
 static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, bool bDismounted,
-    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None, bool bFlying = false)
+    ERegimentSarissaRank Sarissa = ERegimentSarissaRank::None, bool bFlying = false,
+    const FRegimentInstrumentHold* Hold = nullptr, const FRegimentAncientFigure* Instrument = nullptr)
 {
     using S = ERegimentHistoricalFigure;
     const bool bSengoku = IsSengokuFigure(Style);
@@ -3050,7 +3060,7 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     const bool bFantasy = IsFantasyFigure(Style);
     auto Model = bFantasy ? FantasyDress(Style, true) : bSengoku ? SengokuDress(Style, true) :
         bRefreshed ? RefreshedDress(Style, true) : BuildRegimentHistoricalDress(Style);
-    if (Model.Parts.IsEmpty())
+    if (Model.Parts.IsEmpty() && !Hold)
         return Model;
     Model.bSimplified = true;
     if (RegimentCrawlingZombie(Style) || Style == S::ElfSorceress || Style == S::OrcTroll || IsMercenaryOrCrew(Style))
@@ -3076,6 +3086,17 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
         }
         Model.Bounds += Mount.Bounds;
         Model.Parts.Append(MoveTemp(Mount.Parts));
+    }
+    const FVector ShoulderCenter(RiderX, 0, 123 + RideHeight);
+    FTransform WindPose;
+    if (Hold)
+    {
+        WindPose = Hold->FromShoulders * FTransform(ShoulderCenter);
+        for (const auto& Piece : Instrument->Parts)
+        {
+            const auto Pose = Piece.Transform * WindPose;
+            Part(Model, Piece.Primitive, Piece.Material, Pose.GetLocation(), Pose.GetScale3D(), Pose.Rotator(), Piece.Feature);
+        }
     }
     const bool bKilt = Style == S::Highlander;
     const bool bCrownPlate = IsCrownPlateKnight(Style);
@@ -3105,7 +3126,16 @@ static FRegimentAncientFigure HistoricalProxy(ERegimentHistoricalFigure Style, b
     }
     for (double Side : {-1., 1.})
     {
-        if (Style == S::Sarissa && Side > 0.0 && Sarissa != ERegimentSarissaRank::None)
+        if (Hold)
+        {
+            const FVector Shoulder = ShoulderCenter + FVector(0, 22 * Side, 0);
+            const FVector Grip = WindPose.TransformPosition(Side < 0. ? Hold->LeftGrip : Hold->RightGrip);
+            const auto Arm = SolveRegimentLimb(Shoulder, Grip, 29., 25., FVector(0, Side, -1.));
+            Bar(Model, Coat, Shoulder, Arm.Joint, 14., P::BeveledBlock);
+            Bar(Model, Coat, Arm.Joint, Arm.End, 11., P::BeveledBlock);
+            Part(Model, P::BeveledBlock, Hands, Arm.End, {12, 12, 13});
+        }
+        else if (Style == S::Sarissa && Side > 0.0 && Sarissa != ERegimentSarissaRank::None)
         {
             const auto Arm = SolveRegimentLimb(RegimentSarissaProxyShoulder,
                 RegimentSarissaProxyShoulder + RegimentSarissaStance(Sarissa).HandOffset, 29.0, 25.0, -FVector::UpVector);
@@ -3197,6 +3227,12 @@ FRegimentAncientFigure BuildRegimentHistoricalProxy(ERegimentHistoricalFigure St
     bool bFlying)
 {
     return HistoricalProxy(Style, false, Sarissa, bFlying);
+}
+
+FRegimentAncientFigure BuildRegimentAncientMusicianProxy(ERegimentHistoricalFigure Style,
+    const FRegimentInstrumentHold& Hold, const FRegimentAncientFigure& Instrument)
+{
+    return HistoricalProxy(Style, false, ERegimentSarissaRank::None, false, &Hold, &Instrument);
 }
 
 bool RegimentUsesStyledFallen(ERegimentHistoricalFigure Style)

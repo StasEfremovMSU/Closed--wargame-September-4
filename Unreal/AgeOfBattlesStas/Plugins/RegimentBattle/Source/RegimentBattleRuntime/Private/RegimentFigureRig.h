@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 struct FReferenceSkeleton;
+struct FRegimentInstrumentHold;
 
 // Local +X forward, +Y toward the staff hand. The baked proxy uses the resting sample.
 inline FVector RegimentHourglassCarryAxis(double Step = 0., double IdleSway = 0.)
@@ -123,6 +124,8 @@ struct FRegimentFigureMotion
     bool bDualAxes = false;
     FVector GuardRecoil = FVector::ZeroVector; // Unit's +X forward frame.
     FVector StaggerRecoil = FVector::ZeroVector;
+    const FRegimentInstrumentHold* InstrumentHold = nullptr;
+    double InstrumentScale = 1.;
 };
 
 FTransform RegimentDualAxePose(double Phase, bool bOffhand);
@@ -142,6 +145,7 @@ public:
     FTransform Evaluate(const FRegimentFigureMotion& Motion, TArray<FTransform>& LocalPose,
         FRegimentFigureAnchors* Anchors = nullptr) const;
     FTransform LeftShieldDelta(const FRegimentFigureAnchors& Anchors) const;
+    FTransform OfficerShieldPose(const FRegimentFigureAnchors& Anchors, double Scale) const;
     FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors) const;
     FTransform LeftAxeGrip(const FRegimentFigureAnchors& Anchors, const FRegimentFigureMotion& Motion) const;
 
