@@ -1,5 +1,6 @@
 #include "RegimentHeroism.h"
 #include "RegimentFigureRig.h"
+#include "RegimentMusicians.h"
 
 #define LOCTEXT_NAMESPACE "RegimentHeroism"
 
@@ -195,14 +196,33 @@ float FResponse::Knockdown(battle::UnitId Target, battle::Tick Tick) const
     return 0.f;
 }
 
-bool FResponse::HasPoseAt(battle::Tick Tick) const
+static constexpr battle::Tick MusicianSignalDelays[] = {3, 13};
+
+bool FResponse::MusicianSignalAt(battle::Tick Tick) const
 {
-    return (Start && Tick >= Start && Tick < Start + 20) || (!Falls.IsEmpty() && Tick < Falls.Last().End);
+    return Musician && Start && Tick >= Start && MakeArrayView(MusicianSignalDelays).Contains(Tick - Start);
 }
 
-bool FResponse::NeedsTimeAt(battle::Tick Tick) const
+double FResponse::MusicianPlayingWeight(battle::Tick Tick) const
 {
-    return HasPoseAt(Tick) || !Notice(Tick).IsEmpty();
+    if (!Musician || !Start || Tick < Start)
+        return 0.;
+    const double Age = double(Tick - Start);
+    double Weight = 0.;
+    for (const auto Delay : MusicianSignalDelays)
+        Weight = FMath::Max(Weight, RegimentMusicians::SignalPoseWeight(Age - double(Delay)));
+    return Weight;
+}
+
+bool FResponse::HasPoseAt(battle::Tick Tick, bool bAnimateMusician) const
+{
+    return (Start && Tick >= Start && Tick < Start + 20) || (!Falls.IsEmpty() && Tick < Falls.Last().End) ||
+        (bAnimateMusician && MusicianPlayingWeight(Tick) > 0.);
+}
+
+bool FResponse::NeedsTimeAt(battle::Tick Tick, bool bAnimateMusician) const
+{
+    return HasPoseAt(Tick, bAnimateMusician) || !Notice(Tick).IsEmpty();
 }
 
 FText FResponse::Notice(battle::Tick Tick) const

@@ -7,6 +7,34 @@
 #include "RegimentAncientFigures.h"
 #include "RegimentBattleAudio.h"
 #include "RegimentEraCatalog.h"
+#include "RegimentHeroism.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMusicianHeroCueTest, "RegimentBattle.Presentation.AncientMusicianHeroCue",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentMusicianHeroCueTest::RunTest(const FString&)
+{
+    RegimentHeroism::FResponse Hero;
+    Hero.Start = 100;
+    Hero.Musician = {8};
+    // The renderer advances directly past both signal ticks (103 and 113).
+    // Simulation stops at 119. Subsequent samples advance only the hero clock.
+    TestTrue(TEXT("Audio still signals on both exact beats"), Hero.MusicianSignalAt(103) && Hero.MusicianSignalAt(113));
+    TestFalse(TEXT("A skipped beat is silent at the next presentation tick"), Hero.MusicianSignalAt(105));
+    TestEqual(TEXT("First sample two ticks after the missed beat is half raised"), Hero.MusicianPlayingWeight(105), .5);
+    constexpr battle::Tick BattleEnd = 119;
+    TestTrue(TEXT("A skipped second signal still requests a posed frame"), Hero.HasPoseAt(BattleEnd + 2, true));
+    TestEqual(TEXT("Second signal is fully raised after battle end"), Hero.MusicianPlayingWeight(BattleEnd + 2), 1.);
+    const double Fading = Hero.MusicianPlayingWeight(BattleEnd + 15);
+    TestTrue(TEXT("Post-battle presentation keeps resampling the fading musician"), Hero.HasPoseAt(BattleEnd + 15, true) &&
+        Hero.NeedsTimeAt(BattleEnd + 15, true) && Fading > 0. && Fading < .5);
+    TestFalse(TEXT("Other eras retain their original pose duration"), Hero.HasPoseAt(BattleEnd + 15));
+    TestFalse(TEXT("The final release ends at hero tick 137"), Hero.HasPoseAt(BattleEnd + 18, true));
+    TestEqual(TEXT("A fixed simulation clock cannot freeze the heroic pose"), Hero.MusicianPlayingWeight(BattleEnd + 18), 0.);
+    Hero.Musician = {};
+    TestEqual(TEXT("A response without a musician has no playing pose"), Hero.MusicianPlayingWeight(105), 0.);
+    return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentMusicianInstrumentTest, "RegimentBattle.Presentation.MusicianInstruments",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

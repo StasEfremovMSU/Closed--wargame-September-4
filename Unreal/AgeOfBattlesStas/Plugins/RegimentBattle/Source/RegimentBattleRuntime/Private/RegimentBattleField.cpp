@@ -5057,7 +5057,7 @@ struct FRegimentBattleSession
             if (const auto* Witness = battle::FindUnit(Simulation, HeroResponse.Speaker))
                 Audio.PlayHeroResponse(World, ChargeVoice(*Witness),
                     WorldLocation(Witness->pose.position, Origin) + FVector(0., 0., 146.), Witness->id.value, Simulation.tick);
-        if (HeroResponse.Musician && (Simulation.tick == HeroResponse.Start + 3 || Simulation.tick == HeroResponse.Start + 13))
+        if (HeroResponse.MusicianSignalAt(Simulation.tick))
             if (const auto* Player = battle::FindUnit(Simulation, HeroResponse.Musician); Player && HeroResponse.IsLocal(*Player))
                 Audio.Play(World, RegimentMusicians::Signal(MusicianInstrument(*Player, battle::UnitTeam(Simulation, *Player))),
                     WorldLocation(Player->pose.position, Origin) + FVector(0., 0., 120.), Player->id.value, Simulation.tick, false, false);
@@ -15202,7 +15202,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             !Session->MagicPulses.IsEmpty() || !Session->GraveHarvests.IsEmpty() || !Session->MagicRingCues.IsEmpty());
     const auto BeforeHeroTick = GetBattleNoticeTick();
     if (bBattleEnded && (Session->HasFallen() || !GetBattleNotices().IsEmpty() || bLingeringEffects ||
-        Session->HeroResponse.NeedsTimeAt(BeforeHeroTick) ||
+        Session->HeroResponse.NeedsTimeAt(BeforeHeroTick, Session->bAncient) ||
         !Session->DragonBreaths.IsEmpty() || bRecoveringDragon) && !IsBattlePaused())
     {
         const auto Speed = GetBattleSpeed();
@@ -15224,7 +15224,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
             uint64(PreviousTicks) != uint64(Session->PostBattleTicks);
         const bool bHitPoseFrame = bRecoveringDragon && uint64(PreviousTicks) != uint64(Session->PostBattleTicks);
         // Test the old sample so crossing the cue deadline also draws the restored pose.
-        const bool bHeroPoseFrame = BeforeHeroTick != GetBattleNoticeTick() && Session->HeroResponse.HasPoseAt(BeforeHeroTick);
+        const bool bHeroPoseFrame = BeforeHeroTick != GetBattleNoticeTick() && Session->HeroResponse.HasPoseAt(BeforeHeroTick, Session->bAncient);
         const bool bResampleFigures = bSpellPoseFrame || bBreathPoseFrame || bHitPoseFrame || bHeroPoseFrame;
         if (bResampleFigures)
         {
@@ -16332,8 +16332,11 @@ bool ARegimentBattleField::PresentFrame()
             AddProxy();
             continue;
         }
-        const bool bRefreshHero = View.bHeroPose || Cheer > 0.f || Knockdown > 0.f;
-        View.bHeroPose = Cheer > 0.f || Knockdown > 0.f;
+        const double HeroPlaying = Session->bAncient && InstrumentModel && Session->HeroResponse.Musician == Unit.id &&
+            Session->HeroResponse.IsLocal(Unit) ? Session->HeroResponse.MusicianPlayingWeight(HeroTick) : 0.;
+        const bool bHeroPose = Cheer > 0.f || Knockdown > 0.f || HeroPlaying > 0.;
+        const bool bRefreshHero = View.bHeroPose || bHeroPose;
+        View.bHeroPose = bHeroPose;
         if (auto* Figure = View.Figure.Get(); Figure &&
             (bSimulationFrame || Rise || bRefreshHero || bNewRich || (Motion && !Motion->bSampled)))
         {
@@ -16554,18 +16557,9 @@ bool ARegimentBattleField::PresentFrame()
                 return Pulse.Caster == Unit.id && Session->MagicPulseAge(Pulse, Session->PostBattleTicks) < 0.;
             });
             const bool bCastGesture = Preparing || Finishing;
-            double Playing = 0.;
-            if (Session->bAncient && InstrumentModel)
-            {
-                if (Session->HeroResponse.Musician == Unit.id && Session->HeroResponse.IsLocal(Unit) &&
-                    (HeroTick == Session->HeroResponse.Start + 3 || HeroTick == Session->HeroResponse.Start + 13))
-                    View.InstrumentCueTick = Simulation.tick;
-                if (View.InstrumentCueTick)
-                {
-                    const double Age = double(Simulation.tick - *View.InstrumentCueTick);
-                    Playing = FMath::SmoothStep(0., 4., Age) * (1. - FMath::SmoothStep(17., 24., Age));
-                }
-            }
+            const double OrdinaryPlaying = Session->bAncient && InstrumentModel && View.InstrumentCueTick
+                ? RegimentMusicians::SignalPoseWeight(double(Simulation.tick - *View.InstrumentCueTick)) : 0.;
+            const double Playing = FMath::Max(OrdinaryPlaying, HeroPlaying);
             const auto WindHold = Session->bAncient && InstrumentModel
                 ? RegimentMusicians::AncientWindHold(Instrument, Playing) : TOptional<FRegimentInstrumentHold>{};
             const bool bPoseIsMoving = (WindHold && Playing > 0.) || bCastGesture || Cheer > 0.f || Knockdown > 0.f || GestureWeight > 0. || RiseWeight > 0. || Gait > 0.f || AttackPhase > 0.f ||

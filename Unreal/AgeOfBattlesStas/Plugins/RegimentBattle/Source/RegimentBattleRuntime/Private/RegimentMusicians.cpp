@@ -356,6 +356,11 @@ FRegimentAncientFigure RegimentMusicians::Build(E Instrument, bool bAncient)
     return Figure;
 }
 
+double RegimentMusicians::SignalPoseWeight(double AgeTicks)
+{
+    return FMath::SmoothStep(0., 4., AgeTicks) * (1. - FMath::SmoothStep(17., 24., AgeTicks));
+}
+
 TOptional<FRegimentInstrumentHold> RegimentMusicians::AncientWindHold(E Instrument, double Playing)
 {
     const auto Hold = [Playing](FVector Left, FVector Right, FVector Mouthpiece, FRotator Rotation,
