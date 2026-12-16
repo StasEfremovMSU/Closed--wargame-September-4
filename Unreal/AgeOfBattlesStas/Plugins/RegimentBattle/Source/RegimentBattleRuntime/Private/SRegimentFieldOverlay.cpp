@@ -410,11 +410,11 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
     {
         const auto Crisis = Battle->GetActiveCrisisRegiment();
         const auto* Incident = Battle->GetBattleCrisisCard();
-        const auto Heading = RegimentOfficerDisplay::Heading(14.f);
-        const auto Small = FCoreStyle::GetDefaultFontStyle("Regular", 11);
+        const auto Heading = RegimentOfficerDisplay::Heading(17.f);
+        const auto Small = FCoreStyle::GetDefaultFontStyle("Regular", 13);
         const FLinearColor Gold(FColor(219,184,121)), Ivory(FColor(248,239,216)), Alarm(FColor(252,164,92));
         const auto* White = FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
-        const double Width = Size.X >= 1080. ? 222. : 186.;
+        const double Width = Size.X >= 1080. ? 246. : 202.;
         RegimentOfficerLayout::Placement Layout;
         const auto Box = [&](FVector2D At, FVector2D Extent, FLinearColor Color)
         {
@@ -452,7 +452,7 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                 if (!Project(Card.Location,Anchor) || Anchor.ContainsNaN()) continue;
                 const double Top = Incident && Anchor.X > Size.X-340.-Width*.5 ? 280. : 108.;
                 RegimentOfficerLayout::Rect Rect;
-                if (!Layout.Place(Anchor.X,Anchor.Y,Width,49.,Size.X,Top,Size.Y-196.,Rect)) continue;
+                if (!Layout.Place(Anchor.X,Anchor.Y,Width,58.,Size.X,Top,Size.Y-216.,Rect)) continue;
                 const FVector2D At(Rect.x,Rect.y), Extent(Rect.w,Rect.h);
                 Used.Add(FBox2D(At,At+Extent));
                 const auto Accent = Priority==0 ? Alarm : Gold;
@@ -461,27 +461,45 @@ TArray<FBox2D, TInlineAllocator<12>> SRegimentFieldOverlay::PaintRegimentMarkers
                 Stroke({Anchor+FVector2D(0,-3),Anchor+FVector2D(3,0),Anchor+FVector2D(0,3),
                     Anchor+FVector2D(-3,0),Anchor+FVector2D(0,-3)},Accent,1.3f);
                 Box(At,Extent,FLinearColor(FColor(22,25,29,235)));
-                Box(At,{Width,1.},Accent);
+                Box(At,{Width,Priority==1 ? 2. : 1.},Accent);
                 Box(At+FVector2D(4,4),{19,31},Priority==0 ? FLinearColor(FColor(133,65,41)) : FLinearColor(FColor(56,83,109)));
                 Stroke({At+FVector2D(4,39),At+FVector2D(4,4),At+FVector2D(23,4)},Accent,1.5f);
                 Stroke({At+FVector2D(7,32),At+FVector2D(14,29),At+FVector2D(21,32)},Accent,1.1f);
+                if (Priority==1)
+                    Stroke({At+FVector2D(1,2),At+FVector2D(-3,-3),At+FVector2D(1,-8),At+FVector2D(5,-3),At+FVector2D(1,2)},Ivory,1.7f);
                 Stroke({At+FVector2D(10,18),At+FVector2D(14,13),At+FVector2D(18,18),At+FVector2D(14,23),At+FVector2D(10,18)},Ivory,1.f);
                 FString Name = Card.Name.ToString();
                 const auto& Faction = Battle->GetHudState().BlueFaction;
                 if (!Faction.IsEmpty()) Name.RemoveFromStart(Faction.ToString()+TEXT(" · "));
                 const FString Count = FString::Printf(TEXT("%d/%d"),Card.Living,Card.Starting);
                 const double CountWidth = Measure->Measure(Count,Small).X + 2.;
-                Label(At+FVector2D(30,2),Width-CountWidth-43,Name,Heading,Ivory);
+                const double NameWidth = Width-CountWidth-43.;
+                // Retain the unit type and its distinguishing ordinal when the full roster name is too long.
+                while (Measure->Measure(Name,Heading).X > NameWidth)
+                {
+                    int32 Space = INDEX_NONE;
+                    if (!Name.FindChar(TEXT(' '),Space)) break;
+                    const FString Shorter = Name.Mid(Space+1).TrimStart();
+                    if (Shorter.IsNumeric()) break;
+                    Name = Shorter;
+                }
+                if (Measure->Measure(Name,Heading).X > NameWidth)
+                {
+                    int32 Space = INDEX_NONE;
+                    if (Name.FindLastChar(TEXT(' '),Space) && Name.Mid(Space+1).IsNumeric())
+                        Name = Name.Mid(Space+1)+TEXT(" · ")+Name.Left(Space);
+                }
+                Label(At+FVector2D(30,2),NameWidth,Name,Heading,Ivory);
                 Label(At+FVector2D(Width-CountWidth-6,5),CountWidth,Count,Small,Ivory);
                 const FText Status = Priority==0 && Incident ? Incident->Title : !Card.FlagState.IsEmpty() ? Card.FlagState :
                     Card.bDisordered ? LOCTEXT("FlagBroken","Строй нарушен") : Card.bContact ? LOCTEXT("FlagContact","Контакт") :
                     Priority==1 ? LOCTEXT("OfficerSelected","Выбранный полк") : LOCTEXT("FlagReady","В строю");
-                Label(At+FVector2D(30,23),Width-35,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
+                Label(At+FVector2D(30,28),Width-35,Status.ToString(),Small,Priority==0 ? Alarm : Ivory);
                 if (Card.Starting>0)
                 {
                     const double Meter = Width-39.;
-                    Box(At+FVector2D(30,42),{Meter,3},FLinearColor(FColor(84,84,78)));
-                    Box(At+FVector2D(30,42),{Meter*FMath::Clamp(double(Card.Living)/Card.Starting,0.,1.),3},
+                    Box(At+FVector2D(30,50),{Meter,3},FLinearColor(FColor(84,84,78)));
+                    Box(At+FVector2D(30,50),{Meter*FMath::Clamp(double(Card.Living)/Card.Starting,0.,1.),3},
                         Priority==0 ? Alarm : FLinearColor(FColor(134,180,158)));
                 }
             }

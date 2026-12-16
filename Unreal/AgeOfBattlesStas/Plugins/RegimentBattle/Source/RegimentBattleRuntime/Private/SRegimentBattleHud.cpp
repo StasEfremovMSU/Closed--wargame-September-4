@@ -1032,7 +1032,7 @@ FText CenterOrderMessage(TWeakObjectPtr<ARegimentBattleField> Field)
         }
         if (!State.Notice.IsEmpty() || State.DragonTorsoLimit)
             return State.Notice;
-        if (!State.SignalWarning.IsEmpty())
+        if (!State.SignalWarning.IsEmpty() && RegimentOfficerDisplay::GetMode(Battle) == RegimentOfficerLayout::Mode::Hidden)
             return State.SignalWarning;
         if (State.Order.Delivery == ERegimentOrderDelivery::Blocked || State.Order.Delivery == ERegimentOrderDelivery::Unapplied)
             return OfficerDeliveryText(Field);
@@ -4251,7 +4251,8 @@ TSharedRef<SWidget> MakeOfficerCommandHint(TWeakObjectPtr<ARegimentBattleField> 
         [
             SNew(SBox).Visibility_Lambda([Field]
             {
-                return Field.IsValid() && !Field->OfficerCommandsOpen()
+                return Field.IsValid() && !Field->OfficerCommandsOpen() &&
+                    RegimentOfficerDisplay::GetMode(Field.Get()) != RegimentOfficerLayout::Mode::Field
                     ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed;
             })
             [
@@ -4414,7 +4415,11 @@ private:
 
 TSharedRef<SWidget> MakeMissionCard(TWeakObjectPtr<ARegimentBattleField> Field, bool bCentral = false)
 {
-    return SNew(SBox).MaxDesiredWidth(bCentral ? 384.f : 292.f)
+    return SNew(SBox).MaxDesiredWidth_Lambda([Field,bCentral]
+        {
+            return FOptionalSize(bCentral && RegimentOfficerDisplay::GetMode(Field.Get()) != RegimentOfficerLayout::Mode::Hidden
+                ? 540.f : bCentral ? 384.f : 292.f);
+        })
         .Visibility_Lambda([Field, bCentral]
         {
             const auto* Battle = Field.Get();
@@ -4588,7 +4593,32 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                     SNew(SVerticalBox)
                     + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
                     [
-                        MakeBattleScore(Field)
+                        SNew(SOverlay)
+                        + SOverlay::Slot()
+                        [
+                            SNew(SBox).Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Hidden
+                                ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+                            [MakeBattleScore(Field)]
+                        ]
+                        + SOverlay::Slot()
+                        [
+                            SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(12,5))
+                            .Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) != RegimentOfficerLayout::Mode::Hidden
+                                ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+                            [
+                                SNew(STextBlock).Font(RegimentOfficerDisplay::Heading(18)).ColorAndOpacity(Ink)
+                                .Text_Lambda([Field]
+                                {
+                                    if (!Field.IsValid()) return FText::GetEmpty();
+                                    const auto& S = Field->GetHudState();
+                                    const FText Time = FText::AsCultureInvariant(FString::Printf(TEXT("%02llu:%02llu"),
+                                        static_cast<unsigned long long>(S.ElapsedSeconds / 60), static_cast<unsigned long long>(S.ElapsedSeconds % 60)));
+                                    return FText::Format(LOCTEXT("CompactOfficerScore", "{0}   |   {1} {2}   ·   {3} {4}"), Time,
+                                        S.BlueFaction.IsEmpty() ? LOCTEXT("BlueSide","Синие") : S.BlueFaction, FText::AsNumber(S.BlueAlive),
+                                        S.OrangeFaction.IsEmpty() ? LOCTEXT("OrangeSide","Оранжевые") : S.OrangeFaction, FText::AsNumber(S.OrangeAlive));
+                                })
+                            ]
+                        ]
                     ]
                     + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0, 7, 0, 0)
                     [
@@ -4767,16 +4797,36 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                 .Visibility_Lambda([Field]
                 {
                     return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Hidden
-                        ? EVisibility::Collapsed : EVisibility::HitTestInvisible;
+                        ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
                 })
                 [
-                    SNew(SOverlay)
+                    SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
                     + SOverlay::Slot()[SNew(SRegimentOfficerDisplay).Field(Field)]
                     + SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(6,0)
                     [
                         SNew(SRegimentCommanderAvatar).Size(58.f)
+                        .Visibility_Lambda([Field] { return Field.IsValid() && Field->OfficerCommandsOpen()
+                            ? EVisibility::Visible : EVisibility::HitTestInvisible; })
+                        .ToolTipText_Lambda([Field] { return OfficerState(Field).PresenceDetails; })
                         .Portrait_Lambda([Field] { return OfficerState(Field).Portrait; })
                         .Rank_Lambda([Field] { return OfficerState(Field).RankIcon; })
+                    ]
+                    + SOverlay::Slot().VAlign(VAlign_Bottom)
+                    [
+                        SNew(SHorizontalBox)
+                        .Visibility_Lambda([Field] { return RegimentOfficerDisplay::GetMode(Field.Get()) == RegimentOfficerLayout::Mode::Field &&
+                            !OfficerState(Field).bPlanning ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
+                        + SHorizontalBox::Slot().FillWidth(.7f)[SNullWidget::NullWidget]
+                        + SHorizontalBox::Slot().FillWidth(.3f).HAlign(HAlign_Left).Padding(14,0,0,7)
+                        [
+                            MakeControl(LOCTEXT("StaffAllOrders", "Tab · Все приказы"),
+                                LOCTEXT("StaffOrdersHelp", "Открыть штаб и отдать приказ"), 178.f,
+                                FSlateColor(OfficerControlTint), FOnClicked::CreateLambda([Field]
+                                {
+                                    if (Field.IsValid()) Field->ToggleOfficerCommands();
+                                    return FReply::Handled();
+                                }))
+                        ]
                     ]
                 ]
             ]

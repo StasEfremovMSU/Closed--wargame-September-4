@@ -7,7 +7,12 @@
 
 namespace RegimentOfficerLayout
 {
-enum class Mode { Hidden, Field, Headquarters };
+enum class Mode
+{
+    Hidden,
+    Field,
+    Headquarters
+};
 
 constexpr Mode ModeFor(bool active, bool sheetOpen, bool specialized)
 {
@@ -25,24 +30,24 @@ struct Rect
 {
     double x{}, y{}, w{}, h{};
 
-    bool Intersects(const Rect& other) const
+    bool Intersects(const Rect &other) const
     {
         constexpr double gap = 4;
-        return x < other.x + other.w + gap && other.x < x + w + gap &&
-            y < other.y + other.h + gap && other.y < y + h + gap;
+        return x < other.x + other.w + gap && other.x < x + w + gap && y < other.y + other.h + gap && other.y < y + h + gap;
     }
 };
 
 class Placement
 {
-public:
-    bool Place(double x, double y, double w, double h, double width, double top, double bottom, Rect& result)
+  public:
+    bool Place(double x, double y, double w, double h, double width, double top, double bottom, Rect &result)
     {
-        if (count == used.size() || !std::isfinite(x) || !std::isfinite(y) ||
-            x < 0 || x > width || y < top || y > bottom || w <= 0 || h <= 0 || w + 8 > width)
+        if (count == used.size() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
+            !std::isfinite(width) || !std::isfinite(top) || !std::isfinite(bottom) || x < 0 || x > width || y < top ||
+            y > bottom || w <= 0 || h <= 0 || w + 8 > width)
             return false;
         const double left = std::clamp(x - w * .5, 4., width - w - 4.);
-        for (const double offset : { -h - 14., -2. * h - 22., 14. })
+        for (const double offset : {-h - 52., -2. * h - 62., -h - 10.})
         {
             const Rect candidate{left, y + offset, w, h};
             if (candidate.y < top || candidate.y + h > bottom)
@@ -59,11 +64,17 @@ public:
         return false;
     }
 
-    std::size_t Count() const { return count; }
-    bool Full() const { return count == used.size(); }
+    std::size_t Count() const
+    {
+        return count;
+    }
+    bool Full() const
+    {
+        return count == used.size();
+    }
 
-private:
-    std::array<Rect, 8> used{};
+  private:
+    std::array<Rect, 6> used{};
     std::size_t count{};
 };
-}
+} // namespace RegimentOfficerLayout

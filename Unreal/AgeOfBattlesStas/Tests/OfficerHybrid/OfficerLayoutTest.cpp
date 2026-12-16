@@ -15,11 +15,15 @@ int main()
     Placement layout;
     Rect first{}, next{};
     assert(layout.Place(400, 290, 180, 44, 800, 82, 440, first));
+    assert(first.y + first.h <= 290 - 42);
     assert(layout.Place(401, 292, 180, 44, 800, 82, 440, next));
     assert(!first.Intersects(next));
     assert(!layout.Place(401, -10, 180, 44, 800, 82, 440, next));
     assert(!layout.Place(std::numeric_limits<double>::quiet_NaN(), 200, 180, 44, 800, 82, 440, next));
     assert(!layout.Place(200, 250, 900, 45, 800, 82, 440, next));
+    Placement invalid;
+    assert(!invalid.Place(100, 110, std::numeric_limits<double>::quiet_NaN(), 23, 800, 82, 440, next));
+    assert(!invalid.Place(100, 110, 75, 23, 800, 82, std::numeric_limits<double>::infinity(), next));
     while (layout.Place(400, 295, 180, 44, 800, 82, 440, next)) {}
     assert(layout.Count() < 5);
 }
