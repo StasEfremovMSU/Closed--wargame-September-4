@@ -1004,6 +1004,72 @@ TEST_CASE("control.command_group_occupies_real_front_and_rear_files_while_turnin
     CHECK(r.slots == BuildFormationSlots(r.formation, r.pose, count));
 }
 
+TEST_CASE("control.approaching_either_rank_opens_files_without_follow_or_anchor_motion") {
+    bool rear = false;
+    SUBCASE("approach front") {}
+    SUBCASE("approach rear") { rear = true; }
+    auto created = CreateWorld(OfficerAndStaff(15, 5), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &r = *FindRegiment(world, {1});
+    auto &officer = *FindUnit(world, {1});
+    const auto anchor = r.pose;
+    const auto normal = r.slots;
+    const auto advance = [&](int steps) {
+        for (int i = 0; i < steps; ++i)
+            REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    };
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    const float depth = rear ? -1.1f : 1.1f;
+    const auto approach = [&](float distance) {
+        REQUIRE(SetExternalPose(world, officer.id, {anchor.position + Vec3{depth + (rear ? -distance : distance), 0, 0}, 0}, world.tick) == Status::Ok);
+    };
+    approach(.7f);
+    const auto entered = officer.pose;
+    advance(160);
+    for (const auto id : r.units)
+        if (id.value > 3)
+            for (float lateral : {-1.1f, 0.f, 1.1f}) {
+                const auto reserved = anchor.position + Vec3{depth, lateral, 0};
+                CHECK(Distance(FindUnit(world, id)->slot.position, reserved) > .7f);
+                CHECK(Distance(FindUnit(world, id)->pose.position, reserved) > .6f);
+            }
+    CHECK_FALSE(r.following_officer);
+    CHECK(r.pose == anchor);
+    CHECK(officer.pose == entered);
+    approach(5.f);
+    advance(120);
+    CHECK(r.slots == normal);
+    CHECK(r.pose == anchor);
+    CHECK_FALSE(r.following_officer);
+
+    approach(.7f);
+    advance(10);
+    auto follow = Follow(officer.id, r.id);
+    if (rear)
+        follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    advance(100);
+    REQUIRE(ReadyCommandRankRegiment(world) == &r);
+    follow.follow_enabled = false;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    advance(20);
+    CHECK_FALSE(r.following_officer);
+    CHECK(r.slots == BuildFormationSlots(r.formation, r.pose, 15));
+}
+
+TEST_CASE("control.F_at_the_front_soldier_of_a_single_file_column_enters_the_rank") {
+    auto created = CreateWorld(OfficerAndStaff(9, 1), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &r = *FindRegiment(world, {1});
+    REQUIRE(AcquireControl(world, {1}) == Status::Ok);
+    const auto front = r.pose.position + Vec3{4.4f, 0, 0};
+    REQUIRE(SetExternalPose(world, {1}, {front, 0}, world.tick) == Status::Ok);
+    REQUIRE(ApplyControlCommand(world, Follow({1}, r.id)) == Status::Ok);
+    CHECK(r.follow_position == RegimentFollowPosition::FrontRank);
+}
+
 TEST_CASE("control.changing_from_front_files_to_a_square_releases_command_march") {
     auto created = CreateWorld(OfficerAndStaff(9, 3), 42);
     REQUIRE(created);

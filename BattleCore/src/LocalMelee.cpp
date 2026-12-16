@@ -780,7 +780,7 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     if (const auto *other = Regiment(blocker)) {
         const bool passing_ranks = !same_formation && UsesAlliedGroundPassage(world_, *regiment) &&
             RectanglesOverlap(regiment->pose, Footprint(*regiment), other->pose, Footprint(*other));
-        if ((!world_.scenario.rules.regiment_tactics && !command_file) ||
+        if ((!world_.scenario.rules.regiment_tactics && !refiling) ||
             (blocker.control == ControlMode::PlayerControlled && !passing_commander) || blocker.platform != BattlePlatform::None ||
             u.platform != BattlePlatform::None || !HoldsContact(*regiment) || !HoldsContact(*other) ||
             regiment->melee_engaged || other->melee_engaged ||

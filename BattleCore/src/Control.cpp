@@ -133,9 +133,13 @@ void StopFollowing(World &w, RegimentState &r) {
     if (r.follow_replan_tick)
         ClearFollowRoute(r);
     if (r.follow_position != RegimentFollowPosition::BehindOfficer) {
+        if (r.formation.shape == FormationShape::Rectangle && !r.wall_detachment && !r.fortress_transit)
+            r.slots = BuildFormationSlots(r.formation, r.pose, uint32_t(r.slots.size()));
         if (auto *officer = FindUnit(w, r.following_officer)) {
             officer->rear_rank_march = false;
             officer->desired_velocity = {};
+            if (officer->regiment == r.id && officer->slot_index < r.slots.size())
+                officer->slot = r.slots[officer->slot_index];
         }
     }
     r.following_officer = {};
@@ -484,7 +488,9 @@ bool CanEnterFrontRank(const World &w, const RegimentState &r, const UnitState &
     const auto &lead = *FindUnit(w, r.units.front());
     if (lead.platform != BattlePlatform::None || lead.troop == UnitTroop::Mounted)
         return false;
-    const auto delta = officer.pose.position - RankCommandPost(r, RegimentFollowPosition::FrontRank).position;
+    const auto size = Footprint(r.formation, uint32_t(r.slots.size()));
+    const auto front = r.pose.position + Forward(r.pose.yaw) * (size.depth_m * .5f - r.formation.body_radius_m);
+    const auto delta = officer.pose.position - front;
     const float reach = std::max(.55f, .8f * r.formation.spacing_m);
     return std::abs(Dot(delta, Forward(r.pose.yaw))) <= reach &&
            std::abs(Dot(delta, Right(r.pose.yaw))) <= .5f * Footprint(r).width_m + reach &&
