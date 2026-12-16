@@ -22,6 +22,8 @@ Mode GetMode(const ARegimentBattleField *Field)
     if (!Field || !Field->GetOfficerControlState().bActive)
         return Mode::Hidden;
     const auto &State = Field->GetOfficerControlState();
+    if (State.Order.FollowMode == ERegimentFollowMode::JoinInfantry || State.Order.FollowMode == ERegimentFollowMode::LeaveInfantry)
+        return Mode::Hidden;
     return RegimentOfficerLayout::ModeFor(State.bActive, Field->OfficerCommandsOpen(),
                                           State.bMage || State.bTimeSpellBook || State.DragonTorsoLimit ||
                                               Field->GetPendingOfficerPreview() != nullptr);

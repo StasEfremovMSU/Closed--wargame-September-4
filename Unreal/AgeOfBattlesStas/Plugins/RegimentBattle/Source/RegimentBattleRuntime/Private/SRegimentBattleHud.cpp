@@ -4988,6 +4988,35 @@ bool SRegimentBattleHud::IsPointerOverBattleCrisis() const
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentBerserkerHudTest, "RegimentBattle.Presentation.PersonalCombat.BerserkerHud",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentBerserkerHudTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("HUD fixture world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Field = World->SpawnActor<ARegimentBattleField>();
+    if (!TestNotNull(TEXT("HUD fixture battlefield"), Field))
+        return false;
+    auto& State = const_cast<FRegimentOfficerHudState&>(Field->GetOfficerControlState());
+    State.bActive = true;
+    const auto Compact = MakeCompactOfficerHud(Field);
+    const auto CheckHud = [&](ERegimentFollowMode Follow, bool bCompact)
+    {
+        State.Order.FollowMode = Follow;
+        TestEqual(TEXT("The F interaction HUD follows the current possession"), Compact->GetVisibility().IsVisible(), bCompact);
+        TestEqual(TEXT("Only one lower HUD is visible"), RegimentOfficerDisplay::Height(Field) > 0.f, !bCompact);
+    };
+    CheckHud(ERegimentFollowMode::JoinInfantry, true);
+    CheckHud(ERegimentFollowMode::LeaveInfantry, true);
+    CheckHud(ERegimentFollowMode::OfficerInFront, false);
+    CheckHud(ERegimentFollowMode::OfficerAtRear, false);
+    CheckHud(ERegimentFollowMode::None, false);
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentOfficerGuardHudTest, "RegimentBattle.Presentation.PersonalCombat.GuardHud",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
