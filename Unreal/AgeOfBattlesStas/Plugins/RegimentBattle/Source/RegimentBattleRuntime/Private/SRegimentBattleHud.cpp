@@ -5006,6 +5006,7 @@ bool FRegimentBerserkerHudTest::RunTest(const FString&)
     const auto CheckHud = [&](ERegimentFollowMode Follow, bool bCompact)
     {
         State.Order.FollowMode = Follow;
+        Compact->UpdateAllAttributes();
         TestEqual(TEXT("The F interaction HUD follows the current possession"), Compact->GetVisibility().IsVisible(), bCompact);
         TestEqual(TEXT("Only one lower HUD is visible"), RegimentOfficerDisplay::Height(Field) > 0.f, !bCompact);
     };
