@@ -29,7 +29,7 @@ struct FRegimentBattleCrisisCard;
 namespace battle { enum class MagicSchool : uint8; enum class SpellKind : uint8; enum class SpellBoost : uint8; enum class SpellOption : uint8; struct ManualFieldGunAim; }
 namespace battle { enum class OfficerOrderAction : uint8; struct BattleEvent; struct RegimentStandardState; struct UnitState; }
 
-namespace battle { struct Obstacle; struct TerrainHill; }
+namespace battle { struct Obstacle; struct TerrainHill; struct PersonalContribution; }
 
 struct FRegimentOfficerMap
 {
@@ -497,6 +497,11 @@ public:
     bool IsBattlePaused() const;
     ERegimentBattleSpeed GetBattleSpeed() const;
     void ToggleBattlePause();
+    bool CanRequestDefeat() const;
+    bool IsConfirmingDefeat() const;
+    void RequestDefeat();
+    void CancelDefeat();
+    void ConfirmDefeat();
     void SetBattleSpeed(ERegimentBattleSpeed Speed);
     void RequestBattleRestart();
     void RequestMissionSetup();
@@ -614,6 +619,7 @@ private:
     friend class FRegimentVoiceOrdersInputContextTest;
     friend class FRegimentTutorialStationTest;
     friend class FRegimentTutorialSkillsTest;
+    friend class FRegimentVoluntaryDefeatTest;
     friend class FRegimentOfficerShieldViewTest;
     friend struct FRegimentCrisisAutomationFixture;
 #endif
@@ -652,6 +658,7 @@ private:
     void UpdateManeuverInput(APlayerController& Controller);
     void RefreshRegimentCards();
     void RestoreOfficerCamera();
+    void ObserveMissionOutcome(const battle::PersonalContribution* Contribution);
     void SetOfficerMouseCapture(bool bCapture);
     bool CanDirectControlOfficer() const;
     void ClearOfficerDirectInput();

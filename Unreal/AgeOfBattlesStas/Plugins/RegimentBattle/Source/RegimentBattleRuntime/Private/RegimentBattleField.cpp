@@ -19,6 +19,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "HAL/PlatformMisc.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
 #include "Mass/EntityFragments.h"
 #include "MassCommandBuffer.h"
@@ -2809,6 +2810,8 @@ struct FRegimentBattleSession
     }
     TArray<uint64> DeferredRallies;
     bool bDeferredReserve = false;
+    enum class EDefeat { None, Confirming, Submitted, Accepted };
+    EDefeat Defeat = EDefeat::None;
     bool bLoggedGroupPolicyOverride = false;
     uint64 NextCommandSequence = 1;
     TOptional<battle::Tick> LastDecisionPresentation;
@@ -8599,6 +8602,74 @@ bool ARegimentBattleField::IsBattlePaused() const
     return Session && Session->Playback.IsPaused();
 }
 
+bool ARegimentBattleField::CanRequestDefeat() const
+{
+    return Session && Mission && Mission->HasBattleReport() &&
+        Session->Defeat != FRegimentBattleSession::EDefeat::Submitted &&
+        Session->Simulation.outcome == battle::BattleOutcome::Running &&
+        HudState.Status != ERegimentBattleStatus::Failed && !bRestartRequested && !bSetupRequested;
+}
+
+bool ARegimentBattleField::IsConfirmingDefeat() const
+{
+    return Session && Session->Defeat == FRegimentBattleSession::EDefeat::Confirming;
+}
+
+void ARegimentBattleField::RequestDefeat()
+{
+    if (CanRequestDefeat() && Session->Defeat == FRegimentBattleSession::EDefeat::None)
+        Session->Defeat = FRegimentBattleSession::EDefeat::Confirming;
+}
+
+void ARegimentBattleField::CancelDefeat()
+{
+    if (IsConfirmingDefeat())
+        Session->Defeat = FRegimentBattleSession::EDefeat::None;
+}
+
+void ARegimentBattleField::ConfirmDefeat()
+{
+    if (!IsConfirmingDefeat())
+        return;
+    CancelDefeat();
+    if (!CanRequestDefeat())
+        return;
+    Session->Defeat = FRegimentBattleSession::EDefeat::Submitted;
+    // Publish an already-started step first: its combat or objective may have won the battle.
+    if (!Session->Worker || !Session->Worker->Busy())
+        ObserveMissionOutcome(nullptr);
+}
+
+void ARegimentBattleField::ObserveMissionOutcome(const battle::PersonalContribution* Contribution)
+{
+    if (!Mission)
+        return;
+    auto& World = Session->Simulation;
+    if (Session->Defeat == FRegimentBattleSession::EDefeat::Submitted)
+    {
+        Session->Defeat = FRegimentBattleSession::EDefeat::None;
+        if (World.outcome == battle::BattleOutcome::Running)
+        {
+            // UI decisions between ticks are outside the deterministic command recording.
+            Session->Trace.Finish(World);
+            World.outcome = battle::BattleOutcome::Victory;
+            World.winner_team = 1 - FRegimentMissionRuntime::PlayerTeam;
+            battle::ExpireTimeReturns(World);
+            Session->Defeat = FRegimentBattleSession::EDefeat::Accepted;
+            if (Session->CommandCapture)
+                Session->CommandCapture->Checkpoint(World.tick, true, false);
+        }
+    }
+    if (World.outcome != battle::BattleOutcome::Running && Mission->HasBattleReport())
+    {
+        HudState.Status = BattleStatus(World);
+        // Restoring the previous view can set viewport focus. Do it before the debrief takes focus.
+        UpdateOfficerCamera(0.f);
+    }
+    Mission->RecordCampaignOutcome(World.outcome, World.winner_team);
+    Mission->ObserveBattleReport(World, Session->MissionProgress ? &*Session->MissionProgress : nullptr, Contribution);
+}
+
 ERegimentBattleSpeed ARegimentBattleField::GetBattleSpeed() const
 {
     return Session ? Session->Playback.GetSpeed() : ERegimentBattleSpeed::Normal;
@@ -8668,6 +8739,8 @@ FText ARegimentBattleField::GetMissionName() const
 
 FText ARegimentBattleField::GetMissionObjectiveText() const
 {
+    if (Session && Session->Defeat == FRegimentBattleSession::EDefeat::Accepted)
+        return LOCTEXT("DefeatAcknowledged", "Вы признали поражение.");
     return Session && Session->MissionProgress ? Session->MissionProgress->Status(Session->Simulation) : FText::GetEmpty();
 }
 
@@ -11041,7 +11114,8 @@ void ARegimentBattleField::ToggleOfficerView()
 
 bool ARegimentBattleField::CanDirectControlOfficer() const
 {
-    return Session && !OfficerCommandsOpen() && OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed &&
+    return Session && Session->Simulation.outcome == battle::BattleOutcome::Running &&
+        !OfficerCommandsOpen() && OfficerHudState.MagicPicker == ERegimentMagicPicker::Closed &&
         !Session->PlotOrder && !PreparedSpell && !IsBattlePaused();
 }
 
@@ -12519,6 +12593,96 @@ bool FRegimentDragonImpactTest::RunTest(const FString&)
     TestTrue(TEXT("Result is scoped to the dragon and expires"), Impact.Status({8}, 70, {}).IsEmpty() &&
         Impact.Status(Event.source, 270, {}).IsEmpty());
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentVoluntaryDefeatTest, "RegimentBattle.Results.VoluntaryDefeat",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FRegimentVoluntaryDefeatTest::RunTest(const FString&)
+{
+    FRegimentCrisisAutomationFixture Fixture;
+    if (!TestTrue(TEXT("Battle fixture starts"), Fixture.Start()))
+        return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(Fixture.World);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(Fixture.World); };
+    auto* Field = Fixture.Field;
+    const FString StatsFile = FPaths::AutomationTransientDir() /
+        (TEXT("VoluntaryDefeat-") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".txt"));
+    ON_SCOPE_EXIT { IFileManager::Get().Delete(*StatsFile); IFileManager::Get().Delete(*(StatsFile + TEXT(".bak"))); };
+    Field->Mission.Reset(new FRegimentMissionRuntime(*Field, false, TEXT("-RegimentTutorial=5"), StatsFile));
+    auto& Mission = *Field->Mission;
+    auto& World = Fixture.Session().Simulation;
+    World.tick = 20;
+    Mission.TacticalScenario = World.scenario;
+    Mission.BeginBattleReport(&World);
+    const auto LossesBefore = Mission.PlayerStatistics.Defeats;
+    Field->ToggleBattlePause();
+    Field->ConfirmDefeat();
+    TestTrue(TEXT("An unprompted click cannot end battle"), World.outcome == battle::BattleOutcome::Running);
+    Field->RequestDefeat();
+    TestTrue(TEXT("A paused battle opens confirmation"), Field->IsConfirmingDefeat());
+    Field->CancelDefeat();
+    Field->ConfirmDefeat();
+    TestTrue(TEXT("Cancel preserves the report, battle and pause"), !Field->IsConfirmingDefeat() &&
+        Mission.HasBattleReport() && World.outcome == battle::BattleOutcome::Running && Field->IsBattlePaused());
+
+    if (!Fixture.Controller->PlayerCameraManager)
+        Fixture.Controller->SpawnPlayerCameraManager();
+    const auto SetOfficerView = [&]
+    {
+        Field->PossessedOfficer = 11;
+        Field->OfficerHudState.bActive = true;
+        Field->OfficerCamera = Fixture.World->SpawnActor<ACameraActor>();
+        Field->PreviousBattleView = Fixture.World->SpawnActor<ACameraActor>();
+        Fixture.Controller->SetViewTarget(Field->OfficerCamera.Get());
+        TestTrue(TEXT("Fixture is looking through the officer camera"),
+            Fixture.Controller->GetViewTarget() == Field->OfficerCamera.Get());
+        return Field->PreviousBattleView.Get();
+    };
+    // A natural lesson win can release the unit before the presentation has restored its camera.
+    Field->RequestDefeat();
+    auto* Previous = SetOfficerView();
+    World.outcome = battle::BattleOutcome::Victory;
+    World.winner_team = 0;
+    Field->ConfirmDefeat();
+    TestTrue(TEXT("A late confirmation preserves an earned victory and its pending report"),
+        World.winner_team == 0 && Mission.HasBattleReport());
+    Field->ObserveMissionOutcome(nullptr);
+    TestTrue(TEXT("A normal lesson finish restores the overview before opening results"),
+        !Mission.HasBattleReport() && !Field->OfficerCamera.IsValid() && Fixture.Controller->GetViewTarget() == Previous);
+
+    World.outcome = battle::BattleOutcome::Running;
+    Mission.BeginBattleReport(&World);
+    Previous = SetOfficerView();
+    World.controlled = {11};
+    Field->RequestDefeat();
+    Field->ConfirmDefeat();
+    TestTrue(TEXT("The opposing side wins immediately on the displayed tick"),
+        World.outcome == battle::BattleOutcome::Victory && World.winner_team == 1 && World.tick == 20);
+    TestTrue(TEXT("Debrief consumes the report and closes battle controls"),
+        !Mission.HasBattleReport() && !Field->IsConfirmingDefeat() && !Field->CanRequestDefeat());
+    TestFalse(TEXT("The debrief removes the first-person camera"), Field->OfficerCamera.IsValid());
+    TestFalse(TEXT("The debrief drops officer input"), Field->OfficerHudState.bActive);
+    TestTrue(TEXT("The debrief restores the previous view"), Fixture.Controller->GetViewTarget() == Previous);
+    TestEqual(TEXT("Tutorial losses stay out of player records"), Mission.PlayerStatistics.Defeats, LossesBefore);
+    Field->ConfirmDefeat();
+    TestFalse(TEXT("Duplicate submit cannot reopen the report"), Mission.HasBattleReport());
+
+    // Start another battle with the same profile. A normal defeat is saved exactly once.
+    Field->Session.Reset(new FRegimentBattleSession({}, true, {}, battle::MarchTerrain::OpenField));
+    auto& NextWorld = Fixture.Session().Simulation;
+    Mission.Preset.Tutorial = ERegimentTutorial::None;
+    Mission.BeginBattleReport(&NextWorld);
+    Field->RequestDefeat();
+    Field->ConfirmDefeat();
+    Field->ConfirmDefeat();
+    Field->ObserveMissionOutcome(nullptr);
+    TestFalse(TEXT("An unpaused terminal battle cannot recapture direct officer input"), Field->CanDirectControlOfficer());
+    FRegimentPlayerStats Reloaded;
+    Reloaded.Load(StatsFile);
+    TestEqual(TEXT("One defeat is saved across duplicate clicks and late observation"), Reloaded.Defeats, uint64(1));
+    TestEqual(TEXT("Tutorials and cancellation created no saved results"), Reloaded.Completed(), uint64(1));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegimentTutorialSkillsTest, "RegimentBattle.Tutorials.SkillControls",
@@ -14469,6 +14633,12 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
     }
     if (!bGameplayStarted)
         StartAdmittedGameplay();
+    if (IsConfirmingDefeat())
+    {
+        if (auto* Player = GetWorld()->GetFirstPlayerController(); Player && Player->WasInputKeyJustPressed(EKeys::Escape))
+            CancelDefeat();
+        return;
+    }
     if (OfficerNoticeSeconds > 0.f)
     {
         OfficerNoticeSeconds -= DeltaSeconds;
@@ -14500,7 +14670,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
         return;
     }
-    const bool bTickOverviewCamera = Mission && !Mission->IsBattleReportOpen() && !IsChoosingOfficer() &&
+    const bool bSubmittingDefeat = Session && Session->Defeat == FRegimentBattleSession::EDefeat::Submitted;
+    const bool bTickOverviewCamera = Mission && !bSubmittingDefeat && !Mission->IsBattleReportOpen() && !IsChoosingOfficer() &&
         !OfficerHudState.bActive && (!Session || !Session->IsScriptedPerf());
     if (Mission && (bSetupRequested || (bTickOverviewCamera && Mission->TickCamera(DeltaSeconds))))
     {
@@ -14535,7 +14706,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         Session->PerfKeepFallen.Get(RegimentFallenSettings::KeepFallen()));
     if (PresentedTick.IsSet() && Session->Perf && Session->Perf->IsMeasuring())
         Session->Perf->RecordGameFrame(Session->IsPerfOfficerView(), FPlatformTime::Seconds(), Session->Simulation.tick);
-    if (!Session->IsScriptedPerf() && !bSmokeRun && !(Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
+    if (!bSubmittingDefeat && !Session->IsScriptedPerf() && !bSmokeRun && !(Mission && (Mission->bSmoke || Mission->IsBattleReportOpen())))
         ProcessOfficerInput();
     else
         SuspendPersonalOfficerInput();
@@ -14549,7 +14720,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         }
     }
 
-    if (Session->bQueueInitialPossession && GetWorld()->GetFirstPlayerController())
+    if (Session->bQueueInitialPossession && !bSubmittingDefeat && GetWorld()->GetFirstPlayerController())
     {
         const uint64 Commander = Session->MissionProgress ? Session->MissionProgress->InitialCommander() : 0;
         if (CanPossessOfficer(Commander))
@@ -14652,7 +14823,8 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         Session->Playback.AddTime(PlaybackSeconds, bLargeBattle ? 2 : 0);
     for (int32 Steps = 0; Steps < StepsPerFrame && Simulation.outcome == battle::BattleOutcome::Running &&
          HudState.Status != ERegimentBattleStatus::Failed &&
-         (!bSmokeRun || Simulation.tick < SmokeEndTick) && !Session->Playback.IsPaused(); ++Steps)
+         (!bSmokeRun || Simulation.tick < SmokeEndTick) &&
+         (!Session->Playback.IsPaused() || Session->Defeat == FRegimentBattleSession::EDefeat::Submitted); ++Steps)
     {
         const bool bPublishing = Worker && Worker->Busy();
         if (!bPublishing && Session->CommandCapture && Session->Perf &&
@@ -14939,12 +15111,7 @@ void ARegimentBattleField::Tick(float DeltaSeconds)
         if (Session->CommandCapture)
             Session->CommandCapture->Checkpoint(Simulation.tick, Simulation.outcome != battle::BattleOutcome::Running,
                 Session->Perf && Session->Perf->IsMeasuring());
-        if (Mission)
-        {
-            Mission->RecordCampaignOutcome(Simulation.outcome, Simulation.winner_team);
-            Mission->ObserveBattleReport(Simulation,
-                Session->MissionProgress ? &*Session->MissionProgress : nullptr, Contribution);
-        }
+        ObserveMissionOutcome(Contribution);
         if (!StepCommands.empty())
         {
             for (const auto& Entry : StepCommands)
@@ -17057,7 +17224,8 @@ bool ARegimentBattleField::PresentFrame()
     HudState.OrangeAlive = OrangeAlive;
     HudState.ElapsedSeconds = DisplayTick / FRegimentBattlePlayback::StepsPerSecond;
     if (HudState.Status != ERegimentBattleStatus::Failed)
-        HudState.Status = Session->IsOpening() ? ERegimentBattleStatus::FormingUp : BattleStatus(Simulation);
+        HudState.Status = Session->IsOpening() && Simulation.outcome == battle::BattleOutcome::Running
+            ? ERegimentBattleStatus::FormingUp : BattleStatus(Simulation);
     if (bMeasureFrame)
         PhaseStart = FPlatformTime::Seconds();
     RefreshDecisionEntries();

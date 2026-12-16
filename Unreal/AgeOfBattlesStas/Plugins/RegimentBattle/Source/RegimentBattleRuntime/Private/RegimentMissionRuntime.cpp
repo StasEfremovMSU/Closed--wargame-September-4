@@ -27,7 +27,6 @@ DEFINE_LOG_CATEGORY_STATIC(LogRegimentMission, Log, All);
 namespace
 {
 constexpr double Cm = 100.0;
-constexpr int32 PlayerTeam = 0;
 
 battle::MarchTerrain RequestedTerrain(const TCHAR* CommandLine)
 {
@@ -57,13 +56,14 @@ FVector FRegimentMissionRuntime::PointOnBoard(battle::Vec3 Position) const
     return Point;
 }
 
-FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke, const TCHAR* StartupArguments)
+FRegimentMissionRuntime::FRegimentMissionRuntime(AActor& InOwner, bool bInSmoke, const TCHAR* StartupArguments,
+    FString StatisticsFile)
     : Owner(InOwner), Origin(InOwner.GetActorLocation() + FVector(0, 32000, 0)), bSmoke(bInSmoke),
-      Board(Owner, Origin)
+      Board(Owner, Origin), StatisticsPath(MoveTemp(StatisticsFile))
 {
     CampaignProgress.Load(RegimentHistoricalCampaign::SavePath());
     if (!bSmoke)
-        PlayerStatistics.Load(FRegimentPlayerStats::SavePath());
+        PlayerStatistics.Load(StatisticsPath);
     Preset.Terrain = RequestedTerrain(StartupArguments);
     Board.SetTerrain(Preset.Terrain, Preset.Field);
     FString Workload;
@@ -421,7 +421,7 @@ void FRegimentMissionRuntime::ObserveBattleReport(const battle::World& World, co
 void FRegimentMissionRuntime::FlushPlayerStatistics()
 {
     if (bStatisticsSavePending)
-        bStatisticsSavePending = !PlayerStatistics.Save(FRegimentPlayerStats::SavePath());
+        bStatisticsSavePending = !PlayerStatistics.Save(StatisticsPath);
 }
 
 void FRegimentMissionRuntime::ShowPlayerStatistics()

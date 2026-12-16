@@ -17,7 +17,9 @@ class FRegimentMissionProgress;
 
 struct FRegimentMissionRuntime
 {
-    FRegimentMissionRuntime(AActor& Owner, bool bSmoke, const TCHAR* StartupArguments = TEXT(""));
+    static constexpr int32 PlayerTeam = 0;
+    FRegimentMissionRuntime(AActor& Owner, bool bSmoke, const TCHAR* StartupArguments = TEXT(""),
+        FString StatisticsFile = FRegimentPlayerStats::SavePath());
     ~FRegimentMissionRuntime();
 
     void TickMarch(float DeltaSeconds);
@@ -55,6 +57,7 @@ struct FRegimentMissionRuntime
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FRegimentFieldCardPresentationTest;
+    friend class FRegimentVoluntaryDefeatTest;
 #endif
     void SelectModule(const FString& Id);
     void ReturnToModules(const FMissionPreset& Draft);
@@ -83,6 +86,7 @@ private:
     RegimentHistoricalCampaign::FProgress CampaignProgress;
     TOptional<RegimentHistoricalCampaign::FRun> CampaignRun;
     FRegimentPlayerStats PlayerStatistics;
+    FString StatisticsPath;
     TOptional<FRegimentBattleReportAccumulator> BattleReport;
     TSharedPtr<SWidget> StatisticsOverlay;
     TWeakObjectPtr<ULocalPlayer> StatisticsPlayer;

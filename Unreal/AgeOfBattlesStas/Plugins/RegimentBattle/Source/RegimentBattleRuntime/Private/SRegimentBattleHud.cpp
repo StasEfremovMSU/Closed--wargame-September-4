@@ -4097,6 +4097,60 @@ bool ShowPlaybackControls(TWeakObjectPtr<ARegimentBattleField> Field)
     return Battle && (!OfficerState(Field).bActive || Battle->OfficerCommandsOpen() || Battle->IsBattlePaused());
 }
 
+TSharedRef<SWidget> MakeDefeatConfirmation(TWeakObjectPtr<ARegimentBattleField> Field,
+    TSharedPtr<SButton>& CancelButton)
+{
+    static const FTextBlockStyle ButtonText = FTextBlockStyle(FCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText"))
+        .SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 17)).SetColorAndOpacity(Ink);
+    return SNew(SBorder)
+        .Visibility_Lambda([Field] { return Field.IsValid() && Field->IsConfirmingDefeat()
+            ? EVisibility::Visible : EVisibility::Collapsed; })
+        .BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+        .BorderBackgroundColor(FLinearColor(0.f, 0.f, 0.f, .62f))
+        .HAlign(HAlign_Center).VAlign(VAlign_Center)
+        [
+            SNew(SBorder).BorderImage(&OfficerPanel).Padding(FMargin(30, 26))
+            [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(STextBlock).Text(LOCTEXT("EndBattleTitle", "Завершить бой?"))
+                    .Font(FCoreStyle::GetDefaultFontStyle("Bold", 22)).ColorAndOpacity(Ink)
+                ]
+                + SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 22)
+                [
+                    SNew(STextBlock).Text(LOCTEXT("EndBattleConsequence", "Победа достанется противнику.\nОткроются итоги боя."))
+                    .Font(FCoreStyle::GetDefaultFontStyle("Regular", 17)).ColorAndOpacity(Muted)
+                ]
+                + SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)
+                [
+                    SNew(SHorizontalBox)
+                    + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 12, 0)
+                    [
+                        SAssignNew(CancelButton, SButton).ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(ControlTint)
+                        .TextStyle(&ButtonText).ContentPadding(FMargin(18, 12)).Text(LOCTEXT("CancelDefeat", "Отмена"))
+                        .OnClicked_Lambda([Field]
+                        {
+                            if (auto* Battle = Field.Get()) Battle->CancelDefeat();
+                            FSlateApplication::Get().SetAllUserFocusToGameViewport();
+                            return FReply::Handled();
+                        })
+                    ]
+                    + SHorizontalBox::Slot().AutoWidth()
+                    [
+                        SNew(SButton).ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(OfficerSelectedTint)
+                        .TextStyle(&ButtonText).ContentPadding(FMargin(18, 12)).Text(LOCTEXT("ConfirmDefeat", "Признать поражение"))
+                        .OnClicked_Lambda([Field]
+                        {
+                            if (auto* Battle = Field.Get()) Battle->ConfirmDefeat();
+                            return FReply::Handled();
+                        })
+                    ]
+                ]
+            ]
+        ];
+}
+
 bool ShowTacticalDock(TWeakObjectPtr<ARegimentBattleField> Field)
 {
     return Field.IsValid() && !OfficerState(Field).bActive && !PendingOfficer(Field);
@@ -4561,6 +4615,8 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
 {
     const TWeakObjectPtr<ARegimentBattleField> Field(InArgs._Field);
     const TWeakObjectPtr<UWorld> World(Field.IsValid() ? Field->GetWorld() : nullptr);
+    TSharedPtr<SButton> CancelDefeatButton;
+    const auto DefeatConfirmation = MakeDefeatConfirmation(Field, CancelDefeatButton);
     SetVisibility(EVisibility::SelfHitTestInvisible);
 
     ChildSlot
@@ -4574,6 +4630,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         {
             return Field.IsValid() && Field->IsChoosingOfficer() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
         })
+        .IsEnabled_Lambda([Field] { return !Field.IsValid() || !Field->IsConfirmingDefeat(); })
         + SOverlay::Slot()
         [
             SNew(SRegimentFieldOverlay).Owner(InArgs._Field)
@@ -4949,6 +5006,22 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
                         ]
                         + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
                         [
+                            SNew(SButton).ButtonStyle(&ControlStyle()).ButtonColorAndOpacity(OfficerSelectedTint)
+                            .ContentPadding(FMargin(10, 4)).HAlign(HAlign_Center).VAlign(VAlign_Center)
+                            .Visibility_Lambda([Field] { return Field.IsValid() && Field->CanRequestDefeat()
+                                ? EVisibility::Visible : EVisibility::Collapsed; })
+                            .OnClicked_Lambda([Field, CancelDefeatButton]
+                            {
+                                if (auto* Battle = Field.Get()) Battle->RequestDefeat();
+                                return FReply::Handled().SetUserFocus(CancelDefeatButton.ToSharedRef());
+                            })
+                            [
+                                SNew(STextBlock).Text(LOCTEXT("EndBattle", "Завершить бой"))
+                                .Font(FCoreStyle::GetDefaultFontStyle("Bold", 14)).ColorAndOpacity(Ink)
+                            ]
+                        ]
+                        + SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
+                        [
                             SNew(SBox)
                             .Visibility_Lambda([Field]
                             {
@@ -5011,6 +5084,7 @@ void SRegimentBattleHud::Construct(const FArguments& InArgs)
         + SOverlay::Slot()[MakeMagicAimOverlay(Field)]
         ]
         + SOverlay::Slot()[SNew(SRegimentOfficerPicker).Field(Field)]
+        + SOverlay::Slot()[DefeatConfirmation]
     ];
 }
 
