@@ -44,7 +44,7 @@ class LocalMelee {
     Vec3 Constrain(const UnitState &, Vec3 destination, float march_speed = 0.f, float dt = 0.f,
                    bool yield_rout = false) const;
     Vec3 ConstrainToPost(const UnitState &, Vec3 destination, float speed, float dt,
-                         std::span<const RegimentEscort>) const;
+                         std::span<const RegimentEscort>, bool command_files = false) const;
     Vec3 ConstrainSharedTranslation(const UnitState &, Vec3 destination) const;
     float BodyRadius(const UnitState &) const;
     std::vector<std::pair<Vec3, float>> GroundBodiesNear(Vec3, float range, RegimentId excluding) const;
@@ -63,9 +63,9 @@ class LocalMelee {
                    std::span<const RegimentEscort> escorts = {}) const;
     Vec3 Constrain(const UnitState &, Vec3 destination, float march_speed, float dt, bool yield_rout,
                    RegimentId translated_regiment, bool refiling = false,
-                   std::span<const RegimentEscort> escorts = {}) const;
+                   std::span<const RegimentEscort> escorts = {}, bool command_files = false) const;
     std::optional<Vec3> BypassAlliedBody(const UnitState &, const UnitState &blocker, Vec3 from,
-                                    Vec3 travel, float speed, float dt, bool refiling) const;
+                                    Vec3 travel, float speed, float dt, bool refiling, bool command_files) const;
     bool ClearStrike(const UnitState &, const UnitState &, std::span<const size_t>) const;
     bool MoveTowards(UnitState &, Vec3 goal, float step, float turn_dt = 0.f,
                      bool allow_detour = false, bool *made_progress = nullptr) const;

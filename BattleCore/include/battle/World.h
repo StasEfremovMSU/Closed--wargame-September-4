@@ -150,6 +150,7 @@ struct RegimentState : RegimentSpec {
     bool battery_limbered{};
     UnitId following_officer{};
     RegimentFollowPosition follow_position{RegimentFollowPosition::BehindOfficer};
+    bool command_rank_released{}; // Keep ordinary files until the controlled officer leaves the row.
     Tick follow_replan_tick{}; // Nonzero while follow owns the regiment's route.
     CavalryPhase cavalry_phase{CavalryPhase::None};
     RegimentId cavalry_target{}, pursuit_target{}, melee_opponent{};

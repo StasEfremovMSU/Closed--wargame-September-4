@@ -954,6 +954,8 @@ inline void to_json(nlohmann::json &j, const RegimentState &r) {
     j["cohesion"] = r.cohesion;
     j["fatigue"] = r.fatigue;
     j["disordered"] = r.disordered;
+    if (r.command_rank_released)
+        j["command_rank_released"] = true;
     if (r.following_officer) {
         j["following_officer"] = r.following_officer;
         j["follow_replan_tick"] = r.follow_replan_tick;
@@ -1084,6 +1086,7 @@ inline void from_json(const nlohmann::json &j, RegimentState &r) {
     r.cohesion = j.value("cohesion", 1.f);
     r.fatigue = j.value("fatigue", 0.f);
     r.disordered = j.value("disordered", false);
+    r.command_rank_released = j.value("command_rank_released", false);
     r.following_officer = j.value("following_officer", UnitId{});
     r.follow_replan_tick = j.value("follow_replan_tick", Tick{});
     r.follow_position = j.value("follow_position", RegimentFollowPosition::BehindOfficer);

@@ -1,5 +1,6 @@
 #include "ReplayIo.h"
 #include "TestSupport.h"
+#include "../src/LocalMelee.h"
 #include "battle/Combat.h"
 #include "battle/Control.h"
 #include "battle/Formation.h"
@@ -1056,6 +1057,82 @@ TEST_CASE("control.approaching_either_rank_opens_files_without_follow_or_anchor_
     advance(20);
     CHECK_FALSE(r.following_officer);
     CHECK(r.slots == BuildFormationSlots(r.formation, r.pose, 15));
+}
+
+TEST_CASE("control.flank_arrivals_open_either_command_row_and_release_persists_until_departure") {
+    bool rear = false;
+    SUBCASE("front flank") {}
+    SUBCASE("rear flank") { rear = true; }
+    auto created = CreateWorld(OfficerAndStaff(15, 5), 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    const auto &r = *FindRegiment(world, {1});
+    auto &officer = *FindUnit(world, {1});
+    const auto anchor = r.pose;
+    const float depth = rear ? -1.1f : 1.1f;
+    const auto arrive = [&] {
+        REQUIRE(SetExternalPose(world, officer.id, {r.pose.position + Vec3{depth, -4.f, 0}, 0}, world.tick) == Status::Ok);
+        REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+        Command walk{.kind = CommandKind::MoveControlledUnit};
+        walk.unit = officer.id;
+        walk.velocity = {0, 1, 0};
+        REQUIRE(ApplyControlCommand(world, walk) == Status::Ok);
+        for (int i = 0; i < 32; ++i)
+            REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+        CHECK_FALSE(r.following_officer);
+        CAPTURE(world.tick);
+        const auto center_file = r.pose.position + Vec3{depth, 0, 0};
+        for (const auto id : r.units)
+            if (id.value > 3)
+                for (float dy : {-1.1f, 0.f, 1.1f})
+                    CHECK(Distance(FindUnit(world, id)->slot.position, center_file + Vec3{0, dy, 0}) > .7f);
+    };
+    REQUIRE(AcquireControl(world, officer.id) == Status::Ok);
+    arrive();
+    CHECK(r.pose == anchor);
+    // Place the officer at the open middle file, engage, and release without leaving the row.
+    REQUIRE(SetExternalPose(world, officer.id, {anchor.position + Vec3{depth, 0, 0}, 0}, world.tick) == Status::Ok);
+    auto follow = Follow(officer.id, r.id);
+    if (rear)
+        follow.follow_position = RegimentFollowPosition::RearRank;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    follow.follow_enabled = false;
+    REQUIRE(ApplyControlCommand(world, follow) == Status::Ok);
+    const test::TempDir dir;
+    const auto path = dir.path / "released-rank.json";
+    REQUIRE(io::SaveSnapshot(path, Capture(world)));
+    const auto saved = io::LoadSnapshot(path);
+    REQUIRE(saved);
+    auto resumed = Restore(saved.value);
+    REQUIRE(resumed);
+    const auto normal = BuildFormationSlots(r.formation, r.pose, 15);
+    for (int i = 0; i < 8; ++i) {
+        REQUIRE(Step(resumed.value, {}, {}, FlatNavigationService{}));
+        REQUIRE(Step(world, {}, {}, FlatNavigationService{}));
+    }
+    CHECK(r.slots == normal);
+    CHECK(FindRegiment(resumed.value, r.id)->slots == normal);
+    CHECK_FALSE(r.following_officer);
+    arrive();
+}
+
+TEST_CASE("control.ordinary_refiling_without_tactics_keeps_the_direct_collision_limit") {
+    auto scenario = test::Duel(2);
+    scenario.rules.local_melee = true;
+    auto created = CreateWorld(scenario, 42);
+    REQUIRE(created);
+    auto &world = created.value;
+    auto &first = *FindUnit(world, {1});
+    auto &second = *FindUnit(world, {2});
+    first.pose.position = {-10, 0, 0};
+    second.pose.position = {-9.35f, 0, 0};
+    first.slot = second.pose;
+    second.slot = first.pose;
+    LocalMelee melee(world, .05f);
+    const auto step = melee.ConstrainToPost(first, {-9.8f, 0, 0}, 4.f, .05f, {});
+    CHECK(step.y == first.pose.position.y);
+    CHECK(step.x < -9.9f);
 }
 
 TEST_CASE("control.F_at_the_front_soldier_of_a_single_file_column_enters_the_rank") {

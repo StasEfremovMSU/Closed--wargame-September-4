@@ -758,14 +758,13 @@ bool LocalMelee::ClearMove(const UnitState &u, Vec3 destination,
 }
 
 std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitState &blocker, Vec3 from,
-                                              Vec3 travel, float speed, float dt, bool refiling) const {
+                                              Vec3 travel, float speed, float dt, bool refiling, bool command_files) const {
     const auto *regiment = Regiment(u);
     if (!regiment || Team(blocker) != regiment->team)
         return std::nullopt;
     const bool same_formation = blocker.regiment == u.regiment;
-    const bool command_file = refiling && regiment->following_officer &&
-        regiment->follow_position != RegimentFollowPosition::BehindOfficer;
-    const bool passing_commander = command_file && blocker.id == regiment->following_officer;
+    const bool command_row = refiling && command_files;
+    const bool passing_commander = command_row && blocker.id == world_.controlled;
     const bool own_detour = refiling && same_formation && (IsReformingMember(blocker) || passing_commander);
     const bool changing_ranks = regiment->rank_layout != RankPriority::Automatic &&
         regiment->formation.shape == FormationShape::Rectangle && u.control == ControlMode::FormationControlled &&
@@ -780,7 +779,7 @@ std::optional<Vec3> LocalMelee::BypassAlliedBody(const UnitState &u, const UnitS
     if (const auto *other = Regiment(blocker)) {
         const bool passing_ranks = !same_formation && UsesAlliedGroundPassage(world_, *regiment) &&
             RectanglesOverlap(regiment->pose, Footprint(*regiment), other->pose, Footprint(*other));
-        if ((!world_.scenario.rules.regiment_tactics && !refiling) ||
+        if ((!world_.scenario.rules.regiment_tactics && !command_row) ||
             (blocker.control == ControlMode::PlayerControlled && !passing_commander) || blocker.platform != BattlePlatform::None ||
             u.platform != BattlePlatform::None || !HoldsContact(*regiment) || !HoldsContact(*other) ||
             regiment->melee_engaged || other->melee_engaged ||
@@ -854,13 +853,13 @@ Vec3 LocalMelee::ConstrainSharedTranslation(const UnitState &u, Vec3 destination
 }
 
 Vec3 LocalMelee::ConstrainToPost(const UnitState &u, Vec3 destination, float speed, float dt,
-                               std::span<const RegimentEscort> escorts) const {
-    return Constrain(u, destination, speed, dt, false, {}, true, escorts);
+                               std::span<const RegimentEscort> escorts, bool command_files) const {
+    return Constrain(u, destination, speed, dt, false, {}, true, escorts, command_files);
 }
 
 Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_speed, float dt,
                           bool yield_rout, RegimentId translated_regiment, bool refiling,
-                          std::span<const RegimentEscort> escorts) const {
+                          std::span<const RegimentEscort> escorts, bool command_files) const {
     const Vec3 from = start_[UnitIndex(u)];
     if (!coarse_groups_.empty() && coarse_groups_[unit_groups_[UnitIndex(u)]].clear_march)
         return destination;
@@ -918,7 +917,7 @@ Vec3 LocalMelee::Constrain(const UnitState &u, Vec3 destination, float march_spe
         }
     }
     const auto way_around = blocker
-        ? BypassAlliedBody(u, *blocker, from, travel, march_speed, dt, refiling) : std::nullopt;
+        ? BypassAlliedBody(u, *blocker, from, travel, march_speed, dt, refiling, command_files) : std::nullopt;
     if (way_around && (!refiling || open_pair || formation->formation.columns == 1 ||
                        Dot(Ground(*way_around - from), Ground(travel)) > .5f * distance * distance))
         return *way_around;

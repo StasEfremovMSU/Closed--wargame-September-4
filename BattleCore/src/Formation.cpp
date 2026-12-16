@@ -1724,17 +1724,19 @@ struct CommandRankApproach {
     RegimentFollowPosition position{RegimentFollowPosition::BehindOfficer};
 };
 
-CommandRankApproach ApproachingRank(const World &w) {
+CommandRankApproach ApproachingRank(World &w) {
     const auto *officer = FindUnit(w, w.controlled);
     if (!officer || !officer->alive || officer->platform != BattlePlatform::None || officer->time_skiff ||
         officer->dragon_body_wound_limit || std::ranges::any_of(w.regiments, [](const auto &r) { return bool(r.following_officer); }))
         return {};
     CommandRankApproach nearest;
     float best = std::numeric_limits<float>::max();
-    for (const auto &r : w.regiments) {
+    for (auto &r : w.regiments) {
         if (r.units.empty() || !HasRectangularFiles(r) || r.panic || r.melee_engaged || IsDeploying(w, r) ||
-            !IsHolding(r.ai_action) || r.waypoint < r.route.size())
+            !IsHolding(r.ai_action) || r.waypoint < r.route.size()) {
+            r.command_rank_released = false;
             continue;
+        }
         const auto offset = officer->pose.position - r.pose.position;
         const auto size = Footprint(r.formation, uint32_t(r.slots.size()));
         const float spacing = r.formation.spacing_m;
@@ -1743,18 +1745,18 @@ CommandRankApproach ApproachingRank(const World &w) {
         const float outside = std::abs(depth) - front;
         const float lateral = Dot(offset, Right(r.pose.yaw));
         const float outward_speed = Dot(officer->desired_velocity, Forward(r.pose.yaw)) * (depth < 0.f ? -1.f : 1.f);
-        if (outward_speed > .01f || outside < -.35f || outside > 1.6f * spacing || std::abs(offset.z) > 1.f ||
-            std::abs(lateral) > .5f * size.width_m + .5f * spacing)
+        if (outside < -.35f || outside > 1.6f * spacing || std::abs(offset.z) > 1.f ||
+            std::abs(lateral) > .5f * size.width_m + spacing) {
+            r.command_rank_released = false;
+            continue;
+        }
+        if (r.command_rank_released || outward_speed > .01f)
             continue;
         const float distance = outside * outside + lateral * lateral;
         if (distance >= best || !CanContinueRegimentFollow(w, officer->id, r.id))
             continue;
         const auto &lead = *FindUnit(w, r.units.front());
         if (lead.troop == UnitTroop::Mounted || lead.platform != BattlePlatform::None)
-            continue;
-        // A stationary officer already in the row keeps an open gap, but an explicit release
-        // has restored the regular files. A fresh approach starts outside that row.
-        if (outside <= .36f && r.slots == BuildFormationSlots(r.formation, r.pose, uint32_t(r.slots.size())))
             continue;
         best = distance;
         nearest = {&r, depth < 0.f ? RegimentFollowPosition::RearRank : RegimentFollowPosition::FrontRank};
@@ -3154,7 +3156,7 @@ void AdvanceFormations(World &w, float dt, const LocalMelee *contact) {
             if (!contact)
                 u->pose.position = destination;
             else if ((command_files || opening_files || (refiling && !escort)) && goal == u->slot.position)
-                u->pose.position = contact->ConstrainToPost(*u, destination, bypass_speed, move_time, escorts);
+                u->pose.position = contact->ConstrainToPost(*u, destination, bypass_speed, move_time, escorts, command_files || opening_files);
             else
                 u->pose.position = contact->Constrain(*u, destination, bypass_speed, move_time);
             const bool face_motion = regiment_tactics && (r.panic || (!back_step && !close_guard_step &&

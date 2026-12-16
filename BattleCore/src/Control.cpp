@@ -129,7 +129,8 @@ void ClearFollowRoute(RegimentState &r) {
     r.retreat_waypoint.reset();
 }
 
-void StopFollowing(World &w, RegimentState &r) {
+void StopFollowing(World &w, RegimentState &r, bool explicit_release = false) {
+    r.command_rank_released = explicit_release && r.follow_position != RegimentFollowPosition::BehindOfficer;
     if (r.follow_replan_tick)
         ClearFollowRoute(r);
     if (r.follow_position != RegimentFollowPosition::BehindOfficer) {
@@ -471,9 +472,12 @@ bool CanContinueRegimentFollow(const World &w, UnitId officer, RegimentId regime
 void ClearRegimentFollowing(World &w, UnitId officer) {
     if (!officer)
         return;
-    for (auto &r : w.regiments)
+    for (auto &r : w.regiments) {
+        if (officer == w.controlled)
+            r.command_rank_released = false;
         if (r.following_officer == officer)
             StopFollowing(w, r);
+    }
 }
 
 Pose RearRankCommandPost(const RegimentState &r) {
@@ -853,7 +857,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
         if (r->following_officer == c.unit && w.scenario.rules.local_player_signals &&
             (!c.follow_enabled || same_mode)) {
             if (!c.follow_enabled)
-                StopFollowing(w, *r);
+                StopFollowing(w, *r, true);
             return Status::Ok;
         }
         const bool authorized = w.scenario.rules.local_player_signals && c.follow_enabled
@@ -871,7 +875,7 @@ Status ApplyControlCommand(World &w, const Command &c) {
                 u->desired_velocity = {};
             }
         } else if (!c.follow_enabled && r->following_officer == c.unit)
-            StopFollowing(w, *r);
+            StopFollowing(w, *r, true);
         return Status::Ok;
     }
     if (c.kind == CommandKind::JumpControlledUnit) {

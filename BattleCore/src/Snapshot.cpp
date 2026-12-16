@@ -592,7 +592,8 @@ Result<World> Restore(const Snapshot &s) {
     }
     const RegimentState *following = nullptr;
     for (const auto &r : w.regiments) {
-        if (r.follow_position > RegimentFollowPosition::FrontRank ||
+        if ((r.command_rank_released && (r.following_officer || !w.controlled)) ||
+            r.follow_position > RegimentFollowPosition::FrontRank ||
             (r.follow_position != RegimentFollowPosition::BehindOfficer && !r.following_officer))
             return bad("invalid regiment follow position");
         if (!r.following_officer && !r.follow_replan_tick)
@@ -1125,6 +1126,8 @@ uint64_t StateHash(const World &w) {
         }
         if (r.battery_limbered)
             h.text("battery limbered");
+        if (r.command_rank_released)
+            h.text("officer released command files");
         if (r.following_officer || r.follow_replan_tick) {
             h.text("regiment follow");
             h.n(r.following_officer.value);
